@@ -21,6 +21,37 @@ class Frames {
     return this;
   }
 
+  i32(v) {
+    const b = new Uint8Array(4);
+    new DataView(b.buffer).setInt32(0, Number(v) | 0, true);
+    this.parts.push(b);
+    this.size += 4;
+    return this;
+  }
+
+  f32(v) {
+    const b = new Uint8Array(4);
+    new DataView(b.buffer).setFloat32(0, Number(v) || 0, true);
+    this.parts.push(b);
+    this.size += 4;
+    return this;
+  }
+
+  f64(v) {
+    const b = new Uint8Array(8);
+    new DataView(b.buffer).setFloat64(0, Number(v) || 0, true);
+    this.parts.push(b);
+    this.size += 8;
+    return this;
+  }
+
+  raw(bytes) {
+    const u = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    this.parts.push(u);
+    this.size += u.length;
+    return this;
+  }
+
   str(s) {
     const b = encoder.encode(String(s ?? ""));
     this.u32(b.length);
@@ -85,6 +116,9 @@ export function encodeDebugCmd(cmd) {
     f.breakpoints(cmd.breakpoints);
   } else if (op === "frame_vars") {
     f.u32(cmd.frameIndex || 0);
+  } else if (op === "resume_frame") {
+    const snap = encodeInputSnapshot(cmd.input || {});
+    f.u32(cmd.pauseAfter ? 1 : 0).u32(snap.length).raw(snap);
   } else if (op === "expand") {
     const ex = cmd.expand || {};
     const addr = BigInt(ex.addr || 0);
@@ -100,6 +134,45 @@ export function encodeDebugCmd(cmd) {
   return f.finish();
 }
 
+// Input/control snapshot for wasm_run_resume and debug `resume_frame`.
+export function encodeInputSnapshot(snap = {}) {
+  const f = new Frames();
+  const flags = snap.stop ? 1 : 0;
+  const keys = Array.isArray(snap.keysDown) ? snap.keysDown : [];
+  const events = Array.isArray(snap.events) ? snap.events : [];
+  const controls = Array.isArray(snap.controls) ? snap.controls : [];
+  f.u32(flags)
+    .u32(Number(snap.caps) || 0)
+    .i32(Number(snap.width) || 0)
+    .i32(Number(snap.height) || 0)
+    .f32(Number(snap.dt) || 0)
+    .f64(Number(snap.time) || 0)
+    .f32(Number(snap.mouseX) || 0)
+    .f32(Number(snap.mouseY) || 0)
+    .f32(Number(snap.mouseDx) || 0)
+    .f32(Number(snap.mouseDy) || 0)
+    .f32(Number(snap.mouseWheel) || 0)
+    .u32(Number(snap.mouseButtons) || 0)
+    .u32(keys.length);
+  for (const k of keys) f.i32(k);
+  f.u32(events.length);
+  for (const ev of events) {
+    f.i32(ev.type || 0)
+      .i32(ev.code || 0)
+      .i32(ev.mods || 0)
+      .u32(ev.codepoint || 0)
+      .f32(ev.x || 0)
+      .f32(ev.y || 0)
+      .f32(ev.dx || 0)
+      .f32(ev.dy || 0);
+  }
+  f.u32(controls.length);
+  for (const c of controls) {
+    f.str(c.id || "").u32(Number(c.kind) || 0).f64(Number(c.value) || 0);
+  }
+  return f.finish();
+}
+
 // The packed result of an export: the reply's address in the low 32 bits and
 // its length in the high 32.
 export function unpackPtrLen(packed) {
@@ -111,7 +184,9 @@ export function unpackPtrLen(packed) {
 export function callExport(wasm, fn, request) {
   const ptr = wasm.wasm_alloc(request.length);
   if (!ptr) throw new Error("WASM memory allocation failed");
-  new Uint8Array(wasm.memory.buffer, ptr, request.length).set(request);
+  if (request.length > 0) {
+    new Uint8Array(wasm.memory.buffer, ptr, request.length).set(request);
+  }
   let packed;
   try {
     packed = fn(ptr, request.length);

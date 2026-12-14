@@ -51,6 +51,7 @@ const instance = await WebAssembly.instantiate(wasmModule, {
       const key = fd === 2 ? 2 : 1;
       out[key] += decoders[key].decode(new Uint8Array(wasm.memory.buffer, ptr, len).slice(), { stream: true });
     },
+    host_gfx_submit: () => {},
   },
 });
 wasm = instance.exports;

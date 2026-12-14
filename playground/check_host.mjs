@@ -22,6 +22,7 @@ const wasm = (
       host_write: (fd, ptr, len) => {
         if (fd === 1) stdout += decoder.decode(new Uint8Array(wasm.memory.buffer, ptr, len).slice(), { stream: true });
       },
+      host_gfx_submit: () => {},
     },
   })
 ).exports;

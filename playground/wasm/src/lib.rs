@@ -1,16 +1,17 @@
 mod debug;
 mod flags;
+mod gfx;
 mod json;
 mod link;
 
 use std::alloc::{Layout, alloc, dealloc};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 use badc::diag::{Diagnostic, Level, Selector, Severity};
 use badc::{
-    BinaryFormat, Compiler, Host, OutputKind, Overwrite, Program, Target, Vm,
-    emit_native_reporting, fit_expr_depth_to_stack,
+    BinaryFormat, C5Error, Compiler, Host, HostCall, OutputKind, Overwrite, Program, Target, Vm,
+    VmMemory, VmSession, VmStep, emit_native_reporting, fit_expr_depth_to_stack,
 };
 
 use flags::{BinaryKind, RequestMode, parse_cli_flags};
@@ -51,6 +52,7 @@ unsafe extern "C" {
     fn host_now_ms() -> f64;
     fn host_epoch_secs() -> i64;
     fn host_write(fd: i32, ptr: *const u8, len: usize);
+    fn host_gfx_submit(ptr: *const u8, len: usize);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -66,12 +68,31 @@ unsafe fn host_epoch_secs() -> i64 {
 #[cfg(not(target_arch = "wasm32"))]
 unsafe fn host_write(_fd: i32, _ptr: *const u8, _len: usize) {}
 
+#[cfg(not(target_arch = "wasm32"))]
+unsafe fn host_gfx_submit(_ptr: *const u8, _len: usize) {}
+
 pub(crate) fn now_ms() -> f64 {
     unsafe { host_now_ms() }
 }
 
 pub(crate) fn epoch_secs() -> i64 {
     unsafe { host_epoch_secs() }
+}
+
+pub(crate) fn submit_gfx_buffer(buf: &[u8]) {
+    if !buf.is_empty() {
+        unsafe {
+            host_gfx_submit(buf.as_ptr(), buf.len());
+        }
+    }
+}
+
+pub(crate) fn write_stderr_notice(msg: &str) {
+    if !msg.is_empty() {
+        unsafe {
+            host_write(2, msg.as_ptr(), msg.len());
+        }
+    }
 }
 
 struct MemFile {
@@ -88,6 +109,7 @@ pub(crate) struct BrowserHost {
     env: BTreeMap<String, String>,
     files: BTreeMap<i64, MemFile>,
     next_fd: i64,
+    pub(crate) gfx: gfx::PlaygroundGfx,
 }
 
 impl BrowserHost {
@@ -101,6 +123,7 @@ impl BrowserHost {
             env: BTreeMap::new(),
             files: BTreeMap::new(),
             next_fd: 3,
+            gfx: gfx::PlaygroundGfx::new(),
         }
     }
 
@@ -259,6 +282,43 @@ impl Host for BrowserHost {
         let dt_ms = (now_ms() - self.start_ms).max(0.0);
         (dt_ms * 1000.0) as i64
     }
+
+    fn supplies_ext(&self, name: &str) -> bool {
+        gfx::PlaygroundGfx::supplies(name)
+    }
+
+    fn call_ext(
+        &mut self,
+        name: &str,
+        args: &[i64],
+        mem: &mut VmMemory<'_>,
+    ) -> Option<Result<HostCall, C5Error>> {
+        if gfx::PlaygroundGfx::supplies(name) {
+            Some(self.gfx.call(name, args, mem))
+        } else {
+            None
+        }
+    }
+}
+
+/// Attach the virtual `<playground.h>` header and `__BADC_PLAYGROUND__` macro
+/// to a compilation's options without touching user files or native stdlib headers.
+pub(crate) fn attach_playground_headers(
+    mut copts: badc::CompileOptions,
+    mut vfiles: BTreeMap<String, Vec<u8>>,
+) -> badc::CompileOptions {
+    vfiles
+        .entry("__pg_sys__/playground.h".to_string())
+        .or_insert_with(|| gfx::PLAYGROUND_HEADER_H.as_bytes().to_vec());
+    let mut isys = copts.isystem_paths.clone();
+    isys.push("__pg_sys__".to_string());
+    let mut defines = vec![("__BADC_PLAYGROUND__".to_string(), "1".to_string())];
+    defines.extend(copts.defines.iter().cloned());
+    copts = copts
+        .with_isystem_paths(isys)
+        .with_defines(defines)
+        .with_files(vfiles);
+    copts
 }
 
 pub(crate) fn render_diagnostics_json(diags: &[Diagnostic]) -> String {
@@ -568,6 +628,9 @@ struct ResponseMeta<'a> {
     ssa_line_map_json: String,
     linked_units_json: String,
     diagnostics_json: String,
+    suspended: bool,
+    suspend_tag: u64,
+    gfx_used: bool,
 }
 
 impl<'a> ResponseMeta<'a> {
@@ -592,6 +655,9 @@ impl<'a> ResponseMeta<'a> {
             ssa_line_map_json: "null".into(),
             linked_units_json: "[]".into(),
             diagnostics_json: "[]".into(),
+            suspended: false,
+            suspend_tag: 0,
+            gfx_used: false,
         }
     }
 
@@ -618,7 +684,57 @@ impl<'a> ResponseMeta<'a> {
         obj.raw("ssa_line_map", &self.ssa_line_map_json);
         obj.raw("linked_units", &self.linked_units_json);
         obj.raw("diagnostics", &self.diagnostics_json);
+        obj.bool("suspended", self.suspended);
+        obj.u64("suspend_tag", self.suspend_tag);
+        obj.bool("gfx_used", self.gfx_used);
         pack_response(&obj.finish(), binary)
+    }
+}
+
+struct ActiveRun {
+    session: VmSession<BrowserHost>,
+    target: &'static str,
+    binary_kind: &'static str,
+    compile_ms: f64,
+    total_run_ms: f64,
+    linked_units_json: String,
+    diagnostics_json: String,
+}
+
+thread_local! {
+    static ACTIVE_RUN: RefCell<Option<ActiveRun>> = const { RefCell::new(None) };
+}
+
+fn finish_run_step(mut active: ActiveRun, step: Result<VmStep, C5Error>, slice_ms: f64) -> u64 {
+    active.total_run_ms += slice_ms;
+    let mut res = ResponseMeta::ok("run", active.target);
+    res.compile_ms = active.compile_ms;
+    res.run_ms = active.total_run_ms;
+    res.binary_kind = active.binary_kind;
+    res.linked_units_json = active.linked_units_json.clone();
+    res.diagnostics_json = active.diagnostics_json.clone();
+    res.gfx_used = active.session.host().gfx.was_used();
+    match step {
+        Ok(VmStep::Suspended(tag)) => {
+            res.suspended = true;
+            res.suspend_tag = tag;
+            ACTIVE_RUN.with(|slot| *slot.borrow_mut() = Some(active));
+            res.finish(&[])
+        }
+        Ok(VmStep::Exited(code)) => {
+            active.session.host_mut().gfx.flush_on_exit();
+            res.gfx_used = active.session.host().gfx.was_used();
+            res.exit_code = Some(code);
+            res.finish(&[])
+        }
+        Err(e) => {
+            active.session.host_mut().gfx.flush_on_exit();
+            res.gfx_used = active.session.host().gfx.was_used();
+            let msg = e.to_string();
+            res.ok = false;
+            res.error = &msg;
+            res.finish(&[])
+        }
     }
 }
 
@@ -796,8 +912,11 @@ pub(crate) fn compile_interp_project(
     })
 }
 
-fn handle_request(req: &[u8]) -> u64 {
+fn handle_request(req: &[u8], resumable: bool) -> u64 {
     fit_expr_depth_to_stack(WASM_STACK_BYTES);
+    if resumable {
+        ACTIVE_RUN.with(|slot| *slot.borrow_mut() = None);
+    }
 
     let mut pos = 0;
     let (Some(mode_s), Some(target_s), Some(flags_s), Some(source)) = (
@@ -911,7 +1030,7 @@ fn handle_request(req: &[u8]) -> u64 {
         Err(msg) => return error_response(mode.as_str(), target.id_str(), &msg, None),
     };
     let project_files = prepared.files;
-    copts = copts.with_files(prepared.virtual_files);
+    copts = attach_playground_headers(copts, prepared.virtual_files);
 
     let active_file_name = active_file_raw
         .and_then(|raw| sanitize_project_path(raw).ok())
@@ -1028,21 +1147,48 @@ fn handle_request(req: &[u8]) -> u64 {
                 vm = vm.with_trace();
             }
             let t_run_start = now_ms();
-            let run_res = vm.run();
-            let run_ms = (now_ms() - t_run_start).max(0.0);
+            let mut session = vm.into_session();
+            let step = session.start();
+            let slice_ms = (now_ms() - t_run_start).max(0.0);
+
+            if resumable {
+                let active = ActiveRun {
+                    session,
+                    target: target.id_str(),
+                    binary_kind: binary_kind.as_str(),
+                    compile_ms: compiled.compile_ms,
+                    total_run_ms: 0.0,
+                    linked_units_json,
+                    diagnostics_json: render_diagnostics_json(&compiled.diagnostics),
+                };
+                return finish_run_step(active, step, slice_ms);
+            }
 
             let mut res = ResponseMeta::ok("run", target.id_str());
             res.compile_ms = compiled.compile_ms;
-            res.run_ms = run_ms;
+            res.run_ms = slice_ms;
             res.binary_kind = binary_kind.as_str();
             res.linked_units_json = linked_units_json;
             res.diagnostics_json = render_diagnostics_json(&compiled.diagnostics);
-            match run_res {
-                Ok(code) => {
+            match step {
+                Ok(VmStep::Exited(code)) => {
+                    session.host_mut().gfx.flush_on_exit();
+                    res.gfx_used = session.host().gfx.was_used();
                     res.exit_code = Some(code);
                     res.finish(&[])
                 }
+                Ok(VmStep::Suspended(tag)) => {
+                    res.gfx_used = session.host().gfx.was_used();
+                    let msg = format!(
+                        "badc: error: pg_frame() suspended (tag {tag}) in non-resumable wasm_run; use wasm_run_start / wasm_run_resume"
+                    );
+                    res.ok = false;
+                    res.error = &msg;
+                    res.finish(&[])
+                }
                 Err(e) => {
+                    session.host_mut().gfx.flush_on_exit();
+                    res.gfx_used = session.host().gfx.was_used();
                     let msg = e.to_string();
                     res.ok = false;
                     res.error = &msg;
@@ -1303,7 +1449,59 @@ pub unsafe extern "C" fn wasm_run(req_ptr: *const u8, req_len: usize) -> u64 {
         return error_response("run", "linux-x64", "null request pointer", None);
     }
     let req = unsafe { core::slice::from_raw_parts(req_ptr, req_len) };
-    handle_request(req)
+    handle_request(req, false)
+}
+
+/// Start a resumable playground request (supporting cooperative `pg_frame()`
+/// suspension) and return the same packed response format as `wasm_run`.
+///
+/// # Safety
+/// If `req_ptr` is non-null, it must be valid for reads of `req_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasm_run_start(req_ptr: *const u8, req_len: usize) -> u64 {
+    if req_ptr.is_null() {
+        return error_response("run", "linux-x64", "null request pointer", None);
+    }
+    let req = unsafe { core::slice::from_raw_parts(req_ptr, req_len) };
+    handle_request(req, true)
+}
+
+/// Resume a suspended `wasm_run_start` session after applying an encoded
+/// input/control snapshot, returning a packed response.
+///
+/// # Safety
+/// If `input_ptr` is non-null, it must be valid for reads of `input_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasm_run_resume(input_ptr: *const u8, input_len: usize) -> u64 {
+    fit_expr_depth_to_stack(WASM_STACK_BYTES);
+    let input = if input_ptr.is_null() || input_len == 0 {
+        &[][..]
+    } else {
+        unsafe { core::slice::from_raw_parts(input_ptr, input_len) }
+    };
+    let Some(mut active) = ACTIVE_RUN.with(|slot| slot.borrow_mut().take()) else {
+        return error_response("run", "linux-x64", "no active suspended run session", None);
+    };
+    active.session.host_mut().gfx.apply_input(input);
+    let ret = if active.session.host().gfx.stop_requested() {
+        0
+    } else {
+        1
+    };
+    let t0 = now_ms();
+    let step = active.session.resume_with(ret);
+    let slice_ms = (now_ms() - t0).max(0.0);
+    finish_run_step(active, step, slice_ms)
+}
+
+/// Drop any active suspended run session.
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_run_stop() -> u64 {
+    ACTIVE_RUN.with(|slot| *slot.borrow_mut() = None);
+    let mut obj = JsonObj::new();
+    obj.bool("ok", true);
+    obj.str("status", "stopped");
+    pack_bytes(obj.finish().into_bytes())
 }
 
 /// Start a playground debug session and return a packed `(ptr | (len << 32))` JSON response.

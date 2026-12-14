@@ -9,12 +9,14 @@ import {
   decodeText,
   encodeDebugCmd,
   encodeDebugStart,
+  encodeInputSnapshot,
   encodeRunRequest,
   unpackPtrLen,
 } from "./protocol.js";
 
 let wasm = null;
 let currentRequestId = 0;
+let activeRunId = 0;
 let activeDebugSessionId = 0;
 let streamIsDebug = false;
 let debugSliceTimer = null;
@@ -86,6 +88,7 @@ function readString(ptr, len) {
 function noteTrap(err) {
   if (!(err instanceof WebAssembly.RuntimeError)) return;
   wasmTrapped = true;
+  activeRunId = 0;
   cancelDebugSlice();
 }
 
@@ -114,6 +117,18 @@ async function initWasm(wasmUrl, precompiledModule, limits) {
         const streams = streamIsDebug ? debugStreams : runStreams;
         streams.pending[key] += streams.decoders[key].decode(bytes, { stream: true });
         flushStream(false);
+      },
+      host_gfx_submit: (ptr, len) => {
+        if (!wasm || len === 0) return;
+        const cmdBuf = new Uint8Array(wasm.memory.buffer, ptr, len).slice();
+        if (streamIsDebug) {
+          self.postMessage(
+            { type: "debug_gfx_frame", sessionId: activeDebugSessionId, cmdBuf },
+            [cmdBuf.buffer]
+          );
+        } else {
+          self.postMessage({ type: "gfx_frame", id: currentRequestId, cmdBuf }, [cmdBuf.buffer]);
+        }
       },
     },
   };
@@ -183,7 +198,9 @@ function runRequest(msg) {
     return;
   }
 
+  if (activeRunId !== 0) handleRunStop();
   currentRequestId = msg.id;
+  activeRunId = 0;
   // A run between two slices of a running debug session leaves it running.
   const sliceWasScheduled = debugSliceTimer !== null;
   cancelDebugSlice();
@@ -191,20 +208,67 @@ function runRequest(msg) {
   runStreams = newStreams();
   lastFlushMs = performance.now();
 
+  const useResumable = msg.mode === "run" && typeof wasm.wasm_run_start === "function";
+  let reply;
+  let suspended = false;
+  try {
+    reply = callExport(wasm, useResumable ? wasm.wasm_run_start : wasm.wasm_run, encodeRunRequest(msg));
+    const { meta, binary } = decodeRunReply(reply);
+    if (meta.suspended) {
+      suspended = true;
+      activeRunId = msg.id;
+      flushStream(true, false);
+      self.postMessage({ type: "run_suspended", id: msg.id, meta });
+    } else {
+      endStreams(runStreams);
+      flushStream(true, false);
+      if (binary) {
+        self.postMessage({ type: "result", id: msg.id, meta, binary }, [binary.buffer]);
+      } else {
+        self.postMessage({ type: "result", id: msg.id, meta, binary: null });
+      }
+    }
+  } catch (err) {
+    endStreams(runStreams);
+    flushStream(true, false);
+    throw err;
+  }
+  if (!suspended && sliceWasScheduled && activeDebugSessionId !== 0) scheduleNextDebugSlice();
+}
+
+function handleGfxTick(msg) {
+  if (!wasm || activeRunId === 0 || msg.id !== activeRunId) return;
+  currentRequestId = msg.id;
+  streamIsDebug = false;
   let reply;
   try {
-    reply = callExport(wasm, wasm.wasm_run, encodeRunRequest(msg));
-  } finally {
+    reply = callExport(wasm, wasm.wasm_run_resume, encodeInputSnapshot(msg.input || {}));
+  } catch (err) {
+    activeRunId = 0;
     endStreams(runStreams);
-    flushStream(true);
+    flushStream(true, false);
+    throw err;
   }
-  const { meta, binary } = decodeRunReply(reply);
-  if (binary) {
-    self.postMessage({ type: "result", id: msg.id, meta, binary }, [binary.buffer]);
+  const { meta } = decodeRunReply(reply);
+  if (meta.suspended) {
+    flushStream(true, false);
+    self.postMessage({ type: "run_suspended", id: msg.id, meta });
   } else {
+    activeRunId = 0;
+    endStreams(runStreams);
+    flushStream(true, false);
     self.postMessage({ type: "result", id: msg.id, meta, binary: null });
   }
-  if (sliceWasScheduled && activeDebugSessionId !== 0) scheduleNextDebugSlice();
+}
+
+function handleRunStop() {
+  activeRunId = 0;
+  if (wasm && typeof wasm.wasm_run_stop === "function") {
+    const [p, l] = unpackPtrLen(wasm.wasm_run_stop());
+    if (p && l) wasm.wasm_dealloc(p, l);
+  }
+  endStreams(runStreams);
+  flushStream(true, false);
 }
 
 function cancelDebugSlice() {
@@ -273,6 +337,7 @@ function scheduleNextDebugSlice() {
 // `begin`, which carries the breakpoints set when the program starts.
 function handleDebugStart(msg) {
   cancelDebugSlice();
+  if (activeRunId !== 0) handleRunStop();
   if (!wasm) {
     postDebugEvent(msg.sessionId, { ...errorData("WASM debugger is not initialized yet"), diagnostics: [] });
     return;
@@ -346,6 +411,10 @@ self.onmessage = async (event) => {
     } else if (msg.type === "run") {
       await replaceTrappedInstance();
       runRequest(msg);
+    } else if (msg.type === "gfx_tick") {
+      handleGfxTick(msg);
+    } else if (msg.type === "run_stop") {
+      handleRunStop();
     } else if (msg.type === "debug_start") {
       await replaceTrappedInstance();
       handleDebugStart(msg);

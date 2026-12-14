@@ -80,6 +80,7 @@ async function ensureWasm() {
           activeStream[truncKey] = true;
         }
       },
+      host_gfx_submit: () => {},
     },
   };
   const instance = await WebAssembly.instantiate(wasmModule, wasmImports);

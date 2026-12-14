@@ -11,9 +11,9 @@ use crate::json::JsonObj;
 use crate::link::{self, ProjectFile, UnitKind};
 use crate::{
     BrowserHost, MACRO_EXPANSION_LIMIT, STATIC_STORAGE_LIMIT, VM_MEMORY_LIMIT, WASM_STACK_BYTES,
-    compile_interp_project, epoch_secs, pack_bytes, prepare_project_files, read_lp_str,
-    read_raw_files, read_u32_le, render_diagnostics_json, render_error_diag_json,
-    sanitize_project_path,
+    attach_playground_headers, compile_interp_project, epoch_secs, pack_bytes,
+    prepare_project_files, read_lp_str, read_raw_files, read_u32_le, render_diagnostics_json,
+    render_error_diag_json, sanitize_project_path,
 };
 
 /// SSA instructions executed per slice before yielding back to the worker loop.
@@ -292,7 +292,7 @@ pub fn handle_debug_start(req: &[u8]) -> u64 {
     };
     let project_files = prepared.files;
     let user_file_names: Vec<String> = project_files.iter().map(|f| f.name.clone()).collect();
-    let copts = copts.with_files(prepared.virtual_files);
+    let copts = attach_playground_headers(copts, prepared.virtual_files);
 
     let frontend_units = link::frontend_units(&project_files, parsed.frontend);
     let units: Vec<&ProjectFile> = project_files
@@ -362,7 +362,7 @@ pub fn handle_debug_cmd(req: &[u8]) -> u64 {
         let dbg = &mut session.dbg;
         match op {
             "begin" | "continue" | "step_over" | "step_into" | "step_out" | "resume_slice"
-            | "pause" => {
+            | "resume_frame" | "pause" => {
                 if session.begun == (op == "begin") {
                     let msg = if session.begun {
                         "the debug session has already begun"
@@ -394,11 +394,31 @@ pub fn handle_debug_cmd(req: &[u8]) -> u64 {
                     "step_into" => dbg.resume(StepMode::StepInto, SLICE_STEPS),
                     "step_out" => dbg.resume(StepMode::StepOut, SLICE_STEPS),
                     "resume_slice" => dbg.resume_slice(SLICE_STEPS),
+                    "resume_frame" => {
+                        let pause_after = read_u32_le(req, &mut pos).unwrap_or(0);
+                        let input_len = read_u32_le(req, &mut pos).unwrap_or(0) as usize;
+                        let input = if input_len > 0 && pos.saturating_add(input_len) <= req.len() {
+                            &req[pos..pos + input_len]
+                        } else {
+                            &[][..]
+                        };
+                        dbg.host_mut().gfx.apply_input(input);
+                        let ret = if dbg.host().gfx.stop_requested() { 0 } else { 1 };
+                        let mode = if pause_after != 0 {
+                            Some(StepMode::StartPaused)
+                        } else {
+                            None
+                        };
+                        dbg.resume_after_host(ret, mode, SLICE_STEPS)
+                    }
                     "pause" => dbg.pause_now(),
                     _ => unreachable!(),
                 };
                 match res {
                     Ok(stop) => {
+                        if matches!(stop, DebugStop::Exited { .. } | DebugStop::Faulted { .. }) {
+                            dbg.host_mut().gfx.flush_on_exit();
+                        }
                         let json = render_stop_response(dbg, &stop, resolved.as_deref());
                         if matches!(stop, DebugStop::Exited { .. }) {
                             *guard = None;
@@ -406,6 +426,7 @@ pub fn handle_debug_cmd(req: &[u8]) -> u64 {
                         pack_json(json)
                     }
                     Err(e) => {
+                        dbg.host_mut().gfx.flush_on_exit();
                         *guard = None;
                         debug_error_json(&e.to_string(), None)
                     }

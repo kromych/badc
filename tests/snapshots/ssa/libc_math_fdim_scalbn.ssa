@@ -35,7 +35,7 @@ fn ent_pc=19 n_params=0 variadic=false locals=0
     v67  Imm(0)                                           -> -
     terminator Jmp(b3)
   block 3  start_pc=0
-    v69  Phi { incoming=[b2:v56], kind=F64 }              -> -
+    v69  Phi { incoming=[b2:v67], kind=F64 }              -> -
     v70  Imm(0)                                           -> -
     v71  Imm(0)                                           -> -
     v72  Imm(4607182418800017408)                         -> d0

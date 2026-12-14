@@ -105,7 +105,7 @@ fn ent_pc=2 n_params=0 variadic=false locals=0
     v41  Imm(3231711232)                                  -> - [f32]
     terminator Jmp(b3)
   block 3  start_pc=0
-    v42  Phi { incoming=[b2:v5], kind=F32 }               -> - [f32]
+    v42  Phi { incoming=[b2:v41], kind=F32 }              -> - [f32]
     v43  Imm(1084227584)                                  -> - [f32]
     v44  Imm(3231711232)                                  -> - [f32]
     v45  Imm(0)                                           -> -
@@ -115,7 +115,7 @@ fn ent_pc=2 n_params=0 variadic=false locals=0
     v49  Imm(1)                                           -> -
     terminator Jmp(b4)
   block 4  start_pc=0
-    v51  Phi { incoming=[b3:v30], kind=F32 }              -> - [f32]
+    v51  Phi { incoming=[b3:v47], kind=F32 }              -> - [f32]
     v52  Imm(1084227584)                                  -> - [f32]
     v53  Imm(0)                                           -> -
     v54  Imm(1)                                           -> -

@@ -11,6 +11,7 @@ use alloc::vec::Vec;
 
 use super::super::super::ssa::alias::{Alias, SweepRel};
 use super::super::super::ssa::mem2reg::{DomOrder, Preds, SuccGraph, dominators};
+use super::super::super::ssa::operands;
 use super::super::layout::{natural_loops, rpo_numbers};
 use super::super::narrow::is_cmp32;
 use super::Options;
@@ -228,6 +229,9 @@ struct LoopPlan {
     accesses: Vec<MemAccess>,
     runtime_checks: Vec<(usize, usize)>,
     reductions: Vec<PlannedReduction>,
+    // Dead recurrences need no vector state. Their scalar phis still
+    // need an input on every new edge into the original header.
+    dead_phis: Vec<(ValueId, ValueId)>,
     ops: Vec<ScheduledOp>,
 }
 
@@ -362,11 +366,16 @@ fn build_inst_holders(func: &FunctionSsa) -> Vec<BlockId> {
 }
 
 fn build_use_blocks(func: &FunctionSsa) -> Vec<Vec<BlockId>> {
+    let counts = operands::compute_use_counts(func);
     let mut uses: Vec<Vec<BlockId>> = vec![Vec::new(); func.insts.len()];
     for (b, blk) in func.blocks.iter().enumerate() {
         let bid = b as BlockId;
         for pc in blk.inst_range.clone() {
-            func.insts[pc as usize].for_each_operand(|op| {
+            let inst = &func.insts[pc as usize];
+            if counts[pc as usize] == 0 && operands::removable(func, inst) {
+                continue;
+            }
+            inst.for_each_operand(|op| {
                 if op != NO_VALUE && (op as usize) < uses.len() {
                     let list = &mut uses[op as usize];
                     if list.last() != Some(&bid) {
@@ -1790,7 +1799,12 @@ fn plan_loop(
     let mut parsed_reds: Vec<(HeaderReduction, VecLane, ReductionKind)> =
         Vec::with_capacity(cand.header_reds.len());
     let mut red_lane_opt = mem_lane_opt;
+    let mut dead_phis = Vec::new();
     for hr in &cand.header_reds {
+        if use_blocks[hr.phi as usize].is_empty() {
+            dead_phis.push((hr.phi, hr.init));
+            continue;
+        }
         let (rlane, rkind) =
             analyze_reduction(func, hr, cand, &body_insts, use_blocks, red_lane_opt)?;
         if let Some(existing) = red_lane_opt {
@@ -1960,6 +1974,7 @@ fn plan_loop(
                 accesses,
                 runtime_checks,
                 reductions: planned_reds,
+                dead_phis,
                 ops,
             });
         }
@@ -5029,27 +5044,29 @@ fn finish_vec_loop(
         }
     }
 
+    // The initial value dominates both new entries. Reuse it on the
+    // vector edge for a phi with no live users.
+    let results = core::iter::once((plan.iv_phi, vec_end))
+        .chain(
+            plan.reductions
+                .iter()
+                .zip(&red_exit_scalars)
+                .map(|(red, &v)| (red.phi, v)),
+        )
+        .chain(plan.dead_phis.iter().copied());
     if let Some((guard_trip, scalar_pre_tramp)) = guard_scalar {
         func.blocks[plan.pre as usize].terminator = Terminator::Jmp(guard_trip);
         if let Some(p) = func.predicted.get_mut(plan.pre as usize) {
             *p = None;
         }
-        if let Inst::Phi { incoming, .. } = &mut func.insts[plan.iv_phi as usize] {
-            for (pb, _) in incoming.iter_mut() {
-                if *pb == plan.pre {
-                    *pb = scalar_pre_tramp;
-                }
-            }
-            incoming.push((vec_exit_tramp, vec_end));
-        }
-        for (ri, red) in plan.reductions.iter().enumerate() {
-            if let Inst::Phi { incoming, .. } = &mut func.insts[red.phi as usize] {
+        for (phi, value) in results {
+            if let Inst::Phi { incoming, .. } = &mut func.insts[phi as usize] {
                 for (pb, _) in incoming.iter_mut() {
                     if *pb == plan.pre {
                         *pb = scalar_pre_tramp;
                     }
                 }
-                incoming.push((vec_exit_tramp, red_exit_scalars[ri]));
+                incoming.push((vec_exit_tramp, value));
             }
         }
         (vec_body, false)
@@ -5063,12 +5080,9 @@ fn finish_vec_loop(
         if let Some(p) = func.predicted.get_mut(plan.header as usize) {
             *p = None;
         }
-        if let Inst::Phi { incoming, .. } = &mut func.insts[plan.iv_phi as usize] {
-            *incoming = vec![(vec_exit_tramp, vec_end)];
-        }
-        for (ri, red) in plan.reductions.iter().enumerate() {
-            if let Inst::Phi { incoming, .. } = &mut func.insts[red.phi as usize] {
-                *incoming = vec![(vec_exit_tramp, red_exit_scalars[ri])];
+        for (phi, value) in results {
+            if let Inst::Phi { incoming, .. } = &mut func.insts[phi as usize] {
+                *incoming = vec![(vec_exit_tramp, value)];
             }
         }
         for &bb in &plan.body_blocks {

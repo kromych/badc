@@ -213,12 +213,6 @@ fortran = []
 # purely internal keys (macro names) and avoids the small extra cost
 # of the `aHashMap` initialization.
 hashbrown = { version = "0.17", default-features = false, features = ["default-hasher"] }
-# `libm` supplies the software `fma` / `fmaf` the SSA VM uses to
-# evaluate `Inst::Fma` with a single rounding, matching the native
-# fused multiply-add instruction on every target. `f64::mul_add` would
-# round identically but is `std`-only; routing through `libm` keeps the
-# `--no-default-features` (no_std) build working unchanged.
-libm = { version = "0.2", default-features = false }
 
 # The shipped binary: fat LTO over one codegen unit, no symbol table, and a
 # panic that aborts, since nothing outside the tests catches one. `release`

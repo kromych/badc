@@ -1131,7 +1131,7 @@ pub(super) fn eval_const_binary(op: &BinaryOp, a: &ConstVal, b: &ConstVal) -> Op
                             if let ConstVal::Int(e, _) = b {
                                 real_int_pow(x, *e)
                             } else {
-                                libm::pow(x, y)
+                                crate::math::pow(x, y)
                             }
                         }
                         _ => unreachable!(),
@@ -1155,13 +1155,13 @@ pub(super) fn eval_const_binary(op: &BinaryOp, a: &ConstVal, b: &ConstVal) -> Op
                             if let ConstVal::Int(e, _) = b {
                                 complex_int_pow(ar, ai, *e)
                             } else {
-                                let r = libm::hypot(ar, ai);
-                                let th = libm::atan2(ai, ar);
-                                let lr = libm::log(r);
+                                let r = crate::math::hypot(ar, ai);
+                                let th = crate::math::atan2(ai, ar);
+                                let lr = crate::math::log(r);
                                 let pr = br * lr - bi * th;
                                 let pi = br * th + bi * lr;
-                                let mag = libm::exp(pr);
-                                (mag * libm::cos(pi), mag * libm::sin(pi))
+                                let mag = crate::math::exp(pr);
+                                (mag * crate::math::cos(pi), mag * crate::math::sin(pi))
                             }
                         }
                         _ => unreachable!(),

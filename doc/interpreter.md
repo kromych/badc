@@ -83,12 +83,12 @@ The interpreter has its own C library. It provides `malloc`, `calloc`,
 badc compiles to instructions, such as `sqrt`, `fabs`, `floor`, and `labs`,
 also work.
 
-`<math.h>`'s functions (C17 7.12) are computed with the `libm` crate, so a
-program's values are the same on every host; an `l` function is computed
-where `long double` is `double`. `sqrt` and `fma` round in the current
-direction, as `rint`, `nearbyint`, `lrint` and `llrint` do, and a domain
-error raises invalid, a pole divide-by-zero, and an overflow overflow, as
-`MATH_ERREXCEPT` asks.
+`<math.h>`'s functions (C17 7.12) are computed by badc's port of the
+`libm` crate 0.2.16 (`src/math`), so a program's values are the same on
+every host; an `l` function is computed where `long double` is `double`.
+`sqrt` and `fma` round in the current direction, as `rint`, `nearbyint`,
+`lrint` and `llrint` do, and a domain error raises invalid, a pole
+divide-by-zero, and an overflow overflow, as `MATH_ERREXCEPT` asks.
 
 The `<string.h>` functions are there: `strlen`, `strnlen`, `strcmp`,
 `strncmp`, `strcoll`, `strxfrm`, `strcpy`, `strncpy`, `stpcpy`, `stpncpy`,

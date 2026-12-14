@@ -416,7 +416,10 @@ impl<'a> ConstCall<'a> {
                         let ConstVal::Real(r, _) = elem else {
                             return None;
                         };
-                        Some(ConstVal::Int(trunc_int_kind(libm::round(*r) as i64, k), k))
+                        Some(ConstVal::Int(
+                            trunc_int_kind(crate::math::round(*r) as i64, k),
+                            k,
+                        ))
                     },
                 )
             }
@@ -434,7 +437,10 @@ impl<'a> ConstCall<'a> {
                         let ConstVal::Real(r, _) = elem else {
                             return None;
                         };
-                        Some(ConstVal::Int(trunc_int_kind(libm::floor(*r) as i64, k), k))
+                        Some(ConstVal::Int(
+                            trunc_int_kind(crate::math::floor(*r) as i64, k),
+                            k,
+                        ))
                     },
                 )
             }
@@ -452,7 +458,10 @@ impl<'a> ConstCall<'a> {
                         let ConstVal::Real(r, _) = elem else {
                             return None;
                         };
-                        Some(ConstVal::Int(trunc_int_kind(libm::ceil(*r) as i64, k), k))
+                        Some(ConstVal::Int(
+                            trunc_int_kind(crate::math::ceil(*r) as i64, k),
+                            k,
+                        ))
                     },
                 )
             }
@@ -684,20 +693,24 @@ impl<'a> ConstCall<'a> {
                         ("iabs", ConstVal::Int(n, _)) => {
                             Some(ConstVal::Int(trunc_int_kind(n.wrapping_abs(), 4), 4))
                         }
-                        ("dabs", ConstVal::Real(x, _)) => Some(ConstVal::Real(libm::fabs(*x), 8)),
+                        ("dabs", ConstVal::Real(x, _)) => {
+                            Some(ConstVal::Real(crate::math::fabs(*x), 8))
+                        }
                         ("cabs", ConstVal::Complex(r, i, _)) => {
-                            let h = round_real_kind(libm::hypot(*r, *i), 4);
+                            let h = round_real_kind(crate::math::hypot(*r, *i), 4);
                             Some(ConstVal::Real(h, 4))
                         }
                         ("zabs" | "cdabs", ConstVal::Complex(r, i, _)) => {
-                            Some(ConstVal::Real(libm::hypot(*r, *i), 8))
+                            Some(ConstVal::Real(crate::math::hypot(*r, *i), 8))
                         }
                         ("abs", ConstVal::Int(n, k)) => {
                             Some(ConstVal::Int(trunc_int_kind(n.wrapping_abs(), *k), *k))
                         }
-                        ("abs", ConstVal::Real(x, k)) => Some(ConstVal::Real(libm::fabs(*x), *k)),
+                        ("abs", ConstVal::Real(x, k)) => {
+                            Some(ConstVal::Real(crate::math::fabs(*x), *k))
+                        }
                         ("abs", ConstVal::Complex(r, i, k)) => {
-                            let h = round_real_kind(libm::hypot(*r, *i), *k);
+                            let h = round_real_kind(crate::math::hypot(*r, *i), *k);
                             Some(ConstVal::Real(h, *k))
                         }
                         _ => None,
@@ -709,16 +722,16 @@ impl<'a> ConstCall<'a> {
             | "acos" | "dacos" | "atan" | "datan" => {
                 validate_const_args(args, &["x"])?;
                 let f: fn(f64) -> f64 = match name {
-                    "sqrt" | "dsqrt" => libm::sqrt,
-                    "exp" | "dexp" => libm::exp,
-                    "log" | "alog" | "dlog" => libm::log,
-                    "log10" | "alog10" | "dlog10" => libm::log10,
-                    "sin" | "dsin" => libm::sin,
-                    "cos" | "dcos" => libm::cos,
-                    "tan" | "dtan" => libm::tan,
-                    "asin" | "dasin" => libm::asin,
-                    "acos" | "dacos" => libm::acos,
-                    _ => libm::atan,
+                    "sqrt" | "dsqrt" => crate::math::sqrt,
+                    "exp" | "dexp" => crate::math::exp,
+                    "log" | "alog" | "dlog" => crate::math::log,
+                    "log10" | "alog10" | "dlog10" => crate::math::log10,
+                    "sin" | "dsin" => crate::math::sin,
+                    "cos" | "dcos" => crate::math::cos,
+                    "tan" | "dtan" => crate::math::tan,
+                    "asin" | "dasin" => crate::math::asin,
+                    "acos" | "dacos" => crate::math::acos,
+                    _ => crate::math::atan,
                 };
                 let spec_k: Option<u8> = match name {
                     "dsqrt" | "dexp" | "dlog" | "dlog10" | "dsin" | "dcos" | "dtan" | "dasin"
@@ -762,7 +775,10 @@ impl<'a> ConstCall<'a> {
                 };
                 let yf = round_real_kind(y.as_f64()?, k);
                 let xf = round_real_kind(x.as_f64()?, k);
-                Some(ConstVal::Real(round_real_kind(libm::atan2(yf, xf), k), k))
+                Some(ConstVal::Real(
+                    round_real_kind(crate::math::atan2(yf, xf), k),
+                    k,
+                ))
             }
             "max" | "max0" | "amax1" | "dmax1" | "amax0" | "max1" | "min" | "min0" | "amin1"
             | "dmin1" | "amin0" | "min1" => self.eval_max_min(),
@@ -786,7 +802,10 @@ impl<'a> ConstCall<'a> {
                         };
                         let x = round_real_kind(rx, k);
                         let y = round_real_kind(ry, k);
-                        Some(ConstVal::Real(round_real_kind(libm::fmod(x, y), k), k))
+                        Some(ConstVal::Real(
+                            round_real_kind(crate::math::fmod(x, y), k),
+                            k,
+                        ))
                     }
                     _ => None,
                 }
@@ -812,7 +831,7 @@ impl<'a> ConstCall<'a> {
                         let x = round_real_kind(rx, k);
                         let y = round_real_kind(ry, k);
                         Some(ConstVal::Real(
-                            round_real_kind(x - libm::floor(x / y) * y, k),
+                            round_real_kind(x - crate::math::floor(x / y) * y, k),
                             k,
                         ))
                     }
@@ -834,7 +853,10 @@ impl<'a> ConstCall<'a> {
                         let k = if name == "dsign" { 8 } else { ka.max(kb) };
                         let x = round_real_kind(rx, k);
                         let y = round_real_kind(ry, k);
-                        Some(ConstVal::Real(round_real_kind(libm::copysign(x, y), k), k))
+                        Some(ConstVal::Real(
+                            round_real_kind(crate::math::copysign(x, y), k),
+                            k,
+                        ))
                     }
                     _ => None,
                 }

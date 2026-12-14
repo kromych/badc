@@ -5549,9 +5549,9 @@ fn run_intrinsic(
         | Intrinsic::Truncf => {
             let x = f64::from_bits(frame.regs[args[0] as usize] as u64);
             let r = match intr {
-                Intrinsic::Floor | Intrinsic::Floorf => libm::floor(x),
-                Intrinsic::Ceil | Intrinsic::Ceilf => libm::ceil(x),
-                _ => libm::trunc(x),
+                Intrinsic::Floor | Intrinsic::Floorf => crate::math::floor(x),
+                Intrinsic::Ceil | Intrinsic::Ceilf => crate::math::ceil(x),
+                _ => crate::math::trunc(x),
             };
             frame.regs[v as usize] =
                 round_if_f32(r.to_bits() as i64, frame.func.f32_values.get(v as usize));

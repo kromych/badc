@@ -3930,7 +3930,7 @@ impl Sema {
                             Some(RealWidth::F32) => self.types.ty_real,
                             _ => self.types.ty_longreal,
                         };
-                        (ConstVal::Real(libm::sqrt(re * re + im * im)), rty)
+                        (ConstVal::Real(crate::math::sqrt(re * re + im * im)), rty)
                     }
                     _ => {
                         self.error(ErrorKind::Type, span, "ABS expects numeric operand");

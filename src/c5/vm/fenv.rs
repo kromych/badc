@@ -248,7 +248,7 @@ fn normalized(s: u64, e: i32) -> (u64, i32) {
 
 /// `floor(sqrt(n))` and whether the root is inexact.
 fn isqrt(n: u128) -> (u128, bool) {
-    let mut r = (libm::sqrt(n as f64) as u128).max(1);
+    let mut r = (crate::math::sqrt(n as f64) as u128).max(1);
     r = (r + n / r) / 2;
     while r * r > n {
         r -= 1;
@@ -517,7 +517,7 @@ impl FpEnv {
     }
 
     pub(super) fn sqrt(&mut self, a: u64, f: Format) -> u64 {
-        let r = libm::sqrt(f64::from_bits(a));
+        let r = crate::math::sqrt(f64::from_bits(a));
         let exact = || {
             let (sr, er) = finite(r.to_bits());
             equal_scaled(sr * sr, 2 * er, finite(a))
@@ -1107,9 +1107,12 @@ mod tests {
                 same(e.div(bits(a), bits(b), BINARY64), a / b),
                 "{a:e} / {b:e}"
             );
-            let r = libm::fma(a, b, c);
+            let r = crate::math::fma(a, b, c);
             assert!(same(e.fma(bits(a), bits(b), bits(c), BINARY64), r), "fma");
-            assert!(same(e.sqrt(bits(a.abs()), BINARY64), libm::sqrt(a.abs())));
+            assert!(same(
+                e.sqrt(bits(a.abs()), BINARY64),
+                crate::math::sqrt(a.abs())
+            ));
             let (fa, fb) = (a as f32, b as f32);
             let wide = |x: f32| bits(f64::from(x));
             let same32 = |got: u64, want: f32| same(got, f64::from(want));
@@ -1148,7 +1151,7 @@ mod tests {
                 if nf & INEXACT == 0 {
                     assert!(down == up && up == near);
                 } else if down.is_finite() && up.is_finite() {
-                    assert_eq!(libm::nextafter(down, f64::INFINITY), up);
+                    assert_eq!(crate::math::nextafter(down, f64::INFINITY), up);
                 }
                 assert_eq!(zero, if near.is_sign_negative() { up } else { down });
             }

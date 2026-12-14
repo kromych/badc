@@ -621,9 +621,9 @@ impl Compiler {
                 ConstVal::Float { val, .. } => {
                     let val = val.to_f64();
                     let out = if ty == Ty::Float as i64 {
-                        f64::from(libm::powf(10.0, val as f32))
+                        f64::from(crate::math::powf(10.0, val as f32))
                     } else {
-                        libm::pow(10.0, val)
+                        crate::math::pow(10.0, val)
                     };
                     ConstVal::from_f64(out, ty, self.ld_format())
                 }

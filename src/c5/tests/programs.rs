@@ -9880,10 +9880,10 @@ fn math_functions_run_under_the_interpreter_for_every_target() {
             return ldexp(-m, 10) == 1024.0 ? 0 : 10;
         }}
     "#,
-        sin = libm::sin(0.5).to_bits(),
-        pow = libm::pow(0.5, 3.5).to_bits(),
-        atan2 = libm::atan2(0.5, -1.0).to_bits(),
-        expf = libm::expf(0.5).to_bits(),
+        sin = crate::math::sin(0.5).to_bits(),
+        pow = crate::math::pow(0.5, 3.5).to_bits(),
+        atan2 = crate::math::atan2(0.5, -1.0).to_bits(),
+        expf = crate::math::expf(0.5).to_bits(),
     );
     for target in crate::Target::ALL {
         let options = crate::CompileOptions::default();

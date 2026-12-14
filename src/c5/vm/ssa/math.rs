@@ -1,10 +1,11 @@
 //! C17 7.12 `<math.h>` under the interpreter. The values are the `libm`
-//! crate's, so a program computes the same results on every host. Every
-//! target's `math_errhandling` is `MATH_ERREXCEPT` (7.12.1): a NaN from
-//! arguments that are not NaN raises invalid, and an infinite result from
-//! finite arguments raises divide-by-zero at a pole and overflow otherwise.
-//! `sqrt` and `fma` round in the current direction, as `rint`, `nearbyint`,
-//! `lrint` and `llrint` do in `fenv_call`.
+//! crate's, computed by its port in `crate::math`, so a program computes
+//! the same results on every host. Every target's `math_errhandling` is
+//! `MATH_ERREXCEPT` (7.12.1): a NaN from arguments that are not NaN raises
+//! invalid, and an infinite result from finite arguments raises
+//! divide-by-zero at a pole and overflow otherwise. `sqrt` and `fma` round
+//! in the current direction, as `rint`, `nearbyint`, `lrint` and `llrint`
+//! do in `fenv_call`.
 
 use alloc::format;
 
@@ -173,102 +174,102 @@ pub(super) const NAMES: &[&str] = &[
 
 fn unary64(name: &str) -> Option<fn(f64) -> f64> {
     Some(match name {
-        "acos" => libm::acos,
-        "asin" => libm::asin,
-        "atan" => libm::atan,
-        "cos" => libm::cos,
-        "sin" => libm::sin,
-        "tan" => libm::tan,
-        "acosh" => libm::acosh,
-        "asinh" => libm::asinh,
-        "atanh" => libm::atanh,
-        "cosh" => libm::cosh,
-        "sinh" => libm::sinh,
-        "tanh" => libm::tanh,
-        "exp" => libm::exp,
-        "exp2" => libm::exp2,
-        "expm1" => libm::expm1,
-        "log" => libm::log,
-        "log10" => libm::log10,
-        "log1p" => libm::log1p,
-        "log2" => libm::log2,
-        "cbrt" => libm::cbrt,
-        "fabs" => libm::fabs,
-        "erf" => libm::erf,
-        "erfc" => libm::erfc,
-        "lgamma" => libm::lgamma,
-        "tgamma" => libm::tgamma,
-        "ceil" => libm::ceil,
-        "floor" => libm::floor,
-        "round" => libm::round,
-        "trunc" => libm::trunc,
+        "acos" => crate::math::acos,
+        "asin" => crate::math::asin,
+        "atan" => crate::math::atan,
+        "cos" => crate::math::cos,
+        "sin" => crate::math::sin,
+        "tan" => crate::math::tan,
+        "acosh" => crate::math::acosh,
+        "asinh" => crate::math::asinh,
+        "atanh" => crate::math::atanh,
+        "cosh" => crate::math::cosh,
+        "sinh" => crate::math::sinh,
+        "tanh" => crate::math::tanh,
+        "exp" => crate::math::exp,
+        "exp2" => crate::math::exp2,
+        "expm1" => crate::math::expm1,
+        "log" => crate::math::log,
+        "log10" => crate::math::log10,
+        "log1p" => crate::math::log1p,
+        "log2" => crate::math::log2,
+        "cbrt" => crate::math::cbrt,
+        "fabs" => crate::math::fabs,
+        "erf" => crate::math::erf,
+        "erfc" => crate::math::erfc,
+        "lgamma" => crate::math::lgamma,
+        "tgamma" => crate::math::tgamma,
+        "ceil" => crate::math::ceil,
+        "floor" => crate::math::floor,
+        "round" => crate::math::round,
+        "trunc" => crate::math::trunc,
         _ => return None,
     })
 }
 
 fn unary32(name: &str) -> Option<fn(f32) -> f32> {
     Some(match name {
-        "acos" => libm::acosf,
-        "asin" => libm::asinf,
-        "atan" => libm::atanf,
-        "cos" => libm::cosf,
-        "sin" => libm::sinf,
-        "tan" => libm::tanf,
-        "acosh" => libm::acoshf,
-        "asinh" => libm::asinhf,
-        "atanh" => libm::atanhf,
-        "cosh" => libm::coshf,
-        "sinh" => libm::sinhf,
-        "tanh" => libm::tanhf,
-        "exp" => libm::expf,
-        "exp2" => libm::exp2f,
-        "expm1" => libm::expm1f,
-        "log" => libm::logf,
-        "log10" => libm::log10f,
-        "log1p" => libm::log1pf,
-        "log2" => libm::log2f,
-        "cbrt" => libm::cbrtf,
-        "fabs" => libm::fabsf,
-        "erf" => libm::erff,
-        "erfc" => libm::erfcf,
-        "lgamma" => libm::lgammaf,
-        "tgamma" => libm::tgammaf,
-        "ceil" => libm::ceilf,
-        "floor" => libm::floorf,
-        "round" => libm::roundf,
-        "trunc" => libm::truncf,
+        "acos" => crate::math::acosf,
+        "asin" => crate::math::asinf,
+        "atan" => crate::math::atanf,
+        "cos" => crate::math::cosf,
+        "sin" => crate::math::sinf,
+        "tan" => crate::math::tanf,
+        "acosh" => crate::math::acoshf,
+        "asinh" => crate::math::asinhf,
+        "atanh" => crate::math::atanhf,
+        "cosh" => crate::math::coshf,
+        "sinh" => crate::math::sinhf,
+        "tanh" => crate::math::tanhf,
+        "exp" => crate::math::expf,
+        "exp2" => crate::math::exp2f,
+        "expm1" => crate::math::expm1f,
+        "log" => crate::math::logf,
+        "log10" => crate::math::log10f,
+        "log1p" => crate::math::log1pf,
+        "log2" => crate::math::log2f,
+        "cbrt" => crate::math::cbrtf,
+        "fabs" => crate::math::fabsf,
+        "erf" => crate::math::erff,
+        "erfc" => crate::math::erfcf,
+        "lgamma" => crate::math::lgammaf,
+        "tgamma" => crate::math::tgammaf,
+        "ceil" => crate::math::ceilf,
+        "floor" => crate::math::floorf,
+        "round" => crate::math::roundf,
+        "trunc" => crate::math::truncf,
         _ => return None,
     })
 }
 
 fn binary64(name: &str) -> Option<fn(f64, f64) -> f64> {
     Some(match name {
-        "atan2" => libm::atan2,
-        "pow" => libm::pow,
-        "fmod" => libm::fmod,
-        "remainder" => libm::remainder,
-        "hypot" => libm::hypot,
-        "fdim" => libm::fdim,
-        "fmax" => libm::fmax,
-        "fmin" => libm::fmin,
-        "copysign" => libm::copysign,
-        "nextafter" => libm::nextafter,
+        "atan2" => crate::math::atan2,
+        "pow" => crate::math::pow,
+        "fmod" => crate::math::fmod,
+        "remainder" => crate::math::remainder,
+        "hypot" => crate::math::hypot,
+        "fdim" => crate::math::fdim,
+        "fmax" => crate::math::fmax,
+        "fmin" => crate::math::fmin,
+        "copysign" => crate::math::copysign,
+        "nextafter" => crate::math::nextafter,
         _ => return None,
     })
 }
 
 fn binary32(name: &str) -> Option<fn(f32, f32) -> f32> {
     Some(match name {
-        "atan2" => libm::atan2f,
-        "pow" => libm::powf,
-        "fmod" => libm::fmodf,
-        "remainder" => libm::remainderf,
-        "hypot" => libm::hypotf,
-        "fdim" => libm::fdimf,
-        "fmax" => libm::fmaxf,
-        "fmin" => libm::fminf,
-        "copysign" => libm::copysignf,
-        "nextafter" => libm::nextafterf,
+        "atan2" => crate::math::atan2f,
+        "pow" => crate::math::powf,
+        "fmod" => crate::math::fmodf,
+        "remainder" => crate::math::remainderf,
+        "hypot" => crate::math::hypotf,
+        "fdim" => crate::math::fdimf,
+        "fmax" => crate::math::fmaxf,
+        "fmin" => crate::math::fminf,
+        "copysign" => crate::math::copysignf,
+        "nextafter" => crate::math::nextafterf,
         _ => return None,
     })
 }
@@ -279,7 +280,7 @@ fn pole(base: &str, x: f64) -> bool {
     match base {
         "log" | "log10" | "log1p" | "log2" | "atanh" => true,
         "pow" | "tgamma" => x == 0.0,
-        "lgamma" => x <= 0.0 && libm::trunc(x) == x,
+        "lgamma" => x <= 0.0 && crate::math::trunc(x) == x,
         _ => false,
     }
 }
@@ -379,8 +380,8 @@ fn compute(
             let (x, n) = (get(0)?, arg(1)?);
             let n = n.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
             let r = match single {
-                true => f64::from(libm::scalbnf(x as f32, n)),
-                false => libm::scalbn(x, n),
+                true => f64::from(crate::math::scalbnf(x as f32, n)),
+                false => crate::math::scalbn(x, n),
             };
             report(mem, base, &[x], r);
             put(r)
@@ -389,10 +390,10 @@ fn compute(
             let x = get(0)?;
             let (m, e) = match single {
                 true => {
-                    let (m, e) = libm::frexpf(x as f32);
+                    let (m, e) = crate::math::frexpf(x as f32);
                     (f64::from(m), e)
                 }
-                false => libm::frexp(x),
+                false => crate::math::frexp(x),
             };
             mem.write_checked(super::host_index(arg(1)?), &e.to_le_bytes())?;
             put(m)
@@ -401,12 +402,12 @@ fn compute(
             let (x, at) = (get(0)?, super::host_index(arg(1)?));
             let frac = match single {
                 true => {
-                    let (f, i) = libm::modff(x as f32);
+                    let (f, i) = crate::math::modff(x as f32);
                     mem.write_checked(at, &i.to_le_bytes())?;
                     f64::from(f)
                 }
                 false => {
-                    let (f, i) = libm::modf(x);
+                    let (f, i) = crate::math::modf(x);
                     mem.write_checked(at, &i.to_le_bytes())?;
                     f
                 }
@@ -417,10 +418,10 @@ fn compute(
             let (x, y) = (get(0)?, get(1)?);
             let (r, q) = match single {
                 true => {
-                    let (r, q) = libm::remquof(x as f32, y as f32);
+                    let (r, q) = crate::math::remquof(x as f32, y as f32);
                     (f64::from(r), q)
                 }
-                false => libm::remquo(x, y),
+                false => crate::math::remquo(x, y),
             };
             mem.write_checked(super::host_index(arg(2)?), &q.to_le_bytes())?;
             report(mem, base, &[x, y], r);
@@ -432,14 +433,14 @@ fn compute(
                 mem.fp.flags |= INVALID;
             }
             i64::from(match single {
-                true => libm::ilogbf(x as f32),
-                false => libm::ilogb(x),
+                true => crate::math::ilogbf(x as f32),
+                false => crate::math::ilogb(x),
             })
         }
         "lround" | "llround" => {
             let bits = if base == "lround" { long_bits } else { 64 };
-            let r = libm::round(get(0)?);
-            let limit = libm::ldexp(1.0, bits as i32 - 1);
+            let r = crate::math::round(get(0)?);
+            let limit = crate::math::ldexp(1.0, bits as i32 - 1);
             if r.is_nan() || r >= limit || r < -limit {
                 mem.fp.flags |= INVALID;
                 i64::MIN >> (64 - bits)

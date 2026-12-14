@@ -871,14 +871,16 @@ mod tests {
             assert!(same(x.sub(y, fm), a - b), "{a:e} - {b:e}");
             assert!(same(x.mul(y, fm), a * b), "{a:e} * {b:e}");
             assert!(same(x.div(y, fm), a / b), "{a:e} / {b:e}");
-            assert!(same(x % y, libm::fmod(a, b)), "{a:e} % {b:e}");
+            assert!(same(x % y, crate::math::fmod(a, b)), "{a:e} % {b:e}");
             assert!(
-                same(x.mul_add(y, z, fm), libm::fma(a, b, c)),
+                same(x.mul_add(y, z, fm), crate::math::fma(a, b, c)),
                 "fma {a:e} {b:e} {c:e}"
             );
-            assert!(same(x.sqrt(fm), libm::sqrt(a)), "sqrt {a:e}");
-            assert!(same(x.floor(), libm::floor(a)) && same(x.ceil(), libm::ceil(a)));
-            assert!(same(x.trunc(), libm::trunc(a)) && same(x.round(), libm::round(a)));
+            assert!(same(x.sqrt(fm), crate::math::sqrt(a)), "sqrt {a:e}");
+            assert!(same(x.floor(), crate::math::floor(a)) && same(x.ceil(), crate::math::ceil(a)));
+            assert!(
+                same(x.trunc(), crate::math::trunc(a)) && same(x.round(), crate::math::round(a))
+            );
             assert_eq!(x.compare(y), a.partial_cmp(&b));
             assert!(same32(x.to_format(Format::F32), a as f32), "{a:e} as f32");
             let (a, b, c) = (a as f32, b as f32, c as f32);
@@ -886,8 +888,8 @@ mod tests {
             let fs = Format::F32;
             assert!(same32(x.add(y, fs), a + b) && same32(x.sub(y, fs), a - b));
             assert!(same32(x.mul(y, fs), a * b) && same32(x.div(y, fs), a / b));
-            assert!(same32(x.mul_add(y, z, fs), libm::fmaf(a, b, c)));
-            assert!(same32(x.sqrt(fs), libm::sqrtf(a)));
+            assert!(same32(x.mul_add(y, z, fs), crate::math::fmaf(a, b, c)));
+            assert!(same32(x.sqrt(fs), crate::math::sqrtf(a)));
         }
     }
 
@@ -967,11 +969,11 @@ mod tests {
             (h(65519.0), h(65520.0), h(-65520.0)),
             (0x7bff, 0x7c00, 0xfc00)
         );
-        let sub = |k: f64| h(k * libm::ldexp(1.0, -25));
+        let sub = |k: f64| h(k * crate::math::ldexp(1.0, -25));
         assert_eq!((sub(1.0), sub(3.0), sub(1.0 + 1e-6)), (0, 2, 1));
         assert_eq!(
             F128::from_image(1, Format::F16).to_f64(),
-            libm::ldexp(1.0, -24)
+            crate::math::ldexp(1.0, -24)
         );
         // binary128: the largest value, the overflow at half its last place,
         // and the least subnormal.

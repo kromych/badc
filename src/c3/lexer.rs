@@ -1176,7 +1176,7 @@ fn parse_hex_float(mant: &str, exp2: i32) -> f64 {
             }
         }
     }
-    libm::ldexp(val, exp2)
+    crate::math::ldexp(val, exp2)
 }
 
 fn push_utf8(out: &mut Vec<u8>, cp: u32) {

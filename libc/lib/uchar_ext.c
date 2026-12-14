@@ -6,7 +6,7 @@
 // and the high surrogate `c16rtomb` waits to pair. Elsewhere the file is
 // empty; the link offers it like an archive member.
 
-#if defined(__APPLE__) || defined(_WIN32)
+#if defined(__APPLE__) || defined(_WIN32) || defined(__wasi__)
 
 #include <errno.h>
 #include <limits.h>

@@ -7,7 +7,7 @@
 // and strtold. Elsewhere the file is empty; the link offers it like an
 // archive member.
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__wasi__)
 
 #include <ctype.h>
 #include <limits.h>

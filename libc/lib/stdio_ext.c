@@ -6,7 +6,7 @@
 // driver offers it like an archive member, so an image that calls none
 // of these carries none of it.
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__wasi__)
 
 #include <errno.h>
 #include <stdio.h>

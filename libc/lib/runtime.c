@@ -37,6 +37,62 @@
 char **environ;
 #endif
 
+#ifdef __wasi__
+// WASI Preview 1 command startup (`_start`). Runs constructors, populates
+// `argc`/`argv` and `environ` via WASI imports, calls `__BADC_ENTRY__`
+// (default `main`), and routes the return value through `exit()` so atexit
+// handlers and stdio flushes run before `proc_exit`.
+extern int __wasi_args_sizes_get(unsigned long *argc, unsigned long *argv_buf_size)
+    __attribute__((import_module("wasi_snapshot_preview1"), import_name("args_sizes_get")));
+extern int __wasi_args_get(char **argv, char *argv_buf)
+    __attribute__((import_module("wasi_snapshot_preview1"), import_name("args_get")));
+extern int __wasi_environ_sizes_get(unsigned long *envc, unsigned long *env_buf_size)
+    __attribute__((import_module("wasi_snapshot_preview1"), import_name("environ_sizes_get")));
+extern int __wasi_environ_get(char **envp, char *env_buf)
+    __attribute__((import_module("wasi_snapshot_preview1"), import_name("environ_get")));
+
+extern void __wasm_call_ctors(void);
+extern void *malloc(unsigned long size);
+extern void exit(int status);
+extern int __BADC_ENTRY__(int argc, char **argv, char **envp);
+
+static char *__wasi_empty_vec[1] = {0};
+
+__attribute__((export_name("_start")))
+void _start(void) {
+    unsigned long argc = 0;
+    unsigned long argv_buf_size = 0;
+    unsigned long envc = 0;
+    unsigned long env_buf_size = 0;
+    char **argv = __wasi_empty_vec;
+    char **envp = __wasi_empty_vec;
+
+    if (__wasi_environ_sizes_get(&envc, &env_buf_size) == 0 && envc > 0) {
+        char **ev = (char **)malloc((envc + 1) * sizeof(char *));
+        char *ebuf = (char *)malloc(env_buf_size ? env_buf_size : 1);
+        if (ev && ebuf && __wasi_environ_get(ev, ebuf) == 0) {
+            ev[envc] = 0;
+            envp = ev;
+        }
+    }
+    environ = envp;
+
+    if (__wasi_args_sizes_get(&argc, &argv_buf_size) == 0 && argc > 0) {
+        char **av = (char **)malloc((argc + 1) * sizeof(char *));
+        char *abuf = (char *)malloc(argv_buf_size ? argv_buf_size : 1);
+        if (av && abuf && __wasi_args_get(av, abuf) == 0) {
+            av[argc] = 0;
+            argv = av;
+        } else {
+            argc = 0;
+        }
+    }
+
+    __wasm_call_ctors();
+    exit(__BADC_ENTRY__((int)argc, argv, envp));
+}
+#else
+
 // `__c5_exit` runs libc's `exit` so the atexit chain (including the
 // stdio flush) executes before the kernel reaps the process. The
 // per-OS dylib name mirrors `<stdlib.h>`'s convention.
@@ -415,5 +471,6 @@ void __c5_entry(void *sp, long image_off) {
 
 #endif
 #endif
+#endif /* !__wasi__ */
 
 #endif

@@ -42,7 +42,6 @@ impl OnDemandSources {
     /// The sources for `target`, compiled under `options`.
     pub fn new(target: Target, mut options: CompileOptions) -> Self {
         let sources: Vec<(String, &'static str)> = if target.is_wasm() {
-            options.freestanding = true;
             const WASM_RT: &[&str] = &[
                 "compiler_rt.c",
                 "divti3.c",
@@ -50,11 +49,42 @@ impl OnDemandSources {
                 "float16.c",
                 "float128.c",
             ];
-            crate::c5::runtime::embedded_compiler_rt()
+            const WASI_LIBC: &[&str] = &[
+                "wasi_libc.c",
+                "wasi_stdio.c",
+                "wasi_math.c",
+                "wasi_time.c",
+                "ctype_ext.c",
+                "getopt_ext.c",
+                "pattern.c",
+                "scanf_ext.c",
+                "search_ext.c",
+                "stdio_ext.c",
+                "string_ext.c",
+                "uchar_ext.c",
+            ];
+            let include_wasi = target.is_wasi() && !options.freestanding;
+            if !include_wasi {
+                options.freestanding = true;
+            }
+            let rt_iter = crate::c5::runtime::embedded_compiler_rt()
                 .iter()
                 .filter(|(name, _)| WASM_RT.contains(name))
-                .map(|(name, body)| (embedded_source_label("compiler-rt", name, target), *body))
-                .collect()
+                .map(|(name, body)| (embedded_source_label("compiler-rt", name, target), *body));
+            if include_wasi {
+                rt_iter
+                    .chain(
+                        crate::c5::runtime::embedded_libc()
+                            .iter()
+                            .filter(|(name, _)| WASI_LIBC.contains(name))
+                            .map(|(name, body)| {
+                                (embedded_source_label("libc", name, target), *body)
+                            }),
+                    )
+                    .collect()
+            } else {
+                rt_iter.collect()
+            }
         } else {
             (crate::c5::runtime::embedded_compiler_rt().iter())
                 .map(|e| ("compiler-rt", e))

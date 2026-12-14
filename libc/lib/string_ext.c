@@ -78,8 +78,7 @@ size_t strlcat(char *restrict dst, const char *restrict src, size_t size) {
 
 #endif
 
-#ifdef _WIN32
-#include <windows.h>
+#if defined(_WIN32) || defined(__wasi__)
 
 // BSD: split `*stringp` at the first byte of `delim`, which is
 // overwritten with NUL; `*stringp` moves past it, or to null at the end.
@@ -136,6 +135,9 @@ void *memmem(const void *haystack, size_t haystacklen,
     return 0;
 }
 
+#ifdef _WIN32
+#include <windows.h>
+
 // C99 7.24.4.5.7: the position lives in `*ptr`. msvcrt.dll's `wcstok`
 // export is the two-argument form. As in the UCRT, a null `ptr` takes a
 // per-thread position, which `_wcstok` (the two-argument form) shares; it
@@ -190,4 +192,5 @@ wchar_t *_wcstok(wchar_t *s, const wchar_t *delim) {
     return wcstok(s, delim, 0);
 }
 
+#endif /* _WIN32 */
 #endif

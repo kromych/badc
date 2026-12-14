@@ -5,7 +5,7 @@
 // root itself. Elsewhere the file is empty; the link offers it like an
 // archive member.
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__wasi__)
 
 #define _GNU_SOURCE 1
 #include <search.h>

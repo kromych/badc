@@ -257,7 +257,7 @@ pub(super) fn color_graph(
     // Callee-saved registers some node holds, by bank: the prologue saves
     // each once, so another node takes it at no further cost.
     let mut opened = [0u64; 2];
-    let mut loop_saved = RegionSaves::new(n);
+    let mut loop_saved = RegionSaves::default();
     let mut spill_count: u32 = 0;
     for &node in order {
         let Some(mut c) = constraints[node] else {
@@ -562,38 +562,32 @@ pub(super) fn color_graph(
 /// around a region replaces those inside it, and none is made inside
 /// another -- so they are kept by the start of their preorder spans: the
 /// one holding a region is the last to start at or before it.
+#[derive(Default)]
 struct RegionSaves {
     list: Vec<(u32, ValueId)>,
     dropped: Vec<bool>,
-    /// Per node: span start to span end and the save's index in `list`.
-    by_node: Vec<BTreeMap<u32, (u32, usize)>>,
+    /// Only saved nodes need entries. Order by node, then by span start.
+    spans: BTreeMap<(ValueId, u32), (u32, usize)>,
 }
 
 impl RegionSaves {
-    fn new(nodes: usize) -> Self {
-        RegionSaves {
-            list: Vec::new(),
-            dropped: Vec::new(),
-            by_node: vec![BTreeMap::new(); nodes],
-        }
-    }
-
     /// Whether `node` is saved around the region of preorder span
     /// `(at, _)` or one holding it.
     fn around(&self, node: ValueId, (at, _): (u32, u32)) -> bool {
-        (self.by_node[node as usize].range(..=at).next_back())
+        self.spans
+            .range((node, 0)..=(node, at))
+            .next_back()
             .is_some_and(|(_, &(end, _))| at < end)
     }
 
     /// Saves `node` around region `l`, of span `(a, b)`, in place of its
     /// saves inside it.
     fn save(&mut self, node: ValueId, l: u32, (a, b): (u32, u32)) {
-        let saves = &mut self.by_node[node as usize];
-        while let Some((&k, &(_, i))) = saves.range(a..b).next() {
-            saves.remove(&k);
+        while let Some((&k, &(_, i))) = self.spans.range((node, a)..(node, b)).next() {
+            self.spans.remove(&k);
             self.dropped[i] = true;
         }
-        saves.insert(a, (b, self.list.len()));
+        self.spans.insert((node, a), (b, self.list.len()));
         self.list.push((l, node));
         self.dropped.push(false);
     }
@@ -713,7 +707,7 @@ mod tests {
                 visit(r, &parent, &mut span, &mut clock);
             }
             let encloses = |o: usize, l: usize| (span[o].0..span[o].1).contains(&span[l].0);
-            let (mut saves, mut list) = (RegionSaves::new(4), Vec::<(u32, ValueId)>::new());
+            let (mut saves, mut list) = (RegionSaves::default(), Vec::<(u32, ValueId)>::new());
             for _ in 0..60 {
                 let (node, l) = (next(4), next(regions as u32));
                 let want = list

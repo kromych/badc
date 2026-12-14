@@ -4237,6 +4237,171 @@ select.ai-control:disabled {
   }
 }
 
+/* --- Playground Graphics Stage & Controls --- */
+.gfx-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-elev);
+  overflow: hidden;
+}
+
+.gfx-stage:fullscreen {
+  margin: 0;
+  border-radius: 0;
+  background: var(--bg);
+  padding: 0.5rem;
+}
+
+.gfx-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding: 0.375rem 0.625rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+
+.gfx-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.gfx-title {
+  font-size: 0.8125rem;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gfx-info {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.gfx-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+
+.gfx-viewport {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.5rem;
+  background: var(--bg-input);
+  overflow: auto;
+  flex: 1 1 auto;
+}
+
+.gfx-canvas {
+  display: block;
+  max-width: 100%;
+  max-height: 70vh;
+  height: auto;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg);
+  outline: none;
+}
+
+.gfx-stage:fullscreen .gfx-canvas {
+  max-height: calc(100vh - 7rem);
+}
+
+.gfx-canvas.is-native {
+  max-width: none;
+  max-height: none;
+}
+
+.gfx-canvas.is-pixelated {
+  image-rendering: pixelated;
+}
+
+.gfx-canvas:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.gfx-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.875rem;
+  padding: 0.5rem 0.625rem;
+  border-top: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+
+.gfx-ctrl {
+  display: flex;
+  align-items: center;
+}
+
+.gfx-ctrl-label,
+.gfx-ctrl-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.75rem;
+  color: var(--text);
+}
+
+.gfx-ctrl-name {
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.gfx-ctrl-range {
+  width: 7rem;
+  accent-color: var(--accent);
+}
+
+.gfx-ctrl-val {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--text);
+  min-width: 3rem;
+  text-align: right;
+}
+
+.gfx-ctrl-select {
+  font-family: var(--font-sans);
+  font-size: 0.75rem;
+  color: var(--text);
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.125rem 0.375rem;
+}
+
+.gfx-ctrl-check input {
+  accent-color: var(--accent);
+}
+
+.dbg-gfx-body {
+  display: flex;
+  justify-content: center;
+  padding: 0.5rem;
+  background: var(--bg-input);
+}
+
+.dbg-gfx-canvas {
+  max-height: 260px;
+}
+
 /* Forced colors replace the palette: what it carried is restated with
    system colors, outlines and border styles. */
 @media (forced-colors: active) {
@@ -4421,6 +4586,15 @@ select.ai-control:disabled {
   .ai-quick-chip:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: -2px;
+  }
+  .gfx-stage,
+  .gfx-canvas,
+  .gfx-ctrl-select {
+    border-color: CanvasText;
+  }
+  .gfx-canvas:focus {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 

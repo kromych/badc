@@ -8,6 +8,13 @@ import {
   snapshotVarValues,
   sortedBreakpointsList,
 } from "./debugger_ui.js";
+import {
+  ControlsStrip,
+  InputTracker,
+  PG_INIT_PIXELATED,
+  PG_INIT_RESIZABLE,
+  createRenderer,
+} from "./gfx.js";
 import { LANGUAGES, highlightCode } from "./highlight.js";
 import {
   MAX_FILENAME_LEN,
@@ -238,6 +245,17 @@ const els = {
   sharedInspectAsmBtn: document.getElementById("shared-inspect-asm-btn"),
   runNote: document.getElementById("run-note"),
   runError: document.getElementById("run-error"),
+  gfxStage: document.getElementById("gfx-stage"),
+  gfxTitle: document.getElementById("gfx-title"),
+  gfxInfo: document.getElementById("gfx-info"),
+  gfxPauseBtn: document.getElementById("gfx-pause-btn"),
+  gfxStepBtn: document.getElementById("gfx-step-btn"),
+  gfxScaleBtn: document.getElementById("gfx-scale-btn"),
+  gfxFullBtn: document.getElementById("gfx-full-btn"),
+  gfxSaveBtn: document.getElementById("gfx-save-btn"),
+  gfxViewport: document.getElementById("gfx-viewport"),
+  gfxCanvas: document.getElementById("gfx-canvas"),
+  gfxControls: document.getElementById("gfx-controls"),
   stdoutPre: document.getElementById("stdout-pre"),
   stderrSection: document.getElementById("stderr-section"),
   stderrPre: document.getElementById("stderr-pre"),
@@ -273,6 +291,9 @@ const els = {
   dbgStderrSection: document.getElementById("dbg-stderr-section"),
   dbgStderrPre: document.getElementById("dbg-stderr-pre"),
   dbgOutEmpty: document.getElementById("dbg-out-empty"),
+  dbgGfxCard: document.getElementById("dbg-gfx-card"),
+  dbgGfxInfo: document.getElementById("dbg-gfx-info"),
+  dbgGfxCanvas: document.getElementById("dbg-gfx-canvas"),
   asmView: document.getElementById("asm-view"),
   asmPre: document.getElementById("asm-pre"),
   ssaView: document.getElementById("ssa-view"),
@@ -356,6 +377,209 @@ let debugEventWaiters = [];
 let debugReplyWaiters = [];
 let aiPanel = null;
 let mcpBridge = null;
+
+// Playground graphics canvas, controls, and interactive frame loop state.
+const gfxState = {
+  renderer: null,
+  dbgRenderer: null,
+  input: els.gfxCanvas ? new InputTracker(els.gfxCanvas) : null,
+  controls: new ControlsStrip(els.gfxControls),
+  visible: false,
+  suspendedId: 0,
+  rafId: 0,
+  dbgRafId: 0,
+  paused: false,
+  stepPending: false,
+  nativeScale: false,
+  elapsedSec: 0,
+  lastTickMs: 0,
+  fpsFrames: 0,
+  fpsStartMs: 0,
+  fps: 0,
+  stopFallbackTimer: null,
+  pendingResize: null,
+  contextLost: false,
+};
+
+function cancelGfxLoop() {
+  if (gfxState.rafId) {
+    cancelAnimationFrame(gfxState.rafId);
+    gfxState.rafId = 0;
+  }
+  if (gfxState.stopFallbackTimer) {
+    clearTimeout(gfxState.stopFallbackTimer);
+    gfxState.stopFallbackTimer = null;
+  }
+  gfxState.suspendedId = 0;
+}
+
+function cancelDbgGfxLoop() {
+  if (gfxState.dbgRafId) {
+    cancelAnimationFrame(gfxState.dbgRafId);
+    gfxState.dbgRafId = 0;
+  }
+}
+
+function stopSuspendedGfxRun() {
+  if (gfxState.suspendedId !== 0 && gfxState.suspendedId === inflightId && worker) {
+    cancelGfxLoop();
+    worker.postMessage({ type: "run_stop" });
+    inflightId = 0;
+    pendingDownload = false;
+    setBusy(false);
+    return true;
+  }
+  return false;
+}
+
+function updateGfxToolbar() {
+  if (!els.gfxStage) return;
+  const active = gfxState.suspendedId !== 0 || (inflightId !== 0 && gfxState.visible);
+  els.gfxPauseBtn.classList.toggle("hidden", !active);
+  els.gfxPauseBtn.textContent = gfxState.paused ? "Resume" : "Pause";
+  els.gfxStepBtn.classList.toggle("hidden", !active || !gfxState.paused);
+  els.gfxScaleBtn.textContent = gfxState.nativeScale ? "1:1" : "Fit";
+  els.gfxCanvas.classList.toggle("is-native", gfxState.nativeScale);
+}
+
+function updateGfxInfoText() {
+  if (!els.gfxInfo || !gfxState.renderer) return;
+  const w = gfxState.renderer.width;
+  const h = gfxState.renderer.height;
+  const backend = gfxState.renderer.kind === "webgl2" ? "WebGL2" : "2D";
+  const fpsPart = gfxState.fps > 0 ? ` \u00b7 ${gfxState.fps.toFixed(0)} fps` : "";
+  els.gfxInfo.textContent = `${w}\u00d7${h} \u00b7 ${backend}${fpsPart}`;
+}
+
+function ensureGfxRenderer() {
+  if (gfxState.renderer || !els.gfxCanvas) return gfxState.renderer;
+  gfxState.renderer = createRenderer(els.gfxCanvas, {
+    onInit: ({ width, height, flags, title }) => {
+      els.gfxTitle.textContent = title || "Canvas";
+      els.gfxCanvas.classList.toggle("is-pixelated", Boolean(flags & PG_INIT_PIXELATED));
+      if (gfxState.input) {
+        gfxState.input.resizable = Boolean(flags & PG_INIT_RESIZABLE);
+        if (gfxState.input.resizable) {
+          gfxState.input.resizeWidth = width;
+          gfxState.input.resizeHeight = height;
+        }
+      }
+      updateGfxInfoText();
+    },
+    onControlSpec: (spec) => {
+      gfxState.controls.registerSpec(spec);
+    },
+    onError: (msg) => {
+      lastStderr += msg;
+      scheduleStreamDom();
+    },
+  });
+  return gfxState.renderer;
+}
+
+function ensureDbgGfxRenderer() {
+  if (gfxState.dbgRenderer || !els.dbgGfxCanvas) return gfxState.dbgRenderer;
+  gfxState.dbgRenderer = createRenderer(els.dbgGfxCanvas, {
+    onInit: ({ width, height }) => {
+      if (els.dbgGfxInfo) els.dbgGfxInfo.textContent = `${width}\u00d7${height}`;
+    },
+    onError: (msg) => {
+      debugState.stderr += msg;
+      scheduleDebugStreamDom();
+    },
+  });
+  return gfxState.dbgRenderer;
+}
+
+function resetGfxStage() {
+  cancelGfxLoop();
+  gfxState.visible = false;
+  gfxState.paused = false;
+  gfxState.stepPending = false;
+  gfxState.elapsedSec = 0;
+  gfxState.lastTickMs = 0;
+  gfxState.fpsFrames = 0;
+  gfxState.fpsStartMs = 0;
+  gfxState.fps = 0;
+  gfxState.pendingResize = null;
+  gfxState.controls.clear();
+  if (gfxState.input) gfxState.input.reset();
+  if (gfxState.renderer && !gfxState.contextLost) {
+    gfxState.renderer.resetSession();
+  }
+  if (els.gfxStage) {
+    els.gfxStage.classList.add("hidden");
+    els.gfxTitle.textContent = "Canvas";
+    els.gfxInfo.textContent = "";
+    els.gfxPauseBtn.classList.add("hidden");
+    els.gfxStepBtn.classList.add("hidden");
+  }
+}
+
+function armRunWatchdog(id, mode) {
+  clearTimeout(runTimeout);
+  const limitSec = settings.runTimeoutSec;
+  runTimeout = setTimeout(() => {
+    if (inflightId !== id) return;
+    cancelGfxLoop();
+    if (streamRaf) {
+      cancelAnimationFrame(streamRaf);
+      flushStreamDom();
+    }
+    showAbortMessage(
+      "err",
+      "timed out",
+      `Execution stopped after the ${limitSec}s time limit (possible infinite loop; the limit is in Settings).`
+    );
+    notifyRunWaiters({
+      ok: false,
+      mode,
+      target: els.targetSelect.value,
+      binary_kind: els.binarySelect.value,
+      error: `Execution timed out after ${limitSec}s.`,
+      diagnostics: [],
+    });
+    spawnWorker({ autoRun: false });
+  }, limitSec * 1000);
+}
+
+function scheduleGfxFrame() {
+  if (gfxState.rafId || gfxState.suspendedId === 0 || gfxState.suspendedId !== inflightId || !worker) return;
+  if (gfxState.paused && !gfxState.stepPending) return;
+  if (gfxState.contextLost) return;
+  gfxState.rafId = requestAnimationFrame((now) => {
+    gfxState.rafId = 0;
+    if (gfxState.suspendedId === 0 || gfxState.suspendedId !== inflightId || !worker) return;
+    if (gfxState.paused && !gfxState.stepPending) return;
+    const stepOnce = gfxState.stepPending;
+    gfxState.stepPending = false;
+    let dt = gfxState.lastTickMs > 0 ? (now - gfxState.lastTickMs) * 0.001 : 1 / 60;
+    if (!Number.isFinite(dt) || dt < 0 || dt > 0.1) dt = 1 / 60;
+    gfxState.lastTickMs = now;
+    gfxState.elapsedSec += dt;
+
+    const id = gfxState.suspendedId;
+    gfxState.suspendedId = 0;
+    armRunWatchdog(id, "run");
+    const caps = gfxState.renderer ? gfxState.renderer.caps : 0;
+    const snap = gfxState.input
+      ? gfxState.input.drainSnapshot({
+          caps,
+          dt,
+          time: gfxState.elapsedSec,
+          stop: false,
+          controls: gfxState.controls.drainUpdates(),
+        })
+      : { stop: false, caps, dt, time: gfxState.elapsedSec, controls: gfxState.controls.drainUpdates() };
+    if (snap.width > 0 && snap.height > 0 && gfxState.renderer) {
+      if (snap.width !== gfxState.renderer.width || snap.height !== gfxState.renderer.height) {
+        gfxState.pendingResize = { w: snap.width, h: snap.height };
+      }
+    }
+    worker.postMessage({ type: "gfx_tick", id, input: snap });
+    if (stepOnce) updateGfxToolbar();
+  });
+}
 
 function notifyRunWaiters(summary) {
   lastRunSummary = summary;
@@ -1001,9 +1225,11 @@ function clearRunOutput() {
   els.stderrSection.classList.add("hidden");
   els.runError.classList.add("hidden");
   els.runNote.classList.add("hidden");
+  resetGfxStage();
 }
 
 function showSharedRunGate() {
+  stopSuspendedGfxRun();
   clearRunOutput();
   els.runEmpty.classList.add("hidden");
   els.sharedRunGate.classList.remove("hidden");
@@ -1121,6 +1347,8 @@ function scheduleStreamDom() {
 function terminateWorker(reason = "WebAssembly worker restarted.", { preserveRunWaiters = false, preserveDebugWaiters = false } = {}) {
   clearTimeout(runTimeout);
   runTimeout = null;
+  cancelGfxLoop();
+  cancelDbgGfxLoop();
   if (stopAck) {
     clearTimeout(stopAck.timer);
     stopAck = null;
@@ -1275,6 +1503,90 @@ function handleWorkerMessage(event) {
     return;
   }
 
+  if (msg.type === "debug_gfx_frame") {
+    if (msg.sessionId !== debugState.sessionId) return;
+    try {
+      const r = ensureDbgGfxRenderer();
+      if (r && els.dbgGfxCard) {
+        els.dbgGfxCard.classList.remove("hidden");
+        r.executeFrame(msg.cmdBuf);
+        if (els.dbgGfxInfo) els.dbgGfxInfo.textContent = `${r.width}\u00d7${r.height}`;
+      }
+    } catch (err) {
+      debugState.stderr += `[playground debug gfx] ${err instanceof Error ? err.message : String(err)}\n`;
+      scheduleDebugStreamDom();
+    }
+    return;
+  }
+
+  if (msg.type === "gfx_frame") {
+    if (msg.id !== inflightId) return;
+    try {
+      const r = ensureGfxRenderer();
+      if (r && els.gfxStage) {
+        els.gfxStage.classList.remove("hidden");
+        els.runEmpty.classList.add("hidden");
+        gfxState.visible = true;
+        if (gfxState.input) gfxState.input.attach();
+        const inp = gfxState.input;
+        r.setFrameMeta(
+          gfxState.elapsedSec,
+          inp ? inp.mouseX : 0,
+          inp ? inp.mouseY : 0,
+          inp ? inp.mouseButtons : 0,
+          inp ? inp.mouseWheel : 0
+        );
+        if (gfxState.pendingResize) {
+          r.resize(gfxState.pendingResize.w, gfxState.pendingResize.h);
+          gfxState.pendingResize = null;
+        }
+        r.executeFrame(msg.cmdBuf);
+        const now = performance.now();
+        if (gfxState.fpsStartMs === 0) gfxState.fpsStartMs = now;
+        gfxState.fpsFrames++;
+        const span = now - gfxState.fpsStartMs;
+        if (span >= 500) {
+          gfxState.fps = (gfxState.fpsFrames * 1000) / span;
+          gfxState.fpsFrames = 0;
+          gfxState.fpsStartMs = now;
+        }
+        updateGfxInfoText();
+        updateGfxToolbar();
+      }
+    } catch (err) {
+      lastStderr += `[playground gfx] ${err instanceof Error ? err.message : String(err)}\n`;
+      scheduleStreamDom();
+    }
+    return;
+  }
+
+  if (msg.type === "run_suspended") {
+    if (msg.id !== inflightId) return;
+    clearTimeout(runTimeout);
+    runTimeout = null;
+    gfxState.suspendedId = msg.id;
+    setStatus(gfxState.paused ? "warn" : "ok", gfxState.paused ? "paused" : "running");
+    updateGfxToolbar();
+    if (runWaiters.length > 0) {
+      notifyRunWaiters({
+        ok: true,
+        mode: msg.meta?.mode || activeMode,
+        target: msg.meta?.target || els.targetSelect.value,
+        binary_kind: msg.meta?.binary_kind || els.binarySelect.value,
+        exit_code: null,
+        suspended: true,
+        gfx_used: true,
+        stdout: lastStdout.slice(0, 8192),
+        stderr: lastStderr.slice(0, 4096),
+        error: null,
+        diagnostics: (msg.meta?.diagnostics || []).slice(0, 40),
+        binary_bytes: 0,
+      });
+    }
+    scheduleGfxFrame();
+    return;
+  }
+
   if (msg.type === "debug_event") {
     handleDebugEvent(msg);
     return;
@@ -1296,6 +1608,7 @@ function handleWorkerMessage(event) {
   if (msg.type === "error") {
     if (msg.id && msg.id !== inflightId) return;
     clearTimeout(runTimeout);
+    cancelGfxLoop();
     if (streamRaf) {
       cancelAnimationFrame(streamRaf);
       flushStreamDom();
@@ -1323,6 +1636,7 @@ function handleWorkerMessage(event) {
   if (msg.type === "result") {
     if (msg.id !== inflightId) return;
     clearTimeout(runTimeout);
+    cancelGfxLoop();
     if (streamRaf) {
       cancelAnimationFrame(streamRaf);
       flushStreamDom();
@@ -1332,6 +1646,7 @@ function handleWorkerMessage(event) {
     inflightId = 0;
     pendingDownload = false;
     setBusy(false);
+    updateGfxToolbar();
     renderResult(msg.meta, msg.binary, shouldDownload, resultRev);
     notifyRunWaiters({
       ok: Boolean(msg.meta?.ok),
@@ -1388,7 +1703,7 @@ function renderResult(meta, binary, shouldDownload, resultRev = editorRev) {
     if (meta.ok) {
       const code = meta.exit_code ?? 0;
       setStatus(code === 0 ? "ok" : "warn", `exit ${code}`);
-      if (!lastStdout && !lastStderr) els.stdoutPre.textContent = "(no output)";
+      if (!lastStdout && !lastStderr && !gfxState.visible) els.stdoutPre.textContent = "(no output)";
     } else {
       setStatus("err", "failed");
       els.runError.textContent = meta.error || "Execution failed";
@@ -2158,6 +2473,9 @@ function renderDebugUI() {
 }
 
 function clearDebugSessionFields(status, sessionId) {
+  cancelDbgGfxLoop();
+  if (els.dbgGfxCard) els.dbgGfxCard.classList.add("hidden");
+  if (gfxState.dbgRenderer) gfxState.dbgRenderer.resetSession();
   debugState.status = status;
   debugState.sessionId = sessionId;
   debugState.startAction = null;
@@ -2328,6 +2646,7 @@ function startDebugSession({ startAction = null } = {}) {
     return false;
   }
   debugState.error = "";
+  stopSuspendedGfxRun();
   if (inflightId !== 0) {
     spawnWorker({ queuedRequest: { mode: "debug", opts: { startAction } } });
     return true;
@@ -2401,6 +2720,15 @@ function pauseDebugSession() {
   if (!worker || !wasmReady || debugState.status !== "running" || debugState.pauseRequested) return;
   debugState.pauseRequested = true;
   updateDebugControls();
+  if (gfxState.dbgRafId) {
+    cancelDbgGfxLoop();
+    const caps = gfxState.dbgRenderer ? gfxState.dbgRenderer.caps : 0;
+    postDebugCmd("resume_frame", {
+      pauseAfter: true,
+      input: { caps, dt: 1 / 60, time: performance.now() * 0.001 },
+    });
+    return;
+  }
   postDebugCmd("pause");
 }
 
@@ -2481,6 +2809,30 @@ function handleDebugEvent(msg) {
     debugState.status = "running";
     setStatus("muted", "running\u2026");
     renderDebugUI();
+    return;
+  }
+
+  if (d.status === "host_suspended") {
+    debugState.status = "running";
+    setStatus("muted", "running\u2026");
+    renderDebugUI();
+    cancelDbgGfxLoop();
+    const sid = debugState.sessionId;
+    const pauseAfter = debugState.pauseRequested;
+    const caps = gfxState.dbgRenderer ? gfxState.dbgRenderer.caps : 0;
+    const resume = () => {
+      gfxState.dbgRafId = 0;
+      if (debugState.sessionId !== sid || debugState.status !== "running" || !worker) return;
+      postDebugCmd("resume_frame", {
+        pauseAfter: pauseAfter || debugState.pauseRequested,
+        input: { caps, dt: 1 / 60, time: performance.now() * 0.001 },
+      });
+    };
+    if (pauseAfter) {
+      resume();
+    } else {
+      gfxState.dbgRafId = requestAnimationFrame(resume);
+    }
     return;
   }
 
@@ -2605,6 +2957,8 @@ function execute(mode, opts = {}) {
     return;
   }
 
+  // A suspended graphics run is idle between frames: drop it in place without respawning the worker.
+  stopSuspendedGfxRun();
   // If the worker is stuck in a previous run, kill it and run the new request on a fresh worker.
   if (inflightId !== 0) {
     spawnWorker({ queuedRequest: { mode, opts } });
@@ -2633,29 +2987,7 @@ function execute(mode, opts = {}) {
     els.buildError.classList.add("hidden");
   }
 
-  clearTimeout(runTimeout);
-  const limitSec = settings.runTimeoutSec;
-  runTimeout = setTimeout(() => {
-    if (inflightId !== id) return;
-    if (streamRaf) {
-      cancelAnimationFrame(streamRaf);
-      flushStreamDom();
-    }
-    showAbortMessage(
-      "err",
-      "timed out",
-      `Execution stopped after the ${limitSec}s time limit (possible infinite loop; the limit is in Settings).`
-    );
-    notifyRunWaiters({
-      ok: false,
-      mode,
-      target: els.targetSelect.value,
-      binary_kind: els.binarySelect.value,
-      error: `Execution timed out after ${limitSec}s.`,
-      diagnostics: [],
-    });
-    spawnWorker({ autoRun: false });
-  }, limitSec * 1000);
+  armRunWatchdog(id, mode);
 
   worker.postMessage({
     type: "run",
@@ -4322,6 +4654,23 @@ els.stopBtn.addEventListener("click", async () => {
     );
     if (!ok) return;
   }
+  if (gfxState.suspendedId !== 0 && gfxState.suspendedId === inflightId && worker) {
+    const stopId = gfxState.suspendedId;
+    cancelGfxLoop();
+    const caps = gfxState.renderer ? gfxState.renderer.caps : 0;
+    worker.postMessage({
+      type: "gfx_tick",
+      id: stopId,
+      input: { stop: true, caps, dt: 0, time: gfxState.elapsedSec },
+    });
+    gfxState.stopFallbackTimer = setTimeout(() => {
+      gfxState.stopFallbackTimer = null;
+      if (inflightId !== stopId) return;
+      spawnWorker({ autoRun: false });
+      showAbortMessage("warn", "stopped", "Execution terminated by user.");
+    }, 500);
+    return;
+  }
   if (streamRaf) {
     cancelAnimationFrame(streamRaf);
     flushStreamDom();
@@ -4329,6 +4678,89 @@ els.stopBtn.addEventListener("click", async () => {
   spawnWorker({ autoRun: false });
   showAbortMessage("warn", "stopped", "Execution terminated by user.");
 });
+
+if (els.gfxPauseBtn) {
+  els.gfxPauseBtn.addEventListener("click", () => {
+    gfxState.paused = !gfxState.paused;
+    gfxState.lastTickMs = 0;
+    if (gfxState.suspendedId !== 0) {
+      setStatus(gfxState.paused ? "warn" : "ok", gfxState.paused ? "paused" : "running");
+    }
+    updateGfxToolbar();
+    if (!gfxState.paused) scheduleGfxFrame();
+  });
+}
+
+if (els.gfxStepBtn) {
+  els.gfxStepBtn.addEventListener("click", () => {
+    if (!gfxState.paused || gfxState.suspendedId === 0) return;
+    gfxState.stepPending = true;
+    scheduleGfxFrame();
+  });
+}
+
+if (els.gfxScaleBtn) {
+  els.gfxScaleBtn.addEventListener("click", () => {
+    gfxState.nativeScale = !gfxState.nativeScale;
+    updateGfxToolbar();
+  });
+}
+
+if (els.gfxFullBtn) {
+  els.gfxFullBtn.addEventListener("click", () => {
+    if (!els.gfxStage) return;
+    if (document.fullscreenElement === els.gfxStage) {
+      document.exitFullscreen?.();
+    } else {
+      els.gfxStage.requestFullscreen?.();
+    }
+  });
+}
+
+if (els.gfxSaveBtn) {
+  els.gfxSaveBtn.addEventListener("click", () => {
+    if (!els.gfxCanvas) return;
+    try {
+      const url = els.gfxCanvas.toDataURL("image/png");
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${slugifyFilename(els.gfxTitle?.textContent || "canvas")}.png`;
+      a.click();
+    } catch {
+      flashNotice("Could not export canvas PNG.", true);
+    }
+  });
+}
+
+if (els.gfxCanvas) {
+  els.gfxCanvas.addEventListener("webglcontextlost", (e) => {
+    e.preventDefault();
+    gfxState.contextLost = true;
+    cancelGfxLoop();
+    lastStderr += "[playground] WebGL2 context lost; click Run to restart.\n";
+    scheduleStreamDom();
+  });
+  els.gfxCanvas.addEventListener("webglcontextrestored", () => {
+    gfxState.contextLost = false;
+    if (gfxState.renderer) {
+      gfxState.renderer.dispose();
+      gfxState.renderer = null;
+    }
+  });
+}
+
+if (typeof ResizeObserver !== "undefined" && els.gfxViewport) {
+  const gfxResizeObs = new ResizeObserver((entries) => {
+    if (!gfxState.input || !gfxState.input.resizable || !gfxState.visible) return;
+    for (const entry of entries) {
+      const { width, height } = entry.contentRect;
+      if (width > 16 && height > 16) {
+        gfxState.input.onResize(width - 16, Math.min(height, window.innerHeight * 0.7));
+      }
+    }
+  });
+  gfxResizeObs.observe(els.gfxViewport);
+}
 
 els.downloadBtn.addEventListener("click", async () => {
   if (isDebugRunning() || (isDebugActive() && inflightId !== 0)) {
@@ -4638,7 +5070,10 @@ window.addEventListener("keydown", (e) => {
   }
   const tag = e.target?.tagName;
   const inFormControl =
-    tag === "INPUT" || tag === "SELECT" || (tag === "TEXTAREA" && e.target !== els.codeEditor);
+    tag === "INPUT" ||
+    tag === "SELECT" ||
+    e.target === els.gfxCanvas ||
+    (tag === "TEXTAREA" && e.target !== els.codeEditor);
   if (e.key === "F9" && !inFormControl) {
     e.preventDefault();
     toggleBreakpointAtCaret();
@@ -4668,7 +5103,13 @@ window.addEventListener("pagehide", () => {
   if (saveTimer) saveState();
 });
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "hidden" && saveTimer) saveState();
+  if (document.visibilityState === "hidden") {
+    if (saveTimer) saveState();
+    gfxState.lastTickMs = 0;
+  } else if (gfxState.suspendedId !== 0 && !gfxState.paused) {
+    gfxState.lastTickMs = 0;
+    scheduleGfxFrame();
+  }
 });
 
 window.addEventListener("hashchange", async () => {

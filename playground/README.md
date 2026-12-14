@@ -21,6 +21,13 @@ server beyond the one that serves the files. The site is published at
 * **Run:** the program runs in badc's interpreter in a Web Worker, with
   `--track-pointers` and `--trace` available and stdout and stderr streamed
   as it runs.
+* **Graphics:** a C program that includes `<playground.h>` draws on a canvas
+  beside its output: pixel buffers and textures, 2D shapes, text and
+  transforms, lit 3D meshes, GLSL ES 3.00 shaders and render targets, with
+  keyboard and mouse input and sliders, checkboxes, buttons and menus on the
+  page. `pg_frame()` ends a frame: the run stops until the page has drawn it,
+  and continues with the input of the next. The page draws with WebGL2, or
+  with Canvas2D (no 3D or shaders) where WebGL2 is unavailable.
 * **Debug:** an interactive source-level debugger over the SSA interpreter
   with breakpoints -- set from the gutter, with F9, or with the
   *Breakpoint* button for the cursor's line -- Continue / Step Over / Step
@@ -152,6 +159,10 @@ at `/playground/`.
   exports and through `worker.js` in a worker thread.
 * `node playground/check_host.mjs` -- what a host other than the page
   uses (see *Hosts*).
+* `node playground/check_gfx.mjs` -- the frames the module encodes for
+  `<playground.h>`, runs that stop at each frame in the module and in
+  `worker.js`, the debugger across `pg_frame()`, the resource limits, and the
+  page's renderers over mock contexts.
 * `node playground/check_ui.mjs [--shots DIR]` -- the debugger's page in a
   headless Chromium-based browser (`$CHROME`, or one installed in the usual
   place): keyboard operation and focus, the live region, the stop fallback,
@@ -182,6 +193,18 @@ itself, and uses what the page does and also:
 * The debug command `breakable_lines` answers the lines of each file a
   breakpoint verifies on (`{ ok, lines: { file: [line, ...] } }`), from the
   session's start; a host offers them as breakpoint locations.
+* The module imports `host_gfx_submit(ptr, len)` beside `host_write`: a
+  frame of `<playground.h>` commands, which a host without a canvas ignores.
+  `wasm_run_start(request)` runs as `wasm_run` does, but a run that reaches
+  `pg_frame()` replies with `suspended: true` and stays in the instance;
+  `wasm_run_resume(input)` continues it with the input of the next frame
+  (`encodeInputSnapshot` in `site/protocol.js`: the canvas size, the time,
+  the keys, mouse and events, the controls' values, and a stop flag), and
+  `wasm_run_stop()` ends it. `worker.js` replies to a `run` that suspends
+  with `gfx_frame` and `run_suspended` messages, continues on `gfx_tick` and
+  ends on `run_stop`. A debug session stops at a frame with the status
+  `host_suspended`, its frames arrive as `debug_gfx_frame`, and the command
+  `resume_frame` continues it.
 * `tokenizeCode(src, lang)` in `site/highlight.js` returns the tokens
   `highlightCode` renders, as `{ kind, start, end }` offsets into `src`, with
   `kind` one of `TOKEN_KINDS`; an editor colors them as semantic tokens.
@@ -194,6 +217,12 @@ itself, and uses what the page does and also:
   line's macro expansion at 2^20 tokens, both refused past the bound, and the
   interpreter's memory at 512 MiB, past which an allocation returns a null
   pointer: the module's memory is the tab's.
+* A `<playground.h>` canvas is at most 2048 by 2048 pixels, and a frame at
+  most 65,536 commands in 24 MiB. A program holds at most 128 textures in
+  64 MiB, 256 meshes in 64 MiB, 64 shaders, 16 render targets and 64
+  controls. A resource past its limit is not created (its handle is 0), a
+  control past it keeps its default value and is not shown, and a command
+  past the frame's limit is dropped, with one warning on stderr.
 * Hare's standard library is not bundled: a Hare program calls the C library
   through `@symbol` declarations, and an abort or a failed bounds check is
   reported by the library's runtime fallback. Modula-2, C3 and Zig use their

@@ -390,6 +390,25 @@
             </div>
             <div id="run-note" class="info-banner hidden"></div>
             <div id="run-error" class="error-banner hidden"></div>
+            <section id="gfx-stage" class="gfx-stage hidden" aria-label="Graphics canvas">
+              <div class="gfx-toolbar">
+                <div class="gfx-meta">
+                  <strong id="gfx-title" class="gfx-title">Canvas</strong>
+                  <span id="gfx-info" class="gfx-info"></span>
+                </div>
+                <div class="gfx-actions">
+                  <button id="gfx-pause-btn" type="button" class="btn btn-xs btn-secondary hidden" title="Pause or resume animation">Pause</button>
+                  <button id="gfx-step-btn" type="button" class="btn btn-xs btn-secondary hidden" title="Advance one animation frame while paused">Step</button>
+                  <button id="gfx-scale-btn" type="button" class="btn btn-xs btn-ghost" title="Toggle Fit to pane vs 1:1 native pixels">Fit</button>
+                  <button id="gfx-full-btn" type="button" class="btn btn-xs btn-ghost" title="Toggle fullscreen">Fullscreen</button>
+                  <button id="gfx-save-btn" type="button" class="btn btn-xs btn-ghost" title="Save current canvas frame as PNG">PNG</button>
+                </div>
+              </div>
+              <div id="gfx-viewport" class="gfx-viewport">
+                <canvas id="gfx-canvas" class="gfx-canvas" width="640" height="480" tabindex="0" role="img" aria-label="Program graphics output"></canvas>
+              </div>
+              <div id="gfx-controls" class="gfx-controls hidden" aria-label="Program controls"></div>
+            </section>
             <pre id="stdout-pre" class="output-pre"></pre>
             <div id="stderr-section" class="stderr-section hidden">
               <div class="section-label">stderr</div>
@@ -491,6 +510,16 @@
                     <pre id="dbg-stderr-pre" class="output-pre stderr-pre dbg-out-pre"></pre>
                   </div>
                   <div id="dbg-out-empty" class="dbg-empty">(no output yet)</div>
+                </div>
+              </section>
+
+              <section id="dbg-gfx-card" class="dbg-card dbg-gfx-card hidden" aria-label="Graphics preview">
+                <div class="dbg-card-head">
+                  <span class="dbg-card-title">Canvas</span>
+                  <span id="dbg-gfx-info" class="dbg-card-meta"></span>
+                </div>
+                <div class="dbg-card-body dbg-gfx-body">
+                  <canvas id="dbg-gfx-canvas" class="gfx-canvas dbg-gfx-canvas" width="320" height="240" role="img" aria-label="Debugger graphics preview"></canvas>
                 </div>
               </section>
             </div>

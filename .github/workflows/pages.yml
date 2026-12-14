@@ -85,6 +85,10 @@ jobs:
       # the worker's init message.
       - name: check the playground's host interface
         run: node playground/check_host.mjs
+      # The graphics of <playground.h>: the frames the module encodes, runs
+      # that stop at each frame, and the page's renderers over mock contexts.
+      - name: check the playground's graphics
+        run: node playground/check_gfx.mjs
       # The debugger's page in the runner's Chrome: keyboard and focus, the
       # live region, the stop fallback, touch targets, forced colors.
       - name: check the playground's debugger page

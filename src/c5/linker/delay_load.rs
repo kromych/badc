@@ -100,7 +100,7 @@ pub(crate) fn delay_imports(
         dlls.iter().map(|_| (None, Vec::new())).collect();
     for (&name, &call) in &called {
         let usable = |i: usize| !libs[i].soname.is_empty();
-        let (dll, lib) = match supplier(name, routing.contains_key(name), true, libs, usable) {
+        let (dll, lib) = match supplier(name, routing.contains_key(name), libs, usable) {
             Some(Supplier::Routing) => (routing[name], None),
             Some(Supplier::Library(i)) => (libs[i].soname.as_str(), Some(&libs[i])),
             None => continue,

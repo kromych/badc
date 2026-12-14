@@ -1280,20 +1280,20 @@ pub(crate) enum Supplier {
     Library(usize),
 }
 
-/// A PE import names its DLL: an import library or DLL the link read that
-/// exports `name` supplies it ahead of a binding. Otherwise a routed name
-/// keeps its routing and
-/// an unrouted one binds against the first library exporting it, as a
-/// system linker resolves it; `usable` admits a library by index.
+/// A name binds to the first library in link order that exports it, as a
+/// system linker resolves it: a library the link read supplies it ahead of
+/// a binding, which names the library a header or an `extern "c"` expects.
+/// Otherwise a routed name keeps its routing and an unrouted one binds
+/// against the first library exporting it; `usable` admits a library by
+/// index.
 pub(crate) fn supplier(
     name: &str,
     routed: bool,
-    pe_image: bool,
     libs: &[SharedLibrary],
     usable: impl Fn(usize) -> bool,
 ) -> Option<Supplier> {
     let exports = |l: &SharedLibrary| l.exports.contains(name) || l.data_exports.contains(name);
-    let supplied = |l: &SharedLibrary| pe_image && l.from_image && exports(l);
+    let supplied = |l: &SharedLibrary| l.from_image && exports(l);
     if routed && !libs.iter().any(supplied) {
         return Some(Supplier::Routing);
     }
@@ -5347,13 +5347,12 @@ impl<'a> Link<'a> {
         for name in (self.imports.iter()).filter(|n| !self.preemptible.contains(n.as_str())) {
             let routed = routing.get(name.as_str()).copied();
             let declared = |i: usize| shlib_declared[i].is_some();
-            match supplier(
-                name,
-                routed.is_some(),
-                self.pe_image,
-                self.shared_libs,
-                declared,
-            ) {
+            // On Mach-O a binding names its import by the host symbol.
+            let c_name = match self.mach_o && routed.is_some() {
+                true => crate::c5::mach_o_name::name(name),
+                false => Cow::Borrowed(name.as_str()),
+            };
+            match supplier(&c_name, routed.is_some(), self.shared_libs, declared) {
                 Some(Supplier::Routing) => bound[routed.unwrap_or_default() as usize] = true,
                 // The library becomes the import's routing -- a PE import
                 // names its DLL and nothing else states which -- and its
@@ -5362,13 +5361,13 @@ impl<'a> Link<'a> {
                     let (lib, at) = (&self.shared_libs[i], shlib_declared[i].unwrap_or_default());
                     bound[at] = true;
                     routing.insert(name.as_str(), at as u32);
-                    if let Some(symbol) = lib.export_symbols.get(name) {
+                    if let Some(symbol) = lib.export_symbols.get(&*c_name) {
                         import_symbols.insert(name.clone(), symbol.clone());
                     }
-                    if let Some(&ordinal) = lib.export_ordinals.get(name) {
+                    if let Some(&ordinal) = lib.export_ordinals.get(&*c_name) {
                         import_ordinals.insert(name.clone(), ordinal);
                     }
-                    if let Some(&hint) = lib.export_hints.get(name) {
+                    if let Some(&hint) = lib.export_hints.get(&*c_name) {
                         import_hints.insert(name.clone(), hint);
                     }
                 }
@@ -5395,9 +5394,18 @@ impl<'a> Link<'a> {
         // libraries ahead of it keep their ordinals.
         let main = (self.shared_libs.iter().zip(&shlib_declared))
             .find_map(|(l, at)| at.filter(|_| l.main_executable));
+        // The loader searches the list in order (gABI, "Shared Object
+        // Dependencies"): the link's libraries keep link order ahead of
+        // those only objects declare, as GNU ld lists a command line's
+        // libraries before the C library the driver appends.
+        let mut listed = alloc::vec![false; declared.len()];
+        let order = (shlib_declared.iter().flatten().copied()).chain(0..declared.len());
+        let order: Vec<usize> = order
+            .filter(|&i| !core::mem::replace(&mut listed[i], true))
+            .collect();
         let mut merged_idx = alloc::vec![0u32; declared.len()];
         let mut dylibs: Vec<String> = Vec::new();
-        for i in (0..declared.len()).filter(|&i| Some(i) != main).chain(main) {
+        for i in order.into_iter().filter(|&i| Some(i) != main).chain(main) {
             if bound[i] {
                 merged_idx[i] = dylibs.len() as u32;
                 dylibs.push(declared[i].to_string());
@@ -9153,6 +9161,86 @@ mod tests {
             err.to_string().contains("out of range"),
             "expected an index diagnostic, got: {err}"
         );
+    }
+
+    /// A name binds to the first library in link order that exports it, as
+    /// ld and ld64 bind it: a library the link read supplies a name a binding
+    /// routes to the C library, whose description does not decide it, unless
+    /// it defines the name only at a non-default version. On Mach-O the
+    /// binding names the host symbol `_f`.
+    #[test]
+    fn a_library_the_link_read_supplies_a_routed_name() {
+        let mk = |name: &str| NativeObject {
+            unique: Default::default(),
+            dylibs: alloc::vec!["libc.so.6".to_string()],
+            import_dylib_map: alloc::vec![(name.to_string(), 0u32)],
+            text: alloc::vec![0xE8, 0, 0, 0, 0],
+            symbols: alloc::vec![
+                NativeSymbol {
+                    name: alloc::string::String::new(),
+                    section: NativeSymSection::Undef,
+                    value: 0,
+                    size: 0,
+                    binding: 0,
+                    kind: 0,
+                    visibility: 0,
+                    input_section: None,
+                },
+                NativeSymbol {
+                    name: name.to_string(),
+                    section: NativeSymSection::Undef,
+                    value: 0,
+                    size: 0,
+                    binding: 1,
+                    kind: 0,
+                    visibility: 0,
+                    input_section: None,
+                },
+            ],
+            text_relocs: alloc::vec![NativeReloc {
+                offset: 1,
+                sym_idx: 1,
+                rtype: 2,
+                addend: -4,
+            }],
+            ..blank_object(NativeMachine::X86_64)
+        };
+        let lib = |from_image| SharedLibrary {
+            exports: ["f".to_string()].into_iter().collect(),
+            from_image,
+            ..SharedLibrary::described("libans.so".to_string(), NativeMachine::X86_64)
+        };
+        let mach_o = LinkOptions {
+            format: BinaryFormat::MachO,
+            ..Default::default()
+        };
+        let bound = |name: &str, lib: SharedLibrary, opts: &LinkOptions| {
+            let merged = link_native_objects_with(&[mk(name)], &[lib], opts).expect("link");
+            let at = merged.import_dylib_map.get(name).copied();
+            let soname = at.map(|i| merged.dylibs[i as usize].clone());
+            // The loader searches a library that binds ahead of the C library.
+            let libc_only = merged.dylibs == ["libc.so.6"];
+            assert!(
+                libc_only || merged.dylibs == ["libans.so", "libc.so.6"],
+                "{name}"
+            );
+            soname
+        };
+        for (name, opts) in [("f", LinkOptions::default()), ("_f", mach_o)] {
+            for (from_image, soname) in [(true, "libans.so"), (false, "libc.so.6")] {
+                let got = bound(name, lib(from_image), &opts);
+                assert_eq!(got.as_deref(), Some(soname), "{name}, read: {from_image}");
+            }
+        }
+        for (version, soname) in [(1, "libans.so"), (2, "libans.so"), (0x8002, "libc.so.6")] {
+            let image = super::super::object::tests::versioned_shared_object(
+                "libans.so",
+                &[("f", version)],
+            );
+            let lib = super::super::object::parse_shared_library(&image).expect("parse .so");
+            let got = bound("f", lib, &LinkOptions::default());
+            assert_eq!(got.as_deref(), Some(soname), "version index {version:#x}");
+        }
     }
 
     fn compile_native(src: &str, target: Target, opts: NativeOptions) -> NativeObject {

@@ -128,6 +128,9 @@ pub const DT_VERSYM: u64 = 0x6fff_fff0;
 pub const NT_GNU_PROPERTY_TYPE_0: u32 = 5;
 
 pub const VER_NDX_GLOBAL: u16 = 1;
+/// The `.gnu.version` flag of a definition at a non-default version,
+/// `name@VER`.
+pub const VERSYM_HIDDEN: u16 = 0x8000;
 /// Version index of a symbol with no version, and of the base node.
 pub const VER_NDX_LOCAL: u16 = 0;
 

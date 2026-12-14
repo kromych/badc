@@ -17,9 +17,10 @@
 #![cfg(feature = "std")]
 use crate::c5::object::elf_abi::{
     DT_SONAME, EM_386, EM_AARCH64, EM_X86_64, ET_REL, SHF_EXECINSTR, SHF_WRITE, SHN_ABS,
-    SHN_COMMON, SHN_UNDEF, SHT_DYNAMIC, SHT_DYNSYM, SHT_GROUP, SHT_LLVM_DEPENDENT_LIBRARIES,
-    SHT_NOBITS, SHT_NOTE, SHT_PROGBITS, SHT_RELA, SHT_STRTAB, SHT_SYMTAB, SHT_X86_64_UNWIND,
-    STT_FUNC, STT_GNU_IFUNC, STT_OBJECT, STT_SECTION, STT_TLS, STV_PROTECTED,
+    SHN_COMMON, SHN_UNDEF, SHT_DYNAMIC, SHT_DYNSYM, SHT_GNU_VERSYM, SHT_GROUP,
+    SHT_LLVM_DEPENDENT_LIBRARIES, SHT_NOBITS, SHT_NOTE, SHT_PROGBITS, SHT_RELA, SHT_STRTAB,
+    SHT_SYMTAB, SHT_X86_64_UNWIND, STT_FUNC, STT_GNU_IFUNC, STT_OBJECT, STT_SECTION, STT_TLS,
+    STV_PROTECTED, VERSYM_HIDDEN,
 };
 
 // Reader-only until the native linker path lands -- every
@@ -307,7 +308,8 @@ impl SharedLibrary {
 /// ELF image. The SONAME comes from the `.dynamic` `DT_SONAME` entry
 /// (empty when absent -- the caller substitutes the file's base name);
 /// the exports are every `.dynsym` entry that is defined (not
-/// `SHN_UNDEF`) and externally bound (`STB_GLOBAL` / `STB_WEAK`).
+/// `SHN_UNDEF`), externally bound (`STB_GLOBAL` / `STB_WEAK`), and not
+/// at a non-default version.
 pub fn parse_shared_library(bytes: &[u8]) -> Result<SharedLibrary, C5Error> {
     let image = read_dynamic_image(bytes)?;
     Ok(SharedLibrary {
@@ -390,6 +392,19 @@ pub fn read_dynamic_image(bytes: &[u8]) -> Result<DynamicImage, C5Error> {
         machine: ehdr.e_machine,
         ..DynamicImage::default()
     };
+    // A definition at a non-default version, `name@VER`, satisfies only a
+    // reference naming that version (GNU ld); the links reading this
+    // resolve unversioned references.
+    let versym = (0..ehdr.e_shnum as usize)
+        .filter_map(|i| shdr(i).ok())
+        .find(|sh| sh.sh_type == SHT_GNU_VERSYM);
+    let hidden = |j: usize| {
+        let at = versym.map(|v| (v.sh_offset as usize + 2 * j, v.sh_size as usize / 2));
+        let entry = at
+            .filter(|&(_, n)| j < n)
+            .and_then(|(at, _)| bytes.get(at..at + 2));
+        entry.is_some_and(|b| u16::from_le_bytes([b[0], b[1]]) & VERSYM_HIDDEN != 0)
+    };
     for i in 0..ehdr.e_shnum as usize {
         let sh = shdr(i)?;
         if sh.sh_type == SHT_DYNSYM {
@@ -413,6 +428,9 @@ pub fn read_dynamic_image(bytes: &[u8]) -> Result<DynamicImage, C5Error> {
                 }
                 if sym.st_shndx == 0 {
                     image.references.insert(name);
+                    continue;
+                }
+                if hidden(j) {
                     continue;
                 }
                 if sym.st_other & 3 == STV_PROTECTED {
@@ -3130,7 +3148,7 @@ fn classify_section(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A malformed object is the user's input, not badc's invariant:
@@ -4084,6 +4102,66 @@ mod tests {
         let s = &obj.symbols[1];
         assert!(matches!(s.section, NativeSymSection::RoData));
         assert_eq!(s.value, 0, "the subsection is the rodata stream's base");
+    }
+
+    /// An x86-64 shared object named `soname` whose functions carry the
+    /// given `.gnu.version` entries.
+    pub(crate) fn versioned_shared_object(soname: &str, functions: &[(&str, u16)]) -> Vec<u8> {
+        let mut dynstr: Vec<u8> = vec![0];
+        let (mut dynsym, mut versym) = (Vec::new(), vec![0u8; 2]);
+        push_test_sym(&mut dynsym, 0, 0, 0, 0, 0);
+        for &(name, version) in functions {
+            let at = dynstr.len() as u32;
+            dynstr.extend_from_slice(name.as_bytes());
+            dynstr.push(0);
+            push_test_sym(&mut dynsym, at, 0x12, 1, 0, 0);
+            versym.extend_from_slice(&version.to_le_bytes());
+        }
+        let soname_off = dynstr.len() as u64;
+        dynstr.extend_from_slice(soname.as_bytes());
+        dynstr.push(0);
+        let mut dynamic = Vec::new();
+        let dyn_entry = |d_tag: i64, d_val| Elf64Dyn { d_tag, d_val };
+        write_struct(&mut dynamic, &dyn_entry(DT_SONAME as i64, soname_off));
+        write_struct(&mut dynamic, &dyn_entry(0, 0));
+        let table = |name, sh_type, body, sh_link, sh_entsize| SecPlan {
+            name,
+            sh_type,
+            body,
+            sh_link,
+            sh_info: 0,
+            sh_entsize,
+            sh_size_override: None,
+            sh_addralign: 0,
+            sh_flags: 0,
+        };
+        let plans = [
+            SecPlan::strtab(".dynstr", dynstr),
+            table(".dynsym", SHT_DYNSYM, dynsym, 2, 24),
+            table(".gnu.version", SHT_GNU_VERSYM, versym, 3, 2),
+            table(".dynamic", SHT_DYNAMIC, dynamic, 2, 16),
+        ];
+        build_test_elf(EM_X86_64, &plans)
+    }
+
+    /// An unversioned reference binds to an unversioned definition or to
+    /// the default version, `name@@VER`, never to `name@VER` (GNU ld).
+    #[test]
+    fn a_definition_at_a_non_default_version_is_not_an_export() {
+        let functions = [
+            ("plain", 1),
+            ("current", 2),
+            ("old", 0x8002),
+            ("both", 0x8002),
+            ("both", 3),
+        ];
+        let lib = parse_shared_library(&versioned_shared_object("libv.so.1", &functions))
+            .expect("parse .so");
+        assert_eq!(lib.soname, "libv.so.1");
+        assert_eq!(
+            lib.exports.iter().collect::<Vec<_>>(),
+            ["both", "current", "plain"]
+        );
     }
 
     #[test]

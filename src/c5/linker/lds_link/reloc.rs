@@ -5,10 +5,10 @@ use crate::c5::error::C5Error;
 use crate::c5::linker::object::elf_reloc_desc;
 use crate::c5::object::elf_reloc_types as rt;
 use crate::c5::object::elf_reloc_types::GOT_BASE_SYMBOL as GOT_SYMBOL;
+use crate::hash::{HashMap, HashSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use hashbrown::{HashMap, HashSet};
 
 use super::inputs::RawReloc;
 use super::preempt::Reach;

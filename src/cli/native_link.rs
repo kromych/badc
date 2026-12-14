@@ -944,7 +944,7 @@ fn rebind_auto_includes(
         embedded.push_pool(slots, stats);
     }
     read_members_naming(slots, &bound, embedded.cli.target);
-    let mut defined_fns = std::collections::HashSet::<String>::new();
+    let mut defined_fns = badc::hash::HashSet::<String>::default();
     for slot in slots.iter() {
         for o in slot.objects() {
             for s in &o.symbols {
@@ -1005,11 +1005,11 @@ fn rebind_auto_includes(
 /// names a shared library earlier on the line exports.
 struct Selection {
     target: badc::Target,
-    defined: hashbrown::HashSet<String>,
-    undefined: hashbrown::HashMap<String, String>,
-    shared: hashbrown::HashSet<String>,
+    defined: badc::hash::HashSet<String>,
+    undefined: badc::hash::HashMap<String, String>,
+    shared: badc::hash::HashSet<String>,
     /// A COFF alternate name: what a name no member defines stands for.
-    alternates: hashbrown::HashMap<String, String>,
+    alternates: badc::hash::HashMap<String, String>,
     inclusions: Vec<badc::ArchiveInclusion>,
 }
 
@@ -1328,7 +1328,7 @@ fn bind_alternates(
     let resolved = |n: &str| {
         sel.defined.contains(n) || exported(n) || n.strip_prefix("__imp_").is_some_and(exported)
     };
-    let mut bound: hashbrown::HashMap<&str, &str> = hashbrown::HashMap::new();
+    let mut bound: badc::hash::HashMap<&str, &str> = badc::hash::HashMap::default();
     for name in sel.alternates.keys().filter(|n| !resolved(n)) {
         let mut alt = name.as_str();
         for _ in 0..sel.alternates.len() {
@@ -1362,7 +1362,7 @@ fn bind_alternates(
 fn yield_pool_definitions(objs: &mut [badc::NativeObject], pool: core::ops::Range<usize>) {
     let defines =
         |s: &badc::NativeSymbol| s.binding != 0 && s.section != badc::NativeSymSection::Undef;
-    let program: std::collections::HashSet<String> = (objs[..pool.start].iter())
+    let program: badc::hash::HashSet<String> = (objs[..pool.start].iter())
         .chain(&objs[pool.end..])
         .flat_map(|o| {
             o.symbols
@@ -1398,7 +1398,7 @@ fn pull_default_libraries(
         dirs.extend(super::paths::sysroot_library_paths(cli.target, root));
     }
     dirs.extend(super::paths::pe_lib_env_paths(cli.target));
-    let mut searched = std::collections::HashSet::<String>::new();
+    let mut searched = badc::hash::HashSet::<String>::default();
     loop {
         let named: Vec<String> = (slots.iter())
             .flat_map(|slot| match slot {

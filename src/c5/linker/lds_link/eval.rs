@@ -1,10 +1,10 @@
 //! Script symbols and linker-script expression evaluation.
 
 use crate::c5::linker::lds::{AssignOp, Assignment, BinOp, Expr, UnOp};
+use crate::hash::HashSet;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use hashbrown::HashSet;
 
 use super::{
     Att, LdsLinker, SHF_TLS, SHN_ABS, SHN_COMMON, SHN_UNDEF, STT_NOTYPE, ScriptSym, SecFate, Stmt,
@@ -95,7 +95,7 @@ impl<'a> LdsLinker<'a> {
     /// An operator assignment
     /// reads the destination, so it names that symbol too.
     pub(super) fn assigned_sym_type(&self, a: &Assignment) -> u8 {
-        let mut names: HashSet<String> = HashSet::new();
+        let mut names: HashSet<String> = HashSet::default();
         collect_symbols(&a.value, &mut names);
         if a.op != AssignOp::Set {
             names.insert(a.symbol.clone());

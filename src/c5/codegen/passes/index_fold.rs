@@ -798,7 +798,7 @@ fn rebase_on_steps_with_wide_disp(func: &mut FunctionSsa, wide_disp: bool) {
     use crate::c5::ir::BlockId;
     let mut steps: Vec<(BlockId, ValueId, ValueId, i64)> = Vec::new();
     // The first step of a value in a block is the one taken.
-    let mut stepped_in: hashbrown::HashSet<(BlockId, ValueId)> = hashbrown::HashSet::new();
+    let mut stepped_in: crate::hash::HashSet<(BlockId, ValueId)> = crate::hash::HashSet::default();
     for (b, block) in func.blocks.iter().enumerate() {
         for q in block.inst_range.clone() {
             let (p, k) = match func.insts[q as usize] {

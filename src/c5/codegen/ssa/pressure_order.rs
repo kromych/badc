@@ -268,7 +268,7 @@ impl Cx<'_> {
         let mut waiting = vec![0u32; run.len()];
         let mut operands: Vec<Vec<ValueId>> = vec![Vec::new(); run.len()];
         // The run's instructions reading each value the allocator counts.
-        let mut readers: hashbrown::HashMap<ValueId, Vec<u32>> = hashbrown::HashMap::new();
+        let mut readers: crate::hash::HashMap<ValueId, Vec<u32>> = crate::hash::HashMap::default();
         for (k, &v) in run.iter().enumerate() {
             let inst = &self.func.insts[v as usize];
             inst.for_each_operand(|op| {
@@ -292,7 +292,8 @@ impl Cx<'_> {
         // run stay immediately ahead of their `Select` so emitters still fuse
         // the comparison or mask test into `cmov`/`csel`.
         let mut select_cond_uses = vec![0u32; run.len()];
-        let mut cond_selects: hashbrown::HashMap<usize, Vec<usize>> = hashbrown::HashMap::new();
+        let mut cond_selects: crate::hash::HashMap<usize, Vec<usize>> =
+            crate::hash::HashMap::default();
         for (k, &v) in run.iter().enumerate() {
             if let Inst::Select { cond, a, b, .. } = self.func.insts[v as usize]
                 && cond != a

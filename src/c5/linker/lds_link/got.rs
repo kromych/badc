@@ -5,9 +5,9 @@ use crate::c5::linker::object::{
     absolute_in_pie_body, elf_reloc_desc, locate_reloc, narrow_import_body, weak_pc_in_pie_body,
 };
 use crate::c5::object::elf_reloc_types as rt;
+use crate::hash::{HashMap, HashSet};
 use alloc::collections::BTreeSet;
 use alloc::string::String;
-use hashbrown::{HashMap, HashSet};
 
 use super::inputs::RawReloc;
 use super::preempt::Reach;
@@ -238,9 +238,9 @@ impl<'a> LdsLinker<'a> {
     /// relocation against the name wherever the field lies.
     fn dynamic_weak_names(&self) -> (HashSet<String>, HashSet<String>) {
         let pie = self.opts.emit == LdsEmit::Dyn;
-        let mut reached: HashSet<&str> = HashSet::new();
-        let mut addressed: HashSet<&str> = HashSet::new();
-        let mut pc: HashSet<String> = HashSet::new();
+        let mut reached: HashSet<&str> = HashSet::default();
+        let mut addressed: HashSet<&str> = HashSet::default();
+        let mut pc: HashSet<String> = HashSet::default();
         for o in &self.objects {
             for s in &o.sections {
                 let code = s.flags & (SHF_ALLOC | SHF_EXECINSTR) == SHF_ALLOC | SHF_EXECINSTR;

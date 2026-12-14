@@ -12,10 +12,10 @@
 
 use crate::c5::object::elf_abi::{EM_386, EM_AARCH64, EM_X86_64};
 use crate::c5::object::elf_class::ElfClass;
+use crate::hash::HashSet;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use hashbrown::HashSet;
 use std::path::{Path, PathBuf};
 
 use super::archive;
@@ -751,7 +751,7 @@ fn collect_inputs<T: InputObject>(
     // `-u SYM` forces a reference before any input is read, so a
     // member defining it is pulled even though nothing else names it.
     let mut undef: HashSet<String> = a.undefined.iter().cloned().collect();
-    let mut defined: HashSet<String> = HashSet::new();
+    let mut defined: HashSet<String> = HashSet::default();
     let mut whole = false;
     let mut group: Option<Vec<PendingArchive>> = None;
     let note =

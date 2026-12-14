@@ -6,10 +6,10 @@ use crate::c5::linker::object::DynamicImage;
 use crate::c5::object::elf_abi::VER_NDX_GLOBAL;
 use crate::c5::object::elf_reloc_types::{self as rt, GOT_BASE_SYMBOL as GOT_SYMBOL};
 use crate::c5::object::relr::encode_relr;
+use crate::hash::{HashMap, HashSet};
 use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
-use hashbrown::{HashMap, HashSet};
 
 use super::got::GotKey;
 use super::plt::{GOTPLT_RESERVED, PLT_ENTRY_SIZE, plt_header_size};
@@ -118,7 +118,7 @@ impl<'a> LdsLinker<'a> {
             // definition, or one no relaxation removes. A call reaches
             // its target through the PLT's own slot.
             let mut slots: Vec<GotKey> = Vec::new();
-            let mut map: HashMap<GotKey, usize> = HashMap::new();
+            let mut map: HashMap<GotKey, usize> = HashMap::default();
             for i in 0..self.insecs.len() {
                 let SecFate::Placed { .. } = self.fates[i] else {
                     continue;
@@ -327,7 +327,7 @@ impl<'a> LdsLinker<'a> {
     fn size_static_got(&mut self) {
         if self.got_slots.is_empty() {
             let mut slots: Vec<GotKey> = Vec::new();
-            let mut map: HashMap<GotKey, usize> = HashMap::new();
+            let mut map: HashMap<GotKey, usize> = HashMap::default();
             for i in 0..self.insecs.len() {
                 let SecFate::Placed { .. } = self.fates[i] else {
                     continue;
@@ -583,7 +583,7 @@ impl<'a> LdsLinker<'a> {
     /// under `--as-needed` or `AS_NEEDED` is recorded only where an
     /// import bound to it.
     fn needed_sonames(&self) -> impl Iterator<Item = &str> {
-        let mut seen: HashSet<&str> = HashSet::new();
+        let mut seen: HashSet<&str> = HashSet::default();
         self.opts
             .shared_libs
             .iter()
@@ -600,7 +600,7 @@ impl<'a> LdsLinker<'a> {
     /// Sizes of the dynamic tables for this pass, by section name.
     /// `.dynamic` is sized from the tag list the writer will emit.
     fn dyn_table_sizes(&self) -> HashMap<&'static str, u64> {
-        let mut m: HashMap<&'static str, u64> = HashMap::new();
+        let mut m: HashMap<&'static str, u64> = HashMap::default();
         let Some(t) = &self.dyn_tables else {
             return m;
         };
@@ -699,7 +699,7 @@ impl<'a> LdsLinker<'a> {
     /// writes into.
     pub(super) fn text_relocation_sites(&self) -> Vec<String> {
         let mut lines = Vec::new();
-        let mut named: HashSet<&str> = HashSet::new();
+        let mut named: HashSet<&str> = HashSet::default();
         for i in 0..self.insecs.len() {
             let SecFate::Placed { out } = self.fates[i] else {
                 continue;

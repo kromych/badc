@@ -54,7 +54,7 @@ pub(crate) struct SectionSpec {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SectionTable {
     pub entries: Vec<SectionSpec>,
-    by_name: hashbrown::HashMap<(String, Option<String>, Option<u32>), usize>,
+    by_name: crate::hash::HashMap<(String, Option<String>, Option<u32>), usize>,
 }
 
 impl SectionTable {

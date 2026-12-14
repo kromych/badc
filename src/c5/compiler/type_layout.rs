@@ -1736,14 +1736,14 @@ pub(crate) fn struct_return_abi_conv(
 /// The tag bindings of the open scopes, by name: each name's bindings,
 /// innermost last, and the names each scope bound, which its exit unbinds.
 pub(crate) struct TagScopes {
-    by_name: hashbrown::HashMap<alloc::string::String, Vec<(u32, usize)>>,
+    by_name: crate::hash::HashMap<alloc::string::String, Vec<(u32, usize)>>,
     scopes: Vec<Vec<alloc::string::String>>,
 }
 
 impl TagScopes {
     pub(super) fn file_scope() -> Self {
         TagScopes {
-            by_name: hashbrown::HashMap::new(),
+            by_name: crate::hash::HashMap::default(),
             scopes: alloc::vec![Vec::new()],
         }
     }

@@ -5,14 +5,14 @@ use core::hash::Hash;
 
 /// A map that logs each value a write replaced, for [`Staged`].
 pub(super) struct LoggedMap<K, V> {
-    map: hashbrown::HashMap<K, V>,
+    map: crate::hash::HashMap<K, V>,
     log: Vec<(K, Option<V>)>,
 }
 
 impl<K, V> Default for LoggedMap<K, V> {
     fn default() -> Self {
         Self {
-            map: hashbrown::HashMap::new(),
+            map: crate::hash::HashMap::default(),
             log: Vec::new(),
         }
     }

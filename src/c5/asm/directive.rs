@@ -734,8 +734,8 @@ fn block_identity(b: &AsmSectionBlock) -> BlockIdentity {
 /// a statement list is pushed through it.
 #[derive(Default)]
 struct FirstBlocks {
-    of_section: hashbrown::HashMap<BlockIdentity, usize>,
-    of_base: hashbrown::HashMap<alloc::string::String, usize>,
+    of_section: crate::hash::HashMap<BlockIdentity, usize>,
+    of_base: crate::hash::HashMap<alloc::string::String, usize>,
 }
 
 impl FirstBlocks {

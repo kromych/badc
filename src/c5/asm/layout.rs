@@ -253,7 +253,7 @@ pub(crate) fn fold_asm_operand_expr(
     here: Option<i64>,
     measured: &SectionLabelOffsets,
 ) -> Result<i64, alloc::string::String> {
-    let (labels, sections) = (AsmSinkLabels::new(), AsmSinkSectionNames::new());
+    let (labels, sections) = (AsmSinkLabels::default(), AsmSinkSectionNames::default());
     let sink_labels = AsmSinkNames {
         labels: &labels,
         sections: &sections,
@@ -1077,7 +1077,7 @@ pub(crate) struct AsmBindingNames<'a> {
     /// The counts as the statement found them: the answer `counts` must
     /// give with the statement's own names.
     #[cfg(debug_assertions)]
-    found: hashbrown::HashMap<alloc::string::String, u32>,
+    found: crate::hash::HashMap<alloc::string::String, u32>,
 }
 
 impl<'a> AsmBindingNames<'a> {
@@ -2569,7 +2569,7 @@ pub(crate) fn materialize_asm_sections(
     // first touch. Pending entries never outlive a call, so this is also
     // the exact set the settle pass below has to inspect.
     let mut touched: alloc::vec::Vec<(usize, usize)> = alloc::vec::Vec::new();
-    let mut touched_set: hashbrown::HashSet<usize> = hashbrown::HashSet::new();
+    let mut touched_set: crate::hash::HashSet<usize> = crate::hash::HashSet::default();
     let mut errors = alloc::vec::Vec::new();
     for &bi in &subsection_order(blocks) {
         let b = &blocks[bi];

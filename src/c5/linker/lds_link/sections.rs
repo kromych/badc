@@ -8,10 +8,10 @@ use crate::c5::linker::comdat::{self};
 use crate::c5::linker::lds::{
     Command, InputSpec, OutputSection, SectionContent, SectionsItem, SortKind, glob_match,
 };
+use crate::hash::HashMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use hashbrown::HashMap;
 
 use super::inputs::RawSym;
 use super::{
@@ -118,9 +118,9 @@ impl<'a> LdsLinker<'a> {
 
     pub(super) fn resolve_globals(&mut self) -> Result<(), C5Error> {
         // Strong definitions win over weak; two strongs collide.
-        let mut strong: HashMap<String, (usize, usize)> = HashMap::new();
-        let mut weak: HashMap<String, (usize, usize)> = HashMap::new();
-        let mut common: HashMap<String, (u64, u64, usize, usize)> = HashMap::new();
+        let mut strong: HashMap<String, (usize, usize)> = HashMap::default();
+        let mut weak: HashMap<String, (usize, usize)> = HashMap::default();
+        let mut common: HashMap<String, (u64, u64, usize, usize)> = HashMap::default();
         for (oi, o) in self.objects.iter().enumerate() {
             for (si, s) in o.symbols.iter().enumerate() {
                 if s.name.is_empty() || s.binding() == STB_LOCAL {

@@ -1,11 +1,11 @@
 //! SHF_MERGE pools and `.eh_frame` CIE deduplication.
 
 use crate::c5::object::eh_frame;
+use crate::hash::{HashMap, HashSet};
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use hashbrown::{HashMap, HashSet};
 
 use super::inputs::RawReloc;
 use super::{
@@ -58,7 +58,7 @@ impl<'a> LdsLinker<'a> {
         }
         let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         let mut group_key: Vec<Key> = Vec::new();
-        let mut key_index: HashMap<(usize, u64, bool, u64), usize> = HashMap::new();
+        let mut key_index: HashMap<(usize, u64, bool, u64), usize> = HashMap::default();
         for i in 0..self.insecs.len() {
             let SecFate::Placed { out } = self.fates[i] else {
                 continue;
@@ -142,7 +142,7 @@ impl<'a> LdsLinker<'a> {
         }
         let es = entsize as usize;
         let mut entries: Vec<Entry> = Vec::new();
-        let mut interned: HashMap<Vec<u8>, usize> = HashMap::new();
+        let mut interned: HashMap<Vec<u8>, usize> = HashMap::default();
         let mut member_refs: Vec<(usize, Vec<u64>, Vec<usize>)> = Vec::new();
         let mut pad_tail = true;
         for &m in members {
@@ -263,7 +263,7 @@ impl<'a> LdsLinker<'a> {
                 pool[e.index as usize..e.index as usize + e.bytes.len()].copy_from_slice(&e.bytes);
             }
         }
-        let mut maps: HashMap<usize, (Vec<u64>, Vec<u64>)> = HashMap::new();
+        let mut maps: HashMap<usize, (Vec<u64>, Vec<u64>)> = HashMap::default();
         for (m, starts, ids) in member_refs {
             let targets: Vec<u64> = ids.iter().map(|&eid| entries[eid].index).collect();
             maps.insert(m, (starts, targets));
@@ -362,14 +362,14 @@ impl<'a> LdsLinker<'a> {
         }
         let mut built: Vec<(usize, EhFrame)> = Vec::new();
         for inputs in order.values() {
-            let mut canon: HashMap<CieKey, CieId> = HashMap::new();
-            let mut used: HashSet<CieId> = HashSet::new();
+            let mut canon: HashMap<CieKey, CieId> = HashMap::default();
+            let mut used: HashSet<CieId> = HashSet::default();
             let surveys: Vec<Option<EhSurvey>> = inputs
                 .iter()
                 .map(|&i| self.survey_eh_frame(i, &mut canon, &mut used))
                 .collect();
             // Offset a surviving CIE landed at, for the FDEs naming it.
-            let mut placed: HashMap<CieId, (usize, u64)> = HashMap::new();
+            let mut placed: HashMap<CieId, (usize, u64)> = HashMap::default();
             for (&i, survey) in inputs.iter().zip(&surveys) {
                 let Some(s) = survey else { continue };
                 if let Some(f) = self.rewrite_eh_frame(i, s, &used, &mut placed) {
@@ -463,7 +463,7 @@ impl<'a> LdsLinker<'a> {
         {
             return None;
         }
-        let mut local: HashMap<usize, CieId> = HashMap::new();
+        let mut local: HashMap<usize, CieId> = HashMap::default();
         let mut owner: Vec<Option<CieId>> = Vec::with_capacity(ents.len());
         let relocs = self.relocs_by_offset(i);
         for e in &ents {

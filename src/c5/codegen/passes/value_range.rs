@@ -42,8 +42,8 @@
 //! only this translation unit can reach. `Inst::ParamRef` is the
 //! parameter's entry value, so that range bounds every read of it.
 
+use crate::hash::HashMap;
 use alloc::vec::Vec;
-use hashbrown::HashMap;
 
 use crate::c5::codegen::ssa::mem2reg::SuccGraph;
 
@@ -233,7 +233,7 @@ impl Numbering {
 fn value_numbers(func: &FunctionSsa) -> Numbering {
     let insts = func.insts.as_slice();
     let mut canon: Vec<ValueId> = (0..insts.len() as ValueId).collect();
-    let mut table: HashMap<Key, ValueId> = HashMap::new();
+    let mut table: HashMap<Key, ValueId> = HashMap::default();
     for i in 0..insts.len() {
         let c = |v: ValueId| canon.get(v as usize).copied().unwrap_or(v);
         // A 32-bit compare or division is another function of its operands.
@@ -1260,7 +1260,7 @@ fn edge_bounds(
 struct Guards {
     /// Per canonical value: `(block the bound holds from, bound)`. The
     /// bound holds in every block that one dominates.
-    on: hashbrown::HashMap<ValueId, Vec<(BlockId, Bound)>>,
+    on: crate::hash::HashMap<ValueId, Vec<(BlockId, Bound)>>,
     /// Dominator-tree entry / exit stamps; `u32::MAX` off the tree.
     tin: Vec<u32>,
     tout: Vec<u32>,
@@ -1333,7 +1333,7 @@ impl Guards {
     ) -> Self {
         let n = func.blocks.len();
         let (tin, tout) = dom_stamps(idom);
-        let mut on: hashbrown::HashMap<ValueId, Vec<(BlockId, Bound)>> = Default::default();
+        let mut on: crate::hash::HashMap<ValueId, Vec<(BlockId, Bound)>> = Default::default();
         for b in 0..n as BlockId {
             let Some(p) = sole_pred(graph, b) else {
                 continue;

@@ -13,9 +13,9 @@
 
 use crate::c5::object::elf_abi::GRP_COMDAT;
 
+use crate::hash::{HashMap, HashSet};
 use alloc::format;
 use alloc::vec::Vec;
-use hashbrown::{HashMap, HashSet};
 
 use super::link_err;
 use super::object::{NativeObject, NativeReloc, SectionFamily};
@@ -102,7 +102,7 @@ pub fn live<'a>(
 /// `NEWEST` is refused.
 pub fn select_coff(objs: &[NativeObject]) -> Result<CoffSelection, C5Error> {
     let mut out = CoffSelection::default();
-    let mut kept: HashMap<&str, (usize, usize)> = HashMap::new();
+    let mut kept: HashMap<&str, (usize, usize)> = HashMap::default();
     for (oi, o) in objs.iter().enumerate() {
         for (gi, g) in o.comdats.iter().enumerate() {
             out.members.extend(g.sections.iter().map(|&s| (oi, s)));
@@ -177,7 +177,7 @@ pub fn select_coff(objs: &[NativeObject]) -> Result<CoffSelection, C5Error> {
 /// what makes the first copy the surviving one.
 pub fn dedup(objs: &[ObjView<'_>]) -> Dedup {
     let mut out = Dedup::default();
-    let mut signatures: HashSet<&str> = HashSet::new();
+    let mut signatures: HashSet<&str> = HashSet::default();
     for (oi, o) in objs.iter().enumerate() {
         for (gi, g) in o.groups.iter().enumerate() {
             if g.flags & GRP_COMDAT == 0 || signatures.insert(g.signature) {
@@ -187,7 +187,7 @@ pub fn dedup(objs: &[ObjView<'_>]) -> Dedup {
             out.dropped.extend(g.members.iter().map(|&m| (oi, m)));
         }
     }
-    let mut linkonce: HashSet<&str> = HashSet::new();
+    let mut linkonce: HashSet<&str> = HashSet::default();
     for (oi, o) in objs.iter().enumerate() {
         for (si, name) in o.section_names.iter().enumerate() {
             if !name.starts_with(".gnu.linkonce.") || out.dropped.contains(&(oi, si)) {

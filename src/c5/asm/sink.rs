@@ -18,7 +18,7 @@ use crate::c5::codegen::ssa::cfi;
 pub(crate) struct AsmSectionSink {
     pub(crate) sections: asm_sections::AsmSections,
     /// `(name, flags, sh_type, group)` identity -> index into `sections`.
-    pub(crate) by_key: hashbrown::HashMap<alloc::string::String, usize>,
+    pub(crate) by_key: crate::hash::HashMap<alloc::string::String, usize>,
     /// Section name -> the identity keys carrying it, in push order. A
     /// name pushed under different attributes is several sections; the
     /// last one answers a lookup, as a walk of the sink would.
@@ -44,7 +44,7 @@ pub(crate) struct AsmSectionSink {
     /// every definition the unit holds is known.
     pub(crate) sym_decls: alloc::vec::Vec<AsmSymDecl>,
     /// Each name's place in `sym_decls`.
-    decl_slot: hashbrown::HashMap<alloc::string::String, usize>,
+    decl_slot: crate::hash::HashMap<alloc::string::String, usize>,
     /// What a declaration held ahead of each merge onto it, with its place,
     /// oldest first: a [`Self::restore`] takes the merges back from the end.
     decl_log: alloc::vec::Vec<(usize, AsmSymDecl)>,
@@ -58,7 +58,7 @@ pub(crate) struct AsmSectionSink {
 
 /// Section name -> the identity keys the sink holds under it.
 pub(crate) type AsmSinkSectionNames =
-    hashbrown::HashMap<alloc::string::String, alloc::vec::Vec<alloc::string::String>>;
+    crate::hash::HashMap<alloc::string::String, alloc::vec::Vec<alloc::string::String>>;
 
 /// The key a bare section name stands for: the last section pushed under
 /// it, as a walk of the sink would find.
@@ -68,7 +68,7 @@ pub(crate) fn sink_section_key<'a>(names: &'a AsmSinkSectionNames, name: &str) -
 
 /// Label name -> (owning section's identity key, offset within it).
 pub(crate) type AsmSinkLabels =
-    hashbrown::HashMap<alloc::string::String, (alloc::string::String, i64)>;
+    crate::hash::HashMap<alloc::string::String, (alloc::string::String, i64)>;
 
 /// Label name -> every label of that name the sections hold: (section
 /// index, index in the section's `labels`), ascending within a section.
@@ -76,7 +76,7 @@ pub(crate) type AsmSinkLabels =
 /// finds it without walking a section's labels.
 #[derive(Debug, Default)]
 pub(crate) struct AsmLabelSlots(
-    hashbrown::HashMap<alloc::string::String, alloc::vec::Vec<(u32, u32)>>,
+    crate::hash::HashMap<alloc::string::String, alloc::vec::Vec<(u32, u32)>>,
 );
 
 impl AsmLabelSlots {
@@ -162,7 +162,7 @@ impl AsmSinkNames<'_> {
 /// statement's own, which the tests take from the statement
 /// ([`super::layout::AsmBindingNames`]).
 pub(crate) type AsmBindCounts =
-    alloc::rc::Rc<core::cell::RefCell<hashbrown::HashMap<alloc::string::String, u32>>>;
+    alloc::rc::Rc<core::cell::RefCell<crate::hash::HashMap<alloc::string::String, u32>>>;
 
 /// The sink's sections, behind an interface that records every walk of
 /// them. Materialization resolves what it needs through the sink's
@@ -674,7 +674,11 @@ fn count_label_bind(
     }
 }
 
-fn count_name(counts: &mut hashbrown::HashMap<alloc::string::String, u32>, name: &str, add: bool) {
+fn count_name(
+    counts: &mut crate::hash::HashMap<alloc::string::String, u32>,
+    name: &str,
+    add: bool,
+) {
     if add {
         *counts.entry_ref(name).or_insert(0) += 1;
     } else if let Some(c) = counts.get_mut(name) {

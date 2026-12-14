@@ -2307,7 +2307,7 @@ pub(crate) enum PcMap {
     Table(Vec<usize>),
     Sparse {
         len: usize,
-        at: hashbrown::HashMap<usize, usize>,
+        at: crate::hash::HashMap<usize, usize>,
     },
 }
 
@@ -2334,7 +2334,7 @@ impl PcMap {
     pub(crate) fn sparse() -> Self {
         PcMap::Sparse {
             len: 0,
-            at: hashbrown::HashMap::new(),
+            at: crate::hash::HashMap::default(),
         }
     }
 
@@ -2940,8 +2940,8 @@ pub(crate) struct Build {
 
 /// `list` by the text offset each record's function begins at. The first
 /// record of an offset stands, as a search in list order finds it.
-pub(crate) fn by_begin<T>(list: &[T], begin: impl Fn(&T) -> u32) -> hashbrown::HashMap<u32, &T> {
-    let mut index = hashbrown::HashMap::with_capacity(list.len());
+pub(crate) fn by_begin<T>(list: &[T], begin: impl Fn(&T) -> u32) -> crate::hash::HashMap<u32, &T> {
+    let mut index = crate::hash::HashMap::with_capacity_and_hasher(list.len(), Default::default());
     for record in list {
         index.entry(begin(record)).or_insert(record);
     }
@@ -2951,12 +2951,13 @@ pub(crate) fn by_begin<T>(list: &[T], begin: impl Fn(&T) -> u32) -> hashbrown::H
 /// A [`by_begin`] index of one of a [`Build`]'s lists, as positions, built
 /// by the first lookup: the list is complete by then.
 #[derive(Debug, Default)]
-pub(crate) struct ByBegin(core::cell::OnceCell<(usize, hashbrown::HashMap<u32, u32>)>);
+pub(crate) struct ByBegin(core::cell::OnceCell<(usize, crate::hash::HashMap<u32, u32>)>);
 
 impl ByBegin {
     fn find<'a, T>(&self, list: &'a [T], at: usize, begin: impl Fn(&T) -> u32) -> Option<&'a T> {
         let (len, index) = self.0.get_or_init(|| {
-            let mut index = hashbrown::HashMap::with_capacity(list.len());
+            let mut index =
+                crate::hash::HashMap::with_capacity_and_hasher(list.len(), Default::default());
             for (i, record) in list.iter().enumerate() {
                 index.entry(begin(record)).or_insert(i as u32);
             }

@@ -168,7 +168,7 @@ pub(crate) fn successors_into(
                     }
                 }
             } else {
-                let mut seen: hashbrown::HashSet<BlockId> = hashbrown::HashSet::new();
+                let mut seen: crate::hash::HashSet<BlockId> = crate::hash::HashSet::default();
                 out.extend(entries.iter().copied().filter(|&t| seen.insert(t)));
             }
         }
@@ -3131,7 +3131,7 @@ fn promote(func: &mut FunctionSsa) -> Vec<i64> {
             redirect[load_id as usize] = Some(x);
         }
     }
-    let marked: hashbrown::HashSet<u32> = marked_stores.iter().copied().collect();
+    let marked: crate::hash::HashSet<u32> = marked_stores.iter().copied().collect();
     store_ids.retain(|id| !marked.contains(id));
 
     // Narrow loads keep their own id but become an extension of the

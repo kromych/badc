@@ -4,9 +4,9 @@ use crate::c5::diag::Code;
 use crate::c5::error::C5Error;
 use crate::c5::linker::lds::PhdrDef;
 use crate::c5::linker::link_err;
+use crate::hash::{HashMap, HashSet};
 use alloc::format;
 use alloc::vec::Vec;
-use hashbrown::{HashMap, HashSet};
 
 use super::{
     EM_AARCH64, Elf64Phdr, LdsLinker, MODULE, PF_R, PF_W, PF_X, PT_DYNAMIC, PT_GNU_EH_FRAME,

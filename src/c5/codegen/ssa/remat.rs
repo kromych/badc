@@ -449,7 +449,7 @@ pub(crate) fn split_across_calls(func: &mut FunctionSsa, target: Target) {
         for (j, &copy) in ids.iter().enumerate() {
             // A copy inherits its original's binding and reads the copy of its operand.
             let orig = members[first[i] + j];
-            let bound = |table: &mut Vec<(u32, u32)>, syms: &hashbrown::HashMap<u32, u32>| {
+            let bound = |table: &mut Vec<(u32, u32)>, syms: &crate::hash::HashMap<u32, u32>| {
                 if let Some(&s) = syms.get(&orig) {
                     table.push((copy, s));
                 }

@@ -5,11 +5,11 @@ use crate::c5::error::C5Error;
 use crate::c5::linker::link_err;
 use crate::c5::object::elf_reloc::STO_AARCH64_VARIANT_PCS;
 use crate::c5::object::elf_reloc_types::GOT_BASE_SYMBOL as GOT_SYMBOL;
+use crate::hash::HashMap;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use hashbrown::HashMap;
 
 use super::{
     Att, EM_AARCH64, EmittedReloc, FinalSym, LdsEmit, LdsLinker, MODULE, Piece, SHF_EXECINSTR,
@@ -42,7 +42,7 @@ impl<'a> LdsLinker<'a> {
     /// input's entry for it, references included (System V gABI,
     /// symbol visibility).
     pub(super) fn collect_visibility(&mut self) {
-        let mut out: HashMap<String, u8> = HashMap::new();
+        let mut out: HashMap<String, u8> = HashMap::default();
         for sym in self.objects.iter().flat_map(|o| &o.symbols) {
             let vis = sym.other & 0x3;
             if sym.binding() == STB_LOCAL || sym.name.is_empty() || vis == STV_DEFAULT {

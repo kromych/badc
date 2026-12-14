@@ -48,9 +48,9 @@ use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::string::{String, ToString};
 
+use crate::hash::HashMap;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
-use hashbrown::HashMap;
 
 use super::codegen::{BinaryFormat, CodeModel, ElfClass, Target};
 use super::diag::{Code, Diagnostic, Loc, Sink};
@@ -345,9 +345,9 @@ pub(crate) struct Preprocessor {
     /// Lexed-body cache for the expansion engine, keyed by macro
     /// name and validated against the current body text, so a
     /// redefinition never serves stale tokens.
-    body_toks: RefCell<hashbrown::HashMap<String, expand::CachedBody>>,
+    body_toks: RefCell<crate::hash::HashMap<String, expand::CachedBody>>,
     /// A small id per macro name, for the hidesets' sorted id runs.
-    hs_names: RefCell<hashbrown::HashMap<alloc::boxed::Box<str>, u32>>,
+    hs_names: RefCell<crate::hash::HashMap<alloc::boxed::Box<str>, u32>>,
     /// Expansion-arena storage reused across lines.
     exp_scratch: RefCell<expand::ExpScratch>,
     /// Borland / Watcom `#pragma warn -<code>` codes the source asked to
@@ -1290,7 +1290,7 @@ impl Preprocessor {
             target_spec,
             crate_version,
         };
-        let mut macros: HashMap<String, String> = HashMap::new();
+        let mut macros: HashMap<String, String> = HashMap::default();
         for (on, rows) in PREDEFINES {
             if on.covers(target) {
                 for (name, body) in *rows {
@@ -1334,14 +1334,14 @@ impl Preprocessor {
             wchar: target.wchar_type(false),
             char_signed: target.plain_char_signed(),
             fn_macros,
-            pushed_macros: HashMap::new(),
+            pushed_macros: HashMap::default(),
             dylibs: Vec::new(),
-            dylib_index: HashMap::new(),
+            dylib_index: HashMap::default(),
             exports: Vec::new(),
             weak_pragmas: Vec::new(),
             export_names: BTreeSet::new(),
             pragma_once_files: BTreeSet::new(),
-            include_guards: HashMap::new(),
+            include_guards: HashMap::default(),
             include_stack: Vec::new(),
             open_files: Vec::new(),
             msvc_include_search: false,
@@ -1377,8 +1377,8 @@ impl Preprocessor {
             counter: Cell::new(0),
             pending_error: RefCell::new(None),
             pending_warnings: RefCell::new(Vec::new()),
-            body_toks: RefCell::new(hashbrown::HashMap::new()),
-            hs_names: RefCell::new(hashbrown::HashMap::new()),
+            body_toks: RefCell::new(crate::hash::HashMap::default()),
+            hs_names: RefCell::new(crate::hash::HashMap::default()),
             exp_scratch: RefCell::new(expand::ExpScratch::default()),
             warn_disabled: BTreeSet::new(),
             diag_pragmas: 0,

@@ -24,12 +24,12 @@ use crate::c5::object::elf_abi::{
 };
 
 use crate::c5::diag::Code;
+use crate::hash::{HashMap, HashSet};
 use alloc::borrow::ToOwned;
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use hashbrown::{HashMap, HashSet};
 
 use crate::c5::codegen::BuildId;
 use crate::c5::error::C5Error;
@@ -885,8 +885,8 @@ fn build_output_sections(
     exec_fill: ExecFill,
 ) -> (Vec<OutSec>, HashMap<SecId, usize>) {
     let mut outsecs: Vec<OutSec> = Vec::new();
-    let mut group_outsec: HashMap<SecId, usize> = HashMap::new();
-    let mut claimed: HashSet<SecId> = HashSet::new();
+    let mut group_outsec: HashMap<SecId, usize> = HashMap::default();
+    let mut claimed: HashSet<SecId> = HashSet::default();
     for rule in &script.outsecs {
         let mut out = OutSec::new(&rule.name, exec_fill);
         out.addralign = rule.align;
@@ -940,7 +940,7 @@ fn build_output_sections(
             outsecs.push(out);
         }
     }
-    let mut by_name: HashMap<String, usize> = HashMap::new();
+    let mut by_name: HashMap<String, usize> = HashMap::default();
     for (oi, o) in objs.iter().enumerate() {
         for (si, s) in o.sections.iter().enumerate() {
             if dropped.contains(&(oi, si)) || claimed.contains(&(oi, si)) {
@@ -1029,7 +1029,7 @@ fn push_side_sections(
 
 /// Input section -> (output section, offset).
 fn placement_lookup(outsecs: &[OutSec]) -> HashMap<SecId, (usize, u64)> {
-    let mut placed: HashMap<SecId, (usize, u64)> = HashMap::new();
+    let mut placed: HashMap<SecId, (usize, u64)> = HashMap::default();
     for (idx, out) in outsecs.iter().enumerate() {
         for c in &out.contribs {
             placed.insert((c.obj, c.sec), (idx, c.offset));
@@ -1067,8 +1067,8 @@ fn resolve_globals(
     allow_multiple_definition: bool,
 ) -> Result<Globals, C5Error> {
     let mut order: Vec<String> = Vec::new();
-    let mut globals: HashMap<String, GState> = HashMap::new();
-    let mut kind_hint: HashMap<String, u8> = HashMap::new();
+    let mut globals: HashMap<String, GState> = HashMap::default();
+    let mut kind_hint: HashMap<String, u8> = HashMap::default();
     let vis_rank = |v: u8| -> u8 { [0u8, 3, 2, 1][(v & 3) as usize] };
     let merge_other = |a: u8, b: u8| -> u8 {
         if vis_rank(b & 3) > vis_rank(a & 3) {
@@ -1257,7 +1257,7 @@ fn build_symtab<'g>(
     // An object that keeps locals but carries no STT_FILE symbol (an
     // assembler object without a `.file` directive) gets one synthesized
     // from its basename.
-    let mut local_map: HashMap<(usize, u32), u32> = HashMap::new();
+    let mut local_map: HashMap<(usize, u32), u32> = HashMap::default();
     for (oi, o) in objs.iter().enumerate() {
         let has_file = o.symbols.iter().any(|s| s.kind == STT_FILE);
         let keeps_locals = o.symbols.iter().enumerate().any(|(yi, s)| {
@@ -1327,7 +1327,7 @@ fn build_symtab<'g>(
         }
     }
     let first_global = syms.len() as u32;
-    let mut global_index: HashMap<&'g str, u32> = HashMap::new();
+    let mut global_index: HashMap<&'g str, u32> = HashMap::default();
     for name in &globals.order {
         let idx = syms.len() as u32;
         let hinted = |kind: u8| -> u8 {
@@ -1626,7 +1626,7 @@ fn write_et_rel(
     let mut ents: Vec<Ent> = Vec::new();
     // Group precedes its first member; every member of a group carries
     // the group's entry only once.
-    let mut group_before: HashMap<usize, usize> = HashMap::new(); // outsec -> group
+    let mut group_before: HashMap<usize, usize> = HashMap::default(); // outsec -> group
     for (gi, g) in out_groups.iter().enumerate() {
         if let Some(&first) = g.members.first() {
             group_before.insert(first, gi);
@@ -1702,7 +1702,7 @@ fn write_et_rel(
 
     // Group bodies (final indices; a group lists its members and their
     // rela sections).
-    let mut rela_final: HashMap<usize, u32> = HashMap::new();
+    let mut rela_final: HashMap<usize, u32> = HashMap::default();
     for (fi, e) in ents.iter().enumerate() {
         if let Ent::Rela(i) = e {
             rela_final.insert(*i, (fi + 1) as u32);
@@ -1847,7 +1847,7 @@ fn write_et_rel(
     // SHF_LINK_ORDER sh_link fixup: resolve via first contribution's
     // link target now that final numbering exists.
     {
-        let mut placed_final: HashMap<SecId, u32> = HashMap::new();
+        let mut placed_final: HashMap<SecId, u32> = HashMap::default();
         for (i, out) in outsecs.iter().enumerate() {
             for c in &out.contribs {
                 placed_final.insert((c.obj, c.sec), final_of_outsec[i]);

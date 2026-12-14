@@ -143,6 +143,7 @@ pub mod c5;
 pub mod fortran;
 #[cfg(feature = "hare")]
 pub mod hare;
+pub mod hash;
 #[cfg(feature = "modula2")]
 pub mod m2;
 pub mod math;

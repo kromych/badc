@@ -19,12 +19,12 @@ use crate::c5::object::elf_abi::{
     EM_AARCH64, EM_X86_64, STB_GNU_UNIQUE, STT_FILE, STT_FUNC, STT_NOTYPE, STT_OBJECT, STT_SECTION,
     STT_TLS, STV_DEFAULT, STV_HIDDEN, STV_INTERNAL, STV_PROTECTED,
 };
+use crate::hash::HashMap;
 use alloc::borrow::Cow;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use hashbrown::HashMap;
 
 use crate::c5::error::C5Error;
 
@@ -1556,17 +1556,17 @@ struct Link<'a> {
     init_fini: bool,
     /// COFF COMDAT groups' sections, and those selection displaced.
     comdats: super::comdat::CoffSelection,
-    preemptible: hashbrown::HashSet<&'a str>,
+    preemptible: crate::hash::HashSet<&'a str>,
     shared_libs: &'a [SharedLibrary],
     /// Union of every shared library's exports: an undefined global
     /// reference whose name appears here is a load-time import, not a
     /// link error.
-    shlib_exports: hashbrown::HashSet<&'a str>,
+    shlib_exports: crate::hash::HashSet<&'a str>,
     /// The data-object subset. A reference to one resolves to the
     /// object's address through the GOT (a data import), never to a
     /// PLT stub -- a stub is code, so reading the object through it
     /// returns instructions.
-    shlib_data_exports: hashbrown::HashSet<&'a str>,
+    shlib_data_exports: crate::hash::HashSet<&'a str>,
 
     /// Where each unit's thread-local block lies in the merged one.
     tls_places: Vec<TlsPlace>,
@@ -1649,15 +1649,15 @@ struct Link<'a> {
     /// Local names bound to a host data symbol via `#pragma
     /// binding(data ...)`; their references reach the merged table as
     /// UNDEF and route through the GOT.
-    data_binding_locals: hashbrown::HashSet<&'a str>,
+    data_binding_locals: crate::hash::HashSet<&'a str>,
     /// Names any unit references as data through an undefined symbol;
     /// the symbol table types every undefined reference STT_NOTYPE.
-    extern_data_names: hashbrown::HashSet<&'a str>,
+    extern_data_names: crate::hash::HashSet<&'a str>,
     /// Names with dylib routing from any unit's binding map.
-    routed_import_names: hashbrown::HashSet<&'a str>,
+    routed_import_names: crate::hash::HashSet<&'a str>,
     /// Mach-O host names a definition's C name satisfies; resolution
     /// reads them, and the image's symbols leave them out.
-    host_aliases: hashbrown::HashSet<&'a str>,
+    host_aliases: crate::hash::HashSet<&'a str>,
     /// `(name, host symbol)` of each shared-library data object the
     /// link gave a copy in `.bss`.
     copies: Vec<(String, String)>,
@@ -1746,7 +1746,7 @@ impl<'a> Link<'a> {
             mach_o: opts.format == BinaryFormat::MachO,
             init_fini: opts.format == BinaryFormat::Elf,
             comdats: super::comdat::select_coff(objs)?,
-            preemptible: hashbrown::HashSet::new(),
+            preemptible: crate::hash::HashSet::default(),
             shared_libs,
             shlib_exports: shared_libs
                 .iter()
@@ -1761,7 +1761,7 @@ impl<'a> Link<'a> {
             tls_init_size: 0,
             tls_zero_fill_len: 0,
             tls_align: crate::c5::layout::TLS_ALIGN_MIN,
-            tls_symbol_offsets: HashMap::new(),
+            tls_symbol_offsets: HashMap::default(),
             tls_defined: BTreeMap::new(),
             text: Vec::new(),
             text_map: Vec::with_capacity(objs.len()),
@@ -1789,20 +1789,20 @@ impl<'a> Link<'a> {
             fini_code: None,
             init_array: (0, 0),
             fini_array: (0, 0),
-            defined: HashMap::new(),
-            absolute_defined: HashMap::new(),
-            prologue_ends: HashMap::new(),
-            early_returns: HashMap::new(),
-            unwind: HashMap::new(),
+            defined: HashMap::default(),
+            absolute_defined: HashMap::default(),
+            prologue_ends: HashMap::default(),
+            early_returns: HashMap::default(),
+            unwind: HashMap::default(),
             seh_rows: Vec::new(),
             local_funcs: Vec::new(),
             imports: Vec::new(),
-            import_idx_for_name: HashMap::new(),
+            import_idx_for_name: HashMap::default(),
             flat_imports: BTreeSet::new(),
-            data_binding_locals: hashbrown::HashSet::new(),
-            extern_data_names: hashbrown::HashSet::new(),
-            routed_import_names: hashbrown::HashSet::new(),
-            host_aliases: hashbrown::HashSet::new(),
+            data_binding_locals: crate::hash::HashSet::default(),
+            extern_data_names: crate::hash::HashSet::default(),
+            routed_import_names: crate::hash::HashSet::default(),
+            host_aliases: crate::hash::HashSet::default(),
             copies: Vec::new(),
             got_slot_sites: BTreeMap::new(),
             got_data_sites: BTreeMap::new(),
@@ -1905,7 +1905,7 @@ impl<'a> Link<'a> {
         };
         let mut locals = Vec::new();
         let mut globals = Vec::new();
-        let mut kept_outside = hashbrown::HashSet::new();
+        let mut kept_outside = crate::hash::HashSet::default();
         for (i, obj) in self.objs.iter().enumerate() {
             let mut file = None;
             for sym in obj
@@ -1958,7 +1958,7 @@ impl<'a> Link<'a> {
                 }
             }
         }
-        let unique: hashbrown::HashSet<&str> = (self.objs.iter())
+        let unique: crate::hash::HashSet<&str> = (self.objs.iter())
             .flat_map(|o| o.unique.iter().map(String::as_str))
             .collect();
         for (name, sym) in &self.defined {
@@ -2135,7 +2135,7 @@ impl<'a> Link<'a> {
                 for (name, value, size, visibility) in table.chain(note_only) {
                     let at = self.unit_tls_offset(i, value);
                     match self.tls_symbol_offsets.entry(name) {
-                        hashbrown::hash_map::Entry::Vacant(v) => {
+                        crate::hash::Entry::Vacant(v) => {
                             v.insert(at);
                             self.tls_defined.insert(
                                 name.to_string(),
@@ -2149,14 +2149,14 @@ impl<'a> Link<'a> {
                                 },
                             );
                         }
-                        hashbrown::hash_map::Entry::Occupied(_) if strong => {
+                        crate::hash::Entry::Occupied(_) if strong => {
                             return Err(link_err(
                                 Code::DUPLICATE_SYMBOL,
                                 MODULE,
                                 &format!("multiple definition of `{name}`"),
                             ));
                         }
-                        hashbrown::hash_map::Entry::Occupied(_) => {}
+                        crate::hash::Entry::Occupied(_) => {}
                     }
                 }
             }
@@ -3084,8 +3084,8 @@ impl<'a> Link<'a> {
     /// same name wins silently, and a weak one on its own satisfies a
     /// reference.
     fn collect_definitions(&mut self) -> Result<(), C5Error> {
-        let mut weak_defined: HashMap<&'a str, MergedSymbol> = HashMap::new();
-        let mut weak_absolute: HashMap<&'a str, i64> = HashMap::new();
+        let mut weak_defined: HashMap<&'a str, MergedSymbol> = HashMap::default();
+        let mut weak_absolute: HashMap<&'a str, i64> = HashMap::default();
         for (i, obj) in self.objs.iter().enumerate() {
             for sym in &obj.symbols {
                 // STB_LOCAL (0) routes through the static-func pass;
@@ -3597,7 +3597,7 @@ impl<'a> Link<'a> {
             return;
         }
         let objs = self.objs;
-        let named: hashbrown::HashSet<&str> = (objs.iter())
+        let named: crate::hash::HashSet<&str> = (objs.iter())
             .flat_map(|o| o.exports.iter().map(String::as_str))
             .collect();
         for sym in objs.iter().flat_map(|o| &o.symbols) {
@@ -3845,7 +3845,8 @@ impl<'a> Link<'a> {
             };
             let mut fields = Vec::with_capacity(table.fields.len());
             // The first field at each offset: an FDE's initial location is one.
-            let mut field_at = HashMap::with_capacity(table.fields.len());
+            let mut field_at =
+                HashMap::with_capacity_and_hasher(table.fields.len(), Default::default());
             for f in &table.fields {
                 let target = if f.got {
                     EhFrameTarget::Slot(self.pointer_slot(i, f.target)?)
@@ -5266,7 +5267,7 @@ impl<'a> Link<'a> {
     /// `ld --as-needed`, the default on most distributions, records.
     fn merge_dylibs(&self) -> Result<MergedDylibs, C5Error> {
         let mut declared: Vec<&str> = Vec::new();
-        let mut seen_dylibs: hashbrown::HashSet<&str> = hashbrown::HashSet::new();
+        let mut seen_dylibs: crate::hash::HashSet<&str> = crate::hash::HashSet::default();
         for obj in self.objs {
             for d in &obj.dylibs {
                 if seen_dylibs.insert(d.as_str()) {
@@ -5448,7 +5449,7 @@ impl<'a> Link<'a> {
     /// The `#pragma export` names across units, first-seen order.
     fn merge_exports(&self) -> Vec<String> {
         let mut exports: Vec<String> = Vec::new();
-        let mut seen: hashbrown::HashSet<&str> = hashbrown::HashSet::new();
+        let mut seen: crate::hash::HashSet<&str> = crate::hash::HashSet::default();
         for obj in self.objs {
             for name in &obj.exports {
                 if seen.insert(name.as_str()) {
@@ -5491,7 +5492,7 @@ impl<'a> Link<'a> {
     /// pair recurs in every unit that included it.
     fn merge_copy_relocs(&self) -> Vec<(String, String)> {
         let mut copy_relocs: Vec<(String, String)> = Vec::new();
-        let mut seen: hashbrown::HashSet<(&str, &str)> = hashbrown::HashSet::new();
+        let mut seen: crate::hash::HashSet<(&str, &str)> = crate::hash::HashSet::default();
         let pairs = self.objs.iter().flat_map(|o| &o.copy_relocs);
         for pair in pairs.chain(&self.copies) {
             if seen.insert((pair.0.as_str(), pair.1.as_str())) {
@@ -6249,7 +6250,7 @@ impl DebugStrFold {
 
     fn from_blobs<'a>(blobs: impl Iterator<Item = &'a [u8]>) -> DebugStrFold {
         let mut bytes: Vec<u8> = Vec::new();
-        let mut interned: HashMap<&'a [u8], u64> = HashMap::new();
+        let mut interned: HashMap<&'a [u8], u64> = HashMap::default();
         let mut starts: Vec<Vec<(u64, u64)>> = Vec::new();
         let mut lens: Vec<u64> = Vec::new();
         for blob in blobs {

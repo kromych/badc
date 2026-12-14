@@ -2,11 +2,11 @@
 
 use crate::c5::codegen::aarch64::encode::{Reg, enc_adr, enc_b};
 use crate::c5::linker::erratum;
+use crate::hash::HashMap;
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use hashbrown::HashMap;
 
 use super::{
     ChunkSrc, EM_AARCH64, LdsLinker, SHF_EXECINSTR, SHT_NOBITS, SHT_PROGBITS, STB_LOCAL, align_up,
@@ -29,7 +29,7 @@ impl<'a> LdsLinker<'a> {
         };
         for obj_i in 0..self.objects.len() {
             let o = &self.objects[obj_i];
-            let mut per_sec: HashMap<usize, Vec<(u64, bool)>> = HashMap::new();
+            let mut per_sec: HashMap<usize, Vec<(u64, bool)>> = HashMap::default();
             for sym in &o.symbols {
                 if sym.binding() != STB_LOCAL {
                     continue;

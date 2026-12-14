@@ -1,9 +1,9 @@
 //! The macro definitions of a unit in definition order: a redefinition
 //! keeps its place and `#undef` drops the name.
 
+use crate::hash::HashMap;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use hashbrown::HashMap;
 
 use super::directive::Directive;
 use super::{FnMacro, LinePass, Preprocessor, Site};

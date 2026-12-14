@@ -61,9 +61,9 @@
 //! is measured: its reloads would stand where the instructions stood, and
 //! its slot would grow the frame.
 
+use crate::hash::HashMap;
 use alloc::vec;
 use alloc::vec::Vec;
-use hashbrown::HashMap;
 
 use super::super::ir::{
     BinOp, Block, BlockId, FpCastKind, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind,
@@ -436,7 +436,7 @@ fn plan_of(
         }
     }
     let mut out: Vec<Hoist> = Vec::new();
-    let mut slot_of: HashMap<(BlockId, Key), usize> = HashMap::new();
+    let mut slot_of: HashMap<(BlockId, Key), usize> = HashMap::default();
     for (b, block) in func.blocks.iter().enumerate() {
         let to = dest[b];
         if to == NO_BLOCK {
@@ -574,7 +574,7 @@ fn cap_per_destination(
             .cmp(&a.profit)
             .then((a.at, a.key).cmp(&(b.at, b.key)))
     });
-    let mut taken: HashMap<(BlockId, bool), usize> = HashMap::new();
+    let mut taken: HashMap<(BlockId, bool), usize> = HashMap::default();
     hoists.retain(|h| {
         let slot = taken.entry((block_of[h.at as usize], h.fp)).or_insert(0);
         if *slot >= caps[usize::from(h.fp)] {
@@ -973,7 +973,7 @@ fn blocks_between(
     dest: BlockId,
     header: BlockId,
 ) -> Vec<BlockId> {
-    let mut behind: hashbrown::HashSet<BlockId> = hashbrown::HashSet::new();
+    let mut behind: crate::hash::HashSet<BlockId> = crate::hash::HashSet::default();
     let mut work: Vec<BlockId> = Vec::new();
     if header != dest {
         work.push(header);
@@ -984,7 +984,7 @@ fn blocks_between(
         }
     }
     let mut between: Vec<BlockId> = Vec::new();
-    let mut seen: hashbrown::HashSet<BlockId> = hashbrown::HashSet::new();
+    let mut seen: crate::hash::HashSet<BlockId> = crate::hash::HashSet::default();
     let within = |b: &BlockId| *b != dest && behind.contains(b);
     work.extend(succ.of(dest).iter().copied().filter(within));
     while let Some(b) = work.pop() {
@@ -1173,7 +1173,8 @@ fn plan_pure_with(
     // later site's operands.
     let mut canon: Vec<ValueId> = (0..func.insts.len() as ValueId).collect();
     let inputs = crate::c5::codegen::passes::cse::KeyInputs::new(func);
-    let mut group: HashMap<(ValueId, crate::c5::codegen::passes::cse::Key), usize> = HashMap::new();
+    let mut group: HashMap<(ValueId, crate::c5::codegen::passes::cse::Key), usize> =
+        HashMap::default();
     let mut out: Vec<PureHoist> = Vec::new();
     let nests = &cfg.nests;
     loop {
@@ -1300,7 +1301,7 @@ fn apply_pure_with(
     let mut copy_of = vec![NO_VALUE; func.insts.len()];
     let mut ins: Vec<Insertion> = Vec::with_capacity(hoists.len());
     let mut hoist_ins_idx: Vec<usize> = Vec::with_capacity(hoists.len());
-    let mut cloned_mat: HashMap<(ValueId, ValueId), ValueId> = HashMap::new();
+    let mut cloned_mat: HashMap<(ValueId, ValueId), ValueId> = HashMap::default();
     let mut cloned_data_syms: Vec<(usize, u32)> = Vec::new();
     // Emit each hoisted instruction; if an operand is a loop-local
     // operand-free materialization that does not already dominate `h.at`,
@@ -1730,7 +1731,7 @@ fn try_hoist_materials(
     let base_cost = placement_cost(func, now, target);
     let room = Room::of(func, target, fixed, now, dest, hoists);
     let mut active = room.screen(func, hoists.to_vec(), false);
-    let mut spilled_wide: hashbrown::HashSet<(ValueId, Key)> = hashbrown::HashSet::new();
+    let mut spilled_wide: crate::hash::HashSet<(ValueId, Key)> = crate::hash::HashSet::default();
     let rounds = if one_trial(func) { 1 } else { 2 };
     for round in 0..rounds {
         if active.is_empty() {
@@ -1816,7 +1817,7 @@ struct Room {
     /// Per block, the spill traffic of `alloc`.
     traffic: Vec<u64>,
     /// The destinations whose regions `alloc` spills in.
-    spilling: hashbrown::HashSet<BlockId>,
+    spilling: crate::hash::HashSet<BlockId>,
     unsaved: [u32; 2],
 }
 
@@ -1838,7 +1839,7 @@ impl Room {
         let unsaved = [0, 1].map(|k| (callee[k] & !used[k]).count_ones());
         let caller = [banks.caller_gprs.len(), banks.caller_fprs.len()].map(|n| n as u32);
         let block_of = block_of(func);
-        let mut from: HashMap<BlockId, ValueId> = HashMap::new();
+        let mut from: HashMap<BlockId, ValueId> = HashMap::default();
         let mut gone = vec![false; func.insts.len()];
         for h in hoists {
             let at = from.entry(block_of[h.at as usize]).or_insert(h.at);
@@ -1854,7 +1855,7 @@ impl Room {
         let reads = super::operands::operands_read(func, &alloc.use_counts);
         let live = super::liveness::BlockLiveness::compute_reading(func, &reads);
         let tls_call = super::reg_alloc::tls_addr_is_call(target, func);
-        let mut peak: HashMap<BlockId, [[u32; 2]; 2]> = HashMap::new();
+        let mut peak: HashMap<BlockId, [[u32; 2]; 2]> = HashMap::default();
         let hold = |v: ValueId, held: &mut [bool], set: &mut Vec<ValueId>, now: &mut [u32; 2]| {
             if let Some(k) = bank_of(v).filter(|_| !held[v as usize]) {
                 held[v as usize] = true;
@@ -1979,9 +1980,9 @@ impl Room {
         func: &FunctionSsa,
         alt: &Allocation,
         after: &[u64],
-    ) -> hashbrown::HashSet<BlockId> {
-        let mut delta: HashMap<BlockId, i128> = HashMap::new();
-        let mut out = hashbrown::HashSet::new();
+    ) -> crate::hash::HashSet<BlockId> {
+        let mut delta: HashMap<BlockId, i128> = HashMap::default();
+        let mut out = crate::hash::HashSet::default();
         for (b, &d) in self
             .owner
             .iter()
@@ -2011,7 +2012,7 @@ impl Room {
                 .cmp(&a.profit)
                 .then((a.at, a.key).cmp(&(b.at, b.key)))
         });
-        let mut taken: HashMap<BlockId, [[u32; 2]; 2]> = HashMap::new();
+        let mut taken: HashMap<BlockId, [[u32; 2]; 2]> = HashMap::default();
         let mut opened = [0u32; 2];
         hoists.retain(|h| {
             let k = usize::from(h.fp);
@@ -2910,7 +2911,7 @@ fn apply_rmw_loop(func: &mut FunctionSsa, plan: &RmwLoopPlan) -> (Vec<ValueId>, 
 
             // Inside `h`, old phis resolve to `back_v`; elsewhere they resolve to `new_be_phi`.
             let h_now = func.blocks[h as usize].inst_range.clone();
-            let mut h_sub: HashMap<ValueId, ValueId> = HashMap::new();
+            let mut h_sub: HashMap<ValueId, ValueId> = HashMap::default();
             let mut body_redirect = vec![NO_VALUE; func.insts.len()];
             for (k, &(old_p, _, back_v, ..)) in h_phis.iter().enumerate() {
                 let cur_p = id_map[old_p as usize];
@@ -3089,7 +3090,7 @@ fn apply_rmw_loop(func: &mut FunctionSsa, plan: &RmwLoopPlan) -> (Vec<ValueId>, 
             None => rw_phi.remap[rw_pre.ids[k] as usize],
         })
         .collect();
-    let mut access_map: HashMap<ValueId, (usize, bool)> = HashMap::new();
+    let mut access_map: HashMap<ValueId, (usize, bool)> = HashMap::default();
     for (k, c) in plan.candidates.iter().enumerate() {
         for &(old_v, is_store) in &c.accesses {
             access_map.insert(id_map[old_v as usize], (k, is_store));

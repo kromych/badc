@@ -218,7 +218,7 @@ type Held = (Entry, Option<(Terms, i64)>);
 /// its bytes can overlap and the entries of other forms, not every entry.
 #[derive(Clone, Default)]
 struct PtrTable {
-    by_addr: hashbrown::HashMap<ValueId, BTreeMap<(i32, u8), Held>>,
+    by_addr: crate::hash::HashMap<ValueId, BTreeMap<(i32, u8), Held>>,
     /// The places of the entries with an address form, by its terms and
     /// then its constant.
     by_form: BTreeMap<Terms, BTreeSet<(i64, Place)>>,
@@ -731,7 +731,7 @@ fn run_one_with(func: &mut FunctionSsa, objects: &[(i64, i64)], summaries: &Call
         let range = func.blocks[b].inst_range.clone();
         let (mut table, mut indexed, mut slot_table, mut copies, mut seg_table) =
             heirs.start(&mut exits, &preds, b);
-        let mut blk_last_use: Option<hashbrown::HashMap<ValueId, ValueId>> = None;
+        let mut blk_last_use: Option<crate::hash::HashMap<ValueId, ValueId>> = None;
         for idx in range.clone() {
             let i = idx as usize;
             if i >= func.insts.len() {
@@ -1329,7 +1329,7 @@ fn keep_across_call(
     func: &FunctionSsa,
     alias: &mut Alias<'_>,
     (idx, b): (ValueId, usize),
-    last_use: &mut Option<hashbrown::HashMap<ValueId, ValueId>>,
+    last_use: &mut Option<crate::hash::HashMap<ValueId, ValueId>>,
     exposed: &BTreeSet<i64>,
     (table, indexed, slot_table, seg_table): (
         &mut PtrTable,
@@ -1342,7 +1342,7 @@ fn keep_across_call(
     match eff {
         Effect::None | Effect::Call(..) => {
             let last_use = last_use.get_or_insert_with(|| {
-                let mut map = hashbrown::HashMap::new();
+                let mut map = crate::hash::HashMap::default();
                 for u in func.blocks[b].inst_range.clone() {
                     if let Some(inst) = func.insts.get(u as usize) {
                         inst.for_each_operand(|op| {
@@ -1719,7 +1719,7 @@ pub(crate) fn drop_overwritten_stores(func: &mut FunctionSsa, slots: bool) {
     // may be longer, and those few are searched.
     #[derive(Default)]
     struct Written {
-        near: hashbrown::HashMap<At, BTreeSet<(i64, i64)>>,
+        near: crate::hash::HashMap<At, BTreeSet<(i64, i64)>>,
         wide: Vec<(At, i64, i64)>,
     }
     const NEAR: i64 = u8::MAX as i64;

@@ -77,11 +77,11 @@ use super::zkeyword::{ZKeyword, ZKeywords};
 use crate::c5::codegen::BuildId;
 use crate::c5::diag::{Code, Config, Control, Diagnostic, Sink};
 use crate::c5::error::C5Error;
+use crate::hash::{HashMap, HashSet};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use hashbrown::{HashMap, HashSet};
 
 use inputs::RawSection;
 pub use inputs::{LdsObject, parse_lds_object};
@@ -945,7 +945,7 @@ impl<'a> LdsLinker<'a> {
             sections: Vec::new(),
             symbols: Vec::new(),
             groups: Vec::new(),
-            shndx_map: HashMap::new(),
+            shndx_map: HashMap::default(),
         });
 
         let mut config = opts.diag.clone();
@@ -966,32 +966,32 @@ impl<'a> LdsLinker<'a> {
             insecs: Vec::new(),
             obj_base: Vec::new(),
             fates: Vec::new(),
-            comdat_dropped: HashSet::new(),
-            merge_of: HashMap::new(),
-            orphan_anchor: HashMap::new(),
+            comdat_dropped: HashSet::default(),
+            merge_of: HashMap::default(),
+            orphan_anchor: HashMap::default(),
             pools: Vec::new(),
-            eh_of: HashMap::new(),
+            eh_of: HashMap::default(),
             eh_frames: Vec::new(),
             imports: Vec::new(),
-            import_of: HashMap::new(),
-            weak_imports: HashSet::new(),
-            preemptible: HashSet::new(),
+            import_of: HashMap::default(),
+            weak_imports: HashSet::default(),
+            preemptible: HashSet::default(),
             noted_data: Vec::new(),
             plt_syms: Vec::new(),
-            plt_of: HashMap::new(),
-            canonical: HashSet::new(),
+            plt_of: HashMap::default(),
+            canonical: HashSet::default(),
             copies: Vec::new(),
-            copy_of: HashMap::new(),
+            copy_of: HashMap::default(),
             phdrs: 4,
             outs: Vec::new(),
             stmts: Vec::new(),
-            globals: HashMap::new(),
-            script_assigned: HashSet::new(),
-            visibility: HashMap::new(),
-            variant_pcs: HashSet::new(),
+            globals: HashMap::default(),
+            script_assigned: HashSet::default(),
+            visibility: HashMap::default(),
+            variant_pcs: HashSet::default(),
             placements: Vec::new(),
-            script_now: HashMap::new(),
-            script_prev: HashMap::new(),
+            script_now: HashMap::default(),
+            script_prev: HashMap::default(),
             dot: 0,
             tls_dot: None,
             cur_out: None,
@@ -1005,12 +1005,12 @@ impl<'a> LdsLinker<'a> {
             errors: Vec::new(),
             sink,
             undefined: BTreeSet::new(),
-            referenced: HashSet::new(),
+            referenced: HashSet::default(),
             synth_obj,
             dyn_relas: Vec::new(),
             relr_addrs: Vec::new(),
             got_slots: Vec::new(),
-            got_map: HashMap::new(),
+            got_map: HashMap::default(),
             dyn_tables: None,
             verdefs: Vec::new(),
             emitted: Vec::new(),
@@ -1019,7 +1019,7 @@ impl<'a> LdsLinker<'a> {
             exec_stack,
             veneer_reserve: BTreeMap::new(),
             veneer_syms: Vec::new(),
-            code_spans: HashMap::new(),
+            code_spans: HashMap::default(),
         };
         linker.dedup_groups();
         linker.resolve_globals()?;
@@ -1197,13 +1197,13 @@ impl<'a> LdsLinker<'a> {
             emit_order.push(oi);
         }
         // Output-section index (1-based in the final header table).
-        let mut shndx_of_out: HashMap<usize, u16> = HashMap::new();
+        let mut shndx_of_out: HashMap<usize, u16> = HashMap::default();
         for (k, &oi) in emit_order.iter().enumerate() {
             shndx_of_out.insert(oi, (k + 1) as u16);
         }
         // Symbols in removed sections re-parent to the nearest kept
         // section opened before them in statement order.
-        let mut reparent: HashMap<usize, u16> = HashMap::new();
+        let mut reparent: HashMap<usize, u16> = HashMap::default();
         {
             let mut last_kept: u16 = SHN_ABS;
             for st in &self.stmts {
@@ -1226,7 +1226,7 @@ impl<'a> LdsLinker<'a> {
         };
 
         // Section content buffers (file-backed sections only).
-        let mut contents: HashMap<usize, Vec<u8>> = HashMap::new();
+        let mut contents: HashMap<usize, Vec<u8>> = HashMap::default();
         for &oi in &emit_order {
             let o = &self.outs[oi];
             if o.shtype == SHT_NOBITS {

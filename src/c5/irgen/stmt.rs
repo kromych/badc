@@ -537,7 +537,7 @@ impl<'a> Walker<'a> {
                 let blk = shared.unwrap_or_else(|| b.new_block());
                 if val != hi {
                     labels.ranges.push((val, hi, blk));
-                } else if let hashbrown::hash_map::Entry::Vacant(e) = labels.block_of.entry(val) {
+                } else if let crate::hash::Entry::Vacant(e) = labels.block_of.entry(val) {
                     e.insert(blk);
                     labels.cases.push((val, blk));
                 }

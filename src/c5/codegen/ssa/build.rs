@@ -42,7 +42,7 @@ use super::super::ir::{
 /// on a call, a store through a pointer, an address-of-local or a block
 /// transition -- anything that could write a slot through aliasing. A
 /// slot is read at a kind or two, so its list is scanned.
-type LocalCache = hashbrown::HashMap<i64, alloc::vec::Vec<(LoadKind, ValueId)>>;
+type LocalCache = crate::hash::HashMap<i64, alloc::vec::Vec<(LoadKind, ValueId)>>;
 
 /// A funclet's view of the frames enclosing it: the function a filter or
 /// `__finally` block belongs to and, for a funclet inside a `__finally`
@@ -174,7 +174,7 @@ pub(crate) struct SsaBuilder {
     /// by the value's identity so a repeat lands in O(1); resets on
     /// `switch_to`. Every insert is guarded by a prior `lookup_pure`,
     /// so each key maps to exactly one ValueId.
-    pure_cache: hashbrown::HashMap<PureKey, ValueId>,
+    pure_cache: crate::hash::HashMap<PureKey, ValueId>,
     /// The operand-free keys of `pure_cache`, which a call drops.
     operand_free: Vec<PureKey>,
     /// Per-block start indices in `func.insts`. Index is `BlockId`
@@ -290,8 +290,8 @@ impl SsaBuilder {
             seh_current: None,
             expected: None,
             parent_frame: None,
-            local_cache: LocalCache::new(),
-            pure_cache: hashbrown::HashMap::new(),
+            local_cache: LocalCache::default(),
+            pure_cache: crate::hash::HashMap::default(),
             operand_free: Vec::new(),
             block_starts: Vec::new(),
             block_ends: Vec::new(),

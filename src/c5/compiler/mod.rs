@@ -2199,7 +2199,7 @@ pub(super) struct LocalLabelScopes {
     /// declaration pushes, its block's exit pops. `last()` is the
     /// binding a reference resolves to, so an inner declaration
     /// shadows an outer one.
-    active: hashbrown::HashMap<usize, Vec<LocalLabelBinding>>,
+    active: crate::hash::HashMap<usize, Vec<LocalLabelBinding>>,
     /// Per open block, the names it declared, so its exit pops exactly
     /// its own bindings.
     declared: Vec<Vec<usize>>,
@@ -2222,7 +2222,7 @@ impl LocalLabelScopes {
 
     fn close(&mut self) {
         for idx in self.declared.pop().unwrap_or_default() {
-            if let hashbrown::hash_map::Entry::Occupied(mut e) = self.active.entry(idx) {
+            if let crate::hash::Entry::Occupied(mut e) = self.active.entry(idx) {
                 e.get_mut().pop();
                 if e.get().is_empty() {
                     e.remove();
@@ -2435,7 +2435,7 @@ pub struct Compiler {
     /// the slot the count is stored in: the `-Wvla-larger-than=` bound of
     /// an object declared through the type.
     @[keep Tree]
-    vla_type_sizes: hashbrown::HashMap<i64, super::ast::ExprId>,
+    vla_type_sizes: crate::hash::HashMap<i64, super::ast::ExprId>,
 
     /// Half-open `self.ast.stmts` ranges owned by statement
     /// expressions `({ ... })` parsed in the current function. A
@@ -2463,7 +2463,7 @@ pub struct Compiler {
     folded_builtin_lits: Vec<super::ast::ExprId>,
     /// The `fallthrough` attribute statements of the function being parsed.
     @[keep Tree]
-    fallthrough_marks: hashbrown::HashSet<super::ast::StmtId>,
+    fallthrough_marks: crate::hash::HashSet<super::ast::StmtId>,
     /// The parameter lists declaring no prototype that `-Wstrict-prototypes`
     /// reports: `(id, file, line)`.
     @[keep Completion]
@@ -2471,7 +2471,7 @@ pub struct Compiler {
     /// The functions a file-scope declaration that is no definition named,
     /// and whether one of those declarations had a prototype.
     @[keep Keyed]
-    file_scope_fn_decls: hashbrown::HashMap<String, bool>,
+    file_scope_fn_decls: crate::hash::HashMap<String, bool>,
 
     /// Nesting depth of unevaluated constant-expression operands
     /// (short-circuited `&&` / `||` right sides and not-taken `?:`
@@ -2674,7 +2674,7 @@ pub struct Compiler {
     /// again after a rewind -- a type probe, a pre-scan -- reads the entry
     /// the first reading made, so the type both readings name is one.
     @[keep Keyed]
-    tag_bodies: hashbrown::HashMap<usize, (usize, crate::c5::lexer::LexerSnapshot)>,
+    tag_bodies: crate::hash::HashMap<usize, (usize, crate::c5::lexer::LexerSnapshot)>,
     /// Struct, union and enum tags share one name space (C99 6.2.3) and
     /// have block scope (6.2.1): the file scope first, a scope per open
     /// block. `self.structs` keeps a popped scope's tags reachable by id.
@@ -2718,7 +2718,7 @@ pub struct Compiler {
     pub(super) asm_global_names: Vec<String>,
     /// The names the two lists above hold.
     @[keep Completion]
-    pub(super) asm_bound_names: [hashbrown::HashSet<String>; 2],
+    pub(super) asm_bound_names: [crate::hash::HashSet<String>; 2],
     /// Symbol visibility named by `.hidden` / `.internal` / `.protected` in
     /// file-scope asm.
     @[keep Completion]
@@ -3012,7 +3012,7 @@ pub struct Compiler {
     /// linkage, by its spelling: every declaration of it denotes the one
     /// entity whatever slot binds it (C99 6.2.2p2).
     @[keep Keyed]
-    linked_entities: hashbrown::HashMap<alloc::string::String, redeclaration::LinkedEntity>,
+    linked_entities: crate::hash::HashMap<alloc::string::String, redeclaration::LinkedEntity>,
 
     /// The native target this compilation is producing for.
     /// Drives data-model picks: `long` is 8 bytes on LP64
@@ -3213,7 +3213,7 @@ pub struct Compiler {
     /// this is a pure index over it; without it every declaration site
     /// re-scans the whole table comparing full paths.
     @[keep Keyed]
-    source_file_index: hashbrown::HashMap<String, usize>,
+    source_file_index: crate::hash::HashMap<String, usize>,
     /// Label of the primary translation-unit source as supplied
     /// through [`CompileOptions::source_label`]. Compared against
     /// [`lexer::Lexer::file`] at declaration sites so unused-symbol
@@ -3879,7 +3879,7 @@ impl Compiler {
             stmt_start: None,
             array_elem_fn: None,
             measuring_init: false,
-            linked_entities: hashbrown::HashMap::new(),
+            linked_entities: crate::hash::HashMap::default(),
             target,
             biggest_align: if target.is_x86_64() {
                 i64::from(opts.x86_features.biggest_alignment())
@@ -3905,14 +3905,14 @@ impl Compiler {
             func_local_addr_taken: false,
             uses_alloca_in_current_fn: false,
             func_vla_decls: 0,
-            vla_type_sizes: hashbrown::HashMap::new(),
+            vla_type_sizes: crate::hash::HashMap::default(),
             stmt_expr_arena_ranges: Vec::new(),
             const_unevaluated: 0,
             unevaluated: 0,
             folded_builtin_lits: Vec::new(),
-            fallthrough_marks: hashbrown::HashSet::new(),
+            fallthrough_marks: crate::hash::HashSet::default(),
             unprototyped_lists: Vec::new(),
-            file_scope_fn_decls: hashbrown::HashMap::new(),
+            file_scope_fn_decls: crate::hash::HashMap::default(),
             const_object_fold: 0,
             address_probe_miss: None,
             static_duration_init: 0,
@@ -3944,7 +3944,7 @@ impl Compiler {
             param_nonnull: Vec::new(),
             switch_defaults: Vec::new(),
             structs: Vec::new(),
-            tag_bodies: hashbrown::HashMap::new(),
+            tag_bodies: crate::hash::HashMap::default(),
             tag_scopes: type_layout::TagScopes::file_scope(),
             enums: Vec::new(),
             enum_placeholder_tags: Vec::new(),
@@ -4055,7 +4055,7 @@ impl Compiler {
             },
             strict_flex_arrays: opts.strict_flex_arrays,
             source_files: Vec::new(),
-            source_file_index: hashbrown::HashMap::new(),
+            source_file_index: crate::hash::HashMap::default(),
             source_label: opts.source_label.clone(),
             asm_unit: opts.asm_source,
             variables: Vec::new(),

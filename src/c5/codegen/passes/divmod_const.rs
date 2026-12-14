@@ -34,8 +34,8 @@ use crate::c5::codegen::magic::{DivSink, lower_divmod, lower_udivmod};
 use crate::c5::codegen::ssa::shadow::ParamRanges;
 use crate::c5::codegen::ssa::tape::{self, At, Insertion};
 use crate::c5::ir::{BinOp, FunctionSsa, Inst, LoadKind, NO_VALUE, ValueId, is_divmod_op};
+use crate::hash::HashMap;
 use alloc::vec::Vec;
-use hashbrown::HashMap;
 
 pub(crate) fn run(funcs: &mut [FunctionSsa], param_ranges: &ParamRanges) {
     for func in funcs {

@@ -120,7 +120,7 @@ fn parse_build_mode(cli: &Cli) -> BuildMode {
 
 /// The file system, and standard input for `-`, which imports nothing; a
 /// C header a module names reads as its translation, by canonical path.
-struct FsLoader<'a>(&'a StdinSource, std::collections::HashMap<String, String>);
+struct FsLoader<'a>(&'a StdinSource, badc::hash::HashMap<String, String>);
 
 impl Loader for FsLoader<'_> {
     fn load(&mut self, from: Option<&str>, path: &str) -> Result<Option<Loaded>, String> {
@@ -174,11 +174,11 @@ fn embed_beside(from: &str, path: &str) -> Option<Vec<u8>> {
 /// `--zig-dep` binds, by canonical path: importing the modules
 /// `c_builtins` and `helpers` when the header's module depends on both, as
 /// a build's translation step writes it, else their `std` namespaces.
-fn translate_headers(cli: &Cli) -> std::collections::HashMap<String, String> {
+fn translate_headers(cli: &Cli) -> badc::hash::HashMap<String, String> {
     let canon = |p: &str| {
         std::fs::canonicalize(p).map_or_else(|_| p.to_string(), |c| c.to_string_lossy().into())
     };
-    let mut deps: std::collections::HashMap<String, Vec<&str>> = Default::default();
+    let mut deps: badc::hash::HashMap<String, Vec<&str>> = Default::default();
     let mut module = None;
     for arg in &cli.front.zig_modules {
         match arg {
@@ -190,7 +190,7 @@ fn translate_headers(cli: &Cli) -> std::collections::HashMap<String, String> {
             }
         }
     }
-    let mut out = std::collections::HashMap::new();
+    let mut out = badc::hash::HashMap::default();
     for arg in &cli.front.zig_modules {
         let (ZigModuleArg::Module(_, path) | ZigModuleArg::Dep(_, path)) = arg;
         let key = canon(path);

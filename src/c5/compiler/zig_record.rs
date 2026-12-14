@@ -1,10 +1,10 @@
 //! A unit's file-scope declarations in source order, with the spellings the
 //! type tags leave out, for the Zig translation of a header.
 
+use crate::hash::{HashMap, HashSet};
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
-use hashbrown::{HashMap, HashSet};
 
 use super::Compiler;
 use super::types;

@@ -43,8 +43,8 @@ use crate::c5::ir::{
     BinOp, BitCountOp, BlockId, FpCastKind, FunctionSsa, Inst, LoadKind, Marks, NO_VALUE,
     Terminator, ValueId, is_comparison_op,
 };
+use crate::hash::HashMap;
 use alloc::vec::Vec;
-use hashbrown::HashMap;
 
 const NO_BLOCK: BlockId = BlockId::MAX;
 const MAX_REGION_BLOCKS: usize = 24;
@@ -106,8 +106,8 @@ impl KeyInputs {
             .copied()
             .collect();
         let zext = |k: i64| k == u32::MAX as i64;
-        let mut pure_asm: HashMap<ValueId, u32> = HashMap::new();
-        let mut asm_specs: HashMap<&crate::c5::ir::AsmBlock, u32> = HashMap::new();
+        let mut pure_asm: HashMap<ValueId, u32> = HashMap::default();
+        let mut asm_specs: HashMap<&crate::c5::ir::AsmBlock, u32> = HashMap::default();
         for (i, inst) in func.insts.iter().enumerate() {
             if let Inst::InlineAsm { asm, args } = inst
                 && asm.is_pure_value()
@@ -834,7 +834,7 @@ fn run_one(func: &mut FunctionSsa, caps: BankCapacity) {
 
     let mut redirect: Vec<Option<ValueId>> = alloc::vec![None; n];
     let mut vn: Vec<ValueId> = (0..n as ValueId).collect();
-    let mut map: HashMap<Key, ValueId> = HashMap::new();
+    let mut map: HashMap<Key, ValueId> = HashMap::default();
     // Per-subtree shadow stack: `(key, previous)` to restore on exit.
     let mut undo: Vec<(Key, Option<ValueId>)> = Vec::new();
     let mut any = false;

@@ -1052,7 +1052,7 @@ pub(crate) struct Ast {
     /// The parser's integer folds of this tree's expressions, by expression
     /// and fold mode. A fold reads only the expression's own tree, and an
     /// operand of a chain is asked for again at each operator after it.
-    pub(crate) folds: core::cell::RefCell<hashbrown::HashMap<(ExprId, u8), Option<i64>>>,
+    pub(crate) folds: core::cell::RefCell<crate::hash::HashMap<(ExprId, u8), Option<i64>>>,
     pub stmts: Vec<Stmt>,
     pub decls: Vec<Decl>,
     /// Extended inline-asm descriptors, indexed by [`Expr::InlineAsm`].

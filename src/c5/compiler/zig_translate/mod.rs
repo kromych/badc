@@ -9,11 +9,11 @@ mod macros;
 mod names;
 mod types;
 
+use crate::hash::{HashMap, HashSet};
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use hashbrown::{HashMap, HashSet};
 
 use super::Compiler;
 use super::zig_record::{SrcAt, ZigItem, ZigRecord};
@@ -116,21 +116,21 @@ fn translate(c: &Compiler, z: &ZigRecord) -> String {
         c,
         z,
         nodes: Vec::new(),
-        sym_table: HashSet::new(),
-        global_names: HashSet::new(),
-        weak_names: HashSet::new(),
-        unnamed_typedefs: HashMap::new(),
-        typedef_decls: HashMap::new(),
-        typedefs: HashSet::new(),
-        containers: HashMap::new(),
-        container_nodes: HashMap::new(),
+        sym_table: HashSet::default(),
+        global_names: HashSet::default(),
+        weak_names: HashSet::default(),
+        unnamed_typedefs: HashMap::default(),
+        typedef_decls: HashMap::default(),
+        typedefs: HashSet::default(),
+        containers: HashMap::default(),
+        container_nodes: HashMap::default(),
         member_fns: Vec::new(),
-        opaque_demotes: HashSet::new(),
+        opaque_demotes: HashSet::default(),
         mangle: 0,
         aliases: Vec::new(),
-        blank_macros: HashSet::new(),
-        mutable_vars: HashSet::new(),
-        bool_params: HashMap::new(),
+        blank_macros: HashSet::default(),
+        mutable_vars: HashSet::default(),
+        bool_params: HashMap::default(),
     };
     t.prepopulate();
     for item in &z.items {
@@ -326,7 +326,7 @@ impl Tr<'_> {
                 Some(n) => n.clone(),
                 None => self.c.structs[id].name.clone(),
             };
-            let mut taken: HashSet<String> = HashSet::new();
+            let mut taken: HashSet<String> = HashSet::default();
             let mut decls = Vec::new();
             if let Node::Container(k) = &self.nodes[at] {
                 taken.extend(k.field_names.iter().cloned());

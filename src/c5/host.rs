@@ -224,8 +224,8 @@ const EROFS: i64 = 30;
 #[cfg(feature = "std")]
 mod std_host {
     use super::{Host, OpenHow, Overwrite};
+    use crate::hash::HashMap;
     use alloc::string::String;
-    use std::collections::HashMap;
     use std::fs::File;
     use std::io::{Read, Write as IoWrite};
 
@@ -253,12 +253,12 @@ mod std_host {
             // Start fds at 3: 0/1/2 are stdin/stdout/stderr (never in
             // the table; the trait's read/write special-case them).
             Self {
-                fd_table: HashMap::new(),
+                fd_table: HashMap::default(),
                 next_fd: 3,
                 started: std::time::Instant::now(),
-                libraries: HashMap::new(),
+                libraries: HashMap::default(),
                 loader_error: None,
-                env: HashMap::new(),
+                env: HashMap::default(),
             }
         }
     }

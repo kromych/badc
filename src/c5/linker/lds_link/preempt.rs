@@ -9,9 +9,9 @@ use crate::c5::linker::object::{
     badc_note_extern_data, elf_reloc_desc, locate_reloc, preemptible_in_shared_body,
 };
 use crate::c5::object::elf_reloc_types as rt;
+use crate::hash::{HashMap, HashSet};
 use alloc::string::String;
 use alloc::vec::Vec;
-use hashbrown::{HashMap, HashSet};
 
 use super::got::{GotKey, branch};
 use super::inputs::RawReloc;
@@ -118,7 +118,7 @@ impl<'a> LdsLinker<'a> {
     }
 
     fn preemptible_definitions(&self) -> HashSet<String> {
-        let mut script: HashMap<&str, ScriptDef> = HashMap::new();
+        let mut script: HashMap<&str, ScriptDef> = HashMap::default();
         for a in self.script_assignments().filter(|a| a.symbol != ".") {
             let runs = !a.provide || !self.globals.contains_key(&a.symbol);
             let kind = self.assigned_sym_type(a);
@@ -132,7 +132,7 @@ impl<'a> LdsLinker<'a> {
         }
         let names = (self.globals.keys().map(String::as_str))
             .chain(script.iter().filter(|(_, d)| d.defines).map(|(n, _)| *n));
-        let mut out: HashSet<String> = HashSet::new();
+        let mut out: HashSet<String> = HashSet::default();
         for name in names {
             let kind = match script.get(name).filter(|d| d.defines) {
                 Some(d) if d.hidden => continue,

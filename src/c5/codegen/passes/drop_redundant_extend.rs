@@ -579,7 +579,7 @@ fn resolve(redirect: &[Option<ValueId>], mut v: ValueId) -> ValueId {
 /// the call, costing save/restore traffic that outweighs the one
 /// recomputed extend.
 fn dedup_dominated_extends(func: &FunctionSsa, redirect: &mut [Option<ValueId>]) {
-    use hashbrown::HashMap;
+    use crate::hash::HashMap;
     let mut inst_block = alloc::vec![u32::MAX; func.insts.len()];
     for (bid, block) in func.blocks.iter().enumerate() {
         for idx in block.inst_range.clone() {
@@ -639,7 +639,7 @@ fn dedup_dominated_extends(func: &FunctionSsa, redirect: &mut [Option<ValueId>])
             depth[idom[b as usize] as usize].saturating_add(1)
         };
     }
-    let mut groups: HashMap<(ValueId, LoadKind), Vec<ValueId>> = HashMap::new();
+    let mut groups: HashMap<(ValueId, LoadKind), Vec<ValueId>> = HashMap::default();
     for (idx, inst) in func.insts.iter().enumerate() {
         let Inst::Extend { value, kind, .. } = inst else {
             continue;
@@ -851,8 +851,8 @@ fn param_reextend_kinds(func: &FunctionSsa) -> Vec<Option<LoadKind>> {
 /// callee's entry behavior is unknown, so those keep the argument's low
 /// word as C99 6.5.2.2p4 converts it.
 fn drop_call_arg_reextends(funcs: &mut [FunctionSsa]) {
-    use hashbrown::HashMap;
-    let mut by_ent: HashMap<usize, Vec<Option<LoadKind>>> = HashMap::new();
+    use crate::hash::HashMap;
+    let mut by_ent: HashMap<usize, Vec<Option<LoadKind>>> = HashMap::default();
     for func in funcs.iter() {
         if func
             .insts

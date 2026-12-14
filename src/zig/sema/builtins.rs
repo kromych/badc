@@ -782,11 +782,17 @@ impl Sema {
                 };
                 Some(TypedComptime::new(dst, out))
             }
-            // Only an address given as an integer is known at comptime.
+            // Only an address given as an integer is known at comptime; a
+            // null optional pointer's is 0.
             "intFromPtr" => {
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let iv = match val.val {
-                    ComptimeVal::Int(_) => val.val.as_int()?,
+                let addr = match val.val {
+                    ComptimeVal::Optional(Some(p)) => *p,
+                    ComptimeVal::Optional(None) => ComptimeVal::Null,
+                    v => v,
+                };
+                let iv = match addr {
+                    ComptimeVal::Int(_) => addr.as_int()?,
                     ComptimeVal::Null => 0,
                     _ => return None,
                 };

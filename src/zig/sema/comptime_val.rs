@@ -1774,6 +1774,8 @@ fn unpack_field_bits(types: &TypeTable, ty: TypeId, bits: u128) -> Option<Compti
         TypeKind::Int { signed, bits: w } => ComptimeVal::Int(wrap_int(bits as i128, *signed, *w)),
         TypeKind::Enum(e) => return unpack_field_bits(types, e.backing_ty, bits),
         TypeKind::Float { bits: w } => ComptimeVal::Float(float_from_image(bits, *w)),
+        // A pointer read from bytes is the address they hold, as `@ptrFromInt`.
+        TypeKind::Pointer(p) if p.size != PtrSize::Slice => ComptimeVal::Int(bits as i128),
         TypeKind::Struct(s) if s.layout == ContainerLayout::Packed => {
             let mut vals = Vec::with_capacity(s.fields.len());
             for f in &s.fields {
@@ -1810,7 +1812,7 @@ fn unpack_field_bits(types: &TypeTable, ty: TypeId, bits: u128) -> Option<Compti
 }
 
 /// The value of type `ty` whose bytes are `bytes`, the inverse of
-/// [`serialize_comptime`] for a type that holds no pointer.
+/// [`serialize_comptime`] for a type that holds no pointer to an object.
 pub fn deserialize_comptime(types: &TypeTable, ty: TypeId, bytes: &[u8]) -> Option<ComptimeVal> {
     let b = bytes.get(..types.size_of(ty) as usize)?;
     let elems = |child: TypeId, len: u32| -> Option<Vec<ComptimeVal>> {
@@ -1848,6 +1850,17 @@ pub fn deserialize_comptime(types: &TypeTable, ty: TypeId, bytes: &[u8]) -> Opti
         TypeKind::Int { signed, bits } if *bits > 128 => {
             let v = wrap_big(&BigInt::from_le_bytes(b), *signed, *bits);
             Some(ComptimeVal::from_big(v))
+        }
+        TypeKind::Optional(c) => {
+            let some = match types.optional_null_is_zero(*c) {
+                true => b.iter().any(|&x| x != 0),
+                false => *b.get(types.optional_flag_offset(*c) as usize)? != 0,
+            };
+            let payload = match some {
+                true => Some(Box::new(deserialize_comptime(types, *c, b)?)),
+                false => None,
+            };
+            Some(ComptimeVal::Optional(payload))
         }
         _ if b.len() <= 16 => {
             let mut le = [0u8; 16];

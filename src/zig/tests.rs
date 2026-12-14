@@ -16600,6 +16600,29 @@ pub fn main() u8 {
     run_zig_both(src, 2);
 }
 
+/// A field of an extern union other than the active one reads the bytes
+/// the two share, at comptime too, as Zig's `unionFieldVal` reinterprets
+/// them: a pointer reads the address they hold, an optional one null for 0.
+#[test]
+fn an_inactive_extern_union_field_reads_as_an_address() {
+    let src = r#"
+const T = extern struct { s: isize, n: isize };
+const U = extern union { timeout: ?*const T, val2: usize };
+comptime {
+    const u = U{ .val2 = 0xaabbcc };
+    if (@intFromPtr(u.timeout) != 0xaabbcc) @compileError("address");
+    const z = U{ .val2 = 0 };
+    if (z.timeout != null) @compileError("null");
+}
+const P = extern union { p: *const u8, n: usize };
+pub fn main() u8 {
+    const v = comptime P{ .n = 16 };
+    return @intCast(@intFromPtr(v.p));
+}
+"#;
+    run_zig_both(src, 16);
+}
+
 /// Pointer arithmetic, slicing and a pointer capture resolve the elements'
 /// layout, as Zig's `analyzeArithmetic`, `analyzeSlice` and `elemPtr` do,
 /// for a container no other operation resolves.

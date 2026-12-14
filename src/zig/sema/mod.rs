@@ -1848,6 +1848,13 @@ impl Sema {
                         }
                         let final_ty = explicit_ty.unwrap_or(cv.ty);
                         let coerced = self.coerce_comptime(file, vdecl.span, cv, final_ty);
+                        // The stated alignment is that of the declaration's
+                        // object, which its address points to.
+                        if let Some(a) = align
+                            && let Some(slot) = self.decl_const_slot(cid, &vdecl.name, &coerced)
+                        {
+                            self.heap.set_align(slot, a);
+                        }
                         return Some(DeclBinding::Comptime(coerced));
                     }
                 }

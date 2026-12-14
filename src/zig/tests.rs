@@ -16574,6 +16574,32 @@ fn ptr_from_int_resolves_the_pointee_for_its_alignment() {
     }
 }
 
+/// The address of a container-level constant that states an alignment
+/// points to an object of that alignment and has it in its type, as Zig
+/// types `&` of a declaration; an alignment equal to the type's is left out.
+#[test]
+fn the_address_of_an_aligned_constant_has_its_alignment() {
+    let src = r#"
+fn gen() [4]u8 {
+    return .{ 1, 2, 3, 4 };
+}
+const t align(64) = gen();
+const n: u32 align(4) = 7;
+fn look(p: *align(64) const [4]u8) u8 {
+    return p[1];
+}
+pub fn main() u8 {
+    comptime {
+        if (@TypeOf(&t) != *align(64) const [4]u8) @compileError("aligned");
+        if (@TypeOf(&n) != *const u32) @compileError("natural");
+    }
+    if (@intFromPtr(&t) % 64 != 0) return 100;
+    return look(&t);
+}
+"#;
+    run_zig_both(src, 2);
+}
+
 /// Pointer arithmetic, slicing and a pointer capture resolve the elements'
 /// layout, as Zig's `analyzeArithmetic`, `analyzeSlice` and `elemPtr` do,
 /// for a container no other operation resolves.

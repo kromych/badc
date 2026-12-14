@@ -228,7 +228,16 @@ def self_test() -> int:
             [sys.executable, "-c", other_lane], stdout=subprocess.PIPE, text=True, env=env
         )
         assert child.stdout is not None and child.stdout.readline().strip() == "held"
-        failures, _ = run_roster(roster, 4, fake, pathlib.Path(tmp))
+        # A caller's hold of the home lock leaves the lock in `tmp` to be taken.
+        outer = os.environ.get(host_load.HELD)
+        os.environ[host_load.HELD] = str(pathlib.Path.home())
+        try:
+            failures, _ = run_roster(roster, 4, fake, pathlib.Path(tmp))
+        finally:
+            if outer is None:
+                del os.environ[host_load.HELD]
+            else:
+                os.environ[host_load.HELD] = outer
         child.wait()
         let_go = float(released.read_text())
     assert not failures, failures

@@ -10,9 +10,10 @@ load runs beside it.
 A shared holder passes through `~/.badc-load.turnstile` first, and an
 exclusive one keeps it while it waits, so shared holders that arrive after
 an exclusive waiter queue behind it instead of starving it. A holder marks
-its environment, and its child processes do not take the lock again: a
-nested shared request behind a waiting exclusive one would wait forever.
-A host without `fcntl` (Windows) takes no lock.
+its environment with the lock's directory, and its child processes do not
+take that lock again: a nested shared request behind a waiting exclusive one
+would wait forever. A nested exclusive request therefore runs under the
+caller's hold, and says so. A host without `fcntl` (Windows) takes no lock.
 """
 
 from __future__ import annotations
@@ -34,20 +35,26 @@ HELD = "BADC_LOAD_LOCK_HELD"
 @contextlib.contextmanager
 def held(exclusive: bool, directory: pathlib.Path | None = None) -> Iterator[float]:
     """Hold the host's load lock for the block; yields the seconds waited."""
-    if fcntl is None or os.environ.get(HELD):
+    where = str(directory or pathlib.Path.home())
+    holds = os.environ.get(HELD, "")
+    if fcntl is None or where in holds.split(os.pathsep):
+        if fcntl is not None and exclusive:
+            print(f"[host_load] runs under the caller's hold of {where}/.badc-load.lock, not alone", flush=True)
         yield 0.0
         return
-    where = directory or pathlib.Path.home()
     start = time.time()
-    with open(where / ".badc-load.turnstile", "a") as turnstile, open(
-        where / ".badc-load.lock", "a"
+    with open(os.path.join(where, ".badc-load.turnstile"), "a") as turnstile, open(
+        os.path.join(where, ".badc-load.lock"), "a"
     ) as lock:
         fcntl.flock(turnstile, fcntl.LOCK_EX)
         fcntl.flock(lock, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
         fcntl.flock(turnstile, fcntl.LOCK_UN)
-        os.environ[HELD] = "exclusive" if exclusive else "shared"
+        os.environ[HELD] = os.pathsep.join(filter(None, [holds, where]))
         try:
             yield time.time() - start
         finally:
-            del os.environ[HELD]
+            if holds:
+                os.environ[HELD] = holds
+            else:
+                del os.environ[HELD]
             fcntl.flock(lock, fcntl.LOCK_UN)

@@ -109,11 +109,11 @@ pub(crate) fn fold_indexed_disp(func: &mut FunctionSsa) {
         }
     };
     for _ in 0..4 {
-        let counts = use_counts(func);
+        let counts = crate::c5::codegen::ssa::operands::compute_use_counts(func);
         let mut base_uses: alloc::collections::BTreeMap<ValueId, u32> =
             alloc::collections::BTreeMap::new();
         for (i, inst) in func.insts.iter().enumerate() {
-            if dead(func, &counts, inst, i) {
+            if !crate::c5::codegen::ssa::operands::reads_operands(func, &counts, i) {
                 continue;
             }
             if let Inst::LoadIndexed {
@@ -376,16 +376,6 @@ pub(crate) fn mark_pc_rel_accesses(func: &mut FunctionSsa, strict_align: bool, e
     }
 }
 
-/// A pure value nothing reads, which [`use_counts`] does not count as a
-/// use of its operands.
-fn dead(func: &FunctionSsa, counts: &[u32], inst: &Inst, i: usize) -> bool {
-    counts.get(i) == Some(&0) && func.is_pure(inst)
-}
-
-fn use_counts(func: &FunctionSsa) -> Vec<u32> {
-    crate::c5::codegen::ssa::operands::live_reads(func)
-}
-
 /// `(base, index, shift)` of `lhs + rhs` read as `base + index * scale`.
 /// Above scale 1 the index is the operand of `shift`, a `Shl` by
 /// `log2(scale)`; at scale 1 an extension or a mask is the index, an
@@ -454,7 +444,7 @@ fn foldable_scaled_addresses(
     let mut seen: alloc::collections::BTreeMap<ValueId, (u8, u32)> =
         alloc::collections::BTreeMap::new();
     for (i, inst) in func.insts.iter().enumerate() {
-        if dead(func, counts, inst, i) {
+        if !crate::c5::codegen::ssa::operands::reads_operands(func, counts, i) {
             continue;
         }
         let (addr, width) = match inst {
@@ -567,7 +557,7 @@ fn foldable_displaced_addresses(
     let mut uses: alloc::collections::BTreeMap<ValueId, Vec<(u8, i64, bool)>> =
         alloc::collections::BTreeMap::new();
     for (i, inst) in func.insts.iter().enumerate() {
-        if dead(func, counts, inst, i) {
+        if !crate::c5::codegen::ssa::operands::reads_operands(func, counts, i) {
             continue;
         }
         let (addr, w, disp, align) = match inst {
@@ -909,7 +899,7 @@ fn rebase_on_steps_with_wide_disp(func: &mut FunctionSsa, wide_disp: bool) {
 /// access was rewritten.
 fn fold_round(func: &mut FunctionSsa, wide_disp: bool) -> bool {
     {
-        let counts = use_counts(func);
+        let counts = crate::c5::codegen::ssa::operands::compute_use_counts(func);
         let scaled = foldable_scaled_addresses(func, &counts);
         let displaced = foldable_displaced_addresses(func, &counts, wide_disp);
         let mut rewrites: Vec<(usize, Inst)> = Vec::new();

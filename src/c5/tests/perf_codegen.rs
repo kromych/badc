@@ -4527,6 +4527,24 @@ d2 dz(double x) { return (d2){x}; }\n";
 }
 
 #[test]
+fn a64_masked_arithmetic_with_a_materialized_constant() {
+    const SRC: &str = "
+        typedef unsigned long long U;
+        U mul_mask(U x) { return (unsigned)(x * 0xcc9e2d51u); }
+        U add_mask(U x) { return (unsigned)(x + 0x12345678u); }
+        U mul_pair(U x) { return (unsigned)(x * 25); }
+    ";
+    for (name, op) in [("mul_mask", 0x1B11_7C00), ("add_mask", 0x0B11_0000)] {
+        let words = a64(SRC, name);
+        assert_eq!(&words[2..], &[op, 0xD65F_03C0], "{name}: {words:x?}");
+    }
+    // Two shifted adds still produce a full-width result.
+    let pair = a64(SRC, "mul_pair");
+    assert_eq!(&pair[..2], &[0x8B00_0800, 0x8B00_0800]);
+    assert_eq!(pair[2], 0x2A00_03E0);
+}
+
+#[test]
 fn a64_masked_arithmetic_writes_a_word_directly() {
     const SRC: &str = "
         typedef unsigned long long U;

@@ -1829,47 +1829,215 @@ impl<'a> BodyChecker<'a> {
                 let uninit_before = self.uninit_locals.clone();
                 let mut uninit_merged: Option<alloc::collections::BTreeSet<LocalId>> = None;
                 let mut hir_arms_slots: Vec<Option<HirMatchArm>> = vec![None; arms.len()];
-                for arm_idx in arm_order {
-                    let arm = &arms[arm_idx];
-                    self.uninit_locals = uninit_before.clone();
-                    self.push_scope();
-                    let hpat = self.check_pat(&arm.pat, sty)?;
-                    let hguard = match &arm.guard {
-                        Some(g) => {
-                            let hg = self.check_expr(g, Some(TY_BOOL))?;
-                            if hg.ty != TY_BOOL && hg.ty != TY_NEVER {
-                                self.pop_scope();
-                                return Err(RustError::new(
-                                    Phase::Sema,
-                                    g.span,
-                                    "match guard must have type `bool`",
-                                ));
+                let mut handled_complementary_enum = false;
+                if res_ty.is_none() && arms.len() >= 2 {
+                    let mut common_egid: Option<GenericTypeId> = None;
+                    let mut arm_specs: Vec<(usize, &Expr, Span)> = Vec::with_capacity(arms.len());
+                    let mut all_match = true;
+                    for arm in arms {
+                        if let ExprKind::Call {
+                            callee,
+                            args: cargs,
+                        } = &arm.body.kind
+                            && cargs.len() == 1
+                            && !self.expr_has_unbound_generic_ret(&cargs[0])
+                            && !expr_needs_inference_hint(&cargs[0])
+                            && let ExprKind::Path {
+                                segs,
+                                parent_ty_args,
+                                ty_args,
+                            } = &callee.kind
+                            && parent_ty_args.is_empty()
+                            && ty_args.is_empty()
+                            && let Some((egid, vidx)) = self
+                                .sema
+                                .resolve_generic_enum_variant_path(segs, self.mod_id)
+                            && common_egid.is_none_or(|g| g == egid)
+                            && {
+                                let tpl = &self.sema.generic_types[egid.0 as usize];
+                                tpl.generics.len() == 2
+                                    && matches!(
+                                        &tpl.kind,
+                                        GenericTypeKind::Enum(ed)
+                                            if matches!(&ed.variants[vidx].kind, StructKind::Tuple(fs) if fs.len() == 1)
+                                    )
                             }
-                            Some(hg)
+                        {
+                            common_egid = Some(egid);
+                            arm_specs.push((vidx, &cargs[0], arm.body.span));
+                        } else {
+                            all_match = false;
+                            break;
                         }
-                        None => None,
-                    };
-                    let hbody = self.check_expr(&arm.body, res_ty)?;
-                    self.pop_scope();
-                    if hbody.ty != TY_NEVER {
-                        let arm_uninit = self.uninit_locals.clone();
-                        uninit_merged = Some(match uninit_merged {
-                            None => arm_uninit,
-                            Some(mut prev) => {
-                                prev.retain(|id| arm_uninit.contains(id));
-                                prev
+                    }
+                    let distinct_variants = arm_specs
+                        .iter()
+                        .map(|(v, _, _)| *v)
+                        .collect::<alloc::collections::BTreeSet<_>>()
+                        .len();
+                    if all_match
+                        && distinct_variants >= 2
+                        && let Some(egid) = common_egid
+                        && {
+                            let tpl = &self.sema.generic_types[egid.0 as usize];
+                            if let (
+                                GenericParam::Type { name: g0, .. },
+                                GenericParam::Type { name: g1, .. },
+                                GenericTypeKind::Enum(ed),
+                            ) = (&tpl.generics[0], &tpl.generics[1], &tpl.kind)
+                            {
+                                let covers_g = |gname: &str| {
+                                    arm_specs.iter().any(|&(vidx, _, _)| {
+                                        matches!(
+                                            &ed.variants[vidx].kind,
+                                            StructKind::Tuple(fs)
+                                                if fs.len() == 1
+                                                    && super::ast_util::type_expr_mentions_ident(
+                                                        &fs[0].ty, gname,
+                                                    )
+                                        )
+                                    })
+                                };
+                                covers_g(g0) && covers_g(g1)
+                            } else {
+                                false
                             }
+                        }
+                    {
+                        let tpl = self.sema.generic_types[egid.0 as usize].clone();
+                        let mut inf_types = BTreeMap::new();
+                        let mut inf_consts = BTreeMap::new();
+                        let mut checked_parts = Vec::with_capacity(arms.len());
+                        for (arm_idx, (vidx, arg_expr, body_span)) in
+                            arm_specs.into_iter().enumerate()
+                        {
+                            let arm = &arms[arm_idx];
+                            self.uninit_locals = uninit_before.clone();
+                            self.push_scope();
+                            let hpat = self.check_pat(&arm.pat, sty)?;
+                            let hguard = match &arm.guard {
+                                Some(g) => {
+                                    let hg = self.check_expr(g, Some(TY_BOOL))?;
+                                    if hg.ty != TY_BOOL && hg.ty != TY_NEVER {
+                                        self.pop_scope();
+                                        return Err(RustError::new(
+                                            Phase::Sema,
+                                            g.span,
+                                            "match guard must have type `bool`",
+                                        ));
+                                    }
+                                    Some(hg)
+                                }
+                                None => None,
+                            };
+                            let harg = self.check_expr(arg_expr, None)?;
+                            self.pop_scope();
+                            let arm_uninit = self.uninit_locals.clone();
+                            uninit_merged = Some(match uninit_merged {
+                                None => arm_uninit,
+                                Some(mut prev) => {
+                                    prev.retain(|id| arm_uninit.contains(id));
+                                    prev
+                                }
+                            });
+                            if let GenericTypeKind::Enum(ed) = &tpl.kind
+                                && let StructKind::Tuple(fs) = &ed.variants[vidx].kind
+                                && let Some(ft) = fs.first()
+                            {
+                                self.sema.unify_type_expr(
+                                    &ft.ty,
+                                    harg.ty,
+                                    &tpl.generics,
+                                    &mut inf_types,
+                                    &mut inf_consts,
+                                    tpl.mod_id,
+                                    None,
+                                );
+                            }
+                            checked_parts.push((arm_idx, hpat, hguard, vidx, harg, body_span));
+                        }
+                        if let (
+                            GenericParam::Type { name: g0, .. },
+                            GenericParam::Type { name: g1, .. },
+                        ) = (&tpl.generics[0], &tpl.generics[1])
+                            && let (Some(&t0), Some(&t1)) =
+                                (inf_types.get(g0.as_str()), inf_types.get(g1.as_str()))
+                        {
+                            let enum_ty = self.sema.instantiate_generic_type_mono(
+                                egid,
+                                vec![MonoArg::Type(t0), MonoArg::Type(t1)],
+                                span,
+                            )?;
+                            let variants = match self.sema.types.get(enum_ty).clone() {
+                                TypeKind::Enum(et) => et.variants,
+                                _ => unreachable!(),
+                            };
+                            for (arm_idx, hpat, hguard, vidx, harg, body_span) in checked_parts {
+                                let v = &variants[vidx];
+                                let coerced = self.coerce_expr(harg, v.fields[0].ty)?;
+                                hir_arms_slots[arm_idx] = Some(HirMatchArm {
+                                    pat: hpat,
+                                    guard: hguard,
+                                    body: HirExpr {
+                                        kind: HirExprKind::EnumInit {
+                                            variant_idx: vidx,
+                                            discriminant: v.discriminant,
+                                            fields: vec![(0, coerced)],
+                                        },
+                                        ty: enum_ty,
+                                        span: body_span,
+                                    },
+                                    span: arms[arm_idx].span,
+                                });
+                            }
+                            res_ty = Some(enum_ty);
+                            handled_complementary_enum = true;
+                        }
+                    }
+                }
+                if !handled_complementary_enum {
+                    for arm_idx in arm_order {
+                        let arm = &arms[arm_idx];
+                        self.uninit_locals = uninit_before.clone();
+                        self.push_scope();
+                        let hpat = self.check_pat(&arm.pat, sty)?;
+                        let hguard = match &arm.guard {
+                            Some(g) => {
+                                let hg = self.check_expr(g, Some(TY_BOOL))?;
+                                if hg.ty != TY_BOOL && hg.ty != TY_NEVER {
+                                    self.pop_scope();
+                                    return Err(RustError::new(
+                                        Phase::Sema,
+                                        g.span,
+                                        "match guard must have type `bool`",
+                                    ));
+                                }
+                                Some(hg)
+                            }
+                            None => None,
+                        };
+                        let hbody = self.check_expr(&arm.body, res_ty)?;
+                        self.pop_scope();
+                        if hbody.ty != TY_NEVER {
+                            let arm_uninit = self.uninit_locals.clone();
+                            uninit_merged = Some(match uninit_merged {
+                                None => arm_uninit,
+                                Some(mut prev) => {
+                                    prev.retain(|id| arm_uninit.contains(id));
+                                    prev
+                                }
+                            });
+                        }
+                        if res_ty.is_none() && hbody.ty != TY_NEVER {
+                            res_ty = Some(hbody.ty);
+                        }
+                        hir_arms_slots[arm_idx] = Some(HirMatchArm {
+                            pat: hpat,
+                            guard: hguard,
+                            body: hbody,
+                            span: arm.span,
                         });
                     }
-                    if res_ty.is_none() && hbody.ty != TY_NEVER {
-                        res_ty = Some(hbody.ty);
-                    }
-                    hir_arms_slots[arm_idx] = Some(HirMatchArm {
-                        pat: hpat,
-                        guard: hguard,
-                        body: hbody,
-                        span: arm.span,
-                    });
                 }
                 if let Some(merged) = uninit_merged {
                     self.uninit_locals = merged;

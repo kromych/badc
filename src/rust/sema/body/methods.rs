@@ -1642,7 +1642,19 @@ impl<'a> BodyChecker<'a> {
             {
                 self.arg_future_output = Some(out_ty);
             }
+            let prev_try_err_recv = self.try_err_hint;
+            if matches!(method, "map" | "and_then")
+                && let Some(exp_ty) = eff_expected
+                && let TypeKind::Enum(et) = self.sema.types.get(exp_ty)
+                && let Some(ev) = et
+                    .variants
+                    .iter()
+                    .find(|v| v.name == "Err" && v.fields.len() == 1)
+            {
+                self.try_err_hint = Some(ev.fields[0].ty);
+            }
             let res = self.check_expr(receiver, recv_exp);
+            self.try_err_hint = prev_try_err_recv;
             self.arg_future_output = saved_rfo_recv;
             res?
         };
@@ -1722,14 +1734,20 @@ impl<'a> BodyChecker<'a> {
             && parent_ty_args.is_empty()
             && a_targs.is_empty()
             && segs.len() >= 2
-            && let Some(arg_gid) = self
+            && (self
                 .sema
                 .resolve_generic_type_path(&segs[..segs.len() - 1], self.mod_id)
-            && self
-                .sema
-                .mono_type_origin
-                .get(&err_t)
-                .is_some_and(|(eg, _)| *eg == self.unwrap_generic_type_alias(arg_gid))
+                .is_some_and(|arg_gid| {
+                    self.sema
+                        .mono_type_origin
+                        .get(&err_t)
+                        .is_some_and(|(eg, _)| *eg == self.unwrap_generic_type_alias(arg_gid))
+                })
+                || (matches!(segs.last().map(String::as_str), Some("into" | "from"))
+                    && self
+                        .sema
+                        .resolve_trait_path(&segs[..segs.len() - 1], self.mod_id)
+                        .is_some()))
             && let TypeKind::Enum(et) = self.sema.types.get(hrecv.ty).clone()
             && let Some(ok_v) = et
                 .variants
@@ -2040,6 +2058,17 @@ impl<'a> BodyChecker<'a> {
                     recv_exp = Some(self.sema.types.intern_array(elem, n));
                 }
             }
+        }
+        if recv_exp.is_none()
+            && method == "to_socket_addrs"
+            && args.is_empty()
+            && ty_args.is_empty()
+            && let ExprKind::Tuple(es) = &receiver.kind
+            && es.len() == 2
+            && is_untyped_int_expr(&es[1])
+            && let Some(t0) = self.quick_infer_expr_ty(&es[0])
+        {
+            recv_exp = Some(self.sema.types.intern_tuple(vec![t0, TY_U16]));
         }
         let into_path_segs: Option<&[String]> = match &receiver.kind {
             ExprKind::Call { callee, .. } => match &callee.kind {

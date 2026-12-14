@@ -1134,6 +1134,31 @@ impl<'a> BodyChecker<'a> {
                                 self.sema
                                     .find_trait_impl_method(cand, mname, Some(trait_id))
                             })
+                    } else if mname == "into"
+                        && let Some(err_hint) = self.try_err_hint.or_else(|| {
+                            (!self.is_inferring_ret)
+                                .then(|| match self.sema.types.get(self.ret_ty) {
+                                    TypeKind::Enum(ret_et) => ret_et
+                                        .variants
+                                        .iter()
+                                        .find(|v| v.name == "Err" && v.fields.len() == 1)
+                                        .map(|v| v.fields[0].ty),
+                                    _ => None,
+                                })
+                                .flatten()
+                        })
+                    {
+                        self.sema
+                            .find_trait_impl_method_with_trait_args(
+                                cand,
+                                mname,
+                                Some(trait_id),
+                                &[err_hint],
+                            )
+                            .or_else(|| {
+                                self.sema
+                                    .find_trait_impl_method(cand, mname, Some(trait_id))
+                            })
                     } else {
                         self.sema
                             .find_trait_impl_method(cand, mname, Some(trait_id))

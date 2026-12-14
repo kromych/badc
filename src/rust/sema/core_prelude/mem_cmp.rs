@@ -1901,6 +1901,12 @@ pub mod pin {
                 pointer: unsafe { &mut *self.pointer.__ptr },
             }
         }
+        #[inline]
+        pub fn set(&mut self, value: T) {
+            unsafe {
+                *self.pointer.__ptr = value;
+            }
+        }
     }
 
     impl<P: crate::ops::Deref> Pin<P> {
@@ -1918,6 +1924,10 @@ pub mod pin {
             Pin {
                 pointer: crate::ops::DerefMut::deref_mut(&mut self.pointer),
             }
+        }
+        #[inline]
+        pub fn set(&mut self, value: P::Target) {
+            *crate::ops::DerefMut::deref_mut(&mut self.pointer) = value;
         }
     }
 

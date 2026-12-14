@@ -1721,13 +1721,42 @@ impl<'a> BodyChecker<'a> {
             if let ExprKind::MethodCall { method, args, .. } = &inner.kind
                 && matches!(method.as_str(), "map_err" | "ok_or_else" | "ok_or")
                 && args.len() == 1
-                && let TypeKind::Enum(ret_et) = self.sema.types.get(self.ret_ty).clone()
-                && let Some(err_v) = ret_et
-                    .variants
-                    .iter()
-                    .find(|v| v.name == "Err" && v.fields.len() == 1)
+                && let Some(enclosing_err_ty) = {
+                    let extract_err = |ty: TypeId| -> Option<TypeId> {
+                        let TypeKind::Enum(et) = self.sema.types.get(ty) else {
+                            return None;
+                        };
+                        et.variants
+                            .iter()
+                            .find(|v| v.name == "Err" && v.fields.len() == 1)
+                            .map(|v| v.fields[0].ty)
+                    };
+                    extract_err(self.ret_ty)
+                        .or_else(|| {
+                            let TypeKind::Enum(et) = self.sema.types.get(self.ret_ty) else {
+                                return None;
+                            };
+                            let ready_ty = et
+                                .variants
+                                .iter()
+                                .find(|v| v.name == "Ready" && v.fields.len() == 1)
+                                .map(|v| v.fields[0].ty)?;
+                            extract_err(ready_ty).or_else(|| {
+                                let TypeKind::Enum(opt_et) = self.sema.types.get(ready_ty) else {
+                                    return None;
+                                };
+                                let some_ty = opt_et
+                                    .variants
+                                    .iter()
+                                    .find(|v| v.name == "Some" && v.fields.len() == 1)
+                                    .map(|v| v.fields[0].ty)?;
+                                extract_err(some_ty)
+                            })
+                        })
+                        .or(self.provisional_result_err)
+                }
             {
-                self.try_err_hint = Some(err_v.fields[0].ty);
+                self.try_err_hint = Some(enclosing_err_ty);
                 let needs_err_ret_hint = method != "ok_or"
                     && match &args[0].kind {
                         ExprKind::Path {
@@ -1845,7 +1874,7 @@ impl<'a> BodyChecker<'a> {
                         _ => false,
                     };
                 if needs_err_ret_hint {
-                    self.expected_closure_sig = Some((Vec::new(), Some(err_v.fields[0].ty)));
+                    self.expected_closure_sig = Some((Vec::new(), Some(enclosing_err_ty)));
                     set_try_csig = true;
                 }
             }

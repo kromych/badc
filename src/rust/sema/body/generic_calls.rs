@@ -4984,40 +4984,56 @@ impl<'a> BodyChecker<'a> {
                     !eff_isub.consts.contains_key(name) && !fn_subst.consts.contains_key(name)
                 }
             });
-            if has_missing_impl_gp && let Some(ret_te) = &decl.ret {
+            if has_missing_impl_gp {
                 let mut imp_inf_t = eff_isub.types.clone();
                 let mut imp_inf_c = eff_isub.consts.clone();
-                let (unify_mod, exp_rt) = self.expand_type_alias_for_unify(tpl_mod, ret_te.clone());
-                if let Some(exp_ty) = expected {
-                    self.sema.unify_type_expr(
-                        &exp_rt,
-                        exp_ty,
-                        impl_generics,
-                        &mut imp_inf_t,
-                        &mut imp_inf_c,
-                        unify_mod,
-                        self_ty,
-                    );
+                for (pte, ha_opt) in param_tes.iter().zip(checked_args.iter()) {
+                    if let Some(ha) = ha_opt {
+                        self.sema.unify_type_expr(
+                            pte,
+                            ha.ty,
+                            impl_generics,
+                            &mut imp_inf_t,
+                            &mut imp_inf_c,
+                            tpl_mod,
+                            self_ty,
+                        );
+                    }
                 }
-                if let Some(try_err_ty) = self.try_err_hint
-                    && let TypeExprKind::Path { segs, args: rargs } = &exp_rt.kind
-                    && rargs.len() == 2
-                    && let GenericArg::Type(err_te) = &rargs[1]
-                    && self
-                        .sema
-                        .resolve_generic_type_path(segs, unify_mod)
-                        .map(|g| self.unwrap_generic_type_alias(g))
-                        == self.sema.core_result_gid()
-                {
-                    self.sema.unify_type_expr(
-                        err_te,
-                        try_err_ty,
-                        impl_generics,
-                        &mut imp_inf_t,
-                        &mut imp_inf_c,
-                        unify_mod,
-                        self_ty,
-                    );
+                if let Some(ret_te) = &decl.ret {
+                    let (unify_mod, exp_rt) =
+                        self.expand_type_alias_for_unify(tpl_mod, ret_te.clone());
+                    if let Some(exp_ty) = expected {
+                        self.sema.unify_type_expr(
+                            &exp_rt,
+                            exp_ty,
+                            impl_generics,
+                            &mut imp_inf_t,
+                            &mut imp_inf_c,
+                            unify_mod,
+                            self_ty,
+                        );
+                    }
+                    if let Some(try_err_ty) = self.try_err_hint
+                        && let TypeExprKind::Path { segs, args: rargs } = &exp_rt.kind
+                        && rargs.len() == 2
+                        && let GenericArg::Type(err_te) = &rargs[1]
+                        && self
+                            .sema
+                            .resolve_generic_type_path(segs, unify_mod)
+                            .map(|g| self.unwrap_generic_type_alias(g))
+                            == self.sema.core_result_gid()
+                    {
+                        self.sema.unify_type_expr(
+                            err_te,
+                            try_err_ty,
+                            impl_generics,
+                            &mut imp_inf_t,
+                            &mut imp_inf_c,
+                            unify_mod,
+                            self_ty,
+                        );
+                    }
                 }
                 for (k, v) in imp_inf_t {
                     eff_isub.types.entry(k).or_insert(v);
@@ -5774,7 +5790,24 @@ impl<'a> BodyChecker<'a> {
                         .infer_dyn_wrapper_arg_hint(a, bin)
                         .or_else(|| matches!(a.kind, ExprKind::Async { .. }).then_some(bin));
                 }
-                let saved_rfo = self.arg_future_output.take();
+                let preserve_rfo = outer_rfo.is_some()
+                    && args.len() == 1
+                    && matches!(fdecl.name.as_str(), "pin" | "new" | "new_unchecked")
+                    && matches!(
+                        &pte.kind,
+                        TypeExprKind::Path { segs, args: pa }
+                            if segs.len() == 1 && pa.is_empty()
+                    )
+                    && matches!(
+                        &imp.block.target.kind,
+                        TypeExprKind::Path { segs, .. }
+                            if matches!(segs.last().map(String::as_str), Some("Box" | "Pin"))
+                    );
+                let saved_rfo = if preserve_rfo {
+                    self.arg_future_output
+                } else {
+                    self.arg_future_output.take()
+                };
                 let ha_res = self.check_generic_arg_expr(
                     a,
                     pte,

@@ -76,31 +76,26 @@ impl Sema {
         trait_arg_tys: &[TypeId],
         depth: usize,
     ) -> bool {
-        if depth > 24 {
+        if depth > 48 {
             return false;
         }
-        if depth == 0 {
-            let cur_len = self.trait_impls.len();
-            if self.type_impls_trait_cache.0 != cur_len {
-                self.type_impls_trait_cache.1.clear();
-                self.type_impls_trait_cache.0 = cur_len;
-            }
-            let key = (concrete_ty, trait_id, trait_arg_tys.to_vec());
-            if let Some(&cached) = self.type_impls_trait_cache.1.get(&key) {
-                return cached;
-            }
-            let res = self.type_implements_trait_depth_uncached(
-                concrete_ty,
-                trait_id,
-                trait_arg_tys,
-                depth,
-            );
-            if self.trait_impls.len() == cur_len {
-                self.type_impls_trait_cache.1.insert(key, res);
-            }
-            return res;
+        let cur_len = self.trait_impls.len();
+        if self.type_impls_trait_cache.0 != cur_len {
+            self.type_impls_trait_cache.1.clear();
+            self.type_impls_trait_cache.0 = cur_len;
         }
-        self.type_implements_trait_depth_uncached(concrete_ty, trait_id, trait_arg_tys, depth)
+        let key = (concrete_ty, trait_id, trait_arg_tys.to_vec());
+        if let Some(&cached) = self.type_impls_trait_cache.1.get(&key)
+            && (depth == 0 || cached)
+        {
+            return cached;
+        }
+        let res =
+            self.type_implements_trait_depth_uncached(concrete_ty, trait_id, trait_arg_tys, depth);
+        if self.trait_impls.len() == cur_len && (depth == 0 || res) {
+            self.type_impls_trait_cache.1.insert(key, res);
+        }
+        res
     }
 
     fn type_implements_trait_depth_uncached(
@@ -270,6 +265,13 @@ impl Sema {
                         depth + 1,
                     )
                     && self.satisfies_subst_bounds(&subst, imp_gens, imp_mod, depth + 1)
+                    && self.satisfies_where_trait_bounds(
+                        &subst,
+                        &block.where_trait_bounds,
+                        imp_mod,
+                        Some(concrete_ty),
+                        depth + 1,
+                    )
                 {
                     return true;
                 }
@@ -282,6 +284,13 @@ impl Sema {
                 trait_arg_tys,
                 imp_mod,
             ) && self.satisfies_subst_bounds(&subst, imp_gens, imp_mod, depth + 1)
+                && self.satisfies_where_trait_bounds(
+                    &subst,
+                    &block.where_trait_bounds,
+                    imp_mod,
+                    Some(concrete_ty),
+                    depth + 1,
+                )
             {
                 return true;
             }
@@ -298,6 +307,92 @@ impl Sema {
     ) -> bool {
         for (pname, &ty) in &subst.types {
             if !self.satisfies_param_bounds(ty, pname, generics, Some(subst), mod_id, depth) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn satisfies_where_trait_bounds(
+        &mut self,
+        subst: &SubstEnv,
+        where_bounds: &[(TypeExpr, Vec<String>, Vec<GenericArg>)],
+        mod_id: usize,
+        self_ty: Option<TypeId>,
+        depth: usize,
+    ) -> bool {
+        if where_bounds.is_empty() || depth > 44 {
+            return true;
+        }
+        for (lhs_te, bpath, explicit_args) in where_bounds {
+            if let Some(last) = bpath.last()
+                && matches!(
+                    last.as_str(),
+                    "Sized"
+                        | "Copy"
+                        | "Clone"
+                        | "Send"
+                        | "Sync"
+                        | "Unpin"
+                        | "Eq"
+                        | "TryInto"
+                        | "Into"
+                        | "PartialEq"
+                        | "From"
+                        | "TryFrom"
+                        | "Debug"
+                        | "Display"
+                        | "Default"
+                        | "Hash"
+                        | "Ord"
+                        | "PartialOrd"
+                        | "Fn"
+                        | "FnMut"
+                        | "FnOnce"
+                        | "AsyncFn"
+                        | "AsyncFnMut"
+                        | "AsyncFnOnce"
+                        | "UnwindSafe"
+                        | "RefUnwindSafe"
+                        | "Freeze"
+                        | "Any"
+                        | "Error"
+                        | "Drop"
+                )
+            {
+                continue;
+            }
+            let Some(btid) = self.resolve_trait_path(bpath, mod_id) else {
+                continue;
+            };
+            let saved = core::mem::take(&mut self.subst_stack);
+            self.subst_stack.push(subst.clone());
+            let lhs_res = self.resolve_type(lhs_te, mod_id, self_ty);
+            let mut arg_tys = Vec::new();
+            let mut args_ok = true;
+            if !explicit_args.is_empty() {
+                for ga in explicit_args {
+                    if let GenericArg::Type(te) = ga {
+                        if let Ok(t) = self.resolve_type(te, mod_id, self_ty) {
+                            arg_tys.push(t);
+                        } else {
+                            args_ok = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            self.subst_stack = saved;
+            let Ok(lhs_ty) = lhs_res else {
+                continue;
+            };
+            if self_ty == Some(lhs_ty) {
+                continue;
+            }
+            if !args_ok {
+                arg_tys.clear();
+            }
+            if !self.type_implements_trait_depth(lhs_ty, btid, &arg_tys, depth) {
                 return false;
             }
         }
@@ -752,6 +847,13 @@ impl Sema {
                     trait_arg_tys,
                     imp_mod,
                 ) && self.satisfies_subst_bounds(&subst, imp_gens, imp_mod, 1)
+                    && self.satisfies_where_trait_bounds(
+                        &subst,
+                        &block.where_trait_bounds,
+                        imp_mod,
+                        Some(target_ty),
+                        1,
+                    )
                 {
                     (Some(subst), true)
                 } else if trait_arg_tys.is_empty()
@@ -767,6 +869,13 @@ impl Sema {
                         true,
                     )
                     && self.satisfies_subst_bounds(&subst, imp_gens, imp_mod, 1)
+                    && self.satisfies_where_trait_bounds(
+                        &subst,
+                        &block.where_trait_bounds,
+                        imp_mod,
+                        Some(target_ty),
+                        1,
+                    )
                 {
                     (Some(subst), false)
                 } else {
@@ -846,7 +955,15 @@ impl Sema {
                 ) else {
                     continue;
                 };
-                if !self.satisfies_subst_bounds(&s, imp_gens, imp_mod, 1) {
+                if !self.satisfies_subst_bounds(&s, imp_gens, imp_mod, 1)
+                    || !self.satisfies_where_trait_bounds(
+                        &s,
+                        &block.where_trait_bounds,
+                        imp_mod,
+                        Some(target_ty),
+                        1,
+                    )
+                {
                     continue;
                 }
                 s
@@ -889,7 +1006,16 @@ impl Sema {
                     }
                     GenericParam::Const { name, .. } => s.consts.contains_key(name),
                 });
-                if !all_bound || !self.satisfies_subst_bounds(&s, imp_gens, imp_mod, 1) {
+                if !all_bound
+                    || !self.satisfies_subst_bounds(&s, imp_gens, imp_mod, 1)
+                    || !self.satisfies_where_trait_bounds(
+                        &s,
+                        &block.where_trait_bounds,
+                        imp_mod,
+                        Some(target_ty),
+                        1,
+                    )
+                {
                     continue;
                 }
                 s
@@ -1606,10 +1732,10 @@ impl Sema {
         call_self_ty: Option<TypeId>,
         span: Span,
     ) -> Option<TypeId> {
-        if self.assoc_type_active.len() >= 16 {
+        if self.assoc_type_active.len() >= 32 {
             return None;
         }
-        let top_level = self.assoc_type_active.is_empty();
+        let top_level = self.assoc_type_active.is_empty() && self.deduce_assoc_depth == 0;
         if gat_args.is_empty() {
             if self.assoc_type_cache.0 != self.trait_impls.len() {
                 self.assoc_type_cache.1.retain(|_, v| v.is_some());
@@ -1665,7 +1791,7 @@ impl Sema {
         call_self_ty: Option<TypeId>,
         span: Span,
     ) -> Option<TypeId> {
-        if self.assoc_type_active.len() >= 16 {
+        if self.assoc_type_active.len() >= 32 {
             return None;
         }
         if let TypeKind::DynTrait(dt) = self.types.get(concrete_ty).clone()

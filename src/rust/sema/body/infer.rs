@@ -4855,6 +4855,183 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
             }
+            if msg_ty.is_none() {
+                fn find_rx_await_match_in_expr(
+                    e: &Expr,
+                    rx: &str,
+                    this: &mut BodyChecker<'_>,
+                ) -> Option<TypeId> {
+                    match &e.kind {
+                        ExprKind::Match { scrutinee, arms } => {
+                            if is_rx_await(scrutinee, rx) {
+                                for arm in arms {
+                                    if let PatKind::TupleStruct { path, elems, .. } = &arm.pat.kind
+                                        && matches!(
+                                            path.last().map(String::as_str),
+                                            Some("Ok" | "Some")
+                                        )
+                                        && elems.len() == 1
+                                        && let PatKind::Ident {
+                                            name: bname,
+                                            subpat: None,
+                                            ..
+                                        } = &elems[0].kind
+                                        && let Some(t) =
+                                            this.scan_expr_for_var_hint(bname, &arm.body)
+                                        && !this.sema.types.is_unsized(t)
+                                    {
+                                        return Some(t);
+                                    }
+                                }
+                            }
+                            if let Some(t) = find_rx_await_match_in_expr(scrutinee, rx, this) {
+                                return Some(t);
+                            }
+                            for arm in arms {
+                                if let Some(t) = find_rx_await_match_in_expr(&arm.body, rx, this) {
+                                    return Some(t);
+                                }
+                            }
+                            None
+                        }
+                        ExprKind::IfLet {
+                            pat,
+                            scrutinee,
+                            then_blk,
+                            else_expr,
+                        } => {
+                            if is_rx_await(scrutinee, rx)
+                                && let PatKind::TupleStruct { path, elems, .. } = &pat.kind
+                                && matches!(path.last().map(String::as_str), Some("Ok" | "Some"))
+                                && elems.len() == 1
+                                && let PatKind::Ident {
+                                    name: bname,
+                                    subpat: None,
+                                    ..
+                                } = &elems[0].kind
+                                && let Some(t) = this.scan_stmts_for_var_hint(
+                                    bname,
+                                    &then_blk.stmts,
+                                    then_blk.tail.as_deref(),
+                                    None,
+                                )
+                                && !this.sema.types.is_unsized(t)
+                            {
+                                return Some(t);
+                            }
+                            find_rx_await_match_in_expr(scrutinee, rx, this)
+                                .or_else(|| {
+                                    find_rx_await_match_in_stmts(
+                                        &then_blk.stmts,
+                                        then_blk.tail.as_deref(),
+                                        rx,
+                                        this,
+                                    )
+                                })
+                                .or_else(|| {
+                                    else_expr
+                                        .as_deref()
+                                        .and_then(|el| find_rx_await_match_in_expr(el, rx, this))
+                                })
+                        }
+                        ExprKind::If {
+                            cond,
+                            then_blk,
+                            else_expr,
+                        } => find_rx_await_match_in_expr(cond, rx, this)
+                            .or_else(|| {
+                                find_rx_await_match_in_stmts(
+                                    &then_blk.stmts,
+                                    then_blk.tail.as_deref(),
+                                    rx,
+                                    this,
+                                )
+                            })
+                            .or_else(|| {
+                                else_expr
+                                    .as_deref()
+                                    .and_then(|el| find_rx_await_match_in_expr(el, rx, this))
+                            }),
+                        ExprKind::Block { block, .. }
+                        | ExprKind::Async { body: block, .. }
+                        | ExprKind::Loop { body: block, .. } => find_rx_await_match_in_stmts(
+                            &block.stmts,
+                            block.tail.as_deref(),
+                            rx,
+                            this,
+                        ),
+                        ExprKind::While { cond, body, .. } => {
+                            find_rx_await_match_in_expr(cond, rx, this).or_else(|| {
+                                find_rx_await_match_in_stmts(
+                                    &body.stmts,
+                                    body.tail.as_deref(),
+                                    rx,
+                                    this,
+                                )
+                            })
+                        }
+                        ExprKind::WhileLet {
+                            scrutinee, body, ..
+                        } => find_rx_await_match_in_expr(scrutinee, rx, this).or_else(|| {
+                            find_rx_await_match_in_stmts(
+                                &body.stmts,
+                                body.tail.as_deref(),
+                                rx,
+                                this,
+                            )
+                        }),
+                        ExprKind::For { iter, body, .. } => {
+                            find_rx_await_match_in_expr(iter, rx, this).or_else(|| {
+                                find_rx_await_match_in_stmts(
+                                    &body.stmts,
+                                    body.tail.as_deref(),
+                                    rx,
+                                    this,
+                                )
+                            })
+                        }
+                        _ => None,
+                    }
+                }
+                fn find_rx_await_match_in_stmts(
+                    stmts: &[Stmt],
+                    tail: Option<&Expr>,
+                    rx: &str,
+                    this: &mut BodyChecker<'_>,
+                ) -> Option<TypeId> {
+                    for st in stmts {
+                        match &st.kind {
+                            StmtKind::Expr { expr, .. } => {
+                                if let Some(t) = find_rx_await_match_in_expr(expr, rx, this) {
+                                    return Some(t);
+                                }
+                            }
+                            StmtKind::Let {
+                                init: Some(ie),
+                                else_blk,
+                                ..
+                            } => {
+                                if let Some(t) = find_rx_await_match_in_expr(ie, rx, this) {
+                                    return Some(t);
+                                }
+                                if let Some(eb) = else_blk
+                                    && let Some(t) = find_rx_await_match_in_stmts(
+                                        &eb.stmts,
+                                        eb.tail.as_deref(),
+                                        rx,
+                                        this,
+                                    )
+                                {
+                                    return Some(t);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    tail.and_then(|te| find_rx_await_match_in_expr(te, rx, this))
+                }
+                msg_ty = find_rx_await_match_in_stmts(rem_stmts, tail, rx, self);
+            }
             let eff_exp =
                 block_expected.or_else(|| (!self.is_inferring_ret).then_some(self.ret_ty));
             if msg_ty.is_none()

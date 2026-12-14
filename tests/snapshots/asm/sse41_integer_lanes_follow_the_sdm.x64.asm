@@ -1857,11 +1857,11 @@ Disassembly of section .text:
                	shlq	$0x3, %rax
                	addq	%rcx, %rax
                	xorl	%r11d, %r11d
-               	movslq	(%rax), %rdi
+               	movl	(%rax), %edi
                	movslq	0x4(%rax), %r14
                	leal	-0x1(%rdi), %esi
-               	movq	%rdi, %rax
-               	shlq	$0x3, %rax
+               	movl	%edi, %eax
+               	shll	$0x3, %eax
                	leal	-0x1(%rax), %ecx
                	movslq	%ecx, %r12
                	movq	%rax, 0xc8(%rsp)
@@ -1876,6 +1876,7 @@ Disassembly of section .text:
                	movl	%edi, %edx
                	imull	%r11d, %edx
                	movq	%rsi, %rcx
+               	nop
                	testl	%ecx, %ecx
                	jl	<addr>
                	shlq	$0x8, %rax
@@ -1884,7 +1885,7 @@ Disassembly of section .text:
                	movzbq	0xd0(%rsp,%r8), %r8
                	orq	%r8, %rax
                	decl	%ecx
-               	nop
+               	nopl	(%rax)
                	testl	%ecx, %ecx
                	jge	<addr>
                	testq	%r14, %r14

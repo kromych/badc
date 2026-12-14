@@ -37,7 +37,6 @@ Disassembly of section .text:
                	movzbq	0x14(%rax), %r10
                	movb	%r10b, 0x14(%rdi)
                	callq	<addr>
-               	movslq	%eax, %rax
                	movq	%rax, 0x18(%rsp)
                	testl	%eax, %eax
                	jge	<addr>
@@ -102,6 +101,7 @@ Disassembly of section .text:
                	cmpl	$0x4, (%rax)
                	jne	<addr>
                	movq	%rbx, %rdi
+               	nopl	(%rax)
                	callq	<addr>
                	movslq	%eax, %rax
                	cmpq	$0x73, %rax

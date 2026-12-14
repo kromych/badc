@@ -1435,8 +1435,8 @@ Disassembly of section .text:
                	setl	%r15b
                	movzbq	%r15b, %r15
                	leal	-0x1(%rdi), %esi
-               	movq	%rdi, %rax
-               	shlq	$0x3, %rax
+               	movl	%edi, %eax
+               	shll	$0x3, %eax
                	leal	-0x1(%rax), %ecx
                	movslq	%ecx, %r12
                	movq	%rax, -0xa8(%rbp)
@@ -1458,6 +1458,7 @@ Disassembly of section .text:
                	movzbq	-0xa0(%rbp,%r8), %r8
                	orq	%r8, %rax
                	decl	%ecx
+               	nop
                	testl	%ecx, %ecx
                	jge	<addr>
                	testq	%r15, %r15
@@ -1476,7 +1477,7 @@ Disassembly of section .text:
                	movl	%edi, %r8d
                	imull	%r11d, %r8d
                	movq	%rsi, %rdx
-               	nop
+               	nopl	(%rax)
                	testl	%edx, %edx
                	jl	<addr>
                	shlq	$0x8, %rcx

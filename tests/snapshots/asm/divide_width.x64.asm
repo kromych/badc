@@ -125,7 +125,7 @@ Disassembly of section .text:
                	subq	$0x20, %rsp
                	pushq	%rbx
                	movl	<rip>, %ebx # <addr>
-               	movslq	<rip>, %rsi # <addr>
+               	movl	<rip>, %esi # <addr>
                	movq	%rsi, 0x18(%rsp)
                	movq	%rbx, %rdi
                	callq	<addr>

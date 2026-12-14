@@ -197,7 +197,8 @@ fn compute_high_observed_through(
             Inst::AggParts { parts, .. } => {
                 parts.iter().for_each(|&p| observe(&mut hi, &mut work, p))
             }
-            Inst::Copy { value, .. } => observe(&mut hi, &mut work, *value),
+            // A split live range observes exactly the bits its readers need.
+            Inst::Copy { .. } => {}
             Inst::ParentLocalAddr { establisher, .. } => {
                 observe_addr(&mut hi, &mut work, *establisher)
             }
@@ -471,7 +472,7 @@ fn compute_high_observed_through(
                 observe(&mut hi, &mut work, *lhs);
                 observe(&mut hi, &mut work, *rhs);
             }
-            Inst::Neg(v) => observe(&mut hi, &mut work, *v),
+            Inst::Neg(v) | Inst::Copy { value: v, .. } => observe(&mut hi, &mut work, *v),
             Inst::Binop {
                 op: BinOp::Shl,
                 lhs,
@@ -1806,6 +1807,24 @@ mod tests {
             terminator: Terminator::Return(None),
         };
         fresh(insts, vec![block])
+    }
+
+    #[test]
+    fn a_split_live_range_propagates_only_the_bits_its_readers_need() {
+        for (op, wide) in [(BinOp::And, false), (BinOp::Or, true)] {
+            let mut f = masked(op, 0xffff_ffff, true, false);
+            f.insts[2] = Inst::Copy {
+                value: 1,
+                is_fp: false,
+            };
+            f.insts[3] = Inst::BinopI {
+                op,
+                lhs: 2,
+                rhs_imm: 0xffff_ffff,
+            };
+            let high = compute_high_observed(&f);
+            assert_eq!((high[1], high[2]), (wide, wide), "{op:?}");
+        }
     }
 
     #[test]

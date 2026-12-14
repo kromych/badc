@@ -336,7 +336,6 @@ Disassembly of section .text:
                	movq	%r10, 0x18(%rsp)
                	xorl	%edi, %edi
                	callq	<addr>
-               	movslq	%eax, %rax
                	movq	%rax, 0x10(%rsp)
                	movq	%rax, %r10
                	movq	0x18(%rsp), %rax

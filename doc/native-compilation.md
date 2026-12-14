@@ -500,9 +500,12 @@ loaded beside it.
 An object compiled against the UCRT's headers by another toolchain calls the
 UCRT's own entry points: the inline formatters and scanners call
 `__stdio_common_*`, and the standard streams are `__acrt_iob_func`'s. The
-bundled `<stdio.h>` binds these to `ucrtbase.dll`, and a reference without a
-binding resolves to the library its name is bound to, `msvcrt.dll` or
-`ucrtbase.dll`, so such an object links without `ucrt.lib`.
+bundled `<stdio.h>` binds those that format to or scan from memory to
+`ucrtbase.dll`, and a reference without a binding resolves to the library its
+name is bound to, `msvcrt.dll` or `ucrtbase.dll`, so such an object links
+without `ucrt.lib`. `libc/lib/` defines `__acrt_iob_func` and those that take
+a stream over `msvcrt.dll`'s streams, so that the image has one C runtime's
+streams.
 
 An object compiled against glibc's headers by another toolchain calls glibc's
 own entry points as well: under `_FORTIFY_SOURCE` its checking functions

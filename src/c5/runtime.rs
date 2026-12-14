@@ -134,5 +134,9 @@ pub(super) static EMBEDDED_LIBC: &[(&str, &str)] = &[
         "ucrt_locale.c",
         include_str!("../../libc/lib/ucrt_locale.c"),
     ),
+    (
+        "ucrt_printf.c",
+        include_str!("../../libc/lib/ucrt_printf.c"),
+    ),
     ("unistd_ext.c", include_str!("../../libc/lib/unistd_ext.c")),
 ];

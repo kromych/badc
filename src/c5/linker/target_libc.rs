@@ -547,17 +547,32 @@ mod tests {
     /// On PE, a name the bundled headers bind to ucrtbase.dll, such as an
     /// entry point the UCRT's own inline functions call, joins its set; a
     /// name msvcrt.dll exports stays msvcrt's, and no name is bound to both.
+    /// The UCRT's stream accessor and stream formatters are no DLL's: the
+    /// libc sources define them over msvcrt.dll's streams.
     #[test]
     fn a_pe_target_takes_ucrtbase_bindings() {
         for target in [Target::WindowsX64, Target::WindowsAarch64] {
             let mut win = TargetCLibrary::new(target);
-            for name in ["__stdio_common_vsnwprintf_s", "__acrt_iob_func", "puts"] {
+            for name in [
+                "__stdio_common_vsnwprintf_s",
+                "__stdio_common_vsprintf",
+                "puts",
+            ] {
                 assert!(win.admit(name), "{name}");
+            }
+            for name in [
+                "__acrt_iob_func",
+                "__stdio_common_vfprintf",
+                "__stdio_common_vfwscanf",
+            ] {
+                assert!(!win.admit(name), "{name}");
             }
             let ucrt = &win.parts[0].1;
             assert_eq!(ucrt.soname, "ucrtbase.dll");
             assert!(ucrt.exports.contains("__stdio_common_vsnwprintf_s"));
-            assert!(ucrt.exports.contains("__acrt_iob_func") && !ucrt.exports.contains("puts"));
+            assert!(
+                ucrt.exports.contains("__stdio_common_vsprintf") && !ucrt.exports.contains("puts")
+            );
             let full = full_set(target);
             let ucrt = &full.parts[0].1.exports;
             assert!(full.lib.exports.iter().all(|n| !ucrt.contains(n)));

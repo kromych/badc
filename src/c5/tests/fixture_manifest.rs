@@ -2141,6 +2141,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("isa_availability_follows_cpuid.c", 0),
     row("interlocked_functions_out_of_line.c", 0),
     row("ucrt_entry_point_without_its_header.c", 0),
+    row("windows_ucrt_stream_entry_points_use_the_msvcrt_streams.c", 0),
     row("winmain_command_line.c", 0),
     row("wwinmain_command_line.c", 0),
     row("spawn_nowait_handle_is_pointer_sized.c", 0),

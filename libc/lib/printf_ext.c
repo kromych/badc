@@ -112,13 +112,19 @@ int vsprintf(char *restrict s, const char *restrict format, va_list ap) {
     return vsnprintf(s, (size_t)-1, format, ap);
 }
 
-int vfprintf(FILE *restrict stream, const char *restrict format, va_list ap) {
+typedef int (*formatter)(unsigned long long, char *, size_t, const char *, _locale_t, va_list);
+typedef int (*wide_formatter)(unsigned long long, wchar_t *, size_t, const wchar_t *, _locale_t,
+                              va_list);
+
+// `format` formatted by `fmt` under `options`, written to `stream` at once.
+int __c5_to_stream(formatter fmt, unsigned long long options, FILE *stream, const char *format,
+                   _locale_t loc, va_list ap) {
     char local[512], *buf = local;
     va_list again;
     va_copy(again, ap);
-    int n = vsnprintf(local, sizeof local, format, ap);
+    int n = fmt(options, local, sizeof local, format, loc, ap);
     if (n >= (int)sizeof local && (buf = malloc((size_t)n + 1)))
-        n = vsnprintf(buf, (size_t)n + 1, format, again);
+        n = fmt(options, buf, (size_t)n + 1, format, loc, again);
     va_end(again);
     if (!buf)
         return -1;
@@ -126,6 +132,14 @@ int vfprintf(FILE *restrict stream, const char *restrict format, va_list ap) {
         n = -1;
     if (buf != local)
         free(buf);
+    return n;
+}
+
+int vfprintf(FILE *restrict stream, const char *restrict format, va_list ap) {
+    const char *f = finite_sharp(format, 0, ap);
+    int n = f ? __c5_to_stream(__stdio_common_vsprintf, STANDARD, stream, f, locale(), ap) : -1;
+    if (f != format)
+        free((void *)f);
     return n;
 }
 
@@ -142,19 +156,15 @@ int vswprintf(wchar_t *restrict s, size_t n, const wchar_t *restrict format, va_
     return r >= 0 && (size_t)r >= n ? -1 : r;
 }
 
-int vfwprintf(FILE *restrict stream, const wchar_t *restrict format, va_list ap) {
+int __c5_wide_to_stream(wide_formatter fmt, unsigned long long options, FILE *stream,
+                        const wchar_t *format, _locale_t loc, va_list ap) {
     wchar_t local[256], *buf = local;
-    const wchar_t *f = finite_sharp(format, 1, ap);
-    if (!f)
-        return -1;
     va_list again;
     va_copy(again, ap);
-    int n = __c5_ucrt_vswprintf(STANDARD, local, 256, f, locale(), ap);
+    int n = fmt(options, local, 256, format, loc, ap);
     if (n >= 256 && (buf = malloc(((size_t)n + 1) * sizeof *buf)))
-        n = __c5_ucrt_vswprintf(STANDARD, buf, (size_t)n + 1, f, locale(), again);
+        n = fmt(options, buf, (size_t)n + 1, format, loc, again);
     va_end(again);
-    if (f != format)
-        free((void *)f);
     if (!buf)
         return -1;
     // fputws stops at a null character, which fputwc writes.
@@ -170,6 +180,15 @@ int vfwprintf(FILE *restrict stream, const wchar_t *restrict format, va_list ap)
     __c5_unlock_stream(stream);
     if (buf != local)
         free(buf);
+    return n;
+}
+
+int vfwprintf(FILE *restrict stream, const wchar_t *restrict format, va_list ap) {
+    const wchar_t *f = finite_sharp(format, 1, ap);
+    int n = f ? __c5_wide_to_stream(__stdio_common_vswprintf, STANDARD, stream, f, locale(), ap)
+              : -1;
+    if (f != format)
+        free((void *)f);
     return n;
 }
 

@@ -3634,10 +3634,13 @@ void add64(v16si *r, const v16si *a, const v16si *b) { *r = *a + *b; }\n";
             format!("aarch64 {name}: {words:08x?}")
         });
     }
-    // Two loads, `vpaddd` and a store per half, `vzeroupper` and `ret`.
+    // Each half folds its second load into a memory-source `vpaddd`.
     let insns = x64(SRC, "add64");
-    let adds = insns.iter().filter(|i| i.vex && i.op == 0x0FFE).count();
-    m.expect(adds == 2 && insns.len() == 10, || {
+    let adds = insns
+        .iter()
+        .filter(|i| i.vex && i.l256 && i.op == 0x0FFE && !i.reg_form())
+        .count();
+    m.expect(adds == 2 && insns.len() == 8, || {
         format!("x86-64 add64: {insns:x?}")
     });
     m.finish();
@@ -4912,8 +4915,8 @@ u8x16 ldv(const u8x16 *p) { return *p; }\n";
 
 /// GNU vector arithmetic on 32-byte vectors is one ymm instruction per
 /// operator on x86-64, whose x86-64-v3 baseline has AVX2, with the value in
-/// a ymm register: `*r = *a + *b` is two loads, `vpaddd`, the store,
-/// `vzeroupper` and `ret`, from 36 lane by lane; a sum over an array keeps
+/// a ymm register. `*r = *a + *b` takes a load, a memory-source `vpaddd`,
+/// a store, `vzeroupper` and `ret`. A sum over an array keeps
 /// its accumulator in a register across the loop, with no store before the
 /// one after it.
 #[test]
@@ -4923,9 +4926,14 @@ void addi(v8i *r, const v8i *a, const v8i *b) { *r = *a + *b; }\n\
 v8i acc(const v8i *p, int n) { v8i s = {0}; for (int i = 0; i < n; i++) s = s + p[i]; return s; }\n";
     let mut m = Misses::default();
     let addi = x64(SRC, "addi");
-    m.expect(addi.len() == 6 && addi[..4].iter().all(|i| i.vex), || {
-        format!("x86-64 addi: {addi:x?}")
-    });
+    m.expect(
+        addi.len() == 5
+            && addi[..4].iter().all(|i| i.vex)
+            && addi[1].op == 0x0FFE
+            && addi[1].l256
+            && !addi[1].reg_form(),
+        || format!("x86-64 addi: {addi:x?}"),
+    );
     let acc = x64(SRC, "acc");
     // A store is `vmovups m256, ymm` (0F 11) or a general mov to memory.
     let stores = acc

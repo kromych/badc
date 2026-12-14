@@ -23,6 +23,7 @@ use badc::{
     write_native_image_from_merged_ex,
 };
 
+use crate::bindings;
 use crate::flags::{BinaryKind, FrontendOptions};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -203,6 +204,23 @@ fn compile_modula2(unit: &ProjectFile, target: Target, hosted: bool) -> Result<P
     if !errors.is_empty() {
         return Err(report(errors));
     }
+    // Inject the built-in Playground graphics definition module when referenced
+    // and not supplied by the user.
+    let uses_playground = unit.group.iter().any(|(_, s)| s.contains("Playground"));
+    let has_user_pg_def = defs
+        .iter()
+        .any(|u| matches!(&u.kind, m2::UnitKind::Definition(d) if d.name.name == "Playground"));
+    if uses_playground && !has_user_pg_def {
+        let pg_unit_id = unit.group.len() as u32 + 1;
+        opts.source_names
+            .push((pg_unit_id, String::from("<Playground.def>")));
+        let u = m2::parse_with_options(
+            bindings::PLAYGROUND_MODULA2_DEF,
+            opts.parse.clone().with_unit(pg_unit_id),
+        )
+        .map_err(|_| C5Error::Runtime(String::from("internal error: Playground.def failed to parse")))?;
+        defs.push(u);
+    }
     // Without a program module the files are a library; the binary kind
     // decides whether that links.
     if mains.len() > 1 {
@@ -231,6 +249,10 @@ fn compile_hare(
     opts.emit_native_init_funcs = true;
     opts.runtime_fallback = true;
     opts.diag = diag.clone();
+    opts.module_tds.insert(
+        String::from("playground"),
+        String::from(bindings::PLAYGROUND_HARE_TD),
+    );
     let diag = |e: &HareError| {
         let code = match e.kind {
             ErrorKind::Lex => Code::INVALID_TOKEN,
@@ -275,18 +297,39 @@ fn compile_c3(unit: &ProjectFile, target: Target) -> Result<Program, C5Error> {
     if !errors.is_empty() {
         return Err(C5Error::Compile(errors));
     }
+    let mut debug_sources: Vec<(String, LineMap)> = unit
+        .group
+        .iter()
+        .map(|(n, _)| n.clone())
+        .zip(maps.iter().cloned())
+        .collect();
+    let mut debug_texts: Vec<String> = unit.group.iter().map(|(_, s)| s.clone()).collect();
+    let uses_playground = unit.group.iter().any(|(_, s)| s.contains("playground"));
+    let has_user_pg = unit
+        .group
+        .iter()
+        .any(|(n, s)| c3_module_name(n) == "playground" || s.contains("module playground;"));
+    if uses_playground && !has_user_pg {
+        let pg_file = c3::parse(bindings::PLAYGROUND_C3)
+            .map_err(|_| C5Error::Runtime(String::from("internal error: playground.c3 failed to parse")))?;
+        units.push(SourceUnit {
+            default_module: String::from("playground"),
+            file_name: String::from("<playground.c3>"),
+            external_only: false,
+            file: pg_file,
+        });
+        debug_sources.push((
+            String::from("<playground.c3>"),
+            LineMap::new(bindings::PLAYGROUND_C3),
+        ));
+        debug_texts.push(String::from(bindings::PLAYGROUND_C3));
+    }
     let opts = c3::CompileOptions::default()
         .with_target(target)
         .with_stdlib(true)
         .with_runtime_checks(unit.frontend.c3_checks)
-        .with_debug_sources(
-            unit.group
-                .iter()
-                .map(|(n, _)| n.clone())
-                .zip(maps.iter().cloned())
-                .collect(),
-        )
-        .with_debug_texts(unit.group.iter().map(|(_, s)| s.clone()).collect());
+        .with_debug_sources(debug_sources)
+        .with_debug_texts(debug_texts);
     c3::compile_units(&units, &opts)
         .map_err(|errs| C5Error::Compile(errs.iter().map(|e| diag(e, 0)).collect()))
 }
@@ -413,6 +456,37 @@ fn compile_fortran(
         return Err(C5Error::Compile(errors));
     }
 
+    let uses_playground = unit
+        .group
+        .iter()
+        .any(|(_, s)| s.to_ascii_lowercase().contains("playground"));
+    let has_user_pg = unit.group.iter().any(|(_, s)| {
+        s.lines().any(|l| {
+            let t = l.trim().to_ascii_lowercase();
+            t == "module playground" || t.starts_with("module playground ")
+        })
+    });
+    if uses_playground && !has_user_pg {
+        let pg_file = fortran::parse(bindings::PLAYGROUND_FORTRAN, fortran::SourceForm::Free)
+            .map_err(|_| C5Error::Runtime(String::from("internal error: playground.f90 failed to parse")))?;
+        parsed_units.insert(
+            0,
+            SourceUnit {
+                file_name: String::from("<playground.f90>"),
+                external_only: false,
+                file: pg_file,
+            },
+        );
+        debug_sources.insert(
+            0,
+            (
+                String::from("<playground.f90>"),
+                LineMap::new(bindings::PLAYGROUND_FORTRAN),
+            ),
+        );
+        expanded_texts.insert(0, String::from(bindings::PLAYGROUND_FORTRAN));
+    }
+
     let primary_idx = (parsed_units.iter())
         .position(|u| u.file_name == unit.name)
         .unwrap_or(0);
@@ -491,6 +565,13 @@ impl badc::zig::Loader for ProjectLoader<'_> {
         from: Option<&str>,
         path: &str,
     ) -> Result<Option<badc::zig::Loaded>, String> {
+        if from.is_none() && path == "<playground.zig>" {
+            return Ok(Some(badc::zig::Loaded {
+                key: String::from("<playground.zig>"),
+                path: String::from("<playground.zig>"),
+                text: String::from(bindings::PLAYGROUND_ZIG),
+            }));
+        }
         let key = from.map_or_else(|| path.to_string(), |f| resolve_zig_rel_path(f, path));
         let found = self.group.iter().find(|(name, _)| *name == key);
         Ok(found.map(|(name, text)| badc::zig::Loaded {
@@ -541,15 +622,25 @@ fn compile_zig(
             &text,
         )])
     };
-    if builder
+    let root_id = builder
         .add_module(&mut loader, "root", &unit.name)
-        .map_err(missing)?
-        .is_none()
-    {
+        .map_err(missing)?;
+    if root_id.is_none() {
         // A root that does not parse is reported with the walk's errors.
         if !unit.group.iter().any(|(name, _)| *name == unit.name) {
             return Err(missing(format!("the project has no file `{}`", unit.name)));
         }
+    }
+    let uses_playground = unit.group.iter().any(|(_, s)| s.contains("\"playground\""));
+    let has_user_pg = unit.group.iter().any(|(n, _)| n == "playground.zig");
+    if let Some(root_mod) = root_id
+        && uses_playground
+        && !has_user_pg
+        && let Some(pg_mod) = builder
+            .add_module(&mut loader, "playground", "<playground.zig>")
+            .map_err(missing)?
+    {
+        builder.add_dep(root_mod, "playground", pg_mod);
     }
     let loaded = match builder.finish(&mut loader, None) {
         Ok(loaded) => loaded,

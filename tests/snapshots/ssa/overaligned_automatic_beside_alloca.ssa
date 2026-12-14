@@ -292,7 +292,7 @@ fn ent_pc=2 n_params=1 variadic=false locals=1
     v85  LocalAddr(-15)                                   -> -
     v86  Imm(6)                                           -> -
     v87  Imm(24)                                          -> -
-    v88  BinopI { op=add, lhs=v7, rhs_imm=24 }            -> -
+    v88  BinopI { op=add, lhs=v85, rhs_imm=24 }           -> -
     v89  Imm(0)                                           -> -
     v90  Imm(42)                                          -> -
     v91  Imm(42)                                          -> -
@@ -305,7 +305,7 @@ fn ent_pc=2 n_params=1 variadic=false locals=1
     v98  LocalAddr(-15)                                   -> -
     v99  Imm(7)                                           -> -
     v100 Imm(28)                                          -> -
-    v101 BinopI { op=add, lhs=v98, rhs_imm=28 }           -> -
+    v101 BinopI { op=add, lhs=v85, rhs_imm=28 }           -> -
     v102 Imm(0)                                           -> -
     v103 Imm(49)                                          -> -
     v104 Imm(49)                                          -> -

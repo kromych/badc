@@ -2496,10 +2496,25 @@ fn allocate_rounds(func: &FunctionSsa, cx: super::selection::Context<'_>) -> All
             let o = match *inst {
                 Inst::SimdVal { .. } => simd_accum_operand(inst, target).filter(|&o| dies(o, v))?,
                 Inst::Binop { .. } | Inst::BinopI { .. } if target.is_x86_64() => {
-                    x86_two_address(inst)
+                    let candidates = x86_two_address(inst);
+                    // A second use on the loop exit can be later on the
+                    // tape without being live on this backedge. Prefer
+                    // the accumulator of a two-operation recurrence.
+                    // Class interference still decides whether it fits.
+                    let recurrent = |&o: &ValueId| {
+                        use_counts[v] == 1
+                            && matches!(&func.insts[o as usize],
+                            Inst::Phi { incoming, .. } if incoming.len() == 2
+                            && incoming.iter().any(|&(_,src)| src == v as ValueId + 1))
+                            && func.insts.get(v + 1).is_some_and(|next| {
+                                x86_two_address(next).contains(&Some(v as ValueId))
+                            })
+                    };
+                    candidates
                         .into_iter()
                         .flatten()
-                        .find(|&o| dies(o, v))?
+                        .find(recurrent)
+                        .or_else(|| candidates.into_iter().flatten().find(|&o| dies(o, v)))?
                 }
                 Inst::Fma { c, .. }
                     if target.is_x86_64()

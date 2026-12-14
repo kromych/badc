@@ -480,6 +480,7 @@ pub enum HirBuiltinOp {
     CheckForLens,
     /// The address the current function returns to.
     ReturnAddress,
+    FrameAddress,
     ErrorName,
     /// `x catch unreachable` reaching its handler with the error code
     /// `args[0]`: the safe modes panic naming the error.

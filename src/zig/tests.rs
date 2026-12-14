@@ -4656,6 +4656,30 @@ pub fn main() u8 {
     assert_eq!(run_zig_opt(src), 42);
 }
 
+/// `@frameAddress()` is the frame of the function it appears in: non-zero,
+/// the same throughout one call, and another one in a function it calls.
+#[test]
+fn frame_address_is_the_current_functions_frame() {
+    run_zig_both(
+        r#"
+noinline fn inner() usize {
+    return @frameAddress();
+}
+noinline fn outer() u8 {
+    const here = @frameAddress();
+    const callee = inner();
+    if (here == 0 or callee == 0) return 1;
+    if (here != @frameAddress()) return 2;
+    return if (callee != here) 42 else 3;
+}
+pub fn main() u8 {
+    return outer();
+}
+"#,
+        42,
+    );
+}
+
 /// The caller widens a `u32` call result: at `-O` the callee leaves the
 /// return register's bits above the value as they fall.
 #[test]

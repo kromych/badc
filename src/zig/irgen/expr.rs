@@ -3939,6 +3939,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.b
                     .intrinsic(Intrinsic::ReturnAddress as i64, Vec::new()),
             ),
+            HirBuiltinOp::FrameAddress => {
+                IrVal::Scalar(self.b.intrinsic(Intrinsic::FrameAddress as i64, Vec::new()))
+            }
             HirBuiltinOp::ErrorName => {
                 let ev = self.lower_expr(&args[0]);
                 let code = self.as_scalar(ev, args[0].ty);

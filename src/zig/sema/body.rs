@@ -11562,6 +11562,7 @@ impl<'a> FnAnalyzer<'a> {
             }
             "trap" | "breakpoint" => (HirBuiltinOp::Trap, TypeId::NORETURN, Vec::new()),
             "returnAddress" => (HirBuiltinOp::ReturnAddress, TypeId::USIZE, Vec::new()),
+            "frameAddress" => (HirBuiltinOp::FrameAddress, TypeId::USIZE, Vec::new()),
             // A name of a comptime-known operand is a string literal.
             "errorName" | "tagName"
                 if let Some(cv) = self.fold_comptime_builtin(name, args, span) =>

@@ -96,6 +96,39 @@ enum Frame<'a> {
     Target(Target<'a>),
 }
 
+/// Zig 0.17.1's builtins (`BuiltinFn.list`), each with its operand count;
+/// `*` for any number.
+const BUILTINS: &str = "Enum:4 EnumLiteral:0 FieldType:2 Fn:4 Frame:1 Int:2 Pointer:4 \
+    SpirvType:1 Struct:5 This:0 Tuple:1 TypeOf:* Union:5 Vector:2 abs:1 addWithOverflow:2 \
+    addrSpaceCast:1 alignCast:1 alignOf:1 as:2 atomicLoad:3 atomicRmw:5 atomicStore:4 \
+    backingInt:1 bitCast:1 bitOffsetOf:2 bitReverse:1 bitSizeOf:1 branchHint:1 breakpoint:0 \
+    byteSwap:1 cVaArg:2 cVaCopy:1 cVaEnd:1 cVaStart:0 call:3 ceil:1 clz:1 cmpxchgStrong:6 \
+    cmpxchgWeak:6 compileError:1 compileLog:* constCast:1 cos:1 ctz:1 \
+    disableInstrumentation:0 disableIntrinsics:0 divCeil:2 divExact:2 divFloor:2 divTrunc:2 \
+    embedFile:1 enumFromInt:1 errorCast:1 errorFromInt:1 errorName:1 errorReturnTrace:0 exp:1 \
+    exp2:1 export:2 extern:2 field:2 fieldParentPtr:2 floatCast:1 floatFromInt:1 floor:1 \
+    frame:0 frameAddress:0 fromBackingInt:1 hasDecl:2 hasField:2 import:1 inComptime:0 \
+    intCast:1 intFromBool:1 intFromEnum:1 intFromError:1 intFromFloat:1 intFromPtr:1 log:1 \
+    log10:1 log2:1 max:* memcpy:2 memmove:2 memset:2 min:* mod:2 mulAdd:4 mulWithOverflow:2 \
+    offsetOf:2 panic:1 popCount:1 prefetch:2 ptrCast:1 ptrFromInt:1 reduce:2 rem:2 \
+    returnAddress:0 round:1 select:4 setEvalBranchQuota:1 setFloatMode:1 setRuntimeSafety:1 \
+    shlExact:2 shlWithOverflow:2 shrExact:2 shuffle:4 sin:1 sizeOf:1 splat:1 sqrt:1 src:0 \
+    subWithOverflow:2 tagName:1 tan:1 trap:0 trunc:1 truncate:1 typeInfo:1 typeName:1 \
+    unionInit:3 volatileCast:1 wasmMemoryGrow:2 wasmMemorySize:1 workGroupId:1 \
+    workGroupSize:1 workItemId:1";
+
+/// AstGen's error for a call of the builtin `name` with `n` operands.
+fn builtin_call_error(name: &str, n: usize) -> Option<String> {
+    let Some(count) =
+        (BUILTINS.split_whitespace()).find_map(|e| e.strip_prefix(name)?.strip_prefix(':'))
+    else {
+        return Some(format!("invalid builtin function: '@{name}'"));
+    };
+    let expected: usize = count.parse().ok()?;
+    let s = if expected == 1 { "" } else { "s" };
+    (expected != n).then(|| format!("expected {expected} argument{s}, found {n}"))
+}
+
 /// The errors AstGen reports for the locals of every body in `ast`.
 pub(crate) fn check(ast: &AstFile) -> Vec<ZigError> {
     let mut w = Walker {
@@ -346,6 +379,11 @@ impl<'a> Walker<'a> {
         }
         let ast = self.ast;
         let e = ast.expr(id);
+        if let ExprKind::BuiltinCall { name, args } = &e.kind
+            && let Some(msg) = builtin_call_error(name, args.len())
+        {
+            return self.fail(e.span, msg, &[]);
+        }
         match &e.kind {
             ExprKind::Ident(name) => self.ident(id, name, e.span, rl),
             ExprKind::Block { label, stmts } => {
@@ -753,6 +791,24 @@ mod tests {
             }
         }
         out
+    }
+
+    /// AstGen rejects a builtin Zig 0.17.1 does not define, `@cImport`
+    /// among them, and a call with another operand count than the
+    /// builtin's, in every declaration, referenced or not.
+    #[test]
+    fn an_undefined_builtin_or_a_wrong_operand_count_is_an_error() {
+        let src = "const a = @cImport({});\nconst b = @sizeOf(u8, u16);\n\
+                   const c = @compileLog(1, 2, 3);\nconst d = @log10(@log(1.0));\n\
+                   fn f() void { _ = @This(0); }\n";
+        assert_eq!(
+            errors(src),
+            [
+                "invalid builtin function: '@cImport' @ @cImport({})",
+                "expected 1 argument, found 2 @ @sizeOf(u8, u16)",
+                "expected 0 arguments, found 1 @ @This(0)",
+            ]
+        );
     }
 
     #[test]

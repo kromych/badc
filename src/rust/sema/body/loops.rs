@@ -1748,31 +1748,49 @@ impl<'a> BodyChecker<'a> {
                                             )
                                         })
                                 }
-                                ExprKind::Call { callee, .. } => matches!(
-                                    &callee.kind,
-                                    ExprKind::Path {
-                                        segs,
-                                        parent_ty_args,
-                                        ty_args,
-                                    } if parent_ty_args.is_empty()
-                                        && ty_args.is_empty()
-                                        && ((matches!(
-                                            segs.last().map(String::as_str),
-                                            Some("from" | "into")
-                                        ) && (segs.len() == 1
-                                            || matches!(
-                                                segs[segs.len() - 2].as_str(),
-                                                "From" | "Into"
-                                            )))
-                                            || (segs.len() >= 2
-                                                && self
-                                                    .sema
-                                                    .resolve_trait_path(
-                                                        &segs[..segs.len() - 1],
-                                                        self.mod_id,
-                                                    )
-                                                    .is_some()))
-                                ),
+                                ExprKind::Call { callee, args } => {
+                                    args.iter().any(|a| self.expr_has_unbound_generic_ret(a))
+                                        || matches!(
+                                            &callee.kind,
+                                            ExprKind::Path {
+                                                segs,
+                                                parent_ty_args,
+                                                ty_args,
+                                            } if parent_ty_args.is_empty()
+                                                && ty_args.is_empty()
+                                                && ((matches!(
+                                                    segs.last().map(String::as_str),
+                                                    Some("from" | "into")
+                                                ) && (segs.len() == 1
+                                                    || matches!(
+                                                        segs[segs.len() - 2].as_str(),
+                                                        "From" | "Into"
+                                                    )))
+                                                    || (segs.len() >= 2
+                                                        && self
+                                                            .sema
+                                                            .resolve_trait_path(
+                                                                &segs[..segs.len() - 1],
+                                                                self.mod_id,
+                                                            )
+                                                            .is_some())
+                                                    || (self
+                                                        .sema
+                                                        .resolve_enum_variant_path(
+                                                            segs,
+                                                            self.mod_id,
+                                                            self.self_ty,
+                                                        )
+                                                        .is_none()
+                                                        && self
+                                                            .sema
+                                                            .resolve_generic_enum_variant_path(
+                                                                segs,
+                                                                self.mod_id,
+                                                            )
+                                                            .is_some()))
+                                        )
+                                }
                                 ExprKind::Tuple(es) => es.iter().any(|e| {
                                     super::ast_util::is_bare_none_path(e)
                                         || super::expr_needs_inference_hint(e)

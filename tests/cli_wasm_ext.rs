@@ -394,3 +394,48 @@ int main(void) {
         );
     }
 }
+
+#[test]
+fn nested_calls_share_the_outgoing_varargs_area() {
+    let dir = tempdir("nested-varargs");
+    write_src(
+        &dir,
+        "nested.c",
+        r#"
+        #include <stdarg.h>
+        __attribute__((noinline)) int sum(int n, ...) {
+            va_list ap;
+            va_start(ap, n);
+            int s = 0;
+            while (n--) s += va_arg(ap, int);
+            va_end(ap);
+            return s;
+        }
+        __attribute__((noinline)) long long wide(int n, ...) {
+            va_list ap;
+            va_start(ap, n);
+            long long s = 0;
+            while (n--) s += va_arg(ap, long long);
+            va_end(ap);
+            return s;
+        }
+        int main(void) {
+            int (*volatile indirect)(int, ...) = sum;
+            if (sum(2, 7, sum(1, 42)) != 49) return 1;
+            if (sum(3, 7, 16, 2 * indirect(1, 42)) != 107) return 2;
+            if (wide(2, 10LL, wide(2, 15LL, 19LL)) != 44) return 3;
+            return 0;
+        }
+        "#,
+    );
+    for target in ["wasm32", "wasm64"] {
+        for opt in ["-O0", "-O"] {
+            must_badc(
+                &dir,
+                &[&format!("--target={target}"), opt, "nested.c", "-o", "nested.wasm"],
+            );
+            let out = run_freestanding(&dir.join("nested.wasm"));
+            assert_eq!(out.exit, 0, "{target} {opt} {}", out.stderr);
+        }
+    }
+}

@@ -1585,7 +1585,12 @@ fn inst_effect_class(inst: &Inst, direct_param_ref: bool) -> EffectClass {
             }
         }
         Inst::Call { call, .. } | Inst::CallIndirect { call, .. } | Inst::CallExt { call, .. } => {
-            if call.ret_agg.is_some() || call.ret_type_tag.is_some_and(is_void_ty) {
+            // A nested call must finish using the shared outgoing varargs
+            // area before the outer call starts filling it.
+            if call.fixed_args < call.args.len()
+                || call.ret_agg.is_some()
+                || call.ret_type_tag.is_some_and(is_void_ty)
+            {
                 EffectClass::Never
             } else {
                 EffectClass::Effect

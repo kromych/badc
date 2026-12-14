@@ -338,6 +338,7 @@ pub struct Sema {
     compiler_rt: Option<Option<FileId>>,
     /// The compiler-rt routines run-time operands call, by name.
     float_routines: BTreeMap<String, FnId>,
+    export_aliases: Vec<crate::zig::hir::HirExportAlias>,
     /// The name the container expression `(file, expr)` takes when it is
     /// instantiated next: its declaration's, or its function's with arguments.
     pub container_name_hint: Option<(FileId, ExprId, String)>,
@@ -456,6 +457,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         panic_handlers: PanicHandlers::default(),
         compiler_rt: None,
         float_routines: BTreeMap::new(),
+        export_aliases: Vec::new(),
         container_name_hint: None,
         comptime_switches: Vec::new(),
         comptime_blocks: Vec::new(),
@@ -571,6 +573,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         ),
         panic_handlers: sema.panic_handlers,
         float_routines: sema.float_routines,
+        export_aliases: sema.export_aliases,
     })
 }
 

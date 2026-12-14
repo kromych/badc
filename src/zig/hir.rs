@@ -45,6 +45,24 @@ pub struct HirProgram {
     pub panic_handlers: PanicHandlers,
     /// The compiler-rt routines the program calls, by name (`sin_f128`).
     pub float_routines: BTreeMap<String, FnId>,
+    /// The names `@export` gives a definition besides its link name.
+    pub export_aliases: Vec<HirExportAlias>,
+}
+
+/// A further symbol name for an exported function or variable: Zig keeps a
+/// list of exports per declaration, each its own symbol.
+#[derive(Debug, Clone)]
+pub struct HirExportAlias {
+    pub target: HirExportTarget,
+    pub name: String,
+    pub is_weak: bool,
+}
+
+/// The definition an `@export` names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HirExportTarget {
+    Fn(FnId),
+    Global(GlobalId),
 }
 
 /// The functions of `std.builtin.panic` a program calls: those of fixed

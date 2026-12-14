@@ -2135,7 +2135,9 @@ impl Sema {
     }
 
     /// `@export(target, opts)`: the function or variable `target` points to
-    /// takes the name `opts.name` and the binding of `opts.linkage`.
+    /// takes the name `opts.name` and the binding of `opts.linkage`; one
+    /// exported already keeps its name and gains `opts.name` as a further
+    /// symbol.
     fn export_symbol(
         &mut self,
         file: FileId,
@@ -2199,15 +2201,11 @@ impl Sema {
             }
             _ => None,
         };
-        let (link_name, is_exported) = match (fid, &target.val) {
-            (Some(fid), _) => {
-                let f = &mut self.hir_fns[fid.0 as usize];
-                (&mut f.link_name, &mut f.is_exported)
-            }
+        use crate::zig::hir::{HirExportAlias, HirExportTarget};
+        let export = match (fid, &target.val) {
+            (Some(fid), _) => HirExportTarget::Fn(fid),
             (None, ComptimeVal::Ptr(ComptimePtr::Global { id, offset: 0 })) => {
-                let g = &mut self.hir_globals[id.0 as usize];
-                g.is_weak = is_weak;
-                (&mut g.link_name, &mut g.is_exported)
+                HirExportTarget::Global(*id)
             }
             _ => {
                 self.err(
@@ -2218,16 +2216,28 @@ impl Sema {
                 return;
             }
         };
-        // TODO(#2553): a second name for an exported symbol needs an alias.
-        if *is_exported && *link_name != name {
-            let msg =
-                format!("`{link_name}` is exported already; a second name `{name}` is unsupported");
-            self.err(file, span, msg);
+        let (link_name, is_exported, weak) = match export {
+            HirExportTarget::Fn(fid) => {
+                let f = &mut self.hir_fns[fid.0 as usize];
+                (&mut f.link_name, &mut f.is_exported, &mut f.is_weak)
+            }
+            HirExportTarget::Global(id) => {
+                let g = &mut self.hir_globals[id.0 as usize];
+                (&mut g.link_name, &mut g.is_exported, &mut g.is_weak)
+            }
+        };
+        if !*is_exported || *link_name == name {
+            (*link_name, *is_exported, *weak) = (name, true, is_weak);
             return;
         }
-        (*link_name, *is_exported) = (name, true);
-        if let Some(fid) = fid {
-            self.hir_fns[fid.0 as usize].is_weak = is_weak;
+        let known = |a: &HirExportAlias| a.target == export && a.name == name;
+        if !self.export_aliases.iter().any(known) {
+            let alias = HirExportAlias {
+                target: export,
+                name,
+                is_weak,
+            };
+            self.export_aliases.push(alias);
         }
     }
 

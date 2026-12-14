@@ -11053,6 +11053,60 @@ pub fn main() u8 {
     );
 }
 
+/// A second `@export` of an exported function or variable adds a symbol
+/// for the same definition, strong or weak as its `linkage` says; the
+/// first name stays.
+#[test]
+fn a_second_export_name_is_a_further_symbol_for_the_definition() {
+    const SRC: &str = r#"
+export fn answer() u8 {
+    return 41;
+}
+export var counter: u32 = 40;
+comptime {
+    @export(&answer, .{ .name = "answer_too" });
+    @export(&counter, .{ .name = "counter_a" });
+    @export(&counter, .{ .name = "counter_b", .linkage = .weak });
+}
+extern fn answer_too() u8;
+extern var counter_a: u32;
+extern var counter_b: u32;
+pub fn main() u8 {
+    counter_a += 1;
+    if (counter != 41) return 1;
+    return answer_too() + @as(u8, @intCast(counter_b - 40));
+}
+"#;
+    run_zig_both(SRC, 42);
+    for target in [
+        Target::LinuxX64,
+        Target::LinuxAarch64,
+        Target::MacOSAarch64,
+        Target::WindowsX64,
+        Target::WindowsAarch64,
+    ] {
+        let opts = CompileOptions::default().with_target(target);
+        let prog = compile_source_with_options(SRC, &opts).expect("compile failed");
+        let nopts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            ..NativeOptions::default()
+        };
+        let bytes = emit_native_with_options(&prog, target, nopts).expect("emit failed");
+        let object = crate::parse_native_object(&bytes).expect("object");
+        let at = |n: &str| {
+            let s = (object.symbols.iter()).find(|s| s.name == n);
+            let s = s.unwrap_or_else(|| panic!("{target:?}: no `{n}`"));
+            (s.section, s.value, s.binding)
+        };
+        let (answer, counter) = (at("answer"), at("counter"));
+        assert_eq!(at("answer_too"), answer, "{target:?}");
+        assert_eq!(at("counter_a"), counter, "{target:?}");
+        let weak = at("counter_b");
+        assert_eq!((weak.0, weak.1), (counter.0, counter.1), "{target:?}");
+        assert_ne!(weak.2, counter.2, "{target:?}: `counter_b` is not weak");
+    }
+}
+
 /// An exported `main` is the program's entry point, as the C runtime calls
 /// it.
 #[test]

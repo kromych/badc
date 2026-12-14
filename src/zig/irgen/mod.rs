@@ -20,7 +20,8 @@ use crate::c5::compiler::types::UNSIGNED_BIT;
 use crate::c5::ir::{AggDesc, ArgWidths, BinOp, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId};
 use crate::c5::preprocessor::{Binding, DylibSpec};
 use crate::c5::program::{
-    CodeReloc, DataReloc, ExportedFunction, ExternDataReloc, Program, VariableInfo,
+    AliasBind, CodeReloc, DataReloc, ExportedFunction, ExternDataReloc, FunctionAlias, Program,
+    VariableInfo,
 };
 use crate::c5::symbol::{Linkage, Symbol};
 use crate::c5::token::{Token, Ty};
@@ -48,6 +49,7 @@ pub fn lower_to_program(
     ctx.register_typedefs();
     ctx.predeclare_fns();
     ctx.layout_globals();
+    ctx.place_export_aliases();
     ctx.lower_all_fns();
     if !ctx.errors.is_empty() {
         return Err(ctx.errors);
@@ -142,6 +144,7 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) binding_map: BTreeMap<String, i64>,
     pub(crate) exports: Vec<ExportedFunction>,
     pub(crate) exported_objects: Vec<String>,
+    pub(crate) function_aliases: Vec<FunctionAlias>,
     pub(crate) entry_pc: usize,
     pub(crate) panic_fn: Option<usize>,
     pub(crate) tag_name_tables: BTreeMap<TypeId, Option<(i64, i128)>>,
@@ -195,6 +198,7 @@ impl<'a> ModuleIrGen<'a> {
             binding_map: BTreeMap::new(),
             exports: Vec::new(),
             exported_objects: Vec::new(),
+            function_aliases: Vec::new(),
             entry_pc: 0,
             panic_fn: None,
             tag_name_tables: BTreeMap::new(),
@@ -823,6 +827,52 @@ impl<'a> ModuleIrGen<'a> {
         }
     }
 
+    /// Each further name `@export` gives a definition: a symbol of its own
+    /// at the definition, as Zig emits one per export.
+    fn place_export_aliases(&mut self) {
+        for a in &self.hir.export_aliases {
+            let (mut sym, target) = match a.target {
+                HirExportTarget::Fn(fid) => {
+                    let pc = self.fn_ent_pcs[&fid];
+                    let mut sym = make_symbol(a.name.clone(), Token::Id as i64);
+                    sym.class = Token::Fun as i64;
+                    sym.val = pc as i64;
+                    sym.defined_here = true;
+                    let name = a.name.clone();
+                    self.exports.push(ExportedFunction { name, ent_pc: pc });
+                    (sym, Some(self.hir.fns[fid.0 as usize].link_name.clone()))
+                }
+                HirExportTarget::Global(gid) => {
+                    let Some(t) = self.global_sym_indices[gid.0 as usize] else {
+                        continue;
+                    };
+                    let mut sym = self.symbols[t as usize].clone();
+                    sym.name = a.name.clone();
+                    sym.asm_name = None;
+                    sym.artificial = true;
+                    self.exported_objects.push(a.name.clone());
+                    (sym, None)
+                }
+            };
+            sym.is_alias = true;
+            sym.linkage = Linkage::External;
+            sym.is_weak = a.is_weak;
+            self.symbols.push(sym);
+            if let Some(target) = target {
+                self.function_aliases.push(FunctionAlias {
+                    name: a.name.clone(),
+                    target,
+                    bind: if a.is_weak {
+                        AliasBind::Weak
+                    } else {
+                        AliasBind::Global
+                    },
+                    addend: 0,
+                });
+            }
+        }
+    }
+
     fn lower_all_fns(&mut self) {
         for f in &self.hir.fns {
             let ssa = expr::lower_fn(self, f);
@@ -1176,7 +1226,7 @@ impl<'a> ModuleIrGen<'a> {
             user_ssa_funcs: self.ssa_funcs,
             extern_function_imports: self.extern_function_imports,
             init_funcs: Vec::new(),
-            function_aliases: Vec::new(),
+            function_aliases: self.function_aliases,
         }
     }
 }

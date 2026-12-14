@@ -45,6 +45,26 @@ impl FnIrGen<'_, '_> {
         let abi = compute_abi_sig(self.types(), self.m.target, CallConv::Target, &params, ret);
         let ret_tag = c5_type_tag(self.types(), ret).unwrap_or(Ty::Int as i64);
         let pc = self.m.extern_import_pc(name, ret_tag);
+        self.call_with_abi(pc, &abi, args, ret)
+    }
+
+    /// The compiler-rt routine of `family` (`sin`) for the `ty` value `arg`,
+    /// which sema instantiated for the builtin that calls it.
+    fn call_float_routine(&mut self, family: &str, arg: IrVal, ty: TypeId) -> IrVal {
+        let bits = self.types().float_bits(ty).unwrap_or(128);
+        let fid = self.m.hir.float_routines[&format!("{family}_f{bits}")];
+        let (pc, abi) = (self.m.fn_ent_pcs[&fid], self.m.fn_abis[&fid].clone());
+        self.call_with_abi(pc, &abi, &[(arg, ty)], ty)
+    }
+
+    /// A call of the function at `pc`, of signature `abi`, with `args`.
+    fn call_with_abi(
+        &mut self,
+        pc: usize,
+        abi: &AbiSig,
+        args: &[(IrVal, TypeId)],
+        ret: TypeId,
+    ) -> IrVal {
         let (mut call_args, mut aggs, mut out_slot) = (Vec::new(), Vec::new(), None);
         if abi.ret_abi.is_out_ptr() {
             let slot = self.alloc_temp_slot(ret);
@@ -71,8 +91,8 @@ impl FnIrGen<'_, '_> {
         }
         let n = call_args.len();
         let (fp, mask) = (abi.ret_is_fp, abi.fp_mask.clone());
-        let v = self.b.call(pc, call_args, n, fp, mask, CallConv::Target);
-        self.finish_call_result(v, &abi, aggs, out_slot, ret)
+        let v = self.b.call(pc, call_args, n, fp, mask, abi.conv);
+        self.finish_call_result(v, abi, aggs, out_slot, ret)
     }
 
     /// The comptime value `v` of type `ty` in a temporary.
@@ -246,27 +266,27 @@ impl FnIrGen<'_, '_> {
     }
 
     /// Whether the builtin `op` over `ty` values runs through the routines.
-    // TODO(#2753): the transcendental builtins compute in binary64.
     pub(super) fn soft_builtin_covers(op: HirBuiltinOp) -> bool {
         use HirBuiltinOp as B;
-        matches!(
-            op,
-            B::Sqrt
-                | B::Floor
-                | B::Ceil
-                | B::Trunc
-                | B::Round
-                | B::MulAdd
-                | B::Rem
-                | B::Mod
-                | B::Abs
-                | B::Min
-                | B::Max
-                | B::DivExact
-                | B::DivTrunc
-                | B::DivFloor
-                | B::DivCeil
-        )
+        op.float_routine().is_some()
+            || matches!(
+                op,
+                B::Sqrt
+                    | B::Floor
+                    | B::Ceil
+                    | B::Trunc
+                    | B::Round
+                    | B::MulAdd
+                    | B::Rem
+                    | B::Mod
+                    | B::Abs
+                    | B::Min
+                    | B::Max
+                    | B::DivExact
+                    | B::DivTrunc
+                    | B::DivFloor
+                    | B::DivCeil
+            )
     }
 
     /// The builtin `op` over the `ty` values `args`, one the routines cover.
@@ -279,6 +299,9 @@ impl FnIrGen<'_, '_> {
             B::Round => "roundq",
             _ => "truncq",
         };
+        if let Some(family) = op.float_routine() {
+            return self.call_float_routine(family, args[0], ty);
+        }
         match op {
             B::MulAdd => {
                 let a = [(args[0], ty), (args[1], ty), (args[2], ty)];

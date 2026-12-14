@@ -5,6 +5,10 @@ use alloc::string::String;
 
 use crate::c5::codegen::Target;
 
+/// Zig's compiler-rt routines the transcendental builtins call on `f80`
+/// and `f128` operands.
+pub const COMPILER_RT_SOURCE: &str = include_str!("compiler_rt.zig");
+
 /// Generate the `@import("builtin")` module source for the options' target
 /// and CPU.
 pub fn builtin_source(opts: &super::CompileOptions) -> String {

@@ -3139,6 +3139,25 @@ impl Sema {
             let ty = int_dst.unwrap_or(if float { v.ty } else { TypeId::COMPTIME_FLOAT });
             return Some(TypedComptime::new(ty, ComptimeVal::RuntimeValue));
         }
+        if let (TypeKind::Vector(vt), ComptimeVal::Vector(es)) = (self.types.get(v.ty), &v.val) {
+            let (child, es) = (vt.child, es.clone());
+            let elem_dst = int_dst.map(|t| self.types.scalar_type(t));
+            let mut out = Vec::with_capacity(es.len());
+            for e in es {
+                let r = self.unary_math_value(
+                    file,
+                    span,
+                    name,
+                    TypedComptime::new(child, e),
+                    elem_dst,
+                )?;
+                out.push(r.val);
+            }
+            return Some(TypedComptime::new(
+                int_dst.unwrap_or(v.ty),
+                ComptimeVal::Vector(out),
+            ));
+        }
         let rty = if self.types.is_float(v.ty) {
             v.ty
         } else {
@@ -3146,7 +3165,13 @@ impl Sema {
         };
         let fmt = float_format(&self.types, rty);
         let f = self.float_value(&v, rty)?;
-        // TODO(#2732): the transcendental functions compute in binary64.
+        // A `comptime_float` operand is an `f128`.
+        let wide =
+            (self.types.wide_float_bits(rty)).or((rty == TypeId::COMPTIME_FLOAT).then_some(128));
+        if let Some(r) = wide.and_then(|bits| self.eval_float_routine(name, f, bits)) {
+            return Some(TypedComptime::new(rty, ComptimeVal::Float(r)));
+        }
+        // Narrower operands compute in binary64.
         let via_f64 = |op: fn(f64) -> f64| F128::from_f64(op(f.to_f64())).to_format(fmt);
         let r = match name {
             "sqrt" => f.sqrt(fmt),

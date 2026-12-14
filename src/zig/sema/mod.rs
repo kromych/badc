@@ -6,6 +6,7 @@ pub mod builtins;
 pub mod comptime_val;
 pub mod eval;
 mod extern_types;
+mod float_routines;
 mod in_memory;
 mod inferred;
 mod layout;
@@ -333,6 +334,10 @@ pub struct Sema {
     /// The root's panic namespace once looked up.
     panic_ns: Option<Option<ContainerId>>,
     pub panic_handlers: PanicHandlers,
+    /// The bundled compiler-rt module once parsed.
+    compiler_rt: Option<Option<FileId>>,
+    /// The compiler-rt routines run-time operands call, by name.
+    float_routines: BTreeMap<String, FnId>,
     /// The name the container expression `(file, expr)` takes when it is
     /// instantiated next: its declaration's, or its function's with arguments.
     pub container_name_hint: Option<(FileId, ExprId, String)>,
@@ -449,6 +454,8 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         compile_logs: Vec::new(),
         panic_ns: None,
         panic_handlers: PanicHandlers::default(),
+        compiler_rt: None,
+        float_routines: BTreeMap::new(),
         container_name_hint: None,
         comptime_switches: Vec::new(),
         comptime_blocks: Vec::new(),
@@ -563,6 +570,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
             BuildMode::Debug | BuildMode::ReleaseSafe
         ),
         panic_handlers: sema.panic_handlers,
+        float_routines: sema.float_routines,
     })
 }
 

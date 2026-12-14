@@ -11232,6 +11232,10 @@ impl<'a> FnAnalyzer<'a> {
             "round" => HirBuiltinOp::Round,
             _ => HirBuiltinOp::Abs,
         };
+        if let Some(family) = op.float_routine() {
+            let scalar = self.sema.types.scalar_type(rty);
+            self.sema.use_float_routine(family, scalar);
+        }
         let res = HirExpr {
             kind: HirExprKind::Builtin { op, args: vec![a] },
             ty: out_ty,

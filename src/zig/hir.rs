@@ -43,6 +43,8 @@ pub struct HirProgram {
     /// The functions of `std.builtin.panic` when the root file declares
     /// `panic`; empty, the built-in handler serves.
     pub panic_handlers: PanicHandlers,
+    /// The compiler-rt routines the program calls, by name (`sin_f128`).
+    pub float_routines: BTreeMap<String, FnId>,
 }
 
 /// The functions of `std.builtin.panic` a program calls: those of fixed
@@ -490,6 +492,24 @@ pub enum HirBuiltinOp {
     UnwrapErrorPanic,
     TagName,
     Fence,
+}
+
+impl HirBuiltinOp {
+    /// The compiler-rt routine family of a transcendental builtin: `sin`
+    /// for `@sin`, whose `f128` routine is `sin_f128`.
+    pub fn float_routine(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Sin => "sin",
+            Self::Cos => "cos",
+            Self::Tan => "tan",
+            Self::Exp => "exp",
+            Self::Exp2 => "exp2",
+            Self::Log => "log",
+            Self::Log2 => "log2",
+            Self::Log10 => "log10",
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Debug, Clone)]

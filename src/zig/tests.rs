@@ -15162,6 +15162,158 @@ pub fn main() u8 {
     assert_eq!(run_zig_opt(src), 42);
 }
 
+/// `@sin`, `@cos`, `@tan`, `@exp`, `@exp2`, `@log`, `@log2` and `@log10` of an
+/// `f80` or `f128` operand, a vector's lanes included, give compiler-rt's
+/// results for its format at run time and at comptime, as Zig 0.17.1's
+/// builtins do; the table holds Zig's. A comptime call does not count
+/// against the branch quota.
+#[test]
+fn a_transcendental_builtin_computes_in_its_operand_s_format() {
+    let src = r#"
+fn apply(comptime op: u8, v: anytype) @TypeOf(v) {
+    return switch (op) {
+        0 => @sin(v),
+        1 => @cos(v),
+        2 => @tan(v),
+        3 => @exp(v),
+        4 => @exp2(v),
+        5 => @log(v),
+        6 => @log2(v),
+        else => @log10(v),
+    };
+}
+
+fn mismatches(comptime T: type, table: anytype) u32 {
+    const U = @Int(.unsigned, @bitSizeOf(T));
+    var bad: u32 = 0;
+    inline for (0..8) |op| {
+        for (table[op]) |c| {
+            var v: T = @bitCast(@as(U, c[0]));
+            _ = &v;
+            bad += @intFromBool(@as(U, @bitCast(apply(op, v))) != c[1]);
+            const lanes = apply(op, @Vector(2, T){ v, -v });
+            bad += @intFromBool(@as(U, @bitCast(lanes[0])) != c[1]);
+        }
+    }
+    return bad;
+}
+
+pub fn main() u8 {
+    const at_comptime = comptime blk: {
+        @setEvalBranchQuota(100_000);
+        break :blk mismatches(f128, q) + mismatches(f80, x);
+    };
+    const e: u128 = @bitCast(@as(f128, @exp(1.0)));
+    const s: u128 = @bitCast(@sin(@as(f128, 1e30)));
+    const known = @intFromBool(e != 0x40005bf0a8b1457695355fb8ac404e7a) +
+        @intFromBool(s != 0xbffb711e6ba878b87f21c4f31adddfb8);
+    return @intCast(42 + mismatches(f128, q) + mismatches(f80, x) + at_comptime + known);
+}
+
+const q = [8][4][2]u128{
+    .{
+        .{ 0x3ffe0000000000000000000000000000, 0x3ffdeaee8744b05efe8764bc364fd838 },
+        .{ 0x40008000000000000000000000000000, 0x3ffc210386db6d55b4f1c817423418a8 },
+        .{ 0x406293e5939a08ce9dbd480000000000, 0xbffb711e6ba878b87f21c4f31adddfb8 },
+        .{ 0x3fddb7cdfd9d7bdbab7d6ae6881cb511, 0x3fddb7cdfd9d7bdbab7d5d61001d6d3a },
+    },
+    .{
+        .{ 0x3ffe0000000000000000000000000000, 0x3ffec1528065b7d4f9db7bbb3b45f5f6 },
+        .{ 0x40008000000000000000000000000000, 0xbffefae04be85e5d260fbff05fbed4e1 },
+        .{ 0x406293e5939a08ce9dbd480000000000, 0xbffefdeab18a1325231190b7370a7add },
+        .{ 0x3fddb7cdfd9d7bdbab7d6ae6881cb511, 0x3ffeffffffffffffffffd0c6bde6db7c },
+    },
+    .{
+        .{ 0x3ffe0000000000000000000000000000, 0x3ffe17b4f5bf3474a431796480788244 },
+        .{ 0x40008000000000000000000000000000, 0xbffc23ef71254b86f0ccb0b27dff8543 },
+        .{ 0x406293e5939a08ce9dbd480000000000, 0x3ffb72a07881bb41a1edd57cbd9c6d18 },
+        .{ 0x3ffe594317acc4ef88b97785729b280f, 0x3ffe9943711dc2ce921ea67d74e771bb },
+    },
+    .{
+        .{ 0x3ffe0000000000000000000000000000, 0x3fffa61298e1e069bc972dfefab6df34 },
+        .{ 0x40008000000000000000000000000000, 0x4003415e5bf6fb105f2d4bdfc53744c4 },
+        .{ 0x3fddb7cdfd9d7bdbab7d6ae6881cb511, 0x3fff000000006df37f6776938bebf05d },
+        .{ 0x4008f440000000000000000000000000, 0x45a255a731996583ae8e10de8c7a7703 },
+    },
+    .{
+        .{ 0x3ffe0000000000000000000000000000, 0x3fff6a09e667f3bcc908b2fb1366ea95 },
+        .{ 0x40008000000000000000000000000000, 0x40020000000000000000000000000000 },
+        .{ 0x3fddb7cdfd9d7bdbab7d6ae6881cb511, 0x3fff000000004c365bd0908848ce7456 },
+        .{ 0x4008f440000000000000000000000000, 0x43e76a09e667f3bcc908b2fb1366ea95 },
+    },
+    .{
+        .{ 0x3ffe0000000000000000000000000000, 0xbffe62e42fefa39ef35793c7673007e6 },
+        .{ 0x40008000000000000000000000000000, 0x3fff193ea7aad030a976a4198d55053b },
+        .{ 0x3ffee666666666666666666666666666, 0xbffaa431d5bcc19378ec7d853af7a581 },
+        .{ 0x4008f440000000000000000000000000, 0x4001ba20da39bd28c22697c27584e9db },
+    },
+    .{
+        .{ 0x3ffe0000000000000000000000000000, 0xbfff0000000000000000000000000000 },
+        .{ 0x40008000000000000000000000000000, 0x3fff95c01a39fbd6879fa00b120a068c },
+        .{ 0x3ffee666666666666666666666666666, 0xbffb2f1b3bd2f9e17b1d2fcaaae2ce15 },
+        .{ 0x4008f440000000000000000000000000, 0x40023eed9cd76ae85197c1c9f812dbf6 },
+    },
+    .{
+        .{ 0x3ffe0000000000000000000000000000, 0xbffd34413509f79fef311f12b35816f9 },
+        .{ 0x40008000000000000000000000000000, 0x3ffde8927964fd5fd08c30343a821a24 },
+        .{ 0x3ffee666666666666666666666666666, 0xbff96cf9f8b075bd265d244ff2faf5db },
+        .{ 0x4008f440000000000000000000000000, 0x400080071d1b9ba345c1714e3d62c1d2 },
+    },
+};
+const x = [8][4][2]u80{
+    .{
+        .{ 0x3ffe8000000000000000, 0x3ffdf57743a2582f7f44 },
+        .{ 0x4000c000000000000000, 0x3ffc9081c36db6aada79 },
+        .{ 0x4062c9f2c9cd04674edf, 0x3ffdf3644284b6eceaae },
+        .{ 0x3fdddbe6fecebdedd5bf, 0x3fdddbe6fecebdedd5bf },
+    },
+    .{
+        .{ 0x3ffe8000000000000000, 0x3ffee0a94032dbea7cee },
+        .{ 0x4000c000000000000000, 0xbffefd7025f42f2e9308 },
+        .{ 0x4062c9f2c9cd04674edf, 0x3ffee139806596ed9f92 },
+        .{ 0x3fdddbe6fecebdedd5bf, 0x3fff8000000000000000 },
+    },
+    .{
+        .{ 0x3ffe8000000000000000, 0x3ffe8bda7adf9a3a5219 },
+        .{ 0x4000c000000000000000, 0xbffc91f7b892a5c37866 },
+        .{ 0x4062c9f2c9cd04674edf, 0x3ffe8a5320487e1a8157 },
+        .{ 0x3ffeaca18bd66277c45d, 0x3ffecca1b88ee1674910 },
+    },
+    .{
+        .{ 0x3ffe8000000000000000, 0x3fffd3094c70f034de4c },
+        .{ 0x4000c000000000000000, 0x4003a0af2dfb7d882f97 },
+        .{ 0x3fdddbe6fecebdedd5bf, 0x3fff8000000036f9bfb4 },
+        .{ 0x4008fa20000000000000, 0x45a2aad398ccb2c1d747 },
+    },
+    .{
+        .{ 0x3ffe8000000000000000, 0x3fffb504f333f9de6484 },
+        .{ 0x4000c000000000000000, 0x40028000000000000000 },
+        .{ 0x3fdddbe6fecebdedd5bf, 0x3fff80000000261b2de8 },
+        .{ 0x4008fa20000000000000, 0x43e7b504f333f9de6484 },
+    },
+    .{
+        .{ 0x3ffe8000000000000000, 0xbffeb17217f7d1cf79ac },
+        .{ 0x4000c000000000000000, 0x3fff8c9f53d5681854bb },
+        .{ 0x3ffef333333333333333, 0xbffad218eade60c9bc7a },
+        .{ 0x4008fa20000000000000, 0x4001dd106d1cde946113 },
+    },
+    .{
+        .{ 0x3ffe8000000000000000, 0xbfff8000000000000000 },
+        .{ 0x4000c000000000000000, 0x3fffcae00d1cfdeb43d0 },
+        .{ 0x3ffef333333333333333, 0xbffb978d9de97cf0bd91 },
+        .{ 0x4008fa20000000000000, 0x40029f76ce6bb57428cc },
+    },
+    .{
+        .{ 0x3ffe8000000000000000, 0xbffd9a209a84fbcff799 },
+        .{ 0x4000c000000000000000, 0x3ffdf4493cb27eafe846 },
+        .{ 0x3ffef333333333333333, 0xbff9b67cfc583ade9331 },
+        .{ 0x4008fa20000000000000, 0x4000c0038e8dcdd1a2e1 },
+    },
+};
+"#;
+    run_zig_both(src, 42);
+}
+
 /// A calling convention's options are part of the function type, as Zig's
 /// `std.meta.eql` on two conventions compares them: they print, reflect
 /// and keep two types apart.

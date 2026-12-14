@@ -1,7 +1,8 @@
-//! IEEE binary128 in a 16-byte object, read and written as binary64: the
-//! Zig `f128` builtins that compute in binary64 reach it; C's `long double`
-//! computes in binary128 through runtime routines instead.
-//! TODO(#2753): unused once those builtins compute in binary128.
+//! IEEE binary128 in a 16-byte object, read and written as binary64: Zig's
+//! `@floatCast` of an `f128` to `f64`, and its conversion of a narrower
+//! float to `f128`, reach it through `zig::irgen::float_image` where
+//! `long double` is binary128; C's `long double` computes in binary128
+//! through runtime routines.
 //! AArch64 has no quad-precision unit, so an object converts
 //! to and from the binary64 the compute path carries through the
 //! open-coded sequences here. Both mirror `crate::c5::softfp`'s

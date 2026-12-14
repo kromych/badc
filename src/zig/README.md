@@ -115,7 +115,8 @@ builds each one on its own. `-c -o` does not take C inputs beside Zig ones.
   runtime supplies where the platform does not. Comptime arithmetic
   rounds once to the operation's type, `comptime_float` being binary128.
   `@sin`, `@cos`, `@tan`, `@exp`, `@exp2`, `@log`, `@log2` and `@log10`
-  compute in binary64 for both.
+  run Zig 0.17.1 compiler-rt's routines of the operand's format, bundled
+  as `compiler_rt.zig`, at run time and at comptime.
 - Comptime calls nest as deep as the compile thread's stack holds: 12483
   levels in a release build of the driver, which reserves 1 GiB, and
   1000 where a library caller's stack is not known.

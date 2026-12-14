@@ -1,8 +1,8 @@
-//! An `f80` or `f128` read as a binary64 scalar, as a transcendental
-//! builtin reads it, narrows as `crate::c5::softfp` does, and a binary64
-//! stored into one widens exactly. The backend converts the target's
-//! `long double` format; the other converts through the branch-free
-//! integer sequences here.
+//! An `f80` or `f128` read as a binary64 scalar, as `@floatCast` to `f64`
+//! reads it, narrows as `crate::c5::softfp` does, and a binary64 stored
+//! into one, as a narrower float converted to it is, widens exactly. The
+//! backend converts the target's `long double` format; the other converts
+//! through the branch-free integer sequences here.
 
 use crate::c5::codegen::ssa::build::SsaBuilder;
 use crate::c5::codegen::{LongDoubleKind, Target};

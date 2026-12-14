@@ -2594,10 +2594,13 @@ fn build_vec_ops(
                             31,
                         )
                     } else if l == VecLane::I32
-                        && op == BinOp::Shr
+                        && matches!(op, BinOp::Shr | BinOp::Shru)
                         && (1..=31).contains(&rhs_imm)
                         && is_proven_i32(func, lhs, cand)
                     {
+                        // A logical right shift of a sign-extended i32 draws
+                        // its low word from the same bits as a 32-bit arithmetic
+                        // shift. Only the low word is demanded here.
                         lower_proven_narrow_shift(
                             opts.target,
                             opts.x86_features,

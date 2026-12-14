@@ -12083,6 +12083,19 @@ double mul_a_row(const double *u, int i, int n) {
     }
     return sum;
 }
+static __attribute__((noinline)) void mul_a_rows(const double *x, double *y, int n) {
+    for (int i = 0; i < n; i++) {
+        double s = 0.0;
+        for (int j = 0; j < n; j++) {
+            s += (1.0 / ((i + j) * (i + j + 1) / 2 + i + 1)) * x[j];
+        }
+        y[i] = s;
+    }
+}
+void run_rows(double *x, double *y) {
+    mul_a_rows(x, y, 100);
+    mul_a_rows(y, x, 2000);
+}
 int sum_i32(const int *a, int n) {
     int s = 0;
     for (int i = 0; i < n; i++) s += a[i];
@@ -12130,6 +12143,21 @@ void blend_gt(
     assert!(
         mul_a64.iter().any(|&w| (w & 0xFFFF_FC00) == 0x4E61_D800),
         "expected scvtf.2d in mul_a_row: {mul_a64:08x?}"
+    );
+
+    // With the caller's bounds, divmod_const turns / 2 into a logical shift
+    // of a sign-extended product. The inner loop should still vectorize.
+    let rows = function_bytes(&x_obj, "mul_a_rows");
+    assert!(
+        x64_insns(&rows)
+            .iter()
+            .any(|i| is_vex_ymm(&rows, i) && i.op == 0x0F5E),
+        "expected ymm vdivpd in mul_a_rows"
+    );
+    let rows_a64 = a64(SRC, "mul_a_rows");
+    assert!(
+        rows_a64.iter().any(|&w| (w & 0xFFE0_FC00) == 0x6E60_FC00),
+        "expected fdiv.2d in mul_a_rows: {rows_a64:08x?}"
     );
 
     // Associative integer reduction: `vpaddd %ymm` (`op == 0x0FFE`) on x86-64;
@@ -12236,6 +12264,10 @@ __attribute__((noinline)) double red_dot_f64(const double *a, const double *b, i
     return s;
 }
 
+__attribute__((noinline)) void shift_low(unsigned *restrict out, const int *a, int n) {
+    for (int i = 0; i < n; i++) out[i] = (unsigned long long)a[i] >> 1;
+}
+
 __attribute__((noinline)) void sel_s32(int *restrict out, const int *restrict a, const int *restrict b, const int *restrict x, const int *restrict y, int n) {
     for (int i = 0; i < n; i++) {
         int xv = x[i], yv = y[i];
@@ -12313,6 +12345,14 @@ int main(void) {
         if (red_xor_u32(ua, n, 0xCAFEBABEu) != exp_x) return 22;
         if (red_and_u32(uand, n, 0xDEADBEEFu) != exp_a) return 23;
         if (red_or_i64(la, n, 0x102030405LL) != exp_o) return 24;
+    }
+
+    /* A negative input supplies ones above bit 31 even for a logical shift. */
+    unsigned shifted[70];
+    shift_low(shifted, ia, 70);
+    for (int k = 0; k < 70; k++) {
+        unsigned x = (unsigned)ia[k];
+        if (shifted[k] != ((x >> 1) | (x & 0x80000000u))) return 25;
     }
 
     /* 3. Signed, unsigned (high-bit), float, and bare-mask Select blends. */

@@ -2,7 +2,7 @@
 // <stdio.h> and <wchar.h> both include, with its prototypes; mingw-w64
 // declares them in both headers too. Each binds to msvcrt.dll, which exports
 // it on both targets, but for these:
-// - The twelve C99 formatters and scanners are libc/lib/printf_ext.c's and
+// - The twelve C99 formatters and scanners are libc/lib/wprintf_ext.c's and
 //   libc/lib/scanf_ext.c's.
 // - _getws comes from ucrtbase.dll on arm64, whose msvcrt.dll lacks it.
 // _swprintf and _vswprintf are msvcrt.dll's forms without a count. The

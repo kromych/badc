@@ -3523,6 +3523,44 @@ fn windows_printf_family_formats_through_ucrtbase() {
     }
 }
 
+/// The narrow and the wide printf families are separate members on Windows:
+/// an image that calls one imports no formatter of the other, nor any of the
+/// UCRT's that only its stream formatters call.
+#[test]
+fn windows_printf_family_imports_only_the_formatter_it_calls() {
+    use crate::{Compiler, NativeOptions, Target};
+    const NARROW: &str =
+        "#include <stdio.h>\nint main(void) { return printf(\"%d\\n\", 4) < 0; }\n";
+    const WIDE: &str =
+        "#include <wchar.h>\nint main(void) { return wprintf(L\"%d\\n\", 4) < 0; }\n";
+    const UCRT: [&str; 6] = [
+        "__stdio_common_vsprintf",
+        "__stdio_common_vsprintf_s",
+        "__stdio_common_vsprintf_p",
+        "__stdio_common_vswprintf",
+        "__stdio_common_vswprintf_s",
+        "__stdio_common_vswprintf_p",
+    ];
+    for target in [Target::WindowsX64, Target::WindowsAarch64] {
+        for (src, called) in [(NARROW, UCRT[0]), (WIDE, UCRT[3])] {
+            let program = Compiler::with_target(src.to_string(), target)
+                .compile()
+                .unwrap_or_else(|e| panic!("{target:?}: {e}"));
+            let image =
+                super::link_executable_with_runtime(&program, target, NativeOptions::default())
+                    .unwrap_or_else(|e| panic!("{target:?}: {e}"));
+            for symbol in UCRT {
+                let want = (symbol == called).then_some("ucrtbase.dll");
+                assert_eq!(
+                    pe_import_dll_of(&image, symbol).as_deref(),
+                    want,
+                    "{target:?} {called}: {symbol}"
+                );
+            }
+        }
+    }
+}
+
 /// Return the `(VirtualAddress, raw bytes)` of the PE `.text`
 /// section. RVA-relative byte scans use the VirtualAddress; the raw
 /// bytes are the section's file image.

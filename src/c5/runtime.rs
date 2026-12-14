@@ -106,6 +106,10 @@ pub(super) static EMBEDDED_LIBC: &[(&str, &str)] = &[
     ("memstream.c", include_str!("../../libc/lib/memstream.c")),
     ("pattern.c", include_str!("../../libc/lib/pattern.c")),
     ("search_ext.c", include_str!("../../libc/lib/search_ext.c")),
+    (
+        "printf_common.c",
+        include_str!("../../libc/lib/printf_common.c"),
+    ),
     ("printf_ext.c", include_str!("../../libc/lib/printf_ext.c")),
     (
         "pthread_ext.c",
@@ -139,4 +143,8 @@ pub(super) static EMBEDDED_LIBC: &[(&str, &str)] = &[
         include_str!("../../libc/lib/ucrt_printf.c"),
     ),
     ("unistd_ext.c", include_str!("../../libc/lib/unistd_ext.c")),
+    (
+        "wprintf_ext.c",
+        include_str!("../../libc/lib/wprintf_ext.c"),
+    ),
 ];

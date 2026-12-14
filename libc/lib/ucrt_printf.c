@@ -1,8 +1,8 @@
 // The UCRT's stream formatters on Windows, which an object compiled against
 // its headers calls: each formats through ucrtbase.dll's memory formatter of
 // its kind under the caller's options and writes to the msvcrt.dll stream as
-// libc/lib/printf_ext.c does. Elsewhere the file is empty; the link offers it
-// like an archive member.
+// libc/lib/printf_ext.c and wprintf_ext.c do. Elsewhere the file is empty;
+// the link offers it like an archive member.
 
 #ifdef _WIN32
 

@@ -2645,8 +2645,10 @@ fn windows_nonstdc_names_follow_the_crt_switch() {
 }
 
 /// C99 logb, lgamma, remquo and nexttoward in their three precisions import
-/// ucrtbase.dll's entry points (`long double` is `double` on Windows), and
-/// asctime msvcrt.dll's; asctime_r links from the C-library sources.
+/// ucrtbase.dll's entry points (`long double` is `double` on Windows).
+/// asctime, ctime and their reentrant forms link from the C-library sources,
+/// which write C17's format over msvcrt.dll's localtime and import neither
+/// of msvcrt.dll's, whose day of the month is zero-padded.
 #[test]
 fn windows_math_and_asctime_import_the_entry_points_their_dlls_export() {
     const M: &str = "msvcrt.dll";
@@ -2664,12 +2666,17 @@ fn windows_math_and_asctime_import_the_entry_points_their_dlls_export() {
         ("nexttoward", "nexttoward", U),
         ("nexttowardf", "nexttowardf", U),
         ("nexttowardl", "nexttoward", U),
-        ("asctime", "asctime", M),
-        ("asctime_r", "asctime", M),
+        ("asctime", "_errno", M),
+        ("asctime_r", "_errno", M),
+        ("ctime", "localtime", M),
+        ("ctime_r", "localtime", M),
     ];
     for target in [crate::Target::WindowsX64, crate::Target::WindowsAarch64] {
         let headers = "#define _POSIX_C_SOURCE 200809L\n#include <math.h>\n#include <time.h>\n";
-        assert_windows_imports(target, headers, &imports);
+        let image = assert_windows_imports(target, headers, &imports);
+        for name in ["asctime", "ctime"] {
+            assert_eq!(pe_import_dll_of(&image, name), None, "{target:?}: {name}");
+        }
     }
 }
 

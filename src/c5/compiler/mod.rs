@@ -5060,17 +5060,44 @@ impl crate::c5::layout::DataRemap for RelocatedGlobals {
     }
 }
 
-/// `text` with each occurrence of `word` that no identifier character
-/// continues replaced by `with`.
+/// `text` with each occurrence of `word` that is a whole word replaced by
+/// `with`: where an edge of `word` is an identifier character, no identifier
+/// character continues it on that side. An empty `word` occurs nowhere.
 fn replace_word(text: &str, word: &str, with: &str) -> String {
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some(i) = rest.find(word) {
-        let end = i + word.len();
-        let bounded = !rest[end..].starts_with(|c: char| c == '_' || c.is_ascii_alphanumeric());
-        out += &rest[..i];
-        out += if bounded { with } else { word };
-        rest = &rest[end..];
+    if word.is_empty() {
+        return text.to_string();
     }
-    out + rest
+    let ident = |c: char| c == '_' || c.is_ascii_alphanumeric();
+    let (open, close) = (word.starts_with(ident), word.ends_with(ident));
+    let mut out = String::new();
+    let mut from = 0;
+    for (i, _) in text.match_indices(word) {
+        let end = i + word.len();
+        if (open && text[..i].ends_with(ident)) || (close && text[end..].starts_with(ident)) {
+            continue;
+        }
+        out += &text[from..i];
+        out += with;
+        from = end;
+    }
+    out + &text[from..]
+}
+
+#[cfg(test)]
+mod replace_word_tests {
+    use super::replace_word;
+
+    #[test]
+    fn an_empty_word_occurs_nowhere() {
+        assert_eq!(replace_word("int (*)(void)", "", "x"), "int (*)(void)");
+    }
+
+    #[test]
+    fn a_word_neither_continues_nor_ends_an_identifier() {
+        let text = "void (*)(va_list, __builtin_va_list, va_list_t, va_list)";
+        let want = "void (*)(V, __builtin_va_list, va_list_t, V)";
+        assert_eq!(replace_word(text, "va_list", "V"), want);
+        // An edge that is no identifier character bounds nothing.
+        assert_eq!(replace_word("struct S**", "struct S*", "T"), "T*");
+    }
 }

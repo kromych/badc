@@ -17,61 +17,22 @@ import {
   encodeRunRequest,
 } from "./site/protocol.js";
 import { startSiteWorker } from "./worker_thread.mjs";
+import {
+  Canvas2DRenderer,
+  ControlsStrip,
+  OP,
+  PGFX_MAGIC,
+  PG_CAP_2D,
+  PG_CAP_CONTROLS,
+  PG_CAP_WEBGL2,
+  WebGL2Renderer,
+  mapDomKeyToPgKey,
+  parsePgfx as parseSitePgfx,
+} from "./site/gfx.js";
 
 const SITE = new URL("./site/", import.meta.url);
 const wasmBytes = await readFile(new URL("badc_playground.wasm", SITE));
 const wasmModule = await WebAssembly.compile(wasmBytes);
-
-const PGFX_MAGIC = 0x50474658;
-const OP = {
-  INIT: 0x0001,
-  CLEAR: 0x0002,
-  CLEAR_DEPTH: 0x0003,
-  BLEND: 0x0004,
-  CLIP: 0x0005,
-  UNCLIP: 0x0006,
-  SAVE: 0x0007,
-  RESTORE: 0x0008,
-  TRANSLATE: 0x0009,
-  ROTATE: 0x000a,
-  SCALE: 0x000b,
-  BLIT: 0x0010,
-  TEX_CREATE: 0x0011,
-  TEX_UPDATE: 0x0012,
-  TEX_DESTROY: 0x0013,
-  RECT: 0x0020,
-  RECT_STROKE: 0x0021,
-  CIRCLE: 0x0022,
-  CIRCLE_STROKE: 0x0023,
-  LINE: 0x0024,
-  TRI: 0x0025,
-  POLY: 0x0026,
-  QUADS_2D: 0x0027,
-  SPRITE: 0x0028,
-  TEXT: 0x0029,
-  BEGIN_3D: 0x0030,
-  END_3D: 0x0031,
-  STATE_3D: 0x0032,
-  AMBIENT_3D: 0x0033,
-  LIGHT_3D: 0x0034,
-  MATERIAL_3D: 0x0035,
-  MESH_CREATE: 0x0036,
-  MESH_UPDATE: 0x0037,
-  MESH_DESTROY: 0x0038,
-  DRAW_MESH: 0x0039,
-  DRAW_VERTS_3D: 0x003a,
-  SHADER_CREATE: 0x0040,
-  SHADER_USE: 0x0041,
-  SHADER_DESTROY: 0x0042,
-  DRAW_FULLSCREEN: 0x0043,
-  UNIFORM_F: 0x0044,
-  UNIFORM_I: 0x0045,
-  UNIFORM_TEX: 0x0046,
-  TARGET_CREATE: 0x0047,
-  TARGET_BIND: 0x0048,
-  TARGET_DESTROY: 0x0049,
-  CONTROL_SPEC: 0x0050,
-};
 
 export function parsePgfx(buf) {
   assert.ok(buf.byteLength >= 16, "PGFX frame shorter than header");
@@ -564,6 +525,271 @@ int main(void) {
   assert.equal(meta.ok, true, meta.error);
   assert.equal(meta.exit_code, 0);
   console.log("8. Adversarial NaN bounds, target-tex protection, OOB sub-rect, shader cap: ok");
+}
+
+// 9. site/gfx.js WebGL2Renderer end-to-end execution on real compiled PGFX frames
+{
+  function makeMockWebGL2(opts = {}) {
+    let nextObj = 1;
+    const live = { tex: new Set(), buf: new Set(), vao: new Set(), prog: new Set(), fbo: new Set(), rbo: new Set() };
+    const calls = { drawArrays: [], drawElements: [], texImage2D: 0, texSubImage2D: 0, swizzledColors: null };
+    const gl = {
+      VERTEX_SHADER: 0x8b31, FRAGMENT_SHADER: 0x8b30, COMPILE_STATUS: 0x8b81, LINK_STATUS: 0x8b82,
+      ARRAY_BUFFER: 0x8892, ELEMENT_ARRAY_BUFFER: 0x8893, STATIC_DRAW: 0x88e4, DYNAMIC_DRAW: 0x88e8, STREAM_DRAW: 0x88e0,
+      FLOAT: 0x1406, UNSIGNED_BYTE: 0x1401, UNSIGNED_INT: 0x1405,
+      TEXTURE_2D: 0x0de1, TEXTURE0: 0x84c0, RGBA: 0x1908, NEAREST: 0x2600, LINEAR: 0x2601, CLAMP_TO_EDGE: 0x812f,
+      TEXTURE_MIN_FILTER: 0x2801, TEXTURE_MAG_FILTER: 0x2800, TEXTURE_WRAP_S: 0x2802, TEXTURE_WRAP_T: 0x2803,
+      UNPACK_ALIGNMENT: 0x0cf5,
+      BLEND: 0x0be2, SRC_ALPHA: 0x0302, ONE_MINUS_SRC_ALPHA: 0x0303, ONE: 1, DST_COLOR: 0x0306,
+      DEPTH_TEST: 0x0b71, LEQUAL: 0x0203, CULL_FACE: 0x0b44, BACK: 0x0405, FRONT: 0x0404, SCISSOR_TEST: 0x0c11,
+      COLOR_BUFFER_BIT: 0x4000, DEPTH_BUFFER_BIT: 0x0100,
+      TRIANGLES: 4, LINES: 1, POINTS: 0,
+      FRAMEBUFFER: 0x8d40, RENDERBUFFER: 0x8d41, COLOR_ATTACHMENT0: 0x8ce0, DEPTH_ATTACHMENT: 0x8d00, DEPTH_COMPONENT16: 0x81a5,
+      createShader(t) { return { id: nextObj++, t, src: "" }; },
+      shaderSource(s, src) { s.src = src; },
+      compileShader(s) { s.ok = !(opts.failFrag && s.src.includes("BAD_SHADER")); },
+      getShaderParameter(s, p) { return p === gl.COMPILE_STATUS ? s.ok : true; },
+      getShaderInfoLog() { return "syntax error: BAD_SHADER"; },
+      deleteShader() {},
+      createProgram() { const p = { id: nextObj++ }; live.prog.add(p.id); return p; },
+      attachShader() {},
+      linkProgram(p) { p.ok = true; },
+      getProgramParameter(p, k) { return k === gl.LINK_STATUS ? p.ok : true; },
+      getProgramInfoLog() { return ""; },
+      deleteProgram(p) { live.prog.delete(p.id); },
+      useProgram() {},
+      getUniformLocation(_p, name) { return { name }; },
+      uniform1f() {}, uniform2f() {}, uniform3f() {}, uniform4f() {}, uniform1i() {},
+      uniform1iv() {}, uniform1fv() {}, uniform2fv() {}, uniform3fv() {}, uniform4fv() {},
+      uniformMatrix3fv() {}, uniformMatrix4fv() {},
+      createVertexArray() { const v = { id: nextObj++ }; live.vao.add(v.id); return v; },
+      deleteVertexArray(v) { live.vao.delete(v.id); },
+      bindVertexArray() {},
+      createBuffer() { const b = { id: nextObj++ }; live.buf.add(b.id); return b; },
+      deleteBuffer(b) { live.buf.delete(b.id); },
+      bindBuffer() {},
+      bufferData(target, data) {
+        if (target === gl.ARRAY_BUFFER && data instanceof Uint8Array && data.byteLength === 108) {
+          calls.swizzledColors = [data[32], data[33], data[34], data[35]];
+        }
+      },
+      bufferSubData() {},
+      enableVertexAttribArray() {},
+      vertexAttribPointer() {},
+      createTexture() { const t = { id: nextObj++ }; live.tex.add(t.id); return t; },
+      deleteTexture(t) { live.tex.delete(t.id); },
+      activeTexture() {},
+      bindTexture() {},
+      texParameteri() {},
+      pixelStorei() {},
+      texImage2D() { calls.texImage2D++; },
+      texSubImage2D() { calls.texSubImage2D++; },
+      createFramebuffer() { const f = { id: nextObj++ }; live.fbo.add(f.id); return f; },
+      deleteFramebuffer(f) { live.fbo.delete(f.id); },
+      bindFramebuffer() {},
+      framebufferTexture2D() {},
+      createRenderbuffer() { const r = { id: nextObj++ }; live.rbo.add(r.id); return r; },
+      deleteRenderbuffer(r) { live.rbo.delete(r.id); },
+      bindRenderbuffer() {},
+      renderbufferStorage() {},
+      framebufferRenderbuffer() {},
+      enable() {}, disable() {}, blendFunc() {}, depthFunc() {}, depthMask() {}, cullFace() {},
+      viewport() {}, scissor() {}, clearColor() {}, clear() {},
+      drawArrays(mode, first, count) { calls.drawArrays.push({ mode, first, count }); },
+      drawElements(mode, count) { calls.drawElements.push({ mode, count }); },
+    };
+    return { gl, live, calls };
+  }
+
+  const src = `
+#include <playground.h>
+int main(void) {
+    pg_init(256, 192, "GL2Mock");
+    pg_clear(PG_RGB(10, 20, 30));
+    uint32_t px[4] = { PG_PACK_RGBA(255, 0, 0, 255), 0, 0, 0 };
+    pg_blit(px, 2, 2);
+    int32_t tex = pg_tex_create(2, 2, PG_PIXFMT_RGBA8, PG_FILTER_LINEAR, px);
+    pg_tex_update(tex, 0, 0, 1, 1, PG_PIXFMT_RGBA8, px);
+    pg_save();
+    pg_translate(10.0f, 10.0f);
+    pg_rotate(0.25f);
+    pg_scale(1.5f, 1.5f);
+    pg_clip(0, 0, 200, 150);
+    pg_blend(PG_BLEND_ADD);
+    pg_rect(0, 0, 20, 10, PG_RGB(255, 0, 0));
+    pg_rect_stroke(2, 2, 16, 8, 2.0f, PG_RGB(0, 255, 0));
+    pg_circle(30, 30, 12, PG_RGB(0, 0, 255));
+    pg_circle_stroke(30, 30, 16, 2.0f, PG_RGB(255, 255, 0));
+    pg_line(0, 0, 40, 20, 2.0f, PG_RGB(255, 255, 255));
+    pg_tri(0, 0, 10, 0, 5, 10, PG_RGB(128, 128, 255));
+    /* Concave arrowhead polygon to exercise ear clipping */
+    float arrow[8] = { 0, 0, 30, 15, 0, 30, 10, 15 };
+    pg_poly(arrow, 4, PG_RGB(200, 100, 50), 0.0f);
+    pg_poly(arrow, 4, PG_RGB(255, 255, 255), 1.5f);
+    PgVert2D q[4] = {
+        {0, 0, 0, 0, PG_RGB(255, 255, 255)}, {10, 0, 1, 0, PG_RGB(255, 255, 255)},
+        {10, 10, 1, 1, PG_RGB(255, 255, 255)}, {0, 10, 0, 1, PG_RGB(255, 255, 255)},
+    };
+    pg_quads_2d(q, 4, tex);
+    pg_sprite(tex, 0, 0, 2, 2, 4, 4, 16, 16, PG_RGB(255, 255, 255));
+    pg_unclip();
+    pg_restore();
+
+    float view[16], proj[16], model[16];
+    pg_mat4_look_at(view, 0, 0, 4, 0, 0, 0, 0, 1, 0);
+    pg_mat4_perspective(proj, 1.0f, 256.0f / 192.0f, 0.1f, 50.0f);
+    pg_mat4_identity(model);
+    pg_3d_begin(view, proj);
+    pg_3d_state(PG_3D_DEPTH_TEST | PG_3D_DEPTH_WRITE | PG_3D_LIT | PG_3D_WIREFRAME);
+    pg_3d_ambient(0.2f, 0.2f, 0.2f);
+    pg_3d_light(0, PG_LIGHT_DIR, -1, -1, -1, 1, 1, 1, 1.0f);
+    pg_3d_material(PG_RGB(255, 255, 255), 0.5f, 32.0f, tex);
+    PgVert3D tri3[3] = {
+        {0, 0, 0, 0, 0, 1, 0, 0, 0x11223344u},
+        {1, 0, 0, 0, 0, 1, 1, 0, 0x11223344u},
+        {0, 1, 0, 0, 0, 1, 0, 1, 0x11223344u},
+    };
+    uint32_t idx[3] = { 0, 1, 2 };
+    int32_t mesh = pg_mesh_create(tri3, 3, idx, 3, PG_USAGE_DYNAMIC);
+    pg_draw_mesh(mesh, model, PG_PRIM_TRIS);
+    pg_mesh_update(mesh, tri3, 3, idx, 3);
+    pg_draw_verts_3d(tri3, 3, model, PG_PRIM_TRIS);
+    pg_3d_end();
+
+    int32_t rt = pg_target_create(64, 64, 1);
+    pg_target_bind(rt);
+    int32_t sh = pg_shader_create(NULL, "#version 300 es\\nprecision highp float; out vec4 c; void main(){c=vec4(1);}");
+    int32_t bad = pg_shader_create(NULL, "BAD_SHADER");
+    float uval = 0.5f;
+    pg_uniform_f(sh, "u_k", &uval, 1);
+    pg_uniform_i(sh, "u_n", 2);
+    pg_uniform_tex(sh, "u_t", 0, pg_target_tex(rt));
+    pg_shader_use(sh);
+    pg_draw_fullscreen();
+    pg_shader_use(0);
+    pg_target_bind(0);
+    (void)pg_slider_f("k", "K", 0.0f, 1.0f, 0.5f, 0.1f);
+    pg_shader_destroy(sh);
+    pg_shader_destroy(bad);
+    pg_target_destroy(rt);
+    pg_mesh_destroy(mesh);
+    pg_tex_destroy(tex);
+    pg_present();
+    return 0;
+}
+`;
+  const meta = startRun(src, "-Wall");
+  assert.equal(meta.ok, true, meta.error);
+  assert.equal(frames.length, 1);
+  const parsed = parseSitePgfx(frames[0]);
+  assert.ok(parsed.commands.length >= 30);
+
+  const canvas = { width: 0, height: 0 };
+  const { gl, live, calls } = makeMockWebGL2({ failFrag: true });
+  const errors = [];
+  const specs = [];
+  let initInfo = null;
+  const renderer = new WebGL2Renderer(canvas, gl, {
+    onInit: (info) => { initInfo = info; },
+    onControlSpec: (spec) => { specs.push(spec); },
+    onError: (msg) => { errors.push(msg); },
+  });
+  assert.equal(renderer.caps, PG_CAP_2D | PG_CAP_WEBGL2 | PG_CAP_CONTROLS);
+  renderer.executeFrame(frames[0]);
+  assert.deepEqual(initInfo, { width: 256, height: 192, flags: 0, title: "GL2Mock" });
+  assert.equal(canvas.width, 256);
+  assert.equal(canvas.height, 192);
+  // Color 0x11223344 must be swizzled from LE [0x44, 0x33, 0x22, 0x11] -> RGBA [0x11, 0x22, 0x33, 0x44]
+  assert.deepEqual(calls.swizzledColors, [0x11, 0x22, 0x33, 0x44]);
+  // Wireframe triangle must expand 3 indices -> 6 line indices drawn with gl.LINES
+  assert.ok(calls.drawElements.some((d) => d.mode === gl.LINES && d.count === 6));
+  // Fullscreen shader draw emits 3 vertices
+  assert.ok(calls.drawArrays.some((d) => d.mode === gl.TRIANGLES && d.count === 3));
+  // Bad shader reported error via onError
+  assert.ok(errors.some((e) => e.includes("BAD_SHADER")));
+  // Control spec decoded cleanly
+  assert.equal(specs.length, 1);
+  assert.equal(specs[0].id, "k");
+  assert.equal(specs[0].label, "K");
+  // Truncated BLIT command must not throw
+  const badBlit = new Uint8Array(16 + 8 + 28);
+  const bdv = new DataView(badBlit.buffer);
+  bdv.setUint32(0, PGFX_MAGIC, true);
+  bdv.setUint16(4, 1, true);
+  bdv.setUint32(8, 1, true);
+  bdv.setUint32(12, badBlit.length, true);
+  bdv.setUint16(16, OP.BLIT, true);
+  bdv.setUint32(20, 28, true);
+  bdv.setInt32(24, 64, true);
+  bdv.setInt32(28, 64, true);
+  renderer.executeFrame(badBlit);
+  // Destroy + dispose leaves zero leaked GL objects
+  renderer.resetSession();
+  renderer.dispose();
+  assert.equal(live.tex.size, 0);
+  assert.equal(live.buf.size, 0);
+  assert.equal(live.vao.size, 0);
+  assert.equal(live.prog.size, 0);
+  assert.equal(live.fbo.size, 0);
+  assert.equal(live.rbo.size, 0);
+  console.log("9. site/gfx.js WebGL2Renderer (Tier 1/2/3A/3B, wireframe, color swizzle, cleanup): ok");
+}
+
+// 10. site/gfx.js Canvas2DRenderer fallback, key mapping, and ControlsStrip
+{
+  const ops = [];
+  const ctx = {
+    fillStyle: "", strokeStyle: "", lineWidth: 1, font: "", textBaseline: "", globalCompositeOperation: "source-over",
+    save() { ops.push("save"); }, restore() { ops.push("restore"); }, setTransform() {},
+    translate() {}, rotate() {}, scale() {}, beginPath() {}, closePath() {},
+    rect() {}, clip() {}, moveTo() {}, lineTo() {}, arc() {},
+    fill() { ops.push("fill"); }, stroke() { ops.push("stroke"); },
+    fillRect() { ops.push("fillRect"); }, strokeRect() { ops.push("strokeRect"); },
+    clearRect() {}, fillText(t) { ops.push(`text:${t}`); },
+  };
+  const canvas = { width: 0, height: 0 };
+  const warnings = [];
+  const c2d = new Canvas2DRenderer(canvas, ctx, { onError: (m) => warnings.push(m) });
+  assert.equal(c2d.caps, PG_CAP_2D | PG_CAP_CONTROLS);
+  const src = `
+#include <playground.h>
+int main(void) {
+    pg_init(120, 80, "C2D");
+    pg_clear(PG_RGB(0, 0, 0));
+    pg_rect(1, 2, 10, 10, PG_RGB(255, 0, 0));
+    pg_circle(20, 20, 5, PG_RGB(0, 255, 0));
+    pg_text(4, 4, 12.0f, PG_RGB(255, 255, 255), "Hi");
+    pg_3d_begin(NULL, NULL);
+    pg_3d_end();
+    pg_present();
+    return 0;
+}
+`;
+  const meta = startRun(src, "-Wall");
+  assert.equal(meta.ok, true, meta.error);
+  c2d.executeFrame(frames[0]);
+  assert.equal(canvas.width, 120);
+  assert.ok(ops.includes("fillRect"));
+  assert.ok(ops.includes("fill"));
+  assert.ok(ops.includes("text:Hi"));
+  assert.equal(warnings.length, 1);
+
+  assert.equal(mapDomKeyToPgKey("KeyA", "a"), 65);
+  assert.equal(mapDomKeyToPgKey("Digit9", "9"), 57);
+  assert.equal(mapDomKeyToPgKey("Space", " "), 32);
+  assert.equal(mapDomKeyToPgKey("ArrowUp", "ArrowUp"), 262);
+  assert.equal(mapDomKeyToPgKey("Escape", "Escape"), 256);
+  assert.equal(mapDomKeyToPgKey("F12", "F12"), 301);
+
+  const strip = new ControlsStrip(null);
+  strip.registerSpec({ id: "speed", kind: 0, minV: 0, maxV: 5, value: 1.5, step: 0.1, label: "Speed", opts: "" });
+  strip.registerSpec({ id: "go", kind: 3, minV: 0, maxV: 1, value: 0, step: 1, label: "Go", opts: "" });
+  strip.pendingClicks.add("go");
+  const u1 = strip.drainUpdates();
+  assert.equal(u1.length, 2);
+  const u2 = strip.drainUpdates();
+  assert.equal(u2.length, 1); // button click consumed once
+  console.log("10. site/gfx.js Canvas2DRenderer fallback, key mapping, and ControlsStrip: ok");
 }
 
 console.log("all graphics runtime checks passed");

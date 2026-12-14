@@ -170,6 +170,8 @@ LEGS = {
     ),
     # csmith 2.4.0's GNU C extensions, which 2.3.0 does not generate.
     "gnu": Leg("gnu", csmith_flags=("--int128", "--uint128", "--builtins", "--binary-constant")),
+    # WebAssembly 128-bit SIMD (`-msimd128`) loop & SLP auto-vectorization.
+    "simd128": Leg("simd128", badc_flags=("-msimd128",)),
 }
 # The leg this run is: `--leg`.
 LEG = LEGS["default"]

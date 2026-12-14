@@ -12,8 +12,8 @@ emission, linking, and WASI Preview 1 execution in `badc`.
 | M1 | Freestanding `wasm32` single-TU codegen & `-S` WAT listing | Complete | 2026-12-14 |
 | M2 | Relocatable `.o` (`linking` v2), built-in Wasm linker & CLI | Complete | 2026-12-14 |
 | M3 | Hosted `wasm32-wasi`, bundled runtime/libc, external sysroot & DWARF | Complete | 2026-12-14 |
-| M4 | `i32` narrowing, stackification, local coalescing & `v128` SIMD | In Progress | 2026-12-14 |
-| M5 | Extended Wasm proposals (`memory64`/`wasm64`, EH `setjmp`, tail-call, atomics) | Planned | -- |
+| M4 | `i32` narrowing, stackification, local coalescing & `v128` SIMD | Complete | 2026-12-14 |
+| M5 | Extended Wasm proposals (`memory64`/`wasm64`, EH `setjmp`, tail-call, atomics) | In Progress | 2026-12-14 |
 | M6 | Additional frontends (`c3`, `hare`, `m2`, `zig`, `fortran`) on `wasm32` | Planned | -- |
 
 ---
@@ -681,6 +681,21 @@ to this document:
        measurable SIMD speedup under `-msimd128`.
   3. Audited `.wasm32.wat` snapshot diffs; all Repository-Wide Baseline Gates +
      adversarial & simplify passes to fixed point.
+
+* **Status**: **Complete** (2026-12-14).
+  * **Commits**:
+    * `cd76999c15` -- `-msimd128` / `-mno-simd128` CLI flag plumbing (defining `__wasm_simd128__ = 1`, rejected on non-Wasm targets), shared Wasm 2.0 `v128` SIMD op table (`src/c5/wasm_simd.rs`, 49 rows under `WASM_BASE = 3 << 16`), 16-byte `v128` vectorizer hookup (`passes/vectorize/{mod,loop_vec,target_ops}.rs`, `ssa/vector_slots.rs::run_for_target`, `ssa/pipeline.rs` gating), `ParamEntry::seed_param_refs` on Wasm (`irgen/function.rs`), and 32-bit `LoadKind::U32` pointer-aliasing fix (`ssa/alias.rs`).
+    * `8fc07b6603` -- Stage 2 Wasm32 optimizations (`compute_wasm_high_observed` `i32` narrowing, direct read-only Wasm param reuse, expression-tree stackification, `BlockLiveness` interference-graph local coalescing with phi/copy/noop-extend/narrowed `And(-1)` coalescing, lazy on-demand scratch locals, `local.tee` peephole, `br_if` phi-move folding, comparison inversion, `i32.shl` power-of-two addressing, `i32.eqz`/`i64.eqz`), Wasm 2.0 `0xFD` `v128` SIMD lowering (`emit/simd.rs`) and WAT disassembly (`wat.rs`), and audited refreshed `.wasm32.wat` golden snapshots (`tests/snapshots/wat/`).
+    * Follow-up test/docs commit -- M4 SIMD/autovec/SLP/GNU-vector/gating and nested-scratch adversarial tests (`src/c5/tests/wasm32.rs`), 3-mode (`-O0`, `-O`, `-O -msimd128`) freestanding and hosted WASI corpus sweeps (`src/c5/tests/{wasm32,wasi}.rs`), `scripts/csmith_fuzz.py --leg simd128`, `doc/native-compilation.md` updates, and this completion record.
+  * **Gate Outcomes**:
+    * **Corpus parity under Node.js V8 (`-O0`, `-O`, `-O -msimd128`)**: freestanding `wasm32` passed **1,197/1,197** (`-O0`), **1,197/1,197** (`-O`), and **1,197/1,197** (`-O -msimd128`) with 0 mismatches; hosted `wasm32-wasi` passed **1,520/1,520** (`-O0`), **1,534/1,534** (`-O`), and **1,534/1,534** (`-O -msimd128`) with 0 mismatches; `wasm32_simd128_autovec_slp_gnu_vectors_and_gating` verified zero `0xFD` opcodes without `-msimd128` and full `v128` auto-vectorization, SLP, and 8-/16-/32-byte GNU vectors with `-msimd128`.
+    * **Differential fuzzing**: `scripts/csmith_fuzz.py --target=wasm32-wasi` ran **1,500 cases** (750 `default` + 750 `simd128`; **1,311 clean executions** against Apple clang 21.0.0 at `-O0`/`-O` with `--verify-ssa`, 189 non-terminating reference timeouts) with **0 findings, 0 miscompiles, and 0 V8 validation errors**; `scripts/shape_fuzz.py --target=wasm32-wasi --count 25` ran all **11 generators** (268 agree) with **0 differences**.
+    * **Measured against M3 baseline (`wasm32-wasi -O`, Node.js V8)**:
+      * Fixture corpus (279 compiled units from first 300 fixtures): `.wasm` code bytes `250,925 B -> 149,373 B` (**-40.5%**, gate >= 25%); declared locals `21,606 -> 1,526` (**-92.9%**, gate >= 40%). Under `-O -msimd128`: `149,061 B` (**-40.6%**), `1,542` locals (**-92.9%**).
+      * `tests/perf/` suite (15 benchmarks): `.wasm` code bytes `36,617 B -> 20,556 B` (**-43.9%** at `-O`; `20,798 B`, **-43.2%** at `-O -msimd128`); declared locals `3,264 -> 290` (**-91.1%** at `-O`; `298`, **-90.9%** at `-O -msimd128`); runtime geomean speedup **1.50x (-33.5% time, gate >= 20%)** at `-O` with zero regressions (`horner` 2.90x, `nbody` 2.68x, `munchausen` 1.91x, `sudoku` 1.74x, `fannkuch` 1.66x, `crc32` 1.64x, `spectral_norm` 1.40x, `fib` 1.39x, `adler32` 1.26x, `blake2b` 1.25x, `binary_trees` 1.23x, `qsort` 1.20x, `sieve` 1.17x, `mandelbrot` 1.11x, `nqueens` 1.11x) and **1.53x (-34.5% time)** at `-O -msimd128` (`sieve` 1.51x, `fannkuch` 1.83x, `nbody` 2.99x).
+      * Dedicated SIMD128 microbenchmarks (`-O -msimd128` vs. `-O`, identical V8 checksum): `saxpy_f32` **3.95x**, `sum_i32` **3.98x**, `blend_i32` **5.40x**, `sum_u8` **9.64x**.
+    * **Baseline gates**: `an_instruction_is_five_words` (`size_of::<Inst>() == 40`), `cargo clippy --all-targets --features full -- -D warnings` (0 warnings), `scripts/feature_combos.py` (23/23 feature combinations including `no default features` and `no std, every other feature`), `scripts/long_functions.py` (0 functions past 500 lines), `scripts/diagnostics_doc.py`, `scripts/snapshots.py --check` (1,864 fixtures + 6 audited `.wasm32.wat` snapshots, 0 drift), `tests/cli_wasm_linker.rs` (10/10), `tests/cli_wasi.rs` (6/6), `tests/cli_reproducible_smoke.rs` (10/10), and `--bin badc` (88/88) all pass.
+    * **Adversarial & simplify passes (to fixed point)**: fixed `simd.rs::sve_row` range check (`(SVE_BASE..WASM_BASE).contains(&op)`), fixed `i64x2.extend_low_i32x4_u` (`0xC9`) and `v128.bitselect` operand order verified live against V8, fixed tree-inlined scratch-local clobbering in `emit_mulh64`, `emit_udiv128`, `emit_atomic_rmw`, `emit_atomic_cas`, and `emit_atomic_cas16` (evaluate all operands onto the stack before writing scratch locals), added 8-byte `VecConst` (`ValType::F64`) and `vector_slots::run_for_target` Wasm guard eliminating all 8-byte vector skips, added `-O0 -msimd128` `Inst::Simd` lowering via shared `emit_simd_core`, audited all 6 WAT snapshots to catch and eliminate narrowed `i32.const -1; i32.and` self-masks, and cleaned all clippy lints.
 
 ### Milestone M5: Extended Wasm Proposals & `wasm64`
 

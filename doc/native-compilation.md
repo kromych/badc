@@ -92,6 +92,10 @@ On WebAssembly (`wasm32` and `wasm32-wasi`), badc targets the WebAssembly 2.0
 core instruction set (sign-extension operators, bulk-memory `memory.copy` /
 `memory.fill`, and non-trapping float-to-int conversions), predefining
 `__wasm_sign_ext__`, `__wasm_bulk_memory__`, and `__wasm_nontrapping_fptoint__`.
+`-msimd128` enables 128-bit WebAssembly SIMD (`v128` `0xFD` instructions, GNU
+16-byte vector lowering, and loop/SLP auto-vectorization under `-O`) and
+predefines `__wasm_simd128__`; `-mno-simd128` restores the default (no `v128`
+instructions emitted).
 
 `-mno-sse` and `-mgeneral-regs-only` take the floating-point and vector
 registers out of the set ([Hardening and code-model
@@ -478,6 +482,7 @@ Target macros:
 | `__linux__`, `__ELF__`                     | Linux                             |
 | `__wasm__`, `__wasm32__`, `__ILP32__`, `_ILP32` | WebAssembly targets          |
 | `__wasi__`                                 | `wasm32-wasi`                     |
+| `__wasm_simd128__`                         | WebAssembly targets under `-msimd128` |
 | `__USER_LABEL_PREFIX__`                    | every target: `_` on macOS, empty elsewhere, a C identifier's assembler prefix |
 | `__BADC_JIT__`, `__BADC_INTERP__`          | 1 for every unit `--jit` / `--interp` runs |
 
@@ -773,6 +778,7 @@ implement is refused, so a configure-time probe gets a true answer.
 | `-mcmodel=tiny` | `linux-aarch64` only |
 | `-mno-sse`, `-mgeneral-regs-only` | keep the code off the floating-point and vector registers: a `float` or `double` only copied moves through a general register, and any other floating-point value, an aggregate passed or returned in a floating-point register included, is an error (B4006) |
 | `-mstrict-align` | each generated access at most as wide as its operand's alignment |
+| `-msimd128`, `-mno-simd128` | WebAssembly only: enable or disable 128-bit `v128` SIMD (`__wasm_simd128__`) |
 | `-fPIC`, `-fpic`, `-fPIE`, `-fpie` | position-independent `-c` object |
 | `-mindirect-branch=keep\|thunk-extern\|thunk-inline` | retpoline thunks for indirect branches (x86-64) |
 | `-mfunction-return=keep\|thunk-extern` | return thunk (x86-64) |

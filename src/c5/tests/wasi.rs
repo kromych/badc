@@ -336,16 +336,29 @@ fn compile_wasi_obj(
     debug_info: bool,
     auto_var_init: AutoVarInit,
 ) -> Result<WasmObject, crate::c5::C5Error> {
+    compile_wasi_obj_opts(src, source_name, optimize, false, debug_info, auto_var_init)
+}
+
+fn compile_wasi_obj_opts(
+    src: String,
+    source_name: &str,
+    optimize: bool,
+    simd128: bool,
+    debug_info: bool,
+    auto_var_init: AutoVarInit,
+) -> Result<WasmObject, crate::c5::C5Error> {
     let opts = CompileOptions {
         source_label: source_name.to_string(),
         no_entry_point: true,
         auto_var_init,
+        wasm_simd128: simd128,
         ..Default::default()
     };
     let prog = Compiler::with_options(src, Target::Wasm32Wasi, opts).compile()?;
     let native = NativeOptions {
         output_kind: OutputKind::Relocatable,
         optimize,
+        wasm_simd128: simd128,
         debug_info,
         ..Default::default()
     };
@@ -764,7 +777,7 @@ fn wasi_hosted_fixture_corpus_o0_and_o() {
     let tmp_str = tmp_dir.to_string_lossy().into_owned();
 
     let mut runner = NodeWasiRunner::spawn();
-    for optimize in [false, true] {
+    for (optimize, simd128) in [(false, false), (true, false), (true, true)] {
         let mut ran = 0usize;
         let mut skipped_compile = 0usize;
         let mut skipped_unsupported = 0usize;
@@ -796,7 +809,14 @@ fn wasi_hosted_fixture_corpus_o0_and_o() {
             } else {
                 AutoVarInit::default()
             };
-            let obj = match compile_wasi_obj(src, fx.name, optimize, false, auto_var_init) {
+            let obj = match compile_wasi_obj_opts(
+                src,
+                fx.name,
+                optimize,
+                simd128,
+                false,
+                auto_var_init,
+            ) {
                 Ok(o) => o,
                 Err(e) => {
                     let is_unsupported = e
@@ -827,14 +847,17 @@ fn wasi_hosted_fixture_corpus_o0_and_o() {
                         }
                         continue;
                     }
-                    mismatches.push(format!("{} (opt={optimize}): link error: {e}", fx.name));
+                    mismatches.push(format!(
+                        "{} (opt={optimize}, simd={simd128}): link error: {e}",
+                        fx.name
+                    ));
                     continue;
                 }
             };
 
             ran += 1;
             if std::env::var_os("WASI_TRACE").is_some() {
-                eprintln!("[{ran}] opt={optimize} {}", fx.name);
+                eprintln!("[{ran}] opt={optimize} simd={simd128} {}", fx.name);
             }
             match runner.run(
                 &wasm,
@@ -848,18 +871,21 @@ fn wasi_hosted_fixture_corpus_o0_and_o() {
                     let expected = fx.exit & 0xff;
                     if (exit & 0xff) != expected {
                         mismatches.push(format!(
-                            "{} (opt={optimize}): expected exit {} ({}), got {exit}",
+                            "{} (opt={optimize}, simd={simd128}): expected exit {} ({}), got {exit}",
                             fx.name, fx.exit, expected
                         ));
                     }
                 }
                 WasiRunResult::Err { kind, msg, .. } => {
-                    mismatches.push(format!("{} (opt={optimize}): {kind}: {msg}", fx.name));
+                    mismatches.push(format!(
+                        "{} (opt={optimize}, simd={simd128}): {kind}: {msg}",
+                        fx.name
+                    ));
                 }
             }
         }
         eprintln!(
-            "wasm32-wasi corpus (opt={optimize}): ran {ran}, skipped_compile={skipped_compile}, \
+            "wasm32-wasi corpus (opt={optimize}, simd={simd128}): ran {ran}, skipped_compile={skipped_compile}, \
              skipped_unsupported={skipped_unsupported}, skipped_link_undef={skipped_link_undef}, \
              mismatches={}",
             mismatches.len()

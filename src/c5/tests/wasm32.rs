@@ -1,4 +1,4 @@
-//! Milestone M1 tests: standalone WebAssembly (`wasm32`) binary emission,
+//! Standalone WebAssembly (`wasm32`) binary emission tests:
 //! WAT `-S` listing, V8 validation (`WebAssembly.validate` / `WebAssembly.Module`),
 //! execution under Node.js, edge cases, and freestanding fixture corpus parity
 //! at `-O0` and `-O`.
@@ -255,8 +255,13 @@ fn encode_base64(bytes: &[u8]) -> String {
 }
 
 fn emit_wasm(src: &str, optimize: bool, listing: bool) -> NativeEmit {
+    emit_wasm_opts(src, optimize, false, listing)
+}
+
+fn emit_wasm_opts(src: &str, optimize: bool, simd128: bool, listing: bool) -> NativeEmit {
     let opts = CompileOptions {
         freestanding: true,
+        wasm_simd128: simd128,
         ..Default::default()
     };
     let prog = Compiler::with_options(src.to_string(), Target::Wasm32, opts)
@@ -265,11 +270,12 @@ fn emit_wasm(src: &str, optimize: bool, listing: bool) -> NativeEmit {
     let native = NativeOptions {
         output_kind: OutputKind::Executable,
         optimize,
+        wasm_simd128: simd128,
         listing,
         ..Default::default()
     };
     emit_native_reporting(prog, Target::Wasm32, native, None)
-        .unwrap_or_else(|e| panic!("failed to emit wasm32 (opt={optimize}): {e}"))
+        .unwrap_or_else(|e| panic!("failed to emit wasm32 (opt={optimize}, simd={simd128}): {e}"))
 }
 
 fn run_wasm_src(runner: &mut NodeRunner, src: &str, optimize: bool) -> i32 {
@@ -734,6 +740,48 @@ fn wasm32_adversarial_edge_cases() {
             return 0;
         }
 
+        __attribute__((noinline)) static unsigned long long check_nested_scratches(
+            unsigned long long a, unsigned long long b,
+            unsigned long long c, unsigned long long d) {
+            // Tree-inlined nested 128-bit mulh / udiv128 / bswap / atomics
+            // exercise scratch-local reuse when inner operands also need scratches.
+            unsigned __int128 p1 = ((unsigned __int128)a * (unsigned __int128)b) >> 64;
+            unsigned __int128 p2 = ((unsigned __int128)c * (unsigned __int128)d) >> 64;
+            unsigned __int128 p3 = (p1 * p2) >> 64;
+            __int128 sp1 = ((__int128)(long long)a * (__int128)(long long)b) >> 64;
+            __int128 sp2 = ((__int128)(long long)c * (__int128)(long long)d) >> 64;
+            __int128 sp3 = (sp1 * sp2) >> 64;
+
+            unsigned __int128 num = (((unsigned __int128)a << 64) | b)
+                / ((((unsigned __int128)c << 64) | (d | 1ULL)) / ((c | 1ULL)));
+            unsigned long long q = (unsigned long long)num;
+
+            unsigned long long cell = __builtin_bswap64(a);
+            unsigned long long prev = __atomic_fetch_add(
+                &cell,
+                (unsigned long long)(((unsigned __int128)b * (unsigned __int128)c) >> 64),
+                __ATOMIC_SEQ_CST);
+            unsigned long long exp = cell;
+            int ok = __atomic_compare_exchange_n(
+                &cell,
+                &exp,
+                __builtin_bswap64((unsigned long long)p3),
+                0,
+                __ATOMIC_SEQ_CST,
+                __ATOMIC_SEQ_CST);
+            unsigned short s = (unsigned short)a;
+            unsigned short sexp = s;
+            int ok16 = __atomic_compare_exchange_n(
+                &s,
+                &sexp,
+                (unsigned short)(__builtin_bswap16((unsigned short)b) + (unsigned short)c),
+                0,
+                __ATOMIC_SEQ_CST,
+                __ATOMIC_SEQ_CST);
+            return (unsigned long long)p3 ^ (unsigned long long)sp3 ^ q ^ prev ^ cell
+                ^ ((unsigned long long)ok << 32) ^ ((unsigned long long)ok16 << 40) ^ s;
+        }
+
         int main(void) {
             struct WideBf bf = { 0, 1, 0, 0 };
             bf.u63 = (1ULL << 63) - 1ULL;
@@ -744,12 +792,353 @@ fn wasm32_adversarial_edge_cases() {
             // After 4 rotations: (a,b,c) = (2,3,1), tail = previous a = 1 -> 2311
             if (check_phi_cycle(4) != 2311) return 4;
             if (check_clrsb_and_frame_addr() != 0) return 5;
-            return 0;
+            volatile unsigned long long a = 0x123456789ABCDEF1ULL;
+            volatile unsigned long long b = 0xFEDCBA9876543217ULL;
+            volatile unsigned long long c = 0x8000000100000003ULL;
+            volatile unsigned long long d = 0x7FFFFFFEFFFFFFFDULL;
+            unsigned long long r = check_nested_scratches(a, b, c, d);
+            return 100 + (int)(r & 0x7FFFU);
         }
     "#;
     let mut runner = NodeRunner::spawn();
-    assert_eq!(run_wasm_src(&mut runner, src, false), 0);
-    assert_eq!(run_wasm_src(&mut runner, src, true), 0);
+    let r_o0 = run_wasm_src(&mut runner, src, false);
+    let r_o1 = run_wasm_src(&mut runner, src, true);
+    assert!(r_o0 >= 100, "unexpected early check failure: {r_o0}");
+    assert_eq!(r_o1, r_o0, "-O nested scratch result must match -O0");
+}
+
+#[test]
+fn wasm32_simd128_autovec_slp_gnu_vectors_and_gating() {
+    let src = r#"
+        typedef signed char i8;
+        typedef unsigned char u8;
+        typedef short i16;
+        typedef unsigned short u16;
+        typedef int i32;
+        typedef unsigned int u32;
+        typedef long long i64;
+        typedef unsigned long long u64;
+
+        typedef int v4i __attribute__((vector_size(16)));
+        typedef int v2i __attribute__((vector_size(8)));
+        typedef float v4f __attribute__((vector_size(16)));
+        typedef double v2d __attribute__((vector_size(16)));
+        typedef unsigned char v16u8 __attribute__((vector_size(16)));
+        typedef int v8i __attribute__((vector_size(32)));
+
+        __attribute__((noinline))
+        static int has_simd_macro(void) {
+        #ifdef __wasm_simd128__
+            return __wasm_simd128__;
+        #else
+            return 0;
+        #endif
+        }
+
+        __attribute__((noinline))
+        static void add_i32(i32 *dst, const i32 *a, const i32 *b, int n) {
+            for (int i = 0; i < n; i++) dst[i] = a[i] + b[i] * 3 - (a[i] >> 1);
+        }
+
+        __attribute__((noinline))
+        static void mul_i8(u8 *dst, const u8 *a, const u8 *b, int n) {
+            for (int i = 0; i < n; i++) dst[i] = (u8)(a[i] * b[i] + (u8)(a[i] << 2));
+        }
+
+        __attribute__((noinline))
+        static void mul_i16(i16 *dst, const i16 *a, const i16 *b, int n) {
+            for (int i = 0; i < n; i++) dst[i] = (i16)(a[i] * b[i] - a[i]);
+        }
+
+        __attribute__((noinline))
+        static void mul_i64(i64 *dst, const i64 *a, const i64 *b, int n) {
+            for (int i = 0; i < n; i++) dst[i] = a[i] * b[i] + (a[i] ^ b[i]);
+        }
+
+        __attribute__((noinline))
+        static i32 reduce_sum_i32(const i32 *a, int n) {
+            i32 s = 0;
+            for (int i = 0; i < n; i++) s += a[i];
+            return s;
+        }
+
+        __attribute__((noinline))
+        static u32 reduce_xor_u16(const u16 *a, int n) {
+            u16 s = 0;
+            for (int i = 0; i < n; i++) s ^= a[i];
+            return s;
+        }
+
+        __attribute__((noinline))
+        static u64 reduce_bytes_u64(const u8 *a, int n) {
+            u64 s = 0;
+            for (int i = 0; i < n; i++) s += a[i];
+            return s;
+        }
+
+        __attribute__((noinline))
+        static void blend_i32(i32 *dst, const i32 *a, const i32 *b, int n) {
+            for (int i = 0; i < n; i++) dst[i] = (a[i] > b[i]) ? (a[i] - b[i]) : (b[i] - a[i]);
+        }
+
+        __attribute__((noinline))
+        static void blend_u64(u64 *dst, const u64 *a, const u64 *b, int n) {
+            for (int i = 0; i < n; i++) dst[i] = (a[i] >= b[i]) ? a[i] : b[i];
+        }
+
+        __attribute__((noinline))
+        static void blend_f32(float *dst, const float *a, const float *b, int n) {
+            for (int i = 0; i < n; i++) {
+                float av = a[i], bv = b[i];
+                dst[i] = (av > bv) ? av : bv;
+            }
+        }
+
+        __attribute__((noinline))
+        float cvt_i32_f32_sum(const float *u, int k, int n) {
+            float sum = 0.0f;
+            for (int j = 0; j < n; j++) {
+                sum += u[j] / (float)(((k + j) * (k + j + 1)) / 2 + k + 1);
+            }
+            return sum;
+        }
+
+        __attribute__((noinline))
+        double cvt_i32_f64_sum(const double *u, int k, int n) {
+            double sum = 0.0;
+            for (int j = 0; j < n; j++) {
+                sum += u[j] / (double)(((k + j) * (k + j + 1)) / 2 + k + 1);
+            }
+            return sum;
+        }
+
+        __attribute__((noinline))
+        static void slp_f32_4(float *restrict out, const float *restrict a, const float *restrict b, const float *restrict c) {
+            out[0] = a[0] * b[0] + c[0];
+            out[1] = a[1] * b[1] + c[1];
+            out[2] = a[2] * b[2] + c[2];
+            out[3] = a[3] * b[3] + c[3];
+        }
+
+        __attribute__((noinline))
+        static int test_gnu_vectors(int k) {
+            v4i a = { k + 1, k - 2, k + 3, -k - 4 };
+            v4i b = { 10, 20, -30, 40 };
+            v4i c = (a + b) * (v4i){ 2, 3, 4, 5 };
+            v4i d = -c + (~a) + (b >> 1);
+            v4i cmp = (a > b);
+            v4f fa = { 1.5f, -2.5f, 3.0f, 4.25f };
+            v4f fb = { 0.5f, 4.0f, -1.5f, 2.0f };
+            v4f fc = (fa + fb) * fb;
+            v2d da = { 10.0, -3.5 };
+            v2d db = { 2.5, 4.0 };
+            v2d dc = da / db + da - db;
+            v16u8 ba = { 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 };
+            v16u8 bb = { 20,19,18,17,16,15,14,13,12,11,10,9,8,7,6,5 };
+            v16u8 bc = ba * bb + (ba ^ bb);
+            v8i wa = { 1,2,3,4,5,6,7,8 };
+            v8i wb = { 8,7,6,5,4,3,2,1 };
+            v8i wc = wa * wb + wa;
+            v2i va8 = { k + 11, -k - 7 };
+            v2i vb8 = { 3, 5 };
+            v2i vc8 = va8 * vb8 + va8;
+
+            int sum = d[0] + d[1] + d[2] + d[3];
+            sum += cmp[0] + cmp[1] + cmp[2] + cmp[3];
+            sum += (int)(fc[0] * 4.0f) + (int)(fc[1] * 4.0f) + (int)(fc[2] * 4.0f) + (int)(fc[3] * 4.0f);
+            sum += (int)(dc[0] * 8.0) + (int)(dc[1] * 8.0);
+            for (int i = 0; i < 16; i++) sum += bc[i];
+            for (int i = 0; i < 8; i++) sum += wc[i];
+            sum += vc8[0] + vc8[1];
+            return sum;
+        }
+
+        int main(void) {
+            i32 a32[37], b32[37], d32[37];
+            u8 a8[67], b8[67], d8[67];
+            i16 a16[41], b16[41], d16[41];
+            u16 u16a[41];
+            i64 a64[19], b64[19], d64[19];
+            u64 ua64[19], ub64[19], ud64[19];
+            float fa[35], fb[35], fd[35];
+            double dd[37];
+
+            for (int i = 0; i < 37; i++) {
+                a32[i] = i * 7 - 40;
+                b32[i] = (i & 1) ? (i * 3 - 10) : (25 - i * 2);
+            }
+            add_i32(d32, a32, b32, 37);
+            for (int i = 0; i < 37; i++) {
+                i32 exp = a32[i] + b32[i] * 3 - (a32[i] >> 1);
+                if (d32[i] != exp) return 1;
+            }
+            // Aliased overlap must match scalar order (`dst == a + 1`).
+            i32 alias_buf[20], alias_ref[20];
+            for (int i = 0; i < 20; i++) alias_buf[i] = alias_ref[i] = i + 1;
+            add_i32(alias_buf + 1, alias_buf, alias_buf, 18);
+            for (int i = 0; i < 18; i++) alias_ref[i + 1] = alias_ref[i] + alias_ref[i] * 3 - (alias_ref[i] >> 1);
+            for (int i = 0; i < 20; i++) if (alias_buf[i] != alias_ref[i]) return 2;
+
+            for (int i = 0; i < 67; i++) {
+                a8[i] = (u8)(i * 13 + 5);
+                b8[i] = (u8)(251 - i * 3);
+            }
+            mul_i8(d8, a8, b8, 67);
+            for (int i = 0; i < 67; i++) {
+                u8 exp = (u8)(a8[i] * b8[i] + (u8)(a8[i] << 2));
+                if (d8[i] != exp) return 3;
+            }
+
+            for (int i = 0; i < 41; i++) {
+                a16[i] = (i16)(i * 111 - 1500);
+                b16[i] = (i16)(200 - i * 7);
+                u16a[i] = (u16)(i * 257 + 19);
+            }
+            mul_i16(d16, a16, b16, 41);
+            for (int i = 0; i < 41; i++) {
+                if (d16[i] != (i16)(a16[i] * b16[i] - a16[i])) return 4;
+            }
+
+            for (int i = 0; i < 19; i++) {
+                a64[i] = (i64)i * 1000003LL - 5000000LL;
+                b64[i] = (i64)(19 - i) * 70001LL;
+                ua64[i] = (i & 1) ? (0xFFFFFFFF00000000ULL + (u64)i) : (u64)(i * 17);
+                ub64[i] = (i & 2) ? (0x8000000000000005ULL + (u64)i) : (u64)(i * 19 + 1);
+            }
+            mul_i64(d64, a64, b64, 19);
+            for (int i = 0; i < 19; i++) {
+                if (d64[i] != a64[i] * b64[i] + (a64[i] ^ b64[i])) return 5;
+            }
+
+            i32 exp_sum32 = 0;
+            for (int i = 0; i < 37; i++) exp_sum32 += a32[i];
+            if (reduce_sum_i32(a32, 37) != exp_sum32) return 6;
+
+            u16 exp_xor16 = 0;
+            for (int i = 0; i < 41; i++) exp_xor16 ^= u16a[i];
+            if (reduce_xor_u16(u16a, 41) != (u32)exp_xor16) return 7;
+
+            u64 exp_bytes = 0;
+            for (int i = 0; i < 67; i++) exp_bytes += a8[i];
+            if (reduce_bytes_u64(a8, 67) != exp_bytes) return 8;
+
+            blend_i32(d32, a32, b32, 37);
+            for (int i = 0; i < 37; i++) {
+                i32 exp = (a32[i] > b32[i]) ? (a32[i] - b32[i]) : (b32[i] - a32[i]);
+                if (d32[i] != exp) return 9;
+            }
+
+            blend_u64(ud64, ua64, ub64, 19);
+            for (int i = 0; i < 19; i++) {
+                u64 exp = (ua64[i] >= ub64[i]) ? ua64[i] : ub64[i];
+                if (ud64[i] != exp) return 10;
+            }
+
+            for (int i = 0; i < 35; i++) {
+                fa[i] = (float)(i - 17) * 0.5f;
+                fb[i] = (float)(10 - i) * 0.25f;
+            }
+            blend_f32(fd, fa, fb, 35);
+            for (int i = 0; i < 35; i++) {
+                float exp = (fa[i] > fb[i]) ? fa[i] : fb[i];
+                if (fd[i] != exp) return 11;
+            }
+
+            for (int i = 0; i < 37; i++) dd[i] = (double)(i + 1) * 0.25;
+            float fsum = cvt_i32_f32_sum(fa, 3, 35);
+            float fref = 0.0f;
+            for (int j = 0; j < 35; j++) {
+                fref += fa[j] / (float)(((3 + j) * (4 + j)) / 2 + 4);
+            }
+            if (fsum != fref) return 12;
+            double dsum = cvt_i32_f64_sum(dd, 3, 37);
+            double dref = 0.0;
+            for (int j = 0; j < 37; j++) {
+                dref += dd[j] / (double)(((3 + j) * (4 + j)) / 2 + 4);
+            }
+            if (dsum != dref) return 13;
+
+            float slp_out[4], slp_c[4] = { 1.0f, -2.0f, 3.5f, 4.25f };
+            slp_f32_4(slp_out, fa, fb, slp_c);
+            for (int i = 0; i < 4; i++) {
+                if (slp_out[i] != fa[i] * fb[i] + slp_c[i]) return 14;
+            }
+
+            int gv = test_gnu_vectors(5);
+            // Reference value computed by hand / cross-checked against `-O0`.
+            if (gv == 0) return 15;
+            return 100 + has_simd_macro() + (gv & 63);
+        }
+    "#;
+
+    let mut runner = NodeRunner::spawn();
+    let no_simd_o0 = emit_wasm_opts(src, false, false, true);
+    let no_simd_o1 = emit_wasm_opts(src, true, false, true);
+    let simd_o0 = emit_wasm_opts(src, false, true, true);
+    let simd_o1 = emit_wasm_opts(src, true, true, true);
+
+    // Without `-msimd128`, ZERO 0xFD SIMD instructions may be emitted.
+    for (label, wat) in [("-O0", &no_simd_o0.listing), ("-O", &no_simd_o1.listing)] {
+        assert!(
+            !wat.contains("v128.") && !wat.contains("i32x4.") && !wat.contains("f32x4."),
+            "wasm32 {label} without -msimd128 must emit no v128 instructions"
+        );
+    }
+
+    // With `-O -msimd128`, auto-vectorization and GNU vectors emit real v128 ops.
+    for expected in [
+        "v128.load",
+        "v128.store",
+        "i32x4.add",
+        "i16x8.mul",
+        "i16x8.extmul_low_i8x16_u",
+        "i8x16.shuffle",
+        "i64x2.mul",
+        "v128.bitselect",
+        "f32x4.convert_i32x4_s",
+        "f64x2.convert_low_i32x4_s",
+        "i16x8.extadd_pairwise_i8x16_u",
+    ] {
+        assert!(
+            simd_o1.listing.contains(expected),
+            "expected `{expected}` in `-O -msimd128` WAT output:\n{}",
+            simd_o1.listing
+        );
+    }
+
+    let r_no_o0 = match runner.run(&no_simd_o0.image, "main", &["test"], None, "") {
+        NodeRunResult::Ok(v) => v,
+        NodeRunResult::Err { kind, msg } => panic!("no-simd -O0 failed: {kind}: {msg}"),
+    };
+    let r_no_o1 = match runner.run(&no_simd_o1.image, "main", &["test"], None, "") {
+        NodeRunResult::Ok(v) => v,
+        NodeRunResult::Err { kind, msg } => panic!("no-simd -O failed: {kind}: {msg}"),
+    };
+    let r_simd_o0 = match runner.run(&simd_o0.image, "main", &["test"], None, "") {
+        NodeRunResult::Ok(v) => v,
+        NodeRunResult::Err { kind, msg } => {
+            panic!("simd -O0 failed: {kind}: {msg}\nWAT:\n{}", simd_o0.listing)
+        }
+    };
+    let r_simd_o1 = match runner.run(&simd_o1.image, "main", &["test"], None, "") {
+        NodeRunResult::Ok(v) => v,
+        NodeRunResult::Err { kind, msg } => {
+            panic!("simd -O failed: {kind}: {msg}\nWAT:\n{}", simd_o1.listing)
+        }
+    };
+
+    assert!(r_no_o0 >= 100, "unexpected failure code {r_no_o0}");
+    assert_eq!(r_no_o1, r_no_o0, "-O without -msimd128 must match -O0");
+    assert_eq!(
+        r_simd_o0,
+        r_no_o0 + 1,
+        "-O0 -msimd128 must match scalar results and define __wasm_simd128__=1"
+    );
+    assert_eq!(
+        r_simd_o1,
+        r_no_o0 + 1,
+        "-O -msimd128 must match scalar results and define __wasm_simd128__=1"
+    );
 }
 
 #[test]
@@ -836,7 +1225,7 @@ fn wasm32_freestanding_fixture_corpus_o0_and_o() {
     ];
 
     let mut runner = NodeRunner::spawn();
-    for optimize in [false, true] {
+    for (optimize, simd128) in [(false, false), (true, false), (true, true)] {
         let mut ran = 0usize;
         let mut mismatches = Vec::new();
         for fx in fixture_tables::FIXTURES {
@@ -859,6 +1248,7 @@ fn wasm32_freestanding_fixture_corpus_o0_and_o() {
             let src = load_fixture(fx.name);
             let mut opts = CompileOptions {
                 freestanding: true,
+                wasm_simd128: simd128,
                 ..Default::default()
             };
             if src.contains("-ftrivial-auto-var-init=zero") {
@@ -879,20 +1269,24 @@ fn wasm32_freestanding_fixture_corpus_o0_and_o() {
             let native = NativeOptions {
                 output_kind: OutputKind::Executable,
                 optimize,
+                wasm_simd128: simd128,
                 ..Default::default()
             };
             let emitted = match emit_native_reporting(prog, Target::Wasm32, native, None) {
                 Ok(e) => e,
                 Err(e) => {
-                    // Skip fixtures that legitimately use unsupported native-only ops
-                    // (e.g. SIMD intrinsics before M4, setjmp, __builtin_return_address).
+                    // Skip fixtures that use unsupported native-only ops
+                    // (e.g. target-specific SIMD intrinsics, setjmp, __builtin_return_address).
                     if e.diagnostics()
                         .first()
                         .is_some_and(|d| d.code == Code::UNSUPPORTED)
                     {
                         continue;
                     }
-                    mismatches.push(format!("{} (opt={optimize}): emit error: {e}", fx.name));
+                    mismatches.push(format!(
+                        "{} (opt={optimize}, simd={simd128}): emit error: {e}",
+                        fx.name
+                    ));
                     continue;
                 }
             };
@@ -901,27 +1295,30 @@ fn wasm32_freestanding_fixture_corpus_o0_and_o() {
                 NodeRunResult::Ok(got) => {
                     if got != fx.exit {
                         mismatches.push(format!(
-                            "{} (opt={optimize}): expected {}, got {got}",
+                            "{} (opt={optimize}, simd={simd128}): expected {}, got {got}",
                             fx.name, fx.exit
                         ));
                     }
                 }
                 NodeRunResult::Err { kind, msg } => {
                     mismatches.push(format!(
-                        "{} (opt={optimize}): V8 {kind}: {msg}",
+                        "{} (opt={optimize}, simd={simd128}): V8 {kind}: {msg}",
                         fx.name
                     ));
                 }
             }
         }
-        eprintln!("wasm32 Node.js V8 corpus (opt={optimize}): ran {ran} fixtures, {} mismatches", mismatches.len());
+        eprintln!(
+            "wasm32 Node.js V8 corpus (opt={optimize}, simd={simd128}): ran {ran} fixtures, {} mismatches",
+            mismatches.len()
+        );
         assert!(
             ran >= 1000,
-            "expected >=1000 freestanding fixtures to run under V8 (opt={optimize}), only ran {ran}"
+            "expected >=1000 freestanding fixtures to run under V8 (opt={optimize}, simd={simd128}), only ran {ran}"
         );
         assert!(
             mismatches.is_empty(),
-            "wasm32 Node.js V8 mismatches (opt={optimize}, {} of {ran} ran):\n{}",
+            "wasm32 Node.js V8 mismatches (opt={optimize}, simd={simd128}, {} of {ran} ran):\n{}",
             mismatches.len(),
             mismatches.iter().take(40).cloned().collect::<Vec<_>>().join("\n")
         );

@@ -92,7 +92,7 @@ pub use {
     depfile::{escape as dep_escape, prerequisites as dep_prerequisites, render as dep_render},
     error::C5Error,
     headers::{TargetSet, embedded_headers},
-    host::{Host, Overwrite},
+    host::{Host, OpenHow, Overwrite},
     lexer::{PredefinedKind, PredefinedSymbol, predefined_symbols},
     mach_o_name::name as mach_o_symbol_name,
     preprocessor::{IncludeOrigin, IncludeRecord, IncludeStatus},

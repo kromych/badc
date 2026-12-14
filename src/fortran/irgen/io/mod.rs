@@ -2,11 +2,11 @@
 //! including compile-time Fortran `FORMAT` specification parsing.
 
 mod format;
+mod open;
 mod read;
 mod write;
 
 use alloc::string::{String, ToString};
-use alloc::vec::Vec;
 
 use crate::c5::codegen::CallConv;
 use crate::c5::ir::{BinOp, FpMask, LoadKind, StoreKind, ValueId};
@@ -23,6 +23,7 @@ use super::stmt::FuncIrGen;
 use super::{NEWUNIT_BASE, TOTAL_UNIT_SLOTS, USER_UNIT_SLOTS, load_store_for_scalar};
 
 use self::format::{FmtPlan, FmtStep, const_char_upper};
+use self::open::UnitAccess;
 
 impl<'a, 'm> FuncIrGen<'a, 'm> {
     pub(super) fn emit_desc_total_elems(&mut self, desc_ptr: ValueId, rank: usize) -> ValueId {
@@ -472,10 +473,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         }
 
         self.b.switch_to(scratch_bb);
-        let tmpfile_b = self
-            .m
-            .ensure_libc_fn("tmpfile", &[], Ty::LongLong as i64, false);
-        let tfp = self.b.call_ext(tmpfile_b, Vec::new(), FpMask::EMPTY, false);
+        let tfp = self.emit_unit_open(None, UnitAccess::Replace);
         self.b.store_local(fp_s, tfp, StoreKind::I64);
         self.b.jmp(open_done_bb);
 
@@ -483,17 +481,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         if let Some(fe) = file {
             let fname_cstr = self.eval_trimmed_cstr(fe);
             self.b.store_local(fname_s, fname_cstr, StoreKind::I64);
-            let fopen_b = self.m.ensure_libc_fn(
-                "fopen",
-                &[Ty::LongLong as i64, Ty::LongLong as i64],
-                Ty::LongLong as i64,
-                false,
-            );
-            let open_mode = |this: &mut Self, mstr: &str| -> ValueId {
-                let mo = this.m.intern_cstr(mstr);
-                let mp = this.b.imm_data(mo);
-                this.b
-                    .call_ext(fopen_b, alloc::vec![fname_cstr, mp], FpMask::EMPTY, false)
+            let open_mode = |this: &mut Self, access: UnitAccess| -> ValueId {
+                this.emit_unit_open(Some(fname_cstr), access)
             };
             let is_read = self.b.binop_imm(BinOp::Eq, action_code, 1);
             let is_write = self.b.binop_imm(BinOp::Eq, action_code, 2);
@@ -514,7 +503,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
 
             // STATUS='NEW': fail if file exists, otherwise create with "w+b".
             self.b.switch_to(new_bb);
-            let probe_new = open_mode(self, "rb");
+            let probe_new = open_mode(self, UnitAccess::Read);
             let exists_bb = self.b.new_block();
             let create_bb = self.b.new_block();
             self.b.branch_nonzero(probe_new, exists_bb, create_bb);
@@ -523,7 +512,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 .call_ext(fclose_b, alloc::vec![probe_new], FpMask::EMPTY, false);
             self.b.jmp(open_done_bb);
             self.b.switch_to(create_bb);
-            let nf_new = open_mode(self, "w+b");
+            let nf_new = open_mode(self, UnitAccess::Replace);
             self.b.store_local(fp_s, nf_new, StoreKind::I64);
             self.b.jmp(open_done_bb);
 
@@ -537,23 +526,23 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             let old_rw_bb = self.b.new_block();
             self.b.branch_nonzero(is_read, old_r_bb, old_chk_w);
             self.b.switch_to(old_r_bb);
-            let f_or = open_mode(self, "rb");
+            let f_or = open_mode(self, UnitAccess::Read);
             self.b.store_local(fp_s, f_or, StoreKind::I64);
             self.b.jmp(open_done_bb);
             self.b.switch_to(old_chk_w);
             self.b.branch_nonzero(write_trunc, old_w_bb, old_rw_bb);
             self.b.switch_to(old_w_bb);
-            let probe_old = open_mode(self, "rb");
+            let probe_old = open_mode(self, UnitAccess::Read);
             let old_ok_bb = self.b.new_block();
             self.b.branch_nonzero(probe_old, old_ok_bb, open_done_bb);
             self.b.switch_to(old_ok_bb);
             self.b
                 .call_ext(fclose_b, alloc::vec![probe_old], FpMask::EMPTY, false);
-            let f_ow = open_mode(self, "w+b");
+            let f_ow = open_mode(self, UnitAccess::Replace);
             self.b.store_local(fp_s, f_ow, StoreKind::I64);
             self.b.jmp(open_done_bb);
             self.b.switch_to(old_rw_bb);
-            let f_orw = open_mode(self, "r+b");
+            let f_orw = open_mode(self, UnitAccess::Update);
             self.b.store_local(fp_s, f_orw, StoreKind::I64);
             self.b.jmp(open_done_bb);
 
@@ -565,11 +554,11 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             let rep_w_bb = self.b.new_block();
             self.b.branch_nonzero(is_read, rep_r_bb, rep_w_bb);
             self.b.switch_to(rep_r_bb);
-            let f_rr = open_mode(self, "rb");
+            let f_rr = open_mode(self, UnitAccess::Read);
             self.b.store_local(fp_s, f_rr, StoreKind::I64);
             self.b.jmp(open_done_bb);
             self.b.switch_to(rep_w_bb);
-            let f_rw = open_mode(self, "w+b");
+            let f_rw = open_mode(self, UnitAccess::Replace);
             self.b.store_local(fp_s, f_rw, StoreKind::I64);
             self.b.jmp(open_done_bb);
 
@@ -581,22 +570,22 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             let unk_rw_bb = self.b.new_block();
             self.b.branch_nonzero(is_read, unk_r_bb, unk_chk_w);
             self.b.switch_to(unk_r_bb);
-            let f_ur = open_mode(self, "rb");
+            let f_ur = open_mode(self, UnitAccess::Read);
             self.b.store_local(fp_s, f_ur, StoreKind::I64);
             self.b.jmp(open_done_bb);
             self.b.switch_to(unk_chk_w);
             self.b.branch_nonzero(write_trunc, unk_w_bb, unk_rw_bb);
             self.b.switch_to(unk_w_bb);
-            let f_uw = open_mode(self, "w+b");
+            let f_uw = open_mode(self, UnitAccess::Replace);
             self.b.store_local(fp_s, f_uw, StoreKind::I64);
             self.b.jmp(open_done_bb);
             self.b.switch_to(unk_rw_bb);
-            let ex = open_mode(self, "r+b");
+            let ex = open_mode(self, UnitAccess::Update);
             self.b.store_local(fp_s, ex, StoreKind::I64);
             let mk_bb = self.b.new_block();
             self.b.branch_zero(ex, mk_bb, open_done_bb);
             self.b.switch_to(mk_bb);
-            let nf_u = open_mode(self, "w+b");
+            let nf_u = open_mode(self, UnitAccess::Replace);
             self.b.store_local(fp_s, nf_u, StoreKind::I64);
             self.b.jmp(open_done_bb);
         } else {
@@ -936,20 +925,10 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
 
         if let Some(ex) = exist {
             if let Some(cstr) = file_cstr {
-                let r_off = self.m.intern_cstr("rb");
-                let r_p = self.b.imm_data(r_off);
-                let fopen_b = self.m.ensure_libc_fn(
-                    "fopen",
-                    &[Ty::LongLong as i64, Ty::LongLong as i64],
-                    Ty::LongLong as i64,
-                    false,
-                );
                 let fclose_b =
                     self.m
                         .ensure_libc_fn("fclose", &[Ty::LongLong as i64], Ty::Int as i64, false);
-                let fp = self
-                    .b
-                    .call_ext(fopen_b, alloc::vec![cstr, r_p], FpMask::EMPTY, false);
+                let fp = self.emit_unit_open(Some(cstr), UnitAccess::Read);
                 let has = self.b.binop_imm(BinOp::Ne, fp, 0);
                 let cl_bb = self.b.new_block();
                 let done_bb = self.b.new_block();
@@ -1041,20 +1020,10 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             let z = self.b.imm(0);
             let seek_end = self.b.imm(2);
             if let Some(cstr) = file_cstr {
-                let r_off = self.m.intern_cstr("rb");
-                let r_p = self.b.imm_data(r_off);
-                let fopen_b = self.m.ensure_libc_fn(
-                    "fopen",
-                    &[Ty::LongLong as i64, Ty::LongLong as i64],
-                    Ty::LongLong as i64,
-                    false,
-                );
                 let fclose_b =
                     self.m
                         .ensure_libc_fn("fclose", &[Ty::LongLong as i64], Ty::Int as i64, false);
-                let fp = self
-                    .b
-                    .call_ext(fopen_b, alloc::vec![cstr, r_p], FpMask::EMPTY, false);
+                let fp = self.emit_unit_open(Some(cstr), UnitAccess::Read);
                 let ok_bb = self.b.new_block();
                 let done_bb = self.b.new_block();
                 self.b.branch_nonzero(fp, ok_bb, done_bb);

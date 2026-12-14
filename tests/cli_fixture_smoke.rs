@@ -6178,6 +6178,83 @@ int main(int argc, char **argv) {
     }
 }
 
+/// `open` under `--interp` reads the flags as the target's `<fcntl.h>`
+/// numbers them: create, truncate, exclusive, and append. `fdopen` takes the
+/// descriptor, and `mkstemp` and `unlink` make and remove a file; on Windows
+/// a descriptor's handle takes `SetHandleInformation`.
+#[test]
+fn interp_opens_descriptors_with_the_target_flags() {
+    let dir = TempDir::new("badc-interp-open-flags");
+    let src = dir.join("open.c");
+    std::fs::write(
+        &src,
+        r#"#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
+int main(int argc, char **argv) {
+    char buf[8] = {0};
+    if (argc != 2)
+        return 9;
+    int fd = open(argv[1], O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd < 0 || write(fd, "abc", 3) != 3 || close(fd))
+        return 1;
+    errno = 0;
+    if (open(argv[1], O_WRONLY | O_CREAT | O_EXCL, 0666) != -1 || errno != EEXIST)
+        return 2;
+    fd = open(argv[1], O_WRONLY | O_APPEND);
+    if (fd < 0 || write(fd, "d", 1) != 1 || close(fd))
+        return 3;
+    fd = open(argv[1], O_RDONLY);
+#ifdef _WIN32
+    if (!SetHandleInformation((HANDLE)_get_osfhandle(fd), HANDLE_FLAG_INHERIT, 0))
+        return 8;
+#endif
+    FILE *f = fdopen(fd, "r");
+    if (!f || !fgets(buf, sizeof buf, f) || strcmp(buf, "abcd") || fclose(f))
+        return 4;
+#ifndef _WIN32
+    char templ[4096];
+    snprintf(templ, sizeof templ, "%sXXXXXX", argv[1]);
+    fd = mkstemp(templ);
+    if (fd < 0 || !strcmp(templ + strlen(argv[1]), "XXXXXX") || unlink(templ))
+        return 5;
+    close(fd);
+    errno = 0;
+    if (unlink(templ) != -1 || errno != ENOENT)
+        return 6;
+#endif
+    return remove(argv[1]) ? 7 : 0;
+}
+"#,
+    )
+    .expect("write source");
+    for target in [
+        "linux-x64",
+        "linux-aarch64",
+        "windows-x64",
+        "windows-arm64",
+        "macos-aarch64",
+    ] {
+        let file = dir.join(format!("open-{target}"));
+        let out = Command::new(env!("CARGO_BIN_EXE_badc"))
+            .arg(format!("--target={target}"))
+            .arg("--interp")
+            .arg(&src)
+            .arg(&file)
+            .output()
+            .expect("run badc --interp");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{target}: {err}");
+        assert!(!file.exists(), "{target}: {} remains", file.display());
+    }
+}
+
 // `--jit` links object and archive inputs with its sources: the program
 // calls into both, the objects' constructors run first, and the arguments
 // after the inputs reach `main`.

@@ -31,6 +31,54 @@ pub(crate) const STD_HAS_THREADS: bool = !cfg!(all(target_family = "wasm", targe
 use alloc::string::String;
 use alloc::vec::Vec;
 
+/// The access and creation an open asks for: `open`'s flags (POSIX) or
+/// `fopen`'s mode (C99 7.19.5.3), decoded.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OpenHow {
+    pub read: bool,
+    pub write: bool,
+    pub append: bool,
+    pub create: bool,
+    pub truncate: bool,
+    /// Fail when the file exists (`O_EXCL`, `fopen`'s `x`).
+    pub exclusive: bool,
+}
+
+impl OpenHow {
+    /// `fopen`'s `mode`: `r` reads, `w` creates or truncates, `a` appends,
+    /// `+` adds the other direction, and `x` fails when the file exists
+    /// (C11 7.21.5.3p5). `None` for another first letter.
+    pub fn of_fopen_mode(mode: &str) -> Option<Self> {
+        let plus = mode.contains('+');
+        let how = match mode.as_bytes().first()? {
+            b'r' => Self {
+                read: true,
+                write: plus,
+                ..Self::default()
+            },
+            b'w' => Self {
+                read: plus,
+                write: true,
+                create: true,
+                truncate: true,
+                ..Self::default()
+            },
+            b'a' => Self {
+                read: plus,
+                write: true,
+                append: true,
+                create: true,
+                ..Self::default()
+            },
+            _ => return None,
+        };
+        Some(Self {
+            exclusive: mode.contains('x'),
+            ..how
+        })
+    }
+}
+
 /// Whether [`Host::setenv`] should replace an existing value.
 ///
 /// Mirrors POSIX `setenv`'s third argument, but as a typed enum so the
@@ -96,13 +144,11 @@ pub trait Host {
     /// fetching the error consumes it.
     fn dlerror(&mut self) -> Option<String>;
 
-    /// Open `name` as `fopen`'s `mode` asks (C99 7.19.5.3): `r` reads, `w`
-    /// creates or truncates, `a` appends, `+` adds the other direction.
-    /// Returns a fresh fd, or minus the `errno` value of the failure, as
-    /// every target numbers it. The default opens `r` through [`Self::open`]
-    /// and fails a writing mode with `EROFS`.
-    fn open_mode(&mut self, name: &str, mode: &str) -> i64 {
-        if mode.starts_with('r') && !mode.contains('+') {
+    /// Open `name` as `how` asks. Returns a fresh fd, or minus the `errno`
+    /// value of the failure, as every target numbers it. The default opens
+    /// a read through [`Self::open`] and fails a write with `EROFS`.
+    fn open_how(&mut self, name: &str, how: OpenHow) -> i64 {
+        if !how.write && !how.create {
             let fd = self.open(name);
             return if fd >= 0 { fd } else { -ENOENT };
         }
@@ -141,13 +187,13 @@ pub trait Host {
     }
 }
 
-/// The `errno` values [`Host::open_mode`] reports, the same on every target.
+/// The `errno` values [`Host::open_how`] reports, the same on every target.
 const ENOENT: i64 = 2;
 const EROFS: i64 = 30;
 
 #[cfg(feature = "std")]
 mod std_host {
-    use super::{Host, Overwrite};
+    use super::{Host, OpenHow, Overwrite};
     use alloc::string::String;
     use std::collections::HashMap;
     use std::fs::File;
@@ -255,19 +301,12 @@ mod std_host {
             }
         }
 
-        fn open_mode(&mut self, name: &str, mode: &str) -> i64 {
+        fn open_how(&mut self, name: &str, how: OpenHow) -> i64 {
             let mut options = std::fs::OpenOptions::new();
-            let plus = mode.contains('+');
-            match mode.as_bytes().first() {
-                Some(b'r') => options.read(true).write(plus),
-                Some(b'w') => options.write(true).create(true).truncate(true).read(plus),
-                Some(b'a') => options.append(true).create(true).read(plus),
-                _ => return -22,
-            };
-            // C11 7.21.5.3p5: `x` fails when the file exists.
-            if mode.contains('x') {
-                options.create_new(true);
-            }
+            (options.read(how.read).write(how.write).append(how.append))
+                .truncate(how.truncate)
+                .create(how.create)
+                .create_new(how.create && how.exclusive);
             match options.open(name) {
                 Ok(file) => self.install(file),
                 Err(e) => -errno_of(&e),

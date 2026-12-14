@@ -7,13 +7,14 @@ use alloc::format;
 use alloc::vec::Vec;
 
 use crate::c5::error::C5Error;
-use crate::c5::host::Host;
+use crate::c5::host::{Host, OpenHow};
 
 use super::scan::{self, Input};
 use super::{AccessKind, Libc, LoadKind, Memory, Varargs, load_from_memory};
 
 pub(super) const NAMES: &[&str] = &[
     "fopen",
+    "fdopen",
     "tmpfile",
     "fclose",
     "remove",
@@ -41,8 +42,11 @@ pub(super) const NAMES: &[&str] = &[
     "setbuf",
 ];
 
-/// `errno` for a stream that cannot seek, as every target numbers it.
+/// `errno` values, as every target numbers them: a stream that cannot seek,
+/// a bad descriptor, and a bad argument.
 const ESPIPE: i32 = 29;
+const EBADF: i32 = 9;
+const EINVAL: i32 = 22;
 
 pub(super) struct Stream {
     pub(super) fd: i64,
@@ -196,12 +200,23 @@ fn run<H: Host>(name: &str, args: &[i64], mem: &mut Memory, host: &mut H) -> Res
         "fopen" => {
             let path = mem.c_string(super::host_index(arg(name, args, 0)?))?;
             let mode = mem.c_string(super::host_index(arg(name, args, 1)?))?;
-            let fd = host.open_mode(
-                &alloc::string::String::from_utf8_lossy(&path),
-                &alloc::string::String::from_utf8_lossy(&mode),
-            );
+            let Some(how) = OpenHow::of_fopen_mode(&alloc::string::String::from_utf8_lossy(&mode))
+            else {
+                mem.set_errno(EINVAL);
+                return Ok(0);
+            };
+            let fd = host.open_how(&alloc::string::String::from_utf8_lossy(&path), how);
             if fd < 0 {
                 mem.set_errno(-fd as i32);
+                return Ok(0);
+            }
+            Ok(open_stream(mem, fd))
+        }
+        // POSIX `fdopen`: the descriptor keeps the access it was opened with.
+        "fdopen" => {
+            let fd = arg(name, args, 0)?;
+            if fd < 0 {
+                mem.set_errno(EBADF);
                 return Ok(0);
             }
             Ok(open_stream(mem, fd))

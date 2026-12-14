@@ -1014,12 +1014,13 @@ fn windows_backspace_and_inquire_size_import_msvcrt_ftell() {
     }
 }
 
-/// Formatted OPEN on Windows opens the file in binary mode, "w+b", not "w+".
+/// Formatted OPEN on Windows opens the file in binary mode and not inherited
+/// by a child process: "w+bN", not "w+".
 #[test]
 fn windows_formatted_open_uses_binary_mode() {
     let src = "program p\n  integer :: u\n  open(newunit=u, file='t.tmp', status='replace')\n  close(u, status='delete')\nend program p\n";
     let (hir, _) = analyze_source_with_options(src, &CompileOptions::default()).expect("analysis");
     let prog = lower_to_program(&hir, Target::WindowsX64, LowerOptions::default());
-    assert!(prog.data.windows(4).any(|w| w == b"w+b\0"), "no w+b mode");
+    assert!(prog.data.windows(5).any(|w| w == b"w+bN\0"), "no w+bN mode");
     assert!(!prog.data.windows(3).any(|w| w == b"w+\0"), "w+ mode");
 }

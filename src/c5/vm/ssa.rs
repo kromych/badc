@@ -19,6 +19,7 @@ use super::fenv::{BINARY32, BINARY64, Format, FpEnv, Round};
 
 mod asm_a64;
 pub(super) mod engine;
+mod fd;
 mod locale;
 mod math;
 mod printf;
@@ -2747,6 +2748,7 @@ pub(super) fn interp_supplies(name: &str) -> bool {
         || scan::NAMES.contains(&name)
         || locale::NAMES.contains(&name)
         || stream::NAMES.contains(&name)
+        || fd::NAMES.contains(&name)
         || sort::NAMES.contains(&name)
         || system::NAMES.contains(&name)
         || win32::NAMES.contains(&name)
@@ -2785,7 +2787,6 @@ pub(super) fn interp_supplies(name: &str) -> bool {
                 | "fileno"
                 | "_fileno"
                 | "putchar"
-                | "open"
                 | "getenv"
                 | "setenv"
                 | "_putenv_s"
@@ -2928,6 +2929,9 @@ fn dispatch_callext<H: Host>(
         return r;
     }
     if let Some(r) = stream::call(name, args, mem, host) {
+        return r;
+    }
+    if let Some(r) = fd::call(name, args, mem, host) {
         return r;
     }
     if let Some(r) = locale::call(name, args, mem) {
@@ -3237,22 +3241,6 @@ fn dispatch_callext<H: Host>(
             let byte = c as u8;
             let _ = host.write(std_stream_fd(name, 1, mem)?, &[byte]);
             Ok(c)
-        }
-        // `int open(const char *path, int flags)` -- routes through
-        // the host. C99 doesn't model the POSIX flag set; the host
-        // adapter decides what `flags` mean.
-        "open" => {
-            let path_addr = args
-                .first()
-                .copied()
-                .ok_or_else(|| C5Error::Runtime("vm_ssa: open: missing path".to_string()))?;
-            if path_addr < 0 {
-                return Err(C5Error::Runtime(format!(
-                    "vm_ssa: open: bad path addr 0x{path_addr:x}",
-                )));
-            }
-            let path = read_cstring(mem, host_index(path_addr))?;
-            Ok(host.open(&path))
         }
         // `char *getenv(const char *name)` -- on hit, the host's
         // value is copied into the heap so the returned pointer
@@ -6733,7 +6721,6 @@ mod tests {
             "fileno",
             "_fileno",
             "putchar",
-            "open",
             "getenv",
             "setenv",
             "_putenv_s",
@@ -6748,6 +6735,7 @@ mod tests {
             .chain(scan::NAMES)
             .chain(locale::NAMES)
             .chain(stream::NAMES)
+            .chain(fd::NAMES)
             .chain(system::NAMES)
             .chain(win32::NAMES);
         for name in names.into_iter().chain(libraries.copied()) {

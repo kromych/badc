@@ -158,7 +158,7 @@ pub use c5::{
     ElfImageOptions, ExecForm, ExpandRef, FixedReg, FixedRegs, FpContract, FrameVariables,
     GuardSeg, GuardSymbol, Hardening, Host, IncludeOrigin, IncludeRecord, IncludeStatus,
     IndirectBranch, InlineStringOps, JitModule, JitProcess, LaxVectors, MachOImageOptions,
-    NativeOptions, OutputKind, Overwrite, PatchableEntry, PeImageOptions, PredefinedKind,
+    NativeOptions, OpenHow, OutputKind, Overwrite, PatchableEntry, PeImageOptions, PredefinedKind,
     PredefinedSymbol, Preprocessed, Profiling, Program, ResolvedBreakpoint, SYSV_TLS_GUARD_OFFSET,
     Sanitize, SanitizerCheck, SourceLoc, StackFrameInfo, StackGuard, StackProtect, StackProtector,
     StepMode, StopReason, StructDef, SymVisibility, Target, TargetSet, Trace, VariableInfo, Vm,

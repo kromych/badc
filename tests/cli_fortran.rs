@@ -1096,3 +1096,78 @@ end program main_dedup
     );
     assert_eq!(Command::new(&bin).output().unwrap().status.code(), Some(42));
 }
+
+/// Units the program holds open while EXECUTE_COMMAND_LINE runs a command.
+const UNITS_OPEN_ACROSS_A_COMMAND: &str = r#"
+program inherit
+  implicit none
+  character(len=*), parameter :: command = &
+      '@command@'
+  character(len=*), parameter :: baseline = &
+      '@baseline@'
+  character(len=20) :: line
+  integer :: base, st
+  logical :: ex
+  base = 0
+  call execute_command_line(baseline, exitstat=base)
+  open(unit=10, file='@held@', status='replace')
+  open(unit=11, status='scratch')
+  write(10, '(A)') 'named'
+  write(11, '(A)') 'scratch'
+  st = 0
+  call execute_command_line(command, exitstat=st)
+  rewind(11)
+  read(11, '(A)') line
+  close(10, status='delete')
+  close(11)
+  inquire(file='@held@', exist=ex)
+  if (line /= 'scratch') stop 2
+  if (st /= base) then
+    print '(I0,A)', st - base, ' unit files reached the child'
+    stop 3
+  end if
+  if (ex) then
+    print '(A)', 'CLOSE(STATUS=''DELETE'') left the file a child holds'
+    stop 4
+  end if
+end program
+"#;
+
+// A unit's file is closed on exec, as gfortran opens one, so a child process
+// holds neither a named nor a SCRATCH unit. On POSIX the command counts the
+// regular files among its descriptors past 2, against the count before the
+// units open, which the files the program inherited make. On Windows the
+// command leaves a process running for a second, whose inherited handle
+// would keep CLOSE(STATUS='DELETE') from removing the file.
+#[test]
+fn fortran_units_are_not_inherited_by_child_processes() {
+    let dir = TempDir::new("badc-cli-f90-inherit");
+    let (command, baseline) = if cfg!(windows) {
+        ("start /b ping -n 2 127.0.0.1 >nul", "exit 0")
+    } else {
+        let count = "n=0; for f in /dev/fd/*; do case ${f##*/} in 0|1|2) ;; ' // &\n      \
+                     '*) [ -f \"$f\" ] && n=$((n+1));; esac; done; exit $n";
+        (count, count)
+    };
+    let held = dir.join("held.txt");
+    let src = dir.join("inherit.f90");
+    let text = UNITS_OPEN_ACROSS_A_COMMAND
+        .replace("@command@", command)
+        .replace("@baseline@", baseline)
+        .replace("@held@", &held.to_string_lossy());
+    std::fs::write(&src, text).unwrap();
+    for mode in ["-O0", "-O", "--jit"] {
+        let bin = exe_path(&dir, &format!("inherit{mode}"));
+        let mut build = badc(&dir);
+        build.args(["-q", mode]).arg(&src);
+        let out = if mode == "--jit" {
+            build.output().unwrap()
+        } else {
+            let out = build.arg("-o").arg(&bin).output().unwrap();
+            assert!(out.status.success(), "{mode}: {out:?}");
+            Command::new(&bin).output().unwrap()
+        };
+        assert_eq!(out.status.code(), Some(0), "{mode}: {out:?}");
+        assert!(!held.exists(), "{mode}");
+    }
+}

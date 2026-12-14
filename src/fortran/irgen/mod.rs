@@ -108,11 +108,14 @@ pub(crate) struct ProcAbi {
 pub(crate) enum CLib {
     C,
     Math,
+    /// kernel32.dll, on Windows only.
+    Kernel32,
 }
 
 impl CLib {
     fn name_and_path(self, target: Target) -> (&'static str, &'static str) {
         match (self, target) {
+            (CLib::Kernel32, _) => ("kernel32", "kernel32.dll"),
             (_, Target::MacOSAarch64) => ("libc", "/usr/lib/libSystem.B.dylib"),
             (CLib::C, Target::LinuxX64 | Target::LinuxAarch64) => ("libc", "libc.so.6"),
             (CLib::Math, Target::LinuxX64 | Target::LinuxAarch64) => ("libm", "libm.so.6"),
@@ -164,6 +167,8 @@ pub(crate) fn c_lib_for(target: Target, name: &str) -> (CLib, &str) {
                 "snprintf" => (CLib::C, "_snprintf"),
                 "strtoll" => (CLib::C, "_strtoi64"),
                 "fseek" => (CLib::C, "_fseeki64"),
+                "fileno" => (CLib::C, "_fileno"),
+                "SetHandleInformation" => (CLib::Kernel32, name),
                 _ => (CLib::C, name),
             };
         }

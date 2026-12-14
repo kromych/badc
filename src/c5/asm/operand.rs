@@ -1088,5 +1088,17 @@ mod tests {
         let mut walked = alloc::vec::Vec::new();
         f.insts[5].for_each_operand(|v| walked.push(v));
         assert_eq!(walked, [3, 3]);
+
+        // The address is inspected at emission despite having no runtime read.
+        f.insts[4] = Inst::BinopI {
+            op: crate::c5::ir::BinOp::Add,
+            lhs: 1,
+            rhs_imm: 8,
+        };
+        mark_static_operands(&mut f);
+        let before = asm_operand_static(&f, 4);
+        assert!(before.is_some());
+        assert_eq!(crate::c5::codegen::ssa::tape::compact_dead(&mut f, true), 0);
+        assert_eq!(asm_operand_static(&f, 4), before);
     }
 }

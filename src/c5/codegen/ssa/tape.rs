@@ -705,14 +705,20 @@ pub(crate) fn compact_dead(func: &mut FunctionSsa, force: bool) -> usize {
         .filter_map(|(i, &k)| k.then_some(i))
         .collect();
     while let Some(i) = work.pop() {
-        func.insts[i].for_each_operand(|v| {
+        let require = |v: ValueId| {
             if let Some(k) = keep.get_mut(v as usize)
                 && !*k
             {
                 *k = true;
                 work.push(v as usize);
             }
-        });
+        };
+        // Static assembly arguments leave the runtime operand walk but
+        // their address expressions are read again during encoding.
+        match &func.insts[i] {
+            Inst::InlineAsm { args, .. } => args.iter().copied().for_each(require),
+            inst => inst.for_each_operand(require),
+        }
     }
     let mut order = Vec::new();
     let mut remap = Vec::with_capacity(keep.len() + 1);

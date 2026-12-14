@@ -324,15 +324,34 @@ int main(void) {
 
 #[test]
 fn ctfe_rejects_host_ext_calls() {
-    let src = r#"
+    let opts = CompileOptions::default()
+        .with_source_label("main.c")
+        .with_std(crate::CStd::from_dialect("c23").unwrap());
+    let direct = r#"
         extern int ext_inc(int x);
         constexpr int f(int x) { return ext_inc(x); }
         constexpr int g = f(1);
         int main(void) { return g; }
     "#;
-    let opts = CompileOptions::default()
-        .with_source_label("main.c")
-        .with_std(crate::CStd::from_dialect("c23").unwrap());
-    let res = Compiler::with_options(src.to_string(), Target::LinuxX64, opts).compile();
-    assert!(res.is_err(), "CTFE must reject external host calls");
+    assert!(
+        Compiler::with_options(direct.to_string(), Target::LinuxX64, opts.clone())
+            .compile()
+            .is_err(),
+        "CTFE must reject direct external host calls"
+    );
+    let indirect = r#"
+        extern int ext_inc(int x);
+        constexpr int f(int x) {
+            int (*fp)(int) = ext_inc;
+            return fp(x);
+        }
+        constexpr int g = f(1);
+        int main(void) { return g; }
+    "#;
+    assert!(
+        Compiler::with_options(indirect.to_string(), Target::LinuxX64, opts)
+            .compile()
+            .is_err(),
+        "CTFE must reject indirect external host calls"
+    );
 }

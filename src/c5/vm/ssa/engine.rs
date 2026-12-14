@@ -759,6 +759,11 @@ fn call<'a, H: Host, M: Monitor>(
             // (`Inst::ImmExtCode`, `fp = strcmp; fp(...)`) carries the
             // binding index under `IMPORT_ADDR_TAG`.
             if raw & IMPORT_ADDR_TAG != 0 {
+                if prog.ctfe {
+                    return Err(C5Error::Runtime(
+                        "CTFE: cannot call external function".to_string(),
+                    ));
+                }
                 let name = prog.binding_name(raw & !IMPORT_ADDR_TAG)?;
                 return library(cx, active, v, name, call);
             }

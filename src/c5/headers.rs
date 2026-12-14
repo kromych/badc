@@ -457,6 +457,7 @@ pub(super) static EMBEDDED_HEADERS: &[(&str, TargetSet, &str)] = &[
     header!("sysexits.h", POSIX),
     header!("sys/sys_domain.h", MACOS),
     header!("sys/sysctl.h", MACOS),
+    header!("sys/event.h", MACOS),
     header!("mach-o/dyld.h", MACOS),
     header!("mach-o/loader.h", MACOS),
     header!("mach-o/fat.h", MACOS),

@@ -1335,6 +1335,44 @@ fn a_clang_object_reading_errno_links_against_libsystem() {
     assert_eq!(status.code(), Some(0));
 }
 
+// kqueue and kevent link against libSystem: a pipe's written bytes arrive
+// as one EVFILT_READ event carrying the change's ident and udata.
+#[cfg(target_os = "macos")]
+#[test]
+fn kevent_reports_a_pipes_readable_bytes() {
+    let dir = tempdir("kevent");
+    let src = write_source(
+        &dir,
+        "kq.c",
+        r#"#include <sys/event.h>
+#include <unistd.h>
+int main(void) {
+    int fds[2];
+    struct kevent change, event;
+    int kq = kqueue();
+    if (kq < 0 || pipe(fds) != 0)
+        return 1;
+    EV_SET(&change, fds[0], EVFILT_READ, EV_ADD, 0, 0, (void *)&change);
+    if (kevent(kq, &change, 1, NULL, 0, NULL) != 0 || write(fds[1], "xyz", 3) != 3)
+        return 2;
+    if (kevent(kq, NULL, 0, &event, 1, NULL) != 1)
+        return 3;
+    return event.ident == (uintptr_t)fds[0] && event.filter == EVFILT_READ
+        && event.data == 3 && event.udata == (void *)&change ? 0 : 4;
+}
+"#,
+    );
+    for opt in ["-O0", "-O"] {
+        let exe = dir.join(format!("kq{opt}"));
+        run(
+            Command::new(badc()).arg(opt).arg("-o").arg(&exe).arg(&src),
+            "badc",
+        );
+        let status = Command::new(&exe).status().expect("run the image");
+        assert_eq!(status.code(), Some(0), "{opt}");
+    }
+}
+
 // glibc's errno is a call to `__errno_location`, which a program may call too.
 #[test]
 fn a_call_to_glibcs_errno_location_links_for_linux() {

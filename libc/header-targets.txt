@@ -160,6 +160,7 @@ sys/proc.h	y	-	-	-	-
 sysexits.h	y	y	y	-	-
 sys/sys_domain.h	y	-	-	-	-
 sys/sysctl.h	y	-	-	-	-
+sys/event.h	y	-	-	-	-
 mach-o/dyld.h	y	-	-	-	-
 mach-o/loader.h	y	-	-	-	-
 mach-o/fat.h	y	-	-	-	-

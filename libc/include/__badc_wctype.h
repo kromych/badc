@@ -1,10 +1,9 @@
 // __badc_wctype.h -- the functions of the UCRT's corecrt_wctype.h, which its
 // <ctype.h>, <wctype.h> and <wchar.h> include, with its prototypes;
 // mingw-w64 declares them in those headers too. Each binds to msvcrt.dll,
-// which exports it on both targets, but iswblank, which comes from
-// ucrtbase.dll with msvcrt's class bits. ucrtbase.dll alone exports
-// _iswblank_l, __iswcsym, __iswcsymf, _iswcsym_l and _iswcsymf_l, which are
-// not declared.
+// which exports it on both targets, but iswblank, which libc/lib/wctype_ext.c
+// defines. ucrtbase.dll alone exports _iswblank_l, __iswcsym, __iswcsymf,
+// _iswcsym_l and _iswcsymf_l, which are not declared.
 
 #pragma once
 
@@ -22,8 +21,6 @@ int iswalnum(wint_t _C);
 int iswalpha(wint_t _C);
 #pragma binding(msvcrt::iswascii, "iswascii")
 int iswascii(wint_t _C);
-#pragma dylib(ucrtbase, "ucrtbase.dll")
-#pragma binding(ucrtbase::iswblank, "iswblank")
 int iswblank(wint_t _C);
 #pragma binding(msvcrt::iswcntrl, "iswcntrl")
 int iswcntrl(wint_t _C);

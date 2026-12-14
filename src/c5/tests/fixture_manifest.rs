@@ -1378,6 +1378,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("windows_getws_reads_the_c_library_stdin.c", 0),
     row("windows_recalloc_zeroes_the_bytes_a_block_grows_by.c", 0),
     row("windows_ucrt_64_bit_time_conversions_and_timezone.c", 0),
+    row("windows_wctype_family_follows_the_c_library_locale.c", 0),
     // On Native:
     // sprintf with two fixed args + four variadic. macOS arm64
     // variadic ABI puts variadic args on the stack while fixed

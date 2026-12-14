@@ -232,6 +232,10 @@ impl WasmEncoder {
         Self { buf: Vec::new() }
     }
 
+    pub(crate) fn len(&self) -> usize {
+        self.buf.len()
+    }
+
     pub(crate) fn into_bytes(self) -> Vec<u8> {
         self.buf
     }
@@ -492,6 +496,16 @@ impl WasmEncoder {
     pub(crate) fn i64_store32(&mut self, m: MemArg) {
         self.buf.push(0x3E);
         self.write_memarg(m);
+    }
+
+    pub(crate) fn memory_size(&mut self) {
+        self.buf.push(0x3F);
+        self.buf.push(0x00);
+    }
+
+    pub(crate) fn memory_grow(&mut self) {
+        self.buf.push(0x40);
+        self.buf.push(0x00);
     }
 
     pub(crate) fn memory_copy(&mut self) {

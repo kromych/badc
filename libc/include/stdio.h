@@ -49,7 +49,7 @@
 #define BUFSIZ       1024
 #define L_tmpnam     1024
 #define L_ctermid    1024
-#elif defined(__linux__)
+#elif defined(__linux__) || defined(__wasi__)
 #define FILENAME_MAX 4096
 #define FOPEN_MAX    16
 #define TMP_MAX      238328
@@ -79,8 +79,8 @@
 #if defined(__APPLE__)
 struct __c5_FILE { union { char __opaque[152]; long __align; }; };
 typedef long long fpos_t;
-#elif defined(__linux__)
-struct __c5_FILE { union { char __opaque[216]; long __align; }; };
+#elif defined(__linux__) || defined(__wasi__)
+struct __c5_FILE { union { char __opaque[216]; long long __align; }; };
 struct __c5_fpos_t { union { char __opaque[16]; long long __align; } __u; };
 typedef struct __c5_fpos_t fpos_t;
 #else
@@ -776,7 +776,7 @@ extern FILE *__stderrp;
 #define stdin  __stdinp
 #define stdout __stdoutp
 #define stderr __stderrp
-#elif defined(__linux__)
+#elif defined(__linux__) || defined(__wasi__)
 extern FILE *stdin;
 extern FILE *stdout;
 extern FILE *stderr;

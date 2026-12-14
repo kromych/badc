@@ -15,6 +15,14 @@ struct timeval {
     int tv_usec;
 };
 #endif
+#elif defined(__wasi__)
+#ifndef __timeval_defined
+#define __timeval_defined 1
+struct timeval {
+    long long tv_sec;
+    long tv_usec;
+};
+#endif
 #elif !defined(_WIN32)
 #ifndef __timeval_defined
 #define __timeval_defined 1

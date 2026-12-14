@@ -258,6 +258,13 @@ pub enum Intrinsic {
     /// resume PC into `from_ctx`, restore them from `to_ctx`, and transfer
     /// control. Returns when another coroutine switches back to `from_ctx`.
     CoroSwitch = 105,
+    /// `__builtin_wasm_memory_size(mem)` -- WebAssembly `memory.size`
+    /// returning the current linear memory size in 64 KiB pages.
+    WasmMemorySize = 106,
+    /// `__builtin_wasm_memory_grow(mem, delta)` -- WebAssembly `memory.grow`
+    /// growing linear memory by `delta` 64 KiB pages, returning the previous
+    /// page count or `(size_t)-1` on failure.
+    WasmMemoryGrow = 107,
 }
 
 /// The low half of [`Intrinsic::FunctionPrefix`] for a function that
@@ -420,6 +427,8 @@ impl Intrinsic {
             103 => Some(Intrinsic::FunctionPrefix),
             104 => Some(Intrinsic::CoroInit),
             105 => Some(Intrinsic::CoroSwitch),
+            106 => Some(Intrinsic::WasmMemorySize),
+            107 => Some(Intrinsic::WasmMemoryGrow),
             _ => None,
         }
     }

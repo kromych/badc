@@ -4645,8 +4645,18 @@ fn has_builtin_reports_every_accepted_builtin() {
     );
     let mut names: Vec<String> = builtins::BUILTINS
         .iter()
-        .filter(|b| !matches!(b.supply, builtins::Supply::Library(_)))
+        .filter(|b| {
+            !matches!(
+                b.supply,
+                builtins::Supply::Library(_) | builtins::Supply::RegistryWasm(_)
+            )
+        })
         .map(|b| b.name.to_string())
+        .collect();
+    let wasm_builtins: Vec<&str> = builtins::BUILTINS
+        .iter()
+        .filter(|b| matches!(b.supply, builtins::Supply::RegistryWasm(_)))
+        .map(|b| b.name)
         .collect();
     names.extend(
         builtins::LIBRARY_BUILTINS
@@ -4655,7 +4665,12 @@ fn has_builtin_reports_every_accepted_builtin() {
     );
     let simd: Vec<&str> = crate::c5::x86_simd::OPS.iter().map(|o| o.name).collect();
     let mut src = String::new();
-    for n in names.iter().map(String::as_str).chain(simd.iter().copied()) {
+    for n in names
+        .iter()
+        .map(String::as_str)
+        .chain(simd.iter().copied())
+        .chain(wasm_builtins.iter().copied())
+    {
         src.push_str(&format!(
             "#if __has_builtin({n})\nY {n}\n#else\nN {n}\n#endif\n"
         ));
@@ -4680,6 +4695,24 @@ fn has_builtin_reports_every_accepted_builtin() {
         for n in &simd {
             assert!(
                 out.contains(&format!("{want} {n}\n")),
+                "{target:?}: __has_builtin({n})"
+            );
+        }
+        let want_wasm = if target.is_wasm() { 'Y' } else { 'N' };
+        for n in &wasm_builtins {
+            assert!(
+                out.contains(&format!("{want_wasm} {n}\n")),
+                "{target:?}: __has_builtin({n})"
+            );
+        }
+    }
+    for target in [Target::Wasm32, Target::Wasm32Wasi] {
+        let out = Preprocessor::new(target.id_str(), target, "0.1.0")
+            .process(&src)
+            .expect("preprocess");
+        for n in &wasm_builtins {
+            assert!(
+                out.contains(&format!("Y {n}\n")),
                 "{target:?}: __has_builtin({n})"
             );
         }

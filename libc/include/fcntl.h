@@ -79,6 +79,21 @@
 #define F_SEAL_WRITE        0x0008
 #define F_SEAL_FUTURE_WRITE 0x0010
 #endif
+#ifdef __wasi__
+#define O_CREAT      0100
+#define O_EXCL       0200
+#define O_NOCTTY     0400
+#define O_TRUNC      01000
+#define O_APPEND     02000
+#define O_NONBLOCK   04000
+#define O_DIRECTORY  0200000
+#define O_NOFOLLOW   0400000
+#define O_CLOEXEC    02000000
+#define O_ACCMODE    0003
+#define O_DSYNC      010000
+#define O_SYNC       04010000
+#define O_RSYNC      O_SYNC
+#endif
 #ifdef _WIN32
 #define O_CREAT      0x0100
 #define O_EXCL       0x0400

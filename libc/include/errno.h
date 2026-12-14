@@ -128,7 +128,7 @@
 #define EQFULL          106
 #define ENOTCAPABLE     107
 #define ELAST           107
-#elif defined(__linux__)
+#elif defined(__linux__) || defined(__wasi__)
 #define EAGAIN          11
 #define EDEADLK         35
 #define ENAMETOOLONG    36

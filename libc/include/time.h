@@ -59,7 +59,7 @@
 // likewise spell out per target. `time_t` itself is declared
 // alongside the binding pragmas below, since `clock_t` shares
 // the same width.
-#ifdef __BADC_WINDOWS__
+#if defined(__BADC_WINDOWS__) || defined(__wasi__)
 struct timespec {
     long long tv_sec;
     long tv_nsec;
@@ -108,13 +108,15 @@ struct tm {
 // `time_t` is a 64-bit signed count on every target (the UCRT's
 // `__time64_t`). `clock_t` is the C library's: `long`, 32 bits on
 // Windows, and `unsigned long` on Darwin.
-#ifdef __BADC_WINDOWS__
+#if defined(__BADC_WINDOWS__) || defined(__wasi__)
 typedef long long time_t;
 #else
 typedef long time_t;
 #endif
 #ifdef __APPLE__
 typedef unsigned long clock_t;
+#elif defined(__wasi__)
+typedef long long clock_t;
 #else
 typedef long clock_t;
 #endif

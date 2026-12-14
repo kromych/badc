@@ -19,6 +19,8 @@ pub(super) enum Supply {
     /// Registry entry whose discriminant follows the target's `long`
     /// width: the `l`-suffixed bit builtins operate on `unsigned long`.
     RegistryByLong { lp64: Intrinsic, llp64: Intrinsic },
+    /// Registry entry seeded only on WebAssembly targets.
+    RegistryWasm(Intrinsic),
     /// Supplied without the registry -- recognized by the parser at the
     /// call site, or predefined as a macro. Also usable with no header.
     Direct,
@@ -43,6 +45,13 @@ const fn by_long(name: &'static str, lp64: Intrinsic, llp64: Intrinsic) -> Built
     Builtin {
         name,
         supply: Supply::RegistryByLong { lp64, llp64 },
+    }
+}
+
+const fn registry_wasm(name: &'static str, kind: Intrinsic) -> Builtin {
+    Builtin {
+        name,
+        supply: Supply::RegistryWasm(kind),
     }
 }
 
@@ -91,6 +100,8 @@ pub(super) const BUILTINS: &[Builtin] = &[
     registry("__builtin_va_arg", Intrinsic::VaArg),
     registry("__builtin_va_end", Intrinsic::VaEnd),
     registry("__builtin_va_copy", Intrinsic::VaCopy),
+    registry_wasm("__builtin_wasm_memory_size", Intrinsic::WasmMemorySize),
+    registry_wasm("__builtin_wasm_memory_grow", Intrinsic::WasmMemoryGrow),
     // `unsigned long` is 8 bytes on LP64 (matching the `ll` forms) and 4
     // on LLP64 (matching the plain forms).
     by_long("__builtin_clzl", Intrinsic::Clzll, Intrinsic::Clz),
@@ -445,6 +456,7 @@ fn registry_id(supply: Supply, target: Target) -> Option<i64> {
         } else {
             llp64 as i64
         }),
+        Supply::RegistryWasm(kind) => target.is_wasm().then_some(kind as i64),
         Supply::Direct => None,
     }
 }
@@ -453,7 +465,7 @@ fn registry_id(supply: Supply, target: Target) -> Option<i64> {
 /// builtin usable with no header that lowers through the registry.
 pub(super) fn preseeded(target: Target) -> impl Iterator<Item = (&'static str, i64)> {
     BUILTINS.iter().filter_map(move |b| match b.supply {
-        Supply::Registry(_) | Supply::RegistryByLong { .. } => {
+        Supply::Registry(_) | Supply::RegistryByLong { .. } | Supply::RegistryWasm(_) => {
             registry_id(b.supply, target).map(|id| (b.name, id))
         }
         Supply::Direct | Supply::Library(_) => None,
@@ -513,7 +525,11 @@ pub(super) fn has_builtin(name: &str, target: Target) -> bool {
         return true;
     }
     match lookup(name) {
-        Some(b) => !matches!(b.supply, Supply::Library(_)),
+        Some(b) => match b.supply {
+            Supply::Library(_) => false,
+            Supply::RegistryWasm(_) => target.is_wasm(),
+            _ => true,
+        },
         None => {
             library_alias(name).is_some()
                 || crate::c5::simd::lookup(name)

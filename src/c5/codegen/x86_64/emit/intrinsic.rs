@@ -893,6 +893,9 @@ pub(super) fn emit_intrinsic(
             fail("intrinsic: bit builtin reached codegen")
         }
         I::PlatformRegister => fail("the platform register is aarch64-only"),
+        I::WasmMemorySize | I::WasmMemoryGrow => {
+            fail("WebAssembly memory intrinsics are wasm32-only")
+        }
     }
 }
 
@@ -973,7 +976,9 @@ pub(super) fn intrinsic_keeps_frame(intrinsic: crate::c5::op::Intrinsic, abi: su
         | I::Ffsll
         | I::Bswap16
         | I::Bswap32
-        | I::Bswap64 => true,
+        | I::Bswap64
+        | I::WasmMemorySize
+        | I::WasmMemoryGrow => true,
     }
 }
 

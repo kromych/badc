@@ -67,7 +67,7 @@
 // struct now uses `short st_mode; short st_nlink;` directly --
 // reading those fields lands on the right libc bytes without any
 // dword splitting / mask ceremony.
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__) || defined(__linux__) || defined(__wasi__)
 #include <sys/types.h>
 #endif
 #ifdef __APPLE__
@@ -196,6 +196,31 @@ struct _stat64 { _STAT_STRUCT_FIELDS(long long) };
 struct stat { _STAT_STRUCT_FIELDS(long) };
 struct stat64 { _STAT_STRUCT_FIELDS(long long) };
 #undef _STAT_STRUCT_FIELDS
+#elif defined(__wasi__)
+struct stat {
+    dev_t st_dev;
+    ino_t st_ino;
+    nlink_t st_nlink;
+    mode_t st_mode;
+    uid_t st_uid;
+    gid_t st_gid;
+    dev_t st_rdev;
+    off_t st_size;
+    blksize_t st_blksize;
+    blkcnt_t st_blocks;
+    union {
+        struct timespec st_atim;
+        struct { time_t st_atime; long st_atimensec; };
+    };
+    union {
+        struct timespec st_mtim;
+        struct { time_t st_mtime; long st_mtimensec; };
+    };
+    union {
+        struct timespec st_ctim;
+        struct { time_t st_ctime; long st_ctimensec; };
+    };
+};
 #else
 // Generic / fallback: matches Linux x86_64. 8-byte fields
 // throughout for safety.
@@ -478,7 +503,7 @@ int mknodat(int fd, const char *path, mode_t mode, dev_t dev);
 #endif
 
 // The file-mode and directory-relative functions of <sys/stat.h> (POSIX).
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__) || defined(__linux__) || defined(__wasi__)
 #ifdef __APPLE__
 #pragma dylib(libc, "/usr/lib/libSystem.B.dylib")
 #pragma binding(libc::chmod,     "_chmod")

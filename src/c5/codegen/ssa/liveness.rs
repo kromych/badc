@@ -952,7 +952,7 @@ impl Liveness {
             out: alloc::vec![false; n],
             live: alloc::vec![false; n],
             members: Vec::new(),
-            candidates: Default::default(),
+            candidates: OrderedIds::new(n),
             reserve: Default::default(),
             count: 0,
             eligible,
@@ -1390,7 +1390,7 @@ struct Crowding<'a> {
     out: Vec<bool>,
     live: Vec<bool>,
     members: Vec<ValueId>,
-    candidates: alloc::collections::BTreeSet<ValueId>,
+    candidates: OrderedIds,
     /// The live values taken only past the wide bound, by key.
     reserve: alloc::collections::BTreeSet<(ValueId, ValueId)>,
     count: usize,
@@ -1402,9 +1402,9 @@ impl Crowding<'_> {
     fn clear(&mut self) {
         for &v in &self.members {
             self.live[v as usize] = false;
+            self.candidates.remove(v);
         }
         self.members.clear();
-        self.candidates.clear();
         self.reserve.clear();
         self.count = 0;
     }
@@ -1427,7 +1427,7 @@ impl Crowding<'_> {
         if self.live[v as usize] {
             self.live[v as usize] = false;
             self.count -= 1;
-            if !self.candidates.remove(&v)
+            if !self.candidates.remove(v)
                 && let Some(key) = (self.last)(v)
             {
                 self.reserve.remove(&(key, v));
@@ -1450,6 +1450,69 @@ impl Crowding<'_> {
             self.live[v as usize] = false;
             self.count -= 1;
         }
+    }
+}
+
+/// Value ids in a bit per id, with a bit per nonzero word above them up to
+/// one word, so a member's insertion and removal and the least member each
+/// cost a word per level.
+struct OrderedIds {
+    levels: Vec<Vec<u64>>,
+}
+
+impl OrderedIds {
+    fn new(n: usize) -> Self {
+        let mut levels = Vec::new();
+        let mut words = n.div_ceil(64).max(1);
+        loop {
+            levels.push(alloc::vec![0u64; words]);
+            if words == 1 {
+                return OrderedIds { levels };
+            }
+            words = words.div_ceil(64);
+        }
+    }
+
+    fn insert(&mut self, v: ValueId) {
+        let mut i = v as usize;
+        for level in &mut self.levels {
+            let was = level[i / 64];
+            level[i / 64] = was | 1 << (i % 64);
+            if was != 0 {
+                return;
+            }
+            i /= 64;
+        }
+    }
+
+    /// Drop `v`; whether it was a member.
+    fn remove(&mut self, v: ValueId) -> bool {
+        let mut i = v as usize;
+        for (k, level) in self.levels.iter_mut().enumerate() {
+            let bit = 1u64 << (i % 64);
+            if k == 0 && level[i / 64] & bit == 0 {
+                return false;
+            }
+            level[i / 64] &= !bit;
+            if level[i / 64] != 0 {
+                break;
+            }
+            i /= 64;
+        }
+        true
+    }
+
+    fn pop_first(&mut self) -> Option<ValueId> {
+        let mut i = 0usize;
+        for level in self.levels.iter().rev() {
+            let w = level[i];
+            if w == 0 {
+                return None;
+            }
+            i = i * 64 + w.trailing_zeros() as usize;
+        }
+        self.remove(i as ValueId);
+        Some(i as ValueId)
     }
 }
 
@@ -1764,6 +1827,35 @@ mod tests {
                 .collect()
         };
         (rows(&live_in), rows(&live_out))
+    }
+
+    /// The ordered id set the crowding sweep keeps its candidates in yields
+    /// the least member first, as an ordered set does, across all its
+    /// levels.
+    #[test]
+    fn ordered_ids_yield_the_least_member_first() {
+        let n = 300_000;
+        let mut ids = OrderedIds::new(n);
+        let mut model = alloc::collections::BTreeSet::new();
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        for step in 0..20_000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let v = (seed % n as u64) as ValueId;
+            match step % 4 {
+                0 | 1 => {
+                    ids.insert(v);
+                    model.insert(v);
+                }
+                2 => assert_eq!(ids.remove(v), model.remove(&v)),
+                _ => assert_eq!(ids.pop_first(), model.pop_first()),
+            }
+        }
+        while let Some(v) = model.pop_first() {
+            assert_eq!(ids.pop_first(), Some(v));
+        }
+        assert_eq!(ids.pop_first(), None);
     }
 
     /// The per-element walk must reproduce the fixed point exactly on

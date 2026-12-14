@@ -156,13 +156,14 @@ def program(chunk: list[tuple[str, str, str]]) -> str:
 
 
 def correctly_rounded(kind: str, fmt: str, text: str) -> str | None:
-    """The bits of a real field with a point, under BN and DP, rounded from its exact
-    value; None for any other field."""
-    m = re.match(r"\(((?:R[UDZNC],)?)((?:-?\d+P,)?)[A-Z]+\d+\.\d+\)$", fmt)
-    x = re.match(r"([+-]?\d*\.\d*)(?:[EeDdQq]?([+-]?\d+))?$", text.replace(" ", ""))
+    """The bits of a real field under BN and DP, rounded from its exact value; None for
+    any other field."""
+    m = re.match(r"\(((?:R[UDZNC],)?)((?:-?\d+P,)?)[A-Z]+\d+\.(\d+)\)$", fmt)
+    x = re.match(r"([+-]?\d*\.?\d*)(?:[EeDdQq]?([+-]?\d+))?$", text.replace(" ", ""))
     if kind[0] != "r" or not m or not x or not x.group(1).strip("+-."):
         return None
     v = fractions.Fraction(x.group(1))
+    v /= 1 if "." in x.group(1) else fractions.Fraction(10) ** int(m.group(3))
     v *= fractions.Fraction(10) ** (int(x.group(2)) if x.group(2) else -int(m.group(2)[:-2] or 0))
     mode = m.group(1)[:2] or "RN"
     p, emax, fmt, ifmt = (24, 127, "<f", "<I") if kind == "r4" else (53, 1023, "<d", "<Q")
@@ -259,6 +260,10 @@ def self_test() -> int:
     assert correctly_rounded("r8", "(F30.0)", "1.00000000000000011102230246251565404236316680908203125") == "3FF0000000000000"
     assert correctly_rounded("r8", "(-2P,F6.1)", "1.5") == "4062C00000000000"
     assert correctly_rounded("r8", "(BZ,F4.1)", "1.5") is None
+    assert correctly_rounded("r8", "(2P,F5.2)", "12345") == "3FF3C083126E978D"
+    assert correctly_rounded("r8", "(F5.2)", "123E1") == "402899999999999A"
+    tie = "340000005355641226733567625772989939712"
+    assert correctly_rounded("r4", "(RC,D42.0)", tie) == "7F7FC99F"
     tie = ("r8", "(RC,F60.0)", "1.00000000000000011102230246251565404236316680908203125")
     assert expected(tie, "0 3FF0000000000000", "0 3FF0000000000001") == "rc-tie"
     assert expected(tie, "0 3FF0000000000000", "0 3FF0000000000002") is None

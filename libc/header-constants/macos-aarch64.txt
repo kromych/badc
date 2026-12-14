@@ -2,12 +2,7 @@
 # `<header> y|p` (p: the unit includes the base headers first), then
 # `<name> <value>` or `<macro>(<arguments>) <value>`, the value as a long long.
 
-mm_malloc.h y
-EXIT_FAILURE 1
-EXIT_SUCCESS 0
-RAND_MAX 2147483647
-
-stdint.h y
+arm_acle.h y
 INT16_C(-1) -1
 INT16_C(0) 0
 INT16_C(0x12345678) 305419896
@@ -110,6 +105,32 @@ WCHAR_MIN -2147483648
 WINT_MAX 2147483647
 WINT_MIN -2147483648
 
+arm_sve.h y
+SV_ALL 31
+SV_MUL3 30
+SV_MUL4 29
+SV_POW2 0
+SV_VL1 1
+SV_VL128 12
+SV_VL16 9
+SV_VL2 2
+SV_VL256 13
+SV_VL3 3
+SV_VL32 10
+SV_VL4 4
+SV_VL5 5
+SV_VL6 6
+SV_VL64 11
+SV_VL7 7
+SV_VL8 8
+false 0
+true 1
+
+mm_malloc.h y
+EXIT_FAILURE 1
+EXIT_SUCCESS 0
+RAND_MAX 2147483647
+
 limits.h y
 CHAR_BIT 8
 CHAR_MAX 127
@@ -160,10 +181,6 @@ SEEK_END 2
 SEEK_SET 0
 TMP_MAX 308915776
 
-stdbool.h y
-false 0
-true 1
-
 stdatomic.h y
 ATOMIC_BOOL_LOCK_FREE 2
 ATOMIC_CHAR16_T_LOCK_FREE 2
@@ -198,6 +215,8 @@ FP_NAN 1
 FP_NORMAL 4
 FP_SUBNORMAL 5
 FP_ZERO 3
+MATH_ERREXCEPT 2
+MATH_ERRNO 1
 
 float.h y
 DBL_DECIMAL_DIG 17

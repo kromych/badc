@@ -229,6 +229,9 @@ FP_NAN 0
 FP_NORMAL 4
 FP_SUBNORMAL 3
 FP_ZERO 2
+MATH_ERREXCEPT 2
+MATH_ERRNO 1
+math_errhandling 3
 
 float.h y
 DBL_DECIMAL_DIG 17
@@ -1814,6 +1817,7 @@ SYS_link 86
 SYS_linkat 265
 SYS_listen 50
 SYS_listmount 458
+SYS_listns 470
 SYS_listxattr 194
 SYS_listxattrat 465
 SYS_llistxattr 195
@@ -1924,6 +1928,7 @@ SYS_request_key 249
 SYS_restart_syscall 219
 SYS_rmdir 84
 SYS_rseq 334
+SYS_rseq_slice_yield 471
 SYS_rt_sigaction 13
 SYS_rt_sigpending 127
 SYS_rt_sigprocmask 14
@@ -2027,6 +2032,7 @@ SYS_uname 63
 SYS_unlink 87
 SYS_unlinkat 263
 SYS_unshare 272
+SYS_uprobe 336
 SYS_uretprobe 335
 SYS_uselib 134
 SYS_userfaultfd 323

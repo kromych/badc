@@ -132,7 +132,8 @@ pub(super) const BEYOND_REFERENCE: &[(&str, TargetSet, &str)] = &[
 
 /// Extension headers the references ship only for inclusion behind
 /// `<immintrin.h>` (an `#error` alone, the table's `f`); badc's include
-/// `<x86intrin.h>`, so each also compiles alone.
+/// `<x86intrin.h>`, so each also compiles alone. The reason covers the
+/// x86-64 targets whose cell is `f`.
 #[cfg(test)]
 const UMBRELLA_ONLY: &[&str] = &[
     "avxintrin.h",
@@ -1187,25 +1188,27 @@ mod tests {
             .split('\t')
             .map(|id| Target::parse(Some(id)).expect("a target id"))
             .collect();
+        // Each header's targets with a cell among `cells`.
+        let targets = |line: &str, cells: &[&str]| {
+            (columns.iter().zip(line.split('\t').skip(1)))
+                .filter(|(_, cell)| cells.contains(cell))
+                .fold(TargetSet(0), |set, (t, _)| set.or(TargetSet::of(*t)))
+        };
         let mut rows = alloc::collections::BTreeMap::new();
         for line in TABLE.lines().filter(|l| !l.starts_with('#')) {
-            let mut cells = line.split('\t');
-            let name = cells.next().expect("a name");
-            let measured = (columns.iter().zip(cells))
-                .filter(|(_, cell)| matches!(*cell, "y" | "p"))
-                .fold(TargetSet(0), |set, (t, _)| set.or(TargetSet::of(*t)));
-            rows.insert(name, measured);
+            let name = line.split('\t').next().expect("a name");
+            rows.insert(name, (targets(line, &["y", "p"]), targets(line, &["f"])));
         }
         let mut failures = alloc::vec::Vec::new();
         for &(name, targets, _) in embedded_headers() {
-            let Some(measured) = rows.remove(name) else {
+            let Some((measured, refused)) = rows.remove(name) else {
                 failures.push(alloc::format!("{name}: no measurement"));
                 continue;
             };
             let beyond = (BEYOND_REFERENCE.iter().filter(|e| e.0 == name))
                 .fold(TargetSet(0), |set, e| set.or(e.1))
                 .or(if UMBRELLA_ONLY.contains(&name) {
-                    X86_64
+                    TargetSet(X86_64.0 & refused.0)
                 } else {
                     TargetSet(0)
                 });
@@ -1475,11 +1478,34 @@ mod tests {
         }
     }
 
+    /// mingw-w64's `<windows.h>` brings the x86 intrinsics on x86-64, through
+    /// winnt.h's `<x86intrin.h>`; the SDK's, which `--msvc` follows, does not.
+    #[test]
+    fn windows_h_brings_the_x86_intrinsics_as_mingw_does() {
+        use crate::{CompileOptions, Compiler, Target};
+        let src = "#include <windows.h>\n\
+                   __attribute__((target(\"avx\"))) __m256 add8(__m256 a, __m256 b)\n\
+                   { return _mm256_add_ps(a, b); }\n\
+                   __m128i add4(__m128i a, __m128i b) { return _mm_add_epi32(a, b); }\n\
+                   unsigned long long tsc(void) { return __rdtsc(); }\n";
+        let compile = |msvc: bool| {
+            let opts = CompileOptions::default()
+                .with_no_entry_point(true)
+                .with_msvc(msvc);
+            Compiler::with_options(src.to_string(), Target::WindowsX64, opts).compile()
+        };
+        if let Err(e) = compile(false) {
+            panic!("mingw-w64: {e}");
+        }
+        assert!(compile(true).is_err(), "the SDK's windows.h has no __m256");
+    }
+
     /// `<windows.h>` alone declares what the SDK's and mingw-w64's bring:
     /// <ctype.h> and <string.h> always, <stdlib.h> unless
-    /// WIN32_LEAN_AND_MEAN. A unit calling them needs no auto-included
-    /// header, and none of the orders with those headers and
-    /// msvc_compat.h collides.
+    /// WIN32_LEAN_AND_MEAN -- except through mingw-w64's x86-64
+    /// `<x86intrin.h>`, whose <mm_malloc.h> includes it. A unit calling
+    /// them needs no auto-included header, and none of the orders with
+    /// those headers and msvc_compat.h collides.
     #[test]
     fn windows_h_brings_the_c_runtime_headers_the_sdk_does() {
         use crate::{CompileOptions, Compiler, Target};
@@ -1487,12 +1513,14 @@ mod tests {
                      memcpy(d, s, 4); memset(d, 0, 2);\n\
                      return strlen(s) + wcslen(w) + (unsigned)isalpha(*s); }\n";
         let stdlib = "void *g(void) { return malloc(8); }\n";
-        let compile = |src: &str, t: Target, force: &[&str]| {
+        let compile_as = |src: &str, t: Target, force: &[&str], msvc: bool| {
             let opts = CompileOptions::default()
                 .with_no_entry_point(true)
+                .with_msvc(msvc)
                 .with_force_includes(force.iter().map(|s| (*s).into()).collect());
             Compiler::with_options(src.to_string(), t, opts).compile()
         };
+        let compile = |src: &str, t: Target, force: &[&str]| compile_as(src, t, force, false);
         for t in [Target::WindowsX64, Target::WindowsAarch64] {
             let src = alloc::format!("#include <windows.h>\n{calls}{stdlib}");
             for force in [&[][..], &["msvc_compat.h"]] {
@@ -1508,12 +1536,12 @@ mod tests {
             let p = compile(&lean, t, &[]).unwrap_or_else(|e| panic!("{t:?}: {e}"));
             assert!(p.notes.is_empty(), "{t:?}: {:?}", p.notes);
             let lean = alloc::format!("{lean}{stdlib}");
-            let p = compile(&lean, t, &[]).unwrap_or_else(|e| panic!("{t:?}: {e}"));
-            assert!(
-                p.notes.iter().any(|n| n.contains("<stdlib.h>")),
-                "{t:?}: {:?}",
-                p.notes
-            );
+            for msvc in [false, true] {
+                let p = compile_as(&lean, t, &[], msvc).unwrap_or_else(|e| panic!("{t:?}: {e}"));
+                let sdk = msvc || t == Target::WindowsAarch64;
+                let noted = p.notes.iter().any(|n| n.contains("<stdlib.h>"));
+                assert_eq!(noted, sdk, "{t:?} msvc {msvc}: {:?}", p.notes);
+            }
             let headers = [
                 "<string.h>",
                 "<stdlib.h>",

@@ -36,6 +36,11 @@
 // Structured exception handling: the filter results and the intrinsics.
 #include <excpt.h>
 
+// mingw-w64's winnt.h includes <x86intrin.h> on x86-64; the SDK's does not.
+#if defined(__x86_64__) && !defined(_MSC_VER) && !defined(RC_INVOKED)
+#include <x86intrin.h>
+#endif
+
 // Win32 API decoration macros. The runtime calls go through the
 // IAT (kernel32.dll already exports them by name) so the
 // __stdcall / __declspec(dllimport) tagging the headers carry on

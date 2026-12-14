@@ -790,6 +790,9 @@ is absent, so a unit that needs one fails at the undeclared name.
 | `<x86intrin.h>` | The above and the scalar set: byte swaps, bit scans, rotates, `rdtsc`, `rdtscp`, `rdpmc` and the RFLAGS access. |
 | `<{avx,avx2,fma,f16c,sha,vaes,vpclmulqdq,rdseed,bmi,bmi2,lzcnt,adx,xsave,clflushopt,clwb,prfchw}intrin.h>`, `<avx512{f,bw,dq,vl,cd,vnni,vlbw,vldq}intrin.h>`, `<x86gprintrin.h>`, `<ia32intrin.h>` | `<x86intrin.h>`, under the name gcc and clang give each extension's header. A unit may include one directly, where gcc and clang require `<immintrin.h>` or `<x86gprintrin.h>` ahead of it. |
 
+On windows-x64, `<windows.h>` includes `<x86intrin.h>`, as mingw-w64's
+winnt.h does; under `--msvc` it does not, as the SDK's winnt.h does not.
+
 Of AVX-512 (AVX512F, BW, DQ, CD, VL and VNNI, and VPCLMULQDQ; declared
 whatever the options, which define the `__AVX512*__` macros): the integer
 operations on `__m512i` -- loads, stores, `set`, casts, the 128- and 256-bit

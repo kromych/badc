@@ -76,14 +76,16 @@ It is the opt-in `fortran` Cargo feature, part of neither `default` nor `full`
      space-padded copy, power helpers, RNG) using `libc`/`libm` bindings, and
      on Windows kernel32's `SetHandleInformation`, which keeps a scratch
      file's handle from child processes.
-   - Formatted input and output through `libc/lib/fortran_fmt.c`, a C library
-     source the link joins: it parses a constant and a run-time format alike,
-     edits each value from its exact decimal expansion, and converts each input
-     field to the nearest value by the rounding mode with exact integer
-     arithmetic (F2018 13.7), so neither depends on the platform's `printf` or
+   - Formatted input and output, and the values of list-directed and namelist
+     input, through `libc/lib/fortran_fmt.c`, a C library source the link
+     joins: it parses a constant and a run-time format alike, edits each value
+     from its exact decimal expansion, and converts each input field to the
+     nearest value by the rounding mode with exact integer arithmetic
+     (F2018 13.7), so neither depends on the platform's `printf` or
      `strtod`. The compile-time check of a constant format follows the same
-     grammar. `scripts/fortran_format_diff.py` and `scripts/fortran_input_diff.py`
-     compare the output and the input with gfortran's.
+     grammar. `scripts/fortran_format_diff.py` and
+     `scripts/fortran_input_diff.py` compare the output and the input with
+     gfortran's.
 
 ## CLI usage
 

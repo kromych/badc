@@ -10,11 +10,10 @@ use crate::fortran::hir::*;
 use crate::fortran::types::*;
 
 use super::super::expr::RVal;
-use super::super::load_store_for_scalar;
 use super::super::runtime::{
     REC_INLINE, TOK_INLINE, emit_ftell_i64, ensure_io_direct_read, ensure_io_direct_seek,
-    ensure_io_readline, ensure_next_token, ensure_nml_scan, ensure_parse_real, ensure_rec_release,
-    ensure_rec_reserve, ensure_str_copy,
+    ensure_io_readline, ensure_next_token, ensure_nml_scan, ensure_rec_release, ensure_rec_reserve,
+    ensure_str_copy,
 };
 use super::super::stmt::FuncIrGen;
 use super::{FMT_STATE_SIZE, FormatText};
@@ -175,7 +174,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     let eof_bb = self.b.new_block();
                     self.b.branch_nonzero(has_any, ok_bb, eof_bb);
                     self.b.switch_to(eof_bb);
-                    if self.emit_first_record_eof(engine, eof_hit_s, iostat, ok_bb) {
+                    if self.emit_first_record_eof(engine, eof_hit_s, (iostat, end_label), ok_bb) {
                         let owned = (owned_read_buf, rec_buf);
                         self.emit_read_jump_or_after(end_label, owned, read_sp, after_read_bb);
                     }
@@ -263,7 +262,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     let ok_bb = self.b.new_block();
                     self.b.branch_nonzero(is_eof, eof_bb, ok_bb);
                     self.b.switch_to(eof_bb);
-                    if self.emit_first_record_eof(engine, eof_hit_s, iostat, ok_bb) {
+                    if self.emit_first_record_eof(engine, eof_hit_s, (iostat, end_label), ok_bb) {
                         let owned = (None, rec_buf);
                         self.emit_read_jump_or_after(end_label, owned, read_sp, after_read_bb);
                     }
@@ -329,23 +328,15 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let chk_eof_bb = self.b.new_block();
         self.b.branch_nonzero(hit_err, mid_err_bb, chk_eof_bb);
         self.b.switch_to(mid_err_bb);
-        if let Some(ios) = iostat {
-            let one = self.b.imm(1);
-            self.store_iostat(ios, one);
-        } else if rec.is_some() && err_label.is_none() {
-            let one = self.b.imm(1);
-            self.emit_exit_on_error(one);
-        }
+        self.emit_list_condition(hit_err, iostat, err_label);
         self.emit_read_jump_or_after(err_label, owned, read_sp, after_read_bb);
         self.b.switch_to(chk_eof_bb);
         let hit_eof = self.b.load_local(eof_hit_s, LoadKind::I64);
         let mid_eof_bb = self.b.new_block();
         self.b.branch_nonzero(hit_eof, mid_eof_bb, after_read_bb);
         self.b.switch_to(mid_eof_bb);
-        if let Some(ios) = iostat {
-            let m1 = self.b.imm(-1);
-            self.store_iostat(ios, m1);
-        }
+        let m1 = self.b.imm(-1);
+        self.emit_list_condition(m1, iostat, end_label);
         self.emit_read_jump_or_after(end_label, owned, read_sp, after_read_bb);
         self.b.switch_to(after_read_bb);
         self.emit_read_release(owned);
@@ -436,13 +427,13 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
     }
 
     /// The first record of a `READ` lies past the end of the file: a formatted transfer
-    /// goes on to `ok_bb` for the engine to report it; any other stores IOSTAT= -1 and
-    /// returns true for the caller to leave the statement.
+    /// goes on to `ok_bb` for the engine to report it; any other reports it and returns
+    /// true for the caller to leave the statement.
     fn emit_first_record_eof(
         &mut self,
         engine: bool,
         eof_hit_s: i64,
-        iostat: Option<&HirExpr>,
+        (iostat, end_label): (Option<&HirExpr>, Option<u32>),
         ok_bb: BlockId,
     ) -> bool {
         if engine {
@@ -452,10 +443,24 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             return false;
         }
         let m1 = self.b.imm(-1);
-        if let Some(ios) = iostat {
-            self.store_iostat(ios, m1);
-        }
+        self.emit_list_condition(m1, iostat, end_label);
         true
+    }
+
+    /// A condition of list-directed or namelist input with IOSTAT value `status`: stored
+    /// by IOSTAT=, left to the branch to `label`, or else the end of the program
+    /// (F2018 12.11).
+    fn emit_list_condition(
+        &mut self,
+        status: ValueId,
+        iostat: Option<&HirExpr>,
+        label: Option<u32>,
+    ) {
+        if let Some(ios) = iostat {
+            self.store_iostat(ios, status);
+        } else if label.is_none() {
+            self.fmt_call("__badc_f90_fmt_fail", alloc::vec![status], FpMask::EMPTY);
+        }
     }
 
     /// A formatted `READ` (F2018 13): the format engine reads each item from the records
@@ -942,6 +947,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.b.switch_to(done_bb);
     }
 
+    /// Store at `dst` the list-directed or namelist value in the token `tok` of `tok_len`
+    /// characters, recording the IOSTAT value of a bad value in `err_hit_s`.
     #[allow(clippy::too_many_arguments)]
     fn parse_token_into_ptr(
         &mut self,
@@ -952,144 +959,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         char_len: Option<ValueId>,
         err_hit_s: i64,
     ) {
-        match base {
-            BaseType::Integer(k) => {
-                // `strtoll` is 64-bit on all targets (mapped to `_strtoi64` on Windows).
-                let strtoll_b = self.m.ensure_libc_fn(
-                    "strtoll",
-                    &[Ty::LongLong as i64, Ty::LongLong as i64, Ty::Int as i64],
-                    Ty::LongLong as i64,
-                    false,
-                );
-                let ep_slot = self.b.alloc_synthetic_struct(8, 8);
-                let ep_addr = self.b.local_addr(ep_slot);
-                let ten = self.b.imm(10);
-                let v = self.b.call_ext(
-                    strtoll_b,
-                    alloc::vec![tok, ep_addr, ten],
-                    FpMask::EMPTY,
-                    false,
-                );
-                let (_, sk, _, _, _) = load_store_for_scalar(BaseType::Integer(k));
-                self.b.store(dst, v, sk);
-                let ep = self.b.load(ep_addr, LoadKind::I64);
-                let p_s = self.b.alloc_synthetic_local();
-                self.b.store_local(p_s, ep, StoreKind::I64);
-                let skip_bb = self.b.new_block();
-                let adv_bb = self.b.new_block();
-                let chk_bb = self.b.new_block();
-                let bad_bb = self.b.new_block();
-                let done_bb = self.b.new_block();
-                self.b.jmp(skip_bb);
-                self.b.switch_to(skip_bb);
-                let p = self.b.load_local(p_s, LoadKind::I64);
-                let ch = self.b.load(p, LoadKind::U8);
-                let is_sp = self.b.binop_imm(BinOp::Eq, ch, i64::from(b' '));
-                let is_tb = self.b.binop_imm(BinOp::Eq, ch, i64::from(b'\t'));
-                let is_ws = self.b.binop(BinOp::Or, is_sp, is_tb);
-                self.b.branch_nonzero(is_ws, adv_bb, chk_bb);
-                self.b.switch_to(adv_bb);
-                let np = self.b.binop_imm(BinOp::Add, p, 1);
-                self.b.store_local(p_s, np, StoreKind::I64);
-                self.b.jmp(skip_bb);
-                self.b.switch_to(chk_bb);
-                let is_nul = self.b.binop_imm(BinOp::Eq, ch, 0);
-                let consumed = self.b.binop(BinOp::Ne, ep, tok);
-                let ok_int = self.b.binop(BinOp::And, is_nul, consumed);
-                self.b.branch_nonzero(ok_int, done_bb, bad_bb);
-                self.b.switch_to(bad_bb);
-                let one = self.b.imm(1);
-                self.b.store_local(err_hit_s, one, StoreKind::I64);
-                self.b.jmp(done_bb);
-                self.b.switch_to(done_bb);
-            }
-            BaseType::Real(k) => {
-                let pr_pc = ensure_parse_real(self.m);
-                let ok_slot = self.b.alloc_synthetic_struct(8, 8);
-                let ok_addr = self.b.local_addr(ok_slot);
-                let v = self.b.call(
-                    pr_pc,
-                    alloc::vec![tok, ok_addr],
-                    2,
-                    true,
-                    FpMask::EMPTY,
-                    CallConv::Target,
-                );
-                if k <= 4 {
-                    let v32 = self.b.fp_narrow_to_f32(v);
-                    self.b.store(dst, v32, StoreKind::F32);
-                } else {
-                    self.b.store(dst, v, StoreKind::F64);
-                }
-                let ok = self.b.load(ok_addr, LoadKind::I64);
-                let bad_bb = self.b.new_block();
-                let done_bb = self.b.new_block();
-                self.b.branch_nonzero(ok, done_bb, bad_bb);
-                self.b.switch_to(bad_bb);
-                let one = self.b.imm(1);
-                self.b.store_local(err_hit_s, one, StoreKind::I64);
-                self.b.jmp(done_bb);
-                self.b.switch_to(done_bb);
-            }
-            BaseType::Logical(k) => {
-                // Skip leading spaces/tabs and one optional `.`; `'T'/'t'` => 1, `'F'/'f'` => 0,
-                // blank field => 0, anything else flags read error.
-                let p_s = self.b.alloc_synthetic_local();
-                self.b.store_local(p_s, tok, StoreKind::I64);
-                let skip_bb = self.b.new_block();
-                let adv_bb = self.b.new_block();
-                let dot_bb = self.b.new_block();
-                let dot_adv = self.b.new_block();
-                let chk_bb = self.b.new_block();
-                let bad_bb = self.b.new_block();
-                let done_bb = self.b.new_block();
-                self.b.jmp(skip_bb);
-                self.b.switch_to(skip_bb);
-                let p = self.b.load_local(p_s, LoadKind::I64);
-                let ch = self.b.load(p, LoadKind::U8);
-                let is_sp = self.b.binop_imm(BinOp::Eq, ch, i64::from(b' '));
-                let is_tb = self.b.binop_imm(BinOp::Eq, ch, i64::from(b'\t'));
-                let is_ws = self.b.binop(BinOp::Or, is_sp, is_tb);
-                self.b.branch_nonzero(is_ws, adv_bb, dot_bb);
-                self.b.switch_to(adv_bb);
-                let np = self.b.binop_imm(BinOp::Add, p, 1);
-                self.b.store_local(p_s, np, StoreKind::I64);
-                self.b.jmp(skip_bb);
-                self.b.switch_to(dot_bb);
-                let (_, sk, _, _, _) = load_store_for_scalar(BaseType::Logical(k));
-                let is_nul0 = self.b.binop_imm(BinOp::Eq, ch, 0);
-                let blank_bb = self.b.new_block();
-                let nonblank_bb = self.b.new_block();
-                self.b.branch_nonzero(is_nul0, blank_bb, nonblank_bb);
-                self.b.switch_to(blank_bb);
-                let z0 = self.b.imm(0);
-                self.b.store(dst, z0, sk);
-                self.b.jmp(bad_bb);
-                self.b.switch_to(nonblank_bb);
-                let is_dot = self.b.binop_imm(BinOp::Eq, ch, i64::from(b'.'));
-                self.b.branch_nonzero(is_dot, dot_adv, chk_bb);
-                self.b.switch_to(dot_adv);
-                let np2 = self.b.binop_imm(BinOp::Add, p, 1);
-                self.b.store_local(p_s, np2, StoreKind::I64);
-                self.b.jmp(chk_bb);
-                self.b.switch_to(chk_bb);
-                let p_fin = self.b.load_local(p_s, LoadKind::I64);
-                let ch_fin = self.b.load(p_fin, LoadKind::U8);
-                let is_t = self.b.binop_imm(BinOp::Eq, ch_fin, i64::from(b'T'));
-                let is_lt = self.b.binop_imm(BinOp::Eq, ch_fin, i64::from(b't'));
-                let is_f = self.b.binop_imm(BinOp::Eq, ch_fin, i64::from(b'F'));
-                let is_lf = self.b.binop_imm(BinOp::Eq, ch_fin, i64::from(b'f'));
-                let v = self.b.binop(BinOp::Or, is_t, is_lt);
-                let is_f_any = self.b.binop(BinOp::Or, is_f, is_lf);
-                let valid = self.b.binop(BinOp::Or, v, is_f_any);
-                self.b.store(dst, v, sk);
-                self.b.branch_nonzero(valid, done_bb, bad_bb);
-                self.b.switch_to(bad_bb);
-                let one = self.b.imm(1);
-                self.b.store_local(err_hit_s, one, StoreKind::I64);
-                self.b.jmp(done_bb);
-                self.b.switch_to(done_bb);
-            }
+        let (size, ty) = match base {
             BaseType::Character(cl) => {
                 let dlen = char_len.unwrap_or_else(|| match cl {
                     CharLen::Const(n) => self.b.imm(n as i64),
@@ -1104,137 +974,24 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     FpMask::EMPTY,
                     CallConv::Target,
                 );
+                return;
             }
-            BaseType::Complex(k) => {
-                // Parse `(re, im)` with strict syntax and numeric validation.
-                let pr_pc = ensure_parse_real(self.m);
-                let strchr_b = self.m.ensure_libc_fn(
-                    "strchr",
-                    &[Ty::LongLong as i64, Ty::Int as i64],
-                    Ty::LongLong as i64,
-                    false,
-                );
-                let re_s = self.b.alloc_synthetic_local();
-                let im_s = self.b.alloc_synthetic_local();
-                let zero_f = self.f64_const(0.0);
-                self.b.store_local(re_s, zero_f, StoreKind::F64);
-                self.b.store_local(im_s, zero_f, StoreKind::F64);
-                let p_s = self.b.alloc_synthetic_local();
-                self.b.store_local(p_s, tok, StoreKind::I64);
-                let skip_bb = self.b.new_block();
-                let adv_bb = self.b.new_block();
-                let lp_bb = self.b.new_block();
-                let find_bb = self.b.new_block();
-                let check_rp_bb = self.b.new_block();
-                let trail_bb = self.b.new_block();
-                let trail_adv = self.b.new_block();
-                let trail_chk = self.b.new_block();
-                let parse_bb = self.b.new_block();
-                let bad_bb = self.b.new_block();
-                let store_bb = self.b.new_block();
-                self.b.jmp(skip_bb);
-                self.b.switch_to(skip_bb);
-                let p = self.b.load_local(p_s, LoadKind::I64);
-                let ch = self.b.load(p, LoadKind::U8);
-                let is_sp = self.b.binop_imm(BinOp::Eq, ch, i64::from(b' '));
-                let is_tb = self.b.binop_imm(BinOp::Eq, ch, i64::from(b'\t'));
-                let is_ws = self.b.binop(BinOp::Or, is_sp, is_tb);
-                self.b.branch_nonzero(is_ws, adv_bb, lp_bb);
-                self.b.switch_to(adv_bb);
-                let np = self.b.binop_imm(BinOp::Add, p, 1);
-                self.b.store_local(p_s, np, StoreKind::I64);
-                self.b.jmp(skip_bb);
-                self.b.switch_to(lp_bb);
-                let is_nul0 = self.b.binop_imm(BinOp::Eq, ch, 0);
-                let chk_lp_bb = self.b.new_block();
-                self.b.branch_nonzero(is_nul0, bad_bb, chk_lp_bb);
-                self.b.switch_to(chk_lp_bb);
-                let is_lp = self.b.binop_imm(BinOp::Eq, ch, i64::from(b'('));
-                self.b.branch_nonzero(is_lp, find_bb, bad_bb);
-                self.b.switch_to(find_bb);
-                let start = self.b.binop_imm(BinOp::Add, p, 1);
-                let comma_ch = self.b.imm(i64::from(b','));
-                let comma_p =
-                    self.b
-                        .call_ext(strchr_b, alloc::vec![start, comma_ch], FpMask::EMPTY, false);
-                self.b.branch_nonzero(comma_p, check_rp_bb, bad_bb);
-                self.b.switch_to(check_rp_bb);
-                let im_start = self.b.binop_imm(BinOp::Add, comma_p, 1);
-                let rp_ch = self.b.imm(i64::from(b')'));
-                let rp_p =
-                    self.b
-                        .call_ext(strchr_b, alloc::vec![im_start, rp_ch], FpMask::EMPTY, false);
-                let t_s = self.b.alloc_synthetic_local();
-                let after_rp = self.b.binop_imm(BinOp::Add, rp_p, 1);
-                self.b.store_local(t_s, after_rp, StoreKind::I64);
-                self.b.branch_nonzero(rp_p, trail_bb, bad_bb);
-                self.b.switch_to(trail_bb);
-                let tp = self.b.load_local(t_s, LoadKind::I64);
-                let tch = self.b.load(tp, LoadKind::U8);
-                let tsp = self.b.binop_imm(BinOp::Eq, tch, i64::from(b' '));
-                let ttb = self.b.binop_imm(BinOp::Eq, tch, i64::from(b'\t'));
-                let tws = self.b.binop(BinOp::Or, tsp, ttb);
-                self.b.branch_nonzero(tws, trail_adv, trail_chk);
-                self.b.switch_to(trail_adv);
-                let ntp = self.b.binop_imm(BinOp::Add, tp, 1);
-                self.b.store_local(t_s, ntp, StoreKind::I64);
-                self.b.jmp(trail_bb);
-                self.b.switch_to(trail_chk);
-                let t_nul = self.b.binop_imm(BinOp::Eq, tch, 0);
-                self.b.branch_nonzero(t_nul, parse_bb, bad_bb);
-                self.b.switch_to(parse_bb);
-                let z8 = self.b.imm(0);
-                self.b.store(comma_p, z8, StoreKind::I8);
-                self.b.store(rp_p, z8, StoreKind::I8);
-                let ok1_slot = self.b.alloc_synthetic_struct(8, 8);
-                let ok1_addr = self.b.local_addr(ok1_slot);
-                let ok2_slot = self.b.alloc_synthetic_struct(8, 8);
-                let ok2_addr = self.b.local_addr(ok2_slot);
-                let re_v = self.b.call(
-                    pr_pc,
-                    alloc::vec![start, ok1_addr],
-                    2,
-                    true,
-                    FpMask::EMPTY,
-                    CallConv::Target,
-                );
-                let im_v = self.b.call(
-                    pr_pc,
-                    alloc::vec![im_start, ok2_addr],
-                    2,
-                    true,
-                    FpMask::EMPTY,
-                    CallConv::Target,
-                );
-                self.b.store(comma_p, comma_ch, StoreKind::I8);
-                self.b.store(rp_p, rp_ch, StoreKind::I8);
-                self.b.store_local(re_s, re_v, StoreKind::F64);
-                self.b.store_local(im_s, im_v, StoreKind::F64);
-                let ok1 = self.b.load(ok1_addr, LoadKind::I64);
-                let ok2 = self.b.load(ok2_addr, LoadKind::I64);
-                let both_ok = self.b.binop(BinOp::And, ok1, ok2);
-                self.b.branch_nonzero(both_ok, store_bb, bad_bb);
-                self.b.switch_to(bad_bb);
-                let one = self.b.imm(1);
-                self.b.store_local(err_hit_s, one, StoreKind::I64);
-                self.b.jmp(store_bb);
-                self.b.switch_to(store_bb);
-                let re = self.b.load_local(re_s, LoadKind::F64);
-                let im = self.b.load_local(im_s, LoadKind::F64);
-                if k <= 4 {
-                    let r32 = self.b.fp_narrow_to_f32(re);
-                    let i32v = self.b.fp_narrow_to_f32(im);
-                    self.b.store(dst, r32, StoreKind::F32);
-                    let p4 = self.b.binop_imm(BinOp::Add, dst, 4);
-                    self.b.store(p4, i32v, StoreKind::F32);
-                } else {
-                    self.b.store(dst, re, StoreKind::F64);
-                    let p8 = self.b.binop_imm(BinOp::Add, dst, 8);
-                    self.b.store(p8, im, StoreKind::F64);
-                }
-            }
-            _ => {}
-        }
+            BaseType::Integer(k) => (i64::from(k), 0),
+            BaseType::Real(k) => (if k <= 4 { 4 } else { 8 }, 1),
+            BaseType::Logical(k) => (i64::from(k), 2),
+            BaseType::Complex(k) => (if k <= 4 { 4 } else { 8 }, 4),
+            _ => return,
+        };
+        let (size, ty) = (self.b.imm(size), self.b.imm(ty));
+        let args = alloc::vec![tok, dst, size, ty];
+        let st = self.fmt_call("__badc_f90_fmt_value", args, FpMask::EMPTY);
+        let bad_bb = self.b.new_block();
+        let done_bb = self.b.new_block();
+        self.b.branch_nonzero(st, bad_bb, done_bb);
+        self.b.switch_to(bad_bb);
+        self.b.store_local(err_hit_s, st, StoreKind::I64);
+        self.b.jmp(done_bb);
+        self.b.switch_to(done_bb);
     }
 
     fn emit_unformatted_read_bytes(

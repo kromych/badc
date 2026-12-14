@@ -1293,6 +1293,54 @@ i64 __badc_f90_fmt_get(struct fmt *s, void *p, i64 size, i64 type) {
     return 0;
 }
 
+// A numeric list value: a digit, a point and a digit, Inf, or NaN after a sign.
+static int numeric(const struct fmt *s, i64 p, i64 e) {
+    skip_blanks(s, &p, e);
+    p += p < e && (at(s, p) == '+' || at(s, p) == '-');
+    int c = p < e ? at(s, p) | 32 : 0, d = p + 1 < e ? at(s, p + 1) : 0;
+    return (c >= '0' && c <= '9') || (c == '.' && d >= '0' && d <= '9') || c == 'i' || c == 'n';
+}
+
+// A list-directed or namelist value `t` (F2018 13.10.3.1): an integer, real or
+// logical of `size` bytes (type 0, 1 or 2) read as an I, F or L field of its
+// length, or a complex "(re, im)" (type 4); returns 0 or the IOSTAT value.
+i64 __badc_f90_fmt_value(const char *t, void *p, i64 size, i64 type) {
+    struct fmt s = {0};
+    s.rec = (char *)t;
+    s.len = (i64)strlen(t);
+    i64 a = 0, e = s.len, part[3];
+    int n = 1, st = 0;
+    u64 v[2];
+    part[0] = 0;
+    part[1] = e;
+    if (type == 4) {
+        skip_blanks(&s, &a, e);
+        const char *c = a < e && t[a] == '(' ? strchr(t + a, ',') : 0;
+        const char *r = c ? strchr(c, ')') : 0;
+        i64 end = r ? r - t + 1 : e;
+        if (!r || !blank_rest(&s, end, e))
+            return E_VALUE;
+        part[0] = a + 1;
+        part[1] = c - t + 1;
+        part[2] = r - t + 1;
+        n = 2;
+    }
+    for (int i = 0; i < n && !st; i++) {
+        i64 f = part[i], w = part[i + 1] - f - (n > 1);
+        if (type != 2 && !numeric(&s, f, f + w))
+            st = E_VALUE;
+        else
+            st = type == 0   ? in_int(&s, f, w, 10, (int)size * 8, &v[i])
+                 : type == 2 ? in_logical(&s, f, w, &v[i])
+                             : in_real(&s, f, w, 0, (int)size, &v[i]);
+    }
+    if (st)
+        return E_VALUE;
+    for (int i = 0; i < n; i++)
+        memcpy((char *)p + i * size, &v[i], (size_t)size);
+    return 0;
+}
+
 // The next record of an input transfer, a NUL-terminated `rec`; `end` is set
 // at the end of the file instead.
 void __badc_f90_fmt_record(struct fmt *s, const char *rec, i64 end) {
@@ -1339,4 +1387,11 @@ i64 __badc_f90_fmt_finish(struct fmt *s, i64 handled) {
         exit(2);
     }
     return s->status;
+}
+
+// Ends the program for list or namelist input condition `status` left unhandled.
+void __badc_f90_fmt_fail(i64 status) {
+    struct fmt s = {0};
+    fail(&s, (int)status, status < 0 ? "end of file" : "bad value in list input");
+    __badc_f90_fmt_finish(&s, 0);
 }

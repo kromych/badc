@@ -1284,6 +1284,129 @@ end program
     assert_eq!(run_all(src), 0);
 }
 
+/// A value of list-directed or namelist input is read as an I, F or L field of its
+/// length (F2018 13.10.3.1): an integer outside its kind is a bad value, IOSTAT 5010, and
+/// a real converts exactly in its own kind, not through binary64 for real(4).
+#[test]
+#[cfg(feature = "std")]
+fn list_and_namelist_values_convert_exactly_in_their_kind() {
+    let src = r#"
+program list_values
+  implicit none
+  integer(1) :: i1
+  integer(2) :: i2
+  integer(4) :: i4
+  integer(8) :: i8
+  real(4) :: x
+  real(8) :: y
+  complex(8) :: z
+  logical :: l
+  integer :: ios
+  character(len=60) :: s
+  namelist /nl/ i4, y
+  s = '127'
+  read(s, *, iostat=ios) i1
+  if (ios /= 0 .or. i1 /= 127) stop 1
+  s = '128'
+  read(s, *, iostat=ios) i1
+  if (ios /= 5010) stop 2
+  s = '-128'
+  read(s, *, iostat=ios) i1
+  if (ios /= 0 .or. i1 /= -128) stop 3
+  s = '-129'
+  read(s, *, iostat=ios) i1
+  if (ios /= 5010) stop 4
+  s = '32768'
+  read(s, *, iostat=ios) i2
+  if (ios /= 5010) stop 5
+  s = '-32768'
+  read(s, *, iostat=ios) i2
+  if (ios /= 0 .or. i2 /= -32767 - 1) stop 6
+  s = '2147483648'
+  read(s, *, iostat=ios) i4
+  if (ios /= 5010) stop 7
+  s = '-2147483648'
+  read(s, *, iostat=ios) i4
+  if (ios /= 0 .or. i4 /= -2147483647 - 1) stop 8
+  s = '99999999999'
+  read(s, *, iostat=ios) i4
+  if (ios /= 5010) stop 9
+  s = '9223372036854775807'
+  read(s, *, iostat=ios) i8
+  if (ios /= 0 .or. i8 /= huge(i8)) stop 10
+  s = '9223372036854775808'
+  read(s, *, iostat=ios) i8
+  if (ios /= 5010) stop 11
+  s = '12x'
+  read(s, *, iostat=ios) i4
+  if (ios /= 5010) stop 12
+  s = '1.5'
+  read(s, *, iostat=ios) i4
+  if (ios /= 5010) stop 13
+  s = '1.00000005960464477625'
+  read(s, *) x
+  if (transfer(x, 0) /= int(z'3F800001')) stop 14
+  s = '9007199254740993'
+  read(s, *) y
+  if (transfer(y, 0_8) /= int(z'4340000000000000', 8)) stop 15
+  s = '9007199254740993.000000000000000001'
+  read(s, *) y
+  if (transfer(y, 0_8) /= int(z'4340000000000001', 8)) stop 16
+  s = '1.5d2 2.5q1'
+  read(s, *) y, x
+  if (y /= 150 .or. x /= 25) stop 17
+  s = '1+2'
+  read(s, *) y
+  if (y /= 100) stop 18
+  s = '. -'
+  read(s, *, iostat=ios) y
+  if (ios /= 5010) stop 19
+  s = '.true. F'
+  read(s, *) l
+  if (.not. l) stop 20
+  s = 'x'
+  read(s, *, iostat=ios) l
+  if (ios /= 5010) stop 21
+  s = '( 1.5 , -2.5 ) (1,2)'
+  read(s, *) z
+  if (z /= (1.5d0, -2.5d0)) stop 22
+  s = '(1.5 2.5)'
+  read(s, *, iostat=ios) z
+  if (ios /= 5010) stop 23
+  s = '&nl i4=99999999999 /'
+  read(s, nml=nl, iostat=ios)
+  if (ios /= 5010) stop 24
+  s = '&nl i4=-7, y=0.1 /'
+  read(s, nml=nl)
+  if (i4 /= -7 .or. y /= 0.1d0) stop 25
+  s = '12x'
+  read(s, *, err=26) i4
+  stop 26
+26 open(10, status='scratch')
+  read(10, *, end=27) i4
+  stop 27
+27 rewind(10)
+  read(10, *, iostat=ios) i4
+  if (ios /= -1) stop 28
+  close(10)
+end program
+"#;
+    assert_eq!(run_all(src), 0);
+}
+
+/// A bad value or an end of file in list-directed input that no IOSTAT=, ERR= or END=
+/// handles ends the program (F2018 12.11).
+#[test]
+#[cfg(feature = "std")]
+fn an_unhandled_condition_in_list_input_ends_the_program() {
+    let bad = "program p\n  character(len=4) :: s = '12x'\n  integer :: i\n  read(s, *) i\n  \
+               stop 60\nend program p\n";
+    assert_eq!(run_all(bad), 2);
+    let end = "program p\n  integer :: i\n  open(10, status='scratch')\n  read(10, *) i\n  \
+               stop 61\nend program p\n";
+    assert_eq!(run_all(end), 2);
+}
+
 /// An end of file that no IOSTAT= or END= handles ends the program (F2018 12.11.3).
 #[test]
 #[cfg(feature = "std")]

@@ -697,11 +697,11 @@ pub(crate) fn compact_dead(func: &mut FunctionSsa, force: bool) -> usize {
     if keep.iter().filter(|&&k| !k).take(minimum).count() < minimum {
         return 0;
     }
-    // Live-extent density uses the distance between reads. Keep isolated
-    // holes so a small deletion cannot disproportionately
-    // change which values are first in the spill trial. Apply this before
-    // structural closure since a retained row can read a candidate.
-    if !force {
+    // On smaller tapes an isolated deletion can shift the live-extent
+    // density order enough to cost a spill. On very large tapes even
+    // small blocks together account for much of the allocator's work.
+    // Retain rows before closure so their inputs survive too.
+    if !force && n < 4096 {
         const MIN_DEAD_PER_BLOCK: usize = 4;
         for block in func.blocks.iter() {
             let r = &block.inst_range;
@@ -850,6 +850,30 @@ mod tests {
         let mut f = func_with(insts, vec![block(0..128, Terminator::Return(Some(0)))]);
         assert_eq!(compact_dead(&mut f, false), 0);
         assert_eq!(compact_dead(&mut f, true), 15);
+    }
+
+    #[test]
+    fn many_small_blocks_together_warrant_compaction() {
+        // One unused result in each four-instruction block.
+        let mut insts = Vec::new();
+        let mut blocks = Vec::new();
+        for i in 0..1024 {
+            let start = i * 4;
+            insts.extend([Inst::Imm(0), Inst::Imm(1), Inst::Imm(2), Inst::Neg(start)]);
+            let term = if i == 1023 {
+                Terminator::Return(Some(start))
+            } else {
+                Terminator::Jmp(i + 1)
+            };
+            blocks.push(block(start..start + 4, term));
+        }
+        let mut f = func_with(insts, blocks);
+        assert_eq!(compact_dead(&mut f, false), 1024);
+        assert_eq!(f.blocks[1023].inst_range, 3069..3072);
+        assert!(matches!(
+            f.blocks[1023].terminator,
+            Terminator::Return(Some(3069))
+        ));
     }
 
     #[test]

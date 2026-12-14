@@ -59,80 +59,98 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v49  Imm(0)                                           -> -
     v50  Imm(0)                                           -> -
     v51  ImmData(32)                                      -> -
-    v52  Load { addr=v33, disp=8, kind=I64 pc_rel }       -> x0
-    v53  Load { addr=v52, disp=0, kind=U32 }              -> x1
-    v54  BinopI { op=ne, lhs=v53, rhs_imm=10 }            -> x1 [cmp32]
-    v55  Imm(1)                                           -> -
-    v56  Imm(0)                                           -> -
-    terminator Bnz { cond=v54, target=b6, fall=b4 }
+    v52  BinopI { op=add, lhs=v33, rhs_imm=8 }            -> -
+    v53  Load { addr=v33, disp=8, kind=I64 pc_rel }       -> x0
+    v54  Load { addr=v53, disp=0, kind=U32 }              -> x1
+    v55  BinopI { op=ne, lhs=v54, rhs_imm=10 }            -> x1 [cmp32]
+    v56  BinopI { op=and, lhs=v55, rhs_imm=4294967295 }   -> -
+    v57  BinopI { op=ne, lhs=v54, rhs_imm=10 }            -> - [cmp32]
+    v58  Imm(1)                                           -> -
+    v59  Imm(0)                                           -> -
+    terminator Bnz { cond=v55, target=b6, fall=b4 }
   block 4  start_pc=0
-    v57  Imm(0)                                           -> -
-    v58  Imm(0)                                           -> -
-    v59  ImmData(32)                                      -> -
-    v60  Load { addr=v33, disp=8, kind=I64 pc_rel }       -> -
-    v61  Imm(4)                                           -> -
-    v62  Load { addr=v52, disp=4, kind=U32 }              -> x1
-    v63  BinopI { op=ne, lhs=v62, rhs_imm=20 }            -> x1 [cmp32]
-    v64  Imm(0)                                           -> -
-    v65  Imm(0)                                           -> -
-    v66  Imm(0)                                           -> -
-    v67  Imm(0)                                           -> -
-    terminator Bnz { cond=v63, target=b6, fall=b5 }
-  block 5  start_pc=0
-    v68  Imm(0)                                           -> -
-    v69  Imm(0)                                           -> -
-    v70  ImmData(32)                                      -> -
-    v71  Load { addr=v33, disp=8, kind=I64 pc_rel }       -> -
-    v72  Imm(8)                                           -> -
-    v73  Load { addr=v52, disp=8, kind=U32 }              -> x0
+    v60  Imm(0)                                           -> -
+    v61  Imm(0)                                           -> -
+    v62  ImmData(32)                                      -> -
+    v63  BinopI { op=add, lhs=v33, rhs_imm=8 }            -> -
+    v64  Load { addr=v33, disp=8, kind=I64 pc_rel }       -> -
+    v65  Imm(4)                                           -> -
+    v66  BinopI { op=add, lhs=v53, rhs_imm=4 }            -> -
+    v67  Load { addr=v53, disp=4, kind=U32 }              -> x1
+    v68  BinopI { op=ne, lhs=v67, rhs_imm=20 }            -> x1 [cmp32]
+    v69  BinopI { op=and, lhs=v68, rhs_imm=4294967295 }   -> -
+    v70  BinopI { op=ne, lhs=v67, rhs_imm=20 }            -> - [cmp32]
+    v71  BinopI { op=ne, lhs=v70, rhs_imm=0 }             -> - [cmp32]
+    v72  Imm(0)                                           -> -
+    v73  Imm(0)                                           -> -
     v74  Imm(0)                                           -> -
     v75  Imm(0)                                           -> -
+    terminator Bnz { cond=v68, target=b6, fall=b5 }
+  block 5  start_pc=0
     v76  Imm(0)                                           -> -
-    terminator Bz { cond=v73, target=b7, fall=b6 }   (low word)
-  block 6  start_pc=0
-    v77  Imm(4)                                           -> x0
-    terminator Return(v77)
-  block 7  start_pc=0
-    v78  Imm(0)                                           -> -
-    v79  Imm(8)                                           -> -
-    v80  Imm(8)                                           -> -
-    v81  ImmData(48)                                      -> -
-    v82  Load { addr=v42, disp=8, kind=I64 pc_rel }       -> x0
-    v83  Imm(0)                                           -> -
-    v84  Load { addr=v82, disp=0, kind=U32 }              -> x1
-    v85  BinopI { op=ne, lhs=v84, rhs_imm=30 }            -> x1 [cmp32]
+    v77  Imm(0)                                           -> -
+    v78  ImmData(32)                                      -> -
+    v79  BinopI { op=add, lhs=v33, rhs_imm=8 }            -> -
+    v80  Load { addr=v33, disp=8, kind=I64 pc_rel }       -> -
+    v81  Imm(8)                                           -> -
+    v82  BinopI { op=add, lhs=v53, rhs_imm=8 }            -> -
+    v83  Load { addr=v53, disp=8, kind=U32 }              -> x0
+    v84  BinopI { op=ne, lhs=v83, rhs_imm=0 }             -> - [cmp32]
+    v85  Imm(0)                                           -> -
     v86  Imm(0)                                           -> -
-    terminator Bnz { cond=v85, target=b9, fall=b8 }
-  block 8  start_pc=0
     v87  Imm(0)                                           -> -
-    v88  Imm(8)                                           -> -
-    v89  Imm(8)                                           -> -
-    v90  ImmData(48)                                      -> -
-    v91  Load { addr=v42, disp=8, kind=I64 pc_rel }       -> -
-    v92  Imm(4)                                           -> -
-    v93  Load { addr=v82, disp=4, kind=U32 }              -> x0
-    v94  Imm(0)                                           -> -
+    terminator Bz { cond=v83, target=b7, fall=b6 }   (low word)
+  block 6  start_pc=0
+    v88  Imm(4)                                           -> x0
+    terminator Return(v88)
+  block 7  start_pc=0
+    v89  Imm(0)                                           -> -
+    v90  Imm(8)                                           -> -
+    v91  Imm(8)                                           -> -
+    v92  ImmData(48)                                      -> -
+    v93  BinopI { op=add, lhs=v42, rhs_imm=8 }            -> -
+    v94  Load { addr=v42, disp=8, kind=I64 pc_rel }       -> x0
     v95  Imm(0)                                           -> -
-    v96  Imm(0)                                           -> -
-    terminator Bz { cond=v93, target=b10, fall=b9 }   (low word)
-  block 9  start_pc=0
-    v97  Imm(5)                                           -> x0
-    terminator Return(v97)
-  block 10  start_pc=0
-    v98  ImmData(24)                                      -> -
-    v99  Imm(0)                                           -> -
-    v100 Imm(84)                                          -> -
+    v96  Load { addr=v94, disp=0, kind=U32 }              -> x1
+    v97  BinopI { op=ne, lhs=v96, rhs_imm=30 }            -> x1 [cmp32]
+    v98  BinopI { op=and, lhs=v97, rhs_imm=4294967295 }   -> -
+    v99  BinopI { op=ne, lhs=v96, rhs_imm=30 }            -> - [cmp32]
+    v100 Imm(0)                                           -> -
+    terminator Bnz { cond=v97, target=b9, fall=b8 }
+  block 8  start_pc=0
     v101 Imm(0)                                           -> -
-    v102 Imm(0)                                           -> -
-    v103 ImmData(24)                                      -> -
-    v104 Imm(1)                                           -> -
-    v105 Imm(0)                                           -> -
-    v106 Imm(0)                                           -> -
-    v107 Imm(0)                                           -> -
-    v108 Imm(0)                                           -> -
-    v109 Imm(0)                                           -> -
-    v110 Imm(0)                                           -> x0
-    terminator Return(v110)
+    v102 Imm(8)                                           -> -
+    v103 Imm(8)                                           -> -
+    v104 ImmData(48)                                      -> -
+    v105 BinopI { op=add, lhs=v42, rhs_imm=8 }            -> -
+    v106 Load { addr=v42, disp=8, kind=I64 pc_rel }       -> -
+    v107 Imm(4)                                           -> -
+    v108 BinopI { op=add, lhs=v94, rhs_imm=4 }            -> -
+    v109 Load { addr=v94, disp=4, kind=U32 }              -> x0
+    v110 BinopI { op=ne, lhs=v109, rhs_imm=0 }            -> - [cmp32]
+    v111 Imm(0)                                           -> -
+    v112 Imm(0)                                           -> -
+    v113 Imm(0)                                           -> -
+    terminator Bz { cond=v109, target=b10, fall=b9 }   (low word)
+  block 9  start_pc=0
+    v114 Imm(5)                                           -> x0
+    terminator Return(v114)
+  block 10  start_pc=0
+    v115 ImmData(24)                                      -> -
+    v116 Imm(0)                                           -> -
+    v117 Imm(84)                                          -> -
+    v118 Imm(0)                                           -> -
+    v119 Imm(0)                                           -> -
+    v120 ImmData(24)                                      -> -
+    v121 Imm(1)                                           -> -
+    v122 BinopI { op=add, lhs=v120, rhs_imm=1 }           -> -
+    v123 Imm(0)                                           -> -
+    v124 Imm(0)                                           -> -
+    v125 Imm(0)                                           -> -
+    v126 Imm(0)                                           -> -
+    v127 Imm(0)                                           -> -
+    v128 Imm(0)                                           -> x0
+    terminator Return(v128)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

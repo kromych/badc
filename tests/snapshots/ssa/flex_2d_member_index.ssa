@@ -478,263 +478,264 @@ fn ent_pc=0 n_params=0 variadic=false locals=4
     terminator Return(v476)
   block 2  start_pc=0
     v479 Imm(0)                                           -> -
-    v480 Imm(4)                                           -> -
-    v481 Imm(24)                                          -> -
-    v482 BinopI { op=add, lhs=v461, rhs_imm=24 }          -> x0
-    v483 Imm(0)                                           -> -
-    v484 LocalAddr(-4)                                    -> x1
-    v485 Binop { op=sub, lhs=v482, rhs=v484 }             -> x0
-    v486 BinopI { op=ne, lhs=v485, rhs_imm=28 }           -> x0
-    terminator Bz { cond=v486, target=b4, fall=b3 }
+    v480 BinopI { op=add, lhs=v1, rhs_imm=4 }             -> -
+    v481 Imm(4)                                           -> -
+    v482 Imm(24)                                          -> -
+    v483 BinopI { op=add, lhs=v461, rhs_imm=24 }          -> x0
+    v484 Imm(0)                                           -> -
+    v485 LocalAddr(-4)                                    -> x1
+    v486 Binop { op=sub, lhs=v483, rhs=v485 }             -> x0
+    v487 BinopI { op=ne, lhs=v486, rhs_imm=28 }           -> x0
+    terminator Bz { cond=v487, target=b4, fall=b3 }
   block 3  start_pc=0
-    v487 Imm(5)                                           -> x0
-    v488 LifetimeEnd(-4)                                  -> -
+    v488 Imm(5)                                           -> x0
     v489 LifetimeEnd(-4)                                  -> -
-    terminator Return(v487)
+    v490 LifetimeEnd(-4)                                  -> -
+    terminator Return(v488)
   block 4  start_pc=0
-    v490 Imm(0)                                           -> -
     v491 Imm(0)                                           -> -
     v492 Imm(0)                                           -> -
     v493 Imm(0)                                           -> -
-    v494 Imm(1)                                           -> -
+    v494 Imm(0)                                           -> -
     v495 Imm(1)                                           -> -
-    v496 Imm(0)                                           -> -
-    v497 Imm(4)                                           -> -
-    v498 Imm(119)                                         -> -
-    v499 Imm(0)                                           -> -
-    v500 Imm(1)                                           -> -
-    v501 Imm(0)                                           -> -
+    v496 Imm(1)                                           -> -
+    v497 Imm(0)                                           -> -
+    v498 Imm(4)                                           -> -
+    v499 Imm(119)                                         -> -
+    v500 Imm(0)                                           -> -
+    v501 Imm(1)                                           -> -
     v502 Imm(0)                                           -> -
     v503 Imm(0)                                           -> -
     v504 Imm(0)                                           -> -
-    v505 Imm(4)                                           -> -
-    v506 Imm(119)                                         -> -
-    v507 Imm(0)                                           -> -
+    v505 Imm(0)                                           -> -
+    v506 Imm(4)                                           -> -
+    v507 Imm(119)                                         -> -
     v508 Imm(0)                                           -> -
     v509 Imm(0)                                           -> -
     v510 Imm(0)                                           -> -
     v511 Imm(0)                                           -> -
     v512 Imm(0)                                           -> -
-    v513 LocalAddr(-4)                                    -> -
-    v514 Imm(0)                                           -> -
+    v513 Imm(0)                                           -> -
+    v514 LocalAddr(-4)                                    -> -
     v515 Imm(0)                                           -> -
     v516 Imm(0)                                           -> -
     v517 Imm(0)                                           -> -
-    v518 Imm(28)                                          -> -
-    v519 Imm(2)                                           -> -
-    v520 Imm(14)                                          -> -
-    v521 Imm(1)                                           -> -
-    v522 LocalAddr(-4)                                    -> -
-    v523 Imm(0)                                           -> -
+    v518 Imm(0)                                           -> -
+    v519 Imm(28)                                          -> -
+    v520 Imm(2)                                           -> -
+    v521 Imm(14)                                          -> -
+    v522 Imm(1)                                           -> -
+    v523 LocalAddr(-4)                                    -> -
     v524 Imm(0)                                           -> -
     v525 Imm(0)                                           -> -
     v526 Imm(0)                                           -> -
     v527 Imm(0)                                           -> -
-    v528 Imm(1)                                           -> -
+    v528 Imm(0)                                           -> -
     v529 Imm(1)                                           -> -
     v530 Imm(1)                                           -> -
-    v531 Imm(28)                                          -> -
-    v532 Imm(2)                                           -> -
-    v533 Imm(14)                                          -> -
-    v534 Imm(1)                                           -> -
-    v535 LocalAddr(-4)                                    -> -
-    v536 Imm(1)                                           -> -
-    v537 Imm(2)                                           -> -
-    v538 Imm(0)                                           -> -
-    v539 StoreLocal { off=-4, value=v526, kind=I32 }      -> -
-    v540 Imm(1)                                           -> -
-    v541 Imm(2)                                           -> -
+    v531 Imm(1)                                           -> -
+    v532 Imm(28)                                          -> -
+    v533 Imm(2)                                           -> -
+    v534 Imm(14)                                          -> -
+    v535 Imm(1)                                           -> -
+    v536 LocalAddr(-4)                                    -> -
+    v537 Imm(1)                                           -> -
+    v538 Imm(2)                                           -> -
+    v539 Imm(0)                                           -> -
+    v540 StoreLocal { off=-4, value=v527, kind=I32 }      -> -
+    v541 Imm(1)                                           -> -
     v542 Imm(2)                                           -> -
     v543 Imm(2)                                           -> -
-    v544 Imm(28)                                          -> -
-    v545 Imm(2)                                           -> -
-    v546 Imm(14)                                          -> -
-    v547 Imm(1)                                           -> -
-    v548 LocalAddr(-4)                                    -> -
-    v549 Imm(2)                                           -> -
-    v550 Imm(4)                                           -> -
-    v551 Imm(0)                                           -> -
+    v544 Imm(2)                                           -> -
+    v545 Imm(28)                                          -> -
+    v546 Imm(2)                                           -> -
+    v547 Imm(14)                                          -> -
+    v548 Imm(1)                                           -> -
+    v549 LocalAddr(-4)                                    -> -
+    v550 Imm(2)                                           -> -
+    v551 Imm(4)                                           -> -
     v552 Imm(0)                                           -> -
-    v553 Imm(2)                                           -> -
-    v554 Imm(3)                                           -> -
+    v553 Imm(0)                                           -> -
+    v554 Imm(2)                                           -> -
     v555 Imm(3)                                           -> -
     v556 Imm(3)                                           -> -
-    v557 Imm(28)                                          -> -
-    v558 Imm(2)                                           -> -
-    v559 Imm(14)                                          -> -
-    v560 Imm(1)                                           -> -
-    v561 LocalAddr(-4)                                    -> -
-    v562 Imm(3)                                           -> -
-    v563 Imm(6)                                           -> -
-    v564 Imm(0)                                           -> -
-    v565 StoreLocal { off=-4, disp=4, value=v552, kind=I32 } -> -
-    v566 Imm(3)                                           -> -
-    v567 Imm(4)                                           -> -
+    v557 Imm(3)                                           -> -
+    v558 Imm(28)                                          -> -
+    v559 Imm(2)                                           -> -
+    v560 Imm(14)                                          -> -
+    v561 Imm(1)                                           -> -
+    v562 LocalAddr(-4)                                    -> -
+    v563 Imm(3)                                           -> -
+    v564 Imm(6)                                           -> -
+    v565 Imm(0)                                           -> -
+    v566 StoreLocal { off=-4, disp=4, value=v553, kind=I32 } -> -
+    v567 Imm(3)                                           -> -
     v568 Imm(4)                                           -> -
     v569 Imm(4)                                           -> -
-    v570 Imm(28)                                          -> -
-    v571 Imm(2)                                           -> -
-    v572 Imm(14)                                          -> -
-    v573 Imm(1)                                           -> -
-    v574 LocalAddr(-4)                                    -> -
-    v575 Imm(4)                                           -> -
-    v576 Imm(8)                                           -> -
-    v577 Imm(0)                                           -> -
+    v570 Imm(4)                                           -> -
+    v571 Imm(28)                                          -> -
+    v572 Imm(2)                                           -> -
+    v573 Imm(14)                                          -> -
+    v574 Imm(1)                                           -> -
+    v575 LocalAddr(-4)                                    -> -
+    v576 Imm(4)                                           -> -
+    v577 Imm(8)                                           -> -
     v578 Imm(0)                                           -> -
-    v579 Imm(4)                                           -> -
-    v580 Imm(5)                                           -> -
+    v579 Imm(0)                                           -> -
+    v580 Imm(4)                                           -> -
     v581 Imm(5)                                           -> -
     v582 Imm(5)                                           -> -
-    v583 Imm(28)                                          -> -
-    v584 Imm(2)                                           -> -
-    v585 Imm(14)                                          -> -
-    v586 Imm(1)                                           -> -
-    v587 LocalAddr(-4)                                    -> -
-    v588 Imm(5)                                           -> -
-    v589 Imm(10)                                          -> -
-    v590 Imm(0)                                           -> -
-    v591 StoreLocal { off=-4, disp=8, value=v578, kind=I32 } -> -
-    v592 Imm(5)                                           -> -
-    v593 Imm(6)                                           -> -
+    v583 Imm(5)                                           -> -
+    v584 Imm(28)                                          -> -
+    v585 Imm(2)                                           -> -
+    v586 Imm(14)                                          -> -
+    v587 Imm(1)                                           -> -
+    v588 LocalAddr(-4)                                    -> -
+    v589 Imm(5)                                           -> -
+    v590 Imm(10)                                          -> -
+    v591 Imm(0)                                           -> -
+    v592 StoreLocal { off=-4, disp=8, value=v579, kind=I32 } -> -
+    v593 Imm(5)                                           -> -
     v594 Imm(6)                                           -> -
     v595 Imm(6)                                           -> -
-    v596 Imm(28)                                          -> -
-    v597 Imm(2)                                           -> -
-    v598 Imm(14)                                          -> -
-    v599 Imm(1)                                           -> -
-    v600 LocalAddr(-4)                                    -> -
-    v601 Imm(6)                                           -> -
-    v602 Imm(12)                                          -> -
-    v603 Imm(0)                                           -> -
+    v596 Imm(6)                                           -> -
+    v597 Imm(28)                                          -> -
+    v598 Imm(2)                                           -> -
+    v599 Imm(14)                                          -> -
+    v600 Imm(1)                                           -> -
+    v601 LocalAddr(-4)                                    -> -
+    v602 Imm(6)                                           -> -
+    v603 Imm(12)                                          -> -
     v604 Imm(0)                                           -> -
-    v605 Imm(6)                                           -> -
-    v606 Imm(7)                                           -> -
+    v605 Imm(0)                                           -> -
+    v606 Imm(6)                                           -> -
     v607 Imm(7)                                           -> -
     v608 Imm(7)                                           -> -
-    v609 Imm(28)                                          -> -
-    v610 Imm(2)                                           -> -
-    v611 Imm(14)                                          -> -
-    v612 Imm(1)                                           -> -
-    v613 LocalAddr(-4)                                    -> -
-    v614 Imm(7)                                           -> -
-    v615 Imm(14)                                          -> -
-    v616 Imm(0)                                           -> -
-    v617 StoreLocal { off=-4, disp=12, value=v604, kind=I32 } -> -
-    v618 Imm(7)                                           -> -
-    v619 Imm(8)                                           -> -
+    v609 Imm(7)                                           -> -
+    v610 Imm(28)                                          -> -
+    v611 Imm(2)                                           -> -
+    v612 Imm(14)                                          -> -
+    v613 Imm(1)                                           -> -
+    v614 LocalAddr(-4)                                    -> -
+    v615 Imm(7)                                           -> -
+    v616 Imm(14)                                          -> -
+    v617 Imm(0)                                           -> -
+    v618 StoreLocal { off=-4, disp=12, value=v605, kind=I32 } -> -
+    v619 Imm(7)                                           -> -
     v620 Imm(8)                                           -> -
     v621 Imm(8)                                           -> -
-    v622 Imm(28)                                          -> -
-    v623 Imm(2)                                           -> -
-    v624 Imm(14)                                          -> -
-    v625 Imm(1)                                           -> -
-    v626 LocalAddr(-4)                                    -> -
-    v627 Imm(8)                                           -> -
-    v628 Imm(16)                                          -> -
-    v629 Imm(0)                                           -> -
+    v622 Imm(8)                                           -> -
+    v623 Imm(28)                                          -> -
+    v624 Imm(2)                                           -> -
+    v625 Imm(14)                                          -> -
+    v626 Imm(1)                                           -> -
+    v627 LocalAddr(-4)                                    -> -
+    v628 Imm(8)                                           -> -
+    v629 Imm(16)                                          -> -
     v630 Imm(0)                                           -> -
-    v631 Imm(8)                                           -> -
-    v632 Imm(9)                                           -> -
+    v631 Imm(0)                                           -> -
+    v632 Imm(8)                                           -> -
     v633 Imm(9)                                           -> -
     v634 Imm(9)                                           -> -
-    v635 Imm(28)                                          -> -
-    v636 Imm(2)                                           -> -
-    v637 Imm(14)                                          -> -
-    v638 Imm(1)                                           -> -
-    v639 LocalAddr(-4)                                    -> -
-    v640 Imm(9)                                           -> -
-    v641 Imm(18)                                          -> -
-    v642 Imm(0)                                           -> -
-    v643 StoreLocal { off=-4, disp=16, value=v630, kind=I32 } -> -
-    v644 Imm(9)                                           -> -
-    v645 Imm(10)                                          -> -
+    v635 Imm(9)                                           -> -
+    v636 Imm(28)                                          -> -
+    v637 Imm(2)                                           -> -
+    v638 Imm(14)                                          -> -
+    v639 Imm(1)                                           -> -
+    v640 LocalAddr(-4)                                    -> -
+    v641 Imm(9)                                           -> -
+    v642 Imm(18)                                          -> -
+    v643 Imm(0)                                           -> -
+    v644 StoreLocal { off=-4, disp=16, value=v631, kind=I32 } -> -
+    v645 Imm(9)                                           -> -
     v646 Imm(10)                                          -> -
     v647 Imm(10)                                          -> -
-    v648 Imm(28)                                          -> -
-    v649 Imm(2)                                           -> -
-    v650 Imm(14)                                          -> -
-    v651 Imm(1)                                           -> -
-    v652 LocalAddr(-4)                                    -> -
-    v653 Imm(10)                                          -> -
-    v654 Imm(20)                                          -> -
-    v655 Imm(0)                                           -> -
+    v648 Imm(10)                                          -> -
+    v649 Imm(28)                                          -> -
+    v650 Imm(2)                                           -> -
+    v651 Imm(14)                                          -> -
+    v652 Imm(1)                                           -> -
+    v653 LocalAddr(-4)                                    -> -
+    v654 Imm(10)                                          -> -
+    v655 Imm(20)                                          -> -
     v656 Imm(0)                                           -> -
-    v657 Imm(10)                                          -> -
-    v658 Imm(11)                                          -> -
+    v657 Imm(0)                                           -> -
+    v658 Imm(10)                                          -> -
     v659 Imm(11)                                          -> -
     v660 Imm(11)                                          -> -
-    v661 Imm(28)                                          -> -
-    v662 Imm(2)                                           -> -
-    v663 Imm(14)                                          -> -
-    v664 Imm(1)                                           -> -
-    v665 LocalAddr(-4)                                    -> -
-    v666 Imm(11)                                          -> -
-    v667 Imm(22)                                          -> -
-    v668 Imm(0)                                           -> -
-    v669 StoreLocal { off=-4, disp=20, value=v656, kind=I32 } -> -
-    v670 Imm(11)                                          -> -
-    v671 Imm(12)                                          -> -
+    v661 Imm(11)                                          -> -
+    v662 Imm(28)                                          -> -
+    v663 Imm(2)                                           -> -
+    v664 Imm(14)                                          -> -
+    v665 Imm(1)                                           -> -
+    v666 LocalAddr(-4)                                    -> -
+    v667 Imm(11)                                          -> -
+    v668 Imm(22)                                          -> -
+    v669 Imm(0)                                           -> -
+    v670 StoreLocal { off=-4, disp=20, value=v657, kind=I32 } -> -
+    v671 Imm(11)                                          -> -
     v672 Imm(12)                                          -> -
     v673 Imm(12)                                          -> -
-    v674 Imm(28)                                          -> -
-    v675 Imm(2)                                           -> -
-    v676 Imm(14)                                          -> -
-    v677 Imm(1)                                           -> -
-    v678 LocalAddr(-4)                                    -> -
-    v679 Imm(12)                                          -> -
-    v680 Imm(24)                                          -> -
-    v681 Imm(0)                                           -> -
+    v674 Imm(12)                                          -> -
+    v675 Imm(28)                                          -> -
+    v676 Imm(2)                                           -> -
+    v677 Imm(14)                                          -> -
+    v678 Imm(1)                                           -> -
+    v679 LocalAddr(-4)                                    -> -
+    v680 Imm(12)                                          -> -
+    v681 Imm(24)                                          -> -
     v682 Imm(0)                                           -> -
-    v683 Imm(12)                                          -> -
-    v684 Imm(13)                                          -> -
+    v683 Imm(0)                                           -> -
+    v684 Imm(12)                                          -> -
     v685 Imm(13)                                          -> -
     v686 Imm(13)                                          -> -
-    v687 Imm(28)                                          -> -
-    v688 Imm(2)                                           -> -
-    v689 Imm(14)                                          -> -
-    v690 Imm(1)                                           -> -
-    v691 LocalAddr(-4)                                    -> -
-    v692 Imm(13)                                          -> -
-    v693 Imm(26)                                          -> -
-    v694 Imm(0)                                           -> x0
-    v695 Imm(77)                                          -> -
-    v696 Imm(13)                                          -> -
-    v697 Imm(14)                                          -> -
+    v687 Imm(13)                                          -> -
+    v688 Imm(28)                                          -> -
+    v689 Imm(2)                                           -> -
+    v690 Imm(14)                                          -> -
+    v691 Imm(1)                                           -> -
+    v692 LocalAddr(-4)                                    -> -
+    v693 Imm(13)                                          -> -
+    v694 Imm(26)                                          -> -
+    v695 Imm(0)                                           -> x0
+    v696 Imm(77)                                          -> -
+    v697 Imm(13)                                          -> -
     v698 Imm(14)                                          -> -
     v699 Imm(14)                                          -> -
-    v700 Imm(28)                                          -> -
-    v701 Imm(2)                                           -> -
-    v702 Imm(14)                                          -> -
-    v703 Imm(0)                                           -> -
+    v700 Imm(14)                                          -> -
+    v701 Imm(28)                                          -> -
+    v702 Imm(2)                                           -> -
+    v703 Imm(14)                                          -> -
     v704 Imm(0)                                           -> -
-    v705 Imm(12)                                          -> -
-    v706 Imm(6)                                           -> -
-    v707 Imm(4)                                           -> -
-    v708 Imm(77)                                          -> -
-    v709 StoreLocal { off=-4, disp=24, value=v695, kind=I32 } -> -
-    v710 Imm(0)                                           -> -
-    v711 Imm(77)                                          -> -
-    v712 Imm(0)                                           -> -
+    v705 Imm(0)                                           -> -
+    v706 Imm(12)                                          -> -
+    v707 Imm(6)                                           -> -
+    v708 Imm(4)                                           -> -
+    v709 Imm(77)                                          -> -
+    v710 StoreLocal { off=-4, disp=24, value=v696, kind=I32 } -> -
+    v711 Imm(0)                                           -> -
+    v712 Imm(77)                                          -> -
     v713 Imm(0)                                           -> -
-    v714 BinopI { op=add, lhs=v484, rhs_imm=2 }           -> x2
-    v715 Imm(12)                                          -> -
-    v716 Imm(6)                                           -> -
-    v717 Imm(4)                                           -> -
-    v718 BinopI { op=add, lhs=v484, rhs_imm=24 }          -> x1
-    v719 Binop { op=sub, lhs=v718, rhs=v714 }             -> x1
-    v720 BinopI { op=shr, lhs=v719, rhs_imm=1 }           -> x1
-    v721 BinopI { op=ne, lhs=v720, rhs_imm=11 }           -> x1
-    terminator Bz { cond=v721, target=b6, fall=b5 }
+    v714 Imm(0)                                           -> -
+    v715 BinopI { op=add, lhs=v485, rhs_imm=2 }           -> x2
+    v716 Imm(12)                                          -> -
+    v717 Imm(6)                                           -> -
+    v718 Imm(4)                                           -> -
+    v719 BinopI { op=add, lhs=v485, rhs_imm=24 }          -> x1
+    v720 Binop { op=sub, lhs=v719, rhs=v715 }             -> x1
+    v721 BinopI { op=shr, lhs=v720, rhs_imm=1 }           -> x1
+    v722 BinopI { op=ne, lhs=v721, rhs_imm=11 }           -> x1
+    terminator Bz { cond=v722, target=b6, fall=b5 }
   block 5  start_pc=0
-    v728 Imm(9)                                           -> x0
-    v729 LifetimeEnd(-4)                                  -> -
+    v729 Imm(9)                                           -> x0
     v730 LifetimeEnd(-4)                                  -> -
-    terminator Return(v728)
+    v731 LifetimeEnd(-4)                                  -> -
+    terminator Return(v729)
   block 6  start_pc=0
-    v731 Imm(0)                                           -> -
-    v732 LifetimeEnd(-4)                                  -> -
+    v732 Imm(0)                                           -> -
     v733 LifetimeEnd(-4)                                  -> -
-    terminator Return(v694)
+    v734 LifetimeEnd(-4)                                  -> -
+    terminator Return(v695)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

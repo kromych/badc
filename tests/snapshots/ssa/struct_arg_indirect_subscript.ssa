@@ -234,36 +234,37 @@ fn ent_pc=5 n_params=0 variadic=false locals=19
     v232 LoadLocal { off=-19, kind=F64 }                  -> d0
     v233 Imm(4616189618054758400)                         -> -
     v234 Undef                                            -> -
-    v235 LoadLocal { off=-19, disp=8, kind=F64 }          -> d1
-    v236 Imm(4611686018427387904)                         -> -
-    v237 Binop { op=fmul.c, lhs=v235, rhs=v197 }          -> d1
-    v238 Fma { a=v232, b=v194, c=v237, neg_product=false, neg_addend=false } -> d0
-    v239 Imm(4607182418800017408)                         -> -
-    v240 Binop { op=fadd, lhs=v238, rhs=v200 }            -> d0
-    v241 LifetimeEnd(-2)                                  -> -
-    v242 Imm(4609434218613702656)                         -> -
-    v243 Imm(4616189618054758400)                         -> -
-    v244 Imm(4618441417868443648)                         -> -
-    v245 Imm(4612248968380809216)                         -> -
-    v246 Imm(4611686018427387904)                         -> -
-    v247 Imm(4616752568008179712)                         -> -
-    v248 Imm(4622100592565682176)                         -> -
-    v249 Imm(4607182418800017408)                         -> -
-    v250 Imm(4622663542519103488)                         -> -
-    v251 Binop { op=fne, lhs=v240, rhs=v210 }             -> x1
-    terminator Bz { cond=v251, target=b4, fall=b3 }
+    v235 BinopI { op=add, lhs=v227, rhs_imm=8 }           -> -
+    v236 LoadLocal { off=-19, disp=8, kind=F64 }          -> d1
+    v237 Imm(4611686018427387904)                         -> -
+    v238 Binop { op=fmul.c, lhs=v236, rhs=v197 }          -> d1
+    v239 Fma { a=v232, b=v194, c=v238, neg_product=false, neg_addend=false } -> d0
+    v240 Imm(4607182418800017408)                         -> -
+    v241 Binop { op=fadd, lhs=v239, rhs=v200 }            -> d0
+    v242 LifetimeEnd(-2)                                  -> -
+    v243 Imm(4609434218613702656)                         -> -
+    v244 Imm(4616189618054758400)                         -> -
+    v245 Imm(4618441417868443648)                         -> -
+    v246 Imm(4612248968380809216)                         -> -
+    v247 Imm(4611686018427387904)                         -> -
+    v248 Imm(4616752568008179712)                         -> -
+    v249 Imm(4622100592565682176)                         -> -
+    v250 Imm(4607182418800017408)                         -> -
+    v251 Imm(4622663542519103488)                         -> -
+    v252 Binop { op=fne, lhs=v241, rhs=v210 }             -> x1
+    terminator Bz { cond=v252, target=b4, fall=b3 }
   block 3  start_pc=0
-    v252 Imm(5)                                           -> -
-    v253 LifetimeEnd(-19)                                 -> -
-    v254 LifetimeEnd(-17)                                 -> -
-    v255 LifetimeEnd(0)                                   -> -
+    v253 Imm(5)                                           -> -
+    v254 LifetimeEnd(-19)                                 -> -
+    v255 LifetimeEnd(-17)                                 -> -
+    v256 LifetimeEnd(0)                                   -> -
     terminator Return(v116)
   block 4  start_pc=0
-    v256 Imm(0)                                           -> x0
-    v257 LifetimeEnd(-19)                                 -> -
-    v258 LifetimeEnd(-17)                                 -> -
-    v259 LifetimeEnd(0)                                   -> -
-    terminator Return(v256)
+    v257 Imm(0)                                           -> x0
+    v258 LifetimeEnd(-19)                                 -> -
+    v259 LifetimeEnd(-17)                                 -> -
+    v260 LifetimeEnd(0)                                   -> -
+    terminator Return(v257)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

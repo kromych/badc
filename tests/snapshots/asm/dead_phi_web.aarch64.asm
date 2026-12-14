@@ -106,8 +106,8 @@ Disassembly of section .text:
                	add	x4, x4, x5
                	lsr	x7, x4, #32
                	cbz	x7, <addr>
-               	orr	x0, x3, x0, lsl #32
-               	msub	x0, x0, x2, x1
+               	orr	x3, x3, x0, lsl #32
+               	msub	x0, x3, x2, x1
                	ret
                	udiv	x17, x1, x2
                	msub	x0, x17, x2, x1

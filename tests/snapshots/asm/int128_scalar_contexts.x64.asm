@@ -680,12 +680,12 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x5, %eax
                	jmp	<addr>
-               	leaq	0xc(%rcx), %rdx
+               	leaq	0xc(%rcx), %rdi
                	movl	$0x1e, <rip> # <addr>
-               	movq	<rip>, %rax # <addr>
-               	shlq	$0x2, %rax
-               	addq	%rcx, %rax
-               	cmpq	%rdx, %rax
+               	movq	<rip>, %rsi # <addr>
+               	shlq	$0x2, %rsi
+               	leaq	(%rcx,%rsi), %rax
+               	cmpq	%rdi, %rax
                	je	<addr>
                	movl	$0x6, %eax
                	jmp	<addr>

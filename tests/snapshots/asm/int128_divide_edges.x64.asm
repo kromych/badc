@@ -311,7 +311,8 @@ Disassembly of section .text:
                	movq	%rdi, %rax
                	xorl	%edx, %edx
                	divq	%r8
-               	xorl	%ecx, %ecx
+               	xorl	%edx, %edx
+               	movq	%rdx, %rcx
                	jmp	<addr>
 
 <smod>:
@@ -382,17 +383,18 @@ Disassembly of section .text:
                	subq	%rax, %rdx
                	subq	%r11, %rdx
                	cmpq	%rcx, %rdx
-               	setb	%al
-               	movzbq	%al, %rax
-               	cmpq	%rcx, %rdx
-               	sete	%sil
+               	setb	%sil
                	movzbq	%sil, %rsi
+               	cmpq	%rcx, %rdx
+               	sete	%al
+               	movzbq	%al, %rax
                	cmpq	%r9, %rdi
                	setb	%r10b
                	movzbq	%r10b, %r10
-               	andq	%r10, %rsi
-               	orq	%rsi, %rax
-               	xorq	$0x1, %rax
+               	andq	%r10, %rax
+               	orq	%rax, %rsi
+               	xorq	$0x1, %rsi
+               	movq	%rsi, %rax
                	negq	%rax
                	movq	%r9, %rsi
                	andq	%rax, %rsi

@@ -358,29 +358,29 @@ Disassembly of section .text:
                	movq	%gs:(%r11), %r11
                	leaq	(%rax,%r11), %r10
                	movq	%r10, 0x50(%rsp)
-               	movq	%gs:(%rcx), %r11
-               	movq	%r11, 0x48(%rsp)
-               	movq	%gs:(%rdx), %rdx
                	movq	%gs:(%rsi), %r11
+               	movq	%r11, 0x48(%rsp)
+               	movq	%gs:(%rcx), %r11
                	movq	%r11, 0x40(%rsp)
+               	movq	%gs:(%rdx), %rdx
                	movq	%gs:(%rdi), %r11
                	movq	%r11, 0x38(%rsp)
-               	movq	%gs:(%r8), %r8
-               	movq	(%rsp), %r9
-               	movq	%gs:(%r9), %r9
                	movq	0x8(%rsp), %r10
                	movq	%gs:(%r10), %r11
                	movq	%r11, 0x30(%rsp)
+               	movq	%gs:(%r8), %r8
+               	movq	(%rsp), %r9
+               	movq	%gs:(%r9), %r9
                	movl	$0x20, %eax
                	movq	%gs:(%rax), %r10
                	movq	%r10, 0x28(%rsp)
-               	movl	$0x28, %eax
+               	movl	$0x38, %eax
                	movq	%gs:(%rax), %r10
                	movq	%r10, 0x20(%rsp)
-               	movl	$0x30, %eax
+               	movl	$0x28, %eax
                	movq	%gs:(%rax), %r10
                	movq	%r10, 0x18(%rsp)
-               	movl	$0x38, %eax
+               	movl	$0x30, %eax
                	movq	%gs:(%rax), %r10
                	movq	%r10, 0x10(%rsp)
                	movl	$0x9e, %eax
@@ -396,12 +396,12 @@ Disassembly of section .text:
                	movabsq	$-0x112053135014111, %r11 # imm = 0xFEEDFACECAFEBEEF
                	cmpq	%r11, %rax
                	jne	<addr>
-               	movq	0x48(%rsp), %rax
+               	movq	0x40(%rsp), %rax
                	cmpl	$0x11223344, %eax       # imm = 0x11223344
                	jne	<addr>
                	cmpl	$0x55667788, %edx       # imm = 0x55667788
                	jne	<addr>
-               	movq	0x40(%rsp), %rax
+               	movq	0x48(%rsp), %rax
                	movabsq	$0x123456789abcdef, %r11 # imm = 0x123456789ABCDEF
                	cmpq	%r11, %rax
                	je	<addr>
@@ -427,13 +427,13 @@ Disassembly of section .text:
                	movabsq	$-0x112053135014111, %r11 # imm = 0xFEEDFACECAFEBEEF
                	cmpq	%r11, %rax
                	jne	<addr>
-               	movq	0x20(%rsp), %rax
+               	movq	0x18(%rsp), %rax
                	cmpl	$0x11223344, %eax       # imm = 0x11223344
                	jne	<addr>
-               	movq	0x18(%rsp), %rax
+               	movq	0x10(%rsp), %rax
                	cmpl	$0x55667788, %eax       # imm = 0x55667788
                	jne	<addr>
-               	movq	0x10(%rsp), %rax
+               	movq	0x20(%rsp), %rax
                	movabsq	$0x123456789abcdef, %r11 # imm = 0x123456789ABCDEF
                	cmpq	%r11, %rax
                	je	<addr>

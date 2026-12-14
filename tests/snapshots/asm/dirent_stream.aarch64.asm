@@ -201,15 +201,15 @@ Disassembly of section .text:
                	add	x23, x23, #0x1
                	add	x21, x22, #0x13
                	mov	x0, x21
-               	adrp	x1, <page>
-               	add	x1, x1, <lo12>
+               	mov	x1, x24
                	bl	<addr>
                	sxtw	x0, w0
                	orr	x1, x20, #0x1
                	cmp	x0, #0x0
                	csel	x20, x20, x1, ne
                	mov	x0, x21
-               	mov	x1, x24
+               	adrp	x1, <page>
+               	add	x1, x1, <lo12>
                	bl	<addr>
                	sxtw	x0, w0
                	orr	x1, x20, #0x2

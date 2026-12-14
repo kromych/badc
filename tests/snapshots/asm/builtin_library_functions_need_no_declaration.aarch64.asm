@@ -122,11 +122,12 @@ Disassembly of section .text:
                	fcmp	s0, s1
                	b.ne	<addr>
                	mov	x7, sp
+               	str	xzr, [sp]
                	mov	x0, #0xa00000000000     // =175921860444160
                	movk	x0, #0x4000, lsl #48
-               	stp	xzr, x0, [sp]
                	add	x1, sp, #0x10
-               	stp	xzr, x0, [sp, #0x10]
+               	stp	x0, xzr, [sp, #0x8]
+               	str	x0, [sp, #0x18]
                	ldr	q0, [x7]
                	ldr	q1, [x1]
                	bl	<addr>

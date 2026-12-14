@@ -92,16 +92,15 @@ Disassembly of section .text:
                	mov	x1, #0x7f               // =127
                	mov	x2, #0x40               // =64
                	bl	<addr>
-               	add	x2, sp, #0x10
+               	add	x1, sp, #0x10
                	mov	x0, #0x505              // =1285
                	movk	x0, #0x505, lsl #16
-               	mov	x1, #0x505              // =1285
-               	movk	x1, #0x505, lsl #16
-               	stp	w0, w1, [sp, #0x14]
+               	str	w0, [sp, #0x14]
+               	str	w0, [sp, #0x18]
                	ldrb	w0, [sp, #0x13]
                	cmp	w0, #0x7f
                	b.ne	<addr>
-               	add	x1, x2, #0x4
+               	add	x1, x1, #0x4
                	mov	x0, #0x0                // =0
                	ldrb	w2, [x1, x0]
                	cmp	w2, #0x5

@@ -376,18 +376,18 @@ Disassembly of section .text:
                	cmp	x0, x2
                	b.ne	<addr>
                	mov	x0, #0x1                // =1
-               	mov	x2, #0x2                // =2
-               	mov	x6, #-0x1               // =-1
+               	mov	x6, #0x2                // =2
+               	mov	x2, #-0x1               // =-1
                	mov	x4, #0x3                // =3
                	mov	x3, #0x4                // =4
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
-               	stp	x0, x2, [x1]
+               	stp	x0, x6, [x1]
                	stp	x4, x3, [x1, #0x10]
                	adrp	x3, <page>
                	add	x3, x3, <lo12>
                	stp	x0, x0, [x3]
-               	stp	x6, x0, [x3, #0x10]
+               	stp	x2, x0, [x3, #0x10]
                	mov	x0, #0x0                // =0
                	ldr	x2, [x1]
                	ldr	x6, [x1, #0x8]

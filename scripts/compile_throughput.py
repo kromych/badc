@@ -5,7 +5,7 @@ Absolute compile seconds are not comparable between runs: the hosted
 runner class changes underneath them, and the reference compiler on the
 same corpus has moved by a factor of six across a fortnight of CI. What
 is comparable is a ratio taken *within one run on one machine*, where
-the machine cancels. This reports four over the whole corpus and four
+the machine cancels. This reports four over the whole corpus and five
 over generated inputs:
 
   * `-O0 / -O` -- the cost of the unoptimised build over the optimized
@@ -50,6 +50,11 @@ over generated inputs:
     around each loop. Searches of the saves made so far per save, of a
     saved value's every definition, and of every block with saves per
     block made a function of 16,000 loops cost 27 s.
+  * `2N / N struct returns` -- the same over a function of N pairs of
+    inlined calls in sequence, returning a three-word structure and a tag
+    with a value set on one path only, the results kept on one arm of an
+    `if`. Carrying every slot written so far through each block's state
+    made one of 2,000 pairs take 86 s.
 
 `--check` fails when any is over its committed ceiling.
 
@@ -138,7 +143,10 @@ DEFINES = ("_GNU_SOURCE", 'CONFIG_VERSION="0"', "CONFIG_ALL_UNICODE")
 # and stops 14% short of the second. `2N / N saves` reads 2.20 to 2.23
 # there, 2.88 to 2.90 with the search of every block with saves per
 # block, and 3.47 with the searches per save as well. 2.5 clears the first
-# by 12% and stops 13% short of the second.
+# by 12% and stops 13% short of the second. `2N / N struct returns`
+# reads 2.22 to 2.30 there, 3.17 with each slot live from its reads back
+# to the function's entry, and 7.41 with every slot carried through every
+# block. 2.7 clears the first by 17% and stops 15% short of the second.
 #
 # `rounds / allocation` reads 1.07 (2,295 rounds over 2,137 allocations,
 # at most 8 in one); one more round for every allocation would read 2.07.
@@ -152,6 +160,7 @@ CEILINGS = {
     "asm_2n_over_n": 2.6,
     "loops_2n_over_n": 2.5,
     "saves_2n_over_n": 2.5,
+    "returns_2n_over_n": 2.7,
 }
 
 # N of each generated input.
@@ -159,6 +168,7 @@ SCALING_FUNCTIONS = 20000
 SCALING_ASM = 8000
 SCALING_LOOPS = 2000
 SCALING_SAVES = 4000
+SCALING_RETURNS = 1000
 
 
 def scaling_source(n: int) -> str:
@@ -196,6 +206,28 @@ def loops_source(n: int, live: int = 24, ifs: int = 3) -> str:
 def saves_source(n: int) -> str:
     """`n` loops with 32 values live across them and no `if`s."""
     return loops_source(n, 32, 0)
+
+
+def returns_source(n: int) -> str:
+    """One function of `n` pairs of inlined calls that return a structure."""
+    lines = [
+        "struct P { long a, b, c; };",
+        "struct O { long tag, val; };",
+        "static inline __attribute__((always_inline)) struct P mk(long x, long y) "
+        "{ struct P p = { x, y, x ^ y }; return p; }",
+        "static inline __attribute__((always_inline)) struct O opt(long x) "
+        "{ struct O o; o.tag = x & 1; if (o.tag) o.val = x * 3; return o; }",
+        "extern void g(long);",
+        "long f(long x, const unsigned char *s) {",
+        "  struct P r = mk(x, x + 1);",
+    ]
+    lines += [
+        f"  {{ struct P t = mk(r.a + s[{i % 64}], r.b ^ {i}); struct O o = opt(t.c); "
+        f"if (o.tag) {{ r = t; r.c += o.val; }} else {{ r.a += t.b; g(r.c); }} }}"
+        for i in range(n)
+    ]
+    lines.append("  return r.a + r.b + r.c;\n}")
+    return "\n".join(lines) + "\n"
 
 
 def build_once(
@@ -305,6 +337,7 @@ def report(
     asm: tuple[float, float],
     loops: tuple[float, float],
     saves: tuple[float, float],
+    returns: tuple[float, float],
     alloc: tuple[int, int, int],
     check: bool,
 ) -> int:
@@ -344,6 +377,11 @@ def report(
     print(
         f"[throughput] {SCALING_SAVES} loops of saves at -O {saves[0]:.3f}s, "
         f"{2 * SCALING_SAVES} {saves[1]:.3f}s, 2N/N {saves_grow:.2f}"
+    )
+    returns_grow = returns[1] / returns[0] if returns[0] else float("inf")
+    print(
+        f"[throughput] {SCALING_RETURNS} struct-return pairs at -O {returns[0]:.3f}s, "
+        f"{2 * SCALING_RETURNS} {returns[1]:.3f}s, 2N/N {returns_grow:.2f}"
     )
     per_alloc = alloc[1] / alloc[0] if alloc[0] else float("inf")
     print(
@@ -387,6 +425,15 @@ def report(
             f"the loops, with values saved around each, costs more than twice "
             f"as much at -O; look for a search of every save, or of every "
             f"definition of a saved value, per save or per block."
+        )
+        rc = 1
+    if returns_grow > CEILINGS["returns_2n_over_n"]:
+        print(
+            f"[throughput] 2N/N struct returns {returns_grow:.2f} is over the "
+            f"{CEILINGS['returns_2n_over_n']:.1f} ceiling. A function of twice "
+            f"the inlined calls costs more than twice as much at -O; look for "
+            f"per-block state that holds every frame slot written so far, or "
+            f"a slot live from its reads back to the function's entry."
         )
         rc = 1
     if grows > CEILINGS["functions_2n_over_n"]:
@@ -475,8 +522,11 @@ def main() -> int:
         asm = scaling(badc, args.reps, Path(tmp), SCALING_ASM, asm_source, False)
         loops = scaling(badc, args.reps, Path(tmp), SCALING_LOOPS, loops_source, False, ("-O",))
         saves = scaling(badc, args.reps, Path(tmp), SCALING_SAVES, saves_source, False, ("-O",))
+        returns = scaling(
+            badc, args.reps, Path(tmp), SCALING_RETURNS, returns_source, False, ("-O",)
+        )
         alloc = allocation_rounds(badc, corpus, out)
-    return report(o0, o1, scale, asm, loops, saves, alloc, args.check)
+    return report(o0, o1, scale, asm, loops, saves, returns, alloc, args.check)
 
 
 if __name__ == "__main__":

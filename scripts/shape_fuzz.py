@@ -33,6 +33,8 @@ The generators:
   regions       loops, `if`s and `switch`es in sequence and nested, with many
                 variables live across all of them and calls between: the
                 regions the register allocator saves values around
+  returns       structures returned by inline functions into frame slots,
+                kept on one arm, copied, partly rewritten and read back
   mutated       another generator's program cut short or with tokens dropped,
                 repeated, swapped and replaced: `badc` ends each with a diagnostic or
                 an object, never a panic, an internal error, a signal or a
@@ -970,6 +972,66 @@ def gen_regions(rnd):
     return Case({"main.c": src + "    return 0;\n}\n"}, ["-O1"])
 
 
+def gen_returns(rnd):
+    widths = ["unsigned char", "unsigned short", "unsigned int", "unsigned long", "double"]
+    fields = [rnd.choice(widths) for _ in range(rnd.randint(1, 4))]
+    m = rnd.randint(2, 5)
+
+    def value(t, x):
+        return f"(double)(({x}) & 1023) / 4" if t == "double" else f"({t})({x})"
+
+    def read(e, t):
+        return f"(unsigned long)(long)({e} * 4)" if t == "double" else f"(unsigned long){e}"
+
+    def args():
+        i, j = rnd.randrange(m), rnd.randrange(m)
+        k, l = rnd.randrange(len(fields)), rnd.randrange(len(fields))
+        return f"{read(f'r{i}.f{k}', fields[k])} + u", f"{read(f'r{j}.f{l}', fields[l])} ^ {rnd.randrange(999)}"
+
+    def stmt(ind, depth):
+        c = rnd.randrange(10)
+        i, j = rnd.sample(range(m), 2)
+        k = rnd.randrange(len(fields))
+        mk = rnd.choice(["mk", "mk", "mk_call"])
+        if c <= 2:
+            keep = f"r{i} = t;" if rnd.random() < 0.7 else f"r{i}.f{k} = t.f{k};"
+            other = f"r{j}.f{k} = {value(fields[k], read(f't.f{k}', fields[k]) + ' + 3')};"
+            return f"{ind}{{ struct S t = {mk}({', '.join(args())}); if (u & {1 << rnd.randrange(4)}) {{ {keep} }} else {{ {other} }} }}\n"
+        if c == 3:
+            return f"{ind}r{i} = r{j};\n"
+        if c == 4:
+            return f"{ind}r{i}.f{k} = {value(fields[k], 'u * 7 + ' + str(rnd.randrange(99)))};\n"
+        if c == 5:
+            return f"{ind}u = u * 31 + {read(f'r{i}.f{k}', fields[k])};\n"
+        if c == 6:
+            return f"{ind}r{i} = pick(r{i}, r{j}, u);\n"
+        if c == 7 and rnd.random() < 0.3:
+            return f"{ind}u += sink(&r{i});\n"
+        if c == 8 and depth < 2:
+            body = "".join(stmt(ind + "    ", depth + 1) for _ in range(rnd.randint(1, 3)))
+            return f"{ind}for (unsigned j = 0; j < (u & 3); j++) {{\n{body}{ind}}}\n"
+        if c == 9 and depth < 2:
+            arms = ["".join(stmt(ind + "    ", depth + 1) for _ in range(rnd.randint(lo, 2))) for lo in (1, 0)]
+            return f"{ind}if (u & {1 << rnd.randrange(5)}) {{\n{arms[0]}{ind}}} else {{\n{arms[1]}{ind}}}\n"
+        return f"{ind}r{i} = {mk}({', '.join(args())});\n"
+
+    src = "#include <stdio.h>\nstruct S { " + " ".join(f"{t} f{k};" for k, t in enumerate(fields)) + " };\n"
+    body = "".join(f"    s.f{k} = {value(t, f'x * {rnd.randrange(3, 99)} + y + {k}')};\n" for k, t in enumerate(fields))
+    for name, attr in (("mk", "static inline __attribute__((always_inline))"), ("mk_call", "__attribute__((noinline))")):
+        src += f"{attr} struct S {name}(unsigned long x, unsigned long y) {{\n    struct S s;\n{body}    return s;\n}}\n"
+    src += "static inline struct S pick(struct S a, struct S b, unsigned long u) { return u & 8 ? a : b; }\n"
+    src += "__attribute__((noinline)) unsigned long sink(struct S *p) {\n    unsigned long h = 0;\n"
+    src += "".join(f"    h = h * 31 + {read(f'p->f{k}', t)};\n" for k, t in enumerate(fields))
+    src += f"    p->f0 = {value(fields[0], 'h')};\n    return h;\n}}\n"
+    src += "__attribute__((noinline)) unsigned long f(unsigned long s) {\n    unsigned long u = s;\n"
+    src += "".join(f"    struct S r{i} = mk(s + {i}, s ^ {rnd.randrange(99)});\n" for i in range(m))
+    src += "".join(stmt("    ", 0) for _ in range(rnd.randint(8, 40)))
+    src += "".join(f"    u = u * 1099511628211UL + {read(f'r{i}.f{k}', t)};\n" for i in range(m) for k, t in enumerate(fields))
+    src += "    return u;\n}\nint main(void) {\n"
+    src += "".join(f'    printf("f({k}) = %lx\\n", f({k}UL));\n' for k in (0, 1, 2, 7, 100))
+    return Case({"main.c": src + "    return 0;\n}\n"}, ["-O1"] + SANITIZE)
+
+
 # --- mutated -----------------------------------------------------------------
 
 TOKEN = re.compile(
@@ -1037,6 +1099,7 @@ GENERATORS = {
     "vla": gen_vla,
     "permute": gen_permute,
     "regions": gen_regions,
+    "returns": gen_returns,
     "mutated": gen_mutated,
     "assembly": gen_assembly,
 }

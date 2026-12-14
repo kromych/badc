@@ -6713,6 +6713,50 @@ fn scratch_rounds_color_over_one_analysis() {
     );
 }
 
+/// A transformation in a function of 8000 instructions or more takes one
+/// trial allocation, kept or dropped on it. A loop whose invariant
+/// arithmetic outnumbers the registers retries its pure hoists with fewer
+/// copies; past the bound the function is allocated once, then once per
+/// transformation: on x86-64 the loads, the pure copies and the split,
+/// and on AArch64 the materials, the loads and the pure copies.
+#[test]
+fn a_large_function_takes_one_trial_per_transformation() {
+    use crate::c5::codegen::ssa::reg_alloc::ROUND_WORK;
+    use core::fmt::Write;
+    let src = |calls: usize| {
+        let ks: Vec<String> = (0..8).map(|j| format!("int k{j}")).collect();
+        let mut s = format!(
+            "int g(int);\nint f(int *a, int n, {}) {{\n    int s = 0;\n",
+            ks.join(", ")
+        );
+        for p in 0..calls {
+            let _ = writeln!(s, "    s += g(s + {p});");
+        }
+        s += "    for (int i = 0; i < n; i++) {\n";
+        for j in 0..40 {
+            let (k, l) = (j % 8, (j + 1) % 8);
+            let _ = writeln!(
+                s,
+                "        s += a[i] ^ ((k{k} * {}) + (k{l} << {}));",
+                j + 3,
+                j % 5 + 1
+            );
+        }
+        s + "    }\n    return s;\n}\n"
+    };
+    let allocations = |calls: usize, target: Target| {
+        ROUND_WORK.with(|c| c.set((0, 0)));
+        object_at(&src(calls), target, true);
+        ROUND_WORK.with(|c| c.get().0)
+    };
+    let small = allocations(0, Target::LinuxX64);
+    assert!(small > 4, "{small} allocations below the bound: no retry");
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let large = allocations(2000, target);
+        assert_eq!(large, 4, "{target:?}: {large} allocations past the bound");
+    }
+}
+
 /// A call drops the operand-free values of the block's value cache, and
 /// only those: over a thousand calls in one block, each with a value of
 /// its own computed ahead of it, the calls visit one entry in all, where a

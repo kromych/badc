@@ -158,6 +158,15 @@ struct Hoist {
     fp: bool,
 }
 
+/// The size from which each transformation takes one trial allocation, with
+/// no retry of a smaller plan: a trial allocates the whole function, at a
+/// cost that grows faster than the function.
+const ONE_TRIAL: usize = 8000;
+
+fn one_trial(func: &FunctionSsa) -> bool {
+    func.insts.len() >= ONE_TRIAL
+}
+
 /// Native instructions the target spends materializing `k`. On x86-64 a
 /// constant that takes the 10-byte `movabs` cannot fold into an ALU
 /// immediate either, so it weighs above a single-word constant.
@@ -1372,8 +1381,9 @@ fn apply_pure_with(
 /// longer ranges add stays below the instructions removed, as a reload
 /// costs no less than the instruction it replaces; `alloc` is `func`'s
 /// allocation as it stands. A destination takes the most profitable
-/// copies up to [`register_share`], and the plan is allocated again
-/// without the copies [`losing_copies`] names until it names none.
+/// copies up to [`register_share`], and below [`ONE_TRIAL`] instructions
+/// the plan is allocated again without the copies [`losing_copies`] names
+/// until it names none.
 fn hoist_pure(
     func: &mut FunctionSsa,
     target: Target,
@@ -1389,7 +1399,7 @@ fn hoist_pure(
     }
     let mut hoists = within_share(func, hoists, register_share(target, fixed));
     let cost = placement_cost(func, &alloc, target);
-    let max_rounds = if func.insts.len() >= 8000 { 2 } else { 6 };
+    let max_rounds = if one_trial(func) { 1 } else { 6 };
     for _ in 0..max_rounds {
         if hoists.is_empty() {
             break;
@@ -1496,11 +1506,11 @@ fn without(func: &FunctionSsa, hoists: Vec<PureHoist>, drop: &[bool]) -> Vec<Pur
     kept
 }
 
-/// Allocate `func` with the copies of `loads`, then without the losing
-/// ones -- a copy the allocation spills, the copies before a loop whose
-/// spill traffic grows past the loads they remove from it -- while that
-/// costs no more net of the loads removed. `held` is the traffic per block
-/// of `func` as it stands. Returns the undo, the allocation and whether it
+/// Allocate `func` with the copies of `loads`, then, below [`ONE_TRIAL`]
+/// instructions, without the losing ones -- a copy the allocation spills,
+/// the copies before a loop whose spill traffic grows past the loads they
+/// remove from it -- while that costs no more net of the loads removed.
+/// `held` is the traffic per block of `func` as it stands. Returns the undo, the allocation and whether it
 /// costs no more than `base_cost` plus the loads removed.
 fn hoist_loads(
     func: &mut FunctionSsa,
@@ -1523,7 +1533,7 @@ fn hoist_loads(
     let (mut undo, mut copies) = apply_loads(func, &loads);
     let mut alt = super::reg_alloc::allocate(func, target, fixed);
     let mut cost = placement_cost(func, &alt, target);
-    let max_rounds = if func.insts.len() >= 8000 { 2 } else { 6 };
+    let max_rounds = if one_trial(func) { 0 } else { 6 };
     for _ in 0..max_rounds {
         let losing = losing_loads(func, &alt, &loads, &copies, held, bodies);
         let kept: Vec<LoadHoist> = (loads.iter().zip(&losing))
@@ -1701,10 +1711,11 @@ fn apply_with_ids(func: &mut FunctionSsa, hoists: &[Hoist]) -> (Undo, Vec<ValueI
 
 /// Hoist the copies of `hoists` that [`Room`] finds registers for in `now`,
 /// when the allocation with them spills none and costs no more
-/// ([`placement_cost`]); a second trial drops the copies the first spilled,
-/// or else those [`Room::losing`] names. Then the call-free unfolded wide
-/// immediates (a 10-byte `movabs` in a hot loop) are tried once, kept when
-/// they add no spill traffic and their profit outweighs a save they open.
+/// ([`placement_cost`]); below [`ONE_TRIAL`] instructions a second trial
+/// drops the copies the first spilled, or else those [`Room::losing`]
+/// names. Then the call-free unfolded wide immediates (a 10-byte `movabs`
+/// in a hot loop) are tried once, kept when they add no spill traffic and
+/// their profit outweighs a save they open.
 fn try_hoist_materials(
     func: &mut FunctionSsa,
     target: Target,
@@ -1720,7 +1731,8 @@ fn try_hoist_materials(
     let room = Room::of(func, target, fixed, now, dest, hoists);
     let mut active = room.screen(func, hoists.to_vec(), false);
     let mut spilled_wide: hashbrown::HashSet<(ValueId, Key)> = hashbrown::HashSet::new();
-    for round in 0..2 {
+    let rounds = if one_trial(func) { 1 } else { 2 };
+    for round in 0..rounds {
         if active.is_empty() {
             break;
         }
@@ -1746,7 +1758,7 @@ fn try_hoist_materials(
                 spilled_wide.insert((h.at, h.key));
             }
         }
-        if round == 1 || !losing.contains(&true) {
+        if round + 1 == rounds || !losing.contains(&true) {
             break;
         }
         active = (active.into_iter().zip(losing))
@@ -3236,7 +3248,8 @@ fn promote_rmw(
         for mut plan in plans {
             let cur_cost = placement_cost(func, &alloc, target);
             let mut accepted = false;
-            for _ in 0..3 {
+            let attempts = if one_trial(func) { 1 } else { 3 };
+            for _ in 0..attempts {
                 if plan.candidates.is_empty() {
                     break;
                 }

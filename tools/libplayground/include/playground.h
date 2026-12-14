@@ -1,5 +1,6 @@
 /* The playground's graphics, input and page controls. The playground's
-   module supplies these functions to the programs it runs. */
+   module supplies these functions to the programs it runs, and
+   tools/libplayground supplies them to a native build. */
 #ifndef BADC_PLAYGROUND_H
 #define BADC_PLAYGROUND_H
 

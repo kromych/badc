@@ -439,3 +439,21 @@ fn nested_calls_share_the_outgoing_varargs_area() {
         }
     }
 }
+
+#[test]
+fn large_functions_recycle_locals_across_temporaries() {
+    let dir = tempdir("large-locals");
+    let mut src = String::from("volatile unsigned g;\nunsigned check(unsigned n) {\n");
+    src.push_str("unsigned x = n + 13; for (unsigned j = 0; j != 2; ++j) {\n");
+    for _ in 0..10000 {
+        src.push_str("g += (n ^ 7u) + j;\n");
+    }
+    src.push_str("} return (g == 90000 && x == 16) ? 0 : 3; }\n");
+    src.push_str("int main(void) { return check(3); }\n");
+    write_src(&dir, "large.c", &src);
+    for opt in ["-O0", "-O"] {
+        must_badc(&dir, &["--target=wasm32", opt, "large.c", "-o", "large.wasm"]);
+        let out = run_freestanding(&dir.join("large.wasm"));
+        assert_eq!(out.exit, 0, "{opt} {}", out.stderr);
+    }
+}

@@ -1863,6 +1863,83 @@ fn compute_tree_inline(
     (tree_inline, root_consumer)
 }
 
+const MAX_COLOR_NODES: usize = 3072;
+
+fn type_slot(ty: ValType) -> usize {
+    match ty {
+        ValType::I32 => 0,
+        ValType::I64 => 1,
+        ValType::F32 => 2,
+        ValType::F64 => 3,
+        ValType::V128 => 4,
+        ValType::FuncRef => 5,
+    }
+}
+
+// For large bodies, recycle locals whose entire lifetime is inside one block.
+// An inlined read takes place at the root of its expression tree.
+fn allocate_block_locals(
+    func: &FunctionSsa,
+    nodes: &[ValueId],
+    types: &[ValType],
+    inline: &[bool],
+    roots: &[u32],
+    locals: &mut [u32],
+    alloc: &mut LocalAlloc,
+) {
+    let n = func.insts.len();
+    let mut last = vec![0; n];
+    for block in &func.blocks {
+        let range = &block.inst_range;
+        let mut record = |v: ValueId, at: u32| {
+            if let Some(l) = last.get_mut(v as usize) {
+                *l = if range.contains(&v) && v <= at {
+                    (*l).max(at)
+                } else {
+                    NO_VALUE
+                };
+            }
+        };
+        let end = range.end.saturating_sub(1);
+        for i in range.clone() {
+            let inst = &func.insts[i as usize];
+            let at = if matches!(inst, Inst::Phi { .. }) {
+                NO_VALUE
+            } else if inline.get(i as usize).copied().unwrap_or(false) {
+                roots[i as usize].min(end)
+            } else {
+                i
+            };
+            inst.for_each_operand(|v| record(v, at));
+        }
+        block.terminator.for_each_operand(|v| record(v, end));
+    }
+    let mut free: [Vec<u32>; 6] = Default::default();
+    let mut expires = vec![NO_VALUE; n];
+    // Reuse the last-use array for links in each expiry list.
+    for &v in nodes {
+        let vi = v as usize;
+        let at = last[vi];
+        if at != NO_VALUE && at >= v {
+            last[vi] = core::mem::replace(&mut expires[at as usize], v);
+        }
+    }
+    let mut next = 0;
+    for (i, head) in expires.iter().enumerate() {
+        if nodes.get(next) == Some(&(i as u32)) {
+            next += 1;
+            let ty = types[i];
+            locals[i] = free[type_slot(ty)].pop().unwrap_or_else(|| alloc.push(ty));
+        }
+        let mut v = *head;
+        while v != NO_VALUE {
+            let vi = v as usize;
+            free[type_slot(types[vi])].push(locals[vi]);
+            v = last[vi];
+        }
+    }
+}
+
 /// Allocate Wasm locals for all materialized SSA values using `BlockLiveness`
 /// interference graphs per `ValType` with phi-edge coalescing.
 #[allow(clippy::too_many_arguments)]
@@ -1897,11 +1974,8 @@ fn allocate_coalesced_locals(
         return;
     }
     // Cap quadratic adjacency storage on giant generated functions.
-    const MAX_COLOR_NODES: usize = 3072;
     if m > MAX_COLOR_NODES {
-        for &v in &nodes {
-            val_locals[v as usize] = alloc.push(val_types[v as usize]);
-        }
+        allocate_block_locals(func, &nodes, val_types, tree_inline, root_consumer, val_locals, alloc);
         return;
     }
 
@@ -2117,16 +2191,7 @@ fn allocate_coalesced_locals(
     // Greedy graph coloring per `ValType` over coalesced equivalence classes.
     let mut class_local: Vec<u32> = vec![u32::MAX; m];
     let mut class_color: Vec<u32> = vec![u32::MAX; m];
-    let mut pool_by_type: [Vec<u32>; 5] = Default::default();
-    let type_slot = |ty: ValType| -> usize {
-        match ty {
-            ValType::I32 => 0,
-            ValType::I64 => 1,
-            ValType::F32 => 2,
-            ValType::F64 => 3,
-            ValType::V128 | ValType::FuncRef => 4,
-        }
-    };
+    let mut pool_by_type: [Vec<u32>; 6] = Default::default();
     let mut used_color = Vec::new();
     for c in 0..m {
         if find(&mut parent, c) != c {
@@ -2502,9 +2567,16 @@ pub(crate) fn build_layout(
         );
         ti
     } else {
-        for (i, inst) in func.insts.iter().enumerate() {
-            if live[i] && has_use[i] && inst_has_value(inst) {
-                val_locals[i] = alloc.push(val_types[i]);
+        let nodes = func.insts.iter().enumerate()
+            .filter(|(i, inst)| live[*i] && has_use[*i] && inst_has_value(inst))
+            .map(|(i, _)| i as ValueId);
+        if n > MAX_COLOR_NODES {
+            allocate_block_locals(
+                func, &nodes.collect::<Vec<_>>(), &val_types, &[], &[], &mut val_locals, &mut alloc,
+            );
+        } else {
+            for v in nodes {
+                val_locals[v as usize] = alloc.push(val_types[v as usize]);
             }
         }
         vec![false; n]

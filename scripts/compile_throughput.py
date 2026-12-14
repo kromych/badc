@@ -54,7 +54,10 @@ over generated inputs:
     inlined calls in sequence, returning a three-word structure and a tag
     with a value set on one path only, the results kept on one arm of an
     `if`. Carrying every slot written so far through each block's state
-    made one of 2,000 pairs take 86 s.
+    made one of 2,000 pairs take 86 s. A member read on a path no store
+    reaches, live from the read back to the entry, and a walk of the
+    frame's objects per access made 8,000 pairs cost 2.52 to 2.68 times
+    4,000, where 2,000 against 1,000 read under the ceiling.
 
 `--check` fails when any is over its committed ceiling.
 
@@ -143,10 +146,13 @@ DEFINES = ("_GNU_SOURCE", 'CONFIG_VERSION="0"', "CONFIG_ALL_UNICODE")
 # and stops 14% short of the second. `2N / N saves` reads 2.20 to 2.23
 # there, 2.88 to 2.90 with the search of every block with saves per
 # block, and 3.47 with the searches per save as well. 2.5 clears the first
-# by 12% and stops 13% short of the second. `2N / N struct returns`
-# reads 2.22 to 2.30 there, 3.17 with each slot live from its reads back
-# to the function's entry, and 7.41 with every slot carried through every
-# block. 2.7 clears the first by 17% and stops 15% short of the second.
+# by 12% and stops 13% short of the second.
+#
+# `2N / N struct returns` at 4,000 pairs reads 2.09 to 2.23 on the five
+# targets, idle, and 2.52 to 2.68 with a member read on a path no store
+# reaches live back to the entry and a walk of the frame's objects per
+# access. At 1,000 pairs the two read 1.94 to 2.16 and 2.14 to 2.40, and
+# overlap. 2.4 clears the first by 8% and stops 5% short of the second.
 #
 # `rounds / allocation` reads 1.07 (2,295 rounds over 2,137 allocations,
 # at most 8 in one); one more round for every allocation would read 2.07.
@@ -160,7 +166,7 @@ CEILINGS = {
     "asm_2n_over_n": 2.6,
     "loops_2n_over_n": 2.5,
     "saves_2n_over_n": 2.5,
-    "returns_2n_over_n": 2.7,
+    "returns_2n_over_n": 2.4,
 }
 
 # N of each generated input.
@@ -168,7 +174,7 @@ SCALING_FUNCTIONS = 20000
 SCALING_ASM = 8000
 SCALING_LOOPS = 2000
 SCALING_SAVES = 4000
-SCALING_RETURNS = 1000
+SCALING_RETURNS = 4000
 
 
 def scaling_source(n: int) -> str:
@@ -432,8 +438,9 @@ def report(
             f"[throughput] 2N/N struct returns {returns_grow:.2f} is over the "
             f"{CEILINGS['returns_2n_over_n']:.1f} ceiling. A function of twice "
             f"the inlined calls costs more than twice as much at -O; look for "
-            f"per-block state that holds every frame slot written so far, or "
-            f"a slot live from its reads back to the function's entry."
+            f"per-block state that holds every frame slot written so far, a "
+            f"slot live from its reads back to the function's entry, or a "
+            f"search of the frame's objects per access."
         )
         rc = 1
     if grows > CEILINGS["functions_2n_over_n"]:

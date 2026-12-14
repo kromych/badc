@@ -3741,89 +3741,93 @@ fn plan_selection(
     // holds, or an x86-64 load compared with zero in memory, that only later
     // selects in its block read.
     let mut mask_tests: Vec<bool> = vec![false; func.insts.len()];
-    // Per value, the selects later in its block reading it as the condition.
-    let mut selects_of: alloc::collections::BTreeMap<ValueId, Vec<ValueId>> = Default::default();
+    // Only inspect conditions actually read by a later select. Track
+    // the number of uses, the end of the flags window and whether any
+    // reader tests the low word. No list per condition is needed.
+    #[derive(Default)]
+    struct SelectUses {
+        count: u32,
+        last: ValueId,
+        low_word: bool,
+    }
+    let mut selects_of = BTreeMap::<ValueId, SelectUses>::new();
     for block in &func.blocks {
         for p in block.inst_range.clone() {
             if let Inst::Select { cond, .. } = func.insts[p as usize]
                 && block.inst_range.contains(&cond)
                 && cond < p
             {
-                selects_of.entry(cond).or_default().push(p);
+                let uses = selects_of.entry(cond).or_default();
+                uses.count += 1;
+                uses.last = p;
+                uses.low_word |= super::super::passes::narrow::is_cmp32(&func.cmp32, p);
             }
         }
     }
-    for block in &func.blocks {
-        for c in block.inst_range.clone() {
-            let (fuses, tests) = match func.insts[c as usize] {
-                Inst::BinopI {
-                    op: BinOp::And,
-                    rhs_imm,
-                    ..
-                } if is_x86 => (branch_mask_fuses(rhs_imm, false, true), false),
-                Inst::BinopI {
-                    op: BinOp::And,
-                    rhs_imm,
-                    ..
-                } => {
-                    let tst = crate::c5::codegen::aarch64::encode::encode_logical_imm(
-                        rhs_imm as u64,
-                        true,
-                    );
-                    (tst.is_some(), true)
-                }
-                Inst::Binop { op, .. } | Inst::BinopI { op, .. } => (
-                    is_compare_op(op)
-                        && (is_x86 || crate::c5::codegen::aarch64::emit::compare_fuses(op)),
-                    false,
-                ),
-                ref load if is_x86 && zero_testable_load(load) => (true, false),
-                _ if is_x86 && asm_flag_output_nibble(func, c).is_some() => (true, false),
-                _ => (false, false),
-            };
-            if !fuses || branch_fused[c as usize] {
-                continue;
+    for (c, uses) in selects_of {
+        if branch_fused[c as usize] || use_counts[c as usize] != uses.count {
+            continue;
+        }
+        let (fuses, tests) = match func.insts[c as usize] {
+            Inst::BinopI {
+                op: BinOp::And,
+                rhs_imm,
+                ..
+            } if is_x86 => (branch_mask_fuses(rhs_imm, false, true), false),
+            Inst::BinopI {
+                op: BinOp::And,
+                rhs_imm,
+                ..
+            } => {
+                let tst =
+                    crate::c5::codegen::aarch64::encode::encode_logical_imm(rhs_imm as u64, true);
+                (tst.is_some(), true)
             }
-            // `cmp $0, mem` tests a load at its width, not a quadword's low
-            // word a select tests.
-            let quad = matches!(
-                func.insts[c as usize],
-                Inst::Load {
-                    kind: LoadKind::I64,
-                    ..
-                } | Inst::LoadLocal {
-                    kind: LoadKind::I64,
-                    ..
-                } | Inst::LoadIndexed {
-                    kind: LoadKind::I64,
-                    ..
-                } | Inst::SegLoad {
-                    kind: LoadKind::I64,
-                    ..
-                }
-            );
-            let selects = selects_of.get(&c).map_or(&[][..], |s| &s[..]);
-            let low_word_reader =
-                (selects.iter()).any(|&p| super::super::passes::narrow::is_cmp32(&func.cmp32, p));
-            if quad && low_word_reader {
-                continue;
+            Inst::Binop { op, .. } | Inst::BinopI { op, .. } => (
+                is_compare_op(op)
+                    && (is_x86 || crate::c5::codegen::aarch64::emit::compare_fuses(op)),
+                false,
+            ),
+            ref load if is_x86 && zero_testable_load(load) => (true, false),
+            _ if is_x86 && asm_flag_output_nibble(func, c).is_some() => (true, false),
+            _ => (false, false),
+        };
+        if !fuses {
+            continue;
+        }
+        // `cmp $0, mem` tests a load at its width, not a quadword's low
+        // word a select tests.
+        let quad = matches!(
+            func.insts[c as usize],
+            Inst::Load {
+                kind: LoadKind::I64,
+                ..
+            } | Inst::LoadLocal {
+                kind: LoadKind::I64,
+                ..
+            } | Inst::LoadIndexed {
+                kind: LoadKind::I64,
+                ..
+            } | Inst::SegLoad {
+                kind: LoadKind::I64,
+                ..
             }
-            let reads = |p: ValueId| matches!(func.insts[p as usize], Inst::Select { cond, .. } if cond == c);
-            let (n, last) = (selects.len() as u32, selects.last().copied().unwrap_or(c));
-            if n == 0 || use_counts.get(c as usize).copied().unwrap_or(0) != n {
-                continue;
-            }
-            let window_ok = ((c + 1)..last).all(|p| {
-                let inst = &func.insts[p as usize];
-                reads(p)
-                    || inst.is_lifetime_marker()
-                    || (func.is_pure(inst) && use_counts[p as usize] == 0)
-                    || flags_survive(inst)
-            });
-            if window_ok {
-                branch_fused[c as usize] = true;
-                mask_tests[c as usize] = tests;
-            }
+        );
+        if quad && uses.low_word {
+            continue;
+        }
+        let reads =
+            |p: ValueId| matches!(func.insts[p as usize], Inst::Select { cond, .. } if cond == c);
+        let window_ok = ((c + 1)..uses.last).all(|p| {
+            let inst = &func.insts[p as usize];
+            reads(p)
+                || inst.is_lifetime_marker()
+                || (func.is_pure(inst) && use_counts[p as usize] == 0)
+                || flags_survive(inst)
+        });
+        if window_ok {
+            branch_fused[c as usize] = true;
+            mask_tests[c as usize] = tests;
         }
     }
     // Drop the "value-also-in-acc" propagate slot for stores and copies

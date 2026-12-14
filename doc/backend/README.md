@@ -10,7 +10,7 @@ These five components cover the path from optimized SSA to native instructions. 
 | 4 | [Register pressure](pressure.md) | How much a rewrite extends a live range in each register bank | Forwarding with reserved registers |
 | 5 | [Coloring retries](coloring.md) | What can be reused while constraints tighten | Deterministic placement across scratch retries |
 
-Operand demand feeds pressure and interference. Coloring can retry under tighter constraints without rebuilding those analyses. Selection uses the same target options in speculative allocations and final lowering. The only experimental path here is physical deletion of unused arithmetic and phis. It requires a diagnostic build and explicit opt-in.
+Operand demand feeds pressure and interference. Coloring can retry under tighter constraints without rebuilding those analyses. Selection uses the same target options in speculative allocations and final lowering. Optimized builds compact sufficiently sparse instruction lists before allocation. [Dead computations](liveness.md) describes the thresholds and diagnostic controls.
 
 See [measurements and validation](measurements.md) for the complete comparison against the pre-migration compiler.
 
@@ -34,4 +34,4 @@ Each row compares the fix with its parent. The counts describe the measured exam
 4. Measure compile cost separately from generated-code cost. Warm both builds, alternate order, and record medians, dispersion, peak resident memory and work counts. Keep instrumented counts separate from timings. Report native and translated execution separately.
 5. Land each migration independently. If results regress, revert the affected consumer or profitability rule while retaining the correctness checks and evidence.
 
-See the [next implementation plan and retained x64 evidence](next.md).
+See the [follow-up plan and original x64 comparisons](next.md) and the [implementation results and paired measurements](next-results.md).

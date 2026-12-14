@@ -1,5 +1,7 @@
 # Backend implementation plan after bb819fcf3d
 
+The [implementation report](next-results.md) records what landed, the measured effects and the experiments that were dropped.
+
 ## Baseline to retain
 
 On 14 December 2026 the Linux i7-8700 ran the x64 programs from f5ce700654

@@ -1382,13 +1382,14 @@ fn apply_pure_with(
 /// without the copies [`losing_copies`] names until it names none.
 fn hoist_pure(
     func: &mut FunctionSsa,
-    target: Target,
-    fixed: FixedRegs,
+    cx: super::selection::Context<'_>,
     alloc: Allocation,
     cfg: &CfgInfo,
     preplanned: Option<Vec<PureHoist>>,
     weights: &Weights,
 ) -> Allocation {
+    let fixed = cx.fixed;
+    let target = cx.target;
     let hoists = preplanned.unwrap_or_else(|| plan_pure_with(func, target, cfg, weights));
     if hoists.is_empty() {
         return alloc;
@@ -1402,7 +1403,7 @@ fn hoist_pure(
         }
         let removed: u64 = hoists.iter().map(|h| h.profit).sum();
         let (undo, copies) = apply_pure_with(func, &hoists, &cfg.idom);
-        let alt = super::reg_alloc::allocate(func, target, fixed);
+        let alt = super::reg_alloc::allocate_in(func, cx);
         let losing = losing_copies(func, &alt, &hoists, &copies);
         if !losing.contains(&true) {
             if placement_cost(func, &alt, target) < cost.saturating_add(removed) {
@@ -1510,13 +1511,13 @@ fn without(func: &FunctionSsa, hoists: Vec<PureHoist>, drop: &[bool]) -> Vec<Pur
 /// costs no more than `base_cost` plus the loads removed.
 fn hoist_loads(
     func: &mut FunctionSsa,
-    target: Target,
-    fixed: FixedRegs,
+    cx: super::selection::Context<'_>,
     mut loads: Vec<LoadHoist>,
     held: &[u64],
     base_cost: u64,
     bodies: &[crate::c5::codegen::passes::layout::NaturalLoop],
 ) -> Option<(Undo, Allocation, bool)> {
+    let target = cx.target;
     if loads.is_empty() {
         return None;
     }
@@ -1527,7 +1528,7 @@ fn hoist_loads(
             .fold(0u64, |s, (h, _)| s.saturating_add(h.profit))
     };
     let (mut undo, mut copies) = apply_loads(func, &loads);
-    let mut alt = super::reg_alloc::allocate(func, target, fixed);
+    let mut alt = super::reg_alloc::allocate_in(func, cx);
     let mut cost = placement_cost(func, &alt, target);
     let max_rounds = if func.insts.len() >= 8000 { 2 } else { 6 };
     for _ in 0..max_rounds {
@@ -1541,7 +1542,7 @@ fn hoist_loads(
         }
         undo.restore(func);
         let (fewer, fewer_copies) = apply_loads(func, &kept);
-        let fewer_alt = super::reg_alloc::allocate(func, target, fixed);
+        let fewer_alt = super::reg_alloc::allocate_in(func, cx);
         let fewer_cost = placement_cost(func, &fewer_alt, target);
         if fewer_cost.saturating_add(removed(&loads, &copies, &alt))
             > cost.saturating_add(removed(&kept, &fewer_copies, &fewer_alt))
@@ -1710,13 +1711,13 @@ fn apply_with_ids(func: &mut FunctionSsa, hoists: &[Hoist]) -> (Undo, Vec<ValueI
 /// that fits at zero extra cost is still hoisted.
 fn try_hoist_materials(
     func: &mut FunctionSsa,
-    target: Target,
-    fixed: FixedRegs,
+    cx: super::selection::Context<'_>,
     hoists: &[Hoist],
     base_cost: u64,
     base_traffic: u64,
     base_saved: usize,
 ) -> (Option<(Undo, Allocation, u64)>, bool) {
+    let target = cx.target;
     if hoists.is_empty() {
         return (None, false);
     }
@@ -1729,7 +1730,7 @@ fn try_hoist_materials(
             break;
         }
         let (undo, copy_ids) = apply_with_ids(func, &active);
-        let alt = super::reg_alloc::allocate(func, target, fixed);
+        let alt = super::reg_alloc::allocate_in(func, cx);
         let spilled: Vec<bool> = copy_ids
             .iter()
             .map(|&c| matches!(alt.places[c as usize], Place::Spill(_)))
@@ -1797,7 +1798,7 @@ fn try_hoist_materials(
             return (None, tried_call_free);
         }
         let (undo, copy_ids) = apply_with_ids(func, &wide);
-        let alt = super::reg_alloc::allocate(func, target, fixed);
+        let alt = super::reg_alloc::allocate_in(func, cx);
         let any_spilled = copy_ids
             .iter()
             .any(|&c| matches!(alt.places[c as usize], Place::Spill(_)));
@@ -1853,8 +1854,7 @@ pub(crate) fn allocate_hoisted(
 ) -> Allocation {
     allocate_hoisted_with_summaries(
         func,
-        target,
-        fixed,
+        super::selection::Context::conservative(target, fixed),
         data_len,
         objects,
         &CallSummaries::empty(),
@@ -1863,18 +1863,19 @@ pub(crate) fn allocate_hoisted(
 
 pub(crate) fn allocate_hoisted_with_summaries(
     func: &mut FunctionSsa,
-    target: Target,
-    fixed: FixedRegs,
+    cx: super::selection::Context<'_>,
     data_len: usize,
     objects: &[(i64, i64)],
     summaries: &CallSummaries,
 ) -> Allocation {
+    let fixed = cx.fixed;
+    let target = cx.target;
     if func.has_returns_twice_call || func.blocks.len() < 2 {
-        return super::split_ranges::allocate_split(func, target, fixed);
+        return super::split_ranges::allocate_split(func, cx);
     }
     let cyclic = on_cycles(func);
     if !cyclic.contains(&true) {
-        return super::split_ranges::allocate_split(func, target, fixed);
+        return super::split_ranges::allocate_split(func, cx);
     }
     let cfg = CfgInfo::build(func, &cyclic);
     let weights = Weights::new();
@@ -1895,24 +1896,17 @@ pub(crate) fn allocate_hoisted_with_summaries(
         let pure_hoists = plan_pure_with(func, target, &cfg, &weights);
         let has_rmw = !cfg.loops.is_empty() && has_rmw_candidate(func);
         if frame_hoists.is_empty() && pure_hoists.is_empty() && !has_rmw {
-            return super::split_ranges::allocate_split(func, target, fixed);
+            return super::split_ranges::allocate_split(func, cx);
         }
-        let base = super::reg_alloc::allocate(func, target, fixed);
-        let (picked, frame_changed) = hoist_frame_values(
-            func,
-            target,
-            fixed,
-            base,
-            &cfg,
-            Some(frame_hoists),
-            &weights,
-        );
+        let base = super::reg_alloc::allocate_in(func, cx);
+        let (picked, frame_changed) =
+            hoist_frame_values(func, cx, base, &cfg, Some(frame_hoists), &weights);
         let pre_pure = (!frame_changed).then_some(pure_hoists);
-        let picked = hoist_pure(func, target, fixed, picked, &cfg, pre_pure, &weights);
-        let picked = promote_rmw(func, target, fixed, picked, objects, &cfg, &weights);
-        return super::split_ranges::allocate_split_with(func, target, fixed, picked);
+        let picked = hoist_pure(func, cx, picked, &cfg, pre_pure, &weights);
+        let picked = promote_rmw(func, cx, picked, objects, &cfg, &weights);
+        return super::split_ranges::allocate_split_with(func, cx, picked);
     }
-    let base = super::reg_alloc::allocate(func, target, fixed);
+    let base = super::reg_alloc::allocate_in(func, cx);
     let base_traffic = super::split_ranges::spill_traffic(func, &base);
     let base_cost = placement_cost(func, &base, target);
     let base_saved = base.gpr_used.len() + base.fp_used.len();
@@ -1922,15 +1916,8 @@ pub(crate) fn allocate_hoisted_with_summaries(
     // or an extra save. The loads it makes invariant are judged with it:
     // a moved load stops one load per iteration, and a reload the longer
     // ranges add costs one.
-    let (mat, tried_call_free) = try_hoist_materials(
-        func,
-        target,
-        fixed,
-        &hoists,
-        base_cost,
-        base_traffic,
-        base_saved,
-    );
+    let (mat, tried_call_free) =
+        try_hoist_materials(func, cx, &hoists, base_cost, base_traffic, base_saved);
     let loads = if hoists.is_empty() {
         early
     } else {
@@ -1939,7 +1926,7 @@ pub(crate) fn allocate_hoisted_with_summaries(
     let both = (!loads.is_empty()).then(|| {
         let now = mat.as_ref().map_or(&base, |(_, alt, _)| alt);
         let held = super::split_ranges::spill_traffic_by_block(func, now);
-        hoist_loads(func, target, fixed, loads, &held, base_cost, &cfg.loops)
+        hoist_loads(func, cx, loads, &held, base_cost, &cfg.loops)
     });
     let both = both.flatten();
     let picked = match (mat, both) {
@@ -1951,16 +1938,16 @@ pub(crate) fn allocate_hoisted_with_summaries(
             match mat {
                 Some((_, alt, _)) => alt,
                 None if !tried_call_free => {
-                    call_free_only(func, target, fixed, &hoists, base_cost).unwrap_or(base)
+                    call_free_only(func, cx, &hoists, base_cost).unwrap_or(base)
                 }
                 None => base,
             }
         }
     };
-    let (picked, _) = hoist_frame_values(func, target, fixed, picked, &cfg, None, &weights);
-    let picked = hoist_pure(func, target, fixed, picked, &cfg, None, &weights);
-    let picked = promote_rmw(func, target, fixed, picked, objects, &cfg, &weights);
-    super::split_ranges::allocate_split_with(func, target, fixed, picked)
+    let (picked, _) = hoist_frame_values(func, cx, picked, &cfg, None, &weights);
+    let picked = hoist_pure(func, cx, picked, &cfg, None, &weights);
+    let picked = promote_rmw(func, cx, picked, objects, &cfg, &weights);
+    super::split_ranges::allocate_split_with(func, cx, picked)
 }
 
 /// Fast check: could `func` have any loop-invariant RMW worth inspecting?
@@ -3007,13 +2994,14 @@ fn apply_rmw_loop(func: &mut FunctionSsa, plan: &RmwLoopPlan) -> (Vec<ValueId>, 
 /// guarded preheader loads and exit-edge writebacks, gated on allocation cost.
 fn promote_rmw(
     func: &mut FunctionSsa,
-    target: Target,
-    fixed: FixedRegs,
+    cx: super::selection::Context<'_>,
     mut alloc: Allocation,
     objects: &[(i64, i64)],
     initial_cfg: &CfgInfo,
     weights: &Weights,
 ) -> Allocation {
+    let fixed = cx.fixed;
+    let target = cx.target;
     if initial_cfg.loops.is_empty() || !has_rmw_candidate(func) {
         return alloc;
     }
@@ -3043,7 +3031,7 @@ fn promote_rmw(
                 }
                 let saved = func.clone();
                 let (phi_ids, profit) = apply_rmw_loop(func, &plan);
-                let alt = super::reg_alloc::allocate(func, target, fixed);
+                let alt = super::reg_alloc::allocate_in(func, cx);
                 let spilled: Vec<bool> = phi_ids
                     .iter()
                     .map(|&p| matches!(alt.places[p as usize], Place::Spill(_)))
@@ -3081,13 +3069,14 @@ fn promote_rmw(
 /// [`hoist_pure`] moves may then be defined ahead of.
 fn hoist_frame_values(
     func: &mut FunctionSsa,
-    target: Target,
-    fixed: FixedRegs,
+    cx: super::selection::Context<'_>,
     alloc: Allocation,
     cfg: &CfgInfo,
     preplanned: Option<Vec<Hoist>>,
     weights: &Weights,
 ) -> (Allocation, bool) {
+    let fixed = cx.fixed;
+    let target = cx.target;
     if !target.is_aarch64() {
         return (alloc, false);
     }
@@ -3099,7 +3088,7 @@ fn hoist_frame_values(
     let traffic = super::split_ranges::spill_traffic(func, &alloc);
     let cost = placement_cost(func, &alloc, target);
     let saved = alloc.gpr_used.len() + alloc.fp_used.len();
-    match try_hoist_materials(func, target, fixed, &hoists, cost, traffic, saved).0 {
+    match try_hoist_materials(func, cx, &hoists, cost, traffic, saved).0 {
         Some((_, alt, _)) => (alt, true),
         None => (alloc, false),
     }
@@ -3111,17 +3100,17 @@ fn hoist_frame_values(
 /// not cost more than `base_cost`.
 fn call_free_only(
     func: &mut FunctionSsa,
-    target: Target,
-    fixed: FixedRegs,
+    cx: super::selection::Context<'_>,
     hoists: &[Hoist],
     base_cost: u64,
 ) -> Option<Allocation> {
+    let target = cx.target;
     let free: Vec<Hoist> = hoists.iter().filter(|h| h.call_free).cloned().collect();
     if free.is_empty() || free.len() == hoists.len() {
         return None;
     }
     let undo = apply(func, &free);
-    let alt = super::reg_alloc::allocate(func, target, fixed);
+    let alt = super::reg_alloc::allocate_in(func, cx);
     if placement_cost(func, &alt, target) <= base_cost {
         return Some(alt);
     }

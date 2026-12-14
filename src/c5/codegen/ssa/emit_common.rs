@@ -3452,6 +3452,7 @@ fn allocate_unit(
     } else {
         super::alias::CallSummaries::empty()
     };
+    let cx = super::selection::Context::new(target, native);
     pipeline.run("ssa::reg_alloc::allocate", ssa_funcs, |funcs| {
         funcs
             .iter_mut()
@@ -3470,14 +3471,13 @@ fn allocate_unit(
                     super::remat::split_across_calls(f, target);
                     super::licm::allocate_hoisted_with_summaries(
                         f,
-                        target,
-                        native.fixed_regs,
+                        cx,
                         data_len,
                         objects,
                         &call_summaries,
                     )
                 } else {
-                    super::reg_alloc::allocate(f, target, native.fixed_regs)
+                    super::reg_alloc::allocate_in(f, cx)
                 };
                 // Verification checks the held tables at the end of the pass.
                 if !pipeline.verify {
@@ -3707,6 +3707,7 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         .collect();
     let marked = call_diagnostic_functions(program);
     for (func_ssa, alloc_for) in ssa_funcs.iter().zip(ssa_allocs.iter()) {
+        debug_assert_eq!(alloc_for.selection.strict_align, native.strict_align);
         let entry = super::FunctionEntry::of(func_ssa, &native);
         place_entry(b, &mut st, func_ssa, &entry, fn_align, &code_aligns);
         let (extern_data_names, extern_tls_names) = extern_symbol_names(program, func_ssa);

@@ -1355,6 +1355,8 @@ fn source_language(name: &str) -> Result<Option<SourceKind>, ParseError> {
         "modula2-pim" | "m2-pim" => SourceKind::Modula2 {
             dialect: Some(badc::m2::Dialect::Pim),
         },
+        #[cfg(feature = "hare")]
+        "hare" => SourceKind::Hare,
         #[cfg(feature = "c3")]
         "c3" | "c3i" => SourceKind::C3,
         #[cfg(feature = "zig")]

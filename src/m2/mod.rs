@@ -46,7 +46,7 @@ pub use sema::{analyze_modules, analyze_modules_opt, analyze_modules_with_extern
 pub use span::{LineCol, LineMap, Span};
 pub use stdlib::{
     STDLIB_MODULE_NAMES, STDLIB_UNIT, is_stdlib_module, resolve_stdlib_modules,
-    resolve_stdlib_modules_opt,
+    resolve_stdlib_modules_for_target, resolve_stdlib_modules_opt,
 };
 pub use token::{Dialect, IntRadix, Pragma, QuoteKind, Token, TokenKind};
 pub use types::{IntWidth, M2Type, M2TypeId, M2TypeKind, ParamSig, ProcSig, RealWidth, TypeTable};
@@ -88,7 +88,7 @@ impl CompileOptions {
             parse: ParseOptions::iso().with_target(target),
             use_stdlib: true,
             runtime_checks: true,
-            hosted: true,
+            hosted: !matches!(target, Target::Wasm32 | Target::Wasm64),
             source_names: Vec::new(),
         }
     }
@@ -162,19 +162,8 @@ pub fn compile_parsed_modules(
     main_unit: Option<&CompilationUnit>,
     options: CompileOptions,
 ) -> Result<Program, Vec<ParseError>> {
-    if options.target.is_wasm() {
-        return Err(alloc::vec![ParseError::new(
-            ErrorKind::Semantic,
-            Span {
-                start: 0,
-                end: 0,
-                unit: 0,
-            },
-            "WebAssembly target is not yet supported for Modula-2",
-        )]);
-    }
     let (std_defs, std_impls) = if options.use_stdlib {
-        resolve_stdlib_modules_opt(def_units, impl_units, main_unit)?
+        resolve_stdlib_modules_for_target(def_units, impl_units, main_unit, options.target)?
     } else {
         (Vec::new(), Vec::new())
     };

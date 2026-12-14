@@ -155,6 +155,12 @@ impl<'a> DataBuilder<'a> {
                         Linkage::Internal
                     },
                     is_used: flags.init || flags.fini || flags.test || is_main,
+                    wasm_export_name: (self.program.target.is_wasm()
+                        && sym.exported
+                        && !flags.init
+                        && !flags.fini
+                        && !flags.test)
+                        .then(|| sym.link_name.clone()),
                     ..C5Symbol::default()
                 };
                 c5s.binding.decl_file = body_loc.file as u32;
@@ -170,13 +176,18 @@ impl<'a> DataBuilder<'a> {
                     self.program.entry_name = Some(sym.link_name.clone());
                 }
             } else {
-                let info = self.ensure_extern_fn(&sym.link_name, is_c_variadic);
+                let info = self.ensure_extern_fn(&sym.link_name, is_c_variadic, Some(ty));
                 self.funcs.insert(sym.id, info);
             }
         }
     }
 
-    pub(crate) fn ensure_extern_fn(&mut self, link_name: &str, is_c_variadic: bool) -> FuncRefInfo {
+    pub(crate) fn ensure_extern_fn(
+        &mut self,
+        link_name: &str,
+        is_c_variadic: bool,
+        fn_ty: Option<TypeId>,
+    ) -> FuncRefInfo {
         if let Some(&existing) = self.fn_by_link.get(link_name) {
             return existing;
         }
@@ -190,6 +201,74 @@ impl<'a> DataBuilder<'a> {
             linkage: Linkage::External,
             ..C5Symbol::default()
         };
+        if let Some(fty) = fn_ty
+            && let TyKind::Func(ref sig) = self.unit.types.get(self.unit.types.dealias(fty)).kind
+        {
+            let ret_abi = abi::classify_return_abi(&self.unit.types, self.program.target, sig.result);
+            c5s.type_ = match ret_abi {
+                abi::ReturnAbi::Void | abi::ReturnAbi::AggOutPtr { .. } => {
+                    crate::c5::compiler::types::void_ty()
+                }
+                abi::ReturnAbi::Scalar { .. } => abi::hare_c_type_tag(&self.unit.types, sig.result),
+                abi::ReturnAbi::AggRegs(ref desc) => {
+                    if desc.fields.len() == 1 {
+                        match desc.fields[0].kind {
+                            crate::c5::codegen::abi_classify::ScalarKind::F32 => {
+                                crate::c5::token::Ty::Float as i64
+                            }
+                            crate::c5::codegen::abi_classify::ScalarKind::F64 => {
+                                crate::c5::token::Ty::Double as i64
+                            }
+                            _ if desc.size <= 4 => crate::c5::token::Ty::Int as i64,
+                            _ => crate::c5::token::Ty::LongLong as i64,
+                        }
+                    } else {
+                        crate::c5::compiler::types::void_ty()
+                    }
+                }
+                abi::ReturnAbi::AggIndirect(_) => crate::c5::compiler::types::void_ty(),
+            };
+            let mut param_tys = Vec::new();
+            if matches!(ret_abi, abi::ReturnAbi::AggOutPtr { .. }) {
+                param_tys.push(
+                    (crate::c5::token::Ty::Int as i64) + (crate::c5::token::Ty::Ptr as i64),
+                );
+            }
+            for p in &sig.params {
+                match abi::classify_param_abi(&self.unit.types, self.program.target, p.ty) {
+                    abi::ParamAbi::ZeroSized => {}
+                    abi::ParamAbi::Scalar { .. } => {
+                        param_tys.push(abi::hare_c_type_tag(&self.unit.types, p.ty));
+                    }
+                    abi::ParamAbi::AggByRef { .. } => {
+                        param_tys.push(
+                            (crate::c5::token::Ty::Int as i64) + (crate::c5::token::Ty::Ptr as i64),
+                        );
+                    }
+                    abi::ParamAbi::AggInRegs(ref desc) => {
+                        if desc.fields.len() == 1 {
+                            let t = match desc.fields[0].kind {
+                                crate::c5::codegen::abi_classify::ScalarKind::F32 => {
+                                    crate::c5::token::Ty::Float as i64
+                                }
+                                crate::c5::codegen::abi_classify::ScalarKind::F64 => {
+                                    crate::c5::token::Ty::Double as i64
+                                }
+                                _ if desc.size <= 4 => crate::c5::token::Ty::Int as i64,
+                                _ => crate::c5::token::Ty::LongLong as i64,
+                            };
+                            param_tys.push(t);
+                        } else {
+                            param_tys.push(
+                                (crate::c5::token::Ty::Int as i64)
+                                    + (crate::c5::token::Ty::Ptr as i64),
+                            );
+                        }
+                    }
+                }
+            }
+            c5s.fn_type.params.types = param_tys;
+        }
         c5s.fn_type.params.variadic = is_c_variadic;
         c5s.fn_type.params.prototyped = true;
         let _ = self.alloc_c5_sym(c5s);
@@ -202,7 +281,7 @@ impl<'a> DataBuilder<'a> {
     }
 
     pub(crate) fn runtime_fn(&mut self, name: &str) -> FuncRefInfo {
-        self.ensure_extern_fn(name, false)
+        self.ensure_extern_fn(name, false, None)
     }
 
     fn register_globals(&mut self) {
@@ -389,26 +468,29 @@ impl<'a> DataBuilder<'a> {
         } else {
             (".hare_init", ".data.hare_init_array")
         };
-        let off = self.alloc_data_bytes(8, 8, false);
-        self.program.code_relocs.push(CodeReloc {
-            data_offset: off,
-            target_ent_pc: finfo.ent_pc as u64,
-            addend: 0,
-        });
-        let c5s = C5Symbol {
-            name: format!("{prefix}.{i}"),
-            class: C5Token::Glo as i64,
-            val: off as i64,
-            defined_here: true,
-            linkage: Linkage::Internal,
-            data_byte_size: 8,
-            data_align: 8,
-            section_name: Some(String::from(section)),
-            is_used: true,
-            artificial: true,
-            ..C5Symbol::default()
-        };
-        self.alloc_c5_sym(c5s);
+        if !self.program.target.is_wasm() {
+            let ptr_sz = self.unit.types.ptr_size();
+            let off = self.alloc_data_bytes(ptr_sz, ptr_sz, false);
+            self.program.code_relocs.push(CodeReloc {
+                data_offset: off,
+                target_ent_pc: finfo.ent_pc as u64,
+                addend: 0,
+            });
+            let c5s = C5Symbol {
+                name: format!("{prefix}.{i}"),
+                class: C5Token::Glo as i64,
+                val: off as i64,
+                defined_here: true,
+                linkage: Linkage::Internal,
+                data_byte_size: ptr_sz as i64,
+                data_align: ptr_sz as i64,
+                section_name: Some(String::from(section)),
+                is_used: true,
+                artificial: true,
+                ..C5Symbol::default()
+            };
+            self.alloc_c5_sym(c5s);
+        }
         if self.unit.emit_native_init_funcs {
             self.program.init_funcs.push(InitFunc {
                 name: String::from(link_name),
@@ -445,13 +527,14 @@ impl<'a> DataBuilder<'a> {
             if flags.fini {
                 self.emit_init_fini_entry(i, finfo, &sym.link_name, true);
             }
-            if flags.test {
-                // struct { name: str, func: *fn() void } (32 bytes on 64-bit).
-                let off = self.alloc_data_bytes(32, 8, false);
+            if flags.test && !self.program.target.is_wasm() {
+                let ptr_sz = self.unit.types.ptr_size();
+                // struct { name: str, func: *fn() void } (4 * ptr_sz bytes).
+                let off = self.alloc_data_bytes(4 * ptr_sz, ptr_sz, false);
                 let disp_name = sym.ident.unparse();
                 self.write_str_at(off, disp_name.as_bytes(), false);
                 self.program.code_relocs.push(CodeReloc {
-                    data_offset: off + 24,
+                    data_offset: off + 3 * ptr_sz,
                     target_ent_pc: finfo.ent_pc as u64,
                     addend: 0,
                 });
@@ -461,8 +544,8 @@ impl<'a> DataBuilder<'a> {
                     val: off as i64,
                     defined_here: true,
                     linkage: Linkage::Internal,
-                    data_byte_size: 32,
-                    data_align: 8,
+                    data_byte_size: (4 * ptr_sz) as i64,
+                    data_align: ptr_sz as i64,
                     section_name: Some(String::from(".data.hare_test_array")),
                     is_used: true,
                     artificial: true,
@@ -537,7 +620,8 @@ impl<'a> DataBuilder<'a> {
             .get(file_idx)
             .map(String::as_str)
             .unwrap_or("<unknown>");
-        let off = self.alloc_data_bytes(24, 8, false);
+        let ptr_sz = self.unit.types.ptr_size();
+        let off = self.alloc_data_bytes(3 * ptr_sz, ptr_sz, false);
         self.write_str_at(off, path.as_bytes(), false);
         self.path_str_cache.insert(file_idx, off);
         off
@@ -570,6 +654,14 @@ impl<'a> DataBuilder<'a> {
         }
     }
 
+    fn write_ptr_word(&mut self, off: u64, val: u64, tls: bool) {
+        if self.unit.types.ptr_size() == 4 {
+            self.write_bytes(off, &(val as u32).to_le_bytes(), tls);
+        } else {
+            self.write_bytes(off, &val.to_le_bytes(), tls);
+        }
+    }
+
     fn emit_data_reloc(
         &mut self,
         slot: u64,
@@ -578,7 +670,7 @@ impl<'a> DataBuilder<'a> {
         sym: Option<u32>,
         tls: bool,
     ) {
-        self.write_bytes(slot, &target.to_le_bytes(), tls);
+        self.write_ptr_word(slot, target, tls);
         let r = DataReloc {
             data_offset: slot,
             target_offset: target,
@@ -619,15 +711,17 @@ impl<'a> DataBuilder<'a> {
     }
 
     fn write_str_at(&mut self, off: u64, bytes: &[u8], tls: bool) {
+        let ptr_sz = self.unit.types.ptr_size();
         if bytes.is_empty() {
-            self.write_bytes(off, &[0u8; 24], tls);
+            let zeros = [0u8; 24];
+            self.write_bytes(off, &zeros[..(3 * ptr_sz as usize)], tls);
             return;
         }
         let data_off = self.intern_string_bytes(bytes);
         let len = bytes.len() as u64;
         self.emit_data_reloc(off, data_off, data_off, None, tls);
-        self.write_bytes(off + 8, &len.to_le_bytes(), tls);
-        self.write_bytes(off + 16, &len.to_le_bytes(), tls);
+        self.write_ptr_word(off + ptr_sz, len, tls);
+        self.write_ptr_word(off + 2 * ptr_sz, len, tls);
     }
 
     fn emit_global_reloc(&mut self, slot: u64, sym: SymId, addend: i64, tls: bool) {
@@ -642,7 +736,7 @@ impl<'a> DataBuilder<'a> {
                 }
                 GlobalLoc::Tls { .. } => {
                     // TLS symbols have no static address; frontend rejects `&tls_var`.
-                    self.write_bytes(slot, &0u64.to_le_bytes(), tls);
+                    self.write_ptr_word(slot, 0, tls);
                 }
                 GlobalLoc::Extern {
                     c5_sym,
@@ -654,7 +748,7 @@ impl<'a> DataBuilder<'a> {
                 GlobalLoc::Extern {
                     threadlocal: true, ..
                 } => {
-                    self.write_bytes(slot, &0u64.to_le_bytes(), tls);
+                    self.write_ptr_word(slot, 0, tls);
                 }
             }
         } else if let Some(&finfo) = self.funcs.get(&sym) {
@@ -688,7 +782,7 @@ impl<'a> DataBuilder<'a> {
                     self.write_bytes(off, &f.to_bits().to_le_bytes(), tls);
                 }
             }
-            ConstVal::Null => self.write_bytes(off, &0u64.to_le_bytes(), tls),
+            ConstVal::Null => self.write_ptr_word(off, 0, tls),
             ConstVal::Void | ConstVal::Done | ConstVal::Nomem | ConstVal::Undefined => {}
             ConstVal::Str(bytes) => self.write_str_at(off, bytes, tls),
             ConstVal::Addr { sym, offset } => self.emit_global_reloc(off, *sym, *offset, tls),
@@ -733,7 +827,7 @@ impl<'a> DataBuilder<'a> {
                             let target = arr_off + (*start) * esz;
                             self.emit_data_reloc(off, target, arr_off, None, tls);
                         } else {
-                            self.write_bytes(off, &0u64.to_le_bytes(), tls);
+                            self.write_ptr_word(off, 0, tls);
                         }
                     }
                     SliceBase::Global { sym, offset } => {
@@ -741,8 +835,9 @@ impl<'a> DataBuilder<'a> {
                         self.emit_global_reloc(off, *sym, byte_off as i64, tls);
                     }
                 }
-                self.write_bytes(off + 8, &len.to_le_bytes(), tls);
-                self.write_bytes(off + 16, &cap.to_le_bytes(), tls);
+                let ptr_sz = self.unit.types.ptr_size();
+                self.write_ptr_word(off + ptr_sz, *len, tls);
+                self.write_ptr_word(off + 2 * ptr_sz, *cap, tls);
             }
             ConstVal::Struct(fields) | ConstVal::Tuple(fields) => {
                 for (foff, fty, fval) in fields {

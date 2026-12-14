@@ -161,6 +161,10 @@ pub(crate) fn parse_target_with_host(s: &str, preserve_host_os: bool) -> Result<
         "macos-aarch64" | "darwin-aarch64" => Ok(Target::MacOSAarch64),
         "windows-x64" | "win64" => Ok(Target::WindowsX64),
         "windows-aarch64" => Ok(Target::WindowsAarch64),
+        "wasm32" | "wasm32-unknown-unknown" => Ok(Target::Wasm32),
+        "wasm32-wasi" | "wasm32-wasip1" => Ok(Target::Wasm32Wasi),
+        "wasm64" | "wasm64-unknown-unknown" => Ok(Target::Wasm64),
+        "wasm64-wasi" | "wasm64-wasip1" => Ok(Target::Wasm64Wasi),
         "x86_64" | "x64" | "amd64" => {
             if preserve_host_os
                 && matches!(Target::host(), Target::WindowsX64 | Target::WindowsAarch64)
@@ -196,8 +200,8 @@ fn usage() -> &'static str {
        -D <ident=expr>  Override constant declaration\n\
        -m <sym>         Entry symbol name (default: main)\n\
        -M <path>        Module path prefix stripped from abort/diagnostic paths\n\
-       -a <arch>        Target architecture (x86_64, aarch64)\n\
-       --target=<t>     Target platform (linux-x64, linux-aarch64, macos-aarch64, windows-x64, windows-aarch64)\n\
+       -a <arch>        Target architecture (x86_64, aarch64, wasm32, wasm64)\n\
+       --target=<t>     Target platform (linux-x64, linux-aarch64, macos-aarch64, windows-x64, windows-aarch64, wasm32, wasm32-wasi, wasm64, wasm64-wasi)\n\
        -c               Emit relocatable object file (.o)\n\
        -S               Emit assembly listing (.s)\n\
        -o <path>        Output file path ('-' for stdout with -S)\n\
@@ -391,6 +395,7 @@ fn emit_or_link_native(cli: &HareCli, program: badc::Program) -> Result<(), Stri
             HareMode::Object => first.with_extension("o"),
             HareMode::Listing => first.with_extension("s"),
             HareMode::Executable if cli.target.is_windows() => PathBuf::from("a.exe"),
+            HareMode::Executable if cli.target.is_wasm() => PathBuf::from("a.wasm"),
             HareMode::Executable => PathBuf::from("a.out"),
             _ => unreachable!(),
         }
@@ -452,6 +457,13 @@ pub(crate) fn run(args: &[String]) -> i32 {
             "badc: hare: error: cannot JIT target '{}' on host '{}'",
             cli.target.id_str(),
             Target::host().id_str()
+        ));
+        return 1;
+    }
+    if matches!(cli.mode, HareMode::Vm) && cli.target.ptr_width_bytes() != 8 {
+        eprint_diagnostic(format!(
+            "badc: hare: error: --interp is not supported for 32-bit target '{}'",
+            cli.target.id_str()
         ));
         return 1;
     }

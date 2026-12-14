@@ -245,8 +245,7 @@ pub fn analyze_modules_with_external(
     external_m2_mods: &BTreeSet<String>,
     target: Target,
 ) -> Result<TypedProgram, Vec<ParseError>> {
-    let mut sema = Sema::new();
-    sema.target = target;
+    let mut sema = Sema::new(target);
     sema.dialect = (main.into_iter().chain(impls.iter().copied()))
         .chain(defs.iter().copied())
         .find(|u| u.span.unit != STDLIB_UNIT)
@@ -391,8 +390,8 @@ struct Sema {
 }
 
 impl Sema {
-    fn new() -> Self {
-        let types = TypeTable::new();
+    fn new(target: Target) -> Self {
+        let types = TypeTable::for_target(target);
         let mut universe = BTreeMap::new();
         universe.insert(String::from("BOOLEAN"), Sym::Type(types.ty_boolean));
         universe.insert(String::from("CHAR"), Sym::Type(types.ty_char));
@@ -493,7 +492,7 @@ impl Sema {
             deferred_ptr_targets: Vec::new(),
             layout_done: BTreeSet::new(),
             dialect: Dialect::default(),
-            target: Target::host(),
+            target,
         }
     }
 
@@ -504,7 +503,7 @@ impl Sema {
         items.insert(String::from("PROCESS"), Sym::Type(self.types.ty_address));
         items.insert(String::from("WORD"), Sym::Type(self.types.ty_word));
         items.insert(String::from("WORD32"), Sym::Type(self.types.ty_word32));
-        items.insert(String::from("WORD64"), Sym::Type(self.types.ty_word));
+        items.insert(String::from("WORD64"), Sym::Type(self.types.ty_word64));
         items.insert(String::from("BYTE"), Sym::Type(self.types.ty_byte));
         items.insert(String::from("LOC"), Sym::Type(self.types.ty_byte));
         items.insert(
@@ -566,7 +565,14 @@ impl Sema {
         // C-interop SYSTEM type aliases (`int`, `unsigned`, `size_t`, `INTn`, `CARDn`, `BOOLn`).
         items.insert(String::from("int"), Sym::Type(self.types.ty_integer));
         items.insert(String::from("unsigned"), Sym::Type(self.types.ty_cardinal));
-        items.insert(String::from("size_t"), Sym::Type(self.types.ty_longcard));
+        items.insert(
+            String::from("size_t"),
+            Sym::Type(if self.types.ptr_width == 4 {
+                self.types.ty_cardinal
+            } else {
+                self.types.ty_longcard
+            }),
+        );
         items.insert(String::from("INT8"), Sym::Type(self.types.ty_shortint));
         items.insert(String::from("INT16"), Sym::Type(self.types.ty_int16));
         items.insert(String::from("INT32"), Sym::Type(self.types.ty_integer));
@@ -588,7 +594,7 @@ impl Sema {
         items.insert(
             String::from("LOCSPERWORD"),
             Sym::Const {
-                val: ConstVal::Int(8),
+                val: ConstVal::Int(self.types.ptr_width as i128),
                 ty: self.types.ty_int_lit,
             },
         );
@@ -1282,14 +1288,15 @@ impl Sema {
                     }
                     let tid = if td.ty.is_none() && is_def {
                         let mod_name = self.prefix_stack.last().cloned().unwrap_or_default();
+                        let pw = self.types.ptr_width;
                         self.types.add(
                             M2TypeKind::Opaque {
                                 module: mod_name,
                                 name: td.name.name.clone(),
                                 concrete: None,
                             },
-                            8,
-                            8,
+                            pw,
+                            pw,
                         )
                     } else {
                         self.types.add(M2TypeKind::ForwardPlaceholder, 0, 1)
@@ -2107,13 +2114,14 @@ impl Sema {
         if ft.open_array_dims == 0 {
             base
         } else {
+            let pw = self.types.ptr_width;
             self.types.add(
                 M2TypeKind::OpenArray {
                     dims: ft.open_array_dims,
                     elem: base,
                 },
-                8,
-                8,
+                pw,
+                pw,
             )
         }
     }
@@ -2334,9 +2342,10 @@ impl Sema {
                         M2TypeKind::OpenArray { dims, elem } => (dims + 1, elem),
                         _ => (1, cur_elem),
                     };
+                    let pw = self.types.ptr_width;
                     return self
                         .types
-                        .add(M2TypeKind::OpenArray { dims, elem: inner }, 8, 8);
+                        .add(M2TypeKind::OpenArray { dims, elem: inner }, pw, pw);
                 }
                 for &idx_id in indices.iter().rev() {
                     let idx_ty = self.resolve_type(unit, idx_id);
@@ -2469,6 +2478,7 @@ impl Sema {
                 )
             }
             TypeKind::Pointer { target } => {
+                let pw = self.types.ptr_width;
                 if self.defer_inline_pointers
                     && !matches!(unit.ty(*target).kind, TypeKind::Named(_))
                 {
@@ -2479,13 +2489,13 @@ impl Sema {
                         M2TypeKind::Pointer {
                             target: placeholder,
                         },
-                        8,
-                        8,
+                        pw,
+                        pw,
                     );
                 }
                 let target_ty = self.resolve_type(unit, *target);
                 self.types
-                    .add(M2TypeKind::Pointer { target: target_ty }, 8, 8)
+                    .add(M2TypeKind::Pointer { target: target_ty }, pw, pw)
             }
             TypeKind::Procedure {
                 params,
@@ -2502,14 +2512,15 @@ impl Sema {
                     });
                 }
                 let ret = return_type.as_ref().map(|q| self.resolve_named_type(q));
+                let pw = self.types.ptr_width;
                 self.types.add(
                     M2TypeKind::Procedure(ProcSig {
                         params: sig_params,
                         return_type: ret,
                         optional_result: *optional_return,
                     }),
-                    8,
-                    8,
+                    pw,
+                    pw,
                 )
             }
         }
@@ -2636,7 +2647,9 @@ impl Sema {
         let kind = self.types.get(resolved).kind.clone();
         let is_placeholder = matches!(kind, M2TypeKind::ForwardPlaceholder);
         let (size, align) = match kind {
-            M2TypeKind::Pointer { .. } | M2TypeKind::Procedure(_) | M2TypeKind::Address => (8, 8),
+            M2TypeKind::Pointer { .. } | M2TypeKind::Procedure(_) | M2TypeKind::Address => {
+                (self.types.ptr_width, self.types.ptr_width)
+            }
             M2TypeKind::Subrange { base, .. } => self.compute_layout(base, visiting, span),
             M2TypeKind::Array {
                 index,
@@ -3758,9 +3771,13 @@ impl Sema {
                     buf[offset + 8..offset + 16].copy_from_slice(&im.to_le_bytes());
                 }
             }
-            (M2TypeKind::Pointer { .. } | M2TypeKind::Address, ConstVal::Nil) => {
-                if offset + 8 <= buf.len() {
-                    buf[offset..offset + 8].fill(0);
+            (
+                M2TypeKind::Pointer { .. } | M2TypeKind::Address | M2TypeKind::Procedure(_),
+                ConstVal::Nil,
+            ) => {
+                let pw = self.types.ptr_width as usize;
+                if offset + pw <= buf.len() {
+                    buf[offset..offset + pw].fill(0);
                 }
             }
             (_, ConstVal::Aggregate(src)) => {
@@ -5770,8 +5787,8 @@ impl Sema {
                         || (self.types.same_type(lv_base, ps_base) && lv_sz == ps_sz)
                         || (ps_res == self.types.ty_address && self.types.is_pointer(lv_res))
                         || (lv_res == self.types.ty_address && self.types.is_pointer(ps_res))
-                        || (ps_res == self.types.ty_word && lv_sz == 8)
-                        || (lv_res == self.types.ty_word && ps_sz == 8)
+                        || (ps_res == self.types.ty_word && lv_sz == self.types.ptr_width)
+                        || (lv_res == self.types.ty_word && ps_sz == self.types.ptr_width)
                         || (ps_res == self.types.ty_byte && lv_sz == 1)
                         || (lv_res == self.types.ty_byte && ps_sz == 1);
                     if !ok {
@@ -6544,13 +6561,14 @@ impl Sema {
                             let eal = self.types.get(elem).align.max(1);
                             let elem_stride = esz.next_multiple_of(eal);
                             let res_ty = if dims > 1 {
+                                let pw = self.types.ptr_width;
                                 self.types.add(
                                     M2TypeKind::OpenArray {
                                         dims: dims - 1,
                                         elem,
                                     },
-                                    8,
-                                    8,
+                                    pw,
+                                    pw,
                                 )
                             } else {
                                 elem
@@ -6876,7 +6894,8 @@ impl Sema {
                                     "local procedure cannot be used as a procedure value",
                                 );
                             }
-                            let pty = self.types.add(M2TypeKind::Procedure(sig), 8, 8);
+                            let pw = self.types.ptr_width;
+                            let pty = self.types.add(M2TypeKind::Procedure(sig), pw, pw);
                             return TypedExpr {
                                 kind: TypedExprKind::ProcAddr(pid),
                                 ty: pty,

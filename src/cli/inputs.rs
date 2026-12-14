@@ -549,6 +549,8 @@ impl Inputs {
                 "c" | "i" | "" | "s" | "S" | "sx" => InputKind::Source,
                 #[cfg(feature = "modula2")]
                 _ if super::m2::is_modula2_path(a) => InputKind::Source,
+                #[cfg(feature = "hare")]
+                "ha" => InputKind::Source,
                 #[cfg(feature = "c3")]
                 "c3" | "c3i" => InputKind::Source,
                 #[cfg(feature = "zig")]

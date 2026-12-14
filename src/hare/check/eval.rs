@@ -534,10 +534,15 @@ impl Checker {
             }
         }
         if matches!(self.types.get(td).kind, TyKind::Pointer { .. }) {
+            let mask = if self.types.ptr_size() == 4 {
+                u64::from(u32::MAX)
+            } else {
+                u64::MAX
+            };
             return match v {
                 ConstVal::Null | ConstVal::Addr { .. } => Ok(v),
-                ConstVal::Int(n) => Ok(ConstVal::Uint(n as u64)),
-                ConstVal::Uint(n) => Ok(ConstVal::Uint(n)),
+                ConstVal::Int(n) => Ok(ConstVal::Uint((n as u64) & mask)),
+                ConstVal::Uint(n) => Ok(ConstVal::Uint(n & mask)),
                 _ => self.err(loc, "cannot cast constant to pointer"),
             };
         }

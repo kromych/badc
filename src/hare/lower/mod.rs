@@ -12,7 +12,9 @@ use alloc::vec::Vec;
 use crate::Target;
 use crate::c5::codegen::ssa::build::SsaBuilder;
 use crate::c5::codegen::{ArgAgg, ArgPlacement, CallConv, plan_param_regs_aggs};
-use crate::c5::ir::{ArgWidths, BinOp as SsaBinOp, FpMask, FunctionSsa, LoadKind, ValueId};
+use crate::c5::ir::{
+    ArgWidths, BinOp as SsaBinOp, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId,
+};
 use crate::c5::program::Program;
 
 use super::ast::Variadism;
@@ -82,10 +84,22 @@ pub(crate) struct FuncLowerer<'a, 'b> {
     pub last_param_slot: Option<i64>,
 }
 
-fn configure_return_abi(b: &mut SsaBuilder, ret_abi: &ReturnAbi) {
+fn configure_return_abi(
+    b: &mut SsaBuilder,
+    ts: &TypeStore,
+    ret_ty: TypeId,
+    ret_abi: &ReturnAbi,
+    target: Target,
+) {
     match ret_abi {
-        ReturnAbi::Void | ReturnAbi::AggOutPtr { .. } => b.set_ret_is_fp(false),
-        ReturnAbi::Scalar { is_fp, .. } => b.set_ret_is_fp(*is_fp),
+        ReturnAbi::Void | ReturnAbi::AggOutPtr { .. } => {
+            b.set_ret_is_fp(false);
+            b.set_ret_type_tag(crate::c5::compiler::types::void_ty(), target);
+        }
+        ReturnAbi::Scalar { is_fp, .. } => {
+            b.set_ret_is_fp(*is_fp);
+            b.set_ret_type_tag(abi::hare_c_type_tag(ts, ret_ty), target);
+        }
         ReturnAbi::AggRegs(desc) => {
             let idx = b.intern_agg_desc(desc.clone());
             b.set_ret_agg(idx);
@@ -111,10 +125,31 @@ fn lower_incoming_params(
 ) -> Option<i64> {
     let shift = usize::from(hidden_outptr);
     let total_abi_params = shift + abi_params.len();
+    let ptr_width = abi_row.ptr_width_bytes() as u32;
+    let ptr_load = if ptr_width == 4 {
+        LoadKind::U32
+    } else {
+        LoadKind::I64
+    };
     let mut param_aggs: Vec<Option<u32>> = vec![None; total_abi_params];
     let mut param_local_slots: Vec<i64> = vec![0; total_abi_params];
     let mut plan_aggs: Vec<Option<ArgAgg>> = vec![None; total_abi_params];
     let mut widths = ArgWidths::default();
+    let mut extra_widths: Vec<u8> = Vec::new();
+    let mut record_width = |idx: usize, w: u32| {
+        if idx < 64 {
+            widths.set(idx, w);
+        } else {
+            let pos = idx - 64;
+            if extra_widths.len() <= pos {
+                extra_widths.resize(pos + 1, 8);
+            }
+            extra_widths[pos] = w as u8;
+        }
+    };
+    if hidden_outptr {
+        record_width(0, ptr_width);
+    }
     let int_only = is_c_variadic && abi_row.abi().variadic_int_only;
 
     for (i, &(lid, _pty, ref pabi)) in abi_params.iter().enumerate() {
@@ -132,15 +167,21 @@ fn lower_incoming_params(
                 if *is_fp && !int_only {
                     b.mark_param_fp(abi_idx);
                 }
-                widths.set(abi_idx, u32::from(*width));
+                record_width(abi_idx, u32::from(*width));
             }
-            ParamAbi::AggByRef { .. } | ParamAbi::ZeroSized => {}
+            ParamAbi::AggByRef { .. } => {
+                record_width(abi_idx, ptr_width);
+            }
+            ParamAbi::ZeroSized => {}
         }
     }
     if param_aggs.iter().any(Option::is_some) {
         b.set_param_aggs(param_aggs, param_local_slots);
     }
     b.set_param_widths(widths);
+    if !extra_widths.is_empty() {
+        b.set_extra_param_widths(extra_widths);
+    }
 
     let plan = plan_param_regs_aggs(
         total_abi_params,
@@ -152,6 +193,7 @@ fn lower_incoming_params(
 
     let mut incoming_refs: Vec<Option<ValueId>> = vec![None; abi_params.len()];
     if !is_c_variadic {
+        let is_wasm = abi_row.is_wasm();
         for (i, &(_lid, _pty, ref pabi)) in abi_params.iter().enumerate() {
             let abi_idx = shift + i;
             match pabi {
@@ -162,23 +204,29 @@ fn lower_incoming_params(
                     ..
                 } => {
                     if *is_fp {
-                        if matches!(plan.placements.get(abi_idx), Some(ArgPlacement::FpReg(_))) {
+                        if is_wasm
+                            || matches!(plan.placements.get(abi_idx), Some(ArgPlacement::FpReg(_)))
+                        {
                             let pr = b.param_ref(abi_idx as u32, *load_kind);
                             let pr = if *is_f32 { b.mark_f32(pr) } else { pr };
                             incoming_refs[i] = Some(pr);
                         }
-                    } else if matches!(plan.placements.get(abi_idx), Some(ArgPlacement::IntReg(_)))
+                    } else if is_wasm
+                        || matches!(plan.placements.get(abi_idx), Some(ArgPlacement::IntReg(_)))
                     {
                         let ref_kind = match *load_kind {
                             LoadKind::I8 | LoadKind::I16 | LoadKind::I32 => *load_kind,
+                            LoadKind::U32 if is_wasm => LoadKind::U32,
                             _ => LoadKind::I64,
                         };
                         incoming_refs[i] = Some(b.param_ref(abi_idx as u32, ref_kind));
                     }
                 }
                 ParamAbi::AggByRef { .. } => {
-                    if matches!(plan.placements.get(abi_idx), Some(ArgPlacement::IntReg(_))) {
-                        incoming_refs[i] = Some(b.param_ref(abi_idx as u32, LoadKind::I64));
+                    if is_wasm
+                        || matches!(plan.placements.get(abi_idx), Some(ArgPlacement::IntReg(_)))
+                    {
+                        incoming_refs[i] = Some(b.param_ref(abi_idx as u32, ptr_load));
                     }
                 }
                 ParamAbi::AggInRegs(_) | ParamAbi::ZeroSized => {}
@@ -216,7 +264,7 @@ fn lower_incoming_params(
             (ParamAbi::AggByRef { size, align }, LocalStorage::Aggregate { slot, .. }) => {
                 let src_ptr = match incoming_refs[i] {
                     Some(pr) => pr,
-                    None => b.load_local(arg_slot, LoadKind::I64),
+                    None => b.load_local(arg_slot, ptr_load),
                 };
                 let dst = b.local_addr(slot);
                 b.mcpy(dst, src_ptr, *size, *align);
@@ -268,7 +316,7 @@ fn lower_function(db: &mut DataBuilder<'_>, hf: &HirFunc, target: Target) -> Fun
             offset: 0,
         });
     }
-    configure_return_abi(&mut b, &ret_abi);
+    configure_return_abi(&mut b, &db.unit.types, ret_ty, &ret_abi, target);
 
     let mut locals = Vec::with_capacity(hf.locals.len());
     for lv in &hf.locals {
@@ -551,6 +599,18 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         }
     }
 
+    pub(crate) fn ptr_size(&self) -> i64 {
+        self.ts().ptr_size() as i64
+    }
+
+    pub(crate) fn ptr_load_kind(&self) -> LoadKind {
+        abi::ptr_load_kind(self.ts())
+    }
+
+    pub(crate) fn ptr_store_kind(&self) -> StoreKind {
+        abi::ptr_store_kind(self.ts())
+    }
+
     /// Normalize a scalar value to the exact bit width / signedness of `ty` (wrapping).
     pub(crate) fn normalize_scalar(&mut self, v: ValueId, ty: TypeId) -> ValueId {
         let d = self.ts().enum_storage(ty);
@@ -576,6 +636,17 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             super::types::TyKind::Prim(
                 super::ast::PrimType::U32 | super::ast::PrimType::Uint | super::ast::PrimType::Rune,
             ) => self.b.binop_imm(SsaBinOp::And, v, 0xFFFF_FFFF),
+            super::types::TyKind::Prim(
+                super::ast::PrimType::Size
+                | super::ast::PrimType::Uintptr
+                | super::ast::PrimType::Null,
+            )
+            | super::types::TyKind::Pointer { .. }
+            | super::types::TyKind::Func(_)
+                if self.ts().ptr_size() == 4 =>
+            {
+                self.b.binop_imm(SsaBinOp::And, v, 0xFFFF_FFFF)
+            }
             _ => v,
         }
     }
@@ -646,7 +717,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         };
         match kind {
             RetKind::Void => {
-                if self.is_main {
+                if self.is_main && !self.target.is_wasm() {
                     let z = self.b.imm(0);
                     self.b.return_(z);
                 } else {
@@ -684,31 +755,48 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 self.b.return_(addr);
             }
             RetKind::AggOutPtr { size, align } => {
-                let out_ptr = self.b.load_local(2, LoadKind::I64);
+                let out_ptr = self.b.load_local(2, self.ptr_load_kind());
                 if let Some((slot, true)) = saved {
                     let src = self.b.local_addr(slot);
                     if size > 0 {
                         self.b.mcpy(out_ptr, src, size, align);
                     }
                 }
-                self.b.return_(out_ptr);
+                if self.target.is_wasm() {
+                    self.b.return_none();
+                } else {
+                    self.b.return_(out_ptr);
+                }
             }
         }
     }
 
     // ---- Runtime helper call emitters ----
 
-    fn call_rt(&mut self, name: &str, args: Vec<ValueId>) -> ValueId {
+    fn call_rt(
+        &mut self,
+        name: &str,
+        args: Vec<ValueId>,
+        arg_widths: &[u32],
+        ret_tag: i64,
+    ) -> ValueId {
         let finfo = self.db.runtime_fn(name);
         let n = args.len();
-        self.b.call(
+        let call = self.b.call(
             finfo.ent_pc,
             args,
             n,
             false,
             FpMask::EMPTY,
             CallConv::Target,
-        )
+        );
+        let mut widths = ArgWidths::default();
+        for (i, &w) in arg_widths.iter().enumerate() {
+            widths.set(i, w);
+        }
+        self.b.set_call_arg_widths(call, widths);
+        self.b.set_call_ret_type_tag(call, Some(ret_tag));
+        call
     }
 
     fn prepare_str_arg(&mut self, addr: ValueId) -> (ValueId, Option<u32>) {
@@ -725,22 +813,34 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
     }
 
     pub(crate) fn emit_abort_fixed(&mut self, loc: Loc, code: FixedAbort) {
+        let pw = self.target.ptr_width_bytes() as u32;
         let path_off = self.db.intern_source_path_str(loc.file) as i64;
         let path_ptr = self.b.imm_data(path_off);
         let line = self.b.imm(loc.line as i64);
         let col = self.b.imm(loc.col as i64);
         let reason = self.b.imm(code as i64);
-        self.call_rt("rt.abort_fixed", vec![path_ptr, line, col, reason]);
+        self.call_rt(
+            "rt.abort_fixed",
+            vec![path_ptr, line, col, reason],
+            &[pw, 8, 8, 8],
+            crate::c5::compiler::types::void_ty(),
+        );
         self.b.unreachable();
     }
 
     pub(crate) fn emit_abort_msg(&mut self, loc: Loc, msg_addr: ValueId) {
+        let pw = self.target.ptr_width_bytes() as u32;
         let path_off = self.db.intern_source_path_str(loc.file) as i64;
         let path_ptr = self.b.imm_data(path_off);
         let line = self.b.imm(loc.line as i64);
         let col = self.b.imm(loc.col as i64);
         let (msg_arg, msg_agg) = self.prepare_str_arg(msg_addr);
-        let call = self.call_rt("rt.abort", vec![path_ptr, line, col, msg_arg]);
+        let call = self.call_rt(
+            "rt.abort",
+            vec![path_ptr, line, col, msg_arg],
+            &[pw, 8, 8, pw],
+            crate::c5::compiler::types::void_ty(),
+        );
         if let Some(idx) = msg_agg {
             self.b
                 .set_call_arg_aggs(call, vec![None, None, None, Some(idx)]);
@@ -749,36 +849,74 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
     }
 
     pub(crate) fn emit_rt_malloc(&mut self, bytes: ValueId) -> ValueId {
-        self.call_rt("rt.malloc", vec![bytes])
+        let pw = self.target.ptr_width_bytes() as u32;
+        let ptr_tag = (crate::c5::token::Ty::Int as i64) + (crate::c5::token::Ty::Ptr as i64);
+        self.call_rt("rt.malloc", vec![bytes], &[pw], ptr_tag)
     }
 
     pub(crate) fn emit_rt_free(&mut self, ptr: ValueId) {
-        self.call_rt("rt.free", vec![ptr]);
+        let pw = self.target.ptr_width_bytes() as u32;
+        self.call_rt(
+            "rt.free",
+            vec![ptr],
+            &[pw],
+            crate::c5::compiler::types::void_ty(),
+        );
     }
 
     pub(crate) fn emit_rt_ensure(&mut self, slice_ptr: ValueId, elem_sz: u64) -> ValueId {
+        let pw = self.target.ptr_width_bytes() as u32;
         let sz = self.b.imm(elem_sz as i64);
-        let v = self.call_rt("rt.ensure", vec![slice_ptr, sz]);
+        let v = self.call_rt(
+            "rt.ensure",
+            vec![slice_ptr, sz],
+            &[pw, pw],
+            crate::c5::token::Ty::Bool as i64,
+        );
         self.b.binop_imm(SsaBinOp::And, v, 0xFF)
     }
 
     pub(crate) fn emit_rt_unensure(&mut self, slice_ptr: ValueId, elem_sz: u64) {
+        let pw = self.target.ptr_width_bytes() as u32;
         let sz = self.b.imm(elem_sz as i64);
-        self.call_rt("rt.unensure", vec![slice_ptr, sz]);
+        self.call_rt(
+            "rt.unensure",
+            vec![slice_ptr, sz],
+            &[pw, pw],
+            crate::c5::compiler::types::void_ty(),
+        );
     }
 
     pub(crate) fn emit_rt_memcpy(&mut self, dst: ValueId, src: ValueId, amt: ValueId) {
-        self.call_rt("rt.memcpy", vec![dst, src, amt]);
+        let pw = self.target.ptr_width_bytes() as u32;
+        self.call_rt(
+            "rt.memcpy",
+            vec![dst, src, amt],
+            &[pw, pw, pw],
+            crate::c5::compiler::types::void_ty(),
+        );
     }
 
     pub(crate) fn emit_rt_memmove(&mut self, dst: ValueId, src: ValueId, amt: ValueId) {
-        self.call_rt("rt.memmove", vec![dst, src, amt]);
+        let pw = self.target.ptr_width_bytes() as u32;
+        self.call_rt(
+            "rt.memmove",
+            vec![dst, src, amt],
+            &[pw, pw, pw],
+            crate::c5::compiler::types::void_ty(),
+        );
     }
 
     pub(crate) fn emit_rt_strcmp(&mut self, a_addr: ValueId, b_addr: ValueId) -> ValueId {
+        let pw = self.target.ptr_width_bytes() as u32;
         let (a_arg, a_agg) = self.prepare_str_arg(a_addr);
         let (b_arg, b_agg) = self.prepare_str_arg(b_addr);
-        let call = self.call_rt("rt.strcmp", vec![a_arg, b_arg]);
+        let call = self.call_rt(
+            "rt.strcmp",
+            vec![a_arg, b_arg],
+            &[pw, pw],
+            crate::c5::token::Ty::Bool as i64,
+        );
         if a_agg.is_some() || b_agg.is_some() {
             self.b.set_call_arg_aggs(call, vec![a_agg, b_agg]);
         }

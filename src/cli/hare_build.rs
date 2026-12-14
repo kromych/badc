@@ -90,8 +90,8 @@ fn usage(subcmd: SubCmd) -> &'static str {
                -T <^|+tag|-tag> Modify Hare build tags (^ clears defaults, e.g. -T +debug-libc)\n\
                -D <ident=expr>  Override constant declaration in root module\n\
                -N <namespace>   Namespace of the root module (default: none)\n\
-               -t, --target=<t> Target platform (linux-x64, linux-aarch64, macos-aarch64, windows-x64, windows-aarch64)\n\
-               -a <arch>        Target architecture (x86_64, aarch64)\n\
+               -t, --target=<t> Target platform (linux-x64, linux-aarch64, macos-aarch64, windows-x64, windows-aarch64, wasm32, wasm32-wasi, wasm64, wasm64-wasi)\n\
+               -a <arch>        Target architecture (x86_64, aarch64, wasm32, wasm64)\n\
                -O / -O0         Enable / disable SSA optimization\n\
                -g / -g0         Emit / disable DWARF debug info\n\
                --verify-ssa     Verify SSA invariants\n\
@@ -1029,6 +1029,8 @@ fn default_out_path(root: &Path, target: Target) -> PathBuf {
     };
     let cand = if matches!(target, Target::WindowsX64 | Target::WindowsAarch64) {
         PathBuf::from(format!("{stem}.exe"))
+    } else if target.is_wasm() {
+        PathBuf::from(format!("{stem}.wasm"))
     } else {
         PathBuf::from(&stem)
     };
@@ -1348,7 +1350,9 @@ fn build_and_maybe_run(
     };
 
     link_executable(&badc_exe, cli.target, hare_sc, &objs, &out_path)?;
-    mark_executable(&out_path);
+    if !cli.target.is_wasm() {
+        mark_executable(&out_path);
+    }
 
     if cli.subcmd == SubCmd::Build || (cli.subcmd == SubCmd::Test && cli.output.is_some()) {
         return Ok(0);

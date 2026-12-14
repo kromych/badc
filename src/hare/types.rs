@@ -148,6 +148,7 @@ pub struct TyEntry {
 
 pub struct TypeStore {
     entries: Vec<TyEntry>,
+    ptr_size: u64,
 }
 
 const FNV_INIT: u32 = 2166136261;
@@ -264,9 +265,15 @@ pub fn align_up(val: u64, align: u64) -> u64 {
 }
 
 impl TypeStore {
+    pub fn ptr_size(&self) -> u64 {
+        self.ptr_size
+    }
+
     pub fn new(target: Target) -> Self {
+        let ptr_sz = target.ptr_width_bytes() as u64;
         let mut s = Self {
             entries: Vec::new(),
+            ptr_size: ptr_sz,
         };
         let valist_sz = match target {
             Target::LinuxX64 => 24,
@@ -292,19 +299,19 @@ impl TypeStore {
             (TyKind::Prim(PrimType::Int), 4, 4, 8),
             (TyKind::Prim(PrimType::Never), 0, 0, 9),
             (TyKind::Prim(PrimType::Nomem), 0, 0, 10),
-            (TyKind::Prim(PrimType::Null), 8, 8, 11),
+            (TyKind::Prim(PrimType::Null), ptr_sz, ptr_sz, 11),
             (TyKind::Prim(PrimType::Opaque), SIZE_UNDEFINED, 0, 12),
             (TyKind::Prim(PrimType::Rune), 4, 4, 13),
-            (TyKind::Prim(PrimType::Size), 8, 8, 14),
-            (TyKind::Prim(PrimType::Str), 24, 8, 15),
+            (TyKind::Prim(PrimType::Size), ptr_sz, ptr_sz, 14),
+            (TyKind::Prim(PrimType::Str), 3 * ptr_sz, ptr_sz, 15),
             (TyKind::Prim(PrimType::U8), 1, 1, 19),
             (TyKind::Prim(PrimType::U16), 2, 2, 16),
             (TyKind::Prim(PrimType::U32), 4, 4, 17),
             (TyKind::Prim(PrimType::U64), 8, 8, 18),
             (TyKind::Prim(PrimType::Uint), 4, 4, 20),
-            (TyKind::Prim(PrimType::Uintptr), 8, 8, 21),
+            (TyKind::Prim(PrimType::Uintptr), ptr_sz, ptr_sz, 21),
             (TyKind::Prim(PrimType::Void), 0, 0, 23),
-            (TyKind::Prim(PrimType::Valist), valist_sz, 8, 34),
+            (TyKind::Prim(PrimType::Valist), valist_sz, ptr_sz, 34),
             (TyKind::Undefined, 0, 0, 22),
             (TyKind::Invalid, 0, 0, 39),
         ];
@@ -472,12 +479,17 @@ impl TypeStore {
             fnv1a_byte(fnv1a_byte(FNV_INIT, 28), u8::from(nullable)),
             self.hash_of(referent),
         );
-        self.intern_structural(TyKind::Pointer { nullable, referent }, 8, 8, h)
+        self.intern_structural(
+            TyKind::Pointer { nullable, referent },
+            self.ptr_size,
+            self.ptr_size,
+            h,
+        )
     }
 
     pub fn mk_slice(&mut self, elem: TypeId) -> TypeId {
         let h = fnv1a_u32(fnv1a_byte(FNV_INIT, 29), self.hash_of(elem));
-        self.intern_structural(TyKind::Slice(elem), 24, 8, h)
+        self.intern_structural(TyKind::Slice(elem), 3 * self.ptr_size, self.ptr_size, h)
     }
 
     pub fn mk_array(&mut self, elem: TypeId, kind: ArrayKind) -> TypeId {
@@ -857,8 +869,14 @@ impl TypeStore {
             TyKind::Prim(PrimType::U8) => (0, u8::MAX as i128),
             TyKind::Prim(PrimType::U16) => (0, u16::MAX as i128),
             TyKind::Prim(PrimType::U32 | PrimType::Uint | PrimType::Rune) => (0, u32::MAX as i128),
-            TyKind::Prim(PrimType::U64 | PrimType::Size | PrimType::Uintptr) => {
-                (0, u64::MAX as i128)
+            TyKind::Prim(PrimType::U64) => (0, u64::MAX as i128),
+            TyKind::Prim(PrimType::Size | PrimType::Uintptr) => {
+                let max = if self.ptr_size == 4 {
+                    u32::MAX as i128
+                } else {
+                    u64::MAX as i128
+                };
+                (0, max)
             }
             _ => return None,
         })

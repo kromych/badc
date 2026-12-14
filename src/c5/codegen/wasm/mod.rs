@@ -1355,18 +1355,23 @@ fn resolve_import_names(
 
 fn sym_fallback_sig(sym: &crate::c5::symbol::Symbol, target: Target) -> WasmFuncType {
     let mut params = Vec::new();
+    let ptr_ty = if target.is_wasm64() {
+        ValType::I64
+    } else {
+        ValType::I32
+    };
     let is_f128_ret = crate::c5::compiler::types::is_long_double_ty(sym.type_)
         && target.long_double() == crate::c5::codegen::LongDoubleKind::Binary128;
     let is_void_ret = crate::c5::compiler::types::is_void_ty(sym.type_);
     let results = if is_f128_ret {
-        params.push(ValType::I32);
+        params.push(ptr_ty);
         Vec::new()
     } else if is_void_ret {
         Vec::new()
     } else if let Some(ty) = scalar_tag_valtype(sym.type_, target) {
         vec![ty]
     } else {
-        params.push(ValType::I32);
+        params.push(ptr_ty);
         Vec::new()
     };
     for &ty_tag in sym.params() {
@@ -1378,11 +1383,11 @@ fn sym_fallback_sig(sym: &crate::c5::symbol::Symbol, target: Target) -> WasmFunc
         } else if let Some(ty) = scalar_tag_valtype(ty_tag, target) {
             params.push(ty);
         } else {
-            params.push(ValType::I32);
+            params.push(ptr_ty);
         }
     }
     if sym.is_variadic() {
-        params.push(ValType::I32);
+        params.push(ptr_ty);
     }
     WasmFuncType { params, results }
 }
@@ -2156,7 +2161,7 @@ fn populate_reloc_state(
     for sym in &program.symbols {
         if !sym.defined_here
             || sym.is_extern_decl
-            || sym.artificial
+            || (sym.artificial && sym.linkage == Linkage::Internal)
             || sym.class != Token::Glo as i64
         {
             continue;

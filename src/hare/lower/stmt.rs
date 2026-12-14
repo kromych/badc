@@ -590,8 +590,9 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 return (self.b.imm(0), self.b.imm(0), TypeId::U8, 0);
             }
             let mut p = self.as_scalar(sv);
+            let ptr_lk = self.ptr_load_kind();
             for _ in 1..ptr_depth {
-                p = self.b.load(p, LoadKind::I64);
+                p = self.b.load(p, ptr_lk);
             }
             p
         } else {

@@ -399,11 +399,18 @@ impl Gate<'_> {
         // save and restore every call of the function pays. A duplicate
         // outside a loop removes one recomputation against that, so it
         // never repays.
-        if c.has_call && self.depth[b as usize] == 0 {
+        let in_loop = self.depth[b as usize] != 0;
+        let callee = self.caps.callee[bank];
+        if c.call_peak
+            .is_some_and(|peak| !in_loop || peak[bank] + need > callee)
+        {
             return false;
         }
-        if let Some(cp) = c.call_peak
-            && cp[bank] + need > self.caps.callee[bank]
+        // The block-wide charge for an otherwise empty call can
+        // already include scratch away from the call. Enforce the hard
+        // bank limit without charging recomputation headroom again.
+        if c.empty_call_peak
+            .is_some_and(|peak| !in_loop || peak[bank] >= callee)
         {
             return false;
         }
@@ -957,6 +964,40 @@ mod tests {
             run_one(&mut f, bank);
             assert_eq!(return_val(&f, 1), 4, "a straight-line call is not repaid");
         }
+    }
+
+    #[test]
+    fn empty_interior_call_charges_one_slot_per_merge() {
+        let f = fresh(
+            alloc::vec![
+                Inst::Imm(5),
+                Inst::CallIndirect {
+                    target: 0,
+                    callee_variadic: false,
+                    call: Default::default()
+                },
+                Inst::Imm(5),
+            ],
+            alloc::vec![
+                blk(0..1, Terminator::Jmp(1)),
+                blk(1..2, Terminator::Jmp(2)),
+                blk(2..3, Terminator::Return(Some(2))),
+            ],
+        );
+        let preds = crate::c5::codegen::ssa::mem2reg::predecessors(&f);
+        let p = super::pressure(&f, &[true; 3]);
+        let depth = [1; 3];
+        let mut gate = super::Gate {
+            regions: super::Regions::new(&p, &preds, &depth),
+            caps: caps(16, 1),
+            depth: &depth,
+        };
+        // A cheap literal has four registers of headroom. Only the
+        // actual extension needs one of the preserved registers.
+        assert!(gate.pays(&f, 0, 2, 0, 2));
+        assert!(!gate.pays(&f, 0, 2, 0, 2));
+        gate.caps = caps(16, 2);
+        assert!(gate.pays(&f, 0, 2, 0, 2));
     }
 
     /// b0 sets up; b1 computes v2, calls, recomputes it as v4 and

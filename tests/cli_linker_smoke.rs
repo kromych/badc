@@ -1307,6 +1307,62 @@ fn an_asm_use_of_a_library_object_in_place_reaches_its_bytes() {
     }
 }
 
+// clang spells Darwin's errno as a call to `__error`, the C library's own
+// symbol for the function badc's headers bind as `errno_location`.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_clang_object_reading_errno_links_against_libsystem() {
+    let Some(cc) = host_cc().filter(|cc| cc_is_clang(cc)) else {
+        return;
+    };
+    let dir = tempdir("clang-errno");
+    let src = write_source(
+        &dir,
+        "errno.c",
+        "#include <errno.h>\nint main(void) { errno = 7; return errno == 7 ? 0 : 1; }\n",
+    );
+    let obj = dir.join("errno.o");
+    run(
+        Command::new(&cc).arg("-c").arg("-o").arg(&obj).arg(&src),
+        "cc -c",
+    );
+    let exe = dir.join("errno");
+    run(
+        Command::new(badc()).arg("-o").arg(&exe).arg(&obj),
+        "badc link",
+    );
+    let status = Command::new(&exe).status().expect("run the image");
+    assert_eq!(status.code(), Some(0));
+}
+
+// glibc's errno is a call to `__errno_location`, which a program may call too.
+#[test]
+fn a_call_to_glibcs_errno_location_links_for_linux() {
+    let dir = tempdir("errno-location");
+    let src = write_source(
+        &dir,
+        "errno.c",
+        "int *__errno_location(void);\n\
+         int main(void) { *__errno_location() = 3; return *__errno_location(); }\n",
+    );
+    for (target, arch) in [("linux-x64", "x86_64"), ("linux-aarch64", "aarch64")] {
+        let exe = dir.join(format!("errno-{target}"));
+        let what = format!("badc --target={target}");
+        let mut cmd = Command::new(badc());
+        run(
+            cmd.arg(format!("--target={target}"))
+                .arg("-o")
+                .arg(&exe)
+                .arg(&src),
+            &what,
+        );
+        if cfg!(target_os = "linux") && std::env::consts::ARCH == arch {
+            let status = Command::new(&exe).status().expect("run the image");
+            assert_eq!(status.code(), Some(3), "{target}");
+        }
+    }
+}
+
 #[test]
 fn a_weak_alias_spelling_a_renamed_static_reaches_it_from_another_unit() {
     // `alias` names its target by assembler name, so the alias of a static
@@ -1550,7 +1606,7 @@ fn a_mach_o_asm_label_names_the_symbol_as_written() {
 }
 
 // clang's Darwin driver links `-lSystem` into every hosted image: under a
-// declared sysroot, a libSystem export no bundled header declares resolves
+// declared sysroot, a libSystem export no bundled header binds resolves
 // from the sysroot's `usr/lib/libSystem.tbd`, given by `-isysroot`,
 // `--sysroot` or `$SDKROOT`. With no sysroot it stays undefined.
 #[test]
@@ -1559,14 +1615,15 @@ fn a_mach_o_link_under_a_sysroot_takes_its_libsystem() {
     write_source(
         &dir,
         "main.c",
-        "extern int *__error(void);\nint main(void) { return *__error(); }\n",
+        "extern int csops(int, unsigned, void *, unsigned long);\n\
+         int main(void) { return csops(0, 0, 0, 0); }\n",
     );
     let lib = dir.join("sdk").join("usr").join("lib");
     std::fs::create_dir_all(&lib).expect("create the sysroot");
     let stub = "--- !tapi-tbd\ntbd-version:     4\ntargets:         [ arm64-macos ]\n\
                 install-name:    '/usr/lib/libSystem.B.dylib'\nexports:\n\
                 \x20 - targets:         [ arm64-macos ]\n\
-                \x20   symbols:         [ ___error ]\n...\n";
+                \x20   symbols:         [ _csops ]\n...\n";
     std::fs::write(lib.join("libSystem.tbd"), stub).expect("write the stub");
     let link = |root: &[&str], env: Option<&str>| {
         let mut cmd = Command::new(badc());
@@ -1591,12 +1648,12 @@ fn a_mach_o_link_under_a_sysroot_takes_its_libsystem() {
             String::from_utf8_lossy(&out.stderr)
         );
         let names = mach_o_symbol_names(&std::fs::read(dir.join("prog")).expect("read the image"));
-        assert!(names.iter().any(|n| n == "___error"), "{names:?}");
+        assert!(names.iter().any(|n| n == "_csops"), "{names:?}");
     }
     let out = link(&[], None);
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("undefined reference to `__error`"), "{err}");
+    assert!(err.contains("undefined reference to `csops`"), "{err}");
 }
 
 // A library's export without the C underscore binds the asm label that

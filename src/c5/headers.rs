@@ -775,6 +775,15 @@ pub(super) fn headers_declaring(name: &str) -> &'static [&'static str] {
         .map_or(&[], |i| BINDING_TO_HEADER[i].1)
 }
 
+/// Every header with a `#pragma binding` whose library symbol is `name`, or
+/// whose Mach-O symbol `name` names, where that is not the local name.
+pub(super) fn headers_binding_symbol(name: &str) -> &'static [&'static str] {
+    SYMBOL_TO_HEADER
+        .binary_search_by_key(&name, |&(n, _)| n)
+        .ok()
+        .map_or(&[], |i| SYMBOL_TO_HEADER[i].1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

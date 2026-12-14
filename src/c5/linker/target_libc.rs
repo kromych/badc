@@ -35,6 +35,7 @@ use alloc::string::{String, ToString};
 use super::object::{NativeMachine, SharedLibrary};
 use crate::c5::codegen::{BinaryFormat, Target};
 use crate::c5::headers;
+use crate::c5::mach_o_name;
 use crate::c5::preprocessor::Preprocessor;
 
 /// The `#pragma dylib` name the bundled headers give the target's C
@@ -161,8 +162,10 @@ impl TargetCLibrary {
         }
         // A name can be bound to a different library in each header
         // declaring it, so every candidate is tried until one binds it
-        // to the target's C library.
-        for &header in headers::headers_declaring(name) {
+        // to the target's C library; then each header binding a function
+        // to `name` as its library symbol.
+        let candidates = headers::headers_declaring(name).iter();
+        for &header in candidates.chain(headers::headers_binding_symbol(name)) {
             if self.scanned.insert(header) {
                 self.scan(header);
             }
@@ -275,6 +278,19 @@ impl TargetCLibrary {
                     self.data_headers
                         .entry(b.local_name.clone())
                         .or_insert(header);
+                } else {
+                    // The function's own symbol, which code compiled
+                    // against the platform's headers calls: `__error`
+                    // behind Darwin's errno.
+                    let own = match self.target.binary_format() {
+                        BinaryFormat::MachO => mach_o_name::name(&b.real_symbol).into_owned(),
+                        _ => b.real_symbol.clone(),
+                    };
+                    if own != b.real_symbol {
+                        (lib.export_symbols.entry(own.clone()))
+                            .or_insert_with(|| b.real_symbol.clone());
+                    }
+                    lib.exports.insert(own);
                 }
             }
         }
@@ -366,6 +382,24 @@ mod tests {
         let mut lib = TargetCLibrary::new(Target::MacOSAarch64);
         assert!(lib.admit("strsep"));
         assert_eq!(lib.export_symbol("strsep"), Some("_strsep"));
+    }
+
+    /// A function's own library symbol is an export as well as the name a
+    /// header binds to it: Darwin's errno calls `__error`, glibc's
+    /// `__errno_location`, and msvcrt.dll exports `strdup` as `_strdup`.
+    #[test]
+    fn a_functions_library_symbol_is_admitted_as_an_export() {
+        let mut mac = TargetCLibrary::new(Target::MacOSAarch64);
+        assert!(mac.admit("__error"));
+        assert_eq!(mac.export_symbol("__error"), Some("___error"));
+        for target in [Target::LinuxX64, Target::LinuxAarch64] {
+            let mut lib = TargetCLibrary::new(target);
+            assert!(lib.admit("__errno_location"), "{}", target.id_str());
+            assert_eq!(lib.export_symbol("__errno_location"), None);
+        }
+        let mut win = TargetCLibrary::new(Target::WindowsX64);
+        assert!(win.admit("_strdup"));
+        assert_eq!(win.export_symbol("_strdup"), None);
     }
 
     /// The unit defining the copies compiles on both Linux targets and

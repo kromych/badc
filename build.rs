@@ -318,7 +318,8 @@ fn emit_binding_to_header_index() {
     // resolves to one.
     if env::var_os("CARGO_FEATURE_HEADERS").is_none() {
         let empty = "pub(super) const BINDING_TO_HEADER: &[(&str, &[&str])] = &[];\n\
-                     pub(super) const HEADER_INCLUDERS: &[(&str, &[&str])] = &[];\n";
+                     pub(super) const HEADER_INCLUDERS: &[(&str, &[&str])] = &[];\n\
+                     pub(super) const SYMBOL_TO_HEADER: &[(&str, &[&str])] = &[];\n";
         fs::write(&dest, empty).expect("write binding index");
         return;
     }
@@ -359,6 +360,7 @@ fn emit_binding_to_header_index() {
         .collect();
     let block = |rel: &str| rel.starts_with("__badc_");
     let mut index: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut symbols: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (_, rel) in &headers {
         if rel == "memory.h" || rel == "msvc_compat.h" || block(rel) {
             continue;
@@ -381,6 +383,12 @@ fn emit_binding_to_header_index() {
                 .chain(extract_prototype_names(body))
             {
                 let hs = index.entry(name).or_default();
+                if !hs.iter().any(|h| h == rel) {
+                    hs.push(rel.clone());
+                }
+            }
+            for symbol in extract_binding_symbols(body) {
+                let hs = symbols.entry(symbol).or_default();
                 if !hs.iter().any(|h| h == rel) {
                     hs.push(rel.clone());
                 }
@@ -423,6 +431,17 @@ fn emit_binding_to_header_index() {
         out.push_str(&format!("    ({inc:?}, &[{list}]),\n"));
     }
     out.push_str("];\n");
+    // The headers binding each library symbol, sorted by the symbol.
+    out.push_str("pub(super) const SYMBOL_TO_HEADER: &[(&str, &[&str])] = &[\n");
+    for (symbol, hs) in &symbols {
+        let list = hs
+            .iter()
+            .map(|h| format!("{h:?}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.push_str(&format!("    ({symbol:?}, &[{list}]),\n"));
+    }
+    out.push_str("];\n");
     fs::write(&dest, out).expect("write binding index");
 }
 
@@ -461,6 +480,33 @@ fn included_headers(body: &str) -> impl Iterator<Item = &str> {
             .strip_prefix('<')?;
         rest.split_once('>').map(|(name, _)| name)
     })
+}
+
+/// The library symbol of each `#pragma binding(...)` in `body` that is not
+/// its local name: as written, and without a leading underscore, the name of
+/// a Mach-O symbol. Which target a binding is for, the build does not
+/// evaluate.
+fn extract_binding_symbols(body: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in body.lines() {
+        let Some(rest) = line.trim_start().strip_prefix("#pragma binding(") else {
+            continue;
+        };
+        let Some((qualified, symbol)) = rest.split_once(',') else {
+            continue;
+        };
+        let local = qualified.rsplit("::").next().unwrap_or("").trim();
+        let symbol = symbol.trim_start();
+        let Some(symbol) = symbol.strip_prefix('"').and_then(|s| s.split('"').next()) else {
+            continue;
+        };
+        for name in std::iter::once(symbol).chain(symbol.strip_prefix('_')) {
+            if !name.is_empty() && name != local && !out.iter().any(|o| o == name) {
+                out.push(name.to_string());
+            }
+        }
+    }
+    out
 }
 
 fn extract_binding_names(body: &str) -> Vec<String> {

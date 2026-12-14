@@ -11852,6 +11852,51 @@ int main(void) {\n\
 }
 
 #[test]
+fn loop_vec_uses_the_low_word_for_an_unsigned_trip_bound() {
+    const SRC: &str = "
+        __attribute__((noinline)) unsigned sum(const unsigned *p, unsigned n) {
+            unsigned s = 0;
+            for (unsigned i = 0; i < n; ++i) s += p[i];
+            return s;
+        }
+        __attribute__((noinline)) unsigned low(const unsigned *p, unsigned long long n) {
+            unsigned s = 0;
+            for (unsigned i = 0; i < (unsigned)n; ++i) s += p[i];
+            return s;
+        }
+        int main(void) {
+            unsigned p[65], s = 0;
+            for (unsigned i = 0; i < 65; ++i) p[i] = i + 1;
+            for (unsigned i = 0; i <= 65; ++i) {
+                if (sum(p, i) != s || low(p, 0x100000000ULL + i) != s) return 1;
+                s += i + 1;
+            }
+            return 0;
+        }";
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        for name in ["sum", "low"] {
+            let dump = ssa_dump_for(SRC, name, target, true);
+            assert!(dump.contains("VecBinop"), "{target:?} {name}: {dump}");
+        }
+    }
+    let program = crate::Compiler::with_options(
+        SRC.into(),
+        Target::host(),
+        crate::CompileOptions::default().with_optimize(true),
+    )
+    .compile()
+    .unwrap();
+    let status = crate::jit_run_with_options(
+        &program,
+        &[],
+        crate::NativeOptions::new().with_optimize(),
+        &mut |_| {},
+    )
+    .unwrap();
+    assert_eq!(status, 0);
+}
+
+#[test]
 fn loop_vec_vectorizes_counted_array_loops_on_both_targets() {
     const SRC: &str = "\
 void add_restrict(float *restrict a, const float *restrict b, const float *restrict c, int n) {

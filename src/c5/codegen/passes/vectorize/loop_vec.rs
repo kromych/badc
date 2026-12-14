@@ -233,6 +233,7 @@ struct LoopPlan {
 
 #[derive(Clone, Copy, Debug)]
 enum BoundVal {
+    LowU32(ValueId),
     Value(ValueId),
     Const(i64),
 }
@@ -664,6 +665,7 @@ fn bound_fits_i32(func: &FunctionSsa, bound: BoundVal) -> bool {
     match bound {
         BoundVal::Const(c) => i32::try_from(c).is_ok(),
         BoundVal::Value(bv) => fits_i32(func, bv),
+        BoundVal::LowU32(_) => false,
     }
 }
 
@@ -682,6 +684,7 @@ fn bound_fits_u32(func: &FunctionSsa, bound: BoundVal) -> bool {
     match bound {
         BoundVal::Const(c) => (0..=i64::from(u32::MAX)).contains(&c),
         BoundVal::Value(bv) => fits_u32(func, bv),
+        BoundVal::LowU32(_) => true,
     }
 }
 
@@ -798,13 +801,14 @@ fn match_header_bound(
     };
 
     if cmp_is_32 {
-        if let BoundVal::Const(c) = bound {
-            bound = BoundVal::Const(if is_unsigned {
-                i64::from(c as u32)
-            } else {
-                i64::from(c as i32)
-            });
-        }
+        // The guard and byte count must read the same low word as the
+        // scalar comparison. A strict upper bound excludes a wrapping step.
+        bound = match bound {
+            BoundVal::Const(c) if is_unsigned => BoundVal::Const(i64::from(c as u32)),
+            BoundVal::Const(c) => BoundVal::Const(i64::from(c as i32)),
+            BoundVal::Value(v) if eff_op == BinOp::Ult && !fits_u32(func, v) => BoundVal::LowU32(v),
+            other => other,
+        };
         let ok_32 = if is_unsigned {
             (step_width != StepWidth::I64 || eff_op != BinOp::Ne)
                 && fits_u32(func, init)
@@ -3795,6 +3799,14 @@ fn emit_vec_preheader(
     let n_iters = if let Some((guard_trip, scalar_pre_tramp)) = guard_scalar {
         let guard_start = ec.b.func.insts.len() as u32;
         let bound_val = match plan.bound {
+            BoundVal::LowU32(value) => ec.b.push_inst(
+                Inst::BinopI {
+                    op: BinOp::And,
+                    lhs: value,
+                    rhs_imm: 0xffff_ffff,
+                },
+                false,
+            ),
             BoundVal::Value(bv) => bv,
             BoundVal::Const(c) => ec.b.push_inst(Inst::Imm(c), false),
         };

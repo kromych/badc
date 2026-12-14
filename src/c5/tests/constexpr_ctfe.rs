@@ -542,6 +542,39 @@ fn ipsccp_known_bits_alignment_and_flags() {
 }
 
 #[test]
+fn ipsccp_a_kept_call_passes_its_arguments_to_the_callee() {
+    // `f(x, 1)` takes `f`'s unknown return while `x` is still unsettled;
+    // once `h` returns 0 the call evaluates to 0 at compile time, but its
+    // value is already unknown, so the call stays and `f`'s first parameter
+    // is not the 17188 the other call passes.
+    let src = "\
+        static volatile long vol = 3;\n\
+        __attribute__((noinline)) static long f(long a, long b) { return a * b; }\n\
+        __attribute__((noinline)) static long h(long p) { return p & 0; }\n\
+        int main(void) {\n\
+            long x = h(vol);\n\
+            long r1 = f(17188, vol);\n\
+            long r2 = f(x, 1);\n\
+            return r1 == 51564 && r2 == 0;\n\
+        }\n";
+    let (_prog, funcs, _touched) = compile_and_ipsccp(src);
+    let f = funcs.iter().find(|f| f.name == "f").expect("f");
+    let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
+    let calls_f = (main_fn.insts.iter())
+        .filter(
+            |i| matches!(i, crate::c5::ir::Inst::Call { target_pc, .. } if *target_pc == f.ent_pc),
+        )
+        .count();
+    assert_eq!(calls_f, 2, "both calls of `f` stay");
+    assert_eq!(
+        f.const_params & 1,
+        0,
+        "`f`'s first parameter is not constant"
+    );
+    assert_eq!(run_c23(src), 1);
+}
+
+#[test]
 fn ipsccp_replaces_uses_of_constant_returning_impure_call() {
     // `bump_and_zero` has a side effect (`counter++`) so the call must stay,
     // but it always returns 0 so `return bump_and_zero();` redirects to `Imm(0)`.

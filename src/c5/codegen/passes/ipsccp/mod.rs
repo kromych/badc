@@ -498,9 +498,13 @@ impl<'a> Solver<'a> {
                 }
             }
             if all_const && let Some(res) = self.try_ctfe(callee_idx, &const_args, &arg_is_addr) {
-                self.states[fi].ctfe_folded.insert(v);
                 self.update_value(fi, v, LatVal::Int(res));
-                return;
+                // Only a call its result replaces keeps its arguments out of
+                // the callee's parameters: one an earlier visit lowered stays.
+                if self.states[fi].values[v as usize] == LatVal::Int(res) {
+                    self.states[fi].ctfe_folded.insert(v);
+                    return;
+                }
             }
         }
 

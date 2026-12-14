@@ -2405,6 +2405,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     no_status("kernel_model_stack_guard.c", NO_REFERENCE),
     row("large_aggregate_copy.c", 0),
     row("large_int_literal_auto_promotes.c", 0),
+    row("late_constant_arguments_reach_the_callee.c", 0),
     no_status("libc_address_in_static_init.c", NO_REFERENCE),
     row("local_array_designator.c", 0),
     row("local_multidim_struct_array_designator.c", 0),

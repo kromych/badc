@@ -5,9 +5,6 @@ version = 4
 [[package]]
 name = "badc"
 version = "0.5.3"
-dependencies = [
- "hashbrown",
-]
 
 [[package]]
 name = "badc-playground-wasm"
@@ -15,9 +12,3 @@ version = "0.1.0"
 dependencies = [
  "badc",
 ]
-
-[[package]]
-name = "hashbrown"
-version = "0.17.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"

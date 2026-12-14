@@ -205,12 +205,6 @@ zig = []
 # `--no-default-features --features fortran` (`no_std + alloc`).
 fortran = []
 
-[dependencies]
-# `hashbrown` is the no_std-friendly hash table behind `badc::hash`'s maps
-# and sets, which hash with that module's deterministic hasher; without
-# default features it brings no hasher of its own.
-hashbrown = { version = "0.17", default-features = false }
-
 # The shipped binary: fat LTO over one codegen unit, no symbol table, and a
 # panic that aborts, since nothing outside the tests catches one. `release`
 # keeps Cargo's defaults, since the test and validation builds use it and one

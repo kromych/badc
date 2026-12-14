@@ -370,16 +370,6 @@ pub(crate) fn embedded_compile_options(cli: &Cli, label: &str) -> badc::CompileO
         .with_code_model(cli.codegen.code_model)
 }
 
-/// Whether `e` failed a compile only for computing with the FP registers
-/// `-mno-sse` / `-mgeneral-regs-only` withhold.
-fn needs_withheld_fp(e: &badc::C5Error) -> bool {
-    let badc::C5Error::Compile(diags) = e else {
-        return false;
-    };
-    let mut errors = diags.iter().filter(|d| d.level == badc::diag::Level::Error);
-    errors.clone().next().is_some() && errors.all(|d| d.code == badc::diag::Code::GENERAL_REGS_ONLY)
-}
-
 /// The sources the driver compiles itself: the startup runtime, and the
 /// compiler-runtime + libc pool a link pulls only when its own inputs
 /// leave symbols undefined.
@@ -561,7 +551,7 @@ impl EmbeddedSources<'_> {
                 // A source that needs the FP registers the image withholds
                 // is no member: an image needing one of its symbols finds
                 // that symbol undefined.
-                Err(e) if needs_withheld_fp(&e) => continue,
+                Err(e) if e.needs_withheld_fp() => continue,
                 Err(e) => {
                     eprint_error("", &e);
                     std::process::exit(1);

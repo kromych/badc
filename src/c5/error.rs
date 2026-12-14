@@ -27,6 +27,13 @@ impl C5Error {
         }
     }
 
+    /// Whether the compile failed only for computing with the FP registers
+    /// `-mno-sse` / `-mgeneral-regs-only` withhold.
+    pub fn needs_withheld_fp(&self) -> bool {
+        let mut errors = (self.diagnostics().iter()).filter(|d| d.level == Level::Error);
+        errors.clone().next().is_some() && errors.all(|d| d.code == Code::GENERAL_REGS_ONLY)
+    }
+
     pub(crate) fn into_diagnostics(self) -> Vec<Diagnostic> {
         match self {
             C5Error::Compile(diagnostics) => diagnostics,

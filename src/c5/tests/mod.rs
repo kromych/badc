@@ -1911,6 +1911,7 @@ pub fn link_executable_with_runtime_as(
         target,
         &rt_defines,
         &reloc,
+        false,
     )?);
 
     append_on_demand_objects(&mut objs, target, reloc)?;
@@ -1956,7 +1957,7 @@ fn append_on_demand_objects(
         .copied()
         .collect();
     let mut pool: Vec<Option<crate::NativeObject>> =
-        compiled_sources(&sources, target, &[], &reloc)?
+        compiled_sources(&sources, target, &[], &reloc, true)?
             .into_iter()
             .map(Some)
             .collect();
@@ -1985,13 +1986,15 @@ fn append_on_demand_objects(
 /// The relocatable objects `sources` compile to for `target` with the
 /// predefined macros `defines` and the emit options `reloc`. Every link of
 /// one configuration gets the same objects, so each test process compiles
-/// them once and every caller takes a copy.
+/// them once and every caller takes a copy. As in the driver's pool, one of
+/// the `members` that needs the FP registers `reloc` withholds is no member.
 #[cfg(feature = "linker")]
 fn compiled_sources(
     sources: &[(&str, &str)],
     target: crate::Target,
     defines: &[(String, String)],
     reloc: &crate::NativeOptions,
+    members: bool,
 ) -> Result<Vec<crate::NativeObject>, String> {
     use crate::{CompileOptions, emit_native_with_options, parse_native_elf};
     use std::collections::HashMap;
@@ -2000,7 +2003,7 @@ fn compiled_sources(
     static COMPILED: OnceLock<Mutex<HashMap<String, Objects>>> = OnceLock::new();
     // `Debug` prints every field of the options, so equal keys compile alike.
     let names: Vec<&str> = sources.iter().map(|(name, _)| *name).collect();
-    let key = format!("{names:?} {target:?} {defines:?} {reloc:?}");
+    let key = format!("{names:?} {target:?} {defines:?} {reloc:?} {members}");
     let cell = COMPILED
         .get_or_init(Default::default)
         .lock()
@@ -2011,18 +2014,20 @@ fn compiled_sources(
     cell.get_or_init(|| {
         sources
             .iter()
-            .map(|(name, body)| {
+            .filter_map(|(name, body)| {
                 SOURCES_COMPILED.with(|n| n.set(n.get() + 1));
                 let copts = CompileOptions::default()
                     .with_no_entry_point(true)
                     .with_no_fp_regs(reloc.no_fp_regs)
                     .with_defines(defines.to_vec());
-                let p = Compiler::with_options(body.to_string(), target, copts)
+                let bytes = Compiler::with_options(body.to_string(), target, copts)
                     .compile()
-                    .map_err(|e| format!("compile {name}: {e}"))?;
-                let bytes = emit_native_with_options(&p, target, reloc.clone())
-                    .map_err(|e| format!("emit {name}: {e}"))?;
-                parse_native_elf(&bytes).map_err(|e| format!("parse {name}: {e}"))
+                    .and_then(|p| emit_native_with_options(&p, target, reloc.clone()));
+                match bytes {
+                    Err(e) if members && e.needs_withheld_fp() => None,
+                    Err(e) => Some(Err(format!("{name}: {e}"))),
+                    Ok(b) => Some(parse_native_elf(&b).map_err(|e| format!("parse {name}: {e}"))),
+                }
             })
             .collect()
     })
@@ -2054,9 +2059,11 @@ fn link_sources_compile_once_per_configuration() {
     };
     let compiled = || SOURCES_COMPILED.with(core::cell::Cell::get);
     let before = compiled();
-    let first = compiled_sources(sources, crate::Target::LinuxX64, &defines, &reloc).unwrap();
+    let first =
+        compiled_sources(sources, crate::Target::LinuxX64, &defines, &reloc, false).unwrap();
     let between = compiled();
-    let second = compiled_sources(sources, crate::Target::LinuxX64, &defines, &reloc).unwrap();
+    let second =
+        compiled_sources(sources, crate::Target::LinuxX64, &defines, &reloc, false).unwrap();
     assert_eq!(between - before, sources.len());
     assert_eq!(compiled(), between, "the second link compiled again");
     assert_eq!(format!("{first:?}"), format!("{second:?}"));
@@ -2139,6 +2146,7 @@ pub fn link_executable_with_runtime_multi(
         target,
         &rt_defines,
         &reloc,
+        false,
     )?);
 
     for (i, program) in programs.iter().enumerate() {

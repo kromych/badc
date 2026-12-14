@@ -62,6 +62,40 @@ CONST
   PG_KEY_RIGHT     = 261;
   PG_KEY_UP        = 262;
   PG_KEY_DOWN      = 263;
+  PG_KEY_SHIFT     = 264;
+  PG_KEY_CTRL      = 265;
+  PG_KEY_ALT       = 266;
+  PG_KEY_HOME      = 267;
+  PG_KEY_END       = 268;
+  PG_KEY_PAGE_UP   = 269;
+  PG_KEY_PAGE_DOWN = 270;
+  PG_KEY_F1        = 290;
+  PG_KEY_F2        = 291;
+  PG_KEY_F3        = 292;
+  PG_KEY_F4        = 293;
+  PG_KEY_F5        = 294;
+  PG_KEY_F6        = 295;
+  PG_KEY_F7        = 296;
+  PG_KEY_F8        = 297;
+  PG_KEY_F9        = 298;
+  PG_KEY_F10       = 299;
+  PG_KEY_F11       = 300;
+  PG_KEY_F12       = 301;
+
+  PG_MOD_SHIFT = 1;
+  PG_MOD_CTRL  = 2;
+  PG_MOD_ALT   = 4;
+  PG_MOD_META  = 8;
+
+  PG_EVT_NONE       = 0;
+  PG_EVT_KEY_DOWN   = 1;
+  PG_EVT_KEY_UP     = 2;
+  PG_EVT_CHAR       = 3;
+  PG_EVT_MOUSE_MOVE = 4;
+  PG_EVT_MOUSE_DOWN = 5;
+  PG_EVT_MOUSE_UP   = 6;
+  PG_EVT_WHEEL      = 7;
+  PG_EVT_RESIZE     = 8;
 
   PG_CMAP_VIRIDIS  = 0;
   PG_CMAP_PLASMA   = 1;
@@ -230,6 +264,40 @@ export def KEY_LEFT: i32 = 260;
 export def KEY_RIGHT: i32 = 261;
 export def KEY_UP: i32 = 262;
 export def KEY_DOWN: i32 = 263;
+export def KEY_SHIFT: i32 = 264;
+export def KEY_CTRL: i32 = 265;
+export def KEY_ALT: i32 = 266;
+export def KEY_HOME: i32 = 267;
+export def KEY_END: i32 = 268;
+export def KEY_PAGE_UP: i32 = 269;
+export def KEY_PAGE_DOWN: i32 = 270;
+export def KEY_F1: i32 = 290;
+export def KEY_F2: i32 = 291;
+export def KEY_F3: i32 = 292;
+export def KEY_F4: i32 = 293;
+export def KEY_F5: i32 = 294;
+export def KEY_F6: i32 = 295;
+export def KEY_F7: i32 = 296;
+export def KEY_F8: i32 = 297;
+export def KEY_F9: i32 = 298;
+export def KEY_F10: i32 = 299;
+export def KEY_F11: i32 = 300;
+export def KEY_F12: i32 = 301;
+
+export def MOD_SHIFT: i32 = 1;
+export def MOD_CTRL: i32 = 2;
+export def MOD_ALT: i32 = 4;
+export def MOD_META: i32 = 8;
+
+export def EVT_NONE: i32 = 0;
+export def EVT_KEY_DOWN: i32 = 1;
+export def EVT_KEY_UP: i32 = 2;
+export def EVT_CHAR: i32 = 3;
+export def EVT_MOUSE_MOVE: i32 = 4;
+export def EVT_MOUSE_DOWN: i32 = 5;
+export def EVT_MOUSE_UP: i32 = 6;
+export def EVT_WHEEL: i32 = 7;
+export def EVT_RESIZE: i32 = 8;
 
 export def CMAP_VIRIDIS: i32 = 0;
 export def CMAP_PLASMA: i32 = 1;
@@ -405,6 +473,40 @@ const int KEY_LEFT      = 260;
 const int KEY_RIGHT     = 261;
 const int KEY_UP        = 262;
 const int KEY_DOWN      = 263;
+const int KEY_SHIFT     = 264;
+const int KEY_CTRL      = 265;
+const int KEY_ALT       = 266;
+const int KEY_HOME      = 267;
+const int KEY_END       = 268;
+const int KEY_PAGE_UP   = 269;
+const int KEY_PAGE_DOWN = 270;
+const int KEY_F1        = 290;
+const int KEY_F2        = 291;
+const int KEY_F3        = 292;
+const int KEY_F4        = 293;
+const int KEY_F5        = 294;
+const int KEY_F6        = 295;
+const int KEY_F7        = 296;
+const int KEY_F8        = 297;
+const int KEY_F9        = 298;
+const int KEY_F10       = 299;
+const int KEY_F11       = 300;
+const int KEY_F12       = 301;
+
+const int MOD_SHIFT = 1;
+const int MOD_CTRL  = 2;
+const int MOD_ALT   = 4;
+const int MOD_META  = 8;
+
+const int EVT_NONE       = 0;
+const int EVT_KEY_DOWN   = 1;
+const int EVT_KEY_UP     = 2;
+const int EVT_CHAR       = 3;
+const int EVT_MOUSE_MOVE = 4;
+const int EVT_MOUSE_DOWN = 5;
+const int EVT_MOUSE_UP   = 6;
+const int EVT_WHEEL      = 7;
+const int EVT_RESIZE     = 8;
 
 const int CMAP_VIRIDIS  = 0;
 const int CMAP_PLASMA   = 1;
@@ -537,6 +639,11 @@ fn uint pack_rgba(uint rrggbbaa) {
 }
 
 fn uint colormap(float t, int cmap) {
+    if (cmap == CMAP_GRAY) {
+        float c = !(t > 0.0f) ? 0.0f : (t > 1.0f ? 1.0f : t);
+        int v = (int)(c * 255.0f + 0.5f);
+        return rgb(v, v, v);
+    }
     int[15] s;
     if (cmap == CMAP_PLASMA) {
         s = { 13,8,135, 126,3,168, 204,71,120, 248,149,64, 240,249,33 };
@@ -546,8 +653,6 @@ fn uint colormap(float t, int cmap) {
         s = { 48,18,59, 40,188,235, 164,252,60, 251,126,33, 122,4,3 };
     } else if (cmap == CMAP_COOLWARM) {
         s = { 59,76,192, 141,176,254, 221,221,221, 244,154,123, 180,4,38 };
-    } else if (cmap == CMAP_GRAY) {
-        s = { 0,0,0, 64,64,64, 128,128,128, 192,192,192, 255,255,255 };
     } else {
         s = { 68,1,84, 59,82,139, 33,145,140, 94,201,98, 253,231,37 };
     }
@@ -662,6 +767,40 @@ pub const KEY_LEFT: i32 = 260;
 pub const KEY_RIGHT: i32 = 261;
 pub const KEY_UP: i32 = 262;
 pub const KEY_DOWN: i32 = 263;
+pub const KEY_SHIFT: i32 = 264;
+pub const KEY_CTRL: i32 = 265;
+pub const KEY_ALT: i32 = 266;
+pub const KEY_HOME: i32 = 267;
+pub const KEY_END: i32 = 268;
+pub const KEY_PAGE_UP: i32 = 269;
+pub const KEY_PAGE_DOWN: i32 = 270;
+pub const KEY_F1: i32 = 290;
+pub const KEY_F2: i32 = 291;
+pub const KEY_F3: i32 = 292;
+pub const KEY_F4: i32 = 293;
+pub const KEY_F5: i32 = 294;
+pub const KEY_F6: i32 = 295;
+pub const KEY_F7: i32 = 296;
+pub const KEY_F8: i32 = 297;
+pub const KEY_F9: i32 = 298;
+pub const KEY_F10: i32 = 299;
+pub const KEY_F11: i32 = 300;
+pub const KEY_F12: i32 = 301;
+
+pub const MOD_SHIFT: i32 = 1 << 0;
+pub const MOD_CTRL: i32 = 1 << 1;
+pub const MOD_ALT: i32 = 1 << 2;
+pub const MOD_META: i32 = 1 << 3;
+
+pub const EVT_NONE: i32 = 0;
+pub const EVT_KEY_DOWN: i32 = 1;
+pub const EVT_KEY_UP: i32 = 2;
+pub const EVT_CHAR: i32 = 3;
+pub const EVT_MOUSE_MOVE: i32 = 4;
+pub const EVT_MOUSE_DOWN: i32 = 5;
+pub const EVT_MOUSE_UP: i32 = 6;
+pub const EVT_WHEEL: i32 = 7;
+pub const EVT_RESIZE: i32 = 8;
 
 pub const CMAP_VIRIDIS: i32 = 0;
 pub const CMAP_PLASMA: i32 = 1;
@@ -804,12 +943,16 @@ pub fn packRgba(c: u32) u32 {
 }
 
 pub fn colormap(t: f32, cmap: i32) u32 {
+    if (cmap == CMAP_GRAY) {
+        const c: f32 = if (!(t > 0.0)) 0.0 else if (t > 1.0) 1.0 else t;
+        const v: i32 = @intFromFloat(c * 255.0 + 0.5);
+        return rgb(v, v, v);
+    }
     const stops: [5][3]i32 = switch (cmap) {
         CMAP_PLASMA => .{ .{13, 8, 135}, .{126, 3, 168}, .{204, 71, 120}, .{248, 149, 64}, .{240, 249, 33} },
         CMAP_INFERNO => .{ .{0, 0, 4}, .{87, 16, 110}, .{188, 55, 84}, .{249, 142, 9}, .{252, 255, 164} },
         CMAP_TURBO => .{ .{48, 18, 59}, .{40, 188, 235}, .{164, 252, 60}, .{251, 126, 33}, .{122, 4, 3} },
         CMAP_COOLWARM => .{ .{59, 76, 192}, .{141, 176, 254}, .{221, 221, 221}, .{244, 154, 123}, .{180, 4, 38} },
-        CMAP_GRAY => .{ .{0, 0, 0}, .{64, 64, 64}, .{128, 128, 128}, .{192, 192, 192}, .{255, 255, 255} },
         else => .{ .{68, 1, 84}, .{59, 82, 139}, .{33, 145, 140}, .{94, 201, 98}, .{253, 231, 37} },
     };
     if (!(t > 0.0)) return rgb(stops[0][0], stops[0][1], stops[0][2]);
@@ -885,6 +1028,11 @@ pub const PLAYGROUND_FORTRAN: &str = r#"module playground
   integer(c_int), parameter :: PG_INIT_DEPTH           = 8
   integer(c_int), parameter :: PG_INIT_PRESERVE_BUFFER = 16
 
+  integer(c_int), parameter :: PG_CAP_2D       = 1
+  integer(c_int), parameter :: PG_CAP_WEBGL2   = 2
+  integer(c_int), parameter :: PG_CAP_HEADLESS = 4
+  integer(c_int), parameter :: PG_CAP_CONTROLS = 8
+
   integer(c_int), parameter :: PG_PIXFMT_RGBA8 = 0
   integer(c_int), parameter :: PG_PIXFMT_XRGB8 = 1
   integer(c_int), parameter :: PG_PIXFMT_RGB8  = 2
@@ -920,6 +1068,51 @@ pub const PLAYGROUND_FORTRAN: &str = r#"module playground
   integer(c_int), parameter :: PG_MOUSE_LEFT   = 1
   integer(c_int), parameter :: PG_MOUSE_RIGHT  = 2
   integer(c_int), parameter :: PG_MOUSE_MIDDLE = 4
+
+  integer(c_int), parameter :: PG_KEY_SPACE     = 32
+  integer(c_int), parameter :: PG_KEY_ESCAPE    = 256
+  integer(c_int), parameter :: PG_KEY_ENTER     = 257
+  integer(c_int), parameter :: PG_KEY_TAB       = 258
+  integer(c_int), parameter :: PG_KEY_BACKSPACE = 259
+  integer(c_int), parameter :: PG_KEY_LEFT      = 260
+  integer(c_int), parameter :: PG_KEY_RIGHT     = 261
+  integer(c_int), parameter :: PG_KEY_UP        = 262
+  ! Fortran names ignore case: PG_KEY_DOWN would name the function pg_key_down.
+  integer(c_int), parameter :: PG_KEY_ARROW_DOWN = 263
+  integer(c_int), parameter :: PG_KEY_SHIFT     = 264
+  integer(c_int), parameter :: PG_KEY_CTRL      = 265
+  integer(c_int), parameter :: PG_KEY_ALT       = 266
+  integer(c_int), parameter :: PG_KEY_HOME      = 267
+  integer(c_int), parameter :: PG_KEY_END       = 268
+  integer(c_int), parameter :: PG_KEY_PAGE_UP   = 269
+  integer(c_int), parameter :: PG_KEY_PAGE_DOWN = 270
+  integer(c_int), parameter :: PG_KEY_F1        = 290
+  integer(c_int), parameter :: PG_KEY_F2        = 291
+  integer(c_int), parameter :: PG_KEY_F3        = 292
+  integer(c_int), parameter :: PG_KEY_F4        = 293
+  integer(c_int), parameter :: PG_KEY_F5        = 294
+  integer(c_int), parameter :: PG_KEY_F6        = 295
+  integer(c_int), parameter :: PG_KEY_F7        = 296
+  integer(c_int), parameter :: PG_KEY_F8        = 297
+  integer(c_int), parameter :: PG_KEY_F9        = 298
+  integer(c_int), parameter :: PG_KEY_F10       = 299
+  integer(c_int), parameter :: PG_KEY_F11       = 300
+  integer(c_int), parameter :: PG_KEY_F12       = 301
+
+  integer(c_int), parameter :: PG_MOD_SHIFT = 1
+  integer(c_int), parameter :: PG_MOD_CTRL  = 2
+  integer(c_int), parameter :: PG_MOD_ALT   = 4
+  integer(c_int), parameter :: PG_MOD_META  = 8
+
+  integer(c_int), parameter :: PG_EVT_NONE       = 0
+  integer(c_int), parameter :: PG_EVT_KEY_DOWN   = 1
+  integer(c_int), parameter :: PG_EVT_KEY_UP     = 2
+  integer(c_int), parameter :: PG_EVT_CHAR       = 3
+  integer(c_int), parameter :: PG_EVT_MOUSE_MOVE = 4
+  integer(c_int), parameter :: PG_EVT_MOUSE_DOWN = 5
+  integer(c_int), parameter :: PG_EVT_MOUSE_UP   = 6
+  integer(c_int), parameter :: PG_EVT_WHEEL      = 7
+  integer(c_int), parameter :: PG_EVT_RESIZE     = 8
 
   integer(c_int), parameter :: PG_K_SPACE  = 32
   integer(c_int), parameter :: PG_K_ESCAPE = 256
@@ -1208,6 +1401,123 @@ pub const PLAYGROUND_FORTRAN: &str = r#"module playground
 
     subroutine pg_draw_fullscreen() bind(c, name="pg_draw_fullscreen")
     end subroutine pg_draw_fullscreen
+
+    function pg_key_released(key) bind(c, name="pg_key_released") result(v)
+      import :: c_int32_t
+      integer(c_int32_t), value :: key
+      integer(c_int32_t) :: v
+    end function pg_key_released
+
+    function pg_poll_event(ev) bind(c, name="pg_poll_event") result(got)
+      import :: pg_event, c_int32_t
+      type(pg_event), intent(out) :: ev
+      integer(c_int32_t) :: got
+    end function pg_poll_event
+
+    function pg_tex_create(w, h, fmt, filter, pixels) bind(c, name="pg_tex_create") result(tex)
+      import :: c_int32_t, c_ptr
+      integer(c_int32_t), value :: w, h, fmt, filter
+      type(c_ptr), value :: pixels
+      integer(c_int32_t) :: tex
+    end function pg_tex_create
+
+    subroutine pg_tex_update(tex, x, y, w, h, fmt, pixels) bind(c, name="pg_tex_update")
+      import :: c_int32_t, c_ptr
+      integer(c_int32_t), value :: tex, x, y, w, h, fmt
+      type(c_ptr), value :: pixels
+    end subroutine pg_tex_update
+
+    subroutine pg_tex_destroy(tex) bind(c, name="pg_tex_destroy")
+      import :: c_int32_t
+      integer(c_int32_t), value :: tex
+    end subroutine pg_tex_destroy
+
+    subroutine pg_sprite(tex, sx, sy, sw, sh, dx, dy, dw, dh, tint_rgba) bind(c, name="pg_sprite")
+      import :: c_int32_t, c_float
+      integer(c_int32_t), value :: tex, tint_rgba
+      real(c_float), value :: sx, sy, sw, sh, dx, dy, dw, dh
+    end subroutine pg_sprite
+
+    subroutine pg_poly(xy, count, rgba, stroke_w) bind(c, name="pg_poly")
+      import :: c_int32_t, c_float
+      real(c_float), intent(in) :: xy(*)
+      integer(c_int32_t), value :: count, rgba
+      real(c_float), value :: stroke_w
+    end subroutine pg_poly
+
+    subroutine pg_quads_2d(verts, vert_count, tex) bind(c, name="pg_quads_2d")
+      import :: pg_vert2d, c_int32_t
+      type(pg_vert2d), intent(in) :: verts(*)
+      integer(c_int32_t), value :: vert_count, tex
+    end subroutine pg_quads_2d
+
+    function pg_mesh_create(verts, vert_count, indices, index_count, usage) &
+        bind(c, name="pg_mesh_create") result(mesh)
+      import :: pg_vert3d, c_int32_t, c_ptr
+      type(pg_vert3d), intent(in) :: verts(*)
+      integer(c_int32_t), value :: vert_count, index_count, usage
+      type(c_ptr), value :: indices
+      integer(c_int32_t) :: mesh
+    end function pg_mesh_create
+
+    subroutine pg_mesh_update(mesh, verts, vert_count, indices, index_count) bind(c, name="pg_mesh_update")
+      import :: pg_vert3d, c_int32_t, c_ptr
+      integer(c_int32_t), value :: mesh, vert_count, index_count
+      type(pg_vert3d), intent(in) :: verts(*)
+      type(c_ptr), value :: indices
+    end subroutine pg_mesh_update
+
+    subroutine pg_mesh_destroy(mesh) bind(c, name="pg_mesh_destroy")
+      import :: c_int32_t
+      integer(c_int32_t), value :: mesh
+    end subroutine pg_mesh_destroy
+
+    subroutine pg_draw_mesh(mesh, model, prim) bind(c, name="pg_draw_mesh")
+      import :: c_int32_t, c_float
+      integer(c_int32_t), value :: mesh, prim
+      real(c_float), intent(in) :: model(16)
+    end subroutine pg_draw_mesh
+
+    subroutine pg_uniform_f_c(shader, name, vals, count) bind(c, name="pg_uniform_f")
+      import :: c_int32_t, c_float, c_ptr
+      integer(c_int32_t), value :: shader, count
+      type(c_ptr), value :: name
+      real(c_float), intent(in) :: vals(*)
+    end subroutine pg_uniform_f_c
+
+    subroutine pg_uniform_i_c(shader, name, val) bind(c, name="pg_uniform_i")
+      import :: c_int32_t, c_ptr
+      integer(c_int32_t), value :: shader, val
+      type(c_ptr), value :: name
+    end subroutine pg_uniform_i_c
+
+    subroutine pg_uniform_tex_c(shader, name, slot, tex) bind(c, name="pg_uniform_tex")
+      import :: c_int32_t, c_ptr
+      integer(c_int32_t), value :: shader, slot, tex
+      type(c_ptr), value :: name
+    end subroutine pg_uniform_tex_c
+
+    function pg_target_create(w, h, has_depth) bind(c, name="pg_target_create") result(target)
+      import :: c_int32_t
+      integer(c_int32_t), value :: w, h, has_depth
+      integer(c_int32_t) :: target
+    end function pg_target_create
+
+    function pg_target_tex(target) bind(c, name="pg_target_tex") result(tex)
+      import :: c_int32_t
+      integer(c_int32_t), value :: target
+      integer(c_int32_t) :: tex
+    end function pg_target_tex
+
+    subroutine pg_target_bind(target) bind(c, name="pg_target_bind")
+      import :: c_int32_t
+      integer(c_int32_t), value :: target
+    end subroutine pg_target_bind
+
+    subroutine pg_target_destroy(target) bind(c, name="pg_target_destroy")
+      import :: c_int32_t
+      integer(c_int32_t), value :: target
+    end subroutine pg_target_destroy
   end interface
 
 contains
@@ -1315,6 +1625,17 @@ contains
     integer, intent(in) :: cmap
     integer :: s(15), idx, k, r, g, b
     real(c_float) :: pos, f
+    if (cmap == PG_CMAP_GRAY) then
+      if (.not. (t > 0.0_c_float)) then
+        r = 0
+      else if (t > 1.0_c_float) then
+        r = 255
+      else
+        r = int(t * 255.0_c_float + 0.5_c_float)
+      end if
+      pg_colormap = pg_rgb(r, r, r)
+      return
+    end if
     if (cmap == PG_CMAP_PLASMA) then
       s = [13,8,135, 126,3,168, 204,71,120, 248,149,64, 240,249,33]
     else if (cmap == PG_CMAP_INFERNO) then
@@ -1323,8 +1644,6 @@ contains
       s = [48,18,59, 40,188,235, 164,252,60, 251,126,33, 122,4,3]
     else if (cmap == PG_CMAP_COOLWARM) then
       s = [59,76,192, 141,176,254, 221,221,221, 244,154,123, 180,4,38]
-    else if (cmap == PG_CMAP_GRAY) then
-      s = [0,0,0, 64,64,64, 128,128,128, 192,192,192, 255,255,255]
     else
       s = [68,1,84, 59,82,139, 33,145,140, 94,201,98, 253,231,37]
     end if
@@ -1398,5 +1717,30 @@ contains
     m(3) = -fx; m(7) = -fy; m(11) = -fz; m(15) =  (fx * ex + fy * ey + fz * ez)
     m(4) = 0.0_c_float; m(8) = 0.0_c_float; m(12) = 0.0_c_float; m(16) = 1.0_c_float
   end subroutine pg_mat4_look_at
+  subroutine pg_uniform_f(shader, name, vals, count)
+    integer(c_int32_t), intent(in) :: shader, count
+    character(len=*), intent(in) :: name
+    real(c_float), intent(in) :: vals(*)
+    character(len=1, kind=c_char), target :: buf(256)
+    call pg_fill_cstr(name, buf)
+    call pg_uniform_f_c(shader, c_loc(buf(1)), vals, count)
+  end subroutine pg_uniform_f
+
+  subroutine pg_uniform_i(shader, name, val)
+    integer(c_int32_t), intent(in) :: shader, val
+    character(len=*), intent(in) :: name
+    character(len=1, kind=c_char), target :: buf(256)
+    call pg_fill_cstr(name, buf)
+    call pg_uniform_i_c(shader, c_loc(buf(1)), val)
+  end subroutine pg_uniform_i
+
+  subroutine pg_uniform_tex(shader, name, slot, tex)
+    integer(c_int32_t), intent(in) :: shader, slot, tex
+    character(len=*), intent(in) :: name
+    character(len=1, kind=c_char), target :: buf(256)
+    call pg_fill_cstr(name, buf)
+    call pg_uniform_tex_c(shader, c_loc(buf(1)), slot, tex)
+  end subroutine pg_uniform_tex
+
 end module playground
 "#;

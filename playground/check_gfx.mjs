@@ -983,8 +983,15 @@ pub fn main() void {
   implicit none
   integer(c_int32_t) :: ok
   real(c_float) :: s
+  real(c_float) :: tri(6) = [10.0, 10.0, 50.0, 10.0, 30.0, 40.0]
+  type(pg_event) :: ev
   ok = pg_init(160, 120, 'Fortran')
   do while (pg_frame() /= 0)
+    do while (pg_poll_event(ev) /= 0)
+      if (ev%kind == PG_EVT_KEY_DOWN .and. iand(ev%mods, PG_MOD_SHIFT) /= 0) ok = 0
+    end do
+    if (pg_key_released(PG_KEY_F1) /= 0) ok = 0
+    call pg_poly(tri, 3, pg_rgb(200, 80, 40), 0.0)
     s = pg_slider_f('s', 'Scale', 0.5, 2.0, 1.0, 0.1)
     call pg_clear(pg_rgb(16, 20, 32))
     call pg_rect(10.0, 10.0, 40.0 * s, 30.0, pg_colormap(0.5, PG_CMAP_TURBO))
@@ -1162,6 +1169,128 @@ int main(void) {
   assert.ok((calls.drawArrays || 0) - drawsBefore >= 2, "the batch is drawn before the atlas is reused");
   r.dispose();
   console.log("13. pg_present waits for the page; fill and text budgets; the glyph atlas: ok");
+}
+
+// 14. Each language's binding declares every function and constant of
+// <playground.h>, the constants with the header's values.
+{
+  const header = (await readFile(new URL("../tools/libplayground/include/playground.h", import.meta.url), "utf8"))
+    .replace(/\/\*[\s\S]*?\*\//g, "");
+  const rs = await readFile(new URL("./wasm/src/bindings.rs", import.meta.url), "utf8");
+  const intValue = (text) => {
+    const t = text.trim();
+    const shift = /^(\d+)\s*<<\s*(\d+)$/.exec(t);
+    if (shift) return Number(shift[1]) << Number(shift[2]);
+    assert.match(t, /^(0x[0-9a-fA-F]+|\d+)$/, `constant value ${t}`);
+    return Number(t);
+  };
+  const consts = new Map();
+  for (const body of header.matchAll(/enum\s*\{([^}]*)\}/g)) {
+    for (const m of body[1].matchAll(/PG_(\w+)\s*=\s*([^,\n]+)/g)) consts.set(m[1], intValue(m[2]));
+  }
+  const functions = [...header.matchAll(/^extern\s[^(;]*\b(pg_\w+)\s*\(/gm)].map((m) => m[1]);
+  assert.ok(consts.size > 80 && functions.length > 60, `${consts.size} constants, ${functions.length} functions`);
+  const binding = (name) => {
+    const m = new RegExp(`pub const ${name}: &str = r#"([\\s\\S]*?)"#;`).exec(rs);
+    assert.ok(m, name);
+    return m[1];
+  };
+  // Fortran ignores case, so a constant that spells a function's name is renamed.
+  const fortranNames = new Map([["KEY_DOWN", "KEY_ARROW_DOWN"]]);
+  const clashes = [...consts.keys()].filter((n) => functions.includes(`pg_${n.toLowerCase()}`));
+  assert.deepEqual(clashes, [...fortranNames.keys()], "every Fortran clash has a name");
+  // A name that would start with a digit takes the digits after the letters.
+  const bare = (n) => n.replace(/^(\d+)([A-Z]+)/, "$2$1");
+  const langs = [
+    ["Modula-2", "PLAYGROUND_MODULA2_DEF", /^\s*PG_(\w+)\s*=\s*([^;]+);/gm, (n) => n],
+    ["Hare", "PLAYGROUND_HARE_TD", /^export def (\w+):\s*\w+\s*=\s*([^;]+);/gm, bare],
+    ["C3", "PLAYGROUND_C3", /^const \w+ (\w+)\s*=\s*([^;]+);/gm, bare],
+    ["Zig", "PLAYGROUND_ZIG", /^pub const (\w+):\s*\w+\s*=\s*([^;]+);/gm, bare],
+    ["Fortran", "PLAYGROUND_FORTRAN", /parameter :: PG_(\w+)\s*=\s*(\S+)/gm, (n) => fortranNames.get(n) || n],
+  ];
+  const gaps = [];
+  for (const [lang, name, constRe, spell] of langs) {
+    const text = binding(name);
+    const defined = new Map([...text.matchAll(constRe)].map((m) => [m[1], m[2]]));
+    for (const [c, v] of consts) {
+      const got = defined.get(spell(c));
+      if (got === undefined) gaps.push(`${lang}: no ${spell(c)}`);
+      else if (intValue(got) !== v) gaps.push(`${lang}: ${spell(c)} = ${got}, the header's is ${v}`);
+    }
+    for (const f of functions) {
+      if (!new RegExp(`\\b${f}\\b`).test(text)) gaps.push(`${lang}: no ${f}`);
+    }
+  }
+  assert.deepEqual(gaps, [], gaps.join("\n"));
+  console.log(`14. Bindings declare the header's ${functions.length} functions and ${consts.size} constants: ok`);
+}
+
+// 15. The colormaps of the C3, Zig and Fortran bindings are the header's:
+// each map at t = i/40 for i from -2 to 42, as 32-bit values.
+{
+  const runFile = (file, src) => {
+    resetCapture();
+    const req = encodeRunRequest({
+      mode: "run",
+      target: "linux-x64",
+      flags: "-O",
+      binaryKind: "exe",
+      activeFile: file,
+      files: [{ name: file, content: src }],
+    });
+    const meta = decodeRunReply(callExport(wasm, wasm.wasm_run_start, req)).meta;
+    assert.equal(meta.exit_code, 0, `${file}: ${meta.error} ${out[2]}`);
+    return out[1];
+  };
+  const c = runFile("main.c", `#include <playground.h>
+#include <stdio.h>
+int main(void) {
+    for (int m = 0; m < 6; m++)
+        for (int i = -2; i <= 42; i++) printf("%d\\n", (int)pg_colormap((float)i / 40.0f, m));
+    return 0;
+}
+`);
+  assert.equal(c.split("\n").length, 6 * 45 + 1);
+  const others = {
+    "main.c3": `module demo;
+import playground;
+extern fn int printf(char* fmt, ...);
+fn int main() {
+    for (int m = 0; m < 6; m++) {
+        for (int i = -2; i <= 42; i++) printf("%d\\n", (int)playground::colormap((float)i / 40.0f, m));
+    }
+    return 0;
+}
+`,
+    "main.zig": `const pg = @import("playground");
+extern fn printf(fmt: [*:0]const u8, ...) c_int;
+pub fn main() void {
+    var m: i32 = 0;
+    while (m < 6) : (m += 1) {
+        var i: i32 = -2;
+        while (i <= 42) : (i += 1) {
+            const t = @as(f32, @floatFromInt(i)) / 40.0;
+            _ = printf("%d\\n", @as(c_int, @bitCast(pg.colormap(t, m))));
+        }
+    }
+}
+`,
+    "main.f90": `program cm
+  use playground
+  implicit none
+  integer :: m, i
+  do m = 0, 5
+    do i = -2, 42
+      print '(I0)', pg_colormap(real(i, c_float) / 40.0_c_float, m)
+    end do
+  end do
+end program cm
+`,
+  };
+  for (const [file, src] of Object.entries(others)) {
+    assert.equal(runFile(file, src), c, `${file}'s colormaps differ from the header's`);
+  }
+  console.log("15. The C3, Zig and Fortran colormaps are the header's: ok");
 }
 
 console.log("all graphics runtime checks passed");

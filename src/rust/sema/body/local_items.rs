@@ -50,6 +50,9 @@ impl<'a> BodyChecker<'a> {
             }
         };
         let local_wl_start = self.sema.mono_worklist.len();
+        let local_ti_start = self.sema.trait_impls.len();
+        let local_gi_start = self.sema.generic_impls.len();
+        let local_gt_start = self.sema.generic_types.len();
         let mut done_consts = vec![false; flat_items.len()];
         let types_before_local_structs = self.sema.types.len();
         let mut reserved_structs: Vec<(usize, TypeId)> = Vec::new();
@@ -393,6 +396,53 @@ impl<'a> BodyChecker<'a> {
                         }
                     }
                 }
+            }
+        }
+        if (self.sema.trait_impls.len() > local_ti_start
+            || self.sema.generic_impls.len() > local_gi_start
+            || self.sema.generic_types.len() > local_gt_start)
+            && flat_items.iter().any(|it| {
+                matches!(
+                    it.kind,
+                    ItemKind::Struct(_)
+                        | ItemKind::Enum(_)
+                        | ItemKind::Union(_)
+                        | ItemKind::TypeAlias { .. }
+                        | ItemKind::Use(_)
+                        | ItemKind::Trait(_)
+                )
+            })
+        {
+            let snap_mod_id = self.sema.modules.len();
+            let snap_mod = self.sema.modules[self.mod_id].clone();
+            self.sema.modules.push(snap_mod);
+            let mut updated_ti = false;
+            for ti in local_ti_start..self.sema.trait_impls.len() {
+                if self.sema.trait_impls[ti].mod_id == self.mod_id {
+                    self.sema.trait_impls[ti].mod_id = snap_mod_id;
+                    updated_ti = true;
+                }
+            }
+            for gi in local_gi_start..self.sema.generic_impls.len() {
+                if self.sema.generic_impls[gi].mod_id == self.mod_id {
+                    self.sema.generic_impls[gi].mod_id = snap_mod_id;
+                }
+            }
+            for gt in local_gt_start..self.sema.generic_types.len() {
+                if self.sema.generic_types[gt].mod_id == self.mod_id {
+                    self.sema.generic_types[gt].mod_id = snap_mod_id;
+                }
+            }
+            if updated_ti {
+                self.sema.trait_impl_index_len = 0;
+                self.sema.trait_impl_method_index.clear();
+                self.sema.trait_impl_concrete_methods.clear();
+                self.sema.trait_impl_by_generic_target.clear();
+                self.sema.trait_impl_const_index.clear();
+                self.sema.trait_impl_assoc_type_index.clear();
+                self.sema.trait_impls_by_trait.clear();
+                self.sema.type_impls_trait_cache.1.clear();
+                self.sema.trait_impl_method_cache.1.clear();
             }
         }
         if self.sema.mono_worklist.len() > local_wl_start {

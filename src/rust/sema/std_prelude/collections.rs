@@ -704,6 +704,14 @@ pub mod collections {
             }
         }
 
+        impl<K, V, S> crate::iter::IntoIterator for &mut HashMap<K, V, S> {
+            type Item = (&K, &mut V);
+            type IntoIter = IterMut<K, V>;
+            fn into_iter(self) -> IterMut<K, V> {
+                self.iter_mut()
+            }
+        }
+
         impl<K, V, S: crate::default::Default> crate::default::Default for HashMap<K, V, S> {
             fn default() -> HashMap<K, V, S> {
                 HashMap::with_hasher(S::default())

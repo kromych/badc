@@ -1037,12 +1037,14 @@ impl<'a> BodyChecker<'a> {
 
         // Determine explicit output type if annotated or implied by expected `Future<Output = T>`
         // or an enclosing `fn ... -> impl Future<Output = T>` RPIT return signature.
-        let exp_out = expected_out.or_else(|| {
-            expected.and_then(|et| {
-                let fut_tid = self.sema.core_future_trait_id()?;
-                self.sema.resolve_assoc_type(et, Some(fut_tid), "Output")
+        let exp_out = expected_out
+            .or_else(|| {
+                expected.and_then(|et| {
+                    let fut_tid = self.sema.core_future_trait_id()?;
+                    self.sema.resolve_assoc_type(et, Some(fut_tid), "Output")
+                })
             })
-        });
+            .or(self.arg_future_output);
         let explicit_ret = match ret {
             Some(r) if !matches!(r.kind, TypeExprKind::Infer) => {
                 if super::body::type_expr_has_infer(r) || super::type_expr_has_impl_trait(r) {
@@ -1259,6 +1261,9 @@ impl<'a> BodyChecker<'a> {
             ctor_hint_depth: 0,
             deref_active: Vec::new(),
             deferred_empty_vecs: BTreeMap::new(),
+            layer_subscriber_hint: None,
+            rechecking_deferred_block: false,
+            deferred_recheck_closures: BTreeMap::new(),
         };
 
         let hbody = inner_bc.check_block(body, explicit_ret)?;

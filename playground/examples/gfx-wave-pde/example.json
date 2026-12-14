@@ -1,0 +1,1 @@
+{"name": "2D Wave Equation PDE", "group": ["Graphics", "Scientific"], "mode": "run", "flags": "-O -Wall", "sameOutput": false, "gfxFrames": 3, "order": 20}

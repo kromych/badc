@@ -1,0 +1,1 @@
+{"name": "GLSL 3D Raymarching Shader", "group": ["Graphics"], "mode": "run", "flags": "-O -Wall", "sameOutput": false, "gfxFrames": 3, "order": 23}

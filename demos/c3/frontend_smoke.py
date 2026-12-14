@@ -46,9 +46,9 @@ SRC = smoke.SRC
 EXE = smoke.EXE
 
 _SUITE = {"suite_accept": 1041, "suite_refuse": 739, "suite_refuse_lines": 618}
-# TODO: on Windows a C3 program that imports lib/std does not link: the
-# driver neither honors `@link` nor adds the system libraries c3c links by
-# default (dbghelp, ws2_32, the UCRT), so no unit test or module builds yet.
+# TODO(#2878): on Windows what a C3 program writes to the standard streams is lost:
+# lib/std takes them from ucrtbase.dll's `__acrt_iob_func` and writes with
+# msvcrt.dll's `fwrite`. The Windows lanes measure no unit test or module yet.
 _NO_WINDOWS_LINK = {"unit_dirs": 0, "unit_tests": 0, "std_modules": 0}
 
 # The counts measured on each host kind at the pinned c3c commit. A host

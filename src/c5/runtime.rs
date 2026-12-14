@@ -102,6 +102,7 @@ pub(super) static EMBEDDED_LIBC: &[(&str, &str)] = &[
         "mbctype_ext.c",
         include_str!("../../libc/lib/mbctype_ext.c"),
     ),
+    ("malloc_ext.c", include_str!("../../libc/lib/malloc_ext.c")),
     ("memstream.c", include_str!("../../libc/lib/memstream.c")),
     ("pattern.c", include_str!("../../libc/lib/pattern.c")),
     ("search_ext.c", include_str!("../../libc/lib/search_ext.c")),

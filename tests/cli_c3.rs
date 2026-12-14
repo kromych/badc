@@ -404,6 +404,35 @@ fn c3_cross_target_object_emit_and_error_reporting() {
     assert!(stderr.contains("error:"), "expected diagnostic: {stderr}");
 }
 
+/// A Windows image links dbghelp's functions with no `@link`, as c3c links
+/// every program with that DLL, and the UCRT's `_aligned_recalloc`, which
+/// msvcrt.dll does not export, from badc's C library.
+#[test]
+fn c3_windows_link_takes_dbghelp_and_aligned_recalloc() {
+    let dir = TempDir::new("badc-cli-c3-win-defaults");
+    let src = dir.join("main.c3");
+    std::fs::write(
+        &src,
+        "extern fn int symCleanup(void* process) @cname(\"SymCleanup\");\n\
+         extern fn void* _aligned_recalloc(void* p, usz n, usz size, usz align);\n\
+         fn int main() => symCleanup(_aligned_recalloc(null, 1, 8, 16));\n",
+    )
+    .unwrap();
+    for target in ["windows-x64", "windows-arm64"] {
+        let out = badc()
+            .arg(format!("--target={target}"))
+            .arg(&src)
+            .arg("-o")
+            .arg(dir.join(format!("{target}.exe")))
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{target}: {err}");
+        let image = std::fs::read(dir.join(format!("{target}.exe"))).unwrap();
+        assert!(image.windows(11).any(|w| w == b"dbghelp.dll"), "{target}");
+    }
+}
+
 #[test]
 fn c3_tlocal_and_archive_link() {
     let dir = TempDir::new("badc-cli-c3-tls-ar");

@@ -4241,6 +4241,27 @@ fn link_attributes_request_the_libraries_of_emitted_declarations() {
     );
 }
 
+/// On Windows a program also requests the system DLLs c3c links every
+/// program with, once each whatever the case of an `@link` naming one.
+#[test]
+fn a_windows_program_requests_the_libraries_c3c_links_by_default() {
+    let src = "extern fn int f() @link(\"Kernel32\", \"lib_a\");\nfn int main() => f();\n";
+    for target in [Target::WindowsX64, Target::WindowsAarch64] {
+        let opts = CompileOptions::default().with_target(target);
+        let prog = compile_source_with_options(src, &opts).expect("compiles");
+        assert_eq!(
+            prog.default_libs,
+            [
+                "Kernel32", "lib_a", "ntdll", "user32", "shell32", "shlwapi", "ws2_32", "dbghelp"
+            ],
+            "{target:?}"
+        );
+    }
+    let opts = CompileOptions::default().with_target(Target::LinuxX64);
+    let linux = compile_source_with_options(src, &opts).expect("compiles");
+    assert_eq!(linux.default_libs, ["Kernel32", "lib_a"]);
+}
+
 /// The `(gpr, fpr)` masks an `asm { }` block's template takes as clobbers.
 #[cfg(feature = "inline-asm")]
 fn asm_writes(target: crate::c5::codegen::Target, t: &str) -> (u32, u32) {

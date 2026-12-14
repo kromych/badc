@@ -30,6 +30,12 @@ void *_aligned_malloc(size_t size, size_t alignment);
 void *_aligned_offset_malloc(size_t size, size_t alignment, size_t offset);
 void *_aligned_realloc(void *memory, size_t size, size_t alignment);
 void *_aligned_offset_realloc(void *memory, size_t size, size_t alignment, size_t offset);
+// msvcrt.dll does not export these; libc/lib/malloc_ext.c defines them.
+void *_recalloc(void *memory, size_t count, size_t size);
+size_t _aligned_msize(void *memory, size_t alignment, size_t offset);
+void *_aligned_recalloc(void *memory, size_t count, size_t size, size_t alignment);
+void *_aligned_offset_recalloc(void *memory, size_t count, size_t size, size_t alignment,
+                               size_t offset);
 void *_expand(void *memory, size_t size);
 size_t _msize(void *memory);
 int _heapchk(void);

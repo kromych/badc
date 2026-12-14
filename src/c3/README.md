@@ -118,10 +118,11 @@ and link. Windows x64 and arm64 give the same `test_suite` counts.
 
 ## Limitations
 
-- On Windows a program that imports `lib/std` does not link: the driver
-  resolves `@link`, but does not add the system libraries c3c links by
-  default, so dbghelp's `Sym*` functions and the UCRT's `_aligned_recalloc`
-  and `_gmtime64_s` stay undefined.
+- On Windows a program that imports `lib/std` links, but what it writes to
+  the standard streams is lost: `lib/std` takes them from
+  `__acrt_iob_func`, which ucrtbase.dll exports, and writes with
+  msvcrt.dll's `fwrite`, which does not take the UCRT's `FILE`
+  (TODO(#2878)).
 - On macOS, a program that imports `lib/std` stops at an undefined
   `__stdoutp` under `--interp`, and `--jit` refuses its `tlocal` storage.
   `$$syscall` calls the C library's `syscall`, which the interpreter does not

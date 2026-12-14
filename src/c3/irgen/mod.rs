@@ -50,6 +50,14 @@ impl Default for LowerOptions {
     }
 }
 
+/// The system DLLs c3c links a Windows program with besides its `@link`
+/// libraries; the C3 standard library declares functions of several with no
+/// `@link`, such as dbghelp's `SymInitialize`. c3c's list also names
+/// legacy_stdio_definitions, whose functions msvcrt.dll exports.
+const WINDOWS_DEFAULT_LIBS: &[&str] = &[
+    "kernel32", "ntdll", "user32", "shell32", "shlwapi", "ws2_32", "dbghelp",
+];
+
 /// Lower a semantically analyzed C3 program into a `badc::Program`.
 pub fn lower_to_program(typed: &TypedProgram, target: Target, opts: LowerOptions) -> Program {
     let mut ctx = ModuleIrGen::new(typed, target, opts);
@@ -1705,16 +1713,24 @@ impl<'a> ModuleIrGen<'a> {
         self.symbols.push(sym);
     }
 
-    /// The libraries the emitted functions and globals name by `@link`.
+    /// The libraries the emitted functions and globals name by `@link`, and
+    /// on Windows those c3c links every program with.
     fn default_libs(&self) -> Vec<String> {
         let r = &self.reachable;
         let fns = (self.typed.fn_links.iter())
             .filter(|(id, _)| r.fns.contains(id) || r.extern_fns.contains(id));
         let globals = (self.typed.global_links.iter()).filter(|(id, _)| r.globals.contains(id));
+        let windows = matches!(self.target, Target::WindowsX64 | Target::WindowsAarch64);
+        let implied = WINDOWS_DEFAULT_LIBS.iter().filter(|_| windows);
         let mut out: Vec<String> = Vec::new();
         for name in fns.map(|(_, l)| l).chain(globals.map(|(_, l)| l)).flatten() {
             if !out.contains(name) {
                 out.push(name.clone());
+            }
+        }
+        for name in implied {
+            if !out.iter().any(|l| l.eq_ignore_ascii_case(name)) {
+                out.push(String::from(*name));
             }
         }
         out

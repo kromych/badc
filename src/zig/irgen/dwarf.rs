@@ -75,8 +75,9 @@ impl DwarfBuilder {
                     me.structs.push(sd);
                 }
                 TypeKind::Pointer(p) if p.size == PtrSize::Slice => {
+                    let psz = types.target.ptr_width_bytes();
                     let sid = me.structs.len();
-                    let mut sd = StructDef::empty(types.type_name(tid), 16, 8, false);
+                    let mut sd = StructDef::empty(types.type_name(tid), 2 * psz, psz, false);
                     sd.is_anonymous = true;
                     if matches!(
                         types.get(p.child),
@@ -206,7 +207,8 @@ impl DwarfBuilder {
     }
 
     fn build_struct_fields(&self, types: &TypeTable, tid: TypeId) -> Vec<StructField> {
-        let u64_tag = int_tag(8, false);
+        let psz = types.target.ptr_width_bytes();
+        let uptr_tag = int_tag(psz as u64, false);
         let u16_tag = int_tag(2, false);
         let u8_tag = int_tag(1, false);
         match types.get(tid) {
@@ -254,7 +256,7 @@ impl DwarfBuilder {
                 let mut ptr = StructField::plain(String::from("ptr"), 0, 0);
                 ObjectType::pointer_to(&Shapes { types, b: self }, p.child)
                     .apply_to_field(&mut ptr);
-                alloc::vec![ptr, StructField::plain(String::from("len"), 8, u64_tag)]
+                alloc::vec![ptr, StructField::plain(String::from("len"), psz, uptr_tag)]
             }
             TypeKind::Optional(child) => {
                 let mut out = Vec::new();

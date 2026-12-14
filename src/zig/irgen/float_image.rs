@@ -13,6 +13,9 @@ const MANT52: i64 = (1 << 52) - 1;
 const EXP64_MAX: i64 = 0x7ff << 52;
 
 fn native(target: Target, bits: u16) -> Option<(LoadKind, StoreKind)> {
+    if target.is_wasm() {
+        return None;
+    }
     match (bits, target.long_double()) {
         (80, LongDoubleKind::X87) => Some((LoadKind::F80, StoreKind::F80)),
         (128, LongDoubleKind::Binary128) => Some((LoadKind::F128, StoreKind::F128)),

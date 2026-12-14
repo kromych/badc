@@ -41,6 +41,11 @@ pub fn builtin_source(opts: &super::CompileOptions) -> String {
         .join(", ");
     let feature_enums = super::cpu::bundled_feature_enums();
     let is_test = if test_mode { "true" } else { "false" };
+    let link_libc = if !target.is_wasm() || target.is_wasi() {
+        "true"
+    } else {
+        "false"
+    };
     let test_fns = if test_mode {
         "pub var test_functions: []const @import(\"std\").builtin.TestFn = &.{};\n"
     } else {
@@ -146,7 +151,7 @@ pub const Cpu = struct {{
 
 /// `std.Target.Cpu.Feature.Set`.
 pub const CpuFeatureSet = struct {{
-    ints: [{n_words}]usize,
+    ints: [{n_words}]u64,
 
     pub const Index = u{index_bits};
     pub const empty: CpuFeatureSet = .{{ .ints = @splat(0) }};
@@ -156,13 +161,13 @@ pub const CpuFeatureSet = struct {{
         return true;
     }}
     pub fn isEnabled(set: CpuFeatureSet, arch_feature_index: Index) bool {{
-        return set.ints[arch_feature_index / 64] & (@as(usize, 1) << @intCast(arch_feature_index % 64)) != 0;
+        return set.ints[arch_feature_index / 64] & (@as(u64, 1) << @intCast(arch_feature_index % 64)) != 0;
     }}
     pub fn addFeature(set: *CpuFeatureSet, arch_feature_index: Index) void {{
-        set.ints[arch_feature_index / 64] |= @as(usize, 1) << @intCast(arch_feature_index % 64);
+        set.ints[arch_feature_index / 64] |= @as(u64, 1) << @intCast(arch_feature_index % 64);
     }}
     pub fn removeFeature(set: *CpuFeatureSet, arch_feature_index: Index) void {{
-        set.ints[arch_feature_index / 64] &= ~(@as(usize, 1) << @intCast(arch_feature_index % 64));
+        set.ints[arch_feature_index / 64] &= ~(@as(u64, 1) << @intCast(arch_feature_index % 64));
     }}
 }};
 
@@ -186,7 +191,7 @@ pub const target: Target = .{{ .os = os, .cpu = cpu, .abi = abi }};
 pub const mode: OptimizeMode = .{mode_name};
 pub const is_test: bool = {is_test};
 {test_fns}pub const single_threaded: bool = true;
-pub const link_libc: bool = true;
+pub const link_libc: bool = {link_libc};
 pub const zig_version: SemanticVersion = .{{ .major = 0, .minor = 17, .patch = 0 }};
 pub const zig_backend: CompilerBackend = .other;
 "#
@@ -211,6 +216,11 @@ pub fn upstream_builtin_source(opts: &super::CompileOptions) -> String {
         Target::Wasm64Wasi => ("wasm64", "wasi", "musl", "wasm"),
     };
     let mode_name = opts.build_mode.as_enum_name();
+    let link_libc = if !target.is_wasm() || target.is_wasi() {
+        "true"
+    } else {
+        "false"
+    };
     let cpu_decl = super::cpu::upstream_cpu_decl(arch, &opts.cpu);
     let test_fns = if test_mode {
         "pub var test_functions: []const std.lang.TestFn = &.{};\n"
@@ -239,7 +249,7 @@ pub const target: std.Target = .{{
 pub const object_format: std.Target.ObjectFormat = .{ofmt};
 pub const mode = optimize;
 pub const optimize: std.lang.Optimize = .{mode_name};
-pub const link_libc = true;
+pub const link_libc = {link_libc};
 pub const link_libcpp = false;
 pub const have_error_return_tracing = false;
 pub const valgrind_support = false;
@@ -414,9 +424,11 @@ pub const builtin = struct {
         aarch64_aapcs: CommonOptions,
         aarch64_aapcs_darwin: CommonOptions,
         aarch64_aapcs_win: CommonOptions,
+        wasm_mvp: CommonOptions,
 
         pub const c: CallingConvention = switch (_builtin.cpu.arch) {
             .x86_64 => if (_builtin.os.tag == .windows) .{ .x86_64_win = .{} } else .{ .x86_64_sysv = .{} },
+            .wasm32, .wasm64 => .{ .wasm_mvp = .{} },
             else => switch (_builtin.os.tag) {
                 .windows => .{ .aarch64_aapcs_win = .{} },
                 .macos => .{ .aarch64_aapcs_darwin = .{} },
@@ -500,7 +512,9 @@ pub const Target = struct {
 /// Windows writes descriptors 0 to 2 in text mode, turning each `\n` into
 /// `\r\n`; Zig writes through the file's handle with `WriteFile`, as this does.
 fn writeFd(fd: c_int, bytes: []const u8) void {
-    if (_builtin.os.tag == .windows) {
+    if (_builtin.os.tag == .freestanding) {
+        return;
+    } else if (_builtin.os.tag == .windows) {
         var written: u32 = 0;
         const h = c._get_osfhandle(fd);
         _ = os.windows.kernel32.WriteFile(h, bytes.ptr, @intCast(bytes.len), &written, null);
@@ -607,6 +621,9 @@ pub const debug = struct {
 
     pub fn defaultPanic(msg: []const u8, first_trace_addr: ?usize) noreturn {
         _ = first_trace_addr;
+        if (_builtin.os.tag == .freestanding) {
+            @trap();
+        }
         writeFd(2, "panic: ");
         writeFd(2, msg);
         writeFd(2, "\n");
@@ -1004,7 +1021,7 @@ pub const mem = struct {
         }
 
         pub fn toByteUnits(self: Alignment) usize {
-            return @as(usize, 1) << @intFromEnum(self);
+            return @as(usize, 1) << @intCast(@intFromEnum(self));
         }
     };
 

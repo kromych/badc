@@ -804,7 +804,11 @@ impl Analyzer {
     }
 
     fn seed_target_features(&mut self, target: Target) {
-        self.features.insert(String::from("ARCH_64_BIT"));
+        if target.is_ilp32() {
+            self.features.insert(String::from("ARCH_32_BIT"));
+        } else {
+            self.features.insert(String::from("ARCH_64_BIT"));
+        }
         self.features.insert(String::from("LITTLE_ENDIAN"));
         self.features.insert(String::from("NATIVE_I128"));
         self.features.insert(String::from("NATIVE_F16"));
@@ -812,6 +816,9 @@ impl Analyzer {
             self.features.insert(String::from("SAFE_MODE"));
         }
         self.features.insert(String::from("PRINT_PANIC"));
+        if matches!(target, Target::Wasm32 | Target::Wasm64) && !self.features.contains("LIBC") {
+            self.features.insert(String::from("NO_LIBC"));
+        }
         if !self.features.contains("NO_LIBC") {
             self.features.insert(String::from("LIBC"));
         }
@@ -823,11 +830,19 @@ impl Analyzer {
                 self.features.insert(String::from("AARCH64"));
                 self.features.insert(String::from("ARM64"));
             }
-            Target::Wasm32 | Target::Wasm32Wasi => {
+            Target::Wasm32 => {
                 self.features.insert(String::from("WASM32"));
             }
-            Target::Wasm64 | Target::Wasm64Wasi => {
+            Target::Wasm32Wasi => {
+                self.features.insert(String::from("WASM32"));
+                self.features.insert(String::from("WASI"));
+            }
+            Target::Wasm64 => {
                 self.features.insert(String::from("WASM64"));
+            }
+            Target::Wasm64Wasi => {
+                self.features.insert(String::from("WASM64"));
+                self.features.insert(String::from("WASI"));
             }
         }
         match target.binary_format() {

@@ -18,6 +18,8 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::c5::codegen::Target;
+
 use super::ast::*;
 use super::diag::{FortranError, Phase};
 use super::hir::*;
@@ -68,6 +70,7 @@ pub struct SourceUnit {
 /// Semantic analysis options.
 #[derive(Debug, Clone)]
 pub struct SemaOptions {
+    pub target: Target,
     pub default_int_kind: u8,
     pub default_real_kind: u8,
     pub implicit_none: bool,
@@ -78,6 +81,7 @@ pub struct SemaOptions {
 impl Default for SemaOptions {
     fn default() -> Self {
         Self {
+            target: Target::host(),
             default_int_kind: 4,
             default_real_kind: 4,
             implicit_none: false,
@@ -196,9 +200,10 @@ pub(crate) struct SemaCtx {
 
 impl SemaCtx {
     fn new(opts: SemaOptions) -> Self {
+        let target = opts.target;
         let mut ctx = Self {
             opts,
-            types: TypeTable::new(),
+            types: TypeTable::for_target(target),
             commons: Vec::new(),
             common_map: BTreeMap::new(),
             globals: Vec::new(),

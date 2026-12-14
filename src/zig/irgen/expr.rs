@@ -74,6 +74,9 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
     let mut b = SsaBuilder::new(ent_pc, abi.params.len(), false);
     b.set_name(f.link_name.clone());
     b.set_param_widths(abi.widths);
+    if !abi.extra_widths.is_empty() {
+        b.set_extra_param_widths(abi.extra_widths.clone());
+    }
     for (i, ap) in abi.params.iter().enumerate() {
         if ap.is_fp {
             b.mark_param_fp(i);
@@ -158,21 +161,26 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
             incoming.push(None);
             continue;
         }
-        let val = match plan.placements.get(i) {
-            Some(ArgPlacement::IntReg(_)) => {
-                let rk = match ap.load {
-                    k @ (LoadKind::I8 | LoadKind::I16 | LoadKind::I32) => k,
-                    _ => LoadKind::I64,
-                };
-                b.param_ref(i as u32, rk)
-            }
-            Some(ArgPlacement::FpReg(_)) => {
-                let v = b.param_ref(i as u32, ap.load);
-                if ap.is_f32 { b.mark_f32(v) } else { v }
-            }
-            _ => {
-                let v = b.load_local(2 + i as i64, ap.load);
-                if ap.is_f32 { b.mark_f32(v) } else { v }
+        let val = if m.target.is_wasm() {
+            let v = b.param_ref(i as u32, ap.load);
+            if ap.is_f32 { b.mark_f32(v) } else { v }
+        } else {
+            match plan.placements.get(i) {
+                Some(ArgPlacement::IntReg(_)) => {
+                    let rk = match ap.load {
+                        k @ (LoadKind::I8 | LoadKind::I16 | LoadKind::I32) => k,
+                        _ => LoadKind::I64,
+                    };
+                    b.param_ref(i as u32, rk)
+                }
+                Some(ArgPlacement::FpReg(_)) => {
+                    let v = b.param_ref(i as u32, ap.load);
+                    if ap.is_f32 { b.mark_f32(v) } else { v }
+                }
+                _ => {
+                    let v = b.load_local(2 + i as i64, ap.load);
+                    if ap.is_f32 { b.mark_f32(v) } else { v }
+                }
             }
         };
         incoming.push(Some(val));
@@ -180,7 +188,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
     if let Some(ro_slot) = ret_out_slot
         && let Some(&Some(val)) = incoming.first()
     {
-        b.store_local(ro_slot, val, StoreKind::I64);
+        b.store_local(ro_slot, val, m.ptr_store_kind());
     }
     for (lid, pty, aidx) in non_zst_params {
         if param_agg_indices[aidx].is_some() {
@@ -925,7 +933,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirExprKind::SlicePtr(base) => self.lower_lvalue(base),
             HirExprKind::SliceLen(base) => {
                 let base_addr = self.lower_lvalue(base);
-                self.b.binop_imm(BinOp::Add, base_addr, 8)
+                self.b.binop_imm(BinOp::Add, base_addr, self.m.ptr_size() as i64)
             }
             // A packed place is addressed by its host integer.
             HirExprKind::Field { base, .. }
@@ -965,11 +973,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     }
                     TypeKind::Pointer(p) => match p.size {
                         PtrSize::Slice => {
+                            let ptr_lk = self.m.ptr_load_kind();
                             let saddr = self.lower_lvalue(base);
-                            let ptr = self.b.load(saddr, LoadKind::I64);
+                            let ptr = self.b.load(saddr, ptr_lk);
                             if self.safety {
-                                let at = self.b.binop_imm(BinOp::Add, saddr, 8);
-                                let len = self.b.load(at, LoadKind::I64);
+                                let at = self.b.binop_imm(BinOp::Add, saddr, self.m.ptr_size() as i64);
+                                let len = self.b.load(at, ptr_lk);
                                 bound = Some((Ok(len), p.sentinel.is_some()));
                             }
                             (ptr, p.child)
@@ -1239,21 +1248,22 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let p = self.as_scalar(pv, ptr.ty);
                 let l = self.as_scalar(lv, len.ty);
                 let dst = self.alloc_temp_addr(ty);
-                self.b.store(dst, p, StoreKind::I64);
-                let len_addr = self.b.binop_imm(BinOp::Add, dst, 8);
-                self.b.store(len_addr, l, StoreKind::I64);
+                let ptr_sk = self.m.ptr_store_kind();
+                self.b.store(dst, p, ptr_sk);
+                let len_addr = self.b.binop_imm(BinOp::Add, dst, self.m.ptr_size() as i64);
+                self.b.store(len_addr, l, ptr_sk);
                 IrVal::Addr(dst)
             }
             HirExprKind::SlicePtr(inner) => {
                 let sv = self.lower_expr(inner);
                 let saddr = self.as_addr(sv, inner.ty);
-                IrVal::Scalar(self.b.load(saddr, LoadKind::I64))
+                IrVal::Scalar(self.b.load(saddr, self.m.ptr_load_kind()))
             }
             HirExprKind::SliceLen(inner) => {
                 let sv = self.lower_expr(inner);
                 let saddr = self.as_addr(sv, inner.ty);
-                let laddr = self.b.binop_imm(BinOp::Add, saddr, 8);
-                IrVal::Scalar(self.b.load(laddr, LoadKind::I64))
+                let laddr = self.b.binop_imm(BinOp::Add, saddr, self.m.ptr_size() as i64);
+                IrVal::Scalar(self.b.load(laddr, self.m.ptr_load_kind()))
             }
             HirExprKind::OptionalWrap(inner) => {
                 let iv = self.lower_expr(inner);
@@ -2304,9 +2314,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         16 | 32 => TypeId::F32,
                         _ => TypeId::F64,
                     };
-                    let bidx =
-                        self.m
-                            .ensure_c_binding_typed(cname, &[call_ty, call_ty], call_ty, false);
                     let mut mask = FpMask::EMPTY;
                     mask.set(0);
                     mask.set(1);
@@ -2314,8 +2321,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     let w = if is_f32 { 4 } else { 8 };
                     widths.set(0, w);
                     widths.set(1, w);
-                    let r = self.b.call_ext(bidx, vec![fa, fb], mask, true);
-                    self.b.set_call_arg_widths(r, widths);
+                    let r = self.m.emit_c_call(
+                        &mut self.b,
+                        cname,
+                        &[call_ty, call_ty],
+                        call_ty,
+                        vec![fa, fb],
+                        mask,
+                        Some(widths),
+                    );
                     let r = if is_f32 { self.b.mark_f32(r) } else { r };
                     return if is_f16 { self.emit_f32_to_f16(r) } else { r };
                 }
@@ -2790,12 +2804,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if se == de || de == 0 {
             return ov;
         }
+        let psz = self.m.ptr_size() as i64;
+        let ptr_lk = self.m.ptr_load_kind();
+        let ptr_sk = self.m.ptr_store_kind();
         let saddr = self.as_addr(ov, src_ty);
         let dst = self.alloc_temp_addr(dst_ty);
-        let ptr = self.b.load(saddr, LoadKind::I64);
-        self.b.store(dst, ptr, StoreKind::I64);
-        let laddr = self.b.binop_imm(BinOp::Add, saddr, 8);
-        let len = self.b.load(laddr, LoadKind::I64);
+        let ptr = self.b.load(saddr, ptr_lk);
+        self.b.store(dst, ptr, ptr_sk);
+        let laddr = self.b.binop_imm(BinOp::Add, saddr, psz);
+        let len = self.b.load(laddr, ptr_lk);
         let bytes = self.b.binop_imm(BinOp::Mul, len, se as i64);
         if checked {
             let rest = self.b.binop_imm(BinOp::Modu, bytes, de as i64);
@@ -2807,8 +2824,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             });
         }
         let new_len = self.b.binop_imm(BinOp::Divu, bytes, de as i64);
-        let dlen = self.b.binop_imm(BinOp::Add, dst, 8);
-        self.b.store(dlen, new_len, StoreKind::I64);
+        let dlen = self.b.binop_imm(BinOp::Add, dst, psz);
+        self.b.store(dlen, new_len, ptr_sk);
         IrVal::Addr(dst)
     }
 
@@ -3010,11 +3027,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         self.check_or_panic_with(other, |this| match this.m.tag_name_table(union_ty) {
             _ if this.call_panic_handler(handler.0, handler.1, handler.2) => {}
             Some((off, lo)) => {
+                let psz = this.m.ptr_size() as i64;
+                let ptr_lk = this.m.ptr_load_kind();
                 let idx = this.b.binop_imm(BinOp::Sub, tag, lo as i64);
-                let slot = this.b.binop_imm(BinOp::Mul, idx, 8);
+                let slot = this.b.binop_imm(BinOp::Mul, idx, psz);
                 let table = this.b.imm_data(off);
                 let at = this.b.binop(BinOp::Add, table, slot);
-                let name = this.b.load(at, LoadKind::I64);
+                let name = this.b.load(at, ptr_lk);
                 this.panic_operands(&text, name, "' is active", None, STR_OPERAND);
             }
             None => this.panic_with("access of inactive union field"),
@@ -3023,7 +3042,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
     fn call_panic_fn(&mut self, args: [ValueId; PANIC_ARGS]) {
         let pc = self.m.panic_fn_pc();
-        let _ = (self.b).call(
+        let call = (self.b).call(
             pc,
             args.to_vec(),
             PANIC_ARGS,
@@ -3031,6 +3050,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             FpMask::EMPTY,
             CallConv::Target,
         );
+        let mut w = ArgWidths::default();
+        for i in 0..PANIC_ARGS {
+            w.set(i, 8);
+        }
+        self.b.set_call_arg_widths(call, w);
+        self.b
+            .set_call_ret_type_tag(call, Some(crate::c5::compiler::types::void_ty()));
         self.b.unreachable();
     }
 
@@ -3060,6 +3086,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let fp = abi.fp_mask.clone();
         let call = (self.b).call(pc, args.to_vec(), args.len(), false, fp, CallConv::Target);
         self.b.set_call_arg_widths(call, abi.widths);
+        if !abi.extra_widths.is_empty() {
+            self.b.set_call_extra_arg_widths(call, abi.extra_widths);
+        }
+        self.b
+            .set_call_ret_type_tag(call, Some(crate::c5::compiler::types::void_ty()));
         self.b.unreachable();
         true
     }
@@ -3343,11 +3374,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
         let (addr, empty) = match src_slice {
             true => {
+                let ptr_lk = self.m.ptr_load_kind();
                 let at = self.as_addr(ov, src_ty);
-                let len_at = self.b.binop_imm(BinOp::Add, at, 8);
-                let len = self.b.load(len_at, LoadKind::I64);
+                let len_at = self.b.binop_imm(BinOp::Add, at, self.m.ptr_size() as i64);
+                let len = self.b.load(len_at, ptr_lk);
                 (
-                    self.b.load(at, LoadKind::I64),
+                    self.b.load(at, ptr_lk),
                     Some(self.b.binop_imm(BinOp::Eq, len, 0)),
                 )
             }
@@ -3815,14 +3847,20 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     let alias = self.b.binop_imm(BinOp::Eq, apart, 0);
                     self.check_or_panic(alias, PanicFn::MemcpyAlias);
                 }
-                let bidx = self.m.ensure_c_binding(if op == HirBuiltinOp::Memmove {
+                let cname = if op == HirBuiltinOp::Memmove {
                     "memmove"
                 } else {
                     "memcpy"
-                });
-                let _ = self
-                    .b
-                    .call_ext(bidx, vec![dst_ptr, src_ptr, nbytes], FpMask::EMPTY, false);
+                };
+                let _ = self.m.emit_c_call(
+                    &mut self.b,
+                    cname,
+                    &[TypeId::USIZE, TypeId::USIZE, TypeId::USIZE],
+                    TypeId::USIZE,
+                    vec![dst_ptr, src_ptr, nbytes],
+                    FpMask::EMPTY,
+                    None,
+                );
                 IrVal::Void
             }
             HirBuiltinOp::Memset => {
@@ -3834,11 +3872,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 IrVal::Void
             }
             HirBuiltinOp::Panic => {
+                let ptr_lk = self.m.ptr_load_kind();
                 let msg_v = self.lower_expr(&args[0]);
                 let maddr = self.as_addr(msg_v, args[0].ty);
-                let mptr = self.b.load(maddr, LoadKind::I64);
-                let mlen_addr = self.b.binop_imm(BinOp::Add, maddr, 8);
-                let mlen = self.b.load(mlen_addr, LoadKind::I64);
+                let mptr = self.b.load(maddr, ptr_lk);
+                let mlen_addr = self.b.binop_imm(BinOp::Add, maddr, self.m.ptr_size() as i64);
+                let mlen = self.b.load(mlen_addr, ptr_lk);
                 self.emit_panic(mptr, mlen);
                 self.terminated = true;
                 IrVal::Void
@@ -3929,22 +3968,26 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 IrVal::Void
             }
             HirBuiltinOp::Fence => IrVal::Void,
-            HirBuiltinOp::ReturnAddress => IrVal::Scalar(
+            HirBuiltinOp::ReturnAddress => IrVal::Scalar(if self.m.target.is_wasm() {
+                self.b.imm(0)
+            } else {
                 self.b
-                    .intrinsic(Intrinsic::ReturnAddress as i64, Vec::new()),
-            ),
+                    .intrinsic(Intrinsic::ReturnAddress as i64, Vec::new())
+            }),
             HirBuiltinOp::ErrorName => {
+                let psz = self.m.ptr_size();
+                let stride = (2 * psz) as i64;
                 let ev = self.lower_expr(&args[0]);
                 let code = self.as_scalar(ev, args[0].ty);
                 let (toff, count) = self.m.ensure_error_name_table();
                 let clamped_hi = self.b.binop_imm(BinOp::Ult, code, count as i64);
                 let zero = self.b.imm(0);
                 let idx = self.emit_select_scalar(clamped_hi, code, zero, TypeId::USIZE);
-                let off = self.b.binop_imm(BinOp::Mul, idx, 16);
+                let off = self.b.binop_imm(BinOp::Mul, idx, stride);
                 let base = self.b.imm_data(toff);
                 let entry = self.b.binop(BinOp::Add, base, off);
                 let dst = self.alloc_temp_addr(ty);
-                self.b.mcpy(dst, entry, 16, 8);
+                self.b.mcpy(dst, entry, stride, psz as u32);
                 IrVal::Addr(dst)
             }
             HirBuiltinOp::UnwrapErrorPanic => {
@@ -3953,14 +3996,16 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 if !self.safety {
                     self.b.unreachable();
                 } else if !self.call_panic_handler(PanicFn::UnwrapError, &[code], None) {
+                    let stride = (2 * self.m.ptr_size()) as i64;
+                    let ptr_lk = self.m.ptr_load_kind();
                     let (toff, count) = self.m.ensure_error_name_table();
                     let known = self.b.binop_imm(BinOp::Ult, code, count as i64);
                     let zero = self.b.imm(0);
                     let idx = self.emit_select_scalar(known, code, zero, TypeId::USIZE);
-                    let off = self.b.binop_imm(BinOp::Mul, idx, 16);
+                    let off = self.b.binop_imm(BinOp::Mul, idx, stride);
                     let table = self.b.imm_data(toff);
                     let entry = self.b.binop(BinOp::Add, table, off);
-                    let name = self.b.load(entry, LoadKind::I64);
+                    let name = self.b.load(entry, ptr_lk);
                     let text = "attempt to unwrap error: ";
                     self.panic_operands(text, name, "", None, STR_OPERAND);
                 }
@@ -3992,6 +4037,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 };
                 let dst = self.alloc_temp_addr(ty);
                 let bb_done = self.b.new_block();
+                let psz = self.m.ptr_size() as i64;
+                let ptr_sk = self.m.ptr_store_kind();
                 for (val, name) in variants {
                     let val = BigInt::from_i128(val);
                     let eq = self.words_match(&tag, &val, &val, signed);
@@ -4002,18 +4049,18 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     let soff = self.m.intern_bytes(name.as_bytes(), true);
                     let sptr = self.b.imm_data(soff);
                     let slen = self.b.imm(name.len() as i64);
-                    self.b.store(dst, sptr, StoreKind::I64);
-                    let laddr = self.b.binop_imm(BinOp::Add, dst, 8);
-                    self.b.store(laddr, slen, StoreKind::I64);
+                    self.b.store(dst, sptr, ptr_sk);
+                    let laddr = self.b.binop_imm(BinOp::Add, dst, psz);
+                    self.b.store(laddr, slen, ptr_sk);
                     self.b.jmp(bb_done);
                     self.b.switch_to(bb_next);
                 }
                 let empty_off = self.m.intern_bytes(b"", true);
                 let eptr = self.b.imm_data(empty_off);
                 let elen = self.b.imm(0);
-                self.b.store(dst, eptr, StoreKind::I64);
-                let laddr = self.b.binop_imm(BinOp::Add, dst, 8);
-                self.b.store(laddr, elen, StoreKind::I64);
+                self.b.store(dst, eptr, ptr_sk);
+                let laddr = self.b.binop_imm(BinOp::Add, dst, psz);
+                self.b.store(laddr, elen, ptr_sk);
                 self.b.jmp(bb_done);
                 self.b.switch_to(bb_done);
                 IrVal::Addr(dst)
@@ -4039,10 +4086,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     fn extract_ptr_and_len(&mut self, val: IrVal, ty: TypeId) -> (ValueId, Option<ValueId>) {
         match self.types().get(ty).clone() {
             TypeKind::Pointer(p) if p.size == PtrSize::Slice => {
+                let ptr_lk = self.m.ptr_load_kind();
                 let addr = self.as_addr(val, ty);
-                let ptr = self.b.load(addr, LoadKind::I64);
-                let laddr = self.b.binop_imm(BinOp::Add, addr, 8);
-                let len = self.b.load(laddr, LoadKind::I64);
+                let ptr = self.b.load(addr, ptr_lk);
+                let laddr = self.b.binop_imm(BinOp::Add, addr, self.m.ptr_size() as i64);
+                let len = self.b.load(laddr, ptr_lk);
                 (ptr, Some(len))
             }
             TypeKind::Pointer(p) if p.size == PtrSize::One => {
@@ -4225,19 +4273,29 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     (HirBuiltinOp::Round, true) => "roundf",
                     _ => "round",
                 };
-                let bidx = self
-                    .m
-                    .ensure_c_binding_typed(cname, &[in_ty], ret_ty, false);
                 let mut mask = FpMask::EMPTY;
                 mask.set(0);
                 let mut widths = ArgWidths::default();
                 widths.set(0, if is_f32 { 4 } else { 8 });
-                let r = self.b.call_ext(bidx, vec![args[0]], mask, true);
-                self.b.set_call_arg_widths(r, widths);
+                let r = self.m.emit_c_call(
+                    &mut self.b,
+                    cname,
+                    &[in_ty],
+                    ret_ty,
+                    vec![args[0]],
+                    mask,
+                    Some(widths),
+                );
                 if is_f32 { self.b.mark_f32(r) } else { r }
             }
             HirBuiltinOp::MulAdd => {
-                let r = self.b.fma(args[0], args[1], args[2], false, false);
+                let r = if self.m.target.is_wasm() {
+                    let prod = self.b.binop(BinOp::Fmul, args[0], args[1]);
+                    let prod = if is_f32 { self.b.mark_f32(prod) } else { prod };
+                    self.b.binop(BinOp::Fadd, prod, args[2])
+                } else {
+                    self.b.fma(args[0], args[1], args[2], false, false)
+                };
                 if is_f32 { self.b.mark_f32(r) } else { r }
             }
             HirBuiltinOp::Abs => {
@@ -4533,6 +4591,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         ret_ty: TypeId,
     ) -> IrVal {
         self.b.set_call_arg_widths(call_v, abi.widths);
+        if !abi.extra_widths.is_empty() {
+            self.b
+                .set_call_extra_arg_widths(call_v, abi.extra_widths.clone());
+        }
+        if let Some(tag) = abi.ret_c5_tag {
+            self.b.set_call_ret_type_tag(call_v, Some(tag));
+        }
         if arg_agg_indices.iter().any(Option::is_some) {
             self.b.set_call_arg_aggs(call_v, arg_agg_indices);
         }
@@ -4578,10 +4643,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             } else {
                 self.as_scalar(val, elem_ty)
             };
-            let bidx = self.m.ensure_c_binding("memset");
-            let _ = self
-                .b
-                .call_ext(bidx, vec![dst, sv, count], FpMask::EMPTY, false);
+            let _ = self.m.emit_c_call(
+                &mut self.b,
+                "memset",
+                &[TypeId::USIZE, TypeId::I32, TypeId::USIZE],
+                TypeId::USIZE,
+                vec![dst, sv, count],
+                FpMask::EMPTY,
+                None,
+            );
         } else if esz > 0 {
             let idx = self.b.alloc_synthetic_local();
             let z = self.b.imm(0);
@@ -4608,10 +4678,17 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     /// Fills the `size` bytes at `addr` with 0xaa.
     fn fill_undefined(&mut self, addr: ValueId, size: u64) {
         if size > 64 {
-            let memset = self.m.ensure_c_binding("memset");
             let (byte, len) = (self.b.imm(0xaa), self.b.imm(size as i64));
             let args = vec![addr, byte, len];
-            let _ = self.b.call_ext(memset, args, FpMask::EMPTY, false);
+            let _ = self.m.emit_c_call(
+                &mut self.b,
+                "memset",
+                &[TypeId::USIZE, TypeId::I32, TypeId::USIZE],
+                TypeId::USIZE,
+                args,
+                FpMask::EMPTY,
+                None,
+            );
             return;
         }
         let word = self.b.imm(0xaaaa_aaaa_aaaa_aaaa_u64 as i64);
@@ -4724,7 +4801,32 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             .copied()
             .chain(extra.iter().map(|a| a.ty))
             .collect();
-        compute_abi_sig(self.types(), self.m.target, conv, &all, ret_ty)
+        let mut abi = compute_abi_sig(self.types(), self.m.target, conv, &all, ret_ty);
+        if self.m.target.is_wasm() {
+            let shift = usize::from(abi.ret_abi.is_out_ptr());
+            let mut pos = shift;
+            for (i, &ty) in all.iter().enumerate() {
+                if self.types().is_zero_sized(ty) {
+                    continue;
+                }
+                if i >= params.len() {
+                    if self.types().is_aggregate(ty) {
+                        abi.param_agg_descs[pos] =
+                            Some(super::abi::build_agg_desc(self.types(), self.m.target, ty));
+                    } else if self.types().float_bits(ty).is_none()
+                        && self.types().size_of(ty) < 4
+                    {
+                        if pos < 64 {
+                            abi.widths.set(pos, 4);
+                        } else if let Some(slot) = abi.extra_widths.get_mut(pos - 64) {
+                            *slot = 4;
+                        }
+                    }
+                }
+                pos += 1;
+            }
+        }
+        abi
     }
 
     /// The FP mask of a call through `abi`, empty for a variadic callee under
@@ -4769,6 +4871,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             fp_mask,
             abi.conv,
         );
+        if is_varargs {
+            self.b.set_call_variadic(call_v, fixed);
+        }
         self.finish_call_result(call_v, &abi, agg_indices, out_slot, ret_ty)
     }
 
@@ -5109,7 +5214,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 return;
             }
             if let Some(ro_slot) = self.ret_out_slot {
-                let out_ptr = self.b.load_local(ro_slot, LoadKind::I64);
+                let out_ptr = self.b.load_local(ro_slot, self.m.ptr_load_kind());
                 self.copy_val_to_addr(v, out_ptr, self.ret_ty);
                 self.b.return_(out_ptr);
             } else {
@@ -5145,7 +5250,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let sz = self.types().size_of(self.ret_ty) as i64;
             let al = self.types().align_of(self.ret_ty).max(1) as u32;
             if let Some(ro_slot) = self.ret_out_slot {
-                let out_ptr = self.b.load_local(ro_slot, LoadKind::I64);
+                let out_ptr = self.b.load_local(ro_slot, self.m.ptr_load_kind());
                 self.b.mzero(out_ptr, sz, al);
                 self.b.return_(out_ptr);
             } else {

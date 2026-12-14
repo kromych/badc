@@ -380,9 +380,10 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.b.switch_to(ok_bb);
         let argv_p = self.m.emit_runtime_global(&mut self.b, argv_g);
         let argv = self.b.load(argv_p, LoadKind::I64);
-        let off = self.b.binop_imm(BinOp::Shl, idx, 3);
+        let ptr_shift = i64::from(self.m.target.ptr_width_bytes().trailing_zeros());
+        let off = self.b.binop_imm(BinOp::Shl, idx, ptr_shift);
         let slot = self.b.binop(BinOp::Add, argv, off);
-        let cstr = self.b.load(slot, LoadKind::I64);
+        let cstr = self.b.load(slot, self.m.ptr_load_kind());
         self.emit_cstr_query_epilogue(cstr, args, bad_bb, done_bb);
     }
 

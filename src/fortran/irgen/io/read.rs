@@ -993,7 +993,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 );
                 let (_, sk, _, _, _) = load_store_for_scalar(BaseType::Integer(k));
                 self.b.store(dst, v, sk);
-                let ep = self.b.load(ep_addr, LoadKind::I64);
+                let ep = self.b.load(ep_addr, self.m.ptr_load_kind());
                 let p_s = self.b.alloc_synthetic_local();
                 self.b.store_local(p_s, ep, StoreKind::I64);
                 let skip_bb = self.b.new_block();

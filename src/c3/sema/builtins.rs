@@ -55,8 +55,8 @@ impl Analyzer {
                     Target::MacOSAarch64 => 11,
                     Target::LinuxAarch64 | Target::LinuxX64 => 9,
                     Target::WindowsX64 | Target::WindowsAarch64 => 15,
-                    Target::Wasm32 | Target::Wasm64 => 0,
-                    Target::Wasm32Wasi | Target::Wasm64Wasi => 14,
+                    Target::Wasm32 | Target::Wasm64 => 1,
+                    Target::Wasm32Wasi | Target::Wasm64Wasi => 34,
                 };
                 return Some(ConstVal::Int(ord));
             }
@@ -64,26 +64,24 @@ impl Analyzer {
                 let ord = match self.target {
                     Target::LinuxX64 | Target::WindowsX64 => 32,
                     Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => 3,
-                    Target::Wasm32 | Target::Wasm32Wasi => 29,
-                    Target::Wasm64 | Target::Wasm64Wasi => 30,
+                    Target::Wasm32 | Target::Wasm32Wasi => 47,
+                    Target::Wasm64 | Target::Wasm64Wasi => 48,
                 };
                 return Some(ConstVal::Int(ord));
             }
             "C_SHORT_SIZE" => return Some(ConstVal::Int(16)),
             "C_INT_SIZE" => return Some(ConstVal::Int(32)),
             "C_LONG_SIZE" => {
-                let bits = match self.target {
-                    Target::WindowsX64 | Target::WindowsAarch64 => 32,
-                    _ => 64,
-                };
-                return Some(ConstVal::Int(bits));
+                return Some(ConstVal::Int((self.target.long_width_bytes() * 8) as i128));
             }
             "C_LONG_LONG_SIZE" => return Some(ConstVal::Int(64)),
             "C_CHAR_IS_SIGNED" => {
                 let signed = !matches!(self.target, Target::LinuxAarch64 | Target::WindowsAarch64);
                 return Some(ConstVal::Bool(signed));
             }
-            "REGISTER_SIZE" => return Some(ConstVal::Int(64)),
+            "REGISTER_SIZE" => {
+                return Some(ConstVal::Int((self.target.ptr_width_bytes() * 8) as i128));
+            }
             "MAX_VECTOR_SIZE" => return Some(ConstVal::Int(512)),
             "COMPILER_OPT_LEVEL" => return Some(ConstVal::Int(0)),
             "MEMORY_ENVIRONMENT" => return Some(ConstVal::Int(0)),
@@ -629,8 +627,13 @@ impl Analyzer {
                 if args.is_empty() || args.len() > 7 {
                     self.err(span, "$$syscall takes a number and up to 6 arguments");
                 }
-                if matches!(self.target, Target::WindowsX64 | Target::WindowsAarch64) {
-                    self.err(span, "$$syscall is not supported on Windows targets");
+                if matches!(self.target, Target::WindowsX64 | Target::WindowsAarch64)
+                    || self.target.is_wasm()
+                {
+                    self.err(
+                        span,
+                        "$$syscall is not supported on Windows or WebAssembly targets",
+                    );
                 }
                 let args = (args.iter())
                     .map(|a| {

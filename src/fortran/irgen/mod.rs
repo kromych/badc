@@ -17,7 +17,9 @@ use crate::c5::codegen::{ArgPlacement, CallConv, StdStream, Target, plan_param_r
 use crate::c5::compiler::types::struct_ty_for;
 use crate::c5::compiler::{StructDef, StructField};
 use crate::c5::debug_info::{ObjectType, Shape, TypeShapes, VOID_PTR, VOID_TAG, int_tag};
-use crate::c5::ir::{AggDesc, ArgWidths, BinOp, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId};
+use crate::c5::ir::{
+    AggDesc, ArgWidths, BinOp, FpMask, FunctionSsa, Inst, LoadKind, StoreKind, ValueId,
+};
 use crate::c5::preprocessor::{Binding, DylibSpec};
 use crate::c5::program::{ExportedFunction, Program, VariableInfo};
 use crate::c5::symbol::{Linkage, Symbol};
@@ -95,6 +97,7 @@ pub(crate) struct ProcAbi {
     pub slots: Vec<AbiSlot>,
     pub fp_mask: FpMask,
     pub widths: ArgWidths,
+    pub extra_widths: Vec<u8>,
     /// Indices of non-alt-return user parameters and their slot index in `slots`.
     pub user_param_slots: Vec<usize>,
     /// `(param_index_in_hir_params, hidden_len_slot_idx)` for CHARACTER dummy parameters.
@@ -476,16 +479,24 @@ impl<'a> ModuleIrGen<'a> {
         let thunk_slots = &orig_abi.slots[..sl_idx];
         let mut thunk_fp_mask = FpMask::EMPTY;
         let mut thunk_widths = ArgWidths::default();
+        let mut thunk_extra_widths = Vec::new();
         for (i, s) in thunk_slots.iter().enumerate() {
             if s.is_fp {
                 thunk_fp_mask.set(i);
             }
-            thunk_widths.set(i, s.bytes);
+            if i < 64 {
+                thunk_widths.set(i, s.bytes);
+            } else {
+                thunk_extra_widths.push(s.bytes as u8);
+            }
         }
 
         let mut b = SsaBuilder::new(thunk_pc, thunk_slots.len(), false);
         b.set_name(thunk_name.clone());
         b.set_param_widths(thunk_widths);
+        if !thunk_extra_widths.is_empty() {
+            b.set_extra_param_widths(thunk_extra_widths);
+        }
         for (i, s) in thunk_slots.iter().enumerate() {
             if s.is_fp {
                 b.mark_param_fp(i);
@@ -520,6 +531,10 @@ impl<'a> ModuleIrGen<'a> {
             CallConv::Target,
         );
         b.set_call_arg_widths(res, orig_abi.widths);
+        if !orig_abi.extra_widths.is_empty() {
+            b.set_call_extra_arg_widths(res, orig_abi.extra_widths.clone());
+        }
+        b.set_call_ret_type_tag(res, Some(ret_tag_for_abi(&orig_abi.ret, self.target)));
         if low_word_mask != 0 {
             b.set_call_low_word_args(res, low_word_mask);
         }
@@ -555,7 +570,7 @@ impl<'a> ModuleIrGen<'a> {
         sym.class = Token::Fun as i64;
         sym.val = thunk_pc as i64;
         sym.defined_here = true;
-        sym.type_ = c5_base_tag(self.hir.procs[pid.0 as usize].ret_type.base);
+        sym.type_ = ret_tag_for_abi(&orig_abi.ret, self.target);
         sym.linkage = Linkage::Internal;
         self.symbols.push(sym);
 
@@ -791,7 +806,11 @@ impl<'a> ModuleIrGen<'a> {
             sym.class = Token::Fun as i64;
             sym.val = pc as i64;
             sym.defined_here = true;
-            sym.type_ = c5_base_tag(p.ret_type.base);
+            sym.type_ = if self.hir.main_proc == Some(p.id) {
+                Ty::Int as i64
+            } else {
+                ret_tag_for_abi(&self.proc_abis[&p.id].ret, self.target)
+            };
             sym.linkage = if p.is_exported {
                 Linkage::External
             } else {
@@ -808,12 +827,24 @@ impl<'a> ModuleIrGen<'a> {
 
         for ep in &self.hir.extern_procs {
             let pc = self.alloc_ent_pc();
+            let ret_abi = classify_ret_abi(
+                self.target,
+                if ep.ret_type.base == BaseType::Void {
+                    SubprogramKind::Subroutine
+                } else {
+                    SubprogramKind::Function
+                },
+                &ep.ret_type,
+                false,
+                ep.ret_is_pointer,
+                ep.ret_is_allocatable,
+            );
             let mut sym = make_symbol(ep.link_name.clone(), Token::Id as i64);
             sym.class = Token::Fun as i64;
             sym.val = pc as i64;
             sym.defined_here = false;
             sym.linkage = Linkage::External;
-            sym.type_ = c5_base_tag(ep.ret_type.base);
+            sym.type_ = ret_tag_for_abi(&ret_abi, self.target);
             self.symbols.push(sym);
             self.extern_pcs.insert(ep.id, pc);
             self.extern_function_imports
@@ -846,21 +877,28 @@ impl<'a> ModuleIrGen<'a> {
 
         let mut b = SsaBuilder::new(ent_pc, 2, false);
         b.set_name(String::from("main"));
+        let ptr_w = self.ptr_size();
+        let ptr_lk = self.ptr_load_kind();
         let mut widths = ArgWidths::default();
         widths.set(0, 4);
-        widths.set(1, 8);
+        widths.set(1, ptr_w);
         b.set_param_widths(widths);
         b.set_ret_type_tag(Ty::Int as i64, self.target);
         let _alloca = b.alloca_init(0);
 
-        let plan = plan_param_regs_aggs(2, &FpMask::EMPTY, self.target.abi(), &[], widths);
-        let argc = match plan.placements.first() {
-            Some(ArgPlacement::IntReg(_)) => b.param_ref(0, LoadKind::I32),
-            _ => b.load_local(2, LoadKind::I32),
-        };
-        let argv = match plan.placements.get(1) {
-            Some(ArgPlacement::IntReg(_)) => b.param_ref(1, LoadKind::I64),
-            _ => b.load_local(3, LoadKind::I64),
+        let (argc, argv) = if self.target.is_wasm() {
+            (b.param_ref(0, LoadKind::I32), b.param_ref(1, ptr_lk))
+        } else {
+            let plan = plan_param_regs_aggs(2, &FpMask::EMPTY, self.target.abi(), &[], widths);
+            let argc = match plan.placements.first() {
+                Some(ArgPlacement::IntReg(_)) => b.param_ref(0, LoadKind::I32),
+                _ => b.load_local(2, LoadKind::I32),
+            };
+            let argv = match plan.placements.get(1) {
+                Some(ArgPlacement::IntReg(_)) => b.param_ref(1, LoadKind::I64),
+                _ => b.load_local(3, LoadKind::I64),
+            };
+            (argc, argv)
         };
         let argc64 = b.extend(argc, LoadKind::I32);
         let p_argc = self.emit_runtime_global(&mut b, argc_g);
@@ -876,8 +914,9 @@ impl<'a> ModuleIrGen<'a> {
             FpMask::EMPTY,
             CallConv::Target,
         );
+        b.set_call_ret_type_tag(rc, Some(Ty::Int as i64));
         let close_pc = runtime::ensure_io_close_units(self);
-        b.call(
+        let close_res = b.call(
             close_pc,
             Vec::new(),
             0,
@@ -885,6 +924,7 @@ impl<'a> ModuleIrGen<'a> {
             FpMask::EMPTY,
             CallConv::Target,
         );
+        b.set_call_ret_type_tag(close_res, Some(VOID_TAG));
         b.return_(rc);
         b.place_region_members();
         let mut func = b.finish();
@@ -900,6 +940,18 @@ impl<'a> ModuleIrGen<'a> {
         self.symbols.push(sym);
     }
 
+    pub fn ptr_size(&self) -> u32 {
+        self.target.ptr_width_bytes() as u32
+    }
+
+    pub fn ptr_load_kind(&self) -> LoadKind {
+        if self.target.ptr_width_bytes() == 4 {
+            LoadKind::U32
+        } else {
+            LoadKind::I64
+        }
+    }
+
     /// The C library's `stdout` stream, which output to a unit with no file reaches.
     pub fn emit_stdout_stream(&mut self, b: &mut SsaBuilder) -> ValueId {
         let name = match self.target.std_stream(1) {
@@ -913,27 +965,29 @@ impl<'a> ModuleIrGen<'a> {
         let sym_idx = match self.stdout_sym {
             Some(s) => s,
             None => {
-                let (lib, _) = c_lib_for(self.target, name);
-                let real_symbol = if self.target == Target::MacOSAarch64 {
-                    format!("_{name}")
-                } else {
-                    String::from(name)
-                };
-                let binding = Binding {
-                    is_variadic: false,
-                    prototyped: false,
-                    fixed_args: 0,
-                    return_type_tag: None,
-                    param_types: Vec::new(),
-                    local_name: String::from(name),
-                    real_symbol,
-                    is_data: true,
-                };
-                self.bindings.push((lib, binding));
+                if !self.target.is_wasm() {
+                    let (lib, _) = c_lib_for(self.target, name);
+                    let real_symbol = if self.target == Target::MacOSAarch64 {
+                        format!("_{name}")
+                    } else {
+                        String::from(name)
+                    };
+                    let binding = Binding {
+                        is_variadic: false,
+                        prototyped: false,
+                        fixed_args: 0,
+                        return_type_tag: None,
+                        param_types: Vec::new(),
+                        local_name: String::from(name),
+                        real_symbol,
+                        is_data: true,
+                    };
+                    self.bindings.push((lib, binding));
+                }
                 let s = self.symbols.len() as u32;
                 let mut sym = make_symbol(String::from(name), Token::Id as i64);
                 sym.class = Token::Glo as i64;
-                sym.type_ = Ty::LongLong as i64;
+                sym.type_ = VOID_PTR;
                 sym.linkage = Linkage::External;
                 sym.is_extern_decl = true;
                 self.symbols.push(sym);
@@ -942,7 +996,7 @@ impl<'a> ModuleIrGen<'a> {
             }
         };
         let addr = b.imm_data_extern(sym_idx);
-        b.load(addr, LoadKind::I64)
+        b.load(addr, self.ptr_load_kind())
     }
 
     pub fn ensure_libc_fn(
@@ -978,7 +1032,100 @@ impl<'a> ModuleIrGen<'a> {
         idx
     }
 
-    fn finish(self) -> Program {
+    fn rewrite_wasm_libc_calls(&mut self) {
+        struct ResolvedLibc {
+            target_pc: usize,
+            fixed_widths: Vec<u8>,
+            ret_tag: i64,
+            is_variadic: bool,
+        }
+        let old_bindings = core::mem::take(&mut self.bindings);
+        let mut resolved: Vec<Option<ResolvedLibc>> = Vec::with_capacity(old_bindings.len());
+        let mut pc_by_name: BTreeMap<String, usize> = BTreeMap::new();
+        for (_, binding) in old_bindings {
+            if binding.is_data {
+                resolved.push(None);
+                continue;
+            }
+            let (fixed_widths, ret_tag, is_variadic) =
+                wasm_libc_sig(&binding.real_symbol, self.target);
+            let pc = if let Some(&existing) = pc_by_name.get(&binding.real_symbol) {
+                existing
+            } else {
+                let pc = self.alloc_ent_pc();
+                let mut sym = make_symbol(binding.real_symbol.clone(), Token::Id as i64);
+                sym.class = Token::Fun as i64;
+                sym.val = pc as i64;
+                sym.defined_here = false;
+                sym.linkage = Linkage::External;
+                sym.type_ = ret_tag;
+                sym.fn_type.params.prototyped = true;
+                sym.fn_type.params.variadic = is_variadic;
+                self.symbols.push(sym);
+                self.extern_function_imports
+                    .push((pc, binding.real_symbol.clone()));
+                pc_by_name.insert(binding.real_symbol.clone(), pc);
+                pc
+            };
+            resolved.push(Some(ResolvedLibc {
+                target_pc: pc,
+                fixed_widths,
+                ret_tag,
+                is_variadic,
+            }));
+        }
+
+        for func in &mut self.ssa_funcs {
+            for inst in &mut func.insts {
+                let bidx = match inst {
+                    Inst::CallExt { binding_idx, .. } => *binding_idx as usize,
+                    _ => continue,
+                };
+                let Some(ResolvedLibc {
+                    target_pc,
+                    fixed_widths,
+                    ret_tag,
+                    is_variadic,
+                }) = resolved.get(bidx).and_then(Option::as_ref)
+                else {
+                    continue;
+                };
+                let prev = core::mem::replace(inst, Inst::Undef);
+                let Inst::CallExt { mut call, .. } = prev else {
+                    unreachable!();
+                };
+                let mut widths = ArgWidths::default();
+                let mut extra_widths = Vec::new();
+                let mut low_word_args = 0u64;
+                for i in 0..call.args.len() {
+                    let w = fixed_widths.get(i).copied().unwrap_or(8);
+                    if i < 64 {
+                        widths.set(i, u32::from(w));
+                        if !call.fp_arg_mask.has(i) && w <= 4 {
+                            low_word_args |= 1u64 << i;
+                        }
+                    } else {
+                        extra_widths.push(w);
+                    }
+                }
+                call.arg_widths = widths;
+                call.extra_arg_widths = extra_widths;
+                call.low_word_args = low_word_args;
+                call.fixed_args = fixed_widths.len();
+                call.callee_variadic = *is_variadic;
+                call.ret_type_tag = Some(*ret_tag);
+                *inst = Inst::Call {
+                    target_pc: *target_pc,
+                    call,
+                };
+            }
+        }
+    }
+
+    fn finish(mut self) -> Program {
+        if self.target.is_wasm() {
+            self.rewrite_wasm_libc_calls();
+        }
         let mut dylibs: Vec<DylibSpec> = Vec::new();
         for (lib, binding) in self.bindings {
             let (name, path) = lib.name_and_path(self.target);
@@ -1094,15 +1241,78 @@ pub(crate) fn make_symbol(name: String, token: i64) -> Symbol {
 
 pub(crate) fn c5_base_tag(base: BaseType) -> i64 {
     match base {
-        BaseType::Void => 0,
+        BaseType::Void => VOID_TAG,
         BaseType::Integer(1) | BaseType::Logical(1) => Ty::Char as i64,
         BaseType::Integer(2) | BaseType::Logical(2) => Ty::Short as i64,
         BaseType::Integer(4) | BaseType::Logical(4) => Ty::Int as i64,
         BaseType::Integer(8) | BaseType::Logical(8) => Ty::LongLong as i64,
         BaseType::Real(4) => Ty::Float as i64,
         BaseType::Real(8) => Ty::Double as i64,
+        BaseType::CPtr | BaseType::Procedure => VOID_PTR,
         _ => Ty::LongLong as i64,
     }
+}
+
+pub(crate) fn ret_tag_for_abi(ret: &RetAbi, target: Target) -> i64 {
+    match ret {
+        RetAbi::Scalar(bt) => c5_base_tag(*bt),
+        RetAbi::AltReturnI32 => Ty::Int as i64,
+        RetAbi::ComplexOutPtr { .. } if target == Target::WindowsX64 => Ty::LongLong as i64,
+        RetAbi::ComplexRegs { .. } => Ty::LongLong as i64,
+        RetAbi::Void | RetAbi::CharHidden | RetAbi::HiddenPtr | RetAbi::ComplexOutPtr { .. } => {
+            VOID_TAG
+        }
+    }
+}
+
+fn wasm_libc_sig(name: &str, target: Target) -> (Vec<u8>, i64, bool) {
+    let pw = target.ptr_width_bytes() as u8;
+    let lw = target.long_width_bytes() as u8;
+    match name {
+        "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "exp"
+        | "log" | "log10" | "sqrt" | "fabs" | "floor" | "ceil" | "round" | "trunc" | "erf"
+        | "erfc" | "tgamma" | "lgamma" => (alloc::vec![8], Ty::Double as i64, false),
+        "pow" | "atan2" | "fmod" | "hypot" | "nextafter" => {
+            (alloc::vec![8, 8], Ty::Double as i64, false)
+        }
+        "nextafterf" => (alloc::vec![4, 4], Ty::Float as i64, false),
+        "frexp" => (alloc::vec![8, pw], Ty::Double as i64, false),
+        "ldexp" => (alloc::vec![8, 4], Ty::Double as i64, false),
+        "malloc" | "strlen" | "getenv" => (alloc::vec![pw], VOID_PTR, false),
+        "calloc" | "realloc" | "fopen" => (alloc::vec![pw, pw], VOID_PTR, false),
+        "free" | "rewind" => (alloc::vec![pw], VOID_TAG, false),
+        "memcpy" | "memmove" => (alloc::vec![pw, pw, pw], VOID_PTR, false),
+        "memset" => (alloc::vec![pw, 4, pw], VOID_PTR, false),
+        "memcmp" => (alloc::vec![pw, pw, pw], Ty::Int as i64, false),
+        "strcmp" => (alloc::vec![pw, pw], Ty::Int as i64, false),
+        "strchr" => (alloc::vec![pw, 4], VOID_PTR, false),
+        "strtoll" => (alloc::vec![pw, pw, 4], Ty::LongLong as i64, false),
+        "strtod" => (alloc::vec![pw, pw], Ty::Double as i64, false),
+        "exit" => (alloc::vec![4], VOID_TAG, false),
+        "putchar" => (alloc::vec![4], Ty::Int as i64, false),
+        "getchar" => (Vec::new(), Ty::Int as i64, false),
+        "tmpfile" => (Vec::new(), VOID_PTR, false),
+        "clock" => (Vec::new(), Ty::LongLong as i64, false),
+        "time" => (alloc::vec![pw], Ty::LongLong as i64, false),
+        "fgetc" | "fclose" | "fflush" | "remove" | "system" => {
+            (alloc::vec![pw], Ty::Int as i64, false)
+        }
+        "fseek" => (alloc::vec![pw, lw, 4], Ty::Int as i64, false),
+        "ftell" => (alloc::vec![pw], Ty::Long as i64, false),
+        "fwrite" | "fread" => (alloc::vec![pw, pw, pw, pw], VOID_PTR, false),
+        "snprintf" => (alloc::vec![pw, pw, pw], Ty::Int as i64, true),
+        _ => (Vec::new(), Ty::Int as i64, false),
+    }
+}
+
+pub(crate) fn load_store_for_scalar_on(
+    base: BaseType,
+    target: Target,
+) -> (LoadKind, StoreKind, bool, bool, u32) {
+    if base == BaseType::CPtr && target.ptr_width_bytes() == 4 {
+        return (LoadKind::U32, StoreKind::I32, false, false, 4);
+    }
+    load_store_for_scalar(base)
 }
 
 pub(crate) fn load_store_for_scalar(base: BaseType) -> (LoadKind, StoreKind, bool, bool, u32) {
@@ -1209,10 +1419,7 @@ pub(crate) fn configure_builder_ret_abi(
     let ret_is_fp = match ret {
         RetAbi::Scalar(bt) => {
             b.set_ret_is_fp(bt.is_real());
-            let tag = c5_base_tag(*bt);
-            if tag != 0 {
-                b.set_ret_type_tag(tag, target);
-            }
+            b.set_ret_type_tag(c5_base_tag(*bt), target);
             bt.is_real()
         }
         RetAbi::AltReturnI32 => {
@@ -1225,10 +1432,16 @@ pub(crate) fn configure_builder_ret_abi(
             b.set_ret_type_tag(Ty::LongLong as i64, target);
             false
         }
+        RetAbi::ComplexRegs { .. } => {
+            b.set_ret_is_fp(false);
+            false
+        }
         _ => {
             b.set_ret_is_fp(false);
             if is_main {
                 b.set_ret_type_tag(Ty::Int as i64, target);
+            } else {
+                b.set_ret_type_tag(VOID_TAG, target);
             }
             false
         }
@@ -1244,6 +1457,16 @@ pub(crate) fn unpack_abi_params(
     widths: ArgWidths,
     target: Target,
 ) -> Vec<ValueId> {
+    if target.is_wasm() {
+        return slots
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let r = b.param_ref(i as u32, s.load);
+                if s.is_f32 { b.mark_f32(r) } else { r }
+            })
+            .collect();
+    }
     let plan = plan_param_regs_aggs(slots.len(), fp_mask, target.abi(), &[], widths);
     let mut incoming = Vec::with_capacity(slots.len());
     for (i, s) in slots.iter().enumerate() {
@@ -1302,7 +1525,7 @@ pub(crate) fn classify_ret_abi(
         BaseType::Character(_) => RetAbi::CharHidden,
         BaseType::Derived(_) => RetAbi::HiddenPtr,
         BaseType::Complex(k) => {
-            if target == Target::WindowsX64 && k >= 8 {
+            if target.is_wasm() || (target == Target::WindowsX64 && k >= 8) {
                 RetAbi::ComplexOutPtr { kind: k }
             } else {
                 RetAbi::ComplexRegs {
@@ -1328,18 +1551,34 @@ fn compute_proc_abi(target: Target, proc: &HirProc) -> ProcAbi {
     let mut slots = Vec::new();
     let mut fp_mask = FpMask::EMPTY;
     let mut widths = ArgWidths::default();
+    let mut extra_widths = Vec::new();
 
     let mut push_slot = |slot: AbiSlot| -> usize {
         let idx = slots.len();
         if slot.is_fp {
             fp_mask.set(idx);
         }
-        widths.set(idx, slot.bytes);
+        if idx < 64 {
+            widths.set(idx, slot.bytes);
+        } else {
+            extra_widths.push(slot.bytes as u8);
+        }
         slots.push(slot);
         idx
     };
 
+    let ptr_w = target.ptr_width_bytes() as u32;
     let ptr_slot = AbiSlot {
+        is_fp: false,
+        is_f32: false,
+        load: if ptr_w == 4 {
+            LoadKind::U32
+        } else {
+            LoadKind::I64
+        },
+        bytes: ptr_w,
+    };
+    let i64_slot = AbiSlot {
         is_fp: false,
         is_f32: false,
         load: LoadKind::I64,
@@ -1350,7 +1589,7 @@ fn compute_proc_abi(target: Target, proc: &HirProc) -> ProcAbi {
     match &ret {
         RetAbi::CharHidden => {
             push_slot(ptr_slot); // res_ptr
-            push_slot(ptr_slot); // res_len (i64)
+            push_slot(i64_slot); // res_len (i64)
         }
         RetAbi::ComplexOutPtr { .. } | RetAbi::HiddenPtr => {
             push_slot(ptr_slot); // res_ptr
@@ -1365,7 +1604,7 @@ fn compute_proc_abi(target: Target, proc: &HirProc) -> ProcAbi {
             continue;
         }
         let s_idx = if param_passed_by_value(&p.ty, p.is_value, p.is_optional) {
-            let (load, _, is_fp, is_f32, bytes) = load_store_for_scalar(p.ty.base);
+            let (load, _, is_fp, is_f32, bytes) = load_store_for_scalar_on(p.ty.base, target);
             push_slot(AbiSlot {
                 is_fp,
                 is_f32,
@@ -1384,7 +1623,7 @@ fn compute_proc_abi(target: Target, proc: &HirProc) -> ProcAbi {
     // Trailing hidden character lengths (gfortran ABI).
     let mut char_len_slots = Vec::new();
     for p_idx in char_param_indices {
-        let len_slot = push_slot(ptr_slot);
+        let len_slot = push_slot(i64_slot);
         char_len_slots.push((p_idx, len_slot));
     }
 
@@ -1400,6 +1639,7 @@ fn compute_proc_abi(target: Target, proc: &HirProc) -> ProcAbi {
         slots,
         fp_mask,
         widths,
+        extra_widths,
         user_param_slots,
         char_len_slots,
         static_link_slot,

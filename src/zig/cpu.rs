@@ -111,6 +111,9 @@ impl CpuChoice {
 /// name, or the baseline, with the features they turn on added, their
 /// dependencies, and the ones they turn off removed.
 pub(crate) fn upstream_cpu_decl(arch: &str, choice: &CpuChoice) -> String {
+    if arch == "wasm32" || arch == "wasm64" {
+        return format!("pub const cpu: std.Target.Cpu = .baseline(.{arch}, os);\n");
+    }
     let (ns, aarch64) = if arch == "aarch64" {
         ("aarch64", true)
     } else {
@@ -147,6 +150,9 @@ pub(crate) fn upstream_cpu_decl(arch: &str, choice: &CpuChoice) -> String {
 /// The words of `builtin.cpu.features` in the bundled `std`, as
 /// [`upstream_cpu_decl`] makes them over Zig's own.
 pub(crate) fn bundled_cpu_words(target: Target, choice: &CpuChoice) -> Vec<u64> {
+    if target.is_wasm() {
+        return alloc::vec![0u64; cpu_features::SET_BITS.div_ceil(64)];
+    }
     let aarch64 = target.is_aarch64();
     let (model, on, off) = choice.resolve(aarch64);
     let model = model.unwrap_or_else(|| baseline_of(target));

@@ -125,6 +125,7 @@ impl CompileOptions {
 impl CompileOptions {
     fn sema_options(&self) -> SemaOptions {
         SemaOptions {
+            target: self.target,
             default_int_kind: self.default_int_kind,
             default_real_kind: self.default_real_kind,
             implicit_none: self.implicit_none,
@@ -188,13 +189,6 @@ pub fn compile_units_with_mods(
     units: &[SourceUnit],
     opts: &CompileOptions,
 ) -> Result<(Program, Vec<ModuleInterface>), Vec<FortranError>> {
-    if opts.target.is_wasm() {
-        return Err(alloc::vec![FortranError::new(
-            diag::Phase::Lower,
-            Span { start: 0, end: 0 },
-            "WebAssembly target is not yet supported for Fortran",
-        )]);
-    }
     let (hir, emitted_mods) = analyze_units(units, opts.sema_options())?;
     let prog = lower_to_program(
         &hir,

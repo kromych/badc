@@ -798,7 +798,7 @@ pub(crate) fn ensure_parse_real(m: &mut ModuleIrGen<'_>) -> usize {
     b.branch_nonzero(ok_out, chk_out_bb, ret_bb);
 
     b.switch_to(chk_out_bb);
-    let ep = b.load(ep_addr, LoadKind::I64);
+    let ep = b.load(ep_addr, m.ptr_load_kind());
     let q_s = b.alloc_synthetic_local();
     b.store_local(q_s, ep, StoreKind::I64);
     let skip_bb = b.new_block();
@@ -973,14 +973,15 @@ pub(crate) fn ensure_io_sync_mode(m: &mut ModuleIrGen<'_>) -> usize {
 
 /// Call `ftell(fp)` and return an `i64` offset (`msvcrt.dll` exports 32-bit `ftell` and lacks `_ftelli64`).
 pub(crate) fn emit_ftell_i64(m: &mut ModuleIrGen<'_>, b: &mut SsaBuilder, fp: ValueId) -> ValueId {
-    let ret_ty = if m.target.is_windows() {
+    let narrow_long = m.target.long_width_bytes() == 4;
+    let ret_ty = if narrow_long {
         Ty::Int as i64
     } else {
         Ty::LongLong as i64
     };
     let ftell_b = m.ensure_libc_fn("ftell", &[Ty::LongLong as i64], ret_ty, false);
     let raw = b.call_ext(ftell_b, alloc::vec![fp], FpMask::EMPTY, false);
-    if m.target.is_windows() {
+    if narrow_long {
         b.extend(raw, LoadKind::I32)
     } else {
         raw
@@ -1364,5 +1365,5 @@ pub(crate) fn ensure_nml_scan(m: &mut ModuleIrGen<'_>) -> usize {
     let nul_dst = b.binop(BinOp::Add, tok, final_o);
     b.store(nul_dst, z, StoreKind::I8);
     b.return_(final_o);
-    finish_helper(m, NAME, ent_pc, b, 0)
+    finish_helper(m, NAME, ent_pc, b, Ty::LongLong as i64)
 }

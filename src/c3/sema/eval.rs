@@ -4610,10 +4610,14 @@ impl Analyzer {
                     .to_le_bytes()
                     .to_vec(),
             ),
-            (TypeKind::Ptr(_), ConstVal::Null) => Some(alloc::vec![0u8; 8]),
+            (TypeKind::Ptr(_), ConstVal::Null) => {
+                Some(alloc::vec![0u8; self.types.ptr_size() as usize])
+            }
             (TypeKind::Slice(_), ConstVal::GlobalSlice { gid, len }) if *gid == u32::MAX => {
-                let mut out = alloc::vec![0u8; 16];
-                out[8..16].copy_from_slice(&len.to_le_bytes());
+                let psz = self.types.ptr_size() as usize;
+                let mut out = alloc::vec![0u8; 2 * psz];
+                let len_bytes = len.to_le_bytes();
+                out[psz..2 * psz].copy_from_slice(&len_bytes[..psz]);
                 Some(out)
             }
             (

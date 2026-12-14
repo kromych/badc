@@ -25,7 +25,7 @@ use super::expr::RVal;
 use super::runtime::{ensure_str_cmp, ensure_str_copy};
 use super::{
     ModuleIrGen, ProcAbi, RetAbi, configure_builder_ret_abi, load_store_for_scalar,
-    ret_uses_descriptor, unpack_abi_params,
+    load_store_for_scalar_on, ret_uses_descriptor, unpack_abi_params,
 };
 
 /// Backing storage representation of one HIR local variable inside `FuncIrGen`.
@@ -262,6 +262,9 @@ pub(crate) fn lower_proc<'a>(m: &mut ModuleIrGen<'a>, pid: ProcId) {
     let mut b = SsaBuilder::new(ent_pc, abi.slots.len(), false);
     b.set_name(proc.link_name.clone());
     b.set_param_widths(abi.widths);
+    if !abi.extra_widths.is_empty() {
+        b.set_extra_param_widths(abi.extra_widths.clone());
+    }
     for (i, s) in abi.slots.iter().enumerate() {
         if s.is_fp {
             b.mark_param_fp(i);
@@ -384,7 +387,8 @@ pub(crate) fn lower_proc<'a>(m: &mut ModuleIrGen<'a>, pid: ProcId) {
                     let val = incoming[abi_idx];
                     if p.is_value && p.ty.is_scalar() && p.ty.base.is_direct_abi_scalar() {
                         let s = b.alloc_synthetic_local();
-                        let (lk, sk, is_fp, is_f32, _) = load_store_for_scalar(p.ty.base);
+                        let (lk, sk, is_fp, is_f32, _) =
+                            load_store_for_scalar_on(p.ty.base, m.target);
                         if p.is_optional {
                             let ps = b.alloc_synthetic_local();
                             b.store_local(ps, val, StoreKind::I64);
@@ -2393,13 +2397,15 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     let loc = &self.proc.locals[rl.0 as usize];
                     match self.local_reps[rl.0 as usize] {
                         LocalRep::DirectScalar { slot, .. } => {
-                            let (lk, _, _, is_f32, _) = load_store_for_scalar(bt);
+                            let (lk, _, _, is_f32, _) =
+                                load_store_for_scalar_on(bt, self.m.target);
                             let v = self.b.load_local(slot, lk);
                             if is_f32 { self.b.mark_f32(v) } else { v }
                         }
                         _ => {
                             let p = self.eval_local_addr(rl);
-                            let (lk, _, _, is_f32, _) = load_store_for_scalar(bt);
+                            let (lk, _, _, is_f32, _) =
+                                load_store_for_scalar_on(bt, self.m.target);
                             if (self.proc.ret_is_pointer || self.proc.ret_is_allocatable)
                                 && loc.ty.is_scalar()
                             {

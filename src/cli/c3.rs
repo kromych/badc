@@ -160,6 +160,8 @@ fn apply_manifest_bundle(
                 {
                     let exe_name = if cli.target.is_windows() && !name.ends_with(".exe") {
                         format!("{name}.exe")
+                    } else if cli.target.is_wasm() && !name.ends_with(".wasm") {
+                        format!("{name}.wasm")
                     } else {
                         name.clone()
                     };
@@ -703,6 +705,9 @@ fn compile_c3_sources_with_siblings(
             opts = opts.with_feature(name.clone());
         }
     }
+    if cli.freestanding && !opts.features.contains("LIBC") {
+        opts = opts.with_feature("NO_LIBC");
+    }
     for lu in &loaded {
         let base_dir = Path::new(&lu.path)
             .parent()
@@ -768,6 +773,7 @@ fn run_c3_in_process(
         ));
         std::process::exit(1);
     }
+    super::native_link::refuse_in_process_wasm_target(cli);
     let program = compile_c3_sources(cli, c3_sources, extra_search_dirs, stdin, false);
     let mut prog_args: Vec<String> = vec![c3_sources[0].clone()];
     if inputs.prog_args_start < cli.positional.len() {
@@ -992,6 +998,21 @@ fn link_c3_image(
     stdin: &StdinSource,
 ) {
     let program = compile_c3_sources(cli, c3_sources, extra_search_dirs, stdin, false);
+    if cli.target.is_wasm() {
+        let reloc_opts = c3_reloc_options(cli, false);
+        let (bytes, dump) = emit_c3_reloc_bytes(cli, program, reloc_opts);
+        eprint!("{dump}");
+        let first = &c3_sources[0];
+        super::native_link::link_wasm_bytes_with_prebuilt(
+            cli,
+            inputs,
+            stdin,
+            &bytes,
+            first,
+            Some(first),
+        );
+        return;
+    }
     let placed = cli.mode == Mode::NativeExecutable
         && cli.exec_form().placed()
         && cli.target.binary_format() == badc::BinaryFormat::Elf;

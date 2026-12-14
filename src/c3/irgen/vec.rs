@@ -7,7 +7,7 @@
 
 use alloc::vec::Vec;
 
-use crate::c5::ir::{BinOp, LoadKind, ValueId};
+use crate::c5::ir::{BinOp, ValueId};
 
 use super::stmt::FuncIrGen;
 use super::store_kind_for;
@@ -433,7 +433,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             return;
         }
         let base_ptr = if is_slice {
-            self.b.load(saddr, LoadKind::I64)
+            self.b.load(saddr, self.m.ptr_load_kind())
         } else {
             saddr
         };

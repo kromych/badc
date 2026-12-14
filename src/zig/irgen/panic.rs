@@ -66,9 +66,10 @@ impl ModuleIrGen<'_> {
                 for (v, name) in names {
                     entries[(v - lo) as usize] = [name.as_bytes(), &[0]].concat();
                 }
+                let psz = self.ptr_size();
                 let relocs: Vec<HirReloc> = (entries.into_iter().enumerate())
                     .map(|(i, bytes)| HirReloc::Bytes {
-                        offset: i * 8,
+                        offset: i * psz,
                         bytes,
                         align: 1,
                         addend: 0,
@@ -76,7 +77,7 @@ impl ModuleIrGen<'_> {
                     })
                     .collect();
                 Some((
-                    self.alloc_const_blob(&alloc::vec![0; n * 8], 8, &relocs),
+                    self.alloc_const_blob(&alloc::vec![0; n * psz], psz, &relocs),
                     lo,
                 ))
             }
@@ -95,27 +96,67 @@ impl ModuleIrGen<'_> {
         sym.class = Token::Fun as i64;
         sym.val = pc as i64;
         sym.defined_here = true;
+        sym.type_ = crate::c5::compiler::types::void_ty();
         sym.linkage = Linkage::Internal;
         sym.artificial = true;
         self.symbols.push(sym);
 
+        if matches!(
+            self.target,
+            crate::Target::Wasm32 | crate::Target::Wasm64
+        ) {
+            let mut b = SsaBuilder::new(pc, PANIC_ARGS, false);
+            b.set_name(name);
+            let mut widths = ArgWidths::default();
+            for i in 0..PANIC_ARGS {
+                widths.set(i, 8);
+            }
+            b.set_param_widths(widths);
+            b.set_ret_type_tag(crate::c5::compiler::types::void_ty(), self.target);
+            let _ = b.intrinsic(crate::c5::op::Intrinsic::Trap as i64, Vec::new());
+            b.unreachable();
+            b.place_region_members();
+            b.set_end_pc(pc + 1);
+            self.ssa_funcs.push(b.finish());
+            return;
+        }
+
         // Windows takes the bytes through kernel32's `WriteFile`, as Zig's
         // handler does: the C runtime's `_write` turns a newline into CR LF.
+        let is_wasm = self.target.is_wasm();
+        let ptr_w = self.ptr_size() as u32;
         let (usize, u32) = (TypeId::USIZE, TypeId::U32);
-        let (write, std_handle) = match self.target.is_windows() {
-            true => {
-                let get = self.ensure_kernel32_binding("GetStdHandle", &[u32], usize);
-                let params = [usize, usize, u32, usize, usize];
-                let write = self.ensure_kernel32_binding("WriteFile", &params, TypeId::I32);
-                (write, Some(get))
-            }
-            false => {
-                let params = [TypeId::I32, usize, usize];
-                let write = self.ensure_c_binding_typed("write", &params, TypeId::I64, false);
-                (write, None)
-            }
+        let (write, std_handle, wasm_write_pc, wasm_abort_pc) = if is_wasm {
+            let w_pc = self.extern_import_pc_typed(
+                "write",
+                &[TypeId::I32, usize, usize],
+                TypeId::ISIZE,
+                false,
+                None,
+            );
+            let a_pc = self.extern_import_pc_typed("abort", &[], TypeId::VOID, false, None);
+            (0, None, Some(w_pc), Some(a_pc))
+        } else {
+            let (w, h) = match self.target.is_windows() {
+                true => {
+                    let get = self.ensure_kernel32_binding("GetStdHandle", &[u32], usize);
+                    let params = [usize, usize, u32, usize, usize];
+                    let write = self.ensure_kernel32_binding("WriteFile", &params, TypeId::I32);
+                    (write, Some(get))
+                }
+                false => {
+                    let params = [TypeId::I32, usize, usize];
+                    let write = self.ensure_c_binding_typed("write", &params, TypeId::I64, false);
+                    (write, None)
+                }
+            };
+            (w, h, None, None)
         };
-        let abort = self.ensure_c_binding("abort");
+        let abort = if is_wasm {
+            0
+        } else {
+            self.ensure_c_binding("abort")
+        };
         let prefix = self.intern_bytes(b"panic: ", false);
         let newline = self.intern_bytes(b"\n", false);
         let dash = self.intern_bytes(b"-", false);
@@ -127,13 +168,20 @@ impl ModuleIrGen<'_> {
             widths.set(i, 8);
         }
         b.set_param_widths(widths);
+        b.set_ret_type_tag(crate::c5::compiler::types::void_ty(), self.target);
         let aggs = [const { None }; PANIC_ARGS];
         let plan =
             plan_param_regs_aggs(PANIC_ARGS, &FpMask::EMPTY, self.target.abi(), &aggs, widths);
         let p: Vec<ValueId> = (0..PANIC_ARGS)
-            .map(|i| match plan.placements.get(i) {
-                Some(ArgPlacement::IntReg(_)) => b.param_ref(i as u32, LoadKind::I64),
-                _ => b.load_local(2 + i as i64, LoadKind::I64),
+            .map(|i| {
+                if is_wasm {
+                    b.param_ref(i as u32, LoadKind::I64)
+                } else {
+                    match plan.placements.get(i) {
+                        Some(ArgPlacement::IntReg(_)) => b.param_ref(i as u32, LoadKind::I64),
+                        _ => b.load_local(2 + i as i64, LoadKind::I64),
+                    }
+                }
             })
             .collect();
         let buf = b.alloc_synthetic_struct(DIGITS, 8);
@@ -148,6 +196,28 @@ impl ModuleIrGen<'_> {
             None => b.imm(2),
         };
         let write_bytes = |b: &mut SsaBuilder, ptr: ValueId, len: ValueId| {
+            if let Some(w_pc) = wasm_write_pc {
+                let c = b.call(
+                    w_pc,
+                    Vec::from([out, ptr, len]),
+                    3,
+                    false,
+                    FpMask::EMPTY,
+                    crate::c5::codegen::CallConv::Target,
+                );
+                let mut ww = ArgWidths::default();
+                ww.set(0, 4);
+                ww.set(1, ptr_w);
+                ww.set(2, ptr_w);
+                b.set_call_arg_widths(c, ww);
+                let rtag = if ptr_w == 4 {
+                    crate::c5::token::Ty::Int as i64
+                } else {
+                    crate::c5::token::Ty::LongLong as i64
+                };
+                b.set_call_ret_type_tag(c, Some(rtag));
+                return;
+            }
             let args = match std_handle {
                 Some(_) => {
                     let (count, none) = (b.local_addr(written), b.imm(0));
@@ -241,7 +311,19 @@ impl ModuleIrGen<'_> {
         b.switch_to(tail);
         let (ptr, len) = (b.imm_data(newline), b.imm(1));
         write_bytes(&mut b, ptr, len);
-        let _ = b.call_ext(abort, Vec::new(), FpMask::EMPTY, false);
+        if let Some(a_pc) = wasm_abort_pc {
+            let c = b.call(
+                a_pc,
+                Vec::new(),
+                0,
+                false,
+                FpMask::EMPTY,
+                crate::c5::codegen::CallConv::Target,
+            );
+            b.set_call_ret_type_tag(c, Some(crate::c5::compiler::types::void_ty()));
+        } else {
+            let _ = b.call_ext(abort, Vec::new(), FpMask::EMPTY, false);
+        }
         b.unreachable();
         b.place_region_members();
         b.set_end_pc(pc + 1);

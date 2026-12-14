@@ -6,8 +6,7 @@ use alloc::vec::Vec;
 
 use crate::c5::codegen::ssa::build::SsaBuilder;
 use crate::c5::ir::{
-    AsmBlock, AsmConstraint, AsmOperand, AsmSeg, BinOp, BlockId, FpMask, InstSrc, LoadKind,
-    StoreKind, ValueId,
+    AsmBlock, AsmConstraint, AsmOperand, AsmSeg, BinOp, BlockId, FpMask, InstSrc, ValueId,
 };
 use crate::c5::op::Intrinsic;
 
@@ -264,16 +263,23 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     let fail_bb = self.b.new_block();
                     self.b.branch_nonzero(c, ok_bb, fail_bb);
                     self.b.switch_to(fail_bb);
-                    let msg_off = self.m.intern_bytes(msg.as_bytes(), true);
-                    let puts_bind = self.m.ensure_named_libc_binding(
-                        "puts",
-                        &[TypeId::CHAR_PTR],
-                        TypeId::INT,
-                        false,
-                    );
-                    let ptr = self.b.imm_data(msg_off);
-                    self.b
-                        .call_ext(puts_bind, alloc::vec![ptr], FpMask::EMPTY, false);
+                    if !matches!(
+                        self.m.target,
+                        crate::Target::Wasm32 | crate::Target::Wasm64
+                    ) {
+                        let msg_off = self.m.intern_bytes(msg.as_bytes(), true);
+                        let ptr = self.b.imm_data(msg_off);
+                        let _ = self.m.emit_named_c_call(
+                            &mut self.b,
+                            "puts",
+                            &[TypeId::CHAR_PTR],
+                            TypeId::INT,
+                            false,
+                            alloc::vec![ptr],
+                            FpMask::EMPTY,
+                            None,
+                        );
+                    }
                     self.b.intrinsic(Intrinsic::Trap as i64, Vec::new());
                     self.b.unreachable();
                     self.b.switch_to(ok_bb);
@@ -404,7 +410,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 if self.m.typed.types.is_optional(self.ret_ty) {
                     let foff = self.m.typed.types.optional_fault_offset(self.ret_ty) as i64;
                     let faddr = self.b.binop_imm(BinOp::Add, tmp_addr, foff);
-                    let fault = self.b.load(faddr, LoadKind::I64);
+                    let fault = self.b.load(faddr, self.m.ptr_load_kind());
                     self.run_defers_for_fault_val(fault);
                 } else {
                     self.run_defers_down_to(0, DeferMode::ReturnOk);
@@ -419,7 +425,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 return;
             }
             if let Some(ro_slot) = self.ret_out_slot {
-                let out_ptr = self.b.load_local(ro_slot, LoadKind::I64);
+                let out_ptr = self.b.load_local(ro_slot, self.m.ptr_load_kind());
                 if sz > 0 {
                     self.b.mcpy(out_ptr, tmp_addr, sz, al as u32);
                 }
@@ -462,21 +468,23 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
     }
 
     pub(crate) fn emit_fault_return(&mut self, fault_val: ValueId) {
+        let ptr_lk = self.m.ptr_load_kind();
+        let ptr_sk = self.m.ptr_store_kind();
         let fslot = self.b.alloc_synthetic_local();
-        self.b.store_local(fslot, fault_val, StoreKind::I64);
+        self.b.store_local(fslot, fault_val, ptr_sk);
         self.run_defers_down_to(0, DeferMode::ReturnErr(Some(fault_val)));
         if self.terminated {
             return;
         }
-        let fv = self.b.load_local(fslot, LoadKind::I64);
+        let fv = self.b.load_local(fslot, ptr_lk);
         if !matches!(self.ret_abi, C3ReturnAbi::Scalar) {
             let sz = self.m.typed.types.size_of(self.ret_ty) as i64;
             let al = self.m.typed.types.align_of(self.ret_ty).max(1) as i64;
             let foff = self.m.typed.types.optional_fault_offset(self.ret_ty) as i64;
             if let Some(ro_slot) = self.ret_out_slot {
-                let out_ptr = self.b.load_local(ro_slot, LoadKind::I64);
+                let out_ptr = self.b.load_local(ro_slot, ptr_lk);
                 let faddr = self.b.binop_imm(BinOp::Add, out_ptr, foff);
-                self.b.store(faddr, fv, StoreKind::I64);
+                self.b.store(faddr, fv, ptr_sk);
                 self.b.return_(out_ptr);
             } else {
                 let tmp_slot = self.b.alloc_synthetic_struct(sz.max(1), al);
@@ -485,7 +493,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     self.b.mzero(tmp_addr, sz, al as u32);
                 }
                 let faddr = self.b.binop_imm(BinOp::Add, tmp_addr, foff);
-                self.b.store(faddr, fv, StoreKind::I64);
+                self.b.store(faddr, fv, ptr_sk);
                 self.b.return_(tmp_addr);
             }
         } else {
@@ -505,7 +513,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             let sz = self.m.typed.types.size_of(self.ret_ty) as i64;
             let al = self.m.typed.types.align_of(self.ret_ty).max(1) as i64;
             if let Some(ro_slot) = self.ret_out_slot {
-                let out_ptr = self.b.load_local(ro_slot, LoadKind::I64);
+                let out_ptr = self.b.load_local(ro_slot, self.m.ptr_load_kind());
                 if sz > 0 {
                     self.b.mzero(out_ptr, sz, al as u32);
                 }
@@ -801,15 +809,16 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                             let pa = self.b.local_addr(pslot);
                             self.emit_eq_overload_call(fid, sa, pa, sty)
                         } else if self.m.typed.types.type_name(sty) == "ZString" {
-                            let bidx = self.m.ensure_named_libc_binding(
+                            let cmp = self.m.emit_named_c_call(
+                                &mut self.b,
                                 "strcmp",
                                 &[TypeId::CHAR_PTR, TypeId::CHAR_PTR],
                                 TypeId::INT,
                                 false,
+                                alloc::vec![sv, pv],
+                                FpMask::EMPTY,
+                                None,
                             );
-                            let cmp =
-                                self.b
-                                    .call_ext(bidx, alloc::vec![sv, pv], FpMask::EMPTY, false);
                             self.b.binop_imm(BinOp::Eq, cmp, 0)
                         } else if self.m.typed.types.unwrap_distinct(sty) == TypeId::TYPEID {
                             self.emit_typeid_is_subtype_of(sv, pv)
@@ -929,7 +938,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             if run && !self.terminated {
                 if let (Some(clid), DeferMode::ReturnErr(Some(fv))) = (item.catch_local, mode) {
                     let slot = self.local_slots[clid.0 as usize];
-                    self.b.store_local(slot, fv, StoreKind::I64);
+                    self.b.store_local(slot, fv, self.m.ptr_store_kind());
                 }
                 self.emit_stmt(&item.body);
             }
@@ -950,7 +959,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 if run && !self.terminated {
                     if let (Some(clid), DeferMode::ReturnErr(Some(fv))) = (item.catch_local, mode) {
                         let slot = self.local_slots[clid.0 as usize];
-                        self.b.store_local(slot, fv, StoreKind::I64);
+                        self.b.store_local(slot, fv, self.m.ptr_store_kind());
                     }
                     let snap = self.defer_scopes.len();
                     self.defer_scopes.extend(remaining.iter().cloned());

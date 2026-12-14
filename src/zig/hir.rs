@@ -725,4 +725,6 @@ pub enum HirExprKind {
         volatile: bool,
     },
     Unreachable,
+    /// The end of a naked function's body, as Zig's `zirRetImplicit`.
+    NakedEnd,
 }

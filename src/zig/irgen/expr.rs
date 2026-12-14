@@ -60,10 +60,14 @@ struct FnIrGen<'a, 'b> {
     terminated: bool,
     /// Whether run-time safety checks are emitted here.
     safety: bool,
-    /// `callconv(.naked)`: no frame, so a failed check traps.
+    /// `callconv(.naked)`: no frame to call the panic handler from.
     naked: bool,
     /// The file the statements being lowered are from.
     file: u32,
+    /// The expression being lowered, where a refused check is reported.
+    at: crate::zig::span::Span,
+    /// An operation's own check is being emitted.
+    in_op_check: bool,
 }
 
 pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
@@ -236,6 +240,8 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
         safety,
         naked,
         file: f.file.0,
+        at: f.span,
+        in_op_check: false,
     };
 
     ir.set_src_from_span(f.span);
@@ -892,6 +898,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     }
 
     fn lower_lvalue(&mut self, expr: &HirExpr) -> ValueId {
+        let outer = core::mem::replace(&mut self.at, expr.span);
+        let v = self.lower_place(expr);
+        self.at = outer;
+        v
+    }
+
+    fn lower_place(&mut self, expr: &HirExpr) -> ValueId {
         match &expr.kind {
             HirExprKind::Local(lid) => {
                 let mut slot = self.local_slots[lid.0 as usize];
@@ -1069,6 +1082,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     }
 
     fn lower_expr_value(&mut self, expr: &HirExpr) -> IrVal {
+        let outer = core::mem::replace(&mut self.at, expr.span);
+        let v = self.lower_expr_kind(expr);
+        self.at = outer;
+        v
+    }
+
+    fn lower_expr_kind(&mut self, expr: &HirExpr) -> IrVal {
         self.set_src_from_span(expr.span);
         let ty = expr.ty;
         if let Some((host, bit)) = self.packed_bits(expr)
@@ -1539,6 +1559,14 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirExprKind::Unreachable => {
                 match self.safety {
                     true => self.raise(PanicFn::ReachedUnreachable),
+                    false => self.b.unreachable(),
+                }
+                self.terminated = true;
+                IrVal::Void
+            }
+            HirExprKind::NakedEnd => {
+                match self.safety {
+                    true => self.trap(),
                     false => self.b.unreachable(),
                 }
                 self.terminated = true;
@@ -2023,7 +2051,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         let ov_op = HirOverflowOp::Sub;
                         let (res, ov) =
                             self.lower_int_overflow_scalar(ov_op, zero, sv, signed, bits);
-                        self.check_or_panic(ov, PanicFn::IntegerOverflow);
+                        self.op_check(|this| this.check_or_panic(ov, PanicFn::IntegerOverflow));
                         return res;
                     }
                     let r = self.b.neg(sv);
@@ -2426,7 +2454,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 checked.filter(|_| self.safety && self.types().int_info(op_ty).is_some())
             {
                 let (res, ov) = self.lower_int_overflow_scalar(ov_op, sa, sb, signed, bits);
-                self.check_or_panic(ov, PanicFn::IntegerOverflow);
+                self.op_check(|this| this.check_or_panic(ov, PanicFn::IntegerOverflow));
                 return res;
             }
             let sb = match op {
@@ -2600,10 +2628,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             | HirCastKind::EnumFromInt => {
                 match kind {
                     _ if !self.safety || constant.is_some() => {}
-                    HirCastKind::IntCast => {
+                    // Sema checks a cast to a zero-bit type, AIR's `int_cast_safe` the rest.
+                    HirCastKind::IntCast if self.types().size_of(dst_ty) == 0 => {
                         let msg = PanicFn::IntegerOutOfBounds;
                         self.check_int_fits(ov, src_ty, dst_ty, msg);
                     }
+                    HirCastKind::IntCast => self.op_check(|this| {
+                        let msg = PanicFn::IntegerOutOfBounds;
+                        this.check_int_fits(ov, src_ty, dst_ty, msg);
+                    }),
                     HirCastKind::EnumFromInt => self.check_enum_value(ov, src_ty, dst_ty),
                     _ => {}
                 }
@@ -2718,7 +2751,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 }
                 let (signed, bits) = self.int_bits(dst_ty).unwrap_or((true, 64));
                 if self.safety {
-                    self.check_int_part(fv, signed, bits);
+                    self.op_check(|this| this.check_int_part(fv, signed, bits));
                 }
                 if self.types().wide_int_signed(dst_ty).is_some() {
                     let n = self.limb_count(dst_ty);
@@ -3050,7 +3083,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     /// Panics as the check `kind` does without operands.
     fn raise(&mut self, kind: PanicFn) {
         if self.naked {
-            return self.trap();
+            return self.naked_check(Some(kind));
         }
         if !self.call_panic_handler(kind, &[], None) {
             self.panic_with(kind.message());
@@ -3393,21 +3426,42 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         self.check_or_panic_with(fail, |this| this.raise(kind));
     }
 
-    /// Runs `panic`, which panics, when `fail` is nonzero.
+    /// Runs `panic`, which panics, when `fail` is nonzero; nothing when it
+    /// is the constant 0, as Sema decides a comptime-known check.
     fn check_or_panic_with(&mut self, fail: ValueId, panic: impl FnOnce(&mut Self)) {
+        if self.b.peek_const(fail, 4) == Some(0) {
+            return;
+        }
         let (bb_fail, bb_ok) = (self.b.new_block(), self.b.new_block());
         self.b.branch_nonzero(fail, bb_fail, bb_ok);
         self.b.switch_to(bb_fail);
         match self.naked {
-            true => self.trap(),
+            true => self.naked_check(None),
             false => panic(self),
         }
         self.b.switch_to(bb_ok);
     }
 
+    /// Runs `check`, an operation's own check: AIR's `add_safe`,
+    /// `int_cast_safe` or `int_from_float_safe`.
+    fn op_check(&mut self, check: impl FnOnce(&mut Self)) {
+        let outer = core::mem::replace(&mut self.in_op_check, true);
+        check(self);
+        self.in_op_check = outer;
+    }
+
     /// A failed check in a naked function, which has no frame to call the
-    /// panic handler from, traps, as the end of its body does.
-    /// TODO(#2769): Zig rejects a safety check in a naked function.
+    /// panic handler from: an operation's own check traps, another is an
+    /// error, as Zig's `analyzeCall` reports it.
+    fn naked_check(&mut self, kind: Option<PanicFn>) {
+        if !self.in_op_check {
+            let unreachable = kind == Some(PanicFn::ReachedUnreachable);
+            self.m
+                .refuse_naked_check(self.f.id, self.file, self.at, unreachable);
+        }
+        self.trap();
+    }
+
     fn trap(&mut self) {
         let _ = self.b.intrinsic(Intrinsic::Trap as i64, Vec::new());
         self.b.unreachable();
@@ -3593,7 +3647,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let (signed, bits) = self.int_bits(ty).unwrap_or((false, 128));
         let (res, ov) = overflow_limbs(&mut self.b, op, a, c, (signed, bits));
         if !sat {
-            self.check_or_panic(ov, PanicFn::IntegerOverflow);
+            self.op_check(|this| this.check_or_panic(ov, PanicFn::IntegerOverflow));
             return res;
         }
         let n = a.len();

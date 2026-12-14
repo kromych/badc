@@ -4262,7 +4262,7 @@ fn a_naked_function_s_statements_are_emitted_or_refused() {
         for (body, why) in [
             ("h(); asm(\"ret\");", "no frame to make a call from"),
             (
-                "int x = g; asm(\"\" :: \"r\"(x));",
+                "int x = g; asm(\"\" :: \"r\"(&x));",
                 "no frame for an automatic object",
             ),
             (
@@ -4280,6 +4280,12 @@ fn a_naked_function_s_statements_are_emitted_or_refused() {
                     .unwrap_or_default();
                 assert!(err.contains(why), "{target:?}: {body}: {err}");
             }
+        }
+        // An object whose address is not taken lives in a register.
+        for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+            let body = "int x = g ? g : 1; asm(\"\" :: \"r\"(x)); asm(\"ret\");";
+            let res = asm_emit(&naked(body), target, false);
+            assert!(res.is_ok(), "{target:?}: {body}: {res:?}");
         }
         for (body, want) in [
             ("(void) a; ; asm(\"ret\");", &[0xc3u8][..]),

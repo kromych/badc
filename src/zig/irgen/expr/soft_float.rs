@@ -182,7 +182,7 @@ impl FnIrGen<'_, '_> {
     pub(super) fn soft_to_int(&mut self, v: IrVal, ty: TypeId, dst: TypeId) -> IrVal {
         let (signed, bits) = self.soft_int(dst).unwrap_or((true, 64));
         if self.safety {
-            self.soft_check_int_part(v, ty, signed, bits);
+            self.op_check(|this| this.soft_check_int_part(v, ty, signed, bits));
         }
         if bits <= 64 {
             let name = if signed { "__fixtfdi" } else { "__fixunstfdi" };

@@ -327,6 +327,17 @@ pub(crate) static O0: &[Pass] = &[
             );
         },
     },
+    // A naked function has no frame: its address-free objects are values.
+    Pass {
+        name: "ssa::mem2reg::run naked",
+        when: |cx, funcs| cx.walked && funcs.iter().any(|f| f.is_naked),
+        run: |cx, funcs| {
+            for f in funcs.iter_mut().filter(|f| f.is_naked && !f.has_seh()) {
+                let promoted = super::mem2reg::run(f);
+                cx.free_slots(f.ent_pc, promoted);
+            }
+        },
+    },
     // Reuse non-overlapping synthetic stack slots. At -O, mem2reg promotes
     // these address-free slots to SSA values; this is the default-level
     // analog, shrinking frames built from many control-flow merges whose

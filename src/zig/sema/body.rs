@@ -231,9 +231,8 @@ pub fn analyze_body_expr(
     };
     // Ensure void or error-union-of-void functions end cleanly with an implicit return.
     if analyzer.in_naked_fn() {
-        // The end of a naked function is unreachable (Zig's `zirRetImplicit`).
         body_block.stmts.push(HirStmt::Expr(HirExpr {
-            kind: HirExprKind::Unreachable,
+            kind: HirExprKind::NakedEnd,
             ty: TypeId::NORETURN,
             span: fn_span,
         }));
@@ -1890,7 +1889,7 @@ impl<'a> FnAnalyzer<'a> {
                     return;
                 }
                 if self.in_naked_fn()
-                    && (!vd.is_const || ct_val.is_none())
+                    && !vd.is_const
                     && self.sema.size_of(ty) != 0
                     && !self.sema.comptime_only(ty)
                 {

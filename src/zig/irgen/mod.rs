@@ -25,6 +25,7 @@ use crate::c5::program::{
 use crate::c5::symbol::{Linkage, Symbol};
 use crate::c5::token::{Token, Ty};
 
+use crate::zig::diag::ZigError;
 use crate::zig::hir::*;
 use crate::zig::span::LineMap;
 use crate::zig::types::*;
@@ -37,15 +38,23 @@ pub struct LowerOptions {
     pub test_mode: bool,
 }
 
-pub fn lower_to_program(hir: &HirProgram, target: Target, opts: LowerOptions) -> Program {
+/// The program, or the errors lowering found.
+pub fn lower_to_program(
+    hir: &HirProgram,
+    target: Target,
+    opts: LowerOptions,
+) -> Result<Program, Vec<ZigError>> {
     let mut ctx = ModuleIrGen::new(hir, target, opts);
     ctx.register_typedefs();
     ctx.predeclare_fns();
     ctx.layout_globals();
     ctx.lower_all_fns();
+    if !ctx.errors.is_empty() {
+        return Err(ctx.errors);
+    }
     ctx.emit_entry_wrapper();
     ctx.emit_panic_fn();
-    ctx.finish()
+    Ok(ctx.finish())
 }
 
 #[derive(Debug, Clone)]
@@ -138,6 +147,9 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) tag_name_tables: BTreeMap<TypeId, Option<(i64, i128)>>,
     pub(crate) error_name_table: Option<(i64, usize)>,
     pub(crate) variables: Vec<VariableInfo>,
+    pub(crate) errors: Vec<ZigError>,
+    /// The naked functions a refused check was reported in.
+    pub(crate) refused_fns: alloc::collections::BTreeSet<FnId>,
 }
 
 impl<'a> ModuleIrGen<'a> {
@@ -188,6 +200,8 @@ impl<'a> ModuleIrGen<'a> {
             tag_name_tables: BTreeMap::new(),
             error_name_table: None,
             variables: Vec::new(),
+            errors: Vec::new(),
+            refused_fns: alloc::collections::BTreeSet::new(),
         }
     }
 

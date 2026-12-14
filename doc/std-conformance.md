@@ -717,7 +717,7 @@ attributes are parsed. These take effect:
 | `weak_import` | Mach-O only: as `weak`. |
 | `selectany` | The link keeps one unit's definition. |
 | `used` | Keeps a definition nothing references. |
-| `naked` | The function has no prologue or epilogue. |
+| `naked` | The function has no prologue or epilogue. Its statements besides `asm` are those that need no frame: an object whose address is not taken lives in a register at every optimization level; a call, an object in memory, or a read of a parameter is refused. |
 | `always_inline`, `noinline`, `gnu_inline` | Inlining control. `always_inline` applies without `-O` too. |
 | `ms_abi`, `sysv_abi` | The x86-64 calling convention of a function or of a function pointer's pointee. Ignored on AArch64. |
 | `cleanup(fn)` | Calls `fn` on every exit from the scope, `goto` and `asm goto` included. A jump into the scope past the declaration is rejected. |

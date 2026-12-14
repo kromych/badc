@@ -310,7 +310,7 @@ pub fn compile_graph(graph: ModuleGraph, opts: &CompileOptions) -> Result<Progra
     let test_mode = opts.test_mode && graph.main_module.is_none();
     let hir = analyze_graph(graph, opts)?;
     let lower = LowerOptions { test_mode };
-    let mut program = lower_to_program(&hir, opts.target, lower);
+    let mut program = lower_to_program(&hir, opts.target, lower)?;
     program.x86_features = opts.x86_features;
     Ok(program)
 }

@@ -11,7 +11,9 @@ use crate::c5::codegen::{ArgPlacement, plan_param_regs_aggs};
 use crate::c5::ir::{ArgWidths, BinOp, FpMask, LoadKind, StoreKind, ValueId};
 use crate::c5::symbol::Linkage;
 use crate::c5::token::Token;
-use crate::zig::hir::HirReloc;
+use crate::zig::diag::{Phase, ZigError, ZigNote};
+use crate::zig::hir::{FnId, HirReloc};
+use crate::zig::span::Span;
 use crate::zig::types::{TypeId, TypeKind};
 
 /// The panic function's arguments: the first text's address and length,
@@ -84,6 +86,36 @@ impl ModuleIrGen<'_> {
         };
         self.tag_name_tables.insert(ty, table);
         table
+    }
+
+    /// Reports a check in the naked function `f` that would call the panic
+    /// handler, once per function.
+    pub(crate) fn refuse_naked_check(&mut self, f: FnId, file: u32, at: Span, unreachable: bool) {
+        if !self.refused_fns.insert(f) {
+            return;
+        }
+        let path = self
+            .hir
+            .debug_sources
+            .get(file as usize)
+            .map(|(p, _)| p.clone());
+        let note = |message: &str| ZigNote {
+            span: at,
+            file: path.clone(),
+            message: String::from(message),
+        };
+        let mut notes = alloc::vec![note("use @setRuntimeSafety to disable runtime safety")];
+        if unreachable {
+            notes.push(note(
+                "the end of a naked function is implicitly unreachable",
+            ));
+        }
+        let message = "runtime safety check not allowed in naked function";
+        self.errors.push(ZigError {
+            file: path.clone(),
+            notes,
+            ..ZigError::new(Phase::Lower, at, message)
+        });
     }
 
     pub(crate) fn emit_panic_fn(&mut self) {

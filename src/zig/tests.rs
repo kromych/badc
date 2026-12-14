@@ -15094,6 +15094,74 @@ fn a_layout_loop_through_other_containers_names_each_step() {
     );
 }
 
+/// A check Sema would emit as a call of the panic handler is rejected in a
+/// naked function, as Zig's `analyzeCall` rejects it; an operation's own
+/// check (`add_safe`) traps, and `@setRuntimeSafety(false)` drops the check.
+#[test]
+fn a_safety_check_in_a_naked_function_is_rejected() {
+    let msg = "runtime safety check not allowed in naked function";
+    let hint = "use @setRuntimeSafety to disable runtime safety";
+    let end = "the end of a naked function is implicitly unreachable";
+    for (body, notes) in [
+        ("g[i] = 0;", &[hint][..]),
+        ("asm volatile (\"\");\n    unreachable;", &[hint, end][..]),
+    ] {
+        let src = format!(
+            "var g: [4]u32 = .{{ 1, 2, 3, 4 }};\nvar i: usize = 2;\nexport fn f() callconv(.naked) void {{\n    {body}\n}}\n"
+        );
+        let errs = compile_errors(&src);
+        let e = errs.iter().find(|e| e.message == msg);
+        let got: Vec<&str> = e
+            .map(|e| e.notes.iter().map(|n| n.message.as_str()).collect())
+            .unwrap_or_default();
+        assert_eq!(got, notes, "{}", format_errors(&src, &errs));
+    }
+    for body in [
+        "@setRuntimeSafety(false);\n    g[i] = 0;",
+        "g[0] = g[1] + 1;",
+    ] {
+        let src = format!(
+            "var g: [4]u32 = .{{ 1, 2, 3, 4 }};\nvar i: usize = 2;\nexport fn f() callconv(.naked) void {{\n    {body}\n    asm volatile (\"ret\");\n}}\n"
+        );
+        if let Err(errs) = compile_source(&src) {
+            panic!("{}", format_errors(&src, &errs));
+        }
+    }
+}
+
+/// A runtime constant and an inline call's parameters in a naked function
+/// are values, which need no frame.
+#[test]
+fn a_naked_function_holds_runtime_constants_in_registers() {
+    let src = r#"
+const builtin = @import("builtin");
+var g: u64 = 40;
+fn bump(a: u64) callconv(.@"inline") u64 {
+    return a + 1;
+}
+fn get() callconv(.naked) u64 {
+    const x = bump(g);
+    const y: u64 = if (x > 40) x + 1 else 0;
+    switch (builtin.cpu.arch) {
+        .x86_64 => asm volatile ("movq %[y], %%rax\n\tretq"
+            :
+            : [y] "r" (y),
+        ),
+        else => asm volatile ("mov x0, %[y]\n\tret"
+            :
+            : [y] "r" (y),
+        ),
+    }
+}
+pub fn main() u8 {
+    const f: *const fn () callconv(.c) u64 = @ptrCast(&get);
+    return @intCast(f());
+}
+"#;
+    assert_eq!(run_zig_jit(src), 42);
+    assert_eq!(run_zig_opt(src), 42);
+}
+
 /// A calling convention's options are part of the function type, as Zig's
 /// `std.meta.eql` on two conventions compares them: they print, reflect
 /// and keep two types apart.

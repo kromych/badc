@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import fractions
+import math
 import os
 import pathlib
 import random
@@ -230,11 +231,53 @@ EXPECTED = {
     "m-zero": "gfortran prints blanks for Zw.0 and Ow.0 of every real(8) value",
     # The IR carries a real(4) value as binary64; widening quiets a signaling NaN.
     "snan32": "badc quiets a real(4) signaling NaN",
+    # gfortran's EN takes the exponent e of the value printed to one digit and lowers
+    # it when that digit is 1 and 1 - |x * 10**-e| > 0 in the value's kind. Just below
+    # a power of ten the product rounds to 1: the digits are counted for e, then filled
+    # or cut. EN26.14 of 999.99993896484375 is 999.99993896484400E+00.
+    "en-exponent": "gfortran's EN keeps the exponent of a value just below a power of ten",
 }
 
 FORMAT_RE = re.compile(
     r"\((?P<modes>(?:[A-Z]+,)*)(?:(?P<k>-?\d)P,)?(?P<desc>[A-Z]+)(?P<w>\d+)(?:\.(?P<d>\d+))?(?:E\d+)?\)"
 )
+
+
+def significand(line: str) -> str | None:
+    """The digits of the significand of the E-form field `line` prints."""
+    m = re.search(r"\[\s*[-+]?([0-9.,]+)(?:[ED]|(?=[-+]))", line)
+    return re.sub("[.,]", "", m.group(1)) if m else None
+
+
+def gfortran_keeps_exponent(x: float, kind: str) -> bool:
+    """Whether gfortran's EN keeps the exponent of x printed to one digit: the test of
+    libgfortran's determine_en_precision, with 10**|e| formed by repeated products."""
+    def rnd(t: float) -> float:
+        try:
+            return struct.unpack("<f", struct.pack("<f", t))[0] if kind == "r4" else t
+        except OverflowError:
+            return math.copysign(math.inf, t)
+
+    probe = f"{x:.0e}"
+    e, p = int(probe.split("e")[1]), 1.0
+    for _ in range(abs(e)):
+        p = rnd(p * 10)
+    p = rnd(1 / p) if e > 0 else p
+    return probe.lstrip("-")[0] != "1" or not rnd(1 - abs(rnd(x * p))) > 0
+
+
+def en_digits(a: fractions.Fraction, d: int) -> tuple[str, str]:
+    """The significand digits of ENw.d of a > 0 rounded to nearest, and those gfortran
+    prints when it counts them for the exponent one above a's."""
+    q = a.numerator // a.denominator
+    k = len(str(q)) - 1 if q else -len(str(a.denominator // a.numerator))
+    k += (a >= fractions.Fraction(10) ** (k + 1)) - (a < fractions.Fraction(10) ** k)
+    nb, nb_up = k % 3 + 1, (k + 1) % 3 + 1
+    r = round(a / fractions.Fraction(10) ** (k + 1 - d - nb))
+    exact = ("1" + "0" * (d if nb == 3 else d + nb)) if r == 10 ** (d + nb) else str(r)
+    r = round(a / fractions.Fraction(10) ** (k + 1 - d - nb_up))
+    shifted = "1" + "0" * d if r == 10 ** (d + nb_up) else str(r).ljust(d + nb, "0")[: d + nb]
+    return exact, shifted
 
 
 def expected(case: tuple[str, int, str], want: str, have: str) -> str | None:
@@ -249,9 +292,16 @@ def expected(case: tuple[str, int, str], want: str, have: str) -> str | None:
     snan32 = (bits >> 23) & 0xFF == 0xFF and not bits >> 22 & 1 and bits & 0x3FFFFF
     if kind == "r4" and desc in ("B", "O", "Z") and snan32:
         return "snan32"
+    raw = struct.pack("<Q", bits) if kind == "r8" else struct.pack("<I", bits)
+    x = struct.unpack("<d" if kind == "r8" else "<f", raw)[0] if kind[0] == "r" else 0.0
+    if desc == "EN" and not re.search(r"\bR[UDZC],", m["modes"]) and x and math.isfinite(x):
+        a, e = abs(fractions.Fraction(x)), int(f"{x:.0e}".split("e")[1])
+        exact, shifted = en_digits(a, int(d or 0))
+        shown = significand(want) == shifted != exact == significand(have)
+        if a < fractions.Fraction(10) ** e and shown and gfortran_keeps_exponent(x, kind):
+            return "en-exponent"
     if desc == "F" and re.search(r"\bR[UD],", m["modes"]) and kind[0] == "r":
-        fmt64, raw = ("<d", struct.pack("<Q", bits)) if kind == "r8" else ("<f", struct.pack("<I", bits))
-        v = fractions.Fraction(struct.unpack(fmt64, raw)[0])
+        v = fractions.Fraction(x)
         scaled = abs(v) * fractions.Fraction(10) ** (int(d) + int(m["k"] or 0))
         zero = not re.search(r"[1-9]", want.split("[", 1)[-1])
         one_up = have[::-1].replace("1", "0", 1)[::-1] == want
@@ -378,6 +428,18 @@ def self_test() -> int:
     assert expected(("r4", f32_bits(-1e-13), "(RD,F5.1)"), "0 [ -0.0]", "0 [ -0.1]") is None
     assert expected(("r8", f64_bits(1.5), "(SP,Z8.0)"), "0 []", "0 [********]") == "m-zero"
     assert expected(("r4", 0xFF8E176F, "(Z9)"), "0 [ FF8E176F]", "0 [ FFCE176F]") == "snan32"
+    below = ("r4", f32_bits(999.99993896484375), "(EN26.14)")
+    assert expected(below, "0 [999.99993896484400E+00]", "0 [999.99993896484375E+00]") == "en-exponent"
+    assert expected(below, "0 [999.99993896484400E+00]", "0 [999.99993896484376E+00]") is None
+    lowered = ("r4", f32_bits(999.99957275390625), "(EN26.14)")
+    assert expected(lowered, "0 [999.99957275390600E+00]", "0 [999.99957275390625E+00]") is None
+    four = ("r4", f32_bits(999.99993896484375), "(EN16.4)")
+    assert expected(four, "0 [1.0000E+03]", "0 [999.9999E+00]") == "en-exponent"
+    cut = ("r4", f32_bits(1e11), "(EN19.7)")
+    assert expected(cut, "0 [99.9999979E+09]", "0 [99.9999980E+09]") == "en-exponent"
+    tiny = ("r8", 0x01A56E1FC2F8F358, "(EN34.25)")
+    tiny_gf, tiny_exact = "0 [999.9999999999998592781706700-303]", "0 [999.9999999999998592781706660-303]"
+    assert expected(tiny, tiny_gf, tiny_exact) == "en-exponent"
     print("fortran_format_diff self-test: ok")
     return 0
 

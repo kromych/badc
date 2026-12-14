@@ -641,7 +641,7 @@ fn wasm_ilp32_offsetof_object_size_and_wide_enum() {
 }
 
 #[test]
-fn wasm_jit_rejects_and_frontends_emit_wasm_objects() {
+fn wasm_jit_rejects_freestanding_and_wasi() {
     let prog = compile_wasm("int main(void) { return 0; }", Target::Wasm32, true);
     let err = crate::jit_run_with_options(&prog, &[], NativeOptions::default(), &mut |_| {})
         .expect_err("JIT must reject Target::Wasm32");
@@ -658,15 +658,23 @@ fn wasm_jit_rejects_and_frontends_emit_wasm_objects() {
         err_wasi.diagnostics().first().map(|d| d.code),
         Some(Code::UNSUPPORTED)
     );
+}
 
+#[cfg(any(
+    feature = "c3",
+    feature = "hare",
+    feature = "modula2",
+    feature = "zig",
+    feature = "fortran"
+))]
+#[test]
+fn frontends_compile_wasm_and_check_objects_when_linking() {
     let targets = [
         Target::Wasm32,
         Target::Wasm32Wasi,
         Target::Wasm64,
         Target::Wasm64Wasi,
     ];
-    let _ = targets;
-    #[allow(unused_variables)]
     let emit_obj = |prog: crate::Program, tgt: Target, label: &str| {
         #[cfg(all(feature = "linker", feature = "target-wasm"))]
         {
@@ -687,7 +695,6 @@ fn wasm_jit_rejects_and_frontends_emit_wasm_objects() {
             let _ = (prog, tgt, label);
         }
     };
-    let _ = &emit_obj;
 
     for tgt in targets {
         #[cfg(feature = "c3")]

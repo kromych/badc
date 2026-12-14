@@ -199,8 +199,6 @@ typedef long clock_t;
 #pragma binding(msvcrt::mktime,   "mktime")
 #pragma binding(msvcrt::localtime,"localtime")
 #pragma binding(msvcrt::gmtime,   "gmtime")
-#pragma binding(msvcrt::ctime,    "ctime")
-#pragma binding(msvcrt::asctime,  "asctime")
 #pragma binding(msvcrt::strftime, "strftime")
 #pragma binding(msvcrt::tzset,    "_tzset")
 // msvcrt.dll exports the tzset outputs as data on both x64 and
@@ -213,7 +211,9 @@ typedef long clock_t;
 // msvcrt has none of the POSIX clocks, nanosleep or gettimeofday, which
 // mingw-w64 declares here; libc/lib/time_ext.c defines them over
 // kernel32. The reentrant localtime_r / gmtime_r / ctime_r / asctime_r are
-// declared, as there, under `_POSIX_C_SOURCE` alone.
+// declared, as there, under `_POSIX_C_SOURCE` alone. msvcrt.dll's asctime
+// and ctime pad the day of the month with a zero; libc/lib/asctime.c and
+// libc/lib/ctime.c define them and their reentrant forms in C17's format.
 #include <corecrt.h>
 #include <__badc_wtime.h>
 // The bounds-checked forms <tchar.h>'s _s mappings reach, with mingw-w64's

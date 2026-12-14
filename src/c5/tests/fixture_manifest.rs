@@ -1375,6 +1375,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("stat_timespec.c", 0),
     row("malloc_size.c", 0),
     row("self_declared_inline_library_functions_link.c", 0),
+    row("asctime_and_ctime_follow_the_c17_format.c", 0),
     row("platform_extensions_reach_the_c_library.c", 0)
         .skip(WINDOWS, "the C library declares none of these"),
     row("windows_ftelli64_reports_the_stream_position.c", 0),

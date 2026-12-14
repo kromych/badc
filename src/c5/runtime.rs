@@ -163,4 +163,6 @@ pub(super) static EMBEDDED_LIBC: &[(&str, &str)] = &[
     ),
     ("strtoimax.c", include_str!("../../libc/lib/strtoimax.c")),
     ("wchar_defs.c", include_str!("../../libc/lib/wchar_defs.c")),
+    ("asctime.c", include_str!("../../libc/lib/asctime.c")),
+    ("ctime.c", include_str!("../../libc/lib/ctime.c")),
 ];

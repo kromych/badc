@@ -10,7 +10,6 @@
 
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
-#include <string.h>
 #include <sys/time.h>
 #include <time.h>
 #include <windows.h>
@@ -172,8 +171,8 @@ int gettimeofday(struct timeval *restrict tv, void *restrict tz) {
     return 0;
 }
 
-// msvcrt keeps localtime's, gmtime's, ctime's and asctime's results per
-// thread, so a copy taken at once is the caller's alone.
+// msvcrt keeps localtime's and gmtime's results per thread, so a copy
+// taken at once is the caller's alone.
 struct tm *localtime_r(const time_t *t, struct tm *result) {
     struct tm *p = localtime(t);
     if (!p) {
@@ -190,25 +189,6 @@ struct tm *gmtime_r(const time_t *t, struct tm *result) {
     }
     *result = *p;
     return result;
-}
-
-char *ctime_r(const time_t *t, char *buf) {
-    char *p = ctime(t);
-    if (!p) {
-        return NULL;
-    }
-    // ctime's text is the 26 bytes of "Www Mmm dd hh:mm:ss yyyy\n\0".
-    memcpy(buf, p, 26);
-    return buf;
-}
-
-char *asctime_r(const struct tm *restrict tm, char *restrict buf) {
-    char *p = asctime(tm);
-    if (!p) {
-        return NULL;
-    }
-    memcpy(buf, p, 26);
-    return buf;
 }
 
 

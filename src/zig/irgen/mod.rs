@@ -1144,6 +1144,7 @@ impl<'a> ModuleIrGen<'a> {
             structs: self.dwarf.structs,
             typedefs: self.dwarf.typedefs,
             prototypes: Vec::new(),
+            zig_translation: String::new(),
             enums: self.dwarf.enums,
             entry_name,
             entry_pragma: None,

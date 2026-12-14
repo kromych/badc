@@ -980,6 +980,7 @@ impl Compiler {
             self.symbols[id_idx].fn_ptr_indirection = typedef_fpi;
             self.symbols[id_idx].fn_ptr_ret_indirection = fn_ptr_ret_indirection;
         }
+        self.zig_note_typedef(id_idx);
         Ok(())
     }
 
@@ -1225,7 +1226,9 @@ impl Compiler {
             self.update_libc_binding(id_idx, &params, ty);
         }
 
-        if self.lex.tk == ';' || self.lex.tk == ',' {
+        let definition = self.lex.tk != ';' && self.lex.tk != ',';
+        self.zig_note_function(id_idx, &params.spelled, definition);
+        if !definition {
             return self.finish_function_prototype(id_idx).map(|()| false);
         }
         if was_sys {
@@ -2442,6 +2445,7 @@ impl Compiler {
         let extern_seen = extern_seen
             || self.pending.attrs.dllimport
                 && self.target.binary_format() == crate::c5::codegen::BinaryFormat::Pe;
+        self.zig_note_object(b.id_idx, !extern_seen || self.lex.tk == Token::Assign);
         let &DeclaratorBinding {
             id_idx,
             ty,

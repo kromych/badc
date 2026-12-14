@@ -634,6 +634,7 @@ fn synth_program(
         structs: Vec::new(),
         typedefs: Vec::new(),
         prototypes: Vec::new(),
+        zig_translation: String::new(),
         enums: Vec::new(),
         entry_name: Some(entry_name.to_string()),
         entry_pragma: None,

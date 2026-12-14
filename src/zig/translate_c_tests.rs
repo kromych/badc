@@ -1,0 +1,241 @@
+//! The Zig translation of C declarations and object-like macros, against
+//! the text `zig translate-c` 0.17.1 writes for the same source.
+
+use crate::{CompileOptions, Compiler, Target};
+
+fn translate(src: &str) -> String {
+    translate_for(Target::LinuxAarch64, src)
+}
+
+fn translate_for(target: Target, src: &str) -> String {
+    let opts = CompileOptions::default()
+        .with_no_entry_point(true)
+        .with_zig_translate(true)
+        .with_source_label("t.h");
+    let program = Compiler::with_options(src.to_string(), target, opts)
+        .compile()
+        .expect("compiles");
+    program.zig_translation
+}
+
+/// Assert that `out` holds each block of `want`, its lines adjacent.
+fn has(out: &str, want: &[&str]) {
+    for block in want {
+        assert!(out.contains(block), "missing:\n{block}\nin:\n{out}");
+    }
+}
+
+#[test]
+fn enumerators_take_int_unless_a_value_does_not_fit() {
+    let out = translate(
+        "enum neg { N1 = -1, N2 };\nenum big { B1 = 0x80000000, B2 };\n\
+         typedef enum { TA, TB } tenum;\n",
+    );
+    has(
+        &out,
+        &[
+            "pub const N1: c_int = -1;\npub const N2: c_int = 0;\npub const enum_neg = c_int;\n",
+            "pub const B1: c_uint = 2147483648;\npub const B2: c_uint = 2147483649;\n\
+             pub const enum_big = c_uint;\n",
+            "pub const TA: c_int = 0;\npub const TB: c_int = 1;\npub const tenum = c_uint;\n",
+            "pub const neg = enum_neg;\npub const big = enum_big;\n",
+        ],
+    );
+    assert!(out.starts_with(
+        "const __root = @This();\n\
+         pub const __builtin = @import(\"std\").zig.c_translation.builtins;\n\
+         pub const __helpers = @import(\"std\").zig.c_translation.helpers;\n"
+    ));
+}
+
+#[test]
+fn records_are_extern_with_zero_defaults() {
+    let out = translate(
+        "typedef struct { int x; } anon_s;\ntypedef struct named { int y; } named_t;\n\
+         struct outer { struct inner { int z; } in; int w; };\n\
+         struct anonm { int a; union { int u1; float u2; }; struct { char c1, c2; }; };\n\
+         union un { int i; double d; };\n",
+    );
+    has(
+        &out,
+        &[
+            "pub const anon_s = extern struct {\n    x: c_int = 0,\n};\n",
+            "pub const struct_named = extern struct {\n    y: c_int = 0,\n};\n\
+             pub const named_t = struct_named;\n",
+            "pub const struct_inner_1 = extern struct {\n    z: c_int = 0,\n};\n\
+             pub const struct_outer = extern struct {\n    \
+             in: struct_inner_1 = @import(\"std\").mem.zeroes(struct_inner_1),\n    \
+             w: c_int = 0,\n};\n",
+            "const union_unnamed_2 = extern union {\n    u1: c_int,\n    u2: f32,\n};\n\
+             const struct_unnamed_3 = extern struct {\n    c1: u8 = 0,\n    c2: u8 = 0,\n};\n\
+             pub const struct_anonm = extern struct {\n    a: c_int = 0,\n    \
+             unnamed_0: union_unnamed_2 = @import(\"std\").mem.zeroes(union_unnamed_2),\n    \
+             unnamed_1: struct_unnamed_3 = @import(\"std\").mem.zeroes(struct_unnamed_3),\n};\n",
+            "pub const union_un = extern union {\n    i: c_int,\n    d: f64,\n};\n",
+            "pub const named = struct_named;\npub const outer = struct_outer;\n\
+             pub const anonm = struct_anonm;\npub const un = union_un;\n",
+        ],
+    );
+    assert!(
+        !out.contains("pub const inner ="),
+        "a tag first named in a body is not aliased"
+    );
+}
+
+#[test]
+fn bit_fields_and_incomplete_records_are_opaque() {
+    let out = translate(
+        "struct bits { int a : 3; int b : 5; };\nstruct fwd;\nstruct fwd *get_fwd(void);\n\
+         typedef struct fwd fwd_t;\nvoid takes(fwd_t *p, int n);\n",
+    );
+    has(
+        &out,
+        &[
+            "// t.h:1:19: warning: struct demoted to opaque type - has bitfield\n\
+             pub const struct_bits = opaque {};\n",
+            "pub const struct_fwd = opaque {\n    pub const takes = __root.takes;\n};\n\
+             pub extern fn get_fwd() ?*struct_fwd;\npub const fwd_t = struct_fwd;\n\
+             pub extern fn takes(p: ?*fwd_t, n: c_int) void;\n",
+        ],
+    );
+}
+
+#[test]
+fn flexible_array_members_have_an_accessor() {
+    let out = translate("struct flex { int n; int data[]; };\n");
+    has(
+        &out,
+        &[
+            "pub const struct_flex = extern struct {\n    n: c_int = 0,\n    \
+           _data: [0]c_int = @import(\"std\").mem.zeroes([0]c_int),\n    \
+           pub fn data(_self: anytype) __helpers.FlexibleArrayType(@TypeOf(_self), \
+           @typeInfo(@TypeOf(_self.*._data)).array.child) {\n        \
+           return @ptrCast(@alignCast(&_self.*._data));\n    }\n};\n",
+        ],
+    );
+}
+
+#[test]
+fn pointers_arrays_and_function_types() {
+    let out = translate(
+        "union un { int i; };\n\
+         void takes(union un *u, const char *s, char *const *v, volatile int *vi);\n\
+         extern const int cval;\nextern int arr[4];\nextern int unk[];\nextern int mat[2][3];\n\
+         typedef int (*fp)(int x, int y);\ntypedef void fnt(int);\nfnt *getfn(void);\n\
+         int (*retfp(int a))(double);\n\
+         struct cb { void (*f)(void *); int (*g)(struct cb *self, long); fp h; };\n\
+         _Noreturn void die(int);\nvoid vfn();\nint restr(int *restrict p);\n",
+    );
+    has(
+        &out,
+        &[
+            "pub extern fn takes(u: [*c]union_un, s: [*c]const u8, v: [*c]const [*c]u8, \
+             vi: [*c]volatile c_int) void;\n",
+            "pub extern const cval: c_int;\npub extern var arr: [4]c_int;\n\
+             pub const unk: [*c]c_int = @extern([*c]c_int, .{\n    .name = \"unk\",\n});\n\
+             pub extern var mat: [2][3]c_int;\n",
+            "pub const fp = ?*const fn (x: c_int, y: c_int) callconv(.c) c_int;\n\
+             pub const fnt = fn (c_int) callconv(.c) void;\n\
+             pub extern fn getfn() ?*const fnt;\n\
+             pub extern fn retfp(a: c_int) ?*const fn (f64) callconv(.c) c_int;\n",
+            "pub const struct_cb = extern struct {\n    \
+             f: ?*const fn (?*anyopaque) callconv(.c) void = null,\n    \
+             g: ?*const fn (self: [*c]struct_cb, c_long) callconv(.c) c_int = null,\n    \
+             h: fp = null,\n};\n",
+            "pub extern fn die(c_int) noreturn;\npub extern fn vfn(...) void;\n\
+             pub extern fn restr(noalias p: [*c]c_int) c_int;\n",
+        ],
+    );
+}
+
+#[test]
+fn function_types_keep_their_parameters_names_and_typedefs() {
+    let out = translate_for(
+        Target::MacOSAarch64,
+        "typedef long long fpos_t;\n\
+         int funopen(int (*readfn)(void *, char *, int __n), \
+         fpos_t (*seekfn)(void *, fpos_t, int));\n\
+         typedef __builtin_va_list my_va;\nvoid takes_va(my_va ap);\n\
+         struct cbs { void (*on)(fpos_t at, int (*inner)(char c)); };\n",
+    );
+    has(
+        &out,
+        &["pub const fpos_t = c_longlong;\n\
+           pub extern fn funopen(readfn: ?*const fn (?*anyopaque, [*c]u8, __n: c_int) \
+           callconv(.c) c_int, seekfn: ?*const fn (?*anyopaque, fpos_t, c_int) callconv(.c) \
+           fpos_t) c_int;\npub const __builtin_va_list = [*c]u8;\n\
+           pub const my_va = __builtin_va_list;\npub extern fn takes_va(ap: my_va) void;\n\
+           pub const struct_cbs = extern struct {\n    \
+           on: ?*const fn (at: fpos_t, inner: ?*const fn (c: u8) callconv(.c) c_int) \
+           callconv(.c) void = null,\n};\n"],
+    );
+}
+
+#[test]
+fn names_zig_reserves_are_quoted() {
+    let out = translate(
+        "typedef unsigned int uint32_t;\ntypedef uint32_t u32;\n\
+         typedef unsigned long size_t;\nsize_t sz(size_t a);\nint type;\nvoid opaque(void);\n",
+    );
+    has(
+        &out,
+        &[
+            "pub const @\"u32\" = u32;\npub extern fn sz(a: usize) usize;\n\
+             pub export var @\"type\": c_int = 0;\npub extern fn @\"opaque\"() void;\n",
+        ],
+    );
+    assert!(
+        !out.contains("pub const uint32_t"),
+        "a fixed-width typedef is Zig's own type"
+    );
+}
+
+#[test]
+fn alignment_the_natural_layout_does_not_give_is_spelled() {
+    let out = translate(
+        "struct al { char c; int x __attribute__((aligned(8))); };\n\
+         struct __attribute__((packed)) pk { char c; int x; };\n",
+    );
+    has(
+        &out,
+        &[
+            "pub const struct_al = extern struct {\n    c: u8 align(8) = 0,\n    \
+             x: c_int align(8) = 0,\n};\n",
+            "pub const struct_pk = extern struct {\n    c: u8 align(1) = 0,\n    \
+             x: c_int align(1) = 0,\n};\n",
+        ],
+    );
+}
+
+#[test]
+fn object_like_macros_are_constants() {
+    let out = translate(
+        "int counter;\n#define ANSWER 42\n#define BIGHEX 0x80000000\n#define NAME \"badc\"\n\
+         #define NEG (-5)\n#define FLT 1.5f\n#define SHIFTED (1u << 3)\n\
+         #define CAST ((unsigned long)-1)\n#define CMP (1 > 2)\n#define DIVIDED (6 / 2)\n\
+         #define MISSING undefined_thing\n#define TERN (1 ? 2 : 3)\n#define CH 'a'\n\
+         #define RUNTIME counter\n#define BLANK\n",
+    );
+    has(
+        &out,
+        &[
+            "pub const ANSWER = @as(c_int, 42);\n",
+            "pub const BIGHEX = __helpers.promoteIntLiteral(c_int, 0x80000000, .hex);\n",
+            "pub const NAME = \"badc\";\n",
+            "pub const NEG = -@as(c_int, 5);\n",
+            "pub const FLT = @as(f32, 1.5);\n",
+            "pub const SHIFTED = @as(c_uint, 1) << @as(c_int, 3);\n",
+            "pub const CAST = __helpers.cast(c_ulong, -@as(c_int, 1));\n",
+            "pub const CMP = @as(c_int, 1) > @as(c_int, 2);\n",
+            "pub const DIVIDED = __helpers.div(@as(c_int, 6), @as(c_int, 2));\n",
+            "pub const MISSING = @compileError(\"unable to translate macro: undefined identifier \
+             `undefined_thing`\");\n// t.h:11:9\n",
+            "pub const TERN = if (__helpers.cast(bool, @as(c_int, 1))) @as(c_int, 2) else \
+             @as(c_int, 3);\n",
+            "pub const CH = 'a';\n",
+            "\n// t.h:14:9: warning: macro 'RUNTIME' contains a runtime value, translated to \
+             function\npub inline fn RUNTIME() @TypeOf(counter) {\n    return counter;\n}\n",
+            "pub const BLANK = \"\";\n",
+        ],
+    );
+}

@@ -48,6 +48,9 @@ mod stmt;
 mod type_layout;
 mod value_builtin;
 mod vla_bound;
+mod zig_record;
+#[cfg(feature = "zig")]
+mod zig_translate;
 pub(crate) use diag::Site;
 #[cfg(test)]
 pub(crate) use emit::SCOPE_UNWIND;
@@ -839,6 +842,9 @@ pub struct CompileOptions {
     /// Record each file-scope function declaration's type in
     /// `Program::prototypes`.
     pub prototypes: bool,
+    /// Translate the unit's declarations and macros into a Zig source,
+    /// `Program::zig_translation`.
+    pub zig_translate: bool,
     /// When true, every non-static function defined in this unit is
     /// exported in addition to any named by `#pragma export`. Set for
     /// `--shared` builds so a runtime `dlopen` consumer can `dlsym` the
@@ -1384,6 +1390,11 @@ impl CompileOptions {
     /// See [`Self::prototypes`].
     pub fn with_prototypes(mut self, on: bool) -> Self {
         self.prototypes = on;
+        self
+    }
+    /// See [`Self::zig_translate`].
+    pub fn with_zig_translate(mut self, on: bool) -> Self {
+        self.zig_translate = on;
         self
     }
     /// See [`Self::link_defined_fns`].
@@ -3052,6 +3063,11 @@ pub struct Compiler {
     /// Mirror of [`CompileOptions::prototypes`].
     @[keep Unit]
     prototypes: bool,
+    /// The declarations and macros [`CompileOptions::zig_translate`]
+    /// translates; entries are keyed by tag or added as a file-scope
+    /// declaration completes.
+    @[keep Completion]
+    zig: Option<alloc::boxed::Box<zig_record::ZigRecord>>,
 
     /// Base alignment the `.data` image requires, at least 8. Raised
     /// to 16 when a file-scope object requests `_Alignas(16)`.
@@ -3637,6 +3653,9 @@ impl Compiler {
         }
         // `-O` predefines `__OPTIMIZE__` before the CLI lists so `-D` and
         // `-U` override it. `NDEBUG` is the user's.
+        if opts.zig_translate {
+            pp.log_macros();
+        }
         if opts.optimize {
             pp.define("__OPTIMIZE__", "1");
         }
@@ -3678,7 +3697,8 @@ impl Compiler {
         let record = !(opts.library_headers_withdrawn()
             || opts.freestanding
             || opts.no_builtin
-            || opts.preprocessed);
+            || opts.preprocessed
+            || opts.zig_translate);
         let source = alloc::sync::Arc::new(source);
         let mut this = Self::build_recording(&source, target, opts, record);
         this.unit_text = Some(source.clone());
@@ -3769,6 +3789,9 @@ impl Compiler {
         if std::env::var("BADC_DUMP_PP").is_ok() {
             let _ = std::fs::write("/tmp/badc-pp.c", &preprocessed);
         }
+        let zig = opts
+            .zig_translate
+            .then(|| zig_record::ZigRecord::new(pp.logged_macros()));
         let mut dylibs = pp.dylibs;
         for spec in &mut dylibs {
             (spec.bindings).retain(|b| !opts.link_defined_fns.contains(&b.local_name));
@@ -3983,6 +4006,7 @@ impl Compiler {
             warn_dead_store,
             no_entry_point: opts.no_entry_point,
             prototypes: opts.prototypes,
+            zig,
             msvc: opts.msvc && target.is_windows(),
             data_align: 8,
             zero_region: Default::default(),
@@ -4793,6 +4817,10 @@ impl Compiler {
         } else {
             Vec::new()
         };
+        #[cfg(feature = "zig")]
+        let zig_translation = self.zig_translation();
+        #[cfg(not(feature = "zig"))]
+        let zig_translation = String::new();
         #[cfg(feature = "codegen_test")]
         if std::env::var("BADC_TIME_PASSES").is_ok() {
             eprintln!(
@@ -4877,6 +4905,7 @@ impl Compiler {
             // JIT / interpreter ignore this field.
             typedefs,
             prototypes,
+            zig_translation,
             structs: self.structs,
             enums: self.enums,
             // Resolved entry name. Includes the value from a

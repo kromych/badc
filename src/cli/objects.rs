@@ -172,6 +172,24 @@ fn dump_units(
     flag: &str,
     entries: fn(&badc::Program) -> Vec<(String, String)>,
 ) {
+    let tabbed = |p: &badc::Program| {
+        (entries(p).iter())
+            .map(|(name, text)| format!("{name}\t{text}\n"))
+            .chain(["\n".to_string()])
+            .collect::<String>()
+    };
+    render_units(cli, inputs, stdin, flag, tabbed);
+}
+
+/// Each C source through the front end, then the text `render` makes of
+/// its program.
+fn render_units(
+    cli: &Cli,
+    inputs: &Inputs,
+    stdin: &StdinSource,
+    flag: &str,
+    render: impl Fn(&badc::Program) -> String + Sync,
+) {
     let sources = &inputs.sources;
     if sources.is_empty() {
         eprint_diagnostic(format!(
@@ -187,15 +205,11 @@ fn dump_units(
     let workers = worker_count(cli.jobs, sources.len());
     let dumps = compile_units(sources, workers, |_, src| {
         let mut log = TuLog::default();
-        let res = translate_tu(src, None, &cfg, &mut log).map(|p| {
-            (entries(&p).iter())
-                .map(|(name, text)| format!("{name}\t{text}\n"))
-                .collect::<String>()
-        });
+        let res = translate_tu(src, None, &cfg, &mut log).map(|p| render(&p));
         (log, res)
     });
     for dump in dumps {
-        outln!("{dump}");
+        out!("{dump}");
     }
 }
 
@@ -204,6 +218,15 @@ fn dump_units(
 pub(crate) fn dump_prototypes(cli: &Cli, inputs: &Inputs, stdin: &StdinSource) {
     dump_units(cli, inputs, stdin, "--dump-prototypes", |p| {
         p.prototypes.clone()
+    });
+}
+
+/// `--zig-translate-c`: each source's declarations and macros as a Zig
+/// module.
+#[cfg(feature = "zig")]
+pub(crate) fn zig_translate_c(cli: &Cli, inputs: &Inputs, stdin: &StdinSource) {
+    render_units(cli, inputs, stdin, "--zig-translate-c", |p| {
+        p.zig_translation.clone()
     });
 }
 

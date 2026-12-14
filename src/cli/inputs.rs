@@ -540,6 +540,8 @@ impl Inputs {
                 "c3" | "c3i" => InputKind::Source,
                 #[cfg(feature = "zig")]
                 "zig" => InputKind::Source,
+                #[cfg(feature = "zig")]
+                "h" if cli.front.zig_translate_c => InputKind::Source,
                 #[cfg(feature = "fortran")]
                 ext if super::fortran::is_fortran_ext(ext) => InputKind::Source,
                 // link.exe takes rc.exe's compiled resources and module-definition

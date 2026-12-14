@@ -374,6 +374,9 @@ pub(crate) struct Preprocessor {
     /// with an extended force-include list; see [`Self::process_recording`].
     /// `None` outside that pass.
     reuse: Option<Box<ReuseRecorder>>,
+    /// Definition order for [`Self::logged_macros`]; `None` unless
+    /// [`Self::log_macros`] asked for it.
+    macro_log: Option<macro_log::MacroLog>,
 }
 
 /// Insertion-ordered set of directories. `#include` probes them in
@@ -1383,6 +1386,7 @@ impl Preprocessor {
             functions: alloc::collections::BTreeSet::new(),
             unresolved_intrinsics: Vec::new(),
             reuse: None,
+            macro_log: None,
         }
     }
 
@@ -1818,6 +1822,12 @@ impl Preprocessor {
             self.sink
                 .emit(Code::MACRO, loc, format!("`-D {name}`: {text}"));
         }
+        let site = Site {
+            file: "<command line>",
+            line: 1,
+            offset: 0,
+        };
+        self.log_reinstated(name.split('(').next().unwrap_or(name), true, site);
     }
 
     /// Drop a predefine -- the CLI's `-U NAME` plumbs here. Removes
@@ -1830,6 +1840,12 @@ impl Preprocessor {
         let name = ident::key(name);
         self.macros.remove(&*name);
         self.fn_macros.remove(&*name);
+        let site = Site {
+            file: "<command line>",
+            line: 1,
+            offset: 0,
+        };
+        self.log_reinstated(&name, false, site);
     }
 
     /// A `#define` line per macro defined now, sorted, as `-dM` prints
@@ -2683,7 +2699,11 @@ impl<'p, 's> LinePass<'p, 's> {
                 Some((spelling, parsed)) if !asm_text => {
                     self.guard
                         .line(line, Some(&parsed), depth, self.pp.dollar());
+                    let active = self.active;
                     self.directive(&parsed, spelling, line_no)?;
+                    if active && self.pp.macro_log.is_some() {
+                        self.log_directive(&parsed, line, line_no);
+                    }
                 }
                 _ => {
                     self.guard.line(line, None, depth, self.pp.dollar());
@@ -3326,6 +3346,7 @@ mod directive;
 mod embed;
 mod expand;
 mod include;
+mod macro_log;
 mod pragma;
 mod text;
 
@@ -3340,5 +3361,6 @@ use directive::{
 };
 use expand::{JoinScan, Tail};
 pub use include::{IncludeOrigin, IncludeRecord, IncludeStatus};
+pub use macro_log::MacroDef;
 use pragma::{PragmaDirective, parse_pragma_directive};
 use text::{Stripped, replace_trigraphs, unfold_and_strip_placed};

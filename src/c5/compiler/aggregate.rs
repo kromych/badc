@@ -136,7 +136,9 @@ impl Compiler {
         // `const` in a member's parameter list leaves `s` unqualified.
         let decl_attrs = core::mem::take(&mut self.pending.attrs);
         let carriers = self.pending.take_decl_type_carriers();
+        self.zig_body(true);
         let r = self.parse_aggregate_body_inner(name, is_union, packed);
+        self.zig_body(false);
         self.pending.restore_decl_type_carriers(carriers);
         self.pending.attrs = decl_attrs;
         r
@@ -528,6 +530,7 @@ impl Compiler {
             let enum_tag = incomplete_enum_tag.filter(|&t| {
                 super::types::is_pointer_ty(field_ty) || self.is_ms_forward_enum(t as usize)
             });
+            self.zig_note_field(struct_id);
             self.structs[struct_id].fields.push(StructField {
                 name: field_name,
                 offset: field_offset,

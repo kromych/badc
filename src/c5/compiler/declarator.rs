@@ -44,7 +44,7 @@ pub(super) enum Derivation {
     /// A function with its parameters, when captured, and the calling
     /// convention the attributes of the group before it name.
     Function(
-        Option<super::function::ParsedParams>,
+        Option<alloc::boxed::Box<super::function::ParsedParams>>,
         Option<crate::c5::codegen::CallConv>,
     ),
 }
@@ -325,7 +325,7 @@ impl Compiler {
                     self.pending.parsing_fn_ptr_proto = true;
                     let pp = self.parse_function_params();
                     self.pending.parsing_fn_ptr_proto = saved;
-                    Derivation::Function(Some(pp?), conv.take())
+                    Derivation::Function(Some(alloc::boxed::Box::new(pp?)), conv.take())
                 }
             } else if self.lex.tk == Token::Brak {
                 self.next()?;
@@ -1122,6 +1122,7 @@ impl Compiler {
         if self.pending.in_member_declarator && self.pending.member_decl_save.is_none() {
             self.pending.member_decl_save =
                 Some((idx, alloc::boxed::Box::new(self.symbols[idx].clone())));
+            self.zig_member_name();
         }
         self.next()?;
 

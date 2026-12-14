@@ -1058,6 +1058,7 @@ impl<'a> ModuleIrGen<'a> {
             structs: self.structs,
             typedefs: Vec::new(),
             prototypes: Vec::new(),
+            zig_translation: String::new(),
             enums: Vec::new(),
             entry_name,
             entry_pragma: None,

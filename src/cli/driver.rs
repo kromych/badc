@@ -420,6 +420,10 @@ fn dispatch(cli: Cli) {
     if cli.dump_prototypes && cli.mode != Mode::DumpPp {
         return dump_prototypes(&cli, &inputs, &stdin);
     }
+    #[cfg(feature = "zig")]
+    if cli.front.zig_translate_c && cli.mode != Mode::DumpPp {
+        return super::objects::zig_translate_c(&cli, &inputs, &stdin);
+    }
     if cli.dump_enumerators && cli.mode != Mode::DumpPp {
         return dump_enumerators(&cli, &inputs, &stdin);
     }

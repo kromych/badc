@@ -858,6 +858,7 @@ fn empty_program(target: Target) -> Program {
         structs: Vec::new(),
         typedefs: Vec::new(),
         prototypes: Vec::new(),
+        zig_translation: String::new(),
         enums: Vec::new(),
         entry_name: None,
         entry_pragma: None,

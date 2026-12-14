@@ -337,3 +337,5 @@ pub fn collect_ast_imports(ast: &ast::AstFile) -> (Vec<String>, Vec<String>) {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod translate_c_tests;

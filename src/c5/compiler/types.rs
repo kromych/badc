@@ -735,6 +735,17 @@ fn const_level_bit(level: i64) -> i64 {
     }
 }
 
+/// Whether `ty` records `const`, `volatile` and `_Atomic` at derivation
+/// `level`, 0 being the base type.
+pub(crate) fn level_qualifiers(ty: i64, level: i64) -> (bool, bool, bool) {
+    let has = |bit: i64| ty & bit != 0;
+    (
+        has(const_level_bit(level)),
+        has(volatile_level_bit(level)),
+        has(atomic_level_bit(level)),
+    )
+}
+
 /// The [`VOL_LVL_MASK`] bit for `level`, 0 past the field.
 fn volatile_level_bit(level: i64) -> i64 {
     if (0..QUAL_LVL_BITS).contains(&level) {

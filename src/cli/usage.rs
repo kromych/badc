@@ -843,6 +843,9 @@ Zig options (the `zig` feature; `.zig` inputs are Zig sources):
   --zig-dep=<name>=<path>  `@import(\"<name>\")` in the files of the last
                            --zig-module, or of the root module before any,
                            is the module rooted at <path>.
+  --zig-translate-c        Print each C source's declarations and macros as
+                           a Zig module, as `zig translate-c` does; the C
+                           options apply.
   --zig-test               Synthesize a `main` that runs every `test` block.
   --zig-test-filter=<pat>  Run only `test` blocks whose fully qualified name
                            (`<file>.test.<name>`) contains <pat>.

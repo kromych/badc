@@ -54,6 +54,8 @@ pub(super) struct ParsedParams {
     /// The last named parameter was declared `register`, which C99
     /// 7.15.1.4p4 makes `va_start` on it undefined.
     pub(super) last_register: bool,
+    /// Each parameter's name and the typedef it was spelled through.
+    pub(super) spelled: Vec<super::zig_record::ParamSpelling>,
 }
 
 /// A parameter's array size expression, which a definition evaluates on
@@ -137,6 +139,7 @@ impl ParsedParams {
             enumerators: Vec::new(),
             unprototyped: None,
             last_register: false,
+            spelled: Vec::new(),
         }
     }
 
@@ -273,6 +276,11 @@ impl Compiler {
         self.tag_scopes.push();
         self.open_param_list_scope();
         let mut r = self.parse_function_params_inner();
+        if let Ok(params) = &r
+            && self.zig.is_some()
+        {
+            self.zig_note_proto(params.fn_params(), &params.spelled);
+        }
         if let Ok(params) = &mut r
             && params.form != ParamForm::Prototype
             && self.in_user_source()
@@ -361,6 +369,7 @@ impl Compiler {
         let mut types = Vec::new();
         let mut enum_tags = Vec::new();
         let mut fn_types = Vec::new();
+        let mut spelled = Vec::new();
         let mut is_variadic = false;
         // Each parameter's `register` is its own; the declaration around
         // the list keeps the one it saw.
@@ -519,6 +528,7 @@ impl Compiler {
                     self.ty = ty;
                     enum_tags.extend(base_enum_tag.map(|t| (types.len(), t)));
                     types.push(ty);
+                    spelled.push(unnamed_param(base_spelling, leading_outer_restrict));
                     if !self.parameter_separator()? {
                         break;
                     }
@@ -547,6 +557,7 @@ impl Compiler {
                 self.ty = ty;
                 enum_tags.extend(base_enum_tag.map(|t| (types.len(), t)));
                 types.push(ty);
+                spelled.push(unnamed_param(base_spelling, leading_outer_restrict));
                 if !self.parameter_separator()? {
                     break;
                 }
@@ -574,6 +585,10 @@ impl Compiler {
             // (`T *op __attribute__((unused))`).
             self.skip_attribute_specifiers()?;
             let param_maybe_unused = self.pending.attrs.maybe_unused;
+            spelled.push(super::zig_record::ParamSpelling {
+                sym: (param_idx != usize::MAX).then_some(param_idx as u32),
+                spelling: self.decl_spelling(base_spelling),
+            });
             if let Some(&(0, at)) = self.pending.attrs.nonnull.iter().find(|n| n.0 == 0) {
                 self.param_nonnull.push((types.len() as u32 + 1, at));
             }
@@ -716,6 +731,7 @@ impl Compiler {
             form,
             enum_tags,
             fn_types,
+            spelled,
             sizes: Vec::new(),
             tags: Vec::new(),
             enumerators: Vec::new(),
@@ -779,5 +795,20 @@ impl Compiler {
                 super::super::token::describe(self.lex.tk)
             ),
         )
+    }
+}
+
+/// An unnamed parameter's spelling: its base type's, and the `restrict` of
+/// its outermost pointer.
+fn unnamed_param(
+    base: crate::c5::symbol::DeclSpelling,
+    outer_restrict: bool,
+) -> super::zig_record::ParamSpelling {
+    super::zig_record::ParamSpelling {
+        sym: None,
+        spelling: crate::c5::symbol::DeclSpelling {
+            outer_restrict,
+            ..base
+        },
     }
 }

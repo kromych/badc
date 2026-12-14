@@ -2068,11 +2068,16 @@ impl Compiler {
             // `enum [Tag] [{ ... }]` is `int`, or the packed underlying type
             // for `enum __attribute__((packed))`; the shared parse_enum_decl
             // captures the tag + body for DWARF.
+            let at = self.zig_site();
             let (ty, tag) = self.parse_enum_decl()?;
+            self.zig_note_tag(ty, at);
             enum_tag = tag;
             ty
         } else if self.lex.tk == Token::Struct || self.lex.tk == Token::Union {
-            self.parse_aggregate_base_type()?
+            let at = self.zig_site();
+            let ty = self.parse_aggregate_base_type()?;
+            self.zig_note_tag(ty, at);
+            ty
         } else if self.is_lex_int128_spelling() {
             // GNU C `__int128` / `__int128_t` / `__uint128_t` (and, through the
             // modifier soup, `unsigned __int128`): a 16-byte integer type,
@@ -2084,6 +2089,7 @@ impl Compiler {
             // GNU C `__builtin_va_list`: the target's `va_list`
             // representation, usable with no header.
             self.next()?;
+            self.zig_note_va_list();
             self.builtin_va_list_tag()
         } else if let Some(sve) = self.lex_sve_type() {
             let tag = self.sve_type_tag(sve);

@@ -7214,7 +7214,7 @@ impl Compiler {
         }
         self.next()?;
         let pp = self.parse_type_name_params()?;
-        let derivations = alloc::vec![Derivation::Function(Some(pp), None)];
+        let derivations = alloc::vec![Derivation::Function(Some(alloc::boxed::Box::new(pp)), None)];
         Ok(super::declarator::AbstractDecl { derivations })
     }
 
@@ -7232,7 +7232,7 @@ impl Compiler {
                 }
                 Derivation::Array(n) => self.derive_array(t, n)?,
                 Derivation::RuntimeArray(dim) => self.derive_runtime_array(t, dim)?,
-                Derivation::Function(pp, conv) => self.derive_function(t, pp, conv)?,
+                Derivation::Function(pp, conv) => self.derive_function(t, pp.map(|p| *p), conv)?,
             }
         }
         Ok(())

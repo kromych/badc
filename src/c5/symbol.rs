@@ -6,9 +6,8 @@ use alloc::vec::Vec;
 /// `restrict` qualifiers. DWARF describes each with its own DIE
 /// (DWARF 4 5.2, 5.3), so the debug-info writers read this to name a
 /// type the way the source did instead of naming the type it resolves
-/// to. `volatile` is absent because the tag already records it
-/// (`types::VOL_LVL_MASK`), and nothing outside debug info reads any
-/// of it.
+/// to, as the Zig translation of a header does. `volatile` is absent
+/// because the tag already records it (`types::VOL_LVL_MASK`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DeclSpelling {
     /// Index in the unit's symbol table of the typedef the base type

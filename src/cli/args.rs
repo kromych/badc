@@ -216,6 +216,10 @@ pub(crate) struct FrontEnd {
     /// `--zig-test`: synthesize a test runner `main` executing `test` declarations.
     #[cfg(feature = "zig")]
     pub(crate) zig_test: bool,
+    /// `--zig-translate-c`: print each C source's declarations and macros
+    /// as a Zig module.
+    #[cfg(feature = "zig")]
+    pub(crate) zig_translate_c: bool,
     /// `--zig-test-filter=<substr>`: run only tests whose name contains `<substr>`.
     #[cfg(feature = "zig")]
     pub(crate) zig_test_filter: Option<String>,
@@ -2060,6 +2064,8 @@ impl Parser {
             }
             #[cfg(feature = "zig")]
             "--zig-test" => front.zig_test = true,
+            #[cfg(feature = "zig")]
+            "--zig-translate-c" => front.zig_translate_c = true,
             #[cfg(feature = "zig")]
             "--zig-test-filter" => {
                 front.zig_test_filter = Some(operand(
@@ -4045,7 +4051,7 @@ impl FrontEnd {
     /// what it decides on top: include tracking, the assembler flag,
     /// and the ELF class and code model a relocatable emit carries.
     pub(crate) fn compile_options(&self, label: &str) -> badc::CompileOptions {
-        badc::CompileOptions::default()
+        let opts = badc::CompileOptions::default()
             .with_gnu(self.gnu)
             .with_gnuc_version(self.gnuc_version)
             .with_msvc(self.msvc)
@@ -4089,7 +4095,10 @@ impl FrontEnd {
             .with_translation_time(self.translation_time)
             .with_source_label(label.to_string())
             .with_diag(self.diag.clone())
-            .with_preprocessed(self.source_kind(label).is_preprocessed())
+            .with_preprocessed(self.source_kind(label).is_preprocessed());
+        #[cfg(feature = "zig")]
+        let opts = opts.with_zig_translate(self.zig_translate_c);
+        opts
     }
 
     /// The language `path` is translated as: its `-x` language, or the one

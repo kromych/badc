@@ -516,6 +516,9 @@ pub struct Program {
     /// a pointer to what it names, spelled in C; recorded under
     /// `CompileOptions::prototypes`.
     pub prototypes: Vec<(String, String)>,
+    /// The unit's declarations and macros as a Zig source, recorded under
+    /// `CompileOptions::zig_translate`.
+    pub zig_translation: String,
     /// Captured enum definitions. Sourced from
     /// `Compiler::enums` at `compile()`; the DWARF emitter walks
     /// this to produce DW_TAG_enumeration_type + DW_TAG_enumerator
@@ -1033,6 +1036,7 @@ impl DataOffsets for Program {
             structs: _,
             typedefs: _,
             prototypes: _,
+            zig_translation: _,
             enums: _,
             entry_name: _,
             entry_pragma: _,
@@ -1191,6 +1195,7 @@ mod data_offset_tests {
             structs: Vec::new(),
             typedefs: Vec::new(),
             prototypes: Vec::new(),
+            zig_translation: String::new(),
             enums: Vec::new(),
             entry_name: None,
             entry_pragma: None,

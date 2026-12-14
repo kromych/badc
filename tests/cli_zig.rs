@@ -1299,3 +1299,53 @@ pub fn main() u8 {
         );
     }
 }
+
+/// `--zig-translate-c` prints a header's declarations and macros as the
+/// Zig module `zig translate-c` writes, the C options applying.
+#[test]
+fn zig_translate_c_prints_a_header_as_zig() {
+    let dir = TempDir::new("badc-cli-zig-translate-c");
+    let header = dir.join("shapes.h");
+    std::fs::write(
+        &header,
+        "#include \"base.h\"\n\
+         enum shape_kind { SHAPE_CIRCLE, SHAPE_SQUARE };\n\
+         struct shape { enum shape_kind kind; double size; };\n\
+         double shape_area(const struct shape *s);\n\
+         #define SHAPE_LIMIT 16\n\
+         #define SHAPE_SCALE (SHAPE_LIMIT * 2)\n",
+    )
+    .unwrap();
+    let inc = dir.join("inc");
+    std::fs::create_dir_all(&inc).unwrap();
+    std::fs::write(inc.join("base.h"), "typedef unsigned int shape_id;\n").unwrap();
+    let out = badc()
+        .arg("--zig-translate-c")
+        .arg("-I")
+        .arg(&inc)
+        .arg(&header)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    for want in [
+        "pub const __helpers = @import(\"std\").zig.c_translation.helpers;\n",
+        "pub const shape_id = c_uint;\n",
+        "pub const SHAPE_CIRCLE: c_int = 0;\npub const SHAPE_SQUARE: c_int = 1;\n\
+         pub const enum_shape_kind = c_uint;\n",
+        "pub const struct_shape = extern struct {\n    \
+         kind: enum_shape_kind = @import(\"std\").mem.zeroes(enum_shape_kind),\n    \
+         size: f64 = 0,\n    pub const shape_area = __root.shape_area;\n    \
+         pub const area = __root.shape_area;\n};\n",
+        "pub extern fn shape_area(s: [*c]const struct_shape) f64;\n",
+        "pub const SHAPE_LIMIT = @as(c_int, 16);\n",
+        "pub const SHAPE_SCALE = SHAPE_LIMIT * @as(c_int, 2);\n",
+        "pub const shape_kind = enum_shape_kind;\npub const shape = struct_shape;\n",
+    ] {
+        assert!(text.contains(want), "missing:\n{want}\nin:\n{text}");
+    }
+}

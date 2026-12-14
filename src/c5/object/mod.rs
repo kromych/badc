@@ -971,6 +971,7 @@ pub(crate) mod test_support {
             structs: Vec::new(),
             typedefs: Vec::new(),
             prototypes: Vec::new(),
+            zig_translation: String::new(),
             enums: Vec::new(),
             entry_name: None,
             entry_pragma: None,

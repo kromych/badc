@@ -609,7 +609,7 @@ mod tests {
             use_counts: vec![1; n],
             block_weights: Vec::new(),
             last_use: vec![0; n],
-            selection: crate::c5::codegen::ssa::reg_alloc::SelectionPlan::unfolded(n),
+            selection: crate::c5::codegen::ssa::selection::SelectionPlan::unfolded(n),
             folded: crate::c5::codegen::ssa::reg_alloc::FoldedOperands {
                 imm_store: vec![false; n],
                 ..Default::default()

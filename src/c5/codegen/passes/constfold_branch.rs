@@ -449,7 +449,7 @@ fn narrow_param(func: &FunctionSsa, v: crate::c5::ir::ValueId) -> bool {
 /// Runs after [`strip_zero_test_conds`], which leaves the low-word test.
 pub(crate) fn low_word_xor_to_compare(func: &mut FunctionSsa, is_x86: bool) -> bool {
     use crate::c5::codegen::ssa::operands::compute_use_counts;
-    use crate::c5::codegen::ssa::reg_alloc::flags_survive;
+    use crate::c5::codegen::ssa::selection::flags_survive;
     use crate::c5::ir::BinOp;
     let uses = compute_use_counts(func);
     let mut changed = false;

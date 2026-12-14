@@ -191,7 +191,7 @@ pub(super) fn fused_branch_cc(
             ..
         } => {
             let cc = match (
-                crate::c5::codegen::ssa::reg_alloc::x86_mask_takes_bt(*rhs_imm),
+                crate::c5::codegen::ssa::selection::x86_mask_takes_bt(*rhs_imm),
                 negate,
             ) {
                 (true, true) => Cc::Ae,
@@ -210,7 +210,7 @@ pub(super) fn fused_branch_cc(
             return Some(FusedBranch::Jcc(if negate { Cc::E } else { Cc::Ne }));
         }
         Inst::InlineAsm { .. } | Inst::AsmOut { .. } => {
-            let nibble = super::ssa::reg_alloc::asm_flag_output_nibble(func, cond)?;
+            let nibble = super::ssa::selection::asm_flag_output_nibble(func, cond)?;
             let cc = Cc::from_nibble(nibble)?;
             let cc = if negate { cc.flip() } else { cc };
             return Some(FusedBranch::Jcc(cc));

@@ -2131,7 +2131,7 @@ pub(super) fn emit_binop_imm(
             .unwrap_or(false)
     {
         let (mnem, width, imm) = match rhs_imm {
-            _ if crate::c5::codegen::ssa::reg_alloc::x86_mask_takes_bt(rhs_imm) => {
+            _ if crate::c5::codegen::ssa::selection::x86_mask_takes_bt(rhs_imm) => {
                 (Mnem::Bt, 8, (rhs_imm as u64).trailing_zeros() as i32)
             }
             0..=0xFF => (Mnem::Test, 1, rhs_imm as u8 as i8 as i32),

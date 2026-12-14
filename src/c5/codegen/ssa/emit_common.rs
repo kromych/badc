@@ -2520,7 +2520,7 @@ pub(crate) trait FlagStepTarget {
     const NE: Self::Cond;
     const BORROW: Self::Cond;
     const NO_BORROW: Self::Cond;
-    /// Whether the flags [`super::reg_alloc::flags_survive`] asks after are
+    /// Whether the flags [`super::selection::flags_survive`] asks after are
     /// x86-64's.
     const X86: bool;
     /// Whether a step's operand in `place` is a register the step takes.
@@ -2592,7 +2592,7 @@ pub(crate) fn flag_steps<T: FlagStepTarget>(
             )
         } else {
             let keeps = |u: ValueId| {
-                silent(u) || super::reg_alloc::flags_survive(&func.insts[u as usize], T::X86)
+                silent(u) || super::selection::flags_survive(&func.insts[u as usize], T::X86)
             };
             if !(cond + 1..block.inst_range.end).all(keeps) {
                 continue;

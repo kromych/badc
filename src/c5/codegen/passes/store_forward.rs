@@ -141,17 +141,22 @@ const MAX_FORWARD_DISTANCE: u32 = 16;
 
 /// In a straight-line leaf, estimate how many extra stored values can
 /// stay live without making an otherwise cheap reload spill something.
-/// Count all operands conservatively, stopping at eight live values.
+/// Only integer stores (no load kind) qualify. Count all operands against
+/// the GPR bank conservatively. Leave two places for staging operands
+/// and keep the original eight-value ceiling on larger banks.
 /// Charge every long forward against the peak even for disjoint spans.
-fn long_forward_budget(func: &FunctionSsa) -> usize {
-    const LIMIT: usize = 8;
+fn long_forward_budget(func: &FunctionSsa, gprs: u32) -> usize {
+    let limit = gprs.saturating_sub(2).min(8) as usize;
+    if limit == 0 {
+        return 0;
+    }
     let [block] = &func.blocks[..] else { return 0 };
     if !matches!(block.terminator, crate::c5::ir::Terminator::Return(_)) {
         return 0;
     }
-    let mut live = Vec::with_capacity(LIMIT);
+    let mut live = Vec::with_capacity(limit);
     let add = |live: &mut Vec<ValueId>, v| {
-        if live.len() < LIMIT && !live.contains(&v) {
+        if live.len() < limit && !live.contains(&v) {
             live.push(v);
         }
     };
@@ -161,7 +166,10 @@ fn long_forward_budget(func: &FunctionSsa) -> usize {
         let inst = &func.insts[i as usize];
         if matches!(
             inst,
-            Inst::Call { .. } | Inst::CallExt { .. } | Inst::InlineAsm { .. }
+            Inst::Call { .. }
+                | Inst::CallIndirect { .. }
+                | Inst::CallExt { .. }
+                | Inst::InlineAsm { .. }
         ) {
             return 0;
         }
@@ -170,11 +178,11 @@ fn long_forward_budget(func: &FunctionSsa) -> usize {
         }
         inst.for_each_operand(|v| add(&mut live, v));
         peak = peak.max(live.len());
-        if peak == LIMIT {
+        if peak == limit {
             return 0;
         }
     }
-    LIMIT - peak
+    limit - peak
 }
 
 /// Distance between two instruction indices in emitted instructions:
@@ -704,19 +712,25 @@ pub(crate) fn run_with_summaries(
     funcs: &mut [FunctionSsa],
     objects: &[(i64, i64)],
     summaries: &CallSummaries,
+    gprs: u32,
 ) {
     // A `__try` region's stores are the handler's to read.
     for func in funcs.iter_mut().filter(|f| !f.has_seh()) {
-        run_one_with(func, objects, summaries);
+        run_one_with(func, objects, summaries, gprs);
     }
 }
 
 #[cfg(test)]
 fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
-    run_one_with(func, objects, &CallSummaries::empty());
+    run_one_with(func, objects, &CallSummaries::empty(), u32::MAX);
 }
 
-fn run_one_with(func: &mut FunctionSsa, objects: &[(i64, i64)], summaries: &CallSummaries) {
+fn run_one_with(
+    func: &mut FunctionSsa,
+    objects: &[(i64, i64)],
+    summaries: &CallSummaries,
+    gprs: u32,
+) {
     let n = func.insts.len();
     if n == 0 {
         return;
@@ -816,10 +830,14 @@ fn run_one_with(func: &mut FunctionSsa, objects: &[(i64, i64)], summaries: &Call
                         if distance <= MAX_FORWARD_DISTANCE {
                             return true;
                         }
-                        if e.load_kind.is_some() || distance > 3 * MAX_FORWARD_DISTANCE {
+                        if e.load_kind.is_some()
+                            || distance > 3 * MAX_FORWARD_DISTANCE
+                            || reuse_for(func, e.load_kind, e.value, kind, i).is_none()
+                        {
                             return false;
                         }
-                        let budget = long_budget.get_or_insert_with(|| long_forward_budget(func));
+                        let budget =
+                            long_budget.get_or_insert_with(|| long_forward_budget(func, gprs));
                         if *budget == 0 {
                             return false;
                         }
@@ -4225,7 +4243,7 @@ mod tests {
 
     #[test]
     fn a_long_store_forward_needs_register_headroom() {
-        for params in [2u8, 10] {
+        for (params, gprs, forward) in [(2u8, 14, true), (2, 4, false), (10, 14, false)] {
             let mut insts: Vec<_> = (0..params).map(param).collect();
             insts.push(store_at(1, StoreKind::I64));
             insts.extend(live_filler(insts.len() as ValueId));
@@ -4246,11 +4264,11 @@ mod tests {
             }
             let ret = insts.len() as ValueId - 1;
             let mut f = fresh(insts, Terminator::Return(Some(ret)));
-            run_one(&mut f, &[]);
+            super::run_one_with(&mut f, &[], &super::CallSummaries::empty(), gprs);
             let Inst::Binop { rhs, .. } = f.insts[reload as usize + 1] else {
                 panic!()
             };
-            assert_eq!(rhs, if params == 2 { 1 } else { reload });
+            assert_eq!(rhs, if forward { 1 } else { reload });
         }
     }
 

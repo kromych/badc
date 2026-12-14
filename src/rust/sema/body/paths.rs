@@ -2139,6 +2139,48 @@ impl<'a> BodyChecker<'a> {
                 });
             }
         }
+        let prefer_trait_over_inherent = matches!(qself.kind, TypeExprKind::Qualified { .. });
+        let trait_method_match = if prefer_trait_over_inherent {
+            if let Some(rt) = req_trait {
+                self.sema.find_trait_impl_method(concrete, item, Some(rt))
+            } else {
+                let in_scope: Vec<TraitId> = self.sema.modules[self.mod_id]
+                    .traits
+                    .values()
+                    .copied()
+                    .collect();
+                in_scope
+                    .into_iter()
+                    .find_map(|tid| {
+                        self.sema
+                            .find_trait_impl_method(concrete, item, Some(tid))
+                            .filter(|(_, _, fdecl, _, _, _)| fdecl.generics.is_empty())
+                    })
+                    .or_else(|| self.sema.find_trait_impl_method(concrete, item, None))
+            }
+        } else {
+            None
+        };
+        if let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) = trait_method_match
+            && fdecl.generics.is_empty()
+        {
+            let fid = self.instantiate_trait_method_direct(
+                impl_idx, impl_subst, &fdecl, &fattrs, fn_mod, fn_file, concrete, item, span,
+            )?;
+            self.sema.ensure_rpit_fn_checked(fid)?;
+            let f = &self.sema.fn_sigs[fid.0 as usize];
+            let fp_ty = self.sema.types.intern_fn_ptr(FnPtrType {
+                params: f.params.clone(),
+                ret: f.ret,
+                is_c_abi: f.is_c_abi,
+                is_variadic: false,
+            });
+            return Ok(HirExpr {
+                kind: HirExprKind::FnRef(fid),
+                ty: fp_ty,
+                span,
+            });
+        }
         if req_trait.is_none()
             && let Some(&fid) = self
                 .sema

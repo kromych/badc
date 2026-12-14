@@ -914,6 +914,56 @@ impl<'a> BodyChecker<'a> {
             )
         };
         match &expr.kind {
+            ExprKind::Assign { lhs, rhs } => {
+                let mut cur = rhs.as_ref();
+                let mut unwraps = 0usize;
+                let mut saw_res = false;
+                loop {
+                    match &cur.kind {
+                        ExprKind::Try(inner) => {
+                            unwraps += 1;
+                            cur = inner;
+                        }
+                        ExprKind::MethodCall {
+                            receiver, method, ..
+                        } if matches!(
+                            method.as_str(),
+                            "ok_or" | "ok_or_else" | "map_err" | "context" | "with_context"
+                        ) =>
+                        {
+                            if method == "map_err" {
+                                saw_res = true;
+                            }
+                            cur = receiver;
+                        }
+                        ExprKind::MethodCall {
+                            receiver, method, ..
+                        } if matches!(method.as_str(), "unwrap" | "expect") => {
+                            unwraps += 1;
+                            cur = receiver;
+                        }
+                        _ => break,
+                    }
+                }
+                if is_next_call(cur)
+                    && unwraps >= 1
+                    && let Some(lt) = self.quick_infer_expr_ty(lhs)
+                {
+                    if (unwraps >= 2 || saw_res)
+                        && let Some(rgid) = self.sema.core_result_gid()
+                        && let Ok(rt) = self.sema.instantiate_generic_type_mono(
+                            rgid,
+                            vec![MonoArg::Type(lt), MonoArg::Type(TY_UNIT)],
+                            expr.span,
+                        )
+                    {
+                        return Some(rt);
+                    }
+                    return Some(lt);
+                }
+                self.scan_expr_for_iter_item_use(name, lhs)
+                    .or_else(|| self.scan_expr_for_iter_item_use(name, rhs))
+            }
             ExprKind::AssertEq { lhs, rhs, .. }
             | ExprKind::Binary {
                 op: BinOpKind::Eq | BinOpKind::Ne,
@@ -4718,6 +4768,102 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
             }
+            if msg_ty.is_none()
+                && let Some(rx_ty) = self.scan_stmts_for_var_hint(rx, rem_stmts, tail, None)
+                && let Some((_, margs)) = self.sema.mono_type_origin.get(&rx_ty).cloned()
+            {
+                if let Some(gfid) = self.sema.resolve_generic_fn_path(segs, self.mod_id) {
+                    let tpl = self.sema.generic_fns[gfid.0 as usize].clone();
+                    let tp_names: Vec<String> = tpl
+                        .decl
+                        .generics
+                        .iter()
+                        .filter_map(|gp| match gp {
+                            GenericParam::Type { name, .. } => Some(name.clone()),
+                            _ => None,
+                        })
+                        .collect();
+                    let ty_margs: Vec<TypeId> = margs
+                        .iter()
+                        .filter_map(|ma| match ma {
+                            MonoArg::Type(t) => Some(*t),
+                            _ => None,
+                        })
+                        .collect();
+                    if tp_names.len() == ty_margs.len()
+                        && !tp_names.is_empty()
+                        && let Some(ret_te) = &tpl.decl.ret
+                    {
+                        let mut inf_types = BTreeMap::new();
+                        for (n, t) in tp_names.into_iter().zip(ty_margs) {
+                            inf_types.insert(n, t);
+                        }
+                        if let Some(rt) = self.try_resolve_under(
+                            ret_te,
+                            tpl.mod_id,
+                            None,
+                            None,
+                            &inf_types,
+                            &BTreeMap::new(),
+                        ) {
+                            return Some(rt);
+                        }
+                    }
+                }
+                if margs.len() == 1
+                    && let Some(&MonoArg::Type(m)) = margs.first()
+                {
+                    msg_ty = Some(m);
+                }
+            }
+        }
+        if msg_ty.is_none()
+            && let Some(tx_ty) = self.scan_stmts_for_var_hint(tx_name, rem_stmts, tail, None)
+            && let Some((_, margs)) = self.sema.mono_type_origin.get(&tx_ty).cloned()
+        {
+            if let Some(gfid) = self.sema.resolve_generic_fn_path(segs, self.mod_id) {
+                let tpl = self.sema.generic_fns[gfid.0 as usize].clone();
+                let tp_names: Vec<String> = tpl
+                    .decl
+                    .generics
+                    .iter()
+                    .filter_map(|gp| match gp {
+                        GenericParam::Type { name, .. } => Some(name.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                let ty_margs: Vec<TypeId> = margs
+                    .iter()
+                    .filter_map(|ma| match ma {
+                        MonoArg::Type(t) => Some(*t),
+                        _ => None,
+                    })
+                    .collect();
+                if tp_names.len() == ty_margs.len()
+                    && !tp_names.is_empty()
+                    && let Some(ret_te) = &tpl.decl.ret
+                {
+                    let mut inf_types = BTreeMap::new();
+                    for (n, t) in tp_names.into_iter().zip(ty_margs) {
+                        inf_types.insert(n, t);
+                    }
+                    if let Some(rt) = self.try_resolve_under(
+                        ret_te,
+                        tpl.mod_id,
+                        None,
+                        None,
+                        &inf_types,
+                        &BTreeMap::new(),
+                    ) {
+                        return Some(rt);
+                    }
+                }
+            }
+            if margs.len() == 1
+                && let Some(&MonoArg::Type(m)) = margs.first()
+            {
+                msg_ty = Some(m);
+            }
         }
         let msg_ty = msg_ty?;
         if let Some(gfid) = self.sema.resolve_generic_fn_path(segs, self.mod_id) {
@@ -4741,6 +4887,7 @@ impl<'a> BodyChecker<'a> {
                     return Some(rt);
                 }
             }
+            return None;
         }
         let ts = [msg_ty];
         let sender_name = if fname == "sync_channel" {

@@ -2114,6 +2114,7 @@ impl<'a> BodyChecker<'a> {
             };
             matches!(&base.kind, ExprKind::Array(es) if es.is_empty())
         };
+        let mut defer_phase2 = vec![false; args.len()];
         // If any non-closure callable argument (e.g. `Vec::as_slice` in
         // `opt.map_or(&[][..], Vec::as_slice)`) is deferred to Pass B, also defer
         // bare `None` and empty array/slice literals whose type parameter may be
@@ -2126,6 +2127,76 @@ impl<'a> BodyChecker<'a> {
             for (i, a) in args.iter().enumerate() {
                 if !defer_to_b[i] && (is_bare_none_path(a) || is_empty_arr(a)) {
                     defer_to_b[i] = true;
+                }
+            }
+        }
+        // If any closure/callable is deferred to Pass B and another argument's
+        // parameter is an unbound type param appearing only in that callable's
+        // return type (e.g. `opt.map_or(Ok(None), |x| ...)`), defer it to phase 2
+        // of Pass B so the closure binds the return type first.
+        if defer_to_b.iter().any(|&d| d) {
+            let mut deferred_fbs = Vec::new();
+            for (j, &d) in defer_to_b.iter().enumerate() {
+                if !d {
+                    continue;
+                }
+                let pte_j = &param_tes[j];
+                let unwrapped_j = match &pte_j.kind {
+                    TypeExprKind::Ref { inner, .. } => inner.as_ref(),
+                    _ => pte_j,
+                };
+                if let TypeExprKind::ImplFn(fb) = &unwrapped_j.kind {
+                    deferred_fbs.push(fb);
+                } else if let TypeExprKind::Path { segs, args: pargs } = &unwrapped_j.kind
+                    && segs.len() == 1
+                    && pargs.is_empty()
+                    && let Some(fb) = decl.generics.iter().find_map(|g| match g {
+                        GenericParam::Type {
+                            name,
+                            fn_bound: Some(fb),
+                            ..
+                        } if name == &segs[0] => Some(fb),
+                        _ => None,
+                    })
+                {
+                    deferred_fbs.push(fb);
+                }
+            }
+            if !deferred_fbs.is_empty() {
+                for (i, (a, pte)) in args.iter().zip(param_tes.iter()).enumerate() {
+                    if defer_to_b[i] || !super::ast_util::expr_needs_inference_hint(a) {
+                        continue;
+                    }
+                    if let TypeExprKind::Path { segs, args: pargs } = &pte.kind
+                        && segs.len() == 1
+                        && pargs.is_empty()
+                        && self
+                            .try_resolve_under(
+                                pte,
+                                tpl_mod,
+                                self_ty,
+                                eff_impl_subst,
+                                &inf_types,
+                                &inf_consts,
+                            )
+                            .is_none()
+                    {
+                        let pname = &segs[0];
+                        let in_ret = deferred_fbs.iter().any(|fb| {
+                            fb.ret.as_deref().is_some_and(|r| {
+                                super::ast_util::type_expr_mentions_ident_directly(r, pname)
+                            })
+                        });
+                        let in_param = deferred_fbs.iter().any(|fb| {
+                            fb.params.iter().any(|p| {
+                                super::ast_util::type_expr_mentions_ident_directly(p, pname)
+                            })
+                        });
+                        if in_ret && !in_param {
+                            defer_to_b[i] = true;
+                            defer_phase2[i] = true;
+                        }
+                    }
                 }
             }
         }
@@ -3559,10 +3630,18 @@ impl<'a> BodyChecker<'a> {
                                 assoc_bounds,
                                 ..
                             } if name == &rsegs[0]
-                                && assoc_bounds.is_empty()
-                                && trait_bounds
-                                    .iter()
-                                    .any(|tb| tb.last().map(String::as_str) == Some("Future"))
+                                && ((assoc_bounds.is_empty()
+                                    && trait_bounds.iter().any(|tb| {
+                                        matches!(
+                                            tb.last().map(String::as_str),
+                                            Some("Future" | "TryFuture")
+                                        )
+                                    }))
+                                    || (!assoc_bounds.is_empty()
+                                        && assoc_bounds.iter().all(|(tp, an, _)| {
+                                            tp.last().map(String::as_str) == Some("TryFuture")
+                                                && an == "Error"
+                                        })))
                         )
                     })
                     && let Some(TypeExpr {
@@ -3710,9 +3789,79 @@ impl<'a> BodyChecker<'a> {
                         }
                     }
                 }
-                let ha_res = if i == 0
+                let param_iter_item_hint = if hint.is_none()
+                    && let TypeExprKind::Path {
+                        segs: psegs,
+                        args: pargs,
+                    } = &pte.kind
+                    && psegs.len() == 1
+                    && pargs.is_empty()
+                {
+                    let p_name = &psegs[0];
+                    let from_gp = decl.generics.iter().find_map(|gp| {
+                        let GenericParam::Type {
+                            name, assoc_bounds, ..
+                        } = gp
+                        else {
+                            return None;
+                        };
+                        if name != p_name {
+                            return None;
+                        }
+                        assoc_bounds.iter().find_map(|(tpath, aname, ate)| {
+                            (matches!(
+                                tpath.last().map(String::as_str),
+                                Some("IntoIterator" | "Iterator")
+                            ) && aname == "Item")
+                                .then(|| {
+                                    self.try_resolve_under(
+                                        ate,
+                                        tpl_mod,
+                                        self_ty,
+                                        eff_impl_subst,
+                                        &inf_types,
+                                        &inf_consts,
+                                    )
+                                })
+                                .flatten()
+                        })
+                    });
+                    from_gp.or_else(|| {
+                        decl.where_assoc_bounds
+                            .iter()
+                            .find_map(|(lhs_te, tpath, aname, ate)| {
+                                (matches!(
+                                    &lhs_te.kind,
+                                    TypeExprKind::Path { segs, args }
+                                        if segs.len() == 1 && args.is_empty() && &segs[0] == p_name
+                                ) && matches!(
+                                    tpath.last().map(String::as_str),
+                                    Some("IntoIterator" | "Iterator")
+                                ) && aname == "Item")
+                                    .then(|| {
+                                        self.try_resolve_under(
+                                            ate,
+                                            tpl_mod,
+                                            self_ty,
+                                            eff_impl_subst,
+                                            &inf_types,
+                                            &inf_consts,
+                                        )
+                                    })
+                                    .flatten()
+                            })
+                    })
+                } else {
+                    None
+                };
+                let ha_res = if let Some(item_ty) = (i == 0
                     && hint.is_none()
-                    && let Some(super::PendingArgHint::IterItem(item_ty)) = pending_arg0
+                    && matches!(pending_arg0, Some(super::PendingArgHint::IterItem(_))))
+                .then(|| match pending_arg0 {
+                    Some(super::PendingArgHint::IterItem(t)) => t,
+                    _ => unreachable!(),
+                })
+                .or(param_iter_item_hint)
                 {
                     self.check_iter_expr_with_item_hint(a, item_ty)
                 } else {
@@ -3827,7 +3976,7 @@ impl<'a> BodyChecker<'a> {
                 }
                 let arg_phase = if expr_is_closure_like(a) {
                     0u8
-                } else if is_bare_none_path(a) || is_empty_arr(a) {
+                } else if is_bare_none_path(a) || is_empty_arr(a) || defer_phase2[i] {
                     2u8
                 } else {
                     1u8
@@ -4123,10 +4272,18 @@ impl<'a> BodyChecker<'a> {
                                     assoc_bounds,
                                     ..
                                 } if name == &rsegs[0]
-                                    && assoc_bounds.is_empty()
-                                    && trait_bounds
-                                        .iter()
-                                        .any(|tb| tb.last().map(String::as_str) == Some("Future"))
+                                    && ((assoc_bounds.is_empty()
+                                        && trait_bounds.iter().any(|tb| {
+                                            matches!(
+                                                tb.last().map(String::as_str),
+                                                Some("Future" | "TryFuture")
+                                            )
+                                        }))
+                                        || (!assoc_bounds.is_empty()
+                                            && assoc_bounds.iter().all(|(tp, an, _)| {
+                                                tp.last().map(String::as_str) == Some("TryFuture")
+                                                    && an == "Error"
+                                            })))
                             )
                         })
                         && let Some(TypeExpr {
@@ -4329,7 +4486,76 @@ impl<'a> BodyChecker<'a> {
                 }
                 self.expected_closure_sig = merged_csig;
                 self.expected_closure_partial_ret = partial_ret;
-                let ha_res = self.check_expr(a, exp_hint);
+                let param_iter_item_hint = if exp_hint.is_none()
+                    && let TypeExprKind::Path {
+                        segs: psegs,
+                        args: pargs,
+                    } = &pte.kind
+                    && psegs.len() == 1
+                    && pargs.is_empty()
+                {
+                    let p_name = &psegs[0];
+                    let from_gp = decl.generics.iter().find_map(|gp| {
+                        let GenericParam::Type {
+                            name, assoc_bounds, ..
+                        } = gp
+                        else {
+                            return None;
+                        };
+                        if name != p_name {
+                            return None;
+                        }
+                        assoc_bounds.iter().find_map(|(tpath, aname, ate)| {
+                            (matches!(
+                                tpath.last().map(String::as_str),
+                                Some("IntoIterator" | "Iterator")
+                            ) && aname == "Item")
+                                .then(|| {
+                                    self.try_resolve_under(
+                                        ate,
+                                        tpl_mod,
+                                        self_ty,
+                                        eff_impl_subst,
+                                        &inf_types,
+                                        &inf_consts,
+                                    )
+                                })
+                                .flatten()
+                        })
+                    });
+                    from_gp.or_else(|| {
+                        decl.where_assoc_bounds
+                            .iter()
+                            .find_map(|(lhs_te, tpath, aname, ate)| {
+                                (matches!(
+                                    &lhs_te.kind,
+                                    TypeExprKind::Path { segs, args }
+                                        if segs.len() == 1 && args.is_empty() && &segs[0] == p_name
+                                ) && matches!(
+                                    tpath.last().map(String::as_str),
+                                    Some("IntoIterator" | "Iterator")
+                                ) && aname == "Item")
+                                    .then(|| {
+                                        self.try_resolve_under(
+                                            ate,
+                                            tpl_mod,
+                                            self_ty,
+                                            eff_impl_subst,
+                                            &inf_types,
+                                            &inf_consts,
+                                        )
+                                    })
+                                    .flatten()
+                            })
+                    })
+                } else {
+                    None
+                };
+                let ha_res = if let Some(item_ty) = param_iter_item_hint {
+                    self.check_iter_expr_with_item_hint(a, item_ty)
+                } else {
+                    self.check_expr(a, exp_hint)
+                };
                 self.expected_closure_sig = saved;
                 self.expected_closure_partial_ret = saved_pr;
                 self.expected_partial_ty = saved_ep;

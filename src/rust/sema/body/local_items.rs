@@ -240,15 +240,17 @@ impl<'a> BodyChecker<'a> {
                                 && self.sema.trait_impls[ti_idx].resolved_target.is_none()
                             {
                                 self.sema.trait_impls[ti_idx].resolved_target = Some(target_ty);
-                                self.sema.trait_impl_index_len = 0;
-                                self.sema.trait_impl_method_index.clear();
-                                self.sema.trait_impl_concrete_methods.clear();
-                                self.sema.trait_impl_by_generic_target.clear();
-                                self.sema.trait_impl_const_index.clear();
-                                self.sema.trait_impl_assoc_type_index.clear();
-                                self.sema.trait_impls_by_trait.clear();
-                                self.sema.type_impls_trait_cache.1.clear();
-                                self.sema.trait_impl_method_cache.1.clear();
+                                if ti_idx < self.sema.trait_impl_index_len {
+                                    self.sema.trait_impl_index_len = 0;
+                                    self.sema.trait_impl_method_index.clear();
+                                    self.sema.trait_impl_concrete_methods.clear();
+                                    self.sema.trait_impl_by_generic_target.clear();
+                                    self.sema.trait_impl_const_index.clear();
+                                    self.sema.trait_impl_assoc_type_index.clear();
+                                    self.sema.trait_impls_by_trait.clear();
+                                    self.sema.type_impls_trait_cache.1.clear();
+                                    self.sema.trait_impl_method_cache.1.clear();
+                                }
                             }
                             for sub in &imp.items {
                                 if let ItemKind::Fn(f) = &sub.kind
@@ -433,7 +435,7 @@ impl<'a> BodyChecker<'a> {
                     self.sema.generic_types[gt].mod_id = snap_mod_id;
                 }
             }
-            if updated_ti {
+            if updated_ti && self.sema.trait_impl_index_len > local_ti_start {
                 self.sema.trait_impl_index_len = 0;
                 self.sema.trait_impl_method_index.clear();
                 self.sema.trait_impl_concrete_methods.clear();

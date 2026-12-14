@@ -383,38 +383,40 @@ impl Sema {
         caller_self: Option<TypeId>,
         span: Span,
     ) -> Result<TypeId, RustError> {
-        let tpl = self.generic_types[gid.0 as usize].clone();
-        if raw_args.len() > tpl.generics.len() {
+        let (tpl_mod, tpl_name, tpl_generics) = {
+            let t = &self.generic_types[gid.0 as usize];
+            (t.mod_id, t.name.clone(), t.generics.clone())
+        };
+        if raw_args.len() > tpl_generics.len() {
             return Err(RustError::new(
                 Phase::Sema,
                 span,
                 format!(
-                    "type `{}` expects at most {} generic argument(s), found {}",
-                    tpl.name,
-                    tpl.generics.len(),
+                    "type `{tpl_name}` expects at most {} generic argument(s), found {}",
+                    tpl_generics.len(),
                     raw_args.len()
                 ),
             ));
         }
 
         let mut subst = SubstEnv::default();
-        let mut mono_args = Vec::with_capacity(tpl.generics.len());
+        let mut mono_args = Vec::with_capacity(tpl_generics.len());
 
-        for (i, gp) in tpl.generics.iter().enumerate() {
+        for (i, gp) in tpl_generics.iter().enumerate() {
             match gp {
                 GenericParam::Type { name, default, .. } => {
                     let tid = if let Some(arg) = raw_args.get(i) {
                         self.eval_generic_type_arg(arg, caller_mod, caller_self, span)?
                     } else if let Some(def_ty) = default {
                         self.push_subst(subst.clone());
-                        let res = self.resolve_type(def_ty, tpl.mod_id, None);
+                        let res = self.resolve_type(def_ty, tpl_mod, None);
                         self.pop_subst();
                         res?
                     } else {
                         return Err(RustError::new(
                             Phase::Sema,
                             span,
-                            format!("missing generic type argument `{name}` for `{}`", tpl.name),
+                            format!("missing generic type argument `{name}` for `{tpl_name}`"),
                         ));
                     };
                     subst.types.insert(name.clone(), tid);
@@ -424,14 +426,14 @@ impl Sema {
                     name, ty, default, ..
                 } => {
                     self.push_subst(subst.clone());
-                    let cty = self.resolve_type(ty, tpl.mod_id, None);
+                    let cty = self.resolve_type(ty, tpl_mod, None);
                     self.pop_subst();
                     let cty = cty?;
                     let val = if let Some(arg) = raw_args.get(i) {
                         self.eval_generic_const_arg(arg, cty, caller_mod, caller_self, span)?
                     } else if let Some(def_expr) = default {
                         self.push_subst(subst.clone());
-                        let res = self.eval_const_expr(def_expr, Some(cty), tpl.mod_id, None);
+                        let res = self.eval_const_expr(def_expr, Some(cty), tpl_mod, None);
                         self.pop_subst();
                         let (cv, _) = res?;
                         cv.as_i128().ok_or_else(|| {
@@ -445,7 +447,7 @@ impl Sema {
                         return Err(RustError::new(
                             Phase::Sema,
                             span,
-                            format!("missing const generic argument `{name}` for `{}`", tpl.name),
+                            format!("missing const generic argument `{name}` for `{tpl_name}`"),
                         ));
                     };
                     subst.consts.insert(name.clone(), (val, cty));
@@ -2147,9 +2149,6 @@ impl Sema {
         let mut to_add: Vec<(String, TraitId, Vec<TypeId>)> = Vec::new();
         self.push_subst(subst.clone());
         for (lhs_te, tpath, targs) in where_trait_bounds {
-            if targs.is_empty() {
-                continue;
-            }
             if let TypeExprKind::Path {
                 segs: lsegs,
                 args: largs,
@@ -2172,7 +2171,23 @@ impl Sema {
                         }
                     }
                 }
-                if ok && !resolved.is_empty() {
+                if ok {
+                    if resolved.is_empty() {
+                        let tr_mod = self.traits[btid.0 as usize].mod_id;
+                        let tr_gens = self.traits[btid.0 as usize].decl.generics.clone();
+                        for gp in &tr_gens {
+                            if let GenericParam::Type {
+                                default: Some(def_te),
+                                ..
+                            } = gp
+                                && let Ok(dt) = self.resolve_type(def_te, tr_mod, None)
+                            {
+                                resolved.push(dt);
+                            } else {
+                                break;
+                            }
+                        }
+                    }
                     to_add.push((lsegs[0].clone(), btid, resolved));
                 }
             }
@@ -2234,6 +2249,14 @@ impl Sema {
             if !is_default_method && !ti.block.generics.is_empty() {
                 self.bind_generic_trait_bound_args(
                     &ti.block.generics,
+                    ti.mod_id,
+                    self_ty,
+                    &mut subst,
+                );
+            }
+            if !is_default_method && !ti.block.where_trait_bounds.is_empty() {
+                self.bind_where_trait_bound_args(
+                    &ti.block.where_trait_bounds,
                     ti.mod_id,
                     self_ty,
                     &mut subst,

@@ -1412,7 +1412,11 @@ fn windows_pthread_declarations_link() {
 
 /// Links a unit that takes the address of each `(name, ..)` after `headers`
 /// for `target` and checks that each is imported as `symbol` from `dll`.
-fn assert_windows_imports(target: crate::Target, headers: &str, imports: &[(&str, &str, &str)]) {
+fn assert_windows_imports(
+    target: crate::Target,
+    headers: &str,
+    imports: &[(&str, &str, &str)],
+) -> alloc::vec::Vec<u8> {
     let mut src =
         alloc::format!("{headers}typedef void (*fn)(void);\nstatic const fn used[] = {{\n");
     for (name, ..) in imports {
@@ -1420,7 +1424,7 @@ fn assert_windows_imports(target: crate::Target, headers: &str, imports: &[(&str
     }
     src += "};\nint main(void) { return used[0] == 0; }\n";
     let symbols: alloc::vec::Vec<_> = imports.iter().map(|&(_, s, d)| (s, d)).collect();
-    assert_windows_unit_imports(target, &src, &symbols);
+    assert_windows_unit_imports(target, &src, &symbols)
 }
 
 /// Links `src` for `target`, which compiles with no diagnostic and no
@@ -2673,10 +2677,11 @@ fn windows_math_and_asctime_import_the_entry_points_their_dlls_export() {
 /// and `<wctype.h>` declare under their POSIX and C99 names import an entry
 /// point the DLL exports: msvcrt.dll's, or ucrtbase.dll's for what the
 /// target's msvcrt.dll lacks. The wide-character functions msvcrt.dll does
-/// not export reach the ones it does through the header's and the C-library
-/// sources' definitions; the floating conversions find ucrtbase.dll's
-/// `_strtod_l` family by name, importing none of it. `<unistd.h>` binds the
-/// exec family as `<process.h>` does.
+/// not export, and arm64's `_getws`, reach the ones it does through the
+/// header's and the C-library sources' definitions: ucrtbase.dll's follow
+/// the UCRT's locale and stdin, not msvcrt.dll's. The floating conversions
+/// find ucrtbase.dll's `_strtod_l` family by name, importing none of it.
+/// `<unistd.h>` binds the exec family as `<process.h>` does.
 #[test]
 fn windows_crt_names_import_the_entry_points_their_dlls_export() {
     use crate::Target;
@@ -2699,10 +2704,10 @@ fn windows_crt_names_import_the_entry_points_their_dlls_export() {
         ("mbrtowc", "mbrtowc", M),
         ("wcrtomb", "wcrtomb", M),
         ("iswctype", "iswctype", M),
-        ("iswblank", "iswblank", U),
-        ("wctype", "wctype", U),
-        ("wctrans", "wctrans", U),
-        ("towctrans", "towctrans", U),
+        ("iswblank", "iswctype", M),
+        ("wctype", "iswctype", M),
+        ("wctrans", "towupper", M),
+        ("towctrans", "towlower", M),
         ("fwprintf", "__stdio_common_vswprintf", U),
         ("vfwprintf", "__stdio_common_vswprintf", U),
         ("vwprintf", "__stdio_common_vswprintf", U),
@@ -2733,11 +2738,17 @@ fn windows_crt_names_import_the_entry_points_their_dlls_export() {
         ),
         (
             Target::WindowsAarch64,
-            [("_getws", "_getws", U), ("setjmp", "_setjmpex", M)],
+            [("_getws", "fgetwc", M), ("setjmp", "_setjmpex", M)],
         ),
     ] {
         let imports: alloc::vec::Vec<_> = common.iter().chain(own.iter()).copied().collect();
-        assert_windows_imports(target, HEADERS, &imports);
+        let image = assert_windows_imports(target, HEADERS, &imports);
+        for name in ["iswblank", "wctype", "wctrans", "towctrans"] {
+            assert_eq!(pe_import_dll_of(&image, name), None, "{target:?}: {name}");
+        }
+        if target == Target::WindowsAarch64 {
+            assert_eq!(pe_import_dll_of(&image, "_getws"), None, "{target:?}");
+        }
         assert_windows_imports(
             target,
             "#include <unistd.h>\n",

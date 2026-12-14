@@ -390,9 +390,9 @@ impl Leaf {
             peak: [0; 2],
             limiting: [end; 2],
         };
-        for i in self.last[value]..end {
+        for (i, row) in self.at.iter().enumerate().take(end).skip(self.last[value]) {
             for (k, &extra) in temporaries.iter().enumerate() {
-                let n = self.at[i][k] + u32::from(k == bank) + extra;
+                let n = row[k] + u32::from(k == bank) + extra;
                 if n > proposal.peak[k] {
                     proposal.peak[k] = n;
                     proposal.limiting[k] = i;

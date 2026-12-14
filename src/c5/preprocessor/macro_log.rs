@@ -44,27 +44,28 @@ const DYNAMIC: [&str; 8] = [
 ];
 
 impl Preprocessor {
-    /// Record each definition from now on, after the predefines by name.
-    pub fn log_macros(&mut self) {
-        let mut log = MacroLog::default();
-        let mut names: Vec<&String> = self.macros.keys().chain(self.fn_macros.keys()).collect();
-        names.sort();
-        for name in names {
-            log.define(name, ("<builtin>".to_string(), 1, 1));
+    /// Log a definition `#pragma pop_macro` made at `site`, or the
+    /// removal, for `defined` false.
+    pub(super) fn log_reinstated(&mut self, name: &str, defined: bool, site: Site<'_>) {
+        match defined {
+            true => self.log_define(name, (site.file, site.line as u32, 1)),
+            false => self.log_undef(name),
         }
-        self.macro_log = Some(log);
     }
 
-    /// Log a definition the command line or `#pragma pop_macro` made at
-    /// `site`, or the removal, for `defined` false.
-    pub(super) fn log_reinstated(&mut self, name: &str, defined: bool, site: Site<'_>) {
-        let Some(log) = self.macro_log.as_mut() else {
-            return;
-        };
-        let key = crate::c5::ident::key(name.trim());
-        match defined {
-            true => log.define(&key, (site.file.to_string(), site.line as u32, 1)),
-            false => log.remove(&key),
+    /// Log the definition of `name` at `site`: file, line and column.
+    pub(super) fn log_define(&mut self, name: &str, (file, line, col): (&str, u32, u32)) {
+        if let Some(log) = self.macro_log.as_mut() {
+            log.define(
+                &crate::c5::ident::key(name.trim()),
+                (file.to_string(), line, col),
+            );
+        }
+    }
+
+    pub(super) fn log_undef(&mut self, name: &str) {
+        if let Some(log) = self.macro_log.as_mut() {
+            log.remove(&crate::c5::ident::key(name.trim()));
         }
     }
 

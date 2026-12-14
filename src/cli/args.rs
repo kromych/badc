@@ -233,6 +233,9 @@ pub(crate) struct FrontEnd {
     /// `--zig-mode=<debug|release-safe|release-fast|release-small>`: build mode exposed via `@import("builtin").mode`.
     #[cfg(feature = "zig")]
     pub(crate) zig_mode: Option<String>,
+    /// `-lc`, which has a Zig translation take the C library's macros.
+    #[cfg(feature = "zig")]
+    pub(crate) zig_link_libc: bool,
     /// Override Fortran source form (`-ffree-form`, `-ffixed-form`, `--fortran-form=...`).
     #[cfg(feature = "fortran")]
     pub(crate) fortran_form: Option<badc::fortran::SourceForm>,
@@ -3335,6 +3338,10 @@ impl Parser {
             )));
         }
         self.front.diag.msvc_levels(self.front.msvc);
+        #[cfg(feature = "zig")]
+        {
+            self.front.zig_link_libc = self.link.lib_names().any(|name| name == "c");
+        }
         self.check_jit_target(mode, target)?;
         if self.program_args_from.is_some() && !matches!(mode, Mode::Jit | Mode::Interp) {
             return Err(ParseError::diag(
@@ -4064,6 +4071,7 @@ impl FrontEnd {
             .with_short_wchar(self.short_wchar)
             .with_macos_min(self.macos_min)
             .with_aarch64_features(self.aarch64_features)
+            .with_cpu_choice(self.cpu_name.clone(), self.x86_isa_chosen)
             .with_prototypes(self.prototypes)
             .with_char_signed(self.char_signed)
             .with_wrapv(self.wrapv)
@@ -4101,8 +4109,29 @@ impl FrontEnd {
             .with_diag(self.diag.clone())
             .with_preprocessed(self.source_kind(label).is_preprocessed());
         #[cfg(feature = "zig")]
-        let opts = opts.with_zig_translate(self.zig_translate_c);
+        let opts =
+            opts.with_zig_translate(self.zig_translate_c)
+                .with_aro_args(badc::c5::aro::Args {
+                    mode: self.zig_translate_mode(),
+                    link_libc: self.zig_link_libc,
+                    iso: self.iso_dialect,
+                });
         opts
+    }
+
+    /// The mode a Zig translation takes: `--zig-mode`'s, else release-fast
+    /// under `-O`, else debug.
+    #[cfg(feature = "zig")]
+    fn zig_translate_mode(&self) -> badc::c5::aro::Mode {
+        use badc::c5::aro::Mode;
+        match self.zig_mode.as_deref() {
+            Some("release-safe" | "ReleaseSafe") => Mode::ReleaseSafe,
+            Some("release-fast" | "ReleaseFast") => Mode::ReleaseFast,
+            Some("release-small" | "ReleaseSmall") => Mode::ReleaseSmall,
+            Some(_) => Mode::Debug,
+            None if self.optimize => Mode::ReleaseFast,
+            None => Mode::Debug,
+        }
     }
 
     /// The language `path` is translated as: its `-x` language, or the one

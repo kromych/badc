@@ -34,6 +34,8 @@ pub(crate) mod op;
 #[cfg(feature = "std")]
 mod output_file;
 pub(crate) mod preprocessor;
+#[cfg(feature = "zig")]
+pub use preprocessor::aro;
 pub(crate) mod program;
 #[cfg(feature = "linker")]
 mod runtime;

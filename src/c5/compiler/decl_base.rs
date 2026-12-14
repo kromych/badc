@@ -2083,14 +2083,16 @@ impl Compiler {
             // modifier soup, `unsigned __int128`): a 16-byte integer type,
             // modeled as a 16-byte aggregate for layout / sizeof / copy.
             let tag = self.lex_int128_tag(m.saw_unsigned);
+            self.zig_spell_implicit_typedef(tag);
             self.next()?;
             tag
         } else if self.is_lex_va_list_spelling() {
             // GNU C `__builtin_va_list`: the target's `va_list`
             // representation, usable with no header.
+            let tag = self.builtin_va_list_tag();
+            self.zig_spell_implicit_typedef(tag);
             self.next()?;
-            self.zig_note_va_list();
-            self.builtin_va_list_tag()
+            tag
         } else if let Some(sve) = self.lex_sve_type() {
             let tag = self.sve_type_tag(sve);
             self.next()?;

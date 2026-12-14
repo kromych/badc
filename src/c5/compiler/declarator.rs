@@ -529,6 +529,19 @@ impl Compiler {
         self.with_nesting("declarator", |c| c.parse_declarator_inner(base))
     }
 
+    /// Block pointers (`RET (^name)(args)`, clang's blocks) parse where
+    /// Aro's do: a Zig translation for a Darwin target, which predefines
+    /// `__BLOCKS__`.
+    pub(super) fn blocks(&self) -> bool {
+        self.zig.is_some() && self.target == crate::c5::codegen::Target::MacOSAarch64
+    }
+
+    /// The token at the cursor is the `^` of a block pointer, which opens
+    /// a group's declarator, not an entity's.
+    fn at_block_pointer(&self, entity_start: bool) -> bool {
+        self.lex.tk == Token::XorOp && !entity_start && self.blocks()
+    }
+
     /// A declarator that opens a group, `( declarator )`: a function
     /// pointer `RET (*Name)(args)`, nested or abstract. `ty` is the type
     /// this frame's pointers gave the base; `own_levels` and `path_levels`
@@ -553,9 +566,11 @@ impl Compiler {
         self.pending.declarator_in_group = true;
         self.pending.declarator_path_levels = path_levels;
         let frame_conv = self.pending.group_conv.take();
+        let frame_block = core::mem::take(&mut self.pending.group_block);
         let (idx, mut inner_ty, inner_array_size, inner_ptr_levels) =
             self.parse_declarator_levels(ty)?;
         let mut inner_conv = core::mem::replace(&mut self.pending.group_conv, frame_conv);
+        let inner_block = core::mem::replace(&mut self.pending.group_block, frame_block);
         let inner_resolved = core::mem::take(&mut self.pending.fn_ptr_group_resolved);
         // Pending count right after the inner declarator: a fn-pointer
         // typedef base seeded it and the inner leading `*`s added to
@@ -711,6 +726,7 @@ impl Compiler {
                         conv: conv.unwrap_or_default(),
                         conv_named: conv.is_some(),
                         ret: None,
+                        block: inner_block,
                     });
                     self.pending.fn_own_sig = true;
                     self.pending.fn_chain_levels = inner_ptr_levels;
@@ -734,6 +750,7 @@ impl Compiler {
                         conv: conv.unwrap_or_default(),
                         conv_named: conv.is_some(),
                         ret: None,
+                        block: inner_block,
                     };
                     self.pending.fn_ret_chain.push((f, depth));
                 }
@@ -935,6 +952,7 @@ impl Compiler {
             self.pending.fn_decl_base = self.carriers_fn_type();
             self.pending.base_array_taken = false;
             self.pending.group_conv = None;
+            self.pending.group_block = false;
         }
         let mut ty = base;
         // A calling-convention decoration may precede the declarator
@@ -960,7 +978,9 @@ impl Compiler {
         let mut outer_const = false;
         let mut outer_restrict = false;
         let mut decl_addr_space = (0u32, 0u8);
-        while self.lex.tk == Token::MulOp {
+        while self.lex.tk == Token::MulOp || self.at_block_pointer(entity_start) {
+            // A block pointer derives the type the way a pointer does.
+            self.pending.group_block |= self.lex.tk == Token::XorOp;
             self.next()?;
             ty = self.ptr_level(ty);
             leading_ptr_count += 1;
@@ -1087,6 +1107,7 @@ impl Compiler {
         // pointer-cum-declarator, `(` starts a nested parens group.
         if self.lex.tk == '('
             && (self.lex.peek_after_whitespace(b'*')
+                || (self.blocks() && self.lex.peek_after_whitespace(b'^'))
                 || self.lex.peek_after_whitespace(b'(')
                 || self.lex.peek_after_whitespace_starts_ident())
         {

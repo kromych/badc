@@ -2953,6 +2953,12 @@ const KEYWORDS: &[(&str, Token)] = &[
     // rides a `%gs:` / `%fs:` segment override (GNU C named address spaces).
     ("__seg_gs", Token::TypeQual),
     ("__seg_fs", Token::TypeQual),
+    // clang's nullability qualifiers, reserved names (C17 7.1.3) whose
+    // claim a declaration's meaning does not depend on.
+    ("_Nonnull", Token::TypeQual),
+    ("_Nullable", Token::TypeQual),
+    ("_Nullable_result", Token::TypeQual),
+    ("_Null_unspecified", Token::TypeQual),
     // MSVC calling-convention decorations. Each badc target has a
     // single calling convention, so these carry no information and are
     // consumed as no-op qualifiers wherever a declarator decoration may

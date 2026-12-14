@@ -18,9 +18,9 @@ use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use super::cond::Operand;
 use super::text::{MAX_LITERAL_PREFIX, literal_prefix_len, pp_number_len, skip_literal};
 use super::{FnMacro, Preprocessor, SavedMacro};
-use crate::c5::codegen::Target;
 use crate::c5::ident::{self, Dollar, key};
 
 // Hide-set elements merged on this thread, for a test of what a chain of
@@ -1129,28 +1129,62 @@ impl<'a> Exp<'a> {
     /// followed by that shape is left alone for the caller to pass through.
     /// The verdict is the one the conditional path reports.
     fn has_operator(&mut self, tok: Tok, rest: &mut Vec<Tok>, out: &mut Vec<Tok>) -> bool {
-        let known: fn(&str, Target) -> bool = match self.text(tok) {
-            "__has_builtin" => super::builtins::has_builtin,
-            "__has_attribute" => super::cond::has_attribute,
-            _ => return false,
+        let Some(form) = self.pp.check_operator(self.text(tok)) else {
+            return false;
         };
-        let n = rest.len();
-        if n < 3 {
+        let Some((operand, taken)) = self.check_operand(rest, form) else {
             return false;
-        }
-        let (open, arg, close) = (rest[n - 1], rest[n - 2], rest[n - 3]);
-        if self.text(open) != "(" || arg.kind != TokKind::Ident || self.text(close) != ")" {
-            return false;
-        }
-        let verdict = known(self.text(arg), self.pp.target);
-        rest.truncate(n - 3);
-        let t = self.synth(
-            (if verdict { "1" } else { "0" }).to_string(),
-            TokKind::Number,
-            tok.space,
-        );
+        };
+        let value = self.pp.check_value(self.text(tok), &operand);
+        rest.truncate(rest.len() - taken);
+        let t = self.synth(value.to_string(), TokKind::Number, tok.space);
         out.push(t);
         true
+    }
+
+    /// The operand of the form `form` in the `( ... )` at the tail of the
+    /// reversed stream `rest`, as `cond::check_operand` spells it, and the
+    /// count of tokens it spans.
+    fn check_operand(&self, rest: &[Tok], form: Operand) -> Option<(String, usize)> {
+        let mut toks = rest.iter().rev().copied();
+        if self.text(toks.next()?) != "(" {
+            return None;
+        }
+        let mut args = Vec::new();
+        for t in toks.by_ref().take(5) {
+            if self.text(t) == ")" {
+                break;
+            }
+            args.push(t);
+        }
+        let taken = args.len() + 2;
+        if taken > rest.len() || self.text(rest[rest.len() - taken]) != ")" {
+            return None;
+        }
+        let text = |t: &Tok| self.text(*t);
+        let ident = |t: &Tok| t.kind == TokKind::Ident;
+        let operand = match (form, args.as_slice()) {
+            (Operand::Name | Operand::Attribute, [a]) if ident(a) => text(a).to_string(),
+            (Operand::Attribute, [v, c, a]) if ident(v) && text(c) == "::" && ident(a) => {
+                format!("{}::{}", text(v), text(a))
+            }
+            (Operand::Attribute, [v, c, d, a])
+                if ident(v) && text(c) == ":" && text(d) == ":" && ident(a) =>
+            {
+                format!("{}::{}", text(v), text(a))
+            }
+            (Operand::Warning, strs) if !strs.is_empty() => {
+                let mut joined = String::new();
+                for t in strs {
+                    let inner = text(t).strip_prefix('"').and_then(|x| x.strip_suffix('"'));
+                    joined.push_str(inner.filter(|_| t.kind == TokKind::Str)?);
+                }
+                joined
+            }
+            (Operand::Token, [a]) => text(a).to_string(),
+            _ => return None,
+        };
+        Some((operand, taken))
     }
 
     /// Whether the body token at `at` sits in a plain parameter
@@ -1613,7 +1647,7 @@ impl Preprocessor {
                     && (line.contains("push_macro") || line.contains("pop_macro"));
                 if is_dynamic_predefine(&name)
                     || state_operator
-                    || matches!(&*name, "__has_builtin" | "__has_attribute")
+                    || self.check_operator(&name).is_some()
                     || self.macros.contains_key(&*name)
                     || self.fn_macros.contains_key(&*name)
                 {

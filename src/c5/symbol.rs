@@ -812,6 +812,9 @@ pub(crate) struct FnType {
     /// The function type the returned value points to, and the pointer
     /// levels from the value down to it (1 for a pointer to function).
     pub ret: Option<(alloc::boxed::Box<FnType>, i64)>,
+    /// The level above the function is a block pointer (`^`, clang's
+    /// blocks), which only a Zig translation parses, as an unsupported type.
+    pub block: bool,
 }
 
 impl FnType {

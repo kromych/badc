@@ -130,8 +130,13 @@ impl Tr<'_> {
             return Ok(name);
         }
         if Self::fn_level(v) == Some(level)
-            && let Some((f, _)) = v.fnp
+            && let Some((f, depth)) = v.fnp
         {
+            if f.block {
+                let spelled =
+                    super::super::types::fn_type_spelling(v.ty, f, depth, &self.c.structs);
+                return Err(format!("unsupported type: '{spelled}'"));
+            }
             let ret = View {
                 top: level - 1,
                 fnp: f.ret.as_ref().map(|(g, d)| (&**g, *d)),

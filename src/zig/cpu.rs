@@ -80,6 +80,25 @@ fn baseline_of(target: Target) -> &'static Model {
 }
 
 impl CpuChoice {
+    /// The CPU `-march=` / `-mcpu=` name and the extensions the ISA options
+    /// chose: AArch64's when any option set them, x86's when `x86` is
+    /// `Some`.
+    pub fn of_options(
+        target: Target,
+        model: Option<String>,
+        aarch64: Option<Aarch64Features>,
+        x86: Option<X86Features>,
+    ) -> Self {
+        let features = match target.is_aarch64() {
+            true => aarch64.map(|f| f.names().collect()),
+            false => x86.map(|f| f.names().collect()),
+        };
+        Self {
+            model,
+            features: features.unwrap_or_default(),
+        }
+    }
+
     /// Zig's model of the named CPU, and the Zig features the options turn
     /// on and off over it: what they change from the CPU's own extensions,
     /// or with no model, every tracked extension over the baseline.
@@ -144,9 +163,10 @@ pub(crate) fn upstream_cpu_decl(arch: &str, choice: &CpuChoice) -> String {
     )
 }
 
-/// The words of `builtin.cpu.features` in the bundled `std`, as
-/// [`upstream_cpu_decl`] makes them over Zig's own.
-pub(crate) fn bundled_cpu_words(target: Target, choice: &CpuChoice) -> Vec<u64> {
+/// Which of Zig's features the CPU has, by index: the model's, or the
+/// baseline's, with the chosen ones and their dependencies added and the
+/// ones turned off removed.
+fn feature_set(target: Target, choice: &CpuChoice) -> Vec<bool> {
     let aarch64 = target.is_aarch64();
     let (model, on, off) = choice.resolve(aarch64);
     let model = model.unwrap_or_else(|| baseline_of(target));
@@ -161,6 +181,23 @@ pub(crate) fn bundled_cpu_words(target: Target, choice: &CpuChoice) -> Vec<u64> 
     for i in off {
         set[i as usize] = false;
     }
+    set
+}
+
+/// Zig's names of the features the CPU has.
+pub(crate) fn feature_names(target: Target, choice: &CpuChoice) -> Vec<&'static str> {
+    let names = features_of(target.is_aarch64()).names;
+    let set = feature_set(target, choice);
+    (set.iter().enumerate())
+        .filter(|f| *f.1)
+        .map(|(i, _)| names[i])
+        .collect()
+}
+
+/// The words of `builtin.cpu.features` in the bundled `std`, as
+/// [`upstream_cpu_decl`] makes them over Zig's own.
+pub(crate) fn bundled_cpu_words(target: Target, choice: &CpuChoice) -> Vec<u64> {
+    let set = feature_set(target, choice);
     let mut words = alloc::vec![0u64; cpu_features::SET_BITS.div_ceil(64)];
     for (i, _) in set.iter().enumerate().filter(|f| *f.1) {
         words[i / 64] |= 1 << (i % 64);

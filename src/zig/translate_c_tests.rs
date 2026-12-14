@@ -369,3 +369,192 @@ fn function_bodies_translate_pointer_and_floating_operations() {
         ],
     );
 }
+
+fn translate_aro(target: Target, args: crate::c5::aro::Args, src: &str) -> String {
+    let opts = CompileOptions::default()
+        .with_no_entry_point(true)
+        .with_zig_translate(true)
+        .with_aro_args(args)
+        .with_source_label("t.h");
+    let program = Compiler::with_options(src.to_string(), target, opts)
+        .compile()
+        .expect("compiles");
+    program.zig_translation
+}
+
+/// The `#if` verdicts `src` reaches, as the names of the `int` objects
+/// it declares.
+fn verdicts(target: Target, src: &str) -> String {
+    let out = translate_for(target, src);
+    let objects = out
+        .lines()
+        .filter_map(|l| l.strip_prefix("pub export var "));
+    objects
+        .map(|l| l.split(':').next().unwrap_or(l))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[test]
+fn predefines_are_aros_in_its_order() {
+    let out = translate_for(Target::MacOSAarch64, "");
+    has(
+        &out,
+        &[
+            "pub const __helpers = @import(\"std\").zig.c_translation.helpers;\n\
+             pub const __VERSION__ = \"Aro aro-zig\";\npub const __Aro__ = \"\";\n",
+            "pub const __GNUC__ = @as(c_int, 4);\npub const __GNUC_MINOR__ = @as(c_int, 2);\n",
+            "pub const TARGET_OS_MAC = @as(c_int, 1);\n",
+            "pub const __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ = \
+             __helpers.promoteIntLiteral(c_int, 150000, .decimal);\n",
+            "pub const __nonnull = @compileError(\"unable to translate C expr: unexpected token '_Nonnull'\");\n\
+             // <builtin>:96:9\n",
+            "pub const __SIZEOF_LONG_DOUBLE__ = @as(c_int, 8);\n",
+            "pub const __INT64_TYPE__ = c_longlong;\n",
+            "pub const __BLOCKS__ = @as(c_int, 1);\n",
+        ],
+    );
+    let out = translate_for(Target::LinuxX64, "");
+    has(
+        &out,
+        &[
+            "pub const __GNUC__ = @as(c_int, 7);\npub const __GNUC_MINOR__ = @as(c_int, 1);\n",
+            "pub const linux = @as(c_int, 1);\npub const __linux = @as(c_int, 1);\n",
+            "pub const __SIZEOF_LONG_DOUBLE__ = @as(c_int, 10);\n",
+            "pub const __INT64_TYPE__ = c_long;\n",
+            "pub const __SIZEOF_FLOAT128__ = @as(c_int, 16);\n",
+        ],
+    );
+    for name in [
+        "TARGET_OS_MAC",
+        "__BLOCKS__",
+        "__pic__",
+        "__GLIBC_MINOR__",
+        "__OPTIMIZE__",
+    ] {
+        assert!(
+            !out.contains(&format!("pub const {name} ")),
+            "{name} in:\n{out}"
+        );
+    }
+}
+
+#[test]
+fn translate_c_adds_the_mode_and_c_library_macros_last() {
+    use crate::c5::aro::{Args, Mode};
+    let args = Args {
+        mode: Mode::ReleaseSmall,
+        link_libc: true,
+        iso: false,
+    };
+    let out = translate_aro(Target::LinuxX64, args, "");
+    has(
+        &out,
+        &[
+            "pub const __OPTIMIZE__ = @as(c_int, 1);\npub const __OPTIMIZE_SIZE__ = @as(c_int, 1);\n",
+            "pub const NDEBUG = @as(c_int, 1);\npub const __GLIBC_MINOR__ = @as(c_int, 31);\n",
+        ],
+    );
+    let args = Args {
+        mode: Mode::ReleaseSafe,
+        ..args
+    };
+    let out = translate_aro(Target::WindowsX64, args, "");
+    has(
+        &out,
+        &["pub const _FORTIFY_SOURCE = @as(c_int, 2);\n\
+           pub const __MSVCRT_VERSION__ = @as(c_int, 0xE00);\n\
+           pub const _WIN32_WINNT = @as(c_int, 0x0a00);\npub const __CRT__NO_INLINE = @as(c_int, 1);\n"],
+    );
+}
+
+#[test]
+fn feature_checks_answer_as_aro() {
+    let probes = "#if __has_feature(nullability) && __has_feature(__attribute_availability__)\nint feature;\n#endif\n\
+         #if __has_extension(define_target_os_macros)\nint target_os_macros;\n#endif\n\
+         #if __has_c_attribute(nodiscard) == 202003L && __has_c_attribute(gnu::__always_inline__)\nint c_attribute;\n#endif\n\
+         #if __has_attribute(availability) && !__has_attribute(naked) && __has_attribute(dllimport)\nint attribute;\n#endif\n\
+         #if __has_builtin(__builtin_expect) && !__has_builtin(__builtin_strnlen)\nint builtin;\n#endif\n\
+         #ifdef __is_target_os\n#if __has_builtin(__is_target_os) && __is_target_os(ios) && __is_target_arch(arm64)\n\
+         int target;\n#endif\n#endif\n\
+         #if __has_warning(\"-Wall\") && !__has_warning(\"-Wnaked\") && !__has_declspec_attribute(dllimport)\nint warning;\n#endif\n\
+         #if __is_identifier(bool) && !__is_identifier(_Nullable) && defined(__has_c_attribute)\nint identifier;\n#endif\n";
+    assert_eq!(
+        verdicts(Target::MacOSAarch64, probes),
+        "feature target_os_macros c_attribute attribute builtin target warning identifier"
+    );
+    assert_eq!(
+        verdicts(Target::LinuxX64, probes),
+        "feature c_attribute attribute builtin warning identifier"
+    );
+}
+
+#[test]
+fn nullability_qualifiers_qualify_nothing() {
+    let out = translate_for(
+        Target::MacOSAarch64,
+        "int *_Nullable f(int *_Nonnull p, int *_Null_unspecified q, int *_Nullable_result r);\n",
+    );
+    has(
+        &out,
+        &["pub extern fn f(p: [*c]c_int, q: [*c]c_int, r: [*c]c_int) [*c]c_int;\n"],
+    );
+}
+
+// TODO(#2858): Zig's warning on the type itself, at the parameter.
+#[test]
+fn block_pointers_are_unsupported_types_on_darwin() {
+    let src = "void qsort_b(void *base, int (^ _Nonnull compar)(const void *, const void *));\n\
+               typedef void (^blk_t)(int);\nstruct S { void (^cb)(void); int x; };\n\
+               int atexit_b(void (^)(void));\n";
+    let out = translate_for(Target::MacOSAarch64, src);
+    has(
+        &out,
+        &[
+            "pub const qsort_b = @compileError(\"unable to resolve prototype of function\");\n",
+            "pub const blk_t = @compileError(\"unable to resolve typedef child type\");\n",
+            "// t.h:3:19: warning: struct demoted to opaque type - unable to translate type of field cb\n\
+             pub const struct_S = opaque {};\n",
+            "pub const atexit_b = @compileError(\"unable to resolve prototype of function\");\n",
+        ],
+    );
+}
+
+/// Aro declares `__int128_t`, `__uint128_t` and `__builtin_va_list` as
+/// typedefs, translated where a declaration first names one.
+#[test]
+fn implicit_typedefs_are_named_where_spelled() {
+    let src = "__int128_t a;\n__uint128_t b;\n__builtin_va_list c;\n\
+               typedef __builtin_va_list my_va;\nvoid f(my_va x);\nvoid g(__builtin_va_list y);\n\
+               struct T { __uint128_t q; __builtin_va_list v; };\ntypedef __uint128_t u128_t;\n\
+               unsigned __int128 d;\n";
+    let out = translate_for(Target::LinuxX64, src);
+    has(
+        &out,
+        &[
+            "pub const __int128_t = i128;\npub export var a: __int128_t = 0;\n\
+           pub const __uint128_t = u128;\npub export var b: __uint128_t = 0;\n\
+           pub const struct___va_list_tag_1 = extern struct {\n    unnamed_0: c_uint = 0,\n\
+           \x20   unnamed_1: c_uint = 0,\n    unnamed_2: ?*anyopaque = null,\n\
+           \x20   unnamed_3: ?*anyopaque = null,\n    pub const f = __root.f;\n\
+           \x20   pub const g = __root.g;\n};\n\
+           pub const __builtin_va_list = [1]struct___va_list_tag_1;\n\
+           pub export var c: __builtin_va_list = @import(\"std\").mem.zeroes(__builtin_va_list);\n\
+           pub const my_va = __builtin_va_list;\n\
+           pub extern fn f(x: [*c]struct___va_list_tag_1) void;\n\
+           pub extern fn g(y: [*c]struct___va_list_tag_1) void;\n\
+           pub const struct_T = extern struct {\n    q: __uint128_t = 0,\n\
+           \x20   v: __builtin_va_list = @import(\"std\").mem.zeroes(__builtin_va_list),\n};\n\
+           pub const u128_t = __uint128_t;\npub export var d: u128 = 0;\n",
+        ],
+    );
+    let out = translate_for(Target::MacOSAarch64, src);
+    has(
+        &out,
+        &[
+            "pub const __builtin_va_list = [*c]u8;\npub export var c: __builtin_va_list = null;\n\
+           pub const my_va = __builtin_va_list;\npub extern fn f(x: my_va) void;\n\
+           pub extern fn g(y: __builtin_va_list) void;\n",
+        ],
+    );
+}

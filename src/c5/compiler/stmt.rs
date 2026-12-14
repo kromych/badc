@@ -861,6 +861,7 @@ impl Compiler {
                     conv: self.pending.attrs.call_conv.unwrap_or_default(),
                     conv_named: self.pending.attrs.call_conv.is_some(),
                     ret,
+                    block: false,
                 };
                 (self.ptr_level(ty), 1i64, Some(f), true)
             } else {

@@ -375,8 +375,12 @@ pub(crate) struct Preprocessor {
     /// `None` outside that pass.
     reuse: Option<Box<ReuseRecorder>>,
     /// Definition order for [`Self::logged_macros`]; `None` unless
-    /// [`Self::log_macros`] asked for it.
+    /// [`Self::adopt_aro`] asked for it.
     macro_log: Option<macro_log::MacroLog>,
+    /// The Aro configuration `zig translate-c` runs, whose predefines and
+    /// feature-check operators the unit takes.
+    #[cfg(feature = "zig")]
+    aro: Option<alloc::boxed::Box<aro::Unit>>,
 }
 
 /// Insertion-ordered set of directories. `#include` probes them in
@@ -1387,6 +1391,8 @@ impl Preprocessor {
             unresolved_intrinsics: Vec::new(),
             reuse: None,
             macro_log: None,
+            #[cfg(feature = "zig")]
+            aro: None,
         }
     }
 
@@ -1796,6 +1802,11 @@ impl Preprocessor {
     /// an operand the directive rejects is an error of the pass. Late
     /// definitions in source still win.
     pub fn define(&mut self, name: &str, body: &str) {
+        self.define_logged(name, body, ("<command line>", 1, 1));
+    }
+
+    /// [`Self::define`], logged at `site`: file, line and column.
+    pub(super) fn define_logged(&mut self, name: &str, body: &str, site: (&str, u32, u32)) {
         let operand = format!("{name} {body}");
         let dollar = self.dollar();
         let error = match directive::define_operand(&operand, dollar) {
@@ -1822,12 +1833,7 @@ impl Preprocessor {
             self.sink
                 .emit(Code::MACRO, loc, format!("`-D {name}`: {text}"));
         }
-        let site = Site {
-            file: "<command line>",
-            line: 1,
-            offset: 0,
-        };
-        self.log_reinstated(name.split('(').next().unwrap_or(name), true, site);
+        self.log_define(name.split('(').next().unwrap_or(name), site);
     }
 
     /// Drop a predefine -- the CLI's `-U NAME` plumbs here. Removes
@@ -1840,12 +1846,7 @@ impl Preprocessor {
         let name = ident::key(name);
         self.macros.remove(&*name);
         self.fn_macros.remove(&*name);
-        let site = Site {
-            file: "<command line>",
-            line: 1,
-            offset: 0,
-        };
-        self.log_reinstated(&name, false, site);
+        self.log_undef(&name);
     }
 
     /// A `#define` line per macro defined now, sorted, as `-dM` prints
@@ -2393,6 +2394,7 @@ impl Preprocessor {
         self.macros.contains_key(&*name)
             || self.fn_macros.contains_key(&*name)
             || is_operator_name(&name)
+            || self.check_operator(&name).is_some()
             || super::preprocessor::expand::is_dynamic_predefine(&name)
     }
 
@@ -3340,6 +3342,8 @@ impl<'p, 's> LinePass<'p, 's> {
     }
 }
 
+#[cfg(feature = "zig")]
+pub mod aro;
 pub(super) mod builtins;
 mod cond;
 mod directive;

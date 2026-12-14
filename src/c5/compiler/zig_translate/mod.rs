@@ -145,14 +145,16 @@ fn translate(c: &Compiler, z: &ZigRecord) -> String {
         }
     }
     t.add_member_fns();
-    let mut out = String::from(STD_IMPORTS);
+    let mut body = String::new();
     for node in &t.nodes {
         match node {
-            Node::Text(s) => out.push_str(s),
-            Node::Container(k) => render_container(&mut out, k),
+            Node::Text(s) => body.push_str(s),
+            Node::Container(k) => render_container(&mut body, k),
         }
     }
-    out
+    // `zig fmt` drops the blank lines that start a file, so a unit
+    // without declarations has none before its macros.
+    String::from(STD_IMPORTS) + body.trim_start_matches('\n')
 }
 
 fn render_container(out: &mut String, k: &Container) {

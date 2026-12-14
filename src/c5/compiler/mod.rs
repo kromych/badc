@@ -920,6 +920,13 @@ pub struct CompileOptions {
     /// The AArch64 extensions `-march=` and `-mcpu=` select, `None` for the
     /// target's default: their feature macros.
     pub aarch64_features: Option<crate::c5::Aarch64Features>,
+    /// The CPU `-march=` / `-mcpu=` names.
+    pub cpu_name: Option<String>,
+    /// See [`crate::c5::preprocessor::aro::Args`].
+    #[cfg(feature = "zig")]
+    pub aro_args: crate::c5::preprocessor::aro::Args,
+    /// An option chose the x86 extensions in [`Self::x86_features`].
+    pub x86_isa_chosen: bool,
     /// `-fsigned-char` / `-funsigned-char`, which C99 6.2.5p15 leaves to
     /// the implementation. `None` keeps the target ABI's own choice; see
     /// [`Self::plain_char_signed`], the sole resolution of the pair.
@@ -1117,6 +1124,12 @@ impl CompileOptions {
 
     pub fn with_aarch64_features(mut self, features: Option<crate::c5::Aarch64Features>) -> Self {
         self.aarch64_features = features;
+        self
+    }
+
+    /// See [`Self::cpu_name`] and [`Self::x86_isa_chosen`].
+    pub fn with_cpu_choice(mut self, cpu_name: Option<String>, x86_isa_chosen: bool) -> Self {
+        (self.cpu_name, self.x86_isa_chosen) = (cpu_name, x86_isa_chosen);
         self
     }
     /// Initialize the automatic objects the program leaves
@@ -1392,6 +1405,13 @@ impl CompileOptions {
         self.prototypes = on;
         self
     }
+    /// See [`Self::aro_args`].
+    #[cfg(feature = "zig")]
+    pub fn with_aro_args(mut self, args: crate::c5::preprocessor::aro::Args) -> Self {
+        self.aro_args = args;
+        self
+    }
+
     /// See [`Self::zig_translate`].
     pub fn with_zig_translate(mut self, on: bool) -> Self {
         self.zig_translate = on;
@@ -1663,6 +1683,8 @@ pub(in crate::c5::compiler) struct Pending {
     /// The convention the attributes of the declarator group being parsed
     /// name for the signature after it (GNU attribute syntax).
     pub group_conv: Option<crate::c5::codegen::CallConv>,
+    /// The declarator group being parsed opens with a block pointer.
+    pub group_block: bool,
     /// Fn-pointer lineage of the return value of the function pointer an
     /// in-progress postfix call will call (`tbl[i](args)`, `(*fp)(args)`),
     /// in `Symbol::fn_ptr_ret_indirection`'s plus-1 convention. Set at the
@@ -2134,6 +2156,7 @@ impl Default for Pending {
             const_expr_compound_literal: false,
             fn_ptr_type: None,
             group_conv: None,
+            group_block: false,
             indirect_callee_ret_fn_ptr: 0,
             parsing_fn_ptr_proto: false,
             member_decl_save: None,
@@ -2675,6 +2698,9 @@ pub struct Compiler {
     /// the first reading made, so the type both readings name is one.
     @[keep Keyed]
     tag_bodies: crate::hash::HashMap<usize, (usize, crate::c5::lexer::LexerSnapshot)>,
+    /// The `va_list` record `__builtin_va_list` names, once registered.
+    @[keep Keyed]
+    va_list_record: Option<usize>,
     /// Struct, union and enum tags share one name space (C99 6.2.3) and
     /// have block scope (6.2.1): the file scope first, a scope per open
     /// block. `self.structs` keeps a popped scope's tags reachable by id.
@@ -3654,11 +3680,13 @@ impl Compiler {
         for name in &opts.force_includes {
             pp.add_force_include(name);
         }
+        #[cfg(feature = "zig")]
+        if opts.zig_translate {
+            Self::configure_aro(&mut pp, target, opts);
+            return pp;
+        }
         // `-O` predefines `__OPTIMIZE__` before the CLI lists so `-D` and
         // `-U` override it. `NDEBUG` is the user's.
-        if opts.zig_translate {
-            pp.log_macros();
-        }
         if opts.optimize {
             pp.define("__OPTIMIZE__", "1");
         }
@@ -3669,6 +3697,48 @@ impl Compiler {
             pp.undef(name);
         }
         pp
+    }
+
+    /// The predefines and operators of the Aro configuration `zig
+    /// translate-c` runs for the unit, then the `-D` and `-U` options and
+    /// those `translate-c` adds after them, each on a line of Aro's
+    /// `<command line>` source.
+    #[cfg(feature = "zig")]
+    fn configure_aro(pp: &mut Preprocessor, target: Target, opts: &CompileOptions) {
+        use crate::c5::preprocessor::aro::{self, Mode};
+        use crate::zig::cpu::{CpuChoice, feature_names};
+        let args = opts.aro_args;
+        let ilp32 = opts.elf_class == crate::c5::ElfClass::Elf32;
+        let x86 = opts.x86_isa_chosen.then_some(opts.x86_features);
+        let cpu = CpuChoice::of_options(target, opts.cpu_name.clone(), opts.aarch64_features, x86);
+        pp.adopt_aro(aro::Unit {
+            target,
+            ilp32,
+            std_version: opts.std.0,
+            gnu: !args.iso,
+            hosted: !opts.freestanding,
+            optimize: args.mode != Mode::Debug,
+            optimize_size: args.mode == Mode::ReleaseSmall,
+            macos_min: opts.macos_min,
+            short_wchar: opts.short_wchar,
+            char_signed: opts.plain_char_signed(target),
+            code_model: opts.code_model,
+            cpu: feature_names(target, &cpu),
+        });
+        let mut line = 0;
+        for (name, body) in &opts.defines {
+            line += 1;
+            pp.define_logged(name, body, ("<command line>", line, 9));
+        }
+        for name in &opts.undefines {
+            line += 1;
+            pp.undef(name);
+        }
+        let added = aro::command_line_defines(target, ilp32, args.mode, args.link_libc);
+        for (name, body) in added {
+            line += 1;
+            pp.define_logged(name, body, ("<command line>", line, 9));
+        }
     }
 
     /// Reserve `n_slots` eight-byte frame cells and return the
@@ -3947,6 +4017,7 @@ impl Compiler {
             param_nonnull: Vec::new(),
             switch_defaults: Vec::new(),
             structs: Vec::new(),
+            va_list_record: None,
             tag_bodies: crate::hash::HashMap::default(),
             tag_scopes: type_layout::TagScopes::file_scope(),
             enums: Vec::new(),
@@ -4218,6 +4289,12 @@ impl Compiler {
         // A copy of the registry whose entries to rename carry a placeholder
         // tag, replaced in the spelling by the typedef name.
         let mut structs = self.structs.clone();
+        let va_list =
+            (self.va_list_record).map(|id| alloc::format!("struct {}*", structs[id].name));
+        let name_va_list = |text: String| match &va_list {
+            Some(record) => replace_word(&text, record, "va_list"),
+            None => text,
+        };
         let mut names: Vec<(String, &str)> = Vec::new();
         let rename = |structs: &mut Vec<StructDef>, id: usize| -> Option<String> {
             let d = &mut structs[id];
@@ -4265,7 +4342,7 @@ impl Compiler {
             for (spelled, name) in &names {
                 text = replace_word(&text, spelled, name);
             }
-            text = replace_word(&text, "struct __builtin_va_list*", "va_list");
+            text = name_va_list(text);
             out.push((s.name.clone(), text));
         }
         // An object declared and not defined, as the type of its address:
@@ -4318,7 +4395,7 @@ impl Compiler {
             for (spelled, name) in &names {
                 text = replace_word(&text, spelled, name);
             }
-            text = replace_word(&text, "struct __builtin_va_list*", "va_list");
+            text = name_va_list(text);
             out.push((alloc::format!("typedef {}", s.name), text));
         }
         // Each member of a named record, as `member <record>.<member>`, with
@@ -4351,7 +4428,7 @@ impl Compiler {
                 for (spelled, name) in &names {
                     text = replace_word(&text, spelled, name);
                 }
-                text = replace_word(&text, "struct __builtin_va_list*", "va_list");
+                text = name_va_list(text);
                 // A member of an unnamed record type has no spelling.
                 if text.contains("__anon_") {
                     continue;

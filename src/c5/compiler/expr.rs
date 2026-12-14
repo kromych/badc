@@ -7509,6 +7509,7 @@ impl Compiler {
             conv: conv.unwrap_or_default(),
             conv_named: conv.is_some(),
             ret,
+            block: false,
         };
         t.fn_ty = Some(FnTypeName { ptr_depth: 0, f });
         t.ty = self.ptr_level(t.ty);

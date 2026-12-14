@@ -957,6 +957,7 @@ impl Compiler {
                 conv: self.pending.attrs.call_conv.unwrap_or_default(),
                 conv_named: self.pending.attrs.call_conv.is_some(),
                 ret: self.symbols[id_idx].fn_type.ret.take(),
+                block: false,
             },
             None => decl_fn.unwrap_or_default(),
         };

@@ -1348,11 +1348,14 @@ pub(super) fn format_fn_type(
             alloc::string::String::new()
         };
         let depth = depth as usize;
-        let stars = if decl.is_empty() && depth <= top {
+        let mut stars = if decl.is_empty() && depth <= top {
             qualified_stars(tag, top + 1 - depth..top + 1)
         } else {
             "*".repeat(depth)
         };
+        if f.block && stars.starts_with('*') {
+            stars.replace_range(..1, "^");
+        }
         let conv = match f.conv {
             crate::c5::codegen::CallConv::Target => "",
             crate::c5::codegen::CallConv::Ms => "__attribute__((ms_abi))",
@@ -2274,6 +2277,16 @@ mod ty_tag {
         let s = fn_type_spelling(add_ptr_level(Ty::Int as i64), &f, 2, &[]);
         assert_eq!(s, "int (**)()");
         assert!(format_type(-1, &[]).contains("ty@"));
+    }
+
+    #[test]
+    fn a_block_pointer_spells_its_caret() {
+        let f = crate::c5::symbol::FnType {
+            block: true,
+            ..Default::default()
+        };
+        let s = fn_type_spelling(add_ptr_level(Ty::Int as i64), &f, 1, &[]);
+        assert_eq!(s, "int (^)()");
     }
 
     #[test]

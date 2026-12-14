@@ -20,7 +20,7 @@ impl Preprocessor {
     /// through the substitution unexpanded for the parser.
     pub(super) fn expand_for_if(&self, expr: &str, line_no: usize, filename: &str) -> String {
         let out = scan_operators(expr, |s, i, out| {
-            resolve_has_operator(s, i, self.target, self.dollar(), out)
+            self.resolve_check(s, i, out)
                 .or_else(|| self.resolve_has_include(s, i, filename, line_no, out))
                 .or_else(|| self.resolve_has_embed(s, i, filename, line_no, out))
         });
@@ -29,9 +29,48 @@ impl Preprocessor {
         // and can carry comments the expression tokenizer would trip on.
         // `strip_c_comments` keeps string and char literals intact.
         let substituted = self.substitute_condition(&out, filename, line_no);
-        // Resolve any `__has_builtin` / `__has_attribute` that a macro
-        // alias expanded into; the pre-pass above handled the literal ones.
-        replace_has_operators(&strip_c_comments(&substituted), self.target, self.dollar())
+        // Resolve any feature-check operator that a macro alias expanded
+        // into; the pre-pass above handled the literal ones.
+        let stripped = strip_c_comments(&substituted);
+        scan_operators(&stripped, |s, i, out| self.resolve_check(s, i, out))
+    }
+
+    /// The operand of the unit's feature-check operator `name`, `None`
+    /// when `name` is not one.
+    pub(super) fn check_operator(&self, name: &str) -> Option<Operand> {
+        #[cfg(feature = "zig")]
+        if let Some(aro) = &self.aro {
+            return aro.operator(name);
+        }
+        matches!(name, "__has_builtin" | "__has_attribute").then_some(Operand::Name)
+    }
+
+    /// The value of the feature-check operator `op` for `operand`.
+    pub(super) fn check_value(&self, op: &str, operand: &str) -> u32 {
+        #[cfg(feature = "zig")]
+        if let Some(aro) = &self.aro {
+            return aro.evaluate(op, operand);
+        }
+        let known = match op {
+            "__has_builtin" => builtins::has_builtin(operand, self.target),
+            _ => has_attribute(operand, self.target),
+        };
+        known as u32
+    }
+
+    /// Resolve a feature-check operator at `i`, appending its value to
+    /// `out`. Returns the index just past the call, or `None` when no
+    /// operator call starts there.
+    fn resolve_check(&self, s: &str, i: usize, out: &mut String) -> Option<usize> {
+        let (bytes, dollar) = (s.as_bytes(), self.dollar());
+        if bytes[i] != b'_' || ident::char_ends_at(bytes, i, dollar) {
+            return None;
+        }
+        let end = i + ident::ident_len(bytes, i, dollar);
+        let op = &s[i..end];
+        let (operand, next) = check_operand(s, end, self.check_operator(op)?, dollar)?;
+        out.push_str(&self.check_value(op, &operand).to_string());
+        Some(next)
     }
 
     /// Resolve a `__has_include` / `__has_include_next` at `i`,
@@ -1144,16 +1183,6 @@ impl<'a> IfExprParser<'a> {
     }
 }
 
-/// Replace every `__has_builtin(NAME)` / `__has_attribute(NAME)` in `s`
-/// with `1` or `0`. Run after macro substitution as well as before, so a
-/// header that reaches the operator through a macro alias
-/// (`#define ALIAS __has_attribute`) still resolves.
-pub(super) fn replace_has_operators(s: &str, target: Target, dollar: Dollar) -> String {
-    scan_operators(s, |s, i, out| {
-        resolve_has_operator(s, i, target, dollar, out)
-    })
-}
-
 /// Walk `s`, offering each byte position to `resolve`, which appends its
 /// replacement and reports where the scan resumes. Positions it declines
 /// pass through; a non-ASCII run copies as one slice, so no code point is
@@ -1200,31 +1229,61 @@ fn skip_ws(bytes: &[u8], mut from: usize) -> usize {
     from
 }
 
-/// Parse `kw ( NAME )` at `at`: the keyword, optional white space, the
-/// operand, and the closing `)`. Returns the operand and the index just
-/// past the call.
-fn operator_operand<'a>(
-    s: &'a str,
-    at: usize,
-    kw: &str,
-    dollar: Dollar,
-) -> Option<(&'a str, usize)> {
+/// The operand form of a feature-check operator. badc's own operators
+/// take a name; Aro's take the others too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(feature = "zig"), allow(dead_code))]
+pub enum Operand {
+    /// One identifier, keywords included.
+    Name,
+    /// An attribute name, `vendor::` scoped or not.
+    Attribute,
+    /// String literals spelling a `-W` option.
+    Warning,
+    /// Any one token.
+    Token,
+}
+
+/// Parse the parenthesized operand of the form `form` that starts at
+/// `at`, past the operator name. Returns its text -- an attribute as
+/// `vendor::name`, string literals as their joined contents -- and the
+/// index just past the `)`.
+fn check_operand(s: &str, at: usize, form: Operand, dollar: Dollar) -> Option<(String, usize)> {
     let bytes = s.as_bytes();
-    let after = keyword_end(bytes, at, kw, dollar)?;
-    let skip_ws = |j: usize| skip_ws(bytes, j);
-    let mut j = skip_ws(after);
+    let mut j = skip_ws(bytes, at);
     if bytes.get(j) != Some(&b'(') {
         return None;
     }
-    j = skip_ws(j + 1);
-    let name_start = j;
-    j += ident::ident_len(bytes, j, dollar);
-    let name = &s[name_start..j];
-    if name.is_empty() {
-        return None;
+    j = skip_ws(bytes, j + 1);
+    let name = |j: usize| Some(j + ident::ident_len(bytes, j, dollar)).filter(|&end| end > j);
+    let mut text = String::new();
+    match form {
+        Operand::Name | Operand::Attribute => {
+            let end = name(j)?;
+            text.push_str(&s[j..end]);
+            j = skip_ws(bytes, end);
+            if form == Operand::Attribute && s[j..].starts_with("::") {
+                j = skip_ws(bytes, j + 2);
+                let end = name(j)?;
+                text.push_str("::");
+                text.push_str(&s[j..end]);
+                j = skip_ws(bytes, end);
+            }
+        }
+        Operand::Warning => {
+            while bytes.get(j) == Some(&b'"') {
+                let end = j + 1 + bytes[j + 1..].iter().position(|&b| b == b'"')?;
+                text.push_str(&s[j + 1..end]);
+                j = skip_ws(bytes, end + 1);
+            }
+        }
+        Operand::Token => {
+            let end = j + bytes[j..].iter().position(|&b| b == b')')?;
+            text.push_str(s[j..end].trim_end());
+            j = end;
+        }
     }
-    j = skip_ws(j);
-    (bytes.get(j) == Some(&b')')).then_some((name, j + 1))
+    (bytes.get(j) == Some(&b')')).then_some((text, j + 1))
 }
 
 /// Match `kw ( operand )` at `at`, the operand running to the balancing
@@ -1260,34 +1319,6 @@ pub(super) fn balanced_operand<'a>(
             _ => {}
         }
         j += 1;
-    }
-    None
-}
-
-/// The `#if` operators whose identifier operand is resolved textually,
-/// before and after macro substitution.
-type HasOperator = (&'static str, fn(&str, Target) -> bool);
-
-const HAS_OPERATORS: [HasOperator; 2] = [
-    ("__has_builtin", builtins::has_builtin),
-    ("__has_attribute", has_attribute),
-];
-
-/// Resolve a `__has_*` operator at `i`, appending `1` or `0` to `out`.
-/// Returns the index just past the call, or `None` when no operator
-/// starts there.
-fn resolve_has_operator(
-    s: &str,
-    i: usize,
-    target: Target,
-    dollar: Dollar,
-    out: &mut String,
-) -> Option<usize> {
-    for (op, is_known) in HAS_OPERATORS {
-        if let Some((name, next)) = operator_operand(s, i, op, dollar) {
-            out.push_str(if is_known(name, target) { "1" } else { "0" });
-            return Some(next);
-        }
     }
     None
 }

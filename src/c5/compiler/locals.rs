@@ -1115,6 +1115,7 @@ impl Compiler {
                 conv,
                 conv_named,
                 ret: f.ret_fn,
+                block: false,
             },
             lineage: f.lineage,
             is_extern_decl: true,

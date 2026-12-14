@@ -202,8 +202,8 @@ impl<'c> Tr<'c> {
         let last = members.len().saturating_sub(1);
         for (i, m) in members.iter().enumerate() {
             let fname = match m.field {
-                Some(f) => f.name.clone(),
-                None => {
+                Some(f) if !f.name.is_empty() => f.name.clone(),
+                _ => {
                     unnamed += 1;
                     format!("unnamed_{}", unnamed - 1)
                 }
@@ -366,9 +366,6 @@ impl<'c> Tr<'c> {
         }
         self.typedef_decls.insert(sym, name.clone());
         let protos = self.sym_protos(sym);
-        if self.z.va_list_typedefs.contains(&sym) {
-            return self.va_list_typedef(sym, name, protos);
-        }
         let ty = if s.is_function_type {
             let ret = View {
                 ty: s.type_,
@@ -406,29 +403,6 @@ impl<'c> Tr<'c> {
     fn sym_protos(&self, sym: usize) -> ProtoList<'c> {
         let z = self.z;
         z.sym_protos.get(&sym).map_or(&[], Vec::as_slice)
-    }
-
-    /// Typedef `sym`, spelled `__builtin_va_list`, as an alias of the
-    /// declaration of that name, the target's `va_list` type.
-    fn va_list_typedef(&mut self, sym: usize, name: String, protos: ProtoList<'c>) -> R<String> {
-        const VA_LIST: &str = "__builtin_va_list";
-        if !self.sym_table.contains(VA_LIST) {
-            let s = &self.c.symbols[sym];
-            let dims = sym_dims(s);
-            let v = View {
-                ty: s.type_,
-                top: ct::ptr_depth_of(s.type_),
-                fnp: None,
-                td: None,
-                dims: &dims,
-                protos,
-            };
-            let ty = self.view_ty(&v)?;
-            self.add_decl(VA_LIST, format!("pub const {VA_LIST} = {ty};\n"));
-        }
-        let text = format!("pub const {} = {VA_LIST};\n", names::id(&name));
-        self.add_decl(&name, text);
-        Ok(name)
     }
 
     /// A function declaration; a definition's body is not translated, so

@@ -59,11 +59,8 @@ pub(crate) struct ZigRecord {
     rooted: HashSet<usize>,
     pub sym_protos: HashMap<usize, Protos>,
     pub field_protos: HashMap<(usize, usize), Protos>,
-    /// The typedefs whose type was spelled `__builtin_va_list`.
-    pub va_list_typedefs: HashSet<usize>,
     /// What the declaration being parsed spelled so far.
     protos: Protos,
-    va_list: bool,
     body_depth: u32,
 }
 
@@ -109,9 +106,6 @@ impl Compiler {
             if !protos.is_empty() {
                 z.sym_protos.entry(sym).or_default().extend(protos);
             }
-            if core::mem::take(&mut z.va_list) && matches!(item, ZigItem::Typedef(..)) {
-                z.va_list_typedefs.insert(sym);
-            }
             z.items.push(item);
         }
     }
@@ -125,11 +119,20 @@ impl Compiler {
         }
     }
 
-    /// The declaration being parsed spelled `__builtin_va_list`.
-    pub(super) fn zig_note_va_list(&mut self) {
-        if let Some(z) = self.zig.as_mut() {
-            z.va_list = true;
+    /// The base type at the cursor, `ty`, is spelled by a name Aro
+    /// declares as a typedef, which the translation then names: the name's
+    /// symbol takes the type, as a typedef's does.
+    pub(super) fn zig_spell_implicit_typedef(&mut self, ty: i64) {
+        const IMPLICIT: [&str; 3] = ["__int128_t", "__uint128_t", "__builtin_va_list"];
+        let idx = self.lex.curr_id_idx;
+        if self.zig.is_none() || !IMPLICIT.contains(&self.symbols[idx].name.as_str()) {
+            return;
         }
+        let s = &mut self.symbols[idx];
+        s.type_ = ty;
+        s.array_size = self.pending.typedef_base_array_size;
+        s.array_dims = self.pending.typedef_base_array_dims.clone();
+        self.pending.spell_base_typedef = Some(idx as u32);
     }
 
     /// Enter (`true`) or leave a member list.
@@ -190,7 +193,6 @@ impl Compiler {
         if !protos.is_empty() {
             z.field_protos.insert((id, at), protos);
         }
-        z.va_list = false;
     }
 
     pub(super) fn zig_note_typedef(&mut self, sym: usize) {

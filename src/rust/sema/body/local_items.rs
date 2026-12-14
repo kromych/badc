@@ -111,11 +111,12 @@ impl<'a> BodyChecker<'a> {
                         } else {
                             None
                         };
-                        if self
-                            .sema
-                            .local_impl_spans
-                            .insert((self.file, self.self_ty, imp.span))
-                        {
+                        if self.sema.local_impl_spans.insert((
+                            self.file,
+                            self.self_ty,
+                            imp.span,
+                            local_impl_dedup_key(imp),
+                        )) {
                             let ti_idx = self.sema.trait_impls.len();
                             self.sema.trait_impls.push(
                                 crate::rust::sema::generics::TraitImplTemplate {
@@ -243,6 +244,8 @@ impl<'a> BodyChecker<'a> {
                                 self.sema.trait_impl_const_index.clear();
                                 self.sema.trait_impl_assoc_type_index.clear();
                                 self.sema.trait_impls_by_trait.clear();
+                                self.sema.type_impls_trait_cache.1.clear();
+                                self.sema.trait_impl_method_cache.1.clear();
                             }
                             for sub in &imp.items {
                                 if let ItemKind::Fn(f) = &sub.kind
@@ -764,11 +767,12 @@ impl<'a> BodyChecker<'a> {
                 }
             }
             ItemKind::Impl(imp) if imp.trait_path.is_none() && !imp.generics.is_empty() => {
-                if self
-                    .sema
-                    .local_impl_spans
-                    .insert((self.file, self.self_ty, imp.span))
-                {
+                if self.sema.local_impl_spans.insert((
+                    self.file,
+                    self.self_ty,
+                    imp.span,
+                    local_impl_dedup_key(imp),
+                )) {
                     self.sema.generic_impls.push(
                         crate::rust::sema::generics::GenericImplTemplate {
                             mod_id: self.mod_id,
@@ -835,11 +839,12 @@ impl<'a> BodyChecker<'a> {
                 } else {
                     None
                 };
-                if self
-                    .sema
-                    .local_impl_spans
-                    .insert((self.file, self.self_ty, imp.span))
-                {
+                if self.sema.local_impl_spans.insert((
+                    self.file,
+                    self.self_ty,
+                    imp.span,
+                    local_impl_dedup_key(imp),
+                )) {
                     self.sema
                         .trait_impls
                         .push(crate::rust::sema::generics::TraitImplTemplate {
@@ -1105,4 +1110,12 @@ impl<'a> BodyChecker<'a> {
         }
         Ok(())
     }
+}
+
+fn local_impl_dedup_key(imp: &ImplBlock) -> String {
+    let trait_key = imp
+        .trait_path
+        .as_ref()
+        .map_or_else(String::new, |(p, _)| p.join("::"));
+    format!("{trait_key}=>{:?}", imp.target.kind)
 }

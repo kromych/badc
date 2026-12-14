@@ -1669,6 +1669,21 @@ impl<'a> BodyChecker<'a> {
                                     if matches!(rm.as_str(), "map" | "then")
                             )
                     ))
+        ) || matches!(
+            &inner.kind,
+            ExprKind::Field {
+                base,
+                field: FieldName::Named(fnm),
+            } if fnm == "await"
+                && matches!(
+                    &base.kind,
+                    ExprKind::Call { callee, .. }
+                        if matches!(
+                            &callee.kind,
+                            ExprKind::Path { segs, .. }
+                                if segs.last().map(String::as_str) == Some("poll_fn")
+                        )
+                )
         );
         let prev_try_ok = self.try_ok_hint;
         let prev_try_err = self.try_err_hint;
@@ -1762,7 +1777,26 @@ impl<'a> BodyChecker<'a> {
                                     super::ast_util::is_bare_none_path(e)
                                         || super::expr_needs_inference_hint(e)
                                 }),
-                                ExprKind::Path { .. } => super::expr_needs_inference_hint(tail),
+                                ExprKind::Path {
+                                    segs,
+                                    parent_ty_args,
+                                    ty_args,
+                                } => {
+                                    parent_ty_args.is_empty()
+                                        && ty_args.is_empty()
+                                        && self
+                                            .sema
+                                            .resolve_enum_variant_path(
+                                                segs,
+                                                self.mod_id,
+                                                self.self_ty,
+                                            )
+                                            .is_none()
+                                        && self
+                                            .sema
+                                            .resolve_generic_enum_variant_path(segs, self.mod_id)
+                                            .is_some()
+                                }
                                 _ => false,
                             }
                         }
@@ -1857,6 +1891,13 @@ impl<'a> BodyChecker<'a> {
                 }
                 if self.is_inferring_ret
                     && self.ret_ty == TY_UNIT
+                    && !matches!(
+                        &inner.kind,
+                        ExprKind::Field {
+                            field: FieldName::Named(fnm),
+                            ..
+                        } if fnm == "await"
+                    )
                     && let Some(res_gid) = self.sema.core_result_gid()
                 {
                     return self

@@ -680,6 +680,7 @@ impl<'a> BodyChecker<'a> {
             rpit_future_output: None,
             arg_future_output: None,
             expected_closure_sig: None,
+            expected_closure_iter_item: None,
             rpit_inner_fn_sig: self.rpit_inner_fn_sig.clone(),
             expected_closure_partial_ret: None,
             expected_partial_ty: None,
@@ -1214,7 +1215,14 @@ impl<'a> BodyChecker<'a> {
         }
 
         // Check body expression. If return type wasn't explicitly specified, infer from body or `return`!
-        let hbody = inner_bc.check_expr(body, explicit_ret)?;
+        let iter_item_hint = self.expected_closure_iter_item.take();
+        let hbody = if explicit_ret.is_none()
+            && let Some(item_ty) = iter_item_hint
+        {
+            inner_bc.check_iter_expr_with_item_hint(body, item_ty)?
+        } else {
+            inner_bc.check_expr(body, explicit_ret)?
+        };
         let ret_ty = match explicit_ret {
             Some(rt) if !inner_bc.sema.types.is_unsized(rt) => rt,
             _ => inner_bc.inferred_ret.unwrap_or(if hbody.ty == TY_NEVER {

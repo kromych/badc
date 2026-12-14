@@ -1651,9 +1651,16 @@ impl<'a> BodyChecker<'a> {
             let hint_ok = fn_hint.as_ref().is_none_or(|(ps, _)| {
                 ps.is_empty()
                     || (ps.len() == f.params.len()
-                        && (f.self_param.is_none()
-                            || ps[0] == f.params[0]
-                            || self.sema.types.deref_inner(ps[0]) == Some(concrete)))
+                        && if f.self_param.is_none() {
+                            ps.iter().zip(f.params.iter()).all(|(&hp, &fp)| {
+                                hp == fp
+                                    || self.sema.types.deref_inner(hp) == Some(fp)
+                                    || self.sema.types.deref_inner(fp) == Some(hp)
+                            })
+                        } else {
+                            ps[0] == f.params[0]
+                                || self.sema.types.deref_inner(ps[0]) == Some(concrete)
+                        })
             });
             if hint_ok {
                 let fp_ty = self.sema.types.intern_fn_ptr(FnPtrType {
@@ -1701,6 +1708,27 @@ impl<'a> BodyChecker<'a> {
                         self.sema.types.deref_inner(ps[0]) == Some(concrete)
                     }
                     Some(FnParam::SelfParam { is_ref: false, .. }) => ps[0] == concrete,
+                    Some(FnParam::Typed { .. }) => {
+                        self.sema.push_subst(impl_subst.clone());
+                        let ok = fdecl.params.iter().zip(ps.iter()).all(|(p, &hp)| {
+                            let FnParam::Typed { ty, .. } = p else {
+                                return true;
+                            };
+                            if !fdecl.generics.is_empty() {
+                                return true;
+                            }
+                            self.sema
+                                .resolve_type(ty, imp_mod, Some(concrete))
+                                .ok()
+                                .is_none_or(|fp| {
+                                    hp == fp
+                                        || self.sema.types.deref_inner(hp) == Some(fp)
+                                        || self.sema.types.deref_inner(fp) == Some(hp)
+                                })
+                        });
+                        self.sema.pop_subst();
+                        ok
+                    }
                     _ => true,
                 }
             });
@@ -2036,10 +2064,21 @@ impl<'a> BodyChecker<'a> {
         trait_path: Option<&[String]>,
         item: &str,
         _ty_args: &[GenericArg],
+        expected: Option<TypeId>,
         span: Span,
     ) -> Result<HirExpr, RustError> {
         let concrete = self.sema.resolve_type(qself, self.mod_id, self.self_ty)?;
         let req_trait = trait_path.and_then(|tp| self.sema.resolve_trait_path(tp, self.mod_id));
+        let fn_hint = self
+            .expected_closure_sig
+            .as_ref()
+            .map(|(ps, r)| (ps.clone(), *r))
+            .or_else(|| {
+                expected.and_then(|et| match self.sema.types.get(et) {
+                    TypeKind::FnPtr(fp) => Some((fp.params.clone(), Some(fp.ret))),
+                    _ => None,
+                })
+            });
         if let Some((cv, cty)) = self
             .sema
             .resolve_trait_assoc_const(concrete, req_trait, item, None)
@@ -2108,17 +2147,33 @@ impl<'a> BodyChecker<'a> {
         {
             self.sema.ensure_rpit_fn_checked(fid)?;
             let f = &self.sema.fn_sigs[fid.0 as usize];
-            let fp_ty = self.sema.types.intern_fn_ptr(FnPtrType {
-                params: f.params.clone(),
-                ret: f.ret,
-                is_c_abi: f.is_c_abi,
-                is_variadic: false,
+            let hint_ok = fn_hint.as_ref().is_none_or(|(ps, _)| {
+                ps.is_empty()
+                    || (ps.len() == f.params.len()
+                        && if f.self_param.is_none() {
+                            ps.iter().zip(f.params.iter()).all(|(&hp, &fp)| {
+                                hp == fp
+                                    || self.sema.types.deref_inner(hp) == Some(fp)
+                                    || self.sema.types.deref_inner(fp) == Some(hp)
+                            })
+                        } else {
+                            ps[0] == f.params[0]
+                                || self.sema.types.deref_inner(ps[0]) == Some(concrete)
+                        })
             });
-            return Ok(HirExpr {
-                kind: HirExprKind::FnRef(fid),
-                ty: fp_ty,
-                span,
-            });
+            if hint_ok {
+                let fp_ty = self.sema.types.intern_fn_ptr(FnPtrType {
+                    params: f.params.clone(),
+                    ret: f.ret,
+                    is_c_abi: f.is_c_abi,
+                    is_variadic: false,
+                });
+                return Ok(HirExpr {
+                    kind: HirExprKind::FnRef(fid),
+                    ty: fp_ty,
+                    span,
+                });
+            }
         }
         if let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) =
             self.sema.find_trait_impl_method(concrete, item, req_trait)

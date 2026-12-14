@@ -119,7 +119,14 @@ impl<'a> BodyChecker<'a> {
                 item,
                 ty_args,
                 ..
-            } => self.check_qualified_path_expr(qself, trait_path.as_deref(), item, ty_args, span),
+            } => self.check_qualified_path_expr(
+                qself,
+                trait_path.as_deref(),
+                item,
+                ty_args,
+                expected,
+                span,
+            ),
             ExprKind::ConstBlock(block) => {
                 let cexpr = Expr {
                     kind: ExprKind::ConstBlock(block.clone()),
@@ -225,11 +232,13 @@ impl<'a> BodyChecker<'a> {
                 if expected.is_none()
                     && !expr_contains_let(cond)
                     && let Some(ee) = else_expr
-                    && then_blk.tail.as_deref().is_some_and(|t| {
-                        expr_needs_inference_hint(t) || self.expr_has_unbound_generic_ret(t)
-                    })
+                    && (then_is_bare_result
+                        || then_blk.tail.as_deref().is_some_and(|t| {
+                            expr_needs_inference_hint(t) || self.expr_has_unbound_generic_ret(t)
+                        }))
                     && !(is_untyped_int_expr(ee)
                         || is_untyped_float_expr(ee)
+                        || super::ast_util::expr_has_untyped_num_lit(ee)
                         || is_bare_none_path(ee)
                         || expr_first_branch_has_bare_none(ee)
                         || (expr_needs_inference_hint(ee)
@@ -237,7 +246,7 @@ impl<'a> BodyChecker<'a> {
                             && !then_has_bare_none
                             && !then_is_bare_result
                             && self.quick_infer_expr_ty(ee).is_none())
-                        || self.expr_has_unbound_generic_ret(ee))
+                        || (!then_is_bare_result && self.expr_has_unbound_generic_ret(ee)))
                 {
                     let uninit_before = self.uninit_locals.clone();
                     self.pop_scope();
@@ -5071,6 +5080,7 @@ impl<'a> BodyChecker<'a> {
                 if is_bare_none_path(tail)
                     || is_untyped_int_expr(tail)
                     || is_untyped_float_expr(tail)
+                    || super::ast_util::expr_has_untyped_num_lit(tail)
                     || branch_tail_needs_hint(self, stmts, tail)
                 {
                     continue;

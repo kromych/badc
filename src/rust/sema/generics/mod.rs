@@ -2156,7 +2156,8 @@ impl Sema {
             } = &lhs_te.kind
                 && lsegs.len() == 1
                 && largs.is_empty()
-                && subst.types.contains_key(&lsegs[0])
+                && (subst.types.contains_key(&lsegs[0])
+                    || (lsegs[0] == "Self" && self_ty.is_some()))
                 && let Some(btid) = self.resolve_trait_path(tpath, mod_id)
             {
                 let mut resolved = Vec::new();

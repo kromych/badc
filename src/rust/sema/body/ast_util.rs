@@ -188,6 +188,48 @@ pub(super) fn expr_has_untyped_num_lit(e: &Expr) -> bool {
             op: UnaryOp::AddrOf | UnaryOp::AddrOfMut | UnaryOp::Neg | UnaryOp::Not,
             expr,
         } => expr_has_untyped_num_lit(expr),
+        ExprKind::Block { block, .. } => {
+            if block.tail.as_deref().is_some_and(expr_has_untyped_num_lit) {
+                return true;
+            }
+            // Expanded `vec![0, 0]` / `vec![0; n]` blocks.
+            if block.tail.as_deref().is_some_and(|t| {
+                is_var_path(t, "__v") || is_var_path(t, "__vec_lit") || is_var_path(t, "__vec_buf")
+            }) {
+                return block.stmts.iter().any(|st| match &st.kind {
+                    StmtKind::Let {
+                        pat:
+                            Pat {
+                                kind: PatKind::Ident { name, .. },
+                                ..
+                            },
+                        init: Some(ie),
+                        ..
+                    } if name == "__vec_val" => expr_has_untyped_num_lit(ie),
+                    StmtKind::Expr {
+                        expr:
+                            Expr {
+                                kind:
+                                    ExprKind::MethodCall {
+                                        receiver,
+                                        method,
+                                        args,
+                                        ..
+                                    },
+                                ..
+                            },
+                        ..
+                    } if method == "push"
+                        && args.len() == 1
+                        && (is_var_path(receiver, "__v") || is_var_path(receiver, "__vec_lit")) =>
+                    {
+                        expr_has_untyped_num_lit(&args[0])
+                    }
+                    _ => false,
+                });
+            }
+            false
+        }
         _ => false,
     }
 }

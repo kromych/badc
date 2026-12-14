@@ -2955,6 +2955,70 @@ impl<'a> BodyChecker<'a> {
         block_expected: Option<TypeId>,
         default_nums: bool,
     ) -> Option<TypeId> {
+        if let ExprKind::MethodCall {
+            receiver,
+            method,
+            ty_args: mta,
+            args: margs,
+        } = &init.kind
+            && method == "pipe"
+            && mta.is_empty()
+            && margs.len() == 1
+            && let ExprKind::Path {
+                segs,
+                parent_ty_args,
+                ty_args,
+            } = &margs[0].kind
+            && segs.len() >= 2
+            && parent_ty_args.is_empty()
+            && ty_args.is_empty()
+        {
+            if segs[segs.len() - 2] == "ManuallyDrop"
+                && segs.last().map(String::as_str) == Some("new")
+            {
+                if let Some(inner_ty) = self.infer_collection_ctor_hint(
+                    name,
+                    receiver,
+                    rem_stmts,
+                    tail,
+                    block_expected,
+                    default_nums,
+                ) && let Some(md_gid) = self.sema.resolve_generic_type_path(
+                    &[
+                        String::new(),
+                        String::from("core"),
+                        String::from("mem"),
+                        String::from("ManuallyDrop"),
+                    ],
+                    self.mod_id,
+                ) {
+                    return self
+                        .sema
+                        .instantiate_generic_type_mono(
+                            md_gid,
+                            vec![MonoArg::Type(inner_ty)],
+                            init.span,
+                        )
+                        .ok();
+                }
+                return None;
+            }
+            let synth_call = Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(margs[0].clone()),
+                    args: vec![receiver.as_ref().clone()],
+                },
+                span: init.span,
+            };
+            return self.infer_collection_ctor_hint(
+                name,
+                &synth_call,
+                rem_stmts,
+                tail,
+                block_expected,
+                default_nums,
+            );
+        }
         let ExprKind::Call {
             callee,
             args: call_args,

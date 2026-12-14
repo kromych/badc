@@ -258,7 +258,7 @@ pub(crate) struct Sema {
     pub(crate) local_item_types: BTreeMap<(FileId, Option<TypeId>, Span, String), TypeId>,
     pub(crate) local_generic_types: BTreeMap<(FileId, Span, String), GenericTypeId>,
     pub(crate) local_traits: BTreeMap<(FileId, Span, String), TraitId>,
-    pub(crate) local_impl_spans: BTreeSet<(FileId, Option<TypeId>, Span)>,
+    pub(crate) local_impl_spans: BTreeSet<(FileId, Option<TypeId>, Span, String)>,
     pub(crate) derived_partial_eq: BTreeSet<TypeId>,
     pub(crate) derived_clone_impls: BTreeSet<usize>,
     pub(crate) pending_derives: Vec<PendingDerive>,

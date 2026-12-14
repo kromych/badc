@@ -659,14 +659,138 @@ fn run_one(func: &mut FunctionSsa, caps: BankCapacity) {
         }
     }
 
-    if !any {
+    if any {
+        func.map_operands(|v| resolve(&redirect, v));
+        for (i, r) in redirect.iter().enumerate() {
+            if r.is_some() && matches!(func.insts[i], Inst::InlineAsm { .. }) {
+                func.insts[i] = Inst::Undef;
+            }
+        }
+    }
+    eliminate_partial(
+        func,
+        &preds,
+        &depth,
+        &p,
+        caps.total[GPR],
+        &use_counts,
+        &redirect,
+    );
+}
+
+/// Make a join's first integer expression available on both incoming
+/// jumps. Its operands already dominate the join, and the two jumps
+/// execute the expression on precisely the paths that need it. Keep
+/// the search local, with at most one extra live range per predecessor.
+fn eliminate_partial(
+    func: &mut FunctionSsa,
+    preds: &crate::c5::codegen::ssa::mem2reg::Preds,
+    depth: &[u32],
+    pressure: &crate::c5::codegen::ssa::pressure::Pressure,
+    capacity: u32,
+    counts: &[u32],
+    redirect: &[Option<ValueId>],
+) {
+    use crate::c5::codegen::ssa::tape::{self, At, Insertion};
+    if func.has_returns_twice_call || capacity < 4 {
         return;
     }
-    func.map_operands(|v| resolve(&redirect, v));
-    for (i, r) in redirect.iter().enumerate() {
-        if r.is_some() && matches!(func.insts[i], Inst::InlineAsm { .. }) {
-            func.insts[i] = Inst::Undef;
+    let mut inserts = Vec::new();
+    let mut joins = Vec::new();
+    let arithmetic = |v: ValueId| {
+        let i = v as usize;
+        if counts[i] == 0 || redirect[i].is_some() {
+            return None;
         }
+        let marks = func.marks(v);
+        if marks.cmp32 || marks.div32 || marks.f32 {
+            return None;
+        }
+        let (op, lhs, rhs) = match func.insts[i] {
+            Inst::Binop { op, lhs, rhs } => (op, lhs, Ok(rhs)),
+            Inst::BinopI { op, lhs, rhs_imm } => (op, lhs, Err(rhs_imm)),
+            _ => return None,
+        };
+        matches!(
+            op,
+            BinOp::Mul | BinOp::Add | BinOp::Sub | BinOp::Xor | BinOp::Or | BinOp::And
+        )
+        .then_some((op, lhs, rhs))
+    };
+    for (b, block) in func.blocks.iter().enumerate().skip(1) {
+        let &[a, c] = &preds[b] else { continue };
+        let legal = |p: BlockId| {
+            let k = p as usize;
+            depth[k] == 0
+                && !pressure.block_has_call[k]
+                && pressure.block_peak[k][GPR] + 1 < capacity
+                && matches!(func.blocks[k].terminator, Terminator::Jmp(t) if t == b as BlockId)
+        };
+        if a == c || depth[b] != 0 || !legal(a) || !legal(c) {
+            continue;
+        }
+        let Some(v) = block
+            .inst_range
+            .clone()
+            .find(|&v| !matches!(func.insts[v as usize], Inst::Phi { .. }))
+        else {
+            continue;
+        };
+        let Some(key) = arithmetic(v) else { continue };
+        if block.inst_range.contains(&key.1) || key.2.is_ok_and(|r| block.inst_range.contains(&r)) {
+            continue;
+        }
+        let available = |p: BlockId| {
+            func.blocks[p as usize]
+                .inst_range
+                .clone()
+                .rev()
+                .take(32)
+                .find(|&r| arithmetic(r) == Some(key))
+        };
+        let (left, right) = (available(a), available(c));
+        if left.is_none() && right.is_none() {
+            continue;
+        }
+        let mut incoming = Vec::with_capacity(2);
+        for (pred, value) in [(a, left), (c, right)] {
+            let val = value.unwrap_or_else(|| {
+                let id = (func.insts.len() + inserts.len()) as ValueId;
+                let at = func.blocks[pred as usize]
+                    .inst_range
+                    .clone()
+                    .next_back()
+                    .map_or(At::Empty(pred), At::After);
+                inserts.push(Insertion {
+                    at,
+                    inst: func.insts[v as usize].clone(),
+                    is_f32: false,
+                    copy_of: Some(v),
+                });
+                id
+            });
+            incoming.push((pred, val));
+        }
+        joins.push((v, incoming));
+    }
+    if joins.is_empty() {
+        return;
+    }
+    let n = func.insts.len();
+    let rw = tape::insert(func, &inserts);
+    for (v, mut incoming) in joins {
+        for (_, src) in &mut incoming {
+            let index = *src as usize;
+            *src = if index < n {
+                rw.remap[index]
+            } else {
+                rw.ids[index - n]
+            };
+        }
+        func.insts[rw.remap[v as usize] as usize] = Inst::Phi {
+            incoming,
+            kind: LoadKind::I64,
+        };
     }
 }
 
@@ -811,6 +935,37 @@ mod tests {
                 blk(4..4, Terminator::Return(Some(0))),
             ],
         )
+    }
+
+    #[test]
+    fn partially_available_product_is_computed_once_per_path() {
+        use crate::c5::ir::LoadKind;
+        let mut f = fresh(
+            alloc::vec![
+                Inst::Imm(3),
+                Inst::Imm(5),
+                muli(1, 7),
+                Inst::Phi {
+                    incoming: alloc::vec![(1, 2), (2, 0)],
+                    kind: LoadKind::I64
+                },
+                muli(1, 7),
+                add(3, 4)
+            ],
+            alloc::vec![
+                blk(0..2, bz(0, 1, 2)),
+                blk(2..3, Terminator::Jmp(3)),
+                blk(3..3, Terminator::Jmp(3)),
+                blk(3..6, Terminator::Return(Some(5)))
+            ],
+        );
+        let mut tight = f.clone();
+        run_one(&mut f, caps(16, 8));
+        assert_eq!(f.insts.len(), 7);
+        assert!(matches!(f.insts[5], Inst::Phi { ref incoming, .. } if incoming == &[(1,2),(2,3)]));
+        assert!(matches!(f.insts[3], Inst::BinopI { rhs_imm: 7, .. }));
+        run_one(&mut tight, caps(2, 1));
+        assert_eq!(tight.insts.len(), 6);
     }
 
     #[test]

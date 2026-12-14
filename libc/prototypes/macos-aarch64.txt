@@ -10,6 +10,9 @@ a64l	long (*)(const char*)
 abort	void (*)(void)
 abs	int (*)(int)
 aligned_alloc	void* (*)(unsigned long, unsigned long)
+arc4random	unsigned int (*)(void)
+arc4random_buf	void (*)(void*, unsigned long)
+arc4random_uniform	unsigned int (*)(unsigned int)
 at_quick_exit	int (*)(void (*)(void))
 atexit	int (*)(void (*)(void))
 atof	double (*)(const char*)
@@ -349,6 +352,8 @@ tolower	int (*)(int)
 toupper	int (*)(int)
 
 math.h y
+__sincos	void (*)(double, double*, double*)
+__sincosf	void (*)(float, float*, float*)
 acos	double (*)(double)
 acosf	float (*)(float)
 acosh	double (*)(double)
@@ -645,6 +650,7 @@ nanosleep	int (*)(const struct timespec*, struct timespec*)
 strftime	unsigned long (*)(char*, unsigned long, const char*, const struct tm*)
 strptime	char* (*)(const char*, const char*, struct tm*)
 time	long (*)(long*)
+timegm	long (*)(struct tm*)
 timespec_get	int (*)(struct timespec*, int)
 timezone	long*
 typedef clock_t	unsigned long*
@@ -1040,6 +1046,7 @@ swab	void (*)(const void*, void*, long)
 symlink	int (*)(const char*, const char*)
 symlinkat	int (*)(const char*, int, const char*)
 sync	void (*)(void)
+syscall	int (*)(int, ...)
 sysconf	long (*)(int)
 tcgetpgrp	int (*)(int)
 tcsetpgrp	int (*)(int, int)
@@ -1427,8 +1434,10 @@ sysctlnametomib	int (*)(const char*, int*, unsigned long*)
 
 mach-o/dyld.h y
 _NSGetExecutablePath	int (*)(char*, unsigned int*)
-
-mach-o/loader.h y
+_dyld_get_image_header	const struct mach_header* (*)(unsigned int)
+_dyld_get_image_name	const char* (*)(unsigned int)
+_dyld_get_image_vmaddr_slide	long (*)(unsigned int)
+_dyld_image_count	unsigned int (*)(void)
 member struct load_command.cmd	unsigned int*
 member struct load_command.cmdsize	unsigned int*
 member struct mach_header.cpusubtype	int*
@@ -1497,6 +1506,12 @@ member struct symtab_command.nsyms	unsigned int*
 member struct symtab_command.stroff	unsigned int*
 member struct symtab_command.strsize	unsigned int*
 member struct symtab_command.symoff	unsigned int*
+
+mach-o/getsect.h y
+getsectbyname	const struct section_64* (*)(const char*, const char*)
+getsectiondata	unsigned char* (*)(const struct mach_header_64*, const char*, const char*, unsigned long*)
+getsegbyname	const struct segment_command_64* (*)(const char*)
+getsegmentdata	unsigned char* (*)(const struct mach_header_64*, const char*, unsigned long*)
 
 mach-o/fat.h y
 member struct fat_arch.align	unsigned int*

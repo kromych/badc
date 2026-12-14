@@ -309,6 +309,7 @@
 #pragma binding(data libc::optopt, "_optopt")
 #pragma binding(libc::sync,      "_sync")
 #pragma binding(libc::confstr,   "_confstr")
+#pragma binding(libc::syscall,   "_syscall")
 // macOS does not expose the SysV-style `environ` global through
 // libSystem; the supported accessor is `_NSGetEnviron`, which
 // returns a `char ***` pointing at the per-process environ
@@ -771,6 +772,10 @@ extern int optopt;
 #ifndef _WIN32
 void sync(void);
 size_t confstr(int name, char *buf, size_t len);
+#endif
+// The SDK's declaration; <sys/syscall.h> declares glibc's.
+#if defined(__APPLE__) && (!defined(_POSIX_C_SOURCE) || defined(_DARWIN_C_SOURCE))
+int syscall(int number, ...);
 #endif
 
 #define LOCK_SH 1

@@ -748,6 +748,9 @@ static inline void __clear_cache(void *__begin, void *__end) {
 // a null buffer and allocates the result.
 #pragma binding(libc::realpath, "_realpath$DARWIN_EXTSN")
 #pragma binding(libc::setkey, "_setkey")
+#pragma binding(libc::arc4random, "_arc4random")
+#pragma binding(libc::arc4random_buf, "_arc4random_buf")
+#pragma binding(libc::arc4random_uniform, "_arc4random_uniform")
 #endif
 #ifdef __linux__
 #pragma dylib(libc, "libc.so.6")
@@ -776,6 +779,13 @@ char *initstate(unsigned int seed, char *state, size_t size);
 #ifdef __APPLE__
 char *setstate(const char *state);
 void setkey(const char *key);
+#if !defined(_POSIX_C_SOURCE) || defined(_DARWIN_C_SOURCE)
+// libSystem's kernel-seeded generator: a 32-bit value, `nbytes` random
+// bytes, or a value uniform below `upper_bound`.
+unsigned int arc4random(void);
+void arc4random_buf(void *buf, size_t nbytes);
+unsigned int arc4random_uniform(unsigned int upper_bound);
+#endif
 #else
 char *setstate(char *state);
 #endif

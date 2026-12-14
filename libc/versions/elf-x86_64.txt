@@ -1011,6 +1011,7 @@ tempnam                                  GLIBC_2.2.5
 textdomain                               GLIBC_2.2.5
 tfind                                    GLIBC_2.2.5
 time                                     GLIBC_2.2.5
+timegm                                   GLIBC_2.2.5
 timer_create                             GLIBC_2.3.3
 timer_delete                             GLIBC_2.3.3
 timer_getoverrun                         GLIBC_2.3.3
@@ -1302,6 +1303,9 @@ roundl          GLIBC_2.2.5
 scalblnl        GLIBC_2.2.5
 scalbnl         GLIBC_2.2.5
 sin             GLIBC_2.2.5
+sincos          GLIBC_2.2.5
+sincosf         GLIBC_2.2.5
+sincosl         GLIBC_2.2.5
 sinf            GLIBC_2.2.5
 sinh            GLIBC_2.2.5
 sinhf           GLIBC_2.2.5

@@ -164,6 +164,7 @@ sys/sys_domain.h	y	-	-	-	-
 sys/sysctl.h	y	-	-	-	-
 sys/event.h	y	-	-	-	-
 mach-o/dyld.h	y	-	-	-	-
+mach-o/getsect.h	y	-	-	-	-
 mach-o/loader.h	y	-	-	-	-
 mach-o/fat.h	y	-	-	-	-
 mach-o/nlist.h	y	-	-	-	-

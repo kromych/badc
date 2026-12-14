@@ -7,7 +7,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=12
     v1   LocalAddr(-8)                                    -> -
     v2   Imm(64)                                          -> -
     v3   ImmData(1)                                       -> -
-    v4   CallExt { binding_idx=201, args=[], fp_arg_mask=0x0 } -> x1
+    v4   CallExt { binding_idx=202, args=[], fp_arg_mask=0x0 } -> x1
     v5   LocalAddr(-8)                                    -> -
     v6   Imm(64)                                          -> -
     v7   ImmData(1)                                       -> -
@@ -15,7 +15,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=12
     v9   LocalAddr(-8)                                    -> -
     v10  Imm(66)                                          -> -
     v11  Imm(420)                                         -> -
-    v12  CallExt { binding_idx=176, args=[v9, v10, v11], fp_arg_mask=0x0 } -> x3
+    v12  CallExt { binding_idx=177, args=[v9, v10, v11], fp_arg_mask=0x0 } -> x3
     v13  Imm(0)                                           -> -
     v14  Extend { value=v12, kind=I32 }                   -> -
     v15  BinopI { op=lt, lhs=v12, rhs_imm=0 }             -> x0 [cmp32]
@@ -49,7 +49,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=12
     v39  Extend { value=v12, kind=I32 }                   -> -
     v40  Imm(6)                                           -> -
     v41  LocalAddr(-12)                                   -> -
-    v42  CallExt { binding_idx=137, args=[v12, v40, v19], fp_arg_mask=0x0 } -> [spill 0]
+    v42  CallExt { binding_idx=138, args=[v12, v40, v19], fp_arg_mask=0x0 } -> [spill 0]
     v43  Imm(0)                                           -> -
     v44  LocalAddr(-12)                                   -> -
     v45  Imm(2)                                           -> -
@@ -57,7 +57,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=12
     v47  Extend { value=v12, kind=I32 }                   -> -
     v48  Imm(6)                                           -> -
     v49  LocalAddr(-12)                                   -> -
-    v50  CallExt { binding_idx=137, args=[v12, v48, v44], fp_arg_mask=0x0 } -> [spill 1]
+    v50  CallExt { binding_idx=138, args=[v12, v48, v44], fp_arg_mask=0x0 } -> [spill 1]
     v51  Imm(0)                                           -> -
     v52  LocalAddr(-12)                                   -> -
     v53  Imm(1)                                           -> -
@@ -72,9 +72,9 @@ fn ent_pc=0 n_params=0 variadic=false locals=12
     v62  Extend { value=v61, kind=I32 }                   -> -
     v63  Imm(0)                                           -> -
     v64  Extend { value=v12, kind=I32 }                   -> -
-    v65  CallExt { binding_idx=180, args=[v12], fp_arg_mask=0x0 } -> x0
+    v65  CallExt { binding_idx=181, args=[v12], fp_arg_mask=0x0 } -> x0
     v66  LocalAddr(-8)                                    -> -
-    v67  CallExt { binding_idx=191, args=[v66], fp_arg_mask=0x0 } -> x0
+    v67  CallExt { binding_idx=192, args=[v66], fp_arg_mask=0x0 } -> x0
     v68  Extend { value=v42, kind=I32 }                   -> -
     v69  BinopI { op=ne, lhs=v42, rhs_imm=0 }             -> - [cmp32]
     v70  Imm(0)                                           -> -

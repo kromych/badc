@@ -85,11 +85,11 @@ fn ent_pc=5 n_params=0 variadic=false locals=43
   block 8  start_pc=0
     v100 Phi { incoming=[b21:v165, b10:v80, b7:v62], kind=I64 } -> x3
     v101 LocalAddr(-32)                                   -> -
-    v102 CallExt { binding_idx=326, args=[v101], fp_arg_mask=0x0 } -> x0
+    v102 CallExt { binding_idx=327, args=[v101], fp_arg_mask=0x0 } -> x0
     v103 LocalAddr(-40)                                   -> -
-    v104 CallExt { binding_idx=326, args=[v103], fp_arg_mask=0x0 } -> x0
+    v104 CallExt { binding_idx=327, args=[v103], fp_arg_mask=0x0 } -> x0
     v105 LocalAddr(-43)                                   -> -
-    v106 CallExt { binding_idx=327, args=[v105], fp_arg_mask=0x0 } -> x0
+    v106 CallExt { binding_idx=328, args=[v105], fp_arg_mask=0x0 } -> x0
     v107 Extend { value=v100, kind=I32 }                  -> -
     v108 Extend { value=v100, kind=I32 }                  -> -
     v109 LifetimeEnd(-24)                                 -> -

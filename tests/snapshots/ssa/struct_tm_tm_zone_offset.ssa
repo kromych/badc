@@ -32,7 +32,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=8
     v18  LocalAddr(-7)                                    -> -
     v19  BinopI { op=add, lhs=v11, rhs_imm=48 }           -> -
     v20  LoadLocal { off=-7, disp=48, kind=I64 }          -> -
-    v21  CallExt { binding_idx=63, args=[v13], fp_arg_mask=0x0 } -> x0
+    v21  CallExt { binding_idx=64, args=[v13], fp_arg_mask=0x0 } -> x0
     v22  BinopI { op=ugt, lhs=v21, rhs_imm=64 }           -> x0
     terminator Bz { cond=v22, target=b6, fall=b5 }
   block 5  start_pc=0

@@ -181,6 +181,8 @@
 #pragma binding(libc::nexttoward, "_nexttoward")
 #pragma binding(libc::nexttowardf, "_nexttowardf")
 #pragma binding(libc::nexttowardl, "_nexttoward")
+#pragma binding(libc::__sincos, "___sincos")
+#pragma binding(libc::__sincosf, "___sincosf")
 #endif
 
 #ifdef __linux__
@@ -353,6 +355,9 @@
 #pragma binding(libm::nexttoward, "nexttoward")
 #pragma binding(libm::nexttowardf, "nexttowardf")
 #pragma binding(libm::nexttowardl, "nexttowardl")
+#pragma binding(libm::sincos, "sincos")
+#pragma binding(libm::sincosf, "sincosf")
+#pragma binding(libm::sincosl, "sincosl")
 #endif
 
 #ifdef _WIN32
@@ -1075,4 +1080,16 @@ double jn(int n, double x);
 double y0(double x);
 double y1(double x);
 double yn(int n, double x);
+#endif
+
+// The sine and cosine of x in one call, stored through sinp and cosp: the
+// C libraries' extensions under their own names.
+#ifdef __APPLE__
+void __sincos(double x, double *sinp, double *cosp);
+void __sincosf(float x, float *sinp, float *cosp);
+#endif
+#if defined(__linux__) && defined(_GNU_SOURCE)
+void sincos(double x, double *sinp, double *cosp);
+void sincosf(float x, float *sinp, float *cosp);
+void sincosl(long double x, long double *sinp, long double *cosp);
 #endif

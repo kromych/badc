@@ -145,6 +145,7 @@ typedef long clock_t;
 #pragma binding(libc::strftime,      "_strftime")
 #pragma binding(libc::strptime,      "_strptime")
 #pragma binding(libc::tzset,         "_tzset")
+#pragma binding(libc::timegm,        "_timegm")
 // `tzset` outputs, bound as data imports to libSystem (the underscored
 // symbols), mirroring the `environ` GOT-import treatment.
 #pragma binding(data libc::tzname,   "_tzname")
@@ -181,6 +182,7 @@ typedef long clock_t;
 #pragma binding(libc::strftime,      "strftime")
 #pragma binding(libc::strptime,      "strptime")
 #pragma binding(libc::tzset,         "tzset")
+#pragma binding(libc::timegm,        "timegm")
 // `tzset` writes the zone names / offset / DST flag into these C library
 // data symbols; bind them as data imports so a read after `tzset()` sees
 // the library's values (the COPY-relocation analogue of `environ`).
@@ -328,6 +330,11 @@ int timer_getoverrun(timer_t timerid);
 // `tm` and return the first unparsed character, or NULL on a mismatch.
 // The Windows C runtime has no equivalent.
 char *strptime(const char *buf, const char *fmt, struct tm *tm);
+#endif
+// C23 7.29.2.4: mktime for a broken-down UTC time, which glibc and the SDK
+// declare as an extension.
+#if defined(__linux__) || (defined(__APPLE__) && (!defined(_POSIX_C_SOURCE) || defined(_DARWIN_C_SOURCE)))
+time_t timegm(struct tm *tm);
 #endif
 // POSIX 7.24.1: initialize the timezone conversion state from the TZ
 // environment variable (or the system default). No arguments, no result.

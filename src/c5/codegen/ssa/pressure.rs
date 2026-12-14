@@ -214,7 +214,9 @@ impl<'a> Regions<'a> {
         for k in 0..2 {
             let add = self.extra_block[x as usize][k] + self.extra_inst_peak[x as usize][k];
             c.peak[k] = c.peak[k].max(self.p.block_peak[x as usize][k] + add);
-            if self.p.block_call_peak[x as usize][k] != 0 {
+            // Even an initially empty bank needs a preserved register
+            // for the first range extended across this call.
+            if self.p.block_has_call[x as usize] {
                 let cp = c.call_peak.get_or_insert([0; 2]);
                 cp[k] = cp[k].max(self.p.block_call_peak[x as usize][k] + add);
             }
@@ -405,6 +407,96 @@ impl Leaf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::c5::ir::{Block, FpCastKind, LoadKind, Terminator};
+    use alloc::vec;
+
+    fn block(inst_range: core::ops::Range<u32>, terminator: Terminator) -> Block {
+        Block {
+            start_pc: 0,
+            term_src: Default::default(),
+            inst_range,
+            terminator,
+        }
+    }
+
+    #[test]
+    fn empty_call_bank_still_counts_the_first_extension() {
+        let f = FunctionSsa {
+            insts: vec![
+                Inst::Imm(1),
+                Inst::CallIndirect {
+                    target: 0,
+                    callee_variadic: false,
+                    call: Default::default(),
+                },
+                Inst::Imm(2),
+            ]
+            .into(),
+            blocks: vec![
+                block(0..1, Terminator::Jmp(1)),
+                block(1..2, Terminator::Jmp(2)),
+                block(2..3, Terminator::Return(Some(2))),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let p = pressure(&f, &[true; 3]);
+        let preds = super::super::mem2reg::predecessors(&f);
+        let mut regions = Regions::new(&p, &preds, &[0, 0, 0]);
+        let query = |r: &mut Regions<'_>| r.region_cost(&f, 0, 2, 0, 2).unwrap().call_peak;
+        assert_eq!(query(&mut regions), Some([0, 0]));
+        regions.charge(FP);
+        assert_eq!(query(&mut regions), Some([0, 1]));
+        regions.charge(GPR);
+        assert_eq!(query(&mut regions), Some([1, 1]));
+    }
+
+    #[test]
+    fn leaf_peaks_follow_last_uses_in_both_banks_and_exclude_calls() {
+        let mut f = FunctionSsa {
+            insts: vec![
+                Inst::ParamRef {
+                    idx: 0,
+                    kind: LoadKind::I64,
+                },
+                Inst::ParamRef {
+                    idx: 1,
+                    kind: LoadKind::F64,
+                },
+                Inst::Neg(0),
+                Inst::FpCast {
+                    kind: FpCastKind::FpBits,
+                    value: 1,
+                },
+                Inst::Binop {
+                    op: crate::c5::ir::BinOp::Add,
+                    lhs: 0,
+                    rhs: 3,
+                },
+            ]
+            .into(),
+            blocks: vec![block(0..5, Terminator::Return(Some(4)))].into(),
+            ..Default::default()
+        };
+        let leaf = Leaf::new(&f).unwrap();
+        assert_eq!(leaf.at, [[1, 0], [1, 1], [1, 1], [2, 0], [1, 0]]);
+        assert_eq!(leaf.last, [4, 3, 2, 4, 5]);
+        for call in [
+            Inst::Call {
+                target_pc: 0,
+                call: Default::default(),
+            },
+            Inst::CallIndirect {
+                target: 0,
+                callee_variadic: false,
+                call: Default::default(),
+            },
+        ] {
+            f.insts[2] = call;
+            assert!(Leaf::new(&f).is_none());
+        }
+    }
 
     #[test]
     fn accepted_ranges_charge_only_new_overlap_in_their_bank() {

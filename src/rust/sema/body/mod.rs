@@ -4765,7 +4765,7 @@ impl<'a> BodyChecker<'a> {
                                         block_deferred_vecs.retain(|(id, _, _, _, _)| *id != lid);
                                         did_recheck = true;
                                         self.rechecking_deferred_block = true;
-                                        self.sema.mono_worklist.truncate(wl_snap);
+                                        self.sema.discard_mono_worklist_from(wl_snap);
                                         stmts.truncate(hir_idx + 1);
                                         if let Some(top) = self.scopes.last_mut() {
                                             *top = scope_snap;
@@ -4934,7 +4934,7 @@ impl<'a> BodyChecker<'a> {
             if !did_recheck && let Some((ast_idx, hir_idx, wl_snap, scope_snap)) = recheck_target {
                 did_recheck = true;
                 self.rechecking_deferred_block = true;
-                self.sema.mono_worklist.truncate(wl_snap);
+                self.sema.discard_mono_worklist_from(wl_snap);
                 stmts.truncate(hir_idx + 1);
                 if let Some(top) = self.scopes.last_mut() {
                     *top = scope_snap;

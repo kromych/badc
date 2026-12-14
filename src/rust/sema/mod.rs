@@ -751,6 +751,63 @@ impl Sema {
         })
     }
 
+    pub(crate) fn discard_mono_worklist_from(&mut self, wl_snap: usize) {
+        if self.mono_worklist.len() <= wl_snap {
+            return;
+        }
+        let dropped: Vec<PendingFn> = self.mono_worklist.drain(wl_snap..).collect();
+        let dropped_ids: alloc::collections::BTreeSet<FnId> =
+            dropped.iter().map(|pf| pf.fn_id).collect();
+        self.mono_fns.retain(|_, fid| !dropped_ids.contains(fid));
+        for pf in dropped {
+            let sig = &self.fn_sigs[pf.fn_id.0 as usize];
+            let mut params = Vec::with_capacity(sig.params.len());
+            let mut locals = Vec::with_capacity(sig.params.len());
+            for (i, &pty) in sig.params.iter().enumerate() {
+                let lid = LocalId(i as u32);
+                params.push((lid, pty));
+                locals.push(HirLocal {
+                    id: lid,
+                    name: format!("__p{i}"),
+                    ty: pty,
+                    is_mut: false,
+                    is_param: true,
+                    span: pf.decl.span,
+                });
+            }
+            self.completed_hir_fns.push(HirFn {
+                id: pf.fn_id,
+                name: sig.name.clone(),
+                link_name: format!("__rs_discarded_{}", pf.fn_id.0),
+                is_exported: false,
+                is_c_abi: false,
+                is_inline: false,
+                is_always_inline: false,
+                is_noinline: false,
+                is_cold: false,
+                params,
+                ret: sig.ret,
+                locals,
+                body: HirBlock {
+                    stmts: Vec::new(),
+                    tail: Some(Box::new(HirExpr {
+                        kind: HirExprKind::Panic {
+                            fmt: Some(String::from("unreachable discarded mono fn")),
+                            args: Vec::new(),
+                        },
+                        ty: TY_NEVER,
+                        span: pf.decl.span,
+                    })),
+                    ty: TY_NEVER,
+                    span: pf.decl.span,
+                },
+                async_meta: None,
+                file: pf.file,
+                span: pf.decl.span,
+            });
+        }
+    }
+
     pub(super) fn attach_mono_err_ctx(
         &self,
         e: &mut RustError,

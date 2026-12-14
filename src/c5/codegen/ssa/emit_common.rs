@@ -3481,6 +3481,15 @@ fn allocate_unit(
                 } else {
                     super::reg_alloc::allocate_in(f, cx)
                 };
+                #[cfg(feature = "codegen_test")]
+                if super::pressure::profiling() {
+                    std::eprintln!(
+                        "pressure allocation {} {} {}",
+                        f.name,
+                        allocation.spill_count,
+                        super::split_ranges::spill_traffic(f, &allocation)
+                    );
+                }
                 // Verification checks the held tables at the end of the pass.
                 if !pipeline.verify {
                     f.use_counts = Default::default();

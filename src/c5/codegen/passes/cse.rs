@@ -364,6 +364,22 @@ impl Gate<'_> {
         leader: ValueId,
         dup: ValueId,
     ) -> bool {
+        let accepted = self.try_merge(func, lb, b, leader, dup);
+        #[cfg(feature = "codegen_test")]
+        if crate::c5::codegen::ssa::pressure::profiling() {
+            std::eprintln!("pressure cse {} {leader} {dup} {accepted}", func.name);
+        }
+        accepted
+    }
+
+    fn try_merge(
+        &mut self,
+        func: &FunctionSsa,
+        lb: BlockId,
+        b: BlockId,
+        leader: ValueId,
+        dup: ValueId,
+    ) -> bool {
         if lb == NO_BLOCK {
             return false;
         }

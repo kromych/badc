@@ -8,6 +8,12 @@ use alloc::vec::Vec;
 pub(crate) const GPR: usize = 0;
 pub(crate) const FP: usize = 1;
 
+#[cfg(feature = "codegen_test")]
+pub(crate) fn profiling() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("BADC_PRESSURE_STATS").is_some())
+}
+
 fn is_call(inst: &Inst) -> bool {
     match inst {
         Inst::Call { .. }
@@ -127,6 +133,11 @@ pub(crate) fn pressure(func: &FunctionSsa, reads: &[bool]) -> Pressure {
                 for_each_operand(&func.insts[i], |op| lc.add(op));
             }
         }
+    }
+    #[cfg(feature = "codegen_test")]
+    if profiling() {
+        let peak = |k: usize| p.block_peak.iter().map(|row| row[k]).max().unwrap_or(0);
+        std::eprintln!("pressure peak {} {} {}", func.name, peak(GPR), peak(FP));
     }
     p
 }

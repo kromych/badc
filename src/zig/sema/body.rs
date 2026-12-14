@@ -9621,6 +9621,11 @@ impl<'a> FnAnalyzer<'a> {
     ) -> Option<BigInt> {
         let cv = (self.sema).eval_comptime_expr(self.file, self.cid, env, e, Some(tag_ty))?;
         let cv = self.sema.coerce_comptime(self.file, span, cv, tag_ty);
+        if self.sema.types.is_packed(tag_ty) {
+            let backing = self.sema.types.backing_int_of(tag_ty)?;
+            let bits = self.sema.comptime_bitcast(cv, backing);
+            return switch_value(&self.sema.types, &bits.val, backing);
+        }
         switch_value(&self.sema.types, &cv.val, tag_ty)
     }
 

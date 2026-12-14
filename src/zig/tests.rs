@@ -14967,6 +14967,42 @@ fn a_calling_convention_the_target_lacks_is_an_error() {
     }
 }
 
+/// A switch on a packed struct compares the bits of its backing integer:
+/// each prong's value as the operand's, the bits past the struct's size
+/// not compared, and a struct wider than 64 bits by its limbs.
+#[test]
+fn a_switch_on_a_packed_struct_compares_its_backing_integer() {
+    run_zig_both(
+        r#"
+const P = packed struct(u3) { r: bool = false, w: bool = false, x: bool = false };
+const W = packed struct(u72) { lo: u64 = 0, hi: u8 = 0 };
+noinline fn f(p: P) u8 {
+    return switch (p) { .{} => 1, .{ .r = true } => 2, .{ .w = true } => 3, else => 4 };
+}
+noinline fn g(w: W) u8 {
+    return switch (w) { .{ .hi = 1 } => 1, .{ .lo = 1 } => 2, else => 3 };
+}
+noinline fn h(p: *const P) u8 {
+    return f(p.*);
+}
+pub fn main() u8 {
+    const want = [8]u8{ 1, 2, 3, 4, 4, 4, 4, 4 };
+    var i: u3 = 0;
+    while (true) : (i += 1) {
+        if (f(@bitCast(i)) != want[i]) return 10 + @as(u8, i);
+        if (i == 7) break;
+    }
+    if (g(.{ .hi = 1 }) != 1 or g(.{ .lo = 1 }) != 2 or g(.{ .lo = 1, .hi = 1 }) != 3) return 20;
+    var byte: u8 = 0xf9;
+    _ = &byte;
+    if (h(@ptrCast(&byte)) != 2) return 21;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
 /// `CallingConvention.winapi` is the Windows convention of the target's
 /// architecture, a declaration of the type as Zig's `std.lang` has it.
 #[test]

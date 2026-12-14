@@ -4923,6 +4923,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     /// The integer or enum `v` of type `ty` as its words, and whether it
     /// is signed.
     fn int_words(&mut self, v: IrVal, ty: TypeId) -> (IntWords, bool) {
+        if self.types().is_packed(ty) {
+            return self.packed_words(v, ty);
+        }
         if let Some(signed) = self.types().wide_int_signed(ty) {
             let addr = self.as_addr(v, ty);
             return (IntWords::Limbs(self.load_int_limbs(addr, ty)), signed);
@@ -4933,6 +4936,34 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         };
         let signed = self.types().int_info(int_ty).is_some_and(|(s, _)| s);
         (IntWords::Word(self.as_scalar(v, ty)), signed)
+    }
+
+    /// The packed struct or union `v` of type `ty` as the words of its
+    /// backing integer, and whether that is signed.
+    fn packed_words(&mut self, v: IrVal, ty: TypeId) -> (IntWords, bool) {
+        let backing = match self.types().get(ty) {
+            TypeKind::Struct(s) => s.backing_ty,
+            TypeKind::Union(u) => u.backing_ty,
+            _ => None,
+        };
+        let signed = backing
+            .and_then(|b| self.types().int_info(b))
+            .is_some_and(|(s, _)| s);
+        let (size, bits) = (self.types().size_of(ty), self.types().bit_size_of(ty));
+        let bits = bits.clamp(1, 65535) as u16;
+        let addr = self.as_addr(v, ty);
+        if size <= 8 {
+            let w = self.b.load(addr, LoadKind::int_of_width(size.max(1) as u8));
+            return (
+                IntWords::Word(normalize_int(&mut self.b, w, signed, bits)),
+                signed,
+            );
+        }
+        let limbs = load_limbs(&mut self.b, addr, size.div_ceil(8) as usize);
+        (
+            IntWords::Limbs(normalize_limbs(&mut self.b, &limbs, signed, bits)),
+            signed,
+        )
     }
 
     /// Whether `disc` lies in `lo..=hi`.

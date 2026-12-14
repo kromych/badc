@@ -5,6 +5,9 @@
 export const PGFX_MAGIC = 0x50474658;
 export const PGFX_VERSION = 1;
 export const FRAME_FLAG_INTERACTIVE = 1;
+// The suspend tags of a run: waiting in pg_frame, or in pg_present.
+export const SUSP_WAIT_FRAME = 1;
+export const SUSP_PRESENT = 2;
 
 export const PG_INIT_RESIZABLE = 1 << 0;
 export const PG_INIT_PIXELATED = 1 << 1;
@@ -471,66 +474,93 @@ const IDENTITY_MAT4 = new Float32Array([
 ]);
 
 // Compact LRU text cache rasterizing UTF-8 strings to RGBA textures for WebGL2.
-class TextTextureCache {
-  constructor(gl, maxEntries = 192) {
+const GLYPH_ATLAS_DIM = 2048;
+const GLYPH_PAD = 2;
+const GLYPHS_PER_FRAME = 512;
+const GLYPH_ATLAS_FULL = {};
+
+function glyphFont(sz) {
+  return `${sz}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+}
+
+// The font's glyphs, each drawn once per size and code point into one texture;
+// a string draws as one quad per glyph, as libplayground draws its bitmap font.
+// A frame draws at most GLYPHS_PER_FRAME new glyphs, and a string reaching the
+// limit is cut there: the rest appears in the next frames.
+class GlyphAtlas {
+  constructor(gl, createCanvas) {
     this.gl = gl;
-    this.maxEntries = maxEntries;
-    this.entries = new Map();
-    this.canvas = typeof document !== "undefined" ? document.createElement("canvas") : null;
+    this.canvas = createCanvas ? createCanvas() : null;
     this.ctx = this.canvas ? this.canvas.getContext("2d") : null;
+    this.tex = null;
+    this.glyphs = new Map();
+    this.budget = GLYPHS_PER_FRAME;
+    this.reset();
   }
 
-  get(text, sizePx) {
-    if (!this.ctx) return null;
-    const sz = Math.max(6, Math.min(256, Math.round(sizePx)));
-    const key = `${sz}|${text}`;
-    const hit = this.entries.get(key);
-    if (hit) {
-      this.entries.delete(key);
-      this.entries.set(key, hit);
-      return hit;
-    }
+  reset() {
+    this.glyphs.clear();
+    this.x = 0;
+    this.y = 0;
+    this.rowH = 0;
+  }
+
+  beginFrame() {
+    this.budget = GLYPHS_PER_FRAME;
+  }
+
+  // The glyph's cell, null past the frame's budget, or GLYPH_ATLAS_FULL when
+  // the atlas has no room: the caller draws its batch and resets the atlas.
+  glyph(ch, sz) {
+    const key = `${sz}|${ch}`;
+    const hit = this.glyphs.get(key);
+    if (hit) return hit;
+    if (!this.ctx || this.budget <= 0) return null;
     const ctx = this.ctx;
-    const font = `${sz}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
-    ctx.font = font;
-    const m = ctx.measureText(text);
-    const pad = 2;
-    const w = Math.max(2, Math.min(2048, Math.ceil(m.width) + pad * 2));
-    const h = Math.max(2, Math.min(512, Math.ceil(sz * 1.3) + pad * 2));
+    ctx.font = glyphFont(sz);
+    const adv = ctx.measureText(ch).width;
+    const w = Math.min(GLYPH_ATLAS_DIM, Math.ceil(adv) + GLYPH_PAD * 2);
+    const h = Math.ceil(sz * 1.3) + GLYPH_PAD * 2;
+    if (this.x + w > GLYPH_ATLAS_DIM) {
+      this.x = 0;
+      this.y += this.rowH;
+      this.rowH = 0;
+    }
+    if (this.y + h > GLYPH_ATLAS_DIM) return GLYPH_ATLAS_FULL;
+    this.budget--;
     this.canvas.width = w;
     this.canvas.height = h;
     ctx.clearRect(0, 0, w, h);
-    ctx.font = font;
+    ctx.font = glyphFont(sz);
     ctx.fillStyle = "#ffffff";
     ctx.textBaseline = "top";
-    ctx.fillText(text, pad, pad);
-
+    ctx.fillText(ch, GLYPH_PAD, GLYPH_PAD);
     const gl = this.gl;
-    const tex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this.canvas);
-
-    const entry = { tex, w, h, pad };
-    this.entries.set(key, entry);
-    if (this.entries.size > this.maxEntries) {
-      const oldestKey = this.entries.keys().next().value;
-      const oldest = this.entries.get(oldestKey);
-      this.entries.delete(oldestKey);
-      gl.deleteTexture(oldest.tex);
+    if (!this.tex) {
+      this.tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, this.tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      const dim = GLYPH_ATLAS_DIM;
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, dim, dim, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     }
-    return entry;
+    gl.bindTexture(gl.TEXTURE_2D, this.tex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, this.x, this.y, gl.RGBA, gl.UNSIGNED_BYTE, this.canvas);
+    const d = GLYPH_ATLAS_DIM;
+    const g = { adv, w, h, u0: this.x / d, v0: this.y / d, u1: (this.x + w) / d, v1: (this.y + h) / d };
+    this.glyphs.set(key, g);
+    this.x += w;
+    this.rowH = Math.max(this.rowH, h);
+    return g;
   }
 
   dispose() {
-    for (const e of this.entries.values()) {
-      this.gl.deleteTexture(e.tex);
-    }
-    this.entries.clear();
+    if (this.tex) this.gl.deleteTexture(this.tex);
+    this.tex = null;
+    this.reset();
   }
 }
 
@@ -543,6 +573,8 @@ export class WebGL2Renderer {
     this.onInit = opts.onInit || null;
     this.onControlSpec = opts.onControlSpec || null;
     this.onError = opts.onError || null;
+    this.createCanvas =
+      opts.createCanvas || (typeof document !== "undefined" ? () => document.createElement("canvas") : null);
 
     this.width = canvas.width || 640;
     this.height = canvas.height || 480;
@@ -661,7 +693,7 @@ export class WebGL2Renderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
-    this.textCache = new TextTextureCache(gl);
+    this.glyphAtlas = new GlyphAtlas(gl, this.createCanvas);
     this.batchTex = this.whiteTex;
   }
 
@@ -1013,6 +1045,7 @@ export class WebGL2Renderer {
 
   executeFrame(cmdBuf) {
     const parsed = parsePgfx(cmdBuf);
+    this.glyphAtlas.beginFrame();
     runCommands(this, parsed);
     this.flush2D();
     return parsed;
@@ -1385,11 +1418,21 @@ export class WebGL2Renderer {
     const tlen = view.getUint32(o + 16, true);
     if (tlen > len - 20) return;
     const text = decodeUtf8(bytes, o + 20, tlen);
-    const cached = this.textCache.get(text, size);
-    if (cached) {
-      const gx = x - cached.pad;
-      const gy = y - cached.pad;
-      this.pushQuad2D(gx, gy, gx + cached.w, gy, gx + cached.w, gy + cached.h, gx, gy + cached.h, 0, 0, 1, 1, rgba, 0, 0, cached.tex);
+    const sz = Math.max(6, Math.min(256, Math.round(size)));
+    const atlas = this.glyphAtlas;
+    const gy = y - GLYPH_PAD;
+    let cx = x;
+    for (const ch of text) {
+      let g = atlas.glyph(ch, sz);
+      if (g === GLYPH_ATLAS_FULL) {
+        this.flush2D();
+        atlas.reset();
+        g = atlas.glyph(ch, sz);
+      }
+      if (!g || g === GLYPH_ATLAS_FULL) return;
+      const gx = cx - GLYPH_PAD;
+      this.pushQuad2D(gx, gy, gx + g.w, gy, gx + g.w, gy + g.h, gx, gy + g.h, g.u0, g.v0, g.u1, g.v1, rgba, 0, 0, atlas.tex);
+      cx += g.adv;
     }
   }
 
@@ -1837,7 +1880,7 @@ export class WebGL2Renderer {
   dispose() {
     const gl = this.gl;
     this.deleteSessionResources();
-    if (this.textCache) this.textCache.dispose();
+    if (this.glyphAtlas) this.glyphAtlas.dispose();
     if (this.prog2D) gl.deleteProgram(this.prog2D);
     if (this.prog3D) gl.deleteProgram(this.prog3D);
     if (this.vao2D) gl.deleteVertexArray(this.vao2D);

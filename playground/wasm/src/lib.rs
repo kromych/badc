@@ -114,7 +114,7 @@ pub(crate) struct BrowserHost {
 }
 
 impl BrowserHost {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(suspendable: bool) -> Self {
         Self {
             stdout_len: 0,
             stderr_len: 0,
@@ -124,7 +124,7 @@ impl BrowserHost {
             env: BTreeMap::new(),
             files: BTreeMap::new(),
             next_fd: 3,
-            gfx: gfx::PlaygroundGfx::new(),
+            gfx: gfx::PlaygroundGfx::new(suspendable),
         }
     }
 
@@ -1135,7 +1135,7 @@ fn handle_request(req: &[u8], resumable: bool) -> u64 {
                     return error_response("run", target.id_str(), &msg, Some(&diags));
                 }
             };
-            let host = BrowserHost::new();
+            let host = BrowserHost::new(resumable);
             let sources = badc::OnDemandSources::new(target, compiled.run_copts)
                 .with_programs(compiled.extra);
             let mut vm = Vm::with_sources(compiled.primary, host, &sources)

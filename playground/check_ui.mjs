@@ -2,7 +2,8 @@
 // DevTools protocol: keyboard operation and focus, the live region, the
 // breakpoints a session starts with, the stop fallback, the editor lock, the
 // coarse-pointer target sizes, forced colors, the 150% interface scale, the
-// example menu, a project saved in debug mode, and the assistant's panel.
+// example menu, a project saved in debug mode, the assistant's panel, the
+// page's installability, and the WebGL2 renderer's glyph atlas.
 //   node playground/check_ui.mjs [--shots DIR]
 // Needs Node 22 or later (WebSocket), site/badc_playground.wasm (build.py),
 // and a browser: $CHROME, or one found in the usual places.
@@ -1153,6 +1154,76 @@ async function run(cdp, origin) {
   const manifest = await cdp.send("Page.getAppManifest");
   assert.deepEqual(manifest.errors, [], JSON.stringify(manifest.errors));
   console.log("16. install: the manifest and its icon make the page installable: ok");
+
+  // 17. The WebGL2 renderer draws text from its glyph atlas: each glyph is
+  // rasterized once, and a string's glyphs are laid out left to right.
+  const glyphs = await cdp.eval(`(async () => {
+    const m = await import("./gfx.js");
+    const enc = new TextEncoder();
+    const cmds = [];
+    const push = (op, fill) => {
+      const payload = new Uint8Array(64);
+      const dv = new DataView(payload.buffer);
+      const len = fill(dv, payload);
+      cmds.push([op, payload.subarray(0, len)]);
+    };
+    push(m.OP.INIT, (dv, b) => {
+      dv.setInt32(0, 160, true);
+      dv.setInt32(4, 48, true);
+      b.set(enc.encode("T"), 16);
+      dv.setUint32(12, 1, true);
+      return 17;
+    });
+    push(m.OP.CLEAR, (dv) => (dv.setUint32(0, 0x000000ff, true), 4));
+    const text = enc.encode("Hello 123");
+    push(m.OP.TEXT, (dv, b) => {
+      dv.setFloat32(0, 8, true);
+      dv.setFloat32(4, 8, true);
+      dv.setFloat32(8, 16, true);
+      dv.setUint32(12, 0xffffffff, true);
+      dv.setUint32(16, text.length, true);
+      b.set(text, 20);
+      return 20 + text.length;
+    });
+    let total = 16;
+    for (const [, p] of cmds) total += 8 + ((p.length + 3) & ~3);
+    const frame = new Uint8Array(total);
+    const fv = new DataView(frame.buffer);
+    fv.setUint32(0, m.PGFX_MAGIC, true);
+    fv.setUint16(4, m.PGFX_VERSION, true);
+    fv.setUint32(8, cmds.length, true);
+    fv.setUint32(12, total, true);
+    let pos = 16;
+    for (const [op, p] of cmds) {
+      fv.setUint16(pos, op, true);
+      fv.setUint32(pos + 4, p.length, true);
+      frame.set(p, pos + 8);
+      pos += 8 + ((p.length + 3) & ~3);
+    }
+    const canvas = document.createElement("canvas");
+    const r = m.createRenderer(canvas);
+    r.executeFrame(frame);
+    r.executeFrame(frame);
+    const gl = r.gl;
+    const px = new Uint8Array(160 * 48 * 4);
+    gl.readPixels(0, 0, 160, 48, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    let lit = 0, minX = 160, maxX = -1;
+    for (let i = 0; i < 160 * 48; i++) {
+      if (px[i * 4] > 128) {
+        lit++;
+        minX = Math.min(minX, i % 160);
+        maxX = Math.max(maxX, i % 160);
+      }
+    }
+    const out = { kind: r.kind, cached: r.glyphAtlas.glyphs.size, lit, minX, maxX };
+    r.dispose();
+    return out;
+  })()`);
+  assert.equal(glyphs.kind, "webgl2");
+  assert.equal(glyphs.cached, 8, "one glyph per distinct character of 'Hello 123'");
+  assert.ok(glyphs.lit > 40, `text pixels: ${JSON.stringify(glyphs)}`);
+  assert.ok(glyphs.minX >= 6 && glyphs.maxX - glyphs.minX > 60, `text extent: ${JSON.stringify(glyphs)}`);
+  console.log("17. graphics: the WebGL2 renderer draws text from its glyph atlas: ok");
 }
 
 const profile = await mkdtemp(join(tmpdir(), "badc-check-ui-"));

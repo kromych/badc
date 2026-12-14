@@ -26,6 +26,8 @@ import {
   PG_CAP_2D,
   PG_CAP_CONTROLS,
   PG_CAP_WEBGL2,
+  SUSP_PRESENT,
+  SUSP_WAIT_FRAME,
   WebGL2Renderer,
   mapDomKeyToPgKey,
   parsePgfx as parseSitePgfx,
@@ -106,6 +108,13 @@ function resumeRun(input) {
   return decodeRunReply(callExport(wasm, wasm.wasm_run_resume, bytes)).meta;
 }
 
+// Runs to the end, continuing each pg_present() as the page does at its next frame.
+function runToExit(src, flags) {
+  let meta = startRun(src, flags);
+  while (meta.ok && meta.suspended && meta.suspend_tag === SUSP_PRESENT) meta = resumeRun({});
+  return meta;
+}
+
 // 1. Pixel formats (RGBA8, XRGB8, RGB8, R8) + textures + scientific helpers
 {
   const src = `
@@ -133,7 +142,7 @@ int main(void) {
     return 0;
 }
 `;
-  const meta = startRun(src);
+  const meta = runToExit(src);
   assert.equal(meta.ok, true, meta.error);
   assert.equal(meta.exit_code, 0);
   assert.equal(meta.suspended, false);
@@ -522,7 +531,7 @@ int main(void) {
     return 0;
 }
 `;
-  const meta = startRun(src, "-Wall");
+  const meta = runToExit(src, "-Wall");
   assert.equal(meta.ok, true, meta.error);
   assert.equal(meta.exit_code, 0);
   console.log("8. Adversarial NaN bounds, target-tex protection, OOB sub-rect, shader cap: ok");
@@ -679,7 +688,7 @@ int main(void) {
     return 0;
 }
 `;
-  const meta = startRun(src, "-Wall");
+  const meta = runToExit(src, "-Wall");
   assert.equal(meta.ok, true, meta.error);
   assert.equal(frames.length, 1);
   const parsed = parseSitePgfx(frames[0]);
@@ -766,7 +775,7 @@ int main(void) {
     return 0;
 }
 `;
-  const meta = startRun(src, "-Wall");
+  const meta = runToExit(src, "-Wall");
   assert.equal(meta.ok, true, meta.error);
   c2d.executeFrame(frames[0]);
   assert.equal(canvas.width, 120);
@@ -810,7 +819,7 @@ int main(void) {
   return 0;
 }
 `;
-  const meta = startRun(src, "-Wall");
+  const meta = runToExit(src, "-Wall");
   assert.equal(meta.ok, true, meta.error);
   assert.equal(frames.length, 1);
   const parsed = parsePgfx(frames[0]);
@@ -1013,6 +1022,146 @@ end program demo
     assert.ok(parsed1.cmds.some((c) => c.op === OP.TEXT), `${l.name} TEXT`);
   }
   console.log("12. Multi-language bindings (Modula-2, Hare, C3, Zig, Fortran): ok");
+}
+
+// 13. A frame's work on the page is bounded: pg_present() waits for the page's
+// next frame in a resumable run, polygon fills and text have a budget per
+// frame, and the WebGL2 renderer draws text from a glyph atlas, rasterizing at
+// most 512 new glyphs a frame.
+{
+  const presents = `
+#include <playground.h>
+#include <stdio.h>
+int main(void) {
+    pg_init(64, 48, "Present");
+    for (int i = 0; i < 3; i++) {
+        pg_clear(0x102030FFu + (uint32_t)i);
+        pg_present();
+    }
+    printf("done\\n");
+    return 0;
+}
+`;
+  let meta = startRun(presents, "-Wall");
+  for (let i = 1; i <= 3; i++) {
+    assert.equal(meta.ok, true, meta.error);
+    assert.equal(meta.suspended, true, `present ${i} waits for the page`);
+    assert.equal(meta.suspend_tag, SUSP_PRESENT);
+    assert.equal(frames.length, i);
+    meta = resumeRun({});
+  }
+  assert.equal(meta.exit_code, 0);
+  assert.equal(out[1], "done\n");
+  assert.notEqual(SUSP_PRESENT, SUSP_WAIT_FRAME);
+  resetCapture();
+  const once = encodeRunRequest({
+    mode: "run",
+    target: "linux-x64",
+    flags: "-Wall",
+    binaryKind: "exe",
+    files: [{ name: "main.c", content: presents }],
+    activeFile: "main.c",
+  });
+  const direct = decodeRunReply(callExport(wasm, wasm.wasm_run, once)).meta;
+  assert.equal(direct.exit_code, 0, "a run that cannot suspend presents and continues");
+  assert.equal(frames.length, 3);
+
+  const budgets = `
+#include <playground.h>
+#include <string.h>
+static float pts[2 * 4096];
+static char line[4097];
+int main(void) {
+    pg_init(64, 48, "Budget");
+    for (int i = 0; i < 4096; i++) {
+        pts[2 * i] = (float)(i % 64);
+        pts[2 * i + 1] = (float)(i * 7 % 48);
+    }
+    pg_poly(pts, 2048, 0xFFFFFFFFu, 0.0f);
+    pg_poly(pts, 3, 0xFFFFFFFFu, 0.0f);
+    pg_poly(pts, 4096, 0xFFFFFFFFu, 1.0f);
+    pg_present();
+    pg_poly(pts, 2048, 0xFFFFFFFFu, 0.0f);
+    memset(line, 'x', 4096);
+    for (int i = 0; i < 17; i++) pg_text(0.0f, 0.0f, 12.0f, 0xFFFFFFFFu, line);
+    pg_present();
+    return 0;
+}
+`;
+  meta = runToExit(budgets, "-Wall");
+  assert.equal(meta.exit_code, 0, meta.error);
+  assert.equal(frames.length, 2);
+  const count = (f, op) => parsePgfx(f).cmds.filter((c) => c.op === op).length;
+  assert.equal(count(frames[0], OP.POLY), 2, "the fill past 2^22 is dropped; the stroke is kept");
+  assert.equal(count(frames[1], OP.POLY), 1, "the next frame has its own budget");
+  assert.equal(count(frames[1], OP.TEXT), 16, "64 KiB of text a frame");
+  assert.equal(out[2].split("exceed its budget").length - 1, 1, out[2]);
+
+  const glyphs = `
+#include <playground.h>
+static char s[2 * 600 + 1];
+static void distinct(int n) {
+    int k = 0;
+    for (int i = 0; i < n; i++) {
+        int cp = 0x100 + i;
+        s[k++] = (char)(0xC0 | (cp >> 6));
+        s[k++] = (char)(0x80 | (cp & 0x3F));
+    }
+    s[k] = 0;
+}
+int main(void) {
+    pg_init(64, 48, "Glyphs");
+    distinct(600);
+    pg_text(0.0f, 0.0f, 12.0f, 0xFFFFFFFFu, s);
+    pg_present();
+    distinct(100);
+    pg_text(0.0f, 0.0f, 256.0f, 0xFFFFFFFFu, s);
+    pg_present();
+    return 0;
+}
+`;
+  meta = runToExit(glyphs, "-Wall");
+  assert.equal(meta.exit_code, 0, meta.error);
+  assert.equal(frames.length, 2);
+  let objId = 1;
+  const calls = {};
+  const gl = new Proxy({}, {
+    get(_t, prop) {
+      if (typeof prop !== "string") return undefined;
+      if (prop === prop.toUpperCase()) return 1;
+      if (prop.startsWith("create")) return () => ({ id: objId++ });
+      if (prop === "getShaderParameter" || prop === "getProgramParameter") return () => true;
+      if (prop === "getUniformLocation") return () => ({ loc: 1 });
+      return () => {
+        calls[prop] = (calls[prop] || 0) + 1;
+      };
+    },
+  });
+  const drawn = [];
+  const createCanvas = () => {
+    const ctx = {
+      font: "12px mono",
+      measureText: () => ({ width: 0.6 * parseInt(ctx.font, 10) }),
+      clearRect() {},
+      fillText: (ch) => drawn.push(ch),
+    };
+    return { width: 0, height: 0, getContext: () => ctx };
+  };
+  const r = new WebGL2Renderer({ width: 64, height: 48 }, gl, { createCanvas });
+  const uploads = () => calls.texSubImage2D || 0;
+  r.executeFrame(frames[0]);
+  assert.equal(drawn.length, 512, "a frame rasterizes at most 512 new glyphs");
+  assert.equal(uploads(), 512);
+  r.executeFrame(frames[0]);
+  assert.equal(drawn.length, 600, "the rest follow in the next frame");
+  r.executeFrame(frames[0]);
+  assert.equal(drawn.length, 600, "a drawn glyph is not rasterized again");
+  const drawsBefore = calls.drawArrays || 0;
+  r.executeFrame(frames[1]);
+  assert.equal(drawn.length, 700, "100 glyphs of 256 px rasterize past a full atlas");
+  assert.ok((calls.drawArrays || 0) - drawsBefore >= 2, "the batch is drawn before the atlas is reused");
+  r.dispose();
+  console.log("13. pg_present waits for the page; fill and text budgets; the glyph atlas: ok");
 }
 
 console.log("all graphics runtime checks passed");

@@ -8,6 +8,7 @@ pub(crate) const PLAYGROUND_HEADER_H: &str =
     include_str!("../../../tools/libplayground/include/playground.h");
 
 pub(crate) const SUSP_WAIT_FRAME: u64 = 1;
+pub(crate) const SUSP_PRESENT: u64 = 2;
 
 const PGFX_MAGIC: u32 = 0x5047_4658; // "PGFX"
 const PGFX_VERSION: u16 = 1;
@@ -30,6 +31,10 @@ const MAX_POLY_VERTS: usize = 65_536;
 const MAX_QUADS_VERTS: usize = 262_144;
 const MAX_IMM_VERTS_3D: usize = 262_144;
 const MAX_TEXT_BYTES: usize = 4096;
+// The page triangulates a filled polygon of n vertices in O(n^2): a frame's
+// fills may sum n^2 to this, 6 to 14 ms of the page's time once compiled.
+const MAX_FILL_COST_PER_FRAME: u64 = 1 << 22;
+const MAX_TEXT_BYTES_PER_FRAME: usize = 64 * 1024;
 
 const PIXFMT_RGBA8: i32 = 0;
 const PIXFMT_XRGB8: i32 = 1;
@@ -171,10 +176,16 @@ pub(crate) struct PlaygroundGfx {
     cmdbuf: Vec<u8>,
     cmd_count: u32,
     overflow_warned: bool,
+    // The frame's work on the page: polygon fills and text.
+    fill_cost: u64,
+    text_bytes: usize,
+    budget_warned: bool,
+    // pg_present waits for the page's next frame, as a swap waits for vsync.
+    suspendable: bool,
 }
 
 impl PlaygroundGfx {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(suspendable: bool) -> Self {
         let mut cmdbuf = Vec::with_capacity(4096);
         cmdbuf.resize(16, 0);
         Self {
@@ -209,6 +220,10 @@ impl PlaygroundGfx {
             cmdbuf,
             cmd_count: 0,
             overflow_warned: false,
+            fill_cost: 0,
+            text_bytes: 0,
+            budget_warned: false,
+            suspendable,
         }
     }
 
@@ -438,6 +453,39 @@ impl PlaygroundGfx {
         self.cmdbuf.truncate(16);
         self.cmdbuf[0..16].fill(0);
         self.cmd_count = 0;
+        self.fill_cost = 0;
+        self.text_bytes = 0;
+    }
+
+    fn charge_fill(&mut self, verts: u64) -> bool {
+        let cost = self.fill_cost.saturating_add(verts * verts);
+        if cost > MAX_FILL_COST_PER_FRAME {
+            self.warn_budget("polygon fills");
+            return false;
+        }
+        self.fill_cost = cost;
+        true
+    }
+
+    fn charge_text(&mut self, len: usize) -> bool {
+        let bytes = self.text_bytes.saturating_add(len);
+        if bytes > MAX_TEXT_BYTES_PER_FRAME {
+            self.warn_budget("text");
+            return false;
+        }
+        self.text_bytes = bytes;
+        true
+    }
+
+    fn warn_budget(&mut self, what: &str) {
+        if !self.budget_warned {
+            self.budget_warned = true;
+            crate::write_stderr_notice(&format!(
+                "[playground] a frame's {what} exceed its budget (polygon fills: \
+                 {MAX_FILL_COST_PER_FRAME} for the sum of the squared vertex counts; \
+                 text: {MAX_TEXT_BYTES_PER_FRAME} bytes); the excess is dropped\n"
+            ));
+        }
     }
 
     fn read_mat4_or_identity(ptr: u64, mem: &VmMemory<'_>) -> Result<[u8; 64], C5Error> {
@@ -749,6 +797,9 @@ impl PlaygroundGfx {
     ) -> Result<HostCall, C5Error> {
         self.ensure_init(640, 480);
         self.flush(false);
+        if self.suspendable {
+            return Ok(HostCall::Suspend(SUSP_PRESENT));
+        }
         Ok(HostCall::Return(0))
     }
 
@@ -1336,6 +1387,11 @@ impl PlaygroundGfx {
         if count <= 1 || count as usize > MAX_POLY_VERTS || ptr == 0 {
             return Ok(HostCall::Return(0));
         }
+        // The page fills a polygon whose stroke width is not positive.
+        let fills = stroke_w.is_nan() || stroke_w <= 0.0;
+        if fills && !self.charge_fill(count as u64) {
+            return Ok(HostCall::Return(0));
+        }
         let bytes = mem.read_bytes(ptr, (count as usize) * 8)?.to_vec();
         self.push_cmd(OP_POLY, 0, |p| {
             p.extend_from_slice(&(count as u32).to_le_bytes());
@@ -1397,7 +1453,7 @@ impl PlaygroundGfx {
             args.arg_u32(3)?,
         );
         let text = read_opt_str(args.arg(4)? as u64, MAX_TEXT_BYTES, mem)?;
-        if text.is_empty() {
+        if text.is_empty() || !self.charge_text(text.len()) {
             return Ok(HostCall::Return(0));
         }
         self.push_cmd(OP_TEXT, 0, |p| {

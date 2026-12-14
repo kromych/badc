@@ -13,6 +13,7 @@ import {
   InputTracker,
   PG_INIT_PIXELATED,
   PG_INIT_RESIZABLE,
+  SUSP_PRESENT,
   createRenderer,
 } from "./gfx.js";
 import { LANGUAGES, highlightCode } from "./highlight.js";
@@ -386,6 +387,8 @@ const gfxState = {
   controls: new ControlsStrip(els.gfxControls),
   visible: false,
   suspendedId: 0,
+  // The run waits in pg_frame (SUSP_WAIT_FRAME) or in pg_present (SUSP_PRESENT).
+  suspendTag: 0,
   rafId: 0,
   dbgRafId: 0,
   paused: false,
@@ -411,6 +414,7 @@ function cancelGfxLoop() {
     gfxState.stopFallbackTimer = null;
   }
   gfxState.suspendedId = 0;
+  gfxState.suspendTag = 0;
 }
 
 function cancelDbgGfxLoop() {
@@ -1565,6 +1569,7 @@ function handleWorkerMessage(event) {
     clearTimeout(runTimeout);
     runTimeout = null;
     gfxState.suspendedId = msg.id;
+    gfxState.suspendTag = msg.meta?.suspend_tag || 0;
     setStatus(gfxState.paused ? "warn" : "ok", gfxState.paused ? "paused" : "running");
     updateGfxToolbar();
     if (runWaiters.length > 0) {
@@ -4653,6 +4658,11 @@ els.stopBtn.addEventListener("click", async () => {
       "Stop Worker"
     );
     if (!ok) return;
+  }
+  // A run waiting in pg_present cannot see a stop: it ends at once.
+  if (gfxState.suspendTag === SUSP_PRESENT && stopSuspendedGfxRun()) {
+    showAbortMessage("warn", "stopped", "Execution terminated by user.");
+    return;
   }
   if (gfxState.suspendedId !== 0 && gfxState.suspendedId === inflightId && worker) {
     const stopId = gfxState.suspendedId;

@@ -314,7 +314,7 @@ pub fn handle_debug_start(req: &[u8]) -> u64 {
 
     let sources =
         badc::OnDemandSources::new(target, compiled.run_copts).with_programs(compiled.extra);
-    let mut dbg = VmDebugger::with_sources(compiled.primary, BrowserHost::new(), &sources)
+    let mut dbg = VmDebugger::with_sources(compiled.primary, BrowserHost::new(true), &sources)
         .with_args(compiled.argv)
         .with_memory_limit(VM_MEMORY_LIMIT)
         .with_user_files(user_file_names);

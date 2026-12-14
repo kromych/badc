@@ -26,8 +26,10 @@ server beyond the one that serves the files. The site is published at
   transforms, lit 3D meshes, GLSL ES 3.00 shaders and render targets, with
   keyboard and mouse input and sliders, checkboxes, buttons and menus on the
   page. `pg_frame()` ends a frame: the run stops until the page has drawn it,
-  and continues with the input of the next. The page draws with WebGL2, or
-  with Canvas2D (no 3D or shaders) where WebGL2 is unavailable.
+  and continues with the input of the next. `pg_present()` also waits for the
+  page's next frame, as a native swap waits for vertical sync. The page draws
+  with WebGL2, or with Canvas2D (no 3D or shaders) where WebGL2 is
+  unavailable.
 * **Debug:** an interactive source-level debugger over the SSA interpreter
   with breakpoints -- set from the gutter, with F9, or with the
   *Breakpoint* button for the cursor's line -- Continue / Step Over / Step
@@ -196,7 +198,8 @@ itself, and uses what the page does and also:
 * The module imports `host_gfx_submit(ptr, len)` beside `host_write`: a
   frame of `<playground.h>` commands, which a host without a canvas ignores.
   `wasm_run_start(request)` runs as `wasm_run` does, but a run that reaches
-  `pg_frame()` replies with `suspended: true` and stays in the instance;
+  `pg_frame()` or `pg_present()` replies with `suspended: true` and
+  `suspend_tag` 1 or 2 and stays in the instance;
   `wasm_run_resume(input)` continues it with the input of the next frame
   (`encodeInputSnapshot` in `site/protocol.js`: the canvas size, the time,
   the keys, mouse and events, the controls' values, and a stop flag), and
@@ -222,7 +225,11 @@ itself, and uses what the page does and also:
   64 MiB, 256 meshes in 64 MiB, 64 shaders, 16 render targets and 64
   controls. A resource past its limit is not created (its handle is 0), a
   control past it keeps its default value and is not shown, and a command
-  past the frame's limit is dropped, with one warning on stderr.
+  past the frame's limit is dropped, with one warning on stderr. A frame's
+  polygon fills may sum their squared vertex counts to 2^22 and its text to
+  64 KiB, past which the fill or text is dropped, with one warning; the page
+  rasterizes at most 512 new glyphs a frame, and the rest of a string
+  appears in the frames after it.
 * Hare's standard library is not bundled: a Hare program calls the C library
   through `@symbol` declarations, and an abort or a failed bounds check is
   reported by the library's runtime fallback. Modula-2, C3 and Zig use their

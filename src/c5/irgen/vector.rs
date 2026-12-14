@@ -78,6 +78,7 @@ impl<'a> Walker<'a> {
             || !both_vectors
             || is_vector_compare_op(op)
             || self.no_fp_regs
+            || (self.target.is_wasm() && !self.wasm_simd128)
         {
             return None;
         }
@@ -97,7 +98,11 @@ impl<'a> Walker<'a> {
             }
         };
         let x86 = self.target.is_x86_64().then_some(self.x86);
+        let wasm = self.target.is_wasm();
         widest_part(size, |n| {
+            if wasm && n != 16 {
+                return None;
+            }
             lane.binop_in_one_instruction(lane_op, x86, n as u8)
                 .then_some(lane)
         })
@@ -252,7 +257,11 @@ impl<'a> Walker<'a> {
         use crate::c5::simd::{Form, Sem};
         use BinOp as B;
         let size = self.struct_size(ty);
-        if !matches!(size, 8 | 16 | 32 | 64) || self.no_fp_regs || !self.expr_is_vector(lhs) {
+        if !matches!(size, 8 | 16 | 32 | 64)
+            || self.no_fp_regs
+            || (self.target.is_wasm() && !self.wasm_simd128)
+            || !self.expr_is_vector(lhs)
+        {
             return Ok(None);
         }
         let operand_ty = expr_ty(self.ast.expr(lhs)).unwrap_or(ty);
@@ -360,7 +369,11 @@ impl<'a> Walker<'a> {
     ) -> Result<ValueId, WalkError> {
         let (elem_ty, lanes) = self.vector_lanes(ty);
         let size = self.struct_size(ty);
-        if matches!(size, 8 | 16 | 32 | 64) && !self.no_fp_regs && !is_floating_scalar(elem_ty) {
+        if matches!(size, 8 | 16 | 32 | 64)
+            && !self.no_fp_regs
+            && (!self.target.is_wasm() || self.wasm_simd128)
+            && !is_floating_scalar(elem_ty)
+        {
             use crate::c5::simd::{Form, Sem};
             let sem = match (op, load_kind_for(elem_ty, self.target).int_bytes()) {
                 (UnOp::BitNot, _) => Some(Sem::Not),

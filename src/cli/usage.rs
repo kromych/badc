@@ -609,6 +609,8 @@ Compile knobs:
                            Keep every compiler-generated memory access
                            naturally aligned for its width, as memory
                            that faults on an unaligned access needs.
+  -msimd128, -mno-simd128  WebAssembly: enable or disable 128-bit Wasm SIMD
+                           (defines __wasm_simd128__ and enables vectorization).
   -m[no-]branches-within-32B-boundaries
                            x86-64: start every function at a multiple of
                            32 bytes and pad with NOPs before a jump or a

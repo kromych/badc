@@ -264,6 +264,7 @@ pub(crate) struct Codegen {
     pub(crate) verify_ssa: bool,
     pub(crate) no_fp_regs: bool,
     pub(crate) x86_features: badc::X86Features,
+    pub(crate) wasm_simd128: bool,
     pub(crate) strict_align: bool,
     pub(crate) jump_tables: bool,
     pub(crate) conserve_stack: bool,
@@ -317,6 +318,7 @@ impl Default for Codegen {
             verify_ssa: false,
             no_fp_regs: false,
             x86_features: badc::X86Features::NONE,
+            wasm_simd128: false,
             strict_align: false,
             jump_tables: true,
             conserve_stack: false,
@@ -873,6 +875,8 @@ struct Parser {
     verbose_ld: bool,
     /// Options only the AArch64 targets take, checked once the target is known.
     aarch64_args: Vec<String>,
+    /// Options only the WebAssembly targets take, checked once the target is known.
+    wasm_args: Vec<String>,
     /// `-march=`, `-mtune=` and the x86 `-m<ext>` / `-mno-<ext>` options
     /// in command-line order, resolved once the target is known.
     isa_args: Vec<String>,
@@ -2519,6 +2523,8 @@ impl Parser {
             }
             // The AArch64 data model badc emits, little-endian LP64.
             "-mlittle-endian" | "-mabi=lp64" => self.aarch64_args.push(arg.to_string()),
+            // WebAssembly 128-bit SIMD feature toggles.
+            "-msimd128" | "-mno-simd128" => self.wasm_args.push(arg.to_string()),
             s if s.starts_with("-march=") || s.starts_with("-mtune=") => {
                 self.isa_args.push(arg.to_string())
             }
@@ -3421,6 +3427,7 @@ impl Parser {
         self.resolve_stack_guard(target)?;
         self.apply_aarch64_isa(target)?;
         self.apply_x86_isa(target)?;
+        self.apply_wasm_isa(target)?;
         self.define_pic_macros(target);
         self.check_code_model(mode, target)?;
         self.check_exec_form(mode, target)?;
@@ -3989,6 +3996,29 @@ impl Parser {
         Ok(())
     }
 
+    /// WebAssembly feature flags (`-msimd128` / `-mno-simd128`), resolved in
+    /// command-line order and refused on non-WebAssembly targets.
+    fn apply_wasm_isa(&mut self, target: Target) -> Result<(), ParseError> {
+        if !target.is_wasm() {
+            if let Some(arg) = self.wasm_args.first() {
+                return Err(ParseError::diag(format!(
+                    "badc: error: `{arg}` is a WebAssembly option; only WebAssembly targets take it"
+                )));
+            }
+            return Ok(());
+        }
+        let mut simd128 = false;
+        for arg in &self.wasm_args {
+            match arg.as_str() {
+                "-msimd128" => simd128 = true,
+                "-mno-simd128" => simd128 = false,
+                _ => {}
+            }
+        }
+        self.codegen.wasm_simd128 = simd128;
+        Ok(())
+    }
+
     /// `-mregparm=` and the stack-boundary options on x86-64: `-mregparm=`
     /// is an i386 convention; badc keeps the psABI's 16-byte stack
     /// alignment, which satisfies a boundary up to 2^4 at a call and assumes
@@ -4195,6 +4225,7 @@ impl Codegen {
             .with_diag(diag.clone());
         opts.no_fp_regs = self.no_fp_regs;
         opts.x86_features = self.x86_features;
+        opts.wasm_simd128 = self.wasm_simd128;
         opts.frame_larger_than = self.frame_larger_than;
         opts.strict_align = self.strict_align;
         opts.jump_tables = self.jump_tables;
@@ -5736,6 +5767,32 @@ mod tests {
             reject(&[A64, "-mavx2", "-c", "a.c"]).0,
             "badc: error: `-mavx2` names an x86 extension; the AArch64 targets take \
              `-march=` and `-mcpu=`"
+        );
+        // WebAssembly `-msimd128` / `-mno-simd128` toggle in order and reject
+        // non-WebAssembly targets.
+        assert!(!parse(&["--target=wasm32", "-c", "a.c"]).codegen.wasm_simd128);
+        assert!(
+            parse(&["--target=wasm32", "-msimd128", "-c", "a.c"])
+                .codegen
+                .wasm_simd128
+        );
+        assert!(
+            !parse(&["--target=wasm32-wasi", "-msimd128", "-mno-simd128", "-c", "a.c"])
+                .codegen
+                .wasm_simd128
+        );
+        assert!(
+            parse(&["--target=wasm32-wasi", "-mno-simd128", "-msimd128", "-c", "a.c"])
+                .codegen
+                .wasm_simd128
+        );
+        assert_eq!(
+            reject(&[X64, "-msimd128", "-c", "a.c"]).0,
+            "badc: error: `-msimd128` is a WebAssembly option; only WebAssembly targets take it"
+        );
+        assert_eq!(
+            reject(&[A64, "-mno-simd128", "-c", "a.c"]).0,
+            "badc: error: `-mno-simd128` is a WebAssembly option; only WebAssembly targets take it"
         );
     }
 

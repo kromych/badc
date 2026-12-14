@@ -340,7 +340,7 @@ impl Compiler {
                 false,
                 named,
                 self.freestanding,
-                (self.x86_features, self.no_fp_regs),
+                (self.x86_features, self.no_fp_regs, self.wasm_simd128),
             ) {
                 Ok((ssa, funclets)) => {
                     let mut group = Vec::with_capacity(1 + funclets.len());

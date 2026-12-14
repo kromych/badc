@@ -213,7 +213,14 @@ pub(crate) fn covered_bottom(func: &FunctionSsa, uses: &[u32], inst: &Inst) -> O
 }
 
 /// Rewrite the eligible slots of `func`; returns them.
+#[cfg(test)]
 pub(crate) fn run(func: &mut FunctionSsa) -> BTreeSet<i64> {
+    run_for_target(func, true)
+}
+
+/// Like [`run`], omitting 8-byte `F64` vector-cell promotion on targets whose
+/// SIMD instruction set is 128-bit only.
+pub(crate) fn run_for_target(func: &mut FunctionSsa, allow_8byte: bool) -> BTreeSet<i64> {
     if !applies(func) {
         return BTreeSet::new();
     }
@@ -225,11 +232,13 @@ pub(crate) fn run(func: &mut FunctionSsa) -> BTreeSet<i64> {
             slots.extend(s);
         }
     }
-    let (cells, int_reads) = cell_slots(func);
-    if !cells.is_empty() {
-        retype_cells(func, &cells, &int_reads);
-        rewrite(func, &cells, DOUBLE);
-        slots.extend(cells);
+    if allow_8byte {
+        let (cells, int_reads) = cell_slots(func);
+        if !cells.is_empty() {
+            retype_cells(func, &cells, &int_reads);
+            rewrite(func, &cells, DOUBLE);
+            slots.extend(cells);
+        }
     }
     slots
 }

@@ -13,9 +13,14 @@ use super::token::Ty;
 pub(crate) const A64_BASE: u32 = 1 << 16;
 /// The first op id of the SVE rows.
 pub(crate) const SVE_BASE: u32 = 2 << 16;
+/// The first op id of the WebAssembly 128-bit SIMD rows.
+pub(crate) const WASM_BASE: u32 = 3 << 16;
 
 /// The row an op id names.
 pub(crate) fn get(op: u32) -> &'static SimdOp {
+    if let Some(i) = op.checked_sub(WASM_BASE) {
+        return super::wasm_simd::get(i as usize);
+    }
     if let Some(i) = op.checked_sub(SVE_BASE) {
         return super::aarch64_sve::get(i as usize);
     }
@@ -46,7 +51,13 @@ pub(crate) fn select_sve(
 
 /// The architecture whose instruction an op id's row names.
 pub(crate) fn arch(op: u32) -> &'static str {
-    if op >= A64_BASE { "AArch64" } else { "x86" }
+    if op >= WASM_BASE {
+        "WebAssembly"
+    } else if op >= A64_BASE {
+        "AArch64"
+    } else {
+        "x86"
+    }
 }
 
 /// The op id of a row of `target` that computes `sem` in `form` over
@@ -66,6 +77,10 @@ pub(crate) fn find(
         let i = super::aarch64_simd::rows().position(fits)?;
         return Some(i as u32 + A64_BASE);
     }
+    if target.is_wasm() {
+        let i = super::wasm_simd::OPS.iter().position(fits)?;
+        return Some(i as u32 + WASM_BASE);
+    }
     if !target.is_x86_64() {
         return None;
     }
@@ -78,7 +93,9 @@ pub(crate) fn find(
 
 /// Whether `target` runs the instruction an op id's row names.
 pub(crate) fn on_target(op: u32, target: crate::c5::Target) -> bool {
-    if op >= A64_BASE {
+    if op >= WASM_BASE {
+        target.is_wasm()
+    } else if op >= A64_BASE {
         target.is_aarch64()
     } else {
         target.is_x86_64()
@@ -314,7 +331,7 @@ impl SveShape {
 
 /// Whether op id `op` names an SVE row.
 pub(crate) fn sve_row(op: u32) -> bool {
-    op >= SVE_BASE
+    (SVE_BASE..WASM_BASE).contains(&op)
 }
 
 /// Whether SVE row `op` defines a floating-point scalar: a floating sum.

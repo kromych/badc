@@ -166,7 +166,7 @@ pub(crate) fn walk_program(
             jump_tables,
             crate::c5::irgen::NamedRefs::of(program),
             program.freestanding,
-            (program.x86_features, program.no_fp_regs),
+            (program.x86_features, program.no_fp_regs, program.wasm_simd128),
         )
         .map_err(|e| {
             // A deliberate rejection is an ordinary diagnostic; the

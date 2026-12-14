@@ -280,7 +280,10 @@ pub(crate) fn planned_headers(
     opts: &Options,
     objects: &[(i64, i64)],
 ) -> BTreeSet<BlockId> {
-    if opts.strict_align || func.blocks.len() < 3 {
+    if opts.strict_align
+        || func.blocks.len() < 3
+        || (opts.target.is_wasm() && !opts.wasm_simd128)
+    {
         return BTreeSet::new();
     }
     let plans = planned_loops(func, opts, objects, &BTreeSet::new(), false);
@@ -3116,8 +3119,12 @@ fn vector_loop_pays(
         return false;
     }
 
-    let fp_cap = super::super::super::ssa::reg_alloc::bank_capacity(opts.target, opts.fixed_regs)
-        .total[1] as usize;
+    let fp_cap = if opts.target.is_wasm() {
+        16
+    } else {
+        super::super::super::ssa::reg_alloc::bank_capacity(opts.target, opts.fixed_regs)
+            .total[1] as usize
+    };
     let fp_loop_live = pre_splats.len()
         + pre_consts.len()
         + pre_fp_scalars.len()

@@ -554,6 +554,9 @@ pub struct Program {
     /// `-mno-sse` / `-mgeneral-regs-only`: no operation lowers to the
     /// vector registers.
     pub(crate) no_fp_regs: bool,
+    /// `-msimd128` on WebAssembly targets: lower 16-byte vectors and
+    /// auto-vectorize loops/SLP to Wasm `v128` SIMD instructions.
+    pub(crate) wasm_simd128: bool,
     /// `-fno-builtin` leaves a call to the C library `strlen` foldable.
     pub(crate) strlen_folds: bool,
     /// Source-declared Windows subsystem. Set by
@@ -1048,6 +1051,7 @@ impl DataOffsets for Program {
             freestanding: _,
             x86_features: _,
             no_fp_regs: _,
+            wasm_simd128: _,
             strlen_folds: _,
             subsystem: _,
             finished_functions,
@@ -1206,6 +1210,7 @@ mod data_offset_tests {
             freestanding: false,
             x86_features: crate::c5::X86Features::NONE,
             no_fp_regs: false,
+            wasm_simd128: false,
             strlen_folds: false,
             data_align: 8,
             image_align_error: None,

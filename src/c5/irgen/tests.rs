@@ -30,7 +30,7 @@ fn walk(
         true,
         Default::default(),
         false,
-        (crate::c5::X86Features::NONE, false),
+        (crate::c5::X86Features::NONE, false, false),
     )
     .map(|(func, _)| func)
 }

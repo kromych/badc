@@ -12,6 +12,7 @@ use crate::c5::{Target, X86Features};
 pub(crate) struct Options {
     pub target: Target,
     pub x86_features: X86Features,
+    pub wasm_simd128: bool,
     pub fixed_regs: FixedRegs,
     pub strict_align: bool,
     pub no_fp_regs: bool,
@@ -23,7 +24,10 @@ pub(crate) fn run(funcs: &mut [FunctionSsa], opts: Options, objects: &[(i64, i64
     if opts.no_fp_regs || (!opts.loops && !opts.slp) {
         return;
     }
-    if !opts.target.is_aarch64() && !opts.target.is_x86_64() {
+    if !opts.target.is_aarch64()
+        && !opts.target.is_x86_64()
+        && !(opts.target.is_wasm() && opts.wasm_simd128)
+    {
         return;
     }
     for func in funcs.iter_mut() {

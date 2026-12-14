@@ -161,6 +161,10 @@ impl<'a> Cx<'a> {
         );
     }
 
+    fn wasm_simd128(&self) -> bool {
+        self.native.wasm_simd128 || self.program.wasm_simd128
+    }
+
     fn vec_opts(&self) -> passes::vectorize::Options {
         let (native, program) = (self.native, self.program);
         let x86_features = if native.x86_features != crate::c5::X86Features::NONE {
@@ -171,6 +175,7 @@ impl<'a> Cx<'a> {
         passes::vectorize::Options {
             target: self.target,
             x86_features,
+            wasm_simd128: self.wasm_simd128(),
             fixed_regs: native.fixed_regs,
             strict_align: native.strict_align,
             no_fp_regs: native.no_fp_regs || program.no_fp_regs,
@@ -388,7 +393,9 @@ fn unrolls(cx: &Cx<'_>, _: &[FunctionSsa]) -> bool {
 /// mem2reg over `f`, after the vector and asm-output slot rewrites it
 /// promotes.
 fn promote(cx: &mut Cx<'_>, f: &mut FunctionSsa) {
-    super::vector_slots::run(f);
+    if !cx.target.is_wasm() || cx.wasm_simd128() {
+        super::vector_slots::run_for_target(f, !cx.target.is_wasm());
+    }
     super::asm_outputs::run(f);
     let promoted = super::mem2reg::run(f);
     cx.free_slots(f.ent_pc, promoted);
@@ -520,9 +527,13 @@ pub(crate) static O: &[Pass] = &[
     Pass {
         name: "ssa::vector_slots::run",
         when: walked,
-        run: |_, funcs| {
+        run: |cx, funcs| {
+            let run_vec = !cx.target.is_wasm() || cx.wasm_simd128();
+            let allow_8byte = !cx.target.is_wasm();
             for f in funcs.iter_mut().filter(|f| !f.has_seh()) {
-                super::vector_slots::run(f);
+                if run_vec {
+                    super::vector_slots::run_for_target(f, allow_8byte);
+                }
                 super::asm_outputs::run(f);
             }
         },
@@ -712,7 +723,7 @@ pub(crate) static O: &[Pass] = &[
     // wide vector's inserts still name it whole.
     Pass {
         name: "ssa::vector_slots::form_splats",
-        when: walked,
+        when: |cx, _| cx.walked && (!cx.target.is_wasm() || cx.wasm_simd128()),
         run: |cx, funcs| {
             let max = if cx.target.is_x86_64() { 32 } else { 16 };
             for f in funcs.iter_mut() {
@@ -725,7 +736,7 @@ pub(crate) static O: &[Pass] = &[
     // inliner has measured the bodies, which the split lengthens.
     Pass {
         name: "ssa::vector_slots::split_wide_lanes",
-        when: walked,
+        when: |cx, _| cx.walked && !cx.target.is_wasm(),
         run: |_, funcs| {
             funcs
                 .iter_mut()

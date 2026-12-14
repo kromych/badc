@@ -56,8 +56,8 @@ Each frontend adds options of its own:
 * Hare: `badc --hare build`, `run` and `test` build a program as `hare build`,
   `run` and `test` do, resolving its modules from `-L` directories and
   `HAREPATH` under build tags (`-T`); `badc --hare` alone is a
-  `harec`-compatible single-module compiler that writes an object and the
-  module's typedefs (`.td`).
+  `harec`-compatible single-module compiler, which links an executable, or
+  with `-c` writes an object and, with `-t`, the module's typedefs (`.td`).
 * C3: `--c3-test` synthesizes a runner for the `@test` functions,
   `--c3-project` and `--c3-target` build a target of a `project.json`, and
   `--c3-lib` attaches a `.c3l` library.
@@ -115,10 +115,10 @@ that runs a body of upstream code through it and fails when a count drops below 
 * [demos/c3](../demos/c3/): c3c's `test/test_suite` (each file accepted or
   refused as the suite expects), its `test/unit` tests, and the hosted
   `lib/std` modules.
-* [demos/zig](../demos/zig/): the test suites of nine pure-Zig libraries
+* [demos/zig](../demos/zig/): the test suites of eight pure-Zig libraries
   (`uuid-zig`, `zig-toml`, `zig-string`, `zmath`, `mvzr`, `zig-args`,
-  `zig-clap`, `zalgebra`, `zig-datetime`) under
-  `badc --zig-test -O --verify-ssa`.
+  `zig-clap`, `zalgebra`) under
+  `badc --zig-test -O --zig-mode=release-safe --verify-ssa`.
 * [demos/fortran](../demos/fortran/): Reference BLAS with the Netlib BLAS
   tests, a part of Reference LAPACK with its drivers and a C caller, MINPACK,
   FFTPACK and QUADPACK with their examples and tests, built into archives
@@ -127,10 +127,8 @@ that runs a body of upstream code through it and fails when a count drops below 
 CI's `frontends` job builds with all five features on Linux, macOS and
 Windows and runs the unit and CLI tests there, the Modula-2 demo on all three,
 the Hare demo on Linux, and the C3 demos on Linux and macOS. The pre-push gate
-runs the same on the local boxes. These demos fetch the upstream sources from
-the vendor-deps mirror. The Zig demo runs on demand, and clones the libraries
-at pinned commits; the Fortran demo runs on demand, and clones the libraries'
-default branches.
+runs the same on the local boxes, and the Zig and Fortran demos on every lane.
+All these demos fetch the upstream sources from the vendor-deps mirror.
 
 ## Limits
 

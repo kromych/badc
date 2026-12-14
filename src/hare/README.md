@@ -66,7 +66,8 @@ Driver options (`build` / `run` / `test`):
 - `--strict-const`: reject mutations to `const` bindings and `const` slices.
 - `-W<name>`, `-Wno-<name>`, `-Werror=<name>`, `-Werror`, `-w`: set the level
   of a cataloged diagnostic, as for C ([`doc/diagnostics.md`](../../doc/diagnostics.md)).
-- `-v`: print resolved modules, build tags, and link steps.
+- `-v`: print each module as it is compiled, with its count of `.ha` and `.s`
+  files.
 
 ### Single-Module (`harec`-Compatible) Mode
 
@@ -180,6 +181,7 @@ The results below are from `demos/hare/smoke.py` on macOS arm64 and from
 |---|---|
 | `harec` 0.26.3 (20 C units) and QBE 1.3 (32 C units) built by badc at `-O0` and `-O` | output identical to the host compiler's build over QBE's 76 tests for 4 targets and harec's 39 tests for 2 architectures |
 | harec's 39 tests and the `hare` 0.26.3 driver, from harec's output | assembled and linked by badc for `x86_64` and `aarch64` |
+| harec's 39 tests for `aarch64-darwin`, compiled by harec and QBE built by badc at `-O0` and at `-O`, with `demos/hare/patches` applied | assembled and linked by badc; 39 pass on macOS arm64 |
 | harec's 39 tests, compiled by `badc --hare --verify-ssa -O` | 39 built for each Linux target; 39 pass on macOS arm64 and on Linux x86_64 |
 | `cmd/hare` (48 modules), compiled by `badc --hare` | built module by module and by `badc --hare build`, for `x86_64` and `aarch64` |
 | the 90 standard library modules with `@test` functions, through `badc --hare test` | on Linux x86_64 all 90 pass, 631 tests; on macOS arm64 all 90 test binaries build for `linux-x64` and `linux-aarch64` |

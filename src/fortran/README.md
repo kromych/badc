@@ -46,7 +46,8 @@ It is the opt-in `fortran` Cargo feature, part of neither `default` nor `full`
    `SELECTED_REAL_KIND`), overload and defined-operator resolution,
    `COMMON`/`EQUIVALENCE`/`DATA` byte layout, host-associated `CONTAINS`
    capture analysis, intrinsic modules (`ISO_FORTRAN_ENV`, `ISO_C_BINDING`,
-   `IEEE_ARITHMETIC`), and typed HIR generation.
+   `IEEE_ARITHMETIC`, and the flag constants of `IEEE_EXCEPTIONS`), and typed
+   HIR generation.
 4. **Module interface files (`modfile/`)**: Deterministic ASCII `.mod` files
    tagged with `!BADC_F90_MOD v1` so they never collide with Modula-2 `.mod`
    sources or other compilers' `.mod` files. Serializes derived types, scalar
@@ -64,14 +65,17 @@ It is the opt-in `fortran` Cargo feature, part of neither `default` nor `full`
      `i64` character lengths; copy-in/copy-out for non-contiguous array
      sections passed to explicit/assumed-size dummies.
    - `COMPLEX(4)` / `COMPLEX(8)` returned via host-ABI `AggDesc` HFA/SSE
-     registers (or hidden out-pointer on Windows x64); `CHARACTER` functions
+     registers, except `COMPLEX(8)` on Windows x64, which takes a hidden
+     out-pointer; `CHARACTER` functions
      use leading `(res_ptr, res_len)`; derived types, allocatable arrays, and
      automatic arrays use a leading hidden out-pointer.
    - W^X-safe static-link wrapper thunks for internal `CONTAINS` procedures
      passed as actual procedure arguments or assigned to procedure pointers.
    - Zero-dependency runtime helpers synthesized directly into SSA IR on demand
      (formatted/list-directed/internal-file I/O over `libc`, string compare and
-     space-padded copy, power helpers, RNG) using `libc`/`libm` bindings only.
+     space-padded copy, power helpers, RNG) using `libc`/`libm` bindings, and
+     on Windows kernel32's `SetHandleInformation`, which keeps a scratch
+     file's handle from child processes.
 
 ## CLI usage
 
@@ -88,7 +92,7 @@ badc --interp hello.f90
 
 ### Fortran-specific options
 
-* `-x fortran|f90|f95|f03|f08|f77|fortran-free|fortran-fixed|f90-cpp-input|f03-cpp-input|f08-cpp-input|f77-cpp-input`:
+* `-x fortran|f90|f95|f03|f08|f77|fortran-free|fortran-fixed|f90-cpp-input|f95-cpp-input|f03-cpp-input|f08-cpp-input|fortran-cpp-input|f77-cpp-input|fortran-fixed-cpp-input`:
   override language/form detection (including `-` for stdin).
 * `-ffree-form`, `-ffixed-form`, `--fortran-form=free|fixed`: force source form.
 * `-ffixed-line-length-none`, `-ffixed-line-length-0`, `-ffixed-line-length-<N>`:

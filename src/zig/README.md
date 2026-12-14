@@ -56,10 +56,10 @@ It is the opt-in `zig` Cargo feature, part of neither `default` nor `full`
    and a slice's sentinel among them, and store `undefined` as 0xaa bytes.
 5. **Bundled modules (`stdlib.rs`)**: `builtin`, generated for the target,
    the build mode and whether tests are built, and a `std` written in Zig:
-   `builtin`, `Target`, `c`, `debug`, `log`, `os`, `fs`, `mem`, `heap`,
-   `array_list`, `ArrayList`, `ArrayListUnmanaged`, `StringHashMap`, `math`,
-   `ascii`, `unicode`, `meta`, `fmt`, `testing`, `time`, `Random`, `crypto`,
-   `Io`, `io` and `zig`.
+   `builtin`, `lang`, `Target`, `c`, `debug`, `log`, `process`, `os`, `fs`,
+   `mem`, `heap`, `array_list`, `ArrayList`, `ArrayListUnmanaged`,
+   `StringHashMap`, `math`, `ascii`, `unicode`, `meta`, `fmt`, `testing`,
+   `time`, `Random`, `crypto`, `Io`, `io` and `zig`.
 
 ## CLI usage
 
@@ -84,11 +84,16 @@ builds each one on its own. `-c -o` does not take C inputs beside Zig ones.
 
 - `--zig-test`: build a runner for the reachable `test` declarations;
   `--zig-test-filter=<text>` keeps those whose name contains it.
-- `--zig-dep=<name>=<path>`: `@import("<name>")` is the source at `<path>`;
-  a `.h` path is the C header's translation, made under the C options. It
-  imports the modules `c_builtins` and `helpers` when its module depends on
-  both, as a build's translation step writes it, else
-  `std.zig.c_translation`.
+- `--zig-test-runner=<path>`: the root module of a `--zig-test` build, which
+  runs the tests through `builtin.test_functions`; with `--zig-std`, Zig's
+  `compiler/test_runner.zig` is the default.
+- `--zig-module=<name>=<path>`: the module `<name>` rooted at `<path>`.
+- `--zig-dep=<name>=<path>`: `@import("<name>")` in the files of the module
+  the last `--zig-module` names, or of the root module before any, is the
+  module rooted at `<path>`; a `.h` path is the C header's translation, made
+  under the C options. It imports the modules `c_builtins` and `helpers`
+  when its module depends on both, as a build's translation step writes it,
+  else `std.zig.c_translation`.
 - `--zig-translate-c`: print each C input's declarations and macros as the
   Zig module `zig translate-c` writes.
 - `--zig-std=<dir>`: `@import("std")` is `<dir>/std.zig`, or `<dir>` when it

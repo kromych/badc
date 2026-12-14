@@ -4644,6 +4644,93 @@ impl<'a> BodyChecker<'a> {
         }
     }
 
+    pub(super) fn find_unique_concrete_trait_target_with_args(
+        &mut self,
+        gid: GenericTypeId,
+        required_trait: TraitId,
+        trait_arg_tys: &[TypeId],
+    ) -> Option<TypeId> {
+        let n_impls = self.sema.trait_impls.len();
+        let mut unique_target: Option<TypeId> = None;
+        let mut ambiguous = false;
+        let mut has_generic_for_gid = false;
+        for idx in 0..n_impls {
+            if self.sema.trait_impls[idx].trait_id != Some(required_trait) {
+                continue;
+            }
+            let imp_resolved = if let Some(rt) = self.sema.trait_impls[idx].resolved_target {
+                Some(rt)
+            } else if self.sema.trait_impls[idx].block.generics.is_empty() {
+                let target_te = self.sema.trait_impls[idx].block.target.clone();
+                let imp_mod = self.sema.trait_impls[idx].mod_id;
+                let saved = core::mem::take(&mut self.sema.subst_stack);
+                let resolved = self.sema.resolve_type(&target_te, imp_mod, None).ok();
+                self.sema.subst_stack = saved;
+                if let Some(rt) = resolved {
+                    self.sema.trait_impls[idx].resolved_target = Some(rt);
+                }
+                resolved
+            } else {
+                None
+            };
+            if let Some(rt) = imp_resolved {
+                if !self
+                    .sema
+                    .mono_type_origin
+                    .get(&rt)
+                    .is_some_and(|(og, _)| *og == gid)
+                {
+                    continue;
+                }
+                if !trait_arg_tys.is_empty() {
+                    let imp_mod = self.sema.trait_impls[idx].mod_id;
+                    let targs: Vec<GenericArg> = self.sema.trait_impls[idx]
+                        .block
+                        .trait_path
+                        .as_ref()
+                        .map(|(_, a)| a.clone())
+                        .unwrap_or_default();
+                    let saved = core::mem::take(&mut self.sema.subst_stack);
+                    let mut imp_arg_tys = Vec::new();
+                    let mut ok = true;
+                    for ga in &targs {
+                        if let GenericArg::Type(te) = ga {
+                            if let Ok(aty) = self.sema.resolve_type(te, imp_mod, Some(rt)) {
+                                imp_arg_tys.push(aty);
+                            } else {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    self.sema.subst_stack = saved;
+                    if !ok || imp_arg_tys != trait_arg_tys {
+                        continue;
+                    }
+                }
+                if unique_target.is_none() {
+                    unique_target = Some(rt);
+                } else if unique_target != Some(rt) {
+                    ambiguous = true;
+                }
+            } else {
+                let imp_mod = self.sema.trait_impls[idx].mod_id;
+                if let TypeExprKind::Path { segs, .. } =
+                    &self.sema.trait_impls[idx].block.target.kind
+                    && self.sema.resolve_generic_type_path(segs, imp_mod) == Some(gid)
+                {
+                    has_generic_for_gid = true;
+                    break;
+                }
+            }
+        }
+        if !has_generic_for_gid && !ambiguous {
+            unique_target
+        } else {
+            None
+        }
+    }
+
     pub(super) fn infer_channel_ctor_hint(
         &mut self,
         tx_name: &str,
@@ -4768,8 +4855,10 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
             }
+            let eff_exp =
+                block_expected.or_else(|| (!self.is_inferring_ret).then_some(self.ret_ty));
             if msg_ty.is_none()
-                && let Some(rx_ty) = self.scan_stmts_for_var_hint(rx, rem_stmts, tail, None)
+                && let Some(rx_ty) = self.scan_stmts_for_var_hint(rx, rem_stmts, tail, eff_exp)
                 && let Some((_, margs)) = self.sema.mono_type_origin.get(&rx_ty).cloned()
             {
                 if let Some(gfid) = self.sema.resolve_generic_fn_path(segs, self.mod_id) {
@@ -4817,8 +4906,9 @@ impl<'a> BodyChecker<'a> {
                 }
             }
         }
+        let eff_exp = block_expected.or_else(|| (!self.is_inferring_ret).then_some(self.ret_ty));
         if msg_ty.is_none()
-            && let Some(tx_ty) = self.scan_stmts_for_var_hint(tx_name, rem_stmts, tail, None)
+            && let Some(tx_ty) = self.scan_stmts_for_var_hint(tx_name, rem_stmts, tail, eff_exp)
             && let Some((_, margs)) = self.sema.mono_type_origin.get(&tx_ty).cloned()
         {
             if let Some(gfid) = self.sema.resolve_generic_fn_path(segs, self.mod_id) {

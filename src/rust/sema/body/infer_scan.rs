@@ -1300,6 +1300,51 @@ impl<'a> BodyChecker<'a> {
                         {
                             return self.unwrap_var_use(&args[0], name, p0_ty);
                         }
+                        // Single-arg generic impl associated fn whose return type unifies with
+                        // `expected` (e.g. `Box::into_raw(b: Box<T>) -> *mut T`,
+                        // `Arc::into_raw(this: Arc<T>) -> *const T`).
+                        if segs.len() >= 2
+                            && let Some(raw_pgid) = self
+                                .sema
+                                .resolve_generic_type_path(&segs[..segs.len() - 1], self.mod_id)
+                            && let pgid = self.unwrap_generic_type_alias(raw_pgid)
+                            && let Some((_, imp, fdecl, _)) = self
+                                .sema
+                                .find_generic_impl_for_type_template(pgid, segs.last().unwrap())
+                            && fdecl.params.len() == 1
+                            && let FnParam::Typed { ty: p0_te, .. } = &fdecl.params[0]
+                            && let Some(ret_te) = &fdecl.ret
+                            && !crate::rust::sema::type_expr_has_impl_trait(ret_te)
+                        {
+                            let mut all_gens = imp.block.generics.clone();
+                            all_gens.extend(fdecl.generics.iter().cloned());
+                            let ret_rep =
+                                super::ast_util::replace_self_type_expr(ret_te, &imp.block.target);
+                            let mut inf_t = BTreeMap::new();
+                            let mut inf_c = BTreeMap::new();
+                            let saved_subst = core::mem::take(&mut self.sema.subst_stack);
+                            self.sema.unify_type_expr(
+                                &ret_rep, expected, &all_gens, &mut inf_t, &mut inf_c, imp.mod_id,
+                                None,
+                            );
+                            self.sema.subst_stack = saved_subst;
+                            if (!inf_t.is_empty() || !inf_c.is_empty())
+                                && self.try_resolve_under(
+                                    &ret_rep, imp.mod_id, None, None, &inf_t, &inf_c,
+                                ) == Some(expected)
+                            {
+                                let p0_rep = super::ast_util::replace_self_type_expr(
+                                    p0_te,
+                                    &imp.block.target,
+                                );
+                                if let Some(p0_ty) = self.try_resolve_under(
+                                    &p0_rep, imp.mod_id, None, None, &inf_t, &inf_c,
+                                ) && let Some(t) = self.unwrap_var_use(&args[0], name, p0_ty)
+                                {
+                                    return Some(t);
+                                }
+                            }
+                        }
                         if segs.len() >= 2 && segs.last().map(String::as_str) == Some("new") {
                             if let Some(inner) = self
                                 .sema

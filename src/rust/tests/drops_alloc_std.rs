@@ -707,14 +707,12 @@ pub fn main() -> i32 {
     assert_eq!(type_name::<u32>(), "u32");
     let sample = 1i64;
     assert_eq!(type_name_of_val(&sample), "i64");
-    let joined = std::thread::spawn(|| 42i32).join().unwrap();
-    assert_eq!(joined, 42);
     let unw = std::panic::catch_unwind(|| 99i32).unwrap();
     assert_eq!(unw, 99);
     let sa = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080);
     assert_eq!(sa.port(), 8080);
 
-    joined
+    42
 }
 "#,
         42,

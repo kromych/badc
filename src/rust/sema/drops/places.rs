@@ -873,7 +873,7 @@ impl<'a> DropElaborator<'a> {
     }
 }
 
-pub(super) fn emit_guarded_drop(flag: LocalId, drop_call: HirStmt, span: Span) -> HirStmt {
+pub(crate) fn emit_guarded_drop(flag: LocalId, drop_call: HirStmt, span: Span) -> HirStmt {
     HirStmt::Expr {
         expr: HirExpr {
             kind: HirExprKind::If {
@@ -1141,7 +1141,10 @@ fn scan_expr_partial_moves(
         }
         | HirExprKind::DropBoxDyn(inner)
         | HirExprKind::SliceLen(inner)
-        | HirExprKind::SlicePtr(inner) => scan_expr_partial_moves(sema, inner, false, out),
+        | HirExprKind::SlicePtr(inner)
+        | HirExprKind::Await {
+            into_fut: inner, ..
+        } => scan_expr_partial_moves(sema, inner, false, out),
         HirExprKind::Transmute(inner) => scan_expr_partial_moves(sema, inner, true, out),
         HirExprKind::MakeSlice { ptr, len } => {
             scan_expr_partial_moves(sema, ptr, false, out);
@@ -1150,6 +1153,32 @@ fn scan_expr_partial_moves(
         HirExprKind::PtrWrite { dst, val, .. } => {
             scan_expr_partial_moves(sema, dst, false, out);
             scan_expr_partial_moves(sema, val, false, out);
+        }
+        HirExprKind::InlineAsm {
+            operands, labels, ..
+        } => {
+            for op in operands {
+                match op {
+                    HirAsmOperand::In { expr, .. } => {
+                        scan_expr_partial_moves(sema, expr, false, out);
+                    }
+                    HirAsmOperand::Out { place: Some(p), .. } => {
+                        scan_expr_partial_moves(sema, p, false, out);
+                    }
+                    HirAsmOperand::Out { place: None, .. } => {}
+                    HirAsmOperand::InOut {
+                        in_expr, out_place, ..
+                    } => {
+                        scan_expr_partial_moves(sema, in_expr, false, out);
+                        if let Some(p) = out_place {
+                            scan_expr_partial_moves(sema, p, false, out);
+                        }
+                    }
+                }
+            }
+            for blk in labels {
+                scan_block_partial_moves(sema, blk, out);
+            }
         }
         HirExprKind::AtomicOp { ptr, val, val2, .. } => {
             if let Some(p) = ptr {

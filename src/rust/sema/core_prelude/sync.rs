@@ -3,7 +3,7 @@ pub mod sync {
         use crate::cell::UnsafeCell;
         use crate::result::Result;
 
-        #[derive(Copy, Clone, PartialEq, Eq)]
+        #[derive(Copy, Clone, PartialEq, Eq, Debug)]
         pub enum Ordering {
             Relaxed,
             Release,
@@ -165,6 +165,50 @@ pub mod sync {
             pub fn compare_exchange_weak(&self, current: bool, new: bool, s: Ordering, f: Ordering) -> Result<bool, bool> {
                 self.compare_exchange(current, new, s, f)
             }
+            #[inline]
+            pub fn fetch_and(&self, val: bool, order: Ordering) -> bool {
+                let mut cur = self.load(Ordering::Relaxed);
+                loop {
+                    let next = cur & val;
+                    match self.compare_exchange_weak(cur, next, order, Ordering::Relaxed) {
+                        Result::Ok(prev) => return prev,
+                        Result::Err(observed) => cur = observed,
+                    }
+                }
+            }
+            #[inline]
+            pub fn fetch_nand(&self, val: bool, order: Ordering) -> bool {
+                let mut cur = self.load(Ordering::Relaxed);
+                loop {
+                    let next = !(cur & val);
+                    match self.compare_exchange_weak(cur, next, order, Ordering::Relaxed) {
+                        Result::Ok(prev) => return prev,
+                        Result::Err(observed) => cur = observed,
+                    }
+                }
+            }
+            #[inline]
+            pub fn fetch_or(&self, val: bool, order: Ordering) -> bool {
+                let mut cur = self.load(Ordering::Relaxed);
+                loop {
+                    let next = cur | val;
+                    match self.compare_exchange_weak(cur, next, order, Ordering::Relaxed) {
+                        Result::Ok(prev) => return prev,
+                        Result::Err(observed) => cur = observed,
+                    }
+                }
+            }
+            #[inline]
+            pub fn fetch_xor(&self, val: bool, order: Ordering) -> bool {
+                let mut cur = self.load(Ordering::Relaxed);
+                loop {
+                    let next = cur ^ val;
+                    match self.compare_exchange_weak(cur, next, order, Ordering::Relaxed) {
+                        Result::Ok(prev) => return prev,
+                        Result::Err(observed) => cur = observed,
+                    }
+                }
+            }
             pub fn fetch_update<F: FnMut(bool) -> crate::option::Option<bool>>(
                 &self,
                 set_order: Ordering,
@@ -309,6 +353,17 @@ pub mod sync {
                                 Ordering::Release => __atomic_xor_release(p, val),
                                 Ordering::AcqRel => __atomic_xor_acqrel(p, val),
                                 Ordering::SeqCst => __atomic_xor_seqcst(p, val),
+                            }
+                        }
+                    }
+                    #[inline]
+                    pub fn fetch_nand(&self, val: $ty, order: Ordering) -> $ty {
+                        let mut cur = self.load(Ordering::Relaxed);
+                        loop {
+                            let next = !(cur & val);
+                            match self.compare_exchange_weak(cur, next, order, Ordering::Relaxed) {
+                                Result::Ok(prev) => return prev,
+                                Result::Err(observed) => cur = observed,
                             }
                         }
                     }
@@ -648,11 +703,23 @@ pub mod sync {
                 crate::fmt::Debug::fmt(&(self.load(Ordering::Relaxed) as usize), f)
             }
         }
+        impl<T> crate::convert::From<*mut T> for AtomicPtr<T> {
+            #[inline]
+            fn from(p: *mut T) -> AtomicPtr<T> {
+                AtomicPtr::new(p)
+            }
+        }
 
         pub const ATOMIC_BOOL_INIT: AtomicBool = AtomicBool::new(false);
         impl crate::default::Default for AtomicBool {
             fn default() -> AtomicBool {
                 AtomicBool::new(false)
+            }
+        }
+        impl crate::convert::From<bool> for AtomicBool {
+            #[inline]
+            fn from(b: bool) -> AtomicBool {
+                AtomicBool::new(b)
             }
         }
         impl crate::fmt::Debug for AtomicBool {
@@ -666,6 +733,11 @@ pub mod sync {
         pub const ATOMIC_U32_INIT: AtomicU32 = AtomicU32::new(0);
         pub const ATOMIC_U64_INIT: AtomicU64 = AtomicU64::new(0);
         pub const ATOMIC_U8_INIT: AtomicU8 = AtomicU8::new(0);
+
+        #[inline]
+        pub fn spin_loop_hint() {
+            crate::hint::spin_loop();
+        }
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -739,7 +811,8 @@ pub mod sync {
 
     #[repr(C)]
     pub struct ArcInner<T: ?Sized> {
-        pub strong: atomic::AtomicUsize,
+        pub strong: atomic::AtomicU32,
+        pub weak: atomic::AtomicU32,
         pub value: T,
     }
 
@@ -752,9 +825,19 @@ pub mod sync {
             let sz = crate::mem::size_of::<ArcInner<T>>();
             let raw = unsafe { crate::alloc::malloc(if sz == 0 { 1 } else { sz }) } as *mut ArcInner<T>;
             unsafe {
-                crate::ptr::write(raw, ArcInner { strong: atomic::AtomicUsize::new(1), value });
+                crate::ptr::write(
+                    raw,
+                    ArcInner {
+                        strong: atomic::AtomicU32::new(1),
+                        weak: atomic::AtomicU32::new(1),
+                        value,
+                    },
+                );
             }
             Arc { __arc_ptr: raw }
+        }
+        pub fn new_uninit() -> Arc<crate::mem::MaybeUninit<T>> {
+            Arc::new(crate::mem::MaybeUninit::uninit())
         }
         pub fn into_raw(this: Arc<T>) -> *const T {
             let p = unsafe { &(*this.__arc_ptr).value as *const T };
@@ -802,7 +885,10 @@ pub mod sync {
                 {
                     let p = this.__arc_ptr;
                     let val = crate::ptr::read(&(*p).value as *const T);
-                    crate::alloc::free(p as *mut u8);
+                    if (*p).weak.fetch_sub(1, atomic::Ordering::Release) == 1 {
+                        atomic::fence(atomic::Ordering::Acquire);
+                        crate::alloc::free(p as *mut u8);
+                    }
                     crate::mem::forget(this);
                     crate::result::Result::Ok(val)
                 } else {
@@ -815,7 +901,21 @@ pub mod sync {
     impl<T: ?Sized> Arc<T> {
         #[inline]
         pub fn strong_count(this: &Arc<T>) -> usize {
-            unsafe { (*this.__arc_ptr).strong.load(atomic::Ordering::Acquire) }
+            unsafe { (*this.__arc_ptr).strong.load(atomic::Ordering::Acquire) as usize }
+        }
+        #[inline]
+        pub fn weak_count(this: &Arc<T>) -> usize {
+            unsafe {
+                let w = (*this.__arc_ptr).weak.load(atomic::Ordering::Acquire) as usize;
+                if w > 0 { w - 1 } else { 0 }
+            }
+        }
+        #[inline]
+        pub fn downgrade(this: &Arc<T>) -> Weak<T> {
+            unsafe {
+                (*this.__arc_ptr).weak.fetch_add(1, atomic::Ordering::Relaxed);
+            }
+            Weak { __arc_ptr: this.__arc_ptr }
         }
         #[inline]
         pub fn ptr_eq(this: &Arc<T>, other: &Arc<T>) -> bool {
@@ -830,7 +930,9 @@ pub mod sync {
         }
         pub fn get_mut(this: &mut Arc<T>) -> crate::option::Option<&mut T> {
             unsafe {
-                if (*this.__arc_ptr).strong.load(atomic::Ordering::Acquire) == 1 {
+                if (*this.__arc_ptr).strong.load(atomic::Ordering::Acquire) == 1
+                    && (*this.__arc_ptr).weak.load(atomic::Ordering::Acquire) == 1
+                {
                     crate::option::Option::Some(&mut (*this.__arc_ptr).value)
                 } else {
                     crate::option::Option::None
@@ -865,7 +967,7 @@ pub mod sync {
             let len = bs.len();
             let raw = unsafe { crate::alloc::malloc(8 + len) };
             unsafe {
-                *(raw as *mut usize) = 1usize;
+                *(raw as *mut u64) = (1u64 << 32) | 1u64;
                 if len > 0 {
                     crate::alloc::memcpy(((raw as usize) + 8) as *mut u8, bs.as_ptr(), len);
                 }
@@ -887,7 +989,7 @@ pub mod sync {
             let len = bs.len();
             let raw = unsafe { crate::alloc::malloc(8 + len) };
             unsafe {
-                *(raw as *mut usize) = 1usize;
+                *(raw as *mut u64) = (1u64 << 32) | 1u64;
                 if len > 0 {
                     crate::alloc::memcpy(((raw as usize) + 8) as *mut u8, bs.as_ptr(), len);
                 }
@@ -909,6 +1011,37 @@ pub mod sync {
         }
     }
 
+    impl<T: crate::fmt::Debug + ?Sized> crate::fmt::Debug for Arc<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            unsafe { crate::fmt::Debug::fmt(&(*self.__arc_ptr).value, f) }
+        }
+    }
+
+    impl<T> Arc<crate::mem::MaybeUninit<T>> {
+        pub unsafe fn assume_init(self) -> Arc<T> {
+            unsafe { Arc::from_raw(Arc::into_raw(self) as *const T) }
+        }
+    }
+
+    impl<T: ?Sized> crate::fmt::Pointer for Arc<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            let p: *const u8 = unsafe { &(*self.__arc_ptr).value as *const T as *const u8 };
+            crate::fmt::Pointer::fmt(&p, f)
+        }
+    }
+
+    impl<T: crate::fmt::Display + ?Sized> crate::fmt::Display for Arc<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            unsafe { crate::fmt::Display::fmt(&(*self.__arc_ptr).value, f) }
+        }
+    }
+
+    impl<T: crate::error::Error + ?Sized> crate::error::Error for Arc<T> {
+        fn source(&self) -> crate::option::Option<&dyn crate::error::Error> {
+            unsafe { crate::error::Error::source(&(*self.__arc_ptr).value) }
+        }
+    }
+
     impl<T: crate::clone::Clone> crate::convert::From<&[T]> for Arc<[T]> {
         fn from(s: &[T]) -> Arc<[T]> {
             let len = s.len();
@@ -917,7 +1050,7 @@ pub mod sync {
             let header = if elem_align > 8 { elem_align } else { 8 };
             let raw = unsafe { crate::alloc::malloc(header + len * elem_size) };
             unsafe {
-                *(raw as *mut usize) = 1usize;
+                *(raw as *mut u64) = (1u64 << 32) | 1u64;
                 let dst = ((raw as usize) + header) as *mut T;
                 let mut i: usize = 0;
                 while i < len {
@@ -938,7 +1071,7 @@ pub mod sync {
             let header = if elem_align > 8 { elem_align } else { 8 };
             let raw = unsafe { crate::alloc::malloc(header + len * elem_size) };
             unsafe {
-                *(raw as *mut usize) = 1usize;
+                *(raw as *mut u64) = (1u64 << 32) | 1u64;
                 let dst = ((raw as usize) + header) as *mut T;
                 if len > 0 && elem_size > 0 {
                     crate::alloc::memcpy(dst as *mut u8, v.as_ptr() as *const u8, len * elem_size);
@@ -947,6 +1080,25 @@ pub mod sync {
                 let fat = crate::ptr::slice_from_raw_parts(raw as *const T, len);
                 Arc { __arc_ptr: crate::mem::transmute::<*const [T], *mut ArcInner<[T]>>(fat) }
             }
+        }
+    }
+
+    impl<T> crate::iter::FromIterator<T> for Arc<[T]> {
+        fn from_iter<I: crate::iter::IntoIterator<Item = T>>(iter: I) -> Arc<[T]> {
+            let v: crate::vec::Vec<T> = <crate::vec::Vec<T> as crate::iter::FromIterator<T>>::from_iter(iter);
+            <Arc<[T]> as crate::convert::From<crate::vec::Vec<T>>>::from(v)
+        }
+    }
+
+    impl<T> crate::convert::From<T> for Arc<T> {
+        fn from(v: T) -> Arc<T> {
+            Arc::new(v)
+        }
+    }
+
+    impl<T> crate::convert::From<crate::boxed::Box<T>> for Arc<T> {
+        fn from(b: crate::boxed::Box<T>) -> Arc<T> {
+            Arc::new(*b)
         }
     }
 
@@ -977,13 +1129,16 @@ pub mod sync {
                 if (*self.__arc_ptr).strong.fetch_sub(1, atomic::Ordering::Release) == 1 {
                     atomic::fence(atomic::Ordering::Acquire);
                     crate::ptr::drop_in_place(&mut (*self.__arc_ptr).value as *mut T);
-                    crate::alloc::free(self.__arc_ptr as *mut u8);
+                    if (*self.__arc_ptr).weak.fetch_sub(1, atomic::Ordering::Release) == 1 {
+                        atomic::fence(atomic::Ordering::Acquire);
+                        crate::alloc::free(self.__arc_ptr as *mut u8);
+                    }
                 }
             }
         }
     }
 
-    pub struct Weak<T> {
+    pub struct Weak<T: ?Sized> {
         pub __arc_ptr: *mut ArcInner<T>,
     }
 
@@ -993,8 +1148,19 @@ pub mod sync {
                 __arc_ptr: 0 as *mut ArcInner<T>,
             }
         }
+        #[inline]
+        pub fn as_ptr(&self) -> *const T {
+            if (self.__arc_ptr as *const u8 as usize) == 0 {
+                0 as *const T
+            } else {
+                unsafe { &(*self.__arc_ptr).value as *const T }
+            }
+        }
+    }
+
+    impl<T: ?Sized> Weak<T> {
         pub fn upgrade(&self) -> crate::option::Option<Arc<T>> {
-            if (self.__arc_ptr as usize) == 0 {
+            if (self.__arc_ptr as *const u8 as usize) == 0 {
                 return crate::option::Option::None;
             }
             unsafe {
@@ -1020,11 +1186,25 @@ pub mod sync {
             }
         }
         pub fn strong_count(&self) -> usize {
-            if (self.__arc_ptr as usize) == 0 {
+            if (self.__arc_ptr as *const u8 as usize) == 0 {
                 0
             } else {
-                unsafe { (*self.__arc_ptr).strong.load(atomic::Ordering::Acquire) }
+                unsafe { (*self.__arc_ptr).strong.load(atomic::Ordering::Acquire) as usize }
             }
+        }
+        pub fn weak_count(&self) -> usize {
+            if (self.__arc_ptr as *const u8 as usize) == 0 {
+                0
+            } else {
+                unsafe {
+                    let s = (*self.__arc_ptr).strong.load(atomic::Ordering::Acquire);
+                    let w = (*self.__arc_ptr).weak.load(atomic::Ordering::Acquire) as usize;
+                    if s == 0 { 0 } else if w > 0 { w - 1 } else { 0 }
+                }
+            }
+        }
+        pub fn ptr_eq(&self, other: &Weak<T>) -> bool {
+            (self.__arc_ptr as *const u8 as usize) == (other.__arc_ptr as *const u8 as usize)
         }
     }
 
@@ -1033,10 +1213,32 @@ pub mod sync {
             Weak::new()
         }
     }
-    impl<T> crate::clone::Clone for Weak<T> {
+    impl<T: ?Sized> crate::fmt::Debug for Weak<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            f.write_str("(Weak)")
+        }
+    }
+    impl<T: ?Sized> crate::clone::Clone for Weak<T> {
         fn clone(&self) -> Weak<T> {
+            if (self.__arc_ptr as *const u8 as usize) != 0 {
+                unsafe {
+                    (*self.__arc_ptr).weak.fetch_add(1, atomic::Ordering::Relaxed);
+                }
+            }
             Weak {
                 __arc_ptr: self.__arc_ptr,
+            }
+        }
+    }
+    impl<T: ?Sized> crate::ops::Drop for Weak<T> {
+        fn drop(&mut self) {
+            if (self.__arc_ptr as *const u8 as usize) != 0 {
+                unsafe {
+                    if (*self.__arc_ptr).weak.fetch_sub(1, atomic::Ordering::Release) == 1 {
+                        atomic::fence(atomic::Ordering::Acquire);
+                        crate::alloc::free(self.__arc_ptr as *mut u8);
+                    }
+                }
             }
         }
     }
@@ -1543,6 +1745,15 @@ pub mod sync {
             OnceLock::new()
         }
     }
+    impl<T> crate::convert::From<T> for OnceLock<T> {
+        #[inline]
+        fn from(value: T) -> OnceLock<T> {
+            OnceLock {
+                state: atomic::AtomicU8::new(2),
+                val: crate::cell::UnsafeCell::new(crate::option::Option::Some(value)),
+            }
+        }
+    }
     impl<T: crate::clone::Clone> crate::clone::Clone for OnceLock<T> {
         fn clone(&self) -> OnceLock<T> {
             let out = OnceLock::new();
@@ -1761,6 +1972,21 @@ pub mod sync {
             Disconnected,
         }
 
+        #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+        pub enum RecvTimeoutError {
+            Timeout,
+            Disconnected,
+        }
+        impl crate::fmt::Display for RecvTimeoutError {
+            fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+                match self {
+                    RecvTimeoutError::Timeout => crate::fmt::Write::write_str(f, "timed out waiting on channel"),
+                    RecvTimeoutError::Disconnected => crate::fmt::Write::write_str(f, "channel is empty and sending half is closed"),
+                }
+            }
+        }
+        impl crate::error::Error for RecvTimeoutError {}
+
         pub struct ChannelInner<T> {
             pub lock: super::atomic::AtomicU32,
             pub buf: crate::vec::Vec<T>,
@@ -1940,6 +2166,25 @@ pub mod sync {
                         Result::Ok(v) => return Result::Ok(v),
                         Result::Err(TryRecvError::Disconnected) => return Result::Err(RecvError),
                         Result::Err(TryRecvError::Empty) => {
+                            super::__spin_wait(iters);
+                            if iters < 1000 { iters += 1; }
+                        }
+                    }
+                }
+            }
+            pub fn recv_timeout(&self, timeout: crate::time::Duration) -> Result<T, RecvTimeoutError> {
+                let start = crate::time::Instant::now();
+                let mut iters: u32 = 0;
+                loop {
+                    match self.try_recv() {
+                        Result::Ok(v) => return Result::Ok(v),
+                        Result::Err(TryRecvError::Disconnected) => {
+                            return Result::Err(RecvTimeoutError::Disconnected);
+                        }
+                        Result::Err(TryRecvError::Empty) => {
+                            if start.elapsed() >= timeout {
+                                return Result::Err(RecvTimeoutError::Timeout);
+                            }
                             super::__spin_wait(iters);
                             if iters < 1000 { iters += 1; }
                         }

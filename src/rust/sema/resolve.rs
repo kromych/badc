@@ -147,6 +147,29 @@ impl Sema {
                         type_args.push(self.resolve_type(te, mod_id, self_ty)?);
                     }
                 }
+                if trait_id < self.traits.len() {
+                    let tr_mod = self.traits[trait_id].mod_id;
+                    let tr_gens = self.traits[trait_id].decl.generics.clone();
+                    let mut subst = SubstEnv::default();
+                    let mut ti = 0usize;
+                    for gp in &tr_gens {
+                        if let GenericParam::Type { name, default, .. } = gp {
+                            if let Some(&tid) = type_args.get(ti) {
+                                subst.types.insert(name.clone(), tid);
+                                ti += 1;
+                            } else if let Some(def_te) = default {
+                                self.push_subst(subst.clone());
+                                let def_res = self.resolve_type(def_te, tr_mod, None);
+                                self.pop_subst();
+                                if let Ok(def_ty) = def_res {
+                                    type_args.push(def_ty);
+                                    subst.types.insert(name.clone(), def_ty);
+                                    ti += 1;
+                                }
+                            }
+                        }
+                    }
+                }
                 let mut resolved_assocs = Vec::with_capacity(assoc_bindings.len());
                 for (aname, ate) in assoc_bindings {
                     let aty = self.resolve_type(ate, mod_id, self_ty)?;
@@ -275,11 +298,19 @@ impl Sema {
                 if let Some(gid) = self.resolve_generic_type_path(segs, mod_id) {
                     return self.instantiate_generic_type(gid, &[], mod_id, self_ty, ty.span);
                 }
-                Err(RustError::new(
-                    Phase::Sema,
-                    ty.span,
-                    format!("unknown type `{}`", segs.join("::")),
-                ))
+                let msg = if segs.len() >= 2
+                    && segs[0] == "Self"
+                    && let Some(st) = self_ty
+                {
+                    format!(
+                        "unknown associated type `{}::{}`",
+                        self.types.type_name(st),
+                        segs[1..].join("::")
+                    )
+                } else {
+                    format!("unknown type `{}`", segs.join("::"))
+                };
+                Err(RustError::new(Phase::Sema, ty.span, msg))
             }
         }
     }
@@ -345,6 +376,16 @@ impl Sema {
         None
     }
 
+    pub(crate) fn resolve_extern_crate(&self, mod_id: usize, name: &str) -> Option<usize> {
+        let root = self.modules[mod_id].crate_root;
+        if let Some(deps) = self.crate_root_deps.get(&root)
+            && let Some(&target) = deps.get(name)
+        {
+            return Some(target);
+        }
+        self.extern_crates.get(name).copied()
+    }
+
     pub(crate) fn resolve_module_path(&self, segs: &[String], from_mod: usize) -> Option<usize> {
         let mut cur = from_mod;
         let mut idx = 0;
@@ -367,15 +408,15 @@ impl Sema {
             // For leading `::crate_name::...`, check `core`/`std`/`alloc` and `--extern` crates first.
             if leading_abs && idx == 1 {
                 if (s == "core"
-                    || (s == "std" && !self.extern_crates.contains_key("std"))
-                    || (s == "alloc" && !self.extern_crates.contains_key("alloc")))
+                    || (s == "std" && self.resolve_extern_crate(from_mod, "std").is_none())
+                    || (s == "alloc" && self.resolve_extern_crate(from_mod, "alloc").is_none()))
                     && let Some(cm) = self.core_mod_id
                 {
                     cur = cm;
                     idx += 1;
                     continue;
                 }
-                if let Some(&em) = self.extern_crates.get(s) {
+                if let Some(em) = self.resolve_extern_crate(from_mod, s) {
                     cur = em;
                     idx += 1;
                     continue;
@@ -385,7 +426,7 @@ impl Sema {
                 if idx == 0
                     && !leading_abs
                     && segs.len() > 1
-                    && let Some(&em) = self.extern_crates.get(s)
+                    && let Some(em) = self.resolve_extern_crate(from_mod, s)
                     && em != sub
                 {
                     if let Some(m) = self.resolve_module_path(&segs[1..], sub) {
@@ -402,15 +443,15 @@ impl Sema {
             // Allow resolving a sibling/root module, `core`/`std`/`alloc`, or `--extern` crate at the first segment.
             if idx == 0 {
                 if (s == "core"
-                    || (s == "std" && !self.extern_crates.contains_key("std"))
-                    || (s == "alloc" && !self.extern_crates.contains_key("alloc")))
+                    || (s == "std" && self.resolve_extern_crate(from_mod, "std").is_none())
+                    || (s == "alloc" && self.resolve_extern_crate(from_mod, "alloc").is_none()))
                     && let Some(cm) = self.core_mod_id
                 {
                     cur = cm;
                     idx += 1;
                     continue;
                 }
-                if let Some(&em) = self.extern_crates.get(s) {
+                if let Some(em) = self.resolve_extern_crate(from_mod, s) {
                     cur = em;
                     idx += 1;
                     continue;
@@ -649,6 +690,18 @@ impl Sema {
         None
     }
 
+    pub(crate) fn weak_inner_ty(&self, ty: TypeId) -> Option<TypeId> {
+        let (gid, args) = self.mono_type_origin.get(&ty)?;
+        let tpl = &self.generic_types[gid.0 as usize];
+        if tpl.name == "Weak"
+            && self.is_in_core_module(tpl.mod_id)
+            && let Some(MonoArg::Type(inner)) = args.first()
+        {
+            return Some(*inner);
+        }
+        None
+    }
+
     pub(crate) fn core_string_ty(&self) -> Option<TypeId> {
         let cm = self.core_mod_id?;
         let &sm = self.modules[cm].submodules.get("string")?;
@@ -814,8 +867,10 @@ impl Sema {
             return None;
         }
         let last = segs.last()?;
-        // Associated function `Type::new` or `Self::new`.
-        if let Some(ty) = self.resolve_type_path(&segs[..segs.len() - 1], mod_id, self_ty)
+        // Associated function `Type::new` or `Self::new` (skip when `segs[0]` is a generic
+        // type parameter `T`, where `T::method` must resolve through trait bounds, not inherent methods).
+        if !(segs.len() == 2 && self.lookup_subst_type(&segs[0]).is_some())
+            && let Some(ty) = self.resolve_type_path(&segs[..segs.len() - 1], mod_id, self_ty)
             && let Some(&fid) = self.inherent_methods.get(&(ty, last.clone()))
         {
             return Some(fid);
@@ -1200,21 +1255,58 @@ pub(super) fn parse_inline_attrs(attrs: &[Attr]) -> (bool, bool, bool) {
 }
 
 pub(super) fn extract_link_lib(attrs: &[Attr]) -> Option<String> {
+    extract_link_attrs(attrs).into_iter().next().map(|(n, _)| n)
+}
+
+pub(super) fn extract_link_attrs(attrs: &[Attr]) -> Vec<(String, Option<String>)> {
+    let mut out = Vec::new();
     for a in attrs {
         if a.path.len() == 1
             && a.path[0] == "link"
             && let AttrArgs::List(items) = &a.args
         {
+            let mut name: Option<String> = None;
+            let mut kind: Option<String> = None;
             for m in items {
-                if let AttrMeta::NameValue { key, val } = m
-                    && key == "name"
-                {
-                    return Some(val.clone());
+                if let AttrMeta::NameValue { key, val } = m {
+                    if key == "name" {
+                        name = Some(val.clone());
+                    } else if key == "kind" {
+                        kind = Some(val.clone());
+                    }
                 }
+            }
+            if let Some(n) = name {
+                out.push((n, kind));
             }
         }
     }
-    None
+    out
+}
+
+pub(super) fn normalize_link_section(raw: String) -> String {
+    if let Some((seg, rest)) = raw.split_once(',')
+        && let Some(sect) = rest.split(',').next()
+        && seg.starts_with("__")
+        && !sect.is_empty()
+        && seg.len() <= 16
+        && sect.len() <= 16
+        && seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && sect.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return format!("{seg},{sect}");
+    }
+    raw
+}
+
+pub(super) fn normalize_extern_link_name(raw: String) -> String {
+    if let Some(rest) = raw.strip_prefix('\x01') {
+        if let Some(unpref) = rest.strip_prefix('_') {
+            return unpref.to_string();
+        }
+        return rest.to_string();
+    }
+    raw
 }
 
 pub(crate) fn type_expr_has_impl_trait(te: &TypeExpr) -> bool {

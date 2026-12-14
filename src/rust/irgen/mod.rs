@@ -505,7 +505,26 @@ impl<'a> ModuleIrGen<'a> {
 
     fn layout_globals(&mut self) {
         let mut deferred_relocs: Vec<(i64, Vec<HirReloc>)> = Vec::new();
-        for g in &self.hir.globals {
+        // Lay out globals without a custom `#[link_section]` first, then group
+        // custom-section globals by section name in deterministic order so each
+        // custom section occupies a single contiguous range in `data`.
+        let mut order: Vec<usize> = Vec::with_capacity(self.hir.globals.len());
+        let mut by_section: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for (idx, g) in self.hir.globals.iter().enumerate() {
+            if !g.is_extern
+                && !g.is_thread_local
+                && let Some(sec) = g.link_section.as_deref()
+            {
+                by_section.entry(sec).or_default().push(idx);
+            } else {
+                order.push(idx);
+            }
+        }
+        for indices in by_section.into_values() {
+            order.extend(indices);
+        }
+        for idx in order {
+            let g = &self.hir.globals[idx];
             let i = g.id.0 as usize;
             let sz = self.hir.types.size_of(g.ty).max(1) as usize;
             let al = self.hir.types.align_of(g.ty).max(1) as usize;
@@ -534,6 +553,11 @@ impl<'a> ModuleIrGen<'a> {
             if bytes.is_empty() {
                 bytes.push(0);
             }
+            let is_const = if let Some(sec) = g.link_section.as_deref() {
+                sec.starts_with("__TEXT,") && !g.is_mut && relocs.is_empty()
+            } else {
+                !g.is_mut && relocs.is_empty() && !self.hir.types.has_interior_mutability(g.ty)
+            };
             if g.is_thread_local {
                 let cur = self.tls_data.len();
                 let aligned = cur.next_multiple_of(al);
@@ -545,8 +569,6 @@ impl<'a> ModuleIrGen<'a> {
                 self.global_offsets[i] = Some(off);
                 self.global_is_tls[i] = true;
             } else {
-                let is_const =
-                    !g.is_mut && relocs.is_empty() && !self.hir.types.has_interior_mutability(g.ty);
                 let off = self.alloc_data(&bytes, al, is_const);
                 self.global_offsets[i] = Some(off);
                 if !relocs.is_empty() {
@@ -571,6 +593,8 @@ impl<'a> ModuleIrGen<'a> {
             sym.defined_here = true;
             sym.has_initializer = true;
             sym.is_thread_local = g.is_thread_local;
+            sym.storage_is_const = is_const;
+            sym.section_name = g.link_section.clone();
             sym.linkage = if g.is_exported {
                 Linkage::External
             } else {
@@ -1395,6 +1419,7 @@ fn is_known_libc_fn(target: Target, name: &str) -> bool {
                 | "pthread_attr_setstacksize"
                 | "pthread_create"
                 | "pthread_join"
+                | "pthread_detach"
         );
     }
     false
@@ -1451,7 +1476,7 @@ fn compute_reachability(hir: &HirProgram, test_mode: bool) -> (Vec<bool>, Vec<bo
         }
     }
     for g in &hir.globals {
-        if g.is_exported || !is_builtin_file(g.file) {
+        if g.is_exported || g.is_used || g.link_section.is_some() || !is_builtin_file(g.file) {
             mark_glo(g.id, &mut reach_glo, &mut glo_queue);
         }
     }
@@ -1683,11 +1708,67 @@ fn compute_reachability(hir: &HirProgram, test_mode: bool) -> (Vec<bool>, Vec<bo
                     visit_expr(r, rf, re, rg, fq, gq);
                 }
             }
+            HirExprKind::Await {
+                into_fut, poll_fn, ..
+            } => {
+                visit_expr(into_fut, rf, re, rg, fq, gq);
+                if let Some(fid) = poll_fn {
+                    let i = fid.0 as usize;
+                    if i < rf.len() && !rf[i] {
+                        rf[i] = true;
+                        fq.push(*fid);
+                    }
+                }
+            }
+            HirExprKind::InlineAsm {
+                operands,
+                labels,
+                sym_fns,
+                sym_globals,
+                ..
+            } => {
+                for op in operands {
+                    match op {
+                        HirAsmOperand::In { expr, .. } => visit_expr(expr, rf, re, rg, fq, gq),
+                        HirAsmOperand::Out { place: Some(p), .. } => {
+                            visit_expr(p, rf, re, rg, fq, gq);
+                        }
+                        HirAsmOperand::Out { place: None, .. } => {}
+                        HirAsmOperand::InOut {
+                            in_expr, out_place, ..
+                        } => {
+                            visit_expr(in_expr, rf, re, rg, fq, gq);
+                            if let Some(p) = out_place {
+                                visit_expr(p, rf, re, rg, fq, gq);
+                            }
+                        }
+                    }
+                }
+                for blk in labels {
+                    visit_block(blk, rf, re, rg, fq, gq);
+                }
+                for &fid in sym_fns {
+                    let i = fid.0 as usize;
+                    if i < rf.len() && !rf[i] {
+                        rf[i] = true;
+                        fq.push(fid);
+                    }
+                }
+                for &gid in sym_globals {
+                    let i = gid.0 as usize;
+                    if i < rg.len() && !rg[i] {
+                        rg[i] = true;
+                        gq.push(gid);
+                    }
+                }
+            }
             HirExprKind::Unit
             | HirExprKind::IntLit(_)
             | HirExprKind::FloatLit(_)
             | HirExprKind::BoolLit(_)
             | HirExprKind::CharLit(_)
+            | HirExprKind::SizeOf(_)
+            | HirExprKind::AlignOf(_)
             | HirExprKind::StrLit(_)
             | HirExprKind::ByteStrLit(_)
             | HirExprKind::CStrLit(_)
@@ -1699,8 +1780,17 @@ fn compute_reachability(hir: &HirProgram, test_mode: bool) -> (Vec<bool>, Vec<bo
 
     while !fn_queue.is_empty() || !glo_queue.is_empty() {
         while let Some(fid) = fn_queue.pop() {
+            let hfn = &hir.fns[fid.0 as usize];
+            if let Some(meta) = &hfn.async_meta {
+                mark_fn(meta.drop_fn, &mut reach_fn, &mut fn_queue);
+                for ap in &meta.await_points {
+                    if let Some(df) = ap.drop_fn {
+                        mark_fn(df, &mut reach_fn, &mut fn_queue);
+                    }
+                }
+            }
             visit_block(
-                &hir.fns[fid.0 as usize].body,
+                &hfn.body,
                 &mut reach_fn,
                 &mut reach_ext,
                 &mut reach_glo,

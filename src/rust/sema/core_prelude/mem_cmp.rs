@@ -412,6 +412,46 @@ pub mod cmp {
             }
         }
     }
+    macro_rules! __impl_tuple_cmp {
+        ($($T:ident $idx:tt),+) => {
+            impl<$($T: PartialEq),+> PartialEq for ($($T,)+) {
+                fn eq(&self, other: &($($T,)+)) -> bool {
+                    $(if !PartialEq::eq(&self.$idx, &other.$idx) { return false; })+
+                    true
+                }
+            }
+            impl<$($T: Eq),+> Eq for ($($T,)+) {}
+            impl<$($T: PartialOrd),+> PartialOrd for ($($T,)+) {
+                fn partial_cmp(&self, other: &($($T,)+)) -> Option<Ordering> {
+                    $(
+                        match PartialOrd::partial_cmp(&self.$idx, &other.$idx) {
+                            Option::Some(Ordering::Equal) => {}
+                            ord => return ord,
+                        }
+                    )+
+                    Option::Some(Ordering::Equal)
+                }
+            }
+            impl<$($T: Ord),+> Ord for ($($T,)+) {
+                fn cmp(&self, other: &($($T,)+)) -> Ordering {
+                    $(
+                        match Ord::cmp(&self.$idx, &other.$idx) {
+                            Ordering::Equal => {}
+                            ord => return ord,
+                        }
+                    )+
+                    Ordering::Equal
+                }
+            }
+        };
+    }
+    __impl_tuple_cmp!(A 0, B 1, C 2, D 3, E 4, F 5);
+    __impl_tuple_cmp!(A 0, B 1, C 2, D 3, E 4, F 5, G 6);
+    __impl_tuple_cmp!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7);
+    __impl_tuple_cmp!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8);
+    __impl_tuple_cmp!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9);
+    __impl_tuple_cmp!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10);
+    __impl_tuple_cmp!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10, L 11);
     impl<T: PartialEq> PartialEq for Option<T> {
         fn eq(&self, other: &Option<T>) -> bool {
             match (self, other) {
@@ -857,6 +897,31 @@ pub mod mem {
             &mut self.__md_value
         }
     }
+    impl<T: crate::marker::Copy> crate::marker::Copy for ManuallyDrop<T> {}
+    impl<T: crate::clone::Clone> crate::clone::Clone for ManuallyDrop<T> {
+        #[inline]
+        fn clone(&self) -> ManuallyDrop<T> {
+            ManuallyDrop::new(crate::clone::Clone::clone(&self.__md_value))
+        }
+    }
+    impl<T: crate::default::Default> crate::default::Default for ManuallyDrop<T> {
+        #[inline]
+        fn default() -> ManuallyDrop<T> {
+            ManuallyDrop::new(crate::default::Default::default())
+        }
+    }
+    impl<T: crate::fmt::Debug> crate::fmt::Debug for ManuallyDrop<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Debug::fmt(&self.__md_value, f)
+        }
+    }
+    impl<T: crate::cmp::PartialEq> crate::cmp::PartialEq for ManuallyDrop<T> {
+        #[inline]
+        fn eq(&self, other: &ManuallyDrop<T>) -> bool {
+            crate::cmp::PartialEq::eq(&self.__md_value, &other.__md_value)
+        }
+    }
+    impl<T: crate::cmp::Eq> crate::cmp::Eq for ManuallyDrop<T> {}
 
     #[repr(transparent)]
     pub struct MaybeUninit<T> {
@@ -929,7 +994,7 @@ pub mod ptr {
     pub const fn from_ref<T>(r: &T) -> *const T {
         r as *const T
     }
-    pub fn from_mut<T>(r: &mut T) -> *mut T {
+    pub const fn from_mut<T>(r: &mut T) -> *mut T {
         r as *mut T
     }
     pub unsafe fn drop_in_place<T>(_to_drop: *mut T) {}
@@ -1190,6 +1255,56 @@ pub mod ptr {
                 pointer: crate::mem::align_of::<T>() as *const T,
             }
         }
+        #[inline]
+        pub const unsafe fn add(self, count: usize) -> NonNull<T> {
+            unsafe {
+                NonNull {
+                    pointer: self.pointer.add(count),
+                }
+            }
+        }
+        #[inline]
+        pub const unsafe fn sub(self, count: usize) -> NonNull<T> {
+            unsafe {
+                NonNull {
+                    pointer: self.pointer.sub(count),
+                }
+            }
+        }
+        #[inline]
+        pub const unsafe fn offset(self, count: isize) -> NonNull<T> {
+            unsafe {
+                NonNull {
+                    pointer: self.pointer.offset(count),
+                }
+            }
+        }
+        #[inline]
+        pub const unsafe fn read(self) -> T {
+            unsafe { crate::ptr::read(self.pointer) }
+        }
+        #[inline]
+        pub const unsafe fn write(self, val: T) {
+            unsafe { crate::ptr::write(self.pointer as *mut T, val) }
+        }
+        #[inline]
+        pub const unsafe fn byte_add(self, count: usize) -> NonNull<T> {
+            NonNull {
+                pointer: (((self.pointer as *const u8) as usize).wrapping_add(count)) as *const u8 as *const T,
+            }
+        }
+        #[inline]
+        pub const unsafe fn byte_sub(self, count: usize) -> NonNull<T> {
+            NonNull {
+                pointer: (((self.pointer as *const u8) as usize).wrapping_sub(count)) as *const u8 as *const T,
+            }
+        }
+        #[inline]
+        pub const unsafe fn byte_offset(self, count: isize) -> NonNull<T> {
+            NonNull {
+                pointer: (((self.pointer as *const u8) as usize).wrapping_add(count as usize)) as *const u8 as *const T,
+            }
+        }
     }
 
     impl<T: ?Sized> NonNull<T> {
@@ -1225,6 +1340,18 @@ pub mod ptr {
         pub const fn cast<U>(self) -> NonNull<U> {
             NonNull {
                 pointer: self.pointer as *const U,
+            }
+        }
+        #[inline]
+        pub const fn from_ref(r: &T) -> NonNull<T> {
+            NonNull {
+                pointer: r as *const T,
+            }
+        }
+        #[inline]
+        pub const fn from_mut(r: &mut T) -> NonNull<T> {
+            NonNull {
+                pointer: r as *const T,
             }
         }
     }
@@ -1277,6 +1404,18 @@ pub mod cell {
         }
     }
 
+    impl<T: crate::default::Default> crate::default::Default for UnsafeCell<T> {
+        fn default() -> UnsafeCell<T> {
+            UnsafeCell::new(T::default())
+        }
+    }
+
+    impl<T: ?Sized> crate::fmt::Debug for UnsafeCell<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            f.write_str("UnsafeCell { .. }")
+        }
+    }
+
     #[repr(transparent)]
     pub struct Cell<T> {
         value: UnsafeCell<T>,
@@ -1324,6 +1463,16 @@ pub mod cell {
         pub const fn as_ptr(&self) -> *mut T {
             self.value.get()
         }
+        #[inline]
+        pub fn from_mut(t: &mut T) -> &Cell<T> {
+            unsafe { &*(t as *mut T as *const Cell<T>) }
+        }
+    }
+    impl<T> Cell<[T]> {
+        #[inline]
+        pub fn as_slice_of_cells(&self) -> &[Cell<T>] {
+            unsafe { &*(self as *const Cell<[T]> as *const [Cell<T>]) }
+        }
     }
     impl<T: crate::marker::Copy + crate::cmp::PartialEq> crate::cmp::PartialEq for Cell<T> {
         fn eq(&self, other: &Cell<T>) -> bool {
@@ -1364,11 +1513,36 @@ pub mod cell {
         pub fn deref(&self) -> &T {
             unsafe { &*self.value }
         }
+        pub fn clone(orig: &Ref<T>) -> Ref<T> {
+            Ref { value: orig.value }
+        }
+        pub fn map<U, F: FnOnce(&T) -> &U>(orig: Ref<T>, f: F) -> Ref<U> {
+            Ref { value: f(orig.deref()) as *const U }
+        }
+        pub fn filter_map<U, F: FnOnce(&T) -> crate::option::Option<&U>>(
+            orig: Ref<T>,
+            f: F,
+        ) -> crate::result::Result<Ref<U>, Ref<T>> {
+            match f(orig.deref()) {
+                crate::option::Option::Some(u) => crate::result::Result::Ok(Ref { value: u as *const U }),
+                crate::option::Option::None => crate::result::Result::Err(orig),
+            }
+        }
     }
 
     impl<T> crate::ops::Deref for Ref<T> {
         type Target = T;
         fn deref(&self) -> &T { unsafe { &*self.value } }
+    }
+    impl<T: crate::fmt::Debug> crate::fmt::Debug for Ref<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Debug::fmt(self.deref(), f)
+        }
+    }
+    impl<T: crate::fmt::Display> crate::fmt::Display for Ref<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Display::fmt(self.deref(), f)
+        }
     }
 
     pub struct RefMut<T> {
@@ -1381,6 +1555,19 @@ pub mod cell {
         pub fn deref_mut(&mut self) -> &mut T {
             unsafe { &mut *self.value }
         }
+        pub fn map<U, F: FnOnce(&mut T) -> &mut U>(mut orig: RefMut<T>, f: F) -> RefMut<U> {
+            RefMut { value: f(orig.deref_mut()) as *mut U }
+        }
+        pub fn filter_map<U, F: FnOnce(&mut T) -> crate::option::Option<&mut U>>(
+            mut orig: RefMut<T>,
+            f: F,
+        ) -> crate::result::Result<RefMut<U>, RefMut<T>> {
+            let orig_ptr = orig.value;
+            match f(orig.deref_mut()) {
+                crate::option::Option::Some(u) => crate::result::Result::Ok(RefMut { value: u as *mut U }),
+                crate::option::Option::None => crate::result::Result::Err(RefMut { value: orig_ptr }),
+            }
+        }
     }
     impl<T> crate::ops::Deref for RefMut<T> {
         type Target = T;
@@ -1389,10 +1576,38 @@ pub mod cell {
     impl<T> crate::ops::DerefMut for RefMut<T> {
         fn deref_mut(&mut self) -> &mut T { unsafe { &mut *self.value } }
     }
+    impl<T: crate::fmt::Debug> crate::fmt::Debug for RefMut<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Debug::fmt(self.deref(), f)
+        }
+    }
+    impl<T: crate::fmt::Display> crate::fmt::Display for RefMut<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Display::fmt(self.deref(), f)
+        }
+    }
 
     pub struct RefCell<T> {
         value: UnsafeCell<T>,
     }
+
+    #[derive(Copy, Clone, Debug)]
+    pub struct BorrowError;
+    impl crate::fmt::Display for BorrowError {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            f.write_str("already mutably borrowed")
+        }
+    }
+    impl crate::error::Error for BorrowError {}
+
+    #[derive(Copy, Clone, Debug)]
+    pub struct BorrowMutError;
+    impl crate::fmt::Display for BorrowMutError {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            f.write_str("already borrowed")
+        }
+    }
+    impl crate::error::Error for BorrowMutError {}
 
     impl<T> RefCell<T> {
         #[inline]
@@ -1402,12 +1617,20 @@ pub mod cell {
             }
         }
         #[inline]
-        pub fn borrow(&self) -> &T {
-            unsafe { &*self.value.get() }
+        pub fn borrow(&self) -> Ref<T> {
+            Ref { value: self.value.get() as *const T }
         }
         #[inline]
-        pub fn borrow_mut(&self) -> &mut T {
-            unsafe { &mut *self.value.get() }
+        pub fn borrow_mut(&self) -> RefMut<T> {
+            RefMut { value: self.value.get() }
+        }
+        #[inline]
+        pub fn try_borrow(&self) -> crate::result::Result<Ref<T>, BorrowError> {
+            crate::result::Result::Ok(self.borrow())
+        }
+        #[inline]
+        pub fn try_borrow_mut(&self) -> crate::result::Result<RefMut<T>, BorrowMutError> {
+            crate::result::Result::Ok(self.borrow_mut())
         }
         #[inline]
         pub fn replace(&self, t: T) -> T {
@@ -1441,7 +1664,7 @@ pub mod cell {
     impl<T: crate::cmp::Eq> crate::cmp::Eq for RefCell<T> {}
     impl<T: crate::clone::Clone> crate::clone::Clone for RefCell<T> {
         fn clone(&self) -> RefCell<T> {
-            RefCell::new(crate::clone::Clone::clone(self.borrow()))
+            RefCell::new(crate::clone::Clone::clone(&*self.borrow()))
         }
     }
     impl<T: crate::default::Default> crate::default::Default for RefCell<T> {
@@ -1451,7 +1674,7 @@ pub mod cell {
     }
     impl<T: crate::fmt::Debug> crate::fmt::Debug for RefCell<T> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            crate::fmt::Debug::fmt(self.borrow(), f)
+            crate::fmt::Debug::fmt(&*self.borrow(), f)
         }
     }
 
@@ -1572,47 +1795,144 @@ pub mod cell {
 
 pub mod pin {
     #[repr(transparent)]
+    #[repr(transparent)]
     pub struct Pin<P> {
-        pointer: P,
+        pub pointer: P,
     }
 
     impl<P> Pin<P> {
+        #[inline]
         pub const fn new(pointer: P) -> Pin<P> {
             Pin { pointer }
         }
+        #[inline]
         pub const unsafe fn new_unchecked(pointer: P) -> Pin<P> {
             Pin { pointer }
         }
+        #[inline]
         pub const fn into_inner(pin: Pin<P>) -> P {
             pin.pointer
         }
+        #[inline]
         pub const unsafe fn into_inner_unchecked(pin: Pin<P>) -> P {
             pin.pointer
         }
     }
 
     impl<T> Pin<&T> {
+        #[inline]
         pub const fn get_ref(self) -> &T {
             self.pointer
+        }
+        #[inline]
+        pub unsafe fn map_unchecked<U, F: FnOnce(&T) -> &U>(self, func: F) -> Pin<&U> {
+            Pin {
+                pointer: func(self.pointer),
+            }
         }
     }
 
     impl<T> Pin<&mut T> {
+        #[inline]
         pub fn as_ref(&self) -> Pin<&T> {
             Pin {
                 pointer: self.pointer,
             }
         }
+        #[inline]
         pub fn as_mut(&mut self) -> Pin<&mut T> {
             Pin {
                 pointer: self.pointer,
             }
         }
+        #[inline]
+        pub fn set(&mut self, value: T) {
+            *self.pointer = value;
+        }
+        #[inline]
         pub fn get_mut(self) -> &mut T {
             self.pointer
         }
+        #[inline]
         pub unsafe fn get_unchecked_mut(self) -> &mut T {
             self.pointer
+        }
+        #[inline]
+        pub unsafe fn map_unchecked_mut<U, F: FnOnce(&mut T) -> &mut U>(
+            self,
+            func: F,
+        ) -> Pin<&mut U> {
+            Pin {
+                pointer: func(self.pointer),
+            }
+        }
+    }
+
+    impl<T> Pin<&crate::option::Option<T>> {
+        #[inline]
+        pub fn as_pin_ref(self) -> crate::option::Option<Pin<&T>> {
+            match self.pointer {
+                crate::option::Option::Some(x) => crate::option::Option::Some(Pin { pointer: x }),
+                crate::option::Option::None => crate::option::Option::None,
+            }
+        }
+    }
+
+    impl<T> Pin<&mut crate::option::Option<T>> {
+        #[inline]
+        pub fn as_pin_mut(self) -> crate::option::Option<Pin<&mut T>> {
+            match self.pointer {
+                crate::option::Option::Some(x) => crate::option::Option::Some(Pin { pointer: x }),
+                crate::option::Option::None => crate::option::Option::None,
+            }
+        }
+    }
+
+    impl<T> Pin<crate::boxed::Box<T>> {
+        #[inline]
+        pub fn as_ref(&self) -> Pin<&T> {
+            Pin {
+                pointer: unsafe { &*self.pointer.__ptr },
+            }
+        }
+        #[inline]
+        pub fn as_mut(&mut self) -> Pin<&mut T> {
+            Pin {
+                pointer: unsafe { &mut *self.pointer.__ptr },
+            }
+        }
+    }
+
+    impl<P: crate::ops::Deref> Pin<P> {
+        #[inline]
+        pub fn as_ref(&self) -> Pin<&P::Target> {
+            Pin {
+                pointer: crate::ops::Deref::deref(&self.pointer),
+            }
+        }
+    }
+
+    impl<P: crate::ops::DerefMut> Pin<P> {
+        #[inline]
+        pub fn as_mut(&mut self) -> Pin<&mut P::Target> {
+            Pin {
+                pointer: crate::ops::DerefMut::deref_mut(&mut self.pointer),
+            }
+        }
+    }
+
+    impl<P: crate::ops::Deref> crate::ops::Deref for Pin<P> {
+        type Target = P::Target;
+        #[inline]
+        fn deref(&self) -> &P::Target {
+            crate::ops::Deref::deref(&self.pointer)
+        }
+    }
+
+    impl<P: crate::ops::DerefMut> crate::ops::DerefMut for Pin<P> {
+        #[inline]
+        fn deref_mut(&mut self) -> &mut P::Target {
+            crate::ops::DerefMut::deref_mut(&mut self.pointer)
         }
     }
 }
@@ -1621,6 +1941,9 @@ pub mod hint {
     pub fn black_box<T>(dummy: T) -> T {
         dummy
     }
+    #[cold]
+    #[inline]
+    pub const fn cold_path() {}
     pub unsafe fn unreachable_unchecked() -> ! {
         panic!("entered unreachable_unchecked")
     }

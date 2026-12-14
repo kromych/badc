@@ -43,6 +43,7 @@ pub struct HirProgram {
     pub entry_fn: Option<FnId>,
     pub tests: Vec<HirTest>,
     pub debug_sources: Vec<(String, LineMap)>,
+    pub native_links: Vec<(String, Option<String>)>,
 }
 
 #[derive(Debug, Clone)]
@@ -64,6 +65,30 @@ pub struct HirLocal {
 }
 
 #[derive(Debug, Clone)]
+pub struct HirAwaitPoint {
+    pub fut_ty: TypeId,
+    pub drop_fn: Option<FnId>,
+}
+
+#[derive(Debug, Clone)]
+pub struct HirAsyncMeta {
+    pub state_ty: TypeId,
+    pub self_local: LocalId,
+    pub cx_local: LocalId,
+    pub drop_fn: FnId,
+    pub capture_locals: Vec<(LocalId, TypeId)>,
+    pub local_offsets: Vec<Option<u64>>,
+    pub await_storage_offset: u64,
+    pub await_points: Vec<HirAwaitPoint>,
+    pub poll_enum_ty: TypeId,
+    pub ready_variant_idx: u32,
+    pub pending_variant_idx: u32,
+    pub output_ty: TypeId,
+    pub capture_drop_flags: Vec<LocalId>,
+    pub body_drop_flags: Vec<LocalId>,
+}
+
+#[derive(Debug, Clone)]
 pub struct HirFn {
     pub id: FnId,
     pub name: String,
@@ -78,6 +103,7 @@ pub struct HirFn {
     pub ret: TypeId,
     pub locals: Vec<HirLocal>,
     pub body: HirBlock,
+    pub async_meta: Option<HirAsyncMeta>,
     pub file: FileId,
     pub span: Span,
 }
@@ -141,6 +167,8 @@ pub struct HirGlobal {
     pub is_extern: bool,
     pub is_exported: bool,
     pub is_thread_local: bool,
+    pub is_used: bool,
+    pub link_section: Option<String>,
     pub init: HirGlobalInit,
     pub file: FileId,
     pub span: Span,
@@ -305,6 +333,8 @@ pub enum HirExprKind {
     FloatLit(f64),
     BoolLit(bool),
     CharLit(u32),
+    SizeOf(TypeId),
+    AlignOf(TypeId),
     StrLit(String),
     ByteStrLit(Vec<u8>),
     CStrLit(Vec<u8>),
@@ -386,6 +416,7 @@ pub enum HirExprKind {
         receiver: Box<HirExpr>,
         slot: usize,
         args: Vec<HirExpr>,
+        self_param_ty: TypeId,
         param_tys: Vec<TypeId>,
         ret_ty: TypeId,
     },
@@ -452,6 +483,15 @@ pub enum HirExprKind {
         val2: Option<Box<HirExpr>>,
         elem_ty: TypeId,
     },
+    /// Suspend-capable `.await` inside a lowered async coroutine state machine.
+    Await {
+        into_fut: Box<HirExpr>,
+        fut_ty: TypeId,
+        poll_fn: Option<FnId>,
+        poll_dyn_slot: Option<usize>,
+        poll_ret_ty: TypeId,
+        await_idx: u32,
+    },
     /// Drop the concrete value behind a fat `*mut dyn Trait` via vtable word 0 and free heap memory if `size > 0`.
     DropBoxDyn(Box<HirExpr>),
     SliceLen(Box<HirExpr>),
@@ -483,4 +523,46 @@ pub enum HirExprKind {
         msg: Option<String>,
     },
     NakedAsm(String),
+    InlineAsm {
+        template: String,
+        operands: Vec<HirAsmOperand>,
+        labels: Vec<HirBlock>,
+        sym_fns: Vec<FnId>,
+        sym_globals: Vec<GlobalId>,
+        clobber_regs: u32,
+        clobber_fp_regs: u32,
+        clobber_memory: bool,
+        volatile: bool,
+        noreturn: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HirAsmReg {
+    Reg,
+    Fp,
+    FpLimit(u8),
+    FixedGp(u8),
+    FixedFp(u8),
+}
+
+#[derive(Debug, Clone)]
+pub enum HirAsmOperand {
+    In {
+        reg: HirAsmReg,
+        expr: HirExpr,
+    },
+    Out {
+        reg: HirAsmReg,
+        late: bool,
+        place: Option<HirExpr>,
+        ty: TypeId,
+    },
+    InOut {
+        reg: HirAsmReg,
+        late: bool,
+        in_expr: HirExpr,
+        out_place: Option<HirExpr>,
+        ty: TypeId,
+    },
 }

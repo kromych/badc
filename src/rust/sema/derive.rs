@@ -235,6 +235,7 @@ fn variant_pat(v: &VariantDecl, prefix: &str) -> (Pat, Vec<(String, String)>) {
                 Pat {
                     kind: PatKind::Struct {
                         path: vec![String::from("Self"), v.name.clone()],
+                        ty_args: Vec::new(),
                         fields: pfields,
                         rest: false,
                     },
@@ -263,6 +264,7 @@ fn variant_wildcard_pat(v: &VariantDecl) -> Pat {
         StructKind::Named(_) => Pat {
             kind: PatKind::Struct {
                 path: vec![String::from("Self"), v.name.clone()],
+                ty_args: Vec::new(),
                 fields: Vec::new(),
                 rest: true,
             },
@@ -1113,6 +1115,7 @@ impl Sema {
                 resolved_target,
                 block: alloc::rc::Rc::new(ImplBlock {
                     generics: impl_gens.clone(),
+                    where_trait_bounds: Vec::new(),
                     trait_path: Some((tpath_vec, Vec::new())),
                     target: target_ty_expr.clone(),
                     items,

@@ -85,16 +85,48 @@ pub(super) fn is_untyped_int_expr(e: &Expr) -> bool {
             then_blk,
             else_expr: Some(ee),
             ..
-        } => then_blk.tail.as_deref().is_some_and(is_untyped_int_expr) && is_untyped_int_expr(ee),
+        } => {
+            let then_int = then_blk.tail.as_deref().is_some_and(is_untyped_int_expr);
+            let then_div = then_blk.tail.is_none() && block_diverges(then_blk);
+            let else_int = is_untyped_int_expr(ee);
+            let else_div = expr_diverges_simple(ee);
+            (then_int || else_int) && (then_int || then_div) && (else_int || else_div)
+        }
         ExprKind::Match { arms, .. } => {
             !arms.is_empty()
-                && arms.iter().all(|a| {
-                    is_untyped_int_expr(&a.body)
-                        || matches!(
-                            a.body.kind,
-                            ExprKind::Return { .. } | ExprKind::Panic { .. }
-                        )
-                })
+                && arms.iter().any(|a| is_untyped_int_expr(&a.body))
+                && arms
+                    .iter()
+                    .all(|a| is_untyped_int_expr(&a.body) || expr_diverges_simple(&a.body))
+        }
+        _ => false,
+    }
+}
+
+fn block_diverges(block: &Block) -> bool {
+    if let Some(t) = block.tail.as_deref() {
+        return expr_diverges_simple(t);
+    }
+    block.stmts.last().is_some_and(|st| match &st.kind {
+        StmtKind::Expr { expr, .. } => expr_diverges_simple(expr),
+        _ => false,
+    })
+}
+
+fn expr_diverges_simple(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Return { .. }
+        | ExprKind::Break { .. }
+        | ExprKind::Continue { .. }
+        | ExprKind::Panic { .. } => true,
+        ExprKind::Block { block, .. } => block_diverges(block),
+        ExprKind::If {
+            then_blk,
+            else_expr: Some(ee),
+            ..
+        } => block_diverges(then_blk) && expr_diverges_simple(ee),
+        ExprKind::Match { arms, .. } => {
+            !arms.is_empty() && arms.iter().all(|a| expr_diverges_simple(&a.body))
         }
         _ => false,
     }
@@ -148,6 +180,10 @@ pub(super) fn expr_has_untyped_num_lit(e: &Expr) -> bool {
         }
         ExprKind::Tuple(es) | ExprKind::Array(es) => es.iter().any(expr_has_untyped_num_lit),
         ExprKind::ArrayRepeat { value, .. } => expr_has_untyped_num_lit(value),
+        ExprKind::Range { start, end, .. } => {
+            start.as_deref().is_some_and(expr_has_untyped_num_lit)
+                || end.as_deref().is_some_and(expr_has_untyped_num_lit)
+        }
         ExprKind::Unary {
             op: UnaryOp::AddrOf | UnaryOp::AddrOfMut | UnaryOp::Neg | UnaryOp::Not,
             expr,
@@ -160,15 +196,37 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
     if is_untyped_int_expr(e) || is_untyped_float_expr(e) || is_bare_none_path(e) {
         return true;
     }
+    if let ExprKind::Path {
+        segs,
+        parent_ty_args,
+        ty_args,
+    } = &e.kind
+        && parent_ty_args.is_empty()
+        && ty_args.is_empty()
+        && segs.last().map(String::as_str) == Some("Pending")
+        && (segs.len() == 1 || segs.get(segs.len() - 2).map(String::as_str) == Some("Poll"))
+    {
+        return true;
+    }
     match &e.kind {
         ExprKind::Unary {
-            op: UnaryOp::AddrOf | UnaryOp::AddrOfMut | UnaryOp::Neg | UnaryOp::Not,
+            op: UnaryOp::AddrOf | UnaryOp::AddrOfMut | UnaryOp::Deref | UnaryOp::Neg | UnaryOp::Not,
             expr,
         } => expr_needs_inference_hint(expr),
         ExprKind::Closure { body, .. } => expr_needs_inference_hint(body),
         ExprKind::Array(es) => es.is_empty() || es.iter().any(expr_needs_inference_hint),
         ExprKind::Tuple(es) => es.iter().any(expr_needs_inference_hint),
-        ExprKind::ArrayRepeat { value, .. } => expr_needs_inference_hint(value),
+        ExprKind::ArrayRepeat { value, .. } => {
+            expr_needs_inference_hint(value)
+                || matches!(
+                    &value.kind,
+                    ExprKind::Path {
+                        segs,
+                        parent_ty_args,
+                        ..
+                    } if segs.len() >= 2 && parent_ty_args.is_empty()
+                )
+        }
         ExprKind::If {
             then_blk,
             else_expr,
@@ -179,11 +237,65 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
             else_expr,
             ..
         } => {
-            then_blk
-                .tail
-                .as_deref()
-                .is_some_and(expr_needs_inference_hint)
-                || else_expr.as_deref().is_some_and(expr_needs_inference_hint)
+            let blk_needs = |blk: &Block| -> bool {
+                let Some(t) = blk.tail.as_deref() else {
+                    return false;
+                };
+                if expr_needs_inference_hint(t) {
+                    return true;
+                }
+                let local_var_needs_hint = |vname: &str| -> bool {
+                    for st in blk.stmts.iter().rev() {
+                        if let StmtKind::Let {
+                            pat:
+                                Pat {
+                                    kind:
+                                        PatKind::Ident {
+                                            name, subpat: None, ..
+                                        },
+                                    ..
+                                },
+                            ty: None,
+                            init: Some(ie),
+                            ..
+                        } = &st.kind
+                            && name == vname
+                        {
+                            return expr_needs_inference_hint(ie);
+                        }
+                    }
+                    false
+                };
+                if let ExprKind::Path {
+                    segs,
+                    parent_ty_args,
+                    ty_args,
+                } = &t.kind
+                    && segs.len() == 1
+                    && parent_ty_args.is_empty()
+                    && ty_args.is_empty()
+                {
+                    return local_var_needs_hint(&segs[0]);
+                }
+                if let ExprKind::Tuple(es) = &t.kind {
+                    for e in es {
+                        if let ExprKind::Path {
+                            segs,
+                            parent_ty_args,
+                            ty_args,
+                        } = &e.kind
+                            && segs.len() == 1
+                            && parent_ty_args.is_empty()
+                            && ty_args.is_empty()
+                            && local_var_needs_hint(&segs[0])
+                        {
+                            return true;
+                        }
+                    }
+                }
+                false
+            };
+            blk_needs(then_blk) || else_expr.as_deref().is_some_and(expr_needs_inference_hint)
         }
         ExprKind::Match { arms, .. } => arms.iter().any(|a| {
             if let ExprKind::Path {
@@ -234,7 +346,20 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
                     | "into_iter"
                     | "as_slice"
                     | "as_mut_slice"
-            ) && expr_needs_inference_hint(receiver))
+            ) && (expr_needs_inference_hint(receiver)
+                || (matches!(method.as_str(), "map_err" | "and_then" | "or_else")
+                    && args.iter().any(|a| {
+                        matches!(
+                            &a.kind,
+                            ExprKind::Path {
+                                segs,
+                                parent_ty_args,
+                                ty_args,
+                            } if parent_ty_args.is_empty()
+                                && ty_args.is_empty()
+                                && matches!(segs.last().map(String::as_str), Some("into" | "from"))
+                        )
+                    }))))
             || (matches!(
                 method.as_str(),
                 "map"
@@ -307,25 +432,31 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
                 parent_ty_args,
                 ty_args,
             } = &callee.kind
-                && (parent_ty_args.is_empty()
-                    || parent_ty_args
-                        .iter()
-                        .any(|ga| matches!(ga, GenericArg::Type(t) if type_expr_has_infer(t))))
-                && ty_args.is_empty()
-                && segs.last().is_some_and(|s| match s.as_str() {
-                    "Some" | "Ok" | "Err" | "default" | "null" | "null_mut" | "zeroed"
-                    | "transmute" | "uninit" => true,
-                    "new" | "with_capacity" => !matches!(
-                        segs.len()
-                            .checked_sub(2)
-                            .and_then(|i| segs.get(i))
-                            .map(String::as_str),
-                        Some("String" | "PathBuf" | "OsString" | "CString")
-                    ),
-                    _ => false,
-                })
             {
-                return true;
+                let has_infer_arg = parent_ty_args
+                    .iter()
+                    .chain(ty_args.iter())
+                    .any(|ga| matches!(ga, GenericArg::Type(t) if type_expr_has_infer(t)));
+                if has_infer_arg {
+                    return true;
+                }
+                if parent_ty_args.is_empty()
+                    && ty_args.is_empty()
+                    && segs.last().is_some_and(|s| match s.as_str() {
+                        "Some" | "Ok" | "Err" | "default" | "null" | "null_mut" | "zeroed"
+                        | "transmute" | "uninit" => true,
+                        "new" | "with_capacity" => !matches!(
+                            segs.len()
+                                .checked_sub(2)
+                                .and_then(|i| segs.get(i))
+                                .map(String::as_str),
+                            Some("String" | "PathBuf" | "OsString" | "CString")
+                        ),
+                        _ => false,
+                    })
+                {
+                    return true;
+                }
             }
             args.iter().any(expr_needs_inference_hint)
         }
@@ -385,6 +516,42 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
         ExprKind::Range { start, end, .. } => {
             start.as_deref().is_some_and(expr_needs_inference_hint)
                 || end.as_deref().is_some_and(expr_needs_inference_hint)
+        }
+        ExprKind::Loop { body, .. } => {
+            fn expr_has_hinted_break(e: &Expr) -> bool {
+                match &e.kind {
+                    ExprKind::Break { value: Some(v), .. } => expr_needs_inference_hint(v),
+                    ExprKind::Block { block, .. } => block_has_hinted_break(block),
+                    ExprKind::If {
+                        then_blk,
+                        else_expr,
+                        ..
+                    }
+                    | ExprKind::IfLet {
+                        then_blk,
+                        else_expr,
+                        ..
+                    } => {
+                        block_has_hinted_break(then_blk)
+                            || else_expr.as_deref().is_some_and(expr_has_hinted_break)
+                    }
+                    ExprKind::Match { arms, .. } => {
+                        arms.iter().any(|a| expr_has_hinted_break(&a.body))
+                    }
+                    _ => false,
+                }
+            }
+            fn block_has_hinted_break(b: &Block) -> bool {
+                b.stmts.iter().any(|s| match &s.kind {
+                    StmtKind::Expr { expr, .. } => expr_has_hinted_break(expr),
+                    StmtKind::Let { init, else_blk, .. } => {
+                        init.as_ref().is_some_and(expr_has_hinted_break)
+                            || else_blk.as_ref().is_some_and(block_has_hinted_break)
+                    }
+                    StmtKind::Item(_) => false,
+                }) || b.tail.as_deref().is_some_and(expr_has_hinted_break)
+            }
+            block_has_hinted_break(body)
         }
         ExprKind::Binary {
             op:
@@ -447,6 +614,21 @@ pub(in crate::rust::sema) fn type_expr_has_infer(te: &TypeExpr) -> bool {
             params.iter().any(type_expr_has_infer)
                 || ret.as_deref().is_some_and(type_expr_has_infer)
         }
+        TypeExprKind::DynTrait {
+            args,
+            assoc_bindings,
+            fn_bound,
+            ..
+        } => {
+            args.iter().any(|a| match a {
+                GenericArg::Type(t) => type_expr_has_infer(t),
+                GenericArg::Const(_) => false,
+            }) || assoc_bindings.iter().any(|(_, t)| type_expr_has_infer(t))
+                || fn_bound.as_ref().is_some_and(|fb| {
+                    fb.params.iter().any(type_expr_has_infer)
+                        || fb.ret.as_deref().is_some_and(type_expr_has_infer)
+                })
+        }
         _ => false,
     }
 }
@@ -503,6 +685,7 @@ pub(super) fn expr_mentions_ident(expr: &Expr, name: &str) -> bool {
         }
         ExprKind::Block { block, .. }
         | ExprKind::Loop { body: block, .. }
+        | ExprKind::Async { body: block, .. }
         | ExprKind::ConstBlock(block) => block_mentions_ident(block, name),
         ExprKind::If {
             cond,
@@ -667,7 +850,7 @@ fn block_mentions_ident(block: &Block, name: &str) -> bool {
         .is_some_and(|t| expr_mentions_ident(t, name))
 }
 
-pub(super) fn type_expr_mentions_ident(te: &TypeExpr, ident: &str) -> bool {
+pub(in crate::rust::sema) fn type_expr_mentions_ident(te: &TypeExpr, ident: &str) -> bool {
     match &te.kind {
         TypeExprKind::Path { segs, args } => {
             segs.first().is_some_and(|s| s == ident)
@@ -730,6 +913,67 @@ pub(super) fn type_expr_mentions_ident(te: &TypeExpr, ident: &str) -> bool {
                 || args.iter().any(|a| match a {
                     GenericArg::Type(t) => type_expr_mentions_ident(t, ident),
                     GenericArg::Const(_) => false,
+                })
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn type_expr_mentions_ident_directly(te: &TypeExpr, ident: &str) -> bool {
+    match &te.kind {
+        TypeExprKind::Path { segs, args } => {
+            (segs.len() == 1 && segs[0] == ident)
+                || args.iter().any(|a| match a {
+                    GenericArg::Type(t) => type_expr_mentions_ident_directly(t, ident),
+                    GenericArg::Const(ce) => is_var_path(ce, ident),
+                })
+        }
+        TypeExprKind::Ref { inner, .. }
+        | TypeExprKind::Ptr { inner, .. }
+        | TypeExprKind::Slice(inner) => type_expr_mentions_ident_directly(inner, ident),
+        TypeExprKind::Array(el, len_e) => {
+            type_expr_mentions_ident_directly(el, ident) || is_var_path(len_e, ident)
+        }
+        TypeExprKind::Tuple(es) => es
+            .iter()
+            .any(|e| type_expr_mentions_ident_directly(e, ident)),
+        TypeExprKind::FnPtr { params, ret, .. } => {
+            params
+                .iter()
+                .any(|p| type_expr_mentions_ident_directly(p, ident))
+                || ret
+                    .as_deref()
+                    .is_some_and(|r| type_expr_mentions_ident_directly(r, ident))
+        }
+        TypeExprKind::ImplFn(fb) => {
+            fb.params
+                .iter()
+                .any(|p| type_expr_mentions_ident_directly(p, ident))
+                || fb
+                    .ret
+                    .as_deref()
+                    .is_some_and(|r| type_expr_mentions_ident_directly(r, ident))
+        }
+        TypeExprKind::DynTrait {
+            args,
+            assoc_bindings,
+            fn_bound,
+            ..
+        } => {
+            args.iter().any(|a| match a {
+                GenericArg::Type(t) => type_expr_mentions_ident_directly(t, ident),
+                GenericArg::Const(_) => false,
+            }) || assoc_bindings
+                .iter()
+                .any(|(_, t)| type_expr_mentions_ident_directly(t, ident))
+                || fn_bound.as_ref().is_some_and(|fb| {
+                    fb.params
+                        .iter()
+                        .any(|p| type_expr_mentions_ident_directly(p, ident))
+                        || fb
+                            .ret
+                            .as_deref()
+                            .is_some_and(|r| type_expr_mentions_ident_directly(r, ident))
                 })
         }
         _ => false,
@@ -994,6 +1238,7 @@ pub(super) fn replace_self_type_expr(te: &TypeExpr, self_te: &TypeExpr) -> TypeE
                 .ret
                 .as_ref()
                 .map(|r| Box::new(replace_self_type_expr(r, self_te))),
+            is_async: fb.is_async,
         }),
         TypeExprKind::ImplTrait {
             bounds,
@@ -1050,6 +1295,7 @@ pub(super) fn replace_self_type_expr(te: &TypeExpr, self_te: &TypeExpr) -> TypeE
                     .ret
                     .as_ref()
                     .map(|r| Box::new(replace_self_type_expr(r, self_te))),
+                is_async: fb.is_async,
             }),
         },
         TypeExprKind::Never => TypeExprKind::Never,

@@ -1125,6 +1125,8 @@ pub mod iter {
         pub backiter: Option<U>,
     }
 
+    pub type FlatMap<I, U, F> = Flatten<Map<I, F>, <U as IntoIterator>::IntoIter>;
+
     impl<I: Iterator + crate::clone::Clone, U: crate::clone::Clone> crate::clone::Clone for Flatten<I, U> {
         fn clone(&self) -> Flatten<I, U> {
             Flatten {
@@ -1237,6 +1239,13 @@ pub mod iter {
     pub struct Zip<A, B> {
         pub a: A,
         pub b: B,
+    }
+
+    pub fn zip<A: IntoIterator, B: IntoIterator>(a: A, b: B) -> Zip<A::IntoIter, B::IntoIter> {
+        Zip {
+            a: a.into_iter(),
+            b: b.into_iter(),
+        }
     }
 
     impl<A: Iterator, B: Iterator> Iterator for Zip<A, B> {

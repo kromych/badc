@@ -9,8 +9,9 @@ use alloc::vec::Vec;
 use super::derive::{DeriveDecl, PendingDerive};
 use super::generics::*;
 use super::resolve::{
-    attr_str, compute_link_name, extract_link_lib, has_attr, has_derive, has_export_attr,
-    is_test_attr, parse_inline_attrs, parse_repr_attrs, type_expr_has_impl_trait,
+    attr_str, compute_link_name, extract_link_attrs, extract_link_lib, has_attr, has_derive,
+    has_export_attr, is_test_attr, normalize_extern_link_name, normalize_link_section,
+    parse_inline_attrs, parse_repr_attrs, type_expr_has_impl_trait,
 };
 use super::{
     ExternFnSig, FieldList, FnSig, ModuleScope, PendingConst, PendingEnum, PendingExternFn,
@@ -269,6 +270,9 @@ impl Sema {
                     );
                     let is_exported = has_export_attr(&item.attrs);
                     let is_thread_local = has_attr(&item.attrs, "thread_local");
+                    let is_used = has_attr(&item.attrs, "used");
+                    let link_section =
+                        attr_str(&item.attrs, "link_section").map(normalize_link_section);
                     self.globals.push(HirGlobal {
                         id: gid,
                         name: s.name.clone(),
@@ -278,6 +282,8 @@ impl Sema {
                         is_extern: false,
                         is_exported,
                         is_thread_local,
+                        is_used,
+                        link_section,
                         init: HirGlobalInit::Zero,
                         file,
                         span: s.span,
@@ -325,11 +331,22 @@ impl Sema {
                     }
                 }
                 ItemKind::ExternBlock(eb) => {
+                    for pair in extract_link_attrs(&item.attrs) {
+                        if !self.native_links.contains(&pair) {
+                            self.native_links.push(pair);
+                        }
+                    }
                     for eitem in &eb.items {
+                        for pair in extract_link_attrs(&eitem.attrs) {
+                            if !self.native_links.contains(&pair) {
+                                self.native_links.push(pair);
+                            }
+                        }
                         match &eitem.kind {
                             ItemKind::Fn(ef) => {
                                 let eid = ExternFnId(self.extern_fns.len() as u32);
                                 let link_name = attr_str(&eitem.attrs, "link_name")
+                                    .map(normalize_extern_link_name)
                                     .unwrap_or_else(|| ef.name.clone());
                                 let link_lib = extract_link_lib(&item.attrs)
                                     .or_else(|| extract_link_lib(&eitem.attrs));
@@ -354,6 +371,7 @@ impl Sema {
                             ItemKind::Static(es) => {
                                 let gid = GlobalId(self.globals.len() as u32);
                                 let link_name = attr_str(&eitem.attrs, "link_name")
+                                    .map(normalize_extern_link_name)
                                     .unwrap_or_else(|| es.name.clone());
                                 self.globals.push(HirGlobal {
                                     id: gid,
@@ -364,6 +382,8 @@ impl Sema {
                                     is_extern: true,
                                     is_exported: false,
                                     is_thread_local: has_attr(&eitem.attrs, "thread_local"),
+                                    is_used: false,
+                                    link_section: None,
                                     init: HirGlobalInit::Zero,
                                     file,
                                     span: es.span,
@@ -401,14 +421,14 @@ impl Sema {
                         }
                         self.modules[mod_id].submodules.insert(bind, root);
                     } else if (name == "core" || name == "alloc" || name == "std")
-                        && !self.extern_crates.contains_key(name)
+                        && self.resolve_extern_crate(mod_id, name).is_none()
                         && let Some(cm) = self.core_mod_id
                     {
                         if is_priv {
                             self.modules[mod_id].private_submodules.insert(bind.clone());
                         }
                         self.modules[mod_id].submodules.insert(bind, cm);
-                    } else if let Some(&em) = self.extern_crates.get(name) {
+                    } else if let Some(em) = self.resolve_extern_crate(mod_id, name) {
                         if is_priv {
                             self.modules[mod_id].private_submodules.insert(bind.clone());
                         }
@@ -580,6 +600,7 @@ impl Sema {
             fn_id: fid,
             decl: f.clone(),
             subst: None,
+            enclosing_generics: Vec::new(),
         });
         fid
     }
@@ -676,6 +697,7 @@ impl Sema {
             fn_id: fid,
             decl: f.clone(),
             subst: None,
+            enclosing_generics: Vec::new(),
         };
         if is_rpit {
             self.pending_rpit_fns.insert(fid, pf);
@@ -697,48 +719,44 @@ impl Sema {
         }
     }
 
-    pub(super) fn module_symbol_count(&self) -> usize {
-        self.modules
-            .iter()
-            .map(|m| {
-                m.types.len()
-                    + m.fns.len()
-                    + m.extern_fns.len()
-                    + m.consts.len()
-                    + m.statics.len()
-                    + m.enum_variants.len()
-                    + m.generic_types.len()
-                    + m.generic_fns.len()
-                    + m.generic_enum_variants.len()
-                    + m.submodules.len()
-                    + m.traits.len()
-            })
-            .sum()
-    }
-
     pub(super) fn resolve_uses(&mut self) {
-        let uses = self.pending_uses.clone();
+        let uses = core::mem::take(&mut self.pending_uses);
+        let mut prefix = Vec::with_capacity(8);
         for _ in 0..16 {
-            let before = self.module_symbol_count();
+            let mut changed = false;
             for u in &uses {
-                self.apply_use_tree(u.mod_id, &[], &u.tree);
+                prefix.clear();
+                self.apply_use_tree_inner(u.mod_id, &mut prefix, &u.tree, &mut changed);
             }
-            if self.module_symbol_count() == before {
+            if !changed {
                 break;
             }
         }
+        self.pending_uses = uses;
     }
 
     pub(super) fn apply_use_tree(&mut self, mod_id: usize, prefix: &[String], tree: &UseTree) {
+        let mut buf = prefix.to_vec();
+        let mut changed = false;
+        self.apply_use_tree_inner(mod_id, &mut buf, tree, &mut changed);
+    }
+
+    fn apply_use_tree_inner(
+        &mut self,
+        mod_id: usize,
+        prefix: &mut Vec<String>,
+        tree: &UseTree,
+        changed: &mut bool,
+    ) {
         match tree {
             UseTree::Path { prefix: seg, rest } => {
-                let mut next = prefix.to_vec();
-                next.push(seg.clone());
-                self.apply_use_tree(mod_id, &next, rest);
+                prefix.push(seg.clone());
+                self.apply_use_tree_inner(mod_id, prefix, rest, changed);
+                prefix.pop();
             }
             UseTree::Group(list) => {
                 for sub in list {
-                    self.apply_use_tree(mod_id, prefix, sub);
+                    self.apply_use_tree_inner(mod_id, prefix, sub, changed);
                 }
             }
             UseTree::Glob => {
@@ -746,10 +764,12 @@ impl Sema {
                 if let Some(ty) = self.resolve_type_path(prefix, mod_id, None)
                     && let TypeKind::Enum(e) = self.types.get(ty).clone()
                 {
+                    let evs = &mut self.modules[mod_id].enum_variants;
                     for (vi, v) in e.variants.iter().enumerate() {
-                        self.modules[mod_id]
-                            .enum_variants
-                            .insert(v.name.clone(), (ty, vi));
+                        if evs.get(&v.name) != Some(&(ty, vi)) {
+                            evs.insert(v.name.clone(), (ty, vi));
+                            *changed = true;
+                        }
                     }
                     return;
                 }
@@ -757,10 +777,12 @@ impl Sema {
                     && let GenericTypeKind::Enum(ed) =
                         self.generic_types[gid.0 as usize].kind.clone()
                 {
+                    let gevs = &mut self.modules[mod_id].generic_enum_variants;
                     for (vi, v) in ed.variants.iter().enumerate() {
-                        self.modules[mod_id]
-                            .generic_enum_variants
-                            .insert(v.name.clone(), (gid, vi));
+                        if gevs.get(&v.name) != Some(&(gid, vi)) {
+                            gevs.insert(v.name.clone(), (gid, vi));
+                            *changed = true;
+                        }
                     }
                     return;
                 }
@@ -771,115 +793,373 @@ impl Sema {
                     } else {
                         self.resolve_module_path(prefix, mod_id)
                     };
-                if let Some(target_mod) = glob_target {
+                if let Some(target_mod) = glob_target
+                    && target_mod != mod_id
+                {
                     let can_see_priv = self.is_descendant_mod(mod_id, target_mod);
-                    let src = self.modules[target_mod].clone();
-                    let dst = &mut self.modules[mod_id];
-                    for (k, v) in src.types {
-                        dst.types.entry(k).or_insert(v);
+                    let (src, dst) = if target_mod < mod_id {
+                        let (l, r) = self.modules.split_at_mut(mod_id);
+                        (&l[target_mod], &mut r[0])
+                    } else {
+                        let (l, r) = self.modules.split_at_mut(target_mod);
+                        (&r[0], &mut l[mod_id])
+                    };
+                    for (k, &v) in &src.types {
+                        if !dst.types.contains_key(k) {
+                            dst.types.insert(k.clone(), v);
+                            *changed = true;
+                        }
                     }
-                    for (k, v) in src.fns {
-                        dst.fns.entry(k).or_insert(v);
+                    for (k, &v) in &src.fns {
+                        if !dst.fns.contains_key(k) {
+                            dst.fns.insert(k.clone(), v);
+                            *changed = true;
+                        }
                     }
-                    for (k, v) in src.extern_fns {
-                        dst.extern_fns.entry(k).or_insert(v);
+                    for (k, &v) in &src.extern_fns {
+                        if !dst.extern_fns.contains_key(k) {
+                            dst.extern_fns.insert(k.clone(), v);
+                            *changed = true;
+                        }
                     }
-                    for (k, v) in src.consts {
-                        if !can_see_priv && src.private_consts.contains(&k) {
+                    for (k, v) in &src.consts {
+                        if !can_see_priv && src.private_consts.contains(k) {
                             continue;
                         }
-                        dst.consts.entry(k).or_insert(v);
+                        if !dst.consts.contains_key(k) {
+                            dst.consts.insert(k.clone(), v.clone());
+                            *changed = true;
+                        }
                     }
-                    for (k, v) in src.statics {
-                        dst.statics.entry(k).or_insert(v);
+                    for (k, &v) in &src.statics {
+                        if !dst.statics.contains_key(k) {
+                            dst.statics.insert(k.clone(), v);
+                            *changed = true;
+                        }
                     }
-                    for (k, v) in src.enum_variants {
-                        dst.enum_variants.entry(k).or_insert(v);
+                    for (k, &v) in &src.enum_variants {
+                        if !dst.enum_variants.contains_key(k) {
+                            dst.enum_variants.insert(k.clone(), v);
+                            *changed = true;
+                        }
                     }
-                    for (k, v) in src.generic_types {
-                        dst.generic_types.entry(k).or_insert(v);
+                    for (k, &v) in &src.generic_types {
+                        if !dst.generic_types.contains_key(k) {
+                            dst.generic_types.insert(k.clone(), v);
+                            *changed = true;
+                        }
                     }
-                    for (k, v) in src.generic_fns {
-                        dst.generic_fns.entry(k).or_insert(v);
+                    for (k, &v) in &src.generic_fns {
+                        if !dst.generic_fns.contains_key(k) {
+                            dst.generic_fns.insert(k.clone(), v);
+                            *changed = true;
+                        }
                     }
-                    for (k, v) in src.generic_enum_variants {
-                        dst.generic_enum_variants.entry(k).or_insert(v);
+                    for (k, &v) in &src.generic_enum_variants {
+                        if !dst.generic_enum_variants.contains_key(k) {
+                            dst.generic_enum_variants.insert(k.clone(), v);
+                            *changed = true;
+                        }
                     }
-                    for (k, v) in src.submodules {
-                        if !can_see_priv && src.private_submodules.contains(&k) {
+                    for (k, &v) in &src.submodules {
+                        if !can_see_priv && src.private_submodules.contains(k) {
                             continue;
                         }
-                        dst.submodules.entry(k).or_insert(v);
+                        if !dst.submodules.contains_key(k) {
+                            dst.submodules.insert(k.clone(), v);
+                            *changed = true;
+                        }
                     }
-                    for (k, v) in src.traits {
-                        dst.traits.entry(k).or_insert(v);
+                    for (k, &v) in &src.traits {
+                        if !dst.traits.contains_key(k) {
+                            dst.traits.insert(k.clone(), v);
+                            *changed = true;
+                        }
                     }
                 }
             }
             UseTree::Name { name, alias } => {
+                let pushed = name != "self";
+                if pushed {
+                    prefix.push(name.clone());
+                }
                 let bind_name = match alias {
-                    Some(a) => a.clone(),
+                    Some(a) => a.as_str(),
                     None if name == "self" => {
-                        prefix.last().cloned().unwrap_or_else(|| name.clone())
+                        prefix.last().map(String::as_str).unwrap_or(name.as_str())
                     }
-                    None => name.clone(),
+                    None => name.as_str(),
                 };
                 if bind_name == "_" {
+                    if pushed {
+                        prefix.pop();
+                    }
                     return;
                 }
-                let mut full = prefix.to_vec();
-                if name != "self" {
-                    full.push(name.clone());
+                let full_len = prefix.len();
+                let last_is_special = full_len >= 2
+                    && ((full_len == 2 && prefix[0].is_empty())
+                        || prefix[full_len - 1] == "self"
+                        || prefix[full_len - 1] == "super");
+                if full_len >= 2 && !last_is_special {
+                    let parent_segs = &prefix[..full_len - 1];
+                    let last = &prefix[full_len - 1];
+                    if let Some(tm) = self.resolve_module_path(parent_segs, mod_id) {
+                        let ty = self.modules[tm].types.get(last).copied();
+                        let gid = self.modules[tm].generic_types.get(last).copied();
+                        let tid = self.modules[tm].traits.get(last).copied();
+                        let fid = self.modules[tm].fns.get(last).copied();
+                        let gfid = self.modules[tm].generic_fns.get(last).copied();
+                        let eid = self.modules[tm].extern_fns.get(last).copied();
+                        let cv = self.modules[tm].consts.get(last).cloned();
+                        let st = self.modules[tm]
+                            .statics
+                            .get(last)
+                            .map(|&(sgid, _)| (sgid, self.globals[sgid.0 as usize].ty));
+                        let ev = self.modules[tm].enum_variants.get(last).copied();
+                        let gev = self.modules[tm].generic_enum_variants.get(last).copied();
+                        let sub_m = self.modules[tm].submodules.get(last).copied();
+                        let dst = &mut self.modules[mod_id];
+                        if let Some(v) = ty
+                            && dst.types.get(bind_name) != Some(&v)
+                        {
+                            dst.types.insert(String::from(bind_name), v);
+                            *changed = true;
+                        }
+                        if let Some(v) = gid
+                            && dst.generic_types.get(bind_name) != Some(&v)
+                        {
+                            dst.generic_types.insert(String::from(bind_name), v);
+                            *changed = true;
+                        }
+                        if let Some(v) = tid
+                            && dst.traits.get(bind_name) != Some(&v)
+                        {
+                            dst.traits.insert(String::from(bind_name), v);
+                            *changed = true;
+                        }
+                        if let Some(v) = fid
+                            && dst.fns.get(bind_name) != Some(&v)
+                        {
+                            dst.fns.insert(String::from(bind_name), v);
+                            *changed = true;
+                        }
+                        if let Some(v) = gfid
+                            && dst.generic_fns.get(bind_name) != Some(&v)
+                        {
+                            dst.generic_fns.insert(String::from(bind_name), v);
+                            *changed = true;
+                        }
+                        if let Some(v) = eid
+                            && dst.extern_fns.get(bind_name) != Some(&v)
+                        {
+                            dst.extern_fns.insert(String::from(bind_name), v);
+                            *changed = true;
+                        }
+                        if let Some(v) = cv
+                            && !dst.consts.contains_key(bind_name)
+                        {
+                            dst.consts.insert(String::from(bind_name), v);
+                            *changed = true;
+                        }
+                        if let Some(v) = st
+                            && dst.statics.get(bind_name) != Some(&v)
+                        {
+                            dst.statics.insert(String::from(bind_name), v);
+                            *changed = true;
+                        }
+                        if let Some(v) = ev
+                            && dst.enum_variants.get(bind_name) != Some(&v)
+                        {
+                            dst.enum_variants.insert(String::from(bind_name), v);
+                            *changed = true;
+                        }
+                        if let Some(v) = gev
+                            && dst.generic_enum_variants.get(bind_name) != Some(&v)
+                        {
+                            dst.generic_enum_variants.insert(String::from(bind_name), v);
+                            *changed = true;
+                        }
+                        if let Some(v) = sub_m
+                            && dst.submodules.get(bind_name) != Some(&v)
+                        {
+                            dst.submodules.insert(String::from(bind_name), v);
+                            *changed = true;
+                        }
+                    } else {
+                        // Parent path is not a module; check enum/generic-enum variants,
+                        // inherent consts/methods, and `char::*` items.
+                        if let Some(ty) = self.resolve_type_path(parent_segs, mod_id, None) {
+                            if let TypeKind::Enum(e) = self.types.get(ty)
+                                && let Some(idx) = e.variants.iter().position(|v| v.name == *last)
+                                && self.modules[mod_id].enum_variants.get(bind_name)
+                                    != Some(&(ty, idx))
+                            {
+                                self.modules[mod_id]
+                                    .enum_variants
+                                    .insert(String::from(bind_name), (ty, idx));
+                                *changed = true;
+                            }
+                            if let Some(&fid) = self.inherent_methods.get(&(ty, last.clone()))
+                                && self.modules[mod_id].fns.get(bind_name) != Some(&fid)
+                            {
+                                self.modules[mod_id]
+                                    .fns
+                                    .insert(String::from(bind_name), fid);
+                                *changed = true;
+                            }
+                            let cv = self
+                                .inherent_consts
+                                .get(&(ty, last.clone()))
+                                .cloned()
+                                .or_else(|| {
+                                    super::resolve::builtin_type_const(&self.types, ty, last)
+                                });
+                            if let Some(cv) = cv
+                                && !self.modules[mod_id].consts.contains_key(bind_name)
+                            {
+                                self.modules[mod_id]
+                                    .consts
+                                    .insert(String::from(bind_name), cv);
+                                *changed = true;
+                            }
+                        }
+                        if let Some(gid) = self.resolve_generic_type_path(parent_segs, mod_id)
+                            && let GenericTypeKind::Enum(ed) =
+                                &self.generic_types[gid.0 as usize].kind
+                            && let Some(idx) = ed.variants.iter().position(|v| v.name == *last)
+                            && self.modules[mod_id].generic_enum_variants.get(bind_name)
+                                != Some(&(gid, idx))
+                        {
+                            self.modules[mod_id]
+                                .generic_enum_variants
+                                .insert(String::from(bind_name), (gid, idx));
+                            *changed = true;
+                        }
+                        if full_len == 2
+                            && prefix[0] == "char"
+                            && let Some(cm) = self.core_mod_id
+                            && let Some(&cmod) = self.modules[cm].submodules.get("char")
+                        {
+                            if let Some(&fid) = self.modules[cmod].fns.get(last)
+                                && self.modules[mod_id].fns.get(bind_name) != Some(&fid)
+                            {
+                                self.modules[mod_id]
+                                    .fns
+                                    .insert(String::from(bind_name), fid);
+                                *changed = true;
+                            }
+                            if let Some(cv) = self.modules[cmod].consts.get(last).cloned()
+                                && !self.modules[mod_id].consts.contains_key(bind_name)
+                            {
+                                self.modules[mod_id]
+                                    .consts
+                                    .insert(String::from(bind_name), cv);
+                                *changed = true;
+                            }
+                        }
+                    }
+                } else {
+                    if let Some(ty) = self.resolve_type_path(prefix, mod_id, None)
+                        && self.modules[mod_id].types.get(bind_name) != Some(&ty)
+                    {
+                        self.modules[mod_id]
+                            .types
+                            .insert(String::from(bind_name), ty);
+                        *changed = true;
+                    }
+                    if let Some(gid) = self.resolve_generic_type_path(prefix, mod_id)
+                        && self.modules[mod_id].generic_types.get(bind_name) != Some(&gid)
+                    {
+                        self.modules[mod_id]
+                            .generic_types
+                            .insert(String::from(bind_name), gid);
+                        *changed = true;
+                    }
+                    if let Some(tid) = self.resolve_trait_path(prefix, mod_id)
+                        && self.modules[mod_id].traits.get(bind_name) != Some(&tid)
+                    {
+                        self.modules[mod_id]
+                            .traits
+                            .insert(String::from(bind_name), tid);
+                        *changed = true;
+                    }
+                    if let Some(fid) = self.resolve_fn_path(prefix, mod_id, None)
+                        && self.modules[mod_id].fns.get(bind_name) != Some(&fid)
+                    {
+                        self.modules[mod_id]
+                            .fns
+                            .insert(String::from(bind_name), fid);
+                        *changed = true;
+                    }
+                    if let Some(gfid) = self.resolve_generic_fn_path(prefix, mod_id)
+                        && self.modules[mod_id].generic_fns.get(bind_name) != Some(&gfid)
+                    {
+                        self.modules[mod_id]
+                            .generic_fns
+                            .insert(String::from(bind_name), gfid);
+                        *changed = true;
+                    }
+                    if let Some(eid) = self.resolve_extern_fn_path(prefix, mod_id)
+                        && self.modules[mod_id].extern_fns.get(bind_name) != Some(&eid)
+                    {
+                        self.modules[mod_id]
+                            .extern_fns
+                            .insert(String::from(bind_name), eid);
+                        *changed = true;
+                    }
+                    if let Some(cv) = self.resolve_const_path(prefix, mod_id, None)
+                        && !self.modules[mod_id].consts.contains_key(bind_name)
+                    {
+                        self.modules[mod_id]
+                            .consts
+                            .insert(String::from(bind_name), cv);
+                        *changed = true;
+                    }
+                    if let Some(st) = self.resolve_static_path(prefix, mod_id)
+                        && self.modules[mod_id].statics.get(bind_name) != Some(&st)
+                    {
+                        self.modules[mod_id]
+                            .statics
+                            .insert(String::from(bind_name), st);
+                        *changed = true;
+                    }
+                    if let Some(ev) = self.resolve_enum_variant_path(prefix, mod_id, None)
+                        && self.modules[mod_id].enum_variants.get(bind_name) != Some(&ev)
+                    {
+                        self.modules[mod_id]
+                            .enum_variants
+                            .insert(String::from(bind_name), ev);
+                        *changed = true;
+                    }
+                    if let Some(gev) = self.resolve_generic_enum_variant_path(prefix, mod_id)
+                        && self.modules[mod_id].generic_enum_variants.get(bind_name) != Some(&gev)
+                    {
+                        self.modules[mod_id]
+                            .generic_enum_variants
+                            .insert(String::from(bind_name), gev);
+                        *changed = true;
+                    }
+                    if let Some(sub_m) = self.resolve_module_path(prefix, mod_id)
+                        && self.modules[mod_id].submodules.get(bind_name) != Some(&sub_m)
+                    {
+                        self.modules[mod_id]
+                            .submodules
+                            .insert(String::from(bind_name), sub_m);
+                        *changed = true;
+                    }
                 }
-                if let Some(ty) = self.resolve_type_path(&full, mod_id, None) {
-                    self.modules[mod_id].types.insert(bind_name.clone(), ty);
-                }
-                if let Some(gid) = self.resolve_generic_type_path(&full, mod_id) {
-                    self.modules[mod_id]
-                        .generic_types
-                        .insert(bind_name.clone(), gid);
-                }
-                if let Some(tid) = self.resolve_trait_path(&full, mod_id) {
-                    self.modules[mod_id].traits.insert(bind_name.clone(), tid);
-                }
-                if let Some(fid) = self.resolve_fn_path(&full, mod_id, None) {
-                    self.modules[mod_id].fns.insert(bind_name.clone(), fid);
-                }
-                if let Some(gfid) = self.resolve_generic_fn_path(&full, mod_id) {
-                    self.modules[mod_id]
-                        .generic_fns
-                        .insert(bind_name.clone(), gfid);
-                }
-                if let Some(eid) = self.resolve_extern_fn_path(&full, mod_id) {
-                    self.modules[mod_id]
-                        .extern_fns
-                        .insert(bind_name.clone(), eid);
-                }
-                if let Some(cv) = self.resolve_const_path(&full, mod_id, None) {
-                    self.modules[mod_id].consts.insert(bind_name.clone(), cv);
-                }
-                if let Some(st) = self.resolve_static_path(&full, mod_id) {
-                    self.modules[mod_id].statics.insert(bind_name.clone(), st);
-                }
-                if let Some(ev) = self.resolve_enum_variant_path(&full, mod_id, None) {
-                    self.modules[mod_id]
-                        .enum_variants
-                        .insert(bind_name.clone(), ev);
-                }
-                if let Some(gev) = self.resolve_generic_enum_variant_path(&full, mod_id) {
-                    self.modules[mod_id]
-                        .generic_enum_variants
-                        .insert(bind_name.clone(), gev);
-                }
-                if let Some(sub_m) = self.resolve_module_path(&full, mod_id) {
-                    self.modules[mod_id].submodules.insert(bind_name, sub_m);
+                if pushed {
+                    prefix.pop();
                 }
             }
         }
     }
 
-    pub(super) fn resolve_type_aliases(&mut self) {
+    pub(super) fn resolve_type_aliases_prelim(&mut self) -> bool {
         let mut remaining = core::mem::take(&mut self.pending_aliases);
+        let mut any_progress = false;
+        let mut tried_consts = false;
         for _ in 0..16 {
             if remaining.is_empty() {
                 break;
@@ -891,6 +1171,7 @@ impl Sema {
                     Ok(tid) => {
                         self.modules[pa.mod_id].types.insert(pa.name, tid);
                         progress = true;
+                        any_progress = true;
                     }
                     Err(_) => next.push(pa),
                 }
@@ -898,11 +1179,30 @@ impl Sema {
             remaining = next;
             if progress {
                 self.resolve_uses();
-            } else {
+            }
+            if !remaining.is_empty() && (!tried_consts || progress) {
+                tried_consts = true;
+                let prev_consts = self.pending_consts.len();
+                let prev_inh = self.inherent_consts.len();
+                self.resolve_impl_consts_prelim();
+                self.resolve_consts_prelim();
+                if self.pending_consts.len() < prev_consts || self.inherent_consts.len() > prev_inh
+                {
+                    progress = true;
+                    any_progress = true;
+                    self.resolve_uses();
+                }
+            }
+            if !progress {
                 break;
             }
         }
-        self.resolve_uses();
+        self.pending_aliases = remaining;
+        any_progress
+    }
+
+    pub(super) fn resolve_type_aliases_finalize(&mut self) {
+        let remaining = core::mem::take(&mut self.pending_aliases);
         for pa in remaining {
             if let Err(e) = self.resolve_type(&pa.ty, pa.mod_id, None) {
                 self.errors.push(e);
@@ -913,16 +1213,206 @@ impl Sema {
     }
 
     pub(super) fn resolve_type_layouts(&mut self) {
-        // Compute struct/union/enum fields and layouts. Run multiple passes so
-        // nested by-value aggregates settle even when declared out of order.
-        let structs = core::mem::take(&mut self.pending_structs);
-        let unions = core::mem::take(&mut self.pending_unions);
-        let enums = core::mem::take(&mut self.pending_enums);
+        self.sync_generic_impl_index();
+        // Compute struct/union/enum fields and layouts iteratively so structs/enums
+        // referencing `size_of::<EarlierType>()` in array lengths or discriminants
+        // resolve after earlier types have been laid out.
+        let mut rem_structs = core::mem::take(&mut self.pending_structs);
+        let mut rem_unions = core::mem::take(&mut self.pending_unions);
+        let mut rem_enums = core::mem::take(&mut self.pending_enums);
 
-        // First populate field types (so pointers and references resolve immediately),
-        // then recompute offsets/sizes until fixed point.
         let mut struct_field_lists: Vec<(TypeId, Repr, FieldList)> = Vec::new();
-        for ps in &structs {
+        let mut union_field_lists: Vec<(TypeId, Repr, FieldList)> = Vec::new();
+        let mut enum_variant_lists: Vec<(TypeId, Repr, Vec<VariantSpec>)> = Vec::new();
+
+        for _round in 0..8 {
+            let mut progress = false;
+            let mut next_structs = Vec::new();
+            for ps in rem_structs {
+                let mut flist = Vec::new();
+                let mut ok = true;
+                match &ps.decl.kind {
+                    StructKind::Unit => {}
+                    StructKind::Tuple(tfs) => {
+                        for (i, tf) in tfs.iter().enumerate() {
+                            if let Ok(ft) = self.resolve_type(&tf.ty, ps.mod_id, Some(ps.ty_id)) {
+                                flist.push((format!("{i}"), ft));
+                            } else {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    StructKind::Named(nfs) => {
+                        for nf in nfs {
+                            if let Ok(ft) = self.resolve_type(&nf.ty, ps.mod_id, Some(ps.ty_id)) {
+                                flist.push((nf.name.clone(), ft));
+                            } else {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if ok {
+                    let (fields, size, align) = self.types.layout_fields(&flist, ps.repr);
+                    if let TypeKind::Struct(st) = self.types.get_mut(ps.ty_id) {
+                        st.fields = fields;
+                        st.size = size;
+                        st.align = align;
+                    }
+                    self.resolved_layouts.insert(ps.ty_id);
+                    struct_field_lists.push((ps.ty_id, ps.repr, flist));
+                    progress = true;
+                } else {
+                    next_structs.push(ps);
+                }
+            }
+            rem_structs = next_structs;
+
+            let mut next_unions = Vec::new();
+            for pu in rem_unions {
+                let mut flist = Vec::new();
+                let mut ok = true;
+                for nf in &pu.decl.fields {
+                    if let Ok(ft) = self.resolve_type(&nf.ty, pu.mod_id, Some(pu.ty_id)) {
+                        flist.push((nf.name.clone(), ft));
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok {
+                    let (fields, size, align) = self.types.layout_union(&flist, pu.repr);
+                    if let TypeKind::Union(ut) = self.types.get_mut(pu.ty_id) {
+                        ut.fields = fields;
+                        ut.size = size;
+                        ut.align = align;
+                    }
+                    self.resolved_layouts.insert(pu.ty_id);
+                    union_field_lists.push((pu.ty_id, pu.repr, flist));
+                    progress = true;
+                } else {
+                    next_unions.push(pu);
+                }
+            }
+            rem_unions = next_unions;
+
+            let mut next_enums = Vec::new();
+            for pe in rem_enums {
+                let mut vlist = Vec::new();
+                let mut next_disc: i128 = 0;
+                let disc_ty = pe
+                    .repr
+                    .int_tag
+                    .map(|k| self.types.int_type(k))
+                    .unwrap_or(TY_ISIZE);
+                let mut ok = true;
+                for v in &pe.decl.variants {
+                    let disc = if let Some(dexpr) = &v.discriminant {
+                        if let Ok((cv, _)) =
+                            self.eval_const_expr(dexpr, Some(disc_ty), pe.mod_id, Some(pe.ty_id))
+                        {
+                            cv.as_i128().unwrap_or(next_disc)
+                        } else {
+                            ok = false;
+                            break;
+                        }
+                    } else {
+                        next_disc
+                    };
+                    next_disc = disc.wrapping_add(1);
+                    let mut vfields = Vec::new();
+                    let is_tuple = matches!(v.kind, StructKind::Tuple(_));
+                    match &v.kind {
+                        StructKind::Unit => {}
+                        StructKind::Tuple(tfs) => {
+                            for (i, tf) in tfs.iter().enumerate() {
+                                if let Ok(ft) = self.resolve_type(&tf.ty, pe.mod_id, Some(pe.ty_id))
+                                {
+                                    vfields.push((format!("{i}"), ft));
+                                } else {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                        StructKind::Named(nfs) => {
+                            for nf in nfs {
+                                if let Ok(ft) = self.resolve_type(&nf.ty, pe.mod_id, Some(pe.ty_id))
+                                {
+                                    vfields.push((nf.name.clone(), ft));
+                                } else {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if !ok {
+                        break;
+                    }
+                    vlist.push((v.name.clone(), disc, is_tuple, vfields));
+                }
+                if ok {
+                    let lay = self.layout_enum(pe.repr, &vlist);
+                    if let TypeKind::Enum(et) = self.types.get_mut(pe.ty_id) {
+                        et.tag_ty = lay.tag_ty;
+                        et.has_payload = lay.has_payload;
+                        et.payload_offset = lay.payload_offset;
+                        et.variants = lay.variants;
+                        et.size = lay.size;
+                        et.align = lay.align;
+                        et.null_ptr_niche = lay.null_ptr_niche;
+                    }
+                    self.resolved_layouts.insert(pe.ty_id);
+                    enum_variant_lists.push((pe.ty_id, pe.repr, vlist));
+                    progress = true;
+                } else {
+                    next_enums.push(pe);
+                }
+            }
+            rem_enums = next_enums;
+            if progress {
+                self.assoc_type_cache.1.retain(|_, v| v.is_some());
+            }
+
+            // Refresh newly resolved layouts to a fixed point so nested struct sizes
+            // are consistent before `size_of::<T>()` or struct-typed consts evaluate.
+            while self.types.recompute_all_aggregate_layouts() {}
+            let has_pending_types = !rem_structs.is_empty()
+                || !rem_unions.is_empty()
+                || !rem_enums.is_empty()
+                || !self.pending_aliases.is_empty();
+            if has_pending_types
+                && (!self.pending_aliases.is_empty() || !self.pending_consts.is_empty())
+            {
+                let prev_consts = self.pending_consts.len();
+                let prev_inh = self.inherent_consts.len();
+                self.resolve_impl_consts_prelim();
+                self.resolve_consts_prelim();
+                let alias_prog = self.resolve_type_aliases_prelim();
+                if alias_prog
+                    || self.pending_consts.len() < prev_consts
+                    || self.inherent_consts.len() > prev_inh
+                {
+                    progress = true;
+                }
+            }
+
+            if (rem_structs.is_empty()
+                && rem_unions.is_empty()
+                && rem_enums.is_empty()
+                && self.pending_aliases.is_empty())
+                || !progress
+            {
+                break;
+            }
+        }
+        self.resolve_type_aliases_finalize();
+
+        // Emit diagnostics for any structs/unions/enums that still failed to resolve.
+        for ps in &rem_structs {
             let mut flist = Vec::new();
             match &ps.decl.kind {
                 StructKind::Unit => {}
@@ -946,8 +1436,7 @@ impl Sema {
             struct_field_lists.push((ps.ty_id, ps.repr, flist));
         }
 
-        let mut union_field_lists: Vec<(TypeId, Repr, FieldList)> = Vec::new();
-        for pu in &unions {
+        for pu in &rem_unions {
             let mut flist = Vec::new();
             for nf in &pu.decl.fields {
                 match self.resolve_type(&nf.ty, pu.mod_id, Some(pu.ty_id)) {
@@ -958,8 +1447,7 @@ impl Sema {
             union_field_lists.push((pu.ty_id, pu.repr, flist));
         }
 
-        let mut enum_variant_lists: Vec<(TypeId, Repr, Vec<VariantSpec>)> = Vec::new();
-        for pe in &enums {
+        for pe in &rem_enums {
             let mut vlist = Vec::new();
             let mut next_disc: i128 = 0;
             let disc_ty = pe
@@ -1003,8 +1491,6 @@ impl Sema {
                 }
                 vlist.push((v.name.clone(), disc, is_tuple, vfields));
             }
-            // Populate preliminary variant discriminants immediately so subsequent enums
-            // can reference earlier enum variants (e.g. `enum Y { A = X::A as isize }`).
             if let TypeKind::Enum(et) = self.types.get_mut(pe.ty_id) {
                 et.variants = vlist
                     .iter()
@@ -1088,6 +1574,15 @@ impl Sema {
                     resolved_target: None,
                     block: alloc::rc::Rc::new(imp.block),
                 });
+            } else if !imp.block.generics.is_empty() {
+                // Register generic inherent impls early so associated constants on
+                // monomorphized generic type aliases (e.g. `ri8<-25, 25>::MAX`)
+                // are available during Pass 2 (`resolve_type_aliases`).
+                self.generic_impls.push(GenericImplTemplate {
+                    mod_id: imp.mod_id,
+                    file: imp.file,
+                    block: alloc::rc::Rc::new(imp.block),
+                });
             } else {
                 remaining.push(imp);
             }
@@ -1133,8 +1628,7 @@ impl Sema {
                     ItemKind::Fn(f) => {
                         let fid =
                             self.reserve_fn(imp.mod_id, imp.file, Some(target_ty), f, &item.attrs);
-                        self.inherent_methods
-                            .insert((target_ty, f.name.clone()), fid);
+                        self.insert_inherent_method(target_ty, f.name.clone(), fid);
                     }
                     ItemKind::Const(c) => {
                         self.pending_consts.push(PendingConst {
@@ -1153,6 +1647,7 @@ impl Sema {
                     file: imp.file,
                     block: alloc::rc::Rc::new(ImplBlock {
                         generics: Vec::new(),
+                        where_trait_bounds: Vec::new(),
                         trait_path: None,
                         target: imp.block.target,
                         items: generic_items,
@@ -1338,6 +1833,7 @@ impl Sema {
     }
 
     pub(super) fn resolve_consts_prelim(&mut self) {
+        self.sync_generic_impl_index();
         let mut remaining = core::mem::take(&mut self.pending_consts);
         for _ in 0..4 {
             if remaining.is_empty() {

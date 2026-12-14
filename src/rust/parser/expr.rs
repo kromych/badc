@@ -154,10 +154,8 @@ impl<'a> Parser<'a> {
                         && segs.last().map(String::as_str) == Some("cfg_select")
                     {
                         self.bump(); // `!`
-                        if let Ok((delim, arg_toks, grp_span)) = self.parse_delim_group() {
-                            if delim != Delim::Brace {
-                                let _ = self.eat(&TokenKind::Semi);
-                            }
+                        if let Ok((_delim, arg_toks, grp_span)) = self.parse_delim_group() {
+                            let has_semi = self.eat(&TokenKind::Semi);
                             let full_span = mspan.merge(grp_span);
                             self.skip_macros = prev_skip;
                             let selected = self.eval_cfg_select_tokens(arg_toks, full_span)?;
@@ -166,6 +164,15 @@ impl<'a> Parser<'a> {
                                 let (sub_stmts, sub_tail) = sub.parse_block_stmts_until(false)?;
                                 stmts.extend(sub_stmts);
                                 if let Some(t) = sub_tail {
+                                    let at_end = if stop_at_rbrace {
+                                        self.at(&TokenKind::RBrace)
+                                    } else {
+                                        self.at_eof()
+                                    };
+                                    if !has_semi && at_end {
+                                        tail = Some(t);
+                                        break;
+                                    }
                                     let sp = t.span;
                                     stmts.push(Stmt {
                                         kind: StmtKind::Expr {
@@ -178,8 +185,9 @@ impl<'a> Parser<'a> {
                             }
                             continue;
                         }
-                    } else if Self::is_builtin_macro_path(&segs)
-                        && segs.last().map(String::as_str) == Some("thread_local")
+                    } else if segs.last().map(String::as_str) == Some("thread_local")
+                        && (Self::is_builtin_macro_path(&segs)
+                            || self.lookup_macro_path(&segs).is_none())
                     {
                         self.bump(); // `!`
                         if let Ok((delim, arg_toks, grp_span)) = self.parse_delim_group() {
@@ -247,6 +255,62 @@ impl<'a> Parser<'a> {
                                     }
                                 }
                                 continue;
+                            }
+                        }
+                    } else if self.proc_macro_expander.is_some()
+                        && !Self::is_builtin_macro_path(&segs)
+                    {
+                        self.bump(); // `!`
+                        if let Ok((delim, arg_toks, grp_span)) = self.parse_delim_group() {
+                            let continues_expr = if delim == Delim::Brace {
+                                self.is_block_stmt_continuation()
+                            } else {
+                                self.is_expr_continuation()
+                            };
+                            if !continues_expr {
+                                let has_semi = self.eat(&TokenKind::Semi);
+                                let full_span = mspan.merge(grp_span);
+                                if let Some(expanded) =
+                                    self.try_expand_func_proc_macro(&segs, &arg_toks, full_span)?
+                                {
+                                    self.skip_macros = prev_skip;
+                                    if expanded.is_empty() {
+                                        continue;
+                                    }
+                                    let mut sub = self.sub_parser(expanded, self.macro_depth + 1);
+                                    let (sub_stmts, sub_tail) =
+                                        sub.parse_block_stmts_until(false)?;
+                                    if let Some(sub_scope) = sub.macros.last() {
+                                        for v in sub_scope.values() {
+                                            self.define_macro(v.clone());
+                                        }
+                                    }
+                                    for (k, v) in sub.exported_macros {
+                                        self.exported_macros.insert(k, v);
+                                    }
+                                    stmts.extend(sub_stmts);
+                                    if let Some(te) = sub_tail {
+                                        let at_end = if stop_at_rbrace {
+                                            self.at(&TokenKind::RBrace)
+                                        } else {
+                                            self.at_eof()
+                                        };
+                                        if !has_semi && at_end {
+                                            tail = Some(te);
+                                            break;
+                                        } else {
+                                            let sp = te.span;
+                                            stmts.push(Stmt {
+                                                kind: StmtKind::Expr {
+                                                    expr: *te,
+                                                    has_semi,
+                                                },
+                                                span: sp,
+                                            });
+                                        }
+                                    }
+                                    continue;
+                                }
                             }
                         }
                     }
@@ -392,10 +456,22 @@ impl<'a> Parser<'a> {
         }
         if self.peek(idx).kind == TokenKind::Kw(Kw::Unsafe) {
             idx += 1;
+            if matches!(&self.peek(idx).kind, TokenKind::Ident(s) if s == "async")
+                && self.peek(idx + 1).kind == TokenKind::Kw(Kw::Fn)
+            {
+                return true;
+            }
             return matches!(
                 self.peek(idx).kind,
                 TokenKind::Kw(Kw::Fn | Kw::Extern | Kw::Impl | Kw::Trait)
             );
+        }
+        if matches!(&self.peek(idx).kind, TokenKind::Ident(s) if s == "async")
+            && (self.peek(idx + 1).kind == TokenKind::Kw(Kw::Fn)
+                || (self.peek(idx + 1).kind == TokenKind::Kw(Kw::Unsafe)
+                    && self.peek(idx + 2).kind == TokenKind::Kw(Kw::Fn)))
+        {
+            return true;
         }
         if matches!(&self.peek(idx).kind, TokenKind::Ident(s) if s == "union")
             && matches!(self.peek(idx + 1).kind, TokenKind::Ident(_))
@@ -779,16 +855,16 @@ impl<'a> Parser<'a> {
                 let op = if self.eat_kw(Kw::Mut) {
                     UnaryOp::AddrOfMut
                 } else {
-                    // Also accept `&raw const` / `&raw mut` as plain address-of.
+                    // `&raw const expr` / `&raw mut expr` produce `*const T` / `*mut T`.
                     if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "raw")
                         && matches!(self.peek(1).kind, TokenKind::Kw(Kw::Const | Kw::Mut))
                     {
                         self.bump();
                         if self.eat_kw(Kw::Mut) {
-                            UnaryOp::AddrOfMut
+                            UnaryOp::RawAddrOfMut
                         } else {
                             let _ = self.eat_kw(Kw::Const);
-                            UnaryOp::AddrOf
+                            UnaryOp::RawAddrOfConst
                         }
                     } else {
                         UnaryOp::AddrOf
@@ -990,15 +1066,25 @@ impl<'a> Parser<'a> {
                     self.cur().kind,
                     TokenKind::Comma | TokenKind::RBracket | TokenKind::RParen | TokenKind::Eof
                 )
-                && let Some(def) = self.lookup_macro_path(&segs)
             {
                 let full_span = pspan.merge(grp_span);
-                let expanded = self.expand_user_macro(&def, &arg_toks, full_span)?;
-                if expanded.is_empty() {
-                    return Ok(None);
+                if let Some(def) = self.lookup_macro_path(&segs) {
+                    let expanded = self.expand_user_macro(&def, &arg_toks, full_span)?;
+                    if expanded.is_empty() {
+                        return Ok(None);
+                    }
+                    let mut sub = self.sub_parser_for_macro(expanded, &def);
+                    return sub.parse_cfg_elem_expr();
                 }
-                let mut sub = self.sub_parser_for_macro(expanded, &def);
-                return sub.parse_cfg_elem_expr();
+                if let Some(expanded) =
+                    self.try_expand_func_proc_macro(&segs, &arg_toks, full_span)?
+                {
+                    if expanded.is_empty() {
+                        return Ok(None);
+                    }
+                    let mut sub = self.sub_parser(expanded, self.macro_depth + 1);
+                    return sub.parse_cfg_elem_expr();
+                }
             }
             self.pos = save;
         }
@@ -1031,6 +1117,11 @@ impl<'a> Parser<'a> {
             let mut trait_args = Vec::new();
             let trait_path = if self.eat_kw(Kw::As) {
                 let (segs, _) = self.parse_simple_path()?;
+                if self.at(&TokenKind::ColonColon)
+                    && matches!(self.peek(1).kind, TokenKind::Lt | TokenKind::Shl)
+                {
+                    self.bump();
+                }
                 if self.at_opening_angle() {
                     trait_args = self.parse_type_generic_args()?;
                 }
@@ -1105,7 +1196,8 @@ impl<'a> Parser<'a> {
             return Ok(expr);
         }
 
-        // Contextual `async { ... }` / `async move { ... }` block expression.
+        // Contextual `async { ... }` / `async move { ... }` block expression, and
+        // Edition 2024 `async [move] |...| ...` async closure expression.
         if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "async")
             && (self.peek(1).kind == TokenKind::LBrace
                 || (self.peek(1).kind == TokenKind::Kw(Kw::Move)
@@ -1115,42 +1207,60 @@ impl<'a> Parser<'a> {
             let is_move = self.eat_kw(Kw::Move);
             let blk = self.parse_block()?;
             let sp = start.merge(blk.span);
-            let inner_expr = Expr {
-                kind: ExprKind::Block {
-                    label: None,
-                    block: blk,
-                    is_unsafe: false,
-                },
-                span: sp,
-            };
-            let clos = Expr {
-                kind: ExprKind::Closure {
-                    is_move,
-                    params: Vec::new(),
-                    ret: None,
-                    body: Box::new(inner_expr),
-                },
-                span: sp,
-            };
             return Ok(Expr {
-                kind: ExprKind::Call {
-                    callee: Box::new(Expr {
-                        kind: ExprKind::Path {
-                            segs: alloc::vec![
-                                String::new(),
-                                String::from("core"),
-                                String::from("future"),
-                                String::from("__lazy"),
-                            ],
-                            parent_ty_args: Vec::new(),
-                            ty_args: Vec::new(),
-                        },
-                        span: sp,
-                    }),
-                    args: alloc::vec![clos],
+                kind: ExprKind::Async {
+                    is_move,
+                    ret: None,
+                    body: blk,
+                    capture_all_locals: false,
                 },
                 span: sp,
             });
+        }
+        if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "async")
+            && (matches!(self.peek(1).kind, TokenKind::Or | TokenKind::OrOr)
+                || (self.peek(1).kind == TokenKind::Kw(Kw::Move)
+                    && matches!(self.peek(2).kind, TokenKind::Or | TokenKind::OrOr)))
+        {
+            self.bump();
+            let is_move = self.eat_kw(Kw::Move);
+            let mut cl = self.parse_closure_expr(is_move, allow_struct)?;
+            if let ExprKind::Closure {
+                is_move: cl_move,
+                params,
+                ret,
+                body,
+            } = cl.kind
+            {
+                let bspan = body.span;
+                let async_body = match body.kind {
+                    ExprKind::Block { block, .. } => block,
+                    _ => Block {
+                        stmts: Vec::new(),
+                        tail: Some(body),
+                        span: bspan,
+                    },
+                };
+                let async_expr = Expr {
+                    kind: ExprKind::Async {
+                        is_move: cl_move,
+                        ret,
+                        body: async_body,
+                        capture_all_locals: false,
+                    },
+                    span: bspan,
+                };
+                cl = Expr {
+                    kind: ExprKind::Closure {
+                        is_move: cl_move,
+                        params,
+                        ret: None,
+                        body: Box::new(async_expr),
+                    },
+                    span: start.merge(bspan),
+                };
+            }
+            return Ok(cl);
         }
 
         // Labeled block / loop / while / for: `'label: loop { ... }`.
@@ -1750,7 +1860,7 @@ impl<'a> Parser<'a> {
         // Macro call `ident!(...)` or path-qualified `a::b::mac!(...)`.
         if self.at(&TokenKind::Bang) {
             self.bump();
-            let (_delim, arg_toks, grp_span) = self.parse_delim_group()?;
+            let (delim, arg_toks, grp_span) = self.parse_delim_group()?;
             let full_span = pspan.merge(grp_span);
             if self.skip_macros {
                 return Ok(Expr {
@@ -1770,8 +1880,27 @@ impl<'a> Parser<'a> {
                 return sub.parse_expr();
             }
             let mname = segs.last().map(String::as_str).unwrap_or("");
-            if let Some(builtin) = self.eval_builtin_macro_expr(mname, arg_toks, full_span)? {
+            if let Some(mut builtin) =
+                self.eval_builtin_macro_expr(mname, arg_toks.clone(), full_span)?
+            {
+                if let ExprKind::InlineAsm {
+                    ref mut brace_delim,
+                    ..
+                } = builtin.kind
+                {
+                    *brace_delim = delim == Delim::Brace;
+                }
                 return Ok(builtin);
+            }
+            if let Some(expanded) = self.try_expand_func_proc_macro(&segs, &arg_toks, full_span)? {
+                if expanded.is_empty() {
+                    return Ok(Expr {
+                        kind: ExprKind::Tuple(Vec::new()),
+                        span: full_span,
+                    });
+                }
+                let mut sub = self.sub_parser(expanded, self.macro_depth + 1);
+                return sub.parse_expr();
             }
             return Err(RustError::new(
                 Phase::Macro,
@@ -1830,7 +1959,17 @@ impl<'a> Parser<'a> {
                     let _ = self.eat(&TokenKind::Comma);
                     break;
                 }
-                let (fname, fspan) = self.expect_ident()?;
+                let (fname, fspan) = if let TokenKind::IntLit {
+                    value,
+                    suffix: None,
+                } = &self.cur().kind
+                {
+                    let v = *value;
+                    let sp = self.bump().span;
+                    (format!("{v}"), sp)
+                } else {
+                    self.expect_ident()?
+                };
                 let val = if self.eat(&TokenKind::Colon) {
                     self.parse_expr()?
                 } else {
@@ -1901,6 +2040,7 @@ impl<'a> Parser<'a> {
                 self.peek(idx + 1).kind,
                 TokenKind::Colon | TokenKind::Comma | TokenKind::RBrace
             ),
+            TokenKind::IntLit { suffix: None, .. } => self.peek(idx + 1).kind == TokenKind::Colon,
             _ => false,
         }
     }
@@ -1970,5 +2110,9 @@ fn is_block_like_expr(e: &Expr) -> bool {
             | ExprKind::While { .. }
             | ExprKind::WhileLet { .. }
             | ExprKind::For { .. }
+            | ExprKind::InlineAsm {
+                brace_delim: true,
+                ..
+            }
     )
 }

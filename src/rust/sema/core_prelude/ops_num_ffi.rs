@@ -78,6 +78,88 @@ pub mod ops {
         fn shr_assign(&mut self, rhs: Rhs);
     }
 
+    macro_rules! impl_prim_assign_ops {
+        ($($t:ty),*) => {
+            $(
+                impl AddAssign<$t> for $t { #[inline] fn add_assign(&mut self, rhs: $t) { *self += rhs; } }
+                impl AddAssign<&$t> for $t { #[inline] fn add_assign(&mut self, rhs: &$t) { *self += *rhs; } }
+                impl SubAssign<$t> for $t { #[inline] fn sub_assign(&mut self, rhs: $t) { *self -= rhs; } }
+                impl SubAssign<&$t> for $t { #[inline] fn sub_assign(&mut self, rhs: &$t) { *self -= *rhs; } }
+                impl MulAssign<$t> for $t { #[inline] fn mul_assign(&mut self, rhs: $t) { *self *= rhs; } }
+                impl MulAssign<&$t> for $t { #[inline] fn mul_assign(&mut self, rhs: &$t) { *self *= *rhs; } }
+                impl DivAssign<$t> for $t { #[inline] fn div_assign(&mut self, rhs: $t) { *self /= rhs; } }
+                impl DivAssign<&$t> for $t { #[inline] fn div_assign(&mut self, rhs: &$t) { *self /= *rhs; } }
+                impl RemAssign<$t> for $t { #[inline] fn rem_assign(&mut self, rhs: $t) { *self %= rhs; } }
+                impl RemAssign<&$t> for $t { #[inline] fn rem_assign(&mut self, rhs: &$t) { *self %= *rhs; } }
+                impl BitAndAssign<$t> for $t { #[inline] fn bitand_assign(&mut self, rhs: $t) { *self &= rhs; } }
+                impl BitAndAssign<&$t> for $t { #[inline] fn bitand_assign(&mut self, rhs: &$t) { *self &= *rhs; } }
+                impl BitOrAssign<$t> for $t { #[inline] fn bitor_assign(&mut self, rhs: $t) { *self |= rhs; } }
+                impl BitOrAssign<&$t> for $t { #[inline] fn bitor_assign(&mut self, rhs: &$t) { *self |= *rhs; } }
+                impl BitXorAssign<$t> for $t { #[inline] fn bitxor_assign(&mut self, rhs: $t) { *self ^= rhs; } }
+                impl BitXorAssign<&$t> for $t { #[inline] fn bitxor_assign(&mut self, rhs: &$t) { *self ^= *rhs; } }
+                impl ShlAssign<u32> for $t { #[inline] fn shl_assign(&mut self, rhs: u32) { *self <<= rhs; } }
+                impl ShlAssign<usize> for $t { #[inline] fn shl_assign(&mut self, rhs: usize) { *self <<= rhs; } }
+                impl ShrAssign<u32> for $t { #[inline] fn shr_assign(&mut self, rhs: u32) { *self >>= rhs; } }
+                impl ShrAssign<usize> for $t { #[inline] fn shr_assign(&mut self, rhs: usize) { *self >>= rhs; } }
+            )*
+        };
+    }
+    impl_prim_assign_ops!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize);
+    impl BitAndAssign<bool> for bool { #[inline] fn bitand_assign(&mut self, rhs: bool) { *self &= rhs; } }
+    impl BitOrAssign<bool> for bool { #[inline] fn bitor_assign(&mut self, rhs: bool) { *self |= rhs; } }
+    impl BitXorAssign<bool> for bool { #[inline] fn bitxor_assign(&mut self, rhs: bool) { *self ^= rhs; } }
+
+    macro_rules! impl_prim_bin_ops {
+        ($($t:ty),*) => {
+            $(
+                impl Add<$t> for $t { type Output = $t; #[inline] fn add(self, rhs: $t) -> $t { self + rhs } }
+                impl Add<&$t> for $t { type Output = $t; #[inline] fn add(self, rhs: &$t) -> $t { self + *rhs } }
+                impl Add<$t> for &$t { type Output = $t; #[inline] fn add(self, rhs: $t) -> $t { *self + rhs } }
+                impl Sub<$t> for $t { type Output = $t; #[inline] fn sub(self, rhs: $t) -> $t { self - rhs } }
+                impl Sub<&$t> for $t { type Output = $t; #[inline] fn sub(self, rhs: &$t) -> $t { self - *rhs } }
+                impl Sub<$t> for &$t { type Output = $t; #[inline] fn sub(self, rhs: $t) -> $t { *self - rhs } }
+                impl Mul<$t> for $t { type Output = $t; #[inline] fn mul(self, rhs: $t) -> $t { self * rhs } }
+                impl Mul<&$t> for $t { type Output = $t; #[inline] fn mul(self, rhs: &$t) -> $t { self * *rhs } }
+                impl Mul<$t> for &$t { type Output = $t; #[inline] fn mul(self, rhs: $t) -> $t { *self * rhs } }
+                impl Div<$t> for $t { type Output = $t; #[inline] fn div(self, rhs: $t) -> $t { self / rhs } }
+                impl Div<&$t> for $t { type Output = $t; #[inline] fn div(self, rhs: &$t) -> $t { self / *rhs } }
+                impl Div<$t> for &$t { type Output = $t; #[inline] fn div(self, rhs: $t) -> $t { *self / rhs } }
+                impl Rem<$t> for $t { type Output = $t; #[inline] fn rem(self, rhs: $t) -> $t { self % rhs } }
+                impl Rem<&$t> for $t { type Output = $t; #[inline] fn rem(self, rhs: &$t) -> $t { self % *rhs } }
+                impl Rem<$t> for &$t { type Output = $t; #[inline] fn rem(self, rhs: $t) -> $t { *self % rhs } }
+                impl BitAnd<$t> for $t { type Output = $t; #[inline] fn bitand(self, rhs: $t) -> $t { self & rhs } }
+                impl BitAnd<&$t> for $t { type Output = $t; #[inline] fn bitand(self, rhs: &$t) -> $t { self & *rhs } }
+                impl BitAnd<$t> for &$t { type Output = $t; #[inline] fn bitand(self, rhs: $t) -> $t { *self & rhs } }
+                impl BitOr<$t> for $t { type Output = $t; #[inline] fn bitor(self, rhs: $t) -> $t { self | rhs } }
+                impl BitOr<&$t> for $t { type Output = $t; #[inline] fn bitor(self, rhs: &$t) -> $t { self | *rhs } }
+                impl BitOr<$t> for &$t { type Output = $t; #[inline] fn bitor(self, rhs: $t) -> $t { *self | rhs } }
+                impl BitXor<$t> for $t { type Output = $t; #[inline] fn bitxor(self, rhs: $t) -> $t { self ^ rhs } }
+                impl BitXor<&$t> for $t { type Output = $t; #[inline] fn bitxor(self, rhs: &$t) -> $t { self ^ *rhs } }
+                impl BitXor<$t> for &$t { type Output = $t; #[inline] fn bitxor(self, rhs: $t) -> $t { *self ^ rhs } }
+                impl Shl<u32> for $t { type Output = $t; #[inline] fn shl(self, rhs: u32) -> $t { self << rhs } }
+                impl Shl<usize> for $t { type Output = $t; #[inline] fn shl(self, rhs: usize) -> $t { self << rhs } }
+                impl Shr<u32> for $t { type Output = $t; #[inline] fn shr(self, rhs: u32) -> $t { self >> rhs } }
+                impl Shr<usize> for $t { type Output = $t; #[inline] fn shr(self, rhs: usize) -> $t { self >> rhs } }
+                impl Not for $t { type Output = $t; #[inline] fn not(self) -> $t { !self } }
+                impl Not for &$t { type Output = $t; #[inline] fn not(self) -> $t { !*self } }
+            )*
+        };
+    }
+    impl_prim_bin_ops!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize);
+    macro_rules! impl_prim_neg {
+        ($($t:ty),*) => {
+            $(
+                impl Neg for $t { type Output = $t; #[inline] fn neg(self) -> $t { -self } }
+                impl Neg for &$t { type Output = $t; #[inline] fn neg(self) -> $t { -*self } }
+            )*
+        };
+    }
+    impl_prim_neg!(i8, i16, i32, i64, i128, isize, f32, f64);
+    impl Not for bool { type Output = bool; #[inline] fn not(self) -> bool { !self } }
+    impl BitAnd<bool> for bool { type Output = bool; #[inline] fn bitand(self, rhs: bool) -> bool { self & rhs } }
+    impl BitOr<bool> for bool { type Output = bool; #[inline] fn bitor(self, rhs: bool) -> bool { self | rhs } }
+    impl BitXor<bool> for bool { type Output = bool; #[inline] fn bitxor(self, rhs: bool) -> bool { self ^ rhs } }
+
     pub trait Drop {
         fn drop(&mut self);
     }
@@ -338,6 +420,25 @@ pub mod ops {
 
     impl_range_iter!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize);
 
+    macro_rules! impl_range_inclusive_exact_size {
+        ($($t:ty),*) => {
+            $(
+                impl crate::iter::ExactSizeIterator for RangeInclusive<$t> {
+                    #[inline]
+                    fn len(&self) -> usize {
+                        if self.exhausted || self.start > self.end {
+                            0
+                        } else {
+                            ((self.end as i128) - (self.start as i128) + 1) as usize
+                        }
+                    }
+                }
+            )*
+        };
+    }
+
+    impl_range_inclusive_exact_size!(i8, i16, i32, u8, u16, u32);
+
     impl<T> Deref for &T {
         type Target = T;
         #[inline]
@@ -464,6 +565,75 @@ pub mod ops {
     }
 }
 
+pub mod __fmath {
+    extern "C" {
+        #[link_name = "round"] fn c_round(x: f64) -> f64;
+        #[link_name = "roundf"] fn c_roundf(x: f32) -> f32;
+        #[link_name = "pow"] fn c_pow(x: f64, y: f64) -> f64;
+        #[link_name = "powf"] fn c_powf(x: f32, y: f32) -> f32;
+        #[link_name = "exp"] fn c_exp(x: f64) -> f64;
+        #[link_name = "expf"] fn c_expf(x: f32) -> f32;
+        #[link_name = "log"] fn c_log(x: f64) -> f64;
+        #[link_name = "logf"] fn c_logf(x: f32) -> f32;
+        #[link_name = "log2"] fn c_log2(x: f64) -> f64;
+        #[link_name = "log2f"] fn c_log2f(x: f32) -> f32;
+        #[link_name = "log10"] fn c_log10(x: f64) -> f64;
+        #[link_name = "log10f"] fn c_log10f(x: f32) -> f32;
+        #[link_name = "sin"] fn c_sin(x: f64) -> f64;
+        #[link_name = "sinf"] fn c_sinf(x: f32) -> f32;
+        #[link_name = "cos"] fn c_cos(x: f64) -> f64;
+        #[link_name = "cosf"] fn c_cosf(x: f32) -> f32;
+        #[link_name = "tan"] fn c_tan(x: f64) -> f64;
+        #[link_name = "tanf"] fn c_tanf(x: f32) -> f32;
+    }
+    #[inline] pub fn round(x: f64) -> f64 { unsafe { c_round(x) } }
+    #[inline] pub fn roundf(x: f32) -> f32 { unsafe { c_roundf(x) } }
+    #[inline] pub fn pow(x: f64, y: f64) -> f64 { unsafe { c_pow(x, y) } }
+    #[inline] pub fn powf(x: f32, y: f32) -> f32 { unsafe { c_powf(x, y) } }
+    #[inline] pub fn exp(x: f64) -> f64 { unsafe { c_exp(x) } }
+    #[inline] pub fn expf(x: f32) -> f32 { unsafe { c_expf(x) } }
+    #[inline] pub fn log(x: f64) -> f64 { unsafe { c_log(x) } }
+    #[inline] pub fn logf(x: f32) -> f32 { unsafe { c_logf(x) } }
+    #[inline] pub fn log2(x: f64) -> f64 { unsafe { c_log2(x) } }
+    #[inline] pub fn log2f(x: f32) -> f32 { unsafe { c_log2f(x) } }
+    #[inline] pub fn log10(x: f64) -> f64 { unsafe { c_log10(x) } }
+    #[inline] pub fn log10f(x: f32) -> f32 { unsafe { c_log10f(x) } }
+    #[inline] pub fn sin(x: f64) -> f64 { unsafe { c_sin(x) } }
+    #[inline] pub fn sinf(x: f32) -> f32 { unsafe { c_sinf(x) } }
+    #[inline] pub fn cos(x: f64) -> f64 { unsafe { c_cos(x) } }
+    #[inline] pub fn cosf(x: f32) -> f32 { unsafe { c_cosf(x) } }
+    #[inline] pub fn tan(x: f64) -> f64 { unsafe { c_tan(x) } }
+    #[inline] pub fn tanf(x: f32) -> f32 { unsafe { c_tanf(x) } }
+    pub fn powi_f64(mut base: f64, exp: i32) -> f64 {
+        let mut n: i64 = exp as i64;
+        if n < 0 {
+            base = 1.0 / base;
+            n = -n;
+        }
+        let mut acc: f64 = 1.0;
+        while n > 0 {
+            if (n & 1) != 0 { acc = acc * base; }
+            base = base * base;
+            n >>= 1;
+        }
+        acc
+    }
+    pub fn powi_f32(mut base: f32, exp: i32) -> f32 {
+        let mut n: i64 = exp as i64;
+        if n < 0 {
+            base = 1.0 / base;
+            n = -n;
+        }
+        let mut acc: f32 = 1.0;
+        while n > 0 {
+            if (n & 1) != 0 { acc = acc * base; }
+            base = base * base;
+            n >>= 1;
+        }
+        acc
+    }
+}
+
 pub mod num {
     use crate::result::Result;
 
@@ -581,105 +751,273 @@ pub mod num {
                 type Output = Wrapping<$t>;
                 fn shr(self, rhs: usize) -> Wrapping<$t> { Wrapping(self.0.wrapping_shr(rhs as u32)) }
             }
+            impl crate::ops::AddAssign<Wrapping<$t>> for Wrapping<$t> {
+                fn add_assign(&mut self, rhs: Wrapping<$t>) { self.0 = self.0.wrapping_add(rhs.0); }
+            }
+            impl crate::ops::AddAssign<$t> for Wrapping<$t> {
+                fn add_assign(&mut self, rhs: $t) { self.0 = self.0.wrapping_add(rhs); }
+            }
+            impl crate::ops::SubAssign<Wrapping<$t>> for Wrapping<$t> {
+                fn sub_assign(&mut self, rhs: Wrapping<$t>) { self.0 = self.0.wrapping_sub(rhs.0); }
+            }
+            impl crate::ops::SubAssign<$t> for Wrapping<$t> {
+                fn sub_assign(&mut self, rhs: $t) { self.0 = self.0.wrapping_sub(rhs); }
+            }
+            impl crate::ops::MulAssign<Wrapping<$t>> for Wrapping<$t> {
+                fn mul_assign(&mut self, rhs: Wrapping<$t>) { self.0 = self.0.wrapping_mul(rhs.0); }
+            }
+            impl crate::ops::MulAssign<$t> for Wrapping<$t> {
+                fn mul_assign(&mut self, rhs: $t) { self.0 = self.0.wrapping_mul(rhs); }
+            }
+            impl crate::ops::DivAssign<Wrapping<$t>> for Wrapping<$t> {
+                fn div_assign(&mut self, rhs: Wrapping<$t>) { self.0 = self.0.wrapping_div(rhs.0); }
+            }
+            impl crate::ops::DivAssign<$t> for Wrapping<$t> {
+                fn div_assign(&mut self, rhs: $t) { self.0 = self.0.wrapping_div(rhs); }
+            }
+            impl crate::ops::RemAssign<Wrapping<$t>> for Wrapping<$t> {
+                fn rem_assign(&mut self, rhs: Wrapping<$t>) { self.0 = self.0.wrapping_rem(rhs.0); }
+            }
+            impl crate::ops::RemAssign<$t> for Wrapping<$t> {
+                fn rem_assign(&mut self, rhs: $t) { self.0 = self.0.wrapping_rem(rhs); }
+            }
+            impl crate::ops::BitAndAssign<Wrapping<$t>> for Wrapping<$t> {
+                fn bitand_assign(&mut self, rhs: Wrapping<$t>) { self.0 &= rhs.0; }
+            }
+            impl crate::ops::BitAndAssign<$t> for Wrapping<$t> {
+                fn bitand_assign(&mut self, rhs: $t) { self.0 &= rhs; }
+            }
+            impl crate::ops::BitOrAssign<Wrapping<$t>> for Wrapping<$t> {
+                fn bitor_assign(&mut self, rhs: Wrapping<$t>) { self.0 |= rhs.0; }
+            }
+            impl crate::ops::BitOrAssign<$t> for Wrapping<$t> {
+                fn bitor_assign(&mut self, rhs: $t) { self.0 |= rhs; }
+            }
+            impl crate::ops::BitXorAssign<Wrapping<$t>> for Wrapping<$t> {
+                fn bitxor_assign(&mut self, rhs: Wrapping<$t>) { self.0 ^= rhs.0; }
+            }
+            impl crate::ops::BitXorAssign<$t> for Wrapping<$t> {
+                fn bitxor_assign(&mut self, rhs: $t) { self.0 ^= rhs; }
+            }
+            impl crate::ops::ShlAssign<usize> for Wrapping<$t> {
+                fn shl_assign(&mut self, rhs: usize) { self.0 = self.0.wrapping_shl(rhs as u32); }
+            }
+            impl crate::ops::ShrAssign<usize> for Wrapping<$t> {
+                fn shr_assign(&mut self, rhs: usize) { self.0 = self.0.wrapping_shr(rhs as u32); }
+            }
+            impl crate::iter::Sum<Wrapping<$t>> for Wrapping<$t> {
+                fn sum<I: crate::iter::Iterator<Item = Wrapping<$t>>>(mut iter: I) -> Wrapping<$t> {
+                    let mut acc = Wrapping(0 as $t);
+                    while let crate::option::Option::Some(x) = iter.next() {
+                        acc = Wrapping(acc.0.wrapping_add(x.0));
+                    }
+                    acc
+                }
+            }
+            impl crate::iter::Sum<&Wrapping<$t>> for Wrapping<$t> {
+                fn sum<I: crate::iter::Iterator<Item = &Wrapping<$t>>>(mut iter: I) -> Wrapping<$t> {
+                    let mut acc = Wrapping(0 as $t);
+                    while let crate::option::Option::Some(x) = iter.next() {
+                        acc = Wrapping(acc.0.wrapping_add(x.0));
+                    }
+                    acc
+                }
+            }
+            impl crate::iter::Product<Wrapping<$t>> for Wrapping<$t> {
+                fn product<I: crate::iter::Iterator<Item = Wrapping<$t>>>(mut iter: I) -> Wrapping<$t> {
+                    let mut acc = Wrapping(1 as $t);
+                    while let crate::option::Option::Some(x) = iter.next() {
+                        acc = Wrapping(acc.0.wrapping_mul(x.0));
+                    }
+                    acc
+                }
+            }
+            impl crate::iter::Product<&Wrapping<$t>> for Wrapping<$t> {
+                fn product<I: crate::iter::Iterator<Item = &Wrapping<$t>>>(mut iter: I) -> Wrapping<$t> {
+                    let mut acc = Wrapping(1 as $t);
+                    while let crate::option::Option::Some(x) = iter.next() {
+                        acc = Wrapping(acc.0.wrapping_mul(x.0));
+                    }
+                    acc
+                }
+            }
         )*};
     }
     __impl_wrapping_int!(u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize);
+
+    impl<T: crate::fmt::Debug> crate::fmt::Debug for Wrapping<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Debug::fmt(&self.0, f)
+        }
+    }
+    impl<T: crate::fmt::Display> crate::fmt::Display for Wrapping<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Display::fmt(&self.0, f)
+        }
+    }
+    impl<T: crate::default::Default> crate::default::Default for Wrapping<T> {
+        fn default() -> Wrapping<T> {
+            Wrapping(T::default())
+        }
+    }
 
     #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
     #[repr(transparent)]
     pub struct Saturating<T>(pub T);
 
-    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
-    #[repr(transparent)]
-    pub struct NonZeroU8(u8);
-    impl NonZeroU8 {
-        pub const fn new(n: u8) -> crate::option::Option<NonZeroU8> {
-            if n == 0 { crate::option::Option::None } else { crate::option::Option::Some(NonZeroU8(n)) }
-        }
-        pub const unsafe fn new_unchecked(n: u8) -> NonZeroU8 { NonZeroU8(n) }
-        pub const fn get(self) -> u8 { self.0 }
-        pub const fn leading_zeros(self) -> u32 { self.0.leading_zeros() }
-        pub const fn trailing_zeros(self) -> u32 { self.0.trailing_zeros() }
-        pub const fn is_power_of_two(self) -> bool { self.0.is_power_of_two() }
+    macro_rules! __impl_nonzero_unsigned {
+        ($(($name:ident, $inner:ty)),* $(,)?) => {$(
+            #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+            #[repr(transparent)]
+            pub struct $name($inner);
+            impl $name {
+                pub const MIN: $name = $name(1);
+                pub const MAX: $name = $name(<$inner>::MAX);
+                pub const fn new(n: $inner) -> crate::option::Option<$name> {
+                    if n == 0 { crate::option::Option::None } else { crate::option::Option::Some($name(n)) }
+                }
+                pub const unsafe fn new_unchecked(n: $inner) -> $name { $name(n) }
+                pub const fn get(self) -> $inner { self.0 }
+                pub const fn leading_zeros(self) -> u32 { self.0.leading_zeros() }
+                pub const fn trailing_zeros(self) -> u32 { self.0.trailing_zeros() }
+                pub const fn is_power_of_two(self) -> bool { self.0.is_power_of_two() }
+            }
+            impl crate::fmt::Display for $name {
+                fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+                    crate::fmt::Display::fmt(&self.0, f)
+                }
+            }
+            impl crate::fmt::Debug for $name {
+                fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+                    crate::fmt::Debug::fmt(&self.0, f)
+                }
+            }
+            impl crate::convert::TryFrom<$inner> for $name {
+                type Error = TryFromIntError;
+                fn try_from(value: $inner) -> Result<$name, TryFromIntError> {
+                    match $name::new(value) {
+                        crate::option::Option::Some(nz) => Result::Ok(nz),
+                        crate::option::Option::None => Result::Err(TryFromIntError),
+                    }
+                }
+            }
+            impl crate::convert::From<$name> for $inner {
+                fn from(value: $name) -> $inner { value.0 }
+            }
+            impl crate::str::FromStr for $name {
+                type Err = ParseIntError;
+                fn from_str(s: &str) -> Result<$name, ParseIntError> {
+                    let v = <$inner as crate::str::FromStr>::from_str(s)?;
+                    match $name::new(v) {
+                        crate::option::Option::Some(nz) => Result::Ok(nz),
+                        crate::option::Option::None => Result::Err(ParseIntError),
+                    }
+                }
+            }
+        )*};
     }
-
-    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
-    #[repr(transparent)]
-    pub struct NonZeroU16(u16);
-    impl NonZeroU16 {
-        pub const fn new(n: u16) -> crate::option::Option<NonZeroU16> {
-            if n == 0 { crate::option::Option::None } else { crate::option::Option::Some(NonZeroU16(n)) }
-        }
-        pub const unsafe fn new_unchecked(n: u16) -> NonZeroU16 { NonZeroU16(n) }
-        pub const fn get(self) -> u16 { self.0 }
-        pub const fn leading_zeros(self) -> u32 { self.0.leading_zeros() }
-        pub const fn trailing_zeros(self) -> u32 { self.0.trailing_zeros() }
-        pub const fn is_power_of_two(self) -> bool { self.0.is_power_of_two() }
+    macro_rules! __impl_nonzero_signed {
+        ($(($name:ident, $inner:ty)),* $(,)?) => {$(
+            #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+            #[repr(transparent)]
+            pub struct $name($inner);
+            impl $name {
+                pub const MIN: $name = $name(<$inner>::MIN);
+                pub const MAX: $name = $name(<$inner>::MAX);
+                pub const fn new(n: $inner) -> crate::option::Option<$name> {
+                    if n == 0 { crate::option::Option::None } else { crate::option::Option::Some($name(n)) }
+                }
+                pub const unsafe fn new_unchecked(n: $inner) -> $name { $name(n) }
+                pub const fn get(self) -> $inner { self.0 }
+                pub const fn leading_zeros(self) -> u32 { self.0.leading_zeros() }
+                pub const fn trailing_zeros(self) -> u32 { self.0.trailing_zeros() }
+            }
+            impl crate::fmt::Display for $name {
+                fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+                    crate::fmt::Display::fmt(&self.0, f)
+                }
+            }
+            impl crate::fmt::Debug for $name {
+                fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+                    crate::fmt::Debug::fmt(&self.0, f)
+                }
+            }
+            impl crate::convert::TryFrom<$inner> for $name {
+                type Error = TryFromIntError;
+                fn try_from(value: $inner) -> Result<$name, TryFromIntError> {
+                    match $name::new(value) {
+                        crate::option::Option::Some(nz) => Result::Ok(nz),
+                        crate::option::Option::None => Result::Err(TryFromIntError),
+                    }
+                }
+            }
+            impl crate::convert::From<$name> for $inner {
+                fn from(value: $name) -> $inner { value.0 }
+            }
+            impl crate::str::FromStr for $name {
+                type Err = ParseIntError;
+                fn from_str(s: &str) -> Result<$name, ParseIntError> {
+                    let v = <$inner as crate::str::FromStr>::from_str(s)?;
+                    match $name::new(v) {
+                        crate::option::Option::Some(nz) => Result::Ok(nz),
+                        crate::option::Option::None => Result::Err(ParseIntError),
+                    }
+                }
+            }
+        )*};
     }
-
-    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
-    #[repr(transparent)]
-    pub struct NonZeroU32(u32);
-    impl NonZeroU32 {
-        pub const fn new(n: u32) -> crate::option::Option<NonZeroU32> {
-            if n == 0 { crate::option::Option::None } else { crate::option::Option::Some(NonZeroU32(n)) }
-        }
-        pub const unsafe fn new_unchecked(n: u32) -> NonZeroU32 { NonZeroU32(n) }
-        pub const fn get(self) -> u32 { self.0 }
-        pub const fn leading_zeros(self) -> u32 { self.0.leading_zeros() }
-        pub const fn trailing_zeros(self) -> u32 { self.0.trailing_zeros() }
-        pub const fn is_power_of_two(self) -> bool { self.0.is_power_of_two() }
+    __impl_nonzero_unsigned!(
+        (NonZeroU8, u8),
+        (NonZeroU16, u16),
+        (NonZeroU32, u32),
+        (NonZeroU64, u64),
+        (NonZeroU128, u128),
+        (NonZeroUsize, usize),
+    );
+    __impl_nonzero_signed!(
+        (NonZeroI8, i8),
+        (NonZeroI16, i16),
+        (NonZeroI32, i32),
+        (NonZeroI64, i64),
+        (NonZeroI128, i128),
+        (NonZeroIsize, isize),
+    );
+    macro_rules! __impl_nonzero_from {
+        ($(($src:ident, $dst:ident, $dty:ty)),* $(,)?) => {$(
+            impl crate::convert::From<$src> for $dst {
+                #[inline]
+                fn from(v: $src) -> $dst {
+                    unsafe { $dst::new_unchecked(v.get() as $dty) }
+                }
+            }
+        )*};
     }
-
-    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
-    #[repr(transparent)]
-    pub struct NonZeroU64(u64);
-    impl NonZeroU64 {
-        pub const fn new(n: u64) -> crate::option::Option<NonZeroU64> {
-            if n == 0 { crate::option::Option::None } else { crate::option::Option::Some(NonZeroU64(n)) }
-        }
-        pub const unsafe fn new_unchecked(n: u64) -> NonZeroU64 { NonZeroU64(n) }
-        pub const fn get(self) -> u64 { self.0 }
-        pub const fn leading_zeros(self) -> u32 { self.0.leading_zeros() }
-        pub const fn trailing_zeros(self) -> u32 { self.0.trailing_zeros() }
-        pub const fn is_power_of_two(self) -> bool { self.0.is_power_of_two() }
-    }
-
-    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
-    #[repr(transparent)]
-    pub struct NonZeroUsize(usize);
-    impl NonZeroUsize {
-        pub const fn new(n: usize) -> crate::option::Option<NonZeroUsize> {
-            if n == 0 { crate::option::Option::None } else { crate::option::Option::Some(NonZeroUsize(n)) }
-        }
-        pub const unsafe fn new_unchecked(n: usize) -> NonZeroUsize { NonZeroUsize(n) }
-        pub const fn get(self) -> usize { self.0 }
-        pub const fn leading_zeros(self) -> u32 { self.0.leading_zeros() }
-        pub const fn trailing_zeros(self) -> u32 { self.0.trailing_zeros() }
-        pub const fn is_power_of_two(self) -> bool { self.0.is_power_of_two() }
-    }
-
-    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
-    #[repr(transparent)]
-    pub struct NonZeroI32(i32);
-    impl NonZeroI32 {
-        pub const fn new(n: i32) -> crate::option::Option<NonZeroI32> {
-            if n == 0 { crate::option::Option::None } else { crate::option::Option::Some(NonZeroI32(n)) }
-        }
-        pub const unsafe fn new_unchecked(n: i32) -> NonZeroI32 { NonZeroI32(n) }
-        pub const fn get(self) -> i32 { self.0 }
-    }
-
-    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
-    #[repr(transparent)]
-    pub struct NonZeroIsize(isize);
-    impl NonZeroIsize {
-        pub const fn new(n: isize) -> crate::option::Option<NonZeroIsize> {
-            if n == 0 { crate::option::Option::None } else { crate::option::Option::Some(NonZeroIsize(n)) }
-        }
-        pub const unsafe fn new_unchecked(n: isize) -> NonZeroIsize { NonZeroIsize(n) }
-        pub const fn get(self) -> isize { self.0 }
-    }
+    __impl_nonzero_from!(
+        (NonZeroU8, NonZeroU16, u16),
+        (NonZeroU8, NonZeroU32, u32),
+        (NonZeroU8, NonZeroU64, u64),
+        (NonZeroU8, NonZeroU128, u128),
+        (NonZeroU8, NonZeroUsize, usize),
+        (NonZeroU16, NonZeroU32, u32),
+        (NonZeroU16, NonZeroU64, u64),
+        (NonZeroU16, NonZeroU128, u128),
+        (NonZeroU16, NonZeroUsize, usize),
+        (NonZeroU32, NonZeroU64, u64),
+        (NonZeroU32, NonZeroU128, u128),
+        (NonZeroU64, NonZeroU128, u128),
+        (NonZeroI8, NonZeroI16, i16),
+        (NonZeroI8, NonZeroI32, i32),
+        (NonZeroI8, NonZeroI64, i64),
+        (NonZeroI8, NonZeroI128, i128),
+        (NonZeroI8, NonZeroIsize, isize),
+        (NonZeroI16, NonZeroI32, i32),
+        (NonZeroI16, NonZeroI64, i64),
+        (NonZeroI16, NonZeroI128, i128),
+        (NonZeroI16, NonZeroIsize, isize),
+        (NonZeroI32, NonZeroI64, i64),
+        (NonZeroI32, NonZeroI128, i128),
+        (NonZeroI64, NonZeroI128, i128),
+    );
 
     pub fn __parse_u64_radix(src: &str, radix: u32, max_val: u64) -> Result<u64, ParseIntError> {
         let bytes = src.as_bytes();
@@ -813,6 +1151,8 @@ pub mod num {
 }
 
 impl u8 {
+    pub const fn min_value() -> u8 { u8::MIN }
+    pub const fn max_value() -> u8 { u8::MAX }
     pub fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<u8, crate::num::ParseIntError> {
         match crate::num::__parse_u64_radix(src, radix, 255) {
             crate::result::Result::Ok(v) => crate::result::Result::Ok(v as u8),
@@ -827,6 +1167,8 @@ impl u8 {
     }
 }
 impl u16 {
+    pub const fn min_value() -> u16 { u16::MIN }
+    pub const fn max_value() -> u16 { u16::MAX }
     pub fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<u16, crate::num::ParseIntError> {
         match crate::num::__parse_u64_radix(src, radix, 65535) {
             crate::result::Result::Ok(v) => crate::result::Result::Ok(v as u16),
@@ -841,6 +1183,8 @@ impl u16 {
     }
 }
 impl u32 {
+    pub const fn min_value() -> u32 { u32::MIN }
+    pub const fn max_value() -> u32 { u32::MAX }
     pub fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<u32, crate::num::ParseIntError> {
         match crate::num::__parse_u64_radix(src, radix, 4294967295) {
             crate::result::Result::Ok(v) => crate::result::Result::Ok(v as u32),
@@ -855,6 +1199,8 @@ impl u32 {
     }
 }
 impl u64 {
+    pub const fn min_value() -> u64 { u64::MIN }
+    pub const fn max_value() -> u64 { u64::MAX }
     pub fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<u64, crate::num::ParseIntError> {
         crate::num::__parse_u64_radix(src, radix, u64::MAX)
     }
@@ -866,6 +1212,8 @@ impl u64 {
     }
 }
 impl usize {
+    pub const fn min_value() -> usize { usize::MIN }
+    pub const fn max_value() -> usize { usize::MAX }
     pub fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<usize, crate::num::ParseIntError> {
         match crate::num::__parse_u64_radix(src, radix, u64::MAX) {
             crate::result::Result::Ok(v) => crate::result::Result::Ok(v as usize),
@@ -880,6 +1228,8 @@ impl usize {
     }
 }
 impl u128 {
+    pub const fn min_value() -> u128 { u128::MIN }
+    pub const fn max_value() -> u128 { u128::MAX }
     pub fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<u128, crate::num::ParseIntError> {
         crate::num::__parse_u128_radix(src, radix, !0u128)
     }
@@ -891,6 +1241,8 @@ impl u128 {
     }
 }
 impl i8 {
+    pub const fn min_value() -> i8 { i8::MIN }
+    pub const fn max_value() -> i8 { i8::MAX }
     pub fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<i8, crate::num::ParseIntError> {
         match crate::num::__parse_i64_radix(src, radix, -128, 127) {
             crate::result::Result::Ok(v) => crate::result::Result::Ok(v as i8),
@@ -905,6 +1257,8 @@ impl i8 {
     }
 }
 impl i16 {
+    pub const fn min_value() -> i16 { i16::MIN }
+    pub const fn max_value() -> i16 { i16::MAX }
     pub fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<i16, crate::num::ParseIntError> {
         match crate::num::__parse_i64_radix(src, radix, -32768, 32767) {
             crate::result::Result::Ok(v) => crate::result::Result::Ok(v as i16),
@@ -919,6 +1273,8 @@ impl i16 {
     }
 }
 impl i32 {
+    pub const fn min_value() -> i32 { i32::MIN }
+    pub const fn max_value() -> i32 { i32::MAX }
     pub fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<i32, crate::num::ParseIntError> {
         match crate::num::__parse_i64_radix(src, radix, -2147483648, 2147483647) {
             crate::result::Result::Ok(v) => crate::result::Result::Ok(v as i32),
@@ -933,6 +1289,8 @@ impl i32 {
     }
 }
 impl i64 {
+    pub const fn min_value() -> i64 { i64::MIN }
+    pub const fn max_value() -> i64 { i64::MAX }
     pub fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<i64, crate::num::ParseIntError> {
         crate::num::__parse_i64_radix(src, radix, i64::MIN, i64::MAX)
     }
@@ -944,6 +1302,8 @@ impl i64 {
     }
 }
 impl isize {
+    pub const fn min_value() -> isize { isize::MIN }
+    pub const fn max_value() -> isize { isize::MAX }
     pub fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<isize, crate::num::ParseIntError> {
         match crate::num::__parse_i64_radix(src, radix, i64::MIN, i64::MAX) {
             crate::result::Result::Ok(v) => crate::result::Result::Ok(v as isize),
@@ -958,6 +1318,8 @@ impl isize {
     }
 }
 impl i128 {
+    pub const fn min_value() -> i128 { i128::MIN }
+    pub const fn max_value() -> i128 { i128::MAX }
     pub fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<i128, crate::num::ParseIntError> {
         crate::num::__parse_i128_radix(src, radix)
     }
@@ -1064,8 +1426,8 @@ pub mod ffi {
     pub type c_ushort = u16;
     pub type c_int = i32;
     pub type c_uint = u32;
-    pub type c_long = isize;
-    pub type c_ulong = usize;
+    pub type c_long = i64;
+    pub type c_ulong = u64;
     pub type c_longlong = i64;
     pub type c_ulonglong = u64;
     pub type c_float = f32;
@@ -1073,6 +1435,21 @@ pub mod ffi {
 
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
     pub struct FromBytesWithNulError;
+    impl crate::fmt::Display for FromBytesWithNulError {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Write::write_str(f, "data provided does not contain a nul terminator")
+        }
+    }
+    impl crate::error::Error for FromBytesWithNulError {}
+
+    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    pub struct FromBytesUntilNulError;
+    impl crate::fmt::Display for FromBytesUntilNulError {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Write::write_str(f, "data provided does not contain a nul")
+        }
+    }
+    impl crate::error::Error for FromBytesUntilNulError {}
 
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
     pub struct NulError {
@@ -1086,6 +1463,7 @@ pub mod ffi {
             crate::fmt::Write::write_str(f, "nul byte found in provided data")
         }
     }
+    impl crate::error::Error for NulError {}
 
     #[repr(transparent)]
     pub struct CStr {
@@ -1108,6 +1486,16 @@ pub mod ffi {
                 i += 1;
             }
             crate::result::Result::Ok(unsafe { CStr::from_ptr(bytes.as_ptr() as *const c_char) })
+        }
+        pub fn from_bytes_until_nul(bytes: &[u8]) -> crate::result::Result<&CStr, FromBytesUntilNulError> {
+            let mut i: usize = 0;
+            while i < bytes.len() {
+                if bytes[i] == 0 {
+                    return crate::result::Result::Ok(unsafe { CStr::from_ptr(bytes.as_ptr() as *const c_char) });
+                }
+                i += 1;
+            }
+            crate::result::Result::Err(FromBytesUntilNulError)
         }
         pub unsafe fn from_bytes_with_nul_unchecked(bytes: &[u8]) -> &CStr {
             unsafe { CStr::from_ptr(bytes.as_ptr() as *const c_char) }
@@ -1162,6 +1550,19 @@ pub mod ffi {
             }
         }
     }
+    impl crate::borrow::ToOwned for CStr {
+        type Owned = CString;
+        fn to_owned(&self) -> CString {
+            let bs = self.to_bytes_with_nul();
+            let mut v: crate::vec::Vec<u8> = crate::vec::Vec::with_capacity(bs.len());
+            let mut i: usize = 0;
+            while i < bs.len() {
+                v.push(bs[i]);
+                i += 1;
+            }
+            CString { inner: v }
+        }
+    }
 
     #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub struct CString {
@@ -1175,19 +1576,34 @@ pub mod ffi {
         }
     }
     impl CString {
-        pub fn new<T: crate::convert::AsRef<[u8]>>(t: T) -> crate::result::Result<CString, NulError> {
-            let bs = <T as crate::convert::AsRef<[u8]>>::as_ref(&t);
-            let mut v = crate::vec::Vec::with_capacity(bs.len() + 1);
+        pub fn new<T: crate::convert::Into<crate::vec::Vec<u8>>>(t: T) -> crate::result::Result<CString, NulError> {
+            let mut v: crate::vec::Vec<u8> = crate::convert::Into::into(t);
             let mut i: usize = 0;
-            while i < bs.len() {
-                if bs[i] == 0 {
+            while i < v.len() {
+                if v[i] == 0 {
                     return crate::result::Result::Err(NulError { pos: i });
                 }
-                v.push(bs[i]);
                 i += 1;
             }
             v.push(0);
             crate::result::Result::Ok(CString { inner: v })
+        }
+        pub unsafe fn from_vec_unchecked(mut v: crate::vec::Vec<u8>) -> CString {
+            v.push(0);
+            CString { inner: v }
+        }
+        pub fn from_vec_with_nul(v: crate::vec::Vec<u8>) -> crate::result::Result<CString, NulError> {
+            let mut i: usize = 0;
+            while i + 1 < v.len() {
+                if v[i] == 0 {
+                    return crate::result::Result::Err(NulError { pos: i });
+                }
+                i += 1;
+            }
+            crate::result::Result::Ok(CString { inner: v })
+        }
+        pub unsafe fn from_vec_with_nul_unchecked(v: crate::vec::Vec<u8>) -> CString {
+            CString { inner: v }
         }
         pub fn as_ptr(&self) -> *const c_char {
             self.inner.as_ptr() as *const c_char
@@ -1368,13 +1784,13 @@ pub mod ffi {
         fn as_ref(&self) -> &OsStr { OsStr::from_str(**self) }
     }
     impl crate::convert::AsRef<OsStr> for crate::string::String {
-        fn as_ref(&self) -> &OsStr { OsStr::from_str(self.as_str()) }
+        fn as_ref(&self) -> &OsStr { OsStr::from_str(crate::string::String::as_str(self)) }
     }
     impl crate::convert::AsRef<OsStr> for &crate::string::String {
-        fn as_ref(&self) -> &OsStr { OsStr::from_str(self.as_str()) }
+        fn as_ref(&self) -> &OsStr { OsStr::from_str(crate::string::String::as_str(*self)) }
     }
     impl crate::convert::AsRef<OsStr> for &&crate::string::String {
-        fn as_ref(&self) -> &OsStr { OsStr::from_str(self.as_str()) }
+        fn as_ref(&self) -> &OsStr { OsStr::from_str(crate::string::String::as_str(**self)) }
     }
 
     #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -1384,6 +1800,9 @@ pub mod ffi {
 
     impl OsString {
         pub fn new() -> OsString { OsString { inner: crate::string::String::new() } }
+        pub fn with_capacity(capacity: usize) -> OsString {
+            OsString { inner: crate::string::String::with_capacity(capacity) }
+        }
         pub fn as_os_str(&self) -> &OsStr { OsStr::from_str(self.inner.as_str()) }
         pub fn to_str(&self) -> crate::option::Option<&str> { crate::option::Option::Some(self.inner.as_str()) }
         pub fn to_string_lossy(&self) -> crate::borrow::Cow<str> {
@@ -1391,6 +1810,9 @@ pub mod ffi {
         }
         pub fn into_string(self) -> crate::result::Result<crate::string::String, OsString> {
             crate::result::Result::Ok(self.inner)
+        }
+        pub fn into_boxed_os_str(self) -> crate::boxed::Box<OsStr> {
+            <crate::boxed::Box<OsStr> as crate::convert::From<OsString>>::from(self)
         }
         pub fn push<P: crate::convert::AsRef<OsStr>>(&mut self, s: P) {
             if let crate::option::Option::Some(st) = <P as crate::convert::AsRef<OsStr>>::as_ref(&s).to_str() {
@@ -1749,13 +2171,12 @@ pub mod os {
         }
         impl crate::convert::From<OwnedFd> for crate::fs::File {
             fn from(fd: OwnedFd) -> crate::fs::File {
-                let _ = fd.into_raw_fd();
-                crate::fs::File::from_raw_fd_stub()
+                unsafe { <crate::fs::File as FromRawFd>::from_raw_fd(fd.into_raw_fd()) }
             }
         }
         impl crate::convert::From<crate::fs::File> for OwnedFd {
-            fn from(_f: crate::fs::File) -> OwnedFd {
-                OwnedFd { fd: -1 }
+            fn from(f: crate::fs::File) -> OwnedFd {
+                unsafe { OwnedFd::from_raw_fd(<crate::fs::File as IntoRawFd>::into_raw_fd(f)) }
             }
         }
     }
@@ -1766,13 +2187,161 @@ pub mod os {
         }
 
         pub mod fs {
+            extern "C" {
+                #[link_name = "symlink"]
+                fn c_symlink(target: *const i8, linkpath: *const i8) -> i32;
+                #[link_name = "chown"]
+                fn c_chown(path: *const i8, owner: u32, group: u32) -> i32;
+                #[link_name = "lchown"]
+                fn c_lchown(path: *const i8, owner: u32, group: u32) -> i32;
+                #[link_name = "chroot"]
+                fn c_chroot(path: *const i8) -> i32;
+            }
+
+            pub fn symlink<P: crate::convert::AsRef<crate::path::Path>, Q: crate::convert::AsRef<crate::path::Path>>(
+                original: P,
+                link: Q,
+            ) -> crate::io::Result<()> {
+                let Ok(c_orig) = crate::ffi::CString::new(<P as crate::convert::AsRef<crate::path::Path>>::as_ref(&original).as_str().as_bytes()) else {
+                    return crate::result::Result::Err(crate::io::Error::from(crate::io::ErrorKind::InvalidInput));
+                };
+                let Ok(c_link) = crate::ffi::CString::new(<Q as crate::convert::AsRef<crate::path::Path>>::as_ref(&link).as_str().as_bytes()) else {
+                    return crate::result::Result::Err(crate::io::Error::from(crate::io::ErrorKind::InvalidInput));
+                };
+                if unsafe { c_symlink(c_orig.as_ptr(), c_link.as_ptr()) } == 0 {
+                    crate::result::Result::Ok(())
+                } else {
+                    crate::result::Result::Err(crate::io::Error::last_os_error())
+                }
+            }
+
+            pub fn chown<P: crate::convert::AsRef<crate::path::Path>>(
+                path: P,
+                uid: crate::option::Option<u32>,
+                gid: crate::option::Option<u32>,
+            ) -> crate::io::Result<()> {
+                let Ok(c_path) = crate::ffi::CString::new(<P as crate::convert::AsRef<crate::path::Path>>::as_ref(&path).as_str().as_bytes()) else {
+                    return crate::result::Result::Err(crate::io::Error::from(crate::io::ErrorKind::InvalidInput));
+                };
+                let u = uid.unwrap_or(u32::MAX);
+                let g = gid.unwrap_or(u32::MAX);
+                if unsafe { c_chown(c_path.as_ptr(), u, g) } == 0 {
+                    crate::result::Result::Ok(())
+                } else {
+                    crate::result::Result::Err(crate::io::Error::last_os_error())
+                }
+            }
+
+            pub fn lchown<P: crate::convert::AsRef<crate::path::Path>>(
+                path: P,
+                uid: crate::option::Option<u32>,
+                gid: crate::option::Option<u32>,
+            ) -> crate::io::Result<()> {
+                let Ok(c_path) = crate::ffi::CString::new(<P as crate::convert::AsRef<crate::path::Path>>::as_ref(&path).as_str().as_bytes()) else {
+                    return crate::result::Result::Err(crate::io::Error::from(crate::io::ErrorKind::InvalidInput));
+                };
+                let u = uid.unwrap_or(u32::MAX);
+                let g = gid.unwrap_or(u32::MAX);
+                if unsafe { c_lchown(c_path.as_ptr(), u, g) } == 0 {
+                    crate::result::Result::Ok(())
+                } else {
+                    crate::result::Result::Err(crate::io::Error::last_os_error())
+                }
+            }
+
+            pub fn chroot<P: crate::convert::AsRef<crate::path::Path>>(path: P) -> crate::io::Result<()> {
+                let Ok(c_path) = crate::ffi::CString::new(<P as crate::convert::AsRef<crate::path::Path>>::as_ref(&path).as_str().as_bytes()) else {
+                    return crate::result::Result::Err(crate::io::Error::from(crate::io::ErrorKind::InvalidInput));
+                };
+                if unsafe { c_chroot(c_path.as_ptr()) } == 0 {
+                    crate::result::Result::Ok(())
+                } else {
+                    crate::result::Result::Err(crate::io::Error::last_os_error())
+                }
+            }
+
+            pub trait FileTypeExt {
+                fn is_block_device(&self) -> bool;
+                fn is_char_device(&self) -> bool;
+                fn is_fifo(&self) -> bool;
+                fn is_socket(&self) -> bool;
+            }
+            impl FileTypeExt for crate::fs::FileType {
+                fn is_block_device(&self) -> bool { self.is_block_device() }
+                fn is_char_device(&self) -> bool { self.is_char_device() }
+                fn is_fifo(&self) -> bool { self.is_fifo() }
+                fn is_socket(&self) -> bool { self.is_socket() }
+            }
             pub trait OpenOptionsExt {
                 fn mode(&mut self, mode: u32) -> &mut Self;
+                fn custom_flags(&mut self, flags: i32) -> &mut Self;
             }
             impl OpenOptionsExt for crate::fs::OpenOptions {
                 fn mode(&mut self, mode: u32) -> &mut crate::fs::OpenOptions {
                     self.__set_mode(mode);
                     self
+                }
+                fn custom_flags(&mut self, flags: i32) -> &mut crate::fs::OpenOptions {
+                    self.__set_custom_flags(flags);
+                    self
+                }
+            }
+            pub trait DirBuilderExt {
+                fn mode(&mut self, mode: u32) -> &mut Self;
+            }
+            impl DirBuilderExt for crate::fs::DirBuilder {
+                fn mode(&mut self, mode: u32) -> &mut crate::fs::DirBuilder {
+                    self.__set_mode(mode);
+                    self
+                }
+            }
+            pub trait DirEntryExt {
+                fn ino(&self) -> u64;
+            }
+            impl DirEntryExt for crate::fs::DirEntry {
+                fn ino(&self) -> u64 { self.__ino() }
+            }
+            pub trait FileExt {
+                fn read_at(&self, buf: &mut [u8], offset: u64) -> crate::io::Result<usize>;
+                fn read_exact_at(&self, mut buf: &mut [u8], mut offset: u64) -> crate::io::Result<()> {
+                    while !buf.is_empty() {
+                        match self.read_at(buf, offset) {
+                            crate::result::Result::Ok(0) => {
+                                return crate::result::Result::Err(crate::io::Error::from(crate::io::ErrorKind::UnexpectedEof));
+                            }
+                            crate::result::Result::Ok(n) => {
+                                let tmp = buf;
+                                buf = &mut tmp[n..];
+                                offset += n as u64;
+                            }
+                            crate::result::Result::Err(e) => return crate::result::Result::Err(e),
+                        }
+                    }
+                    crate::result::Result::Ok(())
+                }
+                fn write_at(&self, buf: &[u8], offset: u64) -> crate::io::Result<usize>;
+                fn write_all_at(&self, mut buf: &[u8], mut offset: u64) -> crate::io::Result<()> {
+                    while !buf.is_empty() {
+                        match self.write_at(buf, offset) {
+                            crate::result::Result::Ok(0) => {
+                                return crate::result::Result::Err(crate::io::Error::from(crate::io::ErrorKind::WriteZero));
+                            }
+                            crate::result::Result::Ok(n) => {
+                                buf = &buf[n..];
+                                offset += n as u64;
+                            }
+                            crate::result::Result::Err(e) => return crate::result::Result::Err(e),
+                        }
+                    }
+                    crate::result::Result::Ok(())
+                }
+            }
+            impl FileExt for crate::fs::File {
+                fn read_at(&self, buf: &mut [u8], offset: u64) -> crate::io::Result<usize> {
+                    self.__read_at(buf, offset)
+                }
+                fn write_at(&self, buf: &[u8], offset: u64) -> crate::io::Result<usize> {
+                    self.__write_at(buf, offset)
                 }
             }
             pub trait PermissionsExt {
@@ -1803,6 +2372,7 @@ pub mod os {
 
         pub mod process {
             pub trait ExitStatusExt {
+                fn from_raw(raw: i32) -> Self;
                 fn signal(&self) -> crate::option::Option<i32>;
                 fn core_dumped(&self) -> bool;
                 fn stopped_signal(&self) -> crate::option::Option<i32>;
@@ -1810,6 +2380,9 @@ pub mod os {
                 fn into_raw(self) -> i32;
             }
             impl ExitStatusExt for crate::process::ExitStatus {
+                fn from_raw(raw: i32) -> crate::process::ExitStatus {
+                    crate::process::ExitStatus::__from_raw(raw)
+                }
                 fn signal(&self) -> crate::option::Option<i32> {
                     let s = self.__raw() & 0x7f;
                     if s != 0 && s != 0x7f {
@@ -1866,6 +2439,68 @@ pub mod os {
         }
 
         pub mod net {
+            extern "C" {
+                fn socket(domain: i32, ty: i32, protocol: i32) -> i32;
+                fn socketpair(domain: i32, ty: i32, protocol: i32, sv: *mut i32) -> i32;
+                fn bind(fd: i32, addr: *const u8, addrlen: u32) -> i32;
+                fn listen(fd: i32, backlog: i32) -> i32;
+                fn accept(fd: i32, addr: *mut u8, addrlen: *mut u32) -> i32;
+                fn connect(fd: i32, addr: *const u8, addrlen: u32) -> i32;
+                fn read(fd: i32, buf: *mut u8, count: usize) -> isize;
+                fn write(fd: i32, buf: *const u8, count: usize) -> isize;
+                fn recv(fd: i32, buf: *mut u8, len: usize, flags: i32) -> isize;
+                fn send(fd: i32, buf: *const u8, len: usize, flags: i32) -> isize;
+                fn recvfrom(fd: i32, buf: *mut u8, len: usize, flags: i32, addr: *mut u8, addrlen: *mut u32) -> isize;
+                fn sendto(fd: i32, buf: *const u8, len: usize, flags: i32, addr: *const u8, addrlen: u32) -> isize;
+                fn shutdown(fd: i32, how: i32) -> i32;
+                fn close(fd: i32) -> i32;
+                fn dup(fd: i32) -> i32;
+                fn fcntl(fd: i32, cmd: i32, arg: i32) -> i32;
+            }
+
+            #[cfg(target_os = "macos")]
+            const O_NONBLOCK_FLAG: i32 = 0x0004;
+            #[cfg(not(target_os = "macos"))]
+            const O_NONBLOCK_FLAG: i32 = 0x0800;
+
+            fn set_fd_nonblocking(fd: i32, nonblocking: bool) -> crate::io::Result<()> {
+                let flags = unsafe { fcntl(fd, 3, 0) };
+                if flags < 0 {
+                    return crate::result::Result::Err(crate::io::Error::last_os_error());
+                }
+                let next = if nonblocking { flags | O_NONBLOCK_FLAG } else { flags & !O_NONBLOCK_FLAG };
+                if unsafe { fcntl(fd, 4, next) } < 0 {
+                    crate::result::Result::Err(crate::io::Error::last_os_error())
+                } else {
+                    crate::result::Result::Ok(())
+                }
+            }
+
+            fn build_sockaddr_un(path: &crate::path::Path) -> crate::io::Result<([u8; 106], u32)> {
+                let bs = path.as_str().as_bytes();
+                if bs.len() >= 104 {
+                    return crate::result::Result::Err(crate::io::Error::from(crate::io::ErrorKind::InvalidInput));
+                }
+                let mut buf = [0u8; 106];
+                #[cfg(target_os = "macos")]
+                {
+                    let total = (2 + bs.len() + 1) as u8;
+                    buf[0] = total;
+                    buf[1] = 1; // AF_UNIX
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    buf[0] = 1; // AF_UNIX (little-endian u16)
+                    buf[1] = 0;
+                }
+                let mut i: usize = 0;
+                while i < bs.len() {
+                    buf[2 + i] = bs[i];
+                    i += 1;
+                }
+                crate::result::Result::Ok((buf, (2 + bs.len() + 1) as u32))
+            }
+
             #[derive(Clone, Debug)]
             pub struct SocketAddr {
                 path: crate::option::Option<crate::path::PathBuf>,
@@ -1892,6 +2527,420 @@ pub mod os {
                     }
                 }
             }
+
+            #[derive(Debug)]
+            pub struct UnixStream {
+                fd: i32,
+            }
+            impl UnixStream {
+                pub fn connect<P: crate::convert::AsRef<crate::path::Path>>(path: P) -> crate::io::Result<UnixStream> {
+                    let (addr, len) = build_sockaddr_un(<P as crate::convert::AsRef<crate::path::Path>>::as_ref(&path))?;
+                    let fd = unsafe { socket(1, 1, 0) };
+                    if fd < 0 {
+                        return crate::result::Result::Err(crate::io::Error::last_os_error());
+                    }
+                    if unsafe { connect(fd, addr.as_ptr(), len) } < 0 {
+                        let e = crate::io::Error::last_os_error();
+                        unsafe { let _ = close(fd); }
+                        return crate::result::Result::Err(e);
+                    }
+                    crate::result::Result::Ok(UnixStream { fd })
+                }
+                pub fn pair() -> crate::io::Result<(UnixStream, UnixStream)> {
+                    let mut sv: [i32; 2] = [-1, -1];
+                    if unsafe { socketpair(1, 1, 0, sv.as_mut_ptr()) } < 0 {
+                        return crate::result::Result::Err(crate::io::Error::last_os_error());
+                    }
+                    crate::result::Result::Ok((UnixStream { fd: sv[0] }, UnixStream { fd: sv[1] }))
+                }
+                pub fn try_clone(&self) -> crate::io::Result<UnixStream> {
+                    let n = unsafe { dup(self.fd) };
+                    if n < 0 {
+                        crate::result::Result::Err(crate::io::Error::last_os_error())
+                    } else {
+                        crate::result::Result::Ok(UnixStream { fd: n })
+                    }
+                }
+                pub fn local_addr(&self) -> crate::io::Result<SocketAddr> {
+                    crate::result::Result::Ok(SocketAddr { path: crate::option::Option::None })
+                }
+                pub fn peer_addr(&self) -> crate::io::Result<SocketAddr> {
+                    crate::result::Result::Ok(SocketAddr { path: crate::option::Option::None })
+                }
+                pub fn set_nonblocking(&self, nonblocking: bool) -> crate::io::Result<()> {
+                    set_fd_nonblocking(self.fd, nonblocking)
+                }
+                pub fn set_read_timeout(&self, _dur: crate::option::Option<crate::time::Duration>) -> crate::io::Result<()> {
+                    crate::result::Result::Ok(())
+                }
+                pub fn set_write_timeout(&self, _dur: crate::option::Option<crate::time::Duration>) -> crate::io::Result<()> {
+                    crate::result::Result::Ok(())
+                }
+                pub fn shutdown(&self, how: crate::net::Shutdown) -> crate::io::Result<()> {
+                    let h = match how {
+                        crate::net::Shutdown::Read => 0,
+                        crate::net::Shutdown::Write => 1,
+                        crate::net::Shutdown::Both => 2,
+                    };
+                    if unsafe { shutdown(self.fd, h) } < 0 {
+                        crate::result::Result::Err(crate::io::Error::last_os_error())
+                    } else {
+                        crate::result::Result::Ok(())
+                    }
+                }
+                pub fn take_error(&self) -> crate::io::Result<crate::option::Option<crate::io::Error>> {
+                    crate::result::Result::Ok(crate::option::Option::None)
+                }
+            }
+            impl crate::ops::Drop for UnixStream {
+                fn drop(&mut self) {
+                    if self.fd >= 0 {
+                        unsafe { let _ = close(self.fd); }
+                        self.fd = -1;
+                    }
+                }
+            }
+            impl crate::io::Read for UnixStream {
+                fn read(&mut self, buf: &mut [u8]) -> crate::io::Result<usize> {
+                    let n = unsafe { read(self.fd, buf.as_mut_ptr(), buf.len()) };
+                    if n < 0 {
+                        crate::result::Result::Err(crate::io::Error::last_os_error())
+                    } else {
+                        crate::result::Result::Ok(n as usize)
+                    }
+                }
+            }
+            impl crate::io::Read for &UnixStream {
+                fn read(&mut self, buf: &mut [u8]) -> crate::io::Result<usize> {
+                    let n = unsafe { read(self.fd, buf.as_mut_ptr(), buf.len()) };
+                    if n < 0 {
+                        crate::result::Result::Err(crate::io::Error::last_os_error())
+                    } else {
+                        crate::result::Result::Ok(n as usize)
+                    }
+                }
+            }
+            impl crate::io::Write for UnixStream {
+                fn write(&mut self, buf: &[u8]) -> crate::io::Result<usize> {
+                    let n = unsafe { write(self.fd, buf.as_ptr(), buf.len()) };
+                    if n < 0 {
+                        crate::result::Result::Err(crate::io::Error::last_os_error())
+                    } else {
+                        crate::result::Result::Ok(n as usize)
+                    }
+                }
+                fn flush(&mut self) -> crate::io::Result<()> { crate::result::Result::Ok(()) }
+            }
+            impl crate::io::Write for &UnixStream {
+                fn write(&mut self, buf: &[u8]) -> crate::io::Result<usize> {
+                    let n = unsafe { write(self.fd, buf.as_ptr(), buf.len()) };
+                    if n < 0 {
+                        crate::result::Result::Err(crate::io::Error::last_os_error())
+                    } else {
+                        crate::result::Result::Ok(n as usize)
+                    }
+                }
+                fn flush(&mut self) -> crate::io::Result<()> { crate::result::Result::Ok(()) }
+            }
+            impl crate::os::fd::AsRawFd for UnixStream {
+                fn as_raw_fd(&self) -> crate::os::fd::RawFd { self.fd }
+            }
+            impl crate::os::fd::IntoRawFd for UnixStream {
+                fn into_raw_fd(mut self) -> crate::os::fd::RawFd {
+                    let fd = self.fd;
+                    self.fd = -1;
+                    fd
+                }
+            }
+            impl crate::os::fd::FromRawFd for UnixStream {
+                unsafe fn from_raw_fd(fd: crate::os::fd::RawFd) -> UnixStream { UnixStream { fd } }
+            }
+            impl crate::os::fd::AsFd for UnixStream {
+                fn as_fd(&self) -> crate::os::fd::BorrowedFd<'_> {
+                    unsafe { crate::os::fd::BorrowedFd::borrow_raw(self.fd) }
+                }
+            }
+            impl crate::convert::From<crate::os::fd::OwnedFd> for UnixStream {
+                fn from(fd: crate::os::fd::OwnedFd) -> UnixStream {
+                    use crate::os::fd::IntoRawFd;
+                    UnixStream { fd: fd.into_raw_fd() }
+                }
+            }
+            impl crate::convert::From<UnixStream> for crate::os::fd::OwnedFd {
+                fn from(s: UnixStream) -> crate::os::fd::OwnedFd {
+                    use crate::os::fd::{FromRawFd, IntoRawFd};
+                    unsafe { crate::os::fd::OwnedFd::from_raw_fd(s.into_raw_fd()) }
+                }
+            }
+
+            #[derive(Debug)]
+            pub struct UnixListener {
+                fd: i32,
+            }
+            impl UnixListener {
+                pub fn bind<P: crate::convert::AsRef<crate::path::Path>>(path: P) -> crate::io::Result<UnixListener> {
+                    let (addr, len) = build_sockaddr_un(<P as crate::convert::AsRef<crate::path::Path>>::as_ref(&path))?;
+                    let fd = unsafe { socket(1, 1, 0) };
+                    if fd < 0 {
+                        return crate::result::Result::Err(crate::io::Error::last_os_error());
+                    }
+                    if unsafe { bind(fd, addr.as_ptr(), len) } < 0 || unsafe { listen(fd, 128) } < 0 {
+                        let e = crate::io::Error::last_os_error();
+                        unsafe { let _ = close(fd); }
+                        return crate::result::Result::Err(e);
+                    }
+                    crate::result::Result::Ok(UnixListener { fd })
+                }
+                pub fn accept(&self) -> crate::io::Result<(UnixStream, SocketAddr)> {
+                    let mut addr_buf = [0u8; 128];
+                    let mut len: u32 = 128;
+                    let cfd = unsafe { accept(self.fd, addr_buf.as_mut_ptr(), &mut len as *mut u32) };
+                    if cfd < 0 {
+                        return crate::result::Result::Err(crate::io::Error::last_os_error());
+                    }
+                    crate::result::Result::Ok((UnixStream { fd: cfd }, SocketAddr { path: crate::option::Option::None }))
+                }
+                pub fn try_clone(&self) -> crate::io::Result<UnixListener> {
+                    let n = unsafe { dup(self.fd) };
+                    if n < 0 {
+                        crate::result::Result::Err(crate::io::Error::last_os_error())
+                    } else {
+                        crate::result::Result::Ok(UnixListener { fd: n })
+                    }
+                }
+                pub fn local_addr(&self) -> crate::io::Result<SocketAddr> {
+                    crate::result::Result::Ok(SocketAddr { path: crate::option::Option::None })
+                }
+                pub fn set_nonblocking(&self, nonblocking: bool) -> crate::io::Result<()> {
+                    set_fd_nonblocking(self.fd, nonblocking)
+                }
+                pub fn take_error(&self) -> crate::io::Result<crate::option::Option<crate::io::Error>> {
+                    crate::result::Result::Ok(crate::option::Option::None)
+                }
+            }
+            impl crate::ops::Drop for UnixListener {
+                fn drop(&mut self) {
+                    if self.fd >= 0 {
+                        unsafe { let _ = close(self.fd); }
+                        self.fd = -1;
+                    }
+                }
+            }
+            impl crate::os::fd::AsRawFd for UnixListener {
+                fn as_raw_fd(&self) -> crate::os::fd::RawFd { self.fd }
+            }
+            impl crate::os::fd::IntoRawFd for UnixListener {
+                fn into_raw_fd(mut self) -> crate::os::fd::RawFd {
+                    let fd = self.fd;
+                    self.fd = -1;
+                    fd
+                }
+            }
+            impl crate::os::fd::FromRawFd for UnixListener {
+                unsafe fn from_raw_fd(fd: crate::os::fd::RawFd) -> UnixListener { UnixListener { fd } }
+            }
+            impl crate::os::fd::AsFd for UnixListener {
+                fn as_fd(&self) -> crate::os::fd::BorrowedFd<'_> {
+                    unsafe { crate::os::fd::BorrowedFd::borrow_raw(self.fd) }
+                }
+            }
+            impl crate::convert::From<crate::os::fd::OwnedFd> for UnixListener {
+                fn from(fd: crate::os::fd::OwnedFd) -> UnixListener {
+                    use crate::os::fd::IntoRawFd;
+                    UnixListener { fd: fd.into_raw_fd() }
+                }
+            }
+            impl crate::convert::From<UnixListener> for crate::os::fd::OwnedFd {
+                fn from(s: UnixListener) -> crate::os::fd::OwnedFd {
+                    use crate::os::fd::{FromRawFd, IntoRawFd};
+                    unsafe { crate::os::fd::OwnedFd::from_raw_fd(s.into_raw_fd()) }
+                }
+            }
+
+            #[derive(Debug)]
+            pub struct UnixDatagram {
+                fd: i32,
+            }
+            impl UnixDatagram {
+                pub fn unbound() -> crate::io::Result<UnixDatagram> {
+                    let fd = unsafe { socket(1, 2, 0) };
+                    if fd < 0 {
+                        crate::result::Result::Err(crate::io::Error::last_os_error())
+                    } else {
+                        crate::result::Result::Ok(UnixDatagram { fd })
+                    }
+                }
+                pub fn bind<P: crate::convert::AsRef<crate::path::Path>>(path: P) -> crate::io::Result<UnixDatagram> {
+                    let (addr, len) = build_sockaddr_un(<P as crate::convert::AsRef<crate::path::Path>>::as_ref(&path))?;
+                    let fd = unsafe { socket(1, 2, 0) };
+                    if fd < 0 {
+                        return crate::result::Result::Err(crate::io::Error::last_os_error());
+                    }
+                    if unsafe { bind(fd, addr.as_ptr(), len) } < 0 {
+                        let e = crate::io::Error::last_os_error();
+                        unsafe { let _ = close(fd); }
+                        return crate::result::Result::Err(e);
+                    }
+                    crate::result::Result::Ok(UnixDatagram { fd })
+                }
+                pub fn pair() -> crate::io::Result<(UnixDatagram, UnixDatagram)> {
+                    let mut sv: [i32; 2] = [-1, -1];
+                    if unsafe { socketpair(1, 2, 0, sv.as_mut_ptr()) } < 0 {
+                        return crate::result::Result::Err(crate::io::Error::last_os_error());
+                    }
+                    crate::result::Result::Ok((UnixDatagram { fd: sv[0] }, UnixDatagram { fd: sv[1] }))
+                }
+                pub fn connect<P: crate::convert::AsRef<crate::path::Path>>(&self, path: P) -> crate::io::Result<()> {
+                    let (addr, len) = build_sockaddr_un(<P as crate::convert::AsRef<crate::path::Path>>::as_ref(&path))?;
+                    if unsafe { connect(self.fd, addr.as_ptr(), len) } < 0 {
+                        crate::result::Result::Err(crate::io::Error::last_os_error())
+                    } else {
+                        crate::result::Result::Ok(())
+                    }
+                }
+                pub fn send(&self, buf: &[u8]) -> crate::io::Result<usize> {
+                    let n = unsafe { send(self.fd, buf.as_ptr(), buf.len(), 0) };
+                    if n < 0 {
+                        crate::result::Result::Err(crate::io::Error::last_os_error())
+                    } else {
+                        crate::result::Result::Ok(n as usize)
+                    }
+                }
+                pub fn recv(&self, buf: &mut [u8]) -> crate::io::Result<usize> {
+                    let n = unsafe { recv(self.fd, buf.as_mut_ptr(), buf.len(), 0) };
+                    if n < 0 {
+                        crate::result::Result::Err(crate::io::Error::last_os_error())
+                    } else {
+                        crate::result::Result::Ok(n as usize)
+                    }
+                }
+                pub fn send_to<P: crate::convert::AsRef<crate::path::Path>>(&self, buf: &[u8], path: P) -> crate::io::Result<usize> {
+                    let (addr, len) = build_sockaddr_un(<P as crate::convert::AsRef<crate::path::Path>>::as_ref(&path))?;
+                    let n = unsafe { sendto(self.fd, buf.as_ptr(), buf.len(), 0, addr.as_ptr(), len) };
+                    if n < 0 {
+                        crate::result::Result::Err(crate::io::Error::last_os_error())
+                    } else {
+                        crate::result::Result::Ok(n as usize)
+                    }
+                }
+                pub fn recv_from(&self, buf: &mut [u8]) -> crate::io::Result<(usize, SocketAddr)> {
+                    let mut abuf = [0u8; 128];
+                    let mut alen: u32 = 128;
+                    let n = unsafe { recvfrom(self.fd, buf.as_mut_ptr(), buf.len(), 0, abuf.as_mut_ptr(), &mut alen as *mut u32) };
+                    if n < 0 {
+                        crate::result::Result::Err(crate::io::Error::last_os_error())
+                    } else {
+                        crate::result::Result::Ok((n as usize, SocketAddr { path: crate::option::Option::None }))
+                    }
+                }
+                pub fn peek(&self, buf: &mut [u8]) -> crate::io::Result<usize> {
+                    let n = unsafe { recv(self.fd, buf.as_mut_ptr(), buf.len(), 2) };
+                    if n < 0 {
+                        crate::result::Result::Err(crate::io::Error::last_os_error())
+                    } else {
+                        crate::result::Result::Ok(n as usize)
+                    }
+                }
+                pub fn peek_from(&self, buf: &mut [u8]) -> crate::io::Result<(usize, SocketAddr)> {
+                    let mut abuf = [0u8; 128];
+                    let mut alen: u32 = 128;
+                    let n = unsafe { recvfrom(self.fd, buf.as_mut_ptr(), buf.len(), 2, abuf.as_mut_ptr(), &mut alen as *mut u32) };
+                    if n < 0 {
+                        crate::result::Result::Err(crate::io::Error::last_os_error())
+                    } else {
+                        crate::result::Result::Ok((n as usize, SocketAddr { path: crate::option::Option::None }))
+                    }
+                }
+                pub fn set_read_timeout(&self, _dur: crate::option::Option<crate::time::Duration>) -> crate::io::Result<()> {
+                    crate::result::Result::Ok(())
+                }
+                pub fn set_write_timeout(&self, _dur: crate::option::Option<crate::time::Duration>) -> crate::io::Result<()> {
+                    crate::result::Result::Ok(())
+                }
+                pub fn read_timeout(&self) -> crate::io::Result<crate::option::Option<crate::time::Duration>> {
+                    crate::result::Result::Ok(crate::option::Option::None)
+                }
+                pub fn write_timeout(&self) -> crate::io::Result<crate::option::Option<crate::time::Duration>> {
+                    crate::result::Result::Ok(crate::option::Option::None)
+                }
+                pub fn set_nonblocking(&self, nonblocking: bool) -> crate::io::Result<()> {
+                    set_fd_nonblocking(self.fd, nonblocking)
+                }
+                pub fn try_clone(&self) -> crate::io::Result<UnixDatagram> {
+                    let n = unsafe { dup(self.fd) };
+                    if n < 0 {
+                        crate::result::Result::Err(crate::io::Error::last_os_error())
+                    } else {
+                        crate::result::Result::Ok(UnixDatagram { fd: n })
+                    }
+                }
+                pub fn local_addr(&self) -> crate::io::Result<SocketAddr> {
+                    crate::result::Result::Ok(SocketAddr { path: crate::option::Option::None })
+                }
+                pub fn peer_addr(&self) -> crate::io::Result<SocketAddr> {
+                    crate::result::Result::Ok(SocketAddr { path: crate::option::Option::None })
+                }
+                pub fn shutdown(&self, how: crate::net::Shutdown) -> crate::io::Result<()> {
+                    let h = match how {
+                        crate::net::Shutdown::Read => 0,
+                        crate::net::Shutdown::Write => 1,
+                        crate::net::Shutdown::Both => 2,
+                    };
+                    if unsafe { shutdown(self.fd, h) } < 0 {
+                        crate::result::Result::Err(crate::io::Error::last_os_error())
+                    } else {
+                        crate::result::Result::Ok(())
+                    }
+                }
+                pub fn take_error(&self) -> crate::io::Result<crate::option::Option<crate::io::Error>> {
+                    crate::result::Result::Ok(crate::option::Option::None)
+                }
+            }
+            impl crate::ops::Drop for UnixDatagram {
+                fn drop(&mut self) {
+                    if self.fd >= 0 {
+                        unsafe { let _ = close(self.fd); }
+                        self.fd = -1;
+                    }
+                }
+            }
+            impl crate::os::fd::AsRawFd for UnixDatagram {
+                fn as_raw_fd(&self) -> crate::os::fd::RawFd { self.fd }
+            }
+            impl crate::os::fd::IntoRawFd for UnixDatagram {
+                fn into_raw_fd(mut self) -> crate::os::fd::RawFd {
+                    let fd = self.fd;
+                    self.fd = -1;
+                    fd
+                }
+            }
+            impl crate::os::fd::FromRawFd for UnixDatagram {
+                unsafe fn from_raw_fd(fd: crate::os::fd::RawFd) -> UnixDatagram { UnixDatagram { fd } }
+            }
+            impl crate::os::fd::AsFd for UnixDatagram {
+                fn as_fd(&self) -> crate::os::fd::BorrowedFd<'_> {
+                    unsafe { crate::os::fd::BorrowedFd::borrow_raw(self.fd) }
+                }
+            }
+            impl crate::convert::From<crate::os::fd::OwnedFd> for UnixDatagram {
+                fn from(fd: crate::os::fd::OwnedFd) -> UnixDatagram {
+                    use crate::os::fd::IntoRawFd;
+                    UnixDatagram { fd: fd.into_raw_fd() }
+                }
+            }
+            impl crate::convert::From<UnixDatagram> for crate::os::fd::OwnedFd {
+                fn from(s: UnixDatagram) -> crate::os::fd::OwnedFd {
+                    use crate::os::fd::{FromRawFd, IntoRawFd};
+                    unsafe { crate::os::fd::OwnedFd::from_raw_fd(s.into_raw_fd()) }
+                }
+            }
+        }
+
+        pub mod prelude {
+            pub use crate::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+            pub use crate::os::unix::ffi::{OsStrExt, OsStringExt};
+            pub use crate::os::unix::fs::{DirBuilderExt, DirEntryExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+            pub use crate::os::unix::process::ExitStatusExt;
         }
     }
 }

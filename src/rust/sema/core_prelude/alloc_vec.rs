@@ -29,6 +29,25 @@ pub mod alloc {
                 align_: crate::mem::align_of::<T>(),
             }
         }
+        pub fn for_value<T: ?Sized>(t: &T) -> Layout {
+            Layout {
+                size_: crate::mem::size_of_val(t),
+                align_: crate::mem::align_of_val(t),
+            }
+        }
+        pub unsafe fn for_value_raw<T: ?Sized>(t: *const T) -> Layout {
+            Layout {
+                size_: unsafe { crate::mem::size_of_val_raw(t) },
+                align_: unsafe { crate::mem::align_of_val_raw(t) },
+            }
+        }
+        pub const fn align_to(&self, align: usize) -> crate::result::Result<Layout, LayoutError> {
+            if align == 0 || (align & (align - 1)) != 0 {
+                return crate::result::Result::Err(LayoutError);
+            }
+            let a = if align > self.align_ { align } else { self.align_ };
+            Layout::from_size_align(self.size_, a)
+        }
         pub const fn from_size_align(size: usize, align: usize) -> crate::result::Result<Layout, LayoutError> {
             if align == 0 || (align & (align - 1)) != 0 {
                 return crate::result::Result::Err(LayoutError);
@@ -47,6 +66,43 @@ pub mod alloc {
             let rem = self.size_ % self.align_;
             let sz = if rem == 0 { self.size_ } else { self.size_ + (self.align_ - rem) };
             Layout { size_: sz, align_: self.align_ }
+        }
+        pub const fn padding_needed_for(&self, align: usize) -> usize {
+            let rem = self.size_ % align;
+            if rem == 0 { 0 } else { align - rem }
+        }
+        pub const fn extend(&self, next: Layout) -> crate::result::Result<(Layout, usize), LayoutError> {
+            let new_align = if self.align_ > next.align_ { self.align_ } else { next.align_ };
+            let pad = self.padding_needed_for(next.align_);
+            let offset = match self.size_.checked_add(pad) {
+                crate::option::Option::Some(v) => v,
+                crate::option::Option::None => return crate::result::Result::Err(LayoutError),
+            };
+            let new_size = match offset.checked_add(next.size_) {
+                crate::option::Option::Some(v) => v,
+                crate::option::Option::None => return crate::result::Result::Err(LayoutError),
+            };
+            match Layout::from_size_align(new_size, new_align) {
+                crate::result::Result::Ok(l) => crate::result::Result::Ok((l, offset)),
+                crate::result::Result::Err(e) => crate::result::Result::Err(e),
+            }
+        }
+        pub const fn repeat(&self, n: usize) -> crate::result::Result<(Layout, usize), LayoutError> {
+            let padded = self.pad_to_align();
+            let stride = padded.size_;
+            match stride.checked_mul(n) {
+                crate::option::Option::Some(sz) => match Layout::from_size_align(sz, self.align_) {
+                    crate::result::Result::Ok(l) => crate::result::Result::Ok((l, stride)),
+                    crate::result::Result::Err(e) => crate::result::Result::Err(e),
+                },
+                crate::option::Option::None => crate::result::Result::Err(LayoutError),
+            }
+        }
+        pub const fn dangling_ptr(&self) -> crate::ptr::NonNull<u8> {
+            unsafe { crate::ptr::NonNull::new_unchecked(self.align_ as *mut u8) }
+        }
+        pub const fn dangling(&self) -> crate::ptr::NonNull<u8> {
+            unsafe { crate::ptr::NonNull::new_unchecked(self.align_ as *mut u8) }
         }
     }
 
@@ -128,6 +184,62 @@ pub mod boxed {
         pub fn pin(x: T) -> crate::pin::Pin<Box<T>> {
             crate::pin::Pin::new(Box::new(x))
         }
+
+        pub fn new_uninit() -> Box<crate::mem::MaybeUninit<T>> {
+            Box::new(crate::mem::MaybeUninit::<T>::uninit())
+        }
+
+        pub fn new_zeroed() -> Box<crate::mem::MaybeUninit<T>> {
+            Box::new(crate::mem::MaybeUninit::<T>::zeroed())
+        }
+
+        pub fn new_uninit_slice(len: usize) -> Box<[crate::mem::MaybeUninit<T>]> {
+            let mut v: crate::vec::Vec<crate::mem::MaybeUninit<T>> =
+                crate::vec::Vec::with_capacity(len);
+            let mut i: usize = 0;
+            while i < len {
+                v.push(crate::mem::MaybeUninit::<T>::uninit());
+                i += 1;
+            }
+            v.into_boxed_slice()
+        }
+
+        pub fn new_zeroed_slice(len: usize) -> Box<[crate::mem::MaybeUninit<T>]> {
+            let mut v: crate::vec::Vec<crate::mem::MaybeUninit<T>> =
+                crate::vec::Vec::with_capacity(len);
+            let mut i: usize = 0;
+            while i < len {
+                v.push(crate::mem::MaybeUninit::<T>::zeroed());
+                i += 1;
+            }
+            v.into_boxed_slice()
+        }
+    }
+
+    impl<T> Box<crate::mem::MaybeUninit<T>> {
+        pub unsafe fn assume_init(self) -> Box<T> {
+            let raw = Box::into_raw(self) as *mut T;
+            unsafe { Box::from_raw(raw) }
+        }
+    }
+
+    impl<T> Box<[crate::mem::MaybeUninit<T>]> {
+        pub unsafe fn assume_init(self) -> Box<[T]> {
+            let raw = Box::into_raw(self) as *mut [T];
+            unsafe { Box::from_raw(raw) }
+        }
+    }
+
+    impl<T: ?Sized> Box<T> {
+        pub fn into_pin(boxed: Box<T>) -> crate::pin::Pin<Box<T>> {
+            unsafe { crate::pin::Pin::new_unchecked(boxed) }
+        }
+    }
+
+    impl<T: ?Sized> crate::convert::From<Box<T>> for crate::pin::Pin<Box<T>> {
+        fn from(boxed: Box<T>) -> crate::pin::Pin<Box<T>> {
+            Box::into_pin(boxed)
+        }
     }
 
     impl<T: crate::clone::Clone> crate::convert::From<&[T]> for Box<[T]> {
@@ -191,6 +303,21 @@ pub mod boxed {
                 i += 1;
             }
             v.into_boxed_slice()
+        }
+    }
+
+    impl<T> Box<[T]> {
+        pub fn into_vec(self) -> crate::vec::Vec<T> {
+            let raw: *mut [T] = Box::into_raw(self);
+            let len = unsafe { (*raw).len() };
+            let ptr = raw as *mut T;
+            crate::vec::Vec { __ptr: ptr, __len: len, __cap: len }
+        }
+    }
+
+    impl<T> crate::convert::From<Box<[T]>> for crate::vec::Vec<T> {
+        fn from(b: Box<[T]>) -> crate::vec::Vec<T> {
+            b.into_vec()
         }
     }
 
@@ -266,9 +393,47 @@ pub mod boxed {
         }
     }
 
-    impl<T: crate::fmt::Display> crate::fmt::Display for Box<T> {
+    impl<T: crate::fmt::Debug + ?Sized> crate::fmt::Debug for Box<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            unsafe { crate::fmt::Debug::fmt(&*self.__ptr, f) }
+        }
+    }
+
+    impl<T: crate::fmt::Display + ?Sized> crate::fmt::Display for Box<T> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             unsafe { crate::fmt::Display::fmt(&*self.__ptr, f) }
+        }
+    }
+
+    impl<T: crate::error::Error + ?Sized> crate::error::Error for Box<T> {
+        fn source(&self) -> crate::option::Option<&dyn crate::error::Error> {
+            unsafe { crate::error::Error::source(&*self.__ptr) }
+        }
+    }
+
+    impl<I: crate::iter::Iterator + ?Sized> crate::iter::Iterator for Box<I> {
+        type Item = I::Item;
+        #[inline]
+        fn next(&mut self) -> crate::option::Option<I::Item> {
+            unsafe { (&mut *self.__ptr).next() }
+        }
+        #[inline]
+        fn size_hint(&self) -> (usize, crate::option::Option<usize>) {
+            unsafe { (&*self.__ptr).size_hint() }
+        }
+    }
+
+    impl<I: crate::iter::DoubleEndedIterator + ?Sized> crate::iter::DoubleEndedIterator for Box<I> {
+        #[inline]
+        fn next_back(&mut self) -> crate::option::Option<I::Item> {
+            unsafe { (&mut *self.__ptr).next_back() }
+        }
+    }
+
+    impl<I: crate::iter::ExactSizeIterator + ?Sized> crate::iter::ExactSizeIterator for Box<I> {
+        #[inline]
+        fn len(&self) -> usize {
+            unsafe { (&*self.__ptr).len() }
         }
     }
 
@@ -567,6 +732,14 @@ pub mod vec {
         }
 
         #[inline]
+        pub fn push_mut(&mut self, value: T) -> &mut T {
+            self.push(value);
+            let idx = self.__len - 1;
+            let elem_sz = crate::mem::size_of::<T>();
+            unsafe { &mut *(((self.__ptr as usize) + idx * elem_sz) as *mut T) }
+        }
+
+        #[inline]
         pub fn pop(&mut self) -> Option<T> {
             if self.__len == 0 {
                 return Option::None;
@@ -576,6 +749,20 @@ pub mod vec {
             unsafe {
                 let src = ((self.__ptr as usize) + self.__len * elem_sz) as *const T;
                 Option::Some(crate::ptr::read(src))
+            }
+        }
+
+        #[inline]
+        pub fn pop_if<F: FnOnce(&mut T) -> bool>(&mut self, predicate: F) -> Option<T> {
+            if self.__len == 0 {
+                return Option::None;
+            }
+            let elem_sz = crate::mem::size_of::<T>();
+            let last = unsafe { &mut *(((self.__ptr as usize) + (self.__len - 1) * elem_sz) as *mut T) };
+            if predicate(last) {
+                self.pop()
+            } else {
+                Option::None
             }
         }
 
@@ -923,6 +1110,20 @@ pub mod vec {
             self.push(value);
         }
 
+        pub fn resize_with<F: FnMut() -> T>(&mut self, new_len: usize, mut f: F) {
+            if new_len <= self.__len {
+                self.truncate(new_len);
+                return;
+            }
+            let extra = new_len - self.__len;
+            self.reserve(extra);
+            let mut i: usize = 0;
+            while i < extra {
+                self.push(f());
+                i += 1;
+            }
+        }
+
         #[inline]
         pub fn iter_mut(&mut self) -> crate::slice::SliceIterMut<T> {
             crate::slice::iter_mut(self.as_mut_slice())
@@ -987,6 +1188,62 @@ pub mod vec {
                 i += 1;
             }
             self.__len = keep;
+        }
+
+        pub fn extract_if<F: FnMut(&mut T) -> bool, R: crate::ops::RangeBounds<usize>>(
+            &mut self,
+            range: R,
+            mut filter: F,
+        ) -> VecIntoIter<T> {
+            let start = match range.start_bound() {
+                crate::ops::Bound::Included(&s) => s,
+                crate::ops::Bound::Excluded(&s) => s + 1,
+                crate::ops::Bound::Unbounded => 0,
+            };
+            let end = match range.end_bound() {
+                crate::ops::Bound::Included(&e) => e + 1,
+                crate::ops::Bound::Excluded(&e) => e,
+                crate::ops::Bound::Unbounded => self.__len,
+            };
+            let end = if end > self.__len { self.__len } else { end };
+            let mut extracted: Vec<T> = Vec::new();
+            if start >= end || start >= self.__len {
+                return extracted.into_iter();
+            }
+            let elem_sz = crate::mem::size_of::<T>();
+            let mut keep: usize = start;
+            let mut i: usize = start;
+            while i < end {
+                let p_i = ((self.__ptr as usize) + i * elem_sz) as *mut T;
+                let take = unsafe { filter(&mut *p_i) };
+                if take {
+                    extracted.push(unsafe { crate::ptr::read(p_i) });
+                } else {
+                    if keep != i {
+                        let p_k = ((self.__ptr as usize) + keep * elem_sz) as *mut T;
+                        unsafe {
+                            let v = crate::ptr::read(p_i);
+                            crate::ptr::write(p_k, v);
+                        }
+                    }
+                    keep += 1;
+                }
+                i += 1;
+            }
+            while i < self.__len {
+                if keep != i {
+                    let p_i = ((self.__ptr as usize) + i * elem_sz) as *mut T;
+                    let p_k = ((self.__ptr as usize) + keep * elem_sz) as *mut T;
+                    unsafe {
+                        let v = crate::ptr::read(p_i);
+                        crate::ptr::write(p_k, v);
+                    }
+                }
+                keep += 1;
+                i += 1;
+            }
+            self.__len = keep;
+            extracted.into_iter()
         }
 
         pub fn sort_by<F: FnMut(&T, &T) -> crate::cmp::Ordering>(&mut self, compare: F) {
@@ -1551,6 +1808,21 @@ pub mod vec {
         fn from_iter<I: crate::iter::IntoIterator<Item = T>>(iter: I) -> crate::boxed::Box<[T]> {
             let v: Vec<T> = <Vec<T> as crate::iter::FromIterator<T>>::from_iter(iter);
             v.into_boxed_slice()
+        }
+    }
+
+    impl<T, const N: usize> crate::convert::TryFrom<crate::boxed::Box<[T]>>
+        for crate::boxed::Box<[T; N]>
+    {
+        type Error = crate::boxed::Box<[T]>;
+        fn try_from(
+            b: crate::boxed::Box<[T]>,
+        ) -> crate::result::Result<crate::boxed::Box<[T; N]>, crate::boxed::Box<[T]>> {
+            if b.len() != N {
+                return crate::result::Result::Err(b);
+            }
+            let raw = crate::boxed::Box::into_raw(b) as *mut [T; N];
+            crate::result::Result::Ok(unsafe { crate::boxed::Box::from_raw(raw) })
         }
     }
 

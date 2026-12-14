@@ -15,7 +15,7 @@ use crate::rust::span::Span;
 use crate::rust::types::*;
 
 use super::BodyChecker;
-use super::ast_util::{is_dotdot_expr, is_untyped_num_lit};
+use super::ast_util::{expr_needs_inference_hint, is_dotdot_expr, is_untyped_num_lit};
 
 impl<'a> BodyChecker<'a> {
     fn is_ctor_path_expr(&self, expr: &Expr) -> bool {
@@ -711,7 +711,8 @@ impl<'a> BodyChecker<'a> {
                 }
             }
             _ => {
-                let hl = self.check_expr(lhs, None)?;
+                let hl = self.check_mut_place_expr(lhs)?;
+                self.check_assign_mutability(&hl, false, span)?;
                 let val = self.coerce_expr(val, hl.ty)?;
                 stmts.push(HirStmt::Expr {
                     expr: HirExpr {
@@ -752,7 +753,8 @@ impl<'a> BodyChecker<'a> {
         extra_field_hint: Option<(&str, TypeId)>,
         span: Span,
     ) -> Result<HirExpr, RustError> {
-        // 1. Concrete struct or union literal.
+        // 1. Concrete struct or union literal (unless shadowed by a local enum struct variant
+        //    whose fields match, e.g. `use ParseState::*; Level { level_start }`).
         if ty_args.is_empty()
             && let Some(ty) = self.sema.resolve_type_path(path, self.mod_id, self.self_ty)
             && matches!(
@@ -760,7 +762,25 @@ impl<'a> BodyChecker<'a> {
                 TypeKind::Struct(_) | TypeKind::Union(_)
             )
         {
-            return self.check_concrete_struct_or_union_lit(ty, fields, base, span);
+            let shadowed_by_variant = path.len() == 1 && !fields.is_empty() && {
+                let struct_has_all = match self.sema.types.get(ty) {
+                    TypeKind::Struct(st) => fields
+                        .iter()
+                        .all(|(fnm, _)| st.fields.iter().any(|f| f.name == *fnm)),
+                    TypeKind::Union(un) => fields
+                        .iter()
+                        .all(|(fnm, _)| un.fields.iter().any(|f| f.name == *fnm)),
+                    _ => true,
+                };
+                !struct_has_all
+                    && self
+                        .sema
+                        .resolve_enum_variant_path(path, self.mod_id, self.self_ty)
+                        .is_some()
+            };
+            if !shadowed_by_variant {
+                return self.check_concrete_struct_or_union_lit(ty, fields, base, span);
+            }
         }
 
         // 2. Generic struct, union, or type alias literal: `Pair { a: 1, b: 2 }` / `Pair::<i32, f64> { ... }`.
@@ -921,9 +941,10 @@ impl<'a> BodyChecker<'a> {
             };
 
             let mut checked_fields: BTreeMap<String, HirExpr> = BTreeMap::new();
-            for pass_untyped in [false, true] {
+            for pass_deferred in [false, true] {
                 for (fname, fexpr) in fields {
-                    if is_untyped_num_lit(fexpr) != pass_untyped {
+                    let is_deferred = is_untyped_num_lit(fexpr) || expr_needs_inference_hint(fexpr);
+                    if is_deferred != pass_deferred {
                         continue;
                     }
                     let Some(nf) = decl_fields.iter().find(|f| f.name == *fname) else {
@@ -933,7 +954,7 @@ impl<'a> BodyChecker<'a> {
                             format!("unknown field `{fname}` on `{}`", tpl.name),
                         ));
                     };
-                    let hint = self
+                    let mut hint = self
                         .try_resolve_under(&nf.ty, tpl.mod_id, None, None, &inf_types, &inf_consts)
                         .or_else(|| {
                             self.unsized_slice_field_hint(
@@ -946,6 +967,67 @@ impl<'a> BodyChecker<'a> {
                                 &inf_consts,
                             )
                         });
+                    if hint.is_none() && pass_deferred {
+                        let mut def_types = inf_types.clone();
+                        let mut def_consts = inf_consts.clone();
+                        let mut added_def = false;
+                        for gp in &tpl.generics {
+                            match gp {
+                                GenericParam::Type {
+                                    name,
+                                    default: Some(dte),
+                                    ..
+                                } if !def_types.contains_key(name) => {
+                                    if let Some(dt) = self.try_resolve_under(
+                                        dte,
+                                        tpl.mod_id,
+                                        None,
+                                        None,
+                                        &def_types,
+                                        &def_consts,
+                                    ) {
+                                        def_types.insert(name.clone(), dt);
+                                        added_def = true;
+                                    }
+                                }
+                                GenericParam::Const {
+                                    name,
+                                    ty: cty_te,
+                                    default: Some(dexpr),
+                                    ..
+                                } if !def_consts.contains_key(name) => {
+                                    if let Some(cty) = self.try_resolve_under(
+                                        cty_te,
+                                        tpl.mod_id,
+                                        None,
+                                        None,
+                                        &def_types,
+                                        &def_consts,
+                                    ) && let Ok((cv, _)) = self.sema.eval_const_expr(
+                                        dexpr,
+                                        Some(cty),
+                                        tpl.mod_id,
+                                        None,
+                                    ) && let Some(v) = cv.as_i128()
+                                    {
+                                        def_consts.insert(name.clone(), (v, cty));
+                                        added_def = true;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        if added_def {
+                            hint = self.try_resolve_under(
+                                &nf.ty,
+                                tpl.mod_id,
+                                None,
+                                None,
+                                &def_types,
+                                &def_consts,
+                            );
+                        }
+                    }
                     let hf = self.check_expr(fexpr, hint)?;
                     self.sema.unify_type_expr(
                         &nf.ty,

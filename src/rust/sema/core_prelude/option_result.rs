@@ -6,7 +6,7 @@ pub mod option {
 
     impl<T> Option<T> {
         #[inline]
-        pub fn is_some(&self) -> bool {
+        pub const fn is_some(&self) -> bool {
             match self {
                 Option::Some(_) => true,
                 Option::None => false,
@@ -14,7 +14,7 @@ pub mod option {
         }
 
         #[inline]
-        pub fn is_none(&self) -> bool {
+        pub const fn is_none(&self) -> bool {
             match self {
                 Option::Some(_) => false,
                 Option::None => true,
@@ -22,7 +22,7 @@ pub mod option {
         }
 
         #[inline]
-        pub fn as_ref(&self) -> Option<&T> {
+        pub const fn as_ref(&self) -> Option<&T> {
             match self {
                 Option::Some(v) => Option::Some(v),
                 Option::None => Option::None,
@@ -54,7 +54,7 @@ pub mod option {
         }
 
         #[inline]
-        pub fn unwrap(self) -> T {
+        pub const fn unwrap(self) -> T {
             match self {
                 Option::Some(v) => v,
                 Option::None => panic!("called `Option::unwrap()` on a `None` value"),
@@ -62,7 +62,7 @@ pub mod option {
         }
 
         #[inline]
-        pub fn expect(self, msg: &str) -> T {
+        pub const fn expect(self, msg: &str) -> T {
             match self {
                 Option::Some(v) => v,
                 Option::None => panic!("{}", msg),
@@ -70,7 +70,7 @@ pub mod option {
         }
 
         #[inline]
-        pub unsafe fn unwrap_unchecked(self) -> T {
+        pub const unsafe fn unwrap_unchecked(self) -> T {
             match self {
                 Option::Some(v) => v,
                 Option::None => panic!("called `Option::unwrap_unchecked()` on a `None` value"),
@@ -78,7 +78,7 @@ pub mod option {
         }
 
         #[inline]
-        pub fn unwrap_or(self, default: T) -> T {
+        pub const fn unwrap_or(self, default: T) -> T {
             match self {
                 Option::Some(v) => v,
                 Option::None => default,
@@ -187,6 +187,19 @@ pub mod option {
         #[inline]
         pub fn take(&mut self) -> Option<T> {
             crate::mem::replace(self, Option::None)
+        }
+
+        #[inline]
+        pub fn take_if<P: crate::ops::FnOnce(&mut T) -> bool>(&mut self, predicate: P) -> Option<T> {
+            let take = match self {
+                Option::Some(v) => predicate(v),
+                Option::None => false,
+            };
+            if take {
+                self.take()
+            } else {
+                Option::None
+            }
         }
 
         #[inline]
@@ -473,6 +486,16 @@ pub mod option {
         }
     }
 
+    impl<T, U> Option<(T, U)> {
+        #[inline]
+        pub fn unzip(self) -> (Option<T>, Option<U>) {
+            match self {
+                Option::Some((a, b)) => (Option::Some(a), Option::Some(b)),
+                Option::None => (Option::None, Option::None),
+            }
+        }
+    }
+
     impl<T> Option<&mut T> {
         #[inline]
         pub fn copied(self) -> Option<T>
@@ -506,7 +529,7 @@ pub mod result {
 
     impl<T, E> Result<T, E> {
         #[inline]
-        pub fn is_ok(&self) -> bool {
+        pub const fn is_ok(&self) -> bool {
             match self {
                 Result::Ok(_) => true,
                 Result::Err(_) => false,
@@ -514,7 +537,7 @@ pub mod result {
         }
 
         #[inline]
-        pub fn is_err(&self) -> bool {
+        pub const fn is_err(&self) -> bool {
             match self {
                 Result::Ok(_) => false,
                 Result::Err(_) => true,
@@ -522,7 +545,7 @@ pub mod result {
         }
 
         #[inline]
-        pub fn as_ref(&self) -> Result<&T, &E> {
+        pub const fn as_ref(&self) -> Result<&T, &E> {
             match self {
                 Result::Ok(v) => Result::Ok(v),
                 Result::Err(e) => Result::Err(e),
@@ -538,7 +561,7 @@ pub mod result {
         }
 
         #[inline]
-        pub fn ok(self) -> crate::option::Option<T> {
+        pub const fn ok(self) -> crate::option::Option<T> {
             match self {
                 Result::Ok(v) => crate::option::Option::Some(v),
                 Result::Err(_) => crate::option::Option::None,
@@ -546,7 +569,7 @@ pub mod result {
         }
 
         #[inline]
-        pub fn err(self) -> crate::option::Option<E> {
+        pub const fn err(self) -> crate::option::Option<E> {
             match self {
                 Result::Ok(_) => crate::option::Option::None,
                 Result::Err(e) => crate::option::Option::Some(e),
@@ -554,7 +577,7 @@ pub mod result {
         }
 
         #[inline]
-        pub fn unwrap(self) -> T {
+        pub const fn unwrap(self) -> T {
             match self {
                 Result::Ok(v) => v,
                 Result::Err(_) => panic!("called `Result::unwrap()` on an `Err` value"),
@@ -571,35 +594,35 @@ pub mod result {
             }
         }
 
-        pub fn expect(self, msg: &str) -> T {
+        pub const fn expect(self, msg: &str) -> T {
             match self {
                 Result::Ok(v) => v,
                 Result::Err(_) => panic!("{}", msg),
             }
         }
 
-        pub unsafe fn unwrap_unchecked(self) -> T {
+        pub const unsafe fn unwrap_unchecked(self) -> T {
             match self {
                 Result::Ok(v) => v,
                 Result::Err(_) => panic!("called `Result::unwrap_unchecked()` on an `Err` value"),
             }
         }
 
-        pub unsafe fn unwrap_err_unchecked(self) -> E {
+        pub const unsafe fn unwrap_err_unchecked(self) -> E {
             match self {
                 Result::Ok(_) => panic!("called `Result::unwrap_err_unchecked()` on an `Ok` value"),
                 Result::Err(e) => e,
             }
         }
 
-        pub fn unwrap_err(self) -> E {
+        pub const fn unwrap_err(self) -> E {
             match self {
                 Result::Ok(_) => panic!("called `Result::unwrap_err()` on an `Ok` value"),
                 Result::Err(e) => e,
             }
         }
 
-        pub fn expect_err(self, msg: &str) -> E {
+        pub const fn expect_err(self, msg: &str) -> E {
             match self {
                 Result::Ok(_) => panic!("{}", msg),
                 Result::Err(e) => e,
@@ -775,6 +798,51 @@ pub mod result {
                 Result::Ok(crate::option::Option::Some(x)) => crate::option::Option::Some(Result::Ok(x)),
                 Result::Ok(crate::option::Option::None) => crate::option::Option::None,
                 Result::Err(e) => crate::option::Option::Some(Result::Err(e)),
+            }
+        }
+    }
+
+    impl<T, E> Result<Result<T, E>, E> {
+        pub fn flatten(self) -> Result<T, E> {
+            match self {
+                Result::Ok(inner) => inner,
+                Result::Err(e) => Result::Err(e),
+            }
+        }
+    }
+
+    impl<T: crate::marker::Copy, E> Result<&T, E> {
+        pub fn copied(self) -> Result<T, E> {
+            match self {
+                Result::Ok(v) => Result::Ok(*v),
+                Result::Err(e) => Result::Err(e),
+            }
+        }
+    }
+
+    impl<T: crate::marker::Copy, E> Result<&mut T, E> {
+        pub fn copied(self) -> Result<T, E> {
+            match self {
+                Result::Ok(v) => Result::Ok(*v),
+                Result::Err(e) => Result::Err(e),
+            }
+        }
+    }
+
+    impl<T: crate::clone::Clone, E> Result<&T, E> {
+        pub fn cloned(self) -> Result<T, E> {
+            match self {
+                Result::Ok(v) => Result::Ok(crate::clone::Clone::clone(v)),
+                Result::Err(e) => Result::Err(e),
+            }
+        }
+    }
+
+    impl<T: crate::clone::Clone, E> Result<&mut T, E> {
+        pub fn cloned(self) -> Result<T, E> {
+            match self {
+                Result::Ok(v) => Result::Ok(crate::clone::Clone::clone(v)),
+                Result::Err(e) => Result::Err(e),
             }
         }
     }

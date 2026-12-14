@@ -106,7 +106,7 @@ pub struct MacroDef {
     pub name: String,
     pub origin_crate: Option<String>,
     pub local_inner_macros: bool,
-    pub rules: Vec<MacroRule>,
+    pub rules: alloc::rc::Rc<Vec<MacroRule>>,
     pub span: Span,
 }
 
@@ -188,7 +188,7 @@ pub fn parse_macro_rules_body(
         name,
         origin_crate: None,
         local_inner_macros: false,
-        rules,
+        rules: alloc::rc::Rc::new(rules),
         span,
     })
 }
@@ -365,11 +365,8 @@ fn parse_template(tokens: &[Token]) -> Result<Vec<TemplateItem>, RustError> {
             }
             i += 1;
             if i >= tokens.len() {
-                return Err(RustError::new(
-                    Phase::Macro,
-                    dspan,
-                    "unexpected end of macro transcriber after `$`",
-                ));
+                items.push(TemplateItem::Token(tokens[i - 1].clone()));
+                break;
             }
             if tokens[i].kind == TokenKind::LParen {
                 let (inner, next_i) = slice_balanced(tokens, i, Delim::Paren)?;
@@ -475,18 +472,20 @@ pub fn expand_macro_in_crate(
         .origin_crate
         .as_deref()
         .filter(|&c| caller_crate != Some(c));
-    for rule in &def.rules {
+    for rule in def.rules.iter() {
         let mut bindings = Bindings::new();
         if let Some(end) = match_seq(&rule.matcher, arg_tokens, 0, &mut bindings, probe)
             && end == arg_tokens.len()
         {
-            let hygiene = HygieneRenames::collect(&rule.template);
+            let hygiene = HygieneRenames::collect(&rule.template, &bindings);
             let mut out = Vec::new();
             transcribe_seq(
                 &rule.template,
                 &bindings,
                 &[],
                 effective_origin,
+                false,
+                false,
                 call_span,
                 &hygiene,
                 &mut out,
@@ -508,6 +507,7 @@ fn match_seq(
     bindings: &mut Bindings,
     probe: FragmentProber<'_>,
 ) -> Option<usize> {
+    let mut shr_split_at: Option<usize> = None;
     for (idx, item) in pattern.iter().enumerate() {
         match item {
             MatcherItem::Token(expected) => {
@@ -519,6 +519,11 @@ fn match_seq(
                     )
                 {
                     pos += 1;
+                }
+                if *expected == TokenKind::Gt && shr_split_at == Some(pos) {
+                    shr_split_at = None;
+                    pos += 1;
+                    continue;
                 }
                 if pos >= tokens.len() || tokens[pos].kind != *expected {
                     return None;
@@ -557,7 +562,19 @@ fn match_seq(
                     *frag
                 };
                 let end = match_fragment(tokens, pos, eff_frag, probe)?;
-                let captured = tokens[pos..end].to_vec();
+                let mut captured = tokens[pos..end].to_vec();
+                if matches!(eff_frag, FragSpec::Ty | FragSpec::Path)
+                    && end < tokens.len()
+                    && tokens[end].kind == TokenKind::Shr
+                    && matches!(
+                        pattern.get(idx + 1),
+                        Some(MatcherItem::Token(TokenKind::Gt))
+                    )
+                    && has_unclosed_angle(&captured)
+                {
+                    captured.push(Token::new(TokenKind::Gt, tokens[end].span));
+                    shr_split_at = Some(end);
+                }
                 bindings.insert(
                     name.clone(),
                     Binding::Single {
@@ -831,6 +848,25 @@ fn match_fragment(
     }
 }
 
+fn has_unclosed_angle(tokens: &[Token]) -> bool {
+    let mut angle: i32 = 0;
+    let mut group: i32 = 0;
+    for t in tokens {
+        match t.kind {
+            TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => group += 1,
+            TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                group = (group - 1).max(0);
+            }
+            TokenKind::Lt if group == 0 => angle += 1,
+            TokenKind::Shl if group == 0 => angle += 2,
+            TokenKind::Gt if group == 0 => angle -= 1,
+            TokenKind::Shr if group == 0 => angle -= 2,
+            _ => {}
+        }
+    }
+    angle > 0
+}
+
 fn find_frag_close(tokens: &[Token], open_pos: usize) -> Option<usize> {
     let mut depth = 0usize;
     for (i, t) in tokens.iter().enumerate().skip(open_pos) {
@@ -855,11 +891,13 @@ struct HygieneRenames {
 }
 
 impl HygieneRenames {
-    fn collect(template: &[TemplateItem]) -> Self {
+    fn collect(template: &[TemplateItem], bindings: &Bindings) -> Self {
         static NEXT_EXP_ID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
         let mut labels = alloc::collections::BTreeSet::new();
         let mut vars = alloc::collections::BTreeSet::new();
-        collect_hygiene_items(template, &mut labels, &mut vars);
+        let mut caller_bound = alloc::collections::BTreeSet::new();
+        collect_caller_bound_idents(template, bindings, &mut caller_bound);
+        collect_hygiene_items(template, &caller_bound, &mut labels, &mut vars);
         exclude_colon_bound_idents(template, &mut vars);
         let exp_id = if labels.is_empty() && vars.is_empty() {
             0
@@ -874,6 +912,119 @@ impl HygieneRenames {
     }
 }
 
+fn collect_binding_idents(b: &Binding, out: &mut alloc::collections::BTreeSet<String>) {
+    match b {
+        Binding::Single { tokens, .. } => {
+            if tokens.len() == 1
+                && let TokenKind::Ident(v) = &tokens[0].kind
+                && is_hygienic_var_name(v)
+            {
+                out.insert(v.clone());
+            } else {
+                for (i, tok) in tokens.iter().enumerate() {
+                    if tok.kind == TokenKind::Kw(Kw::Let) {
+                        let mut j = i + 1;
+                        if matches!(tokens.get(j).map(|t| &t.kind), Some(TokenKind::Kw(Kw::Mut))) {
+                            j += 1;
+                        }
+                        if let Some(TokenKind::Ident(v)) = tokens.get(j).map(|t| &t.kind)
+                            && is_hygienic_var_name(v)
+                        {
+                            out.insert(v.clone());
+                        }
+                    }
+                }
+            }
+        }
+        Binding::Seq(elems) => {
+            for e in elems {
+                collect_binding_idents(e, out);
+            }
+        }
+    }
+}
+
+fn collect_caller_bound_idents(
+    items: &[TemplateItem],
+    bindings: &Bindings,
+    out: &mut alloc::collections::BTreeSet<String>,
+) {
+    for b in bindings.values() {
+        if let Binding::Single { tokens, .. } = b
+            && tokens.len() > 1
+        {
+            collect_binding_idents(b, out);
+        }
+    }
+    fn scan(
+        items: &[TemplateItem],
+        bindings: &Bindings,
+        out: &mut alloc::collections::BTreeSet<String>,
+    ) {
+        for (i, item) in items.iter().enumerate() {
+            match item {
+                TemplateItem::Token(t) if matches!(t.kind, TokenKind::Kw(Kw::Let | Kw::For)) => {
+                    let mut j = i + 1;
+                    if t.kind == TokenKind::Kw(Kw::Let)
+                        && matches!(items.get(j), Some(TemplateItem::Token(m)) if m.kind == TokenKind::Kw(Kw::Mut))
+                    {
+                        j += 1;
+                    }
+                    if let Some(TemplateItem::MetaVar(name, _, _)) = items.get(j)
+                        && let Some(b) = bindings.get(name)
+                    {
+                        collect_binding_idents(b, out);
+                    }
+                }
+                TemplateItem::Group(_, _, sub) | TemplateItem::Repeat { items: sub, .. } => {
+                    scan(sub, bindings, out);
+                }
+                _ => {}
+            }
+        }
+    }
+    scan(items, bindings, out);
+}
+
+fn fn_param_group_index(items: &[TemplateItem], fn_idx: usize) -> Option<usize> {
+    let mut j = fn_idx + 1;
+    match items.get(j)? {
+        TemplateItem::Token(t) if matches!(t.kind, TokenKind::Ident(_)) => j += 1,
+        TemplateItem::MetaVar(..) => j += 1,
+        _ => return None,
+    }
+    if matches!(items.get(j), Some(TemplateItem::Token(t)) if t.kind == TokenKind::Lt) {
+        let mut depth: i32 = 0;
+        while j < items.len() {
+            match &items[j] {
+                TemplateItem::Token(t) => match t.kind {
+                    TokenKind::Lt => depth += 1,
+                    TokenKind::Gt => {
+                        depth -= 1;
+                        if depth <= 0 {
+                            j += 1;
+                            break;
+                        }
+                    }
+                    TokenKind::Shr => {
+                        depth -= 2;
+                        if depth <= 0 {
+                            j += 1;
+                            break;
+                        }
+                    }
+                    TokenKind::Semi => return None,
+                    _ => {}
+                },
+                TemplateItem::Group(Delim::Brace, _, _) => return None,
+                _ => {}
+            }
+            j += 1;
+        }
+    }
+    matches!(items.get(j), Some(TemplateItem::Group(Delim::Paren, _, _))).then_some(j)
+}
+
 fn is_hygienic_var_name(s: &str) -> bool {
     if s == "_" || s == "self" || s == "Self" || s.is_empty() {
         return false;
@@ -884,6 +1035,7 @@ fn is_hygienic_var_name(s: &str) -> bool {
 
 fn collect_hygiene_items(
     items: &[TemplateItem],
+    caller_bound: &alloc::collections::BTreeSet<String>,
     labels: &mut alloc::collections::BTreeSet<String>,
     vars: &mut alloc::collections::BTreeSet<String>,
 ) {
@@ -969,7 +1121,7 @@ fn collect_hygiene_items(
                     let mut j = i + 1;
                     while j < items.len() {
                         if let TemplateItem::Group(Delim::Brace, _, arm_items) = &items[j] {
-                            collect_match_arm_hyg_vars(arm_items, vars);
+                            collect_match_arm_hyg_vars(arm_items, caller_bound, vars);
                             break;
                         }
                         j += 1;
@@ -1064,10 +1216,48 @@ fn collect_hygiene_items(
                         }
                     }
                 }
+                // `fn name[<...>](p: T, ...)` parameter colliding with caller-bound ident.
+                TokenKind::Kw(Kw::Fn) if !caller_bound.is_empty() => {
+                    if let Some(pidx) = fn_param_group_index(items, i)
+                        && let TemplateItem::Group(Delim::Paren, _, param_items) = &items[pidx]
+                    {
+                        let mut k = 0;
+                        let mut at_param = true;
+                        while k < param_items.len() {
+                            if at_param {
+                                if matches!(
+                                    param_items.get(k),
+                                    Some(TemplateItem::Token(m))
+                                        if matches!(m.kind, TokenKind::Kw(Kw::Mut | Kw::Ref))
+                                ) {
+                                    k += 1;
+                                    continue;
+                                }
+                                if let Some(TemplateItem::Token(id)) = param_items.get(k)
+                                    && let TokenKind::Ident(v) = &id.kind
+                                    && caller_bound.contains(v)
+                                    && matches!(
+                                        param_items.get(k + 1),
+                                        Some(TemplateItem::Token(c)) if c.kind == TokenKind::Colon
+                                    )
+                                {
+                                    vars.insert(v.clone());
+                                }
+                                at_param = false;
+                            } else if matches!(
+                                param_items.get(k),
+                                Some(TemplateItem::Token(c)) if c.kind == TokenKind::Comma
+                            ) {
+                                at_param = true;
+                            }
+                            k += 1;
+                        }
+                    }
+                }
                 _ => {}
             },
             TemplateItem::Group(_, _, sub) | TemplateItem::Repeat { items: sub, .. } => {
-                collect_hygiene_items(sub, labels, vars);
+                collect_hygiene_items(sub, caller_bound, labels, vars);
             }
             TemplateItem::MetaVar(..) => {}
         }
@@ -1133,9 +1323,53 @@ fn collect_macro_arrow_hyg_vars(
 
 fn collect_match_arm_hyg_vars(
     arm_items: &[TemplateItem],
+    caller_bound: &alloc::collections::BTreeSet<String>,
     vars: &mut alloc::collections::BTreeSet<String>,
 ) {
+    fn collect_pat_paren_vars(
+        sub: &[TemplateItem],
+        caller_bound: &alloc::collections::BTreeSet<String>,
+        vars: &mut alloc::collections::BTreeSet<String>,
+    ) {
+        for (i, it) in sub.iter().enumerate() {
+            match it {
+                TemplateItem::Token(t) => {
+                    if let TokenKind::Ident(v) = &t.kind
+                        && is_hygienic_var_name(v)
+                        && caller_bound.contains(v)
+                    {
+                        let prev_blocked =
+                            i.checked_sub(1).and_then(|p| sub.get(p)).is_some_and(|p| {
+                                matches!(
+                                    p,
+                                    TemplateItem::Token(pt)
+                                        if matches!(pt.kind, TokenKind::ColonColon | TokenKind::Dot)
+                                )
+                            });
+                        let next_blocked = sub.get(i + 1).is_some_and(|n| {
+                            matches!(
+                                n,
+                                TemplateItem::Token(nt)
+                                    if matches!(
+                                        nt.kind,
+                                        TokenKind::ColonColon | TokenKind::Bang | TokenKind::Colon
+                                    )
+                            ) || matches!(n, TemplateItem::Group(Delim::Paren | Delim::Brace, _, _))
+                        });
+                        if !prev_blocked && !next_blocked {
+                            vars.insert(v.clone());
+                        }
+                    }
+                }
+                TemplateItem::Group(Delim::Paren, _, inner) => {
+                    collect_pat_paren_vars(inner, caller_bound, vars);
+                }
+                _ => {}
+            }
+        }
+    }
     let mut at_arm_start = true;
+    let mut in_pat = true;
     for (idx, it) in arm_items.iter().enumerate() {
         if at_arm_start
             && let TemplateItem::Token(t) = it
@@ -1148,11 +1382,29 @@ fn collect_match_arm_hyg_vars(
         {
             vars.insert(v.clone());
         }
+        if in_pat
+            && let TemplateItem::Group(Delim::Paren, _, inner) = it
+            && matches!(
+                arm_items.get(idx + 1),
+                Some(TemplateItem::Token(n))
+                    if matches!(n.kind, TokenKind::FatArrow | TokenKind::Kw(Kw::If) | TokenKind::Or)
+            )
+        {
+            collect_pat_paren_vars(inner, caller_bound, vars);
+        }
         match it {
+            TemplateItem::Token(t) if matches!(t.kind, TokenKind::FatArrow) => {
+                in_pat = false;
+                at_arm_start = false;
+            }
             TemplateItem::Token(t) if matches!(t.kind, TokenKind::Comma | TokenKind::Or) => {
+                if t.kind == TokenKind::Comma {
+                    in_pat = true;
+                }
                 at_arm_start = true;
             }
             TemplateItem::Group(Delim::Brace, _, _) => {
+                in_pat = true;
                 at_arm_start = true;
             }
             _ => {
@@ -1169,9 +1421,13 @@ fn exclude_colon_bound_idents(
     if vars.is_empty() {
         return;
     }
+    let mut next_fn_param_idx: Option<usize> = None;
     for (ti, item) in items.iter().enumerate() {
         match item {
             TemplateItem::Token(tok) => {
+                if tok.kind == TokenKind::Kw(Kw::Fn) {
+                    next_fn_param_idx = fn_param_group_index(items, ti);
+                }
                 if let TokenKind::Ident(v) = &tok.kind
                     && vars.contains(v)
                     && matches!(
@@ -1188,6 +1444,9 @@ fn exclude_colon_bound_idents(
                 }
             }
             TemplateItem::Group(delim, _, sub) => {
+                if *delim == Delim::Paren && next_fn_param_idx == Some(ti) {
+                    continue;
+                }
                 // Exclude struct-literal shorthand fields such as `UniformFloat { low, scale }`.
                 let looks_like_struct_lit = *delim == Delim::Brace
                     && matches!(
@@ -1228,18 +1487,25 @@ fn exclude_colon_bound_idents(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn transcribe_seq(
     template: &[TemplateItem],
     bindings: &Bindings,
     indices: &[usize],
     origin_crate: Option<&str>,
+    in_nested_macro_rules: bool,
+    in_fn_params: bool,
     call_span: Span,
     hygiene: &HygieneRenames,
     out: &mut Vec<Token>,
 ) -> Result<(), RustError> {
+    let mut next_fn_param_idx: Option<usize> = None;
     for (ti, item) in template.iter().enumerate() {
         match item {
             TemplateItem::Token(tok) => {
+                if tok.kind == TokenKind::Kw(Kw::Fn) {
+                    next_fn_param_idx = fn_param_group_index(template, ti);
+                }
                 let kind = if hygiene.exp_id != 0 {
                     match &tok.kind {
                         TokenKind::Lifetime(lbl) if hygiene.labels.contains(lbl) => {
@@ -1272,8 +1538,16 @@ fn transcribe_seq(
                                         )
                                 )
                             );
+                            let allow_param_colon = in_fn_params
+                                && matches!(
+                                    prev_tok,
+                                    None | Some(
+                                        TokenKind::Comma | TokenKind::Kw(Kw::Mut | Kw::Ref)
+                                    )
+                                );
                             let blocked_next = matches!(next_tok, Some(TokenKind::ColonColon))
                                 || (matches!(next_tok, Some(TokenKind::Colon))
+                                    && !allow_param_colon
                                     && !matches!(prev_tok, Some(TokenKind::Kw(Kw::Let | Kw::Mut))));
                             if !blocked_prev && !blocked_next {
                                 TokenKind::Ident(alloc::format!("{v}__hyg_{}", hygiene.exp_id))
@@ -1291,6 +1565,16 @@ fn transcribe_seq(
                 out.push(out_tok);
             }
             TemplateItem::Group(delim, _span, sub) => {
+                let is_fn_params = *delim == Delim::Paren && next_fn_param_idx == Some(ti);
+                let is_macro_rules_body = ti >= 3
+                    && matches!(
+                        &template[ti - 3],
+                        TemplateItem::Token(t) if matches!(&t.kind, TokenKind::Ident(s) if s == "macro_rules")
+                    )
+                    && matches!(
+                        &template[ti - 2],
+                        TemplateItem::Token(t) if t.kind == TokenKind::Bang
+                    );
                 let (open, close) = match delim {
                     Delim::Paren => (TokenKind::LParen, TokenKind::RParen),
                     Delim::Bracket => (TokenKind::LBracket, TokenKind::RBracket),
@@ -1302,6 +1586,8 @@ fn transcribe_seq(
                     bindings,
                     indices,
                     origin_crate,
+                    in_nested_macro_rules || is_macro_rules_body,
+                    is_fn_params,
                     call_span,
                     hygiene,
                     out,
@@ -1313,6 +1599,9 @@ fn transcribe_seq(
                     if let Some(cname) = origin_crate {
                         out.push(Token::new(TokenKind::ColonColon, call_span));
                         out.push(Token::new(TokenKind::Ident(String::from(cname)), call_span));
+                    } else if in_nested_macro_rules {
+                        out.push(Token::new(TokenKind::Dollar, call_span));
+                        out.push(Token::new(TokenKind::Kw(Kw::Crate), call_span));
                     } else {
                         out.push(Token::new(TokenKind::Kw(Kw::Crate), call_span));
                     }
@@ -1351,6 +1640,8 @@ fn transcribe_seq(
                         bindings,
                         indices,
                         origin_crate,
+                        in_nested_macro_rules,
+                        in_fn_params,
                         call_span,
                         hygiene,
                         out,
@@ -1381,6 +1672,8 @@ fn transcribe_seq(
                         bindings,
                         &next_indices,
                         origin_crate,
+                        in_nested_macro_rules,
+                        in_fn_params,
                         call_span,
                         hygiene,
                         out,

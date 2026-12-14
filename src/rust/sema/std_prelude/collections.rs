@@ -86,6 +86,46 @@ pub mod collections {
                 }
             }
 
+            pub fn retain<F: FnMut(&K, &mut V) -> bool>(&mut self, mut f: F) {
+                let mut write: usize = 0;
+                let n = self.entries.len();
+                let mut read: usize = 0;
+                while read < n {
+                    let keep = {
+                        let pair = &mut self.entries[read];
+                        f(&pair.0, &mut pair.1)
+                    };
+                    if keep {
+                        if write != read {
+                            self.entries.swap(write, read);
+                            self.hashes.swap(write, read);
+                        }
+                        write += 1;
+                    }
+                    read += 1;
+                }
+                self.entries.truncate(write);
+                self.hashes.truncate(write);
+                let bcap = self.buckets.len();
+                if bcap > 0 {
+                    let mut i: usize = 0;
+                    while i < bcap {
+                        self.buckets[i] = EMPTY_BUCKET;
+                        i += 1;
+                    }
+                    let mask = bcap - 1;
+                    let mut idx: usize = 0;
+                    while idx < self.entries.len() {
+                        let mut slot = (self.hashes[idx] as usize) & mask;
+                        while self.buckets[slot] != EMPTY_BUCKET {
+                            slot = (slot + 1) & mask;
+                        }
+                        self.buckets[slot] = idx + 1;
+                        idx += 1;
+                    }
+                }
+            }
+
             pub fn iter(&self) -> Iter<K, V> {
                 Iter {
                     entries: self.entries.as_slice(),
@@ -311,6 +351,57 @@ pub mod collections {
                 }
             }
 
+            pub fn extract_if<F: FnMut(&K, &mut V) -> bool>(
+                &mut self,
+                mut pred: F,
+            ) -> ExtractIf<K, V> {
+                let mut extracted: Vec<(K, V)> = Vec::new();
+                let mut i: usize = 0;
+                while i < self.entries.len() {
+                    let take = pred(&self.entries[i].0, &mut self.entries[i].1);
+                    if take {
+                        let last = self.entries.len() - 1;
+                        let h = self.hashes[i];
+                        let bcap = self.buckets.len();
+                        if bcap > 0 {
+                            let mask = bcap - 1;
+                            let mut s = (h as usize) & mask;
+                            let mut probes: usize = 0;
+                            while probes < bcap {
+                                if self.buckets[s] == i + 1 {
+                                    self.buckets[s] = TOMBSTONE;
+                                    break;
+                                }
+                                s = (s + 1) & mask;
+                                probes += 1;
+                            }
+                        }
+                        let removed = self.entries.swap_remove(i);
+                        let _ = self.hashes.swap_remove(i);
+                        if i != last && bcap > 0 {
+                            let moved_h = self.hashes[i];
+                            let mask = bcap - 1;
+                            let mut s = (moved_h as usize) & mask;
+                            let mut probes: usize = 0;
+                            while probes < bcap {
+                                if self.buckets[s] == last + 1 {
+                                    self.buckets[s] = i + 1;
+                                    break;
+                                }
+                                s = (s + 1) & mask;
+                                probes += 1;
+                            }
+                        }
+                        extracted.push(removed);
+                    } else {
+                        i += 1;
+                    }
+                }
+                ExtractIf {
+                    inner: extracted.into_iter(),
+                }
+            }
+
             pub fn entry(&mut self, key: K) -> Entry<K, V, S> {
                 match self.find_entry(&key) {
                     Option::Some((idx, slot)) => Entry::Occupied(OccupiedEntry {
@@ -323,6 +414,19 @@ pub mod collections {
                         key,
                     }),
                 }
+            }
+        }
+
+        pub struct ExtractIf<K, V> {
+            inner: crate::vec::VecIntoIter<(K, V)>,
+        }
+        impl<K, V> crate::iter::Iterator for ExtractIf<K, V> {
+            type Item = (K, V);
+            fn next(&mut self) -> Option<(K, V)> {
+                self.inner.next()
+            }
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                self.inner.size_hint()
             }
         }
 
@@ -347,6 +451,34 @@ pub mod collections {
             }
             pub fn insert(&mut self, value: V) -> V {
                 unsafe { crate::mem::replace(&mut (*self.map).entries[self.idx].1, value) }
+            }
+            pub fn remove_entry(self) -> (K, V) {
+                unsafe {
+                    let m = &mut *self.map;
+                    m.buckets[self.slot] = TOMBSTONE;
+                    let last = m.entries.len() - 1;
+                    let removed = m.entries.swap_remove(self.idx);
+                    let _ = m.hashes.swap_remove(self.idx);
+                    if self.idx != last {
+                        let moved_h = m.hashes[self.idx];
+                        let bcap = m.buckets.len();
+                        let mask = bcap - 1;
+                        let mut s = (moved_h as usize) & mask;
+                        let mut probes: usize = 0;
+                        while probes < bcap {
+                            if m.buckets[s] == last + 1 {
+                                m.buckets[s] = self.idx + 1;
+                                break;
+                            }
+                            s = (s + 1) & mask;
+                            probes += 1;
+                        }
+                    }
+                    removed
+                }
+            }
+            pub fn remove(self) -> V {
+                self.remove_entry().1
             }
         }
 
@@ -746,6 +878,26 @@ pub mod collections {
                     i += 1;
                 }
                 true
+            }
+            pub fn extract_if<F: FnMut(&T) -> bool>(&mut self, mut pred: F) -> ExtractIf<T> {
+                let inner = self.map.extract_if(|k, _| pred(k));
+                ExtractIf { inner }
+            }
+        }
+
+        pub struct ExtractIf<T> {
+            inner: super::hash_map::ExtractIf<T, ()>,
+        }
+        impl<T> crate::iter::Iterator for ExtractIf<T> {
+            type Item = T;
+            fn next(&mut self) -> Option<T> {
+                match self.inner.next() {
+                    Option::Some((k, _)) => Option::Some(k),
+                    Option::None => Option::None,
+                }
+            }
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                self.inner.size_hint()
             }
         }
 
@@ -1842,6 +1994,48 @@ pub mod collections {
                 build_from_sorted(rev)
             }
 
+            pub fn extract_if<F: FnMut(&K, &mut V) -> bool, R: crate::ops::RangeBounds<K>>(
+                &mut self,
+                range: R,
+                mut pred: F,
+            ) -> crate::vec::VecIntoIter<(K, V)> {
+                let mut extracted: Vec<(K, V)> = Vec::new();
+                if self.len == 0 {
+                    return extracted.into_iter();
+                }
+                let root = self.root;
+                let cap = self.len;
+                self.root = 0 as *mut BTreeNode<K, V>;
+                self.len = 0;
+                let mut all: Vec<(K, V)> = Vec::with_capacity(cap);
+                unsafe {
+                    flatten_node(root, &mut all);
+                }
+                let mut kept: Vec<(K, V)> = Vec::with_capacity(all.len());
+                for (k, mut v) in all {
+                    let in_start = match range.start_bound() {
+                        crate::ops::Bound::Unbounded => true,
+                        crate::ops::Bound::Included(s) => Ord::cmp(&k, s) != Ordering::Less,
+                        crate::ops::Bound::Excluded(s) => Ord::cmp(&k, s) == Ordering::Greater,
+                    };
+                    let in_end = match range.end_bound() {
+                        crate::ops::Bound::Unbounded => true,
+                        crate::ops::Bound::Included(e) => Ord::cmp(&k, e) != Ordering::Greater,
+                        crate::ops::Bound::Excluded(e) => Ord::cmp(&k, e) == Ordering::Less,
+                    };
+                    if in_start && in_end && pred(&k, &mut v) {
+                        extracted.push((k, v));
+                    } else {
+                        kept.push((k, v));
+                    }
+                }
+                let rebuilt = build_from_sorted(kept);
+                self.root = rebuilt.root;
+                self.len = rebuilt.len;
+                crate::mem::forget(rebuilt);
+                extracted.into_iter()
+            }
+
             pub fn range<T: Ord, R: crate::ops::RangeBounds<T>>(&self, range: R) -> Range<K, V>
             where
                 K: Borrow<T>,
@@ -2159,6 +2353,15 @@ pub mod collections {
                 let mut m = BTreeMap::new();
                 let mut it = iter.into_iter();
                 while let Option::Some((k, v)) = it.next() {
+                    let _ = m.insert(k, v);
+                }
+                m
+            }
+        }
+        impl<K: Ord, V, const N: usize> crate::convert::From<[(K, V); N]> for BTreeMap<K, V> {
+            fn from(arr: [(K, V); N]) -> BTreeMap<K, V> {
+                let mut m = BTreeMap::new();
+                for (k, v) in arr {
                     let _ = m.insert(k, v);
                 }
                 m
@@ -2659,6 +2862,12 @@ pub mod collections {
                 Option::Some(unsafe { crate::ptr::read(p) })
             }
 
+            pub fn truncate(&mut self, len: usize) {
+                while self.len > len {
+                    let _ = self.pop_back();
+                }
+            }
+
             pub fn pop_front(&mut self) -> Option<T> {
                 if self.len == 0 {
                     return Option::None;
@@ -2669,6 +2878,32 @@ pub mod collections {
                 self.head = (self.head + 1) & (self.cap - 1);
                 self.len -= 1;
                 Option::Some(v)
+            }
+
+            pub fn pop_front_if<F: FnOnce(&mut T) -> bool>(&mut self, predicate: F) -> Option<T> {
+                match self.front_mut() {
+                    Option::Some(first) => {
+                        if predicate(first) {
+                            self.pop_front()
+                        } else {
+                            Option::None
+                        }
+                    }
+                    Option::None => Option::None,
+                }
+            }
+
+            pub fn pop_back_if<F: FnOnce(&mut T) -> bool>(&mut self, predicate: F) -> Option<T> {
+                match self.back_mut() {
+                    Option::Some(last) => {
+                        if predicate(last) {
+                            self.pop_back()
+                        } else {
+                            Option::None
+                        }
+                    }
+                    Option::None => Option::None,
+                }
             }
 
             pub fn get(&self, index: usize) -> Option<&T> {
@@ -2762,8 +2997,34 @@ pub mod collections {
                 }
             }
 
+            pub fn retain<F: FnMut(&T) -> bool>(&mut self, mut f: F) {
+                let n = self.len;
+                let mut i: usize = 0;
+                while i < n {
+                    if let Option::Some(v) = self.pop_front() {
+                        if f(&v) {
+                            self.push_back(v);
+                        }
+                    }
+                    i += 1;
+                }
+            }
+
+            pub fn retain_mut<F: FnMut(&mut T) -> bool>(&mut self, mut f: F) {
+                let n = self.len;
+                let mut i: usize = 0;
+                while i < n {
+                    if let Option::Some(mut v) = self.pop_front() {
+                        if f(&mut v) {
+                            self.push_back(v);
+                        }
+                    }
+                    i += 1;
+                }
+            }
+
             pub fn iter(&self) -> Iter<T> {
-                Iter { deque: self as *const VecDeque<T>, idx: 0 }
+                Iter { deque: self as *const VecDeque<T>, idx: 0, end: self.len }
             }
 
             pub fn as_slices(&self) -> (&[T], &[T]) {
@@ -2799,18 +3060,35 @@ pub mod collections {
         pub struct Iter<T> {
             deque: *const VecDeque<T>,
             idx: usize,
+            end: usize,
         }
         impl<T> crate::iter::Iterator for Iter<T> {
             type Item = &T;
             fn next(&mut self) -> Option<&T> {
                 let d = unsafe { &*self.deque };
-                if self.idx < d.len {
+                if self.idx < self.end {
                     let i = self.idx;
                     self.idx += 1;
                     d.get(i)
                 } else {
                     Option::None
                 }
+            }
+        }
+        impl<T> crate::iter::DoubleEndedIterator for Iter<T> {
+            fn next_back(&mut self) -> Option<&T> {
+                let d = unsafe { &*self.deque };
+                if self.idx < self.end {
+                    self.end -= 1;
+                    d.get(self.end)
+                } else {
+                    Option::None
+                }
+            }
+        }
+        impl<T> crate::iter::ExactSizeIterator for Iter<T> {
+            fn len(&self) -> usize {
+                self.end - self.idx
             }
         }
 
@@ -3017,6 +3295,51 @@ pub mod collections {
                 }
                 out.as_mut_slice().reverse();
                 out
+            }
+
+            pub fn peek_mut(&mut self) -> Option<PeekMut<'_, T>> {
+                if self.data.is_empty() {
+                    Option::None
+                } else {
+                    Option::Some(PeekMut { heap: self, sift: true })
+                }
+            }
+        }
+
+        pub struct PeekMut<'a, T: Ord> {
+            heap: &'a mut BinaryHeap<T>,
+            sift: bool,
+        }
+
+        impl<'a, T: Ord> PeekMut<'a, T> {
+            pub fn pop(mut this: PeekMut<'a, T>) -> T {
+                this.sift = false;
+                let item = this.heap.pop();
+                match item {
+                    Option::Some(v) => v,
+                    Option::None => crate::panic!("empty BinaryHeap"),
+                }
+            }
+        }
+
+        impl<'a, T: Ord> crate::ops::Deref for PeekMut<'a, T> {
+            type Target = T;
+            fn deref(&self) -> &T {
+                &self.heap.data[0]
+            }
+        }
+
+        impl<'a, T: Ord> crate::ops::DerefMut for PeekMut<'a, T> {
+            fn deref_mut(&mut self) -> &mut T {
+                &mut self.heap.data[0]
+            }
+        }
+
+        impl<'a, T: Ord> crate::ops::Drop for PeekMut<'a, T> {
+            fn drop(&mut self) {
+                if self.sift && !self.heap.data.is_empty() {
+                    self.heap.sift_down(0);
+                }
             }
         }
 

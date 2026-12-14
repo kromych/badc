@@ -1034,3 +1034,664 @@ fn main() {
         );
     }
 }
+
+#[test]
+#[cfg(target_os = "macos")]
+fn rust_link_section_linkme_and_macos_frameworks() {
+    let dir = TempDir::new("badc-cli-rust-linkme-fw");
+    let src = dir.join("linkme_fw.rs");
+    std::fs::write(
+        &src,
+        r#"
+#[repr(C)]
+struct Entry {
+    tag: u64,
+    handler: fn(u64) -> u64,
+}
+
+fn h1(x: u64) -> u64 { x + 10 }
+fn h2(x: u64) -> u64 { x * 3 }
+fn h3(x: u64) -> u64 { x + 7 }
+
+#[used]
+#[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__linkmeTest01,regular,no_dead_strip"))]
+static E1: Entry = Entry { tag: 1, handler: h1 };
+
+#[used]
+#[unsafe(link_section = "__DATA,__linkmeTest01,regular,no_dead_strip")]
+static E2: Entry = Entry { tag: 2, handler: h2 };
+
+mod nested {
+    use super::{Entry, h3};
+    #[used]
+    #[link_section = "__DATA,__linkmeTest01,regular,no_dead_strip"]
+    static E3: Entry = Entry { tag: 3, handler: h3 };
+}
+
+extern "C" {
+    #[link_name = "\x01section$start$__DATA$__linkmeTest01"]
+    static SLICE_START: Entry;
+    #[link_name = "\x01section$end$__DATA$__linkmeTest01"]
+    static SLICE_END: Entry;
+
+    #[link_name = "\x01section$start$__DATA$__linkmeEmpty0"]
+    static EMPTY_START: u64;
+    #[link_name = "\x01section$end$__DATA$__linkmeEmpty0"]
+    static EMPTY_END: u64;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    static kCFAllocatorDefault: *const u8;
+    fn CFStringCreateWithBytes(
+        alloc: *const u8,
+        bytes: *const u8,
+        num_bytes: isize,
+        encoding: u32,
+        is_external: u8,
+    ) -> *const u8;
+    fn CFStringGetLength(s: *const u8) -> isize;
+    fn CFRelease(cf: *const u8);
+}
+
+#[link(name = "Hypervisor", kind = "framework")]
+extern "C" {
+    fn hv_vm_config_get_max_ipa_size(ipa_size: *mut u32) -> i32;
+}
+
+#[link(name = "sqlite3")]
+extern "C" {
+    fn sqlite3_libversion_number() -> i32;
+}
+
+fn main() {
+    // 1. Populated linkme-style distributed slice with fn pointers across modules.
+    let start = &raw const SLICE_START as usize;
+    let end = &raw const SLICE_END as usize;
+    let elem_sz = core::mem::size_of::<Entry>();
+    assert!(end >= start);
+    assert_eq!((end - start) % elem_sz, 0);
+    let count = (end - start) / elem_sz;
+    assert_eq!(count, 3);
+    let entries = unsafe { core::slice::from_raw_parts(&raw const SLICE_START, count) };
+    let mut tag_sum: u64 = 0;
+    let mut call_sum: u64 = 0;
+    for e in entries {
+        tag_sum += e.tag;
+        call_sum += (e.handler)(5);
+    }
+    assert_eq!(tag_sum, 6);
+    assert_eq!(call_sum, (5 + 10) + (5 * 3) + (5 + 7));
+
+    // 2. Empty distributed slice resolves start == end.
+    let es = &raw const EMPTY_START as usize;
+    let ee = &raw const EMPTY_END as usize;
+    assert_eq!(es, ee);
+
+    // 3. CoreFoundation.framework call + imported framework data symbol.
+    let msg = b"hello_openvmm";
+    let cf = unsafe {
+        CFStringCreateWithBytes(
+            kCFAllocatorDefault,
+            msg.as_ptr(),
+            msg.len() as isize,
+            0x0800_0100, // kCFStringEncodingUTF8
+            0,
+        )
+    };
+    assert!(!cf.is_null());
+    let len = unsafe { CFStringGetLength(cf) };
+    unsafe { CFRelease(cf) };
+    assert_eq!(len, 13);
+
+    // 4. Hypervisor.framework call (ARM64 Apple Silicon).
+    let mut max_ipa: u32 = 0;
+    let hv_rc = unsafe { hv_vm_config_get_max_ipa_size(&mut max_ipa as *mut u32) };
+    assert_eq!(hv_rc, 0);
+    assert!(max_ipa >= 36);
+
+    // 5. libsqlite3.dylib auto-linked from #[link(name = "sqlite3")].
+    let sq_ver = unsafe { sqlite3_libversion_number() };
+    assert!(sq_ver >= 3_000_000);
+}
+"#,
+    )
+    .unwrap();
+
+    for (tag, flags) in [("o0", vec!["-O0"]), ("opt", vec!["-O", "--verify-ssa"])] {
+        let bin = exe_path(&dir, &format!("linkme_fw_{tag}"));
+        let out = badc()
+            .args(&flags)
+            .arg(&src)
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "build ({tag}) failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let run = Command::new(&bin).output().unwrap();
+        assert!(
+            run.status.success(),
+            "run ({tag}) failed (rc={:?}):\nstdout={}\nstderr={}",
+            run.status.code(),
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+}
+
+#[test]
+fn rust_async_suspending_multithreaded_waker_executor() {
+    let dir = TempDir::new("badc-cli-rust-async-waker");
+    let src = dir.join("async_waker.rs");
+    std::fs::write(
+        &src,
+        r#"
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+use std::thread;
+
+struct WakeState {
+    notified: AtomicBool,
+    wake_count: AtomicUsize,
+}
+
+fn wake_clone(ptr: *const ()) -> RawWaker {
+    let arc = unsafe { Arc::from_raw(ptr as *const WakeState) };
+    let cloned = Arc::clone(&arc);
+    std::mem::forget(arc);
+    RawWaker::new(Arc::into_raw(cloned) as *const (), &WAKE_VTABLE)
+}
+
+fn wake_consume(ptr: *const ()) {
+    let arc = unsafe { Arc::from_raw(ptr as *const WakeState) };
+    arc.wake_count.fetch_add(1, Ordering::SeqCst);
+    arc.notified.store(true, Ordering::Release);
+}
+
+fn wake_by_ref(ptr: *const ()) {
+    let st = unsafe { &*(ptr as *const WakeState) };
+    st.wake_count.fetch_add(1, Ordering::SeqCst);
+    st.notified.store(true, Ordering::Release);
+}
+
+fn wake_drop(ptr: *const ()) {
+    let _ = unsafe { Arc::from_raw(ptr as *const WakeState) };
+}
+
+static WAKE_VTABLE: RawWakerVTable =
+    RawWakerVTable::new(wake_clone, wake_consume, wake_by_ref, wake_drop);
+
+fn make_waker(st: &Arc<WakeState>) -> Waker {
+    let ptr = Arc::into_raw(Arc::clone(st)) as *const ();
+    unsafe { Waker::from_raw(RawWaker::new(ptr, &WAKE_VTABLE)) }
+}
+
+struct SharedSlot {
+    value: Mutex<Option<String>>,
+    waker: Mutex<Option<Waker>>,
+}
+
+struct OneshotRecv {
+    slot: Arc<SharedSlot>,
+}
+
+impl Future for OneshotRecv {
+    type Output = String;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<String> {
+        if let Some(v) = self.slot.value.lock().unwrap().take() {
+            return Poll::Ready(v);
+        }
+        *self.slot.waker.lock().unwrap() = Some(cx.waker().clone());
+        if let Some(v) = self.slot.value.lock().unwrap().take() {
+            return Poll::Ready(v);
+        }
+        Poll::Pending
+    }
+}
+
+fn block_on_waker<F: Future>(mut fut: F) -> (F::Output, usize) {
+    let st = Arc::new(WakeState {
+        notified: AtomicBool::new(true),
+        wake_count: AtomicUsize::new(0),
+    });
+    let waker = make_waker(&st);
+    let mut cx = Context::from_waker(&waker);
+    loop {
+        while !st.notified.swap(false, Ordering::Acquire) {
+            thread::yield_now();
+        }
+        let pin = unsafe { Pin::new_unchecked(&mut fut) };
+        if let Poll::Ready(v) = Future::poll(pin, &mut cx) {
+            return (v, st.wake_count.load(Ordering::SeqCst));
+        }
+    }
+}
+
+async fn async_pipeline(r1: OneshotRecv, r2: OneshotRecv) -> String {
+    let prefix = String::from("vm:");
+    let a = r1.await;
+    let b = r2.await;
+    format!("{prefix}{a}+{b}")
+}
+
+fn main() {
+    let s1 = Arc::new(SharedSlot {
+        value: Mutex::new(None),
+        waker: Mutex::new(None),
+    });
+    let s2 = Arc::new(SharedSlot {
+        value: Mutex::new(None),
+        waker: Mutex::new(None),
+    });
+
+    let p1 = Arc::clone(&s1);
+    let p2 = Arc::clone(&s2);
+    let t = thread::spawn(move || {
+        // Wait for task to suspend and register waker 1, then wake it.
+        loop {
+            if let Some(w) = p1.waker.lock().unwrap().take() {
+                *p1.value.lock().unwrap() = Some(String::from("hvf"));
+                w.wake();
+                break;
+            }
+            thread::yield_now();
+        }
+        // Wait for task to suspend and register waker 2, then wake it.
+        loop {
+            if let Some(w) = p2.waker.lock().unwrap().take() {
+                *p2.value.lock().unwrap() = Some(String::from("linux"));
+                w.wake();
+                break;
+            }
+            thread::yield_now();
+        }
+    });
+
+    let boxed: Pin<Box<dyn Future<Output = String>>> = Box::pin(async_pipeline(
+        OneshotRecv { slot: s1 },
+        OneshotRecv { slot: s2 },
+    ));
+    let (out, wakes) = block_on_waker(boxed);
+    t.join().unwrap();
+    assert_eq!(out, "vm:hvf+linux");
+    assert_eq!(wakes, 2);
+}
+"#,
+    )
+    .unwrap();
+
+    for (tag, flags) in [("o0", vec!["-O0"]), ("opt", vec!["-O", "--verify-ssa"])] {
+        let bin = exe_path(&dir, &format!("async_waker_{tag}"));
+        let out = badc()
+            .args(&flags)
+            .arg(&src)
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "build ({tag}) failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let run = Command::new(&bin).output().unwrap();
+        assert!(
+            run.status.success(),
+            "run ({tag}) failed (rc={:?}):\nstdout={}\nstderr={}",
+            run.status.code(),
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+}
+
+#[test]
+fn rust_inline_asm_and_asm_goto() {
+    let dir = TempDir::new("badc-cli-rust-asm");
+    let src = dir.join("asm_test.rs");
+    std::fs::write(
+        &src,
+        r#"
+use core::arch::asm;
+
+#[cfg(target_arch = "aarch64")]
+#[unsafe(no_mangle)]
+extern "C" fn asm_helper_add7(x: u64) -> u64 {
+    x + 7
+}
+
+#[cfg(target_arch = "aarch64")]
+fn test_arch_asm() {
+    // 1. System register read + barrier (matches virt_hvf & safe_intrinsics).
+    let freq: u64;
+    unsafe {
+        asm!("mrs {}, cntfrq_el0", out(reg) freq, options(nomem, nostack, preserves_flags));
+        asm!("dsb st", options(nostack, preserves_flags));
+    }
+    assert!(freq > 0);
+
+    // 2. Named operands, modifiers (:w, :x), const, lateout("x0"), inout, and brace-delimited asm! {}.
+    let a: u32 = 19;
+    let b: u32 = 23;
+    let mut acc: u64 = 100;
+    let sum32: u32;
+    let x0_out: u64;
+    unsafe {
+        asm! {
+            "add {sum:w}, {lhs:w}, {rhs:w}",
+            "add {acc:x}, {acc:x}, #{k}",
+            "mov x0, {acc:x}",
+            sum = out(reg) sum32,
+            lhs = in(reg) a,
+            rhs = in(reg) b,
+            acc = inout(reg) acc,
+            k = const core::mem::size_of::<u64>(),
+            lateout("x0") x0_out,
+            options(nomem, nostack),
+        }
+    }
+    assert_eq!(sum32, 42);
+    assert_eq!(acc, 108);
+    assert_eq!(x0_out, 108);
+
+    // 3. vreg (SIMD q view) copy & zero-fill (matches trycopy).
+    let src_buf: [u8; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+    let mut dst_buf: [u8; 16] = [0xAA; 16];
+    unsafe {
+        asm!(
+            "ldr {tmp:q}, [{src}]",
+            "str {tmp:q}, [{dst}]",
+            src = in(reg) src_buf.as_ptr(),
+            dst = in(reg) dst_buf.as_mut_ptr(),
+            tmp = out(vreg) _,
+            options(nostack),
+        );
+    }
+    assert_eq!(dst_buf, src_buf);
+
+    let mut zero_buf: [u8; 16] = [0xFF; 16];
+    unsafe {
+        asm!(
+            "str {z:q}, [{dst}]",
+            dst = in(reg) zero_buf.as_mut_ptr(),
+            z = in(vreg) 0u64,
+            options(nostack),
+        );
+    }
+    assert_eq!(zero_buf, [0u8; 16]);
+
+    // 4. sym operand + clobber_abi("C").
+    let call_res: u64;
+    unsafe {
+        asm!(
+            "bl {target}",
+            target = sym asm_helper_add7,
+            inout("x0") 35u64 => call_res,
+            clobber_abi("C"),
+        );
+    }
+    assert_eq!(call_res, 42);
+
+    // 5. label { ... } (asm goto) with both fallthrough and branch taken.
+    fn check_branch(flag: u64) -> i32 {
+        unsafe {
+            asm!(
+                "cbnz {f}, {bail}",
+                f = in(reg) flag,
+                bail = label { return -9; },
+                options(nomem, nostack),
+            );
+        }
+        11
+    }
+    assert_eq!(check_branch(0), 11);
+    assert_eq!(check_branch(1), -9);
+
+    // 6. Local labels + .irp/.ifc register encoding inside .pushsection (trycopy pattern).
+    let val: u64 = 0x1234_5678_9abc_def0;
+    let loaded: u64;
+    unsafe {
+        asm!(
+            "1:",
+            "ldr {out:x}, [{ptr}]",
+            "2:",
+            concat!(
+                ".pushsection __TEXT,__trycopy_test,regular,no_dead_strip\n",
+                ".balign 4\n",
+                ".long 1b - .\n",
+                ".long 2b - .\n",
+                ".set .Ltc_m, 0\n",
+                ".irp r,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30\n",
+                ".ifc {ptr},x\\r\n",
+                ".byte \\r\n",
+                ".set .Ltc_m, .Ltc_m + 1\n",
+                ".endif\n",
+                ".endr\n",
+                ".if .Ltc_m != 1\n",
+                ".error \"bad reg\"\n",
+                ".endif\n",
+                ".byte {w}\n",
+                ".popsection\n",
+            ),
+            out = out(reg) loaded,
+            ptr = in(reg) &val as *const u64,
+            w = const core::mem::size_of::<u64>(),
+            options(nostack, readonly, preserves_flags),
+        );
+    }
+    assert_eq!(loaded, 0x1234_5678_9abc_def0);
+}
+
+#[cfg(target_arch = "x86_64")]
+fn test_arch_asm() {
+    let mut x: u64 = 10;
+    let y: u64;
+    unsafe {
+        asm!(
+            "add {0}, {k}",
+            "mov {out}, {0}",
+            inout(reg) x,
+            out = out(reg) y,
+            k = const 32u64,
+            options(nomem, nostack),
+        );
+    }
+    assert_eq!(x, 42);
+    assert_eq!(y, 42);
+}
+
+fn main() {
+    test_arch_asm();
+}
+"#,
+    )
+    .unwrap();
+
+    for (tag, flags) in [("o0", vec!["-O0"]), ("opt", vec!["-O", "--verify-ssa"])] {
+        let bin = exe_path(&dir, &format!("asm_{tag}"));
+        let out = badc()
+            .args(&flags)
+            .arg(&src)
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "build ({tag}) failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let run = Command::new(&bin).output().unwrap();
+        assert!(
+            run.status.success(),
+            "run ({tag}) failed (rc={:?}):\nstdout={}\nstderr={}",
+            run.status.code(),
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+}
+
+#[test]
+fn rust_func_proc_macro_and_multiversion_extern_dep() {
+    let dir = TempDir::new("badc-cli-rust-pm-mv");
+
+    // Function-like proc-macro crate.
+    let pm_src = dir.join("my_pm.rs");
+    std::fs::write(
+        &pm_src,
+        r#"
+extern crate proc_macro;
+use proc_macro::TokenStream;
+
+#[proc_macro]
+pub fn make_fn(input: TokenStream) -> TokenStream {
+    let s = input.to_string();
+    let name = s.trim();
+    let code = format!("pub fn {name}() -> i32 {{ 123 }}");
+    code.parse().unwrap()
+}
+
+#[proc_macro]
+pub fn double_expr(input: TokenStream) -> TokenStream {
+    let s = input.to_string();
+    let code = format!("(({s}) * 2)");
+    code.parse().unwrap()
+}
+
+#[proc_macro]
+pub fn int_ty(_input: TokenStream) -> TokenStream {
+    "i32".parse().unwrap()
+}
+
+#[proc_macro]
+pub fn pat_lit(input: TokenStream) -> TokenStream {
+    input
+}
+
+#[proc_macro]
+pub fn doc_str(input: TokenStream) -> TokenStream {
+    let s = input.to_string();
+    format!("\"generated: {}\"", s.trim()).parse().unwrap()
+}
+"#,
+    )
+    .unwrap();
+
+    // Two incompatible versions of crate `dep`.
+    let dep1_src = dir.join("dep_v1.rs");
+    std::fs::write(
+        &dep1_src,
+        r#"
+pub fn version() -> i32 { 1 }
+pub struct Tag { pub v1_field: i32 }
+
+#[macro_export]
+macro_rules! dep_ver {
+    () => { $crate::version() + 100 };
+}
+"#,
+    )
+    .unwrap();
+
+    let dep2_src = dir.join("dep_v2.rs");
+    std::fs::write(
+        &dep2_src,
+        r#"
+pub fn version() -> i32 { 2 }
+pub struct Tag { pub v2_a: i32, pub v2_b: i32 }
+
+#[macro_export]
+macro_rules! dep_ver {
+    () => { $crate::version() + 200 };
+}
+"#,
+    )
+    .unwrap();
+
+    // Middle crate depends on `dep` mapped to `dep_v1`.
+    let mid_src = dir.join("mid.rs");
+    std::fs::write(
+        &mid_src,
+        r#"
+pub fn from_mid() -> i32 {
+    let t = dep::Tag { v1_field: dep::version() };
+    t.v1_field + dep::dep_ver!()
+}
+"#,
+    )
+    .unwrap();
+
+    // Primary crate depends on `dep` mapped to `dep_v2`, calls `mid`, and invokes all function-like proc macros.
+    let main_src = dir.join("main.rs");
+    std::fs::write(
+        &main_src,
+        r#"
+use my_pm::double_expr as dbl;
+
+#[doc = my_pm::doc_str!(hello)]
+my_pm::make_fn!(generated_answer);
+
+fn main() {
+    let x: my_pm::int_ty!() = dbl!(21);
+    assert_eq!(x, 42);
+    assert_eq!(generated_answer(), 123);
+
+    let matched = match x {
+        my_pm::pat_lit!(42) => 1,
+        _ => 0,
+    };
+    assert_eq!(matched, 1);
+
+    // Multi-version dep isolation: mid sees dep_v1 (1 + 101 = 102), main sees dep_v2 (2 + 202 = 204).
+    let t2 = dep::Tag { v2_a: dep::version(), v2_b: dep::dep_ver!() };
+    assert_eq!(t2.v2_a + t2.v2_b, 204);
+    assert_eq!(mid::from_mid(), 102);
+}
+"#,
+    )
+    .unwrap();
+
+    for (tag, flags) in [("o0", vec!["-O0"]), ("opt", vec!["-O", "--verify-ssa"])] {
+        let bin = exe_path(&dir, &format!("pm_mv_{tag}"));
+        let out = badc()
+            .args(&flags)
+            .arg("--extern")
+            .arg(format!("my_pm={}", pm_src.display()))
+            .arg("--extern")
+            .arg(format!("dep_v1={}", dep1_src.display()))
+            .arg("--extern")
+            .arg(format!("dep_v2={}", dep2_src.display()))
+            .arg("--extern")
+            .arg(format!("mid={}", mid_src.display()))
+            .arg("--extern-dep")
+            .arg("mid:dep=dep_v1")
+            .arg("--extern-dep")
+            .arg(":dep=dep_v2")
+            .arg(&main_src)
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "build ({tag}) failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let run = Command::new(&bin).output().unwrap();
+        assert!(
+            run.status.success(),
+            "run ({tag}) failed (rc={:?}):\nstdout={}\nstderr={}",
+            run.status.code(),
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+}

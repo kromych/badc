@@ -48,6 +48,7 @@ pub(crate) fn lower_eq_helper(m: &mut ModuleIrGen<'_>, ty: TypeId, ent_pc: usize
             ty: TY_UNIT,
             span: Span::DUMMY,
         },
+        async_meta: None,
         file: FileId(0),
         span: Span::DUMMY,
     };
@@ -56,6 +57,8 @@ pub(crate) fn lower_eq_helper(m: &mut ModuleIrGen<'_>, ty: TypeId, ent_pc: usize
         f: &dummy_fn,
         b,
         local_slots: Vec::new(),
+        async_self_ptr: None,
+        async_poll_bbs: Vec::new(),
         ret_out_slot: None,
         ret_abi: RustReturnAbi::Scalar,
         ret_ty: TY_BOOL,
@@ -355,11 +358,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     && (st.fields[0].name == "__rc_ptr" || st.fields[0].name == "__arc_ptr")
                     && let Some(ib_ty) = self.types().deref_inner(st.fields[0].ty)
                     && let TypeKind::Struct(ib) = self.types().get(ib_ty).clone()
-                    && ib.fields.len() >= 2
+                    && let Some(val_field) = ib.fields.iter().find(|f| f.name == "value")
                 {
                     let lp = self.b.load(la, LoadKind::I64);
                     let rp = self.b.load(ra, LoadKind::I64);
-                    let off = ib.fields[1].offset as i64;
+                    let off = val_field.offset as i64;
                     let lva = if off == 0 {
                         lp
                     } else {
@@ -370,9 +373,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     } else {
                         self.b.binop_imm(BinOp::Add, rp, off)
                     };
-                    let lv = self.load_irval_from_addr(lva, ib.fields[1].ty, false);
-                    let rv = self.load_irval_from_addr(rva, ib.fields[1].ty, false);
-                    return self.emit_structural_eq(lv, rv, ib.fields[1].ty);
+                    let lv = self.load_irval_from_addr(lva, val_field.ty, false);
+                    let rv = self.load_irval_from_addr(rva, val_field.ty, false);
+                    return self.emit_structural_eq(lv, rv, val_field.ty);
                 }
                 let packed = st.repr.packed.is_some();
                 let res_slot = self.b.alloc_synthetic_local();

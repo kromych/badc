@@ -214,26 +214,7 @@ impl<'a> Parser<'a> {
                     span,
                 }))
             }
-            "asm" => {
-                // Support optimization-barrier `asm!("/*{0}*/", ...)` / empty template `asm!("")`.
-                let is_noop_asm = arg_tokens.first().is_some_and(|t| match &t.kind {
-                    TokenKind::StrLit(s) | TokenKind::RawStrLit(s, _) => {
-                        let tr = s.trim();
-                        tr.is_empty()
-                            || (tr.starts_with("/*") && tr.ends_with("*/"))
-                            || tr.starts_with("//")
-                            || tr == "nop"
-                    }
-                    _ => false,
-                });
-                if is_noop_asm {
-                    return Ok(Some(Expr {
-                        kind: ExprKind::Tuple(Vec::new()),
-                        span,
-                    }));
-                }
-                Ok(None)
-            }
+            "asm" => self.parse_asm_macro(arg_tokens, span).map(Some),
             "compile_error" => {
                 let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
                 let e = sub.parse_expr()?;
@@ -242,6 +223,87 @@ impl<'a> Parser<'a> {
                     _ => String::from("compile_error! invoked"),
                 };
                 Err(RustError::new(Phase::Macro, span, msg))
+            }
+            "ready" => {
+                let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
+                let scrutinee = sub.parse_expr()?;
+                let _ = sub.eat(&TokenKind::Comma);
+                let t_name = String::from("__ready_val");
+                let ready_pat = Pat {
+                    kind: PatKind::TupleStruct {
+                        path: vec![
+                            String::from("core"),
+                            String::from("task"),
+                            String::from("Poll"),
+                            String::from("Ready"),
+                        ],
+                        elems: vec![Pat {
+                            kind: PatKind::Ident {
+                                by_ref: false,
+                                is_mut: false,
+                                name: t_name.clone(),
+                                subpat: None,
+                            },
+                            span,
+                        }],
+                        rest_pos: None,
+                    },
+                    span,
+                };
+                let pending_pat = Pat {
+                    kind: PatKind::Path(vec![
+                        String::from("core"),
+                        String::from("task"),
+                        String::from("Poll"),
+                        String::from("Pending"),
+                    ]),
+                    span,
+                };
+                let pending_expr = Expr {
+                    kind: ExprKind::Path {
+                        segs: vec![
+                            String::from("core"),
+                            String::from("task"),
+                            String::from("Poll"),
+                            String::from("Pending"),
+                        ],
+                        parent_ty_args: Vec::new(),
+                        ty_args: Vec::new(),
+                    },
+                    span,
+                };
+                Ok(Some(Expr {
+                    kind: ExprKind::Match {
+                        scrutinee: Box::new(scrutinee),
+                        arms: vec![
+                            MatchArm {
+                                pat: ready_pat,
+                                guard: None,
+                                body: Expr {
+                                    kind: ExprKind::Path {
+                                        segs: vec![t_name],
+                                        parent_ty_args: Vec::new(),
+                                        ty_args: Vec::new(),
+                                    },
+                                    span,
+                                },
+                                span,
+                            },
+                            MatchArm {
+                                pat: pending_pat,
+                                guard: None,
+                                body: Expr {
+                                    kind: ExprKind::Return {
+                                        value: Some(Box::new(pending_expr)),
+                                    },
+                                    span,
+                                },
+                                span,
+                            },
+                        ],
+                    },
+                    span,
+                }))
             }
             "matches" => {
                 let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
@@ -533,6 +595,44 @@ impl<'a> Parser<'a> {
                     span,
                 }))
             }
+            "include" => {
+                let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
+                let e = sub.parse_expr()?;
+                let path = match e.kind {
+                    ExprKind::StrLit(s) => s,
+                    _ => {
+                        return Err(RustError::new(
+                            Phase::Macro,
+                            span,
+                            "include! expects a string literal path",
+                        ));
+                    }
+                };
+                let Some((inc_display, inc_src)) =
+                    self.file_loader.and_then(|loader| loader(&path))
+                else {
+                    return Err(RustError::new(
+                        Phase::Macro,
+                        span,
+                        format!("cannot include file `{path}`"),
+                    ));
+                };
+                let inc_toks = crate::rust::lexer::lex(&inc_src).map_err(|mut es| {
+                    let mut e = es.remove(0);
+                    if e.file.is_none() {
+                        e.file = Some(inc_display.clone());
+                    }
+                    e
+                })?;
+                let mut inc_sub = self.sub_parser(inc_toks, self.macro_depth + 1);
+                let expr = inc_sub.parse_expr().map_err(|mut e| {
+                    if e.file.is_none() {
+                        e.file = Some(inc_display);
+                    }
+                    e
+                })?;
+                Ok(Some(expr))
+            }
             "include_str" => {
                 let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
                 let e = sub.parse_expr()?;
@@ -585,10 +685,24 @@ impl<'a> Parser<'a> {
                 let val_expr = sub.parse_expr()?;
                 let _ = sub.eat(&TokenKind::Comma);
                 let val_span = val_expr.span;
+                // Wrap `$value` in a block `{ $value }` so `pin!(x)` moves `x` into a
+                // mutable temporary (matching `core::pin::pin!` semantics on non-`mut` bindings).
+                let val_blk = Expr {
+                    kind: ExprKind::Block {
+                        label: None,
+                        is_unsafe: false,
+                        block: Block {
+                            stmts: Vec::new(),
+                            tail: Some(Box::new(val_expr)),
+                            span: val_span,
+                        },
+                    },
+                    span: val_span,
+                };
                 let mut_ref = Expr {
                     kind: ExprKind::Unary {
                         op: UnaryOp::AddrOfMut,
-                        expr: Box::new(val_expr),
+                        expr: Box::new(val_blk),
                     },
                     span: val_span,
                 };
@@ -1452,6 +1566,293 @@ impl<'a> Parser<'a> {
             _ => Ok(None),
         }
     }
+
+    fn parse_asm_macro(&mut self, arg_tokens: Vec<Token>, span: Span) -> Result<Expr, RustError> {
+        let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
+        let mut templates: Vec<String> = Vec::new();
+        let mut operands: Vec<AsmOperandSpec> = Vec::new();
+        let mut clobber_abis: Vec<String> = Vec::new();
+        let mut options = AsmOptions::default();
+        let mut seen_clause = false;
+
+        let parse_reg_spec = |sub: &mut Parser<'_>| -> Result<String, RustError> {
+            sub.expect(&TokenKind::LParen)?;
+            let reg = match &sub.cur().kind {
+                TokenKind::Ident(s) => {
+                    let out = String::from(strip_hygiene_suffix(s));
+                    sub.bump();
+                    out
+                }
+                TokenKind::StrLit(s) | TokenKind::RawStrLit(s, _) => {
+                    let out = s.clone();
+                    sub.bump();
+                    out
+                }
+                _ => {
+                    let sp = sub.cur().span;
+                    let e = sub.parse_expr()?;
+                    match e.kind {
+                        ExprKind::StrLit(s) => s,
+                        ExprKind::Path { segs, .. } if segs.len() == 1 => {
+                            String::from(strip_hygiene_suffix(&segs[0]))
+                        }
+                        _ => {
+                            return Err(RustError::new(
+                                Phase::Macro,
+                                sp,
+                                "asm!: expected register class or register name",
+                            ));
+                        }
+                    }
+                }
+            };
+            sub.expect(&TokenKind::RParen)?;
+            Ok(reg)
+        };
+
+        let parse_out_expr = |sub: &mut Parser<'_>| -> Result<Option<Box<Expr>>, RustError> {
+            if matches!(&sub.cur().kind, TokenKind::Ident(s) if s == "_")
+                && matches!(sub.peek(1).kind, TokenKind::Comma | TokenKind::Eof)
+            {
+                sub.bump();
+                Ok(None)
+            } else {
+                Ok(Some(Box::new(sub.parse_expr()?)))
+            }
+        };
+
+        while !sub.at_eof() {
+            let clause_start = is_asm_clause_start(&sub);
+            if !seen_clause && !clause_start {
+                let expr = sub.parse_expr()?;
+                match expr.kind {
+                    ExprKind::StrLit(s) => templates.push(s),
+                    _ => {
+                        return Err(RustError::new(
+                            Phase::Macro,
+                            expr.span,
+                            "asm!: template argument must be a string literal",
+                        ));
+                    }
+                }
+                if !sub.eat(&TokenKind::Comma) {
+                    break;
+                }
+                continue;
+            }
+            seen_clause = true;
+            let op_start = sub.cur().span;
+
+            // Optional `name = ...` prefix (strip macro hygiene suffix so `{name}` matches).
+            let name = if let TokenKind::Ident(id) = &sub.cur().kind
+                && sub.peek(1).kind == TokenKind::Eq
+            {
+                let id = String::from(strip_hygiene_suffix(id));
+                sub.bump();
+                sub.bump();
+                Some(id)
+            } else {
+                None
+            };
+
+            if name.is_none()
+                && matches!(&sub.cur().kind, TokenKind::Ident(s) if strip_hygiene_suffix(s) == "options")
+                && sub.peek(1).kind == TokenKind::LParen
+            {
+                sub.bump();
+                sub.expect(&TokenKind::LParen)?;
+                while !sub.at(&TokenKind::RParen) && !sub.at_eof() {
+                    let sp = sub.cur().span;
+                    if let TokenKind::Ident(opt) = &sub.cur().kind {
+                        let opt = String::from(strip_hygiene_suffix(opt));
+                        sub.bump();
+                        match opt.as_str() {
+                            "pure" => options.pure_asm = true,
+                            "nomem" => options.nomem = true,
+                            "readonly" => options.readonly = true,
+                            "preserves_flags" => options.preserves_flags = true,
+                            "noreturn" => options.noreturn = true,
+                            "nostack" => options.nostack = true,
+                            "att_syntax" => options.att_syntax = true,
+                            "raw" => options.raw = true,
+                            "may_unwind" => {}
+                            _ => {
+                                return Err(RustError::new(
+                                    Phase::Macro,
+                                    sp,
+                                    format!("asm!: unknown option `{opt}`"),
+                                ));
+                            }
+                        }
+                    } else {
+                        return Err(RustError::new(
+                            Phase::Macro,
+                            sp,
+                            "asm!: expected option identifier",
+                        ));
+                    }
+                    if !sub.eat(&TokenKind::Comma) {
+                        break;
+                    }
+                }
+                sub.expect(&TokenKind::RParen)?;
+                if !sub.eat(&TokenKind::Comma) {
+                    break;
+                }
+                continue;
+            }
+
+            if name.is_none()
+                && matches!(&sub.cur().kind, TokenKind::Ident(s) if strip_hygiene_suffix(s) == "clobber_abi")
+                && sub.peek(1).kind == TokenKind::LParen
+            {
+                sub.bump();
+                sub.expect(&TokenKind::LParen)?;
+                while !sub.at(&TokenKind::RParen) && !sub.at_eof() {
+                    let sp = sub.cur().span;
+                    match &sub.cur().kind {
+                        TokenKind::StrLit(s) | TokenKind::RawStrLit(s, _) => {
+                            clobber_abis.push(s.clone());
+                            sub.bump();
+                        }
+                        _ => {
+                            return Err(RustError::new(
+                                Phase::Macro,
+                                sp,
+                                "asm!: expected ABI string literal in clobber_abi(...)",
+                            ));
+                        }
+                    }
+                    if !sub.eat(&TokenKind::Comma) {
+                        break;
+                    }
+                }
+                sub.expect(&TokenKind::RParen)?;
+                if !sub.eat(&TokenKind::Comma) {
+                    break;
+                }
+                continue;
+            }
+
+            let kind = match &sub.cur().kind {
+                TokenKind::Kw(Kw::In) => {
+                    sub.bump();
+                    let reg = parse_reg_spec(&mut sub)?;
+                    let expr = Box::new(sub.parse_expr()?);
+                    AsmOperandKind::In { reg, expr }
+                }
+                TokenKind::Ident(s) if matches!(strip_hygiene_suffix(s), "out" | "lateout") => {
+                    let late = strip_hygiene_suffix(s) == "lateout";
+                    sub.bump();
+                    let reg = parse_reg_spec(&mut sub)?;
+                    let expr = parse_out_expr(&mut sub)?;
+                    AsmOperandKind::Out { reg, late, expr }
+                }
+                TokenKind::Ident(s) if matches!(strip_hygiene_suffix(s), "inout" | "inlateout") => {
+                    let late = strip_hygiene_suffix(s) == "inlateout";
+                    sub.bump();
+                    let reg = parse_reg_spec(&mut sub)?;
+                    let in_expr = Box::new(sub.parse_expr()?);
+                    let (is_split, out_expr) = if sub.eat(&TokenKind::FatArrow) {
+                        (true, parse_out_expr(&mut sub)?)
+                    } else {
+                        (false, None)
+                    };
+                    AsmOperandKind::InOut {
+                        reg,
+                        late,
+                        in_expr,
+                        out_expr,
+                        is_split,
+                    }
+                }
+                TokenKind::Kw(Kw::Const) => {
+                    sub.bump();
+                    let expr = Box::new(sub.parse_expr()?);
+                    AsmOperandKind::Const(expr)
+                }
+                TokenKind::Ident(s) if strip_hygiene_suffix(s) == "sym" => {
+                    sub.bump();
+                    let (path, _) = sub.parse_simple_path()?;
+                    let ty_args = if sub.at(&TokenKind::ColonColon)
+                        && matches!(sub.peek(1).kind, TokenKind::Lt | TokenKind::Shl)
+                    {
+                        sub.bump();
+                        sub.parse_type_generic_args()?
+                    } else {
+                        Vec::new()
+                    };
+                    AsmOperandKind::Sym { path, ty_args }
+                }
+                TokenKind::Ident(s) if strip_hygiene_suffix(s) == "label" => {
+                    sub.bump();
+                    let blk = sub.parse_block()?;
+                    AsmOperandKind::Label(blk)
+                }
+                _ => {
+                    let sp = sub.cur().span;
+                    return Err(RustError::new(
+                        Phase::Macro,
+                        sp,
+                        "asm!: expected operand, clobber_abi(...), or options(...)",
+                    ));
+                }
+            };
+            let op_end = sub.tokens[sub.pos.saturating_sub(1)].span;
+            operands.push(AsmOperandSpec {
+                name,
+                kind,
+                span: op_start.merge(op_end),
+            });
+            if !sub.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+
+        Ok(Expr {
+            kind: ExprKind::InlineAsm {
+                templates,
+                operands,
+                clobber_abis,
+                options,
+                brace_delim: false,
+            },
+            span,
+        })
+    }
+}
+
+fn strip_hygiene_suffix(s: &str) -> &str {
+    if let Some((base, rest)) = s.rsplit_once("__hyg_")
+        && !rest.is_empty()
+        && rest.bytes().all(|b| b.is_ascii_digit())
+    {
+        return base;
+    }
+    s
+}
+
+fn is_asm_clause_start(sub: &Parser<'_>) -> bool {
+    if matches!(sub.cur().kind, TokenKind::Ident(_)) && sub.peek(1).kind == TokenKind::Eq {
+        return true;
+    }
+    match &sub.cur().kind {
+        TokenKind::Kw(Kw::In | Kw::Const) => true,
+        TokenKind::Ident(s) => match strip_hygiene_suffix(s) {
+            "out" | "lateout" | "inout" | "inlateout" | "options" | "clobber_abi" => {
+                sub.peek(1).kind == TokenKind::LParen
+            }
+            "label" => sub.peek(1).kind == TokenKind::LBrace,
+            "sym" => matches!(
+                sub.peek(1).kind,
+                TokenKind::Ident(_)
+                    | TokenKind::ColonColon
+                    | TokenKind::Kw(Kw::Crate | Kw::Super | Kw::SelfLower)
+            ),
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 fn parse_fmt_args(sub: &mut Parser<'_>) -> Result<(String, Vec<Expr>), RustError> {
@@ -1475,7 +1876,13 @@ fn parse_fmt_args(sub: &mut Parser<'_>) -> Result<(String, Vec<Expr>), RustError
         {
             sub.bump();
             sub.bump();
-            named_args.insert(n, sub.parse_expr()?);
+            let key = match n.rsplit_once("__hyg_") {
+                Some((base, suf)) if !suf.is_empty() && suf.bytes().all(|b| b.is_ascii_digit()) => {
+                    String::from(base)
+                }
+                _ => n,
+            };
+            named_args.insert(key, sub.parse_expr()?);
         } else {
             pos_args.push(sub.parse_expr()?);
         }

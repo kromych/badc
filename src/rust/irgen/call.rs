@@ -76,8 +76,16 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let param_offset = usize::from(first_raw_ptr.is_some());
         if let Some(p0) = first_raw_ptr {
             let arg_pos = call_args.len();
-            call_args.push(p0);
-            arg_aggs.push(None);
+            if let Some(desc) = abi.param_agg_descs.get(abi_idx).cloned().flatten() {
+                let slot = self.alloc_temp_slot(TY_U64);
+                let addr = self.local_addr_tracked(slot);
+                self.b.store(addr, p0, StoreKind::I64);
+                call_args.push(addr);
+                arg_aggs.push(Some(self.b.intern_agg_desc(desc)));
+            } else {
+                call_args.push(p0);
+                arg_aggs.push(None);
+            }
             widths.set(arg_pos, 8);
             abi_idx += 1;
         }
@@ -538,16 +546,16 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let p = self.b.load(a, LoadKind::I64);
                 if let Some(ib_ty) = self.types().deref_inner(st.fields[0].ty)
                     && let TypeKind::Struct(ib) = self.types().get(ib_ty).clone()
-                    && ib.fields.len() >= 2
+                    && let Some(val_field) = ib.fields.iter().find(|f| f.name == "value")
                 {
-                    let off = ib.fields[1].offset as i64;
+                    let off = val_field.offset as i64;
                     let va = if off == 0 {
                         p
                     } else {
                         self.b.binop_imm(BinOp::Add, p, off)
                     };
-                    let iv = self.load_irval_from_addr(va, ib.fields[1].ty, false);
-                    self.push_printf_arg(spec, iv, ib.fields[1].ty, c_fmt, c_args);
+                    let iv = self.load_irval_from_addr(va, val_field.ty, false);
+                    self.push_printf_arg(spec, iv, val_field.ty, c_fmt, c_args);
                 } else {
                     c_fmt.push_str("%p");
                     c_args.push((p, false, 8));

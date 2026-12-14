@@ -14,6 +14,14 @@ use crate::rust::token::{FragGroup, Kw, Token, TokenKind};
 
 impl<'a> Parser<'a> {
     /// Parse a Rust type expression.
+    pub(crate) fn parse_type_no_bare_plus(&mut self) -> Result<TypeExpr, RustError> {
+        let prev = self.no_bare_plus_type;
+        self.no_bare_plus_type = true;
+        let res = self.parse_type();
+        self.no_bare_plus_type = prev;
+        res
+    }
+
     pub(crate) fn parse_type(&mut self) -> Result<TypeExpr, RustError> {
         let start = self.cur().span;
         self.enter_nesting(start)?;
@@ -42,6 +50,11 @@ impl<'a> Parser<'a> {
             let self_ty = self.parse_type()?;
             let (trait_path, trait_args) = if self.eat_kw(Kw::As) {
                 let (segs, _) = self.parse_simple_path()?;
+                if self.at(&TokenKind::ColonColon)
+                    && matches!(self.peek(1).kind, TokenKind::Lt | TokenKind::Shl)
+                {
+                    self.bump();
+                }
                 let targs = if self.at_opening_angle() {
                     self.parse_type_generic_args()?
                 } else {
@@ -120,21 +133,38 @@ impl<'a> Parser<'a> {
                     span: start.merge(end),
                 });
             }
-            let first = self.parse_type()?;
+            let prev_no_plus = self.no_bare_plus_type;
+            self.no_bare_plus_type = false;
+            let first = self.parse_type();
+            let first = match first {
+                Ok(t) => t,
+                Err(e) => {
+                    self.no_bare_plus_type = prev_no_plus;
+                    return Err(e);
+                }
+            };
             if self.eat(&TokenKind::Comma) {
                 let mut elems = vec![first];
                 while !self.at(&TokenKind::RParen) && !self.at_eof() {
-                    elems.push(self.parse_type()?);
+                    match self.parse_type() {
+                        Ok(t) => elems.push(t),
+                        Err(e) => {
+                            self.no_bare_plus_type = prev_no_plus;
+                            return Err(e);
+                        }
+                    }
                     if !self.eat(&TokenKind::Comma) {
                         break;
                     }
                 }
+                self.no_bare_plus_type = prev_no_plus;
                 let end = self.expect(&TokenKind::RParen)?;
                 return Ok(TypeExpr {
                     kind: TypeExprKind::Tuple(elems),
                     span: start.merge(end),
                 });
             }
+            self.no_bare_plus_type = prev_no_plus;
             if self.eat(&TokenKind::Plus) {
                 let _ = self.parse_bounds()?;
             }
@@ -345,7 +375,30 @@ impl<'a> Parser<'a> {
 
         // Named path or macro invocation in type position.
         if self.is_path_start() {
+            let save_start = self.pos;
             let (segs, mut span) = self.parse_simple_path()?;
+            if self.at(&TokenKind::LParen)
+                && segs.last().is_some_and(|s| {
+                    matches!(
+                        s.as_str(),
+                        "Fn" | "FnMut" | "FnOnce" | "AsyncFn" | "AsyncFnMut" | "AsyncFnOnce"
+                    )
+                })
+            {
+                // Bare Edition 2015/2018 trait object without `dyn`: e.g. `Fn() + Send + Sync`.
+                self.pos = save_start;
+                let (path, args, assoc_bindings, fn_bound) = self.parse_dyn_trait_bounds()?;
+                let end = self.tokens[self.pos.saturating_sub(1)].span;
+                return Ok(TypeExpr {
+                    kind: TypeExprKind::DynTrait {
+                        path,
+                        args,
+                        assoc_bindings,
+                        fn_bound,
+                    },
+                    span: start.merge(end),
+                });
+            }
             if self.at(&TokenKind::Bang) {
                 self.bump();
                 let (_delim, arg_toks, grp_span) = self.parse_delim_group()?;
@@ -356,16 +409,29 @@ impl<'a> Parser<'a> {
                         span: full_span,
                     });
                 }
-                let Some(def) = self.lookup_macro_path(&segs) else {
-                    return Err(RustError::new(
-                        Phase::Macro,
-                        full_span,
-                        format!("unknown macro `{}!` in type position", segs.join("::")),
-                    ));
-                };
-                let expanded = self.expand_user_macro(&def, &arg_toks, full_span)?;
-                let mut sub = self.sub_parser_for_macro(expanded, &def);
-                return sub.parse_type();
+                if Self::is_builtin_macro_path(&segs)
+                    && segs.last().map(String::as_str) == Some("cfg_select")
+                {
+                    let selected = self.eval_cfg_select_tokens(arg_toks, full_span)?;
+                    let mut sub = self.sub_parser(selected, self.macro_depth + 1);
+                    return sub.parse_type();
+                }
+                if let Some(def) = self.lookup_macro_path(&segs) {
+                    let expanded = self.expand_user_macro(&def, &arg_toks, full_span)?;
+                    let mut sub = self.sub_parser_for_macro(expanded, &def);
+                    return sub.parse_type();
+                }
+                if let Some(expanded) =
+                    self.try_expand_func_proc_macro(&segs, &arg_toks, full_span)?
+                {
+                    let mut sub = self.sub_parser(expanded, self.macro_depth + 1);
+                    return sub.parse_type();
+                }
+                return Err(RustError::new(
+                    Phase::Macro,
+                    full_span,
+                    format!("unknown macro `{}!` in type position", segs.join("::")),
+                ));
             }
             if self.at(&TokenKind::ColonColon)
                 && (self.peek(1).kind == TokenKind::Lt
@@ -390,6 +456,33 @@ impl<'a> Parser<'a> {
                 kind: TypeExprKind::Path { segs, args },
                 span,
             };
+            if !self.in_cast_type
+                && !self.no_bare_plus_type
+                && self.at(&TokenKind::Plus)
+                && matches!(
+                    self.peek(1).kind,
+                    TokenKind::Lifetime(_)
+                        | TokenKind::Ident(_)
+                        | TokenKind::ColonColon
+                        | TokenKind::Kw(Kw::For | Kw::Crate | Kw::Super | Kw::SelfLower)
+                        | TokenKind::Question
+                        | TokenKind::LParen
+                )
+            {
+                // Bare Edition 2015/2018 trait object without `dyn`: e.g. `Box<Any + 'static>`.
+                self.pos = save_start;
+                let (path, args, assoc_bindings, fn_bound) = self.parse_dyn_trait_bounds()?;
+                let end = self.tokens[self.pos.saturating_sub(1)].span;
+                return Ok(TypeExpr {
+                    kind: TypeExprKind::DynTrait {
+                        path,
+                        args,
+                        assoc_bindings,
+                        fn_bound,
+                    },
+                    span: start.merge(end),
+                });
+            }
             while self.at(&TokenKind::ColonColon)
                 && matches!(self.peek(1).kind, TokenKind::Ident(_))
             {
@@ -646,7 +739,10 @@ impl<'a> Parser<'a> {
                 }
                 let (segs, _) = self.parse_simple_path()?;
                 if let Some(last) = segs.last()
-                    && matches!(last.as_str(), "Fn" | "FnMut" | "FnOnce")
+                    && matches!(
+                        last.as_str(),
+                        "Fn" | "FnMut" | "FnOnce" | "AsyncFn" | "AsyncFnMut" | "AsyncFnOnce"
+                    )
                     && (self.eat(&TokenKind::LParen)
                         || (self.at(&TokenKind::ColonColon)
                             && matches!(self.peek(1).kind, TokenKind::LParen)
@@ -665,12 +761,20 @@ impl<'a> Parser<'a> {
                     }
                     self.expect(&TokenKind::RParen)?;
                     let ret = if self.eat(&TokenKind::Arrow) {
-                        Some(Box::new(self.parse_type()?))
+                        Some(Box::new(self.parse_type_no_bare_plus()?))
                     } else {
                         None
                     };
                     if found_fn.is_none() {
-                        found_fn = Some((segs, FnBound { params, ret }));
+                        let is_async = last.starts_with("Async");
+                        found_fn = Some((
+                            segs,
+                            FnBound {
+                                params,
+                                ret,
+                                is_async,
+                            },
+                        ));
                     }
                 } else {
                     let (args, assocs) = if self.at_opening_angle() {
@@ -706,6 +810,14 @@ impl<'a> Parser<'a> {
     pub(crate) fn parse_type_generic_args_with_assoc(
         &mut self,
     ) -> Result<GenericArgList, RustError> {
+        let prev_no_plus = self.no_bare_plus_type;
+        self.no_bare_plus_type = false;
+        let res = self.parse_type_generic_args_with_assoc_inner();
+        self.no_bare_plus_type = prev_no_plus;
+        res
+    }
+
+    fn parse_type_generic_args_with_assoc_inner(&mut self) -> Result<GenericArgList, RustError> {
         if !self.eat_opening_angle() {
             self.expect(&TokenKind::Lt)?;
         }
@@ -797,7 +909,10 @@ impl<'a> Parser<'a> {
                 }
                 let (segs, _) = self.parse_simple_path()?;
                 if let Some(last) = segs.last()
-                    && matches!(last.as_str(), "Fn" | "FnMut" | "FnOnce")
+                    && matches!(
+                        last.as_str(),
+                        "Fn" | "FnMut" | "FnOnce" | "AsyncFn" | "AsyncFnMut" | "AsyncFnOnce"
+                    )
                     && (self.eat(&TokenKind::LParen)
                         || (self.at(&TokenKind::ColonColon)
                             && matches!(self.peek(1).kind, TokenKind::LParen)
@@ -816,12 +931,16 @@ impl<'a> Parser<'a> {
                     }
                     self.expect(&TokenKind::RParen)?;
                     let ret = if self.eat(&TokenKind::Arrow) {
-                        Some(Box::new(self.parse_type()?))
+                        Some(Box::new(self.parse_type_no_bare_plus()?))
                     } else {
                         None
                     };
                     if found_fn.is_none() {
-                        found_fn = Some(FnBound { params, ret });
+                        found_fn = Some(FnBound {
+                            params,
+                            ret,
+                            is_async: last.starts_with("Async"),
+                        });
                     }
                 } else {
                     let (gargs, assocs) = if self.at_opening_angle() {
@@ -848,6 +967,14 @@ impl<'a> Parser<'a> {
     }
 
     pub(crate) fn parse_type_generic_args(&mut self) -> Result<Vec<GenericArg>, RustError> {
+        let prev_no_plus = self.no_bare_plus_type;
+        self.no_bare_plus_type = false;
+        let res = self.parse_type_generic_args_inner();
+        self.no_bare_plus_type = prev_no_plus;
+        res
+    }
+
+    fn parse_type_generic_args_inner(&mut self) -> Result<Vec<GenericArg>, RustError> {
         if !self.eat_opening_angle() {
             self.expect(&TokenKind::Lt)?;
         }

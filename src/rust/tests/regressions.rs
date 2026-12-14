@@ -1966,3 +1966,508 @@ fn main() -> i32 {
         99,
     );
 }
+
+#[test]
+fn phase18b_true_suspending_async_coroutines_and_cancellation() {
+    run_rust_both(
+        r#"
+use std::cell::{Cell, RefCell};
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::task::{Context, Poll, Waker, ready};
+
+struct YieldN {
+    rem: usize,
+    tag: u32,
+    log: Rc<RefCell<Vec<u32>>>,
+}
+
+impl Future for YieldN {
+    type Output = usize;
+    fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<usize> {
+        let this = unsafe { self.get_unchecked_mut() };
+        this.log.borrow_mut().push(this.tag);
+        if this.rem == 0 {
+            Poll::Ready(this.tag as usize)
+        } else {
+            this.rem -= 1;
+            Poll::Pending
+        }
+    }
+}
+
+fn yield_n(rem: usize, tag: u32, log: &Rc<RefCell<Vec<u32>>>) -> YieldN {
+    YieldN {
+        rem,
+        tag,
+        log: Rc::clone(log),
+    }
+}
+
+struct DropSpy {
+    id: u32,
+    drops: Rc<RefCell<Vec<u32>>>,
+}
+
+impl Drop for DropSpy {
+    fn drop(&mut self) {
+        self.drops.borrow_mut().push(self.id);
+    }
+}
+
+struct PendingWithSpy {
+    rem: usize,
+    spy: DropSpy,
+}
+
+impl Future for PendingWithSpy {
+    type Output = u32;
+    fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<u32> {
+        let this = unsafe { self.get_unchecked_mut() };
+        if this.rem == 0 {
+            Poll::Ready(this.spy.id)
+        } else {
+            this.rem -= 1;
+            Poll::Pending
+        }
+    }
+}
+
+fn poll_once<F: Future>(fut: Pin<&mut F>) -> Poll<F::Output> {
+    let w = Waker::noop();
+    let mut cx = Context::from_waker(w);
+    fut.poll(&mut cx)
+}
+
+fn block_on_local<F: Future>(mut fut: F) -> F::Output {
+    let w = Waker::noop();
+    let mut cx = Context::from_waker(w);
+    loop {
+        let p = unsafe { Pin::new_unchecked(&mut fut) };
+        if let Poll::Ready(v) = Future::poll(p, &mut cx) {
+            return v;
+        }
+    }
+}
+
+async fn inner_step(x: i32, log: Rc<RefCell<Vec<u32>>>) -> i32 {
+    let a = yield_n(1, 10, &log).await as i32;
+    let b = yield_n(1, 20, &log).await as i32;
+    x + a + b
+}
+
+async fn outer_complex(seed: i32, log: Rc<RefCell<Vec<u32>>>) -> i32 {
+    // 1. Compound binary + fn-arg await flattening.
+    let s1 = inner_step(seed, Rc::clone(&log)).await + yield_n(1, 30, &log).await as i32;
+
+    // 2. Loop + match + short-circuit && / || with await.
+    let mut acc = s1;
+    let mut i = 0;
+    while i < 2 {
+        let v = match i {
+            0 => yield_n(1, 40, &log).await as i32,
+            _ => yield_n(1, 50, &log).await as i32,
+        };
+        acc += v;
+        i += 1;
+    }
+    let sc1 = false && (yield_n(5, 999, &log).await == 0);
+    let sc2 = true && (yield_n(1, 60, &log).await == 60);
+    let sc3 = true || (yield_n(5, 998, &log).await == 0);
+    assert!(!sc1 && sc2 && sc3);
+
+    // 3. Self-referential borrow & rvalue borrow across .await.
+    let mut buf = [1i32, 2, 3, 4];
+    let r = &mut buf[2];
+    let rval = &77i32;
+    let _ = yield_n(2, 70, &log).await;
+    *r += *rval;
+    acc + buf[2]
+}
+
+async fn task_interleave(id: u32, log: Rc<RefCell<Vec<u32>>>) -> u32 {
+    let mut total = 0u32;
+    let mut k = 0u32;
+    while k < 3 {
+        let _ = yield_n(1, id * 10 + k, &log).await;
+        total += id + k;
+        k += 1;
+    }
+    total
+}
+
+async fn return_ref_niche<'a>(v: &'a i32, log: Rc<RefCell<Vec<u32>>>) -> &'a i32 {
+    let _ = yield_n(1, 80, &log).await;
+    v
+}
+
+async fn return_unit_zst(log: Rc<RefCell<Vec<u32>>>) {
+    let _ = yield_n(1, 81, &log).await;
+}
+
+async fn early_ret_async(flag: bool, cap: DropSpy, log: Rc<RefCell<Vec<u32>>>) -> u32 {
+    let local1 = DropSpy {
+        id: 201,
+        drops: Rc::clone(&cap.drops),
+    };
+    let _ = yield_n(1, 82, &log).await;
+    if flag {
+        return cap.id + local1.id;
+    }
+    let _ = yield_n(1, 83, &log).await;
+    0
+}
+
+async fn cancellable_async(cap: DropSpy, drops: Rc<RefCell<Vec<u32>>>) -> u32 {
+    let live_local = DropSpy {
+        id: 101,
+        drops: Rc::clone(&drops),
+    };
+    let moved_local = DropSpy {
+        id: 102,
+        drops: Rc::clone(&drops),
+    };
+    drop(moved_local);
+    let _ = PendingWithSpy {
+        rem: 5,
+        spy: DropSpy {
+            id: 103,
+            drops: Rc::clone(&drops),
+        },
+    }
+    .await;
+    let _never_reached = DropSpy {
+        id: 104,
+        drops: Rc::clone(&drops),
+    };
+    cap.id + live_local.id
+}
+
+async fn await_boxed_dyn(
+    f: Pin<Box<dyn Future<Output = i32>>>,
+    log: Rc<RefCell<Vec<u32>>>,
+) -> i32 {
+    let a = f.await;
+    let b = yield_n(1, 90, &log).await as i32;
+    a + b
+}
+
+struct ReadyMacroFut<F>(F);
+impl<F: Future<Output = i32>> Future for ReadyMacroFut<F> {
+    type Output = i32;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<i32> {
+        let inner = unsafe { self.map_unchecked_mut(|s| &mut s.0) };
+        let v = ready!(inner.poll(cx));
+        Poll::Ready(v * 3)
+    }
+}
+
+fn main() -> i32 {
+    let log = Rc::new(RefCell::new(Vec::new()));
+
+    // 1. Complex nested async with flattening, loops, short-circuit, borrows across await.
+    let res = block_on_local(outer_complex(5, Rc::clone(&log)));
+    // 5 + 10 + 20 + 30 + 40 + 50 + (3 + 77) = 235
+    assert_eq!(res, 235);
+    assert!(!log.borrow().contains(&999));
+    assert!(!log.borrow().contains(&998));
+
+    // 2. Cooperative 2-task interleaved execution proving true suspension!
+    let ilog = Rc::new(RefCell::new(Vec::new()));
+    let mut t1: Pin<Box<dyn Future<Output = u32>>> =
+        Box::pin(task_interleave(1, Rc::clone(&ilog)));
+    let mut t2: Pin<Box<dyn Future<Output = u32>>> =
+        Box::pin(task_interleave(2, Rc::clone(&ilog)));
+    let mut r1: Option<u32> = None;
+    let mut r2: Option<u32> = None;
+    let mut rounds = 0;
+    while r1.is_none() || r2.is_none() {
+        if r1.is_none() {
+            if let Poll::Ready(v) = poll_once(t1.as_mut()) {
+                r1 = Some(v);
+            }
+        }
+        if r2.is_none() {
+            if let Poll::Ready(v) = poll_once(t2.as_mut()) {
+                r2 = Some(v);
+            }
+        }
+        rounds += 1;
+        assert!(rounds < 20);
+    }
+    assert_eq!(r1, Some(6));
+    assert_eq!(r2, Some(9));
+    assert_eq!(rounds, 4);
+    // Verify genuine interleaving: t1 ran step 10 before t2 ran step 20, then t1 resumed 10, t2 resumed 20!
+    {
+        let lv = ilog.borrow();
+        assert_eq!(lv[0], 10);
+        assert_eq!(lv[1], 20);
+        assert_eq!(lv[2], 10);
+        assert_eq!(lv[3], 11);
+        assert_eq!(lv[4], 20);
+        assert_eq!(lv[5], 21);
+    }
+
+    // 3. Awaiting Pin<Box<dyn Future>> inside an async fn + ready! macro.
+    let dyn_log = Rc::new(RefCell::new(Vec::new()));
+    let boxed: Pin<Box<dyn Future<Output = i32>>> =
+        Box::pin(inner_step(7, Rc::clone(&dyn_log)));
+    let dyn_res = block_on_local(ReadyMacroFut(await_boxed_dyn(boxed, Rc::clone(&dyn_log))));
+    // (7 + 10 + 20 + 90) * 3 = 381
+    assert_eq!(dyn_res, 381);
+
+    // 4. Poll<&i32> null-pointer niche and Poll<()> ZST.
+    let anchor = 1234i32;
+    let rref = block_on_local(return_ref_niche(&anchor, Rc::clone(&log)));
+    assert_eq!(*rref, 1234);
+    block_on_local(return_unit_zst(Rc::clone(&log)));
+
+    // 5. Unpolled future drop -> drops captures exactly once.
+    let drops = Rc::new(RefCell::new(Vec::new()));
+    {
+        let _unpolled = cancellable_async(
+            DropSpy {
+                id: 99,
+                drops: Rc::clone(&drops),
+            },
+            Rc::clone(&drops),
+        );
+    }
+    assert_eq!(drops.borrow().as_slice(), &[99]);
+
+    // 6. Cancelled mid-suspension -> drops active sub-future (103), live local (101), capture (100);
+    //    does NOT double-drop moved_local (102) and does NOT drop unreached (104)!
+    drops.borrow_mut().clear();
+    {
+        let mut fut = cancellable_async(
+            DropSpy {
+                id: 100,
+                drops: Rc::clone(&drops),
+            },
+            Rc::clone(&drops),
+        );
+        let p = unsafe { Pin::new_unchecked(&mut fut) };
+        assert!(poll_once(p).is_pending());
+        // Only moved_local (102) has dropped so far.
+        assert_eq!(drops.borrow().as_slice(), &[102]);
+    }
+    assert_eq!(drops.borrow().as_slice(), &[102, 103, 101, 100]);
+
+    // 7. Early return inside async fn -> drops live locals & capture once, no double-drop on drop(fut).
+    drops.borrow_mut().clear();
+    let er = block_on_local(early_ret_async(
+        true,
+        DropSpy {
+            id: 200,
+            drops: Rc::clone(&drops),
+        },
+        Rc::clone(&log),
+    ));
+    assert_eq!(er, 401);
+    assert_eq!(drops.borrow().as_slice(), &[201, 200]);
+
+    77
+}
+"#,
+        77,
+    );
+}
+
+#[test]
+fn non_copy_closure_capture_escaping() {
+    run_rust_both(
+        r#"
+#[inline(never)]
+fn clobber_stack(seed: u64) -> u64 {
+    let mut buf = [0u64; 32];
+    let mut i = 0usize;
+    while i < 32 {
+        buf[i] = seed.wrapping_add(i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        i += 1;
+    }
+    buf[17]
+}
+
+trait MyParser {
+    fn run(self, x: i32) -> i32;
+}
+
+impl<F: FnOnce(i32) -> i32> MyParser for F {
+    fn run(self, x: i32) -> i32 {
+        self(x)
+    }
+}
+
+#[inline(never)]
+fn invoke_logic<F: FnMut(i32)>(x: i32, mut logic: F) -> i32 {
+    logic(x);
+    logic(x + 1);
+    x * 2
+}
+
+#[inline(never)]
+fn make_parser(logic: impl FnMut(i32)) -> impl MyParser {
+    // Non-`move` closure moving a `!Copy` non-`Drop` closure by value.
+    |x: i32| invoke_logic(x, logic)
+}
+
+#[inline(never)]
+fn make_mut_ref_updater<'a>(slot: &'a mut i32) -> impl FnMut(i32) + 'a {
+    |delta: i32| {
+        *slot += delta;
+    }
+}
+
+fn main() -> i32 {
+    let mut key: Option<i32> = None;
+    let mut optional = false;
+    let mut sum = 0i32;
+
+    let parser = make_parser(|v: i32| {
+        if key.is_none() {
+            key = Some(v);
+        } else {
+            optional = true;
+        }
+        sum += v;
+    });
+    let _ = clobber_stack(0xdead_beef);
+    let ret = parser.run(10);
+    assert_eq!(ret, 20);
+    assert_eq!(key, Some(10));
+    assert!(optional);
+    assert_eq!(sum, 21);
+
+    let mut acc = 5i32;
+    let mut updater = make_mut_ref_updater(&mut acc);
+    let _ = clobber_stack(0xcafe_babe);
+    updater(7);
+    updater(3);
+    assert_eq!(acc, 15);
+    42
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn mutability_checks_and_diagnostic_gutter_alignment() {
+    use crate::rust::compile_source;
+    use crate::rust::span::LineMap;
+
+    let compile = |src: &str| {
+        let owned = String::from(src);
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(move || compile_source(&owned))
+            .unwrap()
+            .join()
+            .unwrap()
+    };
+
+    // 1. Direct reassignment to initialized immutable local must fail.
+    let bad_reassign = "fn main() {\n    println!(\"a\");\n    let a = 2;\n    a = 3;\n}\n";
+    let errs = compile(bad_reassign).expect_err("immutable reassignment must fail");
+    assert!(
+        errs.iter()
+            .any(|e| e.message.contains("immutable variable `a`")),
+        "unexpected error: {errs:?}"
+    );
+
+    // 2. Compound assignment, field assignment, index assignment, mutable borrow,
+    //    double deferred init, and closure mutation of immutable locals must all fail.
+    for (label, src) in [
+        ("compound", "fn main() { let a = 2; a += 1; }"),
+        (
+            "field",
+            "struct S { x: i32 } fn main() { let s = S { x: 1 }; s.x = 2; }",
+        ),
+        ("index", "fn main() { let a = [1, 2]; a[0] = 3; }"),
+        ("addr_of_mut", "fn main() { let a = 2; let _r = &mut a; }"),
+        (
+            "deref_immut",
+            "fn f(r: &i32) { *r = 3; } fn main() { f(&1); }",
+        ),
+        (
+            "double_deferred",
+            "fn main() { let a; a = 1; a = 2; let _ = a; }",
+        ),
+        (
+            "destr_immut",
+            "fn main() { let a = 1; let mut b = 2; (a, b) = (3, 4); }",
+        ),
+        (
+            "closure_immut",
+            "fn main() { let a = 2; let mut f = || { a = 3; }; f(); }",
+        ),
+        (
+            "move_closure_immut",
+            "fn main() { let a = 2; let mut f = move || { a = 3; }; f(); }",
+        ),
+        ("static_immut", "static X: i32 = 1; fn main() { X = 2; }"),
+    ] {
+        assert!(compile(src).is_err(), "case `{label}` must be rejected");
+    }
+
+    // 3. Valid deferred init (linear and branched), `&mut` deref through immutable ref,
+    //    and `let mut` reassignments must all compile and run cleanly.
+    run_rust_both(
+        r#"
+struct Pair { a: i32, b: i32 }
+fn bump(r: &mut i32) { *r += 10; }
+fn set_pair(p: &mut Pair) { p.a = 7; }
+fn set_first(s: &mut [i32]) { s[0] = 9; }
+
+fn main() -> i32 {
+    let x;
+    x = 5;
+    let y;
+    if x > 0 {
+        y = 10;
+    } else {
+        y = 20;
+    }
+    let z;
+    match y {
+        10 => z = 3,
+        _ => z = 4,
+    }
+    let d1;
+    let d2;
+    (d1, d2) = (1, 2);
+
+    let mut n = x + y + z + d1 + d2;
+    bump(&mut n);
+    let mut p = Pair { a: 0, b: 1 };
+    set_pair(&mut p);
+    let mut arr = [0, 1];
+    set_first(&mut arr);
+    n + p.a + arr[0]
+}
+"#,
+        47,
+    );
+
+    // 4. Diagnostic gutter vertical bars must align cleanly for any line-number width.
+    let bad_ty = "fn main() {\n    println!(\"a\");\n    let mut a = 2;\n    a = \"abc\";\n}\n";
+    let errs = compile(bad_ty).expect_err("type mismatch must fail");
+    let map = LineMap::new(bad_ty);
+    let rendered = errs[0].render_rich("<test>", bad_ty, &map);
+    let pipe_cols: Vec<usize> = rendered
+        .lines()
+        .skip(1)
+        .filter_map(|l| l.find('|'))
+        .collect();
+    assert_eq!(
+        pipe_cols.len(),
+        3,
+        "expected 3 gutter lines in:\n{rendered}"
+    );
+    assert!(
+        pipe_cols.iter().all(|&c| c == pipe_cols[0]),
+        "misaligned gutter bars {pipe_cols:?} in:\n{rendered}"
+    );
+}

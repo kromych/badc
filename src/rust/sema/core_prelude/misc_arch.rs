@@ -261,11 +261,29 @@ pub mod hash {
     impl_hash_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6, H: 7);
 }
 
+#[macro_export]
+macro_rules! ready {
+    ($e:expr $(,)?) => {
+        match $e {
+            $crate::task::Poll::Ready(t) => t,
+            $crate::task::Poll::Pending => return $crate::task::Poll::Pending,
+        }
+    };
+}
+
 pub mod task {
+    pub use crate::ready;
+
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
     pub enum Poll<T> {
         Ready(T),
         Pending,
+    }
+
+    impl<T> crate::convert::From<T> for Poll<T> {
+        fn from(t: T) -> Poll<T> {
+            Poll::Ready(t)
+        }
     }
 
     impl<T> Poll<T> {
@@ -276,6 +294,50 @@ pub mod task {
         pub fn map<U, F: FnOnce(T) -> U>(self, f: F) -> Poll<U> {
             match self {
                 Poll::Ready(t) => Poll::Ready(f(t)),
+                Poll::Pending => Poll::Pending,
+            }
+        }
+    }
+
+    impl<T, E> Poll<crate::result::Result<T, E>> {
+        pub fn map_ok<U, F: FnOnce(T) -> U>(self, f: F) -> Poll<crate::result::Result<U, E>> {
+            match self {
+                Poll::Ready(crate::result::Result::Ok(t)) => Poll::Ready(crate::result::Result::Ok(f(t))),
+                Poll::Ready(crate::result::Result::Err(e)) => Poll::Ready(crate::result::Result::Err(e)),
+                Poll::Pending => Poll::Pending,
+            }
+        }
+        pub fn map_err<U, F: FnOnce(E) -> U>(self, f: F) -> Poll<crate::result::Result<T, U>> {
+            match self {
+                Poll::Ready(crate::result::Result::Ok(t)) => Poll::Ready(crate::result::Result::Ok(t)),
+                Poll::Ready(crate::result::Result::Err(e)) => Poll::Ready(crate::result::Result::Err(f(e))),
+                Poll::Pending => Poll::Pending,
+            }
+        }
+    }
+
+    impl<T, E> Poll<crate::option::Option<crate::result::Result<T, E>>> {
+        pub fn map_ok<U, F: FnOnce(T) -> U>(self, f: F) -> Poll<crate::option::Option<crate::result::Result<U, E>>> {
+            match self {
+                Poll::Ready(crate::option::Option::Some(crate::result::Result::Ok(t))) => {
+                    Poll::Ready(crate::option::Option::Some(crate::result::Result::Ok(f(t))))
+                }
+                Poll::Ready(crate::option::Option::Some(crate::result::Result::Err(e))) => {
+                    Poll::Ready(crate::option::Option::Some(crate::result::Result::Err(e)))
+                }
+                Poll::Ready(crate::option::Option::None) => Poll::Ready(crate::option::Option::None),
+                Poll::Pending => Poll::Pending,
+            }
+        }
+        pub fn map_err<U, F: FnOnce(E) -> U>(self, f: F) -> Poll<crate::option::Option<crate::result::Result<T, U>>> {
+            match self {
+                Poll::Ready(crate::option::Option::Some(crate::result::Result::Ok(t))) => {
+                    Poll::Ready(crate::option::Option::Some(crate::result::Result::Ok(t)))
+                }
+                Poll::Ready(crate::option::Option::Some(crate::result::Result::Err(e))) => {
+                    Poll::Ready(crate::option::Option::Some(crate::result::Result::Err(f(e))))
+                }
+                Poll::Ready(crate::option::Option::None) => Poll::Ready(crate::option::Option::None),
                 Poll::Pending => Poll::Pending,
             }
         }
@@ -354,6 +416,12 @@ pub mod task {
         }
     }
 
+    impl crate::fmt::Debug for Waker {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            f.write_str("Waker { .. }")
+        }
+    }
+
     pub struct Context<'a> {
         pub waker: &'a Waker,
     }
@@ -361,6 +429,56 @@ pub mod task {
     impl<'a> Context<'a> {
         pub fn from_waker(waker: &'a Waker) -> Context<'a> { Context { waker } }
         pub fn waker(&self) -> &'a Waker { self.waker }
+    }
+
+    pub trait Wake {
+        fn wake(self: crate::sync::Arc<Self>);
+        fn wake_by_ref(self: &crate::sync::Arc<Self>) {
+            self.clone().wake();
+        }
+    }
+
+    fn __arc_waker_clone<W: Wake>(data: *const ()) -> RawWaker {
+        unsafe { crate::sync::Arc::<W>::increment_strong_count(data as *const W); }
+        RawWaker::new(data, __arc_waker_vtable::<W>())
+    }
+    fn __arc_waker_wake<W: Wake>(data: *const ()) {
+        let arc = unsafe { crate::sync::Arc::<W>::from_raw(data as *const W) };
+        <W as Wake>::wake(arc);
+    }
+    fn __arc_waker_wake_by_ref<W: Wake>(data: *const ()) {
+        let arc = crate::mem::ManuallyDrop::new(unsafe {
+            crate::sync::Arc::<W>::from_raw(data as *const W)
+        });
+        <W as Wake>::wake_by_ref(&*arc);
+    }
+    fn __arc_waker_drop<W: Wake>(data: *const ()) {
+        let _ = unsafe { crate::sync::Arc::<W>::from_raw(data as *const W) };
+    }
+    struct __ArcWakerVTable<W>(crate::marker::PhantomData<W>);
+    impl<W: Wake> __ArcWakerVTable<W> {
+        const VTABLE: RawWakerVTable = RawWakerVTable::new(
+            __arc_waker_clone::<W>,
+            __arc_waker_wake::<W>,
+            __arc_waker_wake_by_ref::<W>,
+            __arc_waker_drop::<W>,
+        );
+    }
+    fn __arc_waker_vtable<W: Wake>() -> &'static RawWakerVTable {
+        &__ArcWakerVTable::<W>::VTABLE
+    }
+
+    impl<W: Wake> crate::convert::From<crate::sync::Arc<W>> for Waker {
+        fn from(waker: crate::sync::Arc<W>) -> Waker {
+            let ptr = crate::sync::Arc::into_raw(waker) as *const ();
+            unsafe { Waker::from_raw(RawWaker::new(ptr, __arc_waker_vtable::<W>())) }
+        }
+    }
+    impl<W: Wake> crate::convert::From<crate::sync::Arc<W>> for RawWaker {
+        fn from(waker: crate::sync::Arc<W>) -> RawWaker {
+            let ptr = crate::sync::Arc::into_raw(waker) as *const ();
+            RawWaker::new(ptr, __arc_waker_vtable::<W>())
+        }
     }
 }
 
@@ -371,6 +489,22 @@ pub mod future {
     pub trait Future {
         type Output;
         fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output>;
+    }
+
+    impl<F: Future + ?Sized> Future for &mut F {
+        type Output = F::Output;
+        #[inline]
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            unsafe { Pin::new_unchecked(*self.pointer) }.poll(cx)
+        }
+    }
+
+    impl<F: Future + ?Sized> Future for crate::boxed::Box<F> {
+        type Output = F::Output;
+        #[inline]
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            unsafe { Pin::new_unchecked(&mut *self.pointer.__ptr) }.poll(cx)
+        }
     }
 
     pub trait IntoFuture {
@@ -389,6 +523,46 @@ pub mod future {
 
     pub fn ready<T>(t: T) -> Ready<T> {
         Ready(crate::option::Option::Some(t))
+    }
+
+    pub struct Pending<T>(pub crate::marker::PhantomData<fn() -> T>);
+
+    pub fn pending<T>() -> Pending<T> {
+        Pending(crate::marker::PhantomData)
+    }
+
+    impl<T> Future for Pending<T> {
+        type Output = T;
+        fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<T> {
+            Poll::Pending
+        }
+    }
+
+    impl<F: Future> Future for &mut F {
+        type Output = F::Output;
+        #[inline]
+        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+            let inner = unsafe { Pin::new_unchecked(*self.get_unchecked_mut()) };
+            Future::poll(inner, cx)
+        }
+    }
+
+    impl<F: Future> Future for Pin<&mut F> {
+        type Output = F::Output;
+        #[inline]
+        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+            let inner = unsafe { self.get_unchecked_mut().as_mut() };
+            <F as Future>::poll(inner, cx)
+        }
+    }
+
+    impl<F: Future> Future for Pin<crate::boxed::Box<F>> {
+        type Output = F::Output;
+        #[inline]
+        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+            let inner = unsafe { self.get_unchecked_mut().as_mut() };
+            <F as Future>::poll(inner, cx)
+        }
     }
 
     pub struct PollFn<F> {
@@ -520,6 +694,18 @@ pub mod time {
         pub const fn from_secs(secs: u64) -> Duration {
             Duration { secs, nanos: 0 }
         }
+        pub const fn from_mins(mins: u64) -> Duration {
+            Duration { secs: mins * 60, nanos: 0 }
+        }
+        pub const fn from_hours(hours: u64) -> Duration {
+            Duration { secs: hours * 3600, nanos: 0 }
+        }
+        pub const fn from_days(days: u64) -> Duration {
+            Duration { secs: days * 86400, nanos: 0 }
+        }
+        pub const fn from_weeks(weeks: u64) -> Duration {
+            Duration { secs: weeks * 604800, nanos: 0 }
+        }
         pub const fn from_millis(millis: u64) -> Duration {
             Duration {
                 secs: millis / 1_000,
@@ -587,10 +773,25 @@ pub mod time {
                 crate::option::Option::Some(Duration { secs: self.secs - rhs.secs - 1, nanos: self.nanos + 1_000_000_000 - rhs.nanos })
             }
         }
+        pub const fn abs_diff(self, other: Duration) -> Duration {
+            match self.checked_sub(other) {
+                crate::option::Option::Some(d) => d,
+                crate::option::Option::None => match other.checked_sub(self) {
+                    crate::option::Option::Some(d) => d,
+                    crate::option::Option::None => Duration::ZERO,
+                },
+            }
+        }
         pub const fn saturating_add(self, rhs: Duration) -> Duration {
             match self.checked_add(rhs) {
                 crate::option::Option::Some(d) => d,
                 crate::option::Option::None => Duration::MAX,
+            }
+        }
+        pub const fn from_nanos_u128(nanos: u128) -> Duration {
+            Duration {
+                secs: (nanos / 1_000_000_000u128) as u64,
+                nanos: (nanos % 1_000_000_000u128) as u32,
             }
         }
         pub const fn saturating_sub(self, rhs: Duration) -> Duration {
@@ -599,15 +800,141 @@ pub mod time {
                 crate::option::Option::None => Duration::ZERO,
             }
         }
+        pub fn from_secs_f64(secs: f64) -> Duration {
+            if secs <= 0.0 || secs != secs {
+                return Duration::ZERO;
+            }
+            let whole = secs as u64;
+            let frac = secs - (whole as f64);
+            let mut nanos = (frac * 1_000_000_000.0 + 0.5) as u32;
+            let mut s = whole;
+            if nanos >= 1_000_000_000 {
+                nanos -= 1_000_000_000;
+                s = s.saturating_add(1);
+            }
+            Duration { secs: s, nanos }
+        }
+        pub fn from_secs_f32(secs: f32) -> Duration {
+            Duration::from_secs_f64(secs as f64)
+        }
+        pub fn try_from_secs_f64(secs: f64) -> crate::result::Result<Duration, TryFromFloatSecsError> {
+            if secs < 0.0 || secs != secs || secs >= 18446744073709551616.0 {
+                return crate::result::Result::Err(TryFromFloatSecsError);
+            }
+            crate::result::Result::Ok(Duration::from_secs_f64(secs))
+        }
+        pub fn try_from_secs_f32(secs: f32) -> crate::result::Result<Duration, TryFromFloatSecsError> {
+            Duration::try_from_secs_f64(secs as f64)
+        }
+        pub fn mul_f64(self, rhs: f64) -> Duration {
+            Duration::from_secs_f64(self.as_secs_f64() * rhs)
+        }
+        pub fn mul_f32(self, rhs: f32) -> Duration {
+            Duration::from_secs_f64(self.as_secs_f64() * (rhs as f64))
+        }
+        pub fn div_f64(self, rhs: f64) -> Duration {
+            Duration::from_secs_f64(self.as_secs_f64() / rhs)
+        }
+        pub fn div_f32(self, rhs: f32) -> Duration {
+            Duration::from_secs_f64(self.as_secs_f64() / (rhs as f64))
+        }
+        pub fn div_duration_f64(self, rhs: Duration) -> f64 {
+            self.as_secs_f64() / rhs.as_secs_f64()
+        }
+        pub fn div_duration_f32(self, rhs: Duration) -> f32 {
+            (self.as_secs_f64() / rhs.as_secs_f64()) as f32
+        }
+        pub const fn checked_mul(self, rhs: u32) -> crate::option::Option<Duration> {
+            let total_nanos = (self.secs as u128) * 1_000_000_000u128 + (self.nanos as u128);
+            let prod = total_nanos * (rhs as u128);
+            let s = prod / 1_000_000_000u128;
+            if s > (u64::MAX as u128) {
+                crate::option::Option::None
+            } else {
+                crate::option::Option::Some(Duration {
+                    secs: s as u64,
+                    nanos: (prod % 1_000_000_000u128) as u32,
+                })
+            }
+        }
+        pub const fn saturating_mul(self, rhs: u32) -> Duration {
+            match self.checked_mul(rhs) {
+                crate::option::Option::Some(d) => d,
+                crate::option::Option::None => Duration::MAX,
+            }
+        }
+        pub const fn checked_div(self, rhs: u32) -> crate::option::Option<Duration> {
+            if rhs == 0 {
+                return crate::option::Option::None;
+            }
+            let total_nanos = (self.secs as u128) * 1_000_000_000u128 + (self.nanos as u128);
+            let q = total_nanos / (rhs as u128);
+            crate::option::Option::Some(Duration {
+                secs: (q / 1_000_000_000u128) as u64,
+                nanos: (q % 1_000_000_000u128) as u32,
+            })
+        }
     }
 
+    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    pub struct TryFromFloatSecsError;
+    impl crate::fmt::Display for TryFromFloatSecsError {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Write::write_str(f, "can not convert float seconds to Duration")
+        }
+    }
+    impl crate::error::Error for TryFromFloatSecsError {}
+
+    impl crate::default::Default for Duration {
+        fn default() -> Duration { Duration::ZERO }
+    }
     impl crate::ops::Add<Duration> for Duration {
         type Output = Duration;
         fn add(self, rhs: Duration) -> Duration { self.saturating_add(rhs) }
     }
+    impl crate::ops::AddAssign<Duration> for Duration {
+        fn add_assign(&mut self, rhs: Duration) { *self = self.saturating_add(rhs); }
+    }
     impl crate::ops::Sub<Duration> for Duration {
         type Output = Duration;
         fn sub(self, rhs: Duration) -> Duration { self.saturating_sub(rhs) }
+    }
+    impl crate::ops::SubAssign<Duration> for Duration {
+        fn sub_assign(&mut self, rhs: Duration) { *self = self.saturating_sub(rhs); }
+    }
+    impl crate::ops::Mul<u32> for Duration {
+        type Output = Duration;
+        fn mul(self, rhs: u32) -> Duration {
+            let total_nanos = (self.secs as u128) * 1_000_000_000u128 + (self.nanos as u128);
+            let prod = total_nanos * (rhs as u128);
+            Duration {
+                secs: (prod / 1_000_000_000u128) as u64,
+                nanos: (prod % 1_000_000_000u128) as u32,
+            }
+        }
+    }
+    impl crate::ops::Mul<Duration> for u32 {
+        type Output = Duration;
+        fn mul(self, rhs: Duration) -> Duration {
+            crate::ops::Mul::mul(rhs, self)
+        }
+    }
+    impl crate::ops::MulAssign<u32> for Duration {
+        fn mul_assign(&mut self, rhs: u32) { *self = crate::ops::Mul::mul(*self, rhs); }
+    }
+    impl crate::ops::Div<u32> for Duration {
+        type Output = Duration;
+        fn div(self, rhs: u32) -> Duration {
+            let total_nanos = (self.secs as u128) * 1_000_000_000u128 + (self.nanos as u128);
+            let q = total_nanos / (rhs as u128);
+            Duration {
+                secs: (q / 1_000_000_000u128) as u64,
+                nanos: (q % 1_000_000_000u128) as u32,
+            }
+        }
+    }
+    impl crate::ops::DivAssign<u32> for Duration {
+        fn div_assign(&mut self, rhs: u32) { *self = crate::ops::Div::div(*self, rhs); }
     }
 
     #[repr(C)]
@@ -754,6 +1081,78 @@ pub mod time {
 
         pub fn elapsed(&self) -> crate::result::Result<Duration, SystemTimeError> {
             SystemTime::now().duration_since(*self)
+        }
+
+        pub fn checked_add(&self, duration: Duration) -> crate::option::Option<SystemTime> {
+            let total_nanos = (self.nanos as u64) + (duration.nanos as u64);
+            let carry = total_nanos / 1_000_000_000;
+            let nanos = (total_nanos % 1_000_000_000) as u32;
+            match self.secs.checked_add(duration.secs) {
+                crate::option::Option::Some(s) => match s.checked_add(carry) {
+                    crate::option::Option::Some(secs) => {
+                        crate::option::Option::Some(SystemTime { secs, nanos })
+                    }
+                    crate::option::Option::None => crate::option::Option::None,
+                },
+                crate::option::Option::None => crate::option::Option::None,
+            }
+        }
+
+        pub fn checked_sub(&self, duration: Duration) -> crate::option::Option<SystemTime> {
+            if self.nanos >= duration.nanos {
+                match self.secs.checked_sub(duration.secs) {
+                    crate::option::Option::Some(secs) => crate::option::Option::Some(SystemTime {
+                        secs,
+                        nanos: self.nanos - duration.nanos,
+                    }),
+                    crate::option::Option::None => crate::option::Option::None,
+                }
+            } else {
+                match self.secs.checked_sub(duration.secs) {
+                    crate::option::Option::Some(s) => match s.checked_sub(1) {
+                        crate::option::Option::Some(secs) => {
+                            crate::option::Option::Some(SystemTime {
+                                secs,
+                                nanos: self.nanos + 1_000_000_000 - duration.nanos,
+                            })
+                        }
+                        crate::option::Option::None => crate::option::Option::None,
+                    },
+                    crate::option::Option::None => crate::option::Option::None,
+                }
+            }
+        }
+    }
+
+    impl crate::ops::Add<Duration> for SystemTime {
+        type Output = SystemTime;
+        fn add(self, rhs: Duration) -> SystemTime {
+            match self.checked_add(rhs) {
+                crate::option::Option::Some(t) => t,
+                crate::option::Option::None => panic!("overflow when adding duration to system time"),
+            }
+        }
+    }
+
+    impl crate::ops::AddAssign<Duration> for SystemTime {
+        fn add_assign(&mut self, rhs: Duration) {
+            *self = *self + rhs;
+        }
+    }
+
+    impl crate::ops::Sub<Duration> for SystemTime {
+        type Output = SystemTime;
+        fn sub(self, rhs: Duration) -> SystemTime {
+            match self.checked_sub(rhs) {
+                crate::option::Option::Some(t) => t,
+                crate::option::Option::None => panic!("overflow when subtracting duration from system time"),
+            }
+        }
+    }
+
+    impl crate::ops::SubAssign<Duration> for SystemTime {
+        fn sub_assign(&mut self, rhs: Duration) {
+            *self = *self - rhs;
         }
     }
 }
@@ -918,6 +1317,27 @@ pub mod error {
     }
     impl Error for crate::string::String {}
     impl Error for &str {}
+    impl dyn Error {
+        pub fn is<T: Error>(&self) -> bool {
+            self.__type_id() == crate::any::TypeId::of::<T>()
+        }
+        pub fn downcast_ref<T: Error>(&self) -> crate::option::Option<&T> {
+            if self.__type_id() == crate::any::TypeId::of::<T>() {
+                unsafe { crate::option::Option::Some(&*(self as *const dyn Error as *const T)) }
+            } else {
+                crate::option::Option::None
+            }
+        }
+        pub fn downcast_mut<T: Error>(&mut self) -> crate::option::Option<&mut T> {
+            if self.__type_id() == crate::any::TypeId::of::<T>() {
+                unsafe {
+                    crate::option::Option::Some(&mut *(self as *mut dyn Error as *mut T))
+                }
+            } else {
+                crate::option::Option::None
+            }
+        }
+    }
 }
 
 pub mod array {
@@ -929,6 +1349,76 @@ pub mod array {
         }
     }
     impl crate::error::Error for TryFromSliceError {}
+
+    impl<T: crate::marker::Copy, const N: usize> crate::convert::TryFrom<&[T]> for [T; N] {
+        type Error = TryFromSliceError;
+        fn try_from(slice: &[T]) -> crate::result::Result<[T; N], TryFromSliceError> {
+            if slice.len() != N {
+                return crate::result::Result::Err(TryFromSliceError);
+            }
+            let mut out = crate::mem::MaybeUninit::<[T; N]>::uninit();
+            unsafe {
+                crate::ptr::copy_nonoverlapping(slice.as_ptr(), out.as_mut_ptr() as *mut T, N);
+                crate::result::Result::Ok(out.assume_init())
+            }
+        }
+    }
+    impl<T: crate::marker::Copy, const N: usize> crate::convert::TryFrom<&mut [T]> for [T; N] {
+        type Error = TryFromSliceError;
+        fn try_from(slice: &mut [T]) -> crate::result::Result<[T; N], TryFromSliceError> {
+            if slice.len() != N {
+                return crate::result::Result::Err(TryFromSliceError);
+            }
+            let mut out = crate::mem::MaybeUninit::<[T; N]>::uninit();
+            unsafe {
+                crate::ptr::copy_nonoverlapping(slice.as_ptr(), out.as_mut_ptr() as *mut T, N);
+                crate::result::Result::Ok(out.assume_init())
+            }
+        }
+    }
+    impl<'a, T, const N: usize> crate::convert::TryFrom<&'a [T]> for &'a [T; N] {
+        type Error = TryFromSliceError;
+        fn try_from(slice: &'a [T]) -> crate::result::Result<&'a [T; N], TryFromSliceError> {
+            if slice.len() == N {
+                unsafe { crate::result::Result::Ok(&*(slice.as_ptr() as *const [T; N])) }
+            } else {
+                crate::result::Result::Err(TryFromSliceError)
+            }
+        }
+    }
+    impl<'a, T, const N: usize> crate::convert::TryFrom<&'a mut [T]> for &'a mut [T; N] {
+        type Error = TryFromSliceError;
+        fn try_from(slice: &'a mut [T]) -> crate::result::Result<&'a mut [T; N], TryFromSliceError> {
+            if slice.len() == N {
+                unsafe { crate::result::Result::Ok(&mut *(slice.as_mut_ptr() as *mut [T; N])) }
+            } else {
+                crate::result::Result::Err(TryFromSliceError)
+            }
+        }
+    }
+    impl<'a, T, const N: usize> crate::convert::TryFrom<&'a mut [T]> for &'a [T; N] {
+        type Error = TryFromSliceError;
+        fn try_from(slice: &'a mut [T]) -> crate::result::Result<&'a [T; N], TryFromSliceError> {
+            if slice.len() == N {
+                unsafe { crate::result::Result::Ok(&*(slice.as_ptr() as *const [T; N])) }
+            } else {
+                crate::result::Result::Err(TryFromSliceError)
+            }
+        }
+    }
+
+    pub fn repeat<T: crate::clone::Clone, const N: usize>(val: T) -> [T; N] {
+        let mut out = crate::mem::MaybeUninit::<[T; N]>::uninit();
+        let dst = out.as_mut_ptr() as *mut T;
+        let mut i: usize = 0;
+        while i < N {
+            unsafe {
+                crate::ptr::write(dst.add(i), crate::clone::Clone::clone(&val));
+            }
+            i += 1;
+        }
+        unsafe { out.assume_init() }
+    }
 
     pub fn map<T, U, const N: usize, F: FnMut(T) -> U>(arr: [T; N], mut f: F) -> [U; N] {
         let mut md = crate::mem::ManuallyDrop::new(arr);
@@ -1010,6 +1500,28 @@ pub mod array {
         }
     }
 
+    impl<T: crate::clone::Clone, const N: usize> crate::clone::Clone for IntoIter<T, N> {
+        fn clone(&self) -> IntoIter<T, N> {
+            let mut data: [crate::mem::MaybeUninit<T>; N] = unsafe {
+                crate::mem::MaybeUninit::<[crate::mem::MaybeUninit<T>; N]>::uninit().assume_init()
+            };
+            let mut i = self.__idx;
+            while i < self.__end {
+                unsafe {
+                    let src = (&self.__data as *const [crate::mem::MaybeUninit<T>; N] as *const T).add(i);
+                    let dst = (&mut data as *mut [crate::mem::MaybeUninit<T>; N] as *mut T).add(i);
+                    crate::ptr::write(dst, crate::clone::Clone::clone(&*src));
+                }
+                i += 1;
+            }
+            IntoIter {
+                __data: data,
+                __idx: self.__idx,
+                __end: self.__end,
+            }
+        }
+    }
+
     impl<T, const N: usize> crate::ops::Drop for IntoIter<T, N> {
         fn drop(&mut self) {
             if crate::mem::needs_drop::<T>() {
@@ -1076,6 +1588,47 @@ pub mod arch {
         pub unsafe fn vdupq_n_u8(val: u8) -> uint8x16_t {
             uint8x16_t([val; 16])
         }
+        #[inline]
+        fn __crc32_step(mut crc: u32, byte: u8, poly: u32) -> u32 {
+            crc ^= byte as u32;
+            let mut i = 0;
+            while i < 8 {
+                let mask = 0u32.wrapping_sub(crc & 1);
+                crc = (crc >> 1) ^ (poly & mask);
+                i += 1;
+            }
+            crc
+        }
+        pub unsafe fn __crc32b(crc: u32, data: u8) -> u32 {
+            __crc32_step(crc, data, 0xEDB8_8320)
+        }
+        pub unsafe fn __crc32h(crc: u32, data: u16) -> u32 {
+            let c = __crc32_step(crc, data as u8, 0xEDB8_8320);
+            __crc32_step(c, (data >> 8) as u8, 0xEDB8_8320)
+        }
+        pub unsafe fn __crc32w(crc: u32, data: u32) -> u32 {
+            let c = __crc32h(crc, data as u16);
+            __crc32h(c, (data >> 16) as u16)
+        }
+        pub unsafe fn __crc32d(crc: u32, data: u64) -> u32 {
+            let c = __crc32w(crc, data as u32);
+            __crc32w(c, (data >> 32) as u32)
+        }
+        pub unsafe fn __crc32cb(crc: u32, data: u8) -> u32 {
+            __crc32_step(crc, data, 0x82F6_3B78)
+        }
+        pub unsafe fn __crc32ch(crc: u32, data: u16) -> u32 {
+            let c = __crc32_step(crc, data as u8, 0x82F6_3B78);
+            __crc32_step(c, (data >> 8) as u8, 0x82F6_3B78)
+        }
+        pub unsafe fn __crc32cw(crc: u32, data: u32) -> u32 {
+            let c = __crc32ch(crc, data as u16);
+            __crc32ch(c, (data >> 16) as u16)
+        }
+        pub unsafe fn __crc32cd(crc: u32, data: u64) -> u32 {
+            let c = __crc32cw(crc, data as u32);
+            __crc32cw(c, (data >> 32) as u32)
+        }
         pub unsafe fn vld1q_u8(ptr: *const u8) -> uint8x16_t {
             let mut out = [0u8; 16];
             let mut i: usize = 0;
@@ -1108,6 +1661,52 @@ pub mod arch {
             let mut i: usize = 0;
             while i < 16 {
                 out[i] = a.0[i] | b.0[i];
+                i += 1;
+            }
+            uint8x16_t(out)
+        }
+        pub unsafe fn vbicq_u8(a: uint8x16_t, b: uint8x16_t) -> uint8x16_t {
+            let mut out = [0u8; 16];
+            let mut i: usize = 0;
+            while i < 16 {
+                out[i] = a.0[i] & !b.0[i];
+                i += 1;
+            }
+            uint8x16_t(out)
+        }
+        pub unsafe fn vmvnq_u8(a: uint8x16_t) -> uint8x16_t {
+            let mut out = [0u8; 16];
+            let mut i: usize = 0;
+            while i < 16 {
+                out[i] = !a.0[i];
+                i += 1;
+            }
+            uint8x16_t(out)
+        }
+        pub unsafe fn vcleq_u8(a: uint8x16_t, b: uint8x16_t) -> uint8x16_t {
+            let mut out = [0u8; 16];
+            let mut i: usize = 0;
+            while i < 16 {
+                out[i] = if a.0[i] <= b.0[i] { 0xff } else { 0 };
+                i += 1;
+            }
+            uint8x16_t(out)
+        }
+        pub unsafe fn vshrq_n_u8(a: uint8x16_t, n: i32) -> uint8x16_t {
+            let mut out = [0u8; 16];
+            let mut i: usize = 0;
+            while i < 16 {
+                out[i] = a.0[i] >> (n as u32);
+                i += 1;
+            }
+            uint8x16_t(out)
+        }
+        pub unsafe fn vqtbl1q_u8(t: uint8x16_t, idx: uint8x16_t) -> uint8x16_t {
+            let mut out = [0u8; 16];
+            let mut i: usize = 0;
+            while i < 16 {
+                let k = idx.0[i] as usize;
+                out[i] = if k < 16 { t.0[k] } else { 0 };
                 i += 1;
             }
             uint8x16_t(out)
@@ -1210,6 +1809,88 @@ pub mod arch {
                 a.0[2].wrapping_add(b.0[2]),
                 a.0[3].wrapping_add(b.0[3]),
             ])
+        }
+        pub unsafe fn vdupq_n_u32(val: u32) -> uint32x4_t {
+            uint32x4_t([val, val, val, val])
+        }
+        pub unsafe fn vgetq_lane_u32(a: uint32x4_t, lane: i32) -> u32 {
+            a.0[(lane & 3) as usize]
+        }
+        pub unsafe fn vsha1h_u32(hash_e: u32) -> u32 {
+            hash_e.rotate_left(30)
+        }
+        pub unsafe fn vsha1cq_u32(hash_abcd: uint32x4_t, mut e: u32, wk: uint32x4_t) -> uint32x4_t {
+            let mut abcd = hash_abcd.0;
+            let mut i = 0;
+            while i < 4 {
+                let f = ((abcd[2] ^ abcd[3]) & abcd[1]) ^ abcd[3];
+                let t = f
+                    .wrapping_add(abcd[0].rotate_left(5))
+                    .wrapping_add(e)
+                    .wrapping_add(wk.0[i]);
+                e = abcd[3];
+                abcd[3] = abcd[2];
+                abcd[2] = abcd[1].rotate_left(30);
+                abcd[1] = abcd[0];
+                abcd[0] = t;
+                i += 1;
+            }
+            uint32x4_t(abcd)
+        }
+        pub unsafe fn vsha1pq_u32(hash_abcd: uint32x4_t, mut e: u32, wk: uint32x4_t) -> uint32x4_t {
+            let mut abcd = hash_abcd.0;
+            let mut i = 0;
+            while i < 4 {
+                let f = abcd[1] ^ abcd[2] ^ abcd[3];
+                let t = f
+                    .wrapping_add(abcd[0].rotate_left(5))
+                    .wrapping_add(e)
+                    .wrapping_add(wk.0[i]);
+                e = abcd[3];
+                abcd[3] = abcd[2];
+                abcd[2] = abcd[1].rotate_left(30);
+                abcd[1] = abcd[0];
+                abcd[0] = t;
+                i += 1;
+            }
+            uint32x4_t(abcd)
+        }
+        pub unsafe fn vsha1mq_u32(hash_abcd: uint32x4_t, mut e: u32, wk: uint32x4_t) -> uint32x4_t {
+            let mut abcd = hash_abcd.0;
+            let mut i = 0;
+            while i < 4 {
+                let f = (abcd[1] & abcd[2]) | ((abcd[1] | abcd[2]) & abcd[3]);
+                let t = f
+                    .wrapping_add(abcd[0].rotate_left(5))
+                    .wrapping_add(e)
+                    .wrapping_add(wk.0[i]);
+                e = abcd[3];
+                abcd[3] = abcd[2];
+                abcd[2] = abcd[1].rotate_left(30);
+                abcd[1] = abcd[0];
+                abcd[0] = t;
+                i += 1;
+            }
+            uint32x4_t(abcd)
+        }
+        pub unsafe fn vsha1su0q_u32(
+            w0_3: uint32x4_t,
+            w4_7: uint32x4_t,
+            w8_11: uint32x4_t,
+        ) -> uint32x4_t {
+            uint32x4_t([
+                w0_3.0[0] ^ w0_3.0[2] ^ w8_11.0[0],
+                w0_3.0[1] ^ w0_3.0[3] ^ w8_11.0[1],
+                w0_3.0[2] ^ w4_7.0[0] ^ w8_11.0[2],
+                w0_3.0[3] ^ w4_7.0[1] ^ w8_11.0[3],
+            ])
+        }
+        pub unsafe fn vsha1su1q_u32(tw0_3: uint32x4_t, w12_15: uint32x4_t) -> uint32x4_t {
+            let t0 = (tw0_3.0[0] ^ w12_15.0[1]).rotate_left(1);
+            let t1 = (tw0_3.0[1] ^ w12_15.0[2]).rotate_left(1);
+            let t2 = (tw0_3.0[2] ^ w12_15.0[3]).rotate_left(1);
+            let t3 = (tw0_3.0[3] ^ t0).rotate_left(1);
+            uint32x4_t([t0, t1, t2, t3])
         }
         pub fn vaddq_u64(a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
             uint64x2_t([
@@ -1497,6 +2178,12 @@ macro_rules! impl_uint_ext {
             pub const fn overflowing_neg(self) -> ($t, bool) {
                 (self.wrapping_neg(), self != 0)
             }
+            pub const fn overflowing_shl(self, rhs: u32) -> ($t, bool) {
+                (self.wrapping_shl(rhs), rhs >= <$t>::BITS)
+            }
+            pub const fn overflowing_shr(self, rhs: u32) -> ($t, bool) {
+                (self.wrapping_shr(rhs), rhs >= <$t>::BITS)
+            }
             pub const fn pow(self, mut exp: u32) -> $t {
                 let mut base = self;
                 let mut acc: $t = 1;
@@ -1550,6 +2237,20 @@ macro_rules! impl_uint_ext {
             }
             pub const fn rem_euclid(self, rhs: $t) -> $t {
                 self % rhs
+            }
+            pub const fn checked_div_euclid(self, rhs: $t) -> crate::option::Option<$t> {
+                if rhs == 0 {
+                    crate::option::Option::None
+                } else {
+                    crate::option::Option::Some(self / rhs)
+                }
+            }
+            pub const fn checked_rem_euclid(self, rhs: $t) -> crate::option::Option<$t> {
+                if rhs == 0 {
+                    crate::option::Option::None
+                } else {
+                    crate::option::Option::Some(self % rhs)
+                }
             }
             pub const fn is_power_of_two(self) -> bool {
                 self != 0 && (self & (self - 1)) == 0
@@ -1643,6 +2344,20 @@ macro_rules! impl_uint_ext {
             }
             pub const fn isolate_lowest_one(self) -> $t {
                 self & self.wrapping_neg()
+            }
+            pub const fn highest_one(self) -> crate::option::Option<u32> {
+                if self == 0 {
+                    crate::option::Option::None
+                } else {
+                    crate::option::Option::Some((($bits as u32) - 1) - self.leading_zeros())
+                }
+            }
+            pub const fn lowest_one(self) -> crate::option::Option<u32> {
+                if self == 0 {
+                    crate::option::Option::None
+                } else {
+                    crate::option::Option::Some(self.trailing_zeros())
+                }
             }
             pub const fn abs_diff(self, other: $t) -> $t {
                 if self >= other { self - other } else { other - self }
@@ -1793,6 +2508,15 @@ macro_rules! impl_sint_ext {
                 };
                 (r, ov)
             }
+            pub const fn overflowing_neg(self) -> ($t, bool) {
+                (self.wrapping_neg(), self == <$t>::MIN)
+            }
+            pub const fn overflowing_shl(self, rhs: u32) -> ($t, bool) {
+                (self.wrapping_shl(rhs), rhs >= <$t>::BITS)
+            }
+            pub const fn overflowing_shr(self, rhs: u32) -> ($t, bool) {
+                (self.wrapping_shr(rhs), rhs >= <$t>::BITS)
+            }
             pub const fn checked_div(self, rhs: $t) -> crate::option::Option<$t> {
                 if rhs == 0 || (self == <$t>::MIN && rhs == -1) {
                     crate::option::Option::None
@@ -1900,6 +2624,20 @@ macro_rules! impl_sint_ext {
             pub const fn isolate_lowest_one(self) -> $t {
                 self & self.wrapping_neg()
             }
+            pub const fn highest_one(self) -> crate::option::Option<u32> {
+                if self == 0 {
+                    crate::option::Option::None
+                } else {
+                    crate::option::Option::Some((($bits as u32) - 1) - self.leading_zeros())
+                }
+            }
+            pub const fn lowest_one(self) -> crate::option::Option<u32> {
+                if self == 0 {
+                    crate::option::Option::None
+                } else {
+                    crate::option::Option::Some(self.trailing_zeros())
+                }
+            }
             pub const fn reverse_bits(self) -> $t {
                 (self as $u).reverse_bits() as $t
             }
@@ -1923,6 +2661,20 @@ macro_rules! impl_sint_ext {
                     if rhs < 0 { r - rhs } else { r + rhs }
                 } else {
                     r
+                }
+            }
+            pub const fn checked_div_euclid(self, rhs: $t) -> crate::option::Option<$t> {
+                if rhs == 0 || (self == <$t>::MIN && rhs == -1) {
+                    crate::option::Option::None
+                } else {
+                    crate::option::Option::Some(self.div_euclid(rhs))
+                }
+            }
+            pub const fn checked_rem_euclid(self, rhs: $t) -> crate::option::Option<$t> {
+                if rhs == 0 || (self == <$t>::MIN && rhs == -1) {
+                    crate::option::Option::None
+                } else {
+                    crate::option::Option::Some(self.rem_euclid(rhs))
                 }
             }
             pub const fn is_positive(self) -> bool { self > 0 }

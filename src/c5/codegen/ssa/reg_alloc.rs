@@ -2840,29 +2840,30 @@ impl RoundInput<'_> {
         {
             masks.forbid(node_of[v] as usize, pair_mask);
         }
-        let mut color_with = |masks: &RetryMasks, order: &[usize], reason: ColorReason| {
-            match reason {
-                ColorReason::Initial => work.stats.rounds += 1,
-                ColorReason::Density => work.stats.density_trials += 1,
-                ColorReason::Callee => work.stats.callee_retries += 1,
-                ColorReason::Asm => work.stats.asm_retries += 1,
-            }
-            color_graph(
-                value_interference,
-                node_of,
-                node_cons,
-                banks,
-                max_gpr,
-                max_fpr,
-                func.has_returns_twice_call,
-                plan,
-                work,
-                masks,
-                order,
-                apart,
-                loops.as_ref(),
-            )
-        };
+        let color_with =
+            |work: &mut ColorWork, masks: &RetryMasks, order: &[usize], reason: ColorReason| {
+                match reason {
+                    ColorReason::Initial => work.stats.rounds += 1,
+                    ColorReason::Density => work.stats.density_trials += 1,
+                    ColorReason::Callee => work.stats.callee_retries += 1,
+                    ColorReason::Asm => work.stats.asm_retries += 1,
+                }
+                color_graph(
+                    value_interference,
+                    node_of,
+                    node_cons,
+                    banks,
+                    max_gpr,
+                    max_fpr,
+                    func.has_returns_twice_call,
+                    plan,
+                    work,
+                    masks,
+                    order,
+                    apart,
+                    loops.as_ref(),
+                )
+            };
         // Decide once per function between use-weight and live-extent density
         // ordering on the first spilling round; reuse that order across
         // callee-saved withholding, bound-asm retries, and scratch rounds.
@@ -2886,19 +2887,20 @@ impl RoundInput<'_> {
         } else {
             primary
         };
-        let mut coloring = color_with(masks, active_order, ColorReason::Initial);
+        let mut coloring = color_with(work, masks, active_order, ColorReason::Initial);
         if use_density.get().is_none() && coloring.spill_count != 0 {
             let order = get_density().as_slice();
             let best_cost = coloring_cost(&coloring, node_cons, banks, loops.as_ref());
-            let alt = color_with(masks, order, ColorReason::Density);
+            let mut alt = color_with(work, masks, order, ColorReason::Density);
             let alt_cost = coloring_cost(&alt, node_cons, banks, loops.as_ref());
             #[cfg(test)]
             DENSITY_TRIAL.with(|c| c.set(Some((best_cost, alt_cost))));
             use_density.set(Some(alt_cost < best_cost));
             if alt_cost < best_cost {
                 active_order = order;
-                coloring = alt;
+                core::mem::swap(&mut coloring, &mut alt);
             }
+            work.recycle(alt);
         }
         // A callee-saved register costs its save and its restore at every
         // exit past the prologue, unless a call or an asm block saves it
@@ -2949,7 +2951,8 @@ impl RoundInput<'_> {
                 if !more {
                     break;
                 }
-                coloring = color_with(masks, active_order, ColorReason::Callee);
+                work.recycle(coloring);
+                coloring = color_with(work, masks, active_order, ColorReason::Callee);
             }
         }
         // A bound x86-64 statement short of scratch under this coloring reserves
@@ -2984,7 +2987,8 @@ impl RoundInput<'_> {
                     masks.forbid(root, u64::from(if entry.is_fp { fpr } else { gpr }));
                 }
             }
-            coloring = color_with(masks, active_order, ColorReason::Asm);
+            work.recycle(coloring);
+            coloring = color_with(work, masks, active_order, ColorReason::Asm);
         }
         let mut places = coloring.places;
         for &v in (folded.call_set.keys())

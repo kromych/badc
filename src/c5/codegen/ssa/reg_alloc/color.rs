@@ -143,6 +143,7 @@ pub(super) struct ColorWork {
     slot_used: Vec<u32>,
     holder_seen: Vec<u32>,
     holders: Vec<(u8, ValueId)>,
+    spare: Option<Coloring>,
     stamp: u32,
 }
 
@@ -154,8 +155,14 @@ impl ColorWork {
             slot_used: vec![0; 2 * n + 2],
             holder_seen: vec![0; n],
             holders: Vec::new(),
+            spare: None,
             stamp: 0,
         }
+    }
+
+    /// Only a candidate that cannot win can give up its buffers.
+    pub(super) fn recycle(&mut self, candidate: Coloring) {
+        self.spare = Some(candidate);
     }
 
     fn begin(&mut self, nodes: usize) {
@@ -253,7 +260,12 @@ pub(super) fn color_graph(
         holders,
         ..
     } = work;
-    let mut saved: Vec<bool> = vec![false; n];
+    let (mut places, mut saved) = match work.spare.take() {
+        Some(old) => (old.places, old.saved),
+        None => (Vec::new(), Vec::new()),
+    };
+    saved.clear();
+    saved.resize(n, false);
     // Callee-saved registers some node holds, by bank: the prologue saves
     // each once, so another node takes it at no further cost.
     let mut opened = [0u64; 2];
@@ -542,13 +554,15 @@ pub(super) fn color_graph(
         };
     }
 
-    let mut places: Vec<Place> = vec![Place::None; n];
-    for v in 0..n {
-        let root = node_of[v] as usize;
-        if constraints[root].is_some() {
-            places[v] = color[root];
+    places.clear();
+    places.extend(node_of.iter().map(|&root| {
+        let i = root as usize;
+        if constraints[i].is_some() {
+            color[i]
+        } else {
+            Place::None
         }
-    }
+    }));
     Coloring {
         places,
         spill_count,
@@ -673,6 +687,7 @@ mod tests {
             assert_eq!(got.spill_count, wanted.spill_count);
             assert_eq!(got.saved, wanted.saved);
             assert_eq!(got.loop_saved, wanted.loop_saved);
+            work.recycle(got);
         }
     }
 

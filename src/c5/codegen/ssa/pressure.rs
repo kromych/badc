@@ -312,3 +312,119 @@ impl Limits {
         }
     }
 }
+
+/// Live counts after each instruction of a single straight-line leaf.
+pub(crate) struct Leaf {
+    at: Vec<[u32; 2]>,
+    last: Vec<usize>,
+}
+
+pub(crate) struct Extension {
+    value: usize,
+    bank: usize,
+    end: usize,
+    pub(crate) peak: [u32; 2],
+    pub(crate) limiting: [usize; 2],
+}
+
+impl Leaf {
+    pub(crate) fn new(func: &FunctionSsa) -> Option<Self> {
+        let [block] = &func.blocks[..] else {
+            return None;
+        };
+        if !matches!(block.terminator, crate::c5::ir::Terminator::Return(_))
+            || func.insts.iter().any(|inst| {
+                is_call(inst) || matches!(inst, Inst::InlineAsm { .. } | Inst::Phi { .. })
+            })
+        {
+            return None;
+        }
+        let counts = super::operands::compute_use_counts(func);
+        let reads = super::operands::operands_read(func, &counts);
+        let mut last: Vec<_> = (0..reads.len()).collect();
+        for (i, inst) in func.insts.iter().enumerate() {
+            if reads[i] {
+                for_each_operand(inst, |v| {
+                    if let Some(slot) = last.get_mut(v as usize) {
+                        *slot = i
+                    }
+                });
+            }
+        }
+        block.terminator.for_each_operand(|v| {
+            if let Some(slot) = last.get_mut(v as usize) {
+                *slot = reads.len()
+            }
+        });
+        Some(Self {
+            at: pressure(func, &reads).at,
+            last,
+        })
+    }
+
+    pub(crate) fn extension(
+        &self,
+        value: ValueId,
+        end: usize,
+        bank: usize,
+        temporaries: [u32; 2],
+    ) -> Extension {
+        let value = value as usize;
+        let mut proposal = Extension {
+            value,
+            bank,
+            end,
+            peak: [0; 2],
+            limiting: [end; 2],
+        };
+        for i in self.last[value]..end {
+            for (k, &extra) in temporaries.iter().enumerate() {
+                let n = self.at[i][k] + u32::from(k == bank) + extra;
+                if n > proposal.peak[k] {
+                    proposal.peak[k] = n;
+                    proposal.limiting[k] = i;
+                }
+            }
+        }
+        proposal
+    }
+
+    pub(crate) fn accept(&mut self, change: Extension, redirect: bool) {
+        let Extension {
+            value, bank, end, ..
+        } = change;
+        for i in self.last[value]..end {
+            self.at[i][bank] += 1;
+        }
+        // A redirected source takes over the reload's existing interval.
+        let last = if redirect { self.last[end] } else { end };
+        self.last[value] = self.last[value].max(last);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepted_ranges_charge_only_new_overlap_in_their_bank() {
+        let mut p = Leaf {
+            at: alloc::vec![[1,5];10],
+            last: (0..10).collect(),
+        };
+        let a = p.extension(0, 4, GPR, [0, 0]);
+        assert_eq!(a.peak, [2, 5]);
+        p.accept(a, false);
+        assert_eq!(p.extension(0, 3, GPR, [0, 0]).peak, [0, 0]);
+        let overlap = p.extension(2, 6, GPR, [0, 0]);
+        assert_eq!(overlap.peak, [3, 5]);
+        assert_eq!(overlap.limiting[GPR], 2);
+        assert_eq!(p.extension(4, 7, GPR, [0, 0]).peak, [2, 5]);
+        assert_eq!(p.extension(2, 6, FP, [1, 0]).peak, [3, 6]);
+        p.last[7] = 9;
+        let b = p.extension(4, 7, GPR, [0, 0]);
+        p.accept(b, true);
+        assert_eq!(p.last[4], 9);
+        assert_eq!(p.at[8], [1, 5]);
+    }
+}

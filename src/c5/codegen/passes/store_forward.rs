@@ -139,52 +139,6 @@ fn lane_kind(kind: LoadKind, bytes: u8) -> bool {
 /// reload.
 const MAX_FORWARD_DISTANCE: u32 = 16;
 
-/// In a straight-line leaf, estimate how many extra stored values can
-/// stay live without making an otherwise cheap reload spill something.
-/// Only integer stores (no load kind) qualify. Count all operands against
-/// the GPR bank conservatively. Leave two places for staging operands
-/// and keep the original eight-value ceiling on larger banks.
-/// Charge every long forward against the peak even for disjoint spans.
-fn long_forward_budget(func: &FunctionSsa, gprs: u32) -> usize {
-    let limit = gprs.saturating_sub(2).min(8) as usize;
-    if limit == 0 {
-        return 0;
-    }
-    let [block] = &func.blocks[..] else { return 0 };
-    if !matches!(block.terminator, crate::c5::ir::Terminator::Return(_)) {
-        return 0;
-    }
-    let mut live = Vec::with_capacity(limit);
-    let add = |live: &mut Vec<ValueId>, v| {
-        if live.len() < limit && !live.contains(&v) {
-            live.push(v);
-        }
-    };
-    block.terminator.for_each_operand(|v| add(&mut live, v));
-    let mut peak = live.len();
-    for i in block.inst_range.clone().rev() {
-        let inst = &func.insts[i as usize];
-        if matches!(
-            inst,
-            Inst::Call { .. }
-                | Inst::CallIndirect { .. }
-                | Inst::CallExt { .. }
-                | Inst::InlineAsm { .. }
-        ) {
-            return 0;
-        }
-        if let Some(k) = live.iter().position(|&v| v == i) {
-            live.swap_remove(k);
-        }
-        inst.for_each_operand(|v| add(&mut live, v));
-        peak = peak.max(live.len());
-        if peak == limit {
-            return 0;
-        }
-    }
-    limit - peak
-}
-
 /// Distance between two instruction indices in emitted instructions:
 /// the bound above is about the live range the forward extends, and
 /// neither a lifetime marker nor a pure value nothing reads adds any. The
@@ -757,7 +711,9 @@ fn run_one_with(
     // ended with: the predecessor dominates it, and no other path enters.
     let preds = crate::c5::codegen::ssa::mem2reg::predecessors(func);
     let span = emitted_span(func, &preds);
-    let mut long_budget = None;
+    use crate::c5::codegen::ssa::pressure::{GPR, Leaf};
+    let mut pressure = None;
+    let limit = gprs.saturating_sub(2).min(8);
     // Whether `value` read where block `b` reads it already holds what an
     // extension to `kind` would produce: computed on the first narrow
     // forward.
@@ -824,29 +780,33 @@ fn run_one_with(
                     let disp = *disp;
                     let kind = *kind;
                     let w = kind.bytes();
-                    let hit = table.find(addr, disp, w);
-                    let hit = hit.filter(|e| {
+                    let mut charge = None;
+                    let hit = table.find(addr, disp, w).filter(|e| {
                         let distance = span(e.src_idx, i);
                         if distance <= MAX_FORWARD_DISTANCE {
                             return true;
                         }
                         if e.load_kind.is_some()
                             || distance > 3 * MAX_FORWARD_DISTANCE
+                            || limit == 0
                             || reuse_for(func, e.load_kind, e.value, kind, i).is_none()
                         {
                             return false;
                         }
-                        let budget =
-                            long_budget.get_or_insert_with(|| long_forward_budget(func, gprs));
-                        if *budget == 0 {
+                        let Some(leaf) = pressure.get_or_insert_with(|| Leaf::new(func)) else {
+                            return false;
+                        };
+                        let value = resolve(&redirect, e.value);
+                        let change = leaf.extension(value, i, GPR, [0, 0]);
+                        if change.peak[GPR] > limit {
                             return false;
                         }
-                        *budget -= 1;
+                        charge = Some(change);
                         true
                     });
                     if let Some(e) = hit {
                         let k = fits(func, b, e.value, e.load_kind, kind);
-                        any |= take(
+                        let direct = take(
                             func,
                             &mut redirect,
                             &mut rewrites,
@@ -855,6 +815,10 @@ fn run_one_with(
                             e.load_kind,
                             k,
                         );
+                        if let (Some(Some(leaf)), Some(change)) = (&mut pressure, charge) {
+                            leaf.accept(change, direct);
+                        }
+                        any |= direct;
                     }
                     // Record this load so a later identical one forwards:
                     // one that did not forward stands in for an entry too

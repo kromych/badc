@@ -262,6 +262,9 @@ pub struct SemaConfig {
     pub features: BTreeSet<String>,
     /// The features `-U` removes, which a derived `$featdef` may not be.
     pub removed_features: BTreeSet<String>,
+    /// The `-D` options that set `features` also define C macros, so one
+    /// naming no declared feature does not warn.
+    pub defines_reach_c: bool,
     /// The `$featdef`s of library files the program does not load.
     pub library_feature_defs: Vec<super::ast::FeatDefDecl>,
     pub embedded_files: BTreeMap<String, Vec<u8>>,
@@ -278,6 +281,7 @@ impl Default for SemaConfig {
         Self {
             features: BTreeSet::new(),
             removed_features: BTreeSet::new(),
+            defines_reach_c: false,
             library_feature_defs: Vec::new(),
             embedded_files: BTreeMap::new(),
             unit_line_maps: Vec::new(),
@@ -500,6 +504,7 @@ pub(crate) struct Analyzer {
     /// The features `-D` sets and those `-U` removes.
     pub(crate) given_features: BTreeSet<String>,
     pub(crate) removed_features: BTreeSet<String>,
+    pub(crate) defines_reach_c: bool,
     /// The names `$featdef` declares, and the undeclared names already warned about.
     pub(crate) declared_features: BTreeSet<String>,
     pub(crate) warned_features: BTreeSet<String>,
@@ -779,6 +784,7 @@ impl Analyzer {
             features: cfg.features.clone(),
             given_features: cfg.features.clone(),
             removed_features: cfg.removed_features.clone(),
+            defines_reach_c: cfg.defines_reach_c,
             declared_features: BTreeSet::new(),
             warned_features: BTreeSet::new(),
             library_feature_defs: cfg.library_feature_defs.clone(),

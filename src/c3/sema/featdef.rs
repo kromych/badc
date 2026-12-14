@@ -173,6 +173,7 @@ impl Analyzer {
         }
         self.declared_features = r.states.keys().map(|n| String::from(*n)).collect();
         let unknown: Vec<String> = (self.given_features.iter())
+            .filter(|_| !self.defines_reach_c)
             .filter(|n| !is_builtin_feature(n) && !self.declared_features.contains(*n))
             .cloned()
             .collect();

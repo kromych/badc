@@ -182,7 +182,7 @@ output of `badc --list-diagnostics`.
 | B3034 | `varargs` | warning | controllable | default | a `va_start` whose second operand is not the last named parameter, or is one declared `register` or of a type the default argument promotions change; a `va_arg` of such a type (C99 7.15.1) |
 | B3035 | `match-not-exhaustive` | warning | controllable | default | a Hare `match` with no default case whose cases leave a type of the matching expression unselected (Hare specification 6.7.46.8); such a value reaches the case-not-matched abort |
 | B3036 | `undeclared-feature` | warning | controllable | default | a C3 `$feat` or `@feat` naming a feature that no `$featdef` declares, no `-D` sets, and the compiler does not define, which C3 deprecates |
-| B3037 | `unknown-feature` | warning | controllable | default | a `-D` naming a C3 feature that no `$featdef` declares and the compiler does not define |
+| B3037 | `unknown-feature` | warning | controllable | default | a `-D` naming a C3 feature that no `$featdef` declares and the compiler does not define, in a build with no source the C preprocessor runs over |
 | B4001 | `unsupported` | error | hard | - | a well-formed construct badc does not implement |
 | B4002 | `limit` | error | hard | - | a translation limit badc imposes: nesting depth, include depth, alignment |
 | B4003 | `inline` | ignore | controllable | - | a function the source declared `inline` that the optimizer left out of line |

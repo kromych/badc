@@ -159,6 +159,18 @@ impl SourceKind {
         }
     }
 
+    /// The C preprocessor runs over the source, so `-D` defines a macro there.
+    #[cfg(feature = "c3")]
+    pub(crate) fn takes_macros(self) -> bool {
+        match self {
+            SourceKind::C { preprocessed } => !preprocessed,
+            SourceKind::Asm { preprocess } => preprocess,
+            #[cfg(feature = "fortran")]
+            SourceKind::Fortran { cpp, .. } => cpp,
+            _ => false,
+        }
+    }
+
     #[cfg(feature = "c3")]
     pub(crate) fn is_c3(self) -> bool {
         matches!(self, SourceKind::C3)

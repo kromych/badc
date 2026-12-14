@@ -143,6 +143,45 @@ fn c3_jit_interp_and_stdin() {
     );
 }
 
+/// A `-D` naming no declared feature warns in a C3-only build; in a build
+/// that also preprocesses C sources it defines a C macro there, and does not.
+#[test]
+fn c3_unknown_feature_define_warns_only_without_c_sources() {
+    let dir = TempDir::new("badc-cli-c3-unknown-feature");
+    let c3_file = dir.join("main.c3");
+    let c_file = dir.join("helper.c");
+    std::fs::write(
+        &c3_file,
+        "extern fn int helper();\nfn int main() => helper();\n",
+    )
+    .unwrap();
+    std::fs::write(&c_file, "int helper(void) { return NOPE; }\n").unwrap();
+    let alone = badc()
+        .args(["-DNOPE=3", "-fsyntax-only"])
+        .arg(&c3_file)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&alone.stderr);
+    assert!(alone.status.success(), "{err}");
+    assert!(
+        err.contains("an unknown feature 'NOPE' was defined"),
+        "{err}"
+    );
+    let bin = exe_path(&dir, "mixed");
+    let mixed = badc()
+        .arg("-DNOPE=3")
+        .arg(&c3_file)
+        .arg(&c_file)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&mixed.stderr);
+    assert!(mixed.status.success(), "{err}");
+    assert!(!err.contains("unknown feature"), "{err}");
+    assert_eq!(Command::new(&bin).status().unwrap().code(), Some(3));
+}
+
 #[test]
 fn c3_mixed_with_c_single_command_link() {
     let dir = TempDir::new("badc-cli-c3-mixed");

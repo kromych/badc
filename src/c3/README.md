@@ -99,7 +99,8 @@ Additional flags:
 - `-D <name>` / `-U <name>`: set or remove a feature that `$feat` and `@feat`
   test. A program declares its features with `$featdef`; testing an undeclared
   feature warns (`undeclared-feature`, in the `deprecated` group), as does a
-  `-D` naming one (`unknown-feature`).
+  `-D` naming one (`unknown-feature`), unless the build has sources the C
+  preprocessor runs over, for which it defines a macro.
 - `-I <dir>`: add directories searched for imported `.c3` / `.c3i` modules.
 
 ## Measured over the C3 tree

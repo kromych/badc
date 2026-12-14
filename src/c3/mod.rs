@@ -51,6 +51,8 @@ pub struct CompileOptions {
     pub debug_texts: Vec<String>,
     pub features: BTreeSet<String>,
     pub removed_features: BTreeSet<String>,
+    /// The `-D` options that set `features` also define C macros.
+    pub defines_reach_c: bool,
     /// The `$featdef`s of library files the program does not load.
     pub library_feature_defs: Vec<ast::FeatDefDecl>,
     pub embedded_files: BTreeMap<String, Vec<u8>>,
@@ -71,6 +73,7 @@ impl Default for CompileOptions {
             debug_texts: Vec::new(),
             features: BTreeSet::new(),
             removed_features: BTreeSet::new(),
+            defines_reach_c: false,
             library_feature_defs: Vec::new(),
             embedded_files: BTreeMap::new(),
             compiler_rt_module: None,
@@ -128,6 +131,11 @@ impl CompileOptions {
     /// Removes a feature as `-U` does; a derived `$featdef` may not be removed.
     pub fn with_removed_feature(mut self, name: impl Into<String>) -> Self {
         self.removed_features.insert(name.into());
+        self
+    }
+
+    pub fn with_defines_reach_c(mut self, yes: bool) -> Self {
+        self.defines_reach_c = yes;
         self
     }
 
@@ -216,6 +224,7 @@ pub fn compile_units_with_warnings(
     let sema_cfg = SemaConfig {
         features,
         removed_features: opts.removed_features.clone(),
+        defines_reach_c: opts.defines_reach_c,
         library_feature_defs: opts.library_feature_defs.clone(),
         embedded_files: opts.embedded_files.clone(),
         unit_line_maps: debug_sources.iter().map(|(_, m)| m.clone()).collect(),

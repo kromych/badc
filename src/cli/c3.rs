@@ -85,6 +85,8 @@ pub(crate) fn run_c3(mut cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
         }
     }
     apply_manifest_bundle(&mut cli, &mut c3_sources, &mut inputs, &bundle);
+    cli.front.c3_defines_reach_c =
+        (inputs.sources.iter()).any(|s| cli.front.source_kind(s).takes_macros());
 
     if c3_sources.is_empty() {
         eprint_diagnostic("badc: error: no C3 source files specified");
@@ -726,7 +728,8 @@ fn compile_c3_sources_with_siblings(
         .with_test_mode(cli.front.c3_test)
         .with_debug_sources(debug_sources)
         .with_debug_texts(debug_texts)
-        .with_diag(cli.front.diag.clone());
+        .with_diag(cli.front.diag.clone())
+        .with_defines_reach_c(cli.front.c3_defines_reach_c);
     if let Some((_, ref files)) = stdlib_index {
         opts = opts.with_library_feature_defs(library_feature_defs(files, &loaded_paths));
     }

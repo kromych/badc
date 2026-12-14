@@ -276,7 +276,7 @@ catalog! {
         "a C3 `$feat` or `@feat` naming a feature that no `$featdef` declares, no `-D` sets, and the compiler does not define, which C3 deprecates";
     3037, "unknown-feature", [], Warning, Controllable,
         [DEFAULT], Live,
-        "a `-D` naming a C3 feature that no `$featdef` declares and the compiler does not define";
+        "a `-D` naming a C3 feature that no `$featdef` declares and the compiler does not define, in a build with no source the C preprocessor runs over";
     4001, "unsupported", [], Error, Hard,
         [], Live,
         "a well-formed construct badc does not implement";

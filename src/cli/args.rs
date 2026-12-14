@@ -204,6 +204,10 @@ pub(crate) struct FrontEnd {
     /// `--compiler-rt-module=<name>`: override the module prefix subject to `compiler-rt` restrictions.
     #[cfg(feature = "c3")]
     pub(crate) c3_compiler_rt_module: Option<String>,
+    /// The `-D` options also define macros in sources of the build the C
+    /// preprocessor runs over; the C3 driver fills it.
+    #[cfg(feature = "c3")]
+    pub(crate) c3_defines_reach_c: bool,
     /// `--zig-no-stdlib`: disable bundled Zig `std` library.
     #[cfg(feature = "zig")]
     pub(crate) zig_no_stdlib: bool,

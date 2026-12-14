@@ -385,6 +385,7 @@ impl<'a> BodyChecker<'a> {
                     | "downcast_mut"
                     | "as_array"
                     | "as_array_mut"
+                    | "as_mut_array"
             ) {
                 return true;
             }
@@ -1690,7 +1691,10 @@ impl<'a> BodyChecker<'a> {
             }
         }
         let prev_try_ok_after_recv = self.try_ok_hint;
-        if incoming_try_ok.is_some() && matches!(method, "map" | "then" | "try_into" | "parse") {
+        if incoming_try_ok.is_some()
+            && (matches!(method, "map" | "then" | "try_into" | "parse")
+                || (eff_expected.is_none() && self.try_ok_hint.is_none()))
+        {
             self.try_ok_hint = incoming_try_ok;
         }
         let eff_expected = if eff_expected.is_none()
@@ -2393,6 +2397,41 @@ impl<'a> BodyChecker<'a> {
                 {
                     recv_exp = Some(p0_ty);
                 }
+            } else if let TypeKind::Enum(et) = self.sema.types.get(exp_ty).clone()
+                && let Some(vidx) = self
+                    .sema
+                    .resolve_enum_variant_path(segs, self.mod_id, self.self_ty)
+                    .filter(|(ety, _)| *ety == exp_ty)
+                    .map(|(_, idx)| idx)
+                    .or_else(|| {
+                        let (gid, idx) = self
+                            .sema
+                            .resolve_generic_enum_variant_path(segs, self.mod_id)?;
+                        let (egid, _) = self.sema.mono_type_origin.get(&exp_ty)?;
+                        (self.unwrap_generic_type_alias(gid) == *egid).then_some(idx)
+                    })
+                && let Some(v) = et.variants.get(vidx)
+                && v.is_tuple
+                && v.fields.len() == 1
+            {
+                recv_exp = Some(v.fields[0].ty);
+            } else if let TypeKind::Struct(st) = self.sema.types.get(exp_ty).clone()
+                && st.is_tuple
+                && st.fields.len() == 1
+                && (self.sema.resolve_type_path(segs, self.mod_id, self.self_ty) == Some(exp_ty)
+                    || self
+                        .sema
+                        .resolve_generic_type_path(segs, self.mod_id)
+                        .is_some_and(|gid| {
+                            self.sema
+                                .mono_type_origin
+                                .get(&exp_ty)
+                                .is_some_and(|(egid, _)| {
+                                    self.unwrap_generic_type_alias(gid) == *egid
+                                })
+                        }))
+            {
+                recv_exp = Some(st.fields[0].ty);
             }
         }
         if recv_exp.is_none()
@@ -3151,12 +3190,19 @@ impl<'a> BodyChecker<'a> {
             && args.len() == 1
             && let ExprKind::Closure { body: cbody, .. } = &args[0].kind
             && matches!(receiver.kind, ExprKind::MethodCall { .. })
-            && let Some(cbody_ty) = {
-                let eff_cbody = match &cbody.kind {
-                    ExprKind::Async { body, .. } => body.tail.as_deref(),
-                    _ => Some(cbody.as_ref()),
-                };
-                eff_cbody.and_then(|cb| self.quick_infer_expr_ty(cb))
+            && let Some(cbody_ty) = match &cbody.kind {
+                ExprKind::Async { body, .. } => {
+                    let blk_expr = Expr {
+                        kind: ExprKind::Block {
+                            label: None,
+                            is_unsafe: false,
+                            block: body.clone(),
+                        },
+                        span: cbody.span,
+                    };
+                    self.quick_infer_expr_ty(&blk_expr)
+                }
+                _ => self.quick_infer_expr_ty(cbody),
             }
         {
             let mut root_call = receiver;
@@ -3700,7 +3746,7 @@ impl<'a> BodyChecker<'a> {
             }
         }
         if recv_exp.is_none()
-            && matches!(method, "as_array" | "as_array_mut")
+            && matches!(method, "as_array" | "as_array_mut" | "as_mut_array")
             && args.is_empty()
             && let Some(exp_ty) = expected
             && let TypeKind::Enum(et) = self.sema.types.get(exp_ty).clone()
@@ -3760,6 +3806,7 @@ impl<'a> BodyChecker<'a> {
                                 | "get_mut"
                                 | "as_array"
                                 | "as_array_mut"
+                                | "as_mut_array"
                                 | "downcast"
                                 | "downcast_ref"
                                 | "downcast_mut"
@@ -5006,7 +5053,7 @@ impl<'a> BodyChecker<'a> {
             } else if matches!(
                 method,
                 "map_err" | "or_else" | "read_error" | "context" | "with_context"
-            ) && matches!(
+            ) && (matches!(
                 &receiver.kind,
                 ExprKind::MethodCall { method: rm, .. }
                     if matches!(
@@ -5019,7 +5066,10 @@ impl<'a> BodyChecker<'a> {
                             | "try_into"
                             | "parse"
                     )
-            ) {
+            ) || matches!(
+                &receiver.kind,
+                ExprKind::Field { field: FieldName::Named(fnm), .. } if fnm == "await"
+            )) {
                 self.try_ok_hint = Some(ok_ty);
             } else if matches!(
                 method,
@@ -5998,6 +6048,24 @@ impl<'a> BodyChecker<'a> {
                     0,
                 );
             }
+            if method == "enumerate"
+                && args.is_empty()
+                && ty_args.is_empty()
+                && let TypeKind::Tuple(ts) = self.sema.types.get(item_ty).clone()
+                && ts.elems.len() == 2
+            {
+                let hrecv = self.check_iter_expr_with_item_hint(receiver, ts.elems[1])?;
+                return self.check_method_call_on_hir(
+                    hrecv,
+                    receiver.span,
+                    method,
+                    ty_args,
+                    args,
+                    None,
+                    expr.span,
+                    0,
+                );
+            }
             if method == "zip"
                 && args.len() == 1
                 && let TypeKind::Tuple(ts) = self.sema.types.get(item_ty).clone()
@@ -6380,6 +6448,7 @@ impl<'a> BodyChecker<'a> {
                         | "as_chunks_mut"
                         | "as_array"
                         | "as_array_mut"
+                        | "as_mut_array"
                         | "align_to"
                         | "align_to_mut"
                         | "array_windows"

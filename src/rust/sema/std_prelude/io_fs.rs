@@ -1508,6 +1508,18 @@ pub mod path {
     impl crate::convert::From<&str> for PathBuf {
         fn from(s: &str) -> PathBuf { PathBuf { inner: String::from(s) } }
     }
+    impl crate::str::FromStr for PathBuf {
+        type Err = crate::convert::Infallible;
+        fn from_str(s: &str) -> Result<PathBuf, crate::convert::Infallible> {
+            Result::Ok(PathBuf { inner: String::from(s) })
+        }
+    }
+    impl crate::str::FromStr for OsString {
+        type Err = crate::convert::Infallible;
+        fn from_str(s: &str) -> Result<OsString, crate::convert::Infallible> {
+            Result::Ok(OsString { inner: String::from(s) })
+        }
+    }
     impl crate::convert::From<OsString> for PathBuf {
         fn from(s: OsString) -> PathBuf { PathBuf { inner: s.inner } }
     }

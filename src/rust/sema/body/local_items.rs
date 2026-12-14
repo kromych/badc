@@ -102,18 +102,41 @@ impl<'a> BodyChecker<'a> {
                         reserved_structs.push((si, tid));
                     }
                 }
+                let unreg_local_type_names: alloc::collections::BTreeSet<&str> = flat_items
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(si, it)| match &it.kind {
+                        ItemKind::Enum(e) => Some(e.name.as_str()),
+                        ItemKind::Union(u) => Some(u.name.as_str()),
+                        ItemKind::TypeAlias { name, .. } => Some(name.as_str()),
+                        ItemKind::Struct(s)
+                            if !reserved_structs.iter().any(|&(rsi, _)| rsi == si) =>
+                        {
+                            Some(s.name.as_str())
+                        }
+                        _ => None,
+                    })
+                    .collect();
                 for (si, item) in flat_items.iter().enumerate() {
                     if let ItemKind::Impl(imp) = &item.kind
                         && let Some((ref tpath, _)) = imp.trait_path
                     {
                         let trait_id = self.sema.resolve_trait_path(tpath, self.mod_id);
-                        let resolved_target = if imp.generics.is_empty() {
-                            self.sema
-                                .resolve_type(&imp.target, self.mod_id, self.self_ty)
-                                .ok()
-                        } else {
-                            None
-                        };
+                        let target_shadowed_by_local = matches!(
+                            &imp.target.kind,
+                            TypeExprKind::Path { segs, args }
+                                if segs.len() == 1
+                                    && args.is_empty()
+                                    && unreg_local_type_names.contains(segs[0].as_str())
+                        );
+                        let resolved_target =
+                            if imp.generics.is_empty() && !target_shadowed_by_local {
+                                self.sema
+                                    .resolve_type(&imp.target, self.mod_id, self.self_ty)
+                                    .ok()
+                            } else {
+                                None
+                            };
                         if self.sema.local_impl_spans.insert((
                             self.file,
                             self.self_ty,
@@ -236,21 +259,35 @@ impl<'a> BodyChecker<'a> {
                             None
                         };
                         if let Some(target_ty) = resolved_target {
-                            if ti_idx < self.sema.trait_impls.len()
-                                && self.sema.trait_impls[ti_idx].resolved_target.is_none()
-                            {
-                                self.sema.trait_impls[ti_idx].resolved_target = Some(target_ty);
-                                if ti_idx < self.sema.trait_impl_index_len {
-                                    self.sema.trait_impl_index_len = 0;
-                                    self.sema.trait_impl_method_index.clear();
-                                    self.sema.trait_impl_concrete_methods.clear();
-                                    self.sema.trait_impl_by_generic_target.clear();
-                                    self.sema.trait_impl_const_index.clear();
-                                    self.sema.trait_impl_assoc_type_index.clear();
-                                    self.sema.trait_impls_by_trait.clear();
-                                    self.sema.type_impls_trait_cache.1.clear();
-                                    self.sema.trait_impl_method_cache.1.clear();
+                            if ti_idx < self.sema.trait_impls.len() {
+                                if self.sema.trait_impls[ti_idx].resolved_target != Some(target_ty)
+                                {
+                                    self.sema.trait_impls[ti_idx].resolved_target = Some(target_ty);
+                                    if ti_idx < self.sema.trait_impl_index_len {
+                                        self.sema.trait_impl_index_len = 0;
+                                        self.sema.trait_impl_method_index.clear();
+                                        self.sema.trait_impl_concrete_methods.clear();
+                                        self.sema.trait_impl_by_generic_target.clear();
+                                        self.sema.trait_impl_const_index.clear();
+                                        self.sema.trait_impl_assoc_type_index.clear();
+                                        self.sema.trait_impls_by_trait.clear();
+                                        self.sema.type_impls_trait_cache.1.clear();
+                                        self.sema.trait_impl_method_cache.1.clear();
+                                    }
                                 }
+                            } else if !self.sema.trait_impls.iter().any(|existing| {
+                                existing.trait_id == trait_id
+                                    && existing.resolved_target == Some(target_ty)
+                            }) {
+                                self.sema.trait_impls.push(
+                                    crate::rust::sema::generics::TraitImplTemplate {
+                                        mod_id: self.mod_id,
+                                        file: self.file,
+                                        trait_id,
+                                        resolved_target: Some(target_ty),
+                                        block: alloc::rc::Rc::new(imp.clone()),
+                                    },
+                                );
                             }
                             for sub in &imp.items {
                                 if let ItemKind::Fn(f) = &sub.kind
@@ -896,7 +933,11 @@ impl<'a> BodyChecker<'a> {
                     self.self_ty,
                     imp.span,
                     local_impl_dedup_key(imp),
-                )) {
+                )) || resolved_target.is_some_and(|tty| {
+                    !self.sema.trait_impls.iter().any(|existing| {
+                        existing.trait_id == trait_id && existing.resolved_target == Some(tty)
+                    })
+                }) {
                     self.sema
                         .trait_impls
                         .push(crate::rust::sema::generics::TraitImplTemplate {

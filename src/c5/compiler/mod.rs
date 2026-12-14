@@ -3214,6 +3214,9 @@ pub struct Compiler {
     /// re-scans the whole table comparing full paths.
     @[keep Keyed]
     source_file_index: crate::hash::HashMap<String, usize>,
+    /// The index the last lookup found: a run of declarations is in one file.
+    @[keep Keyed]
+    last_source_file: usize,
     /// Label of the primary translation-unit source as supplied
     /// through [`CompileOptions::source_label`]. Compared against
     /// [`lexer::Lexer::file`] at declaration sites so unused-symbol
@@ -4056,6 +4059,7 @@ impl Compiler {
             strict_flex_arrays: opts.strict_flex_arrays,
             source_files: Vec::new(),
             source_file_index: crate::hash::HashMap::default(),
+            last_source_file: 0,
             source_label: opts.source_label.clone(),
             asm_unit: opts.asm_source,
             variables: Vec::new(),

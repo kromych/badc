@@ -437,13 +437,19 @@ impl Compiler {
         // A translation unit with > 65k distinct headers is well past
         // anything we've seen; clamp rather than overflow so the codegen
         // still produces *some* attribution.
-        if let Some(&pos) = self.source_file_index.get(name.as_str()) {
-            return pos.min(u16::MAX as usize) as u16;
-        }
-        let idx = self.source_files.len();
-        self.source_files.push(name.clone());
-        self.source_file_index.insert(name.clone(), idx);
-        idx.min(u16::MAX as usize) as u16
+        let last = self.last_source_file;
+        let pos = if self.source_files.get(last) == Some(name) {
+            last
+        } else if let Some(&pos) = self.source_file_index.get(name.as_str()) {
+            pos
+        } else {
+            let idx = self.source_files.len();
+            self.source_files.push(name.clone());
+            self.source_file_index.insert(name.clone(), idx);
+            idx
+        };
+        self.last_source_file = pos;
+        pos.min(u16::MAX as usize) as u16
     }
 
     /// Tag a plain 64-bit integer-literal load into the

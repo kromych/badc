@@ -77,7 +77,8 @@ Hello 123
 ```
 
 The executable goes next to the source and takes its name: `hello` for the
-macOS and Linux targets, `hello.exe` for the Windows targets. `-o <path>`
+macOS and Linux targets, `hello.exe` for the Windows targets, and `hello.wasm`
+for the WebAssembly targets. `-o <path>`
 names another file, and `-q` drops the `info: wrote file` line.
 
 A call to a standard library function that no header declared makes badc
@@ -101,8 +102,8 @@ info: wrote file hello for target macos-aarch64
 
 | option | result |
 |---|---|
-| (none) | an executable: Mach-O, ELF or PE32+ |
-| `-c` | an object file per source; badc writes ELF64 relocatable objects for every target |
+| (none) | an executable: Mach-O, ELF, PE32+, or WebAssembly (`.wasm`) |
+| `-c` | an object file per source; badc writes ELF64 relocatable objects for native targets and `linking` v2 relocatable WebAssembly objects for `wasm32` / `wasm32-wasi` |
 | `--shared` | a shared library: `.dylib`, `.so` or `.dll` |
 | `--ar -o <lib>.a <inputs>` | an archive of the compiled sources and the objects |
 | `-E` | the preprocessed source, on stdout or to `-o` |
@@ -120,7 +121,7 @@ that run the program.
 
 | option | effect |
 |---|---|
-| `--target=<target>` | `macos-aarch64`, `linux-aarch64`, `linux-x64`, `windows-x64` or `windows-arm64`; the default is the host |
+| `--target=<target>` | `macos-aarch64`, `linux-aarch64`, `linux-x64`, `windows-x64`, `windows-arm64`, `wasm32`, or `wasm32-wasi`; the default is the host |
 | `-O` | run the SSA optimizer and define `__OPTIMIZE__`, not `NDEBUG`; `-O1` to `-O3`, `-Os`, `-Oz`, `-Ofast` and `-Og` mean the same, `-O0` turns it off |
 | `-g` | write DWARF debug information |
 | `-fsanitize=<checks>` | insert run-time checks for undefined behavior; `undefined` names every check badc implements ([the list](std-conformance.md#command-line-compatibility)) |
@@ -220,6 +221,12 @@ the CodeView types, the procedures with their locals relative to the frame or
 stack pointer, the line tables, and the global and public symbols of every
 unit the image carries DWARF for. `--strip-debug` (`-Wl,-S`) drops both. The
 driver's own `-S` writes the assembly listing of the object `-c` would write.
+
+On the WebAssembly targets `-g` writes the DWARF 4 custom sections
+(`.debug_info`, `.debug_abbrev`, `.debug_line`, and `.debug_str`) inside the
+`.wasm` module with code-section-relative offsets and `DW_OP_WASM_location`
+expressions; `--strip-debug` drops them, and `-S` writes a structured WAT
+listing.
 
 Under `-O`, x86-64 code keeps no frame pointer: debuggers unwind through the
 call-frame information, on Windows through the unwind codes, and a profiler

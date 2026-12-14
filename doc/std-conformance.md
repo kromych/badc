@@ -41,21 +41,21 @@ says nothing, badc follows C17. It records:
 ### Types and sizes
 
 Each target follows its platform ABI: LP64 on macOS and Linux, LLP64 on
-Windows (C99 6.2.5, 6.7.2). Sizes are in bytes, and the `__SIZEOF_*__`
-predefines report the same values.
+Windows, and ILP32 on WebAssembly (`wasm32`, `wasm32-wasi`) (C99 6.2.5, 6.7.2).
+Sizes are in bytes, and the `__SIZEOF_*__` predefines report the same values.
 
-| type          | macos-aarch64 | linux-x64 | linux-aarch64    | windows-x64, windows-arm64 |
-|---------------|---------------|-----------|------------------|----------------------------|
-| `char`        | 1, signed     | 1, signed | 1, unsigned      | 1, signed                  |
-| `short`       | 2             | 2         | 2                | 2                          |
-| `int`         | 4             | 4         | 4                | 4                          |
-| `long`        | 8             | 8         | 8                | 4                          |
-| `long long`   | 8             | 8         | 8                | 8                          |
-| pointer       | 8             | 8         | 8                | 8                          |
-| `float`       | 4             | 4         | 4                | 4                          |
-| `double`      | 8             | 8         | 8                | 8                          |
-| `long double` | 8             | 16        | 16               | 8                          |
-| `wchar_t`     | 4, `int`      | 4, `int`  | 4, `unsigned int`| 2, `unsigned short`        |
+| type          | macos-aarch64 | linux-x64 | linux-aarch64    | windows-x64, windows-arm64 | wasm32, wasm32-wasi |
+|---------------|---------------|-----------|------------------|----------------------------|---------------------|
+| `char`        | 1, signed     | 1, signed | 1, unsigned      | 1, signed                  | 1, signed           |
+| `short`       | 2             | 2         | 2                | 2                          | 2                   |
+| `int`         | 4             | 4         | 4                | 4                          | 4                   |
+| `long`        | 8             | 8         | 8                | 4                          | 4                   |
+| `long long`   | 8             | 8         | 8                | 8                          | 8                   |
+| pointer       | 8             | 8         | 8                | 8                          | 4                   |
+| `float`       | 4             | 4         | 4                | 4                          | 4                   |
+| `double`      | 8             | 8         | 8                | 8                          | 8                   |
+| `long double` | 8             | 16        | 16               | 8                          | 16                  |
+| `wchar_t`     | 4, `int`      | 4, `int`  | 4, `unsigned int`| 2, `unsigned short`        | 4, `int`            |
 
 The signedness of plain `char` (C99 6.2.5p15) follows the platform C ABI.
 `__CHAR_UNSIGNED__` is defined where `char` is unsigned, and the signedness
@@ -76,7 +76,7 @@ array stride, static initializers, `<float.h>`, and the `__LDBL_*` and
 | target                                    | format              | size / align |
 |-------------------------------------------|---------------------|--------------|
 | linux-x64                                 | x87 80-bit extended | 16 / 16      |
-| linux-aarch64                             | IEEE binary128      | 16 / 16      |
+| linux-aarch64, wasm32, wasm32-wasi        | IEEE binary128      | 16 / 16      |
 | macos-aarch64, windows-x64, windows-arm64 | IEEE binary64       | 8 / 8        |
 
 An object has the platform's layout and encoding, so a struct, an array, or a
@@ -107,6 +107,10 @@ by the platform toolchain, `printf("%Lf", x)` and `strtold` included:
 - AAPCS64 passes and returns binary128 in a whole vector register, fixed or
   variadic. An aggregate of up to four is a homogeneous floating-point
   aggregate.
+- WebAssembly (`wasm32`, `wasm32-wasi`) passes binary128 as two `i64`
+  parameters (or 16-byte aligned in the varargs buffer) and returns it through
+  a hidden `i32` out-pointer, matching Clang's WebAssembly Basic C ABI, using
+  badc's on-demand binary128 runtime routines.
 
 **Precision.** `long double` arithmetic has the significand of the format,
 64 bits on linux-x64 and 113 on linux-aarch64, as with gcc and clang:
@@ -224,7 +228,8 @@ atomic ([`_Atomic` objects](#_atomic-objects)). Under `--msvc` it and
   `PTRDIFF_MAX` and 2^61 bytes. A type has at most 49 levels of pointer,
   where the standard asks for 12. The macro expansion of one line holds at
   most 2^24 tokens. A unit past a limit is refused with B4002.
-- `MB_LEN_MAX` is the C library's: 16 on Linux, 6 on macOS, 5 on Windows.
+- `MB_LEN_MAX` is the C library's: 16 on Linux, 6 on macOS, 5 on Windows and
+  WebAssembly.
 - `<uchar.h>` (7.28) on every target. glibc defines its conversions; on macOS
   and Windows badc's runtime defines them over `mbrtowc` and `wcrtomb`. A
   character outside the Basic Multilingual Plane has no multibyte form on

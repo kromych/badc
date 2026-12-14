@@ -11,8 +11,8 @@ emission, linking, and WASI Preview 1 execution in `badc`.
 | M0 | ILP32 data model, VM parity, `CallOperands` signatures, pipeline split | Complete | 2026-12-13 |
 | M1 | Freestanding `wasm32` single-TU codegen & `-S` WAT listing | Complete | 2026-12-14 |
 | M2 | Relocatable `.o` (`linking` v2), built-in Wasm linker & CLI | Complete | 2026-12-14 |
-| M3 | Hosted `wasm32-wasi`, bundled runtime/libc, external sysroot & DWARF | In Progress | 2026-12-14 |
-| M4 | `i32` narrowing, stackification, local coalescing & `v128` SIMD | Planned | -- |
+| M3 | Hosted `wasm32-wasi`, bundled runtime/libc, external sysroot & DWARF | Complete | 2026-12-14 |
+| M4 | `i32` narrowing, stackification, local coalescing & `v128` SIMD | In Progress | 2026-12-14 |
 | M5 | Extended Wasm proposals (`memory64`/`wasm64`, EH `setjmp`, tail-call, atomics) | Planned | -- |
 | M6 | Additional frontends (`c3`, `hare`, `m2`, `zig`, `fortran`) on `wasm32` | Planned | -- |
 
@@ -649,6 +649,20 @@ to this document:
      `doc/getting-started.md`, `doc/std-conformance.md`, and `doc/wasm-codegen.md`;
      all Repository-Wide Baseline Gates pass, plus adversarial & simplify passes
      to fixed point.
+
+* **Status**: **Complete** (2026-12-14).
+  * **Commits**:
+    * `0d346f0da9` -- Bundled WASI headers (`src/c5/headers.rs`, `libc/include/*` with `__wasi__` layouts and guards) and WebAssembly memory builtins (`__builtin_wasm_memory_size`, `__builtin_wasm_memory_grow`).
+    * `968cd478ef` -- Hosted WASI Preview 1 `_start` startup in `libc/lib/runtime.c`, modular bundled WASI Preview 1 libc (`libc/lib/wasi_{libc,stdio,math,time}.c`), widened portable `*_ext.c` / `pattern.c` helpers, and on-demand registration (`src/c5/runtime.rs`, `src/c5/linker/on_demand.rs`).
+    * `3d01e66c97` -- DWARF 4 custom section emitter (`src/c5/codegen/wasm/debug.rs`), relocatable `.debug_*` emission/parsing/merging/tombstoning/`--strip-debug` (`object/wasm.rs`, `linker/wasm_object.rs`, `linker/wasm_link.rs`), hosted WASI & external `--sysroot` driver (`src/cli/native_link.rs`), cross-TU signature thunks, cached on-demand pools, WASI destructor registration, over-aligned `.bss`/`.tbss` padding, anchored negative-addend relocs, `TABLE_INDEX_I32_ADDEND`, `binary128` fallback signatures, and Clang `__main_argc_argv` / `__main_void` aliasing.
+    * `972861eda4` -- Hosted WASI, DWARF trap-to-line, and `c4.c` self-host tests (`src/c5/tests/wasi.rs`), end-to-end CLI WASI tests (`tests/cli_wasi.rs`), `wasm32-wasi` determinism smoke test (`tests/cli_reproducible_smoke.rs`), and `--target=wasm32-wasi` support in `scripts/csmith_fuzz.py` and `scripts/shape_fuzz.py`.
+  * **Gate Outcomes**:
+    * Hosted fixture corpus parity under `node:wasi` (`src/c5/tests/wasi.rs`): **1,502/1,502** hosted fixtures pass at `-O0` and **1,503/1,503** pass at `-O` with 0 mismatches; `file_io.c`, `getenv_value.c`, and **`c4.c` self-hosting `c4_selfhost_hello.c`** pass at `-O0` and `-O`.
+    * Differential fuzzing: `scripts/csmith_fuzz.py --target=wasm32-wasi` ran **650 cases** (559 clean vs. Clang `wasm32-wasi` reference under `node:wasi`, 91 non-terminating reference timeouts) with **0 findings, 0 miscompiles, 0 V8 validation errors, and 0 SSA failures**; `scripts/shape_fuzz.py --target=wasm32-wasi` ran all **11 generators** (including cross-compiler `clang` + `badc` `calls`) with **0 differences**.
+    * DWARF 4 gate (`wasm_dwarf_standalone_reloc_linked_and_trap_line_mapping` and `wasi_cli_debug_info_and_strip_debug`): standalone and multi-TU `-g` `.wasm` modules validate under V8, parse cleanly via `dwarf_read::read` with `DW_OP_WASM_location` (`0xED 0x00`), strip cleanly under `--strip-debug`, and map a live V8 `RuntimeError: unreachable` trap PC back to exact source file and line.
+    * CLI WASI & determinism (`tests/cli_wasi.rs` 6/6, `tests/cli_wasm_linker.rs` 10/10, `tests/cli_reproducible_smoke.rs` 10/10, `--bin badc` 88/88, lib Wasm/WASI/header tests 54/54): all pass; `an_instruction_is_five_words` (`size_of::<Inst>() == 40`) passes.
+    * Docs & baseline gates: `doc/getting-started.md`, `doc/native-compilation.md`, `doc/std-conformance.md`, and `doc/wasm-codegen.md` updated; `cargo clippy --all-targets --features full -- -D warnings` (0 warnings), `scripts/feature_combos.py` (23/23 feature combinations under `-D warnings`), `scripts/long_functions.py` (0 functions past 500 lines), `scripts/diagnostics_doc.py`, `scripts/snapshots.py --check` (1,864 fixtures, 0 drift), ASCII-only, and per-file comment-to-code ratio (< 0.10): all pass.
+    * Adversarial + simplify passes ran to fixed point: fixed `realloc`/`aligned_alloc` 32-bit `size_t` overflow and prefix sizing in `wasi_libc.c`, `fmt_hexfloat` `%.0a` tie-to-even and `fmt_decfloat` bounds in `wasi_stdio.c`, `-u` (`options.required`) GC root and `WasmLinkItem::Object(Box<WasmObject>)` boxing in `wasm_link.rs`, `TABLE_INDEX_I32_ADDEND` vs. Clang `TABLE_INDEX_I32` slot overwrite, DWARF dead/overridden function `u32::MAX` tombstone and overflow-safe reloc bounds check in `apply_debug_relocs`, `long double` 16-byte `DW_TAG_base_type` in `debug.rs`, and strict constant-0 memory index validation in `emit/intrinsic.rs`.
 
 ### Milestone M4: `i32` Narrowing, Stackification, Local Coalescing & `v128` SIMD
 

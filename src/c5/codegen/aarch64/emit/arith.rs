@@ -777,7 +777,11 @@ pub(super) fn emit_binop(
         store_spilled_int(code, frame, dst, rd);
         return Ok(());
     }
-    if folded_word_mask(func, alloc, v).is_some() {
+    if alloc
+        .arm_forms()
+        .and_then(|forms| forms.word_mask(v))
+        .is_some()
+    {
         let word = if op == BinOp::Mul {
             super::encode::enc_mul32(rd, rn, rm)
         } else {
@@ -1098,52 +1102,36 @@ fn cmp_reg_word(
     }
 }
 
-/// A low-word operation and the mask clearing its upper half can share
-/// a single W-register write. Require an in-place mask and leave the X
-/// form alone when any other use reads the full result.
-fn folded_word_mask(func: &FunctionSsa, alloc: &Allocation, v: u32) -> Option<u32> {
-    if alloc.use_counts[v as usize] != 1 || !matches!(place_of(alloc, v), Place::IntReg(_)) {
-        return None;
+/// Whether this arithmetic lowering can zero the high half by writing Wd.
+pub(crate) fn supports_word_output(inst: &Inst) -> bool {
+    match *inst {
+        Inst::BinopI {
+            op: BinOp::Shl,
+            rhs_imm: 1..=31,
+            ..
+        }
+        | Inst::Binop {
+            op: BinOp::Add | BinOp::Sub | BinOp::Mul,
+            ..
+        } => true,
+        // Keep shifted immediates and strength-reduced multiplies
+        // on their existing paths. If a constant needs a register,
+        // the final register operation can write a word too.
+        Inst::BinopI {
+            op: BinOp::Add | BinOp::Sub,
+            rhs_imm,
+            ..
+        } => page_imm(rhs_imm).is_none() && page_imm(rhs_imm.wrapping_neg()).is_none(),
+        Inst::BinopI {
+            op: BinOp::Mul,
+            rhs_imm,
+            ..
+        } => {
+            binop_imm_materializes(BinOp::Mul, rhs_imm, true)
+                && mul_imm_pair(Reg(0), Reg(0), rhs_imm, Reg(1)).is_none()
+        }
+        _ => false,
     }
-    // Constant folding and dead casts can leave unused slots between
-    // the producer and its only live reader. Bound the search per op.
-    let mask = (v + 1..=v + 4).find(|&m| {
-        matches!(
-            func.insts.get(m as usize),
-            Some(Inst::BinopI { op: BinOp::And, lhs, rhs_imm: 0xffff_ffff }) if *lhs == v
-        ) && alloc.use_counts[m as usize] != 0
-            && place_of(alloc, m) == place_of(alloc, v)
-    })?;
-    let supported = alloc.high_dead(v)
-        && match func.insts[v as usize] {
-            Inst::BinopI {
-                op: BinOp::Shl,
-                rhs_imm: 1..=31,
-                ..
-            }
-            | Inst::Binop {
-                op: BinOp::Add | BinOp::Sub | BinOp::Mul,
-                ..
-            } => true,
-            // Keep shifted immediates and strength-reduced multiplies
-            // on their existing paths. If a constant needs a register,
-            // the final register operation can write a word too.
-            Inst::BinopI {
-                op: BinOp::Add | BinOp::Sub,
-                rhs_imm,
-                ..
-            } => page_imm(rhs_imm).is_none() && page_imm(rhs_imm.wrapping_neg()).is_none(),
-            Inst::BinopI {
-                op: BinOp::Mul,
-                rhs_imm,
-                ..
-            } => {
-                binop_imm_materializes(BinOp::Mul, rhs_imm, true)
-                    && mul_imm_pair(Reg(0), Reg(0), rhs_imm, Reg(1)).is_none()
-            }
-            _ => false,
-        };
-    supported.then_some(mask)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1243,10 +1231,17 @@ pub(super) fn emit_binop_imm(
         Some(r) => r,
         None => return fail("BinopI: lhs not int reg / spill"),
     };
-    if op == BinOp::And && rhs_imm == 0xffff_ffff && folded_word_mask(func, alloc, lhs) == Some(v) {
+    if op == BinOp::And
+        && rhs_imm == 0xffff_ffff
+        && alloc.arm_forms().and_then(|forms| forms.word_mask(lhs)) == Some(v)
+    {
         return Ok(());
     }
-    if folded_word_mask(func, alloc, v).is_some() {
+    if alloc
+        .arm_forms()
+        .and_then(|forms| forms.word_mask(v))
+        .is_some()
+    {
         let word = if op == BinOp::Shl {
             super::encode::enc_lsl32_imm(rd, rn, rhs_imm as u8)
         } else if op != BinOp::Mul && rhs_imm.unsigned_abs() < 4096 {

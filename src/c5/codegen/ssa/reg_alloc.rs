@@ -37,7 +37,7 @@
 mod color;
 #[cfg(test)]
 use color::color_once;
-use color::{ColorPlan, ColorReason, ColorWork, Coloring, color_graph, color_order};
+use color::{ColorPlan, ColorReason, ColorWork, Coloring, RetryMasks, color_graph, color_order};
 
 use super::operands::{compute_use_counts, for_each_operand, operand_reads, operands_read};
 use crate::c5::ir::CallOperands;
@@ -2803,7 +2803,10 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
         use_density: core::cell::Cell::new(None),
     };
     let mut work = ColorWork::new(n_insts);
-    let alloc = scratch_rounds(func, target, &depths, |off| input.keeping(off, &mut work));
+    let mut masks = RetryMasks::default();
+    let alloc = scratch_rounds(func, target, &depths, |off| {
+        input.keeping(off, &mut work, &mut masks)
+    });
     let stats = work.stats;
     debug_assert_eq!(
         stats.colorings,
@@ -2868,7 +2871,12 @@ struct RoundInput<'a> {
 impl RoundInput<'_> {
     /// One round: the values `pair_off` marks kept off the scratch pair,
     /// the graph colored, and the allocation built from the coloring.
-    fn keeping(&self, pair_off: &[bool], work: &mut ColorWork) -> Allocation {
+    fn keeping(
+        &self,
+        pair_off: &[bool],
+        work: &mut ColorWork,
+        masks: &mut RetryMasks,
+    ) -> Allocation {
         let RoundInput {
             func,
             target,
@@ -2911,39 +2919,37 @@ impl RoundInput<'_> {
         let last_use = last_use.clone();
         let mut use_counts = use_counts.clone();
         let wide = wide.clone();
-        let mut node_cons = node_cons.clone();
+        masks.reset();
         for (v, _) in pair_off
             .iter()
             .enumerate()
             .filter(|&(v, &off)| off && colored[v])
         {
-            if let Some(entry) = node_cons[node_of[v] as usize].as_mut() {
-                entry.forbid |= pair_mask;
-            }
+            masks.forbid(node_of[v] as usize, pair_mask);
         }
-        let mut color_with =
-            |node_cons: &[Option<NodeConstraints>], order: &[usize], reason: ColorReason| {
-                match reason {
-                    ColorReason::Initial => work.stats.rounds += 1,
-                    ColorReason::Density => work.stats.density_trials += 1,
-                    ColorReason::Callee => work.stats.callee_retries += 1,
-                    ColorReason::Asm => work.stats.asm_retries += 1,
-                }
-                color_graph(
-                    value_interference,
-                    node_of,
-                    node_cons,
-                    banks,
-                    max_gpr,
-                    max_fpr,
-                    func.has_returns_twice_call,
-                    plan,
-                    work,
-                    order,
-                    apart,
-                    loops.as_ref(),
-                )
-            };
+        let mut color_with = |masks: &RetryMasks, order: &[usize], reason: ColorReason| {
+            match reason {
+                ColorReason::Initial => work.stats.rounds += 1,
+                ColorReason::Density => work.stats.density_trials += 1,
+                ColorReason::Callee => work.stats.callee_retries += 1,
+                ColorReason::Asm => work.stats.asm_retries += 1,
+            }
+            color_graph(
+                value_interference,
+                node_of,
+                node_cons,
+                banks,
+                max_gpr,
+                max_fpr,
+                func.has_returns_twice_call,
+                plan,
+                work,
+                masks,
+                order,
+                apart,
+                loops.as_ref(),
+            )
+        };
         // Decide once per function between use-weight and live-extent density
         // ordering on the first spilling round; reuse that order across
         // callee-saved withholding, bound-asm retries, and scratch rounds.
@@ -2967,12 +2973,12 @@ impl RoundInput<'_> {
         } else {
             primary
         };
-        let mut coloring = color_with(&node_cons, active_order, ColorReason::Initial);
+        let mut coloring = color_with(masks, active_order, ColorReason::Initial);
         if use_density.get().is_none() && coloring.spill_count != 0 {
             let order = get_density().as_slice();
-            let best_cost = coloring_cost(&coloring, &node_cons, banks, loops.as_ref());
-            let alt = color_with(&node_cons, order, ColorReason::Density);
-            let alt_cost = coloring_cost(&alt, &node_cons, banks, loops.as_ref());
+            let best_cost = coloring_cost(&coloring, node_cons, banks, loops.as_ref());
+            let alt = color_with(masks, order, ColorReason::Density);
+            let alt_cost = coloring_cost(&alt, node_cons, banks, loops.as_ref());
             #[cfg(test)]
             DENSITY_TRIAL.with(|c| c.set(Some((best_cost, alt_cost))));
             use_density.set(Some(alt_cost < best_cost));
@@ -3002,7 +3008,7 @@ impl RoundInput<'_> {
             // A call runs the save and one restore, whichever exit it leaves
             // by; each exit's restore lengthens the function.
             let open = 2 * FREQ_ONE + (exits + 1) * STATIC_COST;
-            let mut withheld = [0u64; 2];
+
             loop {
                 let mut held = [[0u64; 64]; 2];
                 for (node, c) in node_cons.iter().enumerate() {
@@ -3019,9 +3025,10 @@ impl RoundInput<'_> {
                 let mut more = false;
                 for (bank, regs) in held.iter().enumerate() {
                     for (r, &cost) in regs.iter().enumerate() {
-                        let free = (saved[bank] >> r) & 1 != 0 || (withheld[bank] >> r) & 1 != 0;
+                        let free =
+                            (saved[bank] >> r) & 1 != 0 || (masks.withheld[bank] >> r) & 1 != 0;
                         if cost > 0 && cost < open && !free {
-                            withheld[bank] |= 1 << r;
+                            masks.withheld[bank] |= 1 << r;
                             more = true;
                         }
                     }
@@ -3029,10 +3036,7 @@ impl RoundInput<'_> {
                 if !more {
                     break;
                 }
-                for c in node_cons.iter_mut().flatten() {
-                    c.forbid |= withheld[usize::from(c.is_fp)];
-                }
-                coloring = color_with(&node_cons, active_order, ColorReason::Callee);
+                coloring = color_with(masks, active_order, ColorReason::Callee);
             }
         }
         // A bound x86-64 statement short of scratch under this coloring reserves
@@ -3061,11 +3065,11 @@ impl RoundInput<'_> {
                 .iter()
                 .enumerate()
             {
-                if let Some(entry) = node_cons[root].as_mut() {
-                    entry.forbid |= u64::from(if entry.is_fp { fpr } else { gpr });
+                if let Some(entry) = node_cons[root] {
+                    masks.forbid(root, u64::from(if entry.is_fp { fpr } else { gpr }));
                 }
             }
-            coloring = color_with(&node_cons, active_order, ColorReason::Asm);
+            coloring = color_with(masks, active_order, ColorReason::Asm);
         }
         let mut places = coloring.places;
         for &v in (folded.call_set.keys())
@@ -3086,14 +3090,14 @@ impl RoundInput<'_> {
         let store_in = save_store_blocks(func, (crossings, node_of), &coloring.saved, freqs);
         let (saves_at, def_stores) = call_save_lists(
             (crossings, node_of),
-            (&coloring.saved, &node_cons, &places),
+            (&coloring.saved, node_cons, &places),
             (&store_in, &|b, v| liveness.block_liveness().live_out(b, v)),
             &mut spill_count,
         );
         let loop_code = loop_save_code(
             loops.as_ref(),
             &coloring.loop_saved,
-            (&node_cons, &places),
+            (node_cons, &places),
             def_stores,
             &mut spill_count,
         );
@@ -8169,7 +8173,7 @@ mod tests {
 
     // A tiny register file for coloring tests: two callee-saved and
     // two caller-saved integer registers, no FP.
-    fn tiny_banks() -> RegBanks {
+    pub(super) fn tiny_banks() -> RegBanks {
         RegBanks {
             callee_gprs: vec![20, 21],
             caller_gprs: vec![0, 1],
@@ -8186,7 +8190,7 @@ mod tests {
         super::allocate(func, target, FixedRegs::NONE)
     }
 
-    fn int_node(must_callee: bool, hint: Option<u8>) -> Option<NodeConstraints> {
+    pub(super) fn int_node(must_callee: bool, hint: Option<u8>) -> Option<NodeConstraints> {
         Some(NodeConstraints {
             is_fp: false,
             must_callee,
@@ -8203,7 +8207,7 @@ mod tests {
         })
     }
 
-    fn fp_node(must_callee: bool, wide: bool) -> Option<NodeConstraints> {
+    pub(super) fn fp_node(must_callee: bool, wide: bool) -> Option<NodeConstraints> {
         let wide = if wide {
             VecWidth::V128
         } else {

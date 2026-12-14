@@ -101,6 +101,40 @@ pub(super) enum ColorReason {
     Asm,
 }
 
+/// Only the roots touched by scratch and assembly reservations need clearing.
+#[derive(Default)]
+pub(super) struct RetryMasks {
+    roots: Vec<u64>,
+    touched: Vec<usize>,
+    pub(super) withheld: [u64; 2],
+}
+
+impl RetryMasks {
+    pub(super) fn reset(&mut self) {
+        for node in self.touched.drain(..) {
+            self.roots[node] = 0;
+        }
+        self.withheld = [0; 2];
+    }
+
+    pub(super) fn forbid(&mut self, node: usize, bits: u64) {
+        if bits == 0 {
+            return;
+        }
+        if node >= self.roots.len() {
+            self.roots.resize(node + 1, 0);
+        }
+        if self.roots[node] == 0 {
+            self.touched.push(node);
+        }
+        self.roots[node] |= bits;
+    }
+
+    fn mask(&self, node: usize, fp: bool) -> u64 {
+        self.withheld[usize::from(fp)] | self.roots.get(node).copied().unwrap_or(0)
+    }
+}
+
 /// Scratch never escapes into a coloring. Each attempt starts uncolored,
 /// and the marking arrays use a fresh stamp per node across attempts.
 pub(super) struct ColorWork {
@@ -162,6 +196,7 @@ pub(super) fn color_once(
         no_slot_share,
         &plan,
         &mut ColorWork::new(node_of.len()),
+        &RetryMasks::default(),
         &plan.order,
         apart,
         loops,
@@ -197,6 +232,7 @@ pub(super) fn color_graph(
     no_slot_share: bool,
     plan: &ColorPlan,
     work: &mut ColorWork,
+    masks: &RetryMasks,
     order: &[usize],
     apart: &[Vec<ValueId>],
     loops: Option<&loop_saves::LoopSaves<'_>>,
@@ -224,9 +260,10 @@ pub(super) fn color_graph(
     let mut loop_saved = RegionSaves::new(n);
     let mut spill_count: u32 = 0;
     for &node in order {
-        let Some(c) = constraints[node] else {
+        let Some(mut c) = constraints[node] else {
             continue;
         };
+        c.forbid |= masks.mask(node, c.is_fp);
         work.stamp += 1;
         let stamp = work.stamp;
         // The registers this node may not take, one bit each.
@@ -574,6 +611,77 @@ const NO_HINT: u8 = u8::MAX;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retries_match_fresh_coloring_across_stamp_rollover() {
+        use super::super::tests::{fp_node, int_node, tiny_banks};
+        let n = 30;
+        let nodes = (0..n as ValueId).collect::<Vec<_>>();
+        let costs = vec![1; n];
+        let apart = vec![Vec::new(); n];
+        let banks = tiny_banks();
+        let base: Vec<_> = (0..n)
+            .map(|i| match i % 5 {
+                0 => fp_node(false, true),
+                _ => int_node(false, Some(i as u8 % 2)),
+            })
+            .collect();
+        let plan = ColorPlan::new(&nodes, &base, &costs);
+        let mut work = ColorWork::new(n);
+        let mut masks = RetryMasks::default();
+        for step in 0..12 {
+            let edges = (0..n)
+                .flat_map(|a| {
+                    (a + 1..n).filter_map(move |b| {
+                        ((a * 13 + b * 11 + step) % 7 < 4).then_some((a as u32, b as u32))
+                    })
+                })
+                .collect::<Vec<_>>();
+            let graph = liveness::Interference::from_edges(n, &edges);
+            masks.reset();
+            let mut copy = base.clone();
+            if step % 3 != 0 {
+                masks.forbid(step, 1);
+                masks.forbid(step, 2);
+                masks.withheld[0] = 1 << 20;
+                for (i, c) in copy.iter_mut().enumerate() {
+                    let c = c.as_mut().unwrap();
+                    if !c.is_fp {
+                        c.forbid |= 1 << 20;
+                    }
+                    if i == step {
+                        c.forbid |= 3;
+                    }
+                }
+            }
+            if step == 5 {
+                work.stamp = u32::MAX - 1;
+            }
+            let separate = step % 2 == 0;
+            let wanted = color_once(
+                &graph, &nodes, &copy, &banks, 4, 2, separate, &costs, &apart, None,
+            );
+            let got = color_graph(
+                &graph,
+                &nodes,
+                &base,
+                &banks,
+                4,
+                2,
+                separate,
+                &plan,
+                &mut work,
+                &masks,
+                &plan.order,
+                &apart,
+                None,
+            );
+            assert_eq!(got.places, wanted.places);
+            assert_eq!(got.spill_count, wanted.spill_count);
+            assert_eq!(got.saved, wanted.saved);
+            assert_eq!(got.loop_saved, wanted.loop_saved);
+        }
+    }
+
     /// The saves kept by span answer as the list of every save does, over
     /// random region trees and save orders.
     #[test]

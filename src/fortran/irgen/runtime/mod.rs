@@ -25,9 +25,9 @@ pub(crate) use self::direct::{
     ensure_io_direct_flush, ensure_io_direct_read, ensure_io_direct_seek,
 };
 pub(crate) use self::io::{
-    emit_ftell_i64, ensure_io_backspace, ensure_io_close_units, ensure_io_readline,
+    REC_INLINE, emit_ftell_i64, ensure_io_backspace, ensure_io_close_units, ensure_io_readline,
     ensure_io_rec_write, ensure_io_sync_mode, ensure_io_write_bytes, ensure_next_token,
-    ensure_nml_scan, ensure_parse_real,
+    ensure_nml_scan, ensure_parse_real, ensure_rec_release, ensure_rec_reserve,
 };
 pub(crate) use self::string::{
     ensure_adjust, ensure_index, ensure_len_trim, ensure_scan_verify, ensure_str_cmp,

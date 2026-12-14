@@ -12,13 +12,14 @@ use crate::fortran::types::*;
 use super::super::expr::RVal;
 use super::super::load_store_for_scalar;
 use super::super::runtime::{
-    emit_ftell_i64, ensure_io_direct_read, ensure_io_direct_seek, ensure_io_readline,
-    ensure_next_token, ensure_nml_scan, ensure_parse_real, ensure_str_copy,
+    REC_INLINE, emit_ftell_i64, ensure_io_direct_read, ensure_io_direct_seek, ensure_io_readline,
+    ensure_next_token, ensure_nml_scan, ensure_parse_real, ensure_rec_release, ensure_rec_reserve,
+    ensure_str_copy,
 };
 use super::super::stmt::FuncIrGen;
 use super::{FMT_STATE_SIZE, FormatText};
 
-/// The line buffer of a `READ`, its cursor, and the source that refills it.
+/// The record buffer of a `READ`, its cursor, and the source that refills it.
 type Records = (ValueId, ValueId, ReadSource);
 
 /// Record refill source for formatted and list-directed `READ`.
@@ -127,9 +128,13 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
 
         // A formatted transfer hands an end of file to the engine, which reports it.
         let engine = matches!(fmt, HirIoFmt::Label(_) | HirIoFmt::Expr(_));
-        // Prepare line buffer + cursor (4096-byte stack buffer).
-        let line_slot = self.b.alloc_synthetic_struct(4096, 8);
-        let line_buf = self.b.local_addr(line_slot);
+        let rec_slot = self.b.alloc_synthetic_struct(16 + REC_INLINE, 8);
+        let rec_buf = self.b.local_addr(rec_slot);
+        let inline = self.b.binop_imm(BinOp::Add, rec_buf, 16);
+        self.b.store(rec_buf, inline, StoreKind::I64);
+        let cap_p = self.b.binop_imm(BinOp::Add, rec_buf, 8);
+        let cap = self.b.imm(REC_INLINE);
+        self.b.store(cap_p, cap, StoreKind::I64);
         let cur_slot = self.b.alloc_synthetic_local();
         let z = self.b.imm(0);
         self.b.store_local(cur_slot, z, StoreKind::I64);
@@ -166,21 +171,12 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     self.b.branch_nonzero(has_any, ok_bb, eof_bb);
                     self.b.switch_to(eof_bb);
                     if self.emit_first_record_eof(engine, eof_hit_s, iostat, ok_bb) {
-                        self.emit_read_jump_or_after(
-                            end_label,
-                            owned_read_buf,
-                            read_sp,
-                            after_read_bb,
-                        );
+                        let owned = (owned_read_buf, rec_buf);
+                        self.emit_read_jump_or_after(end_label, owned, read_sp, after_read_bb);
                     }
                     self.b.switch_to(ok_bb);
                     let p0 = self.emit_desc_elem_at_linear(desc_ptr, rank, z);
-                    let cl = self.clamp_max_i64(rec_len, 4095);
-                    let n = self.clamp_min_i64(cl, 0);
-                    self.emit_guarded_memcpy(line_buf, p0, n);
-                    let end_p = self.b.binop(BinOp::Add, line_buf, n);
-                    let nul = self.b.imm(0);
-                    self.b.store(end_p, nul, StoreKind::I8);
+                    self.emit_fill_record(rec_buf, p0, rec_len);
                     let one = self.b.imm(1);
                     self.b.store_local(rec_idx_slot, one, StoreKind::I64);
                     ReadSource::InternalArray {
@@ -195,12 +191,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                         self.restore_alloca_stack(read_sp);
                         return;
                     };
-                    let cl = self.clamp_max_i64(len, 4095);
-                    let n = self.clamp_min_i64(cl, 0);
-                    self.emit_guarded_memcpy(line_buf, ptr, n);
-                    let end_p = self.b.binop(BinOp::Add, line_buf, n);
-                    let nul = self.b.imm(0);
-                    self.b.store(end_p, nul, StoreKind::I8);
+                    self.emit_fill_record(rec_buf, ptr, len);
                     ReadSource::InternalScalar
                 }
             }
@@ -223,7 +214,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     if let Some(ios) = iostat {
                         self.store_iostat(ios, one);
                     }
-                    self.emit_read_jump_or_after(err_label, None, read_sp, after_read_bb);
+                    let owned = (None, rec_buf);
+                    self.emit_read_jump_or_after(err_label, owned, read_sp, after_read_bb);
                     self.b.switch_to(ready_bb);
                 }
                 if let Some(re) = rec {
@@ -235,7 +227,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                         rec_slot,
                         err_slot: err_hit_s,
                     };
-                    let got = self.emit_refill_line_buf(line_buf, cur_ptr, src);
+                    let got = self.emit_refill_record(rec_buf, cur_ptr, src);
                     let ok_bb = self.b.new_block();
                     let missing_bb = self.b.new_block();
                     self.b.branch_nonzero(got, ok_bb, missing_bb);
@@ -246,17 +238,17 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                         None if err_label.is_none() => self.emit_exit_on_error(one),
                         None => {}
                     }
-                    self.emit_read_jump_or_after(err_label, None, read_sp, after_read_bb);
+                    let owned = (None, rec_buf);
+                    self.emit_read_jump_or_after(err_label, owned, read_sp, after_read_bb);
                     self.b.switch_to(ok_bb);
                     src
                 } else {
                     self.emit_sync_unit_mode(u, 1);
                     let rl_pc = ensure_io_readline(self.m);
-                    let cap = self.b.imm(4096);
                     let got = self.b.call(
                         rl_pc,
-                        alloc::vec![u, line_buf, cap],
-                        3,
+                        alloc::vec![u, rec_buf],
+                        2,
                         false,
                         FpMask::EMPTY,
                         CallConv::Target,
@@ -267,7 +259,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     self.b.branch_nonzero(is_eof, eof_bb, ok_bb);
                     self.b.switch_to(eof_bb);
                     if self.emit_first_record_eof(engine, eof_hit_s, iostat, ok_bb) {
-                        self.emit_read_jump_or_after(end_label, None, read_sp, after_read_bb);
+                        let owned = (None, rec_buf);
+                        self.emit_read_jump_or_after(end_label, owned, read_sp, after_read_bb);
                     }
                     self.b.switch_to(ok_bb);
                     ReadSource::Unit(u)
@@ -275,14 +268,15 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             }
         };
 
+        let owned = (owned_read_buf, rec_buf);
         if let HirIoFmt::Namelist { group, entries } = fmt {
             self.emit_namelist_read(
-                line_buf, cur_ptr, read_src, eof_hit_s, err_hit_s, group, entries,
+                rec_buf, cur_ptr, read_src, eof_hit_s, err_hit_s, group, entries,
             );
         } else if let Some(ft) = engine.then(|| self.format_spec(fmt)).flatten() {
             let handled = (i64::from(iostat.is_some() || end_label.is_some()) << 1)
                 | i64::from(iostat.is_some() || err_label.is_some());
-            let recs = (line_buf, cur_ptr, read_src);
+            let recs = (rec_buf, cur_ptr, read_src);
             let flags = (eof_hit_s, slash_hit_s, err_hit_s);
             let status = self.emit_engine_read(ft, recs, flags, items, handled);
             // A direct-access record past the file is an error the engine does not see.
@@ -301,22 +295,20 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             let is_err = self.b.binop_imm(BinOp::Gt, status, 0);
             self.b.branch_nonzero(is_err, err_bb, chk_end_bb);
             self.b.switch_to(err_bb);
-            self.emit_read_jump_or_after(err_label, owned_read_buf, read_sp, after_read_bb);
+            self.emit_read_jump_or_after(err_label, owned, read_sp, after_read_bb);
             self.b.switch_to(chk_end_bb);
             let is_end = self.b.binop_imm(BinOp::Lt, status, 0);
             self.b.branch_nonzero(is_end, end_bb, after_read_bb);
             self.b.switch_to(end_bb);
-            self.emit_read_jump_or_after(end_label, owned_read_buf, read_sp, after_read_bb);
+            self.emit_read_jump_or_after(end_label, owned, read_sp, after_read_bb);
             self.b.switch_to(after_read_bb);
-            if let Some(ob) = owned_read_buf {
-                self.emit_free(ob);
-            }
+            self.emit_read_release(owned);
             self.restore_alloca_stack(read_sp);
             return;
         } else {
             for it in items {
                 self.emit_read_item(
-                    line_buf,
+                    rec_buf,
                     cur_ptr,
                     read_src,
                     eof_hit_s,
@@ -339,7 +331,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             let one = self.b.imm(1);
             self.emit_exit_on_error(one);
         }
-        self.emit_read_jump_or_after(err_label, owned_read_buf, read_sp, after_read_bb);
+        self.emit_read_jump_or_after(err_label, owned, read_sp, after_read_bb);
         self.b.switch_to(chk_eof_bb);
         let hit_eof = self.b.load_local(eof_hit_s, LoadKind::I64);
         let mid_eof_bb = self.b.new_block();
@@ -349,11 +341,9 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             let m1 = self.b.imm(-1);
             self.store_iostat(ios, m1);
         }
-        self.emit_read_jump_or_after(end_label, owned_read_buf, read_sp, after_read_bb);
+        self.emit_read_jump_or_after(end_label, owned, read_sp, after_read_bb);
         self.b.switch_to(after_read_bb);
-        if let Some(ob) = owned_read_buf {
-            self.emit_free(ob);
-        }
+        self.emit_read_release(owned);
         self.restore_alloca_stack(read_sp);
     }
 
@@ -374,17 +364,58 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         )
     }
 
+    /// Free the storage a `READ` owns: an array temporary for its internal file, and the
+    /// heap storage of its record buffer.
+    fn emit_read_release(&mut self, (owned_read_buf, rec_buf): (Option<ValueId>, ValueId)) {
+        if let Some(ob) = owned_read_buf {
+            self.emit_free(ob);
+        }
+        let pc = ensure_rec_release(self.m);
+        self.b.call(
+            pc,
+            alloc::vec![rec_buf],
+            1,
+            false,
+            FpMask::EMPTY,
+            CallConv::Target,
+        );
+    }
+
+    /// Copy the `len` bytes at `src` into the record buffer `rec_buf` as its record.
+    fn emit_fill_record(&mut self, rec_buf: ValueId, src: ValueId, len: ValueId) {
+        let n = self.clamp_min_i64(len, 0);
+        let need = self.b.binop_imm(BinOp::Add, n, 1);
+        let pc = ensure_rec_reserve(self.m);
+        let buf = self.b.call(
+            pc,
+            alloc::vec![rec_buf, need],
+            2,
+            false,
+            FpMask::EMPTY,
+            CallConv::Target,
+        );
+        self.emit_guarded_memcpy(buf, src, n);
+        let end_p = self.b.binop(BinOp::Add, buf, n);
+        let nul = self.b.imm(0);
+        self.b.store(end_p, nul, StoreKind::I8);
+    }
+
+    /// Make the record in `rec_buf` empty.
+    fn emit_clear_record(&mut self, rec_buf: ValueId) {
+        let buf = self.b.load(rec_buf, LoadKind::I64);
+        let nul = self.b.imm(0);
+        self.b.store(buf, nul, StoreKind::I8);
+    }
+
     fn emit_read_jump_or_after(
         &mut self,
         label: Option<u32>,
-        owned_read_buf: Option<ValueId>,
+        owned: (Option<ValueId>, ValueId),
         read_sp: i64,
         after_read_bb: BlockId,
     ) {
         if let Some(lbl) = label {
-            if let Some(ob) = owned_read_buf {
-                self.emit_free(ob);
-            }
+            self.emit_read_release(owned);
             self.restore_alloca_stack(read_sp);
             self.emit_unwind_blocks_for_label(lbl);
             let tb = self.get_or_create_label_block(lbl);
@@ -429,7 +460,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         items: &[HirIoItem],
         handled: i64,
     ) -> ValueId {
-        let (line_buf, cur_ptr, src) = recs;
+        let (rec_buf, cur_ptr, src) = recs;
         let slot = self.b.alloc_synthetic_struct(FMT_STATE_SIZE, 8);
         let st = self.b.local_addr(slot);
         let begin = alloc::vec![st, fmt.ptr, fmt.len];
@@ -442,11 +473,12 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.b.branch_zero(rc, items_bb, done_bb);
         self.b.switch_to(items_bb);
         let end = self.b.load_local(eof_hit_s, LoadKind::I64);
-        let first = alloc::vec![st, line_buf, end];
+        let buf = self.b.load(rec_buf, LoadKind::I64);
+        let first = alloc::vec![st, buf, end];
         self.fmt_call("__badc_f90_fmt_record", first, FpMask::EMPTY);
         for it in items {
             let (e, sl, er) = (eof_hit_s, slash_hit_s, err_hit_s);
-            self.emit_read_item(line_buf, cur_ptr, src, e, sl, er, it, Some(st));
+            self.emit_read_item(rec_buf, cur_ptr, src, e, sl, er, it, Some(st));
         }
         self.emit_engine_call(st, recs, "__badc_f90_fmt_end", alloc::vec![st]);
         self.b.jmp(done_bb);
@@ -503,7 +535,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         name: &'static str,
         args: Vec<ValueId>,
     ) {
-        let (line_buf, cur_ptr, src) = recs;
+        let (rec_buf, cur_ptr, src) = recs;
         let call_bb = self.b.new_block();
         self.b.jmp(call_bb);
         self.b.switch_to(call_bb);
@@ -513,23 +545,24 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let next_bb = self.b.new_block();
         self.b.branch_nonzero(more, rec_bb, next_bb);
         self.b.switch_to(rec_bb);
-        let ok = self.emit_refill_line_buf(line_buf, cur_ptr, src);
+        let ok = self.emit_refill_record(rec_buf, cur_ptr, src);
         // A direct-access record that does not exist reads as blanks and flags an error.
         let end = match src {
             ReadSource::Direct { .. } => self.b.imm(0),
             _ => self.b.binop_imm(BinOp::Eq, ok, 0),
         };
-        let rec = alloc::vec![st, line_buf, end];
+        let buf = self.b.load(rec_buf, LoadKind::I64);
+        let rec = alloc::vec![st, buf, end];
         self.fmt_call("__badc_f90_fmt_record", rec, FpMask::EMPTY);
         self.b.jmp(call_bb);
         self.b.switch_to(next_bb);
     }
 
-    /// Refill `line_buf` from the next record of `src`, resetting `*cur_ptr = 0`.
-    /// Returns `1` on success, `0` on EOF (with `line_buf[0] = 0`).
-    fn emit_refill_line_buf(
+    /// Refill `rec_buf` from the next record of `src`, resetting `*cur_ptr = 0`.
+    /// Returns `1` on success, `0` with an empty record at the end of the file.
+    fn emit_refill_record(
         &mut self,
-        line_buf: ValueId,
+        rec_buf: ValueId,
         cur_ptr: ValueId,
         src: ReadSource,
     ) -> ValueId {
@@ -541,11 +574,10 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             } => {
                 let rd_pc = ensure_io_direct_read(self.m);
                 let rec = self.b.load_local(rec_slot, LoadKind::I64);
-                let cap = self.b.imm(4096);
                 let got = self.b.call(
                     rd_pc,
-                    alloc::vec![unit, rec, line_buf, cap],
-                    4,
+                    alloc::vec![unit, rec, rec_buf],
+                    3,
                     false,
                     FpMask::EMPTY,
                     CallConv::Target,
@@ -559,7 +591,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 let done_bb = self.b.new_block();
                 self.b.branch_nonzero(ok, done_bb, missing_bb);
                 self.b.switch_to(missing_bb);
-                self.b.store(line_buf, z, StoreKind::I8);
+                self.emit_clear_record(rec_buf);
                 let one = self.b.imm(1);
                 self.b.store_local(err_slot, one, StoreKind::I64);
                 self.b.jmp(done_bb);
@@ -568,11 +600,10 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             }
             ReadSource::Unit(u) => {
                 let rl_pc = ensure_io_readline(self.m);
-                let cap = self.b.imm(4096);
                 let got = self.b.call(
                     rl_pc,
-                    alloc::vec![u, line_buf, cap],
-                    3,
+                    alloc::vec![u, rec_buf],
+                    2,
                     false,
                     FpMask::EMPTY,
                     CallConv::Target,
@@ -584,7 +615,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 let done_bb = self.b.new_block();
                 self.b.branch_nonzero(ok, done_bb, clear_bb);
                 self.b.switch_to(clear_bb);
-                self.b.store(line_buf, z, StoreKind::I8);
+                self.emit_clear_record(rec_buf);
                 self.b.jmp(done_bb);
                 self.b.switch_to(done_bb);
                 ok
@@ -606,20 +637,15 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
 
                 self.b.switch_to(load_bb);
                 let p = self.emit_desc_elem_at_linear(desc_ptr, rank, idx);
-                let cl = self.clamp_max_i64(rec_len, 4095);
-                let n = self.clamp_min_i64(cl, 0);
-                self.emit_guarded_memcpy(line_buf, p, n);
-                let end_p = self.b.binop(BinOp::Add, line_buf, n);
+                self.emit_fill_record(rec_buf, p, rec_len);
                 let z = self.b.imm(0);
-                self.b.store(end_p, z, StoreKind::I8);
                 self.b.store(cur_ptr, z, StoreKind::I64);
                 let nidx = self.b.binop_imm(BinOp::Add, idx, 1);
                 self.b.store_local(rec_idx_slot, nidx, StoreKind::I64);
                 self.b.jmp(done_bb);
 
                 self.b.switch_to(eof_bb);
-                let z2 = self.b.imm(0);
-                self.b.store(line_buf, z2, StoreKind::I8);
+                self.emit_clear_record(rec_buf);
                 self.b.jmp(done_bb);
 
                 self.b.switch_to(done_bb);
@@ -650,7 +676,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
     #[allow(clippy::too_many_arguments)]
     fn emit_read_ptr(
         &mut self,
-        line_buf: ValueId,
+        rec_buf: ValueId,
         cur_ptr: ValueId,
         src: ReadSource,
         eof_hit_s: i64,
@@ -665,7 +691,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         if let BaseType::Derived(did) = base {
             self.emit_derived_leaf_foreach(did, dst, depth, &mut |this, ep, bt, cl| {
                 this.emit_read_ptr(
-                    line_buf,
+                    rec_buf,
                     cur_ptr,
                     src,
                     eof_hit_s,
@@ -681,11 +707,11 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             return;
         }
         if let Some(st) = engine {
-            self.emit_engine_get(st, (line_buf, cur_ptr, src), dst, base, char_len);
+            self.emit_engine_get(st, (rec_buf, cur_ptr, src), dst, base, char_len);
             return;
         }
         self.read_one_token_into(
-            line_buf,
+            rec_buf,
             cur_ptr,
             src,
             eof_hit_s,
@@ -700,7 +726,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
     #[allow(clippy::too_many_arguments)]
     fn emit_read_item(
         &mut self,
-        line_buf: ValueId,
+        rec_buf: ValueId,
         cur_ptr: ValueId,
         src: ReadSource,
         eof_hit_s: i64,
@@ -720,7 +746,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 self.emit_implied_do_loop(*var, start, end, step.as_ref(), |this| {
                     for sub in items {
                         this.emit_read_item(
-                            line_buf,
+                            rec_buf,
                             cur_ptr,
                             src,
                             eof_hit_s,
@@ -739,7 +765,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                         let cl = bt.is_character().then_some(sec.esz);
                         self.emit_vector_section_loop(&sec.dims, sec.base_ptr, |this, elem_ptr| {
                             this.emit_read_ptr(
-                                line_buf,
+                                rec_buf,
                                 cur_ptr,
                                 src,
                                 eof_hit_s,
@@ -769,7 +795,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     let cl = bt.is_character().then_some(esz);
                     self.emit_array_foreach(desc_ptr, e.ty.rank(), |this, elem_ptr| {
                         this.emit_read_ptr(
-                            line_buf,
+                            rec_buf,
                             cur_ptr,
                             src,
                             eof_hit_s,
@@ -792,7 +818,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                         return;
                     };
                     self.emit_read_ptr(
-                        line_buf,
+                        rec_buf,
                         cur_ptr,
                         src,
                         eof_hit_s,
@@ -808,7 +834,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 }
                 let dst = self.eval_lvalue_ptr(e);
                 self.emit_read_ptr(
-                    line_buf,
+                    rec_buf,
                     cur_ptr,
                     src,
                     eof_hit_s,
@@ -827,7 +853,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
     #[allow(clippy::too_many_arguments)]
     fn read_one_token_into(
         &mut self,
-        line_buf: ValueId,
+        rec_buf: ValueId,
         cur_ptr: ValueId,
         src: ReadSource,
         eof_hit_s: i64,
@@ -860,9 +886,10 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.b.jmp(try_bb);
 
         self.b.switch_to(try_bb);
+        let buf = self.b.load(rec_buf, LoadKind::I64);
         let n0 = self.b.call(
             nt_pc,
-            alloc::vec![line_buf, cur_ptr, tok, cap],
+            alloc::vec![buf, cur_ptr, tok, cap],
             4,
             false,
             FpMask::EMPTY,
@@ -887,7 +914,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.b.branch_nonzero(is_null_val, got_bb, refill_bb);
 
         self.b.switch_to(refill_bb);
-        let ok = self.emit_refill_line_buf(line_buf, cur_ptr, src);
+        let ok = self.emit_refill_record(rec_buf, cur_ptr, src);
         let eof_bb = self.b.new_block();
         self.b.branch_nonzero(ok, try_bb, eof_bb);
         self.b.switch_to(eof_bb);
@@ -1302,7 +1329,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
     #[allow(clippy::too_many_arguments)]
     fn emit_namelist_read(
         &mut self,
-        line_buf: ValueId,
+        rec_buf: ValueId,
         cur_ptr: ValueId,
         src: ReadSource,
         eof_hit_s: i64,
@@ -1335,9 +1362,10 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
 
         let scan_next = |this: &mut Self, mode: i64| -> ValueId {
             let mv = this.b.imm(mode);
+            let buf = this.b.load(rec_buf, LoadKind::I64);
             this.b.call(
                 nml_pc,
-                alloc::vec![line_buf, cur_ptr, tok, cap, mv],
+                alloc::vec![buf, cur_ptr, tok, cap, mv],
                 5,
                 false,
                 FpMask::EMPTY,
@@ -1359,7 +1387,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.b.branch_nonzero(is_eol, find_refill_bb, find_chk_bb);
 
         self.b.switch_to(find_refill_bb);
-        let ok = self.emit_refill_line_buf(line_buf, cur_ptr, src);
+        let ok = self.emit_refill_record(rec_buf, cur_ptr, src);
         self.b.branch_nonzero(ok, find_bb, eof_exit_bb);
 
         self.b.switch_to(find_chk_bb);
@@ -1406,7 +1434,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             .branch_nonzero(a_eol, assign_refill_bb, assign_non_eol_bb);
 
         self.b.switch_to(assign_refill_bb);
-        let ok2 = self.emit_refill_line_buf(line_buf, cur_ptr, src);
+        let ok2 = self.emit_refill_record(rec_buf, cur_ptr, src);
         self.b.branch_nonzero(ok2, assign_loop_bb, eof_exit_bb);
 
         self.b.switch_to(assign_non_eol_bb);
@@ -1445,7 +1473,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.b.branch_nonzero(k_eol, eq_refill_bb, eq_chk_bb);
 
         self.b.switch_to(eq_refill_bb);
-        let ok3 = self.emit_refill_line_buf(line_buf, cur_ptr, src);
+        let ok3 = self.emit_refill_record(rec_buf, cur_ptr, src);
         self.b.branch_nonzero(ok3, expect_eq_bb, eof_exit_bb);
 
         self.b.switch_to(eq_chk_bb);
@@ -1471,7 +1499,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.b.branch_nonzero(s_eol, sub_refill_bb, sub_parse_bb);
 
         self.b.switch_to(sub_refill_bb);
-        let ok4 = self.emit_refill_line_buf(line_buf, cur_ptr, src);
+        let ok4 = self.emit_refill_record(rec_buf, cur_ptr, src);
         self.b.branch_nonzero(ok4, sub_read_bb, eof_exit_bb);
 
         self.b.switch_to(sub_parse_bb);
@@ -1514,7 +1542,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 self.b.branch_nonzero(veol, vrefill_bb, vchk_bb);
 
                 self.b.switch_to(vrefill_bb);
-                let vok = self.emit_refill_line_buf(line_buf, cur_ptr, src);
+                let vok = self.emit_refill_record(rec_buf, cur_ptr, src);
                 self.b.branch_nonzero(vok, vread_bb, eof_exit_bb);
 
                 self.b.switch_to(vchk_bb);
@@ -1588,7 +1616,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     self.b.branch_nonzero(aeol, arr_refill_bb, arr_chk_sl_bb);
 
                     self.b.switch_to(arr_refill_bb);
-                    let aok = self.emit_refill_line_buf(line_buf, cur_ptr, src);
+                    let aok = self.emit_refill_record(rec_buf, cur_ptr, src);
                     self.b.branch_nonzero(aok, arr_scan_bb, arr_eof_bb);
 
                     self.b.switch_to(arr_chk_sl_bb);
@@ -1677,7 +1705,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let sveol = self.b.binop_imm(BinOp::Eq, svn, -1);
         self.b.branch_nonzero(sveol, skip_v_refill, skip_v_chk);
         self.b.switch_to(skip_v_refill);
-        let svok = self.emit_refill_line_buf(line_buf, cur_ptr, src);
+        let svok = self.emit_refill_record(rec_buf, cur_ptr, src);
         self.b.branch_nonzero(svok, skip_v_bb, eof_exit_bb);
         self.b.switch_to(skip_v_chk);
         let svsl = self.b.binop_imm(BinOp::Eq, svn, -2);

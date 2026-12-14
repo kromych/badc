@@ -1169,6 +1169,69 @@ end program
     assert_eq!(run_all(src), 0);
 }
 
+/// A `READ` takes a record of any length, in every path: formatted and list-directed
+/// input from an internal file, an internal file array, and a unit, namelist input,
+/// and formatted direct access.
+#[test]
+#[cfg(feature = "std")]
+fn a_read_takes_a_record_of_any_length() {
+    let src = r#"
+program long_records
+  implicit none
+  call check(4095, 0)
+  call check(4096, 20)
+  call check(20000, 40)
+contains
+  subroutine check(n, c)
+    integer, intent(in) :: n, c
+    character(len=:), allocatable :: rec, recs(:)
+    character(len=40) :: f1, f2
+    integer :: u, v, w
+    namelist /nl/ v
+    rec = repeat(' ', n - 5) // '12345'
+    allocate(character(len=n) :: recs(2))
+    recs(1) = rec
+    recs(2) = repeat(' ', n - 5) // '67890'
+    write(f1, '(A,I0,A)') '(', n - 5, 'X,I5)'
+    write(f2, '(A,I0,A,I0,A)') '(', n - 5, 'X,I5/', n - 5, 'X,I5)'
+    v = 0
+    read(rec, f1) v
+    if (v /= 12345) stop c + 1
+    v = 0
+    read(rec, *) v
+    if (v /= 12345) stop c + 2
+    v = 0; w = 0
+    read(recs, f2) v, w
+    if (v /= 12345 .or. w /= 67890) stop c + 3
+    v = 0; w = 0
+    read(recs, *) v, w
+    if (v /= 12345 .or. w /= 67890) stop c + 4
+    open(newunit=u, status='scratch')
+    write(u, '(A)') rec, recs(2), '&nl v = ' // repeat(' ', n - 15) // '13579 /'
+    rewind(u)
+    v = 0; w = 0
+    read(u, f2) v, w
+    if (v /= 12345 .or. w /= 67890) stop c + 5
+    rewind(u)
+    v = 0; w = 0
+    read(u, *) v, w
+    if (v /= 12345 .or. w /= 67890) stop c + 6
+    read(u, nml=nl)
+    if (v /= 13579) stop c + 7
+    close(u)
+    open(newunit=u, status='scratch', access='direct', form='formatted', recl=n)
+    write(u, f1, rec=1) 12345
+    write(u, f1, rec=2) 67890
+    v = 0; w = 0
+    read(u, f2, rec=1) v, w
+    if (v /= 12345 .or. w /= 67890) stop c + 8
+    close(u)
+  end subroutine
+end program
+"#;
+    assert_eq!(run_all(src), 0);
+}
+
 /// An end of file that no IOSTAT= or END= handles ends the program (F2018 12.11.3).
 #[test]
 #[cfg(feature = "std")]

@@ -286,33 +286,156 @@ pub(crate) fn ensure_io_getc(m: &mut ModuleIrGen<'_>) -> usize {
     finish_helper(m, NAME, ent_pc, b, Ty::LongLong as i64)
 }
 
-/// Read one full line from unit `u` into caller buffer `buf[0..cap-1]` (NUL-terminated,
-/// stripping trailing `\r`/`\n`). Returns bytes read (>= 0), or `-1` on EOF before any char.
-/// Signature: `(unit: i64, buf: ptr, cap: i64) -> i64`.
+/// Inline bytes of a `READ` statement's record buffer `[ptr@0, cap@8, inline@16]` in
+/// the statement's frame; `ptr` addresses them until a record outgrows them.
+pub(crate) const REC_INLINE: i64 = 4096;
+
+/// Make the record buffer at `rb` hold `need` bytes, moving it to the heap; returns its
+/// address. A failed allocation ends the program.
+/// Signature: `(rb: ptr, need: i64) -> ptr`.
+pub(crate) fn ensure_rec_reserve(m: &mut ModuleIrGen<'_>) -> usize {
+    const NAME: &str = "__f90_rec_reserve";
+    if let Some(&pc) = m.runtime_pcs.get(NAME) {
+        return pc;
+    }
+    let ll = Ty::LongLong as i64;
+    let malloc_b = m.ensure_libc_fn("malloc", &[ll], ll, false);
+    let realloc_b = m.ensure_libc_fn("realloc", &[ll, ll], ll, false);
+    let memcpy_b = m.ensure_libc_fn("memcpy", &[ll, ll, ll], ll, false);
+    let perror_b = m.ensure_libc_fn("perror", &[ll], 0, false);
+    let exit_b = m.ensure_libc_fn("exit", &[Ty::Int as i64], 0, false);
+    let msg = m.intern_bytes(b"Fortran runtime error: record buffer", true);
+    let (ent_pc, mut b, args) = begin_helper(m, NAME, &[(LoadKind::I64, false); 2], false, ll);
+    let (rb, need) = (args[0], args[1]);
+    let cap_p = b.binop_imm(BinOp::Add, rb, 8);
+    let cap = b.load(cap_p, LoadKind::I64);
+    let old = b.load(rb, LoadKind::I64);
+    let grow_bb = b.new_block();
+    let fits_bb = b.new_block();
+    let short = b.binop(BinOp::Gt, need, cap);
+    b.branch_nonzero(short, grow_bb, fits_bb);
+    b.switch_to(fits_bb);
+    b.return_(old);
+
+    b.switch_to(grow_bb);
+    let new_cap_s = b.alloc_synthetic_local();
+    let twice = b.binop_imm(BinOp::Shl, cap, 1);
+    b.store_local(new_cap_s, twice, StoreKind::I64);
+    let below = b.binop(BinOp::Lt, twice, need);
+    let need_bb = b.new_block();
+    let alloc_bb = b.new_block();
+    b.branch_nonzero(below, need_bb, alloc_bb);
+    b.switch_to(need_bb);
+    b.store_local(new_cap_s, need, StoreKind::I64);
+    b.jmp(alloc_bb);
+
+    b.switch_to(alloc_bb);
+    let new_cap = b.load_local(new_cap_s, LoadKind::I64);
+    let p_s = b.alloc_synthetic_local();
+    let inline = b.binop_imm(BinOp::Add, rb, 16);
+    let in_frame = b.binop(BinOp::Eq, old, inline);
+    let move_bb = b.new_block();
+    let realloc_bb = b.new_block();
+    let check_bb = b.new_block();
+    b.branch_nonzero(in_frame, move_bb, realloc_bb);
+    b.switch_to(move_bb);
+    let p = b.call_ext(malloc_b, alloc::vec![new_cap], FpMask::EMPTY, false);
+    b.store_local(p_s, p, StoreKind::I64);
+    let copy_bb = b.new_block();
+    b.branch_nonzero(p, copy_bb, check_bb);
+    b.switch_to(copy_bb);
+    b.call_ext(memcpy_b, alloc::vec![p, old, cap], FpMask::EMPTY, false);
+    b.jmp(check_bb);
+    b.switch_to(realloc_bb);
+    let p = b.call_ext(realloc_b, alloc::vec![old, new_cap], FpMask::EMPTY, false);
+    b.store_local(p_s, p, StoreKind::I64);
+    b.jmp(check_bb);
+
+    b.switch_to(check_bb);
+    let p = b.load_local(p_s, LoadKind::I64);
+    let ok_bb = b.new_block();
+    let fail_bb = b.new_block();
+    b.branch_nonzero(p, ok_bb, fail_bb);
+    b.switch_to(fail_bb);
+    let msg_p = b.imm_data(msg);
+    b.call_ext(perror_b, alloc::vec![msg_p], FpMask::EMPTY, false);
+    let one = b.imm(1);
+    b.call_ext(exit_b, alloc::vec![one], FpMask::EMPTY, false);
+    b.jmp(ok_bb);
+    b.switch_to(ok_bb);
+    b.store(rb, p, StoreKind::I64);
+    b.store(cap_p, new_cap, StoreKind::I64);
+    b.return_(p);
+    finish_helper(m, NAME, ent_pc, b, ll)
+}
+
+/// Free the heap storage of the record buffer at `rb`, if it has any.
+/// Signature: `(rb: ptr)`.
+pub(crate) fn ensure_rec_release(m: &mut ModuleIrGen<'_>) -> usize {
+    const NAME: &str = "__f90_rec_release";
+    if let Some(&pc) = m.runtime_pcs.get(NAME) {
+        return pc;
+    }
+    let free_b = m.ensure_libc_fn("free", &[Ty::LongLong as i64], 0, false);
+    let (ent_pc, mut b, args) = begin_helper(m, NAME, &[(LoadKind::I64, false)], false, 0);
+    let rb = args[0];
+    let p = b.load(rb, LoadKind::I64);
+    let inline = b.binop_imm(BinOp::Add, rb, 16);
+    let on_heap = b.binop(BinOp::Ne, p, inline);
+    let free_bb = b.new_block();
+    let done_bb = b.new_block();
+    b.branch_nonzero(on_heap, free_bb, done_bb);
+    b.switch_to(free_bb);
+    b.call_ext(free_b, alloc::vec![p], FpMask::EMPTY, false);
+    b.jmp(done_bb);
+    b.switch_to(done_bb);
+    b.return_none();
+    finish_helper(m, NAME, ent_pc, b, 0)
+}
+
+/// Store byte `ch` at offset `n` of the buffer at `rb`, growing it first so that a NUL
+/// fits after the byte.
+fn emit_buf_push(b: &mut SsaBuilder, reserve_pc: usize, rb: ValueId, n: ValueId, ch: ValueId) {
+    let cap_p = b.binop_imm(BinOp::Add, rb, 8);
+    let cap = b.load(cap_p, LoadKind::I64);
+    let need = b.binop_imm(BinOp::Add, n, 2);
+    let full = b.binop(BinOp::Gt, need, cap);
+    let grow_bb = b.new_block();
+    let put_bb = b.new_block();
+    b.branch_nonzero(full, grow_bb, put_bb);
+    b.switch_to(grow_bb);
+    let args = alloc::vec![rb, need];
+    b.call(reserve_pc, args, 2, false, FpMask::EMPTY, CallConv::Target);
+    b.jmp(put_bb);
+    b.switch_to(put_bb);
+    let buf = b.load(rb, LoadKind::I64);
+    let p = b.binop(BinOp::Add, buf, n);
+    b.store(p, ch, StoreKind::I8);
+}
+
+/// Read the next record of unit `u` into the record buffer at `rb`, NUL-terminated and
+/// without its `\r` and `\n` bytes. Returns its length, or `-1` at the end of the file.
+/// Signature: `(unit: i64, rb: ptr) -> i64`.
 pub(crate) fn ensure_io_readline(m: &mut ModuleIrGen<'_>) -> usize {
     const NAME: &str = "__f90_readline";
     if let Some(&pc) = m.runtime_pcs.get(NAME) {
         return pc;
     }
     let getc_pc = ensure_io_getc(m);
+    let reserve_pc = ensure_rec_reserve(m);
     let (ent_pc, mut b, args) = begin_helper(
         m,
         NAME,
-        &[
-            (LoadKind::I64, false),
-            (LoadKind::I64, false),
-            (LoadKind::I64, false),
-        ],
+        &[(LoadKind::I64, false), (LoadKind::I64, false)],
         false,
         Ty::LongLong as i64,
     );
-    let (unit, buf, cap) = (args[0], args[1], args[2]);
+    let (unit, rb) = (args[0], args[1]);
     let n_s = b.alloc_synthetic_local();
     let eof_s = b.alloc_synthetic_local();
     let z = b.imm(0);
     b.store_local(n_s, z, StoreKind::I64);
     b.store_local(eof_s, z, StoreKind::I64);
-    let lim = b.binop_imm(BinOp::Sub, cap, 1);
 
     let loop_bb = b.new_block();
     let check_nl = b.new_block();
@@ -349,18 +472,14 @@ pub(crate) fn ensure_io_readline(m: &mut ModuleIrGen<'_>) -> usize {
 
     b.switch_to(store_ch);
     let n = b.load_local(n_s, LoadKind::I64);
-    let has_room = b.binop(BinOp::Lt, n, lim);
-    let put_bb = b.new_block();
-    b.branch_nonzero(has_room, put_bb, loop_bb);
-    b.switch_to(put_bb);
-    let p = b.binop(BinOp::Add, buf, n);
-    b.store(p, ch, StoreKind::I8);
+    emit_buf_push(&mut b, reserve_pc, rb, n, ch);
     let nn = b.binop_imm(BinOp::Add, n, 1);
     b.store_local(n_s, nn, StoreKind::I64);
     b.jmp(loop_bb);
 
     b.switch_to(done_bb);
     let fn_n = b.load_local(n_s, LoadKind::I64);
+    let buf = b.load(rb, LoadKind::I64);
     let p_end = b.binop(BinOp::Add, buf, fn_n);
     let nul = b.imm(0);
     b.store(p_end, nul, StoreKind::I8);

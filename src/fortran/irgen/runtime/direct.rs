@@ -6,7 +6,7 @@ use crate::c5::ir::{BinOp, FpMask, LoadKind, StoreKind};
 use crate::c5::token::Ty;
 
 use super::super::ModuleIrGen;
-use super::io::{emit_ftell_i64, ensure_io_write_bytes};
+use super::io::{emit_ftell_i64, ensure_io_write_bytes, ensure_rec_reserve};
 use super::{begin_helper, emit_unit_to_slot_idx, finish_helper};
 
 const I64: (LoadKind, bool) = (LoadKind::I64, false);
@@ -233,16 +233,17 @@ pub(crate) fn ensure_io_direct_flush(m: &mut ModuleIrGen<'_>) -> usize {
     finish_helper(m, NAME, ent_pc, b, 0)
 }
 
-/// Read record `rec` of unit `u`'s direct-access connection into `buf`, NUL-terminated.
-/// Returns the record length, or -1 when the unit is not connected for direct access,
-/// the record does not exist, or it does not fit in `cap - 1` bytes.
-/// Signature: `(unit: i64, rec: i64, buf: ptr, cap: i64) -> i64`.
+/// Read record `rec` of unit `u`'s direct-access connection into the record buffer at
+/// `rb`, NUL-terminated. Returns the record length, or -1 when the unit is not connected
+/// for direct access or the record does not exist.
+/// Signature: `(unit: i64, rec: i64, rb: ptr) -> i64`.
 pub(crate) fn ensure_io_direct_read(m: &mut ModuleIrGen<'_>) -> usize {
     const NAME: &str = "__f90_direct_read";
     if let Some(&pc) = m.runtime_pcs.get(NAME) {
         return pc;
     }
     let seek_pc = ensure_io_direct_seek(m);
+    let reserve_pc = ensure_rec_reserve(m);
     let units_g = m.ensure_units_table();
     let fread_b = m.ensure_libc_fn(
         "fread",
@@ -250,8 +251,8 @@ pub(crate) fn ensure_io_direct_read(m: &mut ModuleIrGen<'_>) -> usize {
         Ty::LongLong as i64,
         false,
     );
-    let (ent_pc, mut b, args) = begin_helper(m, NAME, &[I64; 4], false, Ty::LongLong as i64);
-    let (unit, rec, buf, cap) = (args[0], args[1], args[2], args[3]);
+    let (ent_pc, mut b, args) = begin_helper(m, NAME, &[I64; 3], false, Ty::LongLong as i64);
+    let (unit, rec, rb) = (args[0], args[1], args[2]);
     let read_bb = b.new_block();
     let ok_bb = b.new_block();
     let fail_bb = b.new_block();
@@ -266,11 +267,18 @@ pub(crate) fn ensure_io_direct_read(m: &mut ModuleIrGen<'_>) -> usize {
         CallConv::Target,
     );
     let has = b.binop_imm(BinOp::Gt, recl, 0);
-    let fits = b.binop(BinOp::Lt, recl, cap);
-    let go = b.binop(BinOp::And, has, fits);
-    b.branch_nonzero(go, read_bb, fail_bb);
+    b.branch_nonzero(has, read_bb, fail_bb);
 
     b.switch_to(read_bb);
+    let need = b.binop_imm(BinOp::Add, recl, 1);
+    let buf = b.call(
+        reserve_pc,
+        alloc::vec![rb, need],
+        2,
+        false,
+        FpMask::EMPTY,
+        CallConv::Target,
+    );
     let slot_idx = emit_unit_to_slot_idx(&mut b, unit);
     let off8 = b.binop_imm(BinOp::Shl, slot_idx, 3);
     let ubase = m.emit_runtime_global(&mut b, units_g);

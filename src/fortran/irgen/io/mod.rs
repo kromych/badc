@@ -1,12 +1,12 @@
-//! Fortran formatted, list-directed, internal-file, and unformatted I/O lowering,
-//! including compile-time Fortran `FORMAT` specification parsing.
+//! Fortran formatted, list-directed, internal-file, and unformatted I/O lowering.
 
-mod format;
 mod open;
 mod read;
 mod write;
 
-use alloc::string::{String, ToString};
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
 
 use crate::c5::codegen::CallConv;
 use crate::c5::ir::{BinOp, FpMask, LoadKind, StoreKind, ValueId};
@@ -22,8 +22,19 @@ use super::runtime::{
 use super::stmt::FuncIrGen;
 use super::{NEWUNIT_BASE, TOTAL_UNIT_SLOTS, USER_UNIT_SLOTS, load_store_for_scalar};
 
-use self::format::{FmtPlan, FmtStep, const_char_upper};
 use self::open::UnitAccess;
+
+/// Bytes a statement reserves for the state of the format engine
+/// (`libc/lib/fortran_fmt.c`), which reads its record from offsets 0 and 8.
+pub(super) const FMT_STATE_SIZE: i64 = 128;
+
+/// The text of a format; the engine copies what it keeps, so `temps`, the array
+/// temporaries (descriptor, buffer, rank, base) holding it, are freed once it is parsed.
+pub(super) struct FormatText {
+    pub(super) ptr: ValueId,
+    pub(super) len: ValueId,
+    pub(super) temps: Vec<(ValueId, ValueId, usize, BaseType)>,
+}
 
 impl<'a, 'm> FuncIrGen<'a, 'm> {
     pub(super) fn emit_desc_total_elems(&mut self, desc_ptr: ValueId, rank: usize) -> ValueId {
@@ -175,128 +186,64 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         }
     }
 
-    pub(super) fn resolve_const_fmt_spec(&self, fmt: &HirIoFmt) -> Option<String> {
-        match fmt {
-            HirIoFmt::Label(lbl) => self.proc.formats.get(lbl).cloned(),
+    /// The address and length of the format `fmt` names: a FORMAT statement's or a
+    /// character constant's text, or a character variable's value.
+    pub(super) fn format_spec(&mut self, fmt: &HirIoFmt) -> Option<FormatText> {
+        let text = match fmt {
+            HirIoFmt::Label(lbl) => format!("({})", self.proc.formats.get(lbl)?),
             HirIoFmt::Expr(e) => match &e.kind {
                 HirExprKind::Const(ConstVal::Char(bytes)) => {
-                    core::str::from_utf8(bytes).ok().map(|s| {
-                        let trimmed = s.trim();
-                        trimmed
-                            .strip_prefix('(')
-                            .and_then(|x| x.strip_suffix(')'))
-                            .unwrap_or(trimmed)
-                            .to_string()
-                    })
+                    String::from_utf8_lossy(bytes).into_owned()
                 }
-                _ => None,
+                // F2018 13.2.1: the elements of a character array, concatenated in
+                // array element order.
+                _ if e.ty.is_array() => {
+                    let RVal::Array {
+                        desc_ptr,
+                        owned_buf,
+                    } = self.eval_expr(e)
+                    else {
+                        return None;
+                    };
+                    let (rank, base) = (e.ty.rank(), e.ty.base);
+                    let (tdesc, tbuf) = self.clone_array_to_temp(desc_ptr, rank, base);
+                    let esz = self.load_desc_elem_size(desc_ptr);
+                    let n = self.emit_desc_total_elems(desc_ptr, rank);
+                    let len = self.b.binop(BinOp::Mul, esz, n);
+                    let mut temps = alloc::vec![(tdesc, tbuf, rank, base)];
+                    temps.extend(owned_buf.map(|ob| (desc_ptr, ob, rank, base)));
+                    return Some(FormatText {
+                        ptr: tbuf,
+                        len,
+                        temps,
+                    });
+                }
+                _ => match self.eval_expr(e) {
+                    RVal::Char { ptr, len } => {
+                        let temps = Vec::new();
+                        return Some(FormatText { ptr, len, temps });
+                    }
+                    _ => return None,
+                },
             },
-            HirIoFmt::ListDirected | HirIoFmt::Unformatted | HirIoFmt::Namelist { .. } => None,
-        }
-    }
-
-    fn emit_fmt_dyn_dispatch(
-        &mut self,
-        plan: &FmtPlan,
-        step_s: i64,
-        mut on_revert: impl FnMut(&mut Self),
-        mut on_step: impl FnMut(&mut Self, &FmtStep),
-    ) {
-        let cur0 = self.b.load_local(step_s, LoadKind::I64);
-        let need_rev = if plan.is_split() {
-            let at_p1 = self.b.binop_imm(BinOp::Eq, cur0, plan.pass1_end as i64);
-            let at_end = self.b.binop_imm(BinOp::Ge, cur0, plan.rev_end() as i64);
-            self.b.binop(BinOp::Or, at_p1, at_end)
-        } else {
-            self.b.binop_imm(BinOp::Ge, cur0, plan.pass1_end as i64)
+            _ => return None,
         };
-        let rev_bb = self.b.new_block();
-        let disp_bb = self.b.new_block();
-        self.b.branch_nonzero(need_rev, rev_bb, disp_bb);
-        self.b.switch_to(rev_bb);
-        on_revert(self);
-        let rstep = self.b.imm(plan.revert_step as i64);
-        self.b.store_local(step_s, rstep, StoreKind::I64);
-        self.b.jmp(disp_bb);
-
-        self.b.switch_to(disp_bb);
-        let cur = self.b.load_local(step_s, LoadKind::I64);
-        if plan.runs.len() == 1 {
-            on_step(self, &plan.runs[0].step);
-        } else {
-            let done_bb = self.b.new_block();
-            for (ridx, run) in plan.runs.iter().enumerate() {
-                let arm_bb = self.b.new_block();
-                let next_bb = (ridx + 1 < plan.runs.len()).then(|| self.b.new_block());
-                if let Some(nb) = next_bb {
-                    let in_run = self.b.binop_imm(BinOp::Lt, cur, run.end_idx as i64);
-                    self.b.branch_nonzero(in_run, arm_bb, nb);
-                } else {
-                    self.b.jmp(arm_bb);
-                }
-                self.b.switch_to(arm_bb);
-                on_step(self, &run.step);
-                self.b.jmp(done_bb);
-                if let Some(nb) = next_bb {
-                    self.b.switch_to(nb);
-                }
-            }
-            self.b.switch_to(done_bb);
-        }
-        let next_step = self.b.binop_imm(BinOp::Add, cur, 1);
-        self.b.store_local(step_s, next_step, StoreKind::I64);
+        let off = self.m.intern_bytes(text.as_bytes(), false);
+        let (ptr, len) = (self.b.imm_data(off), self.b.imm(text.len() as i64));
+        let temps = Vec::new();
+        Some(FormatText { ptr, len, temps })
     }
 
-    fn emit_fmt_trail_dispatch<T>(
+    /// Call engine entry `name` with `args`, `double` where `fp` has the bit.
+    pub(super) fn fmt_call(
         &mut self,
-        plan: &FmtPlan,
-        step_s: i64,
-        has_tail: bool,
-        active_runs: &[(usize, usize, T)],
-        mut emit_tail: impl FnMut(&mut Self),
-        mut emit_run: impl FnMut(&mut Self, &T),
-    ) {
-        if !has_tail && active_runs.is_empty() {
-            return;
-        }
-        if plan.runs.is_empty() {
-            if has_tail {
-                emit_tail(self);
-            }
-            return;
-        }
-        let cur = self.b.load_local(step_s, LoadKind::I64);
-        let done_bb = self.b.new_block();
-        if has_tail {
-            let is_tail = if plan.is_split() {
-                let at_p1 = self.b.binop_imm(BinOp::Eq, cur, plan.pass1_end as i64);
-                let at_end = self.b.binop_imm(BinOp::Ge, cur, plan.rev_end() as i64);
-                self.b.binop(BinOp::Or, at_p1, at_end)
-            } else {
-                self.b.binop_imm(BinOp::Ge, cur, plan.pass1_end as i64)
-            };
-            let t_bb = self.b.new_block();
-            let next_bb = self.b.new_block();
-            self.b.branch_nonzero(is_tail, t_bb, next_bb);
-            self.b.switch_to(t_bb);
-            emit_tail(self);
-            self.b.jmp(done_bb);
-            self.b.switch_to(next_bb);
-        }
-        for (start_idx, end_idx, payload) in active_runs {
-            let ge_lo = self.b.binop_imm(BinOp::Ge, cur, *start_idx as i64);
-            let lt_hi = self.b.binop_imm(BinOp::Lt, cur, *end_idx as i64);
-            let in_run = self.b.binop(BinOp::And, ge_lo, lt_hi);
-            let arm_bb = self.b.new_block();
-            let next_bb = self.b.new_block();
-            self.b.branch_nonzero(in_run, arm_bb, next_bb);
-            self.b.switch_to(arm_bb);
-            emit_run(self, payload);
-            self.b.jmp(done_bb);
-            self.b.switch_to(next_bb);
-        }
-        self.b.jmp(done_bb);
-        self.b.switch_to(done_bb);
+        name: &'static str,
+        args: Vec<ValueId>,
+        fp: FpMask,
+    ) -> ValueId {
+        let pc = self.m.ensure_runtime_c_fn(name);
+        let n = args.len();
+        self.b.call(pc, args, n, false, fp, CallConv::Target)
     }
 
     /// Bounds-checked lookup in `units_table`; returns `(slot_idx, slot_ptr, fp)`
@@ -1111,5 +1058,15 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let nul = self.b.imm(0);
         self.b.store(end_p, nul, StoreKind::I8);
         buf
+    }
+}
+
+fn const_char_upper(e: &HirExpr) -> Option<String> {
+    if let HirExprKind::Const(ConstVal::Char(bytes)) = &e.kind {
+        core::str::from_utf8(bytes)
+            .ok()
+            .map(|s| s.trim().to_ascii_uppercase())
+    } else {
+        None
     }
 }

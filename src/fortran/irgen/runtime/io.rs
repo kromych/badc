@@ -643,9 +643,8 @@ pub(crate) fn ensure_next_token(m: &mut ModuleIrGen<'_>) -> usize {
 }
 
 /// Convert Fortran `D`/`d` exponent letter to `E` in place, then parse with `strtod`.
-/// If `ok_out` is non-null, writes `1` when valid (and all-blank if `allow_blank != 0`)
-/// and `0` on parse error.
-/// Signature: `(s: ptr, ok_out: ptr, allow_blank: i64) -> f64`.
+/// If `ok_out` is non-null, writes `1` when valid and `0` on parse error.
+/// Signature: `(s: ptr, ok_out: ptr) -> f64`.
 pub(crate) fn ensure_parse_real(m: &mut ModuleIrGen<'_>) -> usize {
     const NAME: &str = "__f90_parse_real";
     if let Some(&pc) = m.runtime_pcs.get(NAME) {
@@ -660,17 +659,12 @@ pub(crate) fn ensure_parse_real(m: &mut ModuleIrGen<'_>) -> usize {
     let (ent_pc, mut b, args) = begin_helper(
         m,
         NAME,
-        &[
-            (LoadKind::I64, false),
-            (LoadKind::I64, false),
-            (LoadKind::I64, false),
-        ],
+        &[(LoadKind::I64, false), (LoadKind::I64, false)],
         true,
         Ty::Double as i64,
     );
     let s = args[0];
     let ok_out = args[1];
-    let allow_blank = args[2];
     let p_s = b.alloc_synthetic_local();
     b.store_local(p_s, s, StoreKind::I64);
 
@@ -736,8 +730,7 @@ pub(crate) fn ensure_parse_real(m: &mut ModuleIrGen<'_>) -> usize {
     b.switch_to(fin_bb);
     let at_end = b.binop_imm(BinOp::Eq, qch, 0);
     let consumed = b.binop(BinOp::Ne, ep, s);
-    let non_empty_ok = b.binop(BinOp::Or, consumed, allow_blank);
-    let ok = b.binop(BinOp::And, at_end, non_empty_ok);
+    let ok = b.binop(BinOp::And, at_end, consumed);
     b.store(ok_out, ok, StoreKind::I64);
     b.jmp(ret_bb);
 

@@ -1,8 +1,8 @@
-// Formatted output for the Fortran frontend (Fortran 2018 13): the format is
-// parsed at run time, a constant one and a computed one alike, and each value
-// is edited from its exact decimal expansion. The frontend passes the values
-// of the output list one at a time and writes each record the engine hands
-// back to its unit or internal file.
+// Formatted input and output for the Fortran frontend (Fortran 2018 13): the
+// format is parsed at run time, a constant one and a computed one alike. A
+// value is edited from its exact decimal expansion and read with exact
+// decimal-to-binary conversion. The frontend passes the items one at a time,
+// writes each record the engine hands back, and hands it each record to read.
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,7 +22,7 @@ enum {
 enum { R_N, R_U, R_D, R_Z, R_C };
 
 // IOSTAT= values, those of gfortran.
-enum { E_END = -1, E_EOR = -2, E_FORMAT = 5006, E_MEMORY = 5014 };
+enum { E_END = -1, E_EOR = -2, E_FORMAT = 5006, E_VALUE = 5010, E_OVERFLOW = 5011, E_MEMORY = 5014 };
 
 struct item {
     int kind, rep, w, d, e;
@@ -40,10 +40,9 @@ struct fmt {
     struct item *items;
     char *pool;
     const char *msg;
-    int n, pc, rep_left, revert;
-    int scale, sign, round, comma;
-    int status, ready, no_advance, consumed;
+    int n, pc, rep_left, revert, scale, status;
     int room; // the width the optional zero of a G0 or E0 field fits in
+    char sign, round, comma, blank, ready, no_advance, consumed, input;
 };
 _Static_assert(sizeof(struct fmt) <= 128, "the frontend reserves 128 bytes");
 
@@ -346,6 +345,13 @@ struct num {
     int n, x, neg, inf, nan;
 };
 
+static unsigned pow5(int k) {
+    unsigned f = 1;
+    while (k-- > 0)
+        f *= 5;
+    return f;
+}
+
 static void mul(unsigned *limb, int *nl, unsigned f) {
     u64 carry = 0;
     for (int i = 0; i < *nl; i++) {
@@ -386,12 +392,8 @@ static void expand(double v, struct num *r) {
         limb[nl++] = (unsigned)(m % 1000000000u);
     for (int k = e2; k > 0; k -= 29)
         mul(limb, &nl, 1u << (k < 29 ? k : 29));
-    for (int k = -e2; k > 0; k -= 13) {
-        unsigned f = 1;
-        for (int j = 0; j < (k < 13 ? k : 13); j++)
-            f *= 5;
-        mul(limb, &nl, f);
-    }
+    for (int k = -e2; k > 0; k -= 13)
+        mul(limb, &nl, pow5(k < 13 ? k : 13));
     int n = 0;
     for (int i = nl - 1; i >= 0; i--) {
         char t[9];
@@ -780,7 +782,7 @@ static int advance(struct fmt *s, int stop) {
             // F2018 13.4p8 reverts to a part that has to hold a data edit
             // descriptor for the item left over.
             if (!s->consumed) {
-                fail(s, E_FORMAT, "no data edit descriptor for an output item");
+                fail(s, E_FORMAT, "no data edit descriptor for an item");
                 return -1;
             }
             s->consumed = 0;
@@ -796,7 +798,12 @@ static int advance(struct fmt *s, int stop) {
             if (--s->items[it->match].left > 0)
                 s->pc = it->match;
             break;
-        case K_LIT: put_bytes(s, s->pool + it->lit, it->len); break;
+        case K_LIT:
+            if (s->input)
+                fail(s, E_FORMAT, "a character string edit descriptor in an input format");
+            else
+                put_bytes(s, s->pool + it->lit, it->len);
+            break;
         case K_SLASH:
             if (!s->rep_left)
                 s->rep_left = it->rep;
@@ -811,10 +818,10 @@ static int advance(struct fmt *s, int stop) {
         case K_TL: s->pos = s->pos > it->w ? s->pos - it->w : 0; break;
         case K_T: s->pos = it->w - 1; break;
         case K_P: s->scale = it->w; break;
-        case K_SIGN: s->sign = it->w; break;
-        case K_ROUND: s->round = it->w; break;
-        case K_DECIMAL: s->comma = it->w; break;
-        case K_BLANK: break;
+        case K_SIGN: s->sign = (char)it->w; break;
+        case K_ROUND: s->round = (char)it->w; break;
+        case K_DECIMAL: s->comma = (char)it->w; break;
+        case K_BLANK: s->blank = (char)it->w; break;
         default: return stop ? 2 : 0;
         }
     }
@@ -856,7 +863,7 @@ static int next_data(struct fmt *s, struct item **out) {
 }
 
 static void mismatch(struct fmt *s) {
-    fail(s, E_FORMAT, "edit descriptor does not match the type of the output item");
+    fail(s, E_FORMAT, "edit descriptor does not match the type of the item");
 }
 
 // Each put_ function edits one value and returns 0, or 1 when a record is to
@@ -931,6 +938,373 @@ i64 __badc_f90_fmt_put_char(struct fmt *s, const char *p, i64 len) {
     return 0;
 }
 
+// The character at record position i; a record is padded with blanks.
+static int at(const struct fmt *s, i64 i) {
+    return i < s->len ? (unsigned char)s->rec[i] : ' ';
+}
+
+// The value of a digit in base 16, else 99.
+static int digit(int c) {
+    c |= 32;
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : 99;
+}
+
+// The next character of a field from *p, a blank skipped or, under BZ, read
+// as a zero (F2018 13.8.6); 0 at the end of the field.
+static int next_char(const struct fmt *s, i64 *p, i64 e) {
+    for (; *p < e; ++*p) {
+        int c = at(s, *p);
+        if (c != ' ')
+            return c;
+        if (s->blank)
+            return '0';
+    }
+    return 0;
+}
+
+static void skip_blanks(const struct fmt *s, i64 *p, i64 e) {
+    while (*p < e && at(s, *p) == ' ')
+        ++*p;
+}
+
+// A case-insensitive match of `w` at *p, consumed when it matches.
+static int word(const struct fmt *s, i64 *p, i64 e, const char *w) {
+    i64 i = *p;
+    for (; *w; w++, i++)
+        if (i >= e || (at(s, i) | 32) != (*w | 32))
+            return 0;
+    *p = i;
+    return 1;
+}
+
+// The rest of the field is blank.
+static int blank_rest(const struct fmt *s, i64 p, i64 e) {
+    skip_blanks(s, &p, e);
+    return p == e;
+}
+
+// An I, B, O or Z input field (F2018 13.7.2.2, 13.7.2.4) of `bits` bits: only
+// I takes a sign, and a blank field is zero.
+static int in_int(const struct fmt *s, i64 p, i64 w, unsigned base, int bits, u64 *out) {
+    i64 e = p + w;
+    skip_blanks(s, &p, e);
+    int neg = 0, c = p < e ? at(s, p) : 0;
+    if (base == 10 && (c == '+' || c == '-')) {
+        neg = c == '-';
+        p++;
+    }
+    u64 v = 0, lim = base == 10 ? (1ull << (bits - 1)) - !neg : bits < 64 ? (1ull << bits) - 1 : ~0ull;
+    if (c && !next_char(s, &p, e))
+        return c == '+' || c == '-' ? E_VALUE : 0;
+    while ((c = next_char(s, &p, e))) {
+        unsigned d = (unsigned)digit(c);
+        if (d >= base)
+            return E_VALUE;
+        if (v > (lim - d) / base)
+            return E_OVERFLOW;
+        v = v * base + d;
+        p++;
+    }
+    *out = neg ? 0 - v : v;
+    return 0;
+}
+
+// An unsigned integer of 32-bit limbs, least significant first.
+struct big {
+    unsigned v[128];
+    int n;
+};
+
+static void big_mul(struct big *b, unsigned m, unsigned add) {
+    u64 carry = add;
+    for (int i = 0; i < b->n; i++, carry >>= 32)
+        b->v[i] = (unsigned)(carry += (u64)b->v[i] * m);
+    if (carry)
+        b->v[b->n++] = (unsigned)carry;
+}
+
+static int big_bits(const struct big *b) {
+    int n = b->n * 32;
+    for (unsigned t = b->n ? b->v[b->n - 1] : 0; n > 0 && !(t >> 31); t <<= 1)
+        n--;
+    return b->n ? n : 0;
+}
+
+static void big_shl(struct big *b, int k) {
+    int w = k / 32, r = k % 32;
+    if (!b->n)
+        return;
+    b->v[b->n] = 0;
+    for (int i = b->n; i >= 0; i--)
+        b->v[i + w] = (b->v[i] << r) | (r && i ? b->v[i - 1] >> (32 - r) : 0);
+    for (int i = 0; i < w; i++)
+        b->v[i] = 0;
+    b->n += w + 1;
+    while (b->n && !b->v[b->n - 1])
+        b->n--;
+}
+
+static void big_shr1(struct big *b) {
+    for (int i = 0; i < b->n; i++)
+        b->v[i] = (b->v[i] >> 1) | (i + 1 < b->n ? b->v[i + 1] << 31 : 0);
+    while (b->n && !b->v[b->n - 1])
+        b->n--;
+}
+
+static int big_cmp(const struct big *a, const struct big *b) {
+    if (a->n != b->n)
+        return a->n < b->n ? -1 : 1;
+    for (int i = a->n - 1; i >= 0; i--)
+        if (a->v[i] != b->v[i])
+            return a->v[i] < b->v[i] ? -1 : 1;
+    return 0;
+}
+
+static void big_sub(struct big *a, const struct big *b) {
+    long long borrow = 0;
+    for (int i = 0; i < a->n; i++) {
+        long long t = (long long)a->v[i] - (i < b->n ? b->v[i] : 0) - borrow;
+        borrow = t < 0;
+        a->v[i] = (unsigned)t;
+    }
+    while (a->n && !a->v[a->n - 1])
+        a->n--;
+}
+
+// The bits of a real of `kind` nearest to (q + sticky) x 2^b2 by `mode`, the
+// sticky part being below one unit of q (F2018 13.7.2.3.8).
+static u64 to_bits(u64 q, int b2, int sticky, int neg, int kind, int mode) {
+    int p = kind == 4 ? 24 : 53, emax = kind == 4 ? 127 : 1023, emin = 1 - emax;
+    u64 sign = (u64)neg << (kind * 8 - 1), m;
+    if (!q)
+        return sign;
+    int len = 64;
+    while (!(q >> (len - 1)))
+        len--;
+    int top = len - 1 + b2, ulp = (top < emin ? emin : top) - p + 1, shift = ulp - b2, cmp;
+    if (shift <= 0) {
+        m = q << -shift;
+        cmp = sticky ? -1 : -2;
+    } else if (shift > 64) {
+        m = 0;
+        cmp = -1;
+    } else {
+        u64 rest = shift == 64 ? q : q & ((1ull << shift) - 1), half = 1ull << (shift - 1);
+        m = shift == 64 ? 0 : q >> shift;
+        cmp = rest > half ? 1 : rest < half ? -1 : sticky;
+        cmp = !rest && !sticky ? -2 : cmp;
+    }
+    if (cmp != -2)
+        m += (u64)bump(mode, neg, cmp, (int)(m & 1));
+    if (m >> p) {
+        m >>= 1;
+        ulp++;
+    }
+    if (m && ulp + p - 1 > emax) {
+        if (!(mode == R_Z || (mode == R_U && neg) || (mode == R_D && !neg)))
+            return sign | (u64)(2 * emax + 1) << (p - 1);
+        m = (1ull << p) - 1;
+        ulp = emax - p + 1;
+    }
+    u64 biased = m >> (p - 1) ? (u64)(ulp + p - 1 + emax) : 0;
+    return sign | biased << (p - 1) | (m & ((1ull << (p - 1)) - 1));
+}
+
+// The bits nearest to the decimal digits `dg` x 10^e10, plus `sticky` below
+// the last of them: the significand divided by 5^-e10 or multiplied by 5^e10
+// to 64 bits, by exact integer arithmetic.
+static u64 decimal_bits(const char *dg, int n, int e10, int sticky, int neg, int kind, int mode) {
+    struct big a = {{0}, 0}, f = {{0}, 0};
+    for (int i = 0; i < n; i++)
+        big_mul(&a, 10, (unsigned)(dg[i] - '0'));
+    f.v[0] = 1;
+    f.n = 1;
+    for (int k = e10 < 0 ? -e10 : e10; k > 0; k -= 13)
+        big_mul(e10 < 0 ? &f : &a, pow5(k < 13 ? k : 13), 0);
+    int b2 = e10, len = big_bits(&a);
+    u64 q = 0;
+    if (e10 >= 0) {
+        for (int i = len - 1; i >= 0 && i >= len - 64; i--)
+            q = q << 1 | ((a.v[i / 32] >> (i % 32)) & 1);
+        for (int i = 0; i < len - 64; i++)
+            sticky |= (a.v[i / 32] >> (i % 32)) & 1;
+        b2 += len > 64 ? len - 64 : 0;
+    } else {
+        int k = big_bits(&f) - len + 63;
+        big_shl(k > 0 ? &a : &f, k > 0 ? k : -k);
+        big_shl(&f, 63);
+        for (int i = 63; i >= 0; i--, big_shr1(&f))
+            if (big_cmp(&a, &f) >= 0) {
+                big_sub(&a, &f);
+                q |= 1ull << i;
+            }
+        sticky |= a.n > 0;
+        b2 -= k;
+    }
+    return to_bits(q, b2, sticky, neg, kind, mode);
+}
+
+// An F, E, EN, ES, EX, D or G input field (F2018 13.7.2.3.2): an IEEE
+// exceptional value, a hexadecimal significand with a binary exponent, or a
+// decimal number. Its point is implied d digits from the right when it has
+// none, and the scale factor applies when it has no exponent.
+static int in_real(const struct fmt *s, i64 p, i64 w, int d, int kind, u64 *out) {
+    i64 e = p + w;
+    char dg[800];
+    int n = 0, e10 = 0, sticky = 0, point = 0, neg = 0, c, hex;
+    long x = 0;
+    skip_blanks(s, &p, e);
+    c = p < e ? at(s, p) : 0;
+    if (c == '+' || c == '-') {
+        neg = c == '-';
+        p++;
+    }
+    u64 sign = (u64)neg << (kind * 8 - 1), inf = kind == 4 ? 0x7f800000ull : 0x7ffull << 52;
+    // A sign followed by blanks reads as a blank field, as gfortran takes it.
+    if (blank_rest(s, p, e)) {
+        *out = 0;
+        return 0;
+    }
+    if (word(s, &p, e, "INFINITY") || word(s, &p, e, "INF")) {
+        *out = sign | inf;
+        return blank_rest(s, p, e) ? 0 : E_VALUE;
+    }
+    if (word(s, &p, e, "NAN")) {
+        if (p < e && at(s, p) == '(')
+            while (p < e && at(s, p++) != ')')
+                ;
+        *out = inf | inf >> 1;
+        return blank_rest(s, p, e) ? 0 : E_VALUE;
+    }
+    hex = word(s, &p, e, "0X");
+    u64 q = 0;
+    for (; (c = next_char(s, &p, e)); p++) {
+        int v = digit(c);
+        if (c == (s->comma ? ',' : '.') && !point) {
+            point = 1;
+        } else if (v >= (hex ? 16 : 10)) {
+            break;
+        } else if (hex) {
+            if (q >> 59) {
+                sticky |= v != 0;
+                e10 += 4 * !point;
+            } else {
+                q = q * 16 + (u64)v;
+                e10 -= 4 * point;
+            }
+        } else if (n < (int)sizeof dg && (n || v)) {
+            dg[n++] = (char)c;
+            e10 -= point;
+        } else {
+            sticky |= v != 0;
+            e10 += n ? !point : -point;
+        }
+    }
+    int has_exp = p < e && c && strchr(hex ? "Pp" : "EeDdQq+-", c);
+    if (has_exp) {
+        p += c != '+' && c != '-';
+        skip_blanks(s, &p, e);
+        c = p < e ? at(s, p) : 0;
+        int xneg = c == '-', digits = 0;
+        p += c == '+' || c == '-';
+        for (; (c = next_char(s, &p, e)) && c >= '0' && c <= '9'; p++, digits++)
+            x = x < 100000 ? x * 10 + c - '0' : x;
+        if (!digits)
+            return E_VALUE;
+        x = xneg ? -x : x;
+    }
+    if (p < e && c)
+        return E_VALUE;
+    if (hex) {
+        *out = to_bits(q, e10 + (int)x, sticky, neg, kind, s->round);
+        return 0;
+    }
+    e10 += (has_exp ? (int)x : -s->scale) - (point || d < 0 ? 0 : d);
+    if (!n) {
+        *out = sign;
+        return 0;
+    }
+    // A value beyond the range of every kind keeps its side of it.
+    if (n + e10 > 320 || n + e10 < -340) {
+        e10 = n + e10 > 0 ? 400 : -400;
+        n = 1;
+        dg[0] = '1';
+    }
+    *out = decimal_bits(dg, n, e10, sticky, neg, kind, s->round);
+    return 0;
+}
+
+// An L input field (F2018 13.7.3): blanks, an optional point, then T or F.
+static int in_logical(const struct fmt *s, i64 p, i64 w, u64 *out) {
+    i64 e = p + w;
+    skip_blanks(s, &p, e);
+    p += p < e && at(s, p) == '.';
+    int c = p < e ? at(s, p) | 32 : 0;
+    *out = c == 't';
+    return c == 't' || c == 'f' ? 0 : E_VALUE;
+}
+
+// Read one item into `p`: an integer, real or logical value of `size` bytes
+// (type 0, 1 or 2) or `size` characters (type 3). Returns 0, or 1 when a record
+// is to be read first, after which the call is repeated.
+i64 __badc_f90_fmt_get(struct fmt *s, void *p, i64 size, i64 type) {
+    struct item *it;
+    int r = next_data(s, &it);
+    if (r != 2)
+        return r;
+    int k = it->kind, bits = k == K_B || k == K_O || k == K_Z;
+    int fits = type == 0   ? k == K_I || bits
+               : type == 1 ? (k >= K_F && k < K_G) || bits
+               : type == 2 ? k == K_L
+                           : k == K_A;
+    i64 w = type == 3 && it->w <= 0 ? size : it->w, f = s->pos;
+    if (!fits && k != K_G) {
+        mismatch(s);
+        return 0;
+    }
+    if (w <= 0) {
+        fail(s, E_FORMAT, "an input edit descriptor has no width");
+        return 0;
+    }
+    s->pos += w;
+    // A: the rightmost characters of a field wider than the item, else the
+    // field padded with blanks (F2018 13.7.4).
+    for (i64 i = 0; type == 3 && i < size; i++)
+        ((char *)p)[i] = (char)(w >= size ? at(s, f + w - size + i) : i < w ? at(s, f + i) : ' ');
+    u64 v;
+    unsigned base = k == K_B ? 2 : k == K_O ? 8 : k == K_Z ? 16 : 10;
+    int st = type == 3   ? -1
+             : type == 2 ? in_logical(s, f, w, &v)
+             : type == 1 && !bits ? in_real(s, f, w, it->d, (int)size, &v)
+                                  : in_int(s, f, w, base, (int)size * 8, &v);
+    if (st > 0)
+        fail(s, st, st == E_VALUE ? "bad value in an input field" : "value overflows its kind");
+    else if (!st)
+        memcpy(p, &v, (size_t)size);
+    return 0;
+}
+
+// The next record of an input transfer, a NUL-terminated `rec`; `end` is set
+// at the end of the file instead.
+void __badc_f90_fmt_record(struct fmt *s, const char *rec, i64 end) {
+    s->ready = 0;
+    s->len = s->pos = 0;
+    if (end) {
+        fail(s, E_END, "end of file");
+        return;
+    }
+    i64 n = (i64)strlen(rec);
+    if (reserve(s, n))
+        memcpy(s->rec, rec, (size_t)n);
+    s->pos = 0;
+}
+
+i64 __badc_f90_fmt_begin_read(struct fmt *s, const char *f, i64 n) {
+    i64 r = __badc_f90_fmt_begin(s, f, n, -1, -1);
+    s->input = 1;
+    return r;
+}
+
 // End the transfer: 1 while a record is ready to write, then 2 with the last
 // record, 3 when it does not end the record (`$`), or 0 with none, as after
 // an error that left the record empty.
@@ -941,14 +1315,15 @@ i64 __badc_f90_fmt_end(struct fmt *s) {
     return s->status == E_END || (s->status && !s->len) ? 0 : s->no_advance ? 3 : 2;
 }
 
-// Release the state and return the IOSTAT= value; without an IOSTAT= or
-// ERR= specifier an error ends the program (F2018 12.11.2).
+// Release the state and return the IOSTAT= value. An end-of-file or
+// end-of-record condition `handled` lacks bit 2 for, or an error it lacks bit 1
+// for, ends the program (F2018 12.11).
 i64 __badc_f90_fmt_finish(struct fmt *s, i64 handled) {
     free(s->items);
     free(s->pool);
     free(s->rec);
     // fputs, not fprintf: the printf family formats through ucrtbase.dll on Windows.
-    if (s->status && !handled) {
+    if (s->status && !(handled & (s->status < 0 ? 2 : 1))) {
         fputs("Fortran runtime error: ", stderr);
         fputs(s->msg, stderr);
         fputs("\n", stderr);

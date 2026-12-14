@@ -662,8 +662,9 @@ program ctor_conversions
   if (ios /= 0 .or. iv_rd /= 0) stop 30
   read(buf, '(F5.1)', iostat=ios) rf_rd
   if (ios /= 0 .or. rf_rd /= 0.0) stop 31
+  ! F2018 13.7.3: an L input field holds a T or an F; a blank one is no value.
   read(buf, '(L5)', iostat=ios) lg
-  if (ios /= 0 .or. lg) stop 32
+  if (ios /= 5010 .or. .not. lg) stop 32
 
   stop 299
 end program ctor_conversions

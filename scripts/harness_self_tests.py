@@ -41,6 +41,7 @@ CHECKS = [
     ["scripts/shape_fuzz.py", "--self-test"],
     ["scripts/c_reduce.py", "--self-test"],
     ["scripts/fortran_format_diff.py", "--self-test"],
+    ["scripts/fortran_input_diff.py", "--self-test"],
     ["scripts/long_functions.py", "--self-test"],
     ["scripts/long_functions.py", "--check"],
 ]

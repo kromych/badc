@@ -1075,6 +1075,109 @@ end program
     assert_eq!(run_all(src), 0);
 }
 
+/// Formatted input follows F2018 13.7 under a constant or a run-time format: I, B, O,
+/// Z, F, E, D, G, L and A fields, BN/BZ, DC, kP, the implied decimal point, directed
+/// rounding, IEEE exceptional and hexadecimal values, positioning, records, reversion,
+/// the end of the file, and the IOSTAT= value of each error.
+#[test]
+#[cfg(feature = "std")]
+fn formatted_input_reads_each_field_as_its_descriptor_says() {
+    let src = r#"
+program reads
+  implicit none
+  character(len=60) :: b
+  character(len=8) :: lines(3) = ['  1   2 ', '  3   4 ', '  5   6 ']
+  character(len=20) :: f
+  character(len=5) :: c
+  character(len=2) :: two = '12'
+  integer :: i, j, k(4), ios
+  real(8) :: x, w
+  real(4) :: y
+  complex(8) :: z
+  logical :: l
+  b = '  12  -7 1.5   T hello'
+  read(b, '(2I4,F4.1,L4,1X,A5)') i, j, x, l, c
+  if (i /= 12 .or. j /= -7 .or. x /= 1.5d0 .or. .not. l .or. c /= 'hello') stop 1
+  b = '12345 1 2 1,5'
+  read(b, '(F5.2,BZ,I4,DC,F4.1)') x, i, y
+  if (x /= 123.45d0 .or. i /= 102 .or. y /= 1.5) stop 2
+  b = '0.1'
+  read(b, '(RU,F3.1)') y
+  read(b, '(RD,F3.1)') x
+  write(b, '(Z8.8,1X,Z16.16)') y, x
+  if (b /= '3DCCCCCD 3FB9999999999999') stop 3
+  b = '2.4703282292062328e-324 2.4703282292062327e-324'
+  read(b, '(2E24.0)') x, w
+  write(b, '(Z16.16,1X,Z16.16)') x, w
+  if (b /= '0000000000000001 0000000000000000') stop 4
+  b = '0X1.8P1  -Inf  NaN'
+  read(b, '(F7.0,F6.0,F5.0)') x, z
+  if (x /= 3 .or. real(z) > -huge(x) .or. aimag(z) == aimag(z)) stop 5
+  b = '1.5E1 1.5+1 1.5'
+  read(b, '(2P,F5.1,F6.1,F4.1)') x, z
+  if (x /= 15 .or. real(z) /= 15 .or. aimag(z) /= 0.015d0) stop 6
+  b = '101ff3FC00000    '
+  read(b, '(B3,Z2,Z8,F4.1)') i, j, y, x
+  if (i /= 5 .or. j /= 255 .or. y /= 1.5 .or. x /= 0) stop 7
+  b = 'ab12cd34  .T 42abcdefg'
+  read(b, '(T7,I2,TL6,I2,T9,G4.0,G3.0,A7)') i, j, l, k(1), c
+  if (i /= 34 .or. j /= 12 .or. .not. l .or. k(1) /= 42 .or. c /= 'cdefg') stop 8
+  read(two, '(I5,A)') i, c
+  if (i /= 12 .or. c /= ' ') stop 9
+  read(lines, '(2I4)') i, j, k
+  if (i /= 1 .or. j /= 2 .or. any(k /= [3, 4, 5, 6])) stop 10
+  read(lines, '(I4/I4)') i, j
+  if (i /= 1 .or. j /= 3) stop 11
+  k = 0
+  read(lines, '(I4)', iostat=ios) k
+  if (ios /= -1 .or. any(k(1:3) /= [1, 3, 5])) stop 12
+  read(lines, '(I4)', end=13) k
+  stop 13
+13 f = '(F6.0)'
+  b = '  1e+2'
+  read(b, f) x
+  if (x /= 100) stop 14
+  b = '12x'
+  read(b, '(I3)', err=15) i
+  stop 15
+15 b = '99999999999'
+  read(b, '(I11)', iostat=ios) i
+  if (ios /= 5011) stop 16
+  f = '(I0)'
+  read(b, f, iostat=ios) i
+  if (ios /= 5006) stop 17
+  f = '("x",I1)'
+  read(b, f, iostat=ios) i
+  if (ios /= 5006) stop 18
+  read(b, '(F3.0)', iostat=ios) i
+  if (ios /= 5006) stop 19
+  b = '-'
+  read(b, '(F3.0)') x
+  read(b, '(I3)', iostat=ios) i
+  if (x /= 0 .or. ios /= 5010) stop 20
+  open(10, status='scratch')
+  write(10, '(A)') ' 1.25 2.5', '7', '8'
+  rewind(10)
+  read(10, '(F5.2,F4.1/I1)') z, i
+  read(10, '(I1)') j
+  if (z /= (1.25d0, 2.5d0) .or. i /= 7 .or. j /= 8) stop 21
+  read(10, '(I1)', iostat=ios) i
+  if (ios /= -1) stop 22
+  close(10)
+end program
+"#;
+    assert_eq!(run_all(src), 0);
+}
+
+/// An end of file that no IOSTAT= or END= handles ends the program (F2018 12.11.3).
+#[test]
+#[cfg(feature = "std")]
+fn an_unhandled_end_of_file_in_a_formatted_read_ends_the_program() {
+    let src = "program p\n  character(len=4) :: s(1) = ['1']\n  integer :: i, j\n  \
+               read(s, '(I1/I1)') i, j\n  stop 60\nend program p\n";
+    assert_eq!(run_all(src), 2);
+}
+
 /// A format given at run time is checked by the grammar the compile-time check uses.
 #[test]
 #[cfg(feature = "std")]

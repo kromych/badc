@@ -1,7 +1,6 @@
 //! Fortran formatted, list-directed, internal-file, and unformatted `WRITE`/`PRINT` lowering.
 
 use alloc::format;
-use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::c5::codegen::CallConv;
@@ -14,18 +13,7 @@ use crate::fortran::types::*;
 use super::super::expr::RVal;
 use super::super::runtime::{ensure_io_direct_flush, ensure_io_rec_write, ensure_io_write_bytes};
 use super::super::stmt::FuncIrGen;
-
-/// Bytes a statement reserves for the state of the format engine
-/// (`libc/lib/fortran_fmt.c`), which reads its record from offsets 0 and 8.
-const FMT_STATE_SIZE: i64 = 128;
-
-/// The text of a format; the engine copies what it keeps, so `temps`, the array
-/// temporaries (descriptor, buffer, rank, base) holding it, are freed once it is parsed.
-struct FormatText {
-    ptr: ValueId,
-    len: ValueId,
-    temps: Vec<(ValueId, ValueId, usize, BaseType)>,
-}
+use super::{FMT_STATE_SIZE, FormatText};
 
 /// Output sink target for `WRITE` / `PRINT`.
 enum WriteSink {
@@ -459,61 +447,6 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         }
     }
 
-    /// The address and length of the format `fmt` names: a FORMAT statement's or a
-    /// character constant's text, or a character variable's value.
-    fn format_spec(&mut self, fmt: &HirIoFmt) -> Option<FormatText> {
-        let text = match fmt {
-            HirIoFmt::Label(lbl) => format!("({})", self.proc.formats.get(lbl)?),
-            HirIoFmt::Expr(e) => match &e.kind {
-                HirExprKind::Const(ConstVal::Char(bytes)) => {
-                    String::from_utf8_lossy(bytes).into_owned()
-                }
-                // F2018 13.2.1: the elements of a character array, concatenated in
-                // array element order.
-                _ if e.ty.is_array() => {
-                    let RVal::Array {
-                        desc_ptr,
-                        owned_buf,
-                    } = self.eval_expr(e)
-                    else {
-                        return None;
-                    };
-                    let (rank, base) = (e.ty.rank(), e.ty.base);
-                    let (tdesc, tbuf) = self.clone_array_to_temp(desc_ptr, rank, base);
-                    let esz = self.load_desc_elem_size(desc_ptr);
-                    let n = self.emit_desc_total_elems(desc_ptr, rank);
-                    let len = self.b.binop(BinOp::Mul, esz, n);
-                    let mut temps = alloc::vec![(tdesc, tbuf, rank, base)];
-                    temps.extend(owned_buf.map(|ob| (desc_ptr, ob, rank, base)));
-                    return Some(FormatText {
-                        ptr: tbuf,
-                        len,
-                        temps,
-                    });
-                }
-                _ => match self.eval_expr(e) {
-                    RVal::Char { ptr, len } => {
-                        let temps = Vec::new();
-                        return Some(FormatText { ptr, len, temps });
-                    }
-                    _ => return None,
-                },
-            },
-            _ => return None,
-        };
-        let off = self.m.intern_bytes(text.as_bytes(), false);
-        let (ptr, len) = (self.b.imm_data(off), self.b.imm(text.len() as i64));
-        let temps = Vec::new();
-        Some(FormatText { ptr, len, temps })
-    }
-
-    /// Call engine entry `name` with `args`, `double` where `fp` has the bit.
-    fn fmt_call(&mut self, name: &'static str, args: Vec<ValueId>, fp: FpMask) -> ValueId {
-        let pc = self.m.ensure_runtime_c_fn(name);
-        let n = args.len();
-        self.b.call(pc, args, n, false, fp, CallConv::Target)
-    }
-
     /// A formatted transfer (F2018 13): the format engine edits each value and hands
     /// back each record it completes for `sink`; the last one ends with a newline when
     /// `newline` is set and the format does not suppress it.
@@ -569,7 +502,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         }
         self.b.jmp(done_bb);
         self.b.switch_to(done_bb);
-        let handled = self.b.imm(i64::from(iostat.is_some()));
+        let handled = self.b.imm(if iostat.is_some() { 3 } else { 0 });
         let finish = alloc::vec![st, handled];
         let status = self.fmt_call("__badc_f90_fmt_finish", finish, FpMask::EMPTY);
         if let Some(ios) = iostat {

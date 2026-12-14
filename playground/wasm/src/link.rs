@@ -204,13 +204,23 @@ fn compile_modula2(unit: &ProjectFile, target: Target, hosted: bool) -> Result<P
     if !errors.is_empty() {
         return Err(report(errors));
     }
-    // Inject the built-in Playground graphics definition module when referenced
+    // Inject the built-in Playground graphics definition module when imported
     // and not supplied by the user.
-    let uses_playground = unit.group.iter().any(|(_, s)| s.contains("Playground"));
-    let has_user_pg_def = defs
-        .iter()
-        .any(|u| matches!(&u.kind, m2::UnitKind::Definition(d) if d.name.name == "Playground"));
-    if uses_playground && !has_user_pg_def {
+    let m2_imports_pg = |imports: &[m2::Import]| {
+        imports.iter().any(|imp| {
+            imp.from.as_ref().is_some_and(|id| id.name == "Playground")
+                || (imp.from.is_none() && imp.names.iter().any(|id| id.name == "Playground"))
+        })
+    };
+    let uses_playground = defs.iter().chain(&impls).chain(&mains).any(|u| match &u.kind {
+        m2::UnitKind::Definition(d) => m2_imports_pg(&d.imports),
+        m2::UnitKind::Implementation(m) | m2::UnitKind::Program(m) => m2_imports_pg(&m.imports),
+    });
+    let has_user_pg = defs.iter().chain(&impls).chain(&mains).any(|u| match &u.kind {
+        m2::UnitKind::Definition(d) => d.name.name == "Playground",
+        m2::UnitKind::Implementation(m) | m2::UnitKind::Program(m) => m.name.name == "Playground",
+    });
+    if uses_playground && !has_user_pg {
         let pg_unit_id = unit.group.len() as u32 + 1;
         opts.source_names
             .push((pg_unit_id, String::from("<Playground.def>")));
@@ -304,11 +314,20 @@ fn compile_c3(unit: &ProjectFile, target: Target) -> Result<Program, C5Error> {
         .zip(maps.iter().cloned())
         .collect();
     let mut debug_texts: Vec<String> = unit.group.iter().map(|(_, s)| s.clone()).collect();
-    let uses_playground = unit.group.iter().any(|(_, s)| s.contains("playground"));
-    let has_user_pg = unit
-        .group
-        .iter()
-        .any(|(n, s)| c3_module_name(n) == "playground" || s.contains("module playground;"));
+    let uses_playground = units.iter().any(|u| {
+        u.file.sections.iter().any(|sec| {
+            sec.imports
+                .iter()
+                .any(|imp| imp.path.first().map(String::as_str) == Some("playground"))
+        })
+    });
+    let has_user_pg = units.iter().any(|u| {
+        u.default_module == "playground"
+            || u.file
+                .sections
+                .iter()
+                .any(|sec| sec.name.len() == 1 && sec.name[0] == "playground")
+    });
     if uses_playground && !has_user_pg {
         let pg_file = c3::parse(bindings::PLAYGROUND_C3)
             .map_err(|_| C5Error::Runtime(String::from("internal error: playground.c3 failed to parse")))?;
@@ -456,15 +475,15 @@ fn compile_fortran(
         return Err(C5Error::Compile(errors));
     }
 
-    let uses_playground = unit
-        .group
-        .iter()
-        .any(|(_, s)| s.to_ascii_lowercase().contains("playground"));
-    let has_user_pg = unit.group.iter().any(|(_, s)| {
-        s.lines().any(|l| {
-            let t = l.trim().to_ascii_lowercase();
-            t == "module playground" || t.starts_with("module playground ")
-        })
+    let uses_playground = parsed_units.iter().any(|su| {
+        fortran::collect_unit_uses(&su.file)
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case("playground"))
+    });
+    let has_user_pg = parsed_units.iter().any(|su| {
+        fortran::collect_defined_modules(&su.file)
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case("playground"))
     });
     if uses_playground && !has_user_pg {
         let pg_file = fortran::parse(bindings::PLAYGROUND_FORTRAN, fortran::SourceForm::Free)
@@ -631,7 +650,12 @@ fn compile_zig(
             return Err(missing(format!("the project has no file `{}`", unit.name)));
         }
     }
-    let uses_playground = unit.group.iter().any(|(_, s)| s.contains("\"playground\""));
+    let uses_playground = unit.group.iter().any(|(_, s)| {
+        s.lines().any(|line| {
+            let code = line.split("//").next().unwrap_or("");
+            code.contains("@import(\"playground\")")
+        })
+    });
     let has_user_pg = unit.group.iter().any(|(n, _)| n == "playground.zig");
     if let Some(root_mod) = root_id
         && uses_playground

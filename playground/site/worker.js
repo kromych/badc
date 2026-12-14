@@ -237,7 +237,7 @@ function runRequest(msg) {
 }
 
 function handleGfxTick(msg) {
-  if (!wasm || activeRunId === 0 || msg.id !== activeRunId) return;
+  if (!wasm || wasmTrapped || activeRunId === 0 || msg.id !== activeRunId) return;
   currentRequestId = msg.id;
   streamIsDebug = false;
   let reply;
@@ -263,7 +263,7 @@ function handleGfxTick(msg) {
 
 function handleRunStop() {
   activeRunId = 0;
-  if (wasm && typeof wasm.wasm_run_stop === "function") {
+  if (wasm && !wasmTrapped && typeof wasm.wasm_run_stop === "function") {
     const [p, l] = unpackPtrLen(wasm.wasm_run_stop());
     if (p && l) wasm.wasm_dealloc(p, l);
   }

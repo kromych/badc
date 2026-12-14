@@ -441,8 +441,13 @@ static inline void pg_mat4_rotate_z(float *m, float rad) {
 }
 
 static inline void pg_mat4_perspective(float *m, float fovy_rad, float aspect, float near_z, float far_z) {
+    float t = tanf(fovy_rad * 0.5f);
+    if (fabsf(t) < 1e-8f || fabsf(aspect) < 1e-8f || fabsf(near_z - far_z) < 1e-8f) {
+        pg_mat4_identity(m);
+        return;
+    }
     for (int i = 0; i < 16; i++) m[i] = 0.0f;
-    float f = 1.0f / tanf(fovy_rad * 0.5f);
+    float f = 1.0f / t;
     float nf = 1.0f / (near_z - far_z);
     m[0] = f / aspect;
     m[5] = f;
@@ -452,6 +457,10 @@ static inline void pg_mat4_perspective(float *m, float fovy_rad, float aspect, f
 }
 
 static inline void pg_mat4_ortho(float *m, float l, float r, float b, float t, float n, float f) {
+    if (fabsf(r - l) < 1e-8f || fabsf(t - b) < 1e-8f || fabsf(f - n) < 1e-8f) {
+        pg_mat4_identity(m);
+        return;
+    }
     for (int i = 0; i < 16; i++) m[i] = 0.0f;
     m[0] = 2.0f / (r - l);
     m[5] = 2.0f / (t - b);
@@ -490,8 +499,10 @@ static inline void pg__fmt_short(char *out, float v) {
         return;
     }
     int pos = 0;
-    if (v < 0.0f) { out[pos++] = '-'; v = -v; }
+    int neg = v < 0.0f;
+    if (neg) v = -v;
     int32_t scaled = (int32_t)(v * 100.0f + 0.5f);
+    if (neg && scaled > 0) out[pos++] = '-';
     int32_t whole = scaled / 100;
     int32_t frac = scaled % 100;
     char tmp[12];

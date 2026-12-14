@@ -407,12 +407,14 @@ impl PlaygroundGfx {
                 continue;
             }
             if let Some(st) = self.controls.get_mut(id) {
-                if kind == CTRL_BUTTON {
-                    if val > 0.0 {
-                        st.clicked = true;
+                if st.kind == kind {
+                    if kind == CTRL_BUTTON {
+                        if val > 0.0 {
+                            st.clicked = true;
+                        }
+                    } else {
+                        st.value = val;
                     }
-                } else {
-                    st.value = val;
                 }
             } else if self.controls.len() < MAX_CONTROLS {
                 self.controls.insert(
@@ -428,10 +430,11 @@ impl PlaygroundGfx {
         }
     }
 
-    fn alloc_id(&mut self) -> i32 {
+    fn alloc_id(&mut self) -> Option<i32> {
+        let next = self.next_id.checked_add(1)?;
         let id = self.next_id;
-        self.next_id = self.next_id.saturating_add(1);
-        id
+        self.next_id = next;
+        Some(id)
     }
 
     fn ensure_init(&mut self, default_w: i32, default_h: i32) {
@@ -452,6 +455,9 @@ impl PlaygroundGfx {
     }
 
     fn push_cmd(&mut self, op: u16, flags: u16, write_payload: impl FnOnce(&mut Vec<u8>)) -> bool {
+        if op != OP_INIT {
+            self.ensure_init(640, 480);
+        }
         self.used = true;
         if self.cmd_count >= MAX_CMDS_PER_FRAME || self.cmdbuf.len() >= MAX_CMDBUF_BYTES {
             self.warn_overflow();
@@ -614,6 +620,9 @@ impl PlaygroundGfx {
     }
 
     fn register_or_read_control(&mut self, spec: ControlSpec<'_>) -> (f64, bool) {
+        if spec.id.is_empty() {
+            return (spec.def_v, false);
+        }
         if let Some(st) = self.controls.get_mut(spec.id)
             && st.kind == spec.kind
         {
@@ -769,7 +778,6 @@ impl PlaygroundGfx {
 
             // --- Interactive Controls ---
             "pg_slider_f" => {
-                self.ensure_init(640, 480);
                 let id = read_opt_str(arg(0)? as u64, 64, mem)?;
                 let label = read_opt_str(arg(1)? as u64, 128, mem)?;
                 let a = finite_f64(f64::from(arg_f32(2)?), 0.0);
@@ -791,7 +799,6 @@ impl PlaygroundGfx {
                 Ok(HostCall::Return(vm_ret_f32(clamped as f32)))
             }
             "pg_slider_i" => {
-                self.ensure_init(640, 480);
                 let id = read_opt_str(arg(0)? as u64, 64, mem)?;
                 let label = read_opt_str(arg(1)? as u64, 128, mem)?;
                 let a = arg_i32(2)?;
@@ -812,7 +819,6 @@ impl PlaygroundGfx {
                 Ok(HostCall::Return(i64::from(iv)))
             }
             "pg_checkbox" => {
-                self.ensure_init(640, 480);
                 let id = read_opt_str(arg(0)? as u64, 64, mem)?;
                 let label = read_opt_str(arg(1)? as u64, 128, mem)?;
                 let def_v = if arg_i32(2)? != 0 { 1.0 } else { 0.0 };
@@ -829,7 +835,6 @@ impl PlaygroundGfx {
                 Ok(HostCall::Return(if val != 0.0 { 1 } else { 0 }))
             }
             "pg_button" => {
-                self.ensure_init(640, 480);
                 let id = read_opt_str(arg(0)? as u64, 64, mem)?;
                 let label = read_opt_str(arg(1)? as u64, 128, mem)?;
                 let (_, clicked) = self.register_or_read_control(ControlSpec {
@@ -845,7 +850,6 @@ impl PlaygroundGfx {
                 Ok(HostCall::Return(i64::from(clicked)))
             }
             "pg_select" => {
-                self.ensure_init(640, 480);
                 let id = read_opt_str(arg(0)? as u64, 64, mem)?;
                 let label = read_opt_str(arg(1)? as u64, 128, mem)?;
                 let opts = read_opt_str(arg(2)? as u64, 512, mem)?;
@@ -917,7 +921,6 @@ impl PlaygroundGfx {
                 Ok(HostCall::Return(0))
             }
             "pg_tex_create" => {
-                self.ensure_init(640, 480);
                 let w = arg_i32(0)?;
                 let h = arg_i32(1)?;
                 let fmt = arg_i32(2)?;
@@ -937,7 +940,9 @@ impl PlaygroundGfx {
                 } else {
                     None
                 };
-                let id = self.alloc_id();
+                let Some(id) = self.alloc_id() else {
+                    return Ok(HostCall::Return(0));
+                };
                 if !self.push_cmd(OP_TEX_CREATE, 0, |p| {
                     p.extend_from_slice(&id.to_le_bytes());
                     p.extend_from_slice(&w.to_le_bytes());
@@ -997,19 +1002,18 @@ impl PlaygroundGfx {
             "pg_tex_destroy" => {
                 let id = arg_i32(0)?;
                 if self.textures.get(&id).is_some_and(|e| !e.owned_by_target)
+                    && self.push_cmd(OP_TEX_DESTROY, 0, |p| {
+                        p.extend_from_slice(&id.to_le_bytes());
+                    })
                     && let Some(entry) = self.textures.remove(&id)
                 {
                     self.tex_bytes = self.tex_bytes.saturating_sub(entry.bytes);
-                    self.push_cmd(OP_TEX_DESTROY, 0, |p| {
-                        p.extend_from_slice(&id.to_le_bytes());
-                    });
                 }
                 Ok(HostCall::Return(0))
             }
 
             // --- Tier 2: Accelerated 2D ---
             "pg_clear" => {
-                self.ensure_init(640, 480);
                 let rgba = arg_u32(0)?;
                 self.push_cmd(OP_CLEAR, 0, |p| p.extend_from_slice(&rgba.to_le_bytes()));
                 Ok(HostCall::Return(0))
@@ -1062,7 +1066,6 @@ impl PlaygroundGfx {
                 Ok(HostCall::Return(0))
             }
             "pg_rect" => {
-                self.ensure_init(640, 480);
                 let (x, y, w, h, rgba) =
                     (arg_f32(0)?, arg_f32(1)?, arg_f32(2)?, arg_f32(3)?, arg_u32(4)?);
                 self.push_cmd(OP_RECT, 0, |p| {
@@ -1074,7 +1077,6 @@ impl PlaygroundGfx {
                 Ok(HostCall::Return(0))
             }
             "pg_rect_stroke" => {
-                self.ensure_init(640, 480);
                 let (x, y, w, h, lw, rgba) = (
                     arg_f32(0)?,
                     arg_f32(1)?,
@@ -1092,7 +1094,6 @@ impl PlaygroundGfx {
                 Ok(HostCall::Return(0))
             }
             "pg_circle" => {
-                self.ensure_init(640, 480);
                 let (cx, cy, r, rgba) = (arg_f32(0)?, arg_f32(1)?, arg_f32(2)?, arg_u32(3)?);
                 self.push_cmd(OP_CIRCLE, 0, |p| {
                     for f in [cx, cy, r] {
@@ -1103,7 +1104,6 @@ impl PlaygroundGfx {
                 Ok(HostCall::Return(0))
             }
             "pg_circle_stroke" => {
-                self.ensure_init(640, 480);
                 let (cx, cy, r, lw, rgba) =
                     (arg_f32(0)?, arg_f32(1)?, arg_f32(2)?, arg_f32(3)?, arg_u32(4)?);
                 self.push_cmd(OP_CIRCLE_STROKE, 0, |p| {
@@ -1115,7 +1115,6 @@ impl PlaygroundGfx {
                 Ok(HostCall::Return(0))
             }
             "pg_line" => {
-                self.ensure_init(640, 480);
                 let (x0, y0, x1, y1, lw, rgba) = (
                     arg_f32(0)?,
                     arg_f32(1)?,
@@ -1133,7 +1132,6 @@ impl PlaygroundGfx {
                 Ok(HostCall::Return(0))
             }
             "pg_tri" => {
-                self.ensure_init(640, 480);
                 let (x0, y0, x1, y1, x2, y2, rgba) = (
                     arg_f32(0)?,
                     arg_f32(1)?,
@@ -1152,7 +1150,6 @@ impl PlaygroundGfx {
                 Ok(HostCall::Return(0))
             }
             "pg_poly" => {
-                self.ensure_init(640, 480);
                 let ptr = arg(0)? as u64;
                 let count = arg_i32(1)?;
                 let rgba = arg_u32(2)?;
@@ -1170,7 +1167,6 @@ impl PlaygroundGfx {
                 Ok(HostCall::Return(0))
             }
             "pg_quads_2d" => {
-                self.ensure_init(640, 480);
                 let ptr = arg(0)? as u64;
                 let count = arg_i32(1)?;
                 let tex = arg_i32(2)?;
@@ -1186,7 +1182,6 @@ impl PlaygroundGfx {
                 Ok(HostCall::Return(0))
             }
             "pg_sprite" => {
-                self.ensure_init(640, 480);
                 let tex = arg_i32(0)?;
                 let vals = [
                     arg_f32(1)?,
@@ -1209,7 +1204,6 @@ impl PlaygroundGfx {
                 Ok(HostCall::Return(0))
             }
             "pg_text" => {
-                self.ensure_init(640, 480);
                 let (x, y, size, rgba) = (arg_f32(0)?, arg_f32(1)?, arg_f32(2)?, arg_u32(3)?);
                 let text = read_opt_str(arg(4)? as u64, MAX_TEXT_BYTES, mem)?;
                 if text.is_empty() {
@@ -1228,7 +1222,6 @@ impl PlaygroundGfx {
 
             // --- Tier 3A: Built-in 3D ---
             "pg_3d_begin" => {
-                self.ensure_init(640, 480);
                 let view = Self::read_mat4_or_identity(arg(0)? as u64, mem)?;
                 let proj = Self::read_mat4_or_identity(arg(1)? as u64, mem)?;
                 self.push_cmd(OP_BEGIN_3D, 0, |p| {
@@ -1297,7 +1290,6 @@ impl PlaygroundGfx {
                 Ok(HostCall::Return(0))
             }
             "pg_mesh_create" => {
-                self.ensure_init(640, 480);
                 let vptr = arg(0)? as u64;
                 let vcount = arg_i32(1)?;
                 let iptr = arg(2)? as u64;
@@ -1330,7 +1322,9 @@ impl PlaygroundGfx {
                 } else {
                     Vec::new()
                 };
-                let id = self.alloc_id();
+                let Some(id) = self.alloc_id() else {
+                    return Ok(HostCall::Return(0));
+                };
                 let eff_icount = (ibytes.len() / 4) as u32;
                 if !self.push_cmd(OP_MESH_CREATE, 0, |p| {
                     p.extend_from_slice(&id.to_le_bytes());
@@ -1396,11 +1390,13 @@ impl PlaygroundGfx {
             }
             "pg_mesh_destroy" => {
                 let id = arg_i32(0)?;
-                if let Some(sz) = self.meshes.remove(&id) {
-                    self.mesh_bytes = self.mesh_bytes.saturating_sub(sz);
-                    self.push_cmd(OP_MESH_DESTROY, 0, |p| {
+                if self.meshes.contains_key(&id)
+                    && self.push_cmd(OP_MESH_DESTROY, 0, |p| {
                         p.extend_from_slice(&id.to_le_bytes());
-                    });
+                    })
+                    && let Some(sz) = self.meshes.remove(&id)
+                {
+                    self.mesh_bytes = self.mesh_bytes.saturating_sub(sz);
                 }
                 Ok(HostCall::Return(0))
             }
@@ -1438,7 +1434,6 @@ impl PlaygroundGfx {
 
             // --- Tier 3B: Custom Shaders & Offscreen Targets ---
             "pg_shader_create" => {
-                self.ensure_init(640, 480);
                 if self.shaders.len() >= MAX_SHADERS {
                     return Ok(HostCall::Return(0));
                 }
@@ -1453,7 +1448,9 @@ impl PlaygroundGfx {
                     None
                 };
                 let frag = read_opt_str(fptr, MAX_SHADER_SRC_BYTES, mem)?;
-                let id = self.alloc_id();
+                let Some(id) = self.alloc_id() else {
+                    return Ok(HostCall::Return(0));
+                };
                 if !self.push_cmd(OP_SHADER_CREATE, 0, |p| {
                     p.extend_from_slice(&id.to_le_bytes());
                     p.extend_from_slice(&(u32::from(vert.is_some())).to_le_bytes());
@@ -1479,15 +1476,16 @@ impl PlaygroundGfx {
             }
             "pg_shader_destroy" => {
                 let id = arg_i32(0)?;
-                if self.shaders.remove(&id) {
-                    self.push_cmd(OP_SHADER_DESTROY, 0, |p| {
+                if self.shaders.contains(&id)
+                    && self.push_cmd(OP_SHADER_DESTROY, 0, |p| {
                         p.extend_from_slice(&id.to_le_bytes());
-                    });
+                    })
+                {
+                    self.shaders.remove(&id);
                 }
                 Ok(HostCall::Return(0))
             }
             "pg_draw_fullscreen" => {
-                self.ensure_init(640, 480);
                 self.push_cmd(OP_DRAW_FULLSCREEN, 0, |_| {});
                 Ok(HostCall::Return(0))
             }
@@ -1546,7 +1544,6 @@ impl PlaygroundGfx {
                 Ok(HostCall::Return(0))
             }
             "pg_target_create" => {
-                self.ensure_init(640, 480);
                 let w = arg_i32(0)?;
                 let h = arg_i32(1)?;
                 let has_depth = if arg_i32(2)? != 0 { 1i32 } else { 0i32 };
@@ -1560,8 +1557,9 @@ impl PlaygroundGfx {
                 {
                     return Ok(HostCall::Return(0));
                 }
-                let id = self.alloc_id();
-                let tex_id = self.alloc_id();
+                let (Some(id), Some(tex_id)) = (self.alloc_id(), self.alloc_id()) else {
+                    return Ok(HostCall::Return(0));
+                };
                 if !self.push_cmd(OP_TARGET_CREATE, 0, |p| {
                     p.extend_from_slice(&id.to_le_bytes());
                     p.extend_from_slice(&tex_id.to_le_bytes());
@@ -1598,13 +1596,14 @@ impl PlaygroundGfx {
             }
             "pg_target_destroy" => {
                 let id = arg_i32(0)?;
-                if let Some((tex_id, _)) = self.targets.remove(&id) {
-                    if let Some(entry) = self.textures.remove(&tex_id) {
-                        self.tex_bytes = self.tex_bytes.saturating_sub(entry.bytes);
-                    }
-                    self.push_cmd(OP_TARGET_DESTROY, 0, |p| {
+                if self.targets.contains_key(&id)
+                    && self.push_cmd(OP_TARGET_DESTROY, 0, |p| {
                         p.extend_from_slice(&id.to_le_bytes());
-                    });
+                    })
+                    && let Some((tex_id, _)) = self.targets.remove(&id)
+                    && let Some(entry) = self.textures.remove(&tex_id)
+                {
+                    self.tex_bytes = self.tex_bytes.saturating_sub(entry.bytes);
                 }
                 Ok(HostCall::Return(0))
             }

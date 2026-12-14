@@ -570,8 +570,13 @@ fn void mat4_identity(float* m) {
 }
 
 fn void mat4_perspective(float* m, float fov_rad, float aspect, float znear, float zfar) {
+    float t = (float)__pg_tan((double)fov_rad * 0.5);
+    if (t == 0.0f || aspect == 0.0f || znear == zfar) {
+        mat4_identity(m);
+        return;
+    }
     for (int i = 0; i < 16; i++) m[i] = 0.0f;
-    float f = 1.0f / (float)__pg_tan((double)fov_rad * 0.5);
+    float f = 1.0f / t;
     float nf = 1.0f / (znear - zfar);
     m[0] = f / aspect;
     m[5] = f;
@@ -831,8 +836,10 @@ pub fn mat4Identity() [16]f32 {
 }
 
 pub fn mat4Perspective(fov_rad: f32, aspect: f32, znear: f32, zfar: f32) [16]f32 {
+    const t: f32 = @floatCast(tan(@as(f64, fov_rad) * 0.5));
+    if (t == 0.0 or aspect == 0.0 or znear == zfar) return mat4Identity();
     var m = [_]f32{0} ** 16;
-    const f: f32 = 1.0 / @as(f32, @floatCast(tan(@as(f64, fov_rad) * 0.5)));
+    const f: f32 = 1.0 / t;
     const nf = 1.0 / (znear - zfar);
     m[0] = f / aspect;
     m[5] = f;
@@ -1351,9 +1358,14 @@ contains
   subroutine pg_mat4_perspective(m, fov_rad, aspect, znear, zfar)
     real(c_float), intent(out) :: m(16)
     real(c_float), intent(in) :: fov_rad, aspect, znear, zfar
-    real(c_float) :: f, nf
+    real(c_float) :: t, f, nf
+    t = tan(fov_rad * 0.5_c_float)
+    if (abs(t) < 1.0e-8_c_float .or. abs(aspect) < 1.0e-8_c_float .or. abs(znear - zfar) < 1.0e-8_c_float) then
+      call pg_mat4_identity(m)
+      return
+    end if
     m = 0.0_c_float
-    f = 1.0_c_float / tan(fov_rad * 0.5_c_float)
+    f = 1.0_c_float / t
     nf = 1.0_c_float / (znear - zfar)
     m(1) = f / aspect
     m(6) = f

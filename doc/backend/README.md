@@ -12,6 +12,8 @@ These five components cover the path from optimized SSA to native instructions. 
 
 Operand demand feeds pressure and interference. Coloring can retry under tighter constraints without rebuilding those analyses. Selection uses the same target options in speculative allocations and final lowering. The only experimental path here is physical deletion of unused arithmetic and phis. It requires a diagnostic build and explicit opt-in.
 
+See [measurements and validation](measurements.md) for the complete comparison against the pre-migration compiler.
+
 ## Starting points
 
 Each row compares the fix with its parent. The counts describe the measured examples. Use them to reproduce the original problem before changing the algorithm.

@@ -475,6 +475,17 @@ fn plan_of(
                     }
                     (Key::Imm(k, f32()), 1, false)
                 }
+                // A shared unsigned word outside the x64 signed immediate
+                // range already occupies a register at several readers.
+                // Let the allocation trial price keeping it across the loop.
+                Inst::Imm(k)
+                    if target.is_x86_64()
+                        && k > i32::MAX as i64
+                        && u32::try_from(k).is_ok()
+                        && uses[v as usize] >= 2 =>
+                {
+                    (Key::Imm(k, f32()), 1, false)
+                }
                 // A one-instruction integer constant costs no more at the
                 // site than the register it would occupy across the loop,
                 // except a `MulAdd` multiplier contracted from `BinopI(Mul)`.
@@ -1776,10 +1787,11 @@ fn try_hoist_materials(
     let mut wide: Vec<Hoist> = hoists
         .iter()
         .filter(|h| {
-            h.call_free
-                && !h.unfold.is_empty()
-                && !spilled_wide.contains(&(h.at, h.key))
-                && matches!(h.key, Key::Imm(k, false) if imm_cost(target, k) >= 2)
+            let shared_word = target.is_x86_64() && !h.redirect.is_empty()
+                && matches!(h.key, Key::Imm(k, false) if k > i32::MAX as i64 && u32::try_from(k).is_ok());
+            let wide = !h.unfold.is_empty()
+                && matches!(h.key, Key::Imm(k, false) if imm_cost(target, k) >= 2);
+            h.call_free && (wide || shared_word) && !spilled_wide.contains(&(h.at, h.key))
         })
         .cloned()
         .collect();

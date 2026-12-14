@@ -414,6 +414,10 @@ pub const builtin = struct {
                 else => .{ .aarch64_aapcs = .{} },
             },
         };
+        pub const winapi: CallingConvention = switch (_builtin.cpu.arch) {
+            .x86_64 => .{ .x86_64_win = .{} },
+            else => .{ .aarch64_aapcs_win = .{} },
+        };
         pub const CommonOptions = struct { incoming_stack_alignment: ?u64 = null };
         pub const Tag = @typeInfo(CallingConvention).@"union".tag_type.?;
 

@@ -14967,6 +14967,39 @@ fn a_calling_convention_the_target_lacks_is_an_error() {
     }
 }
 
+/// `CallingConvention.winapi` is the Windows convention of the target's
+/// architecture, a declaration of the type as Zig's `std.lang` has it.
+#[test]
+fn the_winapi_calling_convention_is_the_architectures_windows_one() {
+    for (target, tag) in [
+        (Target::WindowsX64, "x86_64_win"),
+        (Target::LinuxX64, "x86_64_win"),
+        (Target::WindowsAarch64, "aarch64_aapcs_win"),
+    ] {
+        let src = format!(
+            r#"
+const CC = @import("std").builtin.CallingConvention;
+fn h(x: u8) callconv(.winapi) u8 {{
+    return x + 1;
+}}
+comptime {{
+    if (!CC.eql(CC.winapi, .{{ .{tag} = .{{}} }})) @compileError("winapi");
+}}
+pub fn main() u8 {{
+    return h(41);
+}}
+"#
+        );
+        let opts = CompileOptions {
+            target,
+            ..CompileOptions::default()
+        };
+        let prog = compile_source_with_options(&src, &opts)
+            .unwrap_or_else(|errs| panic!("{target:?}: {}", format_errors(&src, &errs)));
+        assert_eq!(Vm::new(prog).run().expect("VM failed"), 42, "{target:?}");
+    }
+}
+
 /// On x86-64 the convention that is not the target's C one is the other
 /// x86-64 ABI: a call, a call through a pointer, and a call from assembly
 /// with that convention's registers reach the function's parameters.

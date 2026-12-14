@@ -38,8 +38,14 @@ size_t wcscspn(const wchar_t *_String, const wchar_t *_Control);
 size_t wcslen(const wchar_t *_String);
 #pragma binding(msvcrt::wcsnlen, "wcsnlen")
 size_t wcsnlen(const wchar_t *_Source, size_t _MaxCount);
-static inline size_t wcsnlen_s(const wchar_t *_Source, size_t _MaxCount) {
-    return _Source ? wcsnlen(_Source, _MaxCount) : 0;
+#ifndef __BADC_WCHAR_FN
+#define __BADC_WCHAR_FN static inline
+#endif
+__BADC_WCHAR_FN size_t wcsnlen_s(const wchar_t *_Source, size_t _MaxCount) {
+    size_t n = 0;
+    while (_Source && n < _MaxCount && _Source[n])
+        ++n;
+    return n;
 }
 #pragma binding(msvcrt::wcsncat, "wcsncat")
 wchar_t *wcsncat(wchar_t *_Destination, const wchar_t *_Source, size_t _Count);

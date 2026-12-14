@@ -1,6 +1,6 @@
-; --- SSA dump (ok=true) ent_pc=6 ---
+; --- SSA dump (ok=true) ent_pc=5 ---
 ; name=next
-fn ent_pc=6 n_params=0 variadic=false locals=0
+fn ent_pc=5 n_params=0 variadic=false locals=0
   spill_count=1 gpr_used=[] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
@@ -1022,7 +1022,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=0
     v248 ImmData(1744)                                    -> -
     v249 Load { addr=v248, disp=0, kind=I64 pc_rel }      -> x2
     v250 Binop { op=sub, lhs=v249, rhs=v121 }             -> x2
-    v251 CallExt { binding_idx=203, args=[v246, v121, v250], fp_arg_mask=0x0 } -> x0
+    v251 CallExt { binding_idx=204, args=[v246, v121, v250], fp_arg_mask=0x0 } -> x0
     v252 BinopI { op=eq, lhs=v251, rhs_imm=0 }            -> -
     v253 Imm(0)                                           -> -
     v254 Imm(0)                                           -> -
@@ -1057,9 +1057,9 @@ fn ent_pc=6 n_params=0 variadic=false locals=0
     terminator Return
   block 140  start_pc=0
     terminator Return
-; --- SSA dump (ok=true) ent_pc=7 ---
+; --- SSA dump (ok=true) ent_pc=6 ---
 ; name=expr
-fn ent_pc=7 n_params=1 variadic=false locals=0
+fn ent_pc=6 n_params=1 variadic=false locals=0
   spill_count=1 gpr_used=[3, 5] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
@@ -1091,7 +1091,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v28  ImmData(1808)                                    -> -
     v29  Load { addr=v28, disp=0, kind=I64 pc_rel }       -> x1
     v30  Store { addr=v26, disp=0, value=v29, kind=I64 }  -> -
-    v31  Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v31  Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v32  ImmData(1816)                                    -> -
     v33  Imm(1)                                           -> -
     v34  Store { addr=v32, disp=0, value=v33, kind=I64 pc_rel } -> -
@@ -1105,7 +1105,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v690 BinopI { op=eq, lhs=v682, rhs_imm=142 }          -> x1
     terminator Bz { cond=v690, target=b8, fall=b4 }
   block 4  start_pc=0
-    v691 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v691 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v692 ImmData(1768)                                    -> -
     v693 Load { addr=v692, disp=0, kind=I64 pc_rel }      -> x0
     v694 Load { addr=v693, disp=0, kind=I64 }             -> x1
@@ -1127,7 +1127,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v709 Imm(13)                                          -> -
     v710 Store { addr=v708, disp=0, value=v709, kind=I64 } -> -
     v711 Imm(142)                                         -> -
-    v712 Call { target_pc=7, args=[v711], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v712 Call { target_pc=6, args=[v711], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v713 ImmData(1768)                                    -> -
     v714 Load { addr=v713, disp=0, kind=I64 pc_rel }      -> x0
     v715 BinopI { op=add, lhs=v714, rhs_imm=8 }           -> x0
@@ -1152,7 +1152,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v699 BinopI { op=eq, lhs=v682, rhs_imm=143 }          -> x1
     terminator Bz { cond=v699, target=b11, fall=b9 }
   block 9  start_pc=0
-    v738 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v738 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v739 ImmData(1768)                                    -> -
     v740 Load { addr=v739, disp=0, kind=I64 pc_rel }      -> x0
     v741 BinopI { op=add, lhs=v740, rhs_imm=8 }           -> x0
@@ -1164,13 +1164,13 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v747 Store { addr=v739, disp=0, value=v746, kind=I64 pc_rel } -> -
     v748 Imm(0)                                           -> -
     v749 Imm(142)                                         -> -
-    v750 Call { target_pc=7, args=[v749], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v750 Call { target_pc=6, args=[v749], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v751 ImmData(1800)                                    -> -
     v752 Load { addr=v751, disp=0, kind=I64 pc_rel }      -> x0
     v753 BinopI { op=eq, lhs=v752, rhs_imm=58 }           -> x0
     terminator Bz { cond=v753, target=b155, fall=b10 }
   block 10  start_pc=0
-    v757 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v757 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v758 Imm(0)                                           -> -
     v759 ImmData(1768)                                    -> -
     v760 Load { addr=v759, disp=0, kind=I64 pc_rel }      -> x0
@@ -1187,7 +1187,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v771 Store { addr=v759, disp=0, value=v770, kind=I64 pc_rel } -> -
     v772 Imm(0)                                           -> -
     v773 Imm(143)                                         -> -
-    v774 Call { target_pc=7, args=[v773], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v774 Call { target_pc=6, args=[v773], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v775 Imm(0)                                           -> -
     v776 ImmData(1768)                                    -> -
     v777 Load { addr=v776, disp=0, kind=I64 pc_rel }      -> x0
@@ -1201,7 +1201,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v756 BinopI { op=eq, lhs=v682, rhs_imm=144 }          -> x1
     terminator Bz { cond=v756, target=b13, fall=b12 }
   block 12  start_pc=0
-    v787 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v787 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v788 ImmData(1768)                                    -> -
     v789 Load { addr=v788, disp=0, kind=I64 pc_rel }      -> x0
     v790 BinopI { op=add, lhs=v789, rhs_imm=8 }           -> x0
@@ -1213,7 +1213,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v796 Store { addr=v788, disp=0, value=v795, kind=I64 pc_rel } -> -
     v797 Imm(0)                                           -> -
     v798 Imm(145)                                         -> -
-    v799 Call { target_pc=7, args=[v798], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v799 Call { target_pc=6, args=[v798], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v800 Imm(0)                                           -> -
     v801 ImmData(1768)                                    -> -
     v802 Load { addr=v801, disp=0, kind=I64 pc_rel }      -> x0
@@ -1230,7 +1230,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v811 BinopI { op=eq, lhs=v682, rhs_imm=145 }          -> x1
     terminator Bz { cond=v811, target=b15, fall=b14 }
   block 14  start_pc=0
-    v812 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v812 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v813 ImmData(1768)                                    -> -
     v814 Load { addr=v813, disp=0, kind=I64 pc_rel }      -> x0
     v815 BinopI { op=add, lhs=v814, rhs_imm=8 }           -> x0
@@ -1242,7 +1242,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v821 Store { addr=v813, disp=0, value=v820, kind=I64 pc_rel } -> -
     v822 Imm(0)                                           -> -
     v823 Imm(146)                                         -> -
-    v824 Call { target_pc=7, args=[v823], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v824 Call { target_pc=6, args=[v823], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v825 Imm(0)                                           -> -
     v826 ImmData(1768)                                    -> -
     v827 Load { addr=v826, disp=0, kind=I64 pc_rel }      -> x0
@@ -1259,7 +1259,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v836 BinopI { op=eq, lhs=v682, rhs_imm=146 }          -> x1
     terminator Bz { cond=v836, target=b17, fall=b16 }
   block 16  start_pc=0
-    v837 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v837 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v838 ImmData(1768)                                    -> -
     v839 Load { addr=v838, disp=0, kind=I64 pc_rel }      -> x0
     v840 BinopI { op=add, lhs=v839, rhs_imm=8 }           -> x0
@@ -1267,7 +1267,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v842 Imm(13)                                          -> -
     v843 Store { addr=v840, disp=0, value=v842, kind=I64 } -> -
     v844 Imm(147)                                         -> -
-    v845 Call { target_pc=7, args=[v844], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v845 Call { target_pc=6, args=[v844], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v846 ImmData(1768)                                    -> -
     v847 Load { addr=v846, disp=0, kind=I64 pc_rel }      -> x0
     v848 BinopI { op=add, lhs=v847, rhs_imm=8 }           -> x0
@@ -1284,7 +1284,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v857 BinopI { op=eq, lhs=v682, rhs_imm=147 }          -> x1
     terminator Bz { cond=v857, target=b19, fall=b18 }
   block 18  start_pc=0
-    v858 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v858 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v859 ImmData(1768)                                    -> -
     v860 Load { addr=v859, disp=0, kind=I64 pc_rel }      -> x0
     v861 BinopI { op=add, lhs=v860, rhs_imm=8 }           -> x0
@@ -1292,7 +1292,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v863 Imm(13)                                          -> -
     v864 Store { addr=v861, disp=0, value=v863, kind=I64 } -> -
     v865 Imm(148)                                         -> -
-    v866 Call { target_pc=7, args=[v865], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v866 Call { target_pc=6, args=[v865], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v867 ImmData(1768)                                    -> -
     v868 Load { addr=v867, disp=0, kind=I64 pc_rel }      -> x0
     v869 BinopI { op=add, lhs=v868, rhs_imm=8 }           -> x0
@@ -1309,7 +1309,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v878 BinopI { op=eq, lhs=v682, rhs_imm=148 }          -> x0
     terminator Bz { cond=v878, target=b21, fall=b20 }
   block 20  start_pc=0
-    v879 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v879 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v880 ImmData(1768)                                    -> -
     v881 Load { addr=v880, disp=0, kind=I64 pc_rel }      -> x0
     v882 BinopI { op=add, lhs=v881, rhs_imm=8 }           -> x0
@@ -1317,7 +1317,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v884 Imm(13)                                          -> -
     v885 Store { addr=v882, disp=0, value=v884, kind=I64 } -> -
     v886 Imm(149)                                         -> -
-    v887 Call { target_pc=7, args=[v886], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v887 Call { target_pc=6, args=[v886], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v888 ImmData(1768)                                    -> -
     v889 Load { addr=v888, disp=0, kind=I64 pc_rel }      -> x0
     v890 BinopI { op=add, lhs=v889, rhs_imm=8 }           -> x0
@@ -1334,7 +1334,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v899 BinopI { op=eq, lhs=v898, rhs_imm=149 }          -> x1
     terminator Bz { cond=v899, target=b23, fall=b22 }
   block 22  start_pc=0
-    v900 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v900 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v901 ImmData(1768)                                    -> -
     v902 Load { addr=v901, disp=0, kind=I64 pc_rel }      -> x0
     v903 BinopI { op=add, lhs=v902, rhs_imm=8 }           -> x0
@@ -1342,7 +1342,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v905 Imm(13)                                          -> -
     v906 Store { addr=v903, disp=0, value=v905, kind=I64 } -> -
     v907 Imm(151)                                         -> -
-    v908 Call { target_pc=7, args=[v907], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v908 Call { target_pc=6, args=[v907], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v909 ImmData(1768)                                    -> -
     v910 Load { addr=v909, disp=0, kind=I64 pc_rel }      -> x0
     v911 BinopI { op=add, lhs=v910, rhs_imm=8 }           -> x0
@@ -1359,7 +1359,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v920 BinopI { op=eq, lhs=v898, rhs_imm=150 }          -> x1
     terminator Bz { cond=v920, target=b25, fall=b24 }
   block 24  start_pc=0
-    v921 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v921 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v922 ImmData(1768)                                    -> -
     v923 Load { addr=v922, disp=0, kind=I64 pc_rel }      -> x0
     v924 BinopI { op=add, lhs=v923, rhs_imm=8 }           -> x0
@@ -1367,7 +1367,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v926 Imm(13)                                          -> -
     v927 Store { addr=v924, disp=0, value=v926, kind=I64 } -> -
     v928 Imm(151)                                         -> -
-    v929 Call { target_pc=7, args=[v928], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v929 Call { target_pc=6, args=[v928], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v930 ImmData(1768)                                    -> -
     v931 Load { addr=v930, disp=0, kind=I64 pc_rel }      -> x0
     v932 BinopI { op=add, lhs=v931, rhs_imm=8 }           -> x0
@@ -1384,7 +1384,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v941 BinopI { op=eq, lhs=v898, rhs_imm=151 }          -> x1
     terminator Bz { cond=v941, target=b27, fall=b26 }
   block 26  start_pc=0
-    v942 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v942 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v943 ImmData(1768)                                    -> -
     v944 Load { addr=v943, disp=0, kind=I64 pc_rel }      -> x0
     v945 BinopI { op=add, lhs=v944, rhs_imm=8 }           -> x0
@@ -1392,7 +1392,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v947 Imm(13)                                          -> -
     v948 Store { addr=v945, disp=0, value=v947, kind=I64 } -> -
     v949 Imm(155)                                         -> -
-    v950 Call { target_pc=7, args=[v949], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v950 Call { target_pc=6, args=[v949], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v951 ImmData(1768)                                    -> -
     v952 Load { addr=v951, disp=0, kind=I64 pc_rel }      -> x0
     v953 BinopI { op=add, lhs=v952, rhs_imm=8 }           -> x0
@@ -1409,7 +1409,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v962 BinopI { op=eq, lhs=v898, rhs_imm=152 }          -> x1
     terminator Bz { cond=v962, target=b29, fall=b28 }
   block 28  start_pc=0
-    v963 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v963 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v964 ImmData(1768)                                    -> -
     v965 Load { addr=v964, disp=0, kind=I64 pc_rel }      -> x0
     v966 BinopI { op=add, lhs=v965, rhs_imm=8 }           -> x0
@@ -1417,7 +1417,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v968 Imm(13)                                          -> -
     v969 Store { addr=v966, disp=0, value=v968, kind=I64 } -> -
     v970 Imm(155)                                         -> -
-    v971 Call { target_pc=7, args=[v970], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v971 Call { target_pc=6, args=[v970], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v972 ImmData(1768)                                    -> -
     v973 Load { addr=v972, disp=0, kind=I64 pc_rel }      -> x0
     v974 BinopI { op=add, lhs=v973, rhs_imm=8 }           -> x0
@@ -1434,7 +1434,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v983 BinopI { op=eq, lhs=v898, rhs_imm=153 }          -> x1
     terminator Bz { cond=v983, target=b31, fall=b30 }
   block 30  start_pc=0
-    v984 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v984 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v985 ImmData(1768)                                    -> -
     v986 Load { addr=v985, disp=0, kind=I64 pc_rel }      -> x0
     v987 BinopI { op=add, lhs=v986, rhs_imm=8 }           -> x0
@@ -1442,7 +1442,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v989 Imm(13)                                          -> -
     v990 Store { addr=v987, disp=0, value=v989, kind=I64 } -> -
     v991 Imm(155)                                         -> -
-    v992 Call { target_pc=7, args=[v991], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v992 Call { target_pc=6, args=[v991], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v993 ImmData(1768)                                    -> -
     v994 Load { addr=v993, disp=0, kind=I64 pc_rel }      -> x0
     v995 BinopI { op=add, lhs=v994, rhs_imm=8 }           -> x0
@@ -1459,7 +1459,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v1004 BinopI { op=eq, lhs=v898, rhs_imm=154 }          -> x1
     terminator Bz { cond=v1004, target=b33, fall=b32 }
   block 32  start_pc=0
-    v1005 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v1005 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1006 ImmData(1768)                                    -> -
     v1007 Load { addr=v1006, disp=0, kind=I64 pc_rel }     -> x0
     v1008 BinopI { op=add, lhs=v1007, rhs_imm=8 }          -> x0
@@ -1467,7 +1467,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v1010 Imm(13)                                          -> -
     v1011 Store { addr=v1008, disp=0, value=v1010, kind=I64 } -> -
     v1012 Imm(155)                                         -> -
-    v1013 Call { target_pc=7, args=[v1012], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v1013 Call { target_pc=6, args=[v1012], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1014 ImmData(1768)                                    -> -
     v1015 Load { addr=v1014, disp=0, kind=I64 pc_rel }     -> x0
     v1016 BinopI { op=add, lhs=v1015, rhs_imm=8 }          -> x0
@@ -1484,7 +1484,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v1025 BinopI { op=eq, lhs=v898, rhs_imm=155 }          -> x1
     terminator Bz { cond=v1025, target=b35, fall=b34 }
   block 34  start_pc=0
-    v1026 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v1026 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1027 ImmData(1768)                                    -> -
     v1028 Load { addr=v1027, disp=0, kind=I64 pc_rel }     -> x0
     v1029 BinopI { op=add, lhs=v1028, rhs_imm=8 }          -> x0
@@ -1492,7 +1492,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v1031 Imm(13)                                          -> -
     v1032 Store { addr=v1029, disp=0, value=v1031, kind=I64 } -> -
     v1033 Imm(157)                                         -> -
-    v1034 Call { target_pc=7, args=[v1033], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v1034 Call { target_pc=6, args=[v1033], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1035 ImmData(1768)                                    -> -
     v1036 Load { addr=v1035, disp=0, kind=I64 pc_rel }     -> x0
     v1037 BinopI { op=add, lhs=v1036, rhs_imm=8 }          -> x0
@@ -1509,7 +1509,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v1046 BinopI { op=eq, lhs=v898, rhs_imm=156 }          -> x0
     terminator Bz { cond=v1046, target=b37, fall=b36 }
   block 36  start_pc=0
-    v1047 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v1047 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1048 ImmData(1768)                                    -> -
     v1049 Load { addr=v1048, disp=0, kind=I64 pc_rel }     -> x0
     v1050 BinopI { op=add, lhs=v1049, rhs_imm=8 }          -> x0
@@ -1517,7 +1517,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v1052 Imm(13)                                          -> -
     v1053 Store { addr=v1050, disp=0, value=v1052, kind=I64 } -> -
     v1054 Imm(157)                                         -> -
-    v1055 Call { target_pc=7, args=[v1054], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v1055 Call { target_pc=6, args=[v1054], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1056 ImmData(1768)                                    -> -
     v1057 Load { addr=v1056, disp=0, kind=I64 pc_rel }     -> x0
     v1058 BinopI { op=add, lhs=v1057, rhs_imm=8 }          -> x0
@@ -1534,7 +1534,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v1067 BinopI { op=eq, lhs=v1066, rhs_imm=157 }         -> x1
     terminator Bz { cond=v1067, target=b41, fall=b38 }
   block 38  start_pc=0
-    v1068 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v1068 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1069 ImmData(1768)                                    -> -
     v1070 Load { addr=v1069, disp=0, kind=I64 pc_rel }     -> x0
     v1071 BinopI { op=add, lhs=v1070, rhs_imm=8 }          -> x0
@@ -1542,7 +1542,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v1073 Imm(13)                                          -> -
     v1074 Store { addr=v1071, disp=0, value=v1073, kind=I64 } -> -
     v1075 Imm(159)                                         -> -
-    v1076 Call { target_pc=7, args=[v1075], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v1076 Call { target_pc=6, args=[v1075], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1077 ImmData(1816)                                    -> -
     v1078 Imm(0)                                           -> -
     v1079 Store { addr=v1077, disp=0, value=v686, kind=I64 pc_rel } -> -
@@ -1585,7 +1585,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v1083 BinopI { op=eq, lhs=v1066, rhs_imm=158 }         -> x1
     terminator Bz { cond=v1083, target=b48, fall=b42 }
   block 42  start_pc=0
-    v1111 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v1111 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1112 ImmData(1768)                                    -> -
     v1113 Load { addr=v1112, disp=0, kind=I64 pc_rel }     -> x0
     v1114 BinopI { op=add, lhs=v1113, rhs_imm=8 }          -> x0
@@ -1593,7 +1593,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v1116 Imm(13)                                          -> -
     v1117 Store { addr=v1114, disp=0, value=v1116, kind=I64 } -> -
     v1118 Imm(159)                                         -> -
-    v1119 Call { target_pc=7, args=[v1118], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v1119 Call { target_pc=6, args=[v1118], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1120 Imm(0)                                           -> -
     v1121 BinopI { op=gt, lhs=v686, rhs_imm=2 }            -> x0
     v1122 Imm(0)                                           -> -
@@ -1685,7 +1685,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v1125 BinopI { op=eq, lhs=v1066, rhs_imm=159 }         -> x1
     terminator Bz { cond=v1125, target=b50, fall=b49 }
   block 49  start_pc=0
-    v1197 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v1197 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1198 ImmData(1768)                                    -> -
     v1199 Load { addr=v1198, disp=0, kind=I64 pc_rel }     -> x0
     v1200 BinopI { op=add, lhs=v1199, rhs_imm=8 }          -> x0
@@ -1693,7 +1693,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v1202 Imm(13)                                          -> -
     v1203 Store { addr=v1200, disp=0, value=v1202, kind=I64 } -> -
     v1204 Imm(162)                                         -> -
-    v1205 Call { target_pc=7, args=[v1204], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v1205 Call { target_pc=6, args=[v1204], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1206 ImmData(1768)                                    -> -
     v1207 Load { addr=v1206, disp=0, kind=I64 pc_rel }     -> x0
     v1208 BinopI { op=add, lhs=v1207, rhs_imm=8 }          -> x0
@@ -1710,7 +1710,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v1217 BinopI { op=eq, lhs=v1066, rhs_imm=160 }         -> x1
     terminator Bz { cond=v1217, target=b52, fall=b51 }
   block 51  start_pc=0
-    v1218 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v1218 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1219 ImmData(1768)                                    -> -
     v1220 Load { addr=v1219, disp=0, kind=I64 pc_rel }     -> x0
     v1221 BinopI { op=add, lhs=v1220, rhs_imm=8 }          -> x0
@@ -1718,7 +1718,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v1223 Imm(13)                                          -> -
     v1224 Store { addr=v1221, disp=0, value=v1223, kind=I64 } -> -
     v1225 Imm(162)                                         -> -
-    v1226 Call { target_pc=7, args=[v1225], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v1226 Call { target_pc=6, args=[v1225], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1227 ImmData(1768)                                    -> -
     v1228 Load { addr=v1227, disp=0, kind=I64 pc_rel }     -> x0
     v1229 BinopI { op=add, lhs=v1228, rhs_imm=8 }          -> x0
@@ -1735,7 +1735,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v1238 BinopI { op=eq, lhs=v1066, rhs_imm=161 }         -> x1
     terminator Bz { cond=v1238, target=b54, fall=b53 }
   block 53  start_pc=0
-    v1239 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v1239 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1240 ImmData(1768)                                    -> -
     v1241 Load { addr=v1240, disp=0, kind=I64 pc_rel }     -> x0
     v1242 BinopI { op=add, lhs=v1241, rhs_imm=8 }          -> x0
@@ -1743,7 +1743,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v1244 Imm(13)                                          -> -
     v1245 Store { addr=v1242, disp=0, value=v1244, kind=I64 } -> -
     v1246 Imm(162)                                         -> -
-    v1247 Call { target_pc=7, args=[v1246], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v1247 Call { target_pc=6, args=[v1246], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1248 ImmData(1768)                                    -> -
     v1249 Load { addr=v1248, disp=0, kind=I64 pc_rel }     -> x0
     v1250 BinopI { op=add, lhs=v1249, rhs_imm=8 }          -> x0
@@ -1890,7 +1890,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v1413 Copy { value=v1408, fp=false }                   -> -
     v1414 Imm(0)                                           -> -
     v1415 Store { addr=v1399, disp=0, value=v1408, kind=I64 } -> -
-    v1416 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v1416 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     terminator Jmp(b73)
   block 64  start_pc=0
     v1304 ImmData(1768)                                    -> -
@@ -1915,7 +1915,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v1273 BinopI { op=eq, lhs=v1066, rhs_imm=164 }         -> x0
     terminator Bz { cond=v1273, target=b157, fall=b67 }
   block 67  start_pc=0
-    v1417 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v1417 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1418 ImmData(1768)                                    -> -
     v1419 Load { addr=v1418, disp=0, kind=I64 pc_rel }     -> x0
     v1420 BinopI { op=add, lhs=v1419, rhs_imm=8 }          -> x0
@@ -1923,13 +1923,13 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v1422 Imm(13)                                          -> -
     v1423 Store { addr=v1420, disp=0, value=v1422, kind=I64 } -> -
     v1424 Imm(142)                                         -> -
-    v1425 Call { target_pc=7, args=[v1424], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v1425 Call { target_pc=6, args=[v1424], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1426 ImmData(1800)                                    -> -
     v1427 Load { addr=v1426, disp=0, kind=I64 pc_rel }     -> x0
     v1428 BinopI { op=eq, lhs=v1427, rhs_imm=93 }          -> x0
     terminator Bz { cond=v1428, target=b158, fall=b68 }
   block 68  start_pc=0
-    v1437 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v1437 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1438 Imm(0)                                           -> -
     v1439 BinopI { op=gt, lhs=v686, rhs_imm=2 }            -> x0
     terminator Bz { cond=v1439, target=b71, fall=b69 }
@@ -2011,10 +2011,10 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v47  ImmData(1808)                                    -> -
     v48  Load { addr=v47, disp=0, kind=I64 pc_rel }       -> x1
     v49  Store { addr=v45, disp=0, value=v48, kind=I64 }  -> -
-    v50  Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v50  Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     terminator Jmp(b78)
   block 77  start_pc=0
-    v57  Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v57  Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     terminator Jmp(b78)
   block 78  start_pc=0
     v54  ImmData(1800)                                    -> -
@@ -2039,13 +2039,13 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v53  BinopI { op=eq, lhs=v8, rhs_imm=140 }            -> x1
     terminator Bz { cond=v53, target=b91, fall=b81 }
   block 81  start_pc=0
-    v68  Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v68  Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v69  ImmData(1800)                                    -> -
     v70  Load { addr=v69, disp=0, kind=I64 pc_rel }       -> x0
     v71  BinopI { op=eq, lhs=v70, rhs_imm=40 }            -> x0
     terminator Bz { cond=v71, target=b160, fall=b82 }
   block 82  start_pc=0
-    v75  Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v75  Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v76  ImmData(1816)                                    -> -
     v77  Imm(1)                                           -> -
     v78  Store { addr=v76, disp=0, value=v77, kind=I64 pc_rel } -> -
@@ -2054,10 +2054,10 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v81  BinopI { op=eq, lhs=v80, rhs_imm=138 }           -> x1
     terminator Bz { cond=v81, target=b89, fall=b83 }
   block 83  start_pc=0
-    v88  Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v88  Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     terminator Jmp(b85)
   block 84  start_pc=0
-    v99  Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v99  Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v100 ImmData(1816)                                    -> -
     v101 Load { addr=v100, disp=0, kind=I64 pc_rel }      -> x0
     v102 BinopI { op=add, lhs=v101, rhs_imm=2 }           -> x0
@@ -2074,7 +2074,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v106 BinopI { op=eq, lhs=v105, rhs_imm=41 }           -> x0
     terminator Bz { cond=v106, target=b161, fall=b87 }
   block 87  start_pc=0
-    v107 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v107 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v108 ImmData(1768)                                    -> -
     v109 Load { addr=v108, disp=0, kind=I64 pc_rel }      -> x0
     v110 BinopI { op=add, lhs=v109, rhs_imm=8 }           -> x1
@@ -2106,7 +2106,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v91  BinopI { op=eq, lhs=v80, rhs_imm=134 }           -> x0
     terminator Bz { cond=v91, target=b85, fall=b90 }
   block 90  start_pc=0
-    v92  Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v92  Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v93  ImmData(1816)                                    -> -
     v94  Imm(0)                                           -> -
     v95  Store { addr=v93, disp=0, value=v94, kind=I64 pc_rel } -> -
@@ -2120,13 +2120,13 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v140 ImmData(1784)                                    -> -
     v141 Load { addr=v140, disp=0, kind=I64 pc_rel }      -> x3
     v142 Imm(0)                                           -> -
-    v143 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v143 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v144 ImmData(1800)                                    -> -
     v145 Load { addr=v144, disp=0, kind=I64 pc_rel }      -> x0
     v146 BinopI { op=eq, lhs=v145, rhs_imm=40 }           -> x0
     terminator Bz { cond=v146, target=b105, fall=b93 }
   block 93  start_pc=0
-    v150 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v150 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v151 Imm(0)                                           -> x1
     v152 Imm(0)                                           -> -
     terminator Jmp(b95)
@@ -2140,7 +2140,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     terminator Bz { cond=v161, target=b98, fall=b96 }
   block 96  start_pc=0
     v162 Imm(142)                                         -> -
-    v163 Call { target_pc=7, args=[v162], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v163 Call { target_pc=6, args=[v162], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v164 ImmData(1768)                                    -> -
     v165 Load { addr=v164, disp=0, kind=I64 pc_rel }      -> x0
     v166 BinopI { op=add, lhs=v165, rhs_imm=8 }           -> x0
@@ -2155,10 +2155,10 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v175 BinopI { op=eq, lhs=v174, rhs_imm=44 }           -> x0
     terminator Bz { cond=v175, target=b94, fall=b97 }
   block 97  start_pc=0
-    v182 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v182 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     terminator Jmp(b94)
   block 98  start_pc=0
-    v176 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v176 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v177 Imm(0)                                           -> -
     v178 Imm(24)                                          -> -
     v179 BinopI { op=add, lhs=v141, rhs_imm=24 }          -> -
@@ -2325,7 +2325,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v149 BinopI { op=eq, lhs=v8, rhs_imm=40 }             -> x1
     terminator Bz { cond=v149, target=b124, fall=b114 }
   block 114  start_pc=0
-    v320 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v320 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v321 ImmData(1800)                                    -> -
     v322 Load { addr=v321, disp=0, kind=I64 pc_rel }      -> x0
     v323 BinopI { op=eq, lhs=v322, rhs_imm=138 }          -> x1
@@ -2353,10 +2353,10 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v351 Copy { value=v341, fp=false }                    -> -
     v352 Imm(0)                                           -> -
     v353 Imm(0)                                           -> -
-    v354 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v354 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     terminator Jmp(b119)
   block 118  start_pc=0
-    v359 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v359 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v360 Imm(0)                                           -> -
     v361 BinopI { op=add, lhs=v355, rhs_imm=2 }           -> x3
     v362 Imm(0)                                           -> -
@@ -2373,22 +2373,22 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v365 BinopI { op=eq, lhs=v364, rhs_imm=41 }           -> x0
     terminator Bz { cond=v365, target=b164, fall=b121 }
   block 121  start_pc=0
-    v366 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v366 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v367 Imm(162)                                         -> -
-    v368 Call { target_pc=7, args=[v367], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v368 Call { target_pc=6, args=[v367], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v369 ImmData(1816)                                    -> -
     v370 Imm(0)                                           -> -
     v371 Store { addr=v369, disp=0, value=v355, kind=I64 pc_rel } -> -
     terminator Jmp(b73)
   block 122  start_pc=0
     v342 Imm(142)                                         -> -
-    v343 Call { target_pc=7, args=[v342], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v343 Call { target_pc=6, args=[v342], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v344 ImmData(1800)                                    -> -
     v345 Load { addr=v344, disp=0, kind=I64 pc_rel }      -> x0
     v346 BinopI { op=eq, lhs=v345, rhs_imm=41 }           -> x0
     terminator Bz { cond=v346, target=b165, fall=b123 }
   block 123  start_pc=0
-    v378 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v378 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     terminator Jmp(b73)
   block 124  start_pc=0
     v325 ImmData(1800)                                    -> -
@@ -2396,9 +2396,9 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v327 BinopI { op=eq, lhs=v8, rhs_imm=159 }            -> x1
     terminator Bz { cond=v327, target=b128, fall=b125 }
   block 125  start_pc=0
-    v385 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v385 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v386 Imm(162)                                         -> -
-    v387 Call { target_pc=7, args=[v386], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v387 Call { target_pc=6, args=[v386], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v388 ImmData(1816)                                    -> -
     v389 Load { addr=v388, disp=0, kind=I64 pc_rel }      -> x0
     v390 BinopI { op=gt, lhs=v389, rhs_imm=1 }            -> x1
@@ -2432,9 +2432,9 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v393 BinopI { op=eq, lhs=v8, rhs_imm=148 }            -> x1
     terminator Bz { cond=v393, target=b132, fall=b129 }
   block 129  start_pc=0
-    v423 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v423 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v424 Imm(162)                                         -> -
-    v425 Call { target_pc=7, args=[v424], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v425 Call { target_pc=6, args=[v424], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v426 ImmData(1768)                                    -> -
     v427 Load { addr=v426, disp=0, kind=I64 pc_rel }      -> x0
     v428 Load { addr=v427, disp=0, kind=I64 }             -> x1
@@ -2466,9 +2466,9 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v433 BinopI { op=eq, lhs=v8, rhs_imm=33 }             -> x0
     terminator Bz { cond=v433, target=b134, fall=b133 }
   block 133  start_pc=0
-    v455 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v455 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v456 Imm(162)                                         -> -
-    v457 Call { target_pc=7, args=[v456], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v457 Call { target_pc=6, args=[v456], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v458 ImmData(1768)                                    -> -
     v459 Load { addr=v458, disp=0, kind=I64 pc_rel }      -> x0
     v460 BinopI { op=add, lhs=v459, rhs_imm=8 }           -> x0
@@ -2499,9 +2499,9 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v483 BinopI { op=eq, lhs=v482, rhs_imm=126 }          -> x1
     terminator Bz { cond=v483, target=b136, fall=b135 }
   block 135  start_pc=0
-    v484 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v484 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v485 Imm(162)                                         -> -
-    v486 Call { target_pc=7, args=[v485], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v486 Call { target_pc=6, args=[v485], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v487 ImmData(1768)                                    -> -
     v488 Load { addr=v487, disp=0, kind=I64 pc_rel }      -> x0
     v489 BinopI { op=add, lhs=v488, rhs_imm=8 }           -> x0
@@ -2532,9 +2532,9 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v512 BinopI { op=eq, lhs=v482, rhs_imm=157 }          -> x1
     terminator Bz { cond=v512, target=b138, fall=b137 }
   block 137  start_pc=0
-    v513 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v513 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v514 Imm(162)                                         -> -
-    v515 Call { target_pc=7, args=[v514], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v515 Call { target_pc=6, args=[v514], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v516 ImmData(1816)                                    -> -
     v517 Imm(1)                                           -> -
     v518 Store { addr=v516, disp=0, value=v517, kind=I64 pc_rel } -> -
@@ -2545,7 +2545,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v521 BinopI { op=eq, lhs=v482, rhs_imm=158 }          -> x1
     terminator Bz { cond=v521, target=b143, fall=b139 }
   block 139  start_pc=0
-    v522 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v522 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v523 ImmData(1768)                                    -> -
     v524 Load { addr=v523, disp=0, kind=I64 pc_rel }      -> x0
     v525 BinopI { op=add, lhs=v524, rhs_imm=8 }           -> x0
@@ -2565,7 +2565,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v541 Load { addr=v540, disp=0, kind=I64 pc_rel }      -> x1
     v542 Neg(v541)                                        -> x1
     v543 Store { addr=v538, disp=0, value=v542, kind=I64 } -> -
-    v544 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v544 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     terminator Jmp(b141)
   block 141  start_pc=0
     v545 ImmData(1816)                                    -> -
@@ -2585,7 +2585,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v557 Imm(13)                                          -> -
     v558 Store { addr=v555, disp=0, value=v557, kind=I64 } -> -
     v559 Imm(162)                                         -> -
-    v560 Call { target_pc=7, args=[v559], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v560 Call { target_pc=6, args=[v559], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v561 ImmData(1768)                                    -> -
     v562 Load { addr=v561, disp=0, kind=I64 pc_rel }      -> x0
     v563 BinopI { op=add, lhs=v562, rhs_imm=8 }           -> x0
@@ -2611,9 +2611,9 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v573 ImmData(1800)                                    -> -
     v574 Load { addr=v481, disp=0, kind=I64 pc_rel }      -> x3
     v575 Imm(0)                                           -> -
-    v576 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v576 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v577 Imm(162)                                         -> -
-    v578 Call { target_pc=7, args=[v577], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v578 Call { target_pc=6, args=[v577], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v579 ImmData(1768)                                    -> -
     v580 Load { addr=v579, disp=0, kind=I64 pc_rel }      -> x0
     v581 Load { addr=v580, disp=0, kind=I64 }             -> x1
@@ -2845,9 +2845,9 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v636 Imm(-1)                                          -> -
     v637 CallExt { binding_idx=129, args=[v636], fp_arg_mask=0x0 } -> x0
     terminator Unreachable
-; --- SSA dump (ok=true) ent_pc=8 ---
+; --- SSA dump (ok=true) ent_pc=7 ---
 ; name=stmt
-fn ent_pc=8 n_params=0 variadic=false locals=0
+fn ent_pc=7 n_params=0 variadic=false locals=0
   spill_count=2 gpr_used=[] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
@@ -2860,21 +2860,21 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v7   BinopI { op=eq, lhs=v6, rhs_imm=137 }            -> x1
     terminator Bz { cond=v7, target=b8, fall=b1 }
   block 1  start_pc=0
-    v8   Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v8   Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v9   ImmData(1800)                                    -> -
     v10  Load { addr=v9, disp=0, kind=I64 pc_rel }        -> x0
     v11  BinopI { op=eq, lhs=v10, rhs_imm=40 }            -> x0
     terminator Bz { cond=v11, target=b26, fall=b2 }
   block 2  start_pc=0
-    v15  Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v15  Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v16  Imm(142)                                         -> -
-    v17  Call { target_pc=7, args=[v16], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v17  Call { target_pc=6, args=[v16], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v18  ImmData(1800)                                    -> -
     v19  Load { addr=v18, disp=0, kind=I64 pc_rel }       -> x0
     v20  BinopI { op=eq, lhs=v19, rhs_imm=41 }            -> x0
     terminator Bz { cond=v20, target=b27, fall=b3 }
   block 3  start_pc=0
-    v27  Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v27  Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v28  ImmData(1768)                                    -> -
     v29  Load { addr=v28, disp=0, kind=I64 pc_rel }       -> x0
     v30  BinopI { op=add, lhs=v29, rhs_imm=8 }            -> x0
@@ -2885,7 +2885,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v35  BinopI { op=add, lhs=v34, rhs_imm=8 }            -> x1
     v36  Store { addr=v28, disp=0, value=v35, kind=I64 pc_rel } -> -
     v37  Imm(0)                                           -> -
-    v38  Call { target_pc=8, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v38  Call { target_pc=7, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v39  ImmData(1800)                                    -> -
     v40  Load { addr=v39, disp=0, kind=I64 pc_rel }       -> x0
     v41  BinopI { op=eq, lhs=v40, rhs_imm=135 }           -> x0
@@ -2906,8 +2906,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v60  BinopI { op=add, lhs=v59, rhs_imm=8 }            -> x1
     v61  Store { addr=v49, disp=0, value=v60, kind=I64 pc_rel } -> -
     v62  Imm(0)                                           -> -
-    v63  Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v64  Call { target_pc=8, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v63  Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v64  Call { target_pc=7, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     terminator Jmp(b5)
   block 5  start_pc=0
     v65  Phi { incoming=[b7:v35, b4:v60], kind=I64 }      -> x1
@@ -2928,7 +2928,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v14  BinopI { op=eq, lhs=v6, rhs_imm=141 }            -> x1
     terminator Bz { cond=v14, target=b12, fall=b9 }
   block 9  start_pc=0
-    v72  Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v72  Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v73  ImmData(1768)                                    -> -
     v74  Load { addr=v73, disp=0, kind=I64 pc_rel }       -> x0
     v75  Imm(8)                                           -> -
@@ -2939,15 +2939,15 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v80  BinopI { op=eq, lhs=v79, rhs_imm=40 }            -> x0
     terminator Bz { cond=v80, target=b28, fall=b10 }
   block 10  start_pc=0
-    v84  Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v84  Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v85  Imm(142)                                         -> -
-    v86  Call { target_pc=7, args=[v85], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v86  Call { target_pc=6, args=[v85], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v87  ImmData(1800)                                    -> -
     v88  Load { addr=v87, disp=0, kind=I64 pc_rel }       -> x0
     v89  BinopI { op=eq, lhs=v88, rhs_imm=41 }            -> x0
     terminator Bz { cond=v89, target=b29, fall=b11 }
   block 11  start_pc=0
-    v96  Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v96  Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v97  ImmData(1768)                                    -> -
     v98  Load { addr=v97, disp=0, kind=I64 pc_rel }       -> x0
     v99  BinopI { op=add, lhs=v98, rhs_imm=8 }            -> x0
@@ -2958,7 +2958,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v104 BinopI { op=add, lhs=v103, rhs_imm=8 }           -> x1
     v105 Store { addr=v97, disp=0, value=v104, kind=I64 pc_rel } -> -
     v106 Imm(0)                                           -> -
-    v107 Call { target_pc=8, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v107 Call { target_pc=7, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v108 ImmData(1768)                                    -> -
     v109 Load { addr=v108, disp=0, kind=I64 pc_rel }      -> x0
     v110 BinopI { op=add, lhs=v109, rhs_imm=8 }           -> x0
@@ -2982,14 +2982,14 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v83  BinopI { op=eq, lhs=v6, rhs_imm=139 }            -> x1
     terminator Bz { cond=v83, target=b17, fall=b13 }
   block 13  start_pc=0
-    v130 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v130 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v131 ImmData(1800)                                    -> -
     v132 Load { addr=v131, disp=0, kind=I64 pc_rel }      -> x0
     v133 BinopI { op=ne, lhs=v132, rhs_imm=59 }           -> x0
     terminator Bz { cond=v133, target=b15, fall=b14 }
   block 14  start_pc=0
     v137 Imm(142)                                         -> -
-    v138 Call { target_pc=7, args=[v137], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v138 Call { target_pc=6, args=[v137], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     terminator Jmp(b15)
   block 15  start_pc=0
     v139 ImmData(1768)                                    -> -
@@ -3003,7 +3003,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v147 BinopI { op=eq, lhs=v146, rhs_imm=59 }           -> x0
     terminator Bz { cond=v147, target=b30, fall=b16 }
   block 16  start_pc=0
-    v148 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v148 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     terminator Jmp(b6)
   block 17  start_pc=0
     v134 ImmData(1800)                                    -> -
@@ -3011,10 +3011,10 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v136 BinopI { op=eq, lhs=v6, rhs_imm=123 }            -> x1
     terminator Bz { cond=v136, target=b22, fall=b18 }
   block 18  start_pc=0
-    v155 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v155 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     terminator Jmp(b20)
   block 19  start_pc=0
-    v162 Call { target_pc=8, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v162 Call { target_pc=7, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     terminator Jmp(b20)
   block 20  start_pc=0
     v159 ImmData(1800)                                    -> -
@@ -3022,7 +3022,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v161 BinopI { op=ne, lhs=v160, rhs_imm=125 }          -> x0
     terminator Bz { cond=v161, target=b21, fall=b19 }
   block 21  start_pc=0
-    v163 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v163 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     terminator Jmp(b6)
   block 22  start_pc=0
     v156 ImmData(1800)                                    -> -
@@ -3030,17 +3030,17 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v158 BinopI { op=eq, lhs=v6, rhs_imm=59 }             -> x0
     terminator Bz { cond=v158, target=b24, fall=b23 }
   block 23  start_pc=0
-    v164 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v164 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     terminator Jmp(b6)
   block 24  start_pc=0
     v165 Imm(142)                                         -> -
-    v166 Call { target_pc=7, args=[v165], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v166 Call { target_pc=6, args=[v165], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v167 ImmData(1800)                                    -> -
     v168 Load { addr=v167, disp=0, kind=I64 pc_rel }      -> x0
     v169 BinopI { op=eq, lhs=v168, rhs_imm=59 }           -> x0
     terminator Bz { cond=v169, target=b31, fall=b25 }
   block 25  start_pc=0
-    v170 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v170 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     terminator Jmp(b6)
   block 26  start_pc=0
     v21  ImmData(681)                                     -> -
@@ -3090,9 +3090,9 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v175 Imm(-1)                                          -> -
     v176 CallExt { binding_idx=129, args=[v175], fp_arg_mask=0x0 } -> x0
     terminator Unreachable
-; --- SSA dump (ok=true) ent_pc=9 ---
+; --- SSA dump (ok=true) ent_pc=8 ---
 ; name=main
-fn ent_pc=9 n_params=2 variadic=false locals=0
+fn ent_pc=8 n_params=2 variadic=false locals=0
   spill_count=1 gpr_used=[3, 5, 12, 13, 14, 15] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
@@ -3224,7 +3224,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v106 Imm(0)                                           -> -
     v107 Load { addr=v100, disp=0, kind=I64 }             -> x7
     v108 Imm(0)                                           -> -
-    v109 CallExt { binding_idx=307, args=[v107, v108], fp_arg_mask=0x0 } -> x3
+    v109 CallExt { binding_idx=308, args=[v107, v108], fp_arg_mask=0x0 } -> x3
     v110 Imm(0)                                           -> -
     v111 BinopI { op=lt, lhs=v109, rhs_imm=0 }            -> x0
     terminator Bz { cond=v111, target=b12, fall=b11 }
@@ -3303,19 +3303,19 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v165 Imm(0)                                           -> -
     v166 Imm(0)                                           -> -
     v167 Imm(262144)                                      -> -
-    v168 CallExt { binding_idx=202, args=[v164, v165, v167], fp_arg_mask=0x0 } -> x0
+    v168 CallExt { binding_idx=203, args=[v164, v165, v167], fp_arg_mask=0x0 } -> x0
     v169 ImmData(1768)                                    -> -
     v170 Load { addr=v169, disp=0, kind=I64 pc_rel }      -> x7
     v171 Imm(0)                                           -> -
     v172 Imm(0)                                           -> -
     v173 Imm(262144)                                      -> -
-    v174 CallExt { binding_idx=202, args=[v170, v171, v173], fp_arg_mask=0x0 } -> x0
+    v174 CallExt { binding_idx=203, args=[v170, v171, v173], fp_arg_mask=0x0 } -> x0
     v175 ImmData(1760)                                    -> -
     v176 Load { addr=v175, disp=0, kind=I64 pc_rel }      -> x7
     v177 Imm(0)                                           -> -
     v178 Imm(0)                                           -> -
     v179 Imm(262144)                                      -> -
-    v180 CallExt { binding_idx=202, args=[v176, v177, v179], fp_arg_mask=0x0 } -> x0
+    v180 CallExt { binding_idx=203, args=[v176, v177, v179], fp_arg_mask=0x0 } -> x0
     v181 ImmData(1744)                                    -> -
     v182 ImmData(1012)                                    -> x0
     v183 Store { addr=v181, disp=0, value=v182, kind=I64 pc_rel } -> -
@@ -3323,7 +3323,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v185 Imm(0)                                           -> -
     v186 Imm(0)                                           -> -
     v187 Imm(1)                                           -> -
-    v188 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v188 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v189 ImmData(1784)                                    -> -
     v190 Load { addr=v189, disp=0, kind=I64 pc_rel }      -> x0
     v191 Imm(0)                                           -> -
@@ -3334,7 +3334,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v196 Store { addr=v190, disp=0, value=v195, kind=I64 } -> -
     v197 Imm(0)                                           -> -
     v198 Imm(1)                                           -> -
-    v199 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v199 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v200 ImmData(1784)                                    -> -
     v201 Load { addr=v200, disp=0, kind=I64 pc_rel }      -> x0
     v202 Imm(0)                                           -> -
@@ -3345,7 +3345,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v207 Store { addr=v201, disp=0, value=v206, kind=I64 } -> -
     v208 Imm(0)                                           -> -
     v209 Imm(1)                                           -> -
-    v210 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v210 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v211 ImmData(1784)                                    -> -
     v212 Load { addr=v211, disp=0, kind=I64 pc_rel }      -> x0
     v213 Imm(0)                                           -> -
@@ -3356,7 +3356,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v218 Store { addr=v212, disp=0, value=v217, kind=I64 } -> -
     v219 Imm(0)                                           -> -
     v220 Imm(1)                                           -> -
-    v221 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v221 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v222 ImmData(1784)                                    -> -
     v223 Load { addr=v222, disp=0, kind=I64 pc_rel }      -> x0
     v224 Imm(0)                                           -> -
@@ -3367,7 +3367,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v229 Store { addr=v223, disp=0, value=v228, kind=I64 } -> -
     v230 Imm(0)                                           -> -
     v231 Imm(1)                                           -> -
-    v232 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v232 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v233 ImmData(1784)                                    -> -
     v234 Load { addr=v233, disp=0, kind=I64 pc_rel }      -> x0
     v235 Imm(0)                                           -> -
@@ -3378,7 +3378,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v240 Store { addr=v234, disp=0, value=v239, kind=I64 } -> -
     v241 Imm(0)                                           -> -
     v242 Imm(1)                                           -> -
-    v243 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v243 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v244 ImmData(1784)                                    -> -
     v245 Load { addr=v244, disp=0, kind=I64 pc_rel }      -> x0
     v246 Imm(0)                                           -> -
@@ -3389,7 +3389,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v251 Store { addr=v245, disp=0, value=v250, kind=I64 } -> -
     v252 Imm(0)                                           -> -
     v253 Imm(1)                                           -> -
-    v254 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v254 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v255 ImmData(1784)                                    -> -
     v256 Load { addr=v255, disp=0, kind=I64 pc_rel }      -> x0
     v257 Imm(0)                                           -> -
@@ -3400,7 +3400,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v262 Store { addr=v256, disp=0, value=v261, kind=I64 } -> -
     v263 Imm(0)                                           -> -
     v264 Imm(1)                                           -> -
-    v265 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v265 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v266 ImmData(1784)                                    -> -
     v267 Load { addr=v266, disp=0, kind=I64 pc_rel }      -> x0
     v268 Imm(0)                                           -> -
@@ -3415,7 +3415,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v277 Imm(0)                                           -> -
     v278 Imm(0)                                           -> -
     v279 Imm(1)                                           -> -
-    v280 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v280 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v281 ImmData(1784)                                    -> -
     v282 Load { addr=v281, disp=0, kind=I64 pc_rel }      -> x0
     v283 Imm(24)                                          -> -
@@ -3437,7 +3437,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v299 Store { addr=v292, disp=40, value=v298, kind=I64 } -> -
     v300 Imm(0)                                           -> -
     v301 Imm(1)                                           -> -
-    v302 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v302 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v303 ImmData(1784)                                    -> -
     v304 Load { addr=v303, disp=0, kind=I64 pc_rel }      -> x0
     v305 Imm(24)                                          -> -
@@ -3459,7 +3459,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v321 Store { addr=v314, disp=40, value=v320, kind=I64 } -> -
     v322 Imm(0)                                           -> -
     v323 Imm(1)                                           -> -
-    v324 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v324 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v325 ImmData(1784)                                    -> -
     v326 Load { addr=v325, disp=0, kind=I64 pc_rel }      -> x0
     v327 Imm(24)                                          -> -
@@ -3481,7 +3481,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v343 Store { addr=v336, disp=40, value=v342, kind=I64 } -> -
     v344 Imm(0)                                           -> -
     v345 Imm(1)                                           -> -
-    v346 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v346 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v347 ImmData(1784)                                    -> -
     v348 Load { addr=v347, disp=0, kind=I64 pc_rel }      -> x0
     v349 Imm(24)                                          -> -
@@ -3503,7 +3503,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v365 Store { addr=v358, disp=40, value=v364, kind=I64 } -> -
     v366 Imm(0)                                           -> -
     v367 Imm(1)                                           -> -
-    v368 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v368 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v369 ImmData(1784)                                    -> -
     v370 Load { addr=v369, disp=0, kind=I64 pc_rel }      -> x0
     v371 Imm(24)                                          -> -
@@ -3525,7 +3525,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v387 Store { addr=v380, disp=40, value=v386, kind=I64 } -> -
     v388 Imm(0)                                           -> -
     v389 Imm(1)                                           -> -
-    v390 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v390 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v391 ImmData(1784)                                    -> -
     v392 Load { addr=v391, disp=0, kind=I64 pc_rel }      -> x0
     v393 Imm(24)                                          -> -
@@ -3547,7 +3547,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v409 Store { addr=v402, disp=40, value=v408, kind=I64 } -> -
     v410 Imm(0)                                           -> -
     v411 Imm(1)                                           -> -
-    v412 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v412 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v413 ImmData(1784)                                    -> -
     v414 Load { addr=v413, disp=0, kind=I64 pc_rel }      -> x0
     v415 Imm(24)                                          -> -
@@ -3569,7 +3569,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v431 Store { addr=v424, disp=40, value=v430, kind=I64 } -> -
     v432 Imm(0)                                           -> -
     v433 Imm(1)                                           -> -
-    v434 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v434 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v435 ImmData(1784)                                    -> -
     v436 Load { addr=v435, disp=0, kind=I64 pc_rel }      -> x0
     v437 Imm(24)                                          -> -
@@ -3591,7 +3591,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v453 Store { addr=v446, disp=40, value=v452, kind=I64 } -> -
     v454 Imm(0)                                           -> -
     v455 Imm(1)                                           -> -
-    v456 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v456 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v457 ImmData(1784)                                    -> -
     v458 Load { addr=v457, disp=0, kind=I64 pc_rel }      -> x0
     v459 Imm(24)                                          -> -
@@ -3613,13 +3613,13 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v475 Store { addr=v468, disp=40, value=v474, kind=I64 } -> -
     v476 Imm(0)                                           -> -
     v477 Imm(0)                                           -> -
-    v478 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v478 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v479 ImmData(1784)                                    -> -
     v480 Load { addr=v479, disp=0, kind=I64 pc_rel }      -> x0
     v481 Imm(0)                                           -> -
     v482 Imm(134)                                         -> -
     v483 Store { addr=v480, disp=0, value=v482, kind=I64 } -> -
-    v484 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v484 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v485 ImmData(1784)                                    -> -
     v486 Load { addr=v485, disp=0, kind=I64 pc_rel }      -> [spill 0]
     v487 Imm(0)                                           -> -
@@ -3646,7 +3646,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v504 Load { addr=v503, disp=0, kind=I64 pc_rel }      -> x6
     v505 Imm(0)                                           -> -
     v506 Imm(262143)                                      -> -
-    v507 CallExt { binding_idx=308, args=[v109, v504, v506], fp_arg_mask=0x0 } -> x0
+    v507 CallExt { binding_idx=309, args=[v109, v504, v506], fp_arg_mask=0x0 } -> x0
     v508 Imm(0)                                           -> -
     v509 BinopI { op=le, lhs=v507, rhs_imm=0 }            -> x1
     terminator Bz { cond=v509, target=b24, fall=b23 }
@@ -3665,14 +3665,14 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v519 StoreIndexed { base=v515, index=v507, scale=1, value=v518, kind=I8 } -> -
     v520 Imm(0)                                           -> -
     v521 Extend { value=v109, kind=I32 }                  -> -
-    v522 CallExt { binding_idx=311, args=[v109], fp_arg_mask=0x0 } -> x0
+    v522 CallExt { binding_idx=312, args=[v109], fp_arg_mask=0x0 } -> x0
     v523 ImmData(1832)                                    -> -
     v524 Imm(1)                                           -> -
     v525 Store { addr=v523, disp=0, value=v524, kind=I64 pc_rel } -> -
-    v526 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v526 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     terminator Jmp(b26)
   block 25  start_pc=0
-    v625 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v625 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     terminator Jmp(b26)
   block 26  start_pc=0
     v527 ImmData(1800)                                    -> -
@@ -3686,7 +3686,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v533 BinopI { op=eq, lhs=v528, rhs_imm=138 }          -> x1
     terminator Bz { cond=v533, target=b83, fall=b28 }
   block 28  start_pc=0
-    v540 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v540 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     terminator Jmp(b29)
   block 29  start_pc=0
     v541 Phi { incoming=[b28:v529, b85:v548], kind=I64 }  -> x5
@@ -3713,7 +3713,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v624 Imm(0)                                           -> -
     terminator Jmp(b35)
   block 34  start_pc=0
-    v636 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v636 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v637 Imm(0)                                           -> -
     v638 BinopI { op=add, lhs=v632, rhs_imm=2 }           -> x3
     v639 Imm(0)                                           -> -
@@ -3737,7 +3737,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v652 Load { addr=v649, disp=24, kind=I64 }            -> x0
     terminator Bz { cond=v652, target=b38, fall=b109 }
   block 38  start_pc=0
-    v658 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v658 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v659 ImmData(1784)                                    -> -
     v660 Load { addr=v659, disp=0, kind=I64 pc_rel }      -> x0
     v661 Imm(32)                                          -> -
@@ -3763,7 +3763,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v679 Imm(8)                                           -> -
     v680 BinopI { op=add, lhs=v678, rhs_imm=8 }           -> x1
     v681 Store { addr=v674, disp=40, value=v680, kind=I64 } -> -
-    v682 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v682 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v683 Imm(0)                                           -> x14
     v684 Imm(0)                                           -> -
     terminator Jmp(b41)
@@ -3783,13 +3783,13 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v712 BinopI { op=eq, lhs=v706, rhs_imm=138 }          -> x0
     terminator Bz { cond=v712, target=b51, fall=b43 }
   block 43  start_pc=0
-    v717 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v717 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     terminator Jmp(b44)
   block 44  start_pc=0
     v718 Phi { incoming=[b43:v708, b53:v725], kind=I64 }  -> x3
     terminator Jmp(b46)
   block 45  start_pc=0
-    v730 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v730 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v731 Imm(0)                                           -> -
     v732 BinopI { op=add, lhs=v726, rhs_imm=2 }           -> x3
     v733 Imm(0)                                           -> -
@@ -3853,13 +3853,13 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v789 BinopI { op=add, lhs=v704, rhs_imm=1 }           -> x3
     v790 Imm(0)                                           -> -
     v791 Store { addr=v786, disp=40, value=v704, kind=I64 } -> -
-    v792 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v792 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v793 ImmData(1800)                                    -> -
     v794 Load { addr=v793, disp=0, kind=I64 pc_rel }      -> x0
     v795 BinopI { op=eq, lhs=v794, rhs_imm=44 }           -> x0
     terminator Bz { cond=v795, target=b40, fall=b50 }
   block 50  start_pc=0
-    v796 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v796 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     terminator Jmp(b40)
   block 51  start_pc=0
     v719 ImmData(1800)                                    -> -
@@ -3867,7 +3867,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v721 BinopI { op=eq, lhs=v720, rhs_imm=134 }          -> x0
     terminator Bz { cond=v721, target=b54, fall=b52 }
   block 52  start_pc=0
-    v722 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v722 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v723 Imm(0)                                           -> x3
     v724 Imm(0)                                           -> -
     terminator Jmp(b53)
@@ -3877,7 +3877,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
   block 54  start_pc=0
     terminator Jmp(b53)
   block 55  start_pc=0
-    v713 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v713 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v714 ImmData(1800)                                    -> -
     v715 Load { addr=v714, disp=0, kind=I64 pc_rel }      -> x0
     v716 BinopI { op=ne, lhs=v715, rhs_imm=123 }          -> x0
@@ -3888,7 +3888,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v804 BinopI { op=add, lhs=v704, rhs_imm=1 }           -> x14
     v805 Imm(0)                                           -> -
     v806 Store { addr=v802, disp=0, value=v804, kind=I64 pc_rel } -> -
-    v807 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v807 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     terminator Jmp(b57)
   block 57  start_pc=0
     v808 Phi { incoming=[b56:v804, b70:v850], kind=I64 }  -> x14
@@ -3920,7 +3920,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v846 Copy { value=v821, fp=false }                    -> -
     v847 Imm(0)                                           -> -
     v848 Imm(0)                                           -> -
-    v849 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v849 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     terminator Jmp(b62)
   block 61  start_pc=0
     terminator Jmp(b62)
@@ -3935,7 +3935,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v855 Imm(0)                                           -> -
     terminator Jmp(b65)
   block 64  start_pc=0
-    v861 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v861 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v862 Imm(0)                                           -> -
     v863 BinopI { op=add, lhs=v857, rhs_imm=2 }           -> x3
     v864 Imm(0)                                           -> -
@@ -3999,16 +3999,16 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v920 BinopI { op=add, lhs=v850, rhs_imm=1 }           -> x14
     v921 Imm(0)                                           -> -
     v922 Store { addr=v917, disp=40, value=v920, kind=I64 } -> -
-    v923 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v923 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v924 ImmData(1800)                                    -> -
     v925 Load { addr=v924, disp=0, kind=I64 pc_rel }      -> x0
     v926 BinopI { op=eq, lhs=v925, rhs_imm=44 }           -> x0
     terminator Bz { cond=v926, target=b61, fall=b69 }
   block 69  start_pc=0
-    v927 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v927 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     terminator Jmp(b61)
   block 70  start_pc=0
-    v856 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v856 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     terminator Jmp(b57)
   block 71  start_pc=0
     v822 ImmData(1768)                                    -> -
@@ -4027,7 +4027,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v835 Store { addr=v829, disp=0, value=v834, kind=I64 } -> -
     terminator Jmp(b73)
   block 72  start_pc=0
-    v931 Call { target_pc=8, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v931 Call { target_pc=7, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     terminator Jmp(b73)
   block 73  start_pc=0
     v928 ImmData(1800)                                    -> -
@@ -4103,7 +4103,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v688 BinopI { op=eq, lhs=v687, rhs_imm=44 }           -> x0
     terminator Bz { cond=v688, target=b30, fall=b81 }
   block 81  start_pc=0
-    v982 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v982 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     terminator Jmp(b30)
   block 82  start_pc=0
     v689 ImmData(1784)                                    -> -
@@ -4128,7 +4128,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v544 BinopI { op=eq, lhs=v528, rhs_imm=134 }          -> x1
     terminator Bz { cond=v544, target=b86, fall=b84 }
   block 84  start_pc=0
-    v545 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v545 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v546 Imm(0)                                           -> x5
     v547 Imm(0)                                           -> -
     terminator Jmp(b85)
@@ -4141,13 +4141,13 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v551 BinopI { op=eq, lhs=v528, rhs_imm=136 }          -> x0
     terminator Bz { cond=v551, target=b101, fall=b87 }
   block 87  start_pc=0
-    v552 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v552 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v553 ImmData(1800)                                    -> -
     v554 Load { addr=v553, disp=0, kind=I64 pc_rel }      -> x0
     v555 BinopI { op=ne, lhs=v554, rhs_imm=123 }          -> x0
     terminator Bz { cond=v555, target=b89, fall=b88 }
   block 88  start_pc=0
-    v556 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v556 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     terminator Jmp(b89)
   block 89  start_pc=0
     v557 ImmData(1800)                                    -> -
@@ -4155,7 +4155,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v559 BinopI { op=eq, lhs=v558, rhs_imm=123 }          -> x0
     terminator Bz { cond=v559, target=b101, fall=b90 }
   block 90  start_pc=0
-    v560 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v560 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v561 Imm(0)                                           -> x3
     v562 Imm(0)                                           -> -
     terminator Jmp(b92)
@@ -4173,13 +4173,13 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v569 BinopI { op=ne, lhs=v565, rhs_imm=133 }          -> x0
     terminator Bz { cond=v569, target=b94, fall=b103 }
   block 94  start_pc=0
-    v578 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v578 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v579 ImmData(1800)                                    -> -
     v580 Load { addr=v579, disp=0, kind=I64 pc_rel }      -> x0
     v581 BinopI { op=eq, lhs=v580, rhs_imm=142 }          -> x0
     terminator Bz { cond=v581, target=b99, fall=b95 }
   block 95  start_pc=0
-    v582 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v582 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v583 ImmData(1800)                                    -> -
     v584 Load { addr=v583, disp=0, kind=I64 pc_rel }      -> x0
     v585 BinopI { op=ne, lhs=v584, rhs_imm=128 }          -> x0
@@ -4188,7 +4188,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v613 ImmData(1808)                                    -> -
     v614 Load { addr=v613, disp=0, kind=I64 pc_rel }      -> x14
     v615 Imm(0)                                           -> -
-    v616 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v616 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     terminator Jmp(b97)
   block 97  start_pc=0
     v586 Phi { incoming=[b99:v563, b96:v614], kind=I64 }  -> x14
@@ -4215,12 +4215,12 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v607 BinopI { op=eq, lhs=v606, rhs_imm=44 }           -> x0
     terminator Bz { cond=v607, target=b91, fall=b98 }
   block 98  start_pc=0
-    v617 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v617 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     terminator Jmp(b91)
   block 99  start_pc=0
     terminator Jmp(b97)
   block 100  start_pc=0
-    v570 Call { target_pc=6, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v570 Call { target_pc=5, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     terminator Jmp(b101)
   block 101  start_pc=0
     terminator Jmp(b85)
@@ -4942,7 +4942,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v1418 Load { addr=v1026, disp=8, kind=I64 }            -> x7
     v1419 Load { addr=v1026, disp=0, kind=I64 }            -> x6
     v1420 Extend { value=v1419, kind=I32 }                 -> -
-    v1421 CallExt { binding_idx=307, args=[v1418, v1419], fp_arg_mask=0x0 } -> x5
+    v1421 CallExt { binding_idx=308, args=[v1418, v1419], fp_arg_mask=0x0 } -> x5
     v1422 Imm(0)                                           -> -
     terminator Jmp(b217)
   block 217  start_pc=0
@@ -4962,7 +4962,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v1432 BinopI { op=add, lhs=v1026, rhs_imm=8 }          -> -
     v1433 Load { addr=v1026, disp=8, kind=I64 }            -> x6
     v1434 Load { addr=v1026, disp=0, kind=I64 }            -> x2
-    v1435 CallExt { binding_idx=308, args=[v1429, v1433, v1434], fp_arg_mask=0x0 } -> x5
+    v1435 CallExt { binding_idx=309, args=[v1429, v1433, v1434], fp_arg_mask=0x0 } -> x5
     v1436 Imm(0)                                           -> -
     terminator Jmp(b220)
   block 220  start_pc=0
@@ -4976,7 +4976,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v1440 Imm(0)                                           -> -
     v1441 Load { addr=v1026, disp=0, kind=I64 }            -> x7
     v1442 Extend { value=v1441, kind=I32 }                 -> -
-    v1443 CallExt { binding_idx=311, args=[v1441], fp_arg_mask=0x0 } -> x5
+    v1443 CallExt { binding_idx=312, args=[v1441], fp_arg_mask=0x0 } -> x5
     v1444 Imm(0)                                           -> -
     terminator Jmp(b223)
   block 223  start_pc=0
@@ -5059,7 +5059,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v1499 Load { addr=v1026, disp=8, kind=I64 }            -> x6
     v1500 Extend { value=v1499, kind=I32 }                 -> -
     v1501 Load { addr=v1026, disp=0, kind=I64 }            -> x2
-    v1502 CallExt { binding_idx=202, args=[v1496, v1499, v1501], fp_arg_mask=0x0 } -> x5
+    v1502 CallExt { binding_idx=203, args=[v1496, v1499, v1501], fp_arg_mask=0x0 } -> x5
     v1503 Imm(0)                                           -> -
     terminator Jmp(b235)
   block 235  start_pc=0
@@ -5078,7 +5078,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v1512 BinopI { op=add, lhs=v1026, rhs_imm=8 }          -> -
     v1513 Load { addr=v1026, disp=8, kind=I64 }            -> x6
     v1514 Load { addr=v1026, disp=0, kind=I64 }            -> x2
-    v1515 CallExt { binding_idx=203, args=[v1510, v1513, v1514], fp_arg_mask=0x0 } -> x5
+    v1515 CallExt { binding_idx=204, args=[v1510, v1513, v1514], fp_arg_mask=0x0 } -> x5
     v1516 Imm(0)                                           -> -
     terminator Jmp(b235)
   block 238  start_pc=0

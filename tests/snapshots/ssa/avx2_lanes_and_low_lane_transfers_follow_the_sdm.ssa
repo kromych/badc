@@ -1,6 +1,6 @@
-; --- SSA dump (ok=true) ent_pc=1344 ---
+; --- SSA dump (ok=true) ent_pc=1343 ---
 ; name=main
-fn ent_pc=1344 n_params=0 variadic=false locals=26
+fn ent_pc=1343 n_params=0 variadic=false locals=26
   spill_count=4 gpr_used=[3, 12, 13, 14, 15] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
@@ -949,7 +949,7 @@ fn ent_pc=1344 n_params=0 variadic=false locals=26
     v1041 LifetimeEnd(0)                                   -> -
     v1042 LocalAddr(-14)                                   -> -
     v1043 Imm(32)                                          -> -
-    v1044 CallExt { binding_idx=106, args=[v1039, v196, v1043], fp_arg_mask=0x0 } -> x0
+    v1044 CallExt { binding_idx=107, args=[v1039, v196, v1043], fp_arg_mask=0x0 } -> x0
     v1045 BinopI { op=ne, lhs=v1044, rhs_imm=0 }           -> -
     terminator Bz { cond=v1044, target=b79, fall=b165 }
   block 79  start_pc=0
@@ -962,7 +962,7 @@ fn ent_pc=1344 n_params=0 variadic=false locals=26
     v1084 StoreLocal { off=-723, disp=16, value=v1081, kind=V128 } -> -
     v1085 LocalAddr(-723)                                  -> -
     v1086 Imm(16)                                          -> -
-    v1087 CallExt { binding_idx=106, args=[v1079, v196, v1086], fp_arg_mask=0x0 } -> x0
+    v1087 CallExt { binding_idx=107, args=[v1079, v196, v1086], fp_arg_mask=0x0 } -> x0
     v1088 BinopI { op=ne, lhs=v1087, rhs_imm=0 }           -> -
     terminator Bnz { cond=v1087, target=b164, fall=b80 }
   block 80  start_pc=0
@@ -970,7 +970,7 @@ fn ent_pc=1344 n_params=0 variadic=false locals=26
     v1090 Imm(16)                                          -> -
     v1091 BinopI { op=add, lhs=v1089, rhs_imm=16 }         -> x7
     v1092 BinopI { op=add, lhs=v196, rhs_imm=16 }          -> x6
-    v1093 CallExt { binding_idx=106, args=[v1091, v1092, v1090], fp_arg_mask=0x0 } -> x0
+    v1093 CallExt { binding_idx=107, args=[v1091, v1092, v1090], fp_arg_mask=0x0 } -> x0
     v1094 BinopI { op=ne, lhs=v1093, rhs_imm=0 }           -> -
     terminator Bz { cond=v1093, target=b81, fall=b164 }
   block 81  start_pc=0
@@ -1139,7 +1139,7 @@ fn ent_pc=1344 n_params=0 variadic=false locals=26
     v1236 Extend { value=v1235, kind=I32, nsw }            -> -
     v1237 Binop { op=add, lhs=v1233, rhs=v1235 }           -> x6
     v1238 Extend { value=v1223, kind=I32 }                 -> x2
-    v1239 CallExt { binding_idx=106, args=[v1224, v1237, v1238], fp_arg_mask=0x0 } -> x0
+    v1239 CallExt { binding_idx=107, args=[v1224, v1237, v1238], fp_arg_mask=0x0 } -> x0
     v1240 BinopI { op=ne, lhs=v1239, rhs_imm=0 }           -> -
     terminator Bz { cond=v1239, target=b95, fall=b161 }
   block 95  start_pc=0
@@ -1255,7 +1255,7 @@ fn ent_pc=1344 n_params=0 variadic=false locals=26
     v1319 BinopI { op=add, lhs=v1241, rhs_imm=1 }          -> x7
     v1320 BinopI { op=add, lhs=v245, rhs_imm=1 }           -> x6
     v1321 Imm(8)                                           -> -
-    v1322 CallExt { binding_idx=106, args=[v1319, v1320, v1321], fp_arg_mask=0x0 } -> x0
+    v1322 CallExt { binding_idx=107, args=[v1319, v1320, v1321], fp_arg_mask=0x0 } -> x0
     v1323 BinopI { op=ne, lhs=v1322, rhs_imm=0 }           -> -
     v1324 Imm(1)                                           -> -
     terminator Bnz { cond=v1322, target=b159, fall=b102 }
@@ -1283,7 +1283,7 @@ fn ent_pc=1344 n_params=0 variadic=false locals=26
     v1363 BinopI { op=add, lhs=v1347, rhs_imm=11 }         -> x7
     v1364 BinopI { op=add, lhs=v245, rhs_imm=3 }           -> x6
     v1365 Imm(4)                                           -> -
-    v1366 CallExt { binding_idx=106, args=[v1363, v1364, v1365], fp_arg_mask=0x0 } -> x0
+    v1366 CallExt { binding_idx=107, args=[v1363, v1364, v1365], fp_arg_mask=0x0 } -> x0
     v1367 BinopI { op=ne, lhs=v1366, rhs_imm=0 }           -> -
     v1368 Imm(0)                                           -> -
     v1369 Imm(1)                                           -> -
@@ -1303,7 +1303,7 @@ fn ent_pc=1344 n_params=0 variadic=false locals=26
     v1379 BinopI { op=add, lhs=v1370, rhs_imm=17 }         -> x7
     v1380 BinopI { op=add, lhs=v245, rhs_imm=5 }           -> x6
     v1381 Imm(2)                                           -> -
-    v1382 CallExt { binding_idx=106, args=[v1379, v1380, v1381], fp_arg_mask=0x0 } -> x0
+    v1382 CallExt { binding_idx=107, args=[v1379, v1380, v1381], fp_arg_mask=0x0 } -> x0
     v1383 BinopI { op=ne, lhs=v1382, rhs_imm=0 }           -> -
     v1384 Imm(0)                                           -> -
     v1385 Imm(1)                                           -> -

@@ -454,9 +454,8 @@
 // with a single FP instruction (sqrtf, fabsf, floorf, ceilf, truncf)
 // lower a direct call via `#pragma intrinsic` below; the binding exists
 // so taking the function's address resolves to a real callable symbol.
-// `fabsf` is an MSVC compiler intrinsic that neither msvcrt.dll nor
-// ucrtbase.dll exports, so its address has no library symbol to resolve
-// to on Windows; only its direct (instruction) call is available here.
+// `fabsf` is an MSVC compiler intrinsic that the x64 msvcrt.dll and
+// ucrtbase.dll do not export; libc/lib/math_defs.c defines it.
 #pragma binding(ucrtbase::sqrtf,  "sqrtf")
 #pragma binding(ucrtbase::floorf, "floorf")
 #pragma binding(ucrtbase::ceilf,  "ceilf")
@@ -748,8 +747,20 @@ static inline int isnormal(double x) {
 #define islessgreater(x, y) __builtin_islessgreater(x, y)
 #define isunordered(x, y) __builtin_isunordered(x, y)
 // C99 7.12.11.1: copysign copies the sign bit; copysignf reuses the double
-// form, a float magnitude widening to double exactly.
-static inline double copysign(double x, double y) {
+// form, a float magnitude widening to double exactly. libc/lib/math_defs.c,
+// libc/lib/scalbn.c and libc/lib/frexpf.c define __BADC_MATH_FN,
+// __BADC_SCALBN_FN and __BADC_FREXPF_FN empty to take the bodies so marked
+// as external definitions (C17 7.1.4p2); each group imports the same names.
+#ifndef __BADC_MATH_FN
+#define __BADC_MATH_FN static inline
+#endif
+#ifndef __BADC_SCALBN_FN
+#define __BADC_SCALBN_FN static inline
+#endif
+#ifndef __BADC_FREXPF_FN
+#define __BADC_FREXPF_FN static inline
+#endif
+__BADC_MATH_FN double copysign(double x, double y) {
     union {
         double d;
         unsigned long long u;
@@ -759,16 +770,16 @@ static inline double copysign(double x, double y) {
     ax.u = (ax.u & 0x7fffffffffffffffULL) | (ay.u & 0x8000000000000000ULL);
     return ax.d;
 }
-static inline float copysignf(float x, float y) {
+__BADC_MATH_FN float copysignf(float x, float y) {
     return (float) copysign((double) x, (double) y);
 }
 
 // C99 7.12.12.1: fdim(x, y) is the positive difference x - y when
 // x > y, otherwise +0; a NaN argument propagates.
-static inline double fdim(double x, double y) {
+__BADC_MATH_FN double fdim(double x, double y) {
     return (x > y || x != x || y != y) ? x - y : 0.0;
 }
-static inline float fdimf(float x, float y) {
+__BADC_MATH_FN float fdimf(float x, float y) {
     return (float) fdim((double) x, (double) y);
 }
 
@@ -831,16 +842,16 @@ double erfc(double x);
 double ldexp(double x, int exp);
 // C99 7.12.6.13: scalbn / scalbln compute x * FLT_RADIX^n; with the
 // binary radix here that is ldexp, so they forward to it.
-static inline double scalbn(double x, int n) {
+__BADC_SCALBN_FN double scalbn(double x, int n) {
     return ldexp(x, n);
 }
-static inline double scalbln(double x, long n) {
+__BADC_SCALBN_FN double scalbln(double x, long n) {
     return ldexp(x, (int) n);
 }
-static inline float scalbnf(float x, int n) {
+__BADC_SCALBN_FN float scalbnf(float x, int n) {
     return (float) ldexp((double) x, n);
 }
-static inline float scalblnf(float x, long n) {
+__BADC_SCALBN_FN float scalblnf(float x, long n) {
     return (float) ldexp((double) x, (int) n);
 }
 // C99 7.12.6.4: frexp(x, *exp) splits x into a normalized
@@ -895,8 +906,8 @@ long long llroundf(float x);
 #ifdef _WIN32
 // The Universal CRT defines these in its header over the double forms
 // and exports neither.
-static inline float frexpf(float x, int *exp) { return (float)frexp(x, exp); }
-static inline float ldexpf(float x, int exp) { return (float)ldexp(x, exp); }
+__BADC_FREXPF_FN float frexpf(float x, int *exp) { return (float)frexp(x, exp); }
+__BADC_SCALBN_FN float ldexpf(float x, int exp) { return (float)ldexp(x, exp); }
 #else
 float frexpf(float x, int *exp);
 float ldexpf(float x, int exp);
@@ -1000,19 +1011,19 @@ long double fmal(long double x, long double y, long double z);
 #else
 // The double forms below are header definitions; `long double` is
 // `double` here.
-static inline long double scalbnl(long double x, int n) {
+__BADC_SCALBN_FN long double scalbnl(long double x, int n) {
     return scalbn(x, n);
 }
-static inline long double scalblnl(long double x, long n) {
+__BADC_SCALBN_FN long double scalblnl(long double x, long n) {
     return scalbln(x, n);
 }
-static inline long double copysignl(long double x, long double y) {
+__BADC_MATH_FN long double copysignl(long double x, long double y) {
     return copysign(x, y);
 }
-static inline long double fdiml(long double x, long double y) {
+__BADC_MATH_FN long double fdiml(long double x, long double y) {
     return fdim(x, y);
 }
-static inline long double fmal(long double x, long double y, long double z) {
+__BADC_MATH_FN long double fmal(long double x, long double y, long double z) {
     return fma(x, y, z);
 }
 #endif

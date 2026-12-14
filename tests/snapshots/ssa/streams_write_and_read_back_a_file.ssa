@@ -1,6 +1,6 @@
-; --- SSA dump (ok=true) ent_pc=6 ---
+; --- SSA dump (ok=true) ent_pc=5 ---
 ; name=main
-fn ent_pc=6 n_params=2 variadic=false locals=41
+fn ent_pc=5 n_params=2 variadic=false locals=41
   spill_count=1 gpr_used=[3, 5, 14, 15] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -

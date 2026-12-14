@@ -354,8 +354,14 @@ int _atodbl_l(_CRT_DOUBLE *_Result, char *_String, _locale_t _Locale);
 int _atoflt_l(_CRT_FLOAT *_Result, const char *_String, _locale_t _Locale);
 #pragma binding(msvcrt::_atoldbl_l, "_atoldbl_l")
 int _atoldbl_l(_LDOUBLE *_Result, char *_String, _locale_t _Locale);
-// msvcrt.dll has no _atoflt: _atoflt_l in the current locale.
-static inline int _atoflt(_CRT_FLOAT *_Result, const char *_String) {
+// msvcrt.dll has no _atoflt: _atoflt_l in the current locale. ucrtbase.dll's
+// reads its own locale, not the one msvcrt.dll's setlocale sets.
+// libc/lib/atoflt.c defines __BADC_ATOFLT_FN empty to take this body as the
+// external definition.
+#ifndef __BADC_ATOFLT_FN
+#define __BADC_ATOFLT_FN static inline
+#endif
+__BADC_ATOFLT_FN int _atoflt(_CRT_FLOAT *_Result, const char *_String) {
     return _atoflt_l(_Result, _String, 0);
 }
 #pragma binding(msvcrt::_ui64toa_s, "_ui64toa_s")
@@ -513,11 +519,17 @@ int abs(int x);
 // C99 7.20.6.1: absolute value of a long / long long. Provided inline
 // rather than through a libc binding because the result reduces to a
 // sign test. Undefined when the value is not representable (LONG_MIN /
-// LLONG_MIN), as the standard specifies.
-static inline long labs(long x) {
+// LLONG_MIN), as the standard specifies. libc/lib/stdlib_defs.c defines
+// __BADC_STDLIB_FN empty to take these bodies, and div's, as the external
+// definitions a reference that never saw this header resolves to (C17
+// 7.1.4p2).
+#ifndef __BADC_STDLIB_FN
+#define __BADC_STDLIB_FN static inline
+#endif
+__BADC_STDLIB_FN long labs(long x) {
     return x < 0 ? -x : x;
 }
-static inline long long llabs(long long x) {
+__BADC_STDLIB_FN long long llabs(long long x) {
     return x < 0 ? -x : x;
 }
 // C99 7.20.6.2: integer division yielding quotient and remainder
@@ -538,19 +550,19 @@ typedef struct {
     long long quot;
     long long rem;
 } lldiv_t;
-static inline div_t div(int n, int d) {
+__BADC_STDLIB_FN div_t div(int n, int d) {
     div_t r;
     r.quot = n / d;
     r.rem = n % d;
     return r;
 }
-static inline ldiv_t ldiv(long n, long d) {
+__BADC_STDLIB_FN ldiv_t ldiv(long n, long d) {
     ldiv_t r;
     r.quot = n / d;
     r.rem = n % d;
     return r;
 }
-static inline lldiv_t lldiv(long long n, long long d) {
+__BADC_STDLIB_FN lldiv_t lldiv(long long n, long long d) {
     lldiv_t r;
     r.quot = n / d;
     r.rem = n % d;
@@ -699,15 +711,12 @@ static inline void __clear_cache(void *__begin, void *__end) {
 void __clear_cache(void *__begin, void *__end);
 #endif
 
-// glibc `canonicalize_file_name(path)` is `realpath(path, NULL)` (the
-// allocating form). It is glibc-only, so it is gated to Linux; portable
-// code guards its use on `HAVE_CANONICALIZE_FILE_NAME`, which configure
-// sets only where glibc provides it.
+// glibc's `canonicalize_file_name(path)`, `realpath(path, NULL)` (the
+// allocating form). It is glibc-only, so it is gated to Linux.
 #ifdef __linux__
-char *realpath(const char *path, char *resolved);
-static inline char *canonicalize_file_name(const char *path) {
-    return realpath(path, (char *)0);
-}
+#pragma dylib(libc, "libc.so.6")
+#pragma binding(libc::canonicalize_file_name, "canonicalize_file_name")
+char *canonicalize_file_name(const char *path);
 #endif
 
 #ifdef _WIN32
@@ -767,8 +776,8 @@ char *initstate(unsigned int seed, char *state, size_t size);
 #ifdef __APPLE__
 char *setstate(const char *state);
 void setkey(const char *key);
-char *realpath(const char *restrict path, char *restrict resolved);
 #else
 char *setstate(char *state);
 #endif
+char *realpath(const char *restrict path, char *restrict resolved);
 #endif

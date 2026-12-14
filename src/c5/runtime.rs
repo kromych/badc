@@ -149,4 +149,18 @@ pub(super) static EMBEDDED_LIBC: &[(&str, &str)] = &[
         "wprintf_ext.c",
         include_str!("../../libc/lib/wprintf_ext.c"),
     ),
+    ("atoflt.c", include_str!("../../libc/lib/atoflt.c")),
+    ("frexpf.c", include_str!("../../libc/lib/frexpf.c")),
+    (
+        "inttypes_defs.c",
+        include_str!("../../libc/lib/inttypes_defs.c"),
+    ),
+    ("math_defs.c", include_str!("../../libc/lib/math_defs.c")),
+    ("scalbn.c", include_str!("../../libc/lib/scalbn.c")),
+    (
+        "stdlib_defs.c",
+        include_str!("../../libc/lib/stdlib_defs.c"),
+    ),
+    ("strtoimax.c", include_str!("../../libc/lib/strtoimax.c")),
+    ("wchar_defs.c", include_str!("../../libc/lib/wchar_defs.c")),
 ];

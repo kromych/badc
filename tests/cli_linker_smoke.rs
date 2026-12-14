@@ -2308,6 +2308,88 @@ fn on_demand_runtime_sources_compile_only_when_a_symbol_needs_them() {
     );
 }
 
+// A library function the bundled headers define inline links from the C
+// library source that defines it externally when a unit declares it itself
+// (C17 7.1.4p2). A unit that includes the header inlines it, and its link
+// pulls none of those sources.
+#[test]
+fn inline_library_functions_link_from_their_sources_only_when_referenced() {
+    const SOURCES: [&str; 8] = [
+        "atoflt.c",
+        "stdlib_defs.c",
+        "inttypes_defs.c",
+        "strtoimax.c",
+        "math_defs.c",
+        "scalbn.c",
+        "frexpf.c",
+        "wchar_defs.c",
+    ];
+    let dir = tempdir("inline-defs");
+    write_source(
+        &dir,
+        "own.c",
+        "long labs(long);\nlong long llabs(long long);\ndouble copysign(double, double);\n\
+         double fma(double, double, double);\n\
+         int main(void) { return (int)(labs(-3) + llabs(-4) + copysign(7.0, -1.0) + fma(1, 2, 3)); }\n",
+    );
+    write_source(
+        &dir,
+        "hdr.c",
+        "#include <inttypes.h>\n#include <math.h>\n#include <stdlib.h>\n#include <wchar.h>\n\
+         int main(void) {\n\
+             wchar_t w[2];\n\
+             div_t d = div(7, 2);\n\
+             wmemset(w, L'a', 2);\n\
+             return (int)(labs(-3) + llabs(-4) + copysign(7.0, -1.0) + scalbn(1.0, 2) + fma(1, 2, 3)\n\
+                 + imaxabs(-1) + strtoimax(\"5\", 0, 10) + d.rem + wmemcmp(w, w, 2));\n\
+         }\n",
+    );
+    write_source(
+        &dir,
+        "crt.c",
+        "typedef struct { float f; } _CRT_FLOAT;\nint _atoflt(_CRT_FLOAT *, const char *);\n\
+         float fabsf(float);\n\
+         int main(void) { _CRT_FLOAT r; _atoflt(&r, \"-1.5\"); return (int)fabsf(r.f); }\n",
+    );
+    let windows_only = [("crt.c", &["atoflt.c", "math_defs.c"][..])];
+    for target in [
+        "macos-aarch64",
+        "linux-x64",
+        "linux-aarch64",
+        "windows-x64",
+        "windows-arm64",
+    ] {
+        let units = [
+            ("own.c", &["stdlib_defs.c", "math_defs.c"][..]),
+            ("hdr.c", &[]),
+        ];
+        let windows = if target.starts_with("windows") {
+            &windows_only[..]
+        } else {
+            &[]
+        };
+        for &(src, pulled) in units.iter().chain(windows) {
+            let map = dir.join(format!("{src}.{target}.map"));
+            run(
+                Command::new(badc())
+                    .arg("-q")
+                    .arg(format!("--target={target}"))
+                    .arg(src)
+                    .arg("-o")
+                    .arg(format!("{src}.{target}.out"))
+                    .arg(format!("-Wl,-Map={}", map.display()))
+                    .current_dir(&dir),
+                &format!("link {src} for {target}"),
+            );
+            let map = std::fs::read_to_string(&map).expect("link map");
+            for source in SOURCES {
+                let want = pulled.contains(&source);
+                assert_eq!(map.contains(source), want, "{target} {src}: {source}");
+            }
+        }
+    }
+}
+
 // A link replaces its output rather than rewriting it, so a program that is
 // still running does not block its own relink (ETXTBSY on Linux) and keeps
 // running the image it started with.

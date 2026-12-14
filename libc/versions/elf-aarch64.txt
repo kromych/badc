@@ -214,6 +214,7 @@ bzero                                    GLIBC_2.17
 c16rtomb                                 GLIBC_2.17
 c32rtomb                                 GLIBC_2.17
 calloc                                   GLIBC_2.17
+canonicalize_file_name                   GLIBC_2.17
 catclose                                 GLIBC_2.17
 catgets                                  GLIBC_2.17
 catopen                                  GLIBC_2.17

@@ -16623,6 +16623,57 @@ pub fn main() u8 {
     run_zig_both(src, 16);
 }
 
+/// A `@bitCast` to or from a pointer or an optional, or an array or vector
+/// of them, is an error naming the builtin for the cast, as Zig's
+/// `zirBitcast` reports it; an optional result type gives its child.
+#[test]
+fn a_bitcast_of_a_pointer_is_an_error() {
+    let cases = [
+        (
+            "const a: *u8 = @bitCast(x);",
+            "cannot @bitCast to `*u8`",
+            "use @ptrFromInt to cast from `usize`",
+        ),
+        (
+            "const a: usize = @bitCast(p);",
+            "cannot @bitCast from `*u8`",
+            "use @intFromPtr to cast to `usize`",
+        ),
+        (
+            "const a: *u16 = @bitCast(p);",
+            "cannot @bitCast to `*u16`",
+            "use @ptrCast to cast from `*u8`",
+        ),
+        (
+            "const a: usize = @bitCast(q);",
+            "cannot @bitCast from `?*u8`",
+            "use @intFromPtr to cast to `usize`",
+        ),
+        (
+            "const a: [2]*u8 = @bitCast([2]usize{ 1, 2 });",
+            "cannot @bitCast to `[2]*u8`",
+            "",
+        ),
+        (
+            "const a = comptime @as(*u8, @bitCast(@as(usize, 8)));",
+            "cannot @bitCast to `*u8`",
+            "",
+        ),
+    ];
+    for (stmt, msg, note) in cases {
+        let src = alloc::format!(
+            "export fn g(x: usize, p: *u8, q: ?*u8) void {{\n    _ = .{{ x, p, q }};\n    {stmt}\n    _ = a;\n}}\n"
+        );
+        let errs = compile_errors(&src);
+        let found = errs.iter().any(|e| {
+            e.message == msg && (note.is_empty() || e.notes.iter().any(|n| n.message == note))
+        });
+        assert!(found, "{}", format_errors(&src, &errs));
+    }
+    let src = "pub fn main() u8 {\n    const v: ?u32 = comptime @bitCast(@as(i32, -1));\n    var w: i32 = -2;\n    _ = &w;\n    const r: ?u32 = @bitCast(w);\n    return @intCast(v.? - r.?);\n}\n";
+    run_zig_both(src, 1);
+}
+
 /// Pointer arithmetic, slicing and a pointer capture resolve the elements'
 /// layout, as Zig's `analyzeArithmetic`, `analyzeSlice` and `elemPtr` do,
 /// for a container no other operation resolves.

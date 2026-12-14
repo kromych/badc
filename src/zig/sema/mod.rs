@@ -966,8 +966,15 @@ impl Sema {
         }
     }
 
-    /// Reports a `@bitCast` from `src` to `dst` that changes the bit size.
-    pub fn check_bitcast_size(&mut self, file: FileId, span: Span, src: TypeId, dst: TypeId) {
+    /// Reports a `@bitCast` of the operand at `at` from `src` to `dst` that
+    /// Zig's `zirBitcast` refuses: to or from a pointer or an optional, or
+    /// an array of them, and one that changes the bit size.
+    pub fn check_bitcast(&mut self, file: FileId, span: Span, at: Span, src: TypeId, dst: TypeId) {
+        if self.bitcast_ptr_err(file, span, dst, src, "to")
+            || self.bitcast_ptr_err(file, at, src, dst, "from")
+        {
+            return;
+        }
         let comptime_num = matches!(
             self.types.get(src),
             TypeKind::ComptimeInt | TypeKind::ComptimeFloat
@@ -983,6 +990,50 @@ impl Sema {
             );
             self.err(file, span, msg);
         }
+    }
+
+    /// Reports `ty`, the type a `@bitCast` casts `dir` ("to" or "from"),
+    /// when it or its vector's elements are a pointer or an optional, or an
+    /// array's are, with the builtin for a cast between a pointer and
+    /// `other`. Whether it reported.
+    fn bitcast_ptr_err(
+        &mut self,
+        file: FileId,
+        span: Span,
+        ty: TypeId,
+        other: TypeId,
+        dir: &str,
+    ) -> bool {
+        let ptr_like =
+            |s: &Self, t| matches!(s.types.get(t), TypeKind::Pointer(_) | TypeKind::Optional(_));
+        let scalar = match self.types.get(ty) {
+            TypeKind::Vector(v) => v.child,
+            _ => ty,
+        };
+        let mut base = ty;
+        while let TypeKind::Array(a) = self.types.get(base) {
+            base = a.child;
+        }
+        if !ptr_like(self, scalar) && !ptr_like(self, base) {
+            return false;
+        }
+        let msg = format!("cannot @bitCast {dir} `{}`", self.types.type_name(ty));
+        let builtin = match (self.types.get(other), dir) {
+            (TypeKind::Int { .. } | TypeKind::ComptimeInt, "to") => "@ptrFromInt",
+            (TypeKind::Int { .. } | TypeKind::ComptimeInt, _) => "@intFromPtr",
+            (TypeKind::Pointer(_), _) => "@ptrCast",
+            _ => "",
+        };
+        let notes = match ptr_like(self, scalar) && !builtin.is_empty() {
+            true => {
+                let toward = if dir == "to" { "from" } else { "to" };
+                let other = self.types.type_name(other);
+                alloc::vec![(span, format!("use {builtin} to cast {toward} `{other}`"))]
+            }
+            false => Vec::new(),
+        };
+        self.err_with_notes(file, span, &msg, notes);
+        true
     }
 
     pub fn fresh_label(&mut self) -> u32 {

@@ -10920,7 +10920,8 @@ impl<'a> FnAnalyzer<'a> {
             "bitCast" => {
                 let v = self.check_expr(args[0], None);
                 let dst = self.sema.cast_dest(name, target_ty).unwrap_or(v.ty);
-                self.sema.check_bitcast_size(self.file, span, v.ty, dst);
+                let at = self.sema.files[self.file.0 as usize].ast.expr(args[0]).span;
+                self.sema.check_bitcast(self.file, span, at, v.ty, dst);
                 HirExpr {
                     kind: HirExprKind::Cast {
                         kind: HirCastKind::BitCast,

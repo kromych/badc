@@ -3,6 +3,8 @@
 mod builtins;
 mod eval;
 mod expr;
+mod featdef;
+pub use featdef::is_builtin_feature;
 mod safety;
 mod stmt;
 mod types_resolve;
@@ -258,6 +260,10 @@ pub(crate) struct GenericItemTemplate {
 #[derive(Debug, Clone)]
 pub struct SemaConfig {
     pub features: BTreeSet<String>,
+    /// The features `-U` removes, which a derived `$featdef` may not be.
+    pub removed_features: BTreeSet<String>,
+    /// The `$featdef`s of library files the program does not load.
+    pub library_feature_defs: Vec<super::ast::FeatDefDecl>,
     pub embedded_files: BTreeMap<String, Vec<u8>>,
     pub unit_line_maps: Vec<super::span::LineMap>,
     pub unit_sources: Vec<String>,
@@ -271,6 +277,8 @@ impl Default for SemaConfig {
     fn default() -> Self {
         Self {
             features: BTreeSet::new(),
+            removed_features: BTreeSet::new(),
+            library_feature_defs: Vec::new(),
             embedded_files: BTreeMap::new(),
             unit_line_maps: Vec::new(),
             unit_sources: Vec::new(),
@@ -489,6 +497,13 @@ pub(crate) struct Analyzer {
     pub(crate) const_backing_globals: BTreeMap<(String, String), GlobalId>,
     /// Enabled `$feature(...)` flags and preloaded `$embed(...)` byte blobs.
     pub(crate) features: BTreeSet<String>,
+    /// The features `-D` sets and those `-U` removes.
+    pub(crate) given_features: BTreeSet<String>,
+    pub(crate) removed_features: BTreeSet<String>,
+    /// The names `$featdef` declares, and the undeclared names already warned about.
+    pub(crate) declared_features: BTreeSet<String>,
+    pub(crate) warned_features: BTreeSet<String>,
+    pub(crate) library_feature_defs: Vec<super::ast::FeatDefDecl>,
     pub(crate) embedded_files: BTreeMap<String, Vec<u8>>,
     pub(crate) compiler_rt_module: String,
     pub(crate) all_declared_modules: BTreeSet<String>,
@@ -762,6 +777,11 @@ impl Analyzer {
             lambda_cache: BTreeMap::new(),
             const_backing_globals: BTreeMap::new(),
             features: cfg.features.clone(),
+            given_features: cfg.features.clone(),
+            removed_features: cfg.removed_features.clone(),
+            declared_features: BTreeSet::new(),
+            warned_features: BTreeSet::new(),
+            library_feature_defs: cfg.library_feature_defs.clone(),
             embedded_files: cfg.embedded_files.clone(),
             compiler_rt_module: cfg
                 .compiler_rt_module
@@ -1138,6 +1158,20 @@ impl Analyzer {
         self.errors.push(e);
     }
 
+    /// Reports the cataloged warning `code` at `span` in the current unit, at
+    /// the level the `-W` options give it.
+    pub(crate) fn warn(&mut self, code: crate::diag::Code, span: Span, msg: impl Into<String>) {
+        let ui = self.cur_unit_idx;
+        let file = self.unit_files.get(ui).map_or("", String::as_str);
+        let source = self.unit_sources.get(ui).map_or("", String::as_str);
+        let Some(map) = self.unit_line_maps.get(ui) else {
+            self.diag.emit(code, None, msg);
+            return;
+        };
+        let (loc, line) = super::diag::locate(span, file, source, map);
+        self.diag.emit_with_source(code, Some(loc), msg, line);
+    }
+
     pub(crate) fn alloc_static_const_global(&mut self, ty: TypeId, init: GlobalInit) -> GlobalId {
         let gid = GlobalId(self.globals.len() as u32);
         let name = format!("__c3_const_tmp_{}", gid.0);
@@ -1303,7 +1337,7 @@ impl Analyzer {
         id
     }
 
-    fn feat_attrs_enabled(&self, attrs: &[Attribute]) -> bool {
+    fn feat_attrs_enabled(&mut self, attrs: &[Attribute]) -> bool {
         attrs.iter().all(|a| {
             a.name != "feat"
                 || a.args.is_empty()
@@ -1559,10 +1593,12 @@ impl Analyzer {
     fn run(&mut self, units: &[SourceUnit]) {
         self.unit_files = units.iter().map(|u| u.file_name.clone()).collect();
         self.unit_external_only = units.iter().map(|u| u.external_only).collect();
+        self.resolve_feature_defs(units);
         // Pass 1: collect generic templates & partition concrete sections into unconditional vs @if-gated.
         let mut concrete_sections: Vec<(usize, String, ModuleSection)> = Vec::new();
         let mut cond_sections: Vec<(usize, String, ModuleSection)> = Vec::new();
         for (unit_idx, unit) in units.iter().enumerate() {
+            self.cur_unit_idx = unit_idx;
             for sec in &unit.file.sections {
                 let mname = if sec.name.is_empty() {
                     unit.default_module.clone()

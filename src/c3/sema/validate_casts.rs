@@ -3,6 +3,7 @@
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::format;
+use alloc::vec::Vec;
 
 use super::Analyzer;
 use crate::c3::ast::BinaryOp;
@@ -350,6 +351,56 @@ impl Analyzer {
     pub(crate) fn eval_typed_const_num(&self, e: &TypedExpr) -> Option<EvalNum> {
         let mut locals = BTreeMap::new();
         self.eval_typed_const_num_rec(e, &mut locals, 0)
+    }
+
+    /// The lanes of a constant vector expression.
+    pub(crate) fn eval_typed_const_lanes(&self, e: &TypedExpr) -> Option<Vec<EvalNum>> {
+        let (elem, len) = self.types.vector_info(e.ty)?;
+        let elem_u = self.types.underlying_repr(elem);
+        let list = |items: &[ConstVal]| -> Option<Vec<EvalNum>> {
+            (items.iter())
+                .map(|cv| self.const_val_to_eval_num(cv, elem_u))
+                .collect()
+        };
+        match &e.kind {
+            TypedExprKind::Const(ConstVal::List(items)) => list(items),
+            TypedExprKind::Local(lid) => match self.local_const_vals.get(lid)? {
+                ConstVal::List(items) => list(items),
+                _ => None,
+            },
+            TypedExprKind::ArrayLit(items) => {
+                items.iter().map(|x| self.eval_typed_const_num(x)).collect()
+            }
+            TypedExprKind::VectorSplat(x) => {
+                Some(alloc::vec![self.eval_typed_const_num(x)?; len as usize])
+            }
+            TypedExprKind::StructLit { fields } => {
+                let esz = self.types.size_of(elem).max(1);
+                let mut lanes = alloc::vec![EvalNum::Signed(0); len as usize];
+                for (off, bits, x) in fields {
+                    let lane = lanes
+                        .get_mut((off / esz) as usize)
+                        .filter(|_| bits.is_none())?;
+                    *lane = self.eval_typed_const_num(x)?;
+                }
+                Some(lanes)
+            }
+            TypedExprKind::Global(gid) if self.globals.get(gid.0 as usize)?.is_const => {
+                match self.global_inits.get(gid.0 as usize)?.as_ref()? {
+                    crate::c3::hir::GlobalInit::Bytes(b) => (0..len as usize)
+                        .map(|i| {
+                            let cv = self.decode_const_elem(b, i, elem)?;
+                            self.const_val_to_eval_num(&cv, elem_u)
+                        })
+                        .collect(),
+                    _ => None,
+                }
+            }
+            TypedExprKind::Cast { expr, .. } => (self.eval_typed_const_lanes(expr)?.into_iter())
+                .map(|v| truncate_eval_num(&self.types, v, elem_u))
+                .collect(),
+            _ => None,
+        }
     }
 
     fn eval_typed_const_num_rec(
@@ -889,6 +940,35 @@ impl Analyzer {
         let from_u = self.types.unwrap_distinct(inner.ty);
         let to_u = self.types.unwrap_distinct(to);
 
+        // An integer vector cast to an enum vector checks each constant lane.
+        if let (Some((from_elem, _)), Some((to_elem, _))) =
+            (self.types.vector_info(inner.ty), self.types.vector_info(to))
+            && let TypeKind::Enum(ref el) = self.types.get(self.types.unwrap_distinct(to_elem)).kind
+            && !el.is_constset
+            && self.types.is_int(self.types.underlying_repr(from_elem))
+        {
+            let max_ord = el.variants.len().saturating_sub(1) as u128;
+            let empty = el.variants.is_empty();
+            for lane in self.eval_typed_const_lanes(inner).unwrap_or_default() {
+                let v = match lane {
+                    EvalNum::Signed(v) if v < 0 => {
+                        self.err(span, "Casting a negative number cannot yield a valid enum.");
+                        return;
+                    }
+                    EvalNum::Signed(v) => v as u128,
+                    EvalNum::Unsigned(u) => u,
+                    EvalNum::Float(_) => continue,
+                };
+                if empty || v > max_ord {
+                    self.err(
+                        span,
+                        format!("The value '{v}' exceeds the max ordinal '{max_ord}'."),
+                    );
+                    return;
+                }
+            }
+            return;
+        }
         // True `enum` explicit cast rules (`!is_constset`).
         if let TypeKind::Enum(ref el) = self.types.get(to_u).kind.clone()
             && !el.is_constset

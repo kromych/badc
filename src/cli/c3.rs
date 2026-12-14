@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
+use badc::c3::ast::{FeatDefDecl, TopDecl};
 use badc::c3::{
     C3Error, CompileOptions, LineMap, SourceUnit, collect_unit_embeds, collect_unit_imports,
     compile_units_with_warnings, is_stdlib_module, parse,
@@ -422,15 +423,22 @@ fn scan_file_module_headers(src: &str) -> Vec<String> {
     mods
 }
 
-fn build_stdlib_index(std_dir: &Path, freestanding: bool) -> BTreeMap<String, Vec<PathBuf>> {
+/// The library's modules and their files, and the files that use
+/// `$featdef`: c3c parses every library file, so the features they
+/// declare are declared for any program.
+fn build_stdlib_index(std_dir: &Path, freestanding: bool) -> StdlibIndex {
     let mut index: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
+    let mut featdef_files = Vec::new();
     for f in collect_files_in_dir(std_dir, true, &["c3", "c3i"]) {
-        if !freestanding && is_nolibc_stdlib_path(&f) {
-            continue;
-        }
         let Ok(src) = std::fs::read_to_string(&f) else {
             continue;
         };
+        if src.contains("$featdef") {
+            featdef_files.push(f.clone());
+        }
+        if !freestanding && is_nolibc_stdlib_path(&f) {
+            continue;
+        }
         let mods = scan_file_module_headers(&src);
         if mods.is_empty() {
             let def = default_module_name(&f.to_string_lossy());
@@ -441,7 +449,30 @@ fn build_stdlib_index(std_dir: &Path, freestanding: bool) -> BTreeMap<String, Ve
             }
         }
     }
-    index
+    (index, featdef_files)
+}
+
+type StdlibIndex = (BTreeMap<String, Vec<PathBuf>>, Vec<PathBuf>);
+
+/// The `$featdef` declarations of the library files a program does not load.
+fn library_feature_defs(files: &[PathBuf], loaded: &BTreeSet<PathBuf>) -> Vec<FeatDefDecl> {
+    let mut out = Vec::new();
+    for f in files {
+        let canon = std::fs::canonicalize(f).unwrap_or_else(|_| f.clone());
+        if loaded.contains(&canon) {
+            continue;
+        }
+        let Ok(Ok(file)) = std::fs::read_to_string(f).map(|src| parse(&src)) else {
+            continue;
+        };
+        for sec in file.sections {
+            out.extend(sec.decls.into_iter().filter_map(|d| match d {
+                TopDecl::FeatDef(fd) => Some(fd),
+                _ => None,
+            }));
+        }
+    }
+    out
 }
 
 fn lookup_stdlib_index(index: &BTreeMap<String, Vec<PathBuf>>, mod_path: &str) -> Vec<PathBuf> {
@@ -641,7 +672,7 @@ fn compile_c3_sources_with_siblings(
     }
     while let Some(mod_path) = queue.pop_front() {
         let mut found_files = Vec::new();
-        if let Some(ref idx) = stdlib_index {
+        if let Some((ref idx, _)) = stdlib_index {
             found_files = lookup_stdlib_index(idx, &mod_path);
         }
         if found_files.is_empty() && !defined_mods.contains(&mod_path) {
@@ -696,13 +727,32 @@ fn compile_c3_sources_with_siblings(
         .with_debug_sources(debug_sources)
         .with_debug_texts(debug_texts)
         .with_diag(cli.front.diag.clone());
+    if let Some((_, ref files)) = stdlib_index {
+        opts = opts.with_library_feature_defs(library_feature_defs(files, &loaded_paths));
+    }
     if let Some(ref rt_mod) = cli.front.c3_compiler_rt_module {
         opts = opts.with_compiler_rt_module(rt_mod.clone());
     }
     for (name, _) in &cli.front.defines {
+        if badc::c3::is_builtin_feature(name) {
+            eprint_diagnostic(format!(
+                "badc: error: '{name}' is a built-in feature and cannot be set with '-D' \
+                 or added as a project 'feature'."
+            ));
+            std::process::exit(1);
+        }
         if !cli.front.undefines.iter().any(|u| u == name) {
             opts = opts.with_feature(name.clone());
         }
+    }
+    for name in &cli.front.undefines {
+        if badc::c3::is_builtin_feature(name) {
+            eprint_diagnostic(format!(
+                "badc: error: '{name}' is a built-in feature and cannot be removed with '-U'."
+            ));
+            std::process::exit(1);
+        }
+        opts = opts.with_removed_feature(name.clone());
     }
     for lu in &loaded {
         let base_dir = Path::new(&lu.path)

@@ -768,25 +768,7 @@ impl Analyzer {
                     }
                     CasePattern::Type(te) => {
                         let tid = self.resolve_type(te);
-                        let is_f128 = (tid == TypeId::DOUBLE
-                            && te.span.end.saturating_sub(te.span.start) == 8
-                            && matches!(
-                                te.kind,
-                                crate::c3::ast::TypeExprKind::Prim(
-                                    crate::c3::ast::PrimType::Double
-                                )
-                            ))
-                            || matches!(
-                                &te.kind,
-                                crate::c3::ast::TypeExprKind::Named { path, generic_args }
-                                    if generic_args.is_empty() && path.len() == 1 && path[0] == "float128"
-                            );
-                        let raw = if is_f128 {
-                            u64::MAX - 1
-                        } else {
-                            self.types.stable_typeid(tid)
-                        };
-                        if !seen_tids.insert(raw) {
+                        if !seen_tids.insert(self.types.stable_typeid(tid)) {
                             self.err(
                                 te.span,
                                 format!(
@@ -798,27 +780,7 @@ impl Analyzer {
                     }
                     CasePattern::Single(ce) => {
                         if let Some(tid) = self.try_resolve_expr_as_type_id(ce) {
-                            let is_f128 = (tid == TypeId::DOUBLE
-                                && ce.span.end.saturating_sub(ce.span.start) == 8)
-                                || matches!(
-                                    &ce.kind,
-                                    ExprKind::Ident(n) if n == "float128"
-                                )
-                                || matches!(
-                                    &ce.kind,
-                                    ExprKind::TypeProp { ty, .. }
-                                        if matches!(
-                                            &ty.kind,
-                                            crate::c3::ast::TypeExprKind::Named { path, generic_args }
-                                                if generic_args.is_empty() && path.len() == 1 && path[0] == "float128"
-                                        )
-                                );
-                            let raw = if is_f128 {
-                                u64::MAX - 1
-                            } else {
-                                self.types.stable_typeid(tid)
-                            };
-                            if !seen_tids.insert(raw) {
+                            if !seen_tids.insert(self.types.stable_typeid(tid)) {
                                 self.err(
                                     ce.span,
                                     format!(

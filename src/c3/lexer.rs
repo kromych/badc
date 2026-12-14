@@ -1057,7 +1057,7 @@ fn keyword_of(s: &str) -> Option<TokenKind> {
         "float16" => TokenKind::Float16,
         "bfloat" => TokenKind::BFloat,
         "float" => TokenKind::Float,
-        "double" | "float128" => TokenKind::Double,
+        "double" => TokenKind::Double,
         _ => return None,
     })
 }

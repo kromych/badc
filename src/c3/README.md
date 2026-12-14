@@ -96,17 +96,21 @@ Additional flags:
   `std::core::builtin::panic` (`--c3-stdlib`), C3's safe-mode checks (on by
   default).
 - `--c3-test`: synthesize a `main` test runner executing all `@test` functions.
+- `-D <name>` / `-U <name>`: set or remove a feature that `$feat` and `@feat`
+  test. A program declares its features with `$featdef`; testing an undeclared
+  feature warns (`undeclared-feature`, in the `deprecated` group), as does a
+  `-D` naming one (`unknown-feature`).
 - `-I <dir>`: add directories searched for imported `.c3` / `.c3i` modules.
 
 ## Measured over the C3 tree
 
 [`demos/c3/frontend_smoke.py`](../../demos/c3/) runs the frontend over the
 pinned c3c tree with `--c3-stdlib lib/std` and fails when a count drops below
-its floor. On macOS arm64, Linux x86_64 and Linux aarch64, 1032 of the 1036
-`test/test_suite` files the suite expects to compile are accepted, and 720 of
-the 725 it expects to fail are refused, 598 of them at every line their
-`#error` directives name. The 21 `test/unit` directories build and pass (2169
-tests on macOS, 2157 on Linux), and the 159 hosted `lib/std` modules build
+its floor. On macOS arm64, Linux x86_64 and Linux aarch64, 1041 of the 1045
+`test/test_suite` files the suite expects to compile are accepted, and 739 of
+the 745 it expects to fail are refused, 618 of them at every line their
+`#error` directives name. The 21 `test/unit` directories build and pass (2226
+tests on macOS, 2214 on Linux), and the 160 hosted `lib/std` modules build
 and link. Windows x64 and arm64 give the same `test_suite` counts.
 
 ## Limitations
@@ -121,5 +125,5 @@ and link. Windows x64 and arm64 give the same `test_suite` counts.
   provide.
 - Of the `test_suite` files, three the suite expects to compile are refused
   because `FAULT~!!` is typed `void`, one (`feat_expr.c3t`) fails because the
-  runner checks macos-x64 files as linux-x64, and five with `#error`
+  runner checks macos-x64 files as linux-x64, and six with `#error`
   directives are accepted.

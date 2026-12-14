@@ -529,6 +529,8 @@ fn the_named_codes_match_their_rows() {
         (Code::ATTRIBUTE_ERROR, "attribute-error"),
         (Code::ATTRIBUTE_WARNING, "attribute-warning"),
         (Code::MATCH_NOT_EXHAUSTIVE, "match-not-exhaustive"),
+        (Code::UNDECLARED_FEATURE, "undeclared-feature"),
+        (Code::UNKNOWN_FEATURE, "unknown-feature"),
         (Code::ASM_SYNTAX, "asm-syntax"),
         (Code::ASSEMBLER, "assembler"),
         (

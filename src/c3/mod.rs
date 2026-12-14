@@ -32,6 +32,7 @@ pub use irgen::{LowerOptions, lower_to_program};
 pub use parser::parse;
 pub use sema::{
     SemaConfig, SourceUnit, analyze_units, analyze_units_with_config, analyze_units_with_warnings,
+    is_builtin_feature,
 };
 pub use span::{LineCol, LineMap, Span};
 pub use stdlib::{
@@ -49,6 +50,9 @@ pub struct CompileOptions {
     pub debug_sources: Vec<(String, LineMap)>,
     pub debug_texts: Vec<String>,
     pub features: BTreeSet<String>,
+    pub removed_features: BTreeSet<String>,
+    /// The `$featdef`s of library files the program does not load.
+    pub library_feature_defs: Vec<ast::FeatDefDecl>,
     pub embedded_files: BTreeMap<String, Vec<u8>>,
     pub compiler_rt_module: Option<String>,
     /// The levels the `-W` options give the cataloged warnings.
@@ -66,6 +70,8 @@ impl Default for CompileOptions {
             debug_sources: Vec::new(),
             debug_texts: Vec::new(),
             features: BTreeSet::new(),
+            removed_features: BTreeSet::new(),
+            library_feature_defs: Vec::new(),
             embedded_files: BTreeMap::new(),
             compiler_rt_module: None,
             diag: crate::diag::Config::default(),
@@ -111,6 +117,17 @@ impl CompileOptions {
 
     pub fn with_feature(mut self, name: impl Into<String>) -> Self {
         self.features.insert(name.into());
+        self
+    }
+
+    pub fn with_library_feature_defs(mut self, defs: Vec<ast::FeatDefDecl>) -> Self {
+        self.library_feature_defs = defs;
+        self
+    }
+
+    /// Removes a feature as `-U` does; a derived `$featdef` may not be removed.
+    pub fn with_removed_feature(mut self, name: impl Into<String>) -> Self {
+        self.removed_features.insert(name.into());
         self
     }
 
@@ -198,6 +215,8 @@ pub fn compile_units_with_warnings(
     }
     let sema_cfg = SemaConfig {
         features,
+        removed_features: opts.removed_features.clone(),
+        library_feature_defs: opts.library_feature_defs.clone(),
         embedded_files: opts.embedded_files.clone(),
         unit_line_maps: debug_sources.iter().map(|(_, m)| m.clone()).collect(),
         unit_sources,

@@ -4466,3 +4466,264 @@ fn ct_if_folds_enum_constants_through_vaarg_and_refuses_a_non_constant() {
         "{errs:?}"
     );
 }
+
+/// Analyze `src` as module `main` for linux-x64 under `cfg`, with the warnings.
+fn analyze_with(
+    src: &str,
+    cfg: &SemaConfig,
+) -> (
+    Result<hir::TypedProgram, Vec<C3Error>>,
+    Vec<crate::diag::Diagnostic>,
+) {
+    let unit = SourceUnit {
+        default_module: String::from("main"),
+        file_name: String::from("main.c3"),
+        external_only: false,
+        file: parse(src).expect("parses"),
+    };
+    analyze_units_with_warnings(&[unit], crate::c5::codegen::Target::LinuxX64, cfg)
+}
+
+fn feature_config(set: &[&str], removed: &[&str]) -> SemaConfig {
+    SemaConfig {
+        features: set.iter().map(|s| String::from(*s)).collect(),
+        removed_features: removed.iter().map(|s| String::from(*s)).collect(),
+        ..SemaConfig::default()
+    }
+}
+
+/// `$featdef NAME;` declares a feature `-D` sets; `$featdef NAME = expr;`
+/// derives one from features joined by `!`, `&` and `|`, whatever the
+/// order of the declarations.
+#[test]
+fn featdef_declares_features_and_derives_them_from_others() {
+    let src = "$featdef D = A & B;\n$featdef A;\n$featdef B = !A | LINUX;\n\
+               $featdef C = A & !LINUX;\n\
+               fn void t() { $assert $feat(B); $assert !$feat(C); $assert $feat(A) == $feat(D); }\n";
+    for set in [&[][..], &["A"][..]] {
+        let (r, w) = analyze_with(src, &feature_config(set, &[]));
+        r.unwrap_or_else(|e| panic!("{set:?}: {e:?}"));
+        assert!(w.is_empty(), "{w:?}");
+    }
+    let (r, _) = analyze_with(
+        "$featdef A;\nfn void t() { $assert !$feat(A); }\n",
+        &feature_config(&[], &["A"]),
+    );
+    r.expect("-U of a declared feature");
+}
+
+#[test]
+fn featdef_refuses_redeclarations_cycles_and_non_feature_terms() {
+    for (src, set, removed, want) in [
+        ("$featdef LINUX;", &[][..], &[][..], "is a built-in feature"),
+        (
+            "$featdef A;\n$featdef A = LINUX;",
+            &[],
+            &[],
+            "may only be declared once",
+        ),
+        (
+            "$featdef A = B;\n$featdef B = A;",
+            &[],
+            &[],
+            "depends on itself",
+        ),
+        (
+            "$featdef A = NOPE;",
+            &[],
+            &[],
+            "'NOPE' is not a defined feature",
+        ),
+        (
+            "$featdef A = true;",
+            &[],
+            &[],
+            "may only refer to other features",
+        ),
+        (
+            "$featdef A = LINUX && WIN32;",
+            &[],
+            &[],
+            "Only feature names",
+        ),
+        (
+            "$featdef A = LINUX;",
+            &["A"],
+            &[],
+            "cannot be set with '-D'",
+        ),
+        (
+            "$featdef A = LINUX;",
+            &[],
+            &["A"],
+            "cannot be removed with '-U'",
+        ),
+        (
+            "$if true:\n$featdef A;\n$endif",
+            &[],
+            &[],
+            "only valid at the top level",
+        ),
+    ] {
+        let (r, _) = analyze_with(src, &feature_config(set, removed));
+        let errs = r.expect_err(src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{src}: {errs:?}"
+        );
+    }
+    for (src, want) in [
+        ("fn void f() { $featdef A; }", "only valid at the top level"),
+        ("$featdef a;", "Expected a feature name"),
+        (
+            "<* @require true *>\n$featdef A;",
+            "Contracts are only used for",
+        ),
+        ("$featdef A;\nmodule m;", "auto-generated module"),
+        (
+            "fn bool f() => $feat(-LINUX);",
+            "One or more feature names were expected",
+        ),
+        ("fn void f() @feat(env::LINUX) {}", "cannot have a path"),
+        ("fn void f() @feat(linux) {}", "features are all uppercase"),
+    ] {
+        let errs = parse(src).expect_err(src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{src}: {errs:?}"
+        );
+    }
+}
+
+/// Testing a feature nothing declares warns once per name, at the level
+/// `-W` gives it; a `-D` naming no declared feature warns too, and a
+/// library file's `$featdef` declares its feature for every program.
+#[test]
+fn undeclared_and_unknown_features_warn() {
+    let src = "fn void t()\n{\n  $assert !$feat(UNDECLARED);\n  $assert !$feat(UNDECLARED);\n}\n";
+    let located = SemaConfig {
+        unit_line_maps: alloc::vec![LineMap::new(src)],
+        unit_sources: alloc::vec![String::from(src)],
+        ..SemaConfig::default()
+    };
+    let (r, w) = analyze_with(src, &located);
+    r.expect("a warning only");
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert_eq!(w[0].code, crate::diag::Code::UNDECLARED_FEATURE);
+    assert_eq!(w[0].loc.as_ref().map(|l| l.line), Some(3));
+    let mut quiet = SemaConfig::default();
+    quiet
+        .diag
+        .apply_option("-Wno-deprecated")
+        .expect("an alias");
+    assert!(analyze_with(src, &quiet).1.is_empty());
+    let lib = SemaConfig {
+        library_feature_defs: match &parse("$featdef UNDECLARED;").expect("parses").sections[0]
+            .decls[0]
+        {
+            ast::TopDecl::FeatDef(fd) => alloc::vec![fd.clone()],
+            d => panic!("{d:?}"),
+        },
+        ..SemaConfig::default()
+    };
+    assert!(analyze_with(src, &lib).1.is_empty());
+    let (_, w) = analyze_with("fn void t() {}", &feature_config(&["NEVER_DECLARED"], &[]));
+    assert!(
+        w.len() == 1 && w[0].code == crate::diag::Code::UNKNOWN_FEATURE && w[0].loc.is_none(),
+        "{w:?}"
+    );
+}
+
+/// `lengthof` counts an untyped list's elements and does not look through
+/// an `inline` member; `assert(...)` takes a trailing comma.
+#[test]
+#[cfg(feature = "std")]
+fn lengthof_counts_untyped_lists_and_not_inline_members() {
+    let src = "fn int main()\n{\n  $assert lengthof({ 1, 2, 3 }) == 3;\n  $assert lengthof({}) == 0;\n\
+               assert(lengthof({ 4, 5 }) == 2, \"two\", );\n  return (int)lengthof({ 7, 8, 9, 10 });\n}\n";
+    assert_eq!(run_all(src), 4);
+    let errs = analyze("struct Foo { inline int[4] a; }\nfn usz f(Foo x) => lengthof(x);")
+        .expect_err("an inline member");
+    assert!(
+        errs.iter()
+            .any(|e| e.message.contains("does not support lengthof")),
+        "{errs:?}"
+    );
+}
+
+/// `.ordinal` of an enum vector and `Enum::from_ordinal` of an integer
+/// vector convert lane by lane; a constant lane out of range is refused.
+#[test]
+#[cfg(feature = "std")]
+fn enum_vectors_convert_to_and_from_ordinals() {
+    let src = "enum Foo { ABC, DEF, GHI, JKL }\nint[<3>] ords = { 1, 3, 2 };\n\
+               fn int main()\n{\n  Foo[<3>] f = Foo::from_ordinal(ords);\n\
+               int[<3>] o = f.ordinal;\n  const Foo[<2>] C = { DEF, GHI };\n\
+               $assert C.ordinal == { 1, 2 };\n\
+               $assert Foo::from_ordinal((int[<2>]){ 0, 3 }) == { ABC, JKL };\n\
+               Foo[<3>] g = (Foo[<3>])ords;\n  int[<3>] p = (int[<3>])g;\n\
+               return o[0] * 100 + o[1] * 10 + p[2];\n}\n";
+    assert_eq!(run_all(src), 132);
+    for (bad, want) in [
+        (
+            "Foo[<2>] f = Foo::from_ordinal((int[<2>]){ 1, 4 });",
+            "exceeds the max ordinal",
+        ),
+        (
+            "Foo[<2>] f = Foo::from_ordinal((int[<2>]){ -1, 0 });",
+            "negative numbers",
+        ),
+        (
+            "Foo[<2>] f = Foo::from_ordinal((float[<2>]){ 1, 0 });",
+            "should be an integer",
+        ),
+        (
+            "Foo[<2>] f = (Foo[<2>])(int[<2>]){ 1, 99 };",
+            "The value '99' exceeds",
+        ),
+        (
+            "Foo[<2>] f = (Foo[<2>])(char[<2>]){ [1] = 9 };",
+            "The value '9' exceeds",
+        ),
+        (
+            "Foo[<2>] f = (Foo[<2>])(int[<2>]){ -1, 0 };",
+            "cannot yield a valid enum",
+        ),
+    ] {
+        let src = alloc::format!("enum Foo {{ ABC, DEF, GHI, JKL }}\nfn void t() {{ {bad} }}\n");
+        let errs = analyze(&src).expect_err(bad);
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{bad}: {errs:?}"
+        );
+    }
+}
+
+/// The members of a generic group are instantiated together: inside an
+/// instance, a call to a member whose parameters its arguments do not
+/// determine takes the instance's.
+#[test]
+#[cfg(feature = "std")]
+fn a_grouped_generic_call_takes_the_instance_parameters() {
+    let src = "struct Box <Type> { Type v; }\nfn int width(int x) <Type> => x + (int)Type.sizeof;\n\
+               fn int Box.get(&self) => width(1);\n\
+               fn int main() { Box{long} b; Box{short} s; return b.get() * 10 + s.get(); }\n";
+    assert_eq!(run_all(src), 93);
+}
+
+/// An `@operator` argument is one operator; `float128` is an identifier.
+#[test]
+#[cfg(feature = "std")]
+fn operator_arguments_are_one_operator_and_float128_is_a_name() {
+    let errs = parse("struct Foo { int x; }\nfn int Foo.a(&self) @operator(&x) => 0;")
+        .expect_err("an operand after the operator");
+    assert!(
+        errs.iter()
+            .any(|e| e.message.contains("requires an operator type argument")),
+        "{errs:?}"
+    );
+    assert_eq!(
+        run_all("fn int main() { int float128 = 3; return float128; }"),
+        3
+    );
+}

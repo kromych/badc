@@ -45,7 +45,7 @@ import smoke  # noqa: E402
 SRC = smoke.SRC
 EXE = smoke.EXE
 
-_SUITE = {"suite_accept": 1032, "suite_refuse": 720, "suite_refuse_lines": 598}
+_SUITE = {"suite_accept": 1041, "suite_refuse": 739, "suite_refuse_lines": 618}
 # TODO: on Windows a C3 program that imports lib/std does not link: the
 # driver neither honors `@link` nor adds the system libraries c3c links by
 # default (dbghelp, ws2_32, the UCRT), so no unit test or module builds yet.
@@ -54,9 +54,9 @@ _NO_WINDOWS_LINK = {"unit_dirs": 0, "unit_tests": 0, "std_modules": 0}
 # The counts measured on each host kind at the pinned c3c commit. A host
 # kind without an entry takes the lowest floor of each count.
 FLOORS: dict[str, dict[str, int]] = {
-    "macos-aarch64": {**_SUITE, "unit_dirs": 21, "unit_tests": 2169, "std_modules": 159},
-    "linux-x64": {**_SUITE, "unit_dirs": 21, "unit_tests": 2157, "std_modules": 159},
-    "linux-aarch64": {**_SUITE, "unit_dirs": 21, "unit_tests": 2157, "std_modules": 159},
+    "macos-aarch64": {**_SUITE, "unit_dirs": 21, "unit_tests": 2226, "std_modules": 160},
+    "linux-x64": {**_SUITE, "unit_dirs": 21, "unit_tests": 2214, "std_modules": 160},
+    "linux-aarch64": {**_SUITE, "unit_dirs": 21, "unit_tests": 2214, "std_modules": 160},
     "windows-x64": {**_SUITE, **_NO_WINDOWS_LINK},
     "windows-arm64": {**_SUITE, **_NO_WINDOWS_LINK},
 }
@@ -87,7 +87,7 @@ def split_test(path: Path) -> tuple[list[dict], dict]:
     default_name = path.stem + ".c3"
     cur = {"name": default_name, "lines": [], "errors": [], "output": False}
     files = [cur]
-    opts = {"target": None, "safe": None, "skip": False}
+    opts = {"target": None, "safe": None, "skip": False, "opt": []}
     for raw in path.read_text(encoding="utf-8", errors="replace").split("\n"):
         line = raw.rstrip("\r")
         if line.startswith("// #") or line.startswith("/* #"):
@@ -104,6 +104,8 @@ def split_test(path: Path) -> tuple[list[dict], dict]:
                 opts["target"] = val
             elif key == "safe":
                 opts["safe"] = val == "yes"
+            elif key == "opt":
+                opts["opt"].append(val)
             elif key in ("file", "expect"):
                 cur = {"name": val, "lines": [], "errors": [], "output": key == "expect"}
                 files.append(cur)
@@ -138,6 +140,16 @@ def badc_target(t: str | None) -> str | None:
     return direct.get(t) or ("linux-aarch64" if "aarch64" in t else "linux-x64")
 
 
+def feature_opts(opt: list[str]) -> list[str]:
+    """The `-D NAME` and `-U NAME` pairs of a test's `#opt` lines, which set
+    and remove features; badc's driver has no counterpart for the rest."""
+    out = []
+    for flag, name in zip(opt, opt[1:]):
+        if flag in ("-D", "-U"):
+            out.append(flag + name)
+    return out
+
+
 def suite_one(badc: Path, std: str, path: Path) -> str:
     inputs, opts = split_test(path)
     target = badc_target(opts["target"])
@@ -158,6 +170,7 @@ def suite_one(badc: Path, std: str, path: Path) -> str:
             cmd.append("--target=" + target)
         if opts["safe"] is False:
             cmd.append("--c3-no-checks")
+        cmd += feature_opts(opts["opt"])
         rc, out = run(cmd + names, cwd=Path(d))
     if rc is None or rc < 0 or rc > 1:
         return "crash"

@@ -110,6 +110,16 @@ impl Parser {
             TokenKind::Asm => self.parse_asm_stmt(start),
             TokenKind::Assert => self.parse_assert_stmt(start, false),
             TokenKind::CtAssert => self.parse_assert_stmt(start, true),
+            TokenKind::CtIdent(s) if s == "featdef" => {
+                self.err(start, "$featdef is only valid at the top level.");
+                while !self.at_eof() && !self.eat(&TokenKind::Semi) {
+                    self.bump();
+                }
+                Stmt {
+                    kind: StmtKind::Empty,
+                    span: start.merge(self.prev_span()),
+                }
+            }
             TokenKind::CtIf => self.parse_ct_if_stmt(start),
             TokenKind::CtFor => self.parse_ct_for_stmt(start),
             TokenKind::CtForeach => self.parse_ct_foreach_stmt(start),
@@ -1222,9 +1232,11 @@ impl Parser {
         if !is_ct && self.eat(&TokenKind::LParen) {
             let c = self.parse_expr();
             let mut args = Vec::new();
-            let msg = if self.eat(&TokenKind::Comma) || self.eat(&TokenKind::Colon) {
+            let msg = if (self.eat(&TokenKind::Comma) || self.eat(&TokenKind::Colon))
+                && *self.peek_kind() != TokenKind::RParen
+            {
                 let m = self.parse_expr();
-                while self.eat(&TokenKind::Comma) {
+                while self.eat(&TokenKind::Comma) && *self.peek_kind() != TokenKind::RParen {
                     args.push(self.parse_expr());
                 }
                 Some(m)

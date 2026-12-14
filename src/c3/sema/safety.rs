@@ -808,6 +808,8 @@ impl Analyzer {
         }
     }
 
+    /// The cast of integer `inner` to enum `enum_ty`, or of an integer
+    /// vector to an enum vector, checking each value in safe mode.
     pub(crate) fn wrap_enum_cast_safety(
         &mut self,
         inner: TypedExpr,
@@ -827,10 +829,18 @@ impl Analyzer {
         if !self.safe_mode_panic_enabled() {
             return cast_raw(inner);
         }
-        let Some((fbits, fsigned)) = self.types.int_info(from) else {
+        let (from_elem, enum_elem, lanes) = match (
+            self.types.vector_info(from),
+            self.types.vector_info(enum_ty),
+        ) {
+            (Some((fe, n)), Some((ee, _))) => (fe, ee, Some(n)),
+            (None, None) => (from, enum_ty, None),
+            _ => return cast_raw(inner),
+        };
+        let Some((fbits, fsigned)) = self.types.int_info(from_elem) else {
             return cast_raw(inner);
         };
-        let TypeKind::Enum(ref el) = self.types.get(enum_ty).kind else {
+        let TypeKind::Enum(ref el) = self.types.get(enum_elem).kind else {
             return cast_raw(inner);
         };
         if el.is_constset || el.variants.is_empty() {
@@ -859,83 +869,41 @@ impl Analyzer {
             },
             span,
         }];
-        if fsigned {
-            let is_neg = TypedExpr {
-                kind: TypedExprKind::Binary {
-                    op: BinaryOp::Lt,
-                    lhs: Box::new(vref.clone()),
-                    rhs: Box::new(TypedExpr {
-                        kind: TypedExprKind::Const(ConstVal::Int(0)),
-                        ty: from,
+        let values: Vec<TypedExpr> = match lanes {
+            Some(n) => {
+                let base = TypedExpr {
+                    kind: TypedExprKind::AddrOf(Box::new(vref.clone())),
+                    ty: self.types.make_ptr(from_elem),
+                    span,
+                };
+                let elem_size = self.types.size_of(from_elem);
+                (0..n)
+                    .map(|i| TypedExpr {
+                        kind: TypedExprKind::Index {
+                            base: Box::new(base.clone()),
+                            index: Box::new(TypedExpr {
+                                kind: TypedExprKind::Const(ConstVal::Int(i128::from(i))),
+                                ty: TypeId::ISZ,
+                                span,
+                            }),
+                            elem_size,
+                            bound: Some(n),
+                        },
+                        ty: from_elem,
                         span,
-                    }),
-                },
-                ty: TypeId::BOOL,
-                span,
-            };
-            let p = self.build_safe_panic_stmt(
-                String::from("Attempt to convert negative value to enum failed."),
-                format!("Attempt to convert a negative value (%d) to enum '{short_name}' failed."),
-                alloc::vec![vref.clone()],
-                span,
-            );
-            stmts.push(TypedStmt {
-                kind: TypedStmtKind::If {
-                    label_id: None,
-                    cond: is_neg,
-                    then_br: Box::new(p),
-                    else_br: None,
-                },
-                span,
-            });
-        }
-        let type_max: u128 = if fsigned {
-            if fbits >= 128 {
-                i128::MAX as u128
-            } else {
-                (1u128 << (fbits - 1)) - 1
+                    })
+                    .collect()
             }
-        } else if fbits >= 128 {
-            u128::MAX
-        } else {
-            (1u128 << fbits) - 1
+            None => alloc::vec![vref.clone()],
         };
-        if max_ord < type_max {
-            let max_const = if fsigned {
-                ConstVal::Int(max_ord as i128)
-            } else {
-                ConstVal::Uint(max_ord)
-            };
-            let is_hi = TypedExpr {
-                kind: TypedExprKind::Binary {
-                    op: BinaryOp::Gt,
-                    lhs: Box::new(vref.clone()),
-                    rhs: Box::new(TypedExpr {
-                        kind: TypedExprKind::Const(max_const),
-                        ty: from,
-                        span,
-                    }),
-                },
-                ty: TypeId::BOOL,
-                span,
-            };
-            let p = self.build_safe_panic_stmt(
-                String::from("Failed integer to enum conversion"),
-                format!(
-                    "Attempting to convert %d to enum '{short_name}' failed as the value exceeds the max ordinal ({max_ord})."
-                ),
-                alloc::vec![vref.clone()],
-                span,
+        for value in values {
+            self.push_enum_ordinal_checks(
+                &mut stmts,
+                value,
+                (fbits, fsigned),
+                max_ord,
+                &short_name,
             );
-            stmts.push(TypedStmt {
-                kind: TypedStmtKind::If {
-                    label_id: None,
-                    cond: is_hi,
-                    then_br: Box::new(p),
-                    else_br: None,
-                },
-                span,
-            });
         }
         TypedExpr {
             kind: TypedExprKind::BlockExpr {
@@ -944,6 +912,80 @@ impl Analyzer {
             },
             ty: enum_ty,
             span,
+        }
+    }
+
+    /// Appends the safe-mode panics for an integer `value` that is negative
+    /// or exceeds `max_ord` as an ordinal of enum `short_name`.
+    fn push_enum_ordinal_checks(
+        &mut self,
+        stmts: &mut Vec<TypedStmt>,
+        value: TypedExpr,
+        (fbits, fsigned): (u8, bool),
+        max_ord: u128,
+        short_name: &str,
+    ) {
+        let (ty, span) = (value.ty, value.span);
+        let mut check = |this: &mut Self, op, bound, title: &str, msg: String| {
+            let cond = TypedExpr {
+                kind: TypedExprKind::Binary {
+                    op,
+                    lhs: Box::new(value.clone()),
+                    rhs: Box::new(TypedExpr {
+                        kind: TypedExprKind::Const(bound),
+                        ty,
+                        span,
+                    }),
+                },
+                ty: TypeId::BOOL,
+                span,
+            };
+            let p = this.build_safe_panic_stmt(
+                String::from(title),
+                msg,
+                alloc::vec![value.clone()],
+                span,
+            );
+            stmts.push(TypedStmt {
+                kind: TypedStmtKind::If {
+                    label_id: None,
+                    cond,
+                    then_br: Box::new(p),
+                    else_br: None,
+                },
+                span,
+            });
+        };
+        if fsigned {
+            check(
+                self,
+                BinaryOp::Lt,
+                ConstVal::Int(0),
+                "Attempt to convert negative value to enum failed.",
+                format!("Attempt to convert a negative value (%d) to enum '{short_name}' failed."),
+            );
+        }
+        let type_max: u128 = match (fsigned, fbits >= 128) {
+            (true, true) => i128::MAX as u128,
+            (true, false) => (1u128 << (fbits - 1)) - 1,
+            (false, true) => u128::MAX,
+            (false, false) => (1u128 << fbits) - 1,
+        };
+        if max_ord < type_max {
+            let bound = if fsigned {
+                ConstVal::Int(max_ord as i128)
+            } else {
+                ConstVal::Uint(max_ord)
+            };
+            check(
+                self,
+                BinaryOp::Gt,
+                bound,
+                "Failed integer to enum conversion",
+                format!(
+                    "Attempting to convert %d to enum '{short_name}' failed as the value exceeds the max ordinal ({max_ord})."
+                ),
+            );
         }
     }
 

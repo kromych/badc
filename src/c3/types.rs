@@ -497,6 +497,19 @@ impl TypeTable {
         id
     }
 
+    /// The vector of `of`'s length and layout, `@simd` or not, with elements of type `elem`.
+    pub fn vector_with_elem(&mut self, of: TypeId, elem: TypeId) -> Option<TypeId> {
+        let repr = self.underlying_repr(of);
+        let TypeKind::Vector { elem: old, len } = self.get(repr).kind else {
+            return None;
+        };
+        Some(if self.simd_vec_cache.get(&(old, len)) == Some(&repr) {
+            self.make_simd_vector(elem, len)
+        } else {
+            self.make_vector(elem, len)
+        })
+    }
+
     pub fn make_optional(&mut self, inner: TypeId) -> TypeId {
         if self.is_optional(inner) {
             return inner;

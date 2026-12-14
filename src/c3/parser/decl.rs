@@ -9,9 +9,9 @@ use alloc::vec::Vec;
 use super::Parser;
 use crate::c3::ast::{
     AliasDecl, AliasTarget, AttrDefDecl, BitstructDecl, BitstructField, ConstDecl, CtIfTop,
-    DocContractSpec, EnumDecl, EnumVariant, FaultDefDecl, FnBody, FnDecl, InterfaceDecl, MacroDecl,
-    MacroParam, MacroParamKind, Param, StructDecl, StructMember, TopDecl, TypeExpr, TypeExprKind,
-    TypedefDecl, VarDecl,
+    DocContractSpec, EnumDecl, EnumVariant, FaultDefDecl, FeatDefDecl, FnBody, FnDecl,
+    InterfaceDecl, MacroDecl, MacroParam, MacroParamKind, Param, StructDecl, StructMember, TopDecl,
+    TypeExpr, TypeExprKind, TypedefDecl, VarDecl,
 };
 use crate::c3::token::TokenKind;
 
@@ -138,6 +138,18 @@ impl Parser {
                     span: start.merge(end),
                 })
             }
+            TokenKind::CtIdent(s) if s == "featdef" => {
+                if let Some(spec) = doc_opt
+                    && !spec.clauses.is_empty()
+                {
+                    let at = spec.span.unwrap_or(self.peek().span);
+                    self.err(
+                        at,
+                        "Contracts are only used for modules, functions and macros.",
+                    );
+                }
+                Some(TopDecl::FeatDef(self.parse_featdef()))
+            }
             TokenKind::CtIdent(s) if s == "expand" => {
                 let start = self.bump().span;
                 self.expect(&TokenKind::LParen, "`(`");
@@ -191,6 +203,35 @@ impl Parser {
             true
         } else {
             false
+        }
+    }
+
+    fn parse_featdef(&mut self) -> FeatDefDecl {
+        let start = self.bump().span;
+        let name = match self.peek_kind().clone() {
+            TokenKind::ConstIdent(n) => {
+                self.bump();
+                n
+            }
+            _ => {
+                let at = self.peek().span;
+                self.err(at, "Expected a feature name, like '$featdef MY_FEATURE;'.");
+                while !self.at_eof() && !self.eat(&TokenKind::Semi) {
+                    self.bump();
+                }
+                return FeatDefDecl {
+                    name: String::new(),
+                    derived: None,
+                    span: start.merge(self.prev_span()),
+                };
+            }
+        };
+        let derived = self.eat(&TokenKind::Eq).then(|| self.parse_expr());
+        let end = self.expect(&TokenKind::Semi, "`;`");
+        FeatDefDecl {
+            name,
+            derived,
+            span: start.merge(end),
         }
     }
 

@@ -271,6 +271,12 @@ catalog! {
     3035, "match-not-exhaustive", [], Warning, Controllable,
         [DEFAULT], Live,
         "a Hare `match` with no default case whose cases leave a type of the matching expression unselected (Hare specification 6.7.46.8); such a value reaches the case-not-matched abort";
+    3036, "undeclared-feature", ["deprecated"], Warning, Controllable,
+        [DEFAULT], Live,
+        "a C3 `$feat` or `@feat` naming a feature that no `$featdef` declares, no `-D` sets, and the compiler does not define, which C3 deprecates";
+    3037, "unknown-feature", [], Warning, Controllable,
+        [DEFAULT], Live,
+        "a `-D` naming a C3 feature that no `$featdef` declares and the compiler does not define";
     4001, "unsupported", [], Error, Hard,
         [], Live,
         "a well-formed construct badc does not implement";
@@ -588,6 +594,8 @@ impl Code {
     pub const MODIFIABLE_LVALUE: Code = Code::new(3033);
     pub const VARARGS: Code = Code::new(3034);
     pub const MATCH_NOT_EXHAUSTIVE: Code = Code::new(3035);
+    pub const UNDECLARED_FEATURE: Code = Code::new(3036);
+    pub const UNKNOWN_FEATURE: Code = Code::new(3037);
     pub const UNSUPPORTED: Code = Code::new(4001);
     pub const LIMIT: Code = Code::new(4002);
     pub const INLINE: Code = Code::new(4003);

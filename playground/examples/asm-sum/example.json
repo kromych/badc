@@ -1,1 +1,1 @@
-{"name": "Vectorized Sum", "mode": "asm", "flags": "-O -Wall", "order": 1}
+{"name": "Vectorized Sum", "group": ["Cross-platform"], "mode": "asm", "flags": "-O -Wall", "order": 1}

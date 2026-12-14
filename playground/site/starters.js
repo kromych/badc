@@ -584,6 +584,7 @@ export const EXAMPLES = [
   {
     id: "hello-fib",
     name: "Hello & Fibonacci",
+    group: ["Cross-platform"],
     mode: "run",
     binaryKind: "exe",
     flags: "-O -Wall",
@@ -610,6 +611,7 @@ export const EXAMPLES = [
   {
     id: "modula2-modules",
     name: "Modula-2 Modules (Main.mod + Stack.def + Stack.mod)",
+    group: ["Cross-platform"],
     mode: "run",
     binaryKind: "exe",
     flags: "-O",
@@ -686,6 +688,7 @@ END Stack.
   {
     id: "hare-tagged-unions",
     name: "Hare Tagged Unions & Errors",
+    group: ["Cross-platform"],
     mode: "run",
     binaryKind: "exe",
     flags: "-O",
@@ -748,6 +751,7 @@ export fn main() void = {
   {
     id: "c3-optionals",
     name: "C3 Optionals, Faults & Generic List",
+    group: ["Cross-platform"],
     mode: "run",
     binaryKind: "exe",
     flags: "-O",
@@ -793,6 +797,7 @@ fn int main() {
   {
     id: "zig-comptime-errors",
     name: "Zig Comptime Generics & Error Unions",
+    group: ["Cross-platform"],
     mode: "run",
     binaryKind: "exe",
     flags: "-O",
@@ -849,6 +854,7 @@ pub fn main() !void {
   {
     id: "fortran-modules",
     name: "Fortran 90 Modules, Arrays & Linear Algebra",
+    group: ["Cross-platform"],
     mode: "run",
     binaryKind: "exe",
     flags: "-O",
@@ -966,7 +972,7 @@ export function exampleVariant(ex, lang, target) {
 }
 
 /// The order of the example menu's top-level groups.
-const EXAMPLE_GROUP_ORDER = ["Linux", "macOS", "Windows"];
+const EXAMPLE_GROUP_ORDER = ["Cross-platform", "Playground Graphics", "Linux", "macOS", "Windows", "UEFI"];
 
 /// The example menu's tree, from each example's `group` path (such as
 /// `["Windows", "Drivers"]`): `{ label, path, items, groups, count }` per group.

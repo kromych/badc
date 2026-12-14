@@ -471,9 +471,9 @@ async function run(cdp, origin) {
   await cdp.eval(`document.getElementById("dbg-stop-btn").click()`);
   await cdp.waitFor(`!document.getElementById("code-editor").readOnly`, "the editor unlocked after stop");
 
-  // 12. The example menu: the examples at the root, the OS groups (Linux,
-  // macOS, Windows) and Windows -> Drivers, keys, selection, the expansion of
-  // the selected example's groups on reopening, and touch sizes.
+  // 12. The example menu: the groups (Cross-platform, Playground Graphics, the
+  // OS groups and UEFI) and Windows -> Drivers, keys, selection, the
+  // expansion of the selected example's groups on reopening, and touch sizes.
   await cdp.eval(`document.getElementById("example-select").focus()`);
   await cdp.enter();
   await cdp.waitFor(`!document.getElementById("example-menu").classList.contains("hidden")`, "example menu open");
@@ -486,17 +486,22 @@ async function run(cdp, origin) {
     }));
     return { rootItems, rootGroups };
   })()`);
-  assert.ok(treeInfo.rootItems.includes("hello-fib"), "hello-fib stays in root");
-  assert.ok(treeInfo.rootItems.includes("uefi-app"), "uefi-app stays in root");
-  assert.ok(!treeInfo.rootItems.includes("linux-x11"), "linux-x11 moved out of root");
-  assert.ok(!treeInfo.rootItems.includes("macos-cocoa"), "macos-cocoa moved out of root");
-  assert.ok(!treeInfo.rootItems.includes("win-gui"), "win-gui moved out of root");
-  assert.ok(!treeInfo.rootItems.includes("win-driver"), "win-driver moved out of root");
+  assert.deepEqual(treeInfo.rootItems, [], "every example is in a group");
   assert.deepEqual(
     treeInfo.rootGroups.map((g) => g.path),
-    ["Linux", "macOS", "Windows"]
+    ["Cross-platform", "Playground Graphics", "Linux", "macOS", "Windows", "UEFI"]
   );
-  assert.ok(treeInfo.rootGroups.every((g) => g.expanded === "false"), "OS groups start collapsed");
+  assert.ok(treeInfo.rootGroups.every((g) => g.expanded === "false"), "groups start collapsed");
+  const groupItems = await cdp.eval(`(() => {
+    const ids = (path) => [...document.querySelectorAll('.example-group[data-group-path="' + path + '"] .example-item-row')]
+      .map((e) => e.dataset.exampleId);
+    return { cross: ids("Cross-platform"), gfx: ids("Playground Graphics"), uefi: ids("UEFI") };
+  })()`);
+  for (const id of ["hello-fib", "zig-comptime-errors", "nqueens", "shared-lib"]) {
+    assert.ok(groupItems.cross.includes(id), `${id} in Cross-platform`);
+  }
+  assert.deepEqual(groupItems.gfx, ["gfx-wave-pde", "gfx-lorenz-3d", "gfx-2d-boids", "gfx-3d-shader"]);
+  assert.deepEqual(groupItems.uefi, ["uefi-app"]);
 
   // Expand Linux and macOS to verify their OS-specific demos.
   await cdp.eval(`document.querySelector('.example-group-row[data-group-path="Linux"]').click()`);
@@ -585,7 +590,7 @@ async function run(cdp, origin) {
   assert.equal(forcedPicker.fca, "none");
   assert.notEqual(forcedPicker.bg, forcedPicker.fg, "selected item remains legible in forced colors");
   await cdp.send("Emulation.setEmulatedMedia", { features: [] });
-  await cdp.eval(`document.querySelector('.example-divider').click()`);
+  await cdp.eval(`document.activeElement.blur()`);
   await cdp.key("Escape", "Escape", 27);
   await cdp.waitFor(`document.getElementById("example-menu").classList.contains("hidden")`, "example menu closed by Escape");
   assert.equal(await cdp.eval(`document.activeElement?.id`), "example-select");

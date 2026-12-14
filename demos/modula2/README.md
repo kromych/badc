@@ -9,12 +9,12 @@ floor:
 - the Amsterdam Compiler Kit 6.0pre5's Modula-2 library (`lang/m2/libm2`)
   and test programs (`lang/m2/test`).
 
-`setup.py` fetches both as packed subsets from the vendor-deps mirror
+The smoke runs `setup.py` first, which fetches both, sha256-checked, as
+packed subsets from the vendor-deps mirror
 (`scripts/vendor_deps/build_m2_subset.py` packs them) into `src/`.
 
 ```sh
 cargo build --release --features "full modula2"
-python3 demos/modula2/setup.py
 python3 demos/modula2/smoke.py          # BADC=<path> picks another badc
 ```
 
@@ -31,5 +31,5 @@ The gm2 libraries are compiled in the plain dialects and in the gm2
 dialects (`--m2-dialect=gm2-iso`, `gm2-pim`); the testsuite runs in the
 gm2 dialect of its directory, and ACK's sources in PIM. The floors in
 `CHECKS` are the counts measured when they were set; the smoke prints each
-count beside its floor. Without the sources, or with a badc built without
-`modula2`, it prints a skip and exits 0.
+count beside its floor. A failed fetch, or a badc built without `modula2`,
+fails it.

@@ -76,6 +76,9 @@ pub(crate) mod reloc_type {
     pub(crate) const MEMORY_ADDR_LOCREL_I32: u8 = 23;
     pub(crate) const TABLE_INDEX_REL_SLEB64: u8 = 24;
     pub(crate) const MEMORY_ADDR_TLS_SLEB64: u8 = 25;
+    /// Private extension for non-zero byte offsets on static function pointers
+    /// (`(char *)&fn + N`); standard `TABLE_INDEX_I32` is always used when `addend == 0`.
+    pub(crate) const TABLE_INDEX_I32_ADDEND: u8 = 0x7F;
 }
 
 /// Whether relocation `kind` carries a signed LEB128 addend in `reloc.*`.
@@ -95,6 +98,7 @@ pub(crate) fn reloc_has_addend(kind: u8) -> bool {
             | reloc_type::FUNCTION_OFFSET_I64
             | reloc_type::MEMORY_ADDR_LOCREL_I32
             | reloc_type::MEMORY_ADDR_TLS_SLEB64
+            | reloc_type::TABLE_INDEX_I32_ADDEND
     )
 }
 

@@ -8890,6 +8890,29 @@ fn a64_shifted_word_results_clear_the_high_half_in_place() {
     }
 }
 
+/// Only a disjoint low field can replace the zero bits of the shifted
+/// input. The load and store keep the pointer live across the join.
+#[test]
+fn a64_only_disjoint_word_fields_use_bfxil() {
+    const SRC: &str = "unsigned join(unsigned *p) {\n\
+        unsigned v = ((p[0] & 0xfffffffeu) << 18) ^ (p[1] >> 13);\n\
+        p[0] = v; return v + p[2]; }\n\
+        unsigned overlap(unsigned *p) {\n\
+        unsigned v = ((p[0] & 0xfffffffeu) << 18) ^ (p[1] >> 12);\n\
+        p[0] = v; return v + p[2]; }\n";
+    let ws = a64(SRC, "join");
+    // BFM Wd, Wn, #13, #31 is BFXIL Wd, Wn, #13, #19.
+    assert!(
+        ws.iter().any(|w| w & 0xffff_fc00 == 0x330d_7c00),
+        "{ws:08x?}"
+    );
+    let ws = a64(SRC, "overlap");
+    assert!(
+        !ws.iter().any(|w| w & 0xffc0_0000 == 0x3300_0000),
+        "{ws:08x?}"
+    );
+}
+
 /// A shift whose one reader combines it with an immediate the emit builds
 /// into a register is that reader's shifted operand over the built
 /// immediate; an immediate the instruction encodes keeps the shift.

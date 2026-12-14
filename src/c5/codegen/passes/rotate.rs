@@ -348,14 +348,17 @@ pub(crate) fn run(funcs: &mut [FunctionSsa]) {
                 rewrites.push((idx, x, by, BinOp::Ror32));
             }
         }
-        let mut uses = alloc::vec![0u32; n];
-        func.insts.iter().for_each(|inst| {
-            inst.for_each_operand(|v| {
-                if let Some(u) = uses.get_mut(v as usize) {
-                    *u += 1;
-                }
-            })
-        });
+        // Only a variable word rotate can rewrite its count in place.
+        // Count before the first rewrite, including any terminator reading
+        // the subtraction whose low five bits the rotate takes.
+        let uses = if rewrites
+            .iter()
+            .any(|(_, _, by, op)| matches!((by, op), (RotateBy::Val(_), BinOp::Ror32)))
+        {
+            crate::c5::codegen::ssa::operands::operand_reads(func)
+        } else {
+            Vec::new()
+        };
         for (idx, x, by, op) in rewrites {
             let by = match (op, by) {
                 (BinOp::Ror32, RotateBy::Val(c)) => RotateBy::Val(negate_count(func, &uses, c)),

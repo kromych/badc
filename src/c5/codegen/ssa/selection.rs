@@ -83,6 +83,7 @@ pub(crate) struct SelectionPlan {
     pub select_inc: Vec<bool>,
     /// x64 increments keyed by the comparison whose carry they read.
     pub carry_inc: BTreeMap<ValueId, x86_64::CarryIncrement>,
+    pub vector_memory: BTreeMap<ValueId, x86_64::VectorMemory>,
     /// AArch64: branch-fused bit tests lowered as `tbz` / `tbnz`, mapping the
     /// condition value to `(tested_value, bit_index, invert)`.
     pub a64_bit_test: BTreeMap<ValueId, (ValueId, u8, bool)>,
@@ -125,6 +126,7 @@ impl SelectionPlan {
             mask_tests: alloc::vec![false; n],
             select_inc: alloc::vec![false; n],
             carry_inc: BTreeMap::new(),
+            vector_memory: BTreeMap::new(),
             a64_bit_test: BTreeMap::new(),
             bit_not: BTreeMap::new(),
         }
@@ -611,9 +613,26 @@ pub(super) fn plan_selection(
         last: ValueId,
         low_word: bool,
     }
+    let mut vector_memory = BTreeMap::new();
     let mut selects_of = BTreeMap::<ValueId, SelectUses>::new();
     for block in &func.blocks {
         for p in block.inst_range.clone() {
+            if is_x86
+                && matches!(
+                    func.insts[p as usize],
+                    Inst::VecBinop { .. } | Inst::SimdVal { .. }
+                )
+                && let Some(mem) = x86_64::vector_memory(
+                    func,
+                    block.inst_range.start,
+                    p,
+                    use_counts,
+                    places,
+                    strict_align,
+                )
+            {
+                vector_memory.insert(p, mem);
+            }
             if let Inst::Select { cond, .. } = func.insts[p as usize]
                 && block.inst_range.contains(&cond)
                 && cond < p
@@ -713,6 +732,7 @@ pub(super) fn plan_selection(
         sxtw_k,
         select_inc,
         carry_inc,
+        vector_memory,
         branch_fused,
         mask_tests,
         a64_bit_test,

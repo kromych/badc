@@ -360,20 +360,15 @@ pub(super) fn sse_binary(
     Ok(())
 }
 
-/// `Inst::VecBinop`: the SSE instruction for the element-wise operation, an
-/// 8-byte vector in the low half of the xmm register.
-pub(super) fn emit_vec_binop(
-    code: &mut CodeBuf,
-    (op, lane, bytes): (super::super::ir::BinOp, super::super::ir::VecLane, u8),
-    (lhs, rhs): (super::super::ir::ValueId, super::super::ir::ValueId),
-    dst: Place,
-    alloc: &Allocation,
-    frame: Frame,
-) -> Emit {
+fn vector_mnemonic(
+    op: super::super::ir::BinOp,
+    lane: super::super::ir::VecLane,
+    bytes: u8,
+) -> Emit<&'static str> {
     use super::super::ir::{BinOp, VecLane};
     // The VEX / EVEX spelling; EVEX names the bitwise operations by
     // element width.
-    let vmnem = match (op, lane) {
+    Ok(match (op, lane) {
         (BinOp::Add, VecLane::I8) => "vpaddb",
         (BinOp::Add, VecLane::I16) => "vpaddw",
         (BinOp::Add, VecLane::I32) => "vpaddd",
@@ -402,7 +397,50 @@ pub(super) fn emit_vec_binop(
                 "VecBinop: no instruction for {op:?} on {lane:?}"
             ));
         }
+    })
+}
+
+pub(super) fn emit_vector_memory(
+    code: &mut CodeBuf,
+    inst: &Inst,
+    mem: &super::ssa::selection::x86_64::VectorMemory,
+) -> Emit {
+    let mnem = match *inst {
+        Inst::VecBinop {
+            op, lane, bytes, ..
+        } => vector_mnemonic(op, lane, bytes)?,
+        Inst::SimdVal { op, .. } => crate::c5::simd::get(op).mnem,
+        _ => return fail("invalid vector memory consumer"),
     };
+    let source = super::asm::Concrete::Mem {
+        base: mem.base,
+        index: mem.index,
+        scale: 1,
+        disp: mem.disp,
+        size: crate::c5::ir::AsmRegSize::Quad,
+    };
+    encode_wide(
+        code,
+        mnem,
+        &[
+            source,
+            wide_reg(mem.bytes, mem.input),
+            wide_reg(mem.bytes, mem.dst),
+        ],
+    )
+}
+
+/// `Inst::VecBinop`: the SSE instruction for the element-wise operation, an
+/// 8-byte vector in the low half of the xmm register.
+pub(super) fn emit_vec_binop(
+    code: &mut CodeBuf,
+    (op, lane, bytes): (super::super::ir::BinOp, super::super::ir::VecLane, u8),
+    (lhs, rhs): (super::super::ir::ValueId, super::super::ir::ValueId),
+    dst: Place,
+    alloc: &Allocation,
+    frame: Frame,
+) -> Emit {
+    let vmnem = vector_mnemonic(op, lane, bytes)?;
     let place = |v: super::super::ir::ValueId| place_of(alloc, v);
     let w = VecWidth::of_bytes(bytes);
     if w >= VecWidth::V256 {

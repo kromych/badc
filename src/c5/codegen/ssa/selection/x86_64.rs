@@ -192,10 +192,172 @@ pub(super) fn carry_increment(
     None
 }
 
+/// An adjacent load folded into a VEX instruction after coloring.
+/// Neither address formation nor the consuming instruction needs scratch.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct VectorMemory {
+    pub base: u8,
+    pub index: Option<u8>,
+    pub disp: i32,
+    pub input: u8,
+    pub dst: u8,
+    pub bytes: u8,
+}
+
+pub(super) fn vector_memory(
+    func: &FunctionSsa,
+    first: ValueId,
+    v: ValueId,
+    counts: &mut [u32],
+    places: &[super::Place],
+    strict: bool,
+) -> Option<VectorMemory> {
+    use super::Place::{FpReg, IntReg};
+    if v == first || counts[v as usize] == 0 || func.fenv_access {
+        return None;
+    }
+    let FpReg(dst) = places[v as usize] else {
+        return None;
+    };
+    let (lhs, load, bytes) = match &func.insts[v as usize] {
+        Inst::VecBinop {
+            lhs, rhs, bytes, ..
+        } => (*lhs, *rhs, *bytes),
+        Inst::SimdVal {
+            op,
+            args,
+            imm: None,
+        } => {
+            let row = crate::c5::simd::get(*op);
+            let &[acc, x, y] = args.as_slice() else {
+                return None;
+            };
+            if !matches!(row.mnem, "vfmadd231pd" | "vfmadd231ps")
+                || places[acc as usize] != FpReg(dst)
+            {
+                return None;
+            }
+            (x, y, row.bytes)
+        }
+        _ => return None,
+    };
+    if load != v - 1 || counts[load as usize] != 1 || !matches!(bytes, 16 | 32) {
+        return None;
+    }
+    let FpReg(input) = places[lhs as usize] else {
+        return None;
+    };
+    let Inst::Load {
+        addr,
+        kind,
+        disp,
+        volatile: false,
+        align,
+        pc_rel: false,
+    } = func.insts[load as usize]
+    else {
+        return None;
+    };
+    if !matches!(kind, LoadKind::V128 | LoadKind::V256)
+        || kind.bytes() != bytes
+        || (strict && align != 0 && align < bytes)
+    {
+        return None;
+    }
+    let IntReg(mut base) = places[addr as usize] else {
+        return None;
+    };
+    let mut index = None;
+    // A single-use add of two allocated registers is a SIB address.
+    // Keep its inputs live by removing both intervening definitions.
+    if load > first
+        && addr == load - 1
+        && counts[addr as usize] == 1
+        && let Inst::Binop {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+        } = func.insts[addr as usize]
+        && let (IntReg(a), IntReg(b)) = (places[lhs as usize], places[rhs as usize])
+        && b != 4
+    {
+        base = a;
+        index = Some(b);
+        counts[addr as usize] = 0;
+    }
+    counts[load as usize] = 0;
+    Some(VectorMemory {
+        base,
+        index,
+        disp,
+        input,
+        dst,
+        bytes,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::Place;
     use super::*;
+
+    #[test]
+    fn a_vector_load_and_index_must_be_adjacent_and_single_use() {
+        use crate::c5::ir::VecLane;
+        let mut f = FunctionSsa {
+            insts: alloc::vec![
+                Inst::Imm(0),
+                Inst::Imm(0),
+                Inst::Imm(0),
+                Inst::Binop {
+                    op: BinOp::Add,
+                    lhs: 0,
+                    rhs: 1
+                },
+                Inst::Load {
+                    addr: 3,
+                    kind: LoadKind::V256,
+                    align: 8,
+                    disp: 16,
+                    volatile: false,
+                    pc_rel: false
+                },
+                Inst::VecBinop {
+                    op: BinOp::Fadd,
+                    lane: VecLane::F64,
+                    bytes: 32,
+                    lhs: 2,
+                    rhs: 4
+                },
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let places = [
+            Place::IntReg(7),
+            Place::IntReg(1),
+            Place::FpReg(1),
+            Place::IntReg(0),
+            Place::FpReg(2),
+            Place::FpReg(1),
+        ];
+        let fold = |f: &FunctionSsa, first, uses: &mut [u32], strict| {
+            vector_memory(f, first, 5, uses, &places, strict)
+        };
+        let mut counts = [1; 6];
+        let m = fold(&f, 0, &mut counts, false).unwrap();
+        assert_eq!((m.base, m.index, m.disp), (7, Some(1), 16));
+        assert_eq!(&counts[3..5], &[0, 0]);
+        assert!(fold(&f, 0, &mut [1; 6], true).is_none());
+        assert!(fold(&f, 5, &mut [1; 6], false).is_none());
+        assert!(fold(&f, 0, &mut [1, 1, 1, 1, 2, 1], false).is_none());
+        let m = fold(&f, 0, &mut [1, 1, 1, 2, 1, 1], false).unwrap();
+        assert_eq!((m.base, m.index), (0, None));
+        if let Inst::Load { volatile, .. } = &mut f.insts[4] {
+            *volatile = true;
+        }
+        assert!(fold(&f, 0, &mut [1; 6], false).is_none());
+    }
 
     #[test]
     fn carry_thresholds_and_reversed_arms() {

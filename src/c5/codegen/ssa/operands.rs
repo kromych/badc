@@ -1,24 +1,35 @@
 //! What the lowering reads: the operand walk the allocator and the passes
 //! share, and the use counts taken over it.
 
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::c5::ir::{FunctionSsa, Inst, ValueId};
+use crate::c5::ir::{Derived, FunctionSsa, Inst, ValueId};
+
+/// A rewrite can need all reader edges, including dead ones. Allocation
+/// needs only the reads that will lower. Only the latter depend on the
+/// floating-point environment. Keep one revision of each and share the
+/// immutable vectors across readers and cloned functions.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct HeldCounts {
+    raw: Derived<(u64, u64), Arc<Vec<u32>>>,
+    live: Derived<(u64, u64, bool), Arc<Vec<u32>>>,
+}
 
 /// Count the operands read by live instructions and terminators. The
 /// emitter and static DCE must agree on which values need materializing.
-pub(crate) fn compute_use_counts(func: &FunctionSsa) -> Vec<u32> {
+pub(crate) fn compute_use_counts(func: &FunctionSsa) -> Arc<Vec<u32>> {
     let key = use_counts_key(func);
-    if let Some(held) = func.use_counts.held(&key) {
+    if let Some(held) = func.use_counts.live.held(&key) {
         debug_assert!(
-            held == count_uses(func),
+            *held == count_uses(func),
             "use counts held past a write to the body"
         );
         return held;
     }
-    let counts = count_uses(func);
-    func.use_counts.hold(key, counts.clone());
+    let counts = Arc::new(count_uses(func));
+    func.use_counts.live.hold(key, counts.clone());
     counts
 }
 
@@ -29,12 +40,18 @@ fn use_counts_key(func: &FunctionSsa) -> (u64, u64, bool) {
 /// Under the SSA checks: the use counts `func` holds for its body as it
 /// stands are the ones it counts afresh.
 pub(crate) fn check_held_use_counts(func: &FunctionSsa) -> Result<(), alloc::string::String> {
-    match func.use_counts.held(&use_counts_key(func)) {
-        Some(held) if held != count_uses(func) => Err(alloc::string::String::from(
-            "use counts held past a write to the body",
-        )),
-        _ => Ok(()),
+    let (insts, blocks, fenv) = use_counts_key(func);
+    if let Some(live) = func.use_counts.live.held(&(insts, blocks, fenv))
+        && *live != count_uses(func)
+    {
+        return Err("live use counts held past a write to the body".into());
     }
+    if let Some(raw) = func.use_counts.raw.held(&(insts, blocks))
+        && *raw != count_operands(func)
+    {
+        return Err("raw operand counts held past a write to the body".into());
+    }
+    Ok(())
 }
 
 /// Only the result of a phi or a pure operation can keep it alive.
@@ -90,7 +107,7 @@ pub(crate) fn operands_read(func: &FunctionSsa, use_counts: &[u32]) -> Vec<bool>
 /// [`operand_reads`] less the reads of pure values nothing reads, which the
 /// emit skips: their operands lose those uses, transitively.
 pub(crate) fn live_reads(func: &FunctionSsa) -> Vec<u32> {
-    let mut counts = operand_reads(func);
+    let mut counts = operand_reads(func).to_vec();
     let mut dead: Vec<usize> = (0..counts.len())
         .filter(|&i| counts[i] == 0 && func.is_pure(&func.insts[i]))
         .collect();
@@ -111,7 +128,18 @@ pub(crate) fn live_reads(func: &FunctionSsa) -> Vec<u32> {
 
 /// How many times each value is read by an instruction's operands and
 /// the blocks' terminators, over the walk [`for_each_operand`] defines.
-pub(crate) fn operand_reads(func: &FunctionSsa) -> Vec<u32> {
+pub(crate) fn operand_reads(func: &FunctionSsa) -> Arc<Vec<u32>> {
+    let key = (func.insts.stamp(), func.blocks.stamp());
+    if let Some(raw) = func.use_counts.raw.held(&key) {
+        debug_assert_eq!(*raw, count_operands(func));
+        return raw;
+    }
+    let raw = Arc::new(count_operands(func));
+    func.use_counts.raw.hold(key, raw.clone());
+    raw
+}
+
+fn count_operands(func: &FunctionSsa) -> Vec<u32> {
     let mut counts: Vec<u32> = vec![0; func.insts.len()];
     let mut bump = |v: ValueId| {
         if let Some(c) = counts.get_mut(v as usize) {
@@ -230,9 +258,9 @@ mod tests {
             inst_range: 3..3,
             terminator: Terminator::Return(None),
         });
-        assert_eq!(compute_use_counts(&f), [1, 0, 0]);
+        assert_eq!(*compute_use_counts(&f), [1, 0, 0]);
         f.blocks[2].terminator = Terminator::Return(Some(2));
-        assert_eq!(compute_use_counts(&f), [3, 1, 2]);
+        assert_eq!(*compute_use_counts(&f), [3, 1, 2]);
         f.blocks[2].terminator = Terminator::Return(None);
         f.insts[2] = Inst::Load {
             addr: 1,
@@ -242,7 +270,31 @@ mod tests {
             align: 0,
             pc_rel: false,
         };
-        assert_eq!(compute_use_counts(&f), [2, 1, 1]);
+        assert_eq!(*compute_use_counts(&f), [2, 1, 1]);
+    }
+
+    #[test]
+    fn raw_and_live_counts_share_only_their_own_revision() {
+        use super::{Arc, operand_reads};
+        let mut f = add_of_two();
+        f.blocks[0].terminator = Terminator::Return(Some(0));
+        let raw = operand_reads(&f);
+        let live = compute_use_counts(&f);
+        assert_eq!(*raw, [2, 1, 0]);
+        assert_eq!(*live, [1, 0, 0]);
+        assert!(Arc::ptr_eq(&raw, &operand_reads(&f)));
+        assert!(Arc::ptr_eq(&live, &compute_use_counts(&f)));
+        f.fenv_access = true;
+        assert!(Arc::ptr_eq(&raw, &operand_reads(&f)));
+        assert!(!Arc::ptr_eq(&live, &compute_use_counts(&f)));
+        f.insts[2] = Inst::Neg(1);
+        assert_eq!(*operand_reads(&f), [1, 1, 0]);
+        f.blocks[0].terminator = Terminator::Return(Some(2));
+        assert_eq!(*operand_reads(&f), [0, 1, 1]);
+        assert_eq!(*compute_use_counts(&f), [0, 1, 1]);
+        assert_eq!(*live, [1, 0, 0]);
+        assert_eq!(*raw, [2, 1, 0]);
+        assert_eq!(check_held_use_counts(&f), Ok(()));
     }
 
     /// The counts are held for the body they were taken over: a read
@@ -251,9 +303,10 @@ mod tests {
     #[test]
     fn held_use_counts_follow_the_body() {
         let mut f = add_of_two();
-        assert_eq!(compute_use_counts(&f), [1, 1, 1]);
+        assert_eq!(*compute_use_counts(&f), [1, 1, 1]);
         assert!(
             f.use_counts
+                .live
                 .held(&(f.insts.stamp(), f.blocks.stamp(), false))
                 .is_some()
         );
@@ -262,9 +315,9 @@ mod tests {
             lhs: 0,
             rhs: 0,
         };
-        assert_eq!(compute_use_counts(&f), [2, 0, 1]);
+        assert_eq!(*compute_use_counts(&f), [2, 0, 1]);
         f.blocks[0].terminator = Terminator::Return(Some(0));
-        assert_eq!(compute_use_counts(&f), [1, 0, 0]);
+        assert_eq!(*compute_use_counts(&f), [1, 0, 0]);
         assert_eq!(check_held_use_counts(&f), Ok(()));
     }
 
@@ -280,6 +333,6 @@ mod tests {
         assert_eq!(key(&f), before);
         assert!(f.map_operands(|v| if v == 1 { 0 } else { v }));
         assert_ne!(key(&f), before);
-        assert_eq!(compute_use_counts(&f), [2, 0, 1]);
+        assert_eq!(*compute_use_counts(&f), [2, 0, 1]);
     }
 }

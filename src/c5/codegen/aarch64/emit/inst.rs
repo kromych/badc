@@ -1,4 +1,5 @@
 use super::*;
+use crate::c5::codegen::ssa::selection::aarch64::index_sum;
 
 /// Read-only per-function context threaded through the per-instruction
 /// lowering.
@@ -182,64 +183,6 @@ fn emit_memory_inst(
     }
 }
 
-/// The operands and scale of an ADD with an encodable index shift.
-fn index_sum(inst: &Inst) -> Option<(u32, u32, u32)> {
-    match *inst {
-        Inst::Binop {
-            op: BinOp::Add,
-            lhs,
-            rhs,
-        } => Some((lhs, rhs, 0)),
-        Inst::ShiftOp {
-            op: BinOp::Add,
-            lhs,
-            rhs,
-            shift: BinOp::Shl,
-            amount: k @ 0..=4,
-        } => Some((lhs, rhs, u32::from(k))),
-        _ => None,
-    }
-}
-
-/// An in-place word extension used only for a nearby address sum can
-/// run in the extended-register ADD. The old register then holds the
-/// low bits all the way to the add, even across dead shift slots.
-fn extended_index(fcx: &FnCtx, v: u32) -> Option<(u32, super::super::ir::IndexExt, Reg)> {
-    use super::super::ir::IndexExt;
-    let func = fcx.func;
-    let alloc = fcx.alloc;
-    let (src, ext) = match func.insts[v as usize] {
-        Inst::BinopI {
-            op: BinOp::And,
-            lhs,
-            rhs_imm: 0xffff_ffff,
-        } => (lhs, IndexExt::Uxtw),
-        Inst::Extend {
-            value,
-            kind: LoadKind::I32,
-            ..
-        } => (value, IndexExt::Sxtw),
-        _ => return None,
-    };
-    let Place::IntReg(r) = place_of(alloc, v) else {
-        return None;
-    };
-    if alloc.use_counts[v as usize] != 1 || place_of(alloc, src) != Place::IntReg(r) {
-        return None;
-    }
-    // A low-word sum can already absorb a following mask in its W
-    // form. Do not replace that zero-extending write with a full ADD.
-    let sum = (v + 1..=v + 4).find(|&id| {
-        func.insts
-            .get(id as usize)
-            .and_then(index_sum)
-            .is_some_and(|(_, rhs, _)| rhs == v)
-            && alloc.use_counts[id as usize] != 0
-            && !alloc.high_dead(id)
-    })?;
-    Some((sum, ext, Reg(r)))
-}
-
 /// Emit one SSA instruction. An op with no lowering is an `Err`, so the
 /// caller can roll the function back.
 #[allow(clippy::too_many_arguments)]
@@ -277,7 +220,7 @@ pub(super) fn emit_inst(
     } = *fcx;
     let code = &mut *cx.code;
     if let Some((lhs, rhs, shift)) = index_sum(inst)
-        && let Some((sum, ext, rm)) = extended_index(fcx, rhs)
+        && let Some((sum, ext, rm)) = alloc.arm_forms().and_then(|forms| forms.index(rhs))
         && sum == v
     {
         let Some(rd) = int_or_spill_scratch(dst, scratch) else {
@@ -286,7 +229,10 @@ pub(super) fn emit_inst(
         let Some(rn) = materialize_int(code, place_of(alloc, lhs), scratch.primary, frame) else {
             return fail("extended add: base not int reg / spill");
         };
-        emit(code, super::encode::enc_add_index(rd, rn, rm, ext, shift));
+        emit(
+            code,
+            super::encode::enc_add_index(rd, rn, Reg(rm), ext, shift),
+        );
         store_spilled_int(code, frame, dst, rd);
         return Ok(());
     }
@@ -299,7 +245,7 @@ pub(super) fn emit_inst(
             op: BinOp::And,
             rhs_imm: 0xffff_ffff,
             ..
-        } if extended_index(fcx, v).is_some() => Ok(()),
+        } if alloc.arm_forms().and_then(|forms| forms.index(v)).is_some() => Ok(()),
         // `Frame::dynamic_sp` carries the alloca fact; no code. A
         // lifetime marker states a fact about storage the frame already
         // holds, so it emits nothing either, the return moves the parts

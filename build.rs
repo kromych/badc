@@ -355,7 +355,8 @@ fn emit_binding_to_header_index() {
         .map(|(path, rel)| {
             let body =
                 fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-            (rel.as_str(), body)
+            // C17 5.1.1.2 phase 1: a CRLF checkout's line ends are newlines.
+            (rel.as_str(), body.replace("\r\n", "\n"))
         })
         .collect();
     let block = |rel: &str| rel.starts_with("__badc_");

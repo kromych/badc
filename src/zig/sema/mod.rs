@@ -3002,20 +3002,30 @@ impl Sema {
             }
             _ => {}
         }
-        // `null` + `T` -> `?T` (or if `T` is already `?U`, `?U`).
+        // `null` + `T` -> `?T` (or if `T` is already `?U`, `?U`); a C pointer
+        // takes `null` and an optional as it is (Sema.PeerResolveStrategy).
         if a == TypeId::NULL {
-            return if matches!(self.types.get(b), TypeKind::Optional(_)) {
+            return if matches!(self.types.get(b), TypeKind::Optional(_)) || self.types.is_c_ptr(b) {
                 b
             } else {
                 self.types.intern_optional(b)
             };
         }
         if b == TypeId::NULL {
-            return if matches!(self.types.get(a), TypeKind::Optional(_)) {
+            return if matches!(self.types.get(a), TypeKind::Optional(_)) || self.types.is_c_ptr(a) {
                 a
             } else {
                 self.types.intern_optional(a)
             };
+        }
+        match (self.types.get(a).clone(), self.types.get(b).clone()) {
+            (TypeKind::Optional(inner), _) if self.types.is_c_ptr(b) => {
+                return self.peer_type(inner, b);
+            }
+            (_, TypeKind::Optional(inner)) if self.types.is_c_ptr(a) => {
+                return self.peer_type(a, inner);
+            }
+            _ => {}
         }
         // `?T` + `U` or `?U` -> `?peer(T, U)`
         if let TypeKind::Optional(inner) = self.types.get(a).clone() {

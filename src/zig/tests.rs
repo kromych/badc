@@ -3533,6 +3533,32 @@ pub fn main() u8 {
     );
 }
 
+/// A C pointer is the peer type of itself and `null` or an optional
+/// pointer, so `p == null` compares its address with zero.
+#[test]
+fn a_c_pointer_is_its_own_peer_with_null_and_an_optional() {
+    run_zig_both(
+        r#"
+fn isNull(p: [*c]c_int) bool {
+    return p == null;
+}
+pub fn main() u8 {
+    var x: c_int = 7;
+    var p: [*c]c_int = null;
+    var o: ?*c_int = &x;
+    _ = &o;
+    var r: u8 = 0;
+    if (@TypeOf(p, null) != [*c]c_int or @TypeOf(o, p) != [*c]c_int) r |= 1;
+    if (!isNull(p) or !(null == p) or p != null) r |= 2;
+    p = &x;
+    if (isNull(p) or p == null or !(p != null)) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// A byte array coerced to a vector at comptime holds its bytes as lanes,
 /// which element-wise operators then take.
 #[test]

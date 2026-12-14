@@ -2593,11 +2593,8 @@ pub(crate) fn flag_steps<T: FlagStepTarget>(
         } else {
             let keeps = |u: ValueId| {
                 silent(u)
-                    || super::selection::preserves_flags(
-                        &func.insts[u as usize],
-                        T::X86,
-                        alloc.selection.strict_align,
-                    )
+                    || alloc.selection.flags(func, u, T::X86)
+                        == super::selection::FlagEffect::Preserve
             };
             if !(cond + 1..block.inst_range.end).all(keeps) {
                 continue;

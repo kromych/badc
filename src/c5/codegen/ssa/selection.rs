@@ -1,6 +1,6 @@
 //! Lowering choices that depend on both SSA operands and register placement.
 pub(crate) mod aarch64;
-mod x86_64;
+pub(crate) mod x86_64;
 use super::Target;
 use super::reg_alloc::{
     LoopSaveCode, Place, X86_SCRATCH_PAIR, is_call_site, produces_value, tls_addr_is_call,
@@ -12,7 +12,6 @@ use crate::c5::ir::{
 use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
-use x86_64::zero_testable_load;
 pub(crate) use x86_64::{asm_flag_output_nibble, x86_mask_takes_bt};
 
 /// All speculative allocations must use the final target options.
@@ -63,7 +62,7 @@ pub(crate) struct SelectionPlan {
     /// inst's operands.
     pub sxtw_k: Vec<i64>,
     /// True for `Binop` / `BinopI` comparison insts (integer and FP),
-    /// and on x86-64 for integer loads ([`zero_testable_load`]),
+    /// and on x86-64 for integer loads ([`x86_64::zero_testable_load`]),
     /// that the allocator recognized as the source of a `Bz` / `Bnz`
     /// terminator's cond, with cond consumed only by that terminator
     /// and every instruction between the compare and the block's end
@@ -90,7 +89,30 @@ pub(crate) struct SelectionPlan {
     pub bit_not: BTreeMap<ValueId, (ValueId, ValueId)>,
 }
 
+/// The condition usable after a selected instruction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FlagEffect {
+    Preserve,
+    Define(ValueId),
+    Clobber,
+}
+
 impl SelectionPlan {
+    pub(crate) fn flags(&self, func: &FunctionSsa, v: ValueId, is_x86: bool) -> FlagEffect {
+        // A64 TBZ tests the value at the branch and leaves NZCV alone.
+        if self.branch_fused.get(v as usize) == Some(&true) {
+            if self.a64_bit_test.contains_key(&v) {
+                return FlagEffect::Preserve;
+            }
+            return FlagEffect::Define(v);
+        }
+        if preserves_flags(&func.insts[v as usize], is_x86, self.strict_align) {
+            FlagEffect::Preserve
+        } else {
+            FlagEffect::Clobber
+        }
+    }
+
     /// Nothing folded or fused, for `n` values.
     pub(crate) fn unfolded(n: usize) -> Self {
         SelectionPlan {
@@ -131,7 +153,7 @@ pub(crate) fn flags_survive(inst: &Inst, is_x86: bool) -> bool {
 /// flag-setting arithmetic; scalar SSE and the mov / lea / movzx
 /// families do not. On aarch64 only the comparisons reach a
 /// flag-setting form (`subs` / `fcmp`).
-pub(crate) fn preserves_flags(inst: &Inst, is_x86: bool, strict: bool) -> bool {
+fn preserves_flags(inst: &Inst, is_x86: bool, strict: bool) -> bool {
     match inst {
         Inst::Imm(k) => !(is_x86 && *k == 0),
         // Under strict alignment a packed access can split into pieces.
@@ -535,41 +557,12 @@ pub(super) fn plan_selection(
                 }
             }
         }
-        // A comparison sets the flags; so do x86-64's `cmp $0, mem` in
-        // place of a load that only the branch reads -- at the load's
-        // width, so not for a quadword the branch tests the low word of --
-        // and its `test $imm` in place of a mask.
-        let sets_flags = match func.insts.get(cond as usize) {
-            Some(Inst::BinopI {
-                op: BinOp::And,
-                rhs_imm,
-                ..
-            }) => is_x86 && branch_mask_fuses(*rhs_imm, low_word, true),
-            Some(Inst::Binop { op, .. } | Inst::BinopI { op, .. }) => {
-                is_compare_op(*op)
-                    && (is_x86 || crate::c5::codegen::aarch64::emit::branch_fuses(*op))
-            }
-            Some(_) if is_x86 && asm_flag_output_nibble(func, cond).is_some() => true,
-            Some(inst) => {
-                let quad = matches!(
-                    inst,
-                    Inst::Load {
-                        kind: LoadKind::I64,
-                        ..
-                    } | Inst::LoadLocal {
-                        kind: LoadKind::I64,
-                        ..
-                    } | Inst::LoadIndexed {
-                        kind: LoadKind::I64,
-                        ..
-                    } | Inst::SegLoad {
-                        kind: LoadKind::I64,
-                        ..
-                    }
-                );
-                is_x86 && zero_testable_load(inst) && !(low_word && quad)
-            }
-            None => false,
+        let sets_flags = if is_x86 {
+            x86_64::condition(func, cond, low_word).is_some()
+        } else {
+            matches!(func.insts.get(cond as usize),
+                Some(Inst::Binop {op,..} | Inst::BinopI {op,..}) if is_compare_op(*op)
+                    && crate::c5::codegen::aarch64::emit::branch_fuses(*op))
         };
         if !sets_flags {
             continue;
@@ -630,54 +623,35 @@ pub(super) fn plan_selection(
         if branch_fused[c as usize] || use_counts[c as usize] != uses.count {
             continue;
         }
-        let (fuses, tests) = match func.insts[c as usize] {
-            Inst::BinopI {
-                op: BinOp::And,
-                rhs_imm,
-                ..
-            } if is_x86 => (branch_mask_fuses(rhs_imm, false, true), false),
-            Inst::BinopI {
-                op: BinOp::And,
-                rhs_imm,
-                ..
-            } => {
-                let tst =
-                    crate::c5::codegen::aarch64::encode::encode_logical_imm(rhs_imm as u64, true);
-                (tst.is_some(), true)
+        let tests = if is_x86 {
+            if x86_64::condition(func, c, uses.low_word).is_none() {
+                continue;
             }
-            Inst::Binop { op, .. } | Inst::BinopI { op, .. } => (
-                is_compare_op(op)
-                    && (is_x86 || crate::c5::codegen::aarch64::emit::compare_fuses(op)),
-                false,
-            ),
-            ref load if is_x86 && zero_testable_load(load) => (true, false),
-            _ if is_x86 && asm_flag_output_nibble(func, c).is_some() => (true, false),
-            _ => (false, false),
+            false
+        } else {
+            match func.insts[c as usize] {
+                Inst::BinopI {
+                    op: BinOp::And,
+                    rhs_imm,
+                    ..
+                } if crate::c5::codegen::aarch64::encode::encode_logical_imm(
+                    rhs_imm as u64,
+                    true,
+                )
+                .is_some()
+                    && (!uses.low_word || u32::try_from(rhs_imm).is_ok()) =>
+                {
+                    true
+                }
+                Inst::Binop { op, .. } | Inst::BinopI { op, .. }
+                    if is_compare_op(op)
+                        && crate::c5::codegen::aarch64::emit::compare_fuses(op) =>
+                {
+                    false
+                }
+                _ => continue,
+            }
         };
-        if !fuses {
-            continue;
-        }
-        // `cmp $0, mem` tests a load at its width, not a quadword's low
-        // word a select tests.
-        let quad = matches!(
-            func.insts[c as usize],
-            Inst::Load {
-                kind: LoadKind::I64,
-                ..
-            } | Inst::LoadLocal {
-                kind: LoadKind::I64,
-                ..
-            } | Inst::LoadIndexed {
-                kind: LoadKind::I64,
-                ..
-            } | Inst::SegLoad {
-                kind: LoadKind::I64,
-                ..
-            }
-        );
-        if quad && uses.low_word {
-            continue;
-        }
         let reads =
             |p: ValueId| matches!(func.insts[p as usize], Inst::Select { cond, .. } if cond == c);
         let window_ok = ((c + 1)..uses.last).all(|p| {

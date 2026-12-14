@@ -571,6 +571,21 @@ to this document:
   5. All Repository-Wide Baseline Gates pass, plus adversarial & simplify passes
      to fixed point.
 
+* **Status**: **Complete** (2026-12-14).
+  * **Commits**:
+    * `b88c3100ae` -- ILP32 pointer-arithmetic 32-bit masking in `compiler/expr.rs` (preserving `expr_fn` function-pointer lineage), 16-byte `VaArgDesc` alignment for `binary128` `long double`, and 4-byte variadic `arg_widths` for unboxed `<=4B` structs on Wasm32 in `irgen/expr/postfix.rs`.
+    * `ff662d8feb` -- Complete `no_std + alloc` SSA-to-Wasm 2.0 backend (`src/c5/codegen/wasm/{mod,encode,abi,cfg,locals,wat}.rs`, `emit/{mod,function,inst,arith,mem,call,intrinsic}.rs`), on-demand freestanding `compiler-rt` linking (`divti3.c`, `ti3.c`, `float128.c`), standalone `.wasm` writer (`src/c5/object/wasm.rs`), and `emit_native_reporting` / `-S` WAT listing integration (`src/c5/object/mod.rs`).
+    * `68803de136` -- Batched Node.js V8 validation/execution harness, edge-case suite, freestanding corpus parity tests at `-O0` and `-O` (`src/c5/tests/wasm32.rs`), and 6 curated `.wasm32.wat` golden snapshots (`tests/snapshots/wat/`).
+  * **Gate Outcomes**:
+    * `an_instruction_is_five_words` (`size_of::<Inst>() == 40`): pass.
+    * `c5::codegen::wasm::`, `c5::tests::wasm::`, and `c5::tests::wasm32::`: 26/26 pass.
+    * Node.js V8 validation (`WebAssembly.validate` + `new WebAssembly.Module`) and execution parity (`WebAssembly.Instance`): **1,182/1,182** freestanding fixtures pass at `-O0` and **1,172/1,172** pass at `-O` with 0 mismatches (alongside 1,208/1,208 under the Wasm32 SSA VM).
+    * Edge-case suite under `node`: leaf zero-`$__stack_pointer`, determinism, irreducible CFGs, GNU C computed-goto dispatch tables, `NULL` function pointer slot-0 trap, function pointer equality, stack overflow trap at address 0, variadic mixed-type structs/scalars/`va_copy`, >64-arg (70-arg) calls, `__int128` + `long double` (`binary128`), host imports/exports/priority constructors, 63-bit bitfields, `_Alignas(64)` + `alloca`, 3-cycle parallel phi copies, `clrsb`, and `__builtin_frame_address(0)/(1)`.
+    * Curated `.wasm32.wat` golden snapshots (`fib`, `duff_switch_into_loop`, `inline_switch_jump_table`, `computed_goto_const_static_table`, `struct_by_value_return`, `indirect_call_through_global_fn_ptr`): checked in, valid WAT syntax, and green under `scripts/snapshots.py --check` (0 drift across 1,864 native snapshots).
+    * `scripts/feature_combos.py`: all 23 feature combinations pass under `-D warnings` (including `no default features`, `no std, every other feature`, `target-wasm`, `native-emit`, `listing`, `full`, and `all features`).
+    * `cargo clippy --lib --tests --features full -- -D warnings`, `scripts/diagnostics_doc.py`, and `scripts/long_functions.py` (0 functions past 500 lines): all pass.
+    * Adversarial + simplify passes ran to fixed point (2 passes): pass 1 fixed `has_indirect_call` empty-table emission, `v128.load`/`v128.store`/`v128.const 0` ABI vectors, single-precision `IntToFp`/`UIntToFp` conversion, `is_div32` sign-extension, backward pure-instruction liveness filtering for dead `-O` `ImmCode`s, 63-bit/0-bit bitfield overflow, `__builtin_frame_address(N > 0) -> 0`, computed-goto unreachable target retention, `resolve_binding_callee` fallback, LEB128 shift guards, and shared store/slot/div32 helpers; pass 2 eliminated dead store/call-result Wasm locals via `has_use`, fixed WAT `(data ...)` literal syntax, and cleaned all 12 lib + 13 test clippy lints; pass 3 verified 0 remaining issues.
+
 ### Milestone M2: Relocatable `.o` (`linking` v2), Built-in Wasm Linker & CLI
 
 * **Deliverables**: `linking` v2 relocatable `.o` writer in `object/wasm.rs`

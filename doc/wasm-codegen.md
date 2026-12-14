@@ -13,8 +13,8 @@ emission, linking, and WASI Preview 1 execution in `badc`.
 | M2 | Relocatable `.o` (`linking` v2), built-in Wasm linker & CLI | Complete | 2026-12-14 |
 | M3 | Hosted `wasm32-wasi`, bundled runtime/libc, external sysroot & DWARF | Complete | 2026-12-14 |
 | M4 | `i32` narrowing, stackification, local coalescing & `v128` SIMD | Complete | 2026-12-14 |
-| M5 | Extended Wasm proposals (`memory64`/`wasm64`, EH `setjmp`, tail-call, atomics) | In Progress | 2026-12-14 |
-| M6 | Additional frontends (`c3`, `hare`, `m2`, `zig`, `fortran`) on `wasm32` | Planned | -- |
+| M5 | Extended Wasm proposals (`memory64`/`wasm64`, EH `setjmp`, tail-call, atomics) | Complete | 2026-12-14 |
+| M6 | Additional frontends (`c3`, `hare`, `m2`, `zig`, `fortran`) on `wasm32` / `wasm64` | Complete | 2026-12-14 |
 
 ---
 
@@ -715,7 +715,7 @@ to this document:
 * **Status**: **Complete** (2026-12-14).
   * **Commits**:
     * `79f023e4f5` -- `Target::Wasm64`/`Wasm64Wasi` (`Arch::Wasm64`, LP64 data model, `memory64` + `table64`, 10-byte padded LEB128 and 8-byte data relocs, 64-bit DWARF 4 with `R_WASM_FUNCTION_OFFSET_I64`, WASI Preview 1 32-bit host-ABI thunks in `libc/lib/{runtime,wasi_libc,wasi_time}.c`, `irgen` hidden-`sret` target fix), `-mtail-call` (`return_call`/`return_call_indirect` with multi-hop `-O` return-chain tracing), `-fwasm-exceptions` (`setjmp.h`, Tag section 13, `try_table`/`throw`, pre-split continuation blocks, cross-TU `EVENT` linking), `-matomics` (`0xFE` atomic ops/fence, shared memory limits, `$__tls_base`/`$__tls_size`/`$__tls_align`, passive `.tdata` template, synthesized `__wasm_init_tls(ptr)`), and CLI flag plumbing.
-    * Follow-up test/docs commit -- Extended Wasm & `wasm64` unit/corpus suites (`src/c5/tests/wasm_ext.rs`), end-to-end CLI integration tests (`tests/cli_wasm_ext.rs`), `wasm64-wasi` extended-flag determinism check (`tests/cli_reproducible_smoke.rs`), and documentation updates (`doc/getting-started.md`, `doc/native-compilation.md`, `doc/std-conformance.md`, and this completion record).
+    * `befcac36a2` -- Extended Wasm & `wasm64` unit/corpus suites (`src/c5/tests/wasm_ext.rs`), end-to-end CLI integration tests (`tests/cli_wasm_ext.rs`), `wasm64-wasi` extended-flag determinism check (`tests/cli_reproducible_smoke.rs`), and documentation updates (`doc/getting-started.md`, `doc/native-compilation.md`, `doc/std-conformance.md`, and this completion record).
   * **Gate Outcomes**:
     * **Flag gating (`wasm_flag_gating_default_emits_pure_wasm2`)**: default `wasm32` emits pure WebAssembly 2.0 (no Tag section 13, no DataCount section 12, no `return_call`/`try_table`/`throw`/`atomic.*`/`shared`/`__tls_base`), `setjmp` without `-fwasm-exceptions` and lock-free 16-byte CAS under `-matomics` fail with `Code::UNSUPPORTED`, mixing `wasm32`/`wasm64` objects fails with `Code::LINK`, and non-Wasm targets reject `-mtail-call`, `-fwasm-exceptions`, and `-matomics`.
     * **Feature suites under Node.js V8**:
@@ -742,6 +742,26 @@ to this document:
   3. `doc/additional-frontends.md` updated; all Repository-Wide Baseline Gates
      pass under `--all-features`, plus adversarial & simplify passes to fixed
      point.
+
+* **Status**: **Complete** (2026-12-14).
+  * **Commits**:
+    * `511ad3504e` -- Shared Wasm linker and CLI helpers (`sym_fallback_sig` 64-bit pointer width, external weak runtime global emission, `link_wasm_bytes_with_prebuilt`, `refuse_in_process_wasm_target`), direct mixed C + Hare CLI linking, and full `wasm32`/`wasm32-wasi`/`wasm64`/`wasm64-wasi` support for Hare (`src/hare/`, `src/cli/{hare,hare_build,args,inputs,options,compile}.rs`) and Modula-2 (`src/m2/`, `src/cli/m2.rs`).
+    * `84ad3d3be9` -- Full `wasm32`/`wasm32-wasi`/`wasm64`/`wasm64-wasi` support for C3 (`src/c3/`, `src/cli/c3.rs`), Zig (`src/zig/`, `src/cli/zig.rs`), and Fortran (`src/fortran/`, `src/cli/fortran.rs`), including target-width types (`usz`/`usize`/`CLong`/`c_long`/`c_size_t`/`TYPE(C_PTR)`), WebAssembly Basic C ABI aggregate classification, exact `CallOperands` widths/overflow/return tags, WASI libc import lowering, DWARF pointer widths, and built-in Wasm static linking.
+    * Follow-up test/docs commit -- Updated `src/c5/tests/wasm.rs` (`wasm_jit_rejects_and_frontends_emit_wasm_objects` across all 4 Wasm targets and all 5 frontends), comprehensive Node.js V8 / `node:wasi` integration suite (`tests/cli_wasm_frontends.rs`, 9 tests), `Cargo.toml` test manifest entries (`cli_wasm_ext`, `cli_wasm_frontends`), and documentation updates (`doc/additional-frontends.md`, `doc/native-compilation.md`, and this completion record).
+  * **Gate Outcomes**:
+    * **Per-frontend WebAssembly execution & C interop under Node.js (`tests/cli_wasm_frontends.rs`, 9/9 pass)**:
+      * Freestanding `wasm32 --no-entry` modules validated and invoked directly via `WebAssembly.Instance` for all 5 frontends (`hare`, `m2`, `c3`, `zig`, `fortran`).
+      * Hosted `wasm32-wasi` and `wasm64-wasi` executables (at both `-O0` and `-O --verify-ssa`) with bidirectional C + frontend `.o` cross-language linking across all 5 frontends: scalars, pointers, single-leaf vs. multi-field structs, `int128`/`i128`, `f128`, `extern union`, `COMPLEX(4)`/`COMPLEX(8)`, `TYPE(C_PTR)` in `BIND(C)` structs, `argv` stride, preopened WASI file I/O, constructors/destructors (`@init`/`@fini`/`FINALLY`), interfaces/`any`, `@errorName`/`@tagName`, `CONTAINS` static-link thunks, `NAMELIST`, custom Wasm host imports (`extern "myhost"`), `--c3-test` and `--zig-test` runners, `>64` parameter overflow, freestanding `@panic` traps, and `--jit`/`--interp` CLI rejections.
+      * **6-language polyglot archive + DWARF + GC test**: C + Hare + Modula-2 + C3 + Zig + Fortran compiled with `-g` for `wasm32-wasi`, archived into `ar(5)` `libpoly.a`, linked with `-g -O --gc-sections`, executed under `node:wasi` (`all5=42`), and verified error-free by `llvm-dwarfdump --verify`.
+    * **Baseline gates (`--all-features`)**:
+      * `an_instruction_is_five_words` (`size_of::<Inst>() == 40`): pass.
+      * `cargo clippy --all-targets --all-features -- -D warnings`: 0 warnings.
+      * `scripts/feature_combos.py`: **23/23** feature combinations pass under `-D warnings` (including `no default features`, `no std, every other feature`, each frontend individually, and `all features`).
+      * `scripts/long_functions.py`: 0 functions past 500 lines.
+      * `scripts/diagnostics_doc.py`: clean.
+      * `scripts/snapshots.py --check`: 1,864 fixtures, 0 drift.
+      * Unit & CLI suites: `--all-features --lib` (1,002/1,002 across `an_instruction_is_five_words`, `c5::tests::wasm`, `hare`, `m2`, `c3`, `zig`, `fortran`), `--all-features --bin badc` (89/89), `cli_wasm_frontends` (9/9), `cli_wasi` (6/6), `cli_wasm_ext` (2/2), `cli_wasm_linker` (10/10), and all 5 native frontend CLI suites (`cli_c3` 19/19, `cli_fortran` 12/12, `cli_hare_smoke` 19/19, `cli_modula2` 22/22, `cli_zig` 22/22) all pass with zero regressions.
+    * **Adversarial & simplify passes (to fixed point)**: fixed `wasm_export_name` propagation for exported functions in Hare (`src/hare/lower/data.rs`) and Modula-2 (`src/m2/irgen.rs`) so `--no-entry` modules export them cleanly; added `--interp` 32-bit target rejection in `src/cli/m2.rs`; fixed `parse_wasm_object(&bytes, first)` and `Target::id_str()`/`HareError::render_with_sources` in CLI drivers; replaced tuple type in Fortran `rewrite_wasm_libc_calls` with `ResolvedLibc` for `clippy::type_complexity`; deduplicated Wasm relocatable-object linking and `--jit`/`--interp` rejection across `src/cli/{native_link,m2,c3,zig,fortran}.rs` via `link_wasm_bytes_with_prebuilt` and `refuse_in_process_wasm_target`.
 
 ---
 

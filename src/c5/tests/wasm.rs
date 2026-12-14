@@ -1,6 +1,5 @@
-//! Milestone M0 tests: ILP32 data model, WebAssembly Basic C ABI,
-//! `CallOperands` signature metadata, SSA VM 32-bit pointer/relocation parity,
-//! Wasm SSA pass policy, and freestanding fixture parity on `Target::Wasm32`.
+//! WebAssembly data model (ILP32/LP64), Basic C ABI, `CallOperands`
+//! signature metadata, SSA VM 32-bit parity, pass policy, and frontend tests.
 
 use super::{Compiler, Vm, fixture_tables, load_fixture};
 use crate::c5::codegen::abi_classify::{AggClass, RegClass, classify_aggregate};
@@ -642,7 +641,7 @@ fn wasm_ilp32_offsetof_object_size_and_wide_enum() {
 }
 
 #[test]
-fn wasm_jit_and_non_c_frontends_reject_target() {
+fn wasm_jit_rejects_and_frontends_emit_wasm_objects() {
     let prog = compile_wasm("int main(void) { return 0; }", Target::Wasm32, true);
     let err = crate::jit_run_with_options(&prog, &[], NativeOptions::default(), &mut |_| {})
         .expect_err("JIT must reject Target::Wasm32");
@@ -660,34 +659,99 @@ fn wasm_jit_and_non_c_frontends_reject_target() {
         Some(Code::UNSUPPORTED)
     );
 
-    #[cfg(feature = "c3")]
-    {
-        let mut opts = crate::c3::CompileOptions::default();
-        opts.target = Target::Wasm32;
-        assert!(crate::c3::compile_units(&[], &opts).is_err());
-    }
-    #[cfg(feature = "hare")]
-    {
-        let opts = crate::hare::CheckOptions::new(Target::Wasm32);
-        assert!(crate::hare::compile(&[], opts).is_err());
-    }
-    #[cfg(feature = "modula2")]
-    {
-        let mut opts = crate::m2::CompileOptions::default();
-        opts.target = Target::Wasm32;
-        assert!(crate::m2::compile_parsed_modules(&[], &[], None, opts).is_err());
-    }
-    #[cfg(feature = "zig")]
-    {
-        let mut opts = crate::zig::CompileOptions::default();
-        opts.target = Target::Wasm32;
-        assert!(crate::zig::compile_source_with_options("pub fn main() void {}", &opts).is_err());
-    }
-    #[cfg(feature = "fortran")]
-    {
-        let mut opts = crate::fortran::CompileOptions::default();
-        opts.target = Target::Wasm32;
-        assert!(crate::fortran::compile_units_with_mods(&[], &opts).is_err());
+    let targets = [
+        Target::Wasm32,
+        Target::Wasm32Wasi,
+        Target::Wasm64,
+        Target::Wasm64Wasi,
+    ];
+    let _ = targets;
+    #[allow(unused_variables)]
+    let emit_obj = |prog: crate::Program, tgt: Target, label: &str| {
+        #[cfg(all(feature = "linker", feature = "target-wasm"))]
+        {
+            let nopts = NativeOptions {
+                output_kind: crate::OutputKind::Relocatable,
+                ..Default::default()
+            };
+            let emitted =
+                crate::emit_native_reporting(prog, tgt, nopts, None).expect("emit wasm object");
+            assert!(
+                emitted.image.starts_with(b"\0asm"),
+                "{label} ({tgt:?}) did not emit a WebAssembly object"
+            );
+            crate::parse_wasm_object(&emitted.image, label).expect("parse emitted wasm object");
+        }
+        #[cfg(not(all(feature = "linker", feature = "target-wasm")))]
+        {
+            let _ = (prog, tgt, label);
+        }
+    };
+    let _ = &emit_obj;
+
+    for tgt in targets {
+        #[cfg(feature = "c3")]
+        {
+            let mut opts = crate::c3::CompileOptions {
+                target: tgt,
+                ..Default::default()
+            };
+            if !tgt.is_wasi() {
+                opts = opts.with_feature("NO_LIBC");
+            }
+            let prog = crate::c3::compile_source_with_options(
+                "fn int add(int a, int b) @export(\"c3_add\") => a + b;\n",
+                &opts,
+            )
+            .expect("compile c3 for wasm");
+            emit_obj(prog, tgt, "c3");
+        }
+        #[cfg(feature = "hare")]
+        {
+            let opts = crate::hare::CheckOptions::new(tgt);
+            let out = crate::hare::compile(
+                &[("add.ha", "export @symbol(\"h_add\") fn add(a: int, b: int) int = a + b;\n")],
+                opts,
+            )
+            .expect("compile hare for wasm");
+            emit_obj(out.program, tgt, "hare");
+        }
+        #[cfg(feature = "modula2")]
+        {
+            let opts = crate::m2::CompileOptions {
+                target: tgt,
+                ..Default::default()
+            };
+            let prog = crate::m2::compile_with_options(
+                "MODULE Main; VAR x: INTEGER; BEGIN x := 7 END Main.\n",
+                opts,
+            )
+            .expect("compile modula-2 for wasm");
+            emit_obj(prog, tgt, "modula2");
+        }
+        #[cfg(feature = "zig")]
+        {
+            let opts = crate::zig::CompileOptions {
+                target: tgt,
+                ..Default::default()
+            };
+            let prog = crate::zig::compile_source_with_options(
+                "export fn z_add(a: i32, b: i32) i32 { return a + b; }\n",
+                &opts,
+            )
+            .expect("compile zig for wasm");
+            emit_obj(prog, tgt, "zig");
+        }
+        #[cfg(feature = "fortran")]
+        {
+            let opts = crate::fortran::CompileOptions::default().with_target(tgt);
+            let prog = crate::fortran::compile_source_with_options(
+                "integer function f_add(a, b) bind(c, name='f_add')\n  use iso_c_binding\n  integer(c_int), value :: a, b\n  f_add = a + b\nend function\n",
+                &opts,
+            )
+            .expect("compile fortran for wasm");
+            emit_obj(prog, tgt, "fortran");
+        }
     }
 }
 

@@ -479,9 +479,13 @@ WebAssembly link options:
 `-S` writes a structured WAT listing. `-g` emits DWARF 4 custom sections
 (`.debug_info`, `.debug_abbrev`, `.debug_line`, `.debug_str`) with
 code-section-relative offsets (32-bit on `wasm32`, 64-bit on `wasm64`) and
-`DW_OP_WASM_location` variable locations. `--jit` and the non-C frontends are
-not implemented for WebAssembly targets; `--interp --target=wasm32` and
-`--interp --target=wasm64` interpret the program under the SSA VM.
+`DW_OP_WASM_location` variable locations. All five additional frontends
+(Modula-2, Hare, C3, Zig, and Fortran) also target `wasm32`, `wasm32-wasi`,
+`wasm64`, and `wasm64-wasi`, emit standard `linking` v2 `.o` objects, and link
+with C objects and archives under the WebAssembly Basic C ABI. `--jit` is not
+implemented for WebAssembly targets; for C sources, `--interp --target=wasm32`
+and `--interp --target=wasm64` interpret the program under the SSA VM (the
+non-C frontends reject `--interp` on 32-bit targets).
 
 ## Language and predefined macros
 

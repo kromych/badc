@@ -6,7 +6,9 @@ intermediate, so a program in any of them takes the same path as a C program:
 the optimizer (`-O`, `--verify-ssa`), the interpreter (`--interp`), the JIT
 (`--jit`), the assembler and linker, `-g` debug information, and the five native
 targets (`linux-x64`, `linux-aarch64`, `macos-aarch64`, `windows-x64`,
-`windows-aarch64`).
+`windows-aarch64`) and WebAssembly (`wasm32`, `wasm32-wasi`, `wasm64`,
+`wasm64-wasi`). On WebAssembly, `--jit` is unsupported and `--interp` is
+unsupported on 32-bit targets.
 
 Each frontend is an opt-in Cargo feature that is part of neither `default` nor
 `full`. Without it, its source files are unrecognized inputs and its options
@@ -41,6 +43,7 @@ badc -O hello.mod -o hello && ./hello          # native executable
 badc --jit hello.c3                            # run in the host JIT
 badc --interp hello.ha                         # run in the interpreter
 badc -O --target=windows-x64 hello.mod -o hello.exe
+badc -O --target=wasm32-wasi hello.zig -o hello.wasm
 ```
 
 The [playground](https://badc.dev/playground/) compiles, runs and links them
@@ -102,7 +105,8 @@ which resolve as `-l` does. Hare modules compile to relocatable objects
 Each frontend has its unit tests
 (`cargo test --features "full modula2 hare c3 zig fortran" --lib -- m2:: hare:: c3:: zig:: fortran::`)
 and CLI tests (`tests/cli_modula2.rs`, `tests/cli_hare_smoke.rs`,
-`tests/cli_c3.rs`, `tests/cli_zig.rs`, `tests/cli_fortran.rs`), and a demo
+`tests/cli_c3.rs`, `tests/cli_zig.rs`, `tests/cli_fortran.rs`, and
+`tests/cli_wasm_frontends.rs`), and a demo
 that runs a body of upstream code through it and fails when a count drops below its floor:
 
 * [demos/modula2](../demos/modula2/): gcc 14.2.0's gm2 testsuite, its PIM and
@@ -138,7 +142,8 @@ default branches.
   cooperative; a few gm2 extensions are missing.
 * Hare: Hare's standard library targets Linux, so a program that uses it
   targets Linux, natively or cross-compiled; a standalone Hare program runs on
-  all five targets.
+  all five native targets and WebAssembly (`wasm32`, `wasm32-wasi`, `wasm64`,
+  `wasm64-wasi`).
 * C3: on Windows, a program that imports `lib/std` does not link yet; on
   macOS, such a program stops under `--interp` and `--jit`.
 * Zig: the bundled `std` is a subset.

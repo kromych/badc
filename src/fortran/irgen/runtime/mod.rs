@@ -5,6 +5,7 @@
 //! only standard C / math library functions so programs work uniformly across
 //! `--interp`, `--jit`, and all five native targets without an external Fortran runtime.
 
+mod direct;
 mod io;
 mod string;
 
@@ -20,6 +21,9 @@ use crate::c5::token::{Token, Ty};
 
 use super::{ModuleIrGen, NEWUNIT_BASE, NEWUNIT_SLOTS, USER_UNIT_SLOTS, make_symbol};
 
+pub(crate) use self::direct::{
+    ensure_io_direct_flush, ensure_io_direct_read, ensure_io_direct_seek,
+};
 pub(crate) use self::io::{
     emit_ftell_i64, ensure_io_backspace, ensure_io_close_units, ensure_io_readline,
     ensure_io_rec_flush, ensure_io_rec_write, ensure_io_sync_mode, ensure_io_write_bytes,

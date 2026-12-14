@@ -912,6 +912,83 @@ end program after_input
     assert_eq!(run_all(src), 60);
 }
 
+/// A direct-access transfer reads and writes record REC= of a connection with record
+/// length RECL= (F2018 12.3.3.3): records land at `(REC-1)*RECL` in any order, a record
+/// between them reads as written by none, and formatted records are blank-filled with no
+/// record terminator. A record past the end, an output or input list longer than the
+/// record, REC= below 1, and ACCESS='DIRECT' without RECL= are errors.
+#[test]
+#[cfg(feature = "std")]
+fn direct_access_transfers_use_the_record_rec_names() {
+    let src = r#"
+program direct
+  implicit none
+  integer :: u, a, b, ios, sz
+  character(len=6) :: s
+  open(newunit=u, status='scratch', access='direct', recl=4)
+  write(u, rec=3) 33
+  write(u, rec=1) 11
+  inquire(unit=u, size=sz)
+  if (sz /= 12) stop 1
+  read(u, rec=1) a
+  read(u, rec=3) b
+  if (a /= 11 .or. b /= 33) stop 2
+  read(u, rec=2) a
+  if (a /= 0) stop 3
+  read(u, rec=4, iostat=ios) a
+  if (ios == 0) stop 4
+  write(u, rec=2, iostat=ios) 1, 2
+  if (ios == 0) stop 5
+  read(u, rec=3) b
+  if (b /= 33) stop 6
+  read(u, rec=1, iostat=ios) a, b
+  if (ios == 0) stop 7
+  write(u, rec=0, iostat=ios) 1
+  if (ios == 0) stop 8
+  close(u)
+  open(newunit=u, status='scratch', access='direct', recl=6, form='formatted')
+  write(u, '(A)', rec=2) 'ab'
+  write(u, '(I3/I3)', rec=4) 7, 8
+  inquire(unit=u, size=sz)
+  if (sz /= 30) stop 9
+  read(u, '(A)', rec=2) s
+  if (s /= 'ab') stop 10
+  read(u, '(I3)', rec=5) a
+  if (a /= 8) stop 11
+  read(u, '(I3/I3)', rec=4) a, b
+  if (a /= 7 .or. b /= 8) stop 12
+  write(u, '(A)', rec=1, iostat=ios) 'toolongvalue'
+  if (ios == 0) stop 13
+  read(u, '(A)', rec=6, iostat=ios) s
+  if (ios == 0) stop 14
+  read(u, '(I3/I3)', rec=5, iostat=ios) a, b
+  if (ios == 0) stop 15
+  close(u)
+  open(newunit=u, status='scratch', access='direct', iostat=ios)
+  if (ios == 0) stop 16
+  stop 60
+end program direct
+"#;
+    assert_eq!(run_all(src), 60);
+}
+
+/// A direct-access error that no IOSTAT= handles ends the program (F2018 12.11.2).
+#[test]
+#[cfg(feature = "std")]
+fn an_unhandled_direct_access_error_ends_the_program() {
+    for transfer in [
+        "write(u, rec=1) 1, 2",
+        "read(u, rec=2) a",
+        "read(u, '(I3)', rec=2) a",
+    ] {
+        let src = alloc::format!(
+            "program p\n  integer :: u, a\n  open(newunit=u, status='scratch', access='direct', recl=4)\n  \
+             write(u, rec=1) 5\n  {transfer}\n  stop 60\nend program p\n"
+        );
+        assert_eq!(run_all(&src), 1, "{transfer}");
+    }
+}
+
 /// The end of a program -- its last statement, STOP, and the EXIT intrinsic -- closes
 /// the units it connected, and FLUSH of a unit with no file flushes `stdout`, while the
 /// process holds the lock of a stream the program does not own. The C library's other

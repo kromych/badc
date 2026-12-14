@@ -116,9 +116,10 @@ measured against.
   derived types are not implemented.
 * Fortran 2003/2008/2018 constructs not yet implemented include `ENUM`,
   `SELECT RANK`, coarrays, and `ASYNC` I/O.
-* Direct-access record I/O and complex `FORMAT` edit descriptors beyond
+* `FORMAT` edit descriptors beyond
   `I`/`F`/`E`/`D`/`G`/`ES`/`EN`/`L`/`A`/`X`/`T`/`/`/`P` and repeat groups
   are partial.
+* A formatted direct-access `READ` takes records of at most 4095 characters.
 * `REAL(16)` (quad precision) maps to IEEE 754 `f64` (`real128 = 8`).
 * Internal `CONTAINS` procedures passed as direct call arguments save and
   restore their static-link slot across re-entrant calls; closures escaped into

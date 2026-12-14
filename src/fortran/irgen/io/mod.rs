@@ -342,6 +342,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         file: Option<&HirExpr>,
         status: Option<&HirExpr>,
         _form: Option<&HirExpr>,
+        (access, recl): (Option<&HirExpr>, Option<&HirExpr>),
         action: Option<&HirExpr>,
         position: Option<&HirExpr>,
         iostat: Option<&HirExpr>,
@@ -445,6 +446,21 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         // Position codes: 0=ASIS/REWIND, 1=APPEND, -1=INVALID.
         let pos_code =
             self.eval_open_spec_code(position, 0, &[(b"asis", 0), (b"rewind", 0), (b"append", 1)]);
+        // Access codes: 0=SEQUENTIAL, 1=DIRECT, 2=STREAM, -1=INVALID. A direct-access
+        // connection takes a positive record length (F2018 12.5.6.15).
+        let access_code = self.eval_open_spec_code(
+            access,
+            0,
+            &[(b"sequential", 0), (b"direct", 1), (b"stream", 2)],
+        );
+        let recl_v = match recl {
+            Some(e) => self.eval_scalar_i64(e),
+            None => self.b.imm(0),
+        };
+        let is_direct = self.b.binop_imm(BinOp::Eq, access_code, 1);
+        let direct_recl = self.b.binop(BinOp::Mul, is_direct, recl_v);
+        let no_recl = self.b.binop_imm(BinOp::Le, direct_recl, 0);
+        let recl_bad = self.b.binop(BinOp::And, is_direct, no_recl);
 
         let fp_s = self.b.alloc_synthetic_local();
         let fname_s = self.b.alloc_synthetic_local();
@@ -457,6 +473,10 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let p_ok = self.b.binop_imm(BinOp::Ge, pos_code, 0);
         let sa_ok = self.b.binop(BinOp::And, s_ok, a_ok);
         let specs_ok = self.b.binop(BinOp::And, sa_ok, p_ok);
+        let ac_ok = self.b.binop_imm(BinOp::Ge, access_code, 0);
+        let specs_ok = self.b.binop(BinOp::And, specs_ok, ac_ok);
+        let recl_ok = self.b.binop_imm(BinOp::Eq, recl_bad, 0);
+        let specs_ok = self.b.binop(BinOp::And, specs_ok, recl_ok);
         let valid_specs_bb = self.b.new_block();
         let open_done_bb = self.b.new_block();
         self.b
@@ -620,6 +640,10 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
 
         self.b.store(slot, fp, StoreKind::I64);
         self.emit_reset_slot_mode(slot_idx);
+        let recl_g = self.m.ensure_unit_recl_table();
+        let recl_base = self.m.emit_runtime_global(&mut self.b, recl_g);
+        let recl_slot = self.b.binop(BinOp::Add, recl_base, off);
+        self.b.store(recl_slot, direct_recl, StoreKind::I64);
         let fname_cstr = self.b.load_local(fname_s, LoadKind::I64);
         let has_fname = self.b.binop_imm(BinOp::Ne, fname_cstr, 0);
         let save_nm_cond = self.b.binop(BinOp::And, fp_ok, has_fname);
@@ -659,17 +683,23 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         if let Some(ios) = iostat {
             self.store_iostat(ios, err);
         } else {
-            let abort_bb = self.b.new_block();
-            let cont_bb = self.b.new_block();
-            self.b.branch_nonzero(err, abort_bb, cont_bb);
-            self.b.switch_to(abort_bb);
-            let exit_b = self.m.ensure_libc_fn("exit", &[Ty::Int as i64], 0, false);
-            let one = self.b.imm(1);
-            self.b
-                .call_ext(exit_b, alloc::vec![one], FpMask::EMPTY, false);
-            self.b.jmp(cont_bb);
-            self.b.switch_to(cont_bb);
+            self.emit_exit_on_error(err);
         }
+    }
+
+    /// End the program when `failed` is nonzero: an error condition that no IOSTAT= or
+    /// ERR= specifier handles terminates execution (F2018 12.11.2).
+    pub(super) fn emit_exit_on_error(&mut self, failed: ValueId) {
+        let abort_bb = self.b.new_block();
+        let cont_bb = self.b.new_block();
+        self.b.branch_nonzero(failed, abort_bb, cont_bb);
+        self.b.switch_to(abort_bb);
+        let exit_b = self.m.ensure_libc_fn("exit", &[Ty::Int as i64], 0, false);
+        let one = self.b.imm(1);
+        self.b
+            .call_ext(exit_b, alloc::vec![one], FpMask::EMPTY, false);
+        self.b.jmp(cont_bb);
+        self.b.switch_to(cont_bb);
     }
 
     /// Runtime case-insensitive equality check against a lowercase ASCII literal.

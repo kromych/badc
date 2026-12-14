@@ -1577,11 +1577,12 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 file,
                 status,
                 form,
+                access,
                 action,
                 position,
+                recl,
                 iostat,
                 newunit,
-                ..
             } => {
                 let sp = self.save_alloca_stack();
                 self.lower_open_stmt(
@@ -1589,6 +1590,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     file.as_ref(),
                     status.as_ref(),
                     form.as_ref(),
+                    (access.as_ref(), recl.as_ref()),
                     action.as_ref(),
                     position.as_ref(),
                     iostat.as_ref(),

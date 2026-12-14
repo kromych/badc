@@ -177,6 +177,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
         let mut end_label = None;
         let mut err_label = None;
         let mut advance_no = false;
+        let mut advance = false;
         let mut rec = None;
 
         let mut pos = 0usize;
@@ -298,6 +299,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                     }
                 }
                 Some("advance") => {
+                    advance = true;
                     if let IoControlVal::Expr(Expr {
                         kind: ExprKind::StringLit { value, .. },
                         ..
@@ -320,11 +322,28 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             }
         }
 
+        // F2018 12.6.2.1: REC= selects a record of an external unit, transferred under an
+        // explicit format or unformatted, without END= or ADVANCE=.
+        let rec_conflict = if rec.is_none() {
+            None
+        } else if !matches!(unit, HirIoUnit::UnitNum(_)) {
+            Some("REC= requires an external unit number")
+        } else if matches!(fmt, HirIoFmt::ListDirected | HirIoFmt::Namelist { .. }) {
+            Some("REC= cannot appear in a list-directed or namelist data transfer")
+        } else if end_label.is_some() {
+            Some("REC= and END= cannot both appear")
+        } else if advance {
+            Some("REC= and ADVANCE= cannot both appear")
+        } else {
+            None
+        };
+        if let Some(msg) = rec_conflict {
+            (self.ctx.errors).push(FortranError::new(Phase::Sema, span, String::from(msg)));
+        }
         let hitems = items
             .iter()
             .map(|it| self.lower_io_item(it, is_read))
             .collect();
-        let _ = span;
         if is_read {
             HirStmtKind::Read {
                 unit,

@@ -243,6 +243,7 @@ pub(crate) struct ModuleIrGen<'a> {
     pub units_table: Option<RuntimeGlobal>,
     pub unit_names_table: Option<RuntimeGlobal>,
     pub unit_modes_table: Option<RuntimeGlobal>,
+    pub unit_recl_table: Option<RuntimeGlobal>,
     pub argc_global: Option<RuntimeGlobal>,
     pub argv_global: Option<RuntimeGlobal>,
     pub rng_state: Option<RuntimeGlobal>,
@@ -344,6 +345,7 @@ impl<'a> ModuleIrGen<'a> {
             units_table: None,
             unit_names_table: None,
             unit_modes_table: None,
+            unit_recl_table: None,
             argc_global: None,
             argv_global: None,
             rng_state: None,
@@ -626,6 +628,17 @@ impl<'a> ModuleIrGen<'a> {
         // Per-unit last stdio direction (0 = neutral, 1 = read, 2 = write).
         let g = self.alloc_weak_runtime_global("__badc_f90_unit_modes", TOTAL_UNIT_SLOTS as usize);
         self.unit_modes_table = Some(g);
+        g
+    }
+
+    pub fn ensure_unit_recl_table(&mut self) -> RuntimeGlobal {
+        if let Some(g) = self.unit_recl_table {
+            return g;
+        }
+        // Per-unit record length of a direct-access connection; 0 for any other.
+        let g =
+            self.alloc_weak_runtime_global("__badc_f90_unit_recl", (TOTAL_UNIT_SLOTS as usize) * 8);
+        self.unit_recl_table = Some(g);
         g
     }
 

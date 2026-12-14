@@ -12,7 +12,8 @@ use crate::fortran::types::*;
 use super::super::expr::RVal;
 use super::super::load_store_for_scalar;
 use super::super::runtime::{
-    ensure_io_readline, ensure_next_token, ensure_nml_scan, ensure_parse_real, ensure_str_copy,
+    emit_ftell_i64, ensure_io_direct_read, ensure_io_direct_seek, ensure_io_readline,
+    ensure_next_token, ensure_nml_scan, ensure_parse_real, ensure_str_copy,
 };
 use super::super::stmt::FuncIrGen;
 use super::format::{
@@ -23,6 +24,13 @@ use super::format::{
 #[derive(Clone, Copy)]
 enum ReadSource {
     Unit(ValueId),
+    /// A direct-access connection read from record `*rec_slot` on; a record that does
+    /// not exist sets `*err_slot`.
+    Direct {
+        unit: ValueId,
+        rec_slot: i64,
+        err_slot: i64,
+    },
     InternalScalar,
     InternalArray {
         desc_ptr: ValueId,
@@ -43,7 +51,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         iostat: Option<&HirExpr>,
         end_label: Option<u32>,
         err_label: Option<u32>,
-        _rec: Option<&HirExpr>,
+        rec: Option<&HirExpr>,
         items: &[HirIoItem],
     ) {
         let read_sp = self.save_alloca_stack();
@@ -56,11 +64,21 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         if matches!(fmt, HirIoFmt::Unformatted) {
             if let HirIoUnit::UnitNum(ue) = unit {
                 let u = self.eval_scalar_i64(ue);
-                self.emit_sync_unit_mode(u, 1);
-                let (_, _, fp) = self.load_unit_slot_and_fp(u);
                 let status_s = self.b.alloc_synthetic_local();
-                let z = self.b.imm(0);
-                self.b.store_local(status_s, z, StoreKind::I64);
+                // A direct-access READ positions at its record, which has to exist.
+                let direct = rec.map(|re| {
+                    let r = self.eval_scalar_i64(re);
+                    let recl = self.emit_direct_seek(u, r, 1);
+                    let missing = self.b.binop_imm(BinOp::Eq, recl, 0);
+                    self.b.store_local(status_s, missing, StoreKind::I64);
+                    (r, recl)
+                });
+                if direct.is_none() {
+                    self.emit_sync_unit_mode(u, 1);
+                    let z = self.b.imm(0);
+                    self.b.store_local(status_s, z, StoreKind::I64);
+                }
+                let (_, _, fp) = self.load_unit_slot_and_fp(u);
                 let ok_bb = self.b.new_block();
                 let bad_bb = self.b.new_block();
                 let after_bb = self.b.new_block();
@@ -73,11 +91,23 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 for it in items {
                     self.emit_unformatted_read_item(fp, it, status_s);
                 }
+                // An input list longer than the record is an error (F2018 12.6.4.5.1).
+                if let Some((r, recl)) = direct {
+                    let pos = emit_ftell_i64(self.m, &mut self.b, fp);
+                    let end = self.b.binop(BinOp::Mul, r, recl);
+                    let over = self.b.binop(BinOp::Gt, pos, end);
+                    let st = self.b.load_local(status_s, LoadKind::I64);
+                    let failed = self.b.binop_imm(BinOp::Ne, st, 0);
+                    let bad = self.b.binop(BinOp::Or, failed, over);
+                    self.b.store_local(status_s, bad, StoreKind::I64);
+                }
                 self.b.jmp(after_bb);
                 self.b.switch_to(after_bb);
                 let st = self.b.load_local(status_s, LoadKind::I64);
                 if let Some(ios) = iostat {
                     self.store_iostat(ios, st);
+                } else if direct.is_some() && err_label.is_none() {
+                    self.emit_exit_on_error(st);
                 }
                 self.restore_alloca_stack(read_sp);
                 if let Some(elbl) = end_label {
@@ -190,29 +220,54 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     self.emit_read_jump_or_after(err_label, None, read_sp, after_read_bb);
                     self.b.switch_to(ready_bb);
                 }
-                self.emit_sync_unit_mode(u, 1);
-                let rl_pc = ensure_io_readline(self.m);
-                let cap = self.b.imm(4096);
-                let got = self.b.call(
-                    rl_pc,
-                    alloc::vec![u, line_buf, cap],
-                    3,
-                    false,
-                    FpMask::EMPTY,
-                    CallConv::Target,
-                );
-                let is_eof = self.b.binop_imm(BinOp::Lt, got, 0);
-                let eof_bb = self.b.new_block();
-                let ok_bb = self.b.new_block();
-                self.b.branch_nonzero(is_eof, eof_bb, ok_bb);
-                self.b.switch_to(eof_bb);
-                let m1 = self.b.imm(-1);
-                if let Some(ios) = iostat {
-                    self.store_iostat(ios, m1);
+                if let Some(re) = rec {
+                    let r = self.eval_scalar_i64(re);
+                    let rec_slot = self.b.alloc_synthetic_local();
+                    self.b.store_local(rec_slot, r, StoreKind::I64);
+                    let src = ReadSource::Direct {
+                        unit: u,
+                        rec_slot,
+                        err_slot: err_hit_s,
+                    };
+                    let got = self.emit_refill_line_buf(line_buf, cur_ptr, src);
+                    let ok_bb = self.b.new_block();
+                    let missing_bb = self.b.new_block();
+                    self.b.branch_nonzero(got, ok_bb, missing_bb);
+                    self.b.switch_to(missing_bb);
+                    let one = self.b.imm(1);
+                    match iostat {
+                        Some(ios) => self.store_iostat(ios, one),
+                        None if err_label.is_none() => self.emit_exit_on_error(one),
+                        None => {}
+                    }
+                    self.emit_read_jump_or_after(err_label, None, read_sp, after_read_bb);
+                    self.b.switch_to(ok_bb);
+                    src
+                } else {
+                    self.emit_sync_unit_mode(u, 1);
+                    let rl_pc = ensure_io_readline(self.m);
+                    let cap = self.b.imm(4096);
+                    let got = self.b.call(
+                        rl_pc,
+                        alloc::vec![u, line_buf, cap],
+                        3,
+                        false,
+                        FpMask::EMPTY,
+                        CallConv::Target,
+                    );
+                    let is_eof = self.b.binop_imm(BinOp::Lt, got, 0);
+                    let eof_bb = self.b.new_block();
+                    let ok_bb = self.b.new_block();
+                    self.b.branch_nonzero(is_eof, eof_bb, ok_bb);
+                    self.b.switch_to(eof_bb);
+                    let m1 = self.b.imm(-1);
+                    if let Some(ios) = iostat {
+                        self.store_iostat(ios, m1);
+                    }
+                    self.emit_read_jump_or_after(end_label, None, read_sp, after_read_bb);
+                    self.b.switch_to(ok_bb);
+                    ReadSource::Unit(u)
                 }
-                self.emit_read_jump_or_after(end_label, None, read_sp, after_read_bb);
-                self.b.switch_to(ok_bb);
-                ReadSource::Unit(u)
             }
         };
 
@@ -262,6 +317,9 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         if let Some(ios) = iostat {
             let one = self.b.imm(1);
             self.store_iostat(ios, one);
+        } else if rec.is_some() && err_label.is_none() {
+            let one = self.b.imm(1);
+            self.emit_exit_on_error(one);
         }
         self.emit_read_jump_or_after(err_label, owned_read_buf, read_sp, after_read_bb);
         self.b.switch_to(chk_eof_bb);
@@ -279,6 +337,23 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             self.emit_free(ob);
         }
         self.restore_alloca_stack(read_sp);
+    }
+
+    /// Position `unit` at record `rec` of its direct-access connection for a transfer in
+    /// direction `mode` (1 = read, 2 = write); a record read has to exist. Returns the
+    /// record length, 0 when the record cannot be transferred.
+    fn emit_direct_seek(&mut self, unit: ValueId, rec: ValueId, mode: i64) -> ValueId {
+        let seek_pc = ensure_io_direct_seek(self.m);
+        let mode_v = self.b.imm(mode);
+        let need = self.b.imm(i64::from(mode == 1));
+        self.b.call(
+            seek_pc,
+            alloc::vec![unit, rec, mode_v, need],
+            4,
+            false,
+            FpMask::EMPTY,
+            CallConv::Target,
+        )
     }
 
     fn emit_read_jump_or_after(
@@ -352,6 +427,38 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         src: ReadSource,
     ) -> ValueId {
         match src {
+            ReadSource::Direct {
+                unit,
+                rec_slot,
+                err_slot,
+            } => {
+                let rd_pc = ensure_io_direct_read(self.m);
+                let rec = self.b.load_local(rec_slot, LoadKind::I64);
+                let cap = self.b.imm(4096);
+                let got = self.b.call(
+                    rd_pc,
+                    alloc::vec![unit, rec, line_buf, cap],
+                    4,
+                    false,
+                    FpMask::EMPTY,
+                    CallConv::Target,
+                );
+                let next = self.b.binop_imm(BinOp::Add, rec, 1);
+                self.b.store_local(rec_slot, next, StoreKind::I64);
+                let z = self.b.imm(0);
+                self.b.store(cur_ptr, z, StoreKind::I64);
+                let ok = self.b.binop_imm(BinOp::Ge, got, 0);
+                let missing_bb = self.b.new_block();
+                let done_bb = self.b.new_block();
+                self.b.branch_nonzero(ok, done_bb, missing_bb);
+                self.b.switch_to(missing_bb);
+                self.b.store(line_buf, z, StoreKind::I8);
+                let one = self.b.imm(1);
+                self.b.store_local(err_slot, one, StoreKind::I64);
+                self.b.jmp(done_bb);
+                self.b.switch_to(done_bb);
+                ok
+            }
             ReadSource::Unit(u) => {
                 let rl_pc = ensure_io_readline(self.m);
                 let cap = self.b.imm(4096);

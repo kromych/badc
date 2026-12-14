@@ -22,6 +22,30 @@ fn io_control_specifiers_rejected() {
             "program p\n  write(10, rec='abc') 1\nend program\n",
         ),
         (
+            "rec_default_unit",
+            "program p\n  write(*, '(I3)', rec=1) 1\nend program\n",
+        ),
+        (
+            "rec_internal_unit",
+            "program p\n  character(len=8) :: c\n  write(c, '(I3)', rec=1) 1\nend program\n",
+        ),
+        (
+            "rec_list_directed",
+            "program p\n  write(10, *, rec=1) 1\nend program\n",
+        ),
+        (
+            "rec_namelist",
+            "program p\n  integer :: x\n  namelist /g/ x\n  write(10, nml=g, rec=1)\nend program\n",
+        ),
+        (
+            "rec_end",
+            "program p\n  integer :: x\n  read(10, '(I3)', rec=1, end=9) x\n9 continue\nend program\n",
+        ),
+        (
+            "rec_advance",
+            "program p\n  write(10, '(I3)', rec=1, advance='no') 1\nend program\n",
+        ),
+        (
             "print_format_real",
             "program p\n  print 1.5, 42\nend program\n",
         ),

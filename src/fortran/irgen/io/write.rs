@@ -12,7 +12,9 @@ use crate::fortran::hir::*;
 use crate::fortran::types::*;
 
 use super::super::expr::RVal;
-use super::super::runtime::{ensure_io_rec_flush, ensure_io_rec_write, ensure_io_write_bytes};
+use super::super::runtime::{
+    ensure_io_direct_flush, ensure_io_rec_flush, ensure_io_rec_write, ensure_io_write_bytes,
+};
 use super::super::stmt::FuncIrGen;
 use super::format::{
     FmtItem, FmtPlan, FmtStep, MAX_FMT_WIDTH, build_fmt_plan, flatten_format,
@@ -22,10 +24,13 @@ use super::format::{
 /// Output sink target for `WRITE` / `PRINT`.
 enum WriteSink {
     Unit(ValueId),
-    /// Record-buffered unit sink used when the format contains `Tn` / `TLn` tab descriptors.
+    /// Record-buffered unit sink used when the format contains `Tn` / `TLn` tab descriptors,
+    /// and for a direct-access transfer, whose records are filled to their length with byte
+    /// `direct` (F2018 12.3.3.3).
     BufferedUnit {
         unit: ValueId,
         rec_ptr: ValueId,
+        direct: Option<i64>,
     },
     /// Internal character string: `(buf_ptr, total_len, cur_pos_slot)`.
     Internal {
@@ -102,7 +107,15 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         }
         if s == "\n" {
             match sink {
-                WriteSink::BufferedUnit { unit, rec_ptr } => {
+                WriteSink::BufferedUnit {
+                    unit,
+                    rec_ptr,
+                    direct: Some(fill),
+                } => {
+                    self.emit_direct_flush(*unit, *rec_ptr, *fill, 0);
+                    return;
+                }
+                WriteSink::BufferedUnit { unit, rec_ptr, .. } => {
                     let rf_pc = ensure_io_rec_flush(self.m);
                     let one = self.b.imm(1);
                     self.b.call(
@@ -232,6 +245,63 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.emit_sink_bytes(sink, buf, final_n);
     }
 
+    /// Write the record a direct-access sink holds to its record number; with `pending`
+    /// only a record that holds data.
+    fn emit_direct_flush(&mut self, unit: ValueId, rec_ptr: ValueId, fill: i64, pending: i64) {
+        let df_pc = ensure_io_direct_flush(self.m);
+        let fill = self.b.imm(fill);
+        let pending = self.b.imm(pending);
+        self.b.call(
+            df_pc,
+            alloc::vec![unit, rec_ptr, fill, pending],
+            4,
+            false,
+            FpMask::EMPTY,
+            CallConv::Target,
+        );
+    }
+
+    /// A direct-access sink at record `rec` of `unit`: the record buffer
+    /// `[buf, cap, pos, max_len, rec, status]` of [`ensure_io_direct_flush`].
+    fn direct_sink(&mut self, unit: ValueId, rec: ValueId, fill: u8) -> WriteSink {
+        let rec_slot = self.b.alloc_synthetic_struct(48, 8);
+        let rec_ptr = self.b.local_addr(rec_slot);
+        let z = self.b.imm(0);
+        for off in [0i64, 8, 16, 24, 40] {
+            let p = self.b.binop_imm(BinOp::Add, rec_ptr, off);
+            self.b.store(p, z, StoreKind::I64);
+        }
+        let p = self.b.binop_imm(BinOp::Add, rec_ptr, 32);
+        self.b.store(p, rec, StoreKind::I64);
+        WriteSink::BufferedUnit {
+            unit,
+            rec_ptr,
+            direct: Some(i64::from(fill)),
+        }
+    }
+
+    /// End a direct-access transfer: write the record, with `pending` only one that holds
+    /// data, free the buffer, and report a failed record to IOSTAT=, else end the program.
+    fn finish_direct_write(&mut self, sink: &WriteSink, iostat: Option<&HirExpr>, pending: i64) {
+        let WriteSink::BufferedUnit {
+            unit,
+            rec_ptr,
+            direct: Some(fill),
+        } = *sink
+        else {
+            return;
+        };
+        self.emit_direct_flush(unit, rec_ptr, fill, pending);
+        let buf = self.b.load(rec_ptr, LoadKind::I64);
+        self.emit_free(buf);
+        let status_p = self.b.binop_imm(BinOp::Add, rec_ptr, 40);
+        let status = self.b.load(status_p, LoadKind::I64);
+        match iostat {
+            Some(ios) => self.store_iostat(ios, status),
+            None => self.emit_exit_on_error(status),
+        }
+    }
+
     /// Lower a `WRITE` / `PRINT` statement.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn lower_write_stmt(
@@ -253,7 +323,13 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             if let HirIoUnit::UnitNum(ue) = unit {
                 let u = self.eval_scalar_i64(ue);
                 if let Some(re) = rec {
-                    let _ = self.eval_scalar_i64(re);
+                    let r = self.eval_scalar_i64(re);
+                    let sink = self.direct_sink(u, r, 0);
+                    for it in items {
+                        self.emit_unformatted_write_item(&sink, it);
+                    }
+                    self.finish_direct_write(&sink, iostat, 0);
+                    return;
                 }
                 self.emit_sync_unit_mode(u, 2);
                 let sink = WriteSink::Unit(u);
@@ -275,7 +351,11 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         });
         let need_rec_buf = compiled_plan.as_ref().is_some_and(|(_, has_tab)| *has_tab);
 
+        let direct_rec = rec.map(|re| self.eval_scalar_i64(re));
         let make_unit_sink = |this: &mut Self, u: ValueId| -> WriteSink {
+            if let Some(r) = direct_rec {
+                return this.direct_sink(u, r, b' ');
+            }
             this.emit_sync_unit_mode(u, 2);
             if need_rec_buf {
                 let rec_slot = this.b.alloc_synthetic_struct(32, 8);
@@ -285,7 +365,11 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     let p = this.b.binop_imm(BinOp::Add, rec_ptr, off);
                     this.b.store(p, z, StoreKind::I64);
                 }
-                WriteSink::BufferedUnit { unit: u, rec_ptr }
+                WriteSink::BufferedUnit {
+                    unit: u,
+                    rec_ptr,
+                    direct: None,
+                }
             } else {
                 WriteSink::Unit(u)
             }
@@ -441,7 +525,10 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             }
         }
         match sink {
-            WriteSink::BufferedUnit { unit, rec_ptr } => {
+            WriteSink::BufferedUnit {
+                direct: Some(_), ..
+            } => self.finish_direct_write(&sink, iostat, 1),
+            WriteSink::BufferedUnit { unit, rec_ptr, .. } => {
                 let rf_pc = ensure_io_rec_flush(self.m);
                 let two = self.b.imm(2);
                 self.b.call(

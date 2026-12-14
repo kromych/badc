@@ -1376,6 +1376,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("malloc_size.c", 0),
     row("windows_ftelli64_reports_the_stream_position.c", 0),
     row("windows_recalloc_zeroes_the_bytes_a_block_grows_by.c", 0),
+    row("windows_ucrt_64_bit_time_conversions_and_timezone.c", 0),
     // On Native:
     // sprintf with two fixed args + four variadic. macOS arm64
     // variadic ABI puts variadic args on the stack while fixed

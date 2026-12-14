@@ -224,6 +224,16 @@ errno_t _ctime64_s(char *_Buf, size_t _SizeInBytes, const __time64_t *_Time);
 errno_t _strdate_s(char *_Buf, size_t _SizeInBytes);
 #pragma binding(msvcrt::_strtime_s, "_strtime_s")
 errno_t _strtime_s(char *_Buf, size_t _SizeInBytes);
+// The UCRT's 64-bit conversions, which msvcrt.dll exports on both targets,
+// and its accessor of `_timezone`, which libc/lib/time_ext.c defines over
+// msvcrt.dll's.
+#pragma binding(msvcrt::_difftime64, "_difftime64")
+double _difftime64(__time64_t _Time1, __time64_t _Time2);
+#pragma binding(msvcrt::_mktime64, "_mktime64")
+__time64_t _mktime64(struct tm *_Tm);
+#pragma binding(msvcrt::_mkgmtime64, "_mkgmtime64")
+__time64_t _mkgmtime64(struct tm *_Tm);
+errno_t _get_timezone(long *_Timezone);
 #if defined(_POSIX_C_SOURCE) && !defined(_POSIX_THREAD_SAFE_FUNCTIONS)
 #define _POSIX_THREAD_SAFE_FUNCTIONS 200112L
 #endif

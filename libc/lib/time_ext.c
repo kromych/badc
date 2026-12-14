@@ -218,4 +218,13 @@ int timespec_get(struct timespec *ts, int base) {
     return base;
 }
 
+// The UCRT's accessor of the seconds west of UTC, which msvcrt.dll's
+// conversions and tzset store in its `_timezone`.
+errno_t _get_timezone(long *seconds) {
+    if (!seconds)
+        return EINVAL;
+    *seconds = timezone;
+    return 0;
+}
+
 #endif

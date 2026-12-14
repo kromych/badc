@@ -251,117 +251,117 @@ fn ent_pc=2 n_params=2 variadic=false locals=0
     v148 Imm(0)                                           -> -
     v149 Imm(0)                                           -> -
     v150 Imm(8)                                           -> -
-    v151 BinopI { op=add, lhs=v1, rhs_imm=8 }             -> -
-    v152 Imm(0)                                           -> -
-    v153 Imm(16)                                          -> -
-    v154 BinopI { op=add, lhs=v1, rhs_imm=16 }            -> -
+    v151 Imm(0)                                           -> -
+    v152 Imm(16)                                          -> -
+    v153 Imm(0)                                           -> -
+    v154 Imm(24)                                          -> -
     v155 Imm(0)                                           -> -
-    v156 Imm(24)                                          -> -
-    v157 BinopI { op=add, lhs=v1, rhs_imm=24 }            -> -
-    v158 Imm(0)                                           -> -
-    v159 Imm(32)                                          -> -
-    v160 BinopI { op=add, lhs=v1, rhs_imm=32 }            -> -
+    v156 Imm(32)                                          -> -
+    v157 Imm(0)                                           -> -
+    v158 Imm(40)                                          -> -
+    v159 Imm(0)                                           -> -
+    v160 Imm(48)                                          -> -
     v161 Imm(0)                                           -> -
-    v162 Imm(40)                                          -> -
-    v163 BinopI { op=add, lhs=v1, rhs_imm=40 }            -> -
-    v164 Imm(0)                                           -> -
-    v165 Imm(48)                                          -> -
-    v166 BinopI { op=add, lhs=v1, rhs_imm=48 }            -> -
+    v162 Imm(56)                                          -> -
+    v163 Imm(0)                                           -> -
+    v164 Imm(64)                                          -> -
+    v165 Imm(0)                                           -> -
+    v166 Imm(72)                                          -> -
     v167 Imm(0)                                           -> -
-    v168 Imm(56)                                          -> -
-    v169 BinopI { op=add, lhs=v1, rhs_imm=56 }            -> -
-    v170 Imm(0)                                           -> -
-    v171 Imm(64)                                          -> -
-    v172 BinopI { op=add, lhs=v1, rhs_imm=64 }            -> -
+    v168 Imm(80)                                          -> -
+    v169 Imm(0)                                           -> -
+    v170 Imm(88)                                          -> -
+    v171 Imm(0)                                           -> -
+    v172 Imm(96)                                          -> -
     v173 Imm(0)                                           -> -
-    v174 Imm(72)                                          -> -
-    v175 BinopI { op=add, lhs=v1, rhs_imm=72 }            -> -
-    v176 Imm(0)                                           -> -
-    v177 Imm(80)                                          -> -
-    v178 BinopI { op=add, lhs=v1, rhs_imm=80 }            -> -
+    v174 Imm(104)                                         -> -
+    v175 Imm(0)                                           -> -
+    v176 Imm(112)                                         -> -
+    v177 Imm(0)                                           -> -
+    v178 Imm(120)                                         -> -
     v179 Imm(0)                                           -> -
-    v180 Imm(88)                                          -> -
-    v181 BinopI { op=add, lhs=v1, rhs_imm=88 }            -> -
-    v182 Imm(0)                                           -> -
-    v183 Imm(96)                                          -> -
-    v184 BinopI { op=add, lhs=v1, rhs_imm=96 }            -> -
+    v180 Imm(128)                                         -> -
+    v181 Imm(0)                                           -> -
+    v182 Imm(136)                                         -> -
+    v183 Imm(0)                                           -> -
+    v184 Imm(0)                                           -> -
     v185 Imm(0)                                           -> -
-    v186 Imm(104)                                         -> -
-    v187 BinopI { op=add, lhs=v1, rhs_imm=104 }           -> -
+    v186 Imm(1)                                           -> -
+    v187 Imm(0)                                           -> -
     v188 Imm(0)                                           -> -
-    v189 Imm(112)                                         -> -
-    v190 BinopI { op=add, lhs=v1, rhs_imm=112 }           -> -
+    v189 Imm(0)                                           -> -
+    v190 Imm(0)                                           -> -
     v191 Imm(0)                                           -> -
-    v192 Imm(120)                                         -> -
-    v193 BinopI { op=add, lhs=v1, rhs_imm=120 }           -> -
+    v192 Imm(0)                                           -> -
+    v193 Imm(0)                                           -> -
     v194 Imm(0)                                           -> -
-    v195 Imm(128)                                         -> -
-    v196 BinopI { op=add, lhs=v1, rhs_imm=128 }           -> -
+    v195 Imm(0)                                           -> -
+    v196 Imm(0)                                           -> -
     v197 Imm(0)                                           -> -
-    v198 Imm(136)                                         -> -
-    v199 BinopI { op=add, lhs=v1, rhs_imm=136 }           -> -
+    v198 Imm(0)                                           -> -
+    v199 Imm(0)                                           -> -
     v200 Imm(0)                                           -> -
     v201 Imm(0)                                           -> -
     v202 Imm(0)                                           -> -
-    v203 Imm(1)                                           -> -
+    v203 Imm(0)                                           -> -
     v204 Imm(0)                                           -> -
     v205 Imm(0)                                           -> -
     v206 Imm(0)                                           -> -
-    v207 Binop { op=xor, lhs=v40, rhs=v206 }              -> -
+    v207 Imm(0)                                           -> -
     v208 Imm(0)                                           -> -
     v209 Imm(0)                                           -> -
-    v210 Binop { op=xor, lhs=v43, rhs=v206 }              -> -
+    v210 Imm(0)                                           -> -
     v211 Imm(0)                                           -> -
     v212 Imm(0)                                           -> -
-    v213 Binop { op=xor, lhs=v46, rhs=v206 }              -> -
+    v213 Imm(0)                                           -> -
     v214 Imm(0)                                           -> -
     v215 Imm(0)                                           -> -
-    v216 Binop { op=xor, lhs=v57, rhs=v206 }              -> -
+    v216 Imm(0)                                           -> -
     v217 Imm(0)                                           -> -
     v218 Imm(0)                                           -> -
-    v219 Binop { op=xor, lhs=v66, rhs=v206 }              -> -
+    v219 Imm(0)                                           -> -
     v220 Imm(0)                                           -> -
-    v221 Imm(0)                                           -> -
-    v222 Binop { op=xor, lhs=v75, rhs=v206 }              -> -
-    v223 Imm(0)                                           -> -
-    v224 Imm(0)                                           -> -
-    v225 Binop { op=xor, lhs=v84, rhs=v206 }              -> -
+    v221 Imm(1)                                           -> -
+    v222 Imm(1)                                           -> -
+    v223 Imm(1)                                           -> -
+    v224 Imm(1)                                           -> -
+    v225 Imm(0)                                           -> -
     v226 Imm(0)                                           -> -
     v227 Imm(0)                                           -> -
-    v228 Binop { op=xor, lhs=v93, rhs=v206 }              -> -
+    v228 Imm(0)                                           -> -
     v229 Imm(0)                                           -> -
     v230 Imm(0)                                           -> -
-    v231 Binop { op=xor, lhs=v102, rhs=v206 }             -> -
+    v231 Imm(0)                                           -> -
     v232 Imm(0)                                           -> -
     v233 Imm(0)                                           -> -
-    v234 Binop { op=xor, lhs=v111, rhs=v206 }             -> -
+    v234 Imm(0)                                           -> -
     v235 Imm(0)                                           -> -
     v236 Imm(0)                                           -> -
-    v237 Binop { op=xor, lhs=v120, rhs=v206 }             -> -
+    v237 Imm(0)                                           -> -
     v238 Imm(0)                                           -> -
     v239 Imm(0)                                           -> -
-    v240 Binop { op=xor, lhs=v41, rhs=v206 }              -> -
+    v240 Imm(0)                                           -> -
     v241 Imm(0)                                           -> -
     v242 Imm(0)                                           -> -
     v243 Imm(0)                                           -> -
-    v244 Binop { op=xor, lhs=v12, rhs=v206 }              -> -
+    v244 Imm(0)                                           -> -
     v245 Imm(0)                                           -> -
     v246 Imm(0)                                           -> -
-    v247 Binop { op=xor, lhs=v15, rhs=v206 }              -> -
+    v247 Imm(0)                                           -> -
     v248 Imm(0)                                           -> -
     v249 Imm(0)                                           -> -
-    v250 Binop { op=xor, lhs=v13, rhs=v206 }              -> -
+    v250 Imm(0)                                           -> -
     v251 Imm(0)                                           -> -
     v252 Imm(0)                                           -> -
-    v253 Imm(1)                                           -> -
-    v254 Imm(1)                                           -> -
-    v255 Imm(1)                                           -> -
-    v256 Imm(1)                                           -> -
-    v257 Imm(0)                                           -> -
-    v258 Imm(0)                                           -> -
-    v259 Imm(0)                                           -> -
-    v260 Imm(0)                                           -> -
-    v261 Imm(0)                                           -> -
+    v253 Imm(0)                                           -> -
+    v254 Imm(0)                                           -> -
+    v255 Imm(0)                                           -> -
+    v256 Imm(0)                                           -> -
+    v257 Imm(1)                                           -> -
+    v258 Imm(2)                                           -> -
+    v259 Imm(2)                                           -> -
+    v260 Imm(2)                                           -> -
+    v261 Imm(1)                                           -> -
     v262 Imm(0)                                           -> -
     v263 Imm(0)                                           -> -
     v264 Imm(0)                                           -> -
@@ -389,15 +389,15 @@ fn ent_pc=2 n_params=2 variadic=false locals=0
     v286 Imm(0)                                           -> -
     v287 Imm(0)                                           -> -
     v288 Imm(0)                                           -> -
-    v289 Imm(1)                                           -> -
-    v290 Imm(2)                                           -> -
-    v291 Imm(2)                                           -> -
-    v292 Imm(2)                                           -> -
-    v293 Imm(1)                                           -> -
-    v294 Imm(0)                                           -> -
-    v295 Imm(0)                                           -> -
-    v296 Imm(0)                                           -> -
-    v297 Imm(0)                                           -> -
+    v289 Imm(0)                                           -> -
+    v290 Imm(0)                                           -> -
+    v291 Imm(0)                                           -> -
+    v292 Imm(0)                                           -> -
+    v293 Imm(0)                                           -> -
+    v294 Imm(2)                                           -> -
+    v295 Imm(3)                                           -> -
+    v296 Imm(3)                                           -> -
+    v297 Imm(3)                                           -> -
     v298 Imm(0)                                           -> -
     v299 Imm(0)                                           -> -
     v300 Imm(0)                                           -> -
@@ -422,38 +422,6 @@ fn ent_pc=2 n_params=2 variadic=false locals=0
     v319 Imm(0)                                           -> -
     v320 Imm(0)                                           -> -
     v321 Imm(0)                                           -> -
-    v322 Imm(0)                                           -> -
-    v323 Imm(0)                                           -> -
-    v324 Imm(0)                                           -> -
-    v325 Imm(0)                                           -> -
-    v326 Imm(2)                                           -> -
-    v327 Imm(3)                                           -> -
-    v328 Imm(3)                                           -> -
-    v329 Imm(3)                                           -> -
-    v330 Imm(0)                                           -> -
-    v331 Imm(0)                                           -> -
-    v332 Imm(0)                                           -> -
-    v333 Imm(0)                                           -> -
-    v334 Imm(0)                                           -> -
-    v335 Imm(0)                                           -> -
-    v336 Imm(0)                                           -> -
-    v337 Imm(0)                                           -> -
-    v338 Imm(0)                                           -> -
-    v339 Imm(0)                                           -> -
-    v340 Imm(0)                                           -> -
-    v341 Imm(0)                                           -> -
-    v342 Imm(0)                                           -> -
-    v343 Imm(0)                                           -> -
-    v344 Imm(0)                                           -> -
-    v345 Imm(0)                                           -> -
-    v346 Imm(0)                                           -> -
-    v347 Imm(0)                                           -> -
-    v348 Imm(0)                                           -> -
-    v349 Imm(0)                                           -> -
-    v350 Imm(0)                                           -> -
-    v351 Imm(0)                                           -> -
-    v352 Imm(0)                                           -> -
-    v353 Imm(0)                                           -> -
     terminator Return(v144)
 ; --- SSA dump (ok=true) ent_pc=3 ---
 ; name=main

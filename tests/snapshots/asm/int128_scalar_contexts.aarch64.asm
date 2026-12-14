@@ -39,7 +39,6 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	add	x0, x0, #0x5
-               	sxtw	x0, w0
                	adrp	x3, <page>
                	add	x3, x3, <lo12>
                	ldr	x4, [x3]

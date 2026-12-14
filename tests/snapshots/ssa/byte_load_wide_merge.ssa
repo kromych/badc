@@ -247,360 +247,327 @@ fn ent_pc=5 n_params=0 variadic=false locals=2
     v6   Imm(1)                                           -> -
     v7   LocalAddr(-2)                                    -> -
     v8   Imm(0)                                           -> -
-    v9   BinopI { op=add, lhs=v7, rhs_imm=0 }             -> -
-    v10  Imm(17)                                          -> -
+    v9   Imm(17)                                          -> -
+    v10  Imm(1)                                           -> -
     v11  Imm(1)                                           -> -
-    v12  Imm(1)                                           -> -
+    v12  Imm(17)                                          -> -
     v13  Imm(17)                                          -> -
     v14  Imm(17)                                          -> -
-    v15  Imm(17)                                          -> -
-    v16  Imm(8721)                                        -> -
-    v17  Imm(0)                                           -> -
-    v18  Imm(1)                                           -> -
-    v19  Imm(0)                                           -> -
+    v15  Imm(8721)                                        -> -
+    v16  Imm(0)                                           -> -
+    v17  Imm(1)                                           -> -
+    v18  Imm(0)                                           -> -
+    v19  Imm(1)                                           -> -
     v20  Imm(1)                                           -> -
     v21  Imm(1)                                           -> -
-    v22  Imm(1)                                           -> -
-    v23  LocalAddr(-2)                                    -> -
-    v24  Imm(1)                                           -> -
-    v25  BinopI { op=add, lhs=v7, rhs_imm=1 }             -> -
-    v26  Imm(17)                                          -> -
-    v27  Imm(2)                                           -> -
-    v28  Imm(2)                                           -> -
+    v22  LocalAddr(-2)                                    -> -
+    v23  Imm(1)                                           -> -
+    v24  Imm(17)                                          -> -
+    v25  Imm(2)                                           -> -
+    v26  Imm(2)                                           -> -
+    v27  Imm(34)                                          -> -
+    v28  Imm(34)                                          -> -
     v29  Imm(34)                                          -> -
-    v30  Imm(34)                                          -> -
-    v31  Imm(34)                                          -> -
-    v32  StoreLocal { off=-2, value=v16, kind=I16 }       -> -
-    v33  Imm(1)                                           -> -
+    v30  StoreLocal { off=-2, value=v15, kind=I16 }       -> -
+    v31  Imm(1)                                           -> -
+    v32  Imm(2)                                           -> -
+    v33  Imm(0)                                           -> -
     v34  Imm(2)                                           -> -
-    v35  Imm(0)                                           -> -
-    v36  Imm(2)                                           -> -
-    v37  Imm(2)                                           -> -
-    v38  Imm(1)                                           -> -
-    v39  LocalAddr(-2)                                    -> -
-    v40  Imm(2)                                           -> -
-    v41  BinopI { op=add, lhs=v7, rhs_imm=2 }             -> -
-    v42  Imm(17)                                          -> -
-    v43  Imm(3)                                           -> -
-    v44  Imm(3)                                           -> -
-    v45  Imm(51)                                          -> -
-    v46  Imm(51)                                          -> -
-    v47  Imm(51)                                          -> -
-    v48  Imm(17459)                                       -> -
-    v49  Imm(2)                                           -> -
+    v35  Imm(2)                                           -> -
+    v36  Imm(1)                                           -> -
+    v37  LocalAddr(-2)                                    -> -
+    v38  Imm(2)                                           -> -
+    v39  Imm(17)                                          -> -
+    v40  Imm(3)                                           -> -
+    v41  Imm(3)                                           -> -
+    v42  Imm(51)                                          -> -
+    v43  Imm(51)                                          -> -
+    v44  Imm(51)                                          -> -
+    v45  Imm(17459)                                       -> -
+    v46  Imm(2)                                           -> -
+    v47  Imm(3)                                           -> -
+    v48  Imm(0)                                           -> -
+    v49  Imm(3)                                           -> -
     v50  Imm(3)                                           -> -
-    v51  Imm(0)                                           -> -
-    v52  Imm(3)                                           -> -
+    v51  Imm(1)                                           -> -
+    v52  LocalAddr(-2)                                    -> -
     v53  Imm(3)                                           -> -
-    v54  Imm(1)                                           -> -
-    v55  LocalAddr(-2)                                    -> -
-    v56  Imm(3)                                           -> -
-    v57  BinopI { op=add, lhs=v7, rhs_imm=3 }             -> -
-    v58  Imm(17)                                          -> -
-    v59  Imm(4)                                           -> -
-    v60  Imm(4)                                           -> -
-    v61  Imm(68)                                          -> -
-    v62  Imm(68)                                          -> -
-    v63  Imm(68)                                          -> -
-    v64  StoreLocal { off=-2, disp=2, value=v48, kind=I16 } -> -
-    v65  Imm(3)                                           -> -
-    v66  Imm(4)                                           -> -
-    v67  Imm(0)                                           -> -
+    v54  Imm(17)                                          -> -
+    v55  Imm(4)                                           -> -
+    v56  Imm(4)                                           -> -
+    v57  Imm(68)                                          -> -
+    v58  Imm(68)                                          -> -
+    v59  Imm(68)                                          -> -
+    v60  StoreLocal { off=-2, disp=2, value=v45, kind=I16 } -> -
+    v61  Imm(3)                                           -> -
+    v62  Imm(4)                                           -> -
+    v63  Imm(0)                                           -> -
+    v64  Imm(4)                                           -> -
+    v65  Imm(4)                                           -> -
+    v66  Imm(1)                                           -> -
+    v67  LocalAddr(-2)                                    -> -
     v68  Imm(4)                                           -> -
-    v69  Imm(4)                                           -> -
-    v70  Imm(1)                                           -> -
-    v71  LocalAddr(-2)                                    -> -
-    v72  Imm(4)                                           -> -
-    v73  BinopI { op=add, lhs=v7, rhs_imm=4 }             -> -
-    v74  Imm(17)                                          -> -
-    v75  Imm(5)                                           -> -
-    v76  Imm(5)                                           -> -
-    v77  Imm(85)                                          -> -
-    v78  Imm(85)                                          -> -
-    v79  Imm(85)                                          -> -
-    v80  Imm(26197)                                       -> -
-    v81  Imm(4)                                           -> -
-    v82  Imm(5)                                           -> -
-    v83  Imm(0)                                           -> -
-    v84  Imm(5)                                           -> -
-    v85  Imm(5)                                           -> -
-    v86  Imm(1)                                           -> -
-    v87  LocalAddr(-2)                                    -> -
-    v88  Imm(5)                                           -> -
-    v89  BinopI { op=add, lhs=v7, rhs_imm=5 }             -> -
-    v90  Imm(17)                                          -> -
-    v91  Imm(6)                                           -> -
+    v69  Imm(17)                                          -> -
+    v70  Imm(5)                                           -> -
+    v71  Imm(5)                                           -> -
+    v72  Imm(85)                                          -> -
+    v73  Imm(85)                                          -> -
+    v74  Imm(85)                                          -> -
+    v75  Imm(26197)                                       -> -
+    v76  Imm(4)                                           -> -
+    v77  Imm(5)                                           -> -
+    v78  Imm(0)                                           -> -
+    v79  Imm(5)                                           -> -
+    v80  Imm(5)                                           -> -
+    v81  Imm(1)                                           -> -
+    v82  LocalAddr(-2)                                    -> -
+    v83  Imm(5)                                           -> -
+    v84  Imm(17)                                          -> -
+    v85  Imm(6)                                           -> -
+    v86  Imm(6)                                           -> -
+    v87  Imm(102)                                         -> -
+    v88  Imm(102)                                         -> -
+    v89  Imm(102)                                         -> -
+    v90  StoreLocal { off=-2, disp=4, value=v75, kind=I16 } -> -
+    v91  Imm(5)                                           -> -
     v92  Imm(6)                                           -> -
-    v93  Imm(102)                                         -> -
-    v94  Imm(102)                                         -> -
-    v95  Imm(102)                                         -> -
-    v96  StoreLocal { off=-2, disp=4, value=v80, kind=I16 } -> -
-    v97  Imm(5)                                           -> -
+    v93  Imm(0)                                           -> -
+    v94  Imm(6)                                           -> -
+    v95  Imm(6)                                           -> -
+    v96  Imm(1)                                           -> -
+    v97  LocalAddr(-2)                                    -> -
     v98  Imm(6)                                           -> -
-    v99  Imm(0)                                           -> -
-    v100 Imm(6)                                           -> -
-    v101 Imm(6)                                           -> -
-    v102 Imm(1)                                           -> -
-    v103 LocalAddr(-2)                                    -> -
-    v104 Imm(6)                                           -> -
-    v105 BinopI { op=add, lhs=v7, rhs_imm=6 }             -> -
-    v106 Imm(17)                                          -> -
+    v99  Imm(17)                                          -> -
+    v100 Imm(7)                                           -> -
+    v101 Imm(7)                                           -> -
+    v102 Imm(119)                                         -> -
+    v103 Imm(119)                                         -> -
+    v104 Imm(119)                                         -> -
+    v105 Imm(34935)                                       -> -
+    v106 Imm(6)                                           -> -
     v107 Imm(7)                                           -> -
-    v108 Imm(7)                                           -> -
-    v109 Imm(119)                                         -> -
-    v110 Imm(119)                                         -> -
-    v111 Imm(119)                                         -> -
-    v112 Imm(34935)                                       -> -
-    v113 Imm(6)                                           -> -
-    v114 Imm(7)                                           -> -
-    v115 Imm(0)                                           -> -
-    v116 Imm(7)                                           -> -
-    v117 Imm(7)                                           -> -
-    v118 Imm(1)                                           -> -
-    v119 LocalAddr(-2)                                    -> -
-    v120 Imm(7)                                           -> -
-    v121 BinopI { op=add, lhs=v7, rhs_imm=7 }             -> -
-    v122 Imm(17)                                          -> -
-    v123 Imm(8)                                           -> -
+    v108 Imm(0)                                           -> -
+    v109 Imm(7)                                           -> -
+    v110 Imm(7)                                           -> -
+    v111 Imm(1)                                           -> -
+    v112 LocalAddr(-2)                                    -> -
+    v113 Imm(7)                                           -> -
+    v114 Imm(17)                                          -> -
+    v115 Imm(8)                                           -> -
+    v116 Imm(8)                                           -> -
+    v117 Imm(136)                                         -> -
+    v118 Imm(136)                                         -> -
+    v119 Imm(136)                                         -> -
+    v120 StoreLocal { off=-2, disp=6, value=v105, kind=I16 } -> -
+    v121 Imm(7)                                           -> -
+    v122 Imm(8)                                           -> -
+    v123 Imm(0)                                           -> -
     v124 Imm(8)                                           -> -
-    v125 Imm(136)                                         -> -
-    v126 Imm(136)                                         -> -
-    v127 Imm(136)                                         -> -
-    v128 StoreLocal { off=-2, disp=6, value=v112, kind=I16 } -> -
-    v129 Imm(7)                                           -> -
-    v130 Imm(8)                                           -> -
-    v131 Imm(0)                                           -> -
-    v132 Imm(8)                                           -> -
-    v133 Imm(8)                                           -> -
-    v134 Imm(1)                                           -> -
-    v135 LocalAddr(-2)                                    -> -
+    v125 Imm(8)                                           -> -
+    v126 Imm(1)                                           -> -
+    v127 LocalAddr(-2)                                    -> -
+    v128 Imm(8)                                           -> -
+    v129 Imm(17)                                          -> -
+    v130 Imm(9)                                           -> -
+    v131 Imm(9)                                           -> -
+    v132 Imm(153)                                         -> -
+    v133 Imm(153)                                         -> -
+    v134 Imm(153)                                         -> -
+    v135 Imm(43673)                                       -> -
     v136 Imm(8)                                           -> -
-    v137 BinopI { op=add, lhs=v7, rhs_imm=8 }             -> -
-    v138 Imm(17)                                          -> -
+    v137 Imm(9)                                           -> -
+    v138 Imm(0)                                           -> -
     v139 Imm(9)                                           -> -
     v140 Imm(9)                                           -> -
-    v141 Imm(153)                                         -> -
-    v142 Imm(153)                                         -> -
-    v143 Imm(153)                                         -> -
-    v144 Imm(43673)                                       -> -
-    v145 Imm(8)                                           -> -
-    v146 Imm(9)                                           -> -
-    v147 Imm(0)                                           -> -
-    v148 Imm(9)                                           -> -
-    v149 Imm(9)                                           -> -
-    v150 Imm(1)                                           -> -
-    v151 LocalAddr(-2)                                    -> -
-    v152 Imm(9)                                           -> -
-    v153 BinopI { op=add, lhs=v151, rhs_imm=9 }           -> -
-    v154 Imm(17)                                          -> -
+    v141 Imm(1)                                           -> -
+    v142 LocalAddr(-2)                                    -> -
+    v143 Imm(9)                                           -> -
+    v144 Imm(17)                                          -> -
+    v145 Imm(10)                                          -> -
+    v146 Imm(10)                                          -> -
+    v147 Imm(170)                                         -> -
+    v148 Imm(170)                                         -> -
+    v149 Imm(170)                                         -> -
+    v150 StoreLocal { off=-2, disp=8, value=v135, kind=I16 } -> -
+    v151 Imm(9)                                           -> -
+    v152 Imm(10)                                          -> -
+    v153 Imm(0)                                           -> -
+    v154 Imm(10)                                          -> -
     v155 Imm(10)                                          -> -
-    v156 Imm(10)                                          -> -
-    v157 Imm(170)                                         -> -
-    v158 Imm(170)                                         -> -
-    v159 Imm(170)                                         -> -
-    v160 StoreLocal { off=-2, disp=8, value=v144, kind=I16 } -> -
-    v161 Imm(9)                                           -> -
-    v162 Imm(10)                                          -> -
-    v163 Imm(0)                                           -> -
-    v164 Imm(10)                                          -> -
-    v165 Imm(10)                                          -> -
-    v166 Imm(1)                                           -> -
-    v167 LocalAddr(-2)                                    -> -
-    v168 Imm(10)                                          -> -
-    v169 BinopI { op=add, lhs=v151, rhs_imm=10 }          -> -
-    v170 Imm(17)                                          -> -
-    v171 Imm(11)                                          -> -
-    v172 Imm(11)                                          -> -
-    v173 Imm(187)                                         -> -
-    v174 Imm(187)                                         -> -
-    v175 Imm(187)                                         -> -
-    v176 Imm(52411)                                       -> -
-    v177 Imm(10)                                          -> -
-    v178 Imm(11)                                          -> -
-    v179 Imm(0)                                           -> -
-    v180 Imm(11)                                          -> -
+    v156 Imm(1)                                           -> -
+    v157 LocalAddr(-2)                                    -> -
+    v158 Imm(10)                                          -> -
+    v159 Imm(17)                                          -> -
+    v160 Imm(11)                                          -> -
+    v161 Imm(11)                                          -> -
+    v162 Imm(187)                                         -> -
+    v163 Imm(187)                                         -> -
+    v164 Imm(187)                                         -> -
+    v165 Imm(52411)                                       -> -
+    v166 Imm(10)                                          -> -
+    v167 Imm(11)                                          -> -
+    v168 Imm(0)                                           -> -
+    v169 Imm(11)                                          -> -
+    v170 Imm(11)                                          -> -
+    v171 Imm(1)                                           -> -
+    v172 LocalAddr(-2)                                    -> -
+    v173 Imm(11)                                          -> -
+    v174 Imm(17)                                          -> -
+    v175 Imm(12)                                          -> -
+    v176 Imm(12)                                          -> -
+    v177 Imm(204)                                         -> -
+    v178 Imm(204)                                         -> -
+    v179 Imm(204)                                         -> -
+    v180 StoreLocal { off=-2, disp=10, value=v165, kind=I16 } -> -
     v181 Imm(11)                                          -> -
-    v182 Imm(1)                                           -> -
-    v183 LocalAddr(-2)                                    -> -
-    v184 Imm(11)                                          -> -
-    v185 BinopI { op=add, lhs=v151, rhs_imm=11 }          -> -
-    v186 Imm(17)                                          -> -
-    v187 Imm(12)                                          -> -
+    v182 Imm(12)                                          -> -
+    v183 Imm(0)                                           -> -
+    v184 Imm(12)                                          -> -
+    v185 Imm(12)                                          -> -
+    v186 Imm(1)                                           -> -
+    v187 LocalAddr(-2)                                    -> -
     v188 Imm(12)                                          -> -
-    v189 Imm(204)                                         -> -
-    v190 Imm(204)                                         -> -
-    v191 Imm(204)                                         -> -
-    v192 StoreLocal { off=-2, disp=10, value=v176, kind=I16 } -> -
-    v193 Imm(11)                                          -> -
-    v194 Imm(12)                                          -> -
-    v195 Imm(0)                                           -> -
+    v189 Imm(17)                                          -> -
+    v190 Imm(13)                                          -> -
+    v191 Imm(13)                                          -> -
+    v192 Imm(221)                                         -> -
+    v193 Imm(221)                                         -> -
+    v194 Imm(221)                                         -> -
+    v195 Imm(61149)                                       -> -
     v196 Imm(12)                                          -> -
-    v197 Imm(12)                                          -> -
-    v198 Imm(1)                                           -> -
-    v199 LocalAddr(-2)                                    -> -
-    v200 Imm(12)                                          -> -
-    v201 BinopI { op=add, lhs=v151, rhs_imm=12 }          -> -
-    v202 Imm(17)                                          -> -
+    v197 Imm(13)                                          -> -
+    v198 Imm(0)                                           -> -
+    v199 Imm(13)                                          -> -
+    v200 Imm(13)                                          -> -
+    v201 Imm(1)                                           -> -
+    v202 LocalAddr(-2)                                    -> -
     v203 Imm(13)                                          -> -
-    v204 Imm(13)                                          -> -
-    v205 Imm(221)                                         -> -
-    v206 Imm(221)                                         -> -
-    v207 Imm(221)                                         -> -
-    v208 Imm(61149)                                       -> -
-    v209 Imm(12)                                          -> -
-    v210 Imm(13)                                          -> -
-    v211 Imm(0)                                           -> -
-    v212 Imm(13)                                          -> -
-    v213 Imm(13)                                          -> -
-    v214 Imm(1)                                           -> -
-    v215 LocalAddr(-2)                                    -> -
-    v216 Imm(13)                                          -> -
-    v217 BinopI { op=add, lhs=v151, rhs_imm=13 }          -> -
-    v218 Imm(17)                                          -> -
-    v219 Imm(14)                                          -> -
-    v220 Imm(14)                                          -> -
-    v221 Imm(238)                                         -> -
-    v222 Imm(238)                                         -> -
-    v223 Imm(238)                                         -> -
-    v224 StoreLocal { off=-2, disp=12, value=v208, kind=I16 } -> -
-    v225 Imm(13)                                          -> -
+    v204 Imm(17)                                          -> -
+    v205 Imm(14)                                          -> -
+    v206 Imm(14)                                          -> -
+    v207 Imm(238)                                         -> -
+    v208 Imm(238)                                         -> -
+    v209 Imm(238)                                         -> -
+    v210 StoreLocal { off=-2, disp=12, value=v195, kind=I16 } -> -
+    v211 Imm(13)                                          -> -
+    v212 Imm(14)                                          -> -
+    v213 Imm(0)                                           -> -
+    v214 Imm(14)                                          -> -
+    v215 Imm(14)                                          -> -
+    v216 Imm(1)                                           -> -
+    v217 LocalAddr(-2)                                    -> -
+    v218 Imm(14)                                          -> -
+    v219 Imm(17)                                          -> -
+    v220 Imm(15)                                          -> -
+    v221 Imm(15)                                          -> -
+    v222 Imm(255)                                         -> -
+    v223 Imm(255)                                         -> -
+    v224 Imm(255)                                         -> -
+    v225 Imm(4351)                                        -> -
     v226 Imm(14)                                          -> -
-    v227 Imm(0)                                           -> -
-    v228 Imm(14)                                          -> -
-    v229 Imm(14)                                          -> -
-    v230 Imm(1)                                           -> -
-    v231 LocalAddr(-2)                                    -> -
-    v232 Imm(14)                                          -> -
-    v233 BinopI { op=add, lhs=v151, rhs_imm=14 }          -> -
+    v227 Imm(15)                                          -> -
+    v228 Imm(0)                                           -> -
+    v229 Imm(15)                                          -> -
+    v230 Imm(15)                                          -> -
+    v231 Imm(1)                                           -> -
+    v232 LocalAddr(-2)                                    -> -
+    v233 Imm(15)                                          -> -
     v234 Imm(17)                                          -> -
-    v235 Imm(15)                                          -> -
-    v236 Imm(15)                                          -> -
-    v237 Imm(255)                                         -> -
-    v238 Imm(255)                                         -> -
-    v239 Imm(255)                                         -> -
-    v240 Imm(4351)                                        -> -
-    v241 Imm(14)                                          -> -
-    v242 Imm(15)                                          -> -
+    v235 Imm(16)                                          -> -
+    v236 Imm(16)                                          -> -
+    v237 Imm(272)                                         -> -
+    v238 Imm(272)                                         -> -
+    v239 Imm(16)                                          -> -
+    v240 StoreLocal { off=-2, disp=14, value=v225, kind=I16 } -> -
+    v241 Imm(15)                                          -> -
+    v242 Imm(16)                                          -> -
     v243 Imm(0)                                           -> -
-    v244 Imm(15)                                          -> -
-    v245 Imm(15)                                          -> -
-    v246 Imm(1)                                           -> -
+    v244 Imm(16)                                          -> -
+    v245 Imm(16)                                          -> -
+    v246 Imm(0)                                           -> -
     v247 LocalAddr(-2)                                    -> -
-    v248 Imm(15)                                          -> -
-    v249 BinopI { op=add, lhs=v151, rhs_imm=15 }          -> -
-    v250 Imm(17)                                          -> -
-    v251 Imm(16)                                          -> -
-    v252 Imm(16)                                          -> -
-    v253 Imm(272)                                         -> -
-    v254 Imm(272)                                         -> -
-    v255 Imm(16)                                          -> -
-    v256 StoreLocal { off=-2, disp=14, value=v240, kind=I16 } -> -
-    v257 Imm(15)                                          -> -
-    v258 Imm(16)                                          -> -
-    v259 Imm(0)                                           -> -
-    v260 Imm(16)                                          -> -
-    v261 Imm(16)                                          -> -
-    v262 Imm(0)                                           -> -
-    v263 LocalAddr(-2)                                    -> -
-    v264 LoadLocal { off=-2, kind=U32 }                   -> x0
-    v265 Bswap { value=v264, width=4 }                    -> x1
-    v266 BinopI { op=and, lhs=v265, rhs_imm=4294967295 }  -> -
-    v267 BinopI { op=and, lhs=v265, rhs_imm=4294967295 }  -> -
-    v268 BinopI { op=ne, lhs=v265, rhs_imm=287454020 }    -> x1 [cmp32]
-    terminator Bz { cond=v268, target=b2, fall=b1 }
+    v248 LoadLocal { off=-2, kind=U32 }                   -> x0
+    v249 Bswap { value=v248, width=4 }                    -> x1
+    v250 BinopI { op=ne, lhs=v249, rhs_imm=287454020 }    -> x1 [cmp32]
+    terminator Bz { cond=v250, target=b2, fall=b1 }
   block 1  start_pc=0
-    v269 Imm(1)                                           -> x0
-    v270 LifetimeEnd(-2)                                  -> -
-    terminator Return(v269)
+    v251 Imm(1)                                           -> x0
+    v252 LifetimeEnd(-2)                                  -> -
+    terminator Return(v251)
   block 2  start_pc=0
-    v271 LocalAddr(-2)                                    -> -
-    v272 LoadLocal { off=-2, kind=U32 }                   -> -
-    v273 BinopI { op=and, lhs=v264, rhs_imm=4294967295 }  -> -
-    v274 BinopI { op=and, lhs=v264, rhs_imm=4294967295 }  -> -
-    v275 BinopI { op=ne, lhs=v264, rhs_imm=1144201745 }   -> x0 [cmp32]
-    terminator Bz { cond=v275, target=b4, fall=b3 }
+    v253 LocalAddr(-2)                                    -> -
+    v254 LoadLocal { off=-2, kind=U32 }                   -> -
+    v255 BinopI { op=ne, lhs=v248, rhs_imm=1144201745 }   -> x0 [cmp32]
+    terminator Bz { cond=v255, target=b4, fall=b3 }
   block 3  start_pc=0
-    v276 Imm(2)                                           -> x0
-    v277 LifetimeEnd(-2)                                  -> -
-    terminator Return(v276)
+    v256 Imm(2)                                           -> x0
+    v257 LifetimeEnd(-2)                                  -> -
+    terminator Return(v256)
   block 4  start_pc=0
-    v278 LocalAddr(-2)                                    -> -
-    v279 BinopI { op=add, lhs=v278, rhs_imm=1 }           -> -
-    v280 LoadLocal { off=-2, disp=1, kind=U32 }           -> x0
-    v281 Bswap { value=v280, width=4 }                    -> x0
-    v282 BinopI { op=and, lhs=v281, rhs_imm=4294967295 }  -> -
-    v283 BinopI { op=and, lhs=v281, rhs_imm=4294967295 }  -> -
-    v284 BinopI { op=ne, lhs=v281, rhs_imm=573785173 }    -> x0 [cmp32]
-    terminator Bz { cond=v284, target=b6, fall=b5 }
+    v258 LocalAddr(-2)                                    -> -
+    v259 LoadLocal { off=-2, disp=1, kind=U32 }           -> x0
+    v260 Bswap { value=v259, width=4 }                    -> x0
+    v261 BinopI { op=ne, lhs=v260, rhs_imm=573785173 }    -> x0 [cmp32]
+    terminator Bz { cond=v261, target=b6, fall=b5 }
   block 5  start_pc=0
-    v285 Imm(3)                                           -> x0
-    v286 LifetimeEnd(-2)                                  -> -
-    terminator Return(v285)
+    v262 Imm(3)                                           -> x0
+    v263 LifetimeEnd(-2)                                  -> -
+    terminator Return(v262)
   block 6  start_pc=0
-    v287 LocalAddr(-2)                                    -> -
-    v288 BinopI { op=add, lhs=v278, rhs_imm=3 }           -> -
-    v289 LoadLocal { off=-2, disp=3, kind=U32 }           -> x0
-    v290 BinopI { op=and, lhs=v289, rhs_imm=4294967295 }  -> -
-    v291 BinopI { op=and, lhs=v289, rhs_imm=4294967295 }  -> -
-    v292 BinopI { op=ne, lhs=v289, rhs_imm=2003195204 }   -> x0 [cmp32]
-    terminator Bz { cond=v292, target=b8, fall=b7 }
+    v264 LocalAddr(-2)                                    -> -
+    v265 LoadLocal { off=-2, disp=3, kind=U32 }           -> x0
+    v266 BinopI { op=ne, lhs=v265, rhs_imm=2003195204 }   -> x0 [cmp32]
+    terminator Bz { cond=v266, target=b8, fall=b7 }
   block 7  start_pc=0
-    v293 Imm(4)                                           -> x0
-    v294 LifetimeEnd(-2)                                  -> -
-    terminator Return(v293)
+    v267 Imm(4)                                           -> x0
+    v268 LifetimeEnd(-2)                                  -> -
+    terminator Return(v267)
   block 8  start_pc=0
-    v295 LocalAddr(-2)                                    -> -
-    v296 LoadLocal { off=-2, kind=I64 }                   -> x0
-    v297 Bswap { value=v296, width=8 }                    -> x0
-    v298 BinopI { op=ne, lhs=v297, rhs_imm=1234605616436508552 } -> x0
-    terminator Bz { cond=v298, target=b10, fall=b9 }
+    v269 LocalAddr(-2)                                    -> -
+    v270 LoadLocal { off=-2, kind=I64 }                   -> x0
+    v271 Bswap { value=v270, width=8 }                    -> x0
+    v272 BinopI { op=ne, lhs=v271, rhs_imm=1234605616436508552 } -> x0
+    terminator Bz { cond=v272, target=b10, fall=b9 }
   block 9  start_pc=0
-    v299 Imm(5)                                           -> x0
+    v273 Imm(5)                                           -> x0
+    v274 LifetimeEnd(-2)                                  -> -
+    terminator Return(v273)
+  block 10  start_pc=0
+    v275 LocalAddr(-2)                                    -> -
+    v276 LoadLocal { off=-2, disp=1, kind=I64 }           -> x0
+    v277 Bswap { value=v276, width=8 }                    -> x0
+    v278 BinopI { op=ne, lhs=v277, rhs_imm=2464388554683811993 } -> x0
+    terminator Bz { cond=v278, target=b12, fall=b11 }
+  block 11  start_pc=0
+    v279 Imm(6)                                           -> x0
+    v280 LifetimeEnd(-2)                                  -> -
+    terminator Return(v279)
+  block 12  start_pc=0
+    v281 LocalAddr(-2)                                    -> -
+    v282 LoadLocal { off=-2, disp=5, kind=U16 }           -> x0
+    v283 BinopI { op=ne, lhs=v282, rhs_imm=30566 }        -> x0 [cmp32]
+    terminator Bz { cond=v283, target=b14, fall=b13 }
+  block 13  start_pc=0
+    v284 Imm(7)                                           -> x0
+    v285 LifetimeEnd(-2)                                  -> -
+    terminator Return(v284)
+  block 14  start_pc=0
+    v286 LocalAddr(-2)                                    -> -
+    v287 Imm(51)                                          -> -
+    v288 Imm(3342336)                                     -> -
+    v289 Imm(3342336)                                     -> -
+    v290 Imm(68)                                          -> -
+    v291 Imm(17408)                                       -> -
+    v292 Imm(17408)                                       -> -
+    v293 Imm(3359744)                                     -> -
+    v294 Imm(85)                                          -> -
+    v295 Imm(3359829)                                     -> -
+    v296 Imm(3359829)                                     -> -
+    v297 Imm(3359829)                                     -> -
+    v298 Imm(0)                                           -> -
+    v299 Imm(0)                                           -> x0
     v300 LifetimeEnd(-2)                                  -> -
     terminator Return(v299)
-  block 10  start_pc=0
-    v301 LocalAddr(-2)                                    -> -
-    v302 BinopI { op=add, lhs=v278, rhs_imm=1 }           -> -
-    v303 LoadLocal { off=-2, disp=1, kind=I64 }           -> x0
-    v304 Bswap { value=v303, width=8 }                    -> x0
-    v305 BinopI { op=ne, lhs=v304, rhs_imm=2464388554683811993 } -> x0
-    terminator Bz { cond=v305, target=b12, fall=b11 }
-  block 11  start_pc=0
-    v306 Imm(6)                                           -> x0
-    v307 LifetimeEnd(-2)                                  -> -
-    terminator Return(v306)
-  block 12  start_pc=0
-    v308 LocalAddr(-2)                                    -> -
-    v309 BinopI { op=add, lhs=v278, rhs_imm=5 }           -> -
-    v310 LoadLocal { off=-2, disp=5, kind=U16 }           -> x0
-    v311 BinopI { op=and, lhs=v310, rhs_imm=4294967295 }  -> -
-    v312 BinopI { op=and, lhs=v310, rhs_imm=4294967295 }  -> -
-    v313 BinopI { op=ne, lhs=v310, rhs_imm=30566 }        -> x0 [cmp32]
-    terminator Bz { cond=v313, target=b14, fall=b13 }
-  block 13  start_pc=0
-    v314 Imm(7)                                           -> x0
-    v315 LifetimeEnd(-2)                                  -> -
-    terminator Return(v314)
-  block 14  start_pc=0
-    v316 LocalAddr(-2)                                    -> -
-    v317 BinopI { op=add, lhs=v316, rhs_imm=2 }           -> -
-    v318 Imm(51)                                          -> -
-    v319 Imm(3342336)                                     -> -
-    v320 Imm(3342336)                                     -> -
-    v321 BinopI { op=add, lhs=v317, rhs_imm=1 }           -> -
-    v322 Imm(68)                                          -> -
-    v323 Imm(17408)                                       -> -
-    v324 Imm(17408)                                       -> -
-    v325 Imm(3359744)                                     -> -
-    v326 BinopI { op=add, lhs=v317, rhs_imm=2 }           -> -
-    v327 Imm(85)                                          -> -
-    v328 Imm(3359829)                                     -> -
-    v329 Imm(3359829)                                     -> -
-    v330 Imm(3359829)                                     -> -
-    v331 Imm(0)                                           -> -
-    v332 Imm(0)                                           -> x0
-    v333 LifetimeEnd(-2)                                  -> -
-    terminator Return(v332)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

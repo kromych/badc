@@ -142,32 +142,28 @@ Disassembly of section .text:
                	add	x5, x3, x0, lsl #3
                	mov	w6, w4
                	ubfx	x6, x6, #16, #2
-               	str	w6, [x5]
-               	str	w0, [x5, #0x4]
+               	stp	w6, w0, [x5]
                	add	x5, x0, #0x1
                	mul	x4, x4, x2
                	add	x4, x4, x1
                	add	x6, x3, x5, lsl #3
                	mov	w7, w4
                	ubfx	x7, x7, #16, #2
-               	str	w7, [x6]
-               	str	w5, [x6, #0x4]
+               	stp	w7, w5, [x6]
                	add	x5, x0, #0x2
                	mul	x4, x4, x2
                	add	x4, x4, x1
                	add	x6, x3, x5, lsl #3
                	mov	w7, w4
                	ubfx	x7, x7, #16, #2
-               	str	w7, [x6]
-               	str	w5, [x6, #0x4]
+               	stp	w7, w5, [x6]
                	add	x5, x0, #0x3
                	mul	x4, x4, x2
                	add	x4, x4, x1
                	add	x6, x3, x5, lsl #3
                	mov	w7, w4
                	ubfx	x7, x7, #16, #2
-               	str	w7, [x6]
-               	str	w5, [x6, #0x4]
+               	stp	w7, w5, [x6]
                	add	x0, x0, #0x4
                	cmp	w0, #0x28
                	b.lt	<addr>

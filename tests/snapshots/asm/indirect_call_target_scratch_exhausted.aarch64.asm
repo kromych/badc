@@ -144,61 +144,45 @@ Disassembly of section .text:
                	stp	x22, x23, [sp, #0xd0]
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	str	xzr, [x0]
-               	str	xzr, [x0, #0x8]
-               	mov	x1, #0x1                // =1
-               	str	x1, [x0, #0x10]
+               	stp	xzr, xzr, [x0]
+               	mov	x2, #0x1                // =1
                	mov	x1, #0x2                // =2
-               	str	x1, [x0, #0x18]
-               	str	x1, [x0, #0x20]
-               	mov	x1, #0x4                // =4
-               	str	x1, [x0, #0x28]
-               	mov	x2, #0x3                // =3
-               	str	x2, [x0, #0x30]
-               	mov	x2, #0x6                // =6
-               	str	x2, [x0, #0x38]
-               	str	x1, [x0, #0x40]
-               	mov	x1, #0x8                // =8
-               	str	x1, [x0, #0x48]
-               	mov	x3, #0x5                // =5
-               	str	x3, [x0, #0x50]
-               	mov	x3, #0xa                // =10
-               	str	x3, [x0, #0x58]
-               	str	x2, [x0, #0x60]
-               	mov	x2, #0xc                // =12
-               	str	x2, [x0, #0x68]
-               	mov	x4, #0x7                // =7
-               	str	x4, [x0, #0x70]
-               	mov	x4, #0xe                // =14
-               	str	x4, [x0, #0x78]
-               	str	x1, [x0, #0x80]
-               	mov	x1, #0x10               // =16
-               	str	x1, [x0, #0x88]
-               	mov	x1, #0x9                // =9
-               	str	x1, [x0, #0x90]
-               	mov	x1, #0x12               // =18
-               	str	x1, [x0, #0x98]
-               	str	x3, [x0, #0xa0]
-               	mov	x1, #0x14               // =20
-               	str	x1, [x0, #0xa8]
-               	mov	x1, #0xb                // =11
-               	str	x1, [x0, #0xb0]
-               	mov	x1, #0x16               // =22
-               	str	x1, [x0, #0xb8]
-               	str	x2, [x0, #0xc0]
-               	mov	x1, #0x18               // =24
-               	str	x1, [x0, #0xc8]
-               	mov	x1, #0xd                // =13
-               	str	x1, [x0, #0xd0]
-               	mov	x1, #0x1a               // =26
-               	str	x1, [x0, #0xd8]
-               	str	x4, [x0, #0xe0]
-               	mov	x1, #0x1c               // =28
-               	str	x1, [x0, #0xe8]
+               	stp	x2, x1, [x0, #0x10]
+               	mov	x2, #0x4                // =4
+               	stp	x1, x2, [x0, #0x20]
+               	mov	x3, #0x3                // =3
+               	mov	x1, #0x6                // =6
+               	stp	x3, x1, [x0, #0x30]
+               	mov	x3, #0x8                // =8
+               	stp	x2, x3, [x0, #0x40]
+               	mov	x4, #0x5                // =5
+               	mov	x2, #0xa                // =10
+               	stp	x4, x2, [x0, #0x50]
+               	mov	x4, #0xc                // =12
+               	stp	x1, x4, [x0, #0x60]
+               	mov	x5, #0x7                // =7
+               	mov	x1, #0xe                // =14
+               	stp	x5, x1, [x0, #0x70]
+               	mov	x5, #0x10               // =16
+               	stp	x3, x5, [x0, #0x80]
+               	mov	x3, #0x9                // =9
+               	mov	x5, #0x12               // =18
+               	stp	x3, x5, [x0, #0x90]
+               	mov	x3, #0x14               // =20
+               	stp	x2, x3, [x0, #0xa0]
+               	mov	x2, #0xb                // =11
+               	mov	x3, #0x16               // =22
+               	stp	x2, x3, [x0, #0xb0]
+               	mov	x2, #0x18               // =24
+               	stp	x4, x2, [x0, #0xc0]
+               	mov	x2, #0xd                // =13
+               	mov	x3, #0x1a               // =26
+               	stp	x2, x3, [x0, #0xd0]
+               	mov	x2, #0x1c               // =28
+               	stp	x1, x2, [x0, #0xe0]
                	mov	x1, #0xf                // =15
-               	str	x1, [x0, #0xf0]
-               	mov	x1, #0x1e               // =30
-               	str	x1, [x0, #0xf8]
+               	mov	x2, #0x1e               // =30
+               	stp	x1, x2, [x0, #0xf0]
                	adrp	x7, <page>
                	add	x7, x7, <lo12>
                	add	x8, x7, #0x40

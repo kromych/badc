@@ -1760,37 +1760,34 @@ Disassembly of section .text:
                	movq	0x38(%rsp), %rax
                	testb	$0x40, %al
                	je	<addr>
-               	xorl	%edi, %edi
+               	xorl	%esi, %esi
                	movslq	%r8d, %r11
-               	cmpl	%ebx, %edi
+               	cmpl	%ebx, %esi
                	jge	<addr>
                	xorl	%ecx, %ecx
-               	sarxq	%rdi, %r11, %r9
-               	andq	$0x1, %r9
+               	sarxq	%rsi, %r11, %rdi
+               	andq	$0x1, %rdi
                	movl	$0x10, %eax
                	cltd
                	idivl	%ebx
-               	movq	%rax, %rsi
-               	cmpl	%esi, %ecx
+               	cmpl	%eax, %ecx
                	jge	<addr>
-               	imull	%edi, %esi
-               	leal	(%rsi,%rcx), %eax
+               	imull	%esi, %eax
+               	addl	%ecx, %eax
                	movslq	%eax, %rax
                	movl	$0xff, %edx
-               	xorl	%esi, %esi
-               	testq	%r9, %r9
-               	cmoveq	%rsi, %rdx
+               	xorl	%r9d, %r9d
+               	testq	%rdi, %rdi
+               	cmoveq	%r9, %rdx
                	movb	%dl, 0x440(%rsp,%rax)
                	incl	%ecx
                	movl	$0x10, %eax
                	cltd
                	idivl	%ebx
-               	movq	%rax, %rsi
-               	cmpl	%esi, %ecx
+               	cmpl	%eax, %ecx
                	jl	<addr>
-               	incq	%rdi
-               	nop
-               	cmpl	%ebx, %edi
+               	incq	%rsi
+               	cmpl	%ebx, %esi
                	jl	<addr>
                	leaq	0x438(%rsp), %rcx
                	testl	%r8d, %r8d

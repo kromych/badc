@@ -263,8 +263,7 @@ Disassembly of section .text:
                	ldr	x16, [x0]
                	str	x16, [x4]
                	mov	x0, #0x0                // =0
-               	mov	x2, #-0x80              // =-128
-               	mov	x1, x2
+               	mov	x1, #-0x80              // =-128
                	mov	x3, x0
                	ldrsb	x2, [x4, x0]
                	add	x3, x3, x2
@@ -648,8 +647,7 @@ Disassembly of section .text:
                	ldp	x16, x17, [x0]
                	stp	x16, x17, [x4]
                	mov	x0, #0x0                // =0
-               	mov	x2, #-0x80              // =-128
-               	mov	x1, x2
+               	mov	x1, #-0x80              // =-128
                	mov	x3, x0
                	ldrsb	x2, [x4, x0]
                	add	x3, x3, x2

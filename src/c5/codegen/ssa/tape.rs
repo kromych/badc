@@ -677,11 +677,15 @@ pub(crate) fn reorder(func: &mut FunctionSsa, order: &[ValueId]) {
     }
 }
 
-/// Experiment for the gap between the last SSA rewrite and allocation.
 /// Erase only unused arithmetic and phis. Keep even a dead constant or
 /// address that the emitter might look up as part of another encoding.
-#[cfg(any(test, feature = "codegen_test"))]
-pub(crate) fn compact_dead(func: &mut FunctionSsa) -> usize {
+pub(crate) fn compact_dead(func: &mut FunctionSsa, force: bool) -> usize {
+    // Rebuilding the parallel arrays only pays on substantial tapes.
+    let n = func.insts.len();
+    if !force && n < 128 {
+        return 0;
+    }
+    let minimum = if force { 1 } else { n.div_ceil(16) };
     let counts = super::operands::compute_use_counts(func);
     let mut keep = super::operands::operands_read(func, &counts);
     for (i, inst) in func.insts.iter().enumerate() {
@@ -690,7 +694,7 @@ pub(crate) fn compact_dead(func: &mut FunctionSsa) -> usize {
             Inst::Binop { .. } | Inst::BinopI { .. } | Inst::Neg(_) | Inst::Phi { .. }
         );
     }
-    if keep.iter().all(|&k| k) {
+    if keep.iter().filter(|&&k| !k).take(minimum).count() < minimum {
         return 0;
     }
     // The IR visitor includes metadata operands absent from the runtime
@@ -719,7 +723,7 @@ pub(crate) fn compact_dead(func: &mut FunctionSsa) -> usize {
         }
     }
     let removed = keep.len() - order.len();
-    if removed == 0 {
+    if removed < minimum {
         return 0;
     }
     remap.push(order.len() as ValueId);
@@ -819,7 +823,7 @@ mod tests {
         f.extern_imm_data_refs = vec![(4097, 7)];
         f.cmp32 = vec![false; 4100].into();
         f.cmp32[4099] = true;
-        assert_eq!(compact_dead(&mut f), 4096);
+        assert_eq!(compact_dead(&mut f, false), 4096);
         assert_eq!(f.blocks[0].inst_range, 0..1);
         assert_eq!(f.blocks[1].inst_range, 1..4);
         assert!(matches!(
@@ -831,7 +835,7 @@ mod tests {
         assert_eq!(*f.cmp32, vec![false, false, false, true]);
         assert!(matches!(f.insts[2], Inst::Load { addr: 1, .. }));
         assert!(matches!(f.insts[3], Inst::Binop { lhs: 2, rhs: 0, .. }));
-        assert_eq!(compact_dead(&mut f), 0);
+        assert_eq!(compact_dead(&mut f, true), 0);
     }
 
     /// One insertion renumbers the tape, the block ranges, the operands

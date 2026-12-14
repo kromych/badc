@@ -3693,11 +3693,20 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         prepare_for_allocation(f, target, &native, (abs32, extern_abs))?;
     }
     #[cfg(feature = "codegen_test")]
-    if native.optimizes() && std::env::var_os("BADC_COMPACT_DEAD").is_some() {
-        let removed: usize = pipeline.run("ssa::tape::compact_dead", &mut ssa_funcs, |funcs| {
-            funcs.iter_mut().map(super::tape::compact_dead).sum()
+    let compaction = std::env::var_os("BADC_COMPACT_DEAD").map(|s| s != "0");
+    #[cfg(not(feature = "codegen_test"))]
+    let compaction: Option<bool> = None;
+    if native.optimizes() && compaction != Some(false) {
+        let _removed: usize = pipeline.run("ssa::tape::compact_dead", &mut ssa_funcs, |funcs| {
+            funcs
+                .iter_mut()
+                .map(|f| super::tape::compact_dead(f, compaction == Some(true)))
+                .sum()
         });
-        std::eprintln!("badc: compacted {removed} dead arithmetic and phi rows");
+        #[cfg(feature = "codegen_test")]
+        if compaction == Some(true) {
+            std::eprintln!("badc: compacted {_removed} dead arithmetic and phi rows");
+        }
     }
     let ssa_allocs = allocate_unit(pipeline, &mut ssa_funcs, program, target, &native, &objects);
     if pipeline.verify {

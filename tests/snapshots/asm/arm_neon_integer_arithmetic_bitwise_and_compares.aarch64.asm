@@ -4081,32 +4081,28 @@ Disassembly of section .text:
                	mov	x1, #0x79b9             // =31161
                	movk	x1, #0x9e37, lsl #16
                	mov	x0, #0x20               // =32
-               	eor	x1, x1, x1, lsl #13
-               	mov	w1, w1
+               	eor	w1, w1, w1, lsl #13
                	eor	x1, x1, x1, lsr #17
                	eor	x1, x1, x1, lsl #5
                	mov	w3, w1
                	ubfx	x3, x3, #3, #8
                	strb	w3, [x2, x0]
                	add	x3, x0, #0x1
-               	eor	x1, x1, x1, lsl #13
-               	mov	w1, w1
+               	eor	w1, w1, w1, lsl #13
                	eor	x1, x1, x1, lsr #17
                	eor	x1, x1, x1, lsl #5
                	mov	w4, w1
                	ubfx	x4, x4, #3, #8
                	strb	w4, [x2, x3]
                	add	x3, x0, #0x2
-               	eor	x1, x1, x1, lsl #13
-               	mov	w1, w1
+               	eor	w1, w1, w1, lsl #13
                	eor	x1, x1, x1, lsr #17
                	eor	x1, x1, x1, lsl #5
                	mov	w4, w1
                	ubfx	x4, x4, #3, #8
                	strb	w4, [x2, x3]
                	add	x3, x0, #0x3
-               	eor	x1, x1, x1, lsl #13
-               	mov	w1, w1
+               	eor	w1, w1, w1, lsl #13
                	eor	x1, x1, x1, lsr #17
                	eor	x1, x1, x1, lsl #5
                	mov	w4, w1

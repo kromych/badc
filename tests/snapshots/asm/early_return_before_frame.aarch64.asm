@@ -190,8 +190,7 @@ Disassembly of section .text:
                	eor	x2, x2, #0x1
                	cmp	w0, w1
                	b.hs	<addr>
-               	add	x0, x1, x0, lsl #2
-               	mov	w0, w0
+               	add	w0, w1, w0, lsl #2
                	eor	x0, x2, x0
                	ret
 

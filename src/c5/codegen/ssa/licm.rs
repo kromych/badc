@@ -1388,12 +1388,12 @@ fn hoist_pure(
     preplanned: Option<Vec<PureHoist>>,
     weights: &Weights,
 ) -> Allocation {
-    let fixed = cx.fixed;
     let target = cx.target;
     let hoists = preplanned.unwrap_or_else(|| plan_pure_with(func, target, cfg, weights));
     if hoists.is_empty() {
         return alloc;
     }
+    let fixed = super::emit_common::fixed_for_function(func, target, cx.fixed);
     let mut hoists = within_share(func, hoists, register_share(target, fixed));
     let cost = placement_cost(func, &alloc, target);
     let max_rounds = if func.insts.len() >= 8000 { 2 } else { 6 };
@@ -1868,7 +1868,6 @@ pub(crate) fn allocate_hoisted_with_summaries(
     objects: &[(i64, i64)],
     summaries: &CallSummaries,
 ) -> Allocation {
-    let fixed = cx.fixed;
     let target = cx.target;
     if func.has_returns_twice_call || func.blocks.len() < 2 {
         return super::split_ranges::allocate_split(func, cx);
@@ -1879,6 +1878,7 @@ pub(crate) fn allocate_hoisted_with_summaries(
     }
     let cfg = CfgInfo::build(func, &cyclic);
     let weights = Weights::new();
+    let fixed = super::emit_common::fixed_for_function(func, target, cx.fixed);
     let hoists = plan_of(func, target, fixed, false, &cfg.dest, &weights);
     // The loads are planned past the materializations, whose copies are
     // what makes an address invariant.
@@ -3000,11 +3000,11 @@ fn promote_rmw(
     initial_cfg: &CfgInfo,
     weights: &Weights,
 ) -> Allocation {
-    let fixed = cx.fixed;
     let target = cx.target;
     if initial_cfg.loops.is_empty() || !has_rmw_candidate(func) {
         return alloc;
     }
+    let fixed = super::emit_common::fixed_for_function(func, target, cx.fixed);
     let mut skip_headers = alloc::collections::BTreeSet::new();
     // An accepted plan adds blocks, after which neither the caller's CFG
     // analysis nor its block weights describe the function.
@@ -3075,11 +3075,11 @@ fn hoist_frame_values(
     preplanned: Option<Vec<Hoist>>,
     weights: &Weights,
 ) -> (Allocation, bool) {
-    let fixed = cx.fixed;
     let target = cx.target;
     if !target.is_aarch64() {
         return (alloc, false);
     }
+    let fixed = super::emit_common::fixed_for_function(func, target, cx.fixed);
     let hoists =
         preplanned.unwrap_or_else(|| plan_of(func, target, fixed, true, &cfg.dest, weights));
     if hoists.is_empty() {

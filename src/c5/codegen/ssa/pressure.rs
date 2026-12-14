@@ -432,6 +432,23 @@ mod tests {
     }
 
     #[test]
+    fn naked_functions_reserve_preserved_registers_before_scoring() {
+        use crate::c5::codegen::{FixedRegs, Target};
+        super::super::reg_alloc::with_default_registers(|| {
+            let f = FunctionSsa {
+                is_naked: true,
+                ..Default::default()
+            };
+            for target in [Target::LinuxX64, Target::WindowsX64, Target::LinuxAarch64] {
+                let l = Limits::new(target, FixedRegs::NONE);
+                let naked = l.of(&f);
+                assert!(naked.total[GPR] < l.usual.total[GPR]);
+                assert_eq!(naked.callee, [0, 0]);
+            }
+        });
+    }
+
+    #[test]
     fn empty_call_bank_still_counts_the_first_extension() {
         let f = FunctionSsa {
             insts: vec![

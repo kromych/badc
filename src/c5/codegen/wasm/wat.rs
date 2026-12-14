@@ -322,50 +322,7 @@ fn disassemble_body(code: &[u8], func_names: &[&str], out: &mut String) {
             0xFD => {
                 let sub = read_u32_leb(code, &mut pos);
                 write_indent(out, indent);
-                match sub {
-                    0x00 => {
-                        let align = read_u32_leb(code, &mut pos);
-                        let offset = read_u32_leb(code, &mut pos);
-                        let _ = write!(out, "v128.load");
-                        if offset != 0 {
-                            let _ = write!(out, " offset={offset}");
-                        }
-                        if align != 4 {
-                            let _ = write!(out, " align={}", 1u32 << align);
-                        }
-                        out.push('\n');
-                    }
-                    0x0B => {
-                        let align = read_u32_leb(code, &mut pos);
-                        let offset = read_u32_leb(code, &mut pos);
-                        let _ = write!(out, "v128.store");
-                        if offset != 0 {
-                            let _ = write!(out, " offset={offset}");
-                        }
-                        if align != 4 {
-                            let _ = write!(out, " align={}", 1u32 << align);
-                        }
-                        out.push('\n');
-                    }
-                    0x0C => {
-                        let mut lo = [0u8; 8];
-                        let mut hi = [0u8; 8];
-                        if pos + 16 <= code.len() {
-                            lo.copy_from_slice(&code[pos..pos + 8]);
-                            hi.copy_from_slice(&code[pos + 8..pos + 16]);
-                            pos += 16;
-                        }
-                        let _ = writeln!(
-                            out,
-                            "v128.const i64x2 0x{:016x} 0x{:016x}",
-                            u64::from_le_bytes(lo),
-                            u64::from_le_bytes(hi),
-                        );
-                    }
-                    _ => {
-                        let _ = writeln!(out, "simd.0x{sub:x}");
-                    }
-                }
+                disassemble_simd(sub, code, &mut pos, out);
             }
             _ => {
                 write_indent(out, indent);
@@ -607,5 +564,206 @@ fn simple_mnemonic(op: u8) -> &'static str {
         0xC3 => "i64.extend16_s",
         0xC4 => "i64.extend32_s",
         _ => "op.unknown",
+    }
+}
+
+fn disassemble_simd(sub: u32, code: &[u8], pos: &mut usize, out: &mut String) {
+    match sub {
+        0x00 | 0x0B => {
+            let align = read_u32_leb(code, pos);
+            let offset = read_u32_leb(code, pos);
+            let name = if sub == 0x00 { "v128.load" } else { "v128.store" };
+            let _ = write!(out, "{name}");
+            if offset != 0 {
+                let _ = write!(out, " offset={offset}");
+            }
+            if align != 4 {
+                let _ = write!(out, " align={}", 1u32 << align);
+            }
+            out.push('\n');
+        }
+        0x0C => {
+            let mut lo = [0u8; 8];
+            let mut hi = [0u8; 8];
+            if *pos + 16 <= code.len() {
+                lo.copy_from_slice(&code[*pos..*pos + 8]);
+                hi.copy_from_slice(&code[*pos + 8..*pos + 16]);
+                *pos += 16;
+            }
+            let _ = writeln!(
+                out,
+                "v128.const i64x2 0x{:016x} 0x{:016x}",
+                u64::from_le_bytes(lo),
+                u64::from_le_bytes(hi),
+            );
+        }
+        0x0D => {
+            let _ = write!(out, "i8x16.shuffle");
+            if *pos + 16 <= code.len() {
+                for i in 0..16 {
+                    let _ = write!(out, " {}", code[*pos + i]);
+                }
+                *pos += 16;
+            }
+            out.push('\n');
+        }
+        0x15..=0x22 => {
+            let lane = if *pos < code.len() {
+                let l = code[*pos];
+                *pos += 1;
+                l
+            } else {
+                0
+            };
+            let mnem = match sub {
+                0x15 => "i8x16.extract_lane_s",
+                0x16 => "i8x16.extract_lane_u",
+                0x17 => "i8x16.replace_lane",
+                0x18 => "i16x8.extract_lane_s",
+                0x19 => "i16x8.extract_lane_u",
+                0x1A => "i16x8.replace_lane",
+                0x1B => "i32x4.extract_lane",
+                0x1C => "i32x4.replace_lane",
+                0x1D => "i64x2.extract_lane",
+                0x1E => "i64x2.replace_lane",
+                0x1F => "f32x4.extract_lane",
+                0x20 => "f32x4.replace_lane",
+                0x21 => "f64x2.extract_lane",
+                _ => "f64x2.replace_lane",
+            };
+            let _ = writeln!(out, "{mnem} {lane}");
+        }
+        _ => {
+            let mnem = match sub {
+                0x0E => "i8x16.swizzle",
+                0x0F => "i8x16.splat",
+                0x10 => "i16x8.splat",
+                0x11 => "i32x4.splat",
+                0x12 => "i64x2.splat",
+                0x13 => "f32x4.splat",
+                0x14 => "f64x2.splat",
+                0x23 => "i8x16.eq",
+                0x24 => "i8x16.ne",
+                0x25 => "i8x16.lt_s",
+                0x26 => "i8x16.lt_u",
+                0x27 => "i8x16.gt_s",
+                0x28 => "i8x16.gt_u",
+                0x29 => "i8x16.le_s",
+                0x2A => "i8x16.le_u",
+                0x2B => "i8x16.ge_s",
+                0x2C => "i8x16.ge_u",
+                0x2D => "i16x8.eq",
+                0x2E => "i16x8.ne",
+                0x2F => "i16x8.lt_s",
+                0x30 => "i16x8.lt_u",
+                0x31 => "i16x8.gt_s",
+                0x32 => "i16x8.gt_u",
+                0x33 => "i16x8.le_s",
+                0x34 => "i16x8.le_u",
+                0x35 => "i16x8.ge_s",
+                0x36 => "i16x8.ge_u",
+                0x37 => "i32x4.eq",
+                0x38 => "i32x4.ne",
+                0x39 => "i32x4.lt_s",
+                0x3A => "i32x4.lt_u",
+                0x3B => "i32x4.gt_s",
+                0x3C => "i32x4.gt_u",
+                0x3D => "i32x4.le_s",
+                0x3E => "i32x4.le_u",
+                0x3F => "i32x4.ge_s",
+                0x40 => "i32x4.ge_u",
+                0x41 => "f32x4.eq",
+                0x42 => "f32x4.ne",
+                0x43 => "f32x4.lt",
+                0x44 => "f32x4.gt",
+                0x45 => "f32x4.le",
+                0x46 => "f32x4.ge",
+                0x47 => "f64x2.eq",
+                0x48 => "f64x2.ne",
+                0x49 => "f64x2.lt",
+                0x4A => "f64x2.gt",
+                0x4B => "f64x2.le",
+                0x4C => "f64x2.ge",
+                0x4D => "v128.not",
+                0x4E => "v128.and",
+                0x4F => "v128.andnot",
+                0x50 => "v128.or",
+                0x51 => "v128.xor",
+                0x52 => "v128.bitselect",
+                0x53 => "v128.any_true",
+                0x60 => "i8x16.abs",
+                0x61 => "i8x16.neg",
+                0x6B => "i8x16.shl",
+                0x6C => "i8x16.shr_s",
+                0x6D => "i8x16.shr_u",
+                0x6E => "i8x16.add",
+                0x71 => "i8x16.sub",
+                0x7C => "i16x8.extadd_pairwise_i8x16_s",
+                0x7D => "i16x8.extadd_pairwise_i8x16_u",
+                0x7E => "i32x4.extadd_pairwise_i16x8_s",
+                0x7F => "i32x4.extadd_pairwise_i16x8_u",
+                0x80 => "i16x8.abs",
+                0x81 => "i16x8.neg",
+                0x8B => "i16x8.shl",
+                0x8C => "i16x8.shr_s",
+                0x8D => "i16x8.shr_u",
+                0x8E => "i16x8.add",
+                0x91 => "i16x8.sub",
+                0x95 => "i16x8.mul",
+                0x9C => "i16x8.extmul_low_i8x16_s",
+                0x9D => "i16x8.extmul_high_i8x16_s",
+                0x9E => "i16x8.extmul_low_i8x16_u",
+                0x9F => "i16x8.extmul_high_i8x16_u",
+                0xA0 => "i32x4.abs",
+                0xA1 => "i32x4.neg",
+                0xAB => "i32x4.shl",
+                0xAC => "i32x4.shr_s",
+                0xAD => "i32x4.shr_u",
+                0xAE => "i32x4.add",
+                0xB1 => "i32x4.sub",
+                0xB5 => "i32x4.mul",
+                0xC0 => "i64x2.abs",
+                0xC1 => "i64x2.neg",
+                0xC7 => "i64x2.extend_low_i32x4_s",
+                0xC8 => "i64x2.extend_high_i32x4_s",
+                0xC9 => "i64x2.extend_low_i32x4_u",
+                0xCA => "i64x2.extend_high_i32x4_u",
+                0xCB => "i64x2.shl",
+                0xCC => "i64x2.shr_s",
+                0xCD => "i64x2.shr_u",
+                0xCE => "i64x2.add",
+                0xD1 => "i64x2.sub",
+                0xD5 => "i64x2.mul",
+                0xD6 => "i64x2.eq",
+                0xD7 => "i64x2.ne",
+                0xD8 => "i64x2.lt_s",
+                0xD9 => "i64x2.gt_s",
+                0xDA => "i64x2.le_s",
+                0xDB => "i64x2.ge_s",
+                0xE0 => "f32x4.abs",
+                0xE1 => "f32x4.neg",
+                0xE3 => "f32x4.sqrt",
+                0xE4 => "f32x4.add",
+                0xE5 => "f32x4.sub",
+                0xE6 => "f32x4.mul",
+                0xE7 => "f32x4.div",
+                0xEC => "f64x2.abs",
+                0xED => "f64x2.neg",
+                0xEF => "f64x2.sqrt",
+                0xF0 => "f64x2.add",
+                0xF1 => "f64x2.sub",
+                0xF2 => "f64x2.mul",
+                0xF3 => "f64x2.div",
+                0xFA => "f32x4.convert_i32x4_s",
+                0xFB => "f32x4.convert_i32x4_u",
+                0xFE => "f64x2.convert_low_i32x4_s",
+                0xFF => "f64x2.convert_low_i32x4_u",
+                _ => {
+                    let _ = writeln!(out, "simd.0x{sub:x}");
+                    return;
+                }
+            };
+            let _ = writeln!(out, "{mnem}");
+        }
     }
 }

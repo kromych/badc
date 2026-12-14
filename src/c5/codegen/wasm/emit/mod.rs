@@ -6,6 +6,7 @@ pub(super) mod function;
 pub(super) mod inst;
 pub(super) mod intrinsic;
 pub(super) mod mem;
+pub(super) mod simd;
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -263,6 +264,18 @@ pub(crate) struct FuncEmitter<'p, 'a, 'm> {
     pub abi: &'a FuncAbi,
     pub layout: &'a LocalLayout,
     pub enc: WasmEncoder,
+    /// Declared non-parameter locals, extended lazily as scratch locals are used.
+    pub decl_locals: Vec<(u32, ValType)>,
+    next_local: u32,
+    scratch_i32: [Option<u32>; 3],
+    scratch_i64: [Option<u32>; 3],
+    scratch_f32: Option<u32>,
+    scratch_f64: Option<u32>,
+    scratch_v128: [Option<u32>; 2],
+    /// Value currently being evaluated inline onto the Wasm operand stack.
+    pub stack_target: Option<ValueId>,
+    /// Deferred error from recursive inline expression emission.
+    pub deferred_err: Option<C5Error>,
     /// Function-body-relative relocations (non-empty only when `ctx.relocatable`).
     pub relocs: Vec<WasmReloc>,
     /// True when recording per-instruction line rows for `-g` DWARF emission.
@@ -304,6 +317,15 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             abi,
             layout,
             enc: WasmEncoder::new(),
+            decl_locals: layout.decl_locals.clone(),
+            next_local: layout.next_local,
+            scratch_i32: [None; 3],
+            scratch_i64: [None; 3],
+            scratch_f32: None,
+            scratch_f64: None,
+            scratch_v128: [None; 2],
+            stack_target: None,
+            deferred_err: None,
             relocs: Vec::new(),
             emit_debug,
             prologue_end: 0,
@@ -315,6 +337,82 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             extern_call_map,
             extern_code_map,
         }
+    }
+
+    fn alloc_local(&mut self, ty: ValType) -> u32 {
+        let idx = self.next_local;
+        self.next_local += 1;
+        if let Some(last) = self.decl_locals.last_mut()
+            && last.1 == ty
+        {
+            last.0 += 1;
+        } else {
+            self.decl_locals.push((1, ty));
+        }
+        idx
+    }
+
+    pub(crate) fn scratch_i32(&mut self, slot: usize) -> u32 {
+        if let Some(idx) = self.scratch_i32[slot] {
+            return idx;
+        }
+        let idx = self.alloc_local(ValType::I32);
+        self.scratch_i32[slot] = Some(idx);
+        idx
+    }
+
+    pub(crate) fn scratch_i64(&mut self, slot: usize) -> u32 {
+        if let Some(idx) = self.scratch_i64[slot] {
+            return idx;
+        }
+        let idx = self.alloc_local(ValType::I64);
+        self.scratch_i64[slot] = Some(idx);
+        idx
+    }
+
+    pub(crate) fn scratch_f32(&mut self) -> u32 {
+        if let Some(idx) = self.scratch_f32 {
+            return idx;
+        }
+        let idx = self.alloc_local(ValType::F32);
+        self.scratch_f32 = Some(idx);
+        idx
+    }
+
+    pub(crate) fn scratch_f64(&mut self) -> u32 {
+        if let Some(idx) = self.scratch_f64 {
+            return idx;
+        }
+        let idx = self.alloc_local(ValType::F64);
+        self.scratch_f64 = Some(idx);
+        idx
+    }
+
+    pub(crate) fn scratch_v128(&mut self, slot: usize) -> u32 {
+        if let Some(idx) = self.scratch_v128[slot] {
+            return idx;
+        }
+        let idx = self.alloc_local(ValType::V128);
+        self.scratch_v128[slot] = Some(idx);
+        idx
+    }
+
+    pub(crate) fn phi_scratch(&mut self, ty: ValType) -> u32 {
+        match ty {
+            ValType::I32 => self.scratch_i32(0),
+            ValType::I64 => self.scratch_i64(0),
+            ValType::F32 => self.scratch_f32(),
+            ValType::F64 => self.scratch_f64(),
+            ValType::V128 => self.scratch_v128(0),
+            ValType::FuncRef => self.scratch_i64(0),
+        }
+    }
+
+    pub(crate) fn take_deferred_err(&mut self) -> Result<(), C5Error> {
+        if let Some(err) = self.deferred_err.take() {
+            return Err(err);
+        }
+        Ok(())
     }
 
     pub(crate) fn unsupported(&self, what: &str) -> C5Error {
@@ -395,11 +493,16 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         }
     }
 
-    pub(crate) fn emit_code_addr_from_wasm_idx(&mut self, wasm_idx: u32) {
-        self.emit_code_addr_sym(wasm_idx, None);
+    pub(crate) fn emit_code_addr_from_wasm_idx(&mut self, wasm_idx: u32, dst_ty: ValType) {
+        self.emit_code_addr_sym(wasm_idx, None, dst_ty);
     }
 
-    pub(crate) fn emit_code_addr_sym(&mut self, wasm_idx: u32, sym_override: Option<u32>) {
+    pub(crate) fn emit_code_addr_sym(
+        &mut self,
+        wasm_idx: u32,
+        sym_override: Option<u32>,
+        dst_ty: ValType,
+    ) {
         if self.ctx.relocatable {
             let _ = self.ctx.reloc.ensure_indirect_table_sym();
             let sym = sym_override.unwrap_or_else(|| self.ctx.reloc.fn_sym_by_wasm_idx[&wasm_idx]);
@@ -410,14 +513,20 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 index: sym,
                 addend: 0,
             });
-            self.enc.op(op::I64_EXTEND_I32_U);
+            if dst_ty == ValType::I64 {
+                self.enc.op(op::I64_EXTEND_I32_U);
+            }
         } else {
             let slot = self.ctx.table_slot_for(wasm_idx);
-            self.enc.i64_const(i64::from(slot));
+            if dst_ty == ValType::I32 {
+                self.enc.i32_const(slot as i32);
+            } else {
+                self.enc.i64_const(i64::from(slot));
+            }
         }
     }
 
-    pub(crate) fn emit_local_data_addr(&mut self, off: u32, is_tls: bool) {
+    pub(crate) fn emit_local_data_addr(&mut self, off: u32, is_tls: bool, dst_ty: ValType) {
         if self.ctx.relocatable {
             if let Some((sym, addend)) = self.ctx.reloc.local_data_target(off, is_tls) {
                 let patch_off = self.enc.i32_const_padded5(0);
@@ -427,7 +536,11 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                     index: sym,
                     addend,
                 });
-                self.enc.op(op::I64_EXTEND_I32_U);
+                if dst_ty == ValType::I64 {
+                    self.enc.op(op::I64_EXTEND_I32_U);
+                }
+            } else if dst_ty == ValType::I32 {
+                self.enc.i32_const(off as i32);
             } else {
                 self.enc.i64_const(i64::from(off));
             }
@@ -437,7 +550,12 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             } else {
                 self.ctx.data_base
             };
-            self.enc.i64_const(i64::from(base.wrapping_add(off)));
+            let addr = base.wrapping_add(off);
+            if dst_ty == ValType::I32 {
+                self.enc.i32_const(addr as i32);
+            } else {
+                self.enc.i64_const(i64::from(addr));
+            }
         }
     }
 
@@ -445,6 +563,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         &mut self,
         sym_idx: u32,
         is_tls: bool,
+        dst_ty: ValType,
     ) -> Result<(), C5Error> {
         if self.ctx.relocatable {
             let sym = &self.ctx.program.symbols[sym_idx as usize];
@@ -452,12 +571,12 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             let is_weak = sym.is_weak;
             if let Some(&(wasm_idx, _)) = self.ctx.func_by_name.get(&name) {
                 let sym_ov = self.ctx.reloc.fn_sym_by_name.get(&name).copied();
-                self.emit_code_addr_sym(wasm_idx, sym_ov);
+                self.emit_code_addr_sym(wasm_idx, sym_ov, dst_ty);
                 return Ok(());
             }
             if let Some(&(wasm_idx, _)) = self.ctx.import_by_name.get(&name) {
                 let sym_ov = self.ctx.reloc.fn_sym_by_name.get(&name).copied();
-                self.emit_code_addr_sym(wasm_idx, sym_ov);
+                self.emit_code_addr_sym(wasm_idx, sym_ov, dst_ty);
                 return Ok(());
             }
             let target_sym = self.ctx.reloc.ensure_undef_data_sym(&name, is_weak, is_tls);
@@ -468,11 +587,17 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 index: target_sym,
                 addend: 0,
             });
-            self.enc.op(op::I64_EXTEND_I32_U);
+            if dst_ty == ValType::I64 {
+                self.enc.op(op::I64_EXTEND_I32_U);
+            }
             Ok(())
         } else {
             let addr = self.ctx.resolve_extern_data(sym_idx, is_tls)?;
-            self.enc.i64_const(i64::from(addr));
+            if dst_ty == ValType::I32 {
+                self.enc.i32_const(addr as i32);
+            } else {
+                self.enc.i64_const(i64::from(addr));
+            }
             Ok(())
         }
     }
@@ -532,7 +657,12 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                         };
                         self.enc.f64_const_bits(dbits);
                     }
-                    ValType::V128 | ValType::FuncRef => self.enc.i64_const(bits),
+                    ValType::V128 => {
+                        let mut raw = [0u8; 16];
+                        raw[..8].copy_from_slice(&(bits as u64).to_le_bytes());
+                        self.enc.v128_const(raw);
+                    }
+                    ValType::FuncRef => self.enc.i64_const(bits),
                 }
                 return;
             }
@@ -541,6 +671,23 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 return;
             }
             _ => {}
+        }
+        if self.layout.tree_inline[v as usize] {
+            if self.emit_debug
+                && let Some(&src) = self.func.inst_src.get(v as usize)
+            {
+                self.record_src(src);
+            }
+            let prev = self.stack_target.replace(v);
+            if let Err(err) = self.emit_inst_body(v)
+                && self.deferred_err.is_none()
+            {
+                self.deferred_err = Some(err);
+            }
+            self.stack_target = prev;
+            let actual = self.layout.val_types[v as usize];
+            self.emit_convert(actual, target_ty);
+            return;
         }
         let loc = self.layout.val_locals[v as usize];
         if loc == u32::MAX {
@@ -598,8 +745,17 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         self.emit_val_as(v, ValType::I32);
     }
 
-    /// Store the top-of-stack value (already of `val_types[v]`) into `v`'s local.
+    pub(crate) fn emit_v128(&mut self, v: ValueId) {
+        self.emit_val_as(v, ValType::V128);
+    }
+
+    /// Store the top-of-stack value (already of `val_types[v]`) into `v`'s local,
+    /// or leave it on the operand stack when `v` is being evaluated inline.
     pub(crate) fn store_dst(&mut self, v: ValueId) {
+        if self.stack_target == Some(v) {
+            self.stack_target = None;
+            return;
+        }
         let loc = self.layout.val_locals[v as usize];
         if loc != u32::MAX {
             self.enc.local_set(loc);
@@ -678,7 +834,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             } else {
                 // Break one cycle by spilling `pending[0]`'s destination into scratch.
                 let (cycle_loc, cycle_ty, _) = pending[0];
-                let scratch = self.layout.phi_scratch(cycle_ty);
+                let scratch = self.phi_scratch(cycle_ty);
                 self.enc.local_get(cycle_loc);
                 self.enc.local_set(scratch);
                 for item in &mut pending {

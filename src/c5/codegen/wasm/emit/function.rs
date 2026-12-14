@@ -4,6 +4,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use super::FuncEmitter;
+use crate::c5::codegen::passes::narrow::is_cmp32;
 use crate::c5::codegen::wasm::abi::{ParamLowering, ReturnLowering};
 use crate::c5::codegen::wasm::cfg::{
     BranchAction, StructNode, StructTerm, StructuredCfg, phi_edge_moves,
@@ -11,7 +12,7 @@ use crate::c5::codegen::wasm::cfg::{
 use crate::c5::codegen::wasm::encode::{BlockType, MemArg, ValType, op};
 use crate::c5::codegen::wasm::locals::ParamHome;
 use crate::c5::error::C5Error;
-use crate::c5::ir::{BlockId, Terminator, ValueId};
+use crate::c5::ir::{BinOp, BlockId, Inst, Terminator, ValueId, is_int_comparison_op};
 
 impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
     /// Emit the complete Wasm bytecode body for `self.func`.
@@ -31,7 +32,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         if !self.abi.sig.results.is_empty() {
             self.enc.unreachable();
         }
-        Ok(())
+        self.take_deferred_err()
     }
 
     fn emit_prologue(&mut self) {
@@ -67,9 +68,11 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             match (pl, home) {
                 (ParamLowering::Empty, _) | (_, ParamHome::Empty) => {}
                 (ParamLowering::Scalar { wasm_idx, ty }, ParamHome::Local { idx, ty: local_ty }) => {
-                    self.enc.local_get(wasm_idx);
-                    self.emit_convert(ty, local_ty);
-                    self.enc.local_set(idx);
+                    if idx != wasm_idx || ty != local_ty {
+                        self.enc.local_get(wasm_idx);
+                        self.emit_convert(ty, local_ty);
+                        self.enc.local_set(idx);
+                    }
                 }
                 (ParamLowering::Scalar { wasm_idx, ty }, ParamHome::Memory { offset }) => {
                     let fp = self.layout.fp_local.expect("fp local");
@@ -170,7 +173,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         Ok(())
     }
 
-    fn record_src(&mut self, src: crate::c5::ir::InstSrc) {
+    pub(crate) fn record_src(&mut self, src: crate::c5::ir::InstSrc) {
         if !self.emit_debug || src.line == 0 {
             return;
         }
@@ -189,6 +192,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 return;
             }
         }
+        self.enc.clear_peephole();
         self.line_rows.push(super::super::debug::WasmLineRow {
             offset: off,
             file,
@@ -200,9 +204,12 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
     fn emit_block_insts(&mut self, block: BlockId) -> Result<(), C5Error> {
         let range = self.func.blocks[block as usize].inst_range.clone();
         for v in range {
+            let vi = v as usize;
             if self.emit_debug
-                && self.layout.live[v as usize]
-                && let Some(&src) = self.func.inst_src.get(v as usize)
+                && self.layout.live[vi]
+                && !self.layout.tree_inline[vi]
+                && !self.layout.direct_param_ref[vi]
+                && let Some(&src) = self.func.inst_src.get(vi)
             {
                 self.record_src(src);
             }
@@ -226,8 +233,69 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         Ok(())
     }
 
+    fn invert_int_cmp(bop: BinOp) -> Option<BinOp> {
+        Some(match bop {
+            BinOp::Eq => BinOp::Ne,
+            BinOp::Ne => BinOp::Eq,
+            BinOp::Lt => BinOp::Ge,
+            BinOp::Gt => BinOp::Le,
+            BinOp::Le => BinOp::Gt,
+            BinOp::Ge => BinOp::Lt,
+            BinOp::Ult => BinOp::Uge,
+            BinOp::Ugt => BinOp::Ule,
+            BinOp::Ule => BinOp::Ugt,
+            BinOp::Uge => BinOp::Ult,
+            _ => return None,
+        })
+    }
+
     fn emit_cond_i32(&mut self, cond: ValueId, invert: bool, low_word: bool) {
-        if low_word {
+        if invert && self.layout.tree_inline[cond as usize] {
+            match self.func.insts[cond as usize] {
+                Inst::Binop { op: bop, lhs, rhs } if is_int_comparison_op(bop) => {
+                    if let Some(inv) = Self::invert_int_cmp(bop) {
+                        if is_cmp32(&self.func.cmp32, cond) {
+                            self.emit_i32(lhs);
+                            self.emit_i32(rhs);
+                            self.emit_int_cmp_op_i32(inv);
+                        } else {
+                            self.emit_i64(lhs);
+                            self.emit_i64(rhs);
+                            self.emit_int_cmp_op_i64(inv);
+                        }
+                        return;
+                    }
+                }
+                Inst::BinopI {
+                    op: bop,
+                    lhs,
+                    rhs_imm,
+                } if is_int_comparison_op(bop) => {
+                    if let Some(inv) = Self::invert_int_cmp(bop) {
+                        if is_cmp32(&self.func.cmp32, cond) {
+                            self.emit_i32(lhs);
+                            if inv == BinOp::Eq && rhs_imm as i32 == 0 {
+                                self.enc.op(op::I32_EQZ);
+                            } else {
+                                self.enc.i32_const(rhs_imm as i32);
+                                self.emit_int_cmp_op_i32(inv);
+                            }
+                        } else {
+                            self.emit_i64(lhs);
+                            if inv == BinOp::Eq && rhs_imm == 0 {
+                                self.enc.op(op::I64_EQZ);
+                            } else {
+                                self.enc.i64_const(rhs_imm);
+                                self.emit_int_cmp_op_i64(inv);
+                            }
+                        }
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if low_word || self.val_type(cond) == ValType::I32 {
             self.emit_i32(cond);
             if invert {
                 self.enc.op(op::I32_EQZ);
@@ -243,6 +311,17 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         }
     }
 
+    fn has_effective_phi_moves(&self, pred: BlockId, succ: BlockId) -> bool {
+        phi_edge_moves(self.func, pred, succ).iter().any(|&(dst_v, src_v)| {
+            let dst_loc = self.layout.val_locals[dst_v as usize];
+            if dst_loc == u32::MAX {
+                return false;
+            }
+            let src_loc = self.layout.val_locals[src_v as usize];
+            src_loc != dst_loc || matches!(self.func.insts[src_v as usize], Inst::Imm(_) | Inst::Undef)
+        })
+    }
+
     fn emit_struct_term(&mut self, block: BlockId, term: &StructTerm) -> Result<(), C5Error> {
         self.record_src(self.func.blocks[block as usize].term_src);
         match term {
@@ -254,14 +333,30 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 then_,
                 else_,
             } => {
-                self.emit_cond_i32(*cond, *invert, *low_word);
-                self.enc.if_(BlockType::Empty);
-                self.labels.push(BlockId::MAX);
-                self.emit_branch_action(block, then_)?;
-                self.enc.else_();
-                self.emit_branch_action(block, else_)?;
-                self.labels.pop();
-                self.enc.end();
+                if let BranchAction::Branch { to } = then_
+                    && !self.has_effective_phi_moves(block, *to)
+                {
+                    self.emit_cond_i32(*cond, *invert, *low_word);
+                    let depth = self.label_depth(*to);
+                    self.enc.br_if(depth);
+                    self.emit_branch_action(block, else_)?;
+                } else if let BranchAction::Branch { to } = else_
+                    && !self.has_effective_phi_moves(block, *to)
+                {
+                    self.emit_cond_i32(*cond, !*invert, *low_word);
+                    let depth = self.label_depth(*to);
+                    self.enc.br_if(depth);
+                    self.emit_branch_action(block, then_)?;
+                } else {
+                    self.emit_cond_i32(*cond, *invert, *low_word);
+                    self.enc.if_(BlockType::Empty);
+                    self.labels.push(BlockId::MAX);
+                    self.emit_branch_action(block, then_)?;
+                    self.enc.else_();
+                    self.emit_branch_action(block, else_)?;
+                    self.labels.pop();
+                    self.enc.end();
+                }
             }
             StructTerm::JumpTable { idx, targets } => {
                 self.emit_jump_table(block, *idx, targets);
@@ -270,7 +365,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             StructTerm::TailExt(binding_idx) => self.emit_tail_ext(*binding_idx)?,
             StructTerm::Unreachable => self.enc.unreachable(),
         }
-        Ok(())
+        self.take_deferred_err()
     }
 
     fn emit_jump_table(&mut self, block: BlockId, idx: ValueId, targets: &[BlockId]) {
@@ -286,7 +381,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         }
         let any_moves = unique
             .iter()
-            .any(|&t| !phi_edge_moves(self.func, block, t).is_empty());
+            .any(|&t| self.has_effective_phi_moves(block, t));
 
         if !any_moves {
             let depths: Vec<u32> = targets.iter().map(|&t| self.label_depth(t)).collect();

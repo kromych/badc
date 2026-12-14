@@ -225,11 +225,21 @@ pub(crate) fn write_custom_section(out: &mut Vec<u8>, name: &str, data: &[u8]) {
 #[derive(Debug, Default)]
 pub(crate) struct WasmEncoder {
     buf: Vec<u8>,
+    /// Tracks a trailing `local.set idx` (`(opcode_off, end_off, idx)`) so an
+    /// immediately following `local.get idx` folds into `local.tee idx`.
+    last_local_set: Option<(usize, usize, u32)>,
 }
 
 impl WasmEncoder {
     pub(crate) fn new() -> Self {
-        Self { buf: Vec::new() }
+        Self {
+            buf: Vec::new(),
+            last_local_set: None,
+        }
+    }
+
+    pub(crate) fn clear_peephole(&mut self) {
+        self.last_local_set = None;
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -353,16 +363,26 @@ impl WasmEncoder {
     // ---- Variable access ----
 
     pub(crate) fn local_get(&mut self, idx: u32) {
+        if let Some((start, end, prev)) = self.last_local_set.take()
+            && end == self.buf.len()
+            && prev == idx
+        {
+            self.buf[start] = 0x22; // local.tee
+            return;
+        }
         self.buf.push(0x20);
         write_u32_leb(&mut self.buf, idx);
     }
 
     pub(crate) fn local_set(&mut self, idx: u32) {
+        let start = self.buf.len();
         self.buf.push(0x21);
         write_u32_leb(&mut self.buf, idx);
+        self.last_local_set = Some((start, self.buf.len(), idx));
     }
 
     pub(crate) fn local_tee(&mut self, idx: u32) {
+        self.last_local_set = None;
         self.buf.push(0x22);
         write_u32_leb(&mut self.buf, idx);
     }
@@ -413,8 +433,18 @@ impl WasmEncoder {
         self.write_memarg(m);
     }
 
+    pub(crate) fn i32_load8_s(&mut self, m: MemArg) {
+        self.buf.push(0x2C);
+        self.write_memarg(m);
+    }
+
     pub(crate) fn i32_load8_u(&mut self, m: MemArg) {
         self.buf.push(0x2D);
+        self.write_memarg(m);
+    }
+
+    pub(crate) fn i32_load16_s(&mut self, m: MemArg) {
+        self.buf.push(0x2E);
         self.write_memarg(m);
     }
 
@@ -534,9 +564,30 @@ impl WasmEncoder {
     }
 
     pub(crate) fn v128_const_zero(&mut self) {
+        self.v128_const([0u8; 16]);
+    }
+
+    pub(crate) fn v128_const(&mut self, bytes: [u8; 16]) {
         self.buf.push(0xFD);
         write_u32_leb(&mut self.buf, 0x0C);
-        self.buf.extend_from_slice(&[0u8; 16]);
+        self.buf.extend_from_slice(&bytes);
+    }
+
+    pub(crate) fn i8x16_shuffle(&mut self, lanes: [u8; 16]) {
+        self.buf.push(0xFD);
+        write_u32_leb(&mut self.buf, 0x0D);
+        self.buf.extend_from_slice(&lanes);
+    }
+
+    pub(crate) fn op_fd(&mut self, sub: u32) {
+        self.buf.push(0xFD);
+        write_u32_leb(&mut self.buf, sub);
+    }
+
+    pub(crate) fn op_fd_lane(&mut self, sub: u32, lane: u8) {
+        self.buf.push(0xFD);
+        write_u32_leb(&mut self.buf, sub);
+        self.buf.push(lane);
     }
 
     // ---- Constants ----
@@ -724,6 +775,173 @@ pub(crate) mod op {
     pub(crate) const FC_I64_TRUNC_SAT_F32_U: u32 = 5;
     pub(crate) const FC_I64_TRUNC_SAT_F64_S: u32 = 6;
     pub(crate) const FC_I64_TRUNC_SAT_F64_U: u32 = 7;
+}
+
+/// Wasm 2.0 128-bit SIMD (`0xFD`) sub-opcodes.
+#[allow(dead_code)]
+pub(crate) mod simd_op {
+    // Splats
+    pub(crate) const I8X16_SPLAT: u32 = 0x0F;
+    pub(crate) const I16X8_SPLAT: u32 = 0x10;
+    pub(crate) const I32X4_SPLAT: u32 = 0x11;
+    pub(crate) const I64X2_SPLAT: u32 = 0x12;
+    pub(crate) const F32X4_SPLAT: u32 = 0x13;
+    pub(crate) const F64X2_SPLAT: u32 = 0x14;
+
+    // Lane extract / replace
+    pub(crate) const I8X16_EXTRACT_LANE_S: u32 = 0x15;
+    pub(crate) const I8X16_EXTRACT_LANE_U: u32 = 0x16;
+    pub(crate) const I8X16_REPLACE_LANE: u32 = 0x17;
+    pub(crate) const I16X8_EXTRACT_LANE_S: u32 = 0x18;
+    pub(crate) const I16X8_EXTRACT_LANE_U: u32 = 0x19;
+    pub(crate) const I16X8_REPLACE_LANE: u32 = 0x1A;
+    pub(crate) const I32X4_EXTRACT_LANE: u32 = 0x1B;
+    pub(crate) const I32X4_REPLACE_LANE: u32 = 0x1C;
+    pub(crate) const I64X2_EXTRACT_LANE: u32 = 0x1D;
+    pub(crate) const I64X2_REPLACE_LANE: u32 = 0x1E;
+    pub(crate) const F32X4_EXTRACT_LANE: u32 = 0x1F;
+    pub(crate) const F32X4_REPLACE_LANE: u32 = 0x20;
+    pub(crate) const F64X2_EXTRACT_LANE: u32 = 0x21;
+    pub(crate) const F64X2_REPLACE_LANE: u32 = 0x22;
+
+    // Comparisons
+    pub(crate) const I8X16_EQ: u32 = 0x23;
+    pub(crate) const I8X16_NE: u32 = 0x24;
+    pub(crate) const I8X16_LT_S: u32 = 0x25;
+    pub(crate) const I8X16_LT_U: u32 = 0x26;
+    pub(crate) const I8X16_GT_S: u32 = 0x27;
+    pub(crate) const I8X16_GT_U: u32 = 0x28;
+    pub(crate) const I8X16_LE_S: u32 = 0x29;
+    pub(crate) const I8X16_LE_U: u32 = 0x2A;
+    pub(crate) const I8X16_GE_S: u32 = 0x2B;
+    pub(crate) const I8X16_GE_U: u32 = 0x2C;
+
+    pub(crate) const I16X8_EQ: u32 = 0x2D;
+    pub(crate) const I16X8_NE: u32 = 0x2E;
+    pub(crate) const I16X8_LT_S: u32 = 0x2F;
+    pub(crate) const I16X8_LT_U: u32 = 0x30;
+    pub(crate) const I16X8_GT_S: u32 = 0x31;
+    pub(crate) const I16X8_GT_U: u32 = 0x32;
+    pub(crate) const I16X8_LE_S: u32 = 0x33;
+    pub(crate) const I16X8_LE_U: u32 = 0x34;
+    pub(crate) const I16X8_GE_S: u32 = 0x35;
+    pub(crate) const I16X8_GE_U: u32 = 0x36;
+
+    pub(crate) const I32X4_EQ: u32 = 0x37;
+    pub(crate) const I32X4_NE: u32 = 0x38;
+    pub(crate) const I32X4_LT_S: u32 = 0x39;
+    pub(crate) const I32X4_LT_U: u32 = 0x3A;
+    pub(crate) const I32X4_GT_S: u32 = 0x3B;
+    pub(crate) const I32X4_GT_U: u32 = 0x3C;
+    pub(crate) const I32X4_LE_S: u32 = 0x3D;
+    pub(crate) const I32X4_LE_U: u32 = 0x3E;
+    pub(crate) const I32X4_GE_S: u32 = 0x3F;
+    pub(crate) const I32X4_GE_U: u32 = 0x40;
+
+    pub(crate) const F32X4_EQ: u32 = 0x41;
+    pub(crate) const F32X4_NE: u32 = 0x42;
+    pub(crate) const F32X4_LT: u32 = 0x43;
+    pub(crate) const F32X4_GT: u32 = 0x44;
+    pub(crate) const F32X4_LE: u32 = 0x45;
+    pub(crate) const F32X4_GE: u32 = 0x46;
+
+    pub(crate) const F64X2_EQ: u32 = 0x47;
+    pub(crate) const F64X2_NE: u32 = 0x48;
+    pub(crate) const F64X2_LT: u32 = 0x49;
+    pub(crate) const F64X2_GT: u32 = 0x4A;
+    pub(crate) const F64X2_LE: u32 = 0x4B;
+    pub(crate) const F64X2_GE: u32 = 0x4C;
+
+    // Bitwise
+    pub(crate) const V128_NOT: u32 = 0x4D;
+    pub(crate) const V128_AND: u32 = 0x4E;
+    pub(crate) const V128_ANDNOT: u32 = 0x4F;
+    pub(crate) const V128_OR: u32 = 0x50;
+    pub(crate) const V128_XOR: u32 = 0x51;
+    pub(crate) const V128_BITSELECT: u32 = 0x52;
+
+    // i8x16 arithmetic / shifts
+    pub(crate) const I8X16_ABS: u32 = 0x60;
+    pub(crate) const I8X16_NEG: u32 = 0x61;
+    pub(crate) const I8X16_SHL: u32 = 0x6B;
+    pub(crate) const I8X16_SHR_S: u32 = 0x6C;
+    pub(crate) const I8X16_SHR_U: u32 = 0x6D;
+    pub(crate) const I8X16_ADD: u32 = 0x6E;
+    pub(crate) const I8X16_SUB: u32 = 0x71;
+
+    // Pairwise widening additions
+    pub(crate) const I16X8_EXTADD_PAIRWISE_I8X16_S: u32 = 0x7C;
+    pub(crate) const I16X8_EXTADD_PAIRWISE_I8X16_U: u32 = 0x7D;
+    pub(crate) const I32X4_EXTADD_PAIRWISE_I16X8_S: u32 = 0x7E;
+    pub(crate) const I32X4_EXTADD_PAIRWISE_I16X8_U: u32 = 0x7F;
+
+    // i16x8 arithmetic / shifts / extmul
+    pub(crate) const I16X8_ABS: u32 = 0x80;
+    pub(crate) const I16X8_NEG: u32 = 0x81;
+    pub(crate) const I16X8_SHL: u32 = 0x8B;
+    pub(crate) const I16X8_SHR_S: u32 = 0x8C;
+    pub(crate) const I16X8_SHR_U: u32 = 0x8D;
+    pub(crate) const I16X8_ADD: u32 = 0x8E;
+    pub(crate) const I16X8_SUB: u32 = 0x91;
+    pub(crate) const I16X8_MUL: u32 = 0x95;
+    pub(crate) const I16X8_EXTMUL_LOW_I8X16_S: u32 = 0x9C;
+    pub(crate) const I16X8_EXTMUL_HIGH_I8X16_S: u32 = 0x9D;
+    pub(crate) const I16X8_EXTMUL_LOW_I8X16_U: u32 = 0x9E;
+    pub(crate) const I16X8_EXTMUL_HIGH_I8X16_U: u32 = 0x9F;
+
+    // i32x4 arithmetic / shifts
+    pub(crate) const I32X4_ABS: u32 = 0xA0;
+    pub(crate) const I32X4_NEG: u32 = 0xA1;
+    pub(crate) const I32X4_SHL: u32 = 0xAB;
+    pub(crate) const I32X4_SHR_S: u32 = 0xAC;
+    pub(crate) const I32X4_SHR_U: u32 = 0xAD;
+    pub(crate) const I32X4_ADD: u32 = 0xAE;
+    pub(crate) const I32X4_SUB: u32 = 0xB1;
+    pub(crate) const I32X4_MUL: u32 = 0xB5;
+
+    // i64x2 arithmetic / shifts / extend / comparisons
+    pub(crate) const I64X2_ABS: u32 = 0xC0;
+    pub(crate) const I64X2_NEG: u32 = 0xC1;
+    pub(crate) const I64X2_EXTEND_LOW_I32X4_S: u32 = 0xC7;
+    pub(crate) const I64X2_EXTEND_HIGH_I32X4_S: u32 = 0xC8;
+    pub(crate) const I64X2_EXTEND_LOW_I32X4_U: u32 = 0xC9;
+    pub(crate) const I64X2_EXTEND_HIGH_I32X4_U: u32 = 0xCA;
+    pub(crate) const I64X2_SHL: u32 = 0xCB;
+    pub(crate) const I64X2_SHR_S: u32 = 0xCC;
+    pub(crate) const I64X2_SHR_U: u32 = 0xCD;
+    pub(crate) const I64X2_ADD: u32 = 0xCE;
+    pub(crate) const I64X2_SUB: u32 = 0xD1;
+    pub(crate) const I64X2_MUL: u32 = 0xD5;
+    pub(crate) const I64X2_EQ: u32 = 0xD6;
+    pub(crate) const I64X2_NE: u32 = 0xD7;
+    pub(crate) const I64X2_LT_S: u32 = 0xD8;
+    pub(crate) const I64X2_GT_S: u32 = 0xD9;
+    pub(crate) const I64X2_LE_S: u32 = 0xDA;
+    pub(crate) const I64X2_GE_S: u32 = 0xDB;
+
+    // f32x4 arithmetic
+    pub(crate) const F32X4_ABS: u32 = 0xE0;
+    pub(crate) const F32X4_NEG: u32 = 0xE1;
+    pub(crate) const F32X4_SQRT: u32 = 0xE3;
+    pub(crate) const F32X4_ADD: u32 = 0xE4;
+    pub(crate) const F32X4_SUB: u32 = 0xE5;
+    pub(crate) const F32X4_MUL: u32 = 0xE6;
+    pub(crate) const F32X4_DIV: u32 = 0xE7;
+
+    // f64x2 arithmetic
+    pub(crate) const F64X2_ABS: u32 = 0xEC;
+    pub(crate) const F64X2_NEG: u32 = 0xED;
+    pub(crate) const F64X2_SQRT: u32 = 0xEF;
+    pub(crate) const F64X2_ADD: u32 = 0xF0;
+    pub(crate) const F64X2_SUB: u32 = 0xF1;
+    pub(crate) const F64X2_MUL: u32 = 0xF2;
+    pub(crate) const F64X2_DIV: u32 = 0xF3;
+
+    // Conversions
+    pub(crate) const F32X4_CONVERT_I32X4_S: u32 = 0xFA;
+    pub(crate) const F32X4_CONVERT_I32X4_U: u32 = 0xFB;
+    pub(crate) const F64X2_CONVERT_LOW_I32X4_S: u32 = 0xFE;
+    pub(crate) const F64X2_CONVERT_LOW_I32X4_U: u32 = 0xFF;
 }
 
 #[cfg(test)]

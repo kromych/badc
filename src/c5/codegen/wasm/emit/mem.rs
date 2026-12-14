@@ -3,7 +3,7 @@
 use super::FuncEmitter;
 use crate::c5::codegen::wasm::encode::{BlockType, MemArg, ValType, op};
 use crate::c5::error::C5Error;
-use crate::c5::ir::{AtomicRmwOp, IndexExt, LoadKind, StoreKind, ValueId};
+use crate::c5::ir::{AtomicRmwOp, IndexExt, Inst, LoadKind, StoreKind, ValueId};
 
 impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
     /// Emit `base_addr + disp` as an `i32` address plus an unsigned `MemArg`
@@ -87,23 +87,77 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         {
             self.enc.local_get(loc);
             let dst_ty = self.val_type(v);
-            match (loc_ty, kind) {
-                (ValType::I64, LoadKind::I8) => self.enc.op(op::I64_EXTEND8_S),
-                (ValType::I64, LoadKind::U8) => {
-                    self.enc.i64_const(0xFF);
-                    self.enc.op(op::I64_AND);
+            match (loc_ty, dst_ty) {
+                (ValType::I32, ValType::I32) => match kind {
+                    LoadKind::I8 => self.enc.op(op::I32_EXTEND8_S),
+                    LoadKind::U8 => {
+                        self.enc.i32_const(0xFF);
+                        self.enc.op(op::I32_AND);
+                    }
+                    LoadKind::I16 => self.enc.op(op::I32_EXTEND16_S),
+                    LoadKind::U16 => {
+                        self.enc.i32_const(0xFFFF);
+                        self.enc.op(op::I32_AND);
+                    }
+                    _ => {}
+                },
+                (ValType::I32, ValType::I64) => match kind {
+                    LoadKind::I8 => {
+                        self.enc.op(op::I32_EXTEND8_S);
+                        self.enc.op(op::I64_EXTEND_I32_S);
+                    }
+                    LoadKind::U8 => {
+                        self.enc.i32_const(0xFF);
+                        self.enc.op(op::I32_AND);
+                        self.enc.op(op::I64_EXTEND_I32_U);
+                    }
+                    LoadKind::I16 => {
+                        self.enc.op(op::I32_EXTEND16_S);
+                        self.enc.op(op::I64_EXTEND_I32_S);
+                    }
+                    LoadKind::U16 => {
+                        self.enc.i32_const(0xFFFF);
+                        self.enc.op(op::I32_AND);
+                        self.enc.op(op::I64_EXTEND_I32_U);
+                    }
+                    LoadKind::I32 => self.enc.op(op::I64_EXTEND_I32_S),
+                    _ => self.enc.op(op::I64_EXTEND_I32_U),
+                },
+                (ValType::I64, ValType::I32) => {
+                    self.enc.op(op::I32_WRAP_I64);
+                    match kind {
+                        LoadKind::I8 => self.enc.op(op::I32_EXTEND8_S),
+                        LoadKind::U8 => {
+                            self.enc.i32_const(0xFF);
+                            self.enc.op(op::I32_AND);
+                        }
+                        LoadKind::I16 => self.enc.op(op::I32_EXTEND16_S),
+                        LoadKind::U16 => {
+                            self.enc.i32_const(0xFFFF);
+                            self.enc.op(op::I32_AND);
+                        }
+                        _ => {}
+                    }
                 }
-                (ValType::I64, LoadKind::I16) => self.enc.op(op::I64_EXTEND16_S),
-                (ValType::I64, LoadKind::U16) => {
-                    self.enc.i64_const(0xFFFF);
-                    self.enc.op(op::I64_AND);
-                }
-                (ValType::I64, LoadKind::I32) => self.enc.op(op::I64_EXTEND32_S),
-                (ValType::I64, LoadKind::U32) => {
-                    self.enc.i64_const(0xFFFF_FFFF);
-                    self.enc.op(op::I64_AND);
-                }
-                (ValType::F32, LoadKind::F32) if dst_ty == ValType::F64 => {
+                (ValType::I64, ValType::I64) => match kind {
+                    LoadKind::I8 => self.enc.op(op::I64_EXTEND8_S),
+                    LoadKind::U8 => {
+                        self.enc.i64_const(0xFF);
+                        self.enc.op(op::I64_AND);
+                    }
+                    LoadKind::I16 => self.enc.op(op::I64_EXTEND16_S),
+                    LoadKind::U16 => {
+                        self.enc.i64_const(0xFFFF);
+                        self.enc.op(op::I64_AND);
+                    }
+                    LoadKind::I32 => self.enc.op(op::I64_EXTEND32_S),
+                    LoadKind::U32 => {
+                        self.enc.i64_const(0xFFFF_FFFF);
+                        self.enc.op(op::I64_AND);
+                    }
+                    _ => {}
+                },
+                (ValType::F32, ValType::F64) if kind == LoadKind::F32 => {
                     self.enc.op(op::F64_PROMOTE_F32);
                 }
                 _ => self.emit_convert(loc_ty, dst_ty),
@@ -187,8 +241,13 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         self.emit_addr(base);
         self.emit_i32(index);
         if scale > 1 {
-            self.enc.i32_const(i32::from(scale));
-            self.enc.op(op::I32_MUL);
+            if scale.is_power_of_two() {
+                self.enc.i32_const(scale.trailing_zeros() as i32);
+                self.enc.op(op::I32_SHL);
+            } else {
+                self.enc.i32_const(i32::from(scale));
+                self.enc.op(op::I32_MUL);
+            }
         }
         self.enc.op(op::I32_ADD);
         if disp >= 0 {
@@ -207,7 +266,15 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         align: u32,
         offset: u32,
     ) -> Result<(), C5Error> {
+        let want_i32 = self.val_type(v) == ValType::I32;
         match kind {
+            LoadKind::I8 if want_i32 => self.enc.i32_load8_s(MemArg::aligned(align, 1, offset)),
+            LoadKind::U8 if want_i32 => self.enc.i32_load8_u(MemArg::aligned(align, 1, offset)),
+            LoadKind::I16 if want_i32 => self.enc.i32_load16_s(MemArg::aligned(align, 2, offset)),
+            LoadKind::U16 if want_i32 => self.enc.i32_load16_u(MemArg::aligned(align, 2, offset)),
+            LoadKind::I32 | LoadKind::U32 if want_i32 => {
+                self.enc.i32_load(MemArg::aligned(align, 4, offset))
+            }
             LoadKind::I8 => self.enc.i64_load8_s(MemArg::aligned(align, 1, offset)),
             LoadKind::U8 => self.enc.i64_load8_u(MemArg::aligned(align, 1, offset)),
             LoadKind::I16 => self.enc.i64_load16_s(MemArg::aligned(align, 2, offset)),
@@ -225,8 +292,9 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             LoadKind::F80 | LoadKind::F128 => {
                 return Err(self.unsupported("narrowed F80/F128 scalar load"));
             }
-            LoadKind::V128 | LoadKind::V256 | LoadKind::V512 => {
-                return Err(self.unsupported("SIMD vector load (planned for M4)"));
+            LoadKind::V128 => self.enc.v128_load(MemArg::aligned(align, 16, offset)),
+            LoadKind::V256 | LoadKind::V512 => {
+                return Err(self.unsupported("vector load wider than 128 bits"));
             }
             LoadKind::SveVector | LoadKind::SvePredicate => {
                 return Err(self.unsupported("SVE load"));
@@ -242,7 +310,21 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         align: u32,
         offset: u32,
     ) -> Result<(), C5Error> {
+        let narrow = self.val_type(value) == ValType::I32
+            || matches!(self.func.insts[value as usize], Inst::Imm(_) | Inst::Undef);
         match kind {
+            StoreKind::I8 if narrow => {
+                self.emit_i32(value);
+                self.enc.i32_store8(MemArg::aligned(align, 1, offset));
+            }
+            StoreKind::I16 if narrow => {
+                self.emit_i32(value);
+                self.enc.i32_store16(MemArg::aligned(align, 2, offset));
+            }
+            StoreKind::I32 if narrow => {
+                self.emit_i32(value);
+                self.enc.i32_store(MemArg::aligned(align, 4, offset));
+            }
             StoreKind::I8 => {
                 self.emit_i64(value);
                 self.enc.i64_store8(MemArg::aligned(align, 1, offset));
@@ -270,8 +352,12 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             StoreKind::F80 | StoreKind::F128 => {
                 return Err(self.unsupported("narrowed F80/F128 scalar store"));
             }
-            StoreKind::V128 | StoreKind::V256 | StoreKind::V512 => {
-                return Err(self.unsupported("SIMD vector store (planned for M4)"));
+            StoreKind::V128 => {
+                self.emit_v128(value);
+                self.enc.v128_store(MemArg::aligned(align, 16, offset));
+            }
+            StoreKind::V256 | StoreKind::V512 => {
+                return Err(self.unsupported("vector store wider than 128 bits"));
             }
         }
         Ok(())
@@ -297,7 +383,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         self.enc.memory_fill();
     }
 
-    // ---- Single-threaded C11 atomics (M5 adds `-matomics` 0xFE ops) ----
+    // ---- Single-threaded C11 atomics ----
 
     fn emit_width_load_u(&mut self, width: u8) {
         match width {
@@ -355,39 +441,43 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         value: ValueId,
         width: u8,
     ) {
-        let ptr = self.layout.scratch_i32[0];
-        let old = self.layout.scratch_i64[0];
+        let ptr = self.scratch_i32(0);
+        let old = self.scratch_i64(0);
+        let val = self.scratch_i64(1);
+        // Evaluate operands before writing scratch locals.
         self.emit_addr(addr);
+        self.emit_i64(value);
+        self.enc.local_set(val);
         self.enc.local_tee(ptr);
         self.emit_width_load_u(width);
         self.enc.local_set(old);
 
         self.enc.local_get(ptr);
         match rop {
-            AtomicRmwOp::Xchg => self.emit_i64(value),
+            AtomicRmwOp::Xchg => self.enc.local_get(val),
             AtomicRmwOp::Add => {
                 self.enc.local_get(old);
-                self.emit_i64(value);
+                self.enc.local_get(val);
                 self.enc.op(op::I64_ADD);
             }
             AtomicRmwOp::Sub => {
                 self.enc.local_get(old);
-                self.emit_i64(value);
+                self.enc.local_get(val);
                 self.enc.op(op::I64_SUB);
             }
             AtomicRmwOp::And => {
                 self.enc.local_get(old);
-                self.emit_i64(value);
+                self.enc.local_get(val);
                 self.enc.op(op::I64_AND);
             }
             AtomicRmwOp::Or => {
                 self.enc.local_get(old);
-                self.emit_i64(value);
+                self.enc.local_get(val);
                 self.enc.op(op::I64_OR);
             }
             AtomicRmwOp::Xor => {
                 self.enc.local_get(old);
-                self.emit_i64(value);
+                self.enc.local_get(val);
                 self.enc.op(op::I64_XOR);
             }
         }
@@ -405,19 +495,26 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         desired: ValueId,
         width: u8,
     ) {
-        let ptr = self.layout.scratch_i32[0];
-        let old = self.layout.scratch_i64[0];
+        let ptr = self.scratch_i32(0);
+        let old = self.scratch_i64(0);
+        let exp = self.scratch_i64(1);
+        let des = self.scratch_i64(2);
+        // Evaluate all operands before writing scratch locals.
         self.emit_addr(addr);
+        self.emit_i64(expected);
+        self.emit_i64(desired);
+        self.enc.local_set(des);
+        self.enc.local_set(exp);
         self.enc.local_tee(ptr);
         self.emit_width_load_u(width);
         self.enc.local_tee(old);
 
-        self.emit_i64(expected);
+        self.enc.local_get(exp);
         self.mask_width_i64(width);
         self.enc.op(op::I64_EQ);
         self.enc.if_(BlockType::Empty);
         self.enc.local_get(ptr);
-        self.emit_i64(desired);
+        self.enc.local_get(des);
         self.emit_width_store(width);
         self.enc.end();
 
@@ -432,18 +529,19 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         expected: ValueId,
         desired: ValueId,
     ) {
-        let p_addr = self.layout.scratch_i32[0];
-        let p_exp = self.layout.scratch_i32[1];
-        let p_des = self.layout.scratch_i32[2];
-        let cur_lo = self.layout.scratch_i64[0];
-        let cur_hi = self.layout.scratch_i64[1];
+        let p_addr = self.scratch_i32(0);
+        let p_exp = self.scratch_i32(1);
+        let p_des = self.scratch_i32(2);
+        let cur_lo = self.scratch_i64(0);
+        let cur_hi = self.scratch_i64(1);
 
+        // Evaluate all three pointers before writing scratch locals.
         self.emit_addr(addr);
-        self.enc.local_set(p_addr);
         self.emit_addr(expected);
-        self.enc.local_set(p_exp);
         self.emit_addr(desired);
         self.enc.local_set(p_des);
+        self.enc.local_set(p_exp);
+        self.enc.local_set(p_addr);
 
         self.enc.local_get(p_addr);
         self.enc.i64_load(MemArg::new(3, 0));

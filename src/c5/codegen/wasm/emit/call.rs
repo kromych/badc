@@ -243,7 +243,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                     if pushed + 1 >= fixed_wasm_target {
                         break;
                     }
-                    let ptr = self.layout.scratch_i32[0];
+                    let ptr = self.scratch_i32(0);
                     self.emit_addr(arg_v);
                     self.enc.local_tee(ptr);
                     self.enc.i64_load(MemArg::new(3, 0));
@@ -332,8 +332,9 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             }
             ReturnLowering::UnboxedAgg { ty, size } => {
                 let Some(&got) = got_results.first() else {
-                    if self.layout.val_locals[v as usize] != u32::MAX {
-                        self.enc.i64_const(0);
+                    if self.layout.val_locals[v as usize] != u32::MAX || self.stack_target == Some(v)
+                    {
+                        self.emit_zero(self.val_type(v));
                         self.store_dst(v);
                     }
                     return;
@@ -348,7 +349,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                     // Stash returned value into scratch, store to `fp + off`, yield address.
                     match ty {
                         ValType::I32 => {
-                            let s = self.layout.scratch_i32[0];
+                            let s = self.scratch_i32(0);
                             self.enc.local_set(s);
                             self.enc.local_get(fp);
                             self.enc.local_get(s);
@@ -359,28 +360,28 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                             }
                         }
                         ValType::I64 => {
-                            let s = self.layout.scratch_i64[0];
+                            let s = self.scratch_i64(0);
                             self.enc.local_set(s);
                             self.enc.local_get(fp);
                             self.enc.local_get(s);
                             self.enc.i64_store(MemArg::new(3, off));
                         }
                         ValType::F32 => {
-                            let s = self.layout.scratch_f32;
+                            let s = self.scratch_f32();
                             self.enc.local_set(s);
                             self.enc.local_get(fp);
                             self.enc.local_get(s);
                             self.enc.f32_store(MemArg::new(2, off));
                         }
                         ValType::F64 => {
-                            let s = self.layout.scratch_f64;
+                            let s = self.scratch_f64();
                             self.enc.local_set(s);
                             self.enc.local_get(fp);
                             self.enc.local_get(s);
                             self.enc.f64_store(MemArg::new(3, off));
                         }
                         ValType::V128 => {
-                            let s = self.layout.scratch_v128.expect("v128 scratch local");
+                            let s = self.scratch_v128(0);
                             self.enc.local_set(s);
                             self.enc.local_get(fp);
                             self.enc.local_get(s);
@@ -395,12 +396,15 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                         self.enc.i32_const(off as i32);
                         self.enc.op(op::I32_ADD);
                     }
-                    self.enc.op(op::I64_EXTEND_I32_U);
+                    if self.val_type(v) == ValType::I64 {
+                        self.enc.op(op::I64_EXTEND_I32_U);
+                    }
                     self.store_dst(v);
                 } else {
                     self.enc.drop_();
-                    if self.layout.val_locals[v as usize] != u32::MAX {
-                        self.enc.i64_const(0);
+                    if self.layout.val_locals[v as usize] != u32::MAX || self.stack_target == Some(v)
+                    {
+                        self.emit_zero(self.val_type(v));
                         self.store_dst(v);
                     }
                 }
@@ -411,7 +415,9 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                     self.emit_convert(got, want);
                     self.emit_convert(want, dst_ty);
                     self.store_dst(v);
-                } else if self.layout.val_locals[v as usize] != u32::MAX {
+                } else if self.layout.val_locals[v as usize] != u32::MAX
+                    || self.stack_target == Some(v)
+                {
                     let dst_ty = self.val_type(v);
                     self.emit_zero(dst_ty);
                     self.store_dst(v);

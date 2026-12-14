@@ -21,7 +21,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         match intr {
             Intrinsic::Alloca => {
                 // Bump `$__stack_pointer` down by `(n + 15) & !15` and return new SP.
-                let sz = self.layout.scratch_i32[0];
+                let sz = self.scratch_i32(0);
                 self.emit_i32(args[0]);
                 self.enc.i32_const(15);
                 self.enc.op(op::I32_ADD);
@@ -36,12 +36,16 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 self.emit_sp_set();
 
                 self.enc.local_get(sz);
-                self.enc.op(op::I64_EXTEND_I32_U);
+                if self.val_type(v) == ValType::I64 {
+                    self.enc.op(op::I64_EXTEND_I32_U);
+                }
                 self.store_dst(v);
             }
             Intrinsic::AllocaSave => {
                 self.emit_sp_get();
-                self.enc.op(op::I64_EXTEND_I32_U);
+                if self.val_type(v) == ValType::I64 {
+                    self.enc.op(op::I64_EXTEND_I32_U);
+                }
                 self.store_dst(v);
             }
             Intrinsic::AllocaRestore => {
@@ -72,12 +76,14 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 let layout = va_arg_wasm_layout(desc);
                 if layout.is_empty {
                     self.emit_addr(args[0]);
-                    self.enc.op(op::I64_EXTEND_I32_U);
+                    if self.val_type(v) == ValType::I64 {
+                        self.enc.op(op::I64_EXTEND_I32_U);
+                    }
                     self.store_dst(v);
                     return Ok(());
                 }
-                let ap_ptr = self.layout.scratch_i32[0];
-                let slot_ptr = self.layout.scratch_i32[1];
+                let ap_ptr = self.scratch_i32(0);
+                let slot_ptr = self.scratch_i32(1);
 
                 self.emit_addr(args[0]);
                 self.enc.local_tee(ap_ptr);
@@ -102,7 +108,9 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 if layout.by_ref {
                     self.enc.i32_load(MemArg::new(2, 0));
                 }
-                self.enc.op(op::I64_EXTEND_I32_U);
+                if self.val_type(v) == ValType::I64 {
+                    self.enc.op(op::I64_EXTEND_I32_U);
+                }
                 self.store_dst(v);
             }
             Intrinsic::Trap => {
@@ -169,17 +177,21 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                     } else {
                         self.emit_sp_get();
                     }
-                    self.enc.op(op::I64_EXTEND_I32_U);
+                    if self.val_type(v) == ValType::I64 {
+                        self.enc.op(op::I64_EXTEND_I32_U);
+                    }
                 } else {
                     // WebAssembly hides caller frames from linear memory; non-zero
                     // levels return NULL (matching Clang `--target=wasm32`).
-                    self.enc.i64_const(0);
+                    self.emit_zero(self.val_type(v));
                 }
                 self.store_dst(v);
             }
             Intrinsic::StackPointer => {
                 self.emit_sp_get();
-                self.enc.op(op::I64_EXTEND_I32_U);
+                if self.val_type(v) == ValType::I64 {
+                    self.enc.op(op::I64_EXTEND_I32_U);
+                }
                 self.store_dst(v);
             }
             Intrinsic::WasmMemorySize | Intrinsic::WasmMemoryGrow => {
@@ -198,7 +210,9 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 } else {
                     self.enc.memory_size();
                 }
-                self.enc.op(op::I64_EXTEND_I32_U);
+                if self.val_type(v) == ValType::I64 {
+                    self.enc.op(op::I64_EXTEND_I32_U);
+                }
                 self.store_dst(v);
             }
             Intrinsic::CpuRelax

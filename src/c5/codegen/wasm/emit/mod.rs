@@ -14,16 +14,126 @@ use alloc::vec::Vec;
 use super::abi::{FuncAbi, WasmFuncType};
 use super::encode::{ValType, WasmEncoder, op};
 use super::locals::LocalLayout;
-use super::{WasmImport};
+use super::reloc::{WasmReloc, WasmSym, reloc_type, sym_flag, sym_kind};
+use super::{GLOBAL_STACK_POINTER, WasmImport};
 use crate::c5::codegen::Target;
 use crate::c5::diag::Code;
 use crate::c5::error::C5Error;
 use crate::c5::ir::{BlockId, FunctionSsa, Inst, ValueId};
 use crate::c5::program::Program;
 
+/// Relocatable `.o` (`linking` v2) state populated when `ModuleCtx::relocatable` is true.
+#[derive(Default)]
+pub(crate) struct RelocState {
+    pub syms: Vec<WasmSym>,
+    /// Wasm function index -> `WASM_SYMBOL_TABLE` index.
+    pub fn_sym_by_wasm_idx: BTreeMap<u32, u32>,
+    /// Non-local function/alias link name -> `WASM_SYMBOL_TABLE` index.
+    pub fn_sym_by_name: BTreeMap<String, u32>,
+    /// Data symbol link name -> `WASM_SYMBOL_TABLE` index.
+    pub data_sym_by_name: BTreeMap<String, u32>,
+    /// Local base data symbols for anonymous/offset-based `ImmData` / `DataReloc`.
+    pub sym_data_base: Option<u32>,
+    pub sym_bss_base: Option<u32>,
+    pub sym_tdata_base: Option<u32>,
+    pub sym_tbss_base: Option<u32>,
+    pub data_init_len: u32,
+    pub tls_init_len: u32,
+    /// Linker-supplied `env.__stack_pointer` global symbol index.
+    pub sym_stack_pointer: Option<u32>,
+    /// Linker-supplied `env.__indirect_function_table` table symbol index.
+    pub sym_indirect_table: Option<u32>,
+    pub uses_stack_pointer: bool,
+    pub uses_indirect_table: bool,
+}
+
+impl RelocState {
+    pub(crate) fn ensure_stack_pointer_sym(&mut self) -> u32 {
+        self.uses_stack_pointer = true;
+        if let Some(id) = self.sym_stack_pointer {
+            return id;
+        }
+        let id = self.syms.len() as u32;
+        self.syms.push(WasmSym {
+            kind: sym_kind::GLOBAL,
+            flags: sym_flag::UNDEFINED,
+            name: String::from("__stack_pointer"),
+            elem_index: GLOBAL_STACK_POINTER,
+            data_seg: 0,
+            data_off: 0,
+            data_size: 0,
+        });
+        self.sym_stack_pointer = Some(id);
+        id
+    }
+
+    pub(crate) fn ensure_indirect_table_sym(&mut self) -> u32 {
+        self.uses_indirect_table = true;
+        if let Some(id) = self.sym_indirect_table {
+            return id;
+        }
+        let id = self.syms.len() as u32;
+        self.syms.push(WasmSym {
+            kind: sym_kind::TABLE,
+            flags: sym_flag::UNDEFINED,
+            name: String::from("__indirect_function_table"),
+            elem_index: 0,
+            data_seg: 0,
+            data_off: 0,
+            data_size: 0,
+        });
+        self.sym_indirect_table = Some(id);
+        id
+    }
+
+    pub(crate) fn ensure_undef_data_sym(&mut self, name: &str, is_weak: bool, is_tls: bool) -> u32 {
+        if let Some(&id) = self.data_sym_by_name.get(name) {
+            return id;
+        }
+        let mut flags = sym_flag::UNDEFINED;
+        if is_weak {
+            flags |= sym_flag::BINDING_WEAK;
+        }
+        if is_tls {
+            flags |= sym_flag::TLS;
+        }
+        let id = self.syms.len() as u32;
+        self.syms.push(WasmSym {
+            kind: sym_kind::DATA,
+            flags,
+            name: String::from(name),
+            elem_index: 0,
+            data_seg: 0,
+            data_off: 0,
+            data_size: 0,
+        });
+        self.data_sym_by_name.insert(String::from(name), id);
+        id
+    }
+
+    pub(crate) fn local_data_target(&self, off: u32, is_tls: bool) -> Option<(u32, i32)> {
+        if is_tls {
+            if off < self.tls_init_len || self.sym_tbss_base.is_none() {
+                self.sym_tdata_base.map(|s| (s, off as i32))
+            } else {
+                self.sym_tbss_base
+                    .map(|s| (s, (off - self.tls_init_len) as i32))
+            }
+        } else if off < self.data_init_len || self.sym_bss_base.is_none() {
+            self.sym_data_base.map(|s| (s, off as i32))
+        } else {
+            self.sym_bss_base
+                .map(|s| (s, (off - self.data_init_len) as i32))
+        }
+    }
+}
+
 /// Shared module state threaded across every lowered function in a build.
 pub(crate) struct ModuleCtx<'a> {
     pub target: Target,
+    /// True when lowering a relocatable `.o` (`linking` v2) instead of a standalone `.wasm`.
+    pub relocatable: bool,
+    pub reloc: RelocState,
     /// Active unit index (`0` = user program, `1..` = pulled compiler-rt units).
     pub unit_idx: usize,
     pub program: &'a Program,
@@ -143,6 +253,8 @@ pub(crate) struct FuncEmitter<'p, 'a, 'm> {
     pub abi: &'a FuncAbi,
     pub layout: &'a LocalLayout,
     pub enc: WasmEncoder,
+    /// Function-body-relative relocations (non-empty only when `ctx.relocatable`).
+    pub relocs: Vec<WasmReloc>,
     /// Active enclosing Wasm control labels (outermost at index 0; top = depth 0).
     pub labels: Vec<BlockId>,
     /// Block-to-ID map when emitting a `StructuredCfg::Dispatch` loop.
@@ -175,6 +287,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             abi,
             layout,
             enc: WasmEncoder::new(),
+            relocs: Vec::new(),
             labels: Vec::new(),
             block_to_id,
             extern_data_map,
@@ -189,6 +302,159 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             Code::UNSUPPORTED,
             alloc::format!("{what} is not supported on WebAssembly"),
         )
+    }
+
+    pub(crate) fn emit_sp_get(&mut self) {
+        if self.ctx.relocatable {
+            let sym = self.ctx.reloc.ensure_stack_pointer_sym();
+            let off = self.enc.global_get_padded5(GLOBAL_STACK_POINTER);
+            self.relocs.push(WasmReloc {
+                kind: reloc_type::GLOBAL_INDEX_LEB,
+                offset: off,
+                index: sym,
+                addend: 0,
+            });
+        } else {
+            self.enc.global_get(GLOBAL_STACK_POINTER);
+        }
+    }
+
+    pub(crate) fn emit_sp_set(&mut self) {
+        if self.ctx.relocatable {
+            let sym = self.ctx.reloc.ensure_stack_pointer_sym();
+            let off = self.enc.global_set_padded5(GLOBAL_STACK_POINTER);
+            self.relocs.push(WasmReloc {
+                kind: reloc_type::GLOBAL_INDEX_LEB,
+                offset: off,
+                index: sym,
+                addend: 0,
+            });
+        } else {
+            self.enc.global_set(GLOBAL_STACK_POINTER);
+        }
+    }
+
+    pub(crate) fn emit_call_idx(&mut self, wasm_idx: u32) {
+        self.emit_call_idx_sym(wasm_idx, None);
+    }
+
+    pub(crate) fn emit_call_idx_sym(&mut self, wasm_idx: u32, sym_override: Option<u32>) {
+        if self.ctx.relocatable {
+            let sym = sym_override.unwrap_or_else(|| self.ctx.reloc.fn_sym_by_wasm_idx[&wasm_idx]);
+            let off = self.enc.call_padded5(wasm_idx);
+            self.relocs.push(WasmReloc {
+                kind: reloc_type::FUNCTION_INDEX_LEB,
+                offset: off,
+                index: sym,
+                addend: 0,
+            });
+        } else {
+            self.enc.call(wasm_idx);
+        }
+    }
+
+    pub(crate) fn emit_call_indirect_idx(&mut self, type_idx: u32) {
+        self.ctx.has_indirect_call = true;
+        if self.ctx.relocatable {
+            let tbl_sym = self.ctx.reloc.ensure_indirect_table_sym();
+            let (ty_off, tbl_off) = self.enc.call_indirect_padded5(type_idx, 0);
+            self.relocs.push(WasmReloc {
+                kind: reloc_type::TYPE_INDEX_LEB,
+                offset: ty_off,
+                index: type_idx,
+                addend: 0,
+            });
+            self.relocs.push(WasmReloc {
+                kind: reloc_type::TABLE_NUMBER_LEB,
+                offset: tbl_off,
+                index: tbl_sym,
+                addend: 0,
+            });
+        } else {
+            self.enc.call_indirect(type_idx, 0);
+        }
+    }
+
+    pub(crate) fn emit_code_addr_from_wasm_idx(&mut self, wasm_idx: u32) {
+        self.emit_code_addr_sym(wasm_idx, None);
+    }
+
+    pub(crate) fn emit_code_addr_sym(&mut self, wasm_idx: u32, sym_override: Option<u32>) {
+        if self.ctx.relocatable {
+            let _ = self.ctx.reloc.ensure_indirect_table_sym();
+            let sym = sym_override.unwrap_or_else(|| self.ctx.reloc.fn_sym_by_wasm_idx[&wasm_idx]);
+            let off = self.enc.i32_const_padded5(0);
+            self.relocs.push(WasmReloc {
+                kind: reloc_type::TABLE_INDEX_SLEB,
+                offset: off,
+                index: sym,
+                addend: 0,
+            });
+            self.enc.op(op::I64_EXTEND_I32_U);
+        } else {
+            let slot = self.ctx.table_slot_for(wasm_idx);
+            self.enc.i64_const(i64::from(slot));
+        }
+    }
+
+    pub(crate) fn emit_local_data_addr(&mut self, off: u32, is_tls: bool) {
+        if self.ctx.relocatable {
+            if let Some((sym, addend)) = self.ctx.reloc.local_data_target(off, is_tls) {
+                let patch_off = self.enc.i32_const_padded5(0);
+                self.relocs.push(WasmReloc {
+                    kind: reloc_type::MEMORY_ADDR_SLEB,
+                    offset: patch_off,
+                    index: sym,
+                    addend,
+                });
+                self.enc.op(op::I64_EXTEND_I32_U);
+            } else {
+                self.enc.i64_const(i64::from(off));
+            }
+        } else {
+            let base = if is_tls {
+                self.ctx.tls_base
+            } else {
+                self.ctx.data_base
+            };
+            self.enc.i64_const(i64::from(base.wrapping_add(off)));
+        }
+    }
+
+    pub(crate) fn emit_extern_data_addr(
+        &mut self,
+        sym_idx: u32,
+        is_tls: bool,
+    ) -> Result<(), C5Error> {
+        if self.ctx.relocatable {
+            let sym = &self.ctx.program.symbols[sym_idx as usize];
+            let name = String::from(sym.link_name());
+            let is_weak = sym.is_weak;
+            if let Some(&(wasm_idx, _)) = self.ctx.func_by_name.get(&name) {
+                let sym_ov = self.ctx.reloc.fn_sym_by_name.get(&name).copied();
+                self.emit_code_addr_sym(wasm_idx, sym_ov);
+                return Ok(());
+            }
+            if let Some(&(wasm_idx, _)) = self.ctx.import_by_name.get(&name) {
+                let sym_ov = self.ctx.reloc.fn_sym_by_name.get(&name).copied();
+                self.emit_code_addr_sym(wasm_idx, sym_ov);
+                return Ok(());
+            }
+            let target_sym = self.ctx.reloc.ensure_undef_data_sym(&name, is_weak, is_tls);
+            let patch_off = self.enc.i32_const_padded5(0);
+            self.relocs.push(WasmReloc {
+                kind: reloc_type::MEMORY_ADDR_SLEB,
+                offset: patch_off,
+                index: target_sym,
+                addend: 0,
+            });
+            self.enc.op(op::I64_EXTEND_I32_U);
+            Ok(())
+        } else {
+            let addr = self.ctx.resolve_extern_data(sym_idx, is_tls)?;
+            self.enc.i64_const(i64::from(addr));
+            Ok(())
+        }
     }
 
     pub(crate) fn is_f32(&self, v: ValueId) -> bool {

@@ -2,7 +2,6 @@
 //! floating-point math, traps, frame/stack pointers, and fences).
 
 use super::FuncEmitter;
-use crate::c5::codegen::wasm::GLOBAL_STACK_POINTER;
 use crate::c5::codegen::wasm::abi::va_arg_wasm_layout;
 use crate::c5::codegen::wasm::encode::{MemArg, ValType, op};
 use crate::c5::error::C5Error;
@@ -30,24 +29,24 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 self.enc.op(op::I32_AND);
                 self.enc.local_set(sz);
 
-                self.enc.global_get(GLOBAL_STACK_POINTER);
+                self.emit_sp_get();
                 self.enc.local_get(sz);
                 self.enc.op(op::I32_SUB);
                 self.enc.local_tee(sz);
-                self.enc.global_set(GLOBAL_STACK_POINTER);
+                self.emit_sp_set();
 
                 self.enc.local_get(sz);
                 self.enc.op(op::I64_EXTEND_I32_U);
                 self.store_dst(v);
             }
             Intrinsic::AllocaSave => {
-                self.enc.global_get(GLOBAL_STACK_POINTER);
+                self.emit_sp_get();
                 self.enc.op(op::I64_EXTEND_I32_U);
                 self.store_dst(v);
             }
             Intrinsic::AllocaRestore => {
                 self.emit_i32(args[0]);
-                self.enc.global_set(GLOBAL_STACK_POINTER);
+                self.emit_sp_set();
             }
             Intrinsic::VaStart => {
                 let va_param = self.abi.varargs_wasm_param.ok_or_else(|| {
@@ -168,7 +167,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                     if let Some(fp) = self.layout.fp_local {
                         self.enc.local_get(fp);
                     } else {
-                        self.enc.global_get(GLOBAL_STACK_POINTER);
+                        self.emit_sp_get();
                     }
                     self.enc.op(op::I64_EXTEND_I32_U);
                 } else {
@@ -179,7 +178,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 self.store_dst(v);
             }
             Intrinsic::StackPointer => {
-                self.enc.global_get(GLOBAL_STACK_POINTER);
+                self.emit_sp_get();
                 self.enc.op(op::I64_EXTEND_I32_U);
                 self.store_dst(v);
             }

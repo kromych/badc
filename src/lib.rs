@@ -208,3 +208,9 @@ pub use c5::{
     write_executable_elf64, write_import_library, write_native_image_and_pdb,
     write_native_image_from_merged, write_native_image_from_merged_ex,
 };
+#[cfg(all(feature = "linker", feature = "std", feature = "target-wasm"))]
+pub use c5::{
+    WasmArchiveMember, WasmLinkItem, WasmLinkOptions, WasmObjDataSeg, WasmObjExport, WasmObjFunc,
+    WasmObjImport, WasmObject, is_wasm_binary, is_wasm_object, link_wasm_items, link_wasm_objects,
+    parse_wasm_object, wasm_archive_symbols,
+};

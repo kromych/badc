@@ -640,13 +640,16 @@ fn wasm32_unsupported_relocatable_and_return_address() {
         output_kind: OutputKind::Relocatable,
         ..Default::default()
     };
-    let err = emit_native_reporting(prog, Target::Wasm32, nopts, None)
-        .err()
-        .expect("relocatable wasm .o is M2");
-    assert_eq!(
-        err.diagnostics().first().map(|d| d.code),
-        Some(Code::UNSUPPORTED)
+    let emitted = emit_native_reporting(prog, Target::Wasm32, nopts, None)
+        .expect("relocatable wasm .o emission");
+    assert!(
+        crate::c5::linker::is_wasm_object(&emitted.image),
+        "relocatable wasm .o must carry linking v2 custom section"
     );
+    let parsed = crate::c5::linker::parse_wasm_object(&emitted.image, "unit.o")
+        .expect("parse relocatable wasm .o");
+    assert_eq!(parsed.funcs.len(), 1);
+    assert_eq!(parsed.funcs[0].name, "main");
 
     let ra_prog = Compiler::with_options(
         "int main(void) { return __builtin_return_address(0) != 0; }".to_string(),

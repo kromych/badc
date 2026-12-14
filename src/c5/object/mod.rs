@@ -657,7 +657,7 @@ pub fn emit_native_reporting(
 
 #[cfg(feature = "native-emit")]
 fn emit_wasm_reporting(
-    program: Program,
+    mut program: Program,
     target: Target,
     options: NativeOptions,
 ) -> Result<NativeEmit, C5Error> {
@@ -673,15 +673,9 @@ fn emit_wasm_reporting(
             "optimization (`-O`) requires the `optimizer` feature",
         ));
     }
-    if options.output_kind == OutputKind::Relocatable && !options.listing {
-        return Err(C5Error::hard(
-            Code::UNSUPPORTED,
-            "WebAssembly relocatable object emission is not yet implemented",
-        ));
-    }
     #[cfg(not(feature = "target-wasm"))]
     {
-        let _ = (program, target, options);
+        let _ = (&mut program, target, options);
         return Err(C5Error::hard(
             Code::UNSUPPORTED,
             "WebAssembly emission requires the `target-wasm` feature",
@@ -692,9 +686,14 @@ fn emit_wasm_reporting(
         if let Some(d) = &program.image_align_error {
             return Err(C5Error::of(d.clone()));
         }
+        program.weak_refs_by_name = options.output_kind == OutputKind::Relocatable;
         let build = crate::c5::codegen::wasm::lower_unit(&program, target, &options)?;
         let image = if options.output_kind == OutputKind::Relocatable {
-            Vec::new()
+            if options.listing {
+                Vec::new()
+            } else {
+                wasm::write_wasm_relocatable(&build)
+            }
         } else {
             wasm::write_wasm_module(&build)
         };

@@ -86,6 +86,10 @@ pub(crate) mod target_libc;
 pub(crate) mod thunks;
 #[cfg(feature = "std")]
 mod tls_relax;
+#[cfg(all(feature = "std", feature = "target-wasm"))]
+pub(crate) mod wasm_link;
+#[cfg(all(feature = "std", feature = "target-wasm"))]
+pub(crate) mod wasm_object;
 pub(crate) mod zkeyword;
 
 /// A link failure that is badc's own: an invariant the linker relies on
@@ -192,4 +196,15 @@ pub use system_dlls::system_dll;
 #[cfg(feature = "std")]
 #[allow(unused_imports)]
 pub use target_libc::{TargetCLibrary, c_library_part, library_bindings};
+#[cfg(all(feature = "std", feature = "target-wasm"))]
+#[allow(unused_imports)]
+pub use wasm_link::{
+    WasmArchiveMember, WasmLinkItem, WasmLinkOptions, link_wasm_items, link_wasm_objects,
+};
+#[cfg(all(feature = "std", feature = "target-wasm"))]
+#[allow(unused_imports)]
+pub use wasm_object::{
+    WasmObjDataSeg, WasmObjExport, WasmObjFunc, WasmObjImport, WasmObject, is_wasm_binary,
+    is_wasm_object, parse_wasm_object, wasm_archive_symbols,
+};
 pub use zkeyword::{ZKeyword, ZKeywords, ZSupport, parse_z_keyword, resolve_exec_stack};

@@ -19,43 +19,39 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             | Inst::LifetimeEnd(_) => {}
 
             Inst::ImmData(off) => {
-                let addr = if let Some(&sym_idx) = self.extern_data_map.get(&v) {
-                    self.ctx.resolve_extern_data(sym_idx, false)?
+                if let Some(&sym_idx) = self.extern_data_map.get(&v) {
+                    self.emit_extern_data_addr(sym_idx, false)?;
                 } else {
-                    self.ctx.data_base.wrapping_add(*off as u32)
-                };
-                self.enc.i64_const(i64::from(addr));
+                    self.emit_local_data_addr(*off as u32, false);
+                }
                 self.store_dst(v);
             }
 
             Inst::TlsAddr(off) => {
-                let addr = if let Some(&sym_idx) = self.extern_tls_map.get(&v) {
-                    self.ctx.resolve_extern_data(sym_idx, true)?
+                if let Some(&sym_idx) = self.extern_tls_map.get(&v) {
+                    self.emit_extern_data_addr(sym_idx, true)?;
                 } else {
-                    self.ctx.tls_base.wrapping_add(*off as u32)
-                };
-                self.enc.i64_const(i64::from(addr));
+                    self.emit_local_data_addr(*off as u32, true);
+                }
                 self.store_dst(v);
             }
 
             Inst::ImmCode(ent_pc) => {
-                let slot = self.resolve_code_slot(v, *ent_pc)?;
-                self.enc.i64_const(i64::from(slot));
+                self.emit_code_addr(v, *ent_pc)?;
                 self.store_dst(v);
             }
 
             Inst::ImmExtCode(binding_idx) => {
                 let wasm_idx = self.resolve_binding_callee(*binding_idx).map(|(i, _)| i);
-                let slot = match wasm_idx {
-                    Some(idx) => self.ctx.table_slot_for(idx),
+                match wasm_idx {
+                    Some(idx) => self.emit_code_addr_from_wasm_idx(idx),
                     None => {
                         return Err(C5Error::hard(
                             crate::c5::diag::Code::UNDEFINED_SYMBOL,
                             alloc::format!("undefined imported function binding {binding_idx}"),
                         ));
                     }
-                };
-                self.enc.i64_const(i64::from(slot));
+                }
                 self.store_dst(v);
             }
 
@@ -331,18 +327,22 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         Ok(())
     }
 
-    fn resolve_code_slot(&mut self, v: ValueId, ent_pc: usize) -> Result<u32, C5Error> {
+    fn emit_code_addr(&mut self, v: ValueId, ent_pc: usize) -> Result<(), C5Error> {
         if let Some(&sym_idx) = self.extern_code_map.get(&v) {
             let sym = &self.ctx.program.symbols[sym_idx as usize];
             let name = sym.link_name();
+            let sym_ov = self.ctx.reloc.fn_sym_by_name.get(name).copied();
             if let Some(&(wasm_idx, _)) = self.ctx.func_by_name.get(name) {
-                return Ok(self.ctx.table_slot_for(wasm_idx));
+                self.emit_code_addr_sym(wasm_idx, sym_ov);
+                return Ok(());
             }
             if let Some(&(wasm_idx, _)) = self.ctx.import_by_name.get(name) {
-                return Ok(self.ctx.table_slot_for(wasm_idx));
+                self.emit_code_addr_sym(wasm_idx, sym_ov);
+                return Ok(());
             }
             if sym.is_weak {
-                return Ok(0);
+                self.enc.i64_const(0);
+                return Ok(());
             }
             return Err(C5Error::hard(
                 crate::c5::diag::Code::UNDEFINED_SYMBOL,
@@ -350,7 +350,8 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             ));
         }
         if let Some(wasm_idx) = self.ctx.resolve_code_pc(ent_pc) {
-            return Ok(self.ctx.table_slot_for(wasm_idx));
+            self.emit_code_addr_from_wasm_idx(wasm_idx);
+            return Ok(());
         }
         Err(C5Error::hard(
             crate::c5::diag::Code::UNDEFINED_SYMBOL,

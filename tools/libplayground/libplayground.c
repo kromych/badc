@@ -29,6 +29,9 @@ enum {
     PG_MAX_CANVAS_DIM = 2048,
     PG_MAX_TEXTURES = 128,
     PG_MAX_MESHES = 256,
+    PG_MAX_MESH_VERTS = 1000000,
+    PG_MAX_MESH_INDICES = 6000000,
+    PG_MAX_POLY_VERTS = 65536,
     PG_MAX_SHADERS = 64,
     PG_MAX_TARGETS = 16,
     PG_MAX_CONTROLS = 64,
@@ -300,35 +303,46 @@ static int count_csv_opts(const char *s) {
     return n;
 }
 
+static int alloc_id(void) {
+    if (g_pg.next_id >= INT32_MAX) return 0;
+    return g_pg.next_id++;
+}
+
+static void ensure_init_default(int w, int h);
+
 static PgControl *get_or_reg_control(const char *id, const char *label, const char *opts,
                                      int kind, double min_v, double max_v, double def_v, double step) {
-    if (!id) id = "";
+    if (!id || !id[0]) return NULL;
+    ensure_init_default(640, 480);
+    PgControl *slot = NULL;
     for (int i = 0; i < PG_MAX_CONTROLS; i++) {
-        if (g_pg.controls[i].used && strcmp(g_pg.controls[i].id, id) == 0 && g_pg.controls[i].kind == kind) {
-            return &g_pg.controls[i];
+        if (g_pg.controls[i].used && strcmp(g_pg.controls[i].id, id) == 0) {
+            if (g_pg.controls[i].kind == kind) return &g_pg.controls[i];
+            slot = &g_pg.controls[i];
+            break;
         }
+        if (!slot && !g_pg.controls[i].used) slot = &g_pg.controls[i];
     }
-    for (int i = 0; i < PG_MAX_CONTROLS; i++) {
-        if (!g_pg.controls[i].used) {
-            PgControl *c = &g_pg.controls[i];
-            memset(c, 0, sizeof(*c));
-            c->used = 1;
-            c->kind = kind;
-            snprintf(c->id, sizeof(c->id), "%s", id);
-            snprintf(c->label, sizeof(c->label), "%s", (label && label[0]) ? label : id);
-            snprintf(c->opts, sizeof(c->opts), "%s", opts ? opts : "");
-            c->min_v = min_v;
-            c->max_v = max_v;
-            c->val = def_v;
-            c->step = step;
-            c->opt_count = count_csv_opts(c->opts);
-            return c;
-        }
-    }
-    return NULL;
+    if (!slot) return NULL;
+    memset(slot, 0, sizeof(*slot));
+    slot->used = 1;
+    slot->kind = kind;
+    snprintf(slot->id, sizeof(slot->id), "%s", id);
+    snprintf(slot->label, sizeof(slot->label), "%s", (label && label[0]) ? label : id);
+    snprintf(slot->opts, sizeof(slot->opts), "%s", opts ? opts : "");
+    slot->min_v = min_v;
+    slot->max_v = max_v;
+    slot->val = def_v;
+    slot->step = step;
+    slot->opt_count = count_csv_opts(slot->opts);
+    return slot;
 }
 
 #ifndef PG_HEADLESS_ONLY
+
+static int gl_ready(void) {
+    return g_pg.initialized && !g_pg.headless;
+}
 
 /* Minimal 5x7 ASCII glyph bitmap (32..126), packed 5 bytes per char (columns). */
 static const uint8_t FONT5X7[95][5] = {
@@ -399,10 +413,11 @@ static const char *GL_VERT_3D =
     "layout(location=2) in vec2 a_uv;\n"
     "layout(location=3) in vec4 a_color;\n"
     "uniform mat4 u_model, u_view, u_proj, u_mvp;\n"
+    "uniform mat3 u_normal_mat;\n"
     "out vec3 v_world_pos, v_normal; out vec2 v_uv; out vec4 v_color;\n"
     "void main(){\n"
     "  v_world_pos = (u_model * vec4(a_pos, 1.0)).xyz;\n"
-    "  vec3 n = mat3(u_model) * a_normal;\n"
+    "  vec3 n = u_normal_mat * a_normal;\n"
     "  float nl = length(n); v_normal = (nl > 1e-6) ? (n / nl) : vec3(0,1,0);\n"
     "  v_uv = a_uv; v_color = a_color;\n"
     "  gl_Position = u_mvp * vec4(a_pos, 1.0);\n"
@@ -458,8 +473,9 @@ static char *translate_glsl_es300(const char *src) {
     char *out = (char *)malloc(len + 64);
     if (!out) return NULL;
     const char *p = src;
+    while (*p && isspace((unsigned char)*p)) p++;
     char *dst = out;
-    if (strncmp(p, "#version 300 es", 15) == 0) {
+    if (strncmp(p, "#version 300 es", 15) == 0 && (p[15] == '\0' || isspace((unsigned char)p[15]))) {
         memcpy(dst, "#version 330 core", 17);
         dst += 17;
         p += 15;
@@ -467,14 +483,19 @@ static char *translate_glsl_es300(const char *src) {
         memcpy(dst, "#version 330 core\n", 18);
         dst += 18;
     }
+    int at_word_start = 1;
     while (*p) {
-        if (strncmp(p, "precision highp ", 16) == 0 ||
-            strncmp(p, "precision mediump ", 18) == 0 ||
-            strncmp(p, "precision lowp ", 15) == 0) {
+        if (at_word_start && (
+                strncmp(p, "precision highp ", 16) == 0 ||
+                strncmp(p, "precision mediump ", 18) == 0 ||
+                strncmp(p, "precision lowp ", 15) == 0)) {
             while (*p && *p != ';' && *p != '\n') p++;
             if (*p == ';') p++;
+            at_word_start = 1;
             continue;
         }
+        unsigned char ch = (unsigned char)*p;
+        at_word_start = !(isalnum(ch) || ch == '_');
         *dst++ = *p++;
     }
     *dst = '\0';
@@ -533,6 +554,48 @@ static void mul_mat4_gl(float out[16], const float a[16], const float b[16]) {
     }
 }
 
+static void normal_mat3_from_mat4(const float m[16], float out[9]) {
+    float a00 = m[0], a01 = m[1], a02 = m[2];
+    float a10 = m[4], a11 = m[5], a12 = m[6];
+    float a20 = m[8], a21 = m[9], a22 = m[10];
+    float b01 = a22 * a11 - a12 * a21;
+    float b11 = -a22 * a10 + a12 * a20;
+    float b21 = a21 * a10 - a11 * a20;
+    float det = a00 * b01 + a01 * b11 + a02 * b21;
+    if (fabsf(det) < 1e-8f) {
+        out[0] = 1; out[1] = 0; out[2] = 0;
+        out[3] = 0; out[4] = 1; out[5] = 0;
+        out[6] = 0; out[7] = 0; out[8] = 1;
+        return;
+    }
+    float inv = 1.0f / det;
+    out[0] = b01 * inv;
+    out[1] = b11 * inv;
+    out[2] = b21 * inv;
+    out[3] = (-a22 * a01 + a02 * a21) * inv;
+    out[4] = (a22 * a00 - a02 * a20) * inv;
+    out[5] = (-a21 * a00 + a01 * a20) * inv;
+    out[6] = (a12 * a01 - a02 * a11) * inv;
+    out[7] = (-a12 * a00 + a02 * a10) * inv;
+    out[8] = (a11 * a00 - a01 * a10) * inv;
+}
+
+static void camera_pos_from_view(const float v[16], float out[3]) {
+    float a00 = v[0], a01 = v[4], a02 = v[8];
+    float a10 = v[1], a11 = v[5], a12 = v[9];
+    float a20 = v[2], a21 = v[6], a22 = v[10];
+    float tx = v[12], ty = v[13], tz = v[14];
+    float c00 = a11 * a22 - a12 * a21;
+    float c01 = -(a10 * a22 - a12 * a20);
+    float c02 = a10 * a21 - a11 * a20;
+    float det = a00 * c00 + a01 * c01 + a02 * c02;
+    if (fabsf(det) < 1e-8f) { out[0] = out[1] = out[2] = 0.0f; return; }
+    float inv = -1.0f / det;
+    out[0] = (c00 * tx + -(a01 * a22 - a02 * a21) * ty + (a01 * a12 - a02 * a11) * tz) * inv;
+    out[1] = (c01 * tx + (a00 * a22 - a02 * a20) * ty + -(a00 * a12 - a02 * a10) * tz) * inv;
+    out[2] = (c02 * tx + -(a00 * a21 - a01 * a20) * ty + (a00 * a11 - a01 * a10) * tz) * inv;
+}
+
 static void bind_vert3d_attribs(void) {
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 36, (const void *)0);
@@ -579,7 +642,7 @@ static void apply_scissor_gl(void) {
 }
 
 static void flush_2d_gl(void) {
-    if (g_pg.headless || g_pg.batch_n <= 0) return;
+    if (!gl_ready() || g_pg.batch_n <= 0) return;
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
     glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
@@ -765,6 +828,11 @@ static void bind_3d_pipeline_gl(const float model[16]) {
     if ((l = glGetUniformLocation(prog, "u_view")) >= 0) glUniformMatrix4fv(l, 1, GL_FALSE, g_pg.view);
     if ((l = glGetUniformLocation(prog, "u_proj")) >= 0) glUniformMatrix4fv(l, 1, GL_FALSE, g_pg.proj);
     if ((l = glGetUniformLocation(prog, "u_mvp")) >= 0) glUniformMatrix4fv(l, 1, GL_FALSE, mvp);
+    if ((l = glGetUniformLocation(prog, "u_normal_mat")) >= 0) {
+        float nmat[9];
+        normal_mat3_from_mat4(model, nmat);
+        glUniformMatrix3fv(l, 1, GL_FALSE, nmat);
+    }
     if ((l = glGetUniformLocation(prog, "u_time")) >= 0) glUniform1f(l, (float)g_pg.time_s);
     if ((l = glGetUniformLocation(prog, "u_resolution")) >= 0) glUniform2f(l, (float)g_pg.vp_w, (float)g_pg.vp_h);
     if ((l = glGetUniformLocation(prog, "u_mouse")) >= 0) glUniform4f(l, g_pg.mouse_x, g_pg.mouse_y, (float)g_pg.mouse_buttons, g_pg.mouse_wheel);
@@ -804,12 +872,9 @@ static void bind_3d_pipeline_gl(const float model[16]) {
     if ((l = glGetUniformLocation(prog, "u_lit")) >= 0) glUniform1i(l, (g_pg.state_3d & PG_3D_LIT) ? 1 : 0);
     if ((l = glGetUniformLocation(prog, "u_ambient")) >= 0) glUniform3fv(l, 1, g_pg.ambient);
     if ((l = glGetUniformLocation(prog, "u_cam_pos")) >= 0) {
-        const float *v = g_pg.view;
-        float tx = v[12], ty = v[13], tz = v[14];
-        float cx = -(v[0] * tx + v[1] * ty + v[2] * tz);
-        float cy = -(v[4] * tx + v[5] * ty + v[6] * tz);
-        float cz = -(v[8] * tx + v[9] * ty + v[10] * tz);
-        glUniform3f(l, cx, cy, cz);
+        float cam[3];
+        camera_pos_from_view(g_pg.view, cam);
+        glUniform3fv(l, 1, cam);
     }
     int lt[4]; float lp[12], lc[12], li[4];
     for (int i = 0; i < 4; i++) {
@@ -944,6 +1009,7 @@ int32_t pg_init_ex(int32_t width, int32_t height, const char *title, uint32_t fl
             if (!g_pg.window || !(g_pg.gl_ctx = SDL_GL_CreateContext(g_pg.window))) {
                 fprintf(stderr, "[libplayground] GL window init failed (%s); falling back to headless\n", SDL_GetError());
                 if (g_pg.window) { SDL_DestroyWindow(g_pg.window); g_pg.window = NULL; }
+                SDL_Quit();
                 g_pg.headless = 1;
             } else {
                 SDL_GL_SetSwapInterval(1);
@@ -1208,10 +1274,12 @@ int32_t pg_tex_create(int32_t w, int32_t h, int32_t fmt, int32_t filter, const v
     }
     for (int i = 0; i < PG_MAX_TEXTURES; i++) {
         if (!g_pg.textures[i].used) {
+            int id = alloc_id();
+            if (!id) break;
             PgTexSlot *s = &g_pg.textures[i];
             memset(s, 0, sizeof(*s));
             s->used = 1;
-            s->id = g_pg.next_id++;
+            s->id = id;
             s->w = w; s->h = h;
 #ifndef PG_HEADLESS_ONLY
             if (!g_pg.headless) {
@@ -1279,10 +1347,12 @@ void pg_clear(uint32_t rgba) {
 }
 
 void pg_save(void) {
+    ensure_init_default(640, 480);
     if (g_pg.stack2d_top < PG_MAX_STACK) g_pg.stack2d[g_pg.stack2d_top++] = g_pg.cur2d;
 }
 
 void pg_restore(void) {
+    ensure_init_default(640, 480);
     if (g_pg.stack2d_top > 0) {
 #ifndef PG_HEADLESS_ONLY
         flush_2d_gl();
@@ -1292,12 +1362,14 @@ void pg_restore(void) {
 }
 
 void pg_translate(float x, float y) {
+    ensure_init_default(640, 480);
     float *m = g_pg.cur2d.m;
     m[4] += m[0] * x + m[2] * y;
     m[5] += m[1] * x + m[3] * y;
 }
 
 void pg_rotate(float radians) {
+    ensure_init_default(640, 480);
     float c = cosf(radians), s = sinf(radians);
     float *m = g_pg.cur2d.m;
     float a = m[0], b = m[1], cc = m[2], d = m[3];
@@ -1306,11 +1378,13 @@ void pg_rotate(float radians) {
 }
 
 void pg_scale(float sx, float sy) {
+    ensure_init_default(640, 480);
     g_pg.cur2d.m[0] *= sx; g_pg.cur2d.m[1] *= sx;
     g_pg.cur2d.m[2] *= sy; g_pg.cur2d.m[3] *= sy;
 }
 
 void pg_clip(float x, float y, float w, float h) {
+    ensure_init_default(640, 480);
 #ifndef PG_HEADLESS_ONLY
     flush_2d_gl();
 #endif
@@ -1319,6 +1393,7 @@ void pg_clip(float x, float y, float w, float h) {
 }
 
 void pg_unclip(void) {
+    ensure_init_default(640, 480);
 #ifndef PG_HEADLESS_ONLY
     flush_2d_gl();
 #endif
@@ -1326,6 +1401,7 @@ void pg_unclip(void) {
 }
 
 void pg_blend(int32_t mode) {
+    ensure_init_default(640, 480);
 #ifndef PG_HEADLESS_ONLY
     flush_2d_gl();
 #endif
@@ -1409,18 +1485,78 @@ void pg_tri(float x0, float y0, float x1, float y1, float x2, float y2, uint32_t
 #endif
 }
 
+static float poly_cross2d(float ax, float ay, float bx, float by, float cx, float cy) {
+    return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+}
+
 void pg_poly(const float *xy, int32_t count, uint32_t rgba, float stroke_w) {
     ensure_init_default(640, 480);
-    if (!xy || count < 2) return;
+    if (!xy || count < 2 || count > PG_MAX_POLY_VERTS) return;
     if (stroke_w > 0.0f) {
         for (int32_t i = 0; i < count; i++) {
             int32_t j = (i + 1) % count;
             pg_line(xy[i * 2], xy[i * 2 + 1], xy[j * 2], xy[j * 2 + 1], stroke_w, rgba);
         }
-    } else {
-        for (int32_t i = 1; i + 1 < count; i++) {
-            pg_tri(xy[0], xy[1], xy[i * 2], xy[i * 2 + 1], xy[(i + 1) * 2], xy[(i + 1) * 2 + 1], rgba);
+        return;
+    }
+    if (count < 3) return;
+    if (count <= 2048) {
+        int32_t *idx = (int32_t *)malloc((size_t)count * sizeof(int32_t));
+        int32_t *tris = (int32_t *)malloc((size_t)(count - 2) * 3u * sizeof(int32_t));
+        if (idx && tris) {
+            float area2 = 0.0f;
+            for (int32_t i = 0; i < count; i++) {
+                int32_t j = (i + 1) % count;
+                area2 += xy[i * 2] * xy[j * 2 + 1] - xy[j * 2] * xy[i * 2 + 1];
+            }
+            for (int32_t i = 0; i < count; i++) idx[i] = area2 >= 0.0f ? i : (count - 1 - i);
+            int32_t m = count, tcount = 0, guard = count * count;
+            while (m > 3 && guard-- > 0) {
+                int clipped = 0;
+                for (int32_t i = 0; i < m; i++) {
+                    int32_t i0 = idx[(i + m - 1) % m], i1 = idx[i], i2 = idx[(i + 1) % m];
+                    float ax = xy[i0 * 2], ay = xy[i0 * 2 + 1];
+                    float bx = xy[i1 * 2], by = xy[i1 * 2 + 1];
+                    float cx = xy[i2 * 2], cy = xy[i2 * 2 + 1];
+                    if (poly_cross2d(ax, ay, bx, by, cx, cy) <= 1e-6f) continue;
+                    int contains = 0;
+                    for (int32_t k = 0; k < m; k++) {
+                        int32_t ik = idx[k];
+                        if (ik == i0 || ik == i1 || ik == i2) continue;
+                        float px = xy[ik * 2], py = xy[ik * 2 + 1];
+                        if (poly_cross2d(ax, ay, bx, by, px, py) >= 0.0f &&
+                            poly_cross2d(bx, by, cx, cy, px, py) >= 0.0f &&
+                            poly_cross2d(cx, cy, ax, ay, px, py) >= 0.0f) {
+                            contains = 1;
+                            break;
+                        }
+                    }
+                    if (!contains) {
+                        tris[tcount++] = i0; tris[tcount++] = i1; tris[tcount++] = i2;
+                        memmove(&idx[i], &idx[i + 1], (size_t)(m - i - 1) * sizeof(int32_t));
+                        m--;
+                        clipped = 1;
+                        break;
+                    }
+                }
+                if (!clipped) break;
+            }
+            if (m == 3) {
+                tris[tcount++] = idx[0]; tris[tcount++] = idx[1]; tris[tcount++] = idx[2];
+                for (int32_t t = 0; t + 2 < tcount; t += 3) {
+                    int32_t a = tris[t], b = tris[t + 1], c = tris[t + 2];
+                    pg_tri(xy[a * 2], xy[a * 2 + 1], xy[b * 2], xy[b * 2 + 1], xy[c * 2], xy[c * 2 + 1], rgba);
+                }
+                free(idx);
+                free(tris);
+                return;
+            }
         }
+        free(idx);
+        free(tris);
+    }
+    for (int32_t i = 1; i + 1 < count; i++) {
+        pg_tri(xy[0], xy[1], xy[i * 2], xy[i * 2 + 1], xy[(i + 1) * 2], xy[(i + 1) * 2 + 1], rgba);
     }
 }
 
@@ -1471,6 +1607,7 @@ void pg_text(float x, float y, float size, uint32_t rgba, const char *utf8) {
     float cw = 5.0f * scale, ch = 7.0f * scale, adv = 6.0f * scale;
     float cx = x;
     for (const unsigned char *p = (const unsigned char *)utf8; *p; p++) {
+        if ((*p & 0xC0u) == 0x80u) continue;
         int code = (*p >= 32 && *p <= 126) ? (*p - 32) : ('?' - 32);
         float u0 = (float)(code * 6) / (float)(96 * 6);
         float u1 = (float)(code * 6 + 5) / (float)(96 * 6);
@@ -1493,9 +1630,10 @@ void pg_3d_begin(const float *view_mat4, const float *proj_mat4) {
 }
 
 void pg_3d_end(void) {
+    if (!g_pg.initialized) return;
     g_pg.in_3d = 0;
 #ifndef PG_HEADLESS_ONLY
-    if (!g_pg.headless) {
+    if (gl_ready()) {
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_CULL_FACE);
         glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
@@ -1504,15 +1642,17 @@ void pg_3d_end(void) {
 }
 
 void pg_3d_clear_depth(void) {
+    ensure_init_default(640, 480);
 #ifndef PG_HEADLESS_ONLY
-    if (!g_pg.headless) { flush_2d_gl(); glDepthMask(GL_TRUE); glClear(GL_DEPTH_BUFFER_BIT); }
+    if (gl_ready()) { flush_2d_gl(); glDepthMask(GL_TRUE); glClear(GL_DEPTH_BUFFER_BIT); }
 #endif
 }
 
-void pg_3d_state(uint32_t flags) { g_pg.state_3d = flags; }
-void pg_3d_ambient(float r, float g, float b) { g_pg.ambient[0] = r; g_pg.ambient[1] = g; g_pg.ambient[2] = b; }
+void pg_3d_state(uint32_t flags) { ensure_init_default(640, 480); g_pg.state_3d = flags; }
+void pg_3d_ambient(float r, float g, float b) { ensure_init_default(640, 480); g_pg.ambient[0] = r; g_pg.ambient[1] = g; g_pg.ambient[2] = b; }
 
 void pg_3d_light(int32_t slot, int32_t type, float x, float y, float z, float r, float g, float b, float intensity) {
+    ensure_init_default(640, 480);
     if (slot < 0 || slot >= 4) return;
     g_pg.lights[slot].type = type;
     g_pg.lights[slot].pos[0] = x; g_pg.lights[slot].pos[1] = y; g_pg.lights[slot].pos[2] = z;
@@ -1521,6 +1661,7 @@ void pg_3d_light(int32_t slot, int32_t type, float x, float y, float z, float r,
 }
 
 void pg_3d_material(uint32_t base_rgba, float specular, float shininess, int32_t tex) {
+    ensure_init_default(640, 480);
     unpack_rgba_f(base_rgba, g_pg.mat_color);
     g_pg.mat_spec = specular;
     g_pg.mat_shininess = shininess;
@@ -1529,13 +1670,16 @@ void pg_3d_material(uint32_t base_rgba, float specular, float shininess, int32_t
 
 int32_t pg_mesh_create(const PgVert3D *verts, int32_t vert_count, const uint32_t *indices, int32_t index_count, int32_t usage) {
     ensure_init_default(640, 480);
-    if (!verts || vert_count <= 0 || index_count < 0) return 0;
+    if (!verts || vert_count <= 0 || vert_count > PG_MAX_MESH_VERTS ||
+        index_count < 0 || index_count > PG_MAX_MESH_INDICES) return 0;
     for (int i = 0; i < PG_MAX_MESHES; i++) {
         if (!g_pg.meshes[i].used) {
+            int id = alloc_id();
+            if (!id) return 0;
             PgMeshSlot *m = &g_pg.meshes[i];
             memset(m, 0, sizeof(*m));
             m->used = 1;
-            m->id = g_pg.next_id++;
+            m->id = id;
             m->vcount = vert_count;
             m->icount = (indices && index_count > 0) ? index_count : 0;
 #ifndef PG_HEADLESS_ONLY
@@ -1568,9 +1712,9 @@ int32_t pg_mesh_create(const PgVert3D *verts, int32_t vert_count, const uint32_t
 
 void pg_mesh_update(int32_t mesh, const PgVert3D *verts, int32_t vert_count, const uint32_t *indices, int32_t index_count) {
     PgMeshSlot *m = find_mesh(mesh);
-    if (!m || !verts || vert_count <= 0 || index_count < 0) return;
-    m->vcount = vert_count;
-    m->icount = (indices && index_count > 0) ? index_count : 0;
+    if (!m || !verts || vert_count <= 0 || vert_count > PG_MAX_MESH_VERTS ||
+        index_count < 0 || index_count > PG_MAX_MESH_INDICES) return;
+    int new_icount = (indices && index_count > 0) ? index_count : 0;
 #ifndef PG_HEADLESS_ONLY
     if (!g_pg.headless) {
         uint8_t *sw = swizzle_verts3d(verts, vert_count);
@@ -1579,14 +1723,20 @@ void pg_mesh_update(int32_t mesh, const PgVert3D *verts, int32_t vert_count, con
         glBindBuffer(GL_ARRAY_BUFFER, m->vbo);
         glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)vert_count * 36u), sw, GL_DYNAMIC_DRAW);
         free(sw);
-        if (m->icount > 0) {
+        if (new_icount > 0) {
             if (!m->ibo) glGenBuffers(1, &m->ibo);
             glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m->ibo);
-            glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)m->icount * 4u), indices, GL_DYNAMIC_DRAW);
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)new_icount * 4u), indices, GL_DYNAMIC_DRAW);
+        } else if (m->ibo) {
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+            glDeleteBuffers(1, &m->ibo);
+            m->ibo = 0;
         }
         glBindVertexArray(0);
     }
 #endif
+    m->vcount = vert_count;
+    m->icount = new_icount;
 }
 
 void pg_mesh_destroy(int32_t mesh) {
@@ -1622,9 +1772,10 @@ void pg_draw_mesh(int32_t mesh, const float *model_mat4, int32_t prim) {
 }
 
 void pg_draw_verts_3d(const PgVert3D *verts, int32_t vert_count, const float *model_mat4, int32_t prim) {
-    if (!verts || vert_count <= 0) return;
+    ensure_init_default(640, 480);
+    if (!verts || vert_count <= 0 || vert_count > PG_MAX_MESH_VERTS) return;
 #ifndef PG_HEADLESS_ONLY
-    if (!g_pg.headless) {
+    if (gl_ready()) {
         flush_2d_gl();
         uint8_t *sw = swizzle_verts3d(verts, vert_count);
         if (!sw) return;
@@ -1648,10 +1799,12 @@ int32_t pg_shader_create(const char *vert_glsl, const char *frag_glsl) {
     if (!frag_glsl) return 0;
     for (int i = 0; i < PG_MAX_SHADERS; i++) {
         if (!g_pg.shaders[i].used) {
+            int id = alloc_id();
+            if (!id) return 0;
             PgShaderSlot *s = &g_pg.shaders[i];
             memset(s, 0, sizeof(*s));
             s->used = 1;
-            s->id = g_pg.next_id++;
+            s->id = id;
 #ifndef PG_HEADLESS_ONLY
             if (!g_pg.headless) s->prog = compile_gl_program(vert_glsl, frag_glsl);
 #else
@@ -1664,6 +1817,7 @@ int32_t pg_shader_create(const char *vert_glsl, const char *frag_glsl) {
 }
 
 void pg_shader_use(int32_t shader) {
+    if (!g_pg.initialized) return;
 #ifndef PG_HEADLESS_ONLY
     flush_2d_gl();
 #endif
@@ -1755,10 +1909,13 @@ int32_t pg_target_create(int32_t w, int32_t h, int32_t has_depth) {
     for (int i = 0; i < PG_MAX_TARGETS; i++) if (!g_pg.targets[i].used) { tgt = &g_pg.targets[i]; break; }
     if (!ts || !tgt) return 0;
 
+    int tid = alloc_id();
+    int tex_id = tid ? alloc_id() : 0;
+    if (!tid || !tex_id) return 0;
     memset(ts, 0, sizeof(*ts));
     memset(tgt, 0, sizeof(*tgt));
-    tgt->used = 1; tgt->id = g_pg.next_id++; tgt->w = w; tgt->h = h;
-    ts->used = 1; ts->id = g_pg.next_id++; ts->w = w; ts->h = h; ts->owned_by_target = 1;
+    tgt->used = 1; tgt->id = tid; tgt->w = w; tgt->h = h;
+    ts->used = 1; ts->id = tex_id; ts->w = w; ts->h = h; ts->owned_by_target = 1;
     tgt->tex_id = ts->id;
 
 #ifndef PG_HEADLESS_ONLY
@@ -1780,8 +1937,17 @@ int32_t pg_target_create(int32_t w, int32_t h, int32_t has_depth) {
             glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, w, h);
             glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, tgt->rbo);
         }
+        GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
         PgTargetSlot *cur = g_pg.active_target ? find_target(g_pg.active_target) : NULL;
         glBindFramebuffer(GL_FRAMEBUFFER, cur ? cur->fbo : 0);
+        if (status != GL_FRAMEBUFFER_COMPLETE) {
+            glDeleteFramebuffers(1, &tgt->fbo);
+            if (tgt->rbo) glDeleteRenderbuffers(1, &tgt->rbo);
+            glDeleteTextures(1, &ts->gl_tex);
+            memset(ts, 0, sizeof(*ts));
+            memset(tgt, 0, sizeof(*tgt));
+            return 0;
+        }
     }
 #else
     (void)has_depth;
@@ -1790,6 +1956,7 @@ int32_t pg_target_create(int32_t w, int32_t h, int32_t has_depth) {
 }
 
 void pg_target_bind(int32_t target) {
+    if (!g_pg.initialized) return;
 #ifndef PG_HEADLESS_ONLY
     flush_2d_gl();
 #endif
@@ -1797,7 +1964,7 @@ void pg_target_bind(int32_t target) {
         g_pg.active_target = 0;
         g_pg.vp_w = g_pg.width; g_pg.vp_h = g_pg.height;
 #ifndef PG_HEADLESS_ONLY
-        if (!g_pg.headless) { glBindFramebuffer(GL_FRAMEBUFFER, 0); glViewport(0, 0, g_pg.vp_w, g_pg.vp_h); }
+        if (gl_ready()) { glBindFramebuffer(GL_FRAMEBUFFER, 0); glViewport(0, 0, g_pg.vp_w, g_pg.vp_h); }
 #endif
         return;
     }
@@ -1806,7 +1973,7 @@ void pg_target_bind(int32_t target) {
     g_pg.active_target = target;
     g_pg.vp_w = t->w; g_pg.vp_h = t->h;
 #ifndef PG_HEADLESS_ONLY
-    if (!g_pg.headless) { glBindFramebuffer(GL_FRAMEBUFFER, t->fbo); glViewport(0, 0, g_pg.vp_w, g_pg.vp_h); }
+    if (gl_ready()) { glBindFramebuffer(GL_FRAMEBUFFER, t->fbo); glViewport(0, 0, g_pg.vp_w, g_pg.vp_h); }
 #endif
 }
 

@@ -5,6 +5,11 @@
 #include <stdio.h>
 
 int main(void) {
+    /* Pre-init calls that reset state must be safe no-ops without an active GL context. */
+    pg_3d_end();
+    pg_shader_use(0);
+    pg_target_bind(0);
+
     assert(pg_init(320, 240, "libplayground smoke") == 1);
     assert(pg_width() == 320);
     assert(pg_height() == 240);
@@ -48,6 +53,18 @@ int main(void) {
     float nan_v = z / z;
     float safe_slider = pg_slider_f("nan", "NaN", nan_v, nan_v, nan_v, nan_v);
     assert(safe_slider == safe_slider);
+    /* Degenerate projection/ortho must fall back cleanly without NaN */
+    float deg_m[16];
+    pg_mat4_perspective(deg_m, 1.0f, 0.0f, 0.1f, 50.0f);
+    assert(deg_m[0] == 1.0f && deg_m[15] == 1.0f);
+    pg_mat4_ortho(deg_m, 0.0f, 0.0f, 0.0f, 1.0f, -1.0f, 1.0f);
+    assert(deg_m[0] == 1.0f && deg_m[15] == 1.0f);
+    /* Concave polygon ear-clipping */
+    float arrow[8] = { 0, 0, 30, 15, 0, 30, 10, 15 };
+    pg_poly(arrow, 4, PG_RGB(200, 100, 50), 0.0f);
+    /* Mesh update removing indices must succeed cleanly */
+    pg_mesh_update(mesh, tri, 3, NULL, 0);
+    pg_mesh_update(mesh, tri, 3, idx, 3);
 
     int frames = 0;
     while (pg_frame()) {

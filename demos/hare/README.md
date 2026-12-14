@@ -34,8 +34,7 @@ It then applies `patches/`:
 * `hare-darwin.patch`: the standard library's `darwin` platform, through
   libSystem after `+openbsd`; `rt` starts from the C library's `main` and
   bounds its tables by ld64's section names; `cmd/hare` builds for `Darwin`
-  with QBE's Apple target and harec's `-darwin` target. `kevent` and
-  `kqueue` are not bound yet.
+  with QBE's Apple target and harec's `-darwin` target.
 
 `darwin_abi.py check FILE...` compares the constants and struct layouts of
 Hare files with the macOS SDK's headers, through a C program compiled by the

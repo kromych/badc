@@ -3439,7 +3439,7 @@ diff -ruN a/sys/+darwin/socket.ha b/sys/+darwin/socket.ha
 diff -ruN a/sys/+darwin/syscalls.ha b/sys/+darwin/syscalls.ha
 --- a/sys/+darwin/syscalls.ha
 +++ b/sys/+darwin/syscalls.ha
-@@ -0,0 +1,1467 @@
+@@ -0,0 +1,1505 @@
 +// SPDX-License-Identifier: MPL-2.0
 +// (c) Hare authors <https://harelang.org>
 +
@@ -3976,8 +3976,33 @@ diff -ruN a/sys/+darwin/syscalls.ha b/sys/+darwin/syscalls.ha
 +	};
 +};
 +
-+// TODO(#2838): kevent and kqueue, once badc's C library catalog has
-+// <sys/event.h>.
++// kevent
++
++@symbol("kevent") fn libc_kevent(
++	kq: int,
++	changelist: nullable *const [*]kevent,
++	nchanges: int,
++	eventlist: nullable *[*]kevent,
++	nevents: int,
++	timeout: nullable *const timespec
++) int;
++
++// kevent() wrapper. Renamed to not conflict with the struct "kevent"
++export fn kevent_poll(
++	kq: int,
++	changelist: nullable *const [*]kevent,
++	nchanges: int,
++	eventlist: nullable *[*]kevent,
++	nevents: int,
++	timeout: nullable *const timespec
++) (int | errno) = {
++	let res = libc_kevent(kq, changelist, nchanges, eventlist, nevents,
++		timeout);
++	if (res == -1) {
++		return *__errno(): errno;
++	};
++	return res;
++};
 +
 +// munmap
 +
@@ -4671,6 +4696,19 @@ diff -ruN a/sys/+darwin/syscalls.ha b/sys/+darwin/syscalls.ha
 +	if (res == -1) {
 +		return *__errno(): errno;
 +	};
++	return res;
++};
++
++// kqueue
++
++@symbol("kqueue") fn libc_kqueue() int;
++
++export fn kqueue() (int | errno) = {
++	let res = libc_kqueue();
++	if (res == -1) {
++		return *__errno(): errno;
++	};
++
 +	return res;
 +};
 +

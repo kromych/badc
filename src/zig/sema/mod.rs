@@ -975,9 +975,7 @@ impl Sema {
         if src == dst || comptime_num {
             return;
         }
-        self.ensure_type_laid_out(src);
-        self.ensure_type_laid_out(dst);
-        let (s, d) = (self.types.bit_size_of(src), self.types.bit_size_of(dst));
+        let (s, d) = (self.bit_size_of(src), self.bit_size_of(dst));
         if s != d {
             let (sn, dn) = (self.types.type_name(src), self.types.type_name(dst));
             let msg = format!(
@@ -1045,6 +1043,8 @@ impl Sema {
         cid
     }
 
+    /// Resolves the layout of `ty` and of the containers it holds in place:
+    /// Zig's `ensureLayoutResolved`.
     pub fn ensure_type_laid_out(&mut self, ty: TypeId) {
         match self.types.get(ty).clone() {
             TypeKind::Struct(_) | TypeKind::Union(_) | TypeKind::Enum(_) => self.ensure_fields(ty),
@@ -1054,6 +1054,51 @@ impl Sema {
             TypeKind::ErrorUnion { payload, .. } => self.ensure_type_laid_out(payload),
             _ => {}
         }
+    }
+
+    /// The size of `ty` in bytes, its layout resolved first, as Zig's
+    /// `abiSize` follows `ensureLayoutResolved`. Analysis sizes a type
+    /// through this and its siblings; the type table's queries assert.
+    pub fn size_of(&mut self, ty: TypeId) -> u64 {
+        self.ensure_type_laid_out(ty);
+        self.types.size_of(ty)
+    }
+
+    /// The alignment of `ty`, its layout resolved first.
+    pub fn align_of(&mut self, ty: TypeId) -> u64 {
+        self.ensure_type_laid_out(ty);
+        self.types.align_of(ty)
+    }
+
+    /// The size of `ty` in bits, its layout resolved first.
+    pub fn bit_size_of(&mut self, ty: TypeId) -> u64 {
+        self.ensure_type_laid_out(ty);
+        self.types.bit_size_of(ty)
+    }
+
+    /// The alignment of the peer type of pointers `a` and `b`, reading the
+    /// pointee of one without an alignment when the other states one,
+    /// resolved first.
+    fn peer_ptr_align(&mut self, a: &PtrTypeInfo, b: &PtrTypeInfo) -> Option<u32> {
+        match (a.align, b.align) {
+            (None, Some(_)) => self.ensure_type_laid_out(a.child),
+            (Some(_), None) => self.ensure_type_laid_out(b.child),
+            _ => {}
+        }
+        self.types.peer_ptr_align(a, b)
+    }
+
+    /// The slice of `child` that pointers `a` and `b` resolve to as peers,
+    /// aligned by [`Self::peer_ptr_align`].
+    fn peer_slice(
+        &mut self,
+        child: TypeId,
+        a: &PtrTypeInfo,
+        b: &PtrTypeInfo,
+        sentinel: Option<Sentinel>,
+    ) -> TypeId {
+        self.peer_ptr_align(a, b);
+        self.types.peer_slice(child, a, b, sentinel)
     }
 
     /// Reports `fname` as a field the struct or union `ty`, or the one it
@@ -2230,7 +2275,7 @@ impl Sema {
             );
             return None;
         }
-        let size = self.types.size_of(le);
+        let size = self.size_of(le);
         if size == 0 {
             let name = self.types.type_name(le);
             let msg =
@@ -3065,7 +3110,7 @@ impl Sema {
                 && aa.child == ab.child
             {
                 let sent = aa.sentinel.filter(|_| aa.sentinel == ab.sentinel);
-                return self.types.peer_slice(aa.child, &pa, &pb, sent);
+                return self.peer_slice(aa.child, &pa, &pb, sent);
             }
             // Slice + pointer to array -> slice.
             if pa.size == PtrSize::Slice {
@@ -3074,11 +3119,11 @@ impl Sema {
                         && ab.child == pa.child
                     {
                         let sent = pa.sentinel.filter(|_| pa.sentinel == ab.sentinel);
-                        return self.types.peer_slice(pa.child, &pa, &pb, sent);
+                        return self.peer_slice(pa.child, &pa, &pb, sent);
                     }
                 } else if pb.size == PtrSize::Slice && pa.child == pb.child {
                     let sent = pa.sentinel.filter(|_| pa.sentinel == pb.sentinel);
-                    return self.types.peer_slice(pa.child, &pa, &pb, sent);
+                    return self.peer_slice(pa.child, &pa, &pb, sent);
                 }
             }
             if pb.size == PtrSize::Slice
@@ -3087,7 +3132,7 @@ impl Sema {
                 && aa.child == pb.child
             {
                 let sent = pb.sentinel.filter(|_| pb.sentinel == aa.sentinel);
-                return self.types.peer_slice(pb.child, &pb, &pa, sent);
+                return self.peer_slice(pb.child, &pb, &pa, sent);
             }
             // A many-item pointer and a pointer to an array of its element.
             for (m, o) in [(&pa, &pb), (&pb, &pa)] {
@@ -3097,7 +3142,7 @@ impl Sema {
                     && arr.child == m.child
                 {
                     let sentinel = m.sentinel.filter(|_| m.sentinel == arr.sentinel);
-                    let align = self.types.peer_ptr_align(m, o);
+                    let align = self.peer_ptr_align(m, o);
                     return self.types.intern_ptr(PtrTypeInfo {
                         is_const: m.is_const || o.is_const,
                         is_volatile: m.is_volatile || o.is_volatile,
@@ -3109,7 +3154,7 @@ impl Sema {
             }
             // Const widening on pointers of same child, size, and bit range.
             if pa.size == pb.size && pa.child == pb.child && pa.packed == pb.packed {
-                let align = self.types.peer_ptr_align(&pa, &pb);
+                let align = self.peer_ptr_align(&pa, &pb);
                 return self.types.intern_ptr(PtrTypeInfo {
                     align,
                     is_const: pa.is_const || pb.is_const,
@@ -3935,8 +3980,7 @@ impl Sema {
     }
 
     fn const_representable(&mut self, v: &TypedComptime) -> bool {
-        self.ensure_type_laid_out(v.ty);
-        self.types.size_of(v.ty) > 0
+        self.size_of(v.ty) > 0
             && !self.comptime_only(v.ty)
             && !v.val.holds_runtime()
             && !v.val.refs_comptime_var(&self.heap)
@@ -4044,7 +4088,7 @@ impl Sema {
         let arr_val = ComptimeVal::Array(elems);
         let (bytes, relocs) = self.serialize_value(arr_ty, &arr_val, file, span);
         let gid = GlobalId(self.hir_globals.len() as u32);
-        let align = self.types.align_of(elem_ty).max(1);
+        let align = self.align_of(elem_ty).max(1);
         self.hir_globals.push(HirGlobal {
             id: gid,
             name: format!("__zig_cseq_{}", gid.0),

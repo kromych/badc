@@ -160,8 +160,7 @@ impl Sema {
             }
             "sizeOf" => {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
-                self.ensure_type_laid_out(ty);
-                let sz = self.types.size_of(ty);
+                let sz = self.size_of(ty);
                 Some(TypedComptime::new(
                     TypeId::COMPTIME_INT,
                     ComptimeVal::Int(i128::from(sz)),
@@ -169,8 +168,7 @@ impl Sema {
             }
             "bitSizeOf" => {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
-                self.ensure_type_laid_out(ty);
-                let bs = self.types.bit_size_of(ty);
+                let bs = self.bit_size_of(ty);
                 Some(TypedComptime::new(
                     TypeId::COMPTIME_INT,
                     ComptimeVal::Int(i128::from(bs)),
@@ -178,8 +176,7 @@ impl Sema {
             }
             "alignOf" => {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
-                self.ensure_type_laid_out(ty);
-                let al = self.types.align_of(ty);
+                let al = self.align_of(ty);
                 Some(TypedComptime::new(
                     TypeId::COMPTIME_INT,
                     ComptimeVal::Int(i128::from(al)),
@@ -1530,8 +1527,8 @@ impl Sema {
             _ => (p.child, None),
         };
         let ((s_elem, s_count), (d_elem, _)) = (elem(self, &sp), elem(self, &dp));
-        let d_size = self.types.size_of(d_elem) as usize;
-        if s_elem == d_elem || d_size == 0 || self.types.size_of(s_elem) == 0 {
+        let d_size = self.size_of(d_elem) as usize;
+        if s_elem == d_elem || d_size == 0 || self.size_of(s_elem) == 0 {
             return None;
         }
         let (ptr, s_count) = match &val.val {
@@ -1560,14 +1557,14 @@ impl Sema {
             path.pop();
         }
         let region_ty = self.heap.path_type(&self.types, slot, &path);
-        let region_size = self.types.size_of(region_ty) as usize;
+        let region_size = self.size_of(region_ty) as usize;
         let mut byte_offset = match self.types.get(region_ty) {
-            TypeKind::Array(a) => offset * self.types.size_of(a.child) as usize,
+            TypeKind::Array(a) => offset * self.size_of(a.child) as usize,
             _ if offset == 0 => 0,
             _ => return None,
         };
         let s_bytes = match s_count {
-            Some(n) => n * self.types.size_of(s_elem) as usize,
+            Some(n) => n * self.size_of(s_elem) as usize,
             None => region_size.checked_sub(byte_offset)?,
         };
         let (view_ty, len) = match (dp.size, self.types.get(dp.child)) {
@@ -1579,14 +1576,14 @@ impl Sema {
         };
         // A view past the place it starts at reads on into the value that
         // holds the place, the memory Zig's pointer cast reinterprets.
-        let view_size = self.types.size_of(view_ty) as usize;
+        let view_size = self.size_of(view_ty) as usize;
         let mut region_size = region_size;
         while byte_offset + view_size > region_size {
             let step = path.pop()?;
             let holder = self.heap.path_type(&self.types, slot, &path);
             byte_offset += match (step, self.types.get(holder)) {
                 (ComptimePathStep::Index(i), TypeKind::Array(a)) => {
-                    i * self.types.size_of(a.child) as usize
+                    i * self.size_of(a.child) as usize
                 }
                 (ComptimePathStep::Field(i), TypeKind::Struct(st)) => {
                     st.fields.get(i)?.offset as usize
@@ -1594,7 +1591,7 @@ impl Sema {
                 (ComptimePathStep::View { byte_offset, .. }, _) => byte_offset,
                 _ => return None,
             };
-            region_size = self.types.size_of(holder) as usize;
+            region_size = self.size_of(holder) as usize;
         }
         path.push(ComptimePathStep::View {
             byte_offset,
@@ -2069,7 +2066,7 @@ impl Sema {
         )
     }
 
-    pub fn comptime_bitcast(&self, val: TypedComptime, dst: TypeId) -> TypedComptime {
+    pub fn comptime_bitcast(&mut self, val: TypedComptime, dst: TypeId) -> TypedComptime {
         if let Some(only) = one_possible_value(&self.types, dst) {
             return TypedComptime::new(dst, only);
         }
@@ -2095,11 +2092,12 @@ impl Sema {
                 TypedComptime::new(dst, ComptimeVal::Int(wrap_int(iv, *signed, *bits)))
             }
             (TypeKind::Vector(sv), TypeKind::Vector(dv)) if sv.len == dv.len => {
+                let (sc, dc) = (sv.child, dv.child);
                 if let ComptimeVal::Vector(elems) = &val.val {
                     let out = elems
                         .iter()
                         .map(|e| {
-                            self.comptime_bitcast(TypedComptime::new(sv.child, e.clone()), dv.child)
+                            self.comptime_bitcast(TypedComptime::new(sc, e.clone()), dc)
                                 .val
                         })
                         .collect();
@@ -2229,11 +2227,11 @@ impl Sema {
         }
         match u.layout {
             ContainerLayout::Extern => {
-                let n = usize::try_from(self.types.size_of(fty)).ok()?;
+                let n = usize::try_from(self.size_of(fty)).ok()?;
                 deserialize_comptime(&self.types, fty, bytes.get(..n)?)
             }
             ContainerLayout::Packed => {
-                let bits = u16::try_from(self.types.bit_size_of(fty))
+                let bits = u16::try_from(self.bit_size_of(fty))
                     .ok()
                     .filter(|&b| b <= 128)?;
                 let low = (bytes.iter().take(16).enumerate())
@@ -2253,9 +2251,9 @@ impl Sema {
 
     /// `val` read back as a `dst` from its bytes, when both types have the same
     /// size and the value holds no pointer.
-    fn bitcast_bytes(&self, val: &TypedComptime, dst: TypeId) -> Option<ComptimeVal> {
-        let bits = self.types.bit_size_of(dst);
-        if bits == 0 || bits != self.types.bit_size_of(val.ty) {
+    fn bitcast_bytes(&mut self, val: &TypedComptime, dst: TypeId) -> Option<ComptimeVal> {
+        let bits = self.bit_size_of(dst);
+        if bits == 0 || bits != self.bit_size_of(val.ty) {
             return None;
         }
         if matches!(val.val, ComptimeVal::Undef) {
@@ -2268,7 +2266,7 @@ impl Sema {
             return None;
         }
         // Equal bit sizes may differ in padding: `[5]u8` and `u40`.
-        bytes.resize(self.types.size_of(dst) as usize, 0);
+        bytes.resize(self.size_of(dst) as usize, 0);
         deserialize_comptime(&self.types, dst, &bytes)
     }
 

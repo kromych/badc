@@ -153,7 +153,7 @@ impl Sema {
             Some(a) => u64::from(a),
             None => {
                 self.ensure_type_laid_out(p.child);
-                self.types.align_of(p.child)
+                self.align_of(p.child)
             }
         };
         let (sa, da) = (align(s), align(d));

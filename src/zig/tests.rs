@@ -16503,6 +16503,39 @@ fn ptr_from_int_resolves_the_pointee_for_its_alignment() {
     }
 }
 
+/// Pointer arithmetic, slicing and a pointer capture resolve the elements'
+/// layout, as Zig's `analyzeArithmetic`, `analyzeSlice` and `elemPtr` do,
+/// for a container no other operation resolves.
+#[test]
+fn operations_addressing_elements_resolve_their_layout() {
+    let decls = "const S = struct { a: u32, b: u64 };\n\
+                 var gm: [*]S = undefined;\nvar gs: []S = undefined;\n\
+                 var gc: [*c]S = undefined;\nvar gn: usize = 1;\n";
+    let bodies = [
+        "return @intFromPtr(gm + gn);",
+        "return @intFromPtr(gm - gn);",
+        "return @intFromPtr(gc + 2);",
+        "var q = gm;\n    q += 2;\n    return @intFromPtr(q);",
+        "var q = gm;\n    q -= 1;\n    return @intFromPtr(q);",
+        "return @intFromPtr(gm[gn..]);",
+        "return gm[1..gn].len;",
+        "return gs[gn..].len;",
+        "return @intFromPtr(gc[gn..]);",
+        "var n: usize = 0;\n    for (gs) |*e| n += @intFromPtr(e);\n    return n;",
+    ];
+    for body in bodies {
+        let src = alloc::format!("{decls}export fn f() usize {{\n    {body}\n}}\n");
+        for target in [Target::LinuxX64, Target::MacOSAarch64] {
+            let opts = CompileOptions::default()
+                .with_target(target)
+                .with_output_mode(OutputMode::Obj);
+            if let Err(errs) = compile_source_with_options(&src, &opts) {
+                panic!("{target:?}:\n{}", format_errors(&src, &errs));
+            }
+        }
+    }
+}
+
 /// A container's fields are resolved as an analysis unit of their own, as
 /// Zig resolves a container's type: an error in a field type stands
 /// whichever analysis asked for the resolution.

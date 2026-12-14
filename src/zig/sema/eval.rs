@@ -1900,7 +1900,7 @@ impl Sema {
                     return None;
                 };
                 let idx = iv.val.as_int()? as i64;
-                let stride = self.types.size_of(elem_ty) as i64;
+                let stride = self.size_of(elem_ty) as i64;
                 let attrs = self
                     .types
                     .elem_place(attrs, elem_ty, u64::try_from(idx).ok());
@@ -1951,10 +1951,8 @@ impl Sema {
                 // A store through an inactive field of a packed or extern
                 // union as wide as the union writes all of its bits.
                 let full = match layout {
-                    ContainerLayout::Packed => {
-                        self.types.bit_size_of(fty) == self.types.bit_size_of(ty)
-                    }
-                    ContainerLayout::Extern => self.types.size_of(fty) == self.types.size_of(ty),
+                    ContainerLayout::Packed => self.bit_size_of(fty) == self.bit_size_of(ty),
+                    ContainerLayout::Extern => self.size_of(fty) == self.size_of(ty),
                     ContainerLayout::Auto => false,
                 };
                 let payload = self.reinterpret_union_field(ty, &cur, i).filter(|_| full)?;
@@ -2043,7 +2041,7 @@ impl Sema {
                     TypeKind::Array(a) if p.size == PtrSize::One => a.child,
                     _ => p.child,
                 };
-                let at = offset + (idx as i64) * self.types.size_of(elem) as i64;
+                let at = offset + (idx as i64) * self.size_of(elem) as i64;
                 ComptimePtr::Global {
                     id: *id,
                     offset: at,
@@ -3328,7 +3326,7 @@ impl Sema {
 
     /// The allocation a comptime pointer `p` points into and its byte offset
     /// there.
-    fn comptime_addr(&self, p: &ComptimeVal) -> Option<(ComptimeAlloc, u64)> {
+    fn comptime_addr(&mut self, p: &ComptimeVal) -> Option<(ComptimeAlloc, u64)> {
         let p = match p {
             ComptimeVal::Ptr(p) => p,
             ComptimeVal::Int(a) => return Some((ComptimeAlloc::Address, u64::try_from(*a).ok()?)),
@@ -3341,7 +3339,7 @@ impl Sema {
                     TypeKind::Array(a) => a.child,
                     _ => ty,
                 };
-                let off = off + *offset as u64 * self.types.size_of(elem);
+                let off = off + *offset as u64 * self.size_of(elem);
                 Some((ComptimeAlloc::Slot(*slot), off))
             }
             ComptimePtr::Global { id, offset } => {
@@ -3431,8 +3429,13 @@ impl Sema {
 
     /// The comptime pointer `n` elements of `elem` past `p`, as `p + n` of a
     /// many-item or C pointer gives it; `None` before its allocation.
-    fn offset_comptime_ptr(&self, p: &ComptimeVal, elem: TypeId, n: i128) -> Option<ComptimeVal> {
-        let size = i128::from(self.types.size_of(elem));
+    fn offset_comptime_ptr(
+        &mut self,
+        p: &ComptimeVal,
+        elem: TypeId,
+        n: i128,
+    ) -> Option<ComptimeVal> {
+        let size = i128::from(self.size_of(elem));
         let ptr = match p {
             ComptimeVal::Int(a) => return Some(ComptimeVal::Int(a.checked_add(n * size)?)),
             ComptimeVal::Ptr(p) => p,
@@ -3446,7 +3449,7 @@ impl Sema {
                     TypeKind::Array(a) => a.child,
                     _ => ty,
                 };
-                if i128::from(self.types.size_of(unit)) != size {
+                if i128::from(self.size_of(unit)) != size {
                     return None;
                 }
                 let offset = usize::try_from(offset as i128 + n).ok()?;
@@ -3701,7 +3704,7 @@ impl Sema {
             ..
         } = base.val
         {
-            let offset = offset + (lo as u64 * self.types.size_of(elem_ty)) as i64;
+            let offset = offset + (lo as u64 * self.size_of(elem_ty)) as i64;
             let ptr = ComptimePtr::Global { id, offset };
             return EvalFlow::Value(TypedComptime::new(result_ty, value(ptr)));
         }

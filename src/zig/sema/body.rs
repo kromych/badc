@@ -691,15 +691,7 @@ impl<'a> FnAnalyzer<'a> {
                                 ty: TypeId::USIZE,
                                 span,
                             };
-                            let k = HirExprKind::Index {
-                                base: Box::new(base.clone()),
-                                index: Box::new(index),
-                            };
-                            HirExpr {
-                                kind: k,
-                                ty: a.child,
-                                span,
-                            }
+                            self.elem_hir(base.clone(), index, a.child, span)
                         })
                         .collect()
                 }
@@ -1325,7 +1317,7 @@ impl<'a> FnAnalyzer<'a> {
         if matches!(cv.val, ComptimeVal::RuntimeValue) {
             return None;
         }
-        let align = self.sema.types.align_of(ty).max(align) as usize;
+        let align = self.sema.align_of(ty).max(align) as usize;
         let (bytes, relocs) = self.sema.serialize_value(ty, &cv.val, self.file, span);
         Some(HirExpr {
             kind: HirExprKind::ConstData {
@@ -1868,7 +1860,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 if self.in_naked_fn()
                     && (!vd.is_const || ct_val.is_none())
-                    && !self.sema.types.is_zero_sized(ty)
+                    && self.sema.size_of(ty) != 0
                     && !self.sema.comptime_only(ty)
                 {
                     self.sema
@@ -1984,22 +1976,24 @@ impl<'a> FnAnalyzer<'a> {
                         AssignOp::Shr => HirBinOp::Shr,
                         AssignOp::Assign => unreachable!(),
                     };
-                    let r_coerced =
-                        if matches!(binop, HirBinOp::Shl | HirBinOp::ShlSat | HirBinOp::Shr) {
-                            rhs_hir
-                        } else if is_ptr_arith {
-                            self.coerce_hir(rhs_hir, TypeId::USIZE)
-                        } else {
-                            self.coerce_value(*rhs, rhs_hir, dst_ty)
-                        };
-                    HirExpr {
-                        kind: HirExprKind::Binary {
-                            op: binop,
-                            lhs: Box::new(lhs_hir.clone()),
-                            rhs: Box::new(r_coerced),
-                        },
-                        ty: dst_ty,
-                        span,
+                    if is_ptr_arith {
+                        self.ptr_offset(binop, lhs_hir.clone(), rhs_hir, span)
+                    } else {
+                        let r_coerced =
+                            if matches!(binop, HirBinOp::Shl | HirBinOp::ShlSat | HirBinOp::Shr) {
+                                rhs_hir
+                            } else {
+                                self.coerce_value(*rhs, rhs_hir, dst_ty)
+                            };
+                        HirExpr {
+                            kind: HirExprKind::Binary {
+                                op: binop,
+                                lhs: Box::new(lhs_hir.clone()),
+                                rhs: Box::new(r_coerced),
+                            },
+                            ty: dst_ty,
+                            span,
+                        }
                     }
                 };
                 out.push(HirStmt::Assign {
@@ -2255,30 +2249,22 @@ impl<'a> FnAnalyzer<'a> {
         self.sema.ensure_fields(base_ty);
         match self.sema.types.get(base_ty).clone() {
             TypeKind::Struct(s) => self.struct_field_read(base, &s, idx, span),
-            TypeKind::Array(a) => HirExpr {
-                kind: HirExprKind::Index {
-                    base: Box::new(base),
-                    index: Box::new(HirExpr {
-                        kind: HirExprKind::Int(idx as i128),
-                        ty: TypeId::USIZE,
-                        span,
-                    }),
-                },
-                ty: a.child,
-                span,
-            },
-            TypeKind::Vector(v) => HirExpr {
-                kind: HirExprKind::Index {
-                    base: Box::new(base),
-                    index: Box::new(HirExpr {
-                        kind: HirExprKind::Int(idx as i128),
-                        ty: TypeId::USIZE,
-                        span,
-                    }),
-                },
-                ty: v.child,
-                span,
-            },
+            TypeKind::Array(a) => {
+                let at = HirExpr {
+                    kind: HirExprKind::Int(idx as i128),
+                    ty: TypeId::USIZE,
+                    span,
+                };
+                self.elem_hir(base, at, a.child, span)
+            }
+            TypeKind::Vector(v) => {
+                let at = HirExpr {
+                    kind: HirExprKind::Int(idx as i128),
+                    ty: TypeId::USIZE,
+                    span,
+                };
+                self.elem_hir(base, at, v.child, span)
+            }
             _ => base,
         }
     }
@@ -2676,14 +2662,7 @@ impl<'a> FnAnalyzer<'a> {
                     self.sema.err(self.file, span, msg);
                     return self.void_expr(span);
                 }
-                HirExpr {
-                    kind: HirExprKind::Index {
-                        base: Box::new(b),
-                        index: Box::new(idx),
-                    },
-                    ty: elem_ty,
-                    span,
-                }
+                self.elem_hir(b, idx, elem_ty, span)
             }
             ExprKind::Slice {
                 base,
@@ -3290,7 +3269,7 @@ impl<'a> FnAnalyzer<'a> {
             ComptimeVal::Slice {
                 ptr: ptr @ ComptimePtr::Bytes { .. },
                 ..
-            } if self.sema.types.size_of(elem_ty) == 1 => {
+            } if self.sema.size_of(elem_ty) == 1 => {
                 let (data, at) = ptr.byte_object().unwrap_or_default();
                 let n = data.len();
                 let whole = ComptimeVal::Bytes(data);
@@ -3525,7 +3504,7 @@ impl<'a> FnAnalyzer<'a> {
                 HirExpr {
                     kind: HirExprKind::ConstData {
                         bytes,
-                        align: self.sema.types.align_of(inner_ty).max(1) as usize,
+                        align: self.sema.align_of(inner_ty).max(1) as usize,
                         relocs,
                     },
                     ty,
@@ -3570,7 +3549,7 @@ impl<'a> FnAnalyzer<'a> {
                 if let TypeKind::Pointer(p) = self.sema.types.get(ty).clone()
                     && p.size == PtrSize::Slice
                     && len > 0
-                    && !self.sema.types.is_zero_sized(p.child)
+                    && self.sema.size_of(p.child) != 0
                 {
                     let slice_val = ComptimeVal::Slice {
                         ptr: ptr.clone(),
@@ -3614,7 +3593,7 @@ impl<'a> FnAnalyzer<'a> {
                 HirExpr {
                     kind: HirExprKind::ConstAggregate {
                         bytes,
-                        align: self.sema.types.align_of(rty).max(1) as usize,
+                        align: self.sema.align_of(rty).max(1) as usize,
                         relocs,
                     },
                     ty: rty,
@@ -3624,7 +3603,7 @@ impl<'a> FnAnalyzer<'a> {
             other => {
                 // Serialize any aggregate / slice / optional / error union / array / vector / struct constant into static data
                 let rty = self.sema.default_runtime_type(ty);
-                if self.sema.types.is_zero_sized(rty) {
+                if self.sema.size_of(rty) == 0 {
                     return HirExpr {
                         kind: HirExprKind::Void,
                         ty: rty,
@@ -3635,7 +3614,7 @@ impl<'a> FnAnalyzer<'a> {
                 HirExpr {
                     kind: HirExprKind::ConstAggregate {
                         bytes,
-                        align: self.sema.types.align_of(rty).max(1) as usize,
+                        align: self.sema.align_of(rty).max(1) as usize,
                         relocs,
                     },
                     ty: rty,
@@ -4087,6 +4066,38 @@ impl<'a> FnAnalyzer<'a> {
         self.sema.is_bare_ident(self.file, e, "null")
     }
 
+    /// Element `index` of `base`, of type `elem`, whose layout is resolved
+    /// as Zig's `elemPtr` and `elemVal` resolve it to address the element.
+    fn elem_hir(&mut self, base: HirExpr, index: HirExpr, elem: TypeId, span: Span) -> HirExpr {
+        self.sema.ensure_type_laid_out(elem);
+        HirExpr {
+            kind: HirExprKind::Index {
+                base: Box::new(base),
+                index: Box::new(index),
+            },
+            ty: elem,
+            span,
+        }
+    }
+
+    /// The pointer `n` elements past `ptr`, or before it with `op` a
+    /// subtraction: the elements' layout is resolved, as Zig's
+    /// `analyzeArithmetic` resolves it to size them.
+    fn ptr_offset(&mut self, op: HirBinOp, ptr: HirExpr, n: HirExpr, span: Span) -> HirExpr {
+        self.sema.ensure_pointee_layout(ptr.ty);
+        let ty = ptr.ty;
+        let n = self.coerce_hir(n, TypeId::USIZE);
+        HirExpr {
+            kind: HirExprKind::Binary {
+                op,
+                lhs: Box::new(ptr),
+                rhs: Box::new(n),
+            },
+            ty,
+            span,
+        }
+    }
+
     /// The run-time `l op r` of two checked operands: pointer arithmetic,
     /// shifts, folded comparisons, or the operation in their peer type.
     fn binary_hir(&mut self, op: BinaryOp, l: HirExpr, r: HirExpr, span: Span) -> HirExpr {
@@ -4128,17 +4139,7 @@ impl<'a> FnAnalyzer<'a> {
         if matches!(hop, HirBinOp::Add | HirBinOp::Sub)
             && matches!(self.sema.types.get(l.ty), TypeKind::Pointer(_))
         {
-            let lty = l.ty;
-            let r = self.coerce_hir(r, TypeId::USIZE);
-            return HirExpr {
-                kind: HirExprKind::Binary {
-                    op: hop,
-                    lhs: Box::new(l),
-                    rhs: Box::new(r),
-                },
-                ty: lty,
-                span,
-            };
+            return self.ptr_offset(hop, l, r, span);
         }
 
         if matches!(hop, HirBinOp::Shl | HirBinOp::ShlSat | HirBinOp::Shr) {
@@ -4557,7 +4558,7 @@ impl<'a> FnAnalyzer<'a> {
         let child_ty = inner_target.unwrap_or(cv.ty);
         let cv = self.sema.coerce_comptime(self.file, span, cv, child_ty);
         let (bytes, relocs) = (self.sema).serialize_value(child_ty, &cv.val, self.file, span);
-        let align = self.sema.types.align_of(child_ty).max(1) as usize;
+        let align = self.sema.align_of(child_ty).max(1) as usize;
         HirExpr {
             kind: HirExprKind::ConstData {
                 bytes,
@@ -5449,9 +5450,9 @@ impl<'a> FnAnalyzer<'a> {
         let len = if src_elem == dp.child {
             src_len
         } else {
-            let (se, de) = (types.size_of(src_elem), types.size_of(dp.child));
+            let (se, de) = (self.sema.size_of(src_elem), self.sema.size_of(dp.child));
             let name = |t| self.sema.types.type_name(t);
-            let msg = match (types.get(src_elem), de) {
+            let msg = match (self.sema.types.get(src_elem), de) {
                 (TypeKind::Opaque { .. }, _) => Some(format!(
                     "cannot infer length of slice of '{}' from pointer to opaque type '{}' with unknown size",
                     name(dp.child),
@@ -5483,7 +5484,7 @@ impl<'a> FnAnalyzer<'a> {
 
     /// The pointer `index` elements of `elem_ty` past `base`, of type `ty`.
     fn advance_ptr(
-        &self,
+        &mut self,
         base: HirExpr,
         index: HirExpr,
         elem_ty: TypeId,
@@ -5495,9 +5496,7 @@ impl<'a> FnAnalyzer<'a> {
             ty: TypeId::USIZE,
             span,
         };
-        let elem_sz = usize_expr(HirExprKind::Int(i128::from(
-            self.sema.types.size_of(elem_ty),
-        )));
+        let elem_sz = usize_expr(HirExprKind::Int(i128::from(self.sema.size_of(elem_ty))));
         let byte_off = usize_expr(HirExprKind::Binary {
             op: HirBinOp::MulWrap,
             lhs: Box::new(index),
@@ -5552,6 +5551,8 @@ impl<'a> FnAnalyzer<'a> {
             },
             _ => TypeId::U8,
         };
+        // Zig's `analyzeSlice` resolves the elements' layout to address them.
+        self.sema.ensure_type_laid_out(elem);
         let (file, cid) = (self.file, self.cid);
         let sent = sentinel_expr.and_then(|s| self.sema.eval_sentinel(file, cid, &env, s, elem));
 
@@ -5774,22 +5775,16 @@ impl<'a> FnAnalyzer<'a> {
             }),
         ];
         if let Some(value) = sent {
-            let at_end = HirExpr {
-                kind: HirExprKind::Index {
-                    base: Box::new(local(ptr_local, mptr_ty)),
-                    index: Box::new(HirExpr {
-                        kind: HirExprKind::Binary {
-                            op: HirBinOp::SubWrap,
-                            lhs: Box::new(local(hi_local, TypeId::USIZE)),
-                            rhs: Box::new(local(lo_local, TypeId::USIZE)),
-                        },
-                        ty: TypeId::USIZE,
-                        span,
-                    }),
+            let len = HirExpr {
+                kind: HirExprKind::Binary {
+                    op: HirBinOp::SubWrap,
+                    lhs: Box::new(local(hi_local, TypeId::USIZE)),
+                    rhs: Box::new(local(lo_local, TypeId::USIZE)),
                 },
-                ty: elem_ty,
+                ty: TypeId::USIZE,
                 span,
             };
+            let at_end = self.elem_hir(local(ptr_local, mptr_ty), len, elem_ty, span);
             let expected = self.sentinel_hir(value, elem_ty, span);
             // `!=` of the element type: `null` is no payload, a NaN differs.
             let differs = match expected.kind {
@@ -8727,14 +8722,7 @@ impl<'a> FnAnalyzer<'a> {
                         ty,
                         span,
                     };
-                    let elem = HirExpr {
-                        kind: HirExprKind::Index {
-                            base: Box::new(base),
-                            index: Box::new(idx_ref),
-                        },
-                        ty: elem_ty,
-                        span,
-                    };
+                    let elem = self.elem_hir(base, idx_ref, elem_ty, span);
                     if cap.is_ptr {
                         let pty = self.place_ptr_ty(&elem, elem_ty, false);
                         let kind = HirExprKind::AddrOf(Box::new(elem));
@@ -8884,9 +8872,7 @@ impl<'a> FnAnalyzer<'a> {
                             && !typed_list.is_empty()
                         {
                             uniform_elem.and_then(|(ety, sent)| {
-                                if self.sema.types.is_zero_sized(ety)
-                                    || self.sema.comptime_only(ety)
-                                {
+                                if self.sema.size_of(ety) == 0 || self.sema.comptime_only(ety) {
                                     None
                                 } else {
                                     Some(Box::new(self.inline_seq_base(
@@ -9055,7 +9041,7 @@ impl<'a> FnAnalyzer<'a> {
                             if let Some(b) = base.as_ref().and_then(|b| b.0.as_ref()) {
                                 let mut base_ptr = b.clone();
                                 base_ptr.ty = pty;
-                                let esz = self.sema.types.size_of(ety) as i64;
+                                let esz = self.sema.size_of(ety) as i64;
                                 let elem_ptr = if i == 0 || esz == 0 {
                                     base_ptr
                                 } else {
@@ -9115,30 +9101,22 @@ impl<'a> FnAnalyzer<'a> {
                         };
                         let elem = match self.sema.types.get(*seq_ty).clone() {
                             TypeKind::Struct(s) => self.struct_field_read(base_expr, &s, i, span),
-                            TypeKind::Array(a) => HirExpr {
-                                kind: HirExprKind::Index {
-                                    base: Box::new(base_expr),
-                                    index: Box::new(HirExpr {
-                                        kind: HirExprKind::Int(i as i128),
-                                        ty: TypeId::USIZE,
-                                        span,
-                                    }),
-                                },
-                                ty: a.child,
-                                span,
-                            },
-                            TypeKind::Vector(v) => HirExpr {
-                                kind: HirExprKind::Index {
-                                    base: Box::new(base_expr),
-                                    index: Box::new(HirExpr {
-                                        kind: HirExprKind::Int(i as i128),
-                                        ty: TypeId::USIZE,
-                                        span,
-                                    }),
-                                },
-                                ty: v.child,
-                                span,
-                            },
+                            TypeKind::Array(a) => {
+                                let at = HirExpr {
+                                    kind: HirExprKind::Int(i as i128),
+                                    ty: TypeId::USIZE,
+                                    span,
+                                };
+                                self.elem_hir(base_expr, at, a.child, span)
+                            }
+                            TypeKind::Vector(v) => {
+                                let at = HirExpr {
+                                    kind: HirExprKind::Int(i as i128),
+                                    ty: TypeId::USIZE,
+                                    span,
+                                };
+                                self.elem_hir(base_expr, at, v.child, span)
+                            }
                             TypeKind::Pointer(p) => match self.sema.types.get(p.child).clone() {
                                 TypeKind::Struct(s) if s.is_tuple => {
                                     let base = HirExpr {
@@ -9154,18 +9132,12 @@ impl<'a> FnAnalyzer<'a> {
                                         TypeKind::Vector(v) => v.child,
                                         _ => p.child,
                                     };
-                                    HirExpr {
-                                        kind: HirExprKind::Index {
-                                            base: Box::new(base_expr),
-                                            index: Box::new(HirExpr {
-                                                kind: HirExprKind::Int(i as i128),
-                                                ty: TypeId::USIZE,
-                                                span,
-                                            }),
-                                        },
-                                        ty: child,
+                                    let at = HirExpr {
+                                        kind: HirExprKind::Int(i as i128),
+                                        ty: TypeId::USIZE,
                                         span,
-                                    }
+                                    };
+                                    self.elem_hir(base_expr, at, child, span)
                                 }
                             },
                             _ => base_expr,
@@ -9638,6 +9610,7 @@ impl<'a> FnAnalyzer<'a> {
         cases: &[HirSwitchCase],
         span: Span,
     ) -> Option<Vec<BigInt>> {
+        self.sema.ensure_type_laid_out(tag_ty);
         let types = &self.sema.types;
         if let Some(values) = types.named_tag_values(tag_ty) {
             return Some(
@@ -11458,7 +11431,7 @@ impl<'a> FnAnalyzer<'a> {
                     TypeKind::Vector(v) => (v.child, Some(v.len)),
                     _ => (aty, None),
                 };
-                let bits = self.sema.types.bit_size_of(elem).clamp(1, 128) as u16;
+                let bits = self.sema.bit_size_of(elem).clamp(1, 128) as u16;
                 let log_bits = (16 - bits.leading_zeros()).max(1) as u16;
                 let rty = self.sema.types.intern_int(false, log_bits);
                 let rty = len.map_or(rty, |n| self.sema.types.intern_vector(n, rty));

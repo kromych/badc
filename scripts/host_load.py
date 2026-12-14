@@ -32,12 +32,19 @@ except ImportError:  # Windows
 HELD = "BADC_LOAD_LOCK_HELD"
 
 
+def held_directories(marker: str, home: str) -> list[str]:
+    """The lock directories a `HELD` value names. A holder that marks no
+    directory, `shared` or `exclusive`, holds the home lock."""
+    return [home if h in ("shared", "exclusive") else h for h in marker.split(os.pathsep) if h]
+
+
 @contextlib.contextmanager
 def held(exclusive: bool, directory: pathlib.Path | None = None) -> Iterator[float]:
     """Hold the host's load lock for the block; yields the seconds waited."""
-    where = str(directory or pathlib.Path.home())
+    home = str(pathlib.Path.home())
+    where = str(directory or home)
     holds = os.environ.get(HELD, "")
-    if fcntl is None or where in holds.split(os.pathsep):
+    if fcntl is None or where in held_directories(holds, home):
         if fcntl is not None and exclusive:
             print(f"[host_load] runs under the caller's hold of {where}/.badc-load.lock, not alone", flush=True)
         yield 0.0

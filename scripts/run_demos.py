@@ -228,6 +228,9 @@ def self_test() -> int:
             [sys.executable, "-c", other_lane], stdout=subprocess.PIPE, text=True, env=env
         )
         assert child.stdout is not None and child.stdout.readline().strip() == "held"
+        sep = os.pathsep
+        assert host_load.held_directories("shared", "/h") == ["/h"]
+        assert host_load.held_directories(f"/a{sep}exclusive", "/h") == ["/a", "/h"]
         # A caller's hold of the home lock leaves the lock in `tmp` to be taken.
         outer = os.environ.get(host_load.HELD)
         os.environ[host_load.HELD] = str(pathlib.Path.home())

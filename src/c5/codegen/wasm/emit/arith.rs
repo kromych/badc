@@ -1,8 +1,9 @@
 //! Integer, floating-point, bit-count, byte-swap, and cast lowering for Wasm.
 
 use super::FuncEmitter;
-use crate::c5::codegen::passes::narrow::{is_cmp32, is_div32};
+use crate::c5::codegen::passes::narrow::is_div32;
 use crate::c5::codegen::wasm::encode::{ValType, op};
+use crate::c5::codegen::wasm::locals::is_shift_lt_32;
 use crate::c5::error::C5Error;
 use crate::c5::ir::{
     BinOp, BitCountOp, FpCastKind, ValueId, is_fp_arith_op, is_fp_comparison_op,
@@ -33,7 +34,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             return Ok(());
         }
         if is_int_comparison_op(bop) {
-            if is_cmp32(&self.func.cmp32, v) {
+            if self.layout.is_cmp32(self.func, v) {
                 self.emit_i32(lhs);
                 self.emit_i32(rhs);
                 self.emit_int_cmp_op_i32(bop);
@@ -76,6 +77,24 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             self.emit_i32(lhs);
             self.emit_i32(rhs);
             self.emit_int_arith_op_i32(bop);
+        } else if bop == BinOp::Shru
+            && self.val_type(lhs) == ValType::I32
+            && self.layout.ext32[lhs as usize].zero
+            && is_shift_lt_32(self.func, rhs)
+        {
+            self.emit_i32(lhs);
+            self.emit_i32(rhs);
+            self.enc.op(op::I32_SHR_U);
+            self.enc.op(op::I64_EXTEND_I32_U);
+        } else if bop == BinOp::Shr
+            && self.val_type(lhs) == ValType::I32
+            && self.layout.ext32[lhs as usize].sign
+            && is_shift_lt_32(self.func, rhs)
+        {
+            self.emit_i32(lhs);
+            self.emit_i32(rhs);
+            self.enc.op(op::I32_SHR_S);
+            self.enc.op(op::I64_EXTEND_I32_S);
         } else {
             self.emit_i64(lhs);
             self.emit_i64(rhs);
@@ -112,9 +131,9 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             return Ok(());
         }
         if is_int_comparison_op(bop) {
-            if is_cmp32(&self.func.cmp32, v) {
+            if self.layout.is_cmp32(self.func, v) {
                 self.emit_i32(lhs);
-                if bop == BinOp::Eq && rhs_imm as i32 == 0 {
+                if matches!(bop, BinOp::Eq | BinOp::Ule) && rhs_imm == 0 {
                     self.enc.op(op::I32_EQZ);
                 } else {
                     self.enc.i32_const(rhs_imm as i32);
@@ -122,7 +141,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 }
             } else {
                 self.emit_i64(lhs);
-                if bop == BinOp::Eq && rhs_imm == 0 {
+                if matches!(bop, BinOp::Eq | BinOp::Ule) && rhs_imm == 0 {
                     self.enc.op(op::I64_EQZ);
                 } else {
                     self.enc.i64_const(rhs_imm);
@@ -183,6 +202,28 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 self.enc.op(op::I32_AND);
             }
             self.enc.op(op::I64_EXTEND_I32_U);
+        } else if bop == BinOp::Shru
+            && (0..32).contains(&rhs_imm)
+            && self.val_type(lhs) == ValType::I32
+            && self.layout.ext32[lhs as usize].zero
+        {
+            self.emit_i32(lhs);
+            if rhs_imm != 0 {
+                self.enc.i32_const(rhs_imm as i32);
+                self.enc.op(op::I32_SHR_U);
+            }
+            self.enc.op(op::I64_EXTEND_I32_U);
+        } else if bop == BinOp::Shr
+            && (0..32).contains(&rhs_imm)
+            && self.val_type(lhs) == ValType::I32
+            && self.layout.ext32[lhs as usize].sign
+        {
+            self.emit_i32(lhs);
+            if rhs_imm != 0 {
+                self.enc.i32_const(rhs_imm as i32);
+                self.enc.op(op::I32_SHR_S);
+            }
+            self.enc.op(op::I64_EXTEND_I32_S);
         } else {
             self.emit_i64(lhs);
             self.enc.i64_const(rhs_imm);
@@ -870,19 +911,37 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 }
             }
             FpCastKind::IntToFp => {
-                self.emit_i64(value);
-                if self.val_type(v) == ValType::F32 {
-                    self.enc.op(op::F32_CONVERT_I64_S);
+                if self.layout.ext32[value as usize].sign && self.val_type(value) == ValType::I32 {
+                    self.emit_i32(value);
+                    if self.val_type(v) == ValType::F32 {
+                        self.enc.op(op::F32_CONVERT_I32_S);
+                    } else {
+                        self.enc.op(op::F64_CONVERT_I32_S);
+                    }
                 } else {
-                    self.enc.op(op::F64_CONVERT_I64_S);
+                    self.emit_i64(value);
+                    if self.val_type(v) == ValType::F32 {
+                        self.enc.op(op::F32_CONVERT_I64_S);
+                    } else {
+                        self.enc.op(op::F64_CONVERT_I64_S);
+                    }
                 }
             }
             FpCastKind::UIntToFp => {
-                self.emit_i64(value);
-                if self.val_type(v) == ValType::F32 {
-                    self.enc.op(op::F32_CONVERT_I64_U);
+                if self.layout.ext32[value as usize].zero && self.val_type(value) == ValType::I32 {
+                    self.emit_i32(value);
+                    if self.val_type(v) == ValType::F32 {
+                        self.enc.op(op::F32_CONVERT_I32_U);
+                    } else {
+                        self.enc.op(op::F64_CONVERT_I32_U);
+                    }
                 } else {
-                    self.enc.op(op::F64_CONVERT_I64_U);
+                    self.emit_i64(value);
+                    if self.val_type(v) == ValType::F32 {
+                        self.enc.op(op::F32_CONVERT_I64_U);
+                    } else {
+                        self.enc.op(op::F64_CONVERT_I64_U);
+                    }
                 }
             }
             FpCastKind::F32ToF64 => {

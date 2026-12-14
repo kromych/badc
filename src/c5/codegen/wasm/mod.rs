@@ -158,12 +158,229 @@ pub(crate) struct WasmBuild {
     pub ssa_dump: String,
 }
 
+/// Pre-indexed symbol tables for one `Program` to avoid O(F * S) linear scans.
+struct UnitSymIndex<'a> {
+    def_fun_by_pc: BTreeMap<usize, usize>,
+    fun_by_name: BTreeMap<&'a str, usize>,
+    fun_or_sys_by_name: BTreeMap<&'a str, usize>,
+}
+
+impl<'a> UnitSymIndex<'a> {
+    fn build(program: &'a Program) -> Self {
+        let mut def_fun_by_pc = BTreeMap::new();
+        let mut fun_by_name = BTreeMap::new();
+        let mut fun_or_sys_by_name = BTreeMap::new();
+        for (i, s) in program.symbols.iter().enumerate() {
+            let is_fun = s.is_fun_entity();
+            let is_sys = s.class == Token::Sys as i64;
+            if is_fun {
+                let ln = s.link_name();
+                fun_by_name.entry(ln).or_insert(i);
+                fun_or_sys_by_name.entry(ln).or_insert(i);
+                if s.defined_here && !s.is_alias {
+                    def_fun_by_pc.entry(s.val as usize).or_insert(i);
+                }
+            } else if is_sys {
+                fun_or_sys_by_name.entry(s.link_name()).or_insert(i);
+            }
+        }
+        Self {
+            def_fun_by_pc,
+            fun_by_name,
+            fun_or_sys_by_name,
+        }
+    }
+
+    fn def_sym(&self, program: &'a Program, ent_pc: usize) -> Option<&'a crate::c5::symbol::Symbol> {
+        self.def_fun_by_pc.get(&ent_pc).map(|&i| &program.symbols[i])
+    }
+}
+
 /// One optimized compilation unit participating in a standalone `.wasm` build.
 struct UnitInput<'a> {
     program: &'a Program,
     funcs: Vec<FunctionSsa>,
     data_base: u32,
     tls_base: u32,
+}
+
+struct UnitMemLayout {
+    stack_top: u32,
+    main_tls_base: u32,
+    tls_size: u32,
+    tls_align: u32,
+    data_end: u32,
+    heap_base: u32,
+    initial_pages: u32,
+}
+
+fn layout_units_memory<'a>(
+    program: &'a Program,
+    main_funcs: Vec<FunctionSsa>,
+    rt_progs: &'a [Program],
+    rt_funcs: Vec<Vec<FunctionSsa>>,
+    relocatable: bool,
+    wasm_atomics: bool,
+) -> (Vec<UnitInput<'a>>, UnitMemLayout) {
+    let stack_top = if relocatable { 0 } else { DEFAULT_STACK_SIZE };
+    let mut cursor = stack_top;
+    let mut units: Vec<UnitInput<'a>> = Vec::with_capacity(1 + rt_progs.len());
+    let mut tls_rel_cursor: u32 = 0;
+    let mut tls_align_all: u32 = 16;
+    for (p, funcs) in core::iter::once((program, main_funcs)).chain(rt_progs.iter().zip(rt_funcs)) {
+        let (data_base, tls_base) = if relocatable {
+            (0, 0)
+        } else {
+            let data_align = (p.data_align.max(16) as u32).next_power_of_two();
+            let data_base = cursor.next_multiple_of(data_align);
+            let data_len = p.image_len() as u32;
+            cursor = if data_len > 0 {
+                data_base + data_len.next_multiple_of(16)
+            } else {
+                data_base
+            };
+            let tls_len = (p.tls_data.len() + p.tls_zero_fill_len) as u32;
+            let tls_base = if wasm_atomics {
+                if tls_len > 0 {
+                    let ta = (p.tls_align.max(16) as u32).next_power_of_two();
+                    tls_align_all = tls_align_all.max(ta);
+                    let rel = tls_rel_cursor.next_multiple_of(ta);
+                    tls_rel_cursor = rel + tls_len;
+                    rel
+                } else {
+                    tls_rel_cursor
+                }
+            } else if tls_len > 0 {
+                let tls_align = (p.tls_align.max(16) as u32).next_power_of_two();
+                let base = cursor.next_multiple_of(tls_align);
+                cursor = base + tls_len.next_multiple_of(16);
+                base
+            } else {
+                cursor
+            };
+            (data_base, tls_base)
+        };
+        units.push(UnitInput {
+            program: p,
+            funcs,
+            data_base,
+            tls_base,
+        });
+    }
+
+    let (main_tls_base, tls_size, tls_align) = if !relocatable && wasm_atomics {
+        let sz = tls_rel_cursor.next_multiple_of(tls_align_all);
+        let base = cursor.next_multiple_of(tls_align_all);
+        cursor = base + sz;
+        (base, sz, tls_align_all)
+    } else {
+        (0, 0, 1)
+    };
+    let data_end = cursor;
+    let heap_base = data_end.next_multiple_of(16);
+    let initial_pages = heap_base.div_ceil(WASM_PAGE_SIZE).max(1);
+    (
+        units,
+        UnitMemLayout {
+            stack_top,
+            main_tls_base,
+            tls_size,
+            tls_align,
+            data_end,
+            heap_base,
+            initial_pages,
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_unit_data_segments<'a>(
+    ctx: &mut ModuleCtx<'a>,
+    program: &'a Program,
+    units: &[UnitInput<'a>],
+    seg_infos: &[WasmSegInfo],
+    reloc_aligns: (u32, u32),
+    relocatable: bool,
+    wasm_atomics: bool,
+    main_tls_base: u32,
+    tls_size: u32,
+    wasm_funcs: &mut Vec<WasmFunc>,
+) -> Result<(Vec<WasmDataSeg>, Option<u32>), C5Error> {
+    if relocatable {
+        ctx.unit_idx = 0;
+        ctx.program = program;
+        let segs = build_reloc_data_segments(ctx, program, &units[0].funcs, seg_infos, reloc_aligns)?;
+        return Ok((segs, None));
+    }
+    let mut data_segments = Vec::new();
+    if wasm_atomics {
+        let mut tls_template: Vec<u8> = Vec::new();
+        for (uid, u) in units.iter().enumerate() {
+            ctx.unit_idx = uid;
+            ctx.program = u.program;
+            ctx.data_base = u.data_base;
+            ctx.tls_base = main_tls_base + u.tls_base;
+            let segs = build_data_segments(
+                ctx,
+                uid,
+                u.program,
+                &u.funcs,
+                u.data_base,
+                main_tls_base + u.tls_base,
+                false,
+            )?;
+            data_segments.extend(segs);
+            if !u.program.tls_data.is_empty() {
+                let mut bytes = u.program.tls_data.clone();
+                patch_relocs(
+                    ctx,
+                    uid,
+                    u.program,
+                    &mut bytes,
+                    &u.program.tls_data_relocs,
+                    &u.program.tls_code_relocs,
+                    &u.program.tls_extern_data_relocs,
+                    u.data_base,
+                    main_tls_base + u.tls_base,
+                )?;
+                let dst_start = u.tls_base as usize;
+                let dst_end = dst_start + bytes.len();
+                if tls_template.len() < dst_end {
+                    tls_template.resize(dst_end, 0);
+                }
+                tls_template[dst_start..dst_end].copy_from_slice(&bytes);
+            }
+        }
+        let passive_tls_seg = if !tls_template.is_empty() {
+            data_segments.push(WasmDataSeg {
+                offset: main_tls_base,
+                bytes: tls_template.clone(),
+                passive: false,
+                relocs: Vec::new(),
+            });
+            let idx = data_segments.len() as u32;
+            data_segments.push(WasmDataSeg {
+                offset: 0,
+                bytes: tls_template,
+                passive: true,
+                relocs: Vec::new(),
+            });
+            Some((idx, data_segments.last().unwrap().bytes.len() as u32))
+        } else {
+            None
+        };
+        let init_tls_idx = Some(synthesize_init_tls(ctx, wasm_funcs, passive_tls_seg, tls_size));
+        return Ok((data_segments, init_tls_idx));
+    }
+    for (uid, u) in units.iter().enumerate() {
+        ctx.unit_idx = uid;
+        ctx.program = u.program;
+        ctx.data_base = u.data_base;
+        ctx.tls_base = u.tls_base;
+        let segs = build_data_segments(ctx, uid, u.program, &u.funcs, u.data_base, u.tls_base, true)?;
+        data_segments.extend(segs);
+    }
+    Ok((data_segments, None))
 }
 
 /// Lower one compiled `Program` for `Target::Wasm32` / `Target::Wasm32Wasi`
@@ -204,70 +421,29 @@ pub(crate) fn lower_unit(
     let rt_units: Vec<(Program, Vec<FunctionSsa>)> = Vec::new();
 
     // 1. Compute stack-first linear memory layout across unit 0 and pulled RT units.
-    let stack_top = if relocatable { 0 } else { DEFAULT_STACK_SIZE };
-    let mut cursor = stack_top;
     let mut rt_funcs: Vec<Vec<FunctionSsa>> = Vec::with_capacity(rt_units.len());
     let mut rt_progs: Vec<Program> = Vec::with_capacity(rt_units.len());
     for (p, funcs) in rt_units {
         rt_progs.push(p);
         rt_funcs.push(funcs);
     }
-    let mut units: Vec<UnitInput<'_>> = Vec::with_capacity(1 + rt_progs.len());
-    let mut tls_rel_cursor: u32 = 0;
-    let mut tls_align_all: u32 = 16;
-    for (p, funcs) in core::iter::once((program, opt.funcs)).chain(rt_progs.iter().zip(rt_funcs)) {
-        let (data_base, tls_base) = if relocatable {
-            (0, 0)
-        } else {
-            let data_align = (p.data_align.max(16) as u32).next_power_of_two();
-            let data_base = cursor.next_multiple_of(data_align);
-            let data_len = p.image_len() as u32;
-            cursor = if data_len > 0 {
-                data_base + data_len.next_multiple_of(16)
-            } else {
-                data_base
-            };
-            let tls_len = (p.tls_data.len() + p.tls_zero_fill_len) as u32;
-            let tls_base = if options.wasm_atomics {
-                if tls_len > 0 {
-                    let ta = (p.tls_align.max(16) as u32).next_power_of_two();
-                    tls_align_all = tls_align_all.max(ta);
-                    let rel = tls_rel_cursor.next_multiple_of(ta);
-                    tls_rel_cursor = rel + tls_len;
-                    rel
-                } else {
-                    tls_rel_cursor
-                }
-            } else if tls_len > 0 {
-                let tls_align = (p.tls_align.max(16) as u32).next_power_of_two();
-                let base = cursor.next_multiple_of(tls_align);
-                cursor = base + tls_len.next_multiple_of(16);
-                base
-            } else {
-                cursor
-            };
-            (data_base, tls_base)
-        };
-        units.push(UnitInput {
-            program: p,
-            funcs,
-            data_base,
-            tls_base,
-        });
-    }
-
-    let (main_tls_base, tls_size, tls_align) = if !relocatable && options.wasm_atomics {
-        let sz = tls_rel_cursor.next_multiple_of(tls_align_all);
-        let base = cursor.next_multiple_of(tls_align_all);
-        cursor = base + sz;
-        (base, sz, tls_align_all)
-    } else {
-        (0, 0, 1)
-    };
-
-    let data_end = cursor;
-    let heap_base = data_end.next_multiple_of(16);
-    let initial_pages = heap_base.div_ceil(WASM_PAGE_SIZE).max(1);
+    let (mut units, mem) = layout_units_memory(
+        program,
+        opt.funcs,
+        &rt_progs,
+        rt_funcs,
+        relocatable,
+        options.wasm_atomics,
+    );
+    let UnitMemLayout {
+        stack_top,
+        main_tls_base,
+        tls_size,
+        tls_align,
+        data_end,
+        heap_base,
+        initial_pages,
+    } = mem;
 
     let mut ctx = ModuleCtx {
         target,
@@ -316,21 +492,46 @@ pub(crate) fn lower_unit(
 
     // 2. Discover and register all referenced external imports FIRST because
     //    Wasm function indices place all imports ahead of defined functions.
+    let sym_indices: Vec<UnitSymIndex<'_>> =
+        units.iter().map(|u| UnitSymIndex::build(u.program)).collect();
     let mut defined_names: BTreeSet<String> = BTreeSet::new();
     let mut defined_pcs: BTreeSet<(usize, usize)> = BTreeSet::new();
     for (uid, u) in units.iter().enumerate() {
+        let sidx = &sym_indices[uid];
         for f in &u.funcs {
             defined_pcs.insert((uid, f.ent_pc));
             defined_names.insert(f.name.clone());
-            if let Some(ln) = link_name_for_pc(u.program, f.ent_pc) {
-                defined_names.insert(String::from(ln));
+            if let Some(sym) = sidx.def_sym(u.program, f.ent_pc) {
+                defined_names.insert(String::from(sym.link_name()));
             }
         }
         for alias in &u.program.function_aliases {
             defined_names.insert(alias.name.clone());
         }
     }
-    collect_imports(&mut ctx, &units, &defined_pcs, &defined_names, target, relocatable)?;
+
+    // Precompute block reachability & instruction liveness once per function
+    // so both `collect_imports` and `locals::build_layout` reuse it.
+    let mut precomputed_live: Vec<Vec<Option<locals::FuncLiveness>>> = units
+        .iter()
+        .map(|u| {
+            u.funcs
+                .iter()
+                .map(|f| Some(locals::FuncLiveness::compute(f)))
+                .collect()
+        })
+        .collect();
+
+    collect_imports(
+        &mut ctx,
+        &units,
+        &sym_indices,
+        &precomputed_live,
+        &defined_pcs,
+        &defined_names,
+        target,
+        relocatable,
+    )?;
 
     let mut setjmp_sites_by_fn: BTreeMap<(usize, usize), Vec<SetjmpSite>> = BTreeMap::new();
     if options.wasm_exceptions {
@@ -339,6 +540,7 @@ pub(crate) fn lower_unit(
                 let sites =
                     split_setjmp_blocks(f, u.program, &defined_pcs, &defined_names, uid);
                 if !sites.is_empty() {
+                    precomputed_live[uid][fi] = None;
                     setjmp_sites_by_fn.insert((uid, fi), sites);
                 }
             }
@@ -351,6 +553,7 @@ pub(crate) fn lower_unit(
     let mut def_abis: Vec<(usize, usize, FuncAbi, u32)> = Vec::with_capacity(total_funcs);
     let mut next_def = 0u32;
     for (uid, u) in units.iter().enumerate() {
+        let sidx = &sym_indices[uid];
         for (fi, f) in u.funcs.iter().enumerate() {
             let wasm_idx = import_count + next_def;
             next_def += 1;
@@ -358,7 +561,9 @@ pub(crate) fn lower_unit(
             let type_idx = ctx.intern_type(abi.sig.clone());
             ctx.func_by_ent_pc.insert((uid, f.ent_pc), wasm_idx);
             ctx.func_abis.insert((uid, f.ent_pc), abi.clone());
-            let link_name = link_name_for_pc(u.program, f.ent_pc).unwrap_or(f.name.as_str());
+            let link_name = sidx
+                .def_sym(u.program, f.ent_pc)
+                .map_or(f.name.as_str(), |s| s.link_name());
             ctx.func_by_name
                 .entry(String::from(link_name))
                 .or_insert_with(|| (wasm_idx, abi.clone()));
@@ -380,11 +585,38 @@ pub(crate) fn lower_unit(
         }
     }
 
-    let seg_infos = if relocatable {
-        populate_reloc_state(&mut ctx, program, &units[0].funcs, &def_abis)
+    let (seg_infos, reloc_aligns) = if relocatable {
+        populate_reloc_state(&mut ctx, program, &units[0].funcs, &def_abis, &sym_indices[0])
     } else {
-        Vec::new()
+        (Vec::new(), (1, 1))
     };
+
+    let vars_by_fn_pc: BTreeMap<u64, Vec<usize>> = if options.debug_info {
+        let mut map: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+        for (vi, v) in program.variables.iter().enumerate() {
+            map.entry(v.function_bc_pc).or_default().push(vi);
+        }
+        map
+    } else {
+        BTreeMap::new()
+    };
+
+    #[cfg(feature = "std")]
+    let ssa_dump = if options.dump_ssa {
+        let mut out = String::new();
+        for f in &units[0].funcs {
+            out.push_str(&format!(
+                "; --- SSA dump (wasm) ent_pc={} name={} ---\n",
+                f.ent_pc, f.name
+            ));
+            out.push_str(&crate::c5::codegen::ssa::dump::dump_ssa(f, None));
+        }
+        out
+    } else {
+        String::new()
+    };
+    #[cfg(not(feature = "std"))]
+    let ssa_dump = String::new();
 
     // 4. Lower every defined function body across all units.
     let mut wasm_funcs: Vec<WasmFunc> = Vec::with_capacity(total_funcs + 1);
@@ -422,6 +654,7 @@ pub(crate) fn lower_unit(
             is_dispatch,
             has_setjmp,
             options.optimize,
+            precomputed_live[*uid][*fi].take(),
             &callee_variadic,
         );
         let emit_debug = options.debug_info && *uid == 0;
@@ -444,8 +677,19 @@ pub(crate) fn lower_unit(
                 emitter.line_rows,
             )
         };
-        let func_debug = emit_debug
-            .then(|| collect_func_debug(program, f, &layout, prologue_end, line_rows));
+        let func_debug = emit_debug.then(|| {
+            collect_func_debug(
+                program,
+                &sym_indices[0],
+                vars_by_fn_pc
+                    .get(&(f.ent_pc as u64))
+                    .map_or(&[][..], Vec::as_slice),
+                f,
+                &layout,
+                prologue_end,
+                line_rows,
+            )
+        });
         wasm_funcs.push(WasmFunc {
             name: f.name.clone(),
             ent_pc: if *uid == 0 { f.ent_pc } else { usize::MAX },
@@ -480,101 +724,26 @@ pub(crate) fn lower_unit(
     };
 
     // 6. Build active static data and TLS data segments across all units.
-    let mut data_segments = Vec::new();
-    let mut init_tls_idx: Option<u32> = None;
-    if relocatable {
-        ctx.unit_idx = 0;
-        ctx.program = program;
-        data_segments = build_reloc_data_segments(&mut ctx, program, &units[0].funcs, &seg_infos)?;
-    } else if options.wasm_atomics {
-        let mut tls_template: Vec<u8> = Vec::new();
-        for (uid, u) in units.iter().enumerate() {
-            ctx.unit_idx = uid;
-            ctx.program = u.program;
-            ctx.data_base = u.data_base;
-            ctx.tls_base = main_tls_base + u.tls_base;
-            let segs = build_data_segments(
-                &mut ctx,
-                uid,
-                u.program,
-                &u.funcs,
-                u.data_base,
-                main_tls_base + u.tls_base,
-                false,
-            )?;
-            data_segments.extend(segs);
-            if !u.program.tls_data.is_empty() {
-                let mut bytes = u.program.tls_data.clone();
-                patch_relocs(
-                    &mut ctx,
-                    uid,
-                    u.program,
-                    &mut bytes,
-                    &u.program.tls_data_relocs,
-                    &u.program.tls_code_relocs,
-                    &u.program.tls_extern_data_relocs,
-                    u.data_base,
-                    main_tls_base + u.tls_base,
-                )?;
-                let dst_start = u.tls_base as usize;
-                let dst_end = dst_start + bytes.len();
-                if tls_template.len() < dst_end {
-                    tls_template.resize(dst_end, 0);
-                }
-                tls_template[dst_start..dst_end].copy_from_slice(&bytes);
-            }
-        }
-        let passive_tls_seg = if !tls_template.is_empty() {
-            // Active copy initializes the main thread's TLS block on instantiation.
-            data_segments.push(WasmDataSeg {
-                offset: main_tls_base,
-                bytes: tls_template.clone(),
-                passive: false,
-                relocs: Vec::new(),
-            });
-            let idx = data_segments.len() as u32;
-            data_segments.push(WasmDataSeg {
-                offset: 0,
-                bytes: tls_template.clone(),
-                passive: true,
-                relocs: Vec::new(),
-            });
-            Some((idx, tls_template.len() as u32))
-        } else {
-            None
-        };
-        init_tls_idx = Some(synthesize_init_tls(
-            &mut ctx,
-            &mut wasm_funcs,
-            passive_tls_seg,
-            tls_size,
-        ));
-    } else {
-        for (uid, u) in units.iter().enumerate() {
-            ctx.unit_idx = uid;
-            ctx.program = u.program;
-            ctx.data_base = u.data_base;
-            ctx.tls_base = u.tls_base;
-            let segs = build_data_segments(
-                &mut ctx,
-                uid,
-                u.program,
-                &u.funcs,
-                u.data_base,
-                u.tls_base,
-                true,
-            )?;
-            data_segments.extend(segs);
-        }
-    }
+    let (data_segments, init_tls_idx) = emit_unit_data_segments(
+        &mut ctx,
+        program,
+        &units,
+        &seg_infos,
+        reloc_aligns,
+        relocatable,
+        options.wasm_atomics,
+        main_tls_base,
+        tls_size,
+        &mut wasm_funcs,
+    )?;
 
     // 7. Assemble module exports from unit 0.
     ctx.unit_idx = 0;
     ctx.program = program;
     let exports = if relocatable {
-        build_reloc_exports(&ctx, program, &wasm_funcs)
+        build_reloc_exports(&ctx, program, &sym_indices[0], &wasm_funcs)
     } else {
-        build_exports(&ctx, program, &wasm_funcs, ctors_idx, init_tls_idx)
+        build_exports(&ctx, program, &sym_indices[0], &wasm_funcs, ctors_idx, init_tls_idx)
     };
 
     let debug_unit = options.debug_info.then(|| {
@@ -629,7 +798,7 @@ pub(crate) fn lower_unit(
         debug_unit,
         raw_dwarf: None,
         diagnostics: sink.diagnostics().to_vec(),
-        ssa_dump: String::new(),
+        ssa_dump,
     })
 }
 
@@ -641,43 +810,75 @@ struct CachedRtMember {
 }
 
 #[cfg(feature = "linker")]
-fn with_wasm_rt_members<R>(
+struct LazyRtMember {
+    label: String,
+    body: &'static str,
     target: Target,
-    f: impl FnOnce(&[CachedRtMember]) -> Result<R, C5Error>,
+    candidates: crate::c5::linker::on_demand::CandidateSyms,
+    compiled: core::cell::OnceCell<Result<Option<CachedRtMember>, C5Error>>,
+}
+
+#[cfg(feature = "linker")]
+impl LazyRtMember {
+    fn get(&self) -> Result<Option<&CachedRtMember>, C5Error> {
+        let res = self.compiled.get_or_init(|| {
+            let mut copts = crate::c5::compiler::CompileOptions::default()
+                .with_source_label(self.label.clone())
+                .with_no_entry_point(true)
+                .with_sanitize(Default::default());
+            copts.freestanding = true;
+            let program = crate::c5::compiler::Compiler::with_options(
+                String::from(self.body),
+                self.target,
+                copts,
+            )
+            .compile()?;
+            let (strong, weak) = program.external_definitions();
+            if strong.is_empty() && weak.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some(CachedRtMember {
+                program,
+                strong,
+                weak,
+            }))
+        });
+        match res {
+            Ok(opt) => Ok(opt.as_ref()),
+            Err(e) => Err(e.clone()),
+        }
+    }
+}
+
+#[cfg(feature = "linker")]
+fn with_wasm_rt_pool<R>(
+    target: Target,
+    f: impl FnOnce(&[LazyRtMember]) -> Result<R, C5Error>,
 ) -> Result<R, C5Error> {
     use core::cell::OnceCell;
     std::thread_local! {
-        static WASM32_RT: OnceCell<Result<Vec<CachedRtMember>, C5Error>> = const { OnceCell::new() };
-        static WASI_RT: OnceCell<Result<Vec<CachedRtMember>, C5Error>> = const { OnceCell::new() };
-        static WASM64_RT: OnceCell<Result<Vec<CachedRtMember>, C5Error>> = const { OnceCell::new() };
-        static WASM64_WASI_RT: OnceCell<Result<Vec<CachedRtMember>, C5Error>> = const { OnceCell::new() };
+        static WASM32_RT: OnceCell<Vec<LazyRtMember>> = const { OnceCell::new() };
+        static WASM64_RT: OnceCell<Vec<LazyRtMember>> = const { OnceCell::new() };
     }
-    let key = match target {
-        Target::Wasm32Wasi => &WASI_RT,
-        Target::Wasm64 => &WASM64_RT,
-        Target::Wasm64Wasi => &WASM64_WASI_RT,
-        _ => &WASM32_RT,
+    let (key, eff_target) = if target.is_wasm64() {
+        (&WASM64_RT, Target::Wasm64)
+    } else {
+        (&WASM32_RT, Target::Wasm32)
     };
     key.with(|cell| {
-        let res = cell.get_or_init(|| {
-            let sources = crate::c5::linker::OnDemandSources::new(
-                target,
-                crate::c5::compiler::CompileOptions::default(),
-            );
-            let members = sources.members()?;
-            Ok(members
-                .iter()
-                .map(|m| CachedRtMember {
-                    program: m.program.clone(),
-                    strong: m.strong.clone(),
-                    weak: m.weak.clone(),
+        let members = cell.get_or_init(|| {
+            crate::c5::linker::on_demand::wasm_on_demand_sources(eff_target, false)
+                .into_iter()
+                .map(|(label, body)| LazyRtMember {
+                    label,
+                    body,
+                    target: eff_target,
+                    candidates: crate::c5::linker::on_demand::CandidateSyms::scan(body),
+                    compiled: OnceCell::new(),
                 })
-                .collect())
+                .collect()
         });
-        match res {
-            Ok(list) => f(list),
-            Err(e) => Err(e.clone()),
-        }
+        f(members)
     })
 }
 
@@ -688,6 +889,7 @@ fn collect_unit_undefined(
     defined: &BTreeSet<String>,
 ) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
+    let sidx = UnitSymIndex::build(program);
     let local_pcs: BTreeSet<usize> = funcs.iter().map(|f| f.ent_pc).collect();
     let extern_pc_names: BTreeMap<usize, &str> = program
         .extern_function_imports
@@ -731,10 +933,7 @@ fn collect_unit_undefined(
                     } else if !local_pcs.contains(target_pc)
                         && let Some(&name) = extern_pc_names.get(target_pc)
                     {
-                        let s = program
-                            .symbols
-                            .iter()
-                            .find(|s| s.is_fun_entity() && s.link_name() == name);
+                        let s = sidx.fun_by_name.get(name).map(|&i| &program.symbols[i]);
                         note(name, s);
                     }
                 }
@@ -751,10 +950,7 @@ fn collect_unit_undefined(
                     } else if !local_pcs.contains(ent_pc)
                         && let Some(&name) = extern_pc_names.get(ent_pc)
                     {
-                        let s = program
-                            .symbols
-                            .iter()
-                            .find(|s| s.is_fun_entity() && s.link_name() == name);
+                        let s = sidx.fun_by_name.get(name).map(|&i| &program.symbols[i]);
                         note(name, s);
                     }
                 }
@@ -767,10 +963,7 @@ fn collect_unit_undefined(
         if !local_pcs.contains(&pc)
             && let Some(&name) = extern_pc_names.get(&pc)
         {
-            let s = program
-                .symbols
-                .iter()
-                .find(|s| s.is_fun_entity() && s.link_name() == name);
+            let s = sidx.fun_by_name.get(name).map(|&i| &program.symbols[i]);
             note(name, s);
         }
     }
@@ -801,7 +994,7 @@ fn pull_compiler_rt(
         return Ok(Vec::new());
     }
 
-    with_wasm_rt_members(target, |members| {
+    with_wasm_rt_pool(target, |members| {
         let mut pulled = vec![false; members.len()];
         let mut result: Vec<(Program, Vec<FunctionSsa>)> = Vec::new();
         let mut rt_opts = options.clone();
@@ -815,23 +1008,30 @@ fn pull_compiler_rt(
                 if pulled[i] {
                     continue;
                 }
-                let supplies = m
+                if m.compiled.get().is_none() && !m.candidates.matches_any(&undefined) {
+                    continue;
+                }
+                let Some(cached) = m.get()? else {
+                    pulled[i] = true;
+                    continue;
+                };
+                let supplies = cached
                     .strong
                     .iter()
-                    .chain(&m.weak)
+                    .chain(&cached.weak)
                     .any(|n| undefined.contains(n));
                 if !supplies {
                     continue;
                 }
                 pulled[i] = true;
                 progress = true;
-                for n in m.strong.iter().chain(&m.weak) {
+                for n in cached.strong.iter().chain(&cached.weak) {
                     undefined.remove(n);
                     defined.insert(n.clone());
                 }
-                let mut rt_sink = Sink::new(Default::default(), m.program.diag_control.clone());
+                let mut rt_sink = Sink::new(Default::default(), cached.program.diag_control.clone());
                 let opt = crate::c5::codegen::ssa::pipeline::optimize_unit(
-                    &m.program,
+                    &cached.program,
                     target,
                     &rt_opts,
                     &resolved_imports,
@@ -841,12 +1041,12 @@ fn pull_compiler_rt(
                     &[],
                     &mut rt_sink,
                 )?;
-                for name in collect_unit_undefined(&m.program, &opt.funcs, &defined) {
+                for name in collect_unit_undefined(&cached.program, &opt.funcs, &defined) {
                     if !defined.contains(&name) {
                         undefined.insert(name);
                     }
                 }
-                result.push((m.program.clone(), opt.funcs));
+                result.push((cached.program.clone(), opt.funcs));
             }
             if !progress {
                 break;
@@ -874,14 +1074,6 @@ fn is_call_variadic(inst: &Inst, unit_idx: usize, ctx: &ModuleCtx<'_>) -> bool {
         }
         _ => false,
     }
-}
-
-fn link_name_for_pc(program: &Program, ent_pc: usize) -> Option<&str> {
-    program
-        .symbols
-        .iter()
-        .find(|s| s.is_fun_entity() && s.defined_here && !s.is_alias && s.val as usize == ent_pc)
-        .map(|s| s.link_name())
 }
 
 fn default_import_module(_target: Target) -> &'static str {
@@ -1001,9 +1193,12 @@ fn split_setjmp_blocks(
     sites
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_imports(
     ctx: &mut ModuleCtx<'_>,
     units: &[UnitInput<'_>],
+    sym_indices: &[UnitSymIndex<'_>],
+    precomputed_live: &[Vec<Option<locals::FuncLiveness>>],
     defined_pcs: &BTreeSet<(usize, usize)>,
     defined_names: &BTreeSet<String>,
     target: Target,
@@ -1070,6 +1265,7 @@ fn collect_imports(
 
     for (uid, u) in units.iter().enumerate() {
         let program = u.program;
+        let sidx = &sym_indices[uid];
         let extern_pc_names: BTreeMap<usize, &str> = program
             .extern_function_imports
             .iter()
@@ -1083,8 +1279,11 @@ fn collect_imports(
             .map(|(i, s)| (s.val, i))
             .collect();
 
-        for f in &u.funcs {
-            let (live, _) = locals::compute_live_insts(f);
+        for (fi, f) in u.funcs.iter().enumerate() {
+            let live: &[bool] = match precomputed_live[uid][fi].as_ref() {
+                Some(fl) => &fl.live,
+                None => continue,
+            };
             let ext_call_map: BTreeMap<u32, u32> = f.extern_call_refs.iter().copied().collect();
             let ext_code_map: BTreeMap<u32, u32> = f.extern_imm_code_refs.iter().copied().collect();
             for (vi, inst) in f.insts.iter().enumerate() {
@@ -1109,10 +1308,7 @@ fn collect_imports(
                         } else if !defined_pcs.contains(&(uid, *target_pc))
                             && let Some(&name) = extern_pc_names.get(target_pc)
                         {
-                            let sym_i = program
-                                .symbols
-                                .iter()
-                                .position(|s| s.is_fun_entity() && s.link_name() == name);
+                            let sym_i = sidx.fun_by_name.get(name).copied();
                             let sym_var = sym_i.is_some_and(|i| program.symbols[i].is_variadic());
                             let variadic = sym_var || call.callee_variadic;
                             let sig = call_abi(call, &f.agg_descs, target, variadic).sig;
@@ -1160,10 +1356,7 @@ fn collect_imports(
                         } else if !defined_pcs.contains(&(uid, *ent_pc))
                             && let Some(&name) = extern_pc_names.get(ent_pc)
                         {
-                            let sym_i = program
-                                .symbols
-                                .iter()
-                                .position(|s| s.is_fun_entity() && s.link_name() == name);
+                            let sym_i = sidx.fun_by_name.get(name).copied();
                             if relocatable || !sym_i.is_some_and(|i| program.symbols[i].is_weak) {
                                 let sig = sym_i
                                     .map(|i| sym_fallback_sig(&program.symbols[i], target))
@@ -1237,10 +1430,7 @@ fn collect_imports(
             } else if !defined_pcs.contains(&(uid, pc))
                 && let Some(&name) = extern_pc_names.get(&pc)
             {
-                let sym_i = program
-                    .symbols
-                    .iter()
-                    .position(|s| s.is_fun_entity() && s.link_name() == name);
+                let sym_i = sidx.fun_by_name.get(name).copied();
                 if relocatable || !sym_i.is_some_and(|i| program.symbols[i].is_weak) {
                     let sig = sym_i
                         .map(|i| sym_fallback_sig(&program.symbols[i], target))
@@ -1261,10 +1451,7 @@ fn collect_imports(
                 if defined_names.contains(&r.symbol_name) {
                     continue;
                 }
-                if let Some(sym_i) = program.symbols.iter().position(|s| {
-                    (s.is_fun_entity() || s.class == Token::Sys as i64)
-                        && s.link_name() == r.symbol_name
-                }) {
+                if let Some(&sym_i) = sidx.fun_or_sys_by_name.get(r.symbol_name.as_str()) {
                     let sym = &program.symbols[sym_i];
                     let sig = sym_fallback_sig(sym, target);
                     note_import(&r.symbol_name, sig, false, Some((uid, sym_i)), None, None);
@@ -1543,24 +1730,21 @@ fn synthesize_ctors(
 
 fn collect_func_debug(
     program: &Program,
+    sidx: &UnitSymIndex<'_>,
+    var_indices: &[usize],
     func: &FunctionSsa,
     layout: &locals::LocalLayout,
     prologue_end: u32,
     lines: Vec<WasmLineRow>,
 ) -> WasmFuncDebug {
-    let sym = program
-        .symbols
-        .iter()
-        .find(|s| s.is_fun_entity() && s.defined_here && !s.is_alias && s.val as usize == func.ent_pc);
+    let sym = sidx.def_sym(program, func.ent_pc);
     let is_external = sym.is_none_or(|s| s.linkage != Linkage::Internal);
     let ret_ty_tag = sym.map_or(crate::c5::compiler::types::void_ty(), |s| s.type_);
     let (decl_file, decl_line) = lines.first().map_or((0, 0), |r| (r.file, r.line));
 
-    let mut vars = Vec::new();
-    for v in &program.variables {
-        if v.function_bc_pc != func.ent_pc as u64 {
-            continue;
-        }
+    let mut vars = Vec::with_capacity(var_indices.len());
+    for &vi in var_indices {
+        let v = &program.variables[vi];
         let loc = if let Some((idx, _)) = layout.promoted_param(v.fp_slot) {
             WasmVarLoc::Local(idx)
         } else if let (Some(fp_local), Some(offset)) =
@@ -1815,6 +1999,7 @@ fn resolve_named_data_or_code(
 fn build_exports(
     ctx: &ModuleCtx<'_>,
     program: &Program,
+    sidx: &UnitSymIndex<'_>,
     wasm_funcs: &[WasmFunc],
     ctors_idx: Option<u32>,
     init_tls_idx: Option<u32>,
@@ -1878,10 +2063,7 @@ fn build_exports(
             continue;
         }
         let idx = import_count + i as u32;
-        if let Some(sym) = program
-            .symbols
-            .iter()
-            .find(|s| s.is_fun_entity() && s.defined_here && !s.is_alias && s.val as usize == wf.ent_pc)
+        if let Some(sym) = sidx.def_sym(program, wf.ent_pc)
             && let Some(ref exp_name) = sym.wasm_export_name
         {
             push_fn_export(exp_name.clone(), idx);
@@ -1924,7 +2106,8 @@ fn populate_reloc_state(
     program: &Program,
     funcs: &[FunctionSsa],
     def_abis: &[(usize, usize, FuncAbi, u32)],
-) -> Vec<WasmSegInfo> {
+    sidx: &UnitSymIndex<'_>,
+) -> (Vec<WasmSegInfo>, (u32, u32)) {
     let mut seg_infos = Vec::new();
     let (data_align, tls_align) = effective_program_aligns(program);
     let data_align_log2 = data_align.trailing_zeros();
@@ -2041,19 +2224,18 @@ fn populate_reloc_state(
     };
 
     // Imported function symbols (`0..imports.len()`).
+    let has_destructor = program.init_funcs.iter().any(|f| f.is_destructor);
     for (i, imp) in ctx.imports.iter().enumerate() {
         let wasm_idx = i as u32;
-        let sym = program
-            .symbols
-            .iter()
-            .find(|s| (s.is_fun_entity() || s.class == Token::Sys as i64) && s.link_name() == imp.local_name);
+        let sym = sidx
+            .fun_or_sys_by_name
+            .get(imp.local_name.as_str())
+            .map(|&si| &program.symbols[si]);
         let mut flags = sym_flag::UNDEFINED;
         if imp.explicit {
             flags |= sym_flag::EXPLICIT_NAME;
         }
-        let synth_weak_atexit = imp.local_name == "atexit"
-            && sym.is_none()
-            && program.init_funcs.iter().any(|f| f.is_destructor);
+        let synth_weak_atexit = imp.local_name == "atexit" && sym.is_none() && has_destructor;
         if is_weak(&imp.local_name, sym) || synth_weak_atexit {
             flags |= sym_flag::BINDING_WEAK;
         }
@@ -2079,10 +2261,7 @@ fn populate_reloc_state(
     for (def_i, &(_, fi, _, _)) in def_abis.iter().enumerate() {
         let f = &funcs[fi];
         let wasm_idx = import_count + def_i as u32;
-        let sym = program
-            .symbols
-            .iter()
-            .find(|s| s.is_fun_entity() && s.defined_here && !s.is_alias && s.val as usize == f.ent_pc);
+        let sym = sidx.def_sym(program, f.ent_pc);
         let link_name = sym.map(|s| s.link_name()).unwrap_or(f.name.as_str());
         let is_local = sym.is_some_and(|s| s.linkage == Linkage::Internal || s.is_inline_definition);
         let mut flags = 0u32;
@@ -2126,10 +2305,10 @@ fn populate_reloc_state(
     // Function aliases (`__attribute__((alias("target")))`).
     for alias in &program.function_aliases {
         if let Some(&(target_wasm_idx, _)) = ctx.func_by_name.get(&alias.target) {
-            let sym = program
-                .symbols
-                .iter()
-                .find(|s| s.is_fun_entity() && s.link_name() == alias.name);
+            let sym = sidx
+                .fun_by_name
+                .get(alias.name.as_str())
+                .map(|&si| &program.symbols[si]);
             let mut flags = match alias.bind {
                 AliasBind::Local => sym_flag::BINDING_LOCAL,
                 AliasBind::Weak => sym_flag::BINDING_WEAK,
@@ -2232,7 +2411,7 @@ fn populate_reloc_state(
         }
     }
 
-    seg_infos
+    (seg_infos, (data_align, tls_align))
 }
 
 fn build_reloc_data_segments(
@@ -2240,6 +2419,7 @@ fn build_reloc_data_segments(
     program: &Program,
     funcs: &[FunctionSsa],
     seg_infos: &[WasmSegInfo],
+    (data_align, tls_align): (u32, u32),
 ) -> Result<Vec<WasmDataSeg>, C5Error> {
     let mut segs = Vec::with_capacity(seg_infos.len());
     let mut cum_off = 0u32;
@@ -2286,7 +2466,6 @@ fn build_reloc_data_segments(
             relocs,
         });
     }
-    let (data_align, tls_align) = effective_program_aligns(program);
     let bss_pad = if data_align > 1 {
         (program.data.len() as u32) % data_align
     } else {
@@ -2472,6 +2651,7 @@ fn collect_reloc_data_entries(
 fn build_reloc_exports(
     ctx: &ModuleCtx<'_>,
     program: &Program,
+    sidx: &UnitSymIndex<'_>,
     wasm_funcs: &[WasmFunc],
 ) -> Vec<WasmExport> {
     let mut exports = Vec::new();
@@ -2482,10 +2662,7 @@ fn build_reloc_exports(
             continue;
         }
         let idx = import_count + i as u32;
-        if let Some(sym) = program
-            .symbols
-            .iter()
-            .find(|s| s.is_fun_entity() && s.defined_here && !s.is_alias && s.val as usize == wf.ent_pc)
+        if let Some(sym) = sidx.def_sym(program, wf.ent_pc)
             && let Some(ref exp_name) = sym.wasm_export_name
             && seen.insert(exp_name.clone())
         {

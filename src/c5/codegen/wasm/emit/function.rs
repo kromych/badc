@@ -4,7 +4,6 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use super::FuncEmitter;
-use crate::c5::codegen::passes::narrow::is_cmp32;
 use crate::c5::codegen::wasm::abi::{ParamLowering, ReturnLowering, WasmFuncType};
 use crate::c5::codegen::wasm::cfg::{
     BranchAction, StructNode, StructTerm, StructuredCfg, phi_edge_moves,
@@ -409,18 +408,23 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
     }
 
     fn emit_cond_i32(&mut self, cond: ValueId, invert: bool, low_word: bool) {
-        if invert && self.layout.tree_inline[cond as usize] {
+        if self.layout.tree_inline[cond as usize] {
             match self.func.insts[cond as usize] {
                 Inst::Binop { op: bop, lhs, rhs } if is_int_comparison_op(bop) => {
-                    if let Some(inv) = Self::invert_int_cmp(bop) {
-                        if is_cmp32(&self.func.cmp32, cond) {
+                    let eff = if invert {
+                        Self::invert_int_cmp(bop)
+                    } else {
+                        Some(bop)
+                    };
+                    if let Some(eff) = eff {
+                        if self.layout.is_cmp32(self.func, cond) {
                             self.emit_i32(lhs);
                             self.emit_i32(rhs);
-                            self.emit_int_cmp_op_i32(inv);
+                            self.emit_int_cmp_op_i32(eff);
                         } else {
                             self.emit_i64(lhs);
                             self.emit_i64(rhs);
-                            self.emit_int_cmp_op_i64(inv);
+                            self.emit_int_cmp_op_i64(eff);
                         }
                         return;
                     }
@@ -430,22 +434,29 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                     lhs,
                     rhs_imm,
                 } if is_int_comparison_op(bop) => {
-                    if let Some(inv) = Self::invert_int_cmp(bop) {
-                        if is_cmp32(&self.func.cmp32, cond) {
+                    let eff = if invert {
+                        Self::invert_int_cmp(bop)
+                    } else {
+                        Some(bop)
+                    };
+                    if let Some(eff) = eff {
+                        if self.layout.is_cmp32(self.func, cond) {
                             self.emit_i32(lhs);
-                            if inv == BinOp::Eq && rhs_imm as i32 == 0 {
+                            if rhs_imm == 0 && matches!(eff, BinOp::Ne | BinOp::Ugt) {
+                                // `if` / `br_if` already test `!= 0` on i32.
+                            } else if rhs_imm == 0 && matches!(eff, BinOp::Eq | BinOp::Ule) {
                                 self.enc.op(op::I32_EQZ);
                             } else {
                                 self.enc.i32_const(rhs_imm as i32);
-                                self.emit_int_cmp_op_i32(inv);
+                                self.emit_int_cmp_op_i32(eff);
                             }
                         } else {
                             self.emit_i64(lhs);
-                            if inv == BinOp::Eq && rhs_imm == 0 {
+                            if rhs_imm == 0 && matches!(eff, BinOp::Eq | BinOp::Ule) {
                                 self.enc.op(op::I64_EQZ);
                             } else {
                                 self.enc.i64_const(rhs_imm);
-                                self.emit_int_cmp_op_i64(inv);
+                                self.emit_int_cmp_op_i64(eff);
                             }
                         }
                         return;
@@ -471,14 +482,28 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
     }
 
     fn has_effective_phi_moves(&self, pred: BlockId, succ: BlockId) -> bool {
-        phi_edge_moves(self.func, pred, succ).iter().any(|&(dst_v, src_v)| {
+        let range = self.func.blocks[succ as usize].inst_range.clone();
+        for dst_v in range {
+            let Inst::Phi { incoming, .. } = &self.func.insts[dst_v as usize] else {
+                break;
+            };
             let dst_loc = self.layout.val_locals[dst_v as usize];
             if dst_loc == u32::MAX {
-                return false;
+                continue;
             }
-            let src_loc = self.layout.val_locals[src_v as usize];
-            src_loc != dst_loc || matches!(self.func.insts[src_v as usize], Inst::Imm(_) | Inst::Undef)
-        })
+            if let Some(&(_, src_v)) = incoming.iter().find(|&&(p, _)| p == pred)
+                && !matches!(self.func.insts.get(src_v as usize), Some(Inst::Undef))
+                && src_v != dst_v
+            {
+                let src_loc = self.layout.val_locals[src_v as usize];
+                if src_loc != dst_loc
+                    || matches!(self.func.insts[src_v as usize], Inst::Imm(_) | Inst::Undef)
+                {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     fn emit_struct_term(&mut self, block: BlockId, term: &StructTerm) -> Result<(), C5Error> {
@@ -527,17 +552,27 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         self.take_deferred_err()
     }
 
+    fn unique_jump_targets(targets: &[BlockId]) -> (Vec<BlockId>, Vec<u32>) {
+        let mut unique: Vec<BlockId> = Vec::new();
+        let mut unique_pos: BTreeMap<BlockId, u32> = BTreeMap::new();
+        let mut case_depths: Vec<u32> = Vec::with_capacity(targets.len());
+        for &t in targets {
+            let pos = *unique_pos.entry(t).or_insert_with(|| {
+                let p = unique.len() as u32;
+                unique.push(t);
+                p
+            });
+            case_depths.push(pos);
+        }
+        (unique, case_depths)
+    }
+
     fn emit_jump_table(&mut self, block: BlockId, idx: ValueId, targets: &[BlockId]) {
         if targets.is_empty() {
             self.enc.unreachable();
             return;
         }
-        let mut unique: Vec<BlockId> = Vec::new();
-        for &t in targets {
-            if !unique.contains(&t) {
-                unique.push(t);
-            }
-        }
+        let (unique, case_depths) = Self::unique_jump_targets(targets);
         let any_moves = unique
             .iter()
             .any(|&t| self.has_effective_phi_moves(block, t));
@@ -557,10 +592,6 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             self.enc.block(BlockType::Empty);
             self.labels.push(BlockId::MAX);
         }
-        let case_depths: Vec<u32> = targets
-            .iter()
-            .map(|t| unique.iter().position(|u| u == t).unwrap() as u32)
-            .collect();
         let default = *case_depths.last().unwrap();
         self.emit_i32(idx);
         self.enc.br_table(&case_depths, default);
@@ -775,20 +806,11 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                     self.enc.unreachable();
                     return Ok(());
                 }
-                let mut unique: Vec<BlockId> = Vec::new();
-                for &t in targets {
-                    if !unique.contains(&t) {
-                        unique.push(t);
-                    }
-                }
+                let (unique, case_depths) = Self::unique_jump_targets(targets);
                 let m = unique.len();
                 for _ in 0..m {
                     self.enc.block(BlockType::Empty);
                 }
-                let case_depths: Vec<u32> = targets
-                    .iter()
-                    .map(|t| unique.iter().position(|u| u == t).unwrap() as u32)
-                    .collect();
                 let default = *case_depths.last().unwrap();
                 self.emit_i32(idx);
                 self.enc.br_table(&case_depths, default);

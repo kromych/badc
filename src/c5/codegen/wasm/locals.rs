@@ -9,7 +9,9 @@ use alloc::vec::Vec;
 use super::abi::{FuncAbi, ParamLowering, ReturnLowering, call_abi, caller_va_slot_layout};
 use super::encode::ValType;
 use crate::c5::codegen::Target;
+use crate::c5::codegen::passes::layout::rpo_numbers;
 use crate::c5::codegen::passes::narrow::{is_cmp32, is_div32};
+use crate::c5::codegen::passes::value_range::Ranges;
 use crate::c5::codegen::ssa::liveness::BlockLiveness;
 use crate::c5::compiler::types::{is_void_ty, strip_unsigned};
 use crate::c5::ir::{
@@ -33,11 +35,116 @@ pub(crate) enum ParamHome {
     Empty,
 }
 
+/// Known upper-32-bit extension state of an SSA integer value (in 64-bit SSA
+/// semantics): `sign` when bits 32..63 equal bit 31, `zero` when bits 32..63
+/// are all zero.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Ext32 {
+    pub sign: bool,
+    pub zero: bool,
+}
+
+impl Ext32 {
+    pub(crate) const NONE: Self = Self {
+        sign: false,
+        zero: false,
+    };
+    const SIGN: Self = Self {
+        sign: true,
+        zero: false,
+    };
+    const ZERO: Self = Self {
+        sign: false,
+        zero: true,
+    };
+    const BOTH: Self = Self {
+        sign: true,
+        zero: true,
+    };
+
+    #[inline]
+    pub(crate) const fn any(self) -> bool {
+        self.sign || self.zero
+    }
+
+    #[inline]
+    const fn join(self, other: Self) -> Self {
+        Self {
+            sign: self.sign || other.sign,
+            zero: self.zero || other.zero,
+        }
+    }
+
+    #[inline]
+    const fn meet(self, other: Self) -> Self {
+        Self {
+            sign: self.sign && other.sign,
+            zero: self.zero && other.zero,
+        }
+    }
+}
+
+fn imm_ext32(imm: i64) -> Ext32 {
+    Ext32 {
+        sign: imm == imm as i32 as i64,
+        zero: (0..=u32::MAX as i64).contains(&imm),
+    }
+}
+
+fn load_ext32(kind: LoadKind) -> Ext32 {
+    match kind {
+        LoadKind::I8 | LoadKind::I16 | LoadKind::I32 => Ext32::SIGN,
+        LoadKind::U8 | LoadKind::U16 => Ext32::BOTH,
+        LoadKind::U32 => Ext32::ZERO,
+        _ => Ext32::NONE,
+    }
+}
+
+/// True when `v` is provably an integer in `0..32`, so 32-bit and 64-bit
+/// shift counts agree without modulo-32 aliasing.
+pub(crate) fn is_shift_lt_32(func: &FunctionSsa, v: ValueId) -> bool {
+    match func.insts.get(v as usize) {
+        Some(Inst::Imm(k)) => (0..32).contains(k),
+        Some(Inst::BinopI {
+            op: BinOp::And,
+            rhs_imm,
+            ..
+        }) => (0..32).contains(rhs_imm),
+        _ => false,
+    }
+}
+
+/// Whether integer comparison instruction `v` produces the same result when
+/// evaluated at 32-bit Wasm width as at 64-bit SSA width.
+pub(crate) fn is_wasm_cmp32(func: &FunctionSsa, ext: &[Ext32], v: ValueId) -> bool {
+    if is_cmp32(&func.cmp32, v) {
+        return true;
+    }
+    let (bop, lhs, rhs_ext) = match func.insts.get(v as usize) {
+        Some(&Inst::Binop { op, lhs, rhs }) => (
+            op,
+            lhs,
+            ext.get(rhs as usize).copied().unwrap_or(Ext32::NONE),
+        ),
+        Some(&Inst::BinopI { op, lhs, rhs_imm }) => (op, lhs, imm_ext32(rhs_imm)),
+        _ => return false,
+    };
+    let lhs_ext = ext.get(lhs as usize).copied().unwrap_or(Ext32::NONE);
+    match bop {
+        BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => lhs_ext.sign && rhs_ext.sign,
+        BinOp::Ult | BinOp::Ugt | BinOp::Ule | BinOp::Uge => lhs_ext.zero && rhs_ext.zero,
+        BinOp::Eq | BinOp::Ne => (lhs_ext.sign && rhs_ext.sign) || (lhs_ext.zero && rhs_ext.zero),
+        _ => false,
+    }
+}
+
 /// Complete local and shadow-stack layout for one Wasm function.
 #[derive(Debug)]
 pub(crate) struct LocalLayout {
     /// Wasm `ValType` of every SSA instruction (`len == func.insts.len()`).
     pub val_types: Vec<ValType>,
+    /// Forward-proven 32-bit sign/zero-extension facts for every SSA value.
+    pub ext32: Vec<Ext32>,
     /// Whether each SSA instruction is live (dead pure instructions are skipped).
     pub live: Vec<bool>,
     /// Whether `v` is tree-inlined directly onto the Wasm operand stack at its
@@ -86,7 +193,9 @@ impl LocalLayout {
     /// offset relative to `$__fp` (returning `None` for promoted Wasm-local params).
     pub(crate) fn slot_fp_offset(&self, func: &FunctionSsa, off: i64) -> Option<u32> {
         if off < 0 {
-            if let Some(m) = func.over_aligned.iter().find(|m| m.slot == off) {
+            if !func.over_aligned.is_empty()
+                && let Some(m) = func.over_aligned.iter().find(|m| m.slot == off)
+            {
                 return Some(self.realign_base + m.off as u32);
             }
             let slot_n = usize::try_from(-off).ok()?;
@@ -100,6 +209,12 @@ impl LocalLayout {
         } else {
             None
         }
+    }
+
+    /// Whether integer comparison `v` can run at 32-bit Wasm width.
+    #[inline]
+    pub(crate) fn is_cmp32(&self, func: &FunctionSsa, v: ValueId) -> bool {
+        is_wasm_cmp32(func, &self.ext32, v)
     }
 
     /// Return the promoted Wasm local for argument slot `off >= 2`, if any.
@@ -280,6 +395,25 @@ fn store_kind_valtype(kind: StoreKind, is_f32: bool) -> ValType {
     }
 }
 
+/// Precomputed block reachability and instruction liveness for a function.
+pub(crate) struct FuncLiveness {
+    pub blk_reach: Vec<bool>,
+    pub live: Vec<bool>,
+    pub has_use: Vec<bool>,
+}
+
+impl FuncLiveness {
+    pub(crate) fn compute(func: &FunctionSsa) -> Self {
+        let blk_reach = compute_reachable_blocks(func);
+        let (live, has_use) = compute_live_insts_with_reach(func, &blk_reach);
+        Self {
+            blk_reach,
+            live,
+            has_use,
+        }
+    }
+}
+
 /// Compute reachable basic blocks of `func`.
 fn compute_reachable_blocks(func: &FunctionSsa) -> Vec<bool> {
     let n_blocks = func.blocks.len();
@@ -314,12 +448,11 @@ fn compute_reachable_blocks(func: &FunctionSsa) -> Vec<bool> {
     blk_reach
 }
 
-/// Compute `(live, has_use)` for the SSA instructions of `func` via backward
-/// reachability from side-effecting instructions and reachable block
-/// terminators. Pure instructions with `!live[i]` are skipped entirely;
-/// side-effecting instructions with `!has_use[i]` need no Wasm local.
-pub(crate) fn compute_live_insts(func: &FunctionSsa) -> (Vec<bool>, Vec<bool>) {
-    let blk_reach = compute_reachable_blocks(func);
+/// Compute `(live, has_use)` given precomputed `blk_reach`.
+fn compute_live_insts_with_reach(
+    func: &FunctionSsa,
+    blk_reach: &[bool],
+) -> (Vec<bool>, Vec<bool>) {
     let n = func.insts.len();
     let mut live = vec![false; n];
     let mut has_use = vec![false; n];
@@ -359,6 +492,370 @@ pub(crate) fn compute_live_insts(func: &FunctionSsa) -> (Vec<bool>, Vec<bool>) {
     (live, has_use)
 }
 
+/// Compute `(live, has_use)` for the SSA instructions of `func` via backward
+/// reachability from side-effecting instructions and reachable block
+/// terminators. Pure instructions with `!live[i]` are skipped entirely;
+/// side-effecting instructions with `!has_use[i]` need no Wasm local.
+pub(crate) fn compute_live_insts(func: &FunctionSsa) -> (Vec<bool>, Vec<bool>) {
+    let blk_reach = compute_reachable_blocks(func);
+    compute_live_insts_with_reach(func, &blk_reach)
+}
+
+/// Forward optimistic fixed-point analysis proving which SSA integer values
+/// are guaranteed sign-extended or zero-extended from 32 bits in all 64-bit
+/// dynamic executions, optionally enriched with `value_range::Ranges` when
+/// unresolved narrowable operations exist.
+fn compute_ext32(
+    func: &FunctionSsa,
+    abi: &FuncAbi,
+    target: Target,
+    blk_reach: &[bool],
+    val_types: &[ValType],
+    live: &[bool],
+    allow_ranges: bool,
+) -> Vec<Ext32> {
+    let n = func.insts.len();
+    let is_64 = target.is_wasm64();
+    let mut ext = vec![Ext32::NONE; n];
+
+    let rpo = rpo_numbers(func);
+    let mut order: Vec<usize> = (0..func.blocks.len()).filter(|&b| blk_reach[b]).collect();
+    order.sort_by_key(|&b| (rpo.get(b).copied().unwrap_or(usize::MAX), b));
+
+    for &b in &order {
+        for v in func.blocks[b].inst_range.clone() {
+            let vi = v as usize;
+            if matches!(val_types[vi], ValType::I64 | ValType::I32) {
+                ext[vi] = Ext32::BOTH;
+            }
+        }
+    }
+
+    let get = |ext: &[Ext32], v: ValueId| -> Ext32 {
+        ext.get(v as usize).copied().unwrap_or(Ext32::NONE)
+    };
+
+    const MAX_SWEEPS: usize = 16;
+    let mut converged = false;
+    for _ in 0..MAX_SWEEPS {
+        let mut changed = false;
+        for &b in &order {
+            for v in func.blocks[b].inst_range.clone() {
+                let vi = v as usize;
+                let cur = ext[vi];
+                if !cur.any() {
+                    continue;
+                }
+                let next = eval_ext32_inst(func, abi, is_64, blk_reach, &ext, v, get);
+                let updated = cur.meet(next);
+                if updated != cur {
+                    ext[vi] = updated;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            converged = true;
+            break;
+        }
+    }
+    if !converged {
+        ext.fill(Ext32::NONE);
+    }
+
+    if allow_ranges && order.len() <= 512 && has_unresolved_narrow_cand(func, &order, live, &ext) {
+        let ranges = Ranges::compute(func, &[]);
+        let mut enriched = false;
+        for &b in &order {
+            let bid = b as BlockId;
+            for v in func.blocks[b].inst_range.clone() {
+                let vi = v as usize;
+                if !live[vi] || !matches!(val_types[vi], ValType::I64 | ValType::I32) {
+                    continue;
+                }
+                if ext[vi] == Ext32::BOTH {
+                    continue;
+                }
+                let r = ranges.at(bid, v);
+                let re = Ext32 {
+                    sign: r.fits(LoadKind::I32),
+                    zero: r.high_word_clear(),
+                };
+                let joined = ext[vi].join(re);
+                if joined != ext[vi] {
+                    ext[vi] = joined;
+                    enriched = true;
+                }
+            }
+        }
+        if enriched {
+            // Propagate newly-proven range facts through bitwise/shift/phi ops.
+            for _ in 0..4 {
+                let mut changed = false;
+                for &b in &order {
+                    for v in func.blocks[b].inst_range.clone() {
+                        let vi = v as usize;
+                        if !live[vi] || ext[vi] == Ext32::BOTH {
+                            continue;
+                        }
+                        let next = eval_ext32_inst(func, abi, is_64, blk_reach, &ext, v, get);
+                        let joined = ext[vi].join(next);
+                        if joined != ext[vi] {
+                            ext[vi] = joined;
+                            changed = true;
+                        }
+                    }
+                }
+                if !changed {
+                    break;
+                }
+            }
+        }
+    }
+    ext
+}
+
+fn has_unresolved_narrow_cand(
+    func: &FunctionSsa,
+    order: &[usize],
+    live: &[bool],
+    ext: &[Ext32],
+) -> bool {
+    let get = |v: ValueId| ext.get(v as usize).copied().unwrap_or(Ext32::NONE);
+    for &b in order {
+        let blk = &func.blocks[b];
+        for v in blk.inst_range.clone() {
+            let vi = v as usize;
+            if !live[vi] {
+                continue;
+            }
+            match &func.insts[vi] {
+                Inst::BinopI {
+                    op: BinOp::Shru,
+                    lhs,
+                    rhs_imm,
+                } if (0..32).contains(rhs_imm) && !get(*lhs).zero => return true,
+                Inst::BinopI {
+                    op: BinOp::Shr,
+                    lhs,
+                    rhs_imm,
+                } if (0..32).contains(rhs_imm) && !get(*lhs).sign => return true,
+                Inst::Binop { op, lhs, rhs }
+                    if matches!(op, BinOp::Shru | BinOp::Shr) && is_shift_lt_32(func, *rhs) =>
+                {
+                    if (*op == BinOp::Shru && !get(*lhs).zero)
+                        || (*op == BinOp::Shr && !get(*lhs).sign)
+                    {
+                        return true;
+                    }
+                }
+                Inst::FpCast {
+                    kind: FpCastKind::IntToFp,
+                    value,
+                } if !get(*value).sign => return true,
+                Inst::FpCast {
+                    kind: FpCastKind::UIntToFp,
+                    value,
+                } if !get(*value).zero => return true,
+                Inst::Select { cond, .. } if !is_cmp32(&func.cmp32, v) && !get(*cond).any() => {
+                    return true;
+                }
+                Inst::Binop { op, .. } | Inst::BinopI { op, .. }
+                    if is_int_comparison_op(*op) && !is_wasm_cmp32(func, ext, v) =>
+                {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if let Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. } = blk.terminator
+            && !func.low_word_tests.get(b).copied().unwrap_or(false)
+            && !get(cond).any()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn eval_ext32_inst(
+    func: &FunctionSsa,
+    abi: &FuncAbi,
+    is_64: bool,
+    blk_reach: &[bool],
+    ext: &[Ext32],
+    v: ValueId,
+    get: impl Fn(&[Ext32], ValueId) -> Ext32,
+) -> Ext32 {
+    match &func.insts[v as usize] {
+        Inst::Imm(k) => imm_ext32(*k),
+        Inst::ImmData(_)
+        | Inst::TlsAddr(_)
+        | Inst::ImmCode(_)
+        | Inst::ImmExtCode(_)
+        | Inst::LocalAddr(_) => {
+            if is_64 {
+                Ext32::NONE
+            } else {
+                Ext32::ZERO
+            }
+        }
+        Inst::BlockAddr(_) => Ext32::BOTH,
+        Inst::Extend { kind, .. }
+        | Inst::Load { kind, .. }
+        | Inst::LoadLocal { kind, .. }
+        | Inst::LoadIndexed { kind, .. }
+        | Inst::SegLoad { kind, .. }
+        | Inst::VecExtract { kind, .. } => load_ext32(*kind),
+        Inst::ParamRef { idx, kind } => {
+            if matches!(
+                abi.params.get(*idx as usize),
+                Some(ParamLowering::Scalar {
+                    ty: ValType::I32,
+                    ..
+                })
+            ) {
+                match kind {
+                    LoadKind::I8 | LoadKind::I16 | LoadKind::I32 => Ext32::SIGN,
+                    LoadKind::U8 | LoadKind::U16 | LoadKind::U32 => Ext32::ZERO,
+                    _ => Ext32::NONE,
+                }
+            } else {
+                Ext32::NONE
+            }
+        }
+        Inst::BitCount { .. } => Ext32::BOTH,
+        Inst::Bswap { width, .. } => match width {
+            2 => Ext32::BOTH,
+            4 => Ext32::ZERO,
+            _ => Ext32::NONE,
+        },
+        Inst::BitField { width, signed, .. } => {
+            if *width == 0 {
+                Ext32::BOTH
+            } else if *signed && *width <= 32 {
+                Ext32::SIGN
+            } else if !*signed && *width < 32 {
+                Ext32::BOTH
+            } else if !*signed && *width == 32 {
+                Ext32::ZERO
+            } else {
+                Ext32::NONE
+            }
+        }
+        Inst::Copy {
+            is_fp: false,
+            value,
+        } => get(ext, *value),
+        Inst::Select { a, b, .. } => get(ext, *a).meet(get(ext, *b)),
+        Inst::Phi { incoming, kind } if kind.int_bytes().is_some() => {
+            let mut acc = Ext32::BOTH;
+            let mut saw_edge = false;
+            for &(pred, iv) in incoming {
+                if !blk_reach.get(pred as usize).copied().unwrap_or(false) {
+                    continue;
+                }
+                saw_edge = true;
+                if iv == NO_VALUE
+                    || matches!(func.insts.get(iv as usize), None | Some(Inst::Undef))
+                {
+                    acc = Ext32::NONE;
+                    break;
+                }
+                acc = acc.meet(get(ext, iv));
+                if !acc.any() {
+                    break;
+                }
+            }
+            if saw_edge { acc } else { Ext32::NONE }
+        }
+        Inst::Binop { op, lhs, rhs } => {
+            if is_int_comparison_op(*op) || is_fp_comparison_op(*op) {
+                Ext32::BOTH
+            } else {
+                match op {
+                    BinOp::Ror32 => Ext32::ZERO,
+                    BinOp::Divu | BinOp::Modu if is_div32(&func.div32, v) => Ext32::ZERO,
+                    BinOp::Div | BinOp::Mod if is_div32(&func.div32, v) => Ext32::SIGN,
+                    BinOp::And => {
+                        let a = get(ext, *lhs);
+                        let b = get(ext, *rhs);
+                        Ext32 {
+                            sign: a.sign && b.sign,
+                            zero: a.zero || b.zero,
+                        }
+                    }
+                    BinOp::Or | BinOp::Xor => get(ext, *lhs).meet(get(ext, *rhs)),
+                    BinOp::Shru if get(ext, *lhs).zero => Ext32::ZERO,
+                    BinOp::Shr if get(ext, *lhs).sign => Ext32::SIGN,
+                    _ => Ext32::NONE,
+                }
+            }
+        }
+        Inst::BinopI { op, lhs, rhs_imm } => {
+            if is_int_comparison_op(*op) || is_fp_comparison_op(*op) {
+                Ext32::BOTH
+            } else {
+                match op {
+                    BinOp::Ror32 => Ext32::ZERO,
+                    BinOp::Divu | BinOp::Modu if is_div32(&func.div32, v) => Ext32::ZERO,
+                    BinOp::Div | BinOp::Mod if is_div32(&func.div32, v) => Ext32::SIGN,
+                    BinOp::And => {
+                        let a = get(ext, *lhs);
+                        let b = imm_ext32(*rhs_imm);
+                        Ext32 {
+                            sign: (a.sign && b.sign)
+                                || (b.zero && (*rhs_imm as u64) <= i32::MAX as u64),
+                            zero: a.zero || b.zero,
+                        }
+                    }
+                    BinOp::Or | BinOp::Xor => get(ext, *lhs).meet(imm_ext32(*rhs_imm)),
+                    BinOp::Shru => {
+                        let sh = (*rhs_imm as u64) & 63;
+                        let a = get(ext, *lhs);
+                        if sh >= 33 || (a.zero && sh >= 1) {
+                            Ext32::BOTH
+                        } else if sh == 32 {
+                            Ext32::ZERO
+                        } else if sh == 0 {
+                            a
+                        } else {
+                            Ext32::NONE
+                        }
+                    }
+                    BinOp::Shr => {
+                        let sh = (*rhs_imm as u64) & 63;
+                        let a = get(ext, *lhs);
+                        if a.zero && sh >= 1 {
+                            Ext32::BOTH
+                        } else if a.sign || sh >= 32 {
+                            Ext32::SIGN
+                        } else if sh == 0 {
+                            a
+                        } else {
+                            Ext32::NONE
+                        }
+                    }
+                    _ => Ext32::NONE,
+                }
+            }
+        }
+        Inst::Intrinsic { kind, .. } if !is_64 => match Intrinsic::from_i64(*kind) {
+            Some(
+                Intrinsic::Alloca
+                | Intrinsic::AllocaSave
+                | Intrinsic::VaArg
+                | Intrinsic::FrameAddress
+                | Intrinsic::StackPointer
+                | Intrinsic::WasmMemorySize
+                | Intrinsic::WasmMemoryGrow,
+            ) => Ext32::ZERO,
+            _ => Ext32::NONE,
+        },
+        _ => Ext32::NONE,
+    }
+}
+
 /// Whether `inst` produces an SSA value that needs a Wasm local.
 pub(crate) fn inst_has_value(inst: &Inst) -> bool {
     !matches!(
@@ -385,6 +882,7 @@ fn compute_wasm_high_observed(
     target: Target,
     live: &[bool],
     blk_reach: &[bool],
+    ext: &[Ext32],
     callee_variadic: &impl Fn(&Inst) -> bool,
 ) -> Vec<bool> {
     let is_64 = target.is_wasm64();
@@ -519,19 +1017,19 @@ fn compute_wasm_high_observed(
                 }
                 Inst::Binop { op, lhs, rhs } => {
                     let obs = if is_int_comparison_op(*op) {
-                        !is_cmp32(&func.cmp32, i)
+                        !is_wasm_cmp32(func, ext, i)
                     } else if matches!(op, BinOp::Div | BinOp::Mod | BinOp::Divu | BinOp::Modu) {
                         !is_div32(&func.div32, i)
+                    } else if *op == BinOp::Shl {
+                        !is_shift_lt_32(func, *rhs)
+                    } else if *op == BinOp::Shru {
+                        !(ext.get(*lhs as usize).is_some_and(|e| e.zero)
+                            && is_shift_lt_32(func, *rhs))
+                    } else if *op == BinOp::Shr {
+                        !(ext.get(*lhs as usize).is_some_and(|e| e.sign)
+                            && is_shift_lt_32(func, *rhs))
                     } else {
-                        matches!(
-                            op,
-                            BinOp::Shl
-                                | BinOp::Shr
-                                | BinOp::Shru
-                                | BinOp::Ror
-                                | BinOp::Mulh
-                                | BinOp::Mulhu
-                        )
+                        matches!(op, BinOp::Ror | BinOp::Mulh | BinOp::Mulhu)
                     };
                     if obs {
                         mark(*lhs, &mut hi, &mut work);
@@ -540,16 +1038,19 @@ fn compute_wasm_high_observed(
                 }
                 Inst::BinopI { op, lhs, rhs_imm } => {
                     let obs = if is_int_comparison_op(*op) {
-                        !is_cmp32(&func.cmp32, i)
+                        !is_wasm_cmp32(func, ext, i)
                     } else if matches!(op, BinOp::Div | BinOp::Mod | BinOp::Divu | BinOp::Modu) {
                         !is_div32(&func.div32, i)
                     } else if *op == BinOp::Shl {
                         !(0..32).contains(rhs_imm)
+                    } else if *op == BinOp::Shru {
+                        !((0..32).contains(rhs_imm)
+                            && ext.get(*lhs as usize).is_some_and(|e| e.zero))
+                    } else if *op == BinOp::Shr {
+                        !((0..32).contains(rhs_imm)
+                            && ext.get(*lhs as usize).is_some_and(|e| e.sign))
                     } else {
-                        matches!(
-                            op,
-                            BinOp::Shr | BinOp::Shru | BinOp::Ror | BinOp::Mulh | BinOp::Mulhu
-                        )
+                        matches!(op, BinOp::Ror | BinOp::Mulh | BinOp::Mulhu)
                     };
                     if obs {
                         mark(*lhs, &mut hi, &mut work);
@@ -562,6 +1063,13 @@ fn compute_wasm_high_observed(
                     shift,
                     amount,
                 } => {
+                    let shift_low = *amount < 32
+                        && match *shift {
+                            BinOp::Shl => true,
+                            BinOp::Shru => ext.get(*rhs as usize).is_some_and(|e| e.zero),
+                            BinOp::Shr => ext.get(*rhs as usize).is_some_and(|e| e.sign),
+                            _ => false,
+                        };
                     let low_only = matches!(
                         op,
                         BinOp::Add
@@ -570,8 +1078,7 @@ fn compute_wasm_high_observed(
                             | BinOp::And
                             | BinOp::Or
                             | BinOp::Xor
-                    ) && *shift == BinOp::Shl
-                        && *amount < 32;
+                    ) && shift_low;
                     if !low_only {
                         mark(*lhs, &mut hi, &mut work);
                         mark(*rhs, &mut hi, &mut work);
@@ -598,15 +1105,20 @@ fn compute_wasm_high_observed(
                     }
                 }
                 Inst::FpCast { kind, value } => {
-                    if matches!(
-                        kind,
-                        FpCastKind::IntToFp | FpCastKind::UIntToFp | FpCastKind::BitsFp
-                    ) {
+                    let obs = match kind {
+                        FpCastKind::IntToFp => !ext.get(*value as usize).is_some_and(|e| e.sign),
+                        FpCastKind::UIntToFp => !ext.get(*value as usize).is_some_and(|e| e.zero),
+                        FpCastKind::BitsFp => true,
+                        _ => false,
+                    };
+                    if obs {
                         mark(*value, &mut hi, &mut work);
                     }
                 }
                 Inst::Select { cond, .. } => {
-                    if !is_cmp32(&func.cmp32, i) {
+                    if !is_cmp32(&func.cmp32, i)
+                        && !ext.get(*cond as usize).is_some_and(|e| e.any())
+                    {
                         mark(*cond, &mut hi, &mut work);
                     }
                 }
@@ -733,7 +1245,9 @@ fn compute_wasm_high_observed(
         }
         match block.terminator {
             Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. } => {
-                if !func.low_word_tests.get(b).copied().unwrap_or(false) {
+                if !func.low_word_tests.get(b).copied().unwrap_or(false)
+                    && !ext.get(cond as usize).is_some_and(|e| e.any())
+                {
                     mark(cond, &mut hi, &mut work);
                 }
             }
@@ -759,7 +1273,8 @@ fn compute_wasm_high_observed(
                         | BinOp::And
                         | BinOp::Or
                         | BinOp::Xor
-                ) {
+                ) || (*op == BinOp::Shl && is_shift_lt_32(func, *rhs))
+                {
                     mark(*lhs, &mut hi, &mut work);
                     mark(*rhs, &mut hi, &mut work);
                 }
@@ -815,6 +1330,7 @@ fn narrow_val_types_wasm32(
     abi: &FuncAbi,
     target: Target,
     hi_obs: &[bool],
+    ext: &[Ext32],
     val_types: &mut [ValType],
 ) {
     let is_64 = target.is_wasm64();
@@ -874,7 +1390,7 @@ fn narrow_val_types_wasm32(
             | Inst::StoreIndexed { kind, .. } => {
                 matches!(kind, StoreKind::I8 | StoreKind::I16 | StoreKind::I32)
             }
-            Inst::Binop { op, .. } => {
+            Inst::Binop { op, lhs, rhs } => {
                 is_int_comparison_op(*op)
                     || is_fp_comparison_op(*op)
                     || matches!(
@@ -887,10 +1403,17 @@ fn narrow_val_types_wasm32(
                             | BinOp::Xor
                             | BinOp::Ror32
                     )
+                    || (*op == BinOp::Shl && is_shift_lt_32(func, *rhs))
+                    || (*op == BinOp::Shru
+                        && ext.get(*lhs as usize).is_some_and(|e| e.zero)
+                        && is_shift_lt_32(func, *rhs))
+                    || (*op == BinOp::Shr
+                        && ext.get(*lhs as usize).is_some_and(|e| e.sign)
+                        && is_shift_lt_32(func, *rhs))
                     || (matches!(op, BinOp::Div | BinOp::Mod | BinOp::Divu | BinOp::Modu)
                         && is_div32(&func.div32, v))
             }
-            Inst::BinopI { op, rhs_imm, .. } => {
+            Inst::BinopI { op, lhs, rhs_imm } => {
                 is_int_comparison_op(*op)
                     || is_fp_comparison_op(*op)
                     || matches!(
@@ -904,17 +1427,32 @@ fn narrow_val_types_wasm32(
                             | BinOp::Ror32
                     )
                     || (*op == BinOp::Shl && (0..32).contains(rhs_imm))
+                    || (*op == BinOp::Shru
+                        && (0..32).contains(rhs_imm)
+                        && ext.get(*lhs as usize).is_some_and(|e| e.zero))
+                    || (*op == BinOp::Shr
+                        && (0..32).contains(rhs_imm)
+                        && ext.get(*lhs as usize).is_some_and(|e| e.sign))
                     || (matches!(op, BinOp::Div | BinOp::Mod | BinOp::Divu | BinOp::Modu)
                         && is_div32(&func.div32, v))
             }
             Inst::ShiftOp {
-                op, shift, amount, ..
+                op,
+                rhs,
+                shift,
+                amount,
+                ..
             } => {
                 matches!(
                     op,
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor
-                ) && *shift == BinOp::Shl
-                    && *amount < 32
+                ) && *amount < 32
+                    && match *shift {
+                        BinOp::Shl => true,
+                        BinOp::Shru => ext.get(*rhs as usize).is_some_and(|e| e.zero),
+                        BinOp::Shr => ext.get(*rhs as usize).is_some_and(|e| e.sign),
+                        _ => false,
+                    }
             }
             Inst::BitField { lsb, width, .. } => u16::from(*lsb) + u16::from(*width) <= 32,
             Inst::BitCount { width, .. } | Inst::Bswap { width, .. } => *width <= 4,
@@ -1207,12 +1745,35 @@ fn compute_tree_inline(
     let mut term_impure = vec![false; func.blocks.len()];
     let mut root_consumer = vec![u32::MAX; n];
 
+    let mut live_prefix: Vec<u32> = Vec::new();
+    let mut mem_trap_prefix: Vec<u32> = Vec::new();
     for (b, block) in func.blocks.iter().enumerate() {
         if !blk_reach[b] {
             continue;
         }
         let bid = b as BlockId;
+        let start = block.inst_range.start;
         let end = block.inst_range.end;
+        let blen = (end - start) as usize;
+        live_prefix.clear();
+        mem_trap_prefix.clear();
+        live_prefix.reserve(blen + 1);
+        mem_trap_prefix.reserve(blen + 1);
+        live_prefix.push(0);
+        mem_trap_prefix.push(0);
+        let mut lsum = 0u32;
+        let mut msum = 0u32;
+        for i in block.inst_range.clone() {
+            let wi = i as usize;
+            if live[wi] {
+                lsum += 1;
+                if inst_writes_mem_or_traps(&func.insts[wi]) {
+                    msum += 1;
+                }
+            }
+            live_prefix.push(lsum);
+            mem_trap_prefix.push(msum);
+        }
         for i in block.inst_range.clone() {
             let vi = i as usize;
             if !live[vi] {
@@ -1258,22 +1819,12 @@ fn compute_tree_inline(
             if eff != EffectClass::Pure && c_impure {
                 continue;
             }
+            let lo_idx = (i + 1 - start) as usize;
+            let hi_idx = (scan_end - start) as usize;
             let ok = match eff {
                 EffectClass::Pure => true,
-                EffectClass::ReadsMem => {
-                    !(i + 1..scan_end).any(|w| {
-                        let wi = w as usize;
-                        live[wi] && !tree_inline[wi] && inst_writes_mem_or_traps(&func.insts[wi])
-                    })
-                }
-                EffectClass::Effect => {
-                    // Only inline an effectful instruction when nothing live
-                    // remains emitted between `i` and `use_at`.
-                    !(i + 1..scan_end).any(|w| {
-                        let wi = w as usize;
-                        live[wi] && !tree_inline[wi]
-                    })
-                }
+                EffectClass::ReadsMem => mem_trap_prefix[hi_idx] == mem_trap_prefix[lo_idx],
+                EffectClass::Effect => live_prefix[hi_idx] == live_prefix[lo_idx],
                 EffectClass::Never => false,
             };
             if ok {
@@ -1503,15 +2054,20 @@ fn allocate_coalesced_locals(
             return;
         }
         parent[rb] = ra;
+        let ra_word = ra >> 6;
+        let ra_bit = 1u64 << (ra & 63);
         for w in 0..words {
-            let bits = adj[rb * words + w];
+            let mut bits = adj[rb * words + w];
             if bits != 0 {
                 adj[ra * words + w] |= bits;
-            }
-        }
-        for u in 0..m {
-            if (adj[u * words + (rb >> 6)] >> (rb & 63)) & 1 != 0 {
-                adj[u * words + (ra >> 6)] |= 1u64 << (ra & 63);
+                while bits != 0 {
+                    let tz = bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    let u = (w << 6) + tz;
+                    if u < m && u != ra {
+                        adj[u * words + ra_word] |= ra_bit;
+                    }
+                }
             }
         }
     };
@@ -1555,6 +2111,7 @@ fn allocate_coalesced_locals(
 
     // Greedy graph coloring per `ValType` over coalesced equivalence classes.
     let mut class_local: Vec<u32> = vec![u32::MAX; m];
+    let mut class_color: Vec<u32> = vec![u32::MAX; m];
     let mut pool_by_type: [Vec<u32>; 5] = Default::default();
     let type_slot = |ty: ValType| -> usize {
         match ty {
@@ -1582,22 +2139,22 @@ fn allocate_coalesced_locals(
                 let nb = (w << 6) + tz;
                 if nb < m {
                     let r = find(&mut parent, nb);
-                    let loc = class_local[r];
-                    if loc != u32::MAX
-                        && let Some(pos) = pool.iter().position(|&l| l == loc)
-                    {
-                        used_color[pos] = true;
+                    let col = class_color[r];
+                    if col != u32::MAX && (col as usize) < used_color.len() {
+                        used_color[col as usize] = true;
                     }
                 }
             }
         }
-        let chosen = if let Some(pos) = used_color.iter().position(|&u| !u) {
-            pool[pos]
+        let (color, chosen) = if let Some(pos) = used_color.iter().position(|&u| !u) {
+            (pos as u32, pool[pos])
         } else {
             let loc = alloc.push(ty);
+            let pos = pool.len() as u32;
             pool.push(loc);
-            loc
+            (pos, loc)
         };
+        class_color[c] = color;
         class_local[c] = chosen;
     }
 
@@ -1608,6 +2165,7 @@ fn allocate_coalesced_locals(
 }
 
 /// Build the complete local and shadow-stack layout for `func`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_layout(
     func: &FunctionSsa,
     abi: &FuncAbi,
@@ -1615,16 +2173,31 @@ pub(crate) fn build_layout(
     needs_dispatch: bool,
     has_setjmp: bool,
     optimize: bool,
+    precomputed: Option<FuncLiveness>,
     callee_variadic: &impl Fn(&Inst) -> bool,
 ) -> LocalLayout {
     let mut val_types = compute_val_types(func);
-    let blk_reach = compute_reachable_blocks(func);
-    let (live, has_use) = compute_live_insts(func);
-    if optimize {
-        let hi_obs =
-            compute_wasm_high_observed(func, abi, target, &live, &blk_reach, callee_variadic);
-        narrow_val_types_wasm32(func, abi, target, &hi_obs, &mut val_types);
-    }
+    let FuncLiveness {
+        blk_reach,
+        live,
+        has_use,
+    } = precomputed.unwrap_or_else(|| FuncLiveness::compute(func));
+    let ext32 = if optimize {
+        let ext = compute_ext32(func, abi, target, &blk_reach, &val_types, &live, !has_setjmp);
+        let hi_obs = compute_wasm_high_observed(
+            func,
+            abi,
+            target,
+            &live,
+            &blk_reach,
+            &ext,
+            callee_variadic,
+        );
+        narrow_val_types_wasm32(func, abi, target, &hi_obs, &ext, &mut val_types);
+        ext
+    } else {
+        vec![Ext32::NONE; func.insts.len()]
+    };
     let mut alloc = LocalAlloc::new(abi.sig.params.len() as u32);
 
     // 1. Scan slot usage, frame needs, and outgoing variadic buffer max size.
@@ -1891,6 +2464,19 @@ pub(crate) fn build_layout(
                     direct_param_ref[i] = true;
                     val_locals[i] = val_locals[sv];
                 }
+            } else if let Inst::BinopI {
+                op: BinOp::And,
+                lhs,
+                rhs_imm,
+            } = *inst
+                && val_types[i] == ValType::I32
+                && (rhs_imm as u32) == u32::MAX
+            {
+                let sv = lhs as usize;
+                if sv < i && direct_param_ref[sv] && val_types[sv] == ValType::I32 {
+                    direct_param_ref[i] = true;
+                    val_locals[i] = val_locals[sv];
+                }
             }
         }
     }
@@ -1922,6 +2508,7 @@ pub(crate) fn build_layout(
     let (next_local, decl_locals) = alloc.finish();
     LocalLayout {
         val_types,
+        ext32,
         live,
         tree_inline,
         direct_param_ref,

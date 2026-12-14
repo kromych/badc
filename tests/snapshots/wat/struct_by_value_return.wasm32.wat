@@ -105,8 +105,6 @@
     call $rt
     i32.const 1185161
     i32.add
-    i32.const 0
-    i32.ne
     if
       local.get 1
       i32.const 11

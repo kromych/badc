@@ -185,6 +185,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                     .get(v as usize)
                     .copied()
                     .unwrap_or(false)
+                    || self.layout.ext32[*cond as usize].any()
                     || self.val_type(*cond) == ValType::I32;
                 if low_word {
                     self.emit_i32(*cond);

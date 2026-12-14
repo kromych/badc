@@ -1520,7 +1520,7 @@ impl Sema {
                     .collect(),
             );
         }
-        if self.deduce_assoc_depth >= 5 {
+        if self.deduce_assoc_depth >= 10 {
             return None;
         }
         self.sync_trait_impl_index();
@@ -1704,7 +1704,7 @@ impl Sema {
         inf_types: &mut BTreeMap<String, TypeId>,
         inf_consts: &mut BTreeMap<String, (i128, TypeId)>,
     ) {
-        if self.assoc_type_active.len() >= 8 || self.deduce_assoc_depth >= 3 {
+        if self.assoc_type_active.len() >= 24 || self.deduce_assoc_depth >= 10 {
             return;
         }
         self.deduce_assoc_depth += 1;

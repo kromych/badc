@@ -411,9 +411,23 @@ impl CodeBuf {
         if self.branched || self.bytes.len() != self.copies_at || self.copies_len == 0 {
             return false;
         }
-        self.copies[..self.copies_len as usize]
-            .iter()
-            .any(|&(a, b)| (a == dst && b == src) || (a == src && b == dst))
+        // The bounded list is a forest of equalities. A later copy
+        // can read either endpoint of an older one.
+        let mut known = 1u64 << dst;
+        for &(a, b) in self.copies[..self.copies_len as usize].iter().rev() {
+            let pair = (1u64 << a) | (1u64 << b);
+            if known & pair != 0 {
+                known |= pair;
+            }
+        }
+        // Descend into siblings of the source reached above.
+        for &(a, b) in &self.copies[..self.copies_len as usize] {
+            let pair = (1u64 << a) | (1u64 << b);
+            if known & pair != 0 {
+                known |= pair;
+            }
+        }
+        known & (1u64 << src) != 0
     }
 
     /// Record a 64-bit GPR-to-GPR move `dst <- src` that started at `before_len`.
@@ -421,6 +435,20 @@ impl CodeBuf {
         if self.branched {
             self.copies_len = 0;
             return;
+        }
+        // A full-width register copy touches neither the frame nor
+        // other registers. A changed address base invalidates the fact.
+        if self.stored_len > 0 && self.stored_at == before_len {
+            let mut kept = 0;
+            for i in 0..usize::from(self.stored_len) {
+                let st = self.stored[i];
+                if st.base != dst && !(st.width == SpillWidth::Int && st.reg == dst) {
+                    self.stored[kept] = st;
+                    kept += 1;
+                }
+            }
+            self.stored_len = kept as u8;
+            self.stored_at = self.bytes.len();
         }
         if before_len != self.copies_at {
             self.copies_len = 0;
@@ -670,6 +698,9 @@ impl CodeBuf {
         let from = self.bytes.len();
         emit(self);
         let to = self.bytes.len();
+        if self.copies_len > 0 && self.copies_at == from {
+            self.copies_at = to;
+        }
         if self.stored_len > 0 && self.stored_at == from {
             self.stored_at = to;
         }
@@ -804,6 +835,9 @@ mod tests {
         code.record_reg_copy(s2, 2, 1);
         assert!(code.has_reg_copy(0, 1));
         assert!(code.has_reg_copy(1, 2));
+        assert!(code.has_reg_copy(0, 2));
+        code.pad(|code| code.push(0x90));
+        assert!(code.has_reg_copy(2, 0));
         let s3 = code.len();
         code.extend_from_slice(&[0x48, 0x89, 0xD1]);
         code.record_reg_copy(s3, 1, 2);
@@ -817,6 +851,21 @@ mod tests {
         code.extend_from_slice(&[0x48, 0x89, 0xC1]);
         code.record_reg_copy(s4, 1, 0);
         assert!(!code.has_reg_copy(0, 1));
+    }
+
+    #[test]
+    fn spill_facts_survive_only_unrelated_register_writes() {
+        for dst in [1, 4, 10] {
+            let mut code = CodeBuf::default();
+            stored_at(&mut code);
+            let at = code.len();
+            code.extend_from_slice(&[0x48, 0x89, 0xc1]);
+            code.record_reg_copy(at, dst, 0);
+            assert_eq!(
+                code.holding(4, 0x40, SpillWidth::Int),
+                (dst == 1).then_some(10)
+            );
+        }
     }
 
     #[test]

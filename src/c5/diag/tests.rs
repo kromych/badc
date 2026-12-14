@@ -24,10 +24,11 @@ fn codes_are_unique() {
 /// `-Wunused`.
 #[test]
 fn names_and_aliases_are_unique() {
-    const SHARED: [&str; 3] = [
+    const SHARED: [&str; 4] = [
         "incompatible-pointer-types-discards-qualifiers",
         "incompatible-pointer-types",
         "unused",
+        "deprecated",
     ];
     let mut names = BTreeSet::new();
     for row in rows() {
@@ -110,6 +111,12 @@ fn a_shared_spelling_selects_every_row_that_carries_it() {
     assert_eq!(
         Selector::parse("incompatible-pointer-types").map(Selector::codes),
         Some(alloc::vec![nested, code("B3029")])
+    );
+    // gcc's `deprecated` selects each row for a construct its language
+    // deprecates.
+    assert_eq!(
+        Selector::parse("deprecated").map(Selector::codes),
+        Some(alloc::vec![code("B2012"), code("B3036")])
     );
 }
 

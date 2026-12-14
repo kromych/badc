@@ -677,6 +677,74 @@ pub(crate) fn reorder(func: &mut FunctionSsa, order: &[ValueId]) {
     }
 }
 
+/// Experiment for the gap between the last SSA rewrite and allocation.
+/// Erase only unused arithmetic and phis. Keep even a dead constant or
+/// address that the emitter might look up as part of another encoding.
+#[cfg(any(test, feature = "codegen_test"))]
+pub(crate) fn compact_dead(func: &mut FunctionSsa) -> usize {
+    let counts = super::operands::compute_use_counts(func);
+    let mut keep = super::operands::operands_read(func, &counts);
+    for (i, inst) in func.insts.iter().enumerate() {
+        keep[i] |= !matches!(
+            inst,
+            Inst::Binop { .. } | Inst::BinopI { .. } | Inst::Neg(_) | Inst::Phi { .. }
+        );
+    }
+    if keep.iter().all(|&k| k) {
+        return 0;
+    }
+    // The IR visitor includes metadata operands absent from the runtime
+    // read counts. Close the retained set over those edges as well.
+    let mut work: Vec<_> = keep
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &k)| k.then_some(i))
+        .collect();
+    while let Some(i) = work.pop() {
+        func.insts[i].for_each_operand(|v| {
+            if let Some(k) = keep.get_mut(v as usize)
+                && !*k
+            {
+                *k = true;
+                work.push(v as usize);
+            }
+        });
+    }
+    let mut order = Vec::new();
+    let mut remap = Vec::with_capacity(keep.len() + 1);
+    for (i, &k) in keep.iter().enumerate() {
+        remap.push(order.len() as ValueId);
+        if k {
+            order.push(i as ValueId);
+        }
+    }
+    let removed = keep.len() - order.len();
+    if removed == 0 {
+        return 0;
+    }
+    remap.push(order.len() as ValueId);
+    let mut k = keyed(func);
+    for block in k.blocks.iter_mut() {
+        let r = &mut block.inst_range;
+        *r = remap[r.start as usize]..remap[r.end as usize];
+    }
+    let mut i = 0;
+    k.insts.retain(|_| {
+        let stays = keep[i];
+        if !stays {
+            remap[i] = NO_VALUE;
+        }
+        i += 1;
+        stays
+    });
+    permute(k.inst_src, &order);
+    permute(k.f32_values, &order);
+    permute(k.cmp32, &order);
+    permute(k.div32, &order);
+    renumber(&mut k, &remap[..keep.len()]);
+    removed
+}
+
 /// Reorder a table parallel to the tape; an empty one stays empty.
 fn permute<T: Copy + Default>(table: &mut Vec<T>, order: &[ValueId]) {
     if !table.is_empty() {
@@ -725,6 +793,45 @@ mod tests {
             inst_range: range,
             terminator,
         }
+    }
+
+    #[test]
+    fn compact_dead_rekeys_a_long_chain_and_a_pc_relative_load() {
+        let mut insts = vec![Inst::Imm(5)];
+        insts.extend((0..4096).map(Inst::Neg));
+        insts.push(Inst::ImmData(16));
+        insts.push(Inst::Load {
+            addr: 4097,
+            disp: 0,
+            kind: LoadKind::I64,
+            volatile: false,
+            align: 8,
+            pc_rel: true,
+        });
+        insts.push(add(4098, 0));
+        let mut f = func_with(
+            insts,
+            vec![
+                block(0..4097, Terminator::Jmp(1)),
+                block(4097..4100, Terminator::Return(Some(4099))),
+            ],
+        );
+        f.extern_imm_data_refs = vec![(4097, 7)];
+        f.cmp32 = vec![false; 4100].into();
+        f.cmp32[4099] = true;
+        assert_eq!(compact_dead(&mut f), 4096);
+        assert_eq!(f.blocks[0].inst_range, 0..1);
+        assert_eq!(f.blocks[1].inst_range, 1..4);
+        assert!(matches!(
+            f.blocks[1].terminator,
+            Terminator::Return(Some(3))
+        ));
+        assert_eq!(f.extern_imm_data_refs, vec![(1, 7)]);
+        assert_eq!(f.inst_src.len(), 4);
+        assert_eq!(*f.cmp32, vec![false, false, false, true]);
+        assert!(matches!(f.insts[2], Inst::Load { addr: 1, .. }));
+        assert!(matches!(f.insts[3], Inst::Binop { lhs: 2, rhs: 0, .. }));
+        assert_eq!(compact_dead(&mut f), 0);
     }
 
     /// One insertion renumbers the tape, the block ranges, the operands

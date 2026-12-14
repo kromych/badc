@@ -3678,6 +3678,13 @@ pub(crate) fn lower_unit<B: LowerTarget>(
     for f in ssa_funcs.iter_mut() {
         prepare_for_allocation(f, target, &native, (abs32, extern_abs))?;
     }
+    #[cfg(feature = "codegen_test")]
+    if native.optimizes() && std::env::var_os("BADC_COMPACT_DEAD").is_some() {
+        let removed: usize = pipeline.run("ssa::tape::compact_dead", &mut ssa_funcs, |funcs| {
+            funcs.iter_mut().map(super::tape::compact_dead).sum()
+        });
+        std::eprintln!("badc: compacted {removed} dead arithmetic and phi rows");
+    }
     let ssa_allocs = allocate_unit(pipeline, &mut ssa_funcs, program, target, &native, &objects);
     if pipeline.verify {
         for f in &mut ssa_funcs {

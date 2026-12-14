@@ -145,7 +145,9 @@ typedef long clock_t;
 #pragma binding(libc::strftime,      "_strftime")
 #pragma binding(libc::strptime,      "_strptime")
 #pragma binding(libc::tzset,         "_tzset")
+#if !defined(_POSIX_C_SOURCE) || defined(_DARWIN_C_SOURCE)
 #pragma binding(libc::timegm,        "_timegm")
+#endif
 // `tzset` outputs, bound as data imports to libSystem (the underscored
 // symbols), mirroring the `environ` GOT-import treatment.
 #pragma binding(data libc::tzname,   "_tzname")

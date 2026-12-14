@@ -355,9 +355,11 @@
 #pragma binding(libm::nexttoward, "nexttoward")
 #pragma binding(libm::nexttowardf, "nexttowardf")
 #pragma binding(libm::nexttowardl, "nexttowardl")
+#ifdef _GNU_SOURCE
 #pragma binding(libm::sincos, "sincos")
 #pragma binding(libm::sincosf, "sincosf")
 #pragma binding(libm::sincosl, "sincosl")
+#endif
 #endif
 
 #ifdef _WIN32

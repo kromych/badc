@@ -309,7 +309,9 @@
 #pragma binding(data libc::optopt, "_optopt")
 #pragma binding(libc::sync,      "_sync")
 #pragma binding(libc::confstr,   "_confstr")
+#if !defined(_POSIX_C_SOURCE) || defined(_DARWIN_C_SOURCE)
 #pragma binding(libc::syscall,   "_syscall")
+#endif
 // macOS does not expose the SysV-style `environ` global through
 // libSystem; the supported accessor is `_NSGetEnviron`, which
 // returns a `char ***` pointing at the per-process environ

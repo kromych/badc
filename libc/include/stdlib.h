@@ -748,9 +748,11 @@ static inline void __clear_cache(void *__begin, void *__end) {
 // a null buffer and allocates the result.
 #pragma binding(libc::realpath, "_realpath$DARWIN_EXTSN")
 #pragma binding(libc::setkey, "_setkey")
+#if !defined(_POSIX_C_SOURCE) || defined(_DARWIN_C_SOURCE)
 #pragma binding(libc::arc4random, "_arc4random")
 #pragma binding(libc::arc4random_buf, "_arc4random_buf")
 #pragma binding(libc::arc4random_uniform, "_arc4random_uniform")
+#endif
 #endif
 #ifdef __linux__
 #pragma dylib(libc, "libc.so.6")

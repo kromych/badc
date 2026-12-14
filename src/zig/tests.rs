@@ -14990,6 +14990,110 @@ fn a_naked_function_body_is_checked_as_zig_checks_it() {
     }
 }
 
+/// The default values of a struct's runtime fields are evaluated once its
+/// layout is final, as Zig's `struct_defaults` unit follows `type_layout`.
+#[test]
+fn a_field_default_reads_its_struct_s_final_layout() {
+    let src = r#"
+const Rec = struct {
+    x: u32 = @sizeOf(Rec),
+    y: u64 = @alignOf(Rec),
+};
+pub fn main() u8 {
+    const r: Rec = .{};
+    return @intCast(r.x * 10 + r.y);
+}
+"#;
+    run_zig_both(src, 168);
+}
+
+/// A layout query on a container whose fields are being resolved is a
+/// dependency loop, worded by the reason the layout was needed, as Zig's
+/// `ensureLayoutResolved`.
+#[test]
+fn a_layout_needed_while_its_fields_resolve_is_a_dependency_loop() {
+    for (decls, msg) in [
+        (
+            "const A = struct { a: A };",
+            "type `root.A` depends on itself for field declared here",
+        ),
+        (
+            "const A = union { a: A, b: u8 };",
+            "type `root.A` depends on itself for field declared here",
+        ),
+        (
+            "const A = struct { x: [@sizeOf(A)]u8 };",
+            "type `root.A` depends on itself for size query here",
+        ),
+        (
+            "const A = struct { x: [@alignOf(A)]u8 };",
+            "type `root.A` depends on itself for alignment query here",
+        ),
+        (
+            "const A = struct { x: [@typeInfo(A).@\"struct\".field_attrs.len]u8 };",
+            "type `root.A` depends on itself for type information query here",
+        ),
+        (
+            "fn w(comptime T: type, v: ?T) usize {\n    _ = v;\n    return 4;\n}\nconst A = struct { x: [w(A, null)]u8, t: type };",
+            "type `root.A` depends on itself for coercion performed here",
+        ),
+        (
+            "const A = struct { x: [blk: { const v = A{ .x = undefined }; _ = v; break :blk 1; }]u8 };",
+            "type `root.A` depends on itself for initialization performed here",
+        ),
+        (
+            "const A = struct { x: [blk: { const v: A = .{ .x = undefined }; _ = v; break :blk 1; }]u8 };",
+            "type `root.A` depends on itself for constant declared here",
+        ),
+        (
+            "const A = struct { x: [blk: { var v: A = undefined; _ = &v; break :blk 1; }]u8 };",
+            "type `root.A` depends on itself for variable declared here",
+        ),
+        (
+            "const A = struct { comptime x: u32 = @sizeOf(A), y: u32 };",
+            "type `root.A` depends on itself for size query here",
+        ),
+        (
+            "const A = struct { x: u32 = 0, n: u32 = (A{}).x };",
+            "default field values of `root.A` depend on themselves for initialization here",
+        ),
+    ] {
+        let src = format!(
+            "{decls}\nexport fn f() u32 {{\n    var r: A = undefined;\n    _ = &r;\n    return 0;\n}}\n"
+        );
+        let errs = compile_errors(&src);
+        assert!(
+            errs.iter().any(|e| e.message == msg),
+            "{}",
+            format_errors(&src, &errs)
+        );
+    }
+}
+
+/// A loop through other containers names each dependency on the way.
+#[test]
+fn a_layout_loop_through_other_containers_names_each_step() {
+    let src = "const A = struct { b: B };\nconst B = struct { c: [2]C };\nconst C = struct { a: ?A };\nexport fn f() u32 {\n    var r: A = undefined;\n    _ = &r;\n    return 0;\n}\n";
+    let errs = compile_errors(src);
+    let e = errs
+        .iter()
+        .find(|e| e.message == "dependency loop with length 3");
+    let notes: Vec<&str> = e
+        .map(|e| e.notes.iter().map(|n| n.message.as_str()).collect())
+        .unwrap_or_default();
+    assert_eq!(
+        notes,
+        [
+            "type `root.A` depends on type `root.B` for field declared here",
+            "type `root.B` depends on type `root.C` for field declared here",
+            "type `root.C` depends on type `root.A` for field declared here",
+            "eliminate any one of these dependencies to break the loop",
+        ],
+        "{}",
+        format_errors(src, &errs)
+    );
+}
+
 /// A calling convention's options are part of the function type, as Zig's
 /// `std.meta.eql` on two conventions compares them: they print, reflect
 /// and keep two types apart.

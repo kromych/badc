@@ -14,6 +14,7 @@ use crate::zig::span::Span;
 use crate::zig::types::*;
 
 use super::comptime_val::*;
+use super::layout::LayoutReason;
 use super::{CallSite, ComptimePlace, ComptimeSwitch, DeclBinding, EvalSite, Sema};
 use crate::c5::bigint::BigInt;
 use crate::c5::softfloat::{F128, Format};
@@ -3997,7 +3998,16 @@ impl Sema {
         };
 
         if let Some(ty) = explicit_ty {
-            self.ensure_fields(ty);
+            // Zig asks for the layout with the first initializer's field type.
+            let first = fields.first().map(|f| match f {
+                InitField::Named { value, .. } | InitField::Positional(value) => *value,
+            });
+            let at = first.map_or(span, |v| self.files[file.0 as usize].ast.expr(v).span);
+            if !self.ensure_layout_resolved(file, at, ty, LayoutReason::Init)
+                || !self.ensure_struct_defaults(file, span, ty)
+            {
+                return EvalFlow::Err;
+            }
             match self.types.get(ty).clone() {
                 TypeKind::Struct(s) => {
                     if !self.struct_init_names(file, ty, fields) {
@@ -4269,6 +4279,18 @@ impl Sema {
             StmtKind::VarDecl(vd) => {
                 let env = frame.env();
                 let explicit_ty = vd.ty.and_then(|e| self.eval_type_expr(file, cid, &env, e));
+                // Zig allocates a variable, and a constant whose initializer
+                // takes it as its result location.
+                let alloc = !vd.is_const || vd.init.is_some_and(|ie| self.is_init_expr(file, ie));
+                let reason = match vd.is_const {
+                    true => LayoutReason::Constant,
+                    false => LayoutReason::Variable,
+                };
+                if let Some(t) = explicit_ty.filter(|_| alloc)
+                    && !self.ensure_layout_resolved(file, stmt.span, t, reason)
+                {
+                    return EvalFlow::Err;
+                }
                 if let Some(ie) = vd.init {
                     self.name_local_container(file, cid, stmt.span, ie, &vd.name);
                 }

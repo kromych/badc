@@ -58,6 +58,7 @@ impl Sema {
 
     pub fn build_type_info_val(&mut self, ty: TypeId) -> Option<TypedComptime> {
         self.ensure_fields(ty);
+        self.ensure_struct_defaults_at_decl(ty);
         let tu = self.type_info_ty()?;
         // A packed container's backing integer, declared or inferred.
         let backing = match self.types.get(ty) {
@@ -333,6 +334,7 @@ impl Sema {
     /// defaults.
     fn ti_struct(&mut self, ty: TypeId, given: Vec<(&str, ComptimeVal)>) -> ComptimeVal {
         self.ensure_type_laid_out(ty);
+        self.ensure_struct_defaults_at_decl(ty);
         let TypeKind::Struct(s) = self.types.get(ty).clone() else {
             return ComptimeVal::Undef;
         };

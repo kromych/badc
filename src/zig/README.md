@@ -34,7 +34,9 @@ It is the opt-in `zig` Cargo feature, part of neither `default` nor `full`
    a discarded switch or error capture.
 3. **Semantic analysis and comptime evaluation (`types.rs`, `hir.rs`,
    `sema/`)**: lazy declaration resolution, container layout including
-   packed fields and explicitly tagged unions, a mutable comptime heap,
+   packed fields and explicitly tagged unions, with a layout that needs
+   itself reported as a dependency loop and field defaults evaluated once
+   the layout is final, a mutable comptime heap,
    generic containers and functions instantiated per argument set, result
    locations, peer type resolution, the reflection builtins (`@typeInfo`,
    `@Type`, `@Struct`, `@Tuple`, `@FieldType`, `@field`, `@hasDecl`,

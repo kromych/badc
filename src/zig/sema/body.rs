@@ -15,6 +15,7 @@ use crate::zig::types::*;
 
 use super::comptime_val::*;
 use super::eval::{DeferItem, EvalEnv, LocalSlot, const_env};
+use super::layout::LayoutReason;
 use super::{CALL_ARGS, CallPos, DeclBinding, EvalSite, Sema};
 use crate::c5::bigint::BigInt;
 use crate::c5::softfloat::F128;
@@ -6645,7 +6646,13 @@ impl<'a> FnAnalyzer<'a> {
         };
 
         if let Some(ty) = explicit_ty {
-            self.sema.ensure_fields(ty);
+            if !self
+                .sema
+                .ensure_layout_resolved(self.file, span, ty, LayoutReason::Init)
+                || !self.sema.ensure_struct_defaults(self.file, span, ty)
+            {
+                return self.void_expr(span);
+            }
             match self.sema.types.get(ty).clone() {
                 TypeKind::Struct(s) => {
                     if !self.sema.struct_init_names(self.file, ty, fields) {

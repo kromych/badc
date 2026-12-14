@@ -8,6 +8,7 @@ pub mod eval;
 mod extern_types;
 mod in_memory;
 mod inferred;
+mod layout;
 mod panic;
 mod reify;
 mod switch_cover;
@@ -261,6 +262,16 @@ pub struct Sema {
     pub comptime_defaults: Vec<TypedComptime>,
     /// The containers whose fields are being resolved, innermost last.
     resolving: Vec<ContainerId>,
+    /// The layout request each of `resolving` was resolved for.
+    resolving_why: Vec<Option<layout::LayoutDep>>,
+    /// The layout request being served, which the container it resolves
+    /// records.
+    layout_request: Option<layout::LayoutDep>,
+    /// The default values of the runtime fields of structs, by container,
+    /// and the ones to evaluate once no layout is in progress.
+    defaults: BTreeMap<ContainerId, layout::Defaults>,
+    defaults_queue: Vec<ContainerId>,
+    defaults_open: u32,
     /// The containers laid out while one they hold by value was resolving.
     unsettled: Vec<ContainerId>,
     /// Tuple types by their field types and comptime field values.
@@ -399,6 +410,11 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         heap: ComptimeHeap::default(),
         comptime_defaults: Vec::new(),
         resolving: Vec::new(),
+        resolving_why: Vec::new(),
+        layout_request: None,
+        defaults: BTreeMap::new(),
+        defaults_queue: Vec::new(),
+        defaults_open: 0,
         unsettled: Vec::new(),
         tuple_types: BTreeMap::new(),
         anon_struct_types: BTreeMap::new(),
@@ -1267,11 +1283,13 @@ impl Sema {
         self.types
             .set_unresolved(self.containers[cid.0 as usize].ty, false);
         self.resolving.push(cid);
+        self.resolving_why.push(self.layout_request.take());
         let failed = self.branch_scope(|s| {
             s.resolve_container_fields(cid);
             s.unit_failed == Some(true)
         });
         self.resolving.pop();
+        self.resolving_why.pop();
         if failed {
             self.containers[cid.0 as usize].fields_failed = true;
             self.fail_transitively();
@@ -1283,6 +1301,7 @@ impl Sema {
                 self.settle_layout(c, &pending, &mut done);
             }
         }
+        self.flush_struct_defaults();
     }
 
     /// Resolves the fields of the struct, union or enum `ty`: a container's as
@@ -1405,6 +1424,21 @@ impl Sema {
         }
     }
 
+    /// The type of the field `f` of `cid`, its layout resolved; one that
+    /// needs the layout of a container being resolved is a dependency loop,
+    /// and the field takes `void`.
+    fn field_type(&mut self, file: FileId, cid: ContainerId, f: &FieldDef) -> TypeId {
+        let Some(texpr) = f.ty else {
+            return TypeId::VOID;
+        };
+        let ty = (self.eval_type_expr(file, cid, &BTreeMap::new(), texpr)).unwrap_or(TypeId::VOID);
+        let span = self.files[file.0 as usize].ast.expr(texpr).span;
+        match self.ensure_layout_resolved(file, span, ty, layout::LayoutReason::Field) {
+            true => ty,
+            false => TypeId::VOID,
+        }
+    }
+
     fn resolve_container_fields(&mut self, cid: ContainerId) {
         let file = self.containers[cid.0 as usize].file;
         let ty = self.containers[cid.0 as usize].ty;
@@ -1421,37 +1455,43 @@ impl Sema {
                             is_tuple = true;
                         }
                         let fname = f.name.clone().unwrap_or_else(|| format!("{idx}"));
-                        let fty = if let Some(texpr) = f.ty {
-                            self.eval_type_expr(file, cid, &BTreeMap::new(), texpr)
-                                .unwrap_or(TypeId::VOID)
-                        } else {
-                            TypeId::VOID
-                        };
-                        self.ensure_type_laid_out(fty);
+                        let fty = self.field_type(file, cid, f);
                         let falign = if let Some(aexpr) = f.align {
                             self.resolve_align(file, cid, &BTreeMap::new(), aexpr)
                                 .unwrap_or(0)
                         } else {
                             0
                         };
-                        let comptime_val_idx = if let Some(dexpr) = f.default {
-                            if let Some(v) = self.eval_comptime_with_target(
-                                file,
-                                cid,
-                                &BTreeMap::new(),
-                                dexpr,
-                                Some(fty),
-                            ) {
-                                let v = self.coerce_comptime(file, f.span, v, fty);
-                                let cidx = self.comptime_defaults.len();
-                                self.comptime_defaults.push(v);
-                                Some(cidx)
+                        // A comptime field's value is part of the layout; the
+                        // other defaults wait for it.
+                        if f.default.is_some()
+                            && !f.is_comptime
+                            && self
+                                .defaults
+                                .insert(cid, layout::Defaults::Pending)
+                                .is_none()
+                        {
+                            self.defaults_queue.push(cid);
+                        }
+                        let comptime_val_idx =
+                            if let Some(dexpr) = f.default.filter(|_| f.is_comptime) {
+                                if let Some(v) = self.eval_comptime_with_target(
+                                    file,
+                                    cid,
+                                    &BTreeMap::new(),
+                                    dexpr,
+                                    Some(fty),
+                                ) {
+                                    let v = self.coerce_comptime(file, f.span, v, fty);
+                                    let cidx = self.comptime_defaults.len();
+                                    self.comptime_defaults.push(v);
+                                    Some(cidx)
+                                } else {
+                                    None
+                                }
                             } else {
                                 None
-                            }
-                        } else {
-                            None
-                        };
+                            };
                         fields.push(StructFieldInfo {
                             name: fname,
                             ty: fty,
@@ -1524,13 +1564,7 @@ impl Sema {
                 for (i, m) in members.iter().enumerate() {
                     if let ContainerMember::Field(f) = m {
                         let fname = f.name.clone().unwrap_or_default();
-                        let fty = if let Some(texpr) = f.ty {
-                            self.eval_type_expr(file, cid, &BTreeMap::new(), texpr)
-                                .unwrap_or(TypeId::VOID)
-                        } else {
-                            TypeId::VOID
-                        };
-                        self.ensure_type_laid_out(fty);
+                        let fty = self.field_type(file, cid, f);
                         let falign = if let Some(aexpr) = f.align {
                             self.resolve_align(file, cid, &BTreeMap::new(), aexpr)
                                 .unwrap_or(0)
@@ -3600,6 +3634,9 @@ impl Sema {
         if src.ty == dst_ty {
             return src;
         }
+        if !self.ensure_layout_resolved(file, span, dst_ty, layout::LayoutReason::Coerce) {
+            return src;
+        }
         // A comptime-known integer or float takes the comptime type of its kind.
         if dst_ty == TypeId::COMPTIME_INT {
             return match comptime_val::int_value(&self.types, &src.val, src.ty) {
@@ -3906,6 +3943,7 @@ impl Sema {
                     if let Some(tcid) = dst_s.container_id {
                         self.ensure_container_fields(tcid);
                     }
+                    self.ensure_struct_defaults(file, span, dst_ty);
                     let dst_s = match self.types.get(dst_ty).clone() {
                         TypeKind::Struct(s) => s,
                         _ => return TypedComptime::new(dst_ty, ComptimeVal::Struct(src_vals)),

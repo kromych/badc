@@ -13,6 +13,7 @@ use crate::zig::types::*;
 
 use super::comptime_val::*;
 use super::eval::{EvalEnv, EvalFrame, LocalSlot, const_env};
+use super::layout::LayoutReason;
 use super::{ContainerData, DeclBinding, EvalSite, Sema, collect_decl_map};
 use crate::c5::bigint::BigInt;
 use crate::c5::softfloat::{F128, Format};
@@ -151,6 +152,11 @@ impl Sema {
             }
             "typeInfo" => {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
+                if !self.ensure_layout_resolved(file, span, ty, LayoutReason::TypeInfo)
+                    || !self.ensure_struct_defaults(file, span, ty)
+                {
+                    return None;
+                }
                 self.build_type_info_val(ty)
             }
             "typeName" => {
@@ -160,6 +166,10 @@ impl Sema {
             }
             "sizeOf" => {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
+                let at = self.files[file.0 as usize].ast.expr(args[0]).span;
+                if !self.ensure_layout_resolved(file, at, ty, LayoutReason::SizeOf) {
+                    return None;
+                }
                 let sz = self.size_of(ty);
                 Some(TypedComptime::new(
                     TypeId::COMPTIME_INT,
@@ -168,6 +178,10 @@ impl Sema {
             }
             "bitSizeOf" => {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
+                let at = self.files[file.0 as usize].ast.expr(args[0]).span;
+                if !self.ensure_layout_resolved(file, at, ty, LayoutReason::SizeOf) {
+                    return None;
+                }
                 let bs = self.bit_size_of(ty);
                 Some(TypedComptime::new(
                     TypeId::COMPTIME_INT,
@@ -176,6 +190,10 @@ impl Sema {
             }
             "alignOf" => {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
+                let at = self.files[file.0 as usize].ast.expr(args[0]).span;
+                if !self.ensure_layout_resolved(file, at, ty, LayoutReason::AlignOf) {
+                    return None;
+                }
                 let al = self.align_of(ty);
                 Some(TypedComptime::new(
                     TypeId::COMPTIME_INT,

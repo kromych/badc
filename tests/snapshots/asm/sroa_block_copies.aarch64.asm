@@ -40,8 +40,7 @@ Disassembly of section .text:
                	ldr	w1, [x0]
                	ldr	x2, [x0, #0x8]
                	ldrb	w0, [x0, #0x18]
-               	sxtw	x1, w1
-               	add	x1, x2, x1
+               	add	x1, x2, w1, sxtw
                	add	x0, x1, x0
                	ret
 

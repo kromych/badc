@@ -27,8 +27,7 @@ Disassembly of section .text:
 <tail>:
                	sxtw	x2, w1
                	add	x0, x0, x2
-               	lsl	x1, x1, #1
-               	mov	w1, w1
+               	lsl	w1, w1, #1
                	ret
 
 <bytes>:
@@ -121,8 +120,7 @@ Disassembly of section .text:
                	ret
 
 <w4>:
-               	add	x0, x0, #0x1
-               	mov	w0, w0
+               	add	w0, w0, #0x1
                	ret
 
 <w8>:

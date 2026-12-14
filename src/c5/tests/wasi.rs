@@ -921,3 +921,216 @@ fn wasi_hosted_fixture_corpus_o0_and_o() {
     }
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn wasm_on_demand_candidate_index_covers_all_actual_definitions() {
+    use crate::c5::linker::on_demand::{CandidateSyms, wasm_on_demand_sources};
+    for target in [Target::Wasm32Wasi, Target::Wasm64Wasi] {
+        for (label, body) in wasm_on_demand_sources(target, true) {
+            let cands = CandidateSyms::scan(body);
+            let copts = CompileOptions::default()
+                .with_source_label(label.clone())
+                .with_no_entry_point(true)
+                .with_sanitize(Default::default());
+            let prog = Compiler::with_options(body.to_string(), target, copts)
+                .compile()
+                .unwrap_or_else(|e| panic!("compile {label} for {target:?}: {e}"));
+            let (strong, weak) = prog.external_definitions();
+            for sym in strong.into_iter().chain(weak) {
+                let mut probe = alloc::collections::BTreeSet::new();
+                probe.insert(sym.clone());
+                assert!(
+                    cands.matches_any(&probe),
+                    "{target:?} `{label}` defines external symbol `{sym}` missed by CandidateSyms"
+                );
+            }
+        }
+    }
+
+    // Syntax edge cases for `CandidateSyms::scan`.
+    let synth = CandidateSyms::scan(
+        r#"
+        /* comment_sym */
+        // line_sym
+        const char *str_def = "quoted_sym";
+        int multi_a = 1, multi_b = 2;
+        extern int pure_ext;
+        extern int init_ext = 3;
+        static int hidden_stat = 4;
+        typedef int my_typedef;
+        int real_fn(int param_x) { return param_x + hidden_stat; }
+        "#,
+    );
+    assert!(!synth.wildcard);
+    for expected in ["str_def", "multi_a", "multi_b", "init_ext", "real_fn"] {
+        assert!(
+            synth.idents.contains(expected),
+            "CandidateSyms missed `{expected}`"
+        );
+    }
+    for excluded in ["comment_sym", "line_sym", "quoted_sym", "pure_ext", "hidden_stat", "my_typedef"] {
+        assert!(
+            !synth.idents.contains(excluded),
+            "CandidateSyms unexpectedly included `{excluded}`"
+        );
+    }
+    let paste = CandidateSyms::scan("#define MK(a,b) a##b\nMK(foo,bar)(void){}\n");
+    assert!(paste.wildcard);
+}
+
+#[test]
+fn wasi_ldbl_f64_conversions_match_compiler_rt_edge_cases() {
+    // 1. Verify plain printf does not drag float128.c (`__addtf3`) into linked WASI output.
+    let plain_obj = compile_wasi_obj(
+        "#include <stdio.h>\nint main(void) { printf(\"hi %d\\n\", 7); return 0; }\n".to_string(),
+        "plain_printf.c",
+        true,
+        false,
+        AutoVarInit::default(),
+    )
+    .expect("compile plain_printf.c");
+    let plain_wasm = link_wasi_objs(vec![plain_obj], false).expect("link plain_printf.c");
+    assert!(
+        !plain_wasm.windows(8).any(|w| w == b"__addtf3"),
+        "plain printf WASI module should not pull float128.c"
+    );
+
+    // 2. Compare `__wasi_ldbl_to_f64` and `__wasi_f64_to_ldbl` bit-for-bit against
+    //    compiler-rt's `__trunctfdf2` / `__extenddftf2` across IEEE-754 edge cases.
+    let src = r#"
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+extern double __wasi_ldbl_to_f64(long double ld);
+extern long double __wasi_f64_to_ldbl(double d);
+extern double __trunctfdf2(long double ld);
+extern long double __extenddftf2(double d);
+
+static uint64_t f64_bits(double d) {
+    uint64_t u;
+    memcpy(&u, &d, 8);
+    return u;
+}
+
+static long double make_ldbl(uint64_t lo, uint64_t hi) {
+    uint64_t w[2] = { lo, hi };
+    long double r;
+    memcpy(&r, w, 16);
+    return r;
+}
+
+static int check_to_f64(uint64_t lo, uint64_t hi, int code) {
+    long double ld = make_ldbl(lo, hi);
+    double got = __wasi_ldbl_to_f64(ld);
+    double ref = __trunctfdf2(ld);
+    uint64_t gb = f64_bits(got);
+    uint64_t rb = f64_bits(ref);
+    if (isnan(ref)) {
+        if (!isnan(got)) return code;
+        return 0;
+    }
+    return gb == rb ? 0 : code;
+}
+
+static int check_from_f64(uint64_t bits, int code) {
+    double d;
+    memcpy(&d, &bits, 8);
+    long double got = __wasi_f64_to_ldbl(d);
+    long double ref = __extenddftf2(d);
+    uint64_t gw[2], rw[2];
+    memcpy(gw, &got, 16);
+    memcpy(rw, &ref, 16);
+    if (isnan(d)) {
+        // Both must be NaN with exp=0x7FFF and non-zero payload.
+        if (((gw[1] >> 48) & 0x7FFFULL) != 0x7FFFULL) return code;
+        if (((gw[1] & 0x0000FFFFFFFFFFFFULL) | gw[0]) == 0) return code;
+        return 0;
+    }
+    return (gw[0] == rw[0] && gw[1] == rw[1]) ? 0 : code;
+}
+
+int main(void) {
+    // f64 -> f128: zeros, infs, NaN, normals, min/max subnormals.
+    const uint64_t f64_cases[] = {
+        0x0000000000000000ULL, // +0.0
+        0x8000000000000000ULL, // -0.0
+        0x7FF0000000000000ULL, // +inf
+        0xFFF0000000000000ULL, // -inf
+        0x7FF8000000000001ULL, // qNaN
+        0x3FF0000000000000ULL, // 1.0
+        0xBFF8000000000000ULL, // -1.5
+        0x7FEFFFFFFFFFFFFFULL, // DBL_MAX
+        0x0010000000000000ULL, // DBL_MIN (min normal)
+        0x000FFFFFFFFFFFFFULL, // max subnormal
+        0x0000000000000001ULL, // min subnormal (2^-1074)
+        0x8000000000000001ULL, // -min subnormal
+        0x0008000000000000ULL, // mid subnormal
+    };
+    for (size_t i = 0; i < sizeof(f64_cases) / sizeof(f64_cases[0]); i++) {
+        int rc = check_from_f64(f64_cases[i], (int)(10 + i));
+        if (rc) return rc;
+    }
+
+    // f128 -> f64: zeros, infs, NaN, overflow, underflow, ties-to-even, subnormals.
+    const uint64_t f128_cases[][2] = {
+        { 0ULL, 0x0000000000000000ULL }, // +0.0
+        { 0ULL, 0x8000000000000000ULL }, // -0.0
+        { 0ULL, 0x7FFF000000000000ULL }, // +inf
+        { 0ULL, 0xFFFF000000000000ULL }, // -inf
+        { 1ULL, 0x7FFF800000000000ULL }, // qNaN
+        { 0ULL, 0x3FFF000000000000ULL }, // 1.0
+        // Normal exact tie-to-even: even LSB stays, odd LSB rounds up.
+        { 0x0800000000000000ULL, 0x3FFF000000000000ULL },
+        { 0x1800000000000000ULL, 0x3FFF000000000000ULL },
+        // Above tie (sticky bit set) -> rounds up even with even LSB.
+        { 0x0800000000000001ULL, 0x3FFF000000000000ULL },
+        // Carry from frac52 into exponent.
+        { 0xF800000000000000ULL, 0x3FFFFFFFFFFFFFFFULL },
+        // Carry from DBL_MAX into +inf.
+        { 0xF800000000000000ULL, 0x43FEFFFFFFFFFFFFULL },
+        // Overflow past DBL_MAX.
+        { 0ULL, 0x43FF000000000000ULL },
+        // Subnormal sh=1 (e64=0): exact tie-to-even and carry to min normal.
+        { 0ULL, 0x3C00000000000000ULL },
+        { 0xF800000000000000ULL, 0x3C00FFFFFFFFFFFFULL },
+        // Subnormal sh=52 (2^-1074 exact, +half ULP tie, +half ULP+sticky).
+        { 0ULL, 0x3BCD000000000000ULL },
+        { 0ULL, 0x3BCD800000000000ULL },
+        { 1ULL, 0x3BCD800000000000ULL },
+        // Subnormal sh=53 (half min subnormal: exact tie -> 0, sticky -> min subnormal).
+        { 0ULL, 0x3BCC000000000000ULL },
+        { 1ULL, 0x3BCC000000000000ULL },
+        // Negative subnormal sh=53 with sticky -> -min subnormal.
+        { 1ULL, 0xBBCC000000000000ULL },
+        // Deep underflow (sh >= 54) -> signed zero.
+        { 0ULL, 0x3BCBFFFFFFFFFFFFULL },
+        { 0ULL, 0xBBCBFFFFFFFFFFFFULL },
+        { 1ULL, 0x0000000000000001ULL },
+    };
+    for (size_t i = 0; i < sizeof(f128_cases) / sizeof(f128_cases[0]); i++) {
+        int rc = check_to_f64(f128_cases[i][0], f128_cases[i][1], (int)(50 + i));
+        if (rc) return rc;
+    }
+
+    // End-to-end printf("%Lf") / strtold / sinl smoke.
+    char buf[64];
+    long double v = strtold("3.25", 0);
+    snprintf(buf, sizeof(buf), "%.2Lf", v);
+    if (strcmp(buf, "3.25") != 0) return 100;
+    double s = __wasi_ldbl_to_f64(sinl(__wasi_f64_to_ldbl(0.0)));
+    if (s != 0.0) return 101;
+    return 0;
+}
+"#;
+    let obj = compile_wasi_obj(src.to_string(), "ldbl_edge.c", true, false, AutoVarInit::default())
+        .expect("compile ldbl_edge.c");
+    let wasm = link_wasi_objs(vec![obj], false).expect("link ldbl_edge.c");
+    let mut runner = NodeWasiRunner::spawn();
+    match runner.run(&wasm, &["ldbl_edge"], &[], &[], false) {
+        WasiRunResult::Ok { exit, .. } => assert_eq!(exit, 0, "ldbl_edge failed with exit {exit}"),
+        WasiRunResult::Err { kind, msg, .. } => panic!("ldbl_edge V8 {kind}: {msg}"),
+    }
+}

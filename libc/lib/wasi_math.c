@@ -258,11 +258,15 @@ float nextafterf(float x, float y) {
     return from_u32(ux);
 }
 
-double nexttoward(double x, long double y) { return nextafter(x, (double)y); }
+extern double __wasi_ldbl_to_f64(long double ld);
+extern long double __wasi_f64_to_ldbl(double d);
+
+double nexttoward(double x, long double y) { return nextafter(x, __wasi_ldbl_to_f64(y)); }
 float nexttowardf(float x, long double y) {
-    if (isnan(x) || isnan((double)y)) return x + (float)y;
-    if ((double)x == (double)y) return (float)y;
-    return nextafterf(x, (double)y > (double)x ? INFINITY : -INFINITY);
+    double dy = __wasi_ldbl_to_f64(y);
+    if (isnan(x) || isnan(dy)) return x + (float)dy;
+    if ((double)x == dy) return (float)dy;
+    return nextafterf(x, dy > (double)x ? INFINITY : -INFINITY);
 }
 
 double nan(const char *tagp) {
@@ -887,64 +891,84 @@ float fminf(float x, float y) { return (float)fmin((double)x, (double)y); }
 float fmaxf(float x, float y) { return (float)fmax((double)x, (double)y); }
 float cbrtf(float x) { return (float)cbrt((double)x); }
 
-// ---- `long double` variants (identical to `double` on wasm32) ----
+// ---- `long double` variants (narrowed via binary64 without pulling `float128.c`) ----
 
-long double logl(long double x) { return log((double)x); }
-long double log10l(long double x) { return log10((double)x); }
-long double log2l(long double x) { return log2((double)x); }
-long double log1pl(long double x) { return log1p((double)x); }
-long double exp2l(long double x) { return exp2((double)x); }
-long double expl(long double x) { return exp((double)x); }
-long double expm1l(long double x) { return expm1((double)x); }
-long double roundl(long double x) { return round((double)x); }
-long double sinl(long double x) { return sin((double)x); }
-long double cosl(long double x) { return cos((double)x); }
-long double tanl(long double x) { return tan((double)x); }
-long double atanl(long double x) { return atan((double)x); }
-long double asinl(long double x) { return asin((double)x); }
-long double acosl(long double x) { return acos((double)x); }
-long double sinhl(long double x) { return sinh((double)x); }
-long double coshl(long double x) { return cosh((double)x); }
-long double tanhl(long double x) { return tanh((double)x); }
-long double asinhl(long double x) { return asinh((double)x); }
-long double acoshl(long double x) { return acosh((double)x); }
-long double atanhl(long double x) { return atanh((double)x); }
-long double tgammal(long double x) { return tgamma((double)x); }
-long double lgammal(long double x) { return lgamma((double)x); }
-long double erfl(long double x) { return erf((double)x); }
-long double erfcl(long double x) { return erfc((double)x); }
-long double nearbyintl(long double x) { return nearbyint((double)x); }
-long double rintl(long double x) { return rint((double)x); }
-long double cbrtl(long double x) { return cbrt((double)x); }
-long double sqrtl(long double x) { return __builtin_sqrt((double)x); }
-long double fabsl(long double x) { return __builtin_fabs((double)x); }
-long double floorl(long double x) { return __builtin_floor((double)x); }
-long double ceill(long double x) { return __builtin_ceil((double)x); }
-long double truncl(long double x) { return __builtin_trunc((double)x); }
-long double powl(long double x, long double y) { return pow((double)x, (double)y); }
-long double fmodl(long double x, long double y) { return fmod((double)x, (double)y); }
-long double atan2l(long double x, long double y) { return atan2((double)x, (double)y); }
-long double hypotl(long double x, long double y) { return hypot((double)x, (double)y); }
-long double fminl(long double x, long double y) { return fmin((double)x, (double)y); }
-long double fmaxl(long double x, long double y) { return fmax((double)x, (double)y); }
-long double nanl(const char *tagp) { return nan(tagp); }
-long double nextafterl(long double x, long double y) { return nextafter((double)x, (double)y); }
-long double nexttowardl(long double x, long double y) { return nextafter((double)x, (double)y); }
-long double remainderl(long double x, long double y) { return remainder((double)x, (double)y); }
-long double remquol(long double x, long double y, int *quo) { return remquo((double)x, (double)y, quo); }
-long double ldexpl(long double x, int exp) { return ldexp((double)x, exp); }
-long double frexpl(long double x, int *exp) { return frexp((double)x, exp); }
+long double logl(long double x) { return __wasi_f64_to_ldbl(log(__wasi_ldbl_to_f64(x))); }
+long double log10l(long double x) { return __wasi_f64_to_ldbl(log10(__wasi_ldbl_to_f64(x))); }
+long double log2l(long double x) { return __wasi_f64_to_ldbl(log2(__wasi_ldbl_to_f64(x))); }
+long double log1pl(long double x) { return __wasi_f64_to_ldbl(log1p(__wasi_ldbl_to_f64(x))); }
+long double exp2l(long double x) { return __wasi_f64_to_ldbl(exp2(__wasi_ldbl_to_f64(x))); }
+long double expl(long double x) { return __wasi_f64_to_ldbl(exp(__wasi_ldbl_to_f64(x))); }
+long double expm1l(long double x) { return __wasi_f64_to_ldbl(expm1(__wasi_ldbl_to_f64(x))); }
+long double roundl(long double x) { return __wasi_f64_to_ldbl(round(__wasi_ldbl_to_f64(x))); }
+long double sinl(long double x) { return __wasi_f64_to_ldbl(sin(__wasi_ldbl_to_f64(x))); }
+long double cosl(long double x) { return __wasi_f64_to_ldbl(cos(__wasi_ldbl_to_f64(x))); }
+long double tanl(long double x) { return __wasi_f64_to_ldbl(tan(__wasi_ldbl_to_f64(x))); }
+long double atanl(long double x) { return __wasi_f64_to_ldbl(atan(__wasi_ldbl_to_f64(x))); }
+long double asinl(long double x) { return __wasi_f64_to_ldbl(asin(__wasi_ldbl_to_f64(x))); }
+long double acosl(long double x) { return __wasi_f64_to_ldbl(acos(__wasi_ldbl_to_f64(x))); }
+long double sinhl(long double x) { return __wasi_f64_to_ldbl(sinh(__wasi_ldbl_to_f64(x))); }
+long double coshl(long double x) { return __wasi_f64_to_ldbl(cosh(__wasi_ldbl_to_f64(x))); }
+long double tanhl(long double x) { return __wasi_f64_to_ldbl(tanh(__wasi_ldbl_to_f64(x))); }
+long double asinhl(long double x) { return __wasi_f64_to_ldbl(asinh(__wasi_ldbl_to_f64(x))); }
+long double acoshl(long double x) { return __wasi_f64_to_ldbl(acosh(__wasi_ldbl_to_f64(x))); }
+long double atanhl(long double x) { return __wasi_f64_to_ldbl(atanh(__wasi_ldbl_to_f64(x))); }
+long double tgammal(long double x) { return __wasi_f64_to_ldbl(tgamma(__wasi_ldbl_to_f64(x))); }
+long double lgammal(long double x) { return __wasi_f64_to_ldbl(lgamma(__wasi_ldbl_to_f64(x))); }
+long double erfl(long double x) { return __wasi_f64_to_ldbl(erf(__wasi_ldbl_to_f64(x))); }
+long double erfcl(long double x) { return __wasi_f64_to_ldbl(erfc(__wasi_ldbl_to_f64(x))); }
+long double nearbyintl(long double x) { return __wasi_f64_to_ldbl(nearbyint(__wasi_ldbl_to_f64(x))); }
+long double rintl(long double x) { return __wasi_f64_to_ldbl(rint(__wasi_ldbl_to_f64(x))); }
+long double cbrtl(long double x) { return __wasi_f64_to_ldbl(cbrt(__wasi_ldbl_to_f64(x))); }
+long double sqrtl(long double x) { return __wasi_f64_to_ldbl(__builtin_sqrt(__wasi_ldbl_to_f64(x))); }
+long double fabsl(long double x) { return __wasi_f64_to_ldbl(__builtin_fabs(__wasi_ldbl_to_f64(x))); }
+long double floorl(long double x) { return __wasi_f64_to_ldbl(__builtin_floor(__wasi_ldbl_to_f64(x))); }
+long double ceill(long double x) { return __wasi_f64_to_ldbl(__builtin_ceil(__wasi_ldbl_to_f64(x))); }
+long double truncl(long double x) { return __wasi_f64_to_ldbl(__builtin_trunc(__wasi_ldbl_to_f64(x))); }
+long double powl(long double x, long double y) {
+    return __wasi_f64_to_ldbl(pow(__wasi_ldbl_to_f64(x), __wasi_ldbl_to_f64(y)));
+}
+long double fmodl(long double x, long double y) {
+    return __wasi_f64_to_ldbl(fmod(__wasi_ldbl_to_f64(x), __wasi_ldbl_to_f64(y)));
+}
+long double atan2l(long double x, long double y) {
+    return __wasi_f64_to_ldbl(atan2(__wasi_ldbl_to_f64(x), __wasi_ldbl_to_f64(y)));
+}
+long double hypotl(long double x, long double y) {
+    return __wasi_f64_to_ldbl(hypot(__wasi_ldbl_to_f64(x), __wasi_ldbl_to_f64(y)));
+}
+long double fminl(long double x, long double y) {
+    return __wasi_f64_to_ldbl(fmin(__wasi_ldbl_to_f64(x), __wasi_ldbl_to_f64(y)));
+}
+long double fmaxl(long double x, long double y) {
+    return __wasi_f64_to_ldbl(fmax(__wasi_ldbl_to_f64(x), __wasi_ldbl_to_f64(y)));
+}
+long double nanl(const char *tagp) { return __wasi_f64_to_ldbl(nan(tagp)); }
+long double nextafterl(long double x, long double y) {
+    return __wasi_f64_to_ldbl(nextafter(__wasi_ldbl_to_f64(x), __wasi_ldbl_to_f64(y)));
+}
+long double nexttowardl(long double x, long double y) {
+    return __wasi_f64_to_ldbl(nextafter(__wasi_ldbl_to_f64(x), __wasi_ldbl_to_f64(y)));
+}
+long double remainderl(long double x, long double y) {
+    return __wasi_f64_to_ldbl(remainder(__wasi_ldbl_to_f64(x), __wasi_ldbl_to_f64(y)));
+}
+long double remquol(long double x, long double y, int *quo) {
+    return __wasi_f64_to_ldbl(remquo(__wasi_ldbl_to_f64(x), __wasi_ldbl_to_f64(y), quo));
+}
+long double ldexpl(long double x, int exp) { return __wasi_f64_to_ldbl(ldexp(__wasi_ldbl_to_f64(x), exp)); }
+long double frexpl(long double x, int *exp) { return __wasi_f64_to_ldbl(frexp(__wasi_ldbl_to_f64(x), exp)); }
 long double modfl(long double x, long double *iptr) {
     double ip = 0.0;
-    double r = modf((double)x, &ip);
-    *iptr = ip;
-    return r;
+    double r = modf(__wasi_ldbl_to_f64(x), &ip);
+    *iptr = __wasi_f64_to_ldbl(ip);
+    return __wasi_f64_to_ldbl(r);
 }
-int ilogbl(long double x) { return ilogb((double)x); }
-long double logbl(long double x) { return logb((double)x); }
-long lroundl(long double x) { return lround((double)x); }
-long long llroundl(long double x) { return llround((double)x); }
-long lrintl(long double x) { return lrint((double)x); }
-long long llrintl(long double x) { return llrint((double)x); }
+int ilogbl(long double x) { return ilogb(__wasi_ldbl_to_f64(x)); }
+long double logbl(long double x) { return __wasi_f64_to_ldbl(logb(__wasi_ldbl_to_f64(x))); }
+long lroundl(long double x) { return lround(__wasi_ldbl_to_f64(x)); }
+long long llroundl(long double x) { return llround(__wasi_ldbl_to_f64(x)); }
+long lrintl(long double x) { return lrint(__wasi_ldbl_to_f64(x)); }
+long long llrintl(long double x) { return llrint(__wasi_ldbl_to_f64(x)); }
 
 #endif /* __wasi__ */

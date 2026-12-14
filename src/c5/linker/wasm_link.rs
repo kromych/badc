@@ -463,58 +463,81 @@ struct CachedOnDemand {
     defined: BTreeSet<String>,
 }
 
-fn compile_cached_on_demand(
+struct LazyOnDemandMember {
+    label: String,
+    body: &'static str,
     target: Target,
     wasi_libc: bool,
-) -> Result<Vec<CachedOnDemand>, C5Error> {
-    let mut copts = crate::c5::compiler::CompileOptions::default();
-    if !wasi_libc {
-        copts.freestanding = true;
-    }
-    let sources = super::on_demand::OnDemandSources::new(target, copts);
-    let members = sources.members()?;
-    let reloc_opts = NativeOptions {
-        output_kind: OutputKind::Relocatable,
-        optimize: cfg!(feature = "optimizer"),
-        ..Default::default()
-    };
-    let mut out = Vec::with_capacity(members.len());
-    for m in members {
-        let mut prog = m.program.clone();
-        prog.weak_refs_by_name = true;
-        let build = crate::c5::codegen::wasm::lower_unit(&prog, target, &reloc_opts)?;
-        let bytes = crate::c5::object::wasm::write_wasm_relocatable(&build);
-        let label = if m.program.source_path.is_empty() {
-            "compiler-rt"
-        } else {
-            m.program.source_path.as_str()
-        };
-        let obj = parse_wasm_object(&bytes, label)?;
-        let mut syms = BTreeSet::new();
-        for s in &obj.symbols {
-            if (s.flags & sym_flag::UNDEFINED) == 0
-                && (s.flags & sym_flag::BINDING_LOCAL) == 0
-                && !s.name.is_empty()
-            {
-                syms.insert(s.name.clone());
-            }
-        }
-        out.push(CachedOnDemand { obj, defined: syms });
-    }
-    Ok(out)
+    candidates: super::on_demand::CandidateSyms,
+    compiled: std::sync::OnceLock<Result<Option<CachedOnDemand>, C5Error>>,
 }
 
-fn cached_on_demand_pool(
-    target: Target,
-    wasi_libc: bool,
-) -> Result<&'static [CachedOnDemand], C5Error> {
-    static WASM32_RT_CACHE: std::sync::OnceLock<Result<Vec<CachedOnDemand>, C5Error>> =
+impl LazyOnDemandMember {
+    fn get(&self) -> Result<Option<&CachedOnDemand>, C5Error> {
+        let res = self.compiled.get_or_init(|| {
+            let mut copts = crate::c5::compiler::CompileOptions::default()
+                .with_source_label(self.label.clone())
+                .with_no_entry_point(true)
+                .with_sanitize(Default::default());
+            if !self.wasi_libc {
+                copts.freestanding = true;
+            }
+            let mut prog =
+                crate::c5::compiler::Compiler::with_options(self.body.into(), self.target, copts)
+                    .compile()?;
+            let (strong, weak) = prog.external_definitions();
+            if strong.is_empty() && weak.is_empty() {
+                return Ok(None);
+            }
+            prog.weak_refs_by_name = true;
+            let reloc_opts = NativeOptions {
+                output_kind: OutputKind::Relocatable,
+                optimize: cfg!(feature = "optimizer"),
+                ..Default::default()
+            };
+            let build = crate::c5::codegen::wasm::lower_unit(&prog, self.target, &reloc_opts)?;
+            let bytes = crate::c5::object::wasm::write_wasm_relocatable(&build);
+            let obj = parse_wasm_object(&bytes, &self.label)?;
+            let mut syms = BTreeSet::new();
+            for s in &obj.symbols {
+                if (s.flags & sym_flag::UNDEFINED) == 0
+                    && (s.flags & sym_flag::BINDING_LOCAL) == 0
+                    && !s.name.is_empty()
+                {
+                    syms.insert(s.name.clone());
+                }
+            }
+            Ok(Some(CachedOnDemand { obj, defined: syms }))
+        });
+        match res {
+            Ok(opt) => Ok(opt.as_ref()),
+            Err(e) => Err(e.clone()),
+        }
+    }
+}
+
+fn build_lazy_on_demand_pool(target: Target, wasi_libc: bool) -> Vec<LazyOnDemandMember> {
+    super::on_demand::wasm_on_demand_sources(target, wasi_libc)
+        .into_iter()
+        .map(|(label, body)| LazyOnDemandMember {
+            label,
+            body,
+            target,
+            wasi_libc,
+            candidates: super::on_demand::CandidateSyms::scan(body),
+            compiled: std::sync::OnceLock::new(),
+        })
+        .collect()
+}
+
+fn cached_on_demand_pool(target: Target, wasi_libc: bool) -> &'static [LazyOnDemandMember] {
+    static WASM32_RT_CACHE: std::sync::OnceLock<Vec<LazyOnDemandMember>> =
         std::sync::OnceLock::new();
-    static WASM32_WASI_LIBC_CACHE: std::sync::OnceLock<Result<Vec<CachedOnDemand>, C5Error>> =
+    static WASM32_WASI_LIBC_CACHE: std::sync::OnceLock<Vec<LazyOnDemandMember>> =
         std::sync::OnceLock::new();
-    static WASM64_RT_CACHE: std::sync::OnceLock<Result<Vec<CachedOnDemand>, C5Error>> =
+    static WASM64_RT_CACHE: std::sync::OnceLock<Vec<LazyOnDemandMember>> =
         std::sync::OnceLock::new();
-    static WASM64_WASI_LIBC_CACHE: std::sync::OnceLock<Result<Vec<CachedOnDemand>, C5Error>> =
+    static WASM64_WASI_LIBC_CACHE: std::sync::OnceLock<Vec<LazyOnDemandMember>> =
         std::sync::OnceLock::new();
     let use_wasi = wasi_libc && target.is_wasi();
     let (cell, effective_target) = match (target.is_wasm64(), use_wasi) {
@@ -523,9 +546,7 @@ fn cached_on_demand_pool(
         (true, false) => (&WASM64_RT_CACHE, Target::Wasm64),
         (true, true) => (&WASM64_WASI_LIBC_CACHE, Target::Wasm64Wasi),
     };
-    cell.get_or_init(|| compile_cached_on_demand(effective_target, use_wasi))
-        .as_deref()
-        .map_err(Clone::clone)
+    cell.get_or_init(|| build_lazy_on_demand_pool(effective_target, use_wasi))
 }
 
 fn pull_on_demand_objects(
@@ -538,28 +559,53 @@ fn pull_on_demand_objects(
     if needed.is_empty() {
         return Ok(());
     }
-    if !wasi_libc {
-        let maybe_rt = needed
-            .iter()
-            .any(|n| n.starts_with("__") || n.ends_with('q'));
-        if !maybe_rt {
-            return Ok(());
-        }
-    }
-    let members = cached_on_demand_pool(target, wasi_libc)?;
+    let members = cached_on_demand_pool(target, wasi_libc);
     let mut pulled = vec![false; members.len()];
     loop {
+        let to_compile: Vec<usize> = members
+            .iter()
+            .enumerate()
+            .filter(|&(i, m)| {
+                !pulled[i] && m.compiled.get().is_none() && m.candidates.matches_any(needed)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if to_compile.len() > 1 && crate::c5::host::STD_HAS_THREADS {
+            std::thread::scope(|scope| -> Result<(), C5Error> {
+                let jobs: Vec<_> = to_compile
+                    .iter()
+                    .map(|&i| scope.spawn(move || members[i].get().map(|_| ())))
+                    .collect();
+                for job in jobs {
+                    job.join()
+                        .unwrap_or_else(|p| std::panic::resume_unwind(p))?;
+                }
+                Ok(())
+            })?;
+        } else {
+            for &i in &to_compile {
+                members[i].get()?;
+            }
+        }
+
         let mut progress = false;
         for (i, m) in members.iter().enumerate() {
             if pulled[i] {
                 continue;
             }
-            if !m.defined.iter().any(|n| needed.contains(n)) {
+            let Some(res) = m.compiled.get() else {
+                continue;
+            };
+            let Some(cached) = res.as_ref().map_err(Clone::clone)?.as_ref() else {
+                pulled[i] = true;
+                continue;
+            };
+            if !cached.defined.iter().any(|n| needed.contains(n)) {
                 continue;
             }
             pulled[i] = true;
             progress = true;
-            let obj = m.obj.clone();
+            let obj = cached.obj.clone();
             record_object_syms(&obj, defined, needed);
             objs.push(obj);
         }
@@ -593,6 +639,15 @@ fn resolve_global_defs(
     let mut globals: BTreeMap<String, GlobalEntry> = BTreeMap::new();
     for (oi, obj) in objs.iter().enumerate() {
         let imp_count = obj.func_imports.len() as u32;
+        let mut func_exports_by_idx: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+        for exp in &obj.exports {
+            if exp.kind == desc::FUNC {
+                func_exports_by_idx
+                    .entry(exp.index)
+                    .or_default()
+                    .push(exp.name.clone());
+            }
+        }
         for sym in &obj.symbols {
             if (sym.flags & sym_flag::UNDEFINED) != 0
                 || (sym.flags & sym_flag::BINDING_LOCAL) != 0
@@ -639,14 +694,14 @@ fn resolve_global_defs(
                 _ => continue,
             };
 
-            let mut export_names = Vec::new();
-            if sym.kind == sym_kind::FUNCTION {
-                for exp in &obj.exports {
-                    if exp.kind == desc::FUNC && exp.index == sym.elem_index {
-                        export_names.push(exp.name.clone());
-                    }
-                }
-            }
+            let export_names = if sym.kind == sym_kind::FUNCTION {
+                func_exports_by_idx
+                    .get(&sym.elem_index)
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
 
             // Symbols from bundled on-demand libc/compiler-rt pools act as weak
             // fallbacks so user-defined library names override them cleanly

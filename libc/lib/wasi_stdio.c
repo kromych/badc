@@ -762,6 +762,9 @@ static unsigned long long dbl_bits(double x) {
     return u;
 }
 
+extern double __wasi_ldbl_to_f64(long double ld);
+extern long double __wasi_f64_to_ldbl(double d);
+
 static void fmt_padded(struct fmt_sink *sk, int flags, int width, const char *prefix,
                        size_t plen, const char *body, size_t blen, int zero_pad_body) {
     int total = (int)plen + zero_pad_body + (int)blen;
@@ -1324,10 +1327,10 @@ static int fmt_core(struct fmt_sink *sk, const char *fmt, va_list ap) {
             }
         } else if (spec == 'f' || spec == 'F' || spec == 'e' || spec == 'E' ||
                    spec == 'g' || spec == 'G') {
-            double v = (len_mod == 6) ? (double)va_arg(ap, long double) : va_arg(ap, double);
+            double v = (len_mod == 6) ? __wasi_ldbl_to_f64(va_arg(ap, long double)) : va_arg(ap, double);
             fmt_decfloat(sk, v, spec, flags, width, prec);
         } else if (spec == 'a' || spec == 'A') {
-            double v = (len_mod == 6) ? (double)va_arg(ap, long double) : va_arg(ap, double);
+            double v = (len_mod == 6) ? __wasi_ldbl_to_f64(va_arg(ap, long double)) : va_arg(ap, double);
             unsigned long long bits = dbl_bits(v);
             if (((bits >> 52) & 0x7FFU) == 0x7FFU) {
                 fmt_decfloat(sk, v, spec == 'A' ? 'F' : 'f', flags, width, prec);
@@ -1865,7 +1868,7 @@ float strtof(const char *restrict s, char **restrict endp) {
 }
 
 long double strtold(const char *restrict s, char **restrict endp) {
-    return (long double)strtod(s, endp);
+    return __wasi_f64_to_ldbl(strtod(s, endp));
 }
 
 double atof(const char *s) { return strtod(s, 0); }
@@ -1911,7 +1914,7 @@ float wcstof(const wchar_t *restrict s, wchar_t **restrict endp) {
 }
 
 long double wcstold(const wchar_t *restrict s, wchar_t **restrict endp) {
-    return (long double)wcstod(s, endp);
+    return __wasi_f64_to_ldbl(wcstod(s, endp));
 }
 
 #endif /* __wasi__ */

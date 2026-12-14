@@ -2776,4 +2776,103 @@ int wcswidth(const wchar_t *s, size_t n) {
     return total;
 }
 
+// Inline IEEE-754 binary128 <-> binary64 conversions shared by `wasi_stdio.c`
+// and `wasi_math.c` so `printf`, `strtold`, and `libm` do not pull `float128.c`.
+_Static_assert(sizeof(long double) == 16, "WASI long double is IEEE binary128");
+
+double __wasi_ldbl_to_f64(long double ld) {
+    uint64_t words[2];
+    __builtin_memcpy(words, &ld, 16);
+    uint64_t lo = words[0];
+    uint64_t hi = words[1];
+    uint64_t sign = (hi >> 63) << 63;
+    int exp128 = (int)((hi >> 48) & 0x7FFFULL);
+    uint64_t fhi = hi & 0x0000FFFFFFFFFFFFULL;
+    uint64_t bits;
+    if (exp128 == 0x7FFF) {
+        if ((fhi | lo) == 0) {
+            bits = sign | (0x7FFULL << 52);
+        } else {
+            bits = sign | (0x7FFULL << 52) | (1ULL << 51) | (fhi << 4) | (lo >> 60);
+        }
+    } else {
+        int e64 = exp128 - 15360;
+        if (exp128 == 0 || e64 < -53) {
+            bits = sign;
+        } else if (e64 >= 0x7FF) {
+            bits = sign | (0x7FFULL << 52);
+        } else if (e64 >= 1) {
+            uint64_t frac52 = (fhi << 4) | (lo >> 60);
+            uint64_t round_bit = (lo >> 59) & 1ULL;
+            uint64_t sticky = (lo & 0x07FFFFFFFFFFFFFFULL) != 0;
+            if (round_bit && (sticky || (frac52 & 1ULL))) {
+                frac52 += 1ULL;
+            }
+            bits = sign | (((uint64_t)e64 << 52) + frac52);
+        } else {
+            uint64_t sig53 = (1ULL << 52) | (fhi << 4) | (lo >> 60);
+            int sh = 1 - e64;
+            uint64_t lo_sticky = (lo & 0x0FFFFFFFFFFFFFFFULL) != 0;
+            if (sh >= 54) {
+                bits = sign;
+            } else if (sh == 53) {
+                uint64_t sticky = ((sig53 & ((1ULL << 52) - 1ULL)) != 0) || lo_sticky;
+                bits = sign | (sticky ? 1ULL : 0ULL);
+            } else {
+                uint64_t q = sig53 >> sh;
+                uint64_t round_bit = (sig53 >> (sh - 1)) & 1ULL;
+                uint64_t mask = (sh > 1) ? ((1ULL << (sh - 1)) - 1ULL) : 0ULL;
+                uint64_t sticky = ((sig53 & mask) != 0) || lo_sticky;
+                if (round_bit && (sticky || (q & 1ULL))) {
+                    q += 1ULL;
+                }
+                bits = sign | q;
+            }
+        }
+    }
+    double r;
+    __builtin_memcpy(&r, &bits, 8);
+    return r;
+}
+
+long double __wasi_f64_to_ldbl(double d) {
+    uint64_t u;
+    __builtin_memcpy(&u, &d, 8);
+    uint64_t sign = (u >> 63) << 63;
+    uint64_t exp = (u >> 52) & 0x7FFULL;
+    uint64_t frac = u & 0x000FFFFFFFFFFFFFULL;
+    uint64_t hi;
+    uint64_t lo;
+    if (exp == 0) {
+        if (frac == 0) {
+            hi = sign;
+            lo = 0;
+        } else {
+            int e128 = 15361;
+            while ((frac & (1ULL << 52)) == 0) {
+                frac <<= 1;
+                e128--;
+            }
+            frac &= (1ULL << 52) - 1ULL;
+            hi = sign | ((uint64_t)e128 << 48) | (frac >> 4);
+            lo = frac << 60;
+        }
+    } else if (exp == 0x7FFULL) {
+        if (frac == 0) {
+            hi = sign | (0x7FFFULL << 48);
+            lo = 0;
+        } else {
+            hi = sign | (0x7FFFULL << 48) | (1ULL << 47) | (frac >> 4);
+            lo = frac << 60;
+        }
+    } else {
+        hi = sign | ((exp + 15360ULL) << 48) | (frac >> 4);
+        lo = frac << 60;
+    }
+    uint64_t words[2] = { lo, hi };
+    long double r;
+    __builtin_memcpy(&r, words, 16);
+    return r;
+}
+
 #endif /* __wasi__ */

@@ -38,53 +38,291 @@ pub struct OnDemandSources {
     interp_members: core::cell::OnceCell<Result<Vec<Member>, C5Error>>,
 }
 
+/// Ordered embedded compiler-rt and WASI libc source descriptors for a Wasm target.
+#[cfg_attr(not(feature = "target-wasm"), allow(dead_code))]
+pub(crate) fn wasm_on_demand_sources(
+    target: Target,
+    include_wasi: bool,
+) -> Vec<(String, &'static str)> {
+    const WASM_RT: &[&str] = &["divti3.c", "ti3.c", "float16.c", "float128.c"];
+    const WASI_LIBC: &[&str] = &[
+        "wasi_libc.c",
+        "wasi_stdio.c",
+        "wasi_math.c",
+        "wasi_time.c",
+        "ctype_ext.c",
+        "getopt_ext.c",
+        "pattern.c",
+        "scanf_ext.c",
+        "search_ext.c",
+        "stdio_ext.c",
+        "string_ext.c",
+        "uchar_ext.c",
+    ];
+    let rt_iter = crate::c5::runtime::embedded_compiler_rt()
+        .iter()
+        .filter(|(name, _)| WASM_RT.contains(name))
+        .map(|(name, body)| (embedded_source_label("compiler-rt", name, target), *body));
+    if include_wasi {
+        rt_iter
+            .chain(
+                crate::c5::runtime::embedded_libc()
+                    .iter()
+                    .filter(|(name, _)| WASI_LIBC.contains(name))
+                    .map(|(name, body)| (embedded_source_label("libc", name, target), *body)),
+            )
+            .collect()
+    } else {
+        rt_iter.collect()
+    }
+}
+
+/// Conservative file-scope candidate symbol index for an embedded C source.
+///
+/// Every non-`static`, non-`typedef` external function or object definition
+/// in `src` appears in `idents`, unless `wildcard` is true (token-pasting `##`
+/// detected), in which case the member is always treated as a candidate.
+#[cfg_attr(not(feature = "target-wasm"), allow(dead_code))]
+pub(crate) struct CandidateSyms {
+    pub(crate) wildcard: bool,
+    pub(crate) idents: BTreeSet<&'static str>,
+}
+
+#[cfg_attr(not(feature = "target-wasm"), allow(dead_code))]
+impl CandidateSyms {
+    pub(crate) fn scan(src: &'static str) -> Self {
+        let bytes = src.as_bytes();
+        let len = bytes.len();
+        let mut idents: BTreeSet<&'static str> = BTreeSet::new();
+        let mut stmt_idents: Vec<&'static str> = Vec::new();
+        let mut stmt_static = false;
+        let mut stmt_typedef = false;
+        let mut stmt_extern = false;
+        let mut stmt_has_eq = false;
+        let mut in_init = false;
+        let mut brace_depth = 0u32;
+        let mut paren_depth = 0u32;
+        let mut at_line_start = true;
+        let mut i = 0usize;
+
+        let flush = |stmt_idents: &mut Vec<&'static str>,
+                     stmt_static: &mut bool,
+                     stmt_typedef: &mut bool,
+                     stmt_extern: &mut bool,
+                     stmt_has_eq: &mut bool,
+                     in_init: &mut bool,
+                     is_block_start: bool,
+                     out: &mut BTreeSet<&'static str>| {
+            let pure_extern_decl = *stmt_extern && !*stmt_has_eq && !is_block_start;
+            if !*stmt_static && !*stmt_typedef && !pure_extern_decl {
+                for &id in stmt_idents.iter() {
+                    out.insert(id);
+                }
+            }
+            stmt_idents.clear();
+            *stmt_static = false;
+            *stmt_typedef = false;
+            *stmt_extern = false;
+            *stmt_has_eq = false;
+            *in_init = false;
+        };
+
+        while i < len {
+            let b = bytes[i];
+            // Line comment.
+            if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+                i += 2;
+                while i < len && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            // Block comment.
+            if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+                i += 2;
+                while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    if bytes[i] == b'\n' {
+                        at_line_start = true;
+                    }
+                    i += 1;
+                }
+                i = (i + 2).min(len);
+                continue;
+            }
+            // String or char literal.
+            if b == b'"' || b == b'\'' {
+                let q = b;
+                i += 1;
+                while i < len && bytes[i] != q {
+                    if bytes[i] == b'\\' && i + 1 < len {
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+                i = (i + 1).min(len);
+                at_line_start = false;
+                continue;
+            }
+            // Preprocessor directive: skip to logical end of line, watching for `##`.
+            if b == b'#' && at_line_start {
+                i += 1;
+                while i < len {
+                    if bytes[i] == b'#' && i + 1 < len && bytes[i + 1] == b'#' {
+                        return Self {
+                            wildcard: true,
+                            idents: BTreeSet::new(),
+                        };
+                    }
+                    if bytes[i] == b'\\' && i + 1 < len && bytes[i + 1] == b'\n' {
+                        i += 2;
+                        continue;
+                    }
+                    if bytes[i] == b'\\'
+                        && i + 2 < len
+                        && bytes[i + 1] == b'\r'
+                        && bytes[i + 2] == b'\n'
+                    {
+                        i += 3;
+                        continue;
+                    }
+                    if bytes[i] == b'\n' {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                at_line_start = true;
+                continue;
+            }
+            if b == b'\n' {
+                at_line_start = true;
+                i += 1;
+                continue;
+            }
+            if b == b' ' || b == b'\t' || b == b'\r' {
+                i += 1;
+                continue;
+            }
+            at_line_start = false;
+
+            if b == b'{' {
+                if brace_depth == 0 {
+                    flush(
+                        &mut stmt_idents,
+                        &mut stmt_static,
+                        &mut stmt_typedef,
+                        &mut stmt_extern,
+                        &mut stmt_has_eq,
+                        &mut in_init,
+                        true,
+                        &mut idents,
+                    );
+                    paren_depth = 0;
+                }
+                brace_depth += 1;
+                i += 1;
+                continue;
+            }
+            if b == b'}' {
+                brace_depth = brace_depth.saturating_sub(1);
+                i += 1;
+                continue;
+            }
+            if brace_depth > 0 {
+                i += 1;
+                continue;
+            }
+            if b == b'(' {
+                paren_depth += 1;
+                i += 1;
+                continue;
+            }
+            if b == b')' {
+                paren_depth = paren_depth.saturating_sub(1);
+                i += 1;
+                continue;
+            }
+            if b == b'=' && paren_depth == 0 {
+                stmt_has_eq = true;
+                in_init = true;
+                i += 1;
+                continue;
+            }
+            if b == b',' && paren_depth == 0 {
+                in_init = false;
+                i += 1;
+                continue;
+            }
+            if b == b';' {
+                flush(
+                    &mut stmt_idents,
+                    &mut stmt_static,
+                    &mut stmt_typedef,
+                    &mut stmt_extern,
+                    &mut stmt_has_eq,
+                    &mut in_init,
+                    false,
+                    &mut idents,
+                );
+                paren_depth = 0;
+                i += 1;
+                continue;
+            }
+            if b.is_ascii_alphabetic() || b == b'_' {
+                let start = i;
+                i += 1;
+                while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                let tok = &src[start..i];
+                if paren_depth == 0 && !in_init {
+                    match tok {
+                        "static" => stmt_static = true,
+                        "typedef" => stmt_typedef = true,
+                        "extern" => stmt_extern = true,
+                        _ => stmt_idents.push(tok),
+                    }
+                } else if !in_init {
+                    stmt_idents.push(tok);
+                }
+                continue;
+            }
+            i += 1;
+        }
+        flush(
+            &mut stmt_idents,
+            &mut stmt_static,
+            &mut stmt_typedef,
+            &mut stmt_extern,
+            &mut stmt_has_eq,
+            &mut in_init,
+            false,
+            &mut idents,
+        );
+        Self {
+            wildcard: false,
+            idents,
+        }
+    }
+
+    pub(crate) fn matches_any(&self, needed: &BTreeSet<String>) -> bool {
+        if self.wildcard {
+            return true;
+        }
+        needed.iter().any(|n| self.idents.contains(n.as_str()))
+    }
+}
+
 impl OnDemandSources {
     /// The sources for `target`, compiled under `options`.
     pub fn new(target: Target, mut options: CompileOptions) -> Self {
         let sources: Vec<(String, &'static str)> = if target.is_wasm() {
-            const WASM_RT: &[&str] = &[
-                "compiler_rt.c",
-                "divti3.c",
-                "ti3.c",
-                "float16.c",
-                "float128.c",
-            ];
-            const WASI_LIBC: &[&str] = &[
-                "wasi_libc.c",
-                "wasi_stdio.c",
-                "wasi_math.c",
-                "wasi_time.c",
-                "ctype_ext.c",
-                "getopt_ext.c",
-                "pattern.c",
-                "scanf_ext.c",
-                "search_ext.c",
-                "stdio_ext.c",
-                "string_ext.c",
-                "uchar_ext.c",
-            ];
             let include_wasi = target.is_wasi() && !options.freestanding;
             if !include_wasi {
                 options.freestanding = true;
             }
-            let rt_iter = crate::c5::runtime::embedded_compiler_rt()
-                .iter()
-                .filter(|(name, _)| WASM_RT.contains(name))
-                .map(|(name, body)| (embedded_source_label("compiler-rt", name, target), *body));
-            if include_wasi {
-                rt_iter
-                    .chain(
-                        crate::c5::runtime::embedded_libc()
-                            .iter()
-                            .filter(|(name, _)| WASI_LIBC.contains(name))
-                            .map(|(name, body)| {
-                                (embedded_source_label("libc", name, target), *body)
-                            }),
-                    )
-                    .collect()
-            } else {
-                rt_iter.collect()
-            }
+            wasm_on_demand_sources(target, include_wasi)
         } else {
             (crate::c5::runtime::embedded_compiler_rt().iter())
                 .map(|e| ("compiler-rt", e))

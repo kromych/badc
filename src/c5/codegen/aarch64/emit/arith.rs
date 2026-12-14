@@ -777,6 +777,15 @@ pub(super) fn emit_binop(
         store_spilled_int(code, frame, dst, rd);
         return Ok(());
     }
+    if folds_word_mask(func, alloc, v) {
+        let word = if op == BinOp::Mul {
+            super::encode::enc_mul32(rd, rn, rm)
+        } else {
+            super::encode::enc_addsub_w(op == BinOp::Sub, rd, rn, rm)
+        };
+        emit(code, word);
+        return Ok(());
+    }
     let Some(word) = int_binop_word(op, rd, rn, rm) else {
         return fail("Binop: op has no register encoding");
     };
@@ -1079,6 +1088,35 @@ fn cmp_reg_word(
     }
 }
 
+/// A low-word operation and the mask clearing its upper half can share
+/// a single W-register write. Require an in-place mask and leave the X
+/// form alone when any other use reads the full result.
+fn folds_word_mask(func: &FunctionSsa, alloc: &Allocation, v: u32) -> bool {
+    let mask = v + 1;
+    matches!(
+        func.insts.get(mask as usize),
+        Some(Inst::BinopI { op: BinOp::And, lhs, rhs_imm: 0xffff_ffff }) if *lhs == v
+    ) && matches!(place_of(alloc, v), Place::IntReg(_))
+        && place_of(alloc, mask) == place_of(alloc, v)
+        && alloc.use_counts[v as usize] == 1
+        && alloc.high_dead(v)
+        && matches!(
+            func.insts[v as usize],
+            Inst::BinopI {
+                op: BinOp::Shl,
+                rhs_imm: 1..=31,
+                ..
+            } | Inst::BinopI {
+                op: BinOp::Add | BinOp::Sub,
+                rhs_imm: -4095..=4095,
+                ..
+            } | Inst::Binop {
+                op: BinOp::Add | BinOp::Sub | BinOp::Mul,
+                ..
+            }
+        )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_binop_imm(
     code: &mut CodeBuf,
@@ -1176,6 +1214,23 @@ pub(super) fn emit_binop_imm(
         Some(r) => r,
         None => return fail("BinopI: lhs not int reg / spill"),
     };
+    if op == BinOp::And
+        && rhs_imm == 0xffff_ffff
+        && lhs + 1 == v
+        && folds_word_mask(func, alloc, lhs)
+    {
+        return Ok(());
+    }
+    if folds_word_mask(func, alloc, v) {
+        let word = if op == BinOp::Shl {
+            super::encode::enc_lsl32_imm(rd, rn, rhs_imm as u8)
+        } else {
+            let sub = (op == BinOp::Sub) ^ (rhs_imm < 0);
+            super::encode::enc_addsub_imm_w(sub, rd, rn, rhs_imm.unsigned_abs() as u32)
+        };
+        emit(code, word);
+        return Ok(());
+    }
     let narrow = alloc.high_dead(v) || (alloc.high_clear(func, lhs) && (rhs_imm as u64) >> 32 == 0);
     if let Some(word) = binop_imm_peephole(op, rhs_imm, narrow, rd, rn) {
         emit(code, word);

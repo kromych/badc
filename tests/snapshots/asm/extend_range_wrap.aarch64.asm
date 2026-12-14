@@ -33,19 +33,16 @@ Disassembly of section .text:
                	ret
 
 <as_ulong>:
-               	add	x0, x0, #0x2
-               	mov	w0, w0
+               	add	w0, w0, #0x2
                	ret
 
 <shr4>:
-               	add	x0, x0, #0x2
-               	mov	w0, w0
+               	add	w0, w0, #0x2
                	lsr	x0, x0, #4
                	ret
 
 <div3>:
-               	add	x0, x0, #0x2
-               	mov	w0, w0
+               	add	w0, w0, #0x2
                	mov	x17, #0xaaab            // =43691
                	movk	x17, #0xaaaa, lsl #16
                	mul	x0, x0, x17
@@ -53,8 +50,7 @@ Disassembly of section .text:
                	ret
 
 <divv>:
-               	add	x0, x0, #0x2
-               	mov	w0, w0
+               	add	w0, w0, #0x2
                	mov	x17, #0xaaab            // =43691
                	movk	x17, #0xaaaa, lsl #16
                	mul	x0, x0, x17
@@ -62,8 +58,7 @@ Disassembly of section .text:
                	ret
 
 <modv>:
-               	add	x0, x0, #0x8
-               	mov	w0, w0
+               	add	w0, w0, #0x8
                	mov	x17, #0xcccd            // =52429
                	movk	x17, #0xcccc, lsl #16
                	mul	x1, x0, x17
@@ -73,15 +68,13 @@ Disassembly of section .text:
                	ret
 
 <less64>:
-               	add	x0, x0, #0x2
-               	mov	w0, w0
+               	add	w0, w0, #0x2
                	cmp	x0, #0x2
                	cset	x0, lt
                	ret
 
 <store8>:
-               	add	x0, x0, #0x2
-               	mov	w0, w0
+               	add	w0, w0, #0x2
                	str	x0, [x2]
                	ret
 
@@ -89,8 +82,7 @@ Disassembly of section .text:
                	ret
 
 <as_arg>:
-               	add	x0, x0, #0x2
-               	mov	w0, w0
+               	add	w0, w0, #0x2
                	b	<addr>
 
 <index_of>:
@@ -99,8 +91,7 @@ Disassembly of section .text:
                	ret
 
 <as_double>:
-               	add	x0, x0, #0x2
-               	mov	w0, w0
+               	add	w0, w0, #0x2
                	scvtf	d0, x0
                	ret
 

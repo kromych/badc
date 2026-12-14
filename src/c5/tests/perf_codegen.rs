@@ -936,8 +936,10 @@ fn unsigned_renormalization_read_at_64_bits_is_kept() {
     let mut m = Misses::default();
     for src in SRCS {
         let ws = a64(src, "f");
-        m.expect(ws.iter().any(|&w| a64_is_mask(w)), || {
-            format!("aarch64: no mask in `{src}`: {ws:08x?}")
+        // ADD w0, w0, w1 itself clears bits 32..63 of the sum.
+        let clears = ws.iter().any(|&w| a64_is_mask(w) || w == 0x0B01_0000);
+        m.expect(clears, || {
+            format!("aarch64: no zero extension in `{src}`: {ws:08x?}")
         });
         let insns = x64(src, "f");
         // A 32-bit add or lea also clears the upper word.
@@ -4522,6 +4524,36 @@ d2 dz(double x) { return (d2){x}; }\n";
         m.expect(insns.len() == 2, || format!("x86-64 {name}: {insns:x?}"));
     }
     m.finish();
+}
+
+#[test]
+fn a64_masked_arithmetic_writes_a_word_directly() {
+    const SRC: &str = "
+        typedef unsigned long long U;
+        U low_add(U x, U y) { return (unsigned)(x + y); }
+        U low_sub(U x, U y) { return (unsigned)(x - y); }
+        U low_mul(U x, U y) { return (unsigned)(x * y); }
+        U low_inc(U x) { return (unsigned)(x + 1); }
+        U low_dec(U x) { return (unsigned)(x - 4095); }
+        U low_shl(U x) { return (unsigned)(x << 31); }
+        U wide(U x, U *p) { U v = x << 6; *p = v; return (unsigned)v; }
+    ";
+    const RET: u32 = 0xD65F_03C0;
+    for (name, word) in [
+        ("low_add", 0x0B01_0000),
+        ("low_sub", 0x4B01_0000),
+        ("low_mul", 0x1B01_7C00),
+        ("low_inc", 0x1100_0400),
+        ("low_dec", 0x513F_FC00),
+        ("low_shl", 0x5301_0000),
+    ] {
+        assert_eq!(a64(SRC, name), [word, RET], "{name}");
+    }
+    // The store observes all 64 bits. Only the return truncates.
+    assert_eq!(
+        a64(SRC, "wide"),
+        [0xD37A_E400, 0xF900_0020, 0x2A00_03E0, RET]
+    );
 }
 
 /// A 32-bit unsigned rotate by a constant is the 32-bit rotate

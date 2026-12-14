@@ -39,8 +39,8 @@ It is the opt-in `zig` Cargo feature, part of neither `default` nor `full`
    locations, peer type resolution, the reflection builtins (`@typeInfo`,
    `@Type`, `@Struct`, `@Tuple`, `@FieldType`, `@field`, `@hasDecl`,
    `@hasField`, `@fieldParentPtr`), `inline for` and `inline while`
-   unrolling, `comptime` branch elimination, and `defer` and `errdefer` on
-   every exit.
+   unrolling, the body of an inline call analyzed in the caller, `comptime`
+   branch elimination, and `defer` and `errdefer` on every exit.
 4. **Lowering (`irgen/`)**: HIR onto `Program` through `SsaBuilder`, with the
    target's C calling convention for `export` and `extern` functions
    (`abi.rs`), the other x86-64 one (`x86_64_win` on Linux, `x86_64_sysv`
@@ -117,10 +117,6 @@ builds each one on its own. `-c -o` does not take C inputs beside Zig ones.
 - Comptime calls nest as deep as the compile thread's stack holds: 12483
   levels in a release build of the driver, which reserves 1 GiB, and
   1000 where a library caller's stack is not known.
-- A call of an `inline` function is a call. Its result is known at
-  comptime when its arguments are, or when its body returns a number or
-  `bool` known at comptime and performs no run-time operation
-  (TODO(#2776)).
 - The bundled `std` is a subset of Zig's; its `std.math` calls the C
   library, so results follow the platform's libm.
 - The VM debugger names a function by its link name

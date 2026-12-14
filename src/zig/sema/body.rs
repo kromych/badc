@@ -137,6 +137,33 @@ pub struct FnAnalyzer<'a> {
     block_destructure: Option<Vec<Option<TypeId>>>,
     /// The labeled blocks one `break` leaves.
     sole_break_labels: BTreeSet<u32>,
+    /// The inline calls whose bodies are being analyzed here, outermost first.
+    inlined: Vec<InlineFrame>,
+}
+
+/// An inline call whose body is analyzed in the caller, as Zig's
+/// `Block.Inlining`: `return` in it breaks to `label`.
+struct InlineFrame {
+    key: FnTemplateKey,
+    comptime_args: bool,
+    label: u32,
+    /// Where the call is, in the file of the function analyzed.
+    call: Span,
+}
+
+/// The state of the function being analyzed that an inlined body does not
+/// see: its file, container, return type, scopes and expression marks.
+struct CallerState {
+    file: FileId,
+    cid: ContainerId,
+    ret_ty: TypeId,
+    scopes: Vec<Scope>,
+    ref_results: BTreeSet<ExprId>,
+    decl_places: BTreeMap<ExprId, u32>,
+    destructure_results: BTreeMap<ExprId, Vec<Option<TypeId>>>,
+    comptime_field_read: Option<(Span, TypedComptime)>,
+    block_by_ref: bool,
+    block_destructure: Option<Vec<Option<TypeId>>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -168,6 +195,7 @@ pub fn analyze_body_expr(
         destructure_results: BTreeMap::new(),
         block_destructure: None,
         sole_break_labels: BTreeSet::new(),
+        inlined: Vec::new(),
     };
 
     let mut params = Vec::with_capacity(runtime_params.len());
@@ -365,6 +393,8 @@ impl<'a> FnAnalyzer<'a> {
         span: Span,
     ) -> LocalId {
         let id = LocalId(self.locals.len() as u32);
+        // A local of an inlined body is declared at the call, in this file.
+        let span = self.inlined.first().map_or(span, |f| f.call);
         self.locals.push(HirLocal {
             id,
             name,
@@ -4867,11 +4897,8 @@ impl<'a> FnAnalyzer<'a> {
             ty: self.ret_ty,
             span,
         };
-        err_stmts.push(HirStmt::Expr(HirExpr {
-            kind: HirExprKind::Return(Some(Box::new(ret_err))),
-            ty: TypeId::NORETURN,
-            span,
-        }));
+        let leave = self.leave_fn(Some(Box::new(ret_err)), span);
+        err_stmts.push(HirStmt::Expr(leave));
 
         let cond = HirExpr {
             kind: HirExprKind::Binary {
@@ -6174,16 +6201,18 @@ impl<'a> FnAnalyzer<'a> {
             }
         }
 
+        if self.sema.is_inline_fn(key)
+            && let Some(body) = fdecl.body
+        {
+            return self.inline_call(key, proto, body, &arg_specs, runtime_args, span);
+        }
         let Some(fid) = self.sema.instantiate_fn(key, &arg_specs, self.site(span)) else {
             return self.void_expr(span);
         };
         let callee = &self.sema.hir_fns[fid.0 as usize];
         let (cc, decl) = (callee.callconv, (callee.file, callee.span));
         self.check_callable(cc, span, Some(decl));
-        // TODO(#2769): an inline function is called, not inlined.
-        if cc != CallConvKind::Inline {
-            self.naked_runtime("call", span);
-        }
+        self.naked_runtime("call", span);
         let ret_ty = self.sema.hir_fns[fid.0 as usize].ret;
         let param_tys: Vec<TypeId> = self.sema.hir_fns[fid.0 as usize]
             .params
@@ -6202,7 +6231,7 @@ impl<'a> FnAnalyzer<'a> {
             })
             .collect();
 
-        let call = HirExpr {
+        HirExpr {
             kind: HirExprKind::Call {
                 callee: fid,
                 args: coerced_args,
@@ -6210,52 +6239,162 @@ impl<'a> FnAnalyzer<'a> {
             },
             ty: ret_ty,
             span,
-        };
-        let inline = cc == CallConvKind::Inline || self.sema.is_inline_fn(key);
-        match inline && arg_specs.iter().any(|(_, ct)| ct.is_none()) {
-            true => self.inline_call_result(key, &arg_specs, call),
-            false => call,
         }
     }
 
-    /// An inline call with a runtime-known argument: the call, then the
-    /// number or `bool` its body returns when that is comptime-known, as
-    /// Zig's Sema knows it once it inlines the body.
-    // TODO(#2776): a body that also performs a run-time operation.
-    fn inline_call_result(
+    /// A call of an inline function, analyzed as Zig's `analyzeCall` does
+    /// one: the body here, in a block of the caller that `return` leaves,
+    /// with the run-time arguments in locals. As Zig's
+    /// `resolveAnalyzedBlock`, the call is comptime-known when one `return`
+    /// leaves it with a known value.
+    fn inline_call(
         &mut self,
         key: &FnTemplateKey,
+        proto: &FnProto,
+        body: ExprId,
         specs: &[(TypeId, Option<TypedComptime>)],
-        call: HirExpr,
+        args: Vec<HirExpr>,
+        span: Span,
     ) -> HirExpr {
-        let (ty, span) = (call.ty, call.span);
-        let types = &self.sema.types;
-        if !(types.is_int(ty) || types.is_float(ty) || ty == TypeId::BOOL) {
-            return call;
+        // As an instantiation, an analysis that failed inlines nothing more.
+        if self.sema.unit_failed == Some(true) {
+            return self.void_expr(span);
         }
-        let args: Vec<TypedComptime> = (specs.iter())
-            .map(|(t, ct)| {
-                ct.clone()
-                    .unwrap_or(TypedComptime::new(*t, ComptimeVal::RuntimeValue))
-            })
-            .collect();
-        let (cp, site) = (self.sema.begin_speculation(), self.site(span));
-        let res = (self.sema).comptime_scope(false, |s| s.call_comptime_fn(key, &args, site));
-        let Some(cv) = self.keep_speculation(cp, res) else {
-            return call;
+        let site = super::CallSite {
+            inline: true,
+            ..self.site(span)
         };
-        let value = self.comptime_to_hir(cv, Some(ty), span);
-        HirExpr {
-            kind: HirExprKind::Block(HirBlock {
-                label: None,
-                stmts: vec![HirStmt::Expr(call)],
-                result: Some(Box::new(value)),
-                ty,
+        let Some((env, params, _)) = self.sema.instance_params(key, proto, specs, site) else {
+            return self.void_expr(span);
+        };
+        let comptime_args = specs.iter().any(|(_, c)| c.is_some());
+        let recursive = |f: &InlineFrame| !f.comptime_args && f.key == *key;
+        if !comptime_args && self.inlined.iter().any(recursive) {
+            self.sema.err(self.file, span, "inline call is recursive");
+            return self.void_expr(span);
+        }
+        self.sema.eval_steps += 1;
+        if self.sema.eval_steps > self.sema.eval_quota {
+            let msg = "comptime evaluation exceeded branch quota";
+            self.sema.err(self.file, span, msg);
+            return self.void_expr(span);
+        }
+        if !self.sema.enter_nested(site) {
+            return self.void_expr(span);
+        }
+        let ies = (self.sema.infers_error_set(key.file, proto.ret_ty))
+            .then(|| self.sema.inline_error_set(key));
+        let ret_ty = (self.sema)
+            .eval_return_type(key.file, key.container, &const_env(&env), proto.ret_ty, ies)
+            .unwrap_or(TypeId::VOID);
+        self.sema.ensure_type_laid_out(ret_ty);
+        let label = self.sema.fresh_label();
+        let call = self.inlined.first().map_or(span, |f| f.call);
+        self.inlined.push(InlineFrame {
+            key: key.clone(),
+            comptime_args,
+            label,
+            call,
+        });
+        let args: Vec<HirExpr> = (params.iter().zip(args))
+            .map(|(&(_, ty), arg)| self.coerce_hir(arg, ty))
+            .collect();
+        let caller = self.enter_body(key, ret_ty, label);
+        let mut stmts = Vec::new();
+        for ((name, ty), arg) in params.into_iter().zip(args) {
+            let local = self.alloc_local(name.clone(), ty, false, None, span);
+            stmts.push(HirStmt::InitLocal {
+                local,
+                value: Some(arg),
+                span,
+            });
+            let comptime_val = None;
+            self.bind_local(
+                name,
+                LocalEntry::Runtime {
+                    id: local,
+                    ty,
+                    comptime_val,
+                },
+            );
+        }
+        for (name, cv) in env {
+            if !matches!(cv.val, ComptimeVal::RuntimeValue) {
+                self.bind_local(name, LocalEntry::Comptime(cv));
+            }
+        }
+        stmts.push(HirStmt::SourceFile(key.file));
+        let outer_set = self.sema.open_inline_set(ies);
+        let body = self.check_expr(body, Some(ret_ty));
+        self.sema.close_inferred_set(outer_set);
+        self.sema.leave_nested();
+        let diverged = body.ty == TypeId::NORETURN;
+        stmts.push(HirStmt::Expr(body));
+        if !diverged {
+            let end = self.implicit_return(ret_ty, span);
+            stmts.push(HirStmt::Expr(end));
+        }
+        let popped = self.leave_body(caller);
+        self.inlined.pop();
+        self.finish_block(popped, Some(label), true, stmts, span)
+    }
+
+    /// Enters the body of the inline function `key`, whose `return`s break
+    /// to `label` with a `ret_ty`: the caller's state, which it does not see.
+    fn enter_body(&mut self, key: &FnTemplateKey, ret_ty: TypeId, label: u32) -> CallerState {
+        let mut root = Scope::new();
+        root.label = Some((String::from("return"), label));
+        (root.break_result, root.break_ty) = (Some(ret_ty), Some(ret_ty));
+        use core::mem::take;
+        CallerState {
+            file: core::mem::replace(&mut self.file, key.file),
+            cid: core::mem::replace(&mut self.cid, key.container),
+            ret_ty: core::mem::replace(&mut self.ret_ty, ret_ty),
+            scopes: core::mem::replace(&mut self.scopes, vec![root]),
+            ref_results: take(&mut self.ref_results),
+            decl_places: take(&mut self.decl_places),
+            destructure_results: take(&mut self.destructure_results),
+            comptime_field_read: take(&mut self.comptime_field_read),
+            block_by_ref: take(&mut self.block_by_ref),
+            block_destructure: take(&mut self.block_destructure),
+        }
+    }
+
+    /// Returns to the caller's state `c`: the root scope of the body left.
+    fn leave_body(&mut self, c: CallerState) -> Scope {
+        (self.file, self.cid, self.ret_ty) = (c.file, c.cid, c.ret_ty);
+        let mut scopes = c.scopes;
+        core::mem::swap(&mut self.scopes, &mut scopes);
+        self.ref_results = c.ref_results;
+        self.decl_places = c.decl_places;
+        self.destructure_results = c.destructure_results;
+        self.comptime_field_read = c.comptime_field_read;
+        self.block_by_ref = c.block_by_ref;
+        self.block_destructure = c.block_destructure;
+        scopes.swap_remove(0)
+    }
+
+    /// The end of a function body reached with no `return`: `return {}` of
+    /// a function returning `void` or an error union with it, as Zig's
+    /// `zirRetImplicit`; the end of any other is not reached.
+    fn implicit_return(&mut self, ret_ty: TypeId, span: Span) -> HirExpr {
+        let void = self.void_expr(span);
+        let value = match self.sema.types.get(ret_ty) {
+            _ if ret_ty == TypeId::VOID => None,
+            TypeKind::ErrorUnion { payload, .. } if *payload == TypeId::VOID => Some(HirExpr {
+                kind: HirExprKind::ErrorUnionOk(Box::new(void)),
+                ty: ret_ty,
                 span,
             }),
-            ty,
-            span,
-        }
+            _ => {
+                return HirExpr {
+                    kind: HirExprKind::Unreachable,
+                    ty: TypeId::NORETURN,
+                    span,
+                };
+            }
+        };
+        self.leave_fn(value.map(Box::new), span)
     }
 
     /// The arguments of a call to a function with parameters `params`, each
@@ -6742,11 +6881,25 @@ impl<'a> FnAnalyzer<'a> {
             self.emit_defers_from(scope_idx, &mut hir_stmts);
         }
         let popped = self.scopes.pop().unwrap();
+        self.finish_block(popped, lid, diverged, hir_stmts, span)
+    }
+
+    /// The block `lid` whose scope `popped` ended, with statements
+    /// `hir_stmts`: a sole `break` that leaves it with a known value is
+    /// taken out, as Zig's `resolveAnalyzedBlock` takes the one merge.
+    fn finish_block(
+        &mut self,
+        popped: Scope,
+        lid: Option<u32>,
+        diverged: bool,
+        mut hir_stmts: Vec<HirStmt>,
+        span: Span,
+    ) -> HirExpr {
         if let Some(id) = lid.filter(|_| popped.breaks == 1) {
             self.sole_break_labels.insert(id);
         }
         // A `break` with no operand leaves the block with `{}`.
-        let mut bty = if label.is_some() {
+        let mut bty = if lid.is_some() {
             popped
                 .break_ty
                 .unwrap_or(if diverged && popped.breaks == 0 {
@@ -7089,7 +7242,7 @@ impl<'a> FnAnalyzer<'a> {
                     self.map_breaks_in_expr(lhs, target_lid, f);
                     self.map_breaks_in_expr(rhs, target_lid, f);
                 }
-                HirStmt::InitLocal { value: None, .. } => {}
+                HirStmt::InitLocal { value: None, .. } | HirStmt::SourceFile(_) => {}
             }
         }
     }
@@ -9950,7 +10103,7 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     fn check_return(&mut self, val_expr: Option<ExprId>, span: Span) -> HirExpr {
-        if self.in_naked_fn() {
+        if self.in_naked_fn() && self.inlined.is_empty() {
             let note = vec![(span, String::from("can only return using assembly"))];
             let msg = "cannot return from naked function";
             self.sema.err_with_notes(self.file, span, msg, note);
@@ -9968,6 +10121,26 @@ impl<'a> FnAnalyzer<'a> {
             (raw, may_err)
         });
         self.return_value(val, span)
+    }
+
+    /// Leaves the function with `value`: a `return`, or a `break` out of the
+    /// block an inlined body is analyzed in, as Zig's `analyzeRet`.
+    fn leave_fn(&mut self, value: Option<Box<HirExpr>>, span: Span) -> HirExpr {
+        let kind = match self.inlined.last() {
+            Some(f) => {
+                self.scopes[0].breaks += 1;
+                HirExprKind::Break {
+                    label: f.label,
+                    value,
+                }
+            }
+            None => HirExprKind::Return(value),
+        };
+        HirExpr {
+            kind,
+            ty: TypeId::NORETURN,
+            span,
+        }
     }
 
     /// The run-time `return` of the value a `comptime` block returned.
@@ -10000,7 +10173,20 @@ impl<'a> FnAnalyzer<'a> {
             Some((raw, may_err)) => {
                 let coerced = self.coerce_hir(raw, self.ret_ty);
                 let may_err = may_err && !self.known_non_error(&coerced);
-                if has_defers || has_errdefers {
+                let is_eu = matches!(
+                    self.sema.types.get(self.ret_ty),
+                    TypeKind::ErrorUnion { .. }
+                );
+                let known = (!is_eu && (has_defers || has_errdefers))
+                    .then(|| self.known_value(&coerced))
+                    .flatten();
+                if let Some(cv) = known {
+                    // As in Zig's ZIR, the operand keeps its value across the
+                    // `defer`s; a type with no errors runs no `errdefer`.
+                    stmts.push(HirStmt::Expr(coerced));
+                    self.emit_cleanups_lifo(0, None, true, span, &mut stmts);
+                    Some(Box::new(self.comptime_to_hir(cv, Some(self.ret_ty), span)))
+                } else if has_defers || has_errdefers {
                     let rloc =
                         self.alloc_local(String::from("__ret"), self.ret_ty, false, None, span);
                     stmts.push(HirStmt::InitLocal {
@@ -10067,11 +10253,7 @@ impl<'a> FnAnalyzer<'a> {
             }
         };
 
-        let ret_hir = HirExpr {
-            kind: HirExprKind::Return(ret_val),
-            ty: TypeId::NORETURN,
-            span,
-        };
+        let ret_hir = self.leave_fn(ret_val, span);
         if stmts.is_empty() {
             ret_hir
         } else {

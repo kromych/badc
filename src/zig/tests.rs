@@ -15407,6 +15407,86 @@ pub fn main() u8 {
     run_zig_both(src, 11);
 }
 
+/// An inline call's body is analyzed in the caller, as Zig's Sema does: a
+/// run-time effect before a known `return` leaves the result known, a
+/// `return` runs the body's `defer`s and `errdefer`s there, an inferred
+/// error set takes the body's errors, and two `return`s reached at run
+/// time make the result run-time. A run-time recursion is an error.
+#[test]
+fn an_inline_calls_body_is_analyzed_in_the_caller() {
+    let src = r#"
+var log: [8]u8 = undefined;
+var n: usize = 0;
+fn note(c: u8) void {
+    log[n] = c;
+    n += 1;
+}
+inline fn bump(p: *u32) u32 {
+    defer note('d');
+    p.* += 1;
+    return 3;
+}
+inline fn mayFail(x: u32) !u32 {
+    errdefer note('e');
+    if (x > 5) return error.Big;
+    return x;
+}
+inline fn twoWays(c: bool) u32 {
+    if (c) return 10;
+    return 20;
+}
+fn caller(rt: u32) !u32 {
+    defer note('c');
+    const v = try mayFail(rt);
+    return v;
+}
+pub fn main() u8 {
+    var rt: u32 = 7;
+    const y = bump(&rt);
+    comptime {
+        if (y != 3) unreachable;
+    }
+    const len = bump(&rt);
+    const arr: [len]u8 = .{ 1, 2, 3 };
+    const e = caller(rt) catch 50;
+    var c = rt > 8;
+    _ = &c;
+    const w = twoWays(c);
+    note('x');
+    if (!@import("std").mem.eql(u8, log[0..n], "ddecx")) return 1;
+    return @intCast(rt + y + arr.len + e + w);
+}
+"#;
+    run_zig_both(src, 75);
+    let runtime = "inline fn twoWays(c: bool) u32 {\n    if (c) return 10;\n    return 20;\n}\npub fn main() u8 {\n    var c = true;\n    _ = &c;\n    const w = twoWays(c);\n    comptime {\n        if (w != 10) unreachable;\n    }\n    return 0;\n}\n";
+    let recursive = "inline fn down(n: u32) u32 {\n    if (n == 0) return 0;\n    return down(n - 1) + 1;\n}\npub fn main() u8 {\n    var k: u32 = 3;\n    _ = &k;\n    return @intCast(down(k));\n}\n";
+    for (src, msg) in [
+        (runtime, "unable to resolve comptime value"),
+        (recursive, "inline call is recursive"),
+    ] {
+        let errs = compile_errors(src);
+        assert_eq!(errs[0].message, msg, "{}", format_errors(src, &errs));
+    }
+}
+
+/// An inline call runs in the caller's frame at every optimization level, so
+/// `@returnAddress()` in the inline body is the caller's.
+#[test]
+fn return_address_in_an_inline_body_is_the_callers() {
+    let src = r#"
+inline fn ret() usize {
+    return @returnAddress();
+}
+noinline fn f() u8 {
+    return @intFromBool(ret() != @returnAddress());
+}
+pub fn main() u8 {
+    return f();
+}
+"#;
+    run_zig_both(src, 0);
+}
+
 /// An error in a parameter's type is reported once, by the function's type,
 /// and the instance takes no stand-in type that would draw further errors.
 #[test]

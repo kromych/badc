@@ -324,6 +324,9 @@ pub enum HirStmt {
         span: Span,
     },
     Expr(HirExpr),
+    /// The statements after it in its block are from `file`, as those of
+    /// an inlined function body are.
+    SourceFile(FileId),
 }
 
 #[derive(Debug, Clone)]

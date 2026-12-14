@@ -103,6 +103,8 @@ pub struct CallSite {
     pub file: FileId,
     pub span: Span,
     pub is_call: bool,
+    /// An inline call, whose body is analyzed at the call.
+    pub inline: bool,
 }
 
 impl CallSite {
@@ -111,6 +113,7 @@ impl CallSite {
             file,
             span,
             is_call: true,
+            inline: false,
         }
     }
 
@@ -119,6 +122,7 @@ impl CallSite {
             file,
             span,
             is_call: false,
+            inline: false,
         }
     }
 }
@@ -828,7 +832,10 @@ impl Sema {
                 e.notes.push(ZigNote {
                     span: site.span,
                     file: path(self, site.file),
-                    message: String::from("called from here"),
+                    message: String::from(match site.inline {
+                        true => "called inline here",
+                        false => "called from here",
+                    }),
                 });
             }
             if calls.len() > MAX_CALL_NOTES {
@@ -2694,18 +2701,31 @@ impl Sema {
         site: CallSite,
         f: impl FnOnce(&mut Self) -> Option<T>,
     ) -> Option<T> {
+        if !self.enter_nested(site) {
+            return None;
+        }
+        let r = f(self);
+        self.leave_nested();
+        r
+    }
+
+    /// Enters a call at `site` one level deeper, unless that is past the
+    /// bound, which is reported.
+    pub(crate) fn enter_nested(&mut self, site: CallSite) -> bool {
         let limit = COMPTIME_DEPTH.load(core::sync::atomic::Ordering::Relaxed);
         if self.comptime_depth >= limit {
             let msg = format!("comptime calls nest deeper than {limit} levels");
             self.err(site.file, site.span, msg);
-            return None;
+            return false;
         }
         self.comptime_depth += 1;
         self.call_stack.push(site);
-        let r = f(self);
+        true
+    }
+
+    pub(crate) fn leave_nested(&mut self) {
         self.call_stack.pop();
         self.comptime_depth -= 1;
-        r
     }
 
     /// The declared type of parameter `i` of `key`'s function in `env`, `None`

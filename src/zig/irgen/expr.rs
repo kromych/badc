@@ -62,6 +62,8 @@ struct FnIrGen<'a, 'b> {
     safety: bool,
     /// `callconv(.naked)`: no frame, so a failed check traps.
     naked: bool,
+    /// The file the statements being lowered are from.
+    file: u32,
 }
 
 pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
@@ -233,6 +235,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
         terminated: false,
         safety,
         naked,
+        file: f.file.0,
     };
 
     ir.set_src_from_span(f.span);
@@ -264,7 +267,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
     /// Attributes the next instructions to source offset `at`.
     fn set_src_at(&mut self, at: u32) {
-        let file = self.f.file.0;
+        let file = self.file;
         if let Some(lm) = self.m.line_maps.get(file as usize) {
             let lc = lm.line_col(at);
             if lc.line > 0 {
@@ -479,9 +482,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     }
 
     fn lower_block(&mut self, blk: &HirBlock) -> IrVal {
-        let safety = self.safety;
+        let (safety, file) = (self.safety, self.file);
         let v = self.lower_block_scope(blk);
-        self.safety = safety;
+        (self.safety, self.file) = (safety, file);
         v
     }
 
@@ -543,6 +546,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let span = match stmt {
             HirStmt::InitLocal { span, .. } | HirStmt::Assign { span, .. } => *span,
             HirStmt::Expr(e) => e.span,
+            HirStmt::SourceFile(f) => {
+                self.file = f.0;
+                return;
+            }
         };
         self.set_src_from_span(span);
         match stmt {
@@ -642,6 +649,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirStmt::Expr(e) => {
                 let _ = self.lower_expr(e);
             }
+            HirStmt::SourceFile(_) => {}
         }
     }
 

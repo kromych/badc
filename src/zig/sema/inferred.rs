@@ -49,9 +49,27 @@ impl Sema {
         if let Some(&t) = self.inferred_by_key.get(memo) {
             return t;
         }
-        let key = memo.0.clone();
-        let cid = key.container;
-        let ns = self.types.type_name(self.containers[cid.0 as usize].ty);
+        let t = self.new_inferred_set(&memo.0, args, State::Pending);
+        self.inferred_by_key.insert(memo.clone(), t);
+        t
+    }
+
+    /// The inferred error set of one inline call of `key`, which takes the
+    /// errors of the body as it is analyzed in the caller, as Zig's ad hoc
+    /// inferred error set.
+    pub(crate) fn inline_error_set(&mut self, key: &FnTemplateKey) -> TypeId {
+        self.new_inferred_set(key, &[], State::Analyzing)
+    }
+
+    fn new_inferred_set(
+        &mut self,
+        key: &FnTemplateKey,
+        args: &[(TypeId, Option<TypedComptime>)],
+        state: State,
+    ) -> TypeId {
+        let ns = self
+            .types
+            .type_name(self.containers[key.container.0 as usize].ty);
         let fname = match &self.files[key.file.0 as usize].ast.decl(key.decl).kind {
             DeclKind::Fn(f) => f.proto.name.clone().unwrap_or_default(),
             _ => String::new(),
@@ -60,12 +78,11 @@ impl Sema {
             "@typeInfo(@typeInfo(@TypeOf({ns}.{fname})).@\"fn\".return_type.?).error_union.error_set"
         );
         let t = self.types.new_inferred_error_set(name);
-        self.inferred_by_key.insert(memo.clone(), t);
         let set = InferredSet {
-            key,
+            key: key.clone(),
             args: args.to_vec(),
             fn_id: None,
-            state: State::Pending,
+            state,
             names: BTreeSet::new(),
             any: false,
             deps: BTreeSet::new(),
@@ -314,6 +331,15 @@ impl Sema {
             return self.open_inferred.replace(t);
         }
         self.open_inferred.take()
+    }
+
+    /// Opens `set`, the inferred set of an inline call whose body is being
+    /// analyzed, or none: returns the set that was open.
+    pub(crate) fn open_inline_set(&mut self, set: Option<TypeId>) -> Option<TypeId> {
+        if let Some(s) = set.and_then(|t| self.inferred_sets.get_mut(&t)) {
+            s.state = State::Analyzing;
+        }
+        core::mem::replace(&mut self.open_inferred, set)
     }
 
     /// Closes the open inferred set, whose body has been analyzed, and opens

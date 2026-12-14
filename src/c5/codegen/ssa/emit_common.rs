@@ -2592,7 +2592,12 @@ pub(crate) fn flag_steps<T: FlagStepTarget>(
             )
         } else {
             let keeps = |u: ValueId| {
-                silent(u) || super::selection::flags_survive(&func.insts[u as usize], T::X86)
+                silent(u)
+                    || super::selection::preserves_flags(
+                        &func.insts[u as usize],
+                        T::X86,
+                        alloc.selection.strict_align,
+                    )
             };
             if !(cond + 1..block.inst_range.end).all(keeps) {
                 continue;

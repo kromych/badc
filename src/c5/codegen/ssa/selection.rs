@@ -105,18 +105,42 @@ impl SelectionPlan {
     }
 }
 
+/// The emitter decomposes a bounded transfer only under strict alignment.
+pub(crate) fn narrow_bound(align: u8, strict: bool) -> Option<u32> {
+    (strict && align != 0).then_some(u32::from(align))
+}
+
+fn single_access(align: u8, disp: i32, width: u8, strict: bool) -> bool {
+    let Some(bound) = narrow_bound(align, strict) else {
+        return true;
+    };
+    let width = u32::from(width);
+    width.is_power_of_two()
+        && width <= 8
+        && super::super::access_unit(disp.max(0) as u32, width, bound, true) == width
+}
+
+pub(crate) fn flags_survive(inst: &Inst, is_x86: bool) -> bool {
+    preserves_flags(inst, is_x86, true)
+}
+
 /// Whether `inst`'s lowering leaves the host flags intact. On x86_64
 /// every integer ALU op writes them, a zero immediate materializes as
 /// `xor r, r`, and the unsigned FP converts test the sign bit with
 /// flag-setting arithmetic; scalar SSE and the mov / lea / movzx
 /// families do not. On aarch64 only the comparisons reach a
 /// flag-setting form (`subs` / `fcmp`).
-pub(crate) fn flags_survive(inst: &Inst, is_x86: bool) -> bool {
+pub(crate) fn preserves_flags(inst: &Inst, is_x86: bool, strict: bool) -> bool {
     match inst {
         Inst::Imm(k) => !(is_x86 && *k == 0),
         // Under strict alignment a packed access can split into pieces.
         // The x86 shifts and ORs assembling them write the flags.
-        Inst::Load { align, .. } | Inst::Store { align, .. } => !is_x86 || *align == 0,
+        Inst::Load {
+            align, disp, kind, ..
+        } => !is_x86 || single_access(*align, *disp, kind.bytes(), strict),
+        Inst::Store {
+            align, disp, kind, ..
+        } => !is_x86 || single_access(*align, *disp, kind.bytes(), strict),
         Inst::Undef
         | Inst::ExceptionCode
         | Inst::ParentLocalAddr { .. }
@@ -320,7 +344,7 @@ pub(super) fn plan_selection(
     let is_x86 = target.is_x86_64();
     let tls = tls_addr_is_call(target, func);
     let bit_not = plan_bit_not(func, target, places, use_counts, tls);
-    let flags_survive = |inst: &Inst| flags_survive(inst, is_x86);
+    let flags_survive = |inst: &Inst| preserves_flags(inst, is_x86, strict_align);
     // Whether the edge `pred -> succ` carries an FP-classed phi income
     // that is the integer constant zero: its predecessor-exit move
     // re-materializes the bits through the integer scratch, which on

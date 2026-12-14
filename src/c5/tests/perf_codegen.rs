@@ -12957,7 +12957,7 @@ unsigned aligned(unsigned *p, unsigned a, unsigned b, unsigned v) {
         strict_align: true,
         ..NativeOptions::new().with_optimize()
     };
-    let obj = emit_native_with_options(&program, target, opts).expect("emit");
+    let obj = emit_native_with_options(&program, target, opts.clone()).expect("emit");
     let setcc = |i: &X64Insn| matches!(i.op, 0x0F90..=0x0F9F);
     for name in ["store", "load", "pick"] {
         let insns = x64_insns(&function_bytes(&obj, name));
@@ -12979,6 +12979,15 @@ unsigned aligned(unsigned *p, unsigned a, unsigned b, unsigned v) {
     }
     let aligned = x64_insns(&function_bytes(&obj, "aligned"));
     assert!(!aligned.iter().any(setcc), "{aligned:x?}");
+    let relaxed = NativeOptions {
+        strict_align: false,
+        ..opts
+    };
+    let obj = emit_native_with_options(&program, target, relaxed).expect("relaxed emit");
+    for name in ["store", "load", "pick"] {
+        let insns = x64_insns(&function_bytes(&obj, name));
+        assert!(!insns.iter().any(setcc), "{name}: {insns:x?}");
+    }
 }
 
 #[test]

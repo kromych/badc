@@ -50,12 +50,7 @@ Disassembly of section .text:
                	vpbroadcastd	%xmm1, %ymm1
                	vmovss	<rip>, %xmm2
                	vbroadcastss	%xmm2, %ymm2
-               	vmovdqa	%xmm0, %xmm3
-               	vextracti128	$0x1, %ymm0, %xmm4
-               	vcvtdq2ps	%xmm3, %xmm3
-               	vcvtdq2ps	%xmm4, %xmm4
-               	vmovdqa	%xmm3, %xmm3
-               	vinserti128	$0x1, %xmm4, %ymm3, %ymm3
+               	vcvtdq2ps	%ymm0, %ymm3
                	vmulps	%ymm2, %ymm3, %ymm3
                	leaq	(%rdx,%rax), %rsi
                	vmovups	%ymm3, (%rsi)

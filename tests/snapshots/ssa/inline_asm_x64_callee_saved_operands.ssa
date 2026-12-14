@@ -92,14 +92,14 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
     v70  ImmData(8)                                       -> -
     v71  Load { addr=v70, disp=0, kind=I64, volatile pc_rel } -> x0
     v72  CallIndirect { target=v71, args=[v50], callee_variadic=false, fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v73  BinopI { op=shl, lhs=v54, rhs_imm=1 }            -> x14
-    v74  Binop { op=add, lhs=v72, rhs=v73 }               -> x0
-    v75  BinopI { op=mul, lhs=v58, rhs_imm=3 }            -> x1
-    v76  Binop { op=add, lhs=v74, rhs=v75 }               -> x0
-    v77  BinopI { op=shl, lhs=v62, rhs_imm=2 }            -> x13
-    v78  Binop { op=add, lhs=v76, rhs=v77 }               -> x0
-    v79  BinopI { op=mul, lhs=v66, rhs_imm=5 }            -> x1
-    v80  Binop { op=add, lhs=v78, rhs=v79 }               -> x0
+    v73  BinopI { op=mul, lhs=v58, rhs_imm=3 }            -> x1
+    v74  BinopI { op=mul, lhs=v66, rhs_imm=5 }            -> x2
+    v75  BinopI { op=shl, lhs=v54, rhs_imm=1 }            -> x14
+    v76  Binop { op=add, lhs=v72, rhs=v75 }               -> x0
+    v77  Binop { op=add, lhs=v76, rhs=v73 }               -> x0
+    v78  BinopI { op=shl, lhs=v62, rhs_imm=2 }            -> x13
+    v79  Binop { op=add, lhs=v77, rhs=v78 }               -> x0
+    v80  Binop { op=add, lhs=v79, rhs=v74 }               -> x0
     v81  Binop { op=add, lhs=v80, rhs=v69 }               -> x0
     v82  BinopI { op=add, lhs=v81, rhs_imm=2000 }         -> x0
     v83  BinopI { op=ne, lhs=v82, rhs_imm=5160 }          -> x0

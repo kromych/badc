@@ -134,14 +134,14 @@ Disassembly of section .text:
                	movq	<rip>, %rax # <addr>
                	movq	%rbx, %rdi
                	callq	*%rax
+               	leaq	(%r15,%r15,2), %rcx
+               	leaq	(%r12,%r12,4), %rdx
                	shlq	%r14
                	addq	%r14, %rax
-               	leaq	(%r15,%r15,2), %rcx
                	addq	%rcx, %rax
                	shlq	$0x2, %r13
                	addq	%r13, %rax
-               	leaq	(%r12,%r12,4), %rcx
-               	addq	%rcx, %rax
+               	addq	%rdx, %rax
                	addq	0x38(%rsp), %rax
                	addq	$0x7d0, %rax            # imm = 0x7D0
                	cmpq	$0x1428, %rax           # imm = 0x1428

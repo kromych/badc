@@ -36,9 +36,7 @@ Disassembly of section .text:
                	shlq	$0x2, %r8
                	xorl	%ecx, %ecx
                	vpxor	%xmm0, %xmm0, %xmm0
-               	leaq	(%rdi,%rcx), %r9
-               	vmovups	(%r9), %ymm1
-               	vpaddd	%ymm1, %ymm0, %ymm0
+               	vpaddd	(%rdi,%rcx), %ymm0, %ymm0
                	addq	$0x20, %rcx
                	cmpq	%r8, %rcx
                	jne	<addr>
@@ -73,9 +71,7 @@ Disassembly of section .text:
                	shlq	$0x2, %r8
                	xorl	%ecx, %ecx
                	vpxor	%xmm0, %xmm0, %xmm0
-               	leaq	(%rdi,%rcx), %r9
-               	vmovups	(%r9), %ymm1
-               	vpxor	%ymm1, %ymm0, %ymm0
+               	vpxor	(%rdi,%rcx), %ymm0, %ymm0
                	addq	$0x20, %rcx
                	cmpq	%r8, %rcx
                	jne	<addr>
@@ -134,11 +130,7 @@ Disassembly of section .text:
                	vpsrad	$0x1, %xmm2, %xmm2
                	vpaddd	%xmm3, %xmm2, %xmm2
                	vpaddd	%xmm4, %xmm2, %xmm2
-               	vcvtdq2pd	%xmm2, %xmm7
-               	vpshufd	$0x4e, %xmm2, %xmm2     # xmm2 = xmm2[2,3,0,1]
-               	vcvtdq2pd	%xmm2, %xmm2
-               	vmovdqa	%xmm7, %xmm7
-               	vinserti128	$0x1, %xmm2, %ymm7, %ymm2
+               	vcvtdq2pd	%xmm2, %ymm2
                	vdivpd	%ymm2, %ymm5, %ymm2
                	vextracti128	$0x1, %ymm2, %xmm5
                	vpermilpd	$0x1, %xmm5, %xmm7 # xmm7 = xmm5[1,0]
@@ -828,11 +820,7 @@ Disassembly of section .text:
                	vbroadcastsd	%xmm2, %ymm2
                	vmovsd	<rip>, %xmm3
                	vbroadcastsd	%xmm3, %ymm3
-               	vcvtdq2pd	%xmm0, %xmm4
-               	vpshufd	$0x4e, %xmm0, %xmm5     # xmm5 = xmm0[2,3,0,1]
-               	vcvtdq2pd	%xmm5, %xmm5
-               	vmovdqa	%xmm4, %xmm4
-               	vinserti128	$0x1, %xmm5, %ymm4, %ymm4
+               	vcvtdq2pd	%xmm0, %ymm4
                	vmovaps	%ymm2, %ymm5
                	vfmadd231pd	%ymm3, %ymm4, %ymm5 # ymm5 = (ymm4 * ymm3) + ymm5
                	leaq	(%rdx,%rax), %rsi

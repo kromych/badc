@@ -147,12 +147,12 @@ Disassembly of section .text:
 <main>:
                	pushq	%rbx
                	movq	<rip>, %rbx # <addr>
+               	leaq	(%rbx,%rbx,2), %rdx
+               	leaq	(%rbx,%rbx,4), %r8
                	movq	%rbx, %rsi
                	shlq	%rsi
-               	leaq	(%rbx,%rbx,2), %rdx
                	movq	%rbx, %rcx
                	shlq	$0x2, %rcx
-               	leaq	(%rbx,%rbx,4), %r8
                	movq	%rbx, %rdi
                	callq	<addr>
                	cmpq	$0x59c, %rax            # imm = 0x59C

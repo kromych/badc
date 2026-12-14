@@ -740,29 +740,29 @@ fn ent_pc=10 n_params=0 variadic=false locals=85
     v285 Imm(2)                                           -> -
     v286 Imm(3)                                           -> -
     v287 Imm(16)                                          -> -
-    v288 BinopI { op=add, lhs=v252, rhs_imm=16 }          -> x6
-    v289 BinopI { op=shl, lhs=v253, rhs_imm=1 }           -> x0
-    v290 Binop { op=add, lhs=v288, rhs=v289 }             -> x0
-    v291 BinopI { op=mul, lhs=v254, rhs_imm=3 }           -> x6
-    v292 Binop { op=add, lhs=v290, rhs=v291 }             -> x0
-    v293 BinopI { op=shl, lhs=v255, rhs_imm=2 }           -> x1
-    v294 Binop { op=add, lhs=v292, rhs=v293 }             -> x0
-    v295 BinopI { op=mul, lhs=v256, rhs_imm=5 }           -> x1
-    v296 Binop { op=add, lhs=v294, rhs=v295 }             -> x0
-    v297 BinopI { op=mul, lhs=v257, rhs_imm=6 }           -> x1
+    v288 BinopI { op=mul, lhs=v254, rhs_imm=3 }           -> x7
+    v289 BinopI { op=mul, lhs=v256, rhs_imm=5 }           -> x8
+    v290 BinopI { op=mul, lhs=v257, rhs_imm=6 }           -> x9
+    v291 BinopI { op=mul, lhs=v258, rhs_imm=7 }           -> x10
+    v292 BinopI { op=mul, lhs=v260, rhs_imm=9 }           -> x11
+    v293 BinopI { op=add, lhs=v252, rhs_imm=16 }          -> x6
+    v294 BinopI { op=shl, lhs=v253, rhs_imm=1 }           -> x0
+    v295 Binop { op=add, lhs=v293, rhs=v294 }             -> x0
+    v296 Binop { op=add, lhs=v295, rhs=v288 }             -> x0
+    v297 BinopI { op=shl, lhs=v255, rhs_imm=2 }           -> x1
     v298 Binop { op=add, lhs=v296, rhs=v297 }             -> x0
-    v299 BinopI { op=mul, lhs=v258, rhs_imm=7 }           -> x1
-    v300 Binop { op=add, lhs=v298, rhs=v299 }             -> x0
-    v301 BinopI { op=shl, lhs=v259, rhs_imm=3 }           -> x2
-    v302 Binop { op=add, lhs=v300, rhs=v301 }             -> x0
-    v303 BinopI { op=mul, lhs=v260, rhs_imm=9 }           -> x1
-    v304 Binop { op=add, lhs=v302, rhs=v303 }             -> x0
-    v305 BinopI { op=mul, lhs=v261, rhs_imm=10 }          -> x1
-    v306 Binop { op=add, lhs=v304, rhs=v305 }             -> x0
-    v307 BinopI { op=mul, lhs=v262, rhs_imm=11 }          -> x1
-    v308 Binop { op=add, lhs=v306, rhs=v307 }             -> x0
-    v309 BinopI { op=mul, lhs=v263, rhs_imm=12 }          -> x1
-    v310 Binop { op=add, lhs=v308, rhs=v309 }             -> x0
+    v299 Binop { op=add, lhs=v298, rhs=v289 }             -> x0
+    v300 Binop { op=add, lhs=v299, rhs=v290 }             -> x0
+    v301 Binop { op=add, lhs=v300, rhs=v291 }             -> x0
+    v302 BinopI { op=shl, lhs=v259, rhs_imm=3 }           -> x2
+    v303 Binop { op=add, lhs=v301, rhs=v302 }             -> x0
+    v304 BinopI { op=mul, lhs=v261, rhs_imm=10 }          -> x1
+    v305 BinopI { op=mul, lhs=v262, rhs_imm=11 }          -> x2
+    v306 BinopI { op=mul, lhs=v263, rhs_imm=12 }          -> x6
+    v307 Binop { op=add, lhs=v303, rhs=v292 }             -> x0
+    v308 Binop { op=add, lhs=v307, rhs=v304 }             -> x0
+    v309 Binop { op=add, lhs=v308, rhs=v305 }             -> x0
+    v310 Binop { op=add, lhs=v309, rhs=v306 }             -> x0
     v311 Imm(666)                                         -> -
     v312 BinopI { op=ne, lhs=v310, rhs_imm=666 }          -> x0
     terminator Bz { cond=v312, target=b20, fall=b19 }

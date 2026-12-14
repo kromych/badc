@@ -42,23 +42,18 @@ fn ent_pc=1 n_params=0 variadic=false locals=32
     v78  VecSplat { value=v77, kind=F32, bytes=32 }       -> d2
     terminator Jmp(b2)
   block 2  start_pc=0
-    v79  Phi { incoming=[b1:v68, b4:v91], kind=I64 }      -> x0
-    v80  Phi { incoming=[b1:v75, b4:v90], kind=V256 }     -> d0
-    v81  SimdVal { op=__builtin_ia32_extract128i256, imm=Some(0), args=[v80] } -> d3
-    v82  SimdVal { op=__builtin_ia32_extract128i256, imm=Some(1), args=[v80] } -> d4
-    v83  SimdVal { op=__builtin_ia32_cvtdq2ps, imm=None, args=[v81] } -> d3
-    v84  SimdVal { op=__builtin_ia32_cvtdq2ps, imm=None, args=[v82] } -> d4
-    v85  SimdVal { op=__builtin_ia32_si256_si, imm=None, args=[v83] } -> d3
-    v86  SimdVal { op=__builtin_ia32_insert128i256, imm=Some(1), args=[v85, v84] } -> d3
-    v87  VecBinop { op=Fmul, lane=F32, bytes=32, lhs=v86, rhs=v78 } -> d3
-    v88  Binop { op=add, lhs=v67, rhs=v79 }               -> x6
-    v89  Store { addr=v88, disp=0, value=v87, kind=V256, align=4 } -> -
-    v90  VecBinop { op=Add, lane=I32, bytes=32, lhs=v80, rhs=v76 } -> d0
-    v91  BinopI { op=add, lhs=v79, rhs_imm=32 }           -> x0
+    v79  Phi { incoming=[b1:v68, b4:v86], kind=I64 }      -> x0
+    v80  Phi { incoming=[b1:v75, b4:v85], kind=V256 }     -> d0
+    v81  SimdVal { op=__builtin_ia32_cvtdq2ps256, imm=None, args=[v80] } -> d3
+    v82  VecBinop { op=Fmul, lane=F32, bytes=32, lhs=v81, rhs=v78 } -> d3
+    v83  Binop { op=add, lhs=v67, rhs=v79 }               -> x6
+    v84  Store { addr=v83, disp=0, value=v82, kind=V256, align=4 } -> -
+    v85  VecBinop { op=Add, lane=I32, bytes=32, lhs=v80, rhs=v76 } -> d0
+    v86  BinopI { op=add, lhs=v79, rhs_imm=32 }           -> x0
     terminator Jmp(b3)
   block 3  start_pc=0
-    v92  Binop { op=ne, lhs=v91, rhs=v66 }                -> x6
-    terminator Bnz { cond=v92, target=b4, fall=b5 }
+    v87  Binop { op=ne, lhs=v86, rhs=v66 }                -> x6
+    terminator Bnz { cond=v87, target=b4, fall=b5 }
   block 4  start_pc=0
     terminator Jmp(b2)
   block 5  start_pc=0

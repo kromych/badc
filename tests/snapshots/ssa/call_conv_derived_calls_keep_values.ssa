@@ -908,18 +908,18 @@ fn ent_pc=5 n_params=0 variadic=false locals=0
     v117 Load { addr=v114, disp=16, kind=F64, volatile pc_rel } -> [spill 11]
     v118 Load { addr=v114, disp=24, kind=F64, volatile pc_rel } -> [spill 12]
     v119 CallIndirect { target=v102, args=[v103, v104], callee_variadic=false, fixed_args=2, fp_return=true, fp_arg_mask=0x3 } -> d0
-    v120 BinopI { op=shl, lhs=v107, rhs_imm=1 }           -> x0
-    v121 Binop { op=add, lhs=v106, rhs=v120 }             -> x0
-    v122 BinopI { op=mul, lhs=v108, rhs_imm=3 }           -> x1
-    v123 Binop { op=add, lhs=v121, rhs=v122 }             -> x0
-    v124 BinopI { op=shl, lhs=v109, rhs_imm=2 }           -> x1
-    v125 Binop { op=add, lhs=v123, rhs=v124 }             -> x0
-    v126 BinopI { op=mul, lhs=v110, rhs_imm=5 }           -> x1
-    v127 Binop { op=add, lhs=v125, rhs=v126 }             -> x0
-    v128 BinopI { op=mul, lhs=v111, rhs_imm=6 }           -> x1
-    v129 Binop { op=add, lhs=v127, rhs=v128 }             -> x0
-    v130 BinopI { op=mul, lhs=v112, rhs_imm=7 }           -> x1
-    v131 Binop { op=add, lhs=v129, rhs=v130 }             -> x0
+    v120 BinopI { op=mul, lhs=v108, rhs_imm=3 }           -> x0
+    v121 BinopI { op=mul, lhs=v110, rhs_imm=5 }           -> x1
+    v122 BinopI { op=mul, lhs=v111, rhs_imm=6 }           -> x2
+    v123 BinopI { op=mul, lhs=v112, rhs_imm=7 }           -> x6
+    v124 BinopI { op=shl, lhs=v107, rhs_imm=1 }           -> x7
+    v125 Binop { op=add, lhs=v106, rhs=v124 }             -> x7
+    v126 Binop { op=add, lhs=v125, rhs=v120 }             -> x0
+    v127 BinopI { op=shl, lhs=v109, rhs_imm=2 }           -> x7
+    v128 Binop { op=add, lhs=v126, rhs=v127 }             -> x0
+    v129 Binop { op=add, lhs=v128, rhs=v121 }             -> x0
+    v130 Binop { op=add, lhs=v129, rhs=v122 }             -> x0
+    v131 Binop { op=add, lhs=v130, rhs=v123 }             -> x0
     v132 BinopI { op=shl, lhs=v113, rhs_imm=3 }           -> x1
     v133 Binop { op=add, lhs=v131, rhs=v132 }             -> x0
     v134 Imm(4611686018427387904)                         -> -
@@ -984,18 +984,18 @@ fn ent_pc=5 n_params=0 variadic=false locals=0
     v181 Load { addr=v178, disp=16, kind=F64, volatile pc_rel } -> [spill 10]
     v182 Load { addr=v178, disp=24, kind=F64, volatile pc_rel } -> [spill 11]
     v183 CallIndirect { target=v168, args=[], callee_variadic=false, fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v184 BinopI { op=shl, lhs=v171, rhs_imm=1 }           -> x1
-    v185 Binop { op=add, lhs=v170, rhs=v184 }             -> x1
-    v186 BinopI { op=mul, lhs=v172, rhs_imm=3 }           -> x2
-    v187 Binop { op=add, lhs=v185, rhs=v186 }             -> x1
-    v188 BinopI { op=shl, lhs=v173, rhs_imm=2 }           -> x2
-    v189 Binop { op=add, lhs=v187, rhs=v188 }             -> x1
-    v190 BinopI { op=mul, lhs=v174, rhs_imm=5 }           -> x2
-    v191 Binop { op=add, lhs=v189, rhs=v190 }             -> x1
-    v192 BinopI { op=mul, lhs=v175, rhs_imm=6 }           -> x2
-    v193 Binop { op=add, lhs=v191, rhs=v192 }             -> x1
-    v194 BinopI { op=mul, lhs=v176, rhs_imm=7 }           -> x2
-    v195 Binop { op=add, lhs=v193, rhs=v194 }             -> x1
+    v184 BinopI { op=mul, lhs=v172, rhs_imm=3 }           -> x1
+    v185 BinopI { op=mul, lhs=v174, rhs_imm=5 }           -> x2
+    v186 BinopI { op=mul, lhs=v175, rhs_imm=6 }           -> x6
+    v187 BinopI { op=mul, lhs=v176, rhs_imm=7 }           -> x7
+    v188 BinopI { op=shl, lhs=v171, rhs_imm=1 }           -> x8
+    v189 Binop { op=add, lhs=v170, rhs=v188 }             -> x8
+    v190 Binop { op=add, lhs=v189, rhs=v184 }             -> x1
+    v191 BinopI { op=shl, lhs=v173, rhs_imm=2 }           -> x8
+    v192 Binop { op=add, lhs=v190, rhs=v191 }             -> x1
+    v193 Binop { op=add, lhs=v192, rhs=v185 }             -> x1
+    v194 Binop { op=add, lhs=v193, rhs=v186 }             -> x1
+    v195 Binop { op=add, lhs=v194, rhs=v187 }             -> x1
     v196 BinopI { op=shl, lhs=v177, rhs_imm=3 }           -> x2
     v197 Binop { op=add, lhs=v195, rhs=v196 }             -> x1
     v198 Imm(4611686018427387904)                         -> -

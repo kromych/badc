@@ -77,9 +77,7 @@ Disassembly of section .text:
                	leaq	<rip>, %rdi # <addr>
                	xorl	%ecx, %ecx
                	vpxor	%xmm0, %xmm0, %xmm0
-               	leaq	(%rdi,%rcx), %r8
-               	vmovups	(%r8), %ymm1
-               	vpaddq	%ymm1, %ymm0, %ymm0
+               	vpaddq	(%rdi,%rcx), %ymm0, %ymm0
                	addq	$0x20, %rcx
                	cmpq	%rdx, %rcx
                	jne	<addr>

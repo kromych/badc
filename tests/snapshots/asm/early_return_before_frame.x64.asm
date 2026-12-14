@@ -383,32 +383,32 @@ Disassembly of section .text:
                	movq	%r10, 0x28(%rsp)
                	movq	<rip>, %r10 # <addr>
                	movq	%r10, 0x20(%rsp)
+               	leaq	(%rdi,%rdi,2), %rdi
+               	leaq	(%r8,%r8,4), %r8
+               	imulq	$0x6, %r9, %r9
+               	movq	0x18(%rsp), %r10
+               	imulq	$0x7, %r10, %r10
+               	leaq	(%r11,%r11,8), %r11
                	addq	$0x10, %rsi
                	shlq	%rax
                	addq	%rsi, %rax
-               	leaq	(%rdi,%rdi,2), %rsi
-               	addq	%rsi, %rax
+               	addq	%rdi, %rax
                	shlq	$0x2, %rcx
                	addq	%rcx, %rax
-               	leaq	(%r8,%r8,4), %rcx
-               	addq	%rcx, %rax
-               	imulq	$0x6, %r9, %rcx
-               	addq	%rcx, %rax
-               	movq	0x18(%rsp), %r10
-               	imulq	$0x7, %r10, %rcx
-               	addq	%rcx, %rax
+               	addq	%r8, %rax
+               	addq	%r9, %rax
+               	addq	%r10, %rax
                	shlq	$0x3, %rdx
                	addq	%rdx, %rax
-               	leaq	(%r11,%r11,8), %rcx
-               	addq	%rcx, %rax
                	imulq	$0xa, %rbx, %rcx
+               	movq	0x28(%rsp), %rdx
+               	imulq	$0xb, %rdx, %rdx
+               	movq	0x20(%rsp), %rsi
+               	imulq	$0xc, %rsi, %rsi
+               	addq	%r11, %rax
                	addq	%rcx, %rax
-               	movq	0x28(%rsp), %rcx
-               	imulq	$0xb, %rcx, %rcx
-               	addq	%rcx, %rax
-               	movq	0x20(%rsp), %rcx
-               	imulq	$0xc, %rcx, %rcx
-               	addq	%rcx, %rax
+               	addq	%rdx, %rax
+               	addq	%rsi, %rax
                	cmpq	$0x29a, %rax            # imm = 0x29A
                	je	<addr>
                	movl	$0xd, %eax

@@ -344,12 +344,11 @@ Disassembly of section .text:
                	testq	%r11, %r11
                	je	<addr>
                	xorl	%eax, %eax
-               	leaq	(%rcx,%rax), %r11
-               	vmovups	(%r11), %ymm1
-               	vpsubd	%ymm1, %ymm0, %ymm1
+               	vpsubd	(%rcx,%rax), %ymm0, %ymm1
                	leaq	(%r10,%rax), %r11
                	vmovups	%ymm1, (%r11)
                	addq	$0x20, %rax
+               	nop
                	cmpq	%rsi, %rax
                	jne	<addr>
                	movq	%rdx, %rax
@@ -383,6 +382,7 @@ Disassembly of section .text:
                	movq	%r14, %rsi
                	imulq	%r13, %rsi
                	leaq	(%r15,%rsi), %r8
+               	nopl	(%rax)
                	cmpl	$0x10, %r9d
                	jl	<addr>
                	movq	%rdx, %rsi

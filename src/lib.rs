@@ -145,6 +145,7 @@ pub mod fortran;
 pub mod hare;
 #[cfg(feature = "modula2")]
 pub mod m2;
+pub mod math;
 #[cfg(feature = "zig")]
 pub mod zig;
 

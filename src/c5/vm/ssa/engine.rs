@@ -679,6 +679,13 @@ fn completed<H: Host, M: Monitor>(
     Ok(())
 }
 
+/// A compile-time evaluation reaching a function with no body here: one of
+/// another unit or of the C library, whose effects are not the evaluation's,
+/// or one this unit defines later.
+fn ctfe_external() -> C5Error {
+    C5Error::Runtime("CTFE: cannot call external function".to_string())
+}
+
 /// The call, library call or coroutine operation at instruction `v` of the
 /// top frame of `active`, which resumes after it once it completes.
 fn call<'a, H: Host, M: Monitor>(
@@ -689,6 +696,10 @@ fn call<'a, H: Host, M: Monitor>(
     let prog = cx.prog;
     let top = active.frames.last_mut().expect("the calling frame");
     match &top.frame.func.insts[v as usize] {
+        Inst::Call { .. } if prog.ctfe && prog.ctfe_foreign[top.frame.func_idx].contains(&v) => {
+            Err(ctfe_external())
+        }
+        Inst::CallExt { .. } if prog.ctfe => Err(ctfe_external()),
         Inst::Call { target_pc, call } => {
             let callee = prog.lookup(*target_pc).ok_or_else(|| {
                 C5Error::Runtime(format!("vm_ssa: Call: no function at ent_pc {target_pc}"))
@@ -701,6 +712,9 @@ fn call<'a, H: Host, M: Monitor>(
             // (`Inst::ImmExtCode`, `fp = strcmp; fp(...)`) carries the
             // binding index under `IMPORT_ADDR_TAG`.
             if raw & IMPORT_ADDR_TAG != 0 {
+                if prog.ctfe {
+                    return Err(ctfe_external());
+                }
                 let name = prog.binding_name(raw & !IMPORT_ADDR_TAG)?;
                 return library(cx, active, v, name, call);
             }

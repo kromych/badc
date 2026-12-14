@@ -426,6 +426,7 @@ impl<'a> Solver<'a> {
             arg_is_addr,
             opaque: &self.opaque,
             static_end: self.static_end,
+            undefined_callees: &alloc::collections::BTreeSet::new(),
         };
         let res = vm::run_ctfe_call(
             self.funcs,

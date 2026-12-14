@@ -750,7 +750,8 @@ pub(super) struct Program<'a> {
     /// dereferences pointers or performs side effects).
     ctfe_memo_eligible: Vec<bool>,
     /// CTFE mode: per function, the values that name an object or a function
-    /// defined in another unit, whose contents and effects are that unit's.
+    /// defined in another unit, whose contents and effects are that unit's,
+    /// and the calls of a function with no body here yet.
     ctfe_foreign: Vec<alloc::collections::BTreeSet<ValueId>>,
 }
 
@@ -779,12 +780,15 @@ impl<'a> Program<'a> {
         }
     }
 
-    fn enable_ctfe(&mut self) {
+    fn enable_ctfe(&mut self, undefined_callees: &alloc::collections::BTreeSet<u32>) {
         self.ctfe = true;
         self.ctfe_foreign = (self.funcs.iter())
             .map(|f| {
+                let calls =
+                    (f.extern_call_refs.iter()).filter(|(_, s)| undefined_callees.contains(s));
                 (f.extern_imm_data_refs.iter())
                     .chain(&f.extern_imm_code_refs)
+                    .chain(calls)
                     .map(|&(v, _)| v)
                     .collect()
             })
@@ -1289,6 +1293,10 @@ pub(crate) struct CtfeConfig<'a> {
     /// The end of the static image: the zero-filled objects past the
     /// initialized bytes read as zeros inside it, not from the stack.
     pub static_end: usize,
+    /// The functions a call names by symbol that have no body here yet: one
+    /// of another unit or of the C library, or one this unit defines later.
+    /// Their entries are placeholders until the link.
+    pub undefined_callees: &'a alloc::collections::BTreeSet<u32>,
 }
 
 /// The static objects in an image of `image_end` bytes an evaluation must
@@ -1366,7 +1374,7 @@ pub(crate) fn run_ctfe_call(
     cfg: &CtfeConfig<'_>,
 ) -> Result<i64, C5Error> {
     let index = entry_index(funcs);
-    let prog = ctfe_program(funcs, &index, entry_pc, target)?;
+    let prog = ctfe_program(funcs, &index, entry_pc, target, cfg)?;
     let mut mem = ctfe_memory(data, target, cfg)?;
     let ret = ctfe_run(
         &prog,
@@ -1398,7 +1406,7 @@ pub(crate) fn run_ctfe_agg_call(
     cfg: &CtfeConfig<'_>,
 ) -> Result<Vec<u8>, C5Error> {
     let index = entry_index(funcs);
-    let prog = ctfe_program(funcs, &index, entry_pc, target)?;
+    let prog = ctfe_program(funcs, &index, entry_pc, target, cfg)?;
     let mut mem = ctfe_memory(data, target, cfg)?;
     let base = if indirect_outptr {
         let out_addr = mem.alloc_frame(ret_size.max(8))?;
@@ -1443,6 +1451,7 @@ fn ctfe_program<'a>(
     index: &'a alloc::collections::BTreeMap<usize, usize>,
     entry_pc: usize,
     target: crate::c5::codegen::Target,
+    cfg: &CtfeConfig<'_>,
 ) -> Result<Program<'a>, C5Error> {
     let mut prog = Program::new(funcs, index, target);
     if prog.lookup(entry_pc).is_none() {
@@ -1450,7 +1459,7 @@ fn ctfe_program<'a>(
             "CTFE: callee at ent_pc {entry_pc} has no lowered body"
         )));
     }
-    prog.enable_ctfe();
+    prog.enable_ctfe(cfg.undefined_callees);
     Ok(prog)
 }
 

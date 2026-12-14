@@ -372,6 +372,15 @@ impl Compiler {
             .filter(|s| s.is_weak_definition() && s.is_fun_entity())
             .map(|s| s.val as usize)
             .collect();
+        let undefined_callees: alloc::collections::BTreeSet<u32> = (ssa_funcs.iter())
+            .flat_map(|f| f.extern_call_refs.iter().map(|&(_, sym)| sym))
+            .filter(|&sym| {
+                !self
+                    .symbols
+                    .get(sym as usize)
+                    .is_some_and(|s| s.defined_here)
+            })
+            .collect();
         let cfg = super::super::vm::CtfeConfig {
             step_limit: CTFE_STEP_LIMIT,
             call_depth_limit: CTFE_DEPTH_LIMIT,
@@ -379,6 +388,7 @@ impl Compiler {
             arg_is_addr: &[],
             opaque: &replaceable,
             static_end,
+            undefined_callees: &undefined_callees,
         };
         if is_struct_value_ty(ret_ty) {
             let ret_size = self.size_of_type(ret_ty);

@@ -249,6 +249,35 @@ fn ctfe_rejects_impure_and_nonterminating_calls() {
     );
 }
 
+/// A compile-time evaluation that reaches a function of another unit or of
+/// the C library, directly, through the library's binding or through a
+/// pointer, is refused as the external call it is.
+#[test]
+fn ctfe_refuses_an_external_call_by_any_path() {
+    for body in [
+        "extern int ext_inc(int x);\n\
+         constexpr int f(int x) { return ext_inc(x); }",
+        "#include <stdlib.h>\n\
+         constexpr int f(int x) { return atoi(\"12\") + x; }",
+        "extern int ext(int x);\n\
+         constexpr int twice(int x) { return x * 2; }\n\
+         constexpr int f(int x) { return ext(x); }",
+        "constexpr int later(int x);\n\
+         constexpr int f(int x) { return later(x); }\n\
+         constexpr int twice(int x) { return x * 2; }",
+        "#include <string.h>\n\
+         constexpr int f(int x) {\n\
+             int (*fp)(const char *, const char *) = strcmp;\n\
+             return fp(\"a\", \"b\") + x;\n\
+         }",
+    ] {
+        assert_c23_err(
+            &format!("{body}\nconstexpr int g = f(1);\n"),
+            "CTFE: cannot call external function",
+        );
+    }
+}
+
 fn compile_and_ipsccp(src: &str) -> (crate::Program, Vec<crate::c5::ir::FunctionSsa>, usize) {
     let opts = CompileOptions::default()
         .with_std(CStd(Some(202311)))

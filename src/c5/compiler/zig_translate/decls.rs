@@ -7,8 +7,10 @@ use alloc::vec::Vec;
 
 use super::super::types as ct;
 use super::super::zig_record::{ParamSpelling, SrcAt};
-use super::types::{Proto, ProtoList, R, View, field_dims, sym_dims, tag_id};
+use super::bodies::{self, Param};
+use super::types::{Proto, ProtoList, ProtoParts, R, View, field_dims, sym_dims, tag_id};
 use super::{Container, Node, Tr, builtin_typedef, names};
+use crate::c5::symbol::Linkage;
 
 /// A member of a record as declared: a named field, or an anonymous
 /// struct or union whose members the record's field list holds promoted.
@@ -462,13 +464,11 @@ impl<'c> Tr<'c> {
                 return;
             }
         };
-        if def {
-            let what = match s.fn_type.params.variadic {
-                true => "TODO unable to translate variadic function, demoted to extern",
-                false => "unable to translate function, demoted to extern",
-            };
-            self.warn(at, what);
-        }
+        let body = if def {
+            self.fn_body(sym, params, &parts, at)
+        } else {
+            None
+        };
         let bools = parts
             .params
             .iter()
@@ -476,15 +476,89 @@ impl<'c> Tr<'c> {
             .collect();
         self.bool_params.insert(name.clone(), bools);
         let cc = self.callconv(&s.fn_type, false);
-        let text = format!(
-            "pub extern fn {}({}){cc} {};\n",
-            names::id(&name),
-            parts.params.join(", "),
-            parts.ret
-        );
-        if self.add_decl(&name, text) && !def {
+        let translated = body.as_ref().is_some_and(|b| b.1);
+        let text = body.map(|b| b.0).unwrap_or_else(|| {
+            let params = parts.params.join(", ");
+            format!(
+                "pub extern fn {}({params}){cc} {};\n",
+                names::id(&name),
+                parts.ret
+            )
+        });
+        if self.add_decl(&name, text) && (!def || translated) {
             self.add_member_fn(&s.fn_type, &name);
         }
+    }
+
+    /// Definition `sym` with its body, and whether it has one: one demoted
+    /// to `extern` follows the warning, and `None` leaves the declaration as
+    /// the prototype spells it (Translator.transFnDecl).
+    fn fn_body(
+        &mut self,
+        sym: usize,
+        spelled: &[ParamSpelling],
+        parts: &ProtoParts,
+        at: &SrcAt,
+    ) -> Option<(String, bool)> {
+        let c = self.c;
+        let s = &c.symbols[sym];
+        if s.fn_type.params.variadic {
+            self.warn(
+                at,
+                "TODO unable to translate variadic function, demoted to extern",
+            );
+            return None;
+        }
+        let f = c.finished_functions.iter().find(|f| f.name == s.name);
+        let mut params = Vec::new();
+        for (i, (noalias, zig_ty)) in parts.tys.iter().enumerate() {
+            let p = spelled.get(i).and_then(|p| p.sym);
+            let name = p.map(|p| c.symbols[p as usize].name.clone());
+            let Some(name) = name.filter(|n| !n.is_empty()) else {
+                let msg = format!(
+                    "function {} parameter has no name, demoted to extern",
+                    s.name
+                );
+                self.warn(at, &msg);
+                return None;
+            };
+            let declared = f.and_then(|f| f.param_tys.get(i).copied());
+            params.push(Param {
+                name,
+                sym: p,
+                ty: declared.unwrap_or(s.fn_type.params.types[i]),
+                zig_ty: zig_ty.clone(),
+                noalias: *noalias,
+            });
+        }
+        let (kw, cc) = match f {
+            Some(f) if f.is_always_inline => ("inline ", String::new()),
+            Some(f) if s.linkage == Linkage::Internal || f.is_inline => {
+                ("", self.callconv(&s.fn_type, true))
+            }
+            _ => ("export ", self.callconv(&s.fn_type, false)),
+        };
+        let id = names::id(&s.name);
+        let translated = f.map(|f| bodies::translate(self, f, &params));
+        let ret = &parts.ret;
+        let (heads, stmts) = match translated {
+            Some(Ok(t)) => t,
+            Some(Err(heads)) => {
+                self.warn(at, "unable to translate function, demoted to extern");
+                let cc = if kw.is_empty() { cc } else { String::new() };
+                let heads = heads?.join(", ");
+                return Some((format!("pub extern fn {id}({heads}){cc} {ret};\n"), false));
+            }
+            None => {
+                self.warn(at, "unable to translate function, demoted to extern");
+                return None;
+            }
+        };
+        let heads = heads.join(", ");
+        Some((
+            format!("pub {kw}fn {id}({heads}){cc} {ret} {{\n{stmts}}}\n"),
+            true,
+        ))
     }
 
     /// Note function `name` as a member of the record its first parameter

@@ -28,6 +28,14 @@ pub(super) enum E {
     /// its label.
     Block(String, Vec<E>, Box<E>),
     ZeroInit(Box<E>, Vec<(Option<String>, E)>),
+    /// `l op r`, an assignment.
+    Assign(&'static str, Box<E>, Box<E>),
+    /// `const name = v`.
+    Const(String, Box<E>),
+    /// `_ = v`.
+    Discard(Box<E>),
+    /// `label: { s; ... }`, its statements ending in a `break`.
+    Labeled(String, Vec<E>),
 }
 
 impl E {
@@ -93,6 +101,17 @@ impl E {
                 s.push('}');
                 s
             }
+            E::Assign(op, l, r) => format!("{} {op} {}", l.render(indent), r.render(indent)),
+            E::Const(n, v) => format!("const {n} = {}", v.render(indent)),
+            E::Discard(v) => format!("_ = {}", v.render(indent)),
+            E::Labeled(label, stmts) => {
+                let pad = " ".repeat(indent + 4);
+                let mut s = format!("{label}: {{\n");
+                for st in stmts {
+                    s.push_str(&format!("{pad}{};\n", st.render(indent + 4)));
+                }
+                s + &" ".repeat(indent) + "}"
+            }
             E::ZeroInit(t, inits) => {
                 let head = format!("@import(\"std\").mem.zeroInit({}, .{{", t.render(indent));
                 if inits.iter().any(|(n, _)| n.is_some()) {
@@ -117,7 +136,7 @@ impl E {
     /// requires it.
     fn grouped(&self, indent: usize) -> String {
         match self {
-            E::Bin(..) | E::Cat(..) | E::AddrOf(_) | E::If(..) | E::Block(..) => {
+            E::Bin(..) | E::Cat(..) | E::AddrOf(_) | E::If(..) | E::Block(..) | E::Labeled(..) => {
                 format!("({})", self.render(indent))
             }
             _ => self.render(indent),

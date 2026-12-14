@@ -2,6 +2,7 @@
 //! declaration and macro becomes a Zig declaration, one with no Zig
 //! equivalent an `opaque {}` or a `@compileError`.
 
+mod bodies;
 mod decls;
 mod expr;
 mod macros;

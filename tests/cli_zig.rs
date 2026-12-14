@@ -1430,3 +1430,57 @@ fn zig_module_rooted_at_a_c_header_is_its_translation() {
     assert!(!out.status.success() && err.contains(&want), "{err}");
     assert!(err.contains("unable to translate C expr"), "{err}");
 }
+
+/// A C function defined in a translated header is a Zig function: a
+/// container-level constant calls it at comptime through a macro, and
+/// its body calls the C functions linked beside.
+#[test]
+fn zig_calls_the_functions_a_translated_header_defines() {
+    let dir = TempDir::new("badc-cli-zig-c-header-bodies");
+    let files = [
+        (
+            "pack.h",
+            "int add(int a, int b);
+             static inline unsigned short pack(unsigned short v, _Bool hi) {
+                 return (unsigned short)((v & 0x7FFF) | ((unsigned short)hi << 15));
+}
+             static inline int twice_sum(int a, int b) { int s = add(a, b); s += s; return s; }
+             #define PACKED_HI pack(5, 1)
+",
+        ),
+        (
+            "add.c",
+            "int add(int a, int b) { return a + b; }
+",
+        ),
+        (
+            "main.zig",
+            "const c = @import(\"c\");
+const packed_hi = c.PACKED_HI;
+             pub fn main() u8 {
+    if (packed_hi != 0x8005) return 1;
+                 if (c.pack(7, false) != 7) return 2;
+    return @intCast(c.twice_sum(20, 1));
+}
+",
+        ),
+    ];
+    for (name, text) in files {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let bin = exe_path(&dir, "bodies");
+    let out = badc()
+        .arg(format!("--zig-dep=c={}", dir.join("pack.h").display()))
+        .arg(dir.join("main.zig"))
+        .arg(dir.join("add.c"))
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(Command::new(&bin).output().unwrap().status.code(), Some(42));
+}

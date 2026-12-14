@@ -47,6 +47,8 @@ pub(super) struct Proto<'a> {
 /// The parameter list and the return type of a spelled function.
 pub(super) struct ProtoParts {
     pub params: Vec<String>,
+    /// Each parameter's type, and whether it is `noalias`.
+    pub tys: Vec<(bool, String)>,
     pub ret: String,
 }
 
@@ -309,7 +311,7 @@ impl Tr<'_> {
     }
 
     pub(super) fn proto_parts(&mut self, p: &Proto) -> R<ProtoParts> {
-        let mut params = Vec::new();
+        let (mut params, mut tys) = (Vec::new(), Vec::new());
         let named = p.params.filter(|s| s.len() == p.f.params.types.len());
         for (i, &ty) in p.f.params.types.iter().enumerate() {
             let spelled = named.map(|s| s[i]);
@@ -336,6 +338,7 @@ impl Tr<'_> {
                 Some(n) => format!("{noalias}{}: {t}", names::id(n)),
                 None => format!("{noalias}{t}"),
             });
+            tys.push((spelling.outer_restrict, t));
         }
         if p.f.params.variadic || (!p.f.params.prototyped && !p.has_body) {
             params.push("...".to_string());
@@ -351,7 +354,7 @@ impl Tr<'_> {
             self.view_ty(&p.ret)
                 .map_err(|_| "unsupported function proto return type".to_string())?
         };
-        Ok(ProtoParts { params, ret })
+        Ok(ProtoParts { params, tys, ret })
     }
 
     /// The zero value a struct field of type `v` defaults to.

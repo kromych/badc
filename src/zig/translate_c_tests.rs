@@ -277,3 +277,95 @@ fn function_like_macros_are_inline_functions() {
         ],
     );
 }
+
+#[test]
+fn function_definitions_translate_their_bodies() {
+    let out = translate(
+        "typedef unsigned short uint16_t;\ntypedef uint16_t Mode;\nstruct pt { int x; int y; };\n\
+         int ext(int a, long b);\nvoid sink(int v);\n\
+         static inline _Bool mode_ansi(Mode mode) { return (mode >> 15) != 0; }\n\
+         static inline int sum_to(int n) { int s = 0; for (int i = 0; i < n; i++) s += i; \
+         return s; }\n\
+         static inline unsigned wrap_add(unsigned a, unsigned b) { return a + b - 1u; }\n\
+         static inline int sdiv(int a, int b) { return a / b + a % b; }\n\
+         static inline int getx(const struct pt *p) { return p->x + p->y; }\n\
+         static inline int loop(int n) { int k = 0; while (n > 0) { n--; if (n == 3) continue; \
+         k++; } do { k += 2; } while (k < 10); return k; }\n\
+         static inline void call_it(int v) { sink(v); (void)ext(v, 2); }\n\
+         static inline int postinc(int x) { int y = x++; return y + x; }\n\
+         static inline unsigned char uc(unsigned char c) { c += 1; return c; }\n\
+         static inline int shadow(int ext) { return ext; }\n\
+         int defined_here(const int a) { return a; }\n\
+         static int jump(int a) { if (a) goto out; a = 1; out: return a; }\n",
+    );
+    has(
+        &out,
+        &[
+            "pub fn mode_ansi(arg_mode: Mode) callconv(.c) bool {\n    var mode = arg_mode;\n    \
+             _ = &mode;\n    \
+             return (@as(c_int, mode) >> @intCast(@as(c_int, 15))) != @as(c_int, 0);\n}\n",
+            "pub fn sum_to(arg_n: c_int) callconv(.c) c_int {\n    var n = arg_n;\n    _ = &n;\n    \
+             var s: c_int = 0;\n    _ = &s;\n    {\n        var i: c_int = 0;\n        _ = &i;\n        \
+             while (i < n) : (i += 1) {\n            s += i;\n        }\n    }\n    return s;\n}\n",
+            "    return (a +% b) -% @as(c_uint, 1);\n}\n",
+            "    return @divTrunc(a, b) + __helpers.signedRemainder(a, b);\n}\n",
+            "pub fn getx(arg_p: [*c]const struct_pt) callconv(.c) c_int {\n    var p = arg_p;\n    \
+             _ = &p;\n    return p.*.x + p.*.y;\n}\n",
+            "    var k: c_int = 0;\n    _ = &k;\n    while (n > @as(c_int, 0)) {\n        n -= 1;\n        \
+             if (n == @as(c_int, 3)) continue;\n        k += 1;\n    }\n    while (true) {\n        \
+             k += 2;\n        if (!(k < @as(c_int, 10))) break;\n    }\n    return k;\n}\n",
+            "    sink(v);\n    _ = ext(v, 2);\n}\n",
+            "    var y: c_int = blk: {\n        const ref = &x;\n        const tmp = ref.*;\n        \
+             ref.* += 1;\n        break :blk tmp;\n    };\n    _ = &y;\n    return y + x;\n}\n",
+            "    {\n        const ref = &c;\n        \
+             ref.* = @bitCast(@as(i8, @truncate(@as(c_int, ref.*) + @as(c_int, 1))));\n    }\n    \
+             return c;\n}\n",
+            "pub fn shadow(arg_ext_1: c_int) callconv(.c) c_int {\n    var ext_1 = arg_ext_1;\n    \
+             _ = &ext_1;\n    return ext_1;\n}\n",
+            "pub export fn defined_here(a: c_int) c_int {\n    _ = &a;\n    return a;\n}\n",
+            "warning: unable to translate function, demoted to extern\n\
+             pub extern fn jump(arg_a: c_int) callconv(.c) c_int;\n",
+        ],
+    );
+}
+
+#[test]
+fn function_bodies_translate_pointer_and_floating_operations() {
+    let out = translate(
+        "struct U { unsigned long long ull; unsigned ul[2]; };\n\
+         struct F { int n; int data[]; };\n\
+         static inline unsigned idx(unsigned *p, int i, long j) { return p[i] + p[j] + p[2]; }\n\
+         static inline int *padd(int *p, int i) { return p + i; }\n\
+         static inline unsigned short rd(const volatile void *base, unsigned long off) \
+         { return *(volatile unsigned short *)((unsigned long)base + off); }\n\
+         static inline unsigned arr(struct U *u) { return u->ul[1]; }\n\
+         static inline long pdiff(int *a, int *b) { return a - b; }\n\
+         static inline int flex(struct F *f, int i) { return f->data[i]; }\n\
+         static inline int nonnull(int *p) { return p ? *p : -1; }\n\
+         static inline unsigned bits(unsigned x) { return __builtin_bswap32(x) + __builtin_clz(x); }\n\
+         static inline double fadd(double a, float b) { return a + b * 2.0f; }\n\
+         static inline int f2i(double a, int n) { double t = -a; t *= n; \
+         return (int)t + (a < 0.5); }\n\
+         static inline double sq(double a) { return __builtin_sqrt(a) + __builtin_fabs(a); }\n",
+    );
+    has(
+        &out,
+        &[
+            "    return (p[@bitCast(@as(isize, @intCast(i)))] +% p[@bitCast(@as(isize, @intCast(j)))]) \
+             +% p[@as(c_int, 2)];\n}\n",
+            "    return p + @as(usize, @bitCast(@as(isize, @intCast(i))));\n}\n",
+            "    return @as([*c]volatile c_ushort, \
+             @ptrFromInt(@as(c_ulong, @intCast(@intFromPtr(base))) +% off)).*;\n}\n",
+            "    return u.*.ul[@as(c_int, 1)];\n}\n",
+            "    return @divExact(@as(c_long, @bitCast(@intFromPtr(a) -% @intFromPtr(b))), \
+             @sizeOf(c_int));\n}\n",
+            "    return f.*.data()[@bitCast(@as(isize, @intCast(i)))];\n}\n",
+            "    return if (p != null) p.* else -@as(c_int, 1);\n}\n",
+            "    return @byteSwap(@as(c_uint, x)) +% @as(c_uint, @bitCast(@as(c_int, __builtin.clz(x))));\n",
+            "    return a + @as(f64, @floatCast(b * @as(f32, 2.0)));\n}\n",
+            "    var t: f64 = -a;\n    _ = &t;\n    t *= @floatFromInt(n);\n    \
+             return @as(c_int, @intFromFloat(t)) + @intFromBool(a < @as(f64, 0.5));\n}\n",
+            "    return @sqrt(@as(f64, a)) + @abs(@as(f64, a));\n}\n",
+        ],
+    );
+}

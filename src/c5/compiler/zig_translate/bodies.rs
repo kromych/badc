@@ -1,0 +1,1268 @@
+//! Function bodies as Translator.zig writes them, from the unit's function
+//! ASTs. A construct outside the translated set demotes the function to
+//! `extern`, as upstream demotes one it cannot translate.
+
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+use super::super::types::{self as ct, integer_promote, level_qualifiers};
+use super::expr::E;
+use super::types::{View, field_dims};
+use super::{Tr, names};
+use crate::c5::ast::{
+    Decl, Expr, ExprId, FinishedFunction, LocalInit, ShortCircuitOp, Stmt, StmtId, UnOp,
+};
+use crate::c5::ir::BinOp;
+use crate::c5::op::Intrinsic;
+use crate::c5::token::Token;
+
+type R<T> = Result<T, ()>;
+
+/// A parameter of a definition: its C name, symbol, type and Zig type.
+pub(super) struct Param {
+    pub name: String,
+    pub sym: Option<u32>,
+    pub ty: i64,
+    pub zig_ty: String,
+    pub noalias: bool,
+}
+
+/// A statement of a translated body.
+enum S {
+    Expr(E),
+    /// `head init`: a declaration with its initializer.
+    Var(String, E),
+    Return(Option<E>),
+    Block(Vec<S>),
+    If(E, Box<S>, Option<Box<S>>),
+    While(E, Box<S>, Option<E>),
+    Break,
+    Continue,
+}
+
+/// A block scope: the names it declares with their aliases, and its count
+/// of renames (Scope.Block).
+#[derive(Default)]
+struct Block {
+    vars: Vec<(String, String)>,
+    count: u32,
+}
+
+/// Whether a conversion spells its destination type (`@as`).
+#[derive(Clone, Copy, PartialEq)]
+enum As {
+    With,
+    No,
+}
+
+struct Body<'b, 'c> {
+    t: &'b mut Tr<'c>,
+    f: &'c FinishedFunction,
+    blocks: Vec<Block>,
+    /// The objects in scope by symbol and frame offset (any offset for a
+    /// parameter), with their Zig names.
+    objects: Vec<(u32, Option<i64>, String)>,
+}
+
+/// The parameter list and the statements of definition `f`. `Err` when a
+/// construct has no translation carries the parameter list as renamed.
+pub(super) fn translate<'c>(
+    t: &mut Tr<'c>,
+    f: &'c FinishedFunction,
+    params: &[Param],
+) -> Result<(Vec<String>, String), Option<Vec<String>>> {
+    let body = f.ast.body.ok_or(None)?;
+    let mut b = Body {
+        t,
+        f,
+        blocks: alloc::vec![Block::default()],
+        objects: Vec::new(),
+    };
+    let mut heads = Vec::new();
+    let mut stmts = Vec::new();
+    for p in params {
+        let n = b.declare(&p.name, false);
+        let id = names::id(&n);
+        let noalias = if p.noalias { "noalias " } else { "" };
+        if ct::is_const_object_ty(p.ty) {
+            heads.push(format!("{noalias}{id}: {}", p.zig_ty));
+        } else {
+            let arg = names::id(&b.declare(&format!("arg_{n}"), false));
+            heads.push(format!("{noalias}{arg}: {}", p.zig_ty));
+            stmts.push(S::Expr(E::Atom(format!("var {id} = {arg}"))));
+        }
+        stmts.push(S::Expr(E::Atom(format!("_ = &{id}"))));
+        b.objects.push((p.sym.ok_or(None)?, None, n));
+    }
+    if b.items(&mut stmts, body).is_err() {
+        return Err(Some(heads));
+    }
+    let mut out = String::new();
+    for s in &stmts {
+        render(&mut out, s, 4);
+    }
+    Ok((heads, out))
+}
+
+impl<'c> Body<'_, 'c> {
+    /// `base`, suffixed `_N` while a scope declares it, added to the
+    /// innermost block; a reservation keeps `base` as the alias
+    /// (Scope.Block.createMangledName).
+    fn declare(&mut self, base: &str, reservation: bool) -> String {
+        let mut name = base.to_string();
+        while self.contains(&name) {
+            let b = self.blocks.last_mut().expect("a block");
+            b.count += 1;
+            name = format!("{base}_{}", b.count);
+        }
+        let alias = if reservation { base } else { &name };
+        let entry = (base.to_string(), alias.to_string());
+        self.blocks.last_mut().expect("a block").vars.push(entry);
+        name
+    }
+
+    fn contains(&self, name: &str) -> bool {
+        self.blocks
+            .iter()
+            .any(|b| b.vars.iter().any(|v| v.1 == name))
+            || self.t.contains_global(name)
+    }
+
+    fn node(&self, e: ExprId) -> &'c Expr {
+        &self.f.ast.exprs[e as usize]
+    }
+
+    fn ty(&self, e: ExprId) -> i64 {
+        expr_ty(self.node(e))
+    }
+
+    /// The items of compound statement `s`, or `s` itself, onto `out`.
+    fn items(&mut self, out: &mut Vec<S>, s: StmtId) -> R<()> {
+        match &self.f.ast.stmts[s as usize] {
+            Stmt::Compound(items) => {
+                for &i in items {
+                    self.stmt(out, i)?;
+                    if matches!(out.last(), Some(S::Return(_) | S::Break | S::Continue)) {
+                        break;
+                    }
+                }
+                Ok(())
+            }
+            _ => self.stmt(out, s),
+        }
+    }
+
+    /// `s` in a block scope of its own.
+    fn block(&mut self, s: StmtId) -> R<S> {
+        self.blocks.push(Block::default());
+        let depth = self.objects.len();
+        let mut out = Vec::new();
+        let r = self.items(&mut out, s);
+        self.blocks.pop();
+        self.objects.truncate(depth);
+        r.map(|_| S::Block(out))
+    }
+
+    /// The body of an `if` or a loop: a block unless `s` is one of the
+    /// statements upstream leaves bare (Translator.maybeBlockify).
+    fn body(&mut self, s: StmtId) -> R<S> {
+        match &self.f.ast.stmts[s as usize] {
+            Stmt::Break
+            | Stmt::Continue
+            | Stmt::Return(_)
+            | Stmt::If { .. }
+            | Stmt::While { .. } => {
+                let mut out = Vec::new();
+                self.stmt(&mut out, s)?;
+                out.pop().ok_or(())
+            }
+            _ => self.block(s),
+        }
+    }
+
+    fn stmt(&mut self, out: &mut Vec<S>, s: StmtId) -> R<()> {
+        let st = match &self.f.ast.stmts[s as usize] {
+            Stmt::ScopeEnd(_) => return Ok(()),
+            Stmt::Compound(_) => self.block(s)?,
+            Stmt::Expr(e) => self.unused(*e)?,
+            Stmt::Return(None) => S::Return(None),
+            Stmt::Return(Some(e)) => S::Return(Some(self.coerced(*e, self.f.return_ty)?)),
+            Stmt::If {
+                cond,
+                then_s,
+                else_s,
+            } => {
+                let c = self.cond(*cond)?;
+                let loop_then = matches!(
+                    self.f.ast.stmts[*then_s as usize],
+                    Stmt::While { .. } | Stmt::DoWhile { .. } | Stmt::For { .. }
+                );
+                let then = match else_s.is_some() && loop_then {
+                    true => self.block(*then_s)?,
+                    false => self.body(*then_s)?,
+                };
+                let els = match else_s {
+                    Some(e) => Some(Box::new(self.body(*e)?)),
+                    None => None,
+                };
+                S::If(c, Box::new(then), els)
+            }
+            Stmt::While { cond, body } => {
+                let c = self.cond(*cond)?;
+                S::While(c, Box::new(self.body(*body)?), None)
+            }
+            Stmt::DoWhile { body, cond } => {
+                let c = self.cond(*cond)?;
+                let mut b = match self.block(*body)? {
+                    S::Block(b) => b,
+                    _ => return Err(()),
+                };
+                if !matches!(c, E::Atom(ref s) if s == "true") {
+                    let stop = E::Prefix("!", Box::new(c));
+                    b.push(S::If(stop, Box::new(S::Break), None));
+                }
+                S::While(E::atom("true"), Box::new(S::Block(b)), None)
+            }
+            Stmt::For {
+                init,
+                cond,
+                post,
+                body,
+            } => self.for_loop(*init, *cond, *post, *body)?,
+            Stmt::Break => S::Break,
+            Stmt::Continue => S::Continue,
+            Stmt::Decl(d) => return self.local(out, *d),
+            _ => return Err(()),
+        };
+        out.push(st);
+        Ok(())
+    }
+
+    /// Translator.transForStmt: the initializer and the loop in a block.
+    fn for_loop(
+        &mut self,
+        init: Option<StmtId>,
+        cond: Option<ExprId>,
+        post: Option<ExprId>,
+        body: StmtId,
+    ) -> R<S> {
+        self.blocks.push(Block::default());
+        let depth = self.objects.len();
+        let r = (|| {
+            let mut out = Vec::new();
+            if let Some(i) = init {
+                self.items(&mut out, i)?;
+            }
+            let c = match cond {
+                Some(c) => self.cond(c)?,
+                None => E::atom("true"),
+            };
+            let cont = match post {
+                Some(p) => match self.unused(p)? {
+                    S::Expr(e) => Some(e),
+                    _ => return Err(()),
+                },
+                None => None,
+            };
+            let w = S::While(c, Box::new(self.body(body)?), cont);
+            Ok(match init.is_some() {
+                true => {
+                    out.push(w);
+                    S::Block(out)
+                }
+                false => w,
+            })
+        })();
+        self.blocks.pop();
+        self.objects.truncate(depth);
+        r
+    }
+
+    /// A block-scope object: `var name: T = init;` and its discard.
+    fn local(&mut self, out: &mut Vec<S>, d: u32) -> R<()> {
+        let Decl::Local {
+            sym,
+            ty,
+            slot_off,
+            init,
+        } = &self.f.ast.decls[d as usize]
+        else {
+            return Err(());
+        };
+        if !ct::is_integer_scalar_ty(*ty) && !ct::is_pointer_ty(*ty) && !fp(*ty) {
+            return Err(());
+        }
+        let init = match init {
+            LocalInit::None => E::atom("undefined"),
+            LocalInit::Scalar(e) => self.coerced(*e, *ty)?,
+            _ => return Err(()),
+        };
+        let zig_ty = self.zig_ty(*ty)?;
+        let base = self.t.c.symbols[*sym as usize].name.clone();
+        let n = self.declare(&base, false);
+        self.objects.push((*sym, Some(*slot_off), n.clone()));
+        let kw = if ct::is_const_object_ty(*ty) {
+            "const"
+        } else {
+            "var"
+        };
+        let id = names::id(&n);
+        out.push(S::Var(format!("{kw} {id}: {zig_ty} = "), init));
+        out.push(S::Expr(E::Atom(format!("_ = &{id}"))));
+        Ok(())
+    }
+
+    /// `e` as an expression statement (Translator.transExpr, unused).
+    fn unused(&mut self, e: ExprId) -> R<S> {
+        Ok(S::Expr(match *self.node(e) {
+            Expr::Assign { lhs, rhs, .. } => {
+                let lt = self.ty(lhs);
+                let l = self.expr(lhs, As::With)?;
+                E::Assign("=", Box::new(l), Box::new(self.coerced(rhs, lt)?))
+            }
+            Expr::CompoundAssign {
+                op,
+                lhs,
+                rhs,
+                ty,
+                op_ty,
+                ..
+            } => return self.compound(op, lhs, rhs, (ty, op_ty), false),
+            Expr::PreInc { lvalue, by, ty, .. } | Expr::PostInc { lvalue, by, ty, .. } => {
+                let l = self.expr(lvalue, As::With)?;
+                E::Assign(step_op(by, ty), Box::new(l), Box::new(E::atom("1")))
+            }
+            Expr::Call { ty, .. } if ct::is_void_ty(ty) => self.expr(e, As::With)?,
+            Expr::Cast { child, to_ty } if ct::is_void_ty(to_ty) => return self.unused(child),
+            _ => E::Discard(Box::new(self.expr(e, As::With)?)),
+        }))
+    }
+
+    /// `lhs op= rhs` (Translator.transCompoundAssign): in place where the
+    /// operation is done in the type of `lhs`, otherwise through a
+    /// reference to it, as a labeled block where the value is `used`.
+    fn compound(
+        &mut self,
+        op: BinOp,
+        lhs: ExprId,
+        rhs: ExprId,
+        tys: (i64, i64),
+        used: bool,
+    ) -> R<S> {
+        let (ty, op_ty) = tys;
+        if !int(ty) && !fp(ty) || !int(op_ty) && !fp(op_ty) {
+            return Err(());
+        }
+        let signed_div = int(ty) && !unsigned(ty) && matches!(op, BinOp::Div | BinOp::Mod);
+        let simple = (same(ty, op_ty) && !signed_div)
+            .then(|| assign_op(op, wraps(ty)))
+            .flatten();
+        let shift = matches!(op, BinOp::Shl | BinOp::Shr | BinOp::Shru);
+        let rhs_value = |b: &mut Self| match shift {
+            true => Ok(E::Builtin("intCast", alloc::vec![b.expr(rhs, As::With)?])),
+            false => b.coerced(rhs, op_ty),
+        };
+        if let (false, Some(zop)) = (used, simple) {
+            let l = self.expr(lhs, As::With)?;
+            return Ok(S::Expr(E::Assign(
+                zop,
+                Box::new(l),
+                Box::new(rhs_value(self)?),
+            )));
+        }
+        self.blocks.push(Block::default());
+        let label = used.then(|| self.declare("blk", false));
+        let r = (|| {
+            let r = self.declare("ref", true);
+            let deref = E::Deref(Box::new(E::Ident(r.clone())));
+            let place = E::AddrOf(Box::new(self.expr(lhs, As::No)?));
+            let mut stmts = alloc::vec![E::Const(r.clone(), Box::new(place))];
+            let effect = match simple {
+                Some(zop) => E::Assign(zop, Box::new(deref), Box::new(rhs_value(self)?)),
+                None => {
+                    let l = self.conversion(deref.clone(), ty, op_ty, As::With)?;
+                    let r = match shift {
+                        true => rhs_value(self)?,
+                        false => self.operand(rhs, op_ty)?,
+                    };
+                    let v = self.arith(op, l, r, op_ty)?;
+                    let v = from_bool(self.conversion(v, op_ty, ty, As::No)?);
+                    E::Assign("=", Box::new(deref), Box::new(v))
+                }
+            };
+            stmts.push(effect);
+            Ok((r, stmts))
+        })();
+        self.blocks.pop();
+        let (r, mut stmts) = r?;
+        Ok(match label {
+            Some(l) => {
+                stmts.push(E::Atom(format!("break :{l} {r}.*")));
+                S::Expr(E::Labeled(l, stmts))
+            }
+            None => S::Block(stmts.into_iter().map(S::Expr).collect()),
+        })
+    }
+
+    /// `e` as a condition (Translator.transBoolExpr).
+    fn cond(&mut self, e: ExprId) -> R<E> {
+        if let Expr::IntLit { val, .. } = *self.node(e) {
+            return Ok(E::atom(if val == 0 { "false" } else { "true" }));
+        }
+        let ty = self.ty(e);
+        let x = self.expr(e, As::With)?;
+        Ok(to_bool(x, ty))
+    }
+
+    /// `e` converted to `to` where C coerces it: a return value, the right
+    /// operand of an assignment, an argument or an initializer
+    /// (Translator.transExprCoercing).
+    fn coerced(&mut self, e: ExprId, to: i64) -> R<E> {
+        let x = match *self.node(e) {
+            Expr::Cast { child, to_ty } if same(to_ty, to) => self.cast(child, to_ty, As::No)?,
+            _ => self.convert(e, to, As::No)?,
+        };
+        Ok(match ct::is_bool_ty(to) {
+            true => x,
+            false => from_bool(x),
+        })
+    }
+
+    /// `e` converted to `to` as C converts it implicitly.
+    fn convert(&mut self, e: ExprId, to: i64, a: As) -> R<E> {
+        let from = self.ty(e);
+        if ct::is_pointer_ty(to) && self.null_const(e) {
+            return Ok(E::atom("null"));
+        }
+        if let Expr::IntLit { val, .. } = *self.node(e)
+            && int(to)
+            && (same(from, to) || self.fits(val, to))
+            && val >= 0
+        {
+            return self.wrap(E::Atom(val.to_string()), to, a);
+        }
+        if same(from, to) {
+            return self.expr(e, a);
+        }
+        let x = self.expr(e, As::With)?;
+        self.conversion(x, from, to, a)
+    }
+
+    /// Whether `val` is a value of integer type `ty`.
+    fn fits(&self, val: i64, ty: i64) -> bool {
+        let bits = self.bits(ty);
+        match unsigned(ty) {
+            true => val >= 0 && (bits >= 63 || val < 1i64 << bits),
+            false => bits >= 64 || (-(1i64 << (bits - 1))..1i64 << (bits - 1)).contains(&val),
+        }
+    }
+
+    fn bits(&self, ty: i64) -> u32 {
+        (self.t.c.size_of_type(ty) * 8) as u32
+    }
+
+    /// Aro's integer rank: the width, then the kind (QualType.intRank).
+    fn rank(&self, ty: i64) -> u32 {
+        self.bits(ty) * 8 + kind(ty) as u32
+    }
+
+    /// `@as(T, x)` unless `a` leaves the type out.
+    fn wrap(&mut self, x: E, ty: i64, a: As) -> R<E> {
+        Ok(match a {
+            As::With => E::Builtin("as", alloc::vec![E::Atom(self.zig_ty(ty)?), x]),
+            As::No => x,
+        })
+    }
+
+    /// Value `x` of type `from` converted to `to` (Translator.transCastExpr).
+    fn conversion(&mut self, x: E, from: i64, to: i64, a: As) -> R<E> {
+        let v = if ct::is_bool_ty(to) {
+            return Ok(to_bool(x, from));
+        } else if ct::is_bool_ty(from) && int(to) {
+            E::Builtin("intFromBool", alloc::vec![x])
+        } else if int(from) && int(to) {
+            self.int_cast(x, from, to)
+        } else if ct::is_pointer_ty(from) && ct::is_pointer_ty(to) {
+            self.ptr_cast(x, from, to)
+        } else if fp(from) && fp(to) {
+            E::Builtin("floatCast", alloc::vec![x])
+        } else if int(from) && fp(to) {
+            E::Builtin("floatFromInt", alloc::vec![x])
+        } else if fp(from) && int(to) {
+            E::Builtin("intFromFloat", alloc::vec![x])
+        } else if ct::is_pointer_ty(from) && int(to) {
+            E::Builtin(
+                "intCast",
+                alloc::vec![E::Builtin("intFromPtr", alloc::vec![x])],
+            )
+        } else if int(from) && ct::is_pointer_ty(to) {
+            let x = match !unsigned(from) || self.bits(from) > 64 {
+                true => E::Builtin("as", alloc::vec![E::atom("usize"), int_cast(x)]),
+                false => from_bool(x),
+            };
+            E::Builtin("ptrFromInt", alloc::vec![x])
+        } else {
+            return Err(());
+        };
+        self.wrap(v, to, a)
+    }
+
+    /// Translator.transIntCast: a narrowing truncates, a change of sign
+    /// bit-casts through the source's signedness at the destination width.
+    fn int_cast(&self, x: E, from: i64, to: i64) -> E {
+        use core::cmp::Ordering::{Equal, Greater, Less};
+        let (rf, rt) = (self.rank(from), self.rank(to));
+        let order = match (unsigned(from), unsigned(to)) {
+            (true, false) if rf >= rt => Greater,
+            (false, true) if rt >= rf => Less,
+            (true, false) => Less,
+            (false, true) => Greater,
+            _ => rf.cmp(&rt),
+        };
+        let bitcast = unsigned(from) != unsigned(to) && !(unsigned(from) && order == Less);
+        let mut x = match x.is_bool() {
+            true => E::Builtin("intFromBool", alloc::vec![x]),
+            false if order == Greater => E::Builtin("truncate", alloc::vec![x]),
+            false => x,
+        };
+        if bitcast {
+            if order != Equal {
+                let w = int_width_ty(kind(to), !unsigned(from));
+                x = E::Builtin("as", alloc::vec![E::atom(w), x]);
+            }
+            x = E::Builtin("bitCast", alloc::vec![x]);
+        }
+        x
+    }
+
+    /// Translator.transCastExpr's `bitcast` of a pointer: aligned to the
+    /// destination, with the qualifiers the destination drops cast off.
+    fn ptr_cast(&self, x: E, from: i64, to: i64) -> E {
+        if same(from, to) {
+            return x;
+        }
+        let (fd, td) = (ct::ptr_depth_of(from) - 1, ct::ptr_depth_of(to) - 1);
+        let (fc, fv, _) = level_qualifiers(from, fd);
+        let (tc, tv, _) = level_qualifiers(to, td);
+        let mut x = E::Builtin(
+            "ptrCast",
+            alloc::vec![E::Builtin("alignCast", alloc::vec![x])],
+        );
+        if fc && !tc {
+            x = E::Builtin("constCast", alloc::vec![x]);
+        }
+        if fv && !tv {
+            x = E::Builtin("volatileCast", alloc::vec![x]);
+        }
+        x
+    }
+
+    /// The cast of `child` to `to` (Translator.transCastExpr).
+    fn cast(&mut self, child: ExprId, to: i64, a: As) -> R<E> {
+        if ct::is_void_ty(to) {
+            return self.expr(child, a);
+        }
+        self.convert(child, to, a)
+    }
+
+    fn zig_ty(&mut self, ty: i64) -> R<String> {
+        let v = View {
+            ty,
+            top: ct::ptr_depth_of(ty),
+            fnp: None,
+            td: None,
+            dims: &[],
+            protos: &[],
+        };
+        self.t.view_ty(&v).map_err(|_| ())
+    }
+
+    /// `e` as an operand of an operator computed in type `to`.
+    fn operand(&mut self, e: ExprId, to: i64) -> R<E> {
+        Ok(from_bool(self.convert(e, to, As::With)?))
+    }
+
+    fn expr(&mut self, e: ExprId, a: As) -> R<E> {
+        Ok(match *self.node(e) {
+            Expr::IntLit { val, ty } => match val < 0 {
+                true => E::Prefix(
+                    "-",
+                    Box::new(self.wrap(E::Atom((-val).to_string()), ty, As::With)?),
+                ),
+                false => self.wrap(E::Atom(val.to_string()), ty, a)?,
+            },
+            Expr::FloatLit { bits, ty } => {
+                let (text, negative) = float_text(bits, ty).ok_or(())?;
+                match negative {
+                    true => E::Prefix("-", Box::new(self.wrap(E::Atom(text), ty, As::With)?)),
+                    false => self.wrap(E::Atom(text), ty, a)?,
+                }
+            }
+            Expr::Ident {
+                sym, class, val, ..
+            } => self.ident(sym, class, val)?,
+            Expr::Unary { op, child, ty } => match op {
+                UnOp::Renormalize { .. } => return self.expr(child, a),
+                UnOp::Neg if fp(ty) => E::Prefix("-", Box::new(self.operand(child, ty)?)),
+                UnOp::Neg if int(ty) => {
+                    let x = self.operand(child, ty)?;
+                    E::Prefix(if unsigned(ty) { "-%" } else { "-" }, Box::new(x))
+                }
+                UnOp::BitNot if int(ty) => E::Prefix("~", Box::new(self.operand(child, ty)?)),
+                UnOp::Deref => E::Deref(Box::new(self.expr(child, As::With)?)),
+                UnOp::AddrOf => E::AddrOf(Box::new(self.expr(child, As::With)?)),
+                _ => return Err(()),
+            },
+            Expr::Binary { op, lhs, rhs, ty } => self.binary(op, lhs, rhs, ty)?,
+            Expr::ShortCircuit { op, lhs, rhs, .. } => {
+                let (l, r) = (self.cond(lhs)?, self.cond(rhs)?);
+                let zop = match op {
+                    ShortCircuitOp::Lan => "and",
+                    ShortCircuitOp::Lor => "or",
+                };
+                E::bin(zop, l, r)
+            }
+            Expr::Ternary {
+                cond,
+                then_e,
+                else_e,
+                ty,
+                elvis: false,
+            } => {
+                let c = self.cond(cond)?;
+                let (x, y) = (self.operand(then_e, ty)?, self.operand(else_e, ty)?);
+                E::If(Box::new(c), Box::new(x), Box::new(y))
+            }
+            Expr::Cast { child, to_ty } => self.cast(child, to_ty, a)?,
+            Expr::Call {
+                callee, ref args, ..
+            } => self.call(callee, args)?,
+            Expr::Member {
+                obj,
+                field_off,
+                bitfield: None,
+                ty,
+                array_size,
+            } => self.member(obj, field_off, (ty, array_size))?,
+            Expr::Intrinsic { kind, ref args, .. } => self.intrinsic(kind, args)?,
+            Expr::Index { array, idx, ty } => {
+                let i = self.unscale(idx, ty).ok_or(())?;
+                let base = self.expr(array, As::With)?;
+                E::Index(Box::new(base), Box::new(self.index(i)?))
+            }
+            Expr::PreInc { lvalue, by, ty, .. } => self.inc_dec(lvalue, by, ty, true)?,
+            Expr::PostInc { lvalue, by, ty, .. } => self.inc_dec(lvalue, by, ty, false)?,
+            Expr::Assign { lhs, rhs, .. } => self.assign_value(lhs, rhs)?,
+            Expr::CompoundAssign {
+                op,
+                lhs,
+                rhs,
+                ty,
+                op_ty,
+                ..
+            } => match self.compound(op, lhs, rhs, (ty, op_ty), true)? {
+                S::Expr(e) => e,
+                _ => return Err(()),
+            },
+            _ => return Err(()),
+        })
+    }
+
+    fn ident(&mut self, sym: u32, class: i64, val: i64) -> R<E> {
+        if class == Token::Loc as i64 {
+            let hit = (self.objects.iter().rev())
+                .find(|(s, slot, _)| *s == sym && slot.is_none_or(|v| v == val))
+                .ok_or(())?;
+            return Ok(E::Ident(names::id(&hit.2)));
+        }
+        let global = [Token::Glo, Token::Fun, Token::Sys].map(|t| t as i64);
+        if !global.contains(&class) {
+            return Err(());
+        }
+        Ok(E::Ident(names::id(&self.t.c.symbols[sym as usize].name)))
+    }
+
+    fn binary(&mut self, op: BinOp, lhs: ExprId, rhs: ExprId, ty: i64) -> R<E> {
+        let (lt, rt) = (self.ty(lhs), self.ty(rhs));
+        let eq = match op {
+            BinOp::Eq => Some("=="),
+            BinOp::Ne => Some("!="),
+            _ => None,
+        };
+        if let Some(eq) = eq.filter(|_| ct::is_pointer_ty(lt) || ct::is_pointer_ty(rt)) {
+            let (l, r) = match (self.null_const(lhs), self.null_const(rhs)) {
+                (false, true) => (self.expr(lhs, As::With)?, E::atom("null")),
+                (true, false) => (self.expr(rhs, As::With)?, E::atom("null")),
+                _ if ct::is_pointer_ty(lt) => {
+                    (self.expr(lhs, As::With)?, self.convert(rhs, lt, As::With)?)
+                }
+                _ => return Err(()),
+            };
+            return Ok(E::bin(eq, l, r));
+        }
+        let pointers = (ct::is_pointer_ty(lt), ct::is_pointer_ty(rt));
+        match (op, pointers) {
+            (BinOp::Add | BinOp::Sub, (true, false)) => return self.ptr_arith(op, lhs, rhs),
+            (BinOp::Sub, (true, true)) if self.t.c.size_of_type(ct::remove_ptr_level(lt)) == 1 => {
+                return self.ptr_diff(lhs, rhs, ty);
+            }
+            (BinOp::Shr, (false, false)) => {
+                if let Expr::Binary {
+                    op: BinOp::Sub,
+                    lhs: a,
+                    rhs: b,
+                    ..
+                } = *self.node(lhs)
+                    && ct::is_pointer_ty(self.ty(a))
+                    && ct::is_pointer_ty(self.ty(b))
+                    && let Expr::IntLit { val, .. } = *self.node(rhs)
+                    && (0..63).contains(&val)
+                    && self.t.c.size_of_type(ct::remove_ptr_level(self.ty(a))) == 1 << val
+                {
+                    return self.ptr_diff(a, b, ty);
+                }
+            }
+            _ => {}
+        }
+        let arithmetic = |t| int(t) || ct::is_bool_ty(t) || fp(t);
+        if !arithmetic(lt) || !arithmetic(rt) {
+            return Err(());
+        }
+        // A mask of all of the type's bits, and `^` with one, are the
+        // forms the front end gives an unsigned operation's wrap and `~`.
+        if let Expr::IntLit { val, .. } = *self.node(rhs)
+            && int(ty)
+        {
+            let ones = self.bits(ty) < 64 && val == (1i64 << self.bits(ty)) - 1;
+            if op == BinOp::And && ones && unsigned(ty) && same(lt, ty) {
+                return self.expr(lhs, As::With);
+            }
+            if op == BinOp::Xor && (ones && unsigned(ty) || val == -1 && !unsigned(ty)) {
+                return Ok(E::Prefix("~", Box::new(self.operand(lhs, ty)?)));
+            }
+        }
+        if matches!(op, BinOp::Shl | BinOp::Shr | BinOp::Shru) {
+            let l = self.operand(lhs, integer_promote(lt))?;
+            let r = self.operand(rhs, integer_promote(rt))?;
+            return self.arith(op, l, E::Builtin("intCast", alloc::vec![r]), ty);
+        }
+        let common = self.common(lt, rt);
+        let (l, r) = (self.operand(lhs, common)?, self.operand(rhs, common)?);
+        self.arith(op, l, r, common)
+    }
+
+    /// The usual arithmetic conversions (C17 6.3.1.8).
+    fn common(&self, a: i64, b: i64) -> i64 {
+        let rank = |t: i64| {
+            let t = ct::unqualified_version_ty(t);
+            match fp(t) {
+                false => 0,
+                true if ct::is_long_double_scalar(t) => 3,
+                true if ct::is_float_ty(t) => 1,
+                true => 2,
+            }
+        };
+        match rank(a).cmp(&rank(b)) {
+            _ if rank(a).max(rank(b)) == 0 => self.t.c.arith_common_ty(a, b),
+            core::cmp::Ordering::Less => ct::unqualified_version_ty(b),
+            _ => ct::unqualified_version_ty(a),
+        }
+    }
+
+    /// Whether `e` is a null pointer constant (C17 6.3.2.3p3).
+    fn null_const(&self, e: ExprId) -> bool {
+        match *self.node(e) {
+            Expr::Cast { child, to_ty } if ct::is_pointer_ty(to_ty) || int(to_ty) => {
+                self.null_const(child)
+            }
+            Expr::IntLit { val: 0, .. } => true,
+            _ => false,
+        }
+    }
+
+    /// `l op r` computed in type `ty`, the right operand of a shift
+    /// already cast.
+    fn arith(&self, op: BinOp, l: E, r: E, ty: i64) -> R<E> {
+        let u = unsigned(ty);
+        Ok(match op {
+            BinOp::Add if fp(ty) => E::bin("+", l, r),
+            BinOp::Sub if fp(ty) => E::bin("-", l, r),
+            BinOp::Mul if fp(ty) => E::bin("*", l, r),
+            BinOp::Div if fp(ty) => E::bin("/", l, r),
+            BinOp::Add => E::bin(if u { "+%" } else { "+" }, l, r),
+            BinOp::Sub => E::bin(if u { "-%" } else { "-" }, l, r),
+            BinOp::Mul => E::bin(if u { "*%" } else { "*" }, l, r),
+            BinOp::Div | BinOp::Divu if u => E::bin("/", l, r),
+            BinOp::Mod | BinOp::Modu if u => E::bin("%", l, r),
+            BinOp::Div | BinOp::Divu => E::Builtin("divTrunc", alloc::vec![l, r]),
+            BinOp::Mod | BinOp::Modu => E::Helper("signedRemainder", alloc::vec![l, r]),
+            BinOp::Shl => E::bin("<<", l, r),
+            BinOp::Shr | BinOp::Shru => E::bin(">>", l, r),
+            BinOp::And => E::bin("&", l, r),
+            BinOp::Or => E::bin("|", l, r),
+            BinOp::Xor => E::bin("^", l, r),
+            BinOp::Eq => E::bin("==", l, r),
+            BinOp::Ne => E::bin("!=", l, r),
+            BinOp::Lt | BinOp::Ult => E::bin("<", l, r),
+            BinOp::Gt | BinOp::Ugt => E::bin(">", l, r),
+            BinOp::Le | BinOp::Ule => E::bin("<=", l, r),
+            BinOp::Ge | BinOp::Uge => E::bin(">=", l, r),
+            BinOp::Fadd => E::bin("+", l, r),
+            BinOp::Fsub => E::bin("-", l, r),
+            BinOp::Fmul | BinOp::FmulContractible => E::bin("*", l, r),
+            BinOp::Fdiv => E::bin("/", l, r),
+            BinOp::Feq => E::bin("==", l, r),
+            BinOp::Fne => E::bin("!=", l, r),
+            BinOp::Flt | BinOp::FltQuiet => E::bin("<", l, r),
+            BinOp::Fgt | BinOp::FgtQuiet => E::bin(">", l, r),
+            BinOp::Fle | BinOp::FleQuiet => E::bin("<=", l, r),
+            BinOp::Fge | BinOp::FgeQuiet => E::bin(">=", l, r),
+            _ => return Err(()),
+        })
+    }
+
+    fn call(&mut self, callee: ExprId, args: &[ExprId]) -> R<E> {
+        let Expr::Ident { sym, class, .. } = *self.node(callee) else {
+            return Err(());
+        };
+        if class != Token::Fun as i64 && class != Token::Sys as i64 {
+            return Err(());
+        }
+        let c = self.t.c;
+        let s = &c.symbols[sym as usize];
+        let types = &s.fn_type.params.types;
+        if args.len() != types.len() || s.fn_type.params.variadic {
+            return Err(());
+        }
+        let mut out = Vec::new();
+        for (&a, &pt) in args.iter().zip(types) {
+            out.push(self.coerced(a, pt)?);
+        }
+        Ok(E::Call(Box::new(E::Ident(names::id(&s.name))), out))
+    }
+
+    /// `obj.f`, or `p.*.f` through a pointer, the field found by offset
+    /// and type in a record with no anonymous members; an array member's
+    /// type is its element's pointer.
+    fn member(&mut self, obj: ExprId, off: i64, (ty, len): (i64, i64)) -> R<E> {
+        let ot = self.ty(obj);
+        let depth = ct::ptr_depth_of(ot);
+        let base_ty = ct::strip_ptr_levels(ot);
+        if !ct::is_struct_ty(base_ty) || depth > 1 {
+            return Err(());
+        }
+        let id = ct::struct_id_of(base_ty);
+        let s = &self.t.c.structs[id];
+        if !s.anon_members.is_empty() || self.t.opaque_demotes.contains(&id) {
+            return Err(());
+        }
+        let mut hits = (s.fields.iter().enumerate())
+            .filter(|(_, f)| f.offset as i64 == off && f.array_size == len)
+            .filter(|(_, f)| same(f.ty, ty) || len != 0 && same(ct::add_ptr_level(f.ty), ty));
+        let (Some((i, f)), None) = (hits.next(), hits.next()) else {
+            return Err(());
+        };
+        let flexible = (i + 1 == s.fields.len() || self.t.tag_keyword(id) == "union")
+            && field_dims(f).first().is_some_and(|&d| d <= 0);
+        let name = f.name.clone();
+        let base = self.expr(obj, As::With)?;
+        let base = if depth == 1 {
+            E::Deref(Box::new(base))
+        } else {
+            base
+        };
+        let field = E::Field(Box::new(base), name);
+        Ok(match flexible {
+            true => E::Call(Box::new(field), Vec::new()),
+            false => field,
+        })
+    }
+
+    /// A call of a builtin the front end recognizes (Translator.transBuiltinCall):
+    /// a Zig operation where there is one, else a `__builtin` function.
+    fn intrinsic(&mut self, kind: i64, args: &[ExprId]) -> R<E> {
+        let &[arg] = args else {
+            return Err(());
+        };
+        let name = match Intrinsic::from_i64(kind).ok_or(())? {
+            Intrinsic::Bswap16 | Intrinsic::Bswap32 | Intrinsic::Bswap64 => {
+                return self.unary_builtin("byteSwap", arg);
+            }
+            Intrinsic::Sqrt | Intrinsic::Sqrtf => return self.unary_builtin("sqrt", arg),
+            Intrinsic::Fabs | Intrinsic::Fabsf => return self.unary_builtin("abs", arg),
+            Intrinsic::Floor | Intrinsic::Floorf => return self.unary_builtin("floor", arg),
+            Intrinsic::Ceil | Intrinsic::Ceilf => return self.unary_builtin("ceil", arg),
+            Intrinsic::Trunc | Intrinsic::Truncf => return self.unary_builtin("trunc", arg),
+            Intrinsic::Clz => "clz",
+            Intrinsic::Ctz => "ctz",
+            Intrinsic::Popcount => "popcount",
+            _ => return Err(()),
+        };
+        let x = self.expr(arg, As::With)?;
+        Ok(E::Call(
+            Box::new(E::Atom(format!("__builtin.{name}"))),
+            alloc::vec![x],
+        ))
+    }
+
+    /// `@name(@as(T, arg))` for the builtins Zig has an operation for.
+    fn unary_builtin(&mut self, name: &'static str, arg: ExprId) -> R<E> {
+        let ty = self.ty(arg);
+        let x = self.coerced(arg, ty)?;
+        Ok(E::Builtin(name, alloc::vec![self.wrap(x, ty, As::With)?]))
+    }
+
+    /// The element index of byte offset `e` into elements of type `elem`:
+    /// the front end scales an index by the element's size.
+    fn unscale(&self, e: ExprId, elem: i64) -> Option<ExprId> {
+        let size = self.t.c.size_of_type(elem) as i64;
+        match *self.node(e) {
+            _ if size == 1 => Some(e),
+            Expr::Binary {
+                op: BinOp::Mul,
+                lhs,
+                rhs,
+                ..
+            } => matches!(*self.node(rhs), Expr::IntLit { val, .. } if val == size).then_some(lhs),
+            _ => None,
+        }
+    }
+
+    /// Index `i` as a subscript (Translator.transArrayAccess).
+    fn index(&mut self, i: ExprId) -> R<E> {
+        let ty = self.ty(i);
+        let x = self.expr(i, As::With)?;
+        let literal = matches!(*self.node(i), Expr::IntLit { val, .. } if val >= 0);
+        Ok(if ct::is_bool_ty(ty) {
+            E::Builtin("intFromBool", alloc::vec![x])
+        } else if !unsigned(ty) && !literal {
+            E::Builtin(
+                "bitCast",
+                alloc::vec![E::Builtin("as", alloc::vec![E::atom("isize"), int_cast(x)])],
+            )
+        } else if kind(ty) == 5 {
+            int_cast(x)
+        } else {
+            x
+        })
+    }
+
+    /// `p + i` and `p - i` for pointer `p` (Translator.transExpr, and
+    /// transPointerArithmeticSignedOp for a signed `i`).
+    fn ptr_arith(&mut self, op: BinOp, p: ExprId, i: ExprId) -> R<E> {
+        let pt = self.ty(p);
+        let i = self.unscale(i, ct::remove_ptr_level(pt)).ok_or(())?;
+        let (l, x) = (self.expr(p, As::With)?, self.expr(i, As::With)?);
+        let x = match unsigned(self.ty(i)) {
+            true => from_bool(x),
+            false => usize_cast(x),
+        };
+        Ok(E::bin(if op == BinOp::Add { "+" } else { "-" }, l, x))
+    }
+
+    /// `a - b` of two pointers in elements of `ty` (Translator.transPtrDiffExpr).
+    fn ptr_diff(&mut self, a: ExprId, b: ExprId, ty: i64) -> R<E> {
+        let pt = self.ty(a);
+        let (l, r) = (self.expr(a, As::With)?, self.expr(b, As::With)?);
+        let diff = E::bin(
+            "-%",
+            E::Builtin("intFromPtr", alloc::vec![l]),
+            E::Builtin("intFromPtr", alloc::vec![r]),
+        );
+        let w = int_width_ty(kind(ty), true);
+        let v = E::Builtin(
+            "as",
+            alloc::vec![E::atom(w), E::Builtin("bitCast", alloc::vec![diff])],
+        );
+        let elem = ct::remove_ptr_level(pt);
+        if ct::is_void_ty(elem) {
+            return Ok(v);
+        }
+        let size = E::Builtin("sizeOf", alloc::vec![E::Atom(self.zig_ty(elem)?)]);
+        Ok(E::Builtin("divExact", alloc::vec![v, size]))
+    }
+
+    /// A labeled block of statements `body` that breaks with `last`.
+    fn labeled(&mut self, body: impl FnOnce(&mut Self) -> R<(Vec<E>, E)>) -> R<E> {
+        self.blocks.push(Block::default());
+        let label = self.declare("blk", false);
+        let r = body(self);
+        self.blocks.pop();
+        let (mut stmts, last) = r?;
+        stmts.push(E::Atom(format!("break :{label} {}", last.render(0))));
+        Ok(E::Labeled(label, stmts))
+    }
+
+    /// `++x`, `x++` and their decrements as values
+    /// (Translator.transIncDecExpr, used).
+    fn inc_dec(&mut self, lv: ExprId, by: i64, ty: i64, pre: bool) -> R<E> {
+        let op = step_op(by, ty);
+        let x = self.expr(lv, As::No)?;
+        self.labeled(|b| {
+            let r = b.declare("ref", true);
+            let deref = || E::Deref(Box::new(E::Ident(r.clone())));
+            let mut stmts = alloc::vec![E::Const(r.clone(), Box::new(E::AddrOf(Box::new(x))))];
+            let effect = E::Assign(op, Box::new(deref()), Box::new(E::atom("1")));
+            if pre {
+                stmts.push(effect);
+                return Ok((stmts, deref()));
+            }
+            let tmp = b.declare("tmp", true);
+            stmts.push(E::Const(tmp.clone(), Box::new(deref())));
+            stmts.push(effect);
+            Ok((stmts, E::Ident(tmp)))
+        })
+    }
+
+    /// `x = v` as a value (Translator.transAssignExpr, used).
+    fn assign_value(&mut self, lhs: ExprId, rhs: ExprId) -> R<E> {
+        let lt = self.ty(lhs);
+        self.labeled(|b| {
+            let tmp = b.declare("tmp", true);
+            let v = from_bool(b.convert(rhs, lt, As::With)?);
+            let l = b.expr(lhs, As::No)?;
+            let stmts = alloc::vec![
+                E::Const(tmp.clone(), Box::new(v)),
+                E::Assign("=", Box::new(l), Box::new(E::Ident(tmp.clone()))),
+            ];
+            Ok((stmts, E::Ident(tmp)))
+        })
+    }
+}
+
+/// Statement `s` at indentation `ind`, onto `out`.
+fn render(out: &mut String, s: &S, ind: usize) {
+    out.push_str(&" ".repeat(ind));
+    let (text, block) = inline(s, ind);
+    out.push_str(&text);
+    if !block {
+        out.push(';');
+    }
+    out.push('\n');
+}
+
+/// Statement `s` from its first token, and whether it ends with a block.
+fn inline(s: &S, ind: usize) -> (String, bool) {
+    match s {
+        S::Expr(e) => (e.render(ind), false),
+        S::Var(head, e) => (format!("{head}{}", e.render(ind)), false),
+        S::Return(None) => ("return".to_string(), false),
+        S::Return(Some(e)) => (format!("return {}", e.render(ind)), false),
+        S::Break => ("break".to_string(), false),
+        S::Continue => ("continue".to_string(), false),
+        S::Block(items) => {
+            let mut t = "{\n".to_string();
+            for i in items {
+                render(&mut t, i, ind + 4);
+            }
+            t.push_str(&" ".repeat(ind));
+            t.push('}');
+            (t, true)
+        }
+        S::If(c, then, els) => {
+            let (th, tb) = inline(then, ind);
+            let mut t = format!("if ({}) {th}", c.render(ind));
+            let Some(e) = els else {
+                return (t, tb);
+            };
+            let (et, eb) = inline(e, ind);
+            t.push_str(&format!(" else {et}"));
+            (t, eb)
+        }
+        S::While(c, body, cont) => {
+            let cont = match cont {
+                Some(e) => format!(" : ({})", e.render(ind)),
+                None => String::new(),
+            };
+            let (b, bb) = inline(body, ind);
+            (format!("while ({}){cont} {b}", c.render(ind)), bb)
+        }
+    }
+}
+
+/// The assignment `++` and `--` step by.
+fn step_op(by: i64, ty: i64) -> &'static str {
+    match (by > 0, wraps(ty)) {
+        (true, true) => "+%=",
+        (true, false) => "+=",
+        (false, true) => "-%=",
+        (false, false) => "-=",
+    }
+}
+
+/// The compound assignment operator of `op`.
+fn assign_op(op: BinOp, wrapping: bool) -> Option<&'static str> {
+    Some(match op {
+        BinOp::Add => {
+            if wrapping {
+                "+%="
+            } else {
+                "+="
+            }
+        }
+        BinOp::Sub => {
+            if wrapping {
+                "-%="
+            } else {
+                "-="
+            }
+        }
+        BinOp::Mul => {
+            if wrapping {
+                "*%="
+            } else {
+                "*="
+            }
+        }
+        BinOp::Fadd => "+=",
+        BinOp::Fsub => "-=",
+        BinOp::Fmul | BinOp::FmulContractible => "*=",
+        BinOp::Div | BinOp::Divu | BinOp::Fdiv => "/=",
+        BinOp::Mod | BinOp::Modu => "%=",
+        BinOp::Shl => "<<=",
+        BinOp::Shr | BinOp::Shru => ">>=",
+        BinOp::And => "&=",
+        BinOp::Or => "|=",
+        BinOp::Xor => "^=",
+        _ => return None,
+    })
+}
+
+/// An integer type other than `_Bool`.
+fn int(ty: i64) -> bool {
+    ct::is_integer_scalar_ty(ty) && !ct::is_bool_ty(ty)
+}
+
+/// Whether `ty` is unsigned as translated: plain `char` is `u8`
+/// (Translator.signedness).
+fn unsigned(ty: i64) -> bool {
+    ct::is_unsigned_ty(ty) || ct::is_bool_ty(ty) || ct::is_plain_char_ty(ty)
+}
+
+/// A real floating type.
+fn fp(ty: i64) -> bool {
+    let t = ct::unqualified_version_ty(ty);
+    ct::is_floating_scalar(t) || ct::is_long_double_scalar(t)
+}
+
+/// The magnitude of a finite floating literal as Aro prints it, shortest
+/// in its type and with a fraction, and whether it is negative.
+fn float_text(bits: u64, ty: i64) -> Option<(String, bool)> {
+    let v = f64::from_bits(bits);
+    if !v.is_finite() {
+        return None;
+    }
+    let single = ct::is_float_ty(ct::unqualified_version_ty(ty));
+    let mut t = match single {
+        true => format!("{}", (v as f32).abs()),
+        false => format!("{}", v.abs()),
+    };
+    if !t.contains('.') {
+        t.push_str(".0");
+    }
+    Some((t, v.is_sign_negative()))
+}
+
+/// Whether arithmetic in `ty` wraps: an unsigned integer or a pointer.
+fn wraps(ty: i64) -> bool {
+    unsigned(ty) && !ct::is_pointer_ty(ty)
+}
+
+/// The type of an expression node, `void` for the forms the translation rejects.
+fn expr_ty(e: &Expr) -> i64 {
+    match *e {
+        Expr::IntLit { ty, .. }
+        | Expr::FloatLit { ty, .. }
+        | Expr::StrLit { ty, .. }
+        | Expr::Ident { ty, .. }
+        | Expr::Unary { ty, .. }
+        | Expr::Binary { ty, .. }
+        | Expr::Ternary { ty, .. }
+        | Expr::Call { ty, .. }
+        | Expr::Member { ty, .. }
+        | Expr::Index { ty, .. }
+        | Expr::Assign { ty, .. }
+        | Expr::BitfieldAssign { ty, .. }
+        | Expr::CompoundAssign { ty, .. }
+        | Expr::PreInc { ty, .. }
+        | Expr::PostInc { ty, .. }
+        | Expr::Comma { ty, .. }
+        | Expr::ShortCircuit { ty, .. }
+        | Expr::Intrinsic { ty, .. }
+        | Expr::Atomic { ty, .. }
+        | Expr::CompoundLiteral { ty, .. }
+        | Expr::VlaBase { ty, .. }
+        | Expr::StmtExpr { ty, .. }
+        | Expr::CheckedArith { ty, .. }
+        | Expr::Simd { ty, .. }
+        | Expr::ShuffleVector { ty, .. }
+        | Expr::MemTransfer { ty, .. }
+        | Expr::MemLoop { ty, .. }
+        | Expr::MsIntrinsic { ty, .. } => ty,
+        Expr::Cast { to_ty, .. } => to_ty,
+        Expr::LabelAddr(_) | Expr::InlineAsm(_) | Expr::VlaSizeof { .. } => ct::void_ty(),
+    }
+}
+
+/// Types equal but for qualifiers.
+fn same(a: i64, b: i64) -> bool {
+    ct::unqualified_version_ty(a) == ct::unqualified_version_ty(b)
+}
+
+/// The kind of integer type `ty`, `_Bool` through `long long`.
+fn kind(ty: i64) -> u8 {
+    let b = ct::strip_unsigned(ct::unqualified_version_ty(ty));
+    match () {
+        _ if ct::is_bool_ty(b) => 0,
+        _ if ct::is_char_value_ty(b) => 1,
+        _ if ct::is_short_ty(b) => 2,
+        _ if ct::is_long_long_ty(b) => 5,
+        _ if ct::is_long_ty(b) => 4,
+        _ => 3,
+    }
+}
+
+/// The C integer type of kind `kind`, signed or not
+/// (Translator.transTypeIntWidthOf).
+fn int_width_ty(kind: u8, signed: bool) -> &'static str {
+    let (s, u) = match kind {
+        1 => ("i8", "u8"),
+        2 => ("c_short", "c_ushort"),
+        3 => ("c_int", "c_uint"),
+        4 => ("c_long", "c_ulong"),
+        _ => ("c_longlong", "c_ulonglong"),
+    };
+    if signed { s } else { u }
+}
+
+fn int_cast(x: E) -> E {
+    E::Builtin("intCast", alloc::vec![x])
+}
+
+/// `x` as a `usize` of the same bits (usizeCastForWrappingPtrArithmetic).
+fn usize_cast(x: E) -> E {
+    let isize = E::Builtin("as", alloc::vec![E::atom("isize"), int_cast(x)]);
+    E::Builtin(
+        "as",
+        alloc::vec![E::atom("usize"), E::Builtin("bitCast", alloc::vec![isize])],
+    )
+}
+
+/// `x` as an integer where it is a `bool` (Translator.toNonBool).
+fn from_bool(x: E) -> E {
+    match x.is_bool() {
+        true => E::Builtin("intFromBool", alloc::vec![x]),
+        false => x,
+    }
+}
+
+/// `x`, of C type `ty`, as a `bool` (Translator.finishBoolExpr).
+fn to_bool(x: E, ty: i64) -> E {
+    if x.is_bool() || ct::is_bool_ty(ty) {
+        return x;
+    }
+    let zero = if ct::is_pointer_ty(ty) { "null" } else { "0" };
+    E::bin("!=", x, E::atom(zero))
+}

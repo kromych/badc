@@ -685,7 +685,7 @@ pub(crate) fn compact_dead(func: &mut FunctionSsa, force: bool) -> usize {
     if !force && n < 128 {
         return 0;
     }
-    let minimum = if force { 1 } else { n.div_ceil(16) };
+    let minimum = if force { 1 } else { n.div_ceil(8) };
     let counts = super::operands::compute_use_counts(func);
     let mut keep = super::operands::operands_read(func, &counts);
     for (i, inst) in func.insts.iter().enumerate() {
@@ -696,6 +696,26 @@ pub(crate) fn compact_dead(func: &mut FunctionSsa, force: bool) -> usize {
     }
     if keep.iter().filter(|&&k| !k).take(minimum).count() < minimum {
         return 0;
+    }
+    // Live-extent density uses the distance between reads. Keep isolated
+    // holes so a small deletion cannot disproportionately
+    // change which values are first in the spill trial. Apply this before
+    // structural closure since a retained row can read a candidate.
+    if !force {
+        const MIN_DEAD_PER_BLOCK: usize = 4;
+        for block in func.blocks.iter() {
+            let r = &block.inst_range;
+            let rows = &mut keep[r.start as usize..r.end as usize];
+            if rows
+                .iter()
+                .filter(|&&k| !k)
+                .take(MIN_DEAD_PER_BLOCK)
+                .count()
+                < MIN_DEAD_PER_BLOCK
+            {
+                rows.fill(true);
+            }
+        }
     }
     // The IR visitor includes metadata operands absent from the runtime
     // read counts. Close the retained set over those edges as well.
@@ -803,6 +823,33 @@ mod tests {
             inst_range: range,
             terminator,
         }
+    }
+
+    #[test]
+    fn preserve_isolated_holes_unless_compaction_is_forced() {
+        // A long chain in the entry and a single dead instruction in
+        // the successor. The latter keeps its input in the first block.
+        let mut insts = vec![Inst::Imm(1)];
+        insts.extend((0..126).map(Inst::Neg));
+        insts.push(Inst::Neg(2));
+        let mut f = func_with(
+            insts,
+            vec![
+                block(0..127, Terminator::Jmp(1)),
+                block(127..128, Terminator::Return(Some(0))),
+            ],
+        );
+        assert_eq!(compact_dead(&mut f, false), 124);
+        assert!(matches!(f.insts[3], Inst::Neg(2)));
+        assert_eq!(compact_dead(&mut f, true), 3);
+
+        let mut insts = vec![Inst::Imm(0); 128];
+        for inst in &mut insts[1..16] {
+            *inst = Inst::Neg(0);
+        }
+        let mut f = func_with(insts, vec![block(0..128, Terminator::Return(Some(0)))]);
+        assert_eq!(compact_dead(&mut f, false), 0);
+        assert_eq!(compact_dead(&mut f, true), 15);
     }
 
     #[test]

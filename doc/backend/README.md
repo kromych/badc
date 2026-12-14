@@ -33,3 +33,5 @@ Each row compares the fix with its parent. The counts describe the measured exam
 3. For a refactor, compare object bytes for the QuickJS and SQLite implementation files plus `h2o_vib` and `rk_implicit` from [tests/perf](../../tests/perf). For a code-quality change, run the changed functions against an independent reference and report the altered instruction sequence, spills and runtime.
 4. Measure compile cost separately from generated-code cost. Warm both builds, alternate order, and record medians, dispersion, peak resident memory and work counts. Keep instrumented counts separate from timings. Report native and translated execution separately.
 5. Land each migration independently. If results regress, revert the affected consumer or profitability rule while retaining the correctness checks and evidence.
+
+See the [next implementation plan and retained x64 evidence](next.md).

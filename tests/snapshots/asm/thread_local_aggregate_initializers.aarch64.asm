@@ -142,23 +142,22 @@ Disassembly of section .text:
                	mov	x0, #0x7                // =7
                	ldp	x29, x30, [sp], #0x10
                	ret
+               	mrs	x2, TPIDR_EL0
+               	add	x2, x2, #0x0, lsl #12   // =0x0
+               	add	x2, x2, #0x10
+               	mov	x0, #0x0                // =0
+               	mov	x1, #0x64               // =100
+               	str	w1, [x2]
+               	mrs	x2, TPIDR_EL0
+               	add	x2, x2, #0x0, lsl #12   // =0x0
+               	add	x2, x2, #0x30
+               	str	w1, [x2]
                	mrs	x1, TPIDR_EL0
                	add	x1, x1, #0x0, lsl #12   // =0x0
-               	add	x1, x1, #0x10
-               	mov	x2, #0x0                // =0
-               	mov	x0, #0x64               // =100
-               	str	w0, [x1]
-               	mrs	x1, TPIDR_EL0
-               	add	x1, x1, #0x0, lsl #12   // =0x0
-               	add	x1, x1, #0x30
-               	str	w0, [x1]
-               	mrs	x0, TPIDR_EL0
-               	add	x0, x0, #0x0, lsl #12   // =0x0
-               	add	x0, x0, #0x58
+               	add	x1, x1, #0x58
                	mov	x16, #0x4059000000000000 // =4636737291354636288
                	fmov	d0, x16
-               	str	d0, [x0, #0x8]
-               	mov	x0, x2
+               	str	d0, [x1, #0x8]
                	ldp	x29, x30, [sp], #0x10
                	ret
 

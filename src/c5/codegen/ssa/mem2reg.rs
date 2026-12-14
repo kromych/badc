@@ -1049,6 +1049,13 @@ impl EscapeCursor<'_> {
 /// definition. A load at a point where the slot may have escaped reads
 /// memory rather than the promoted value and is not a use here.
 ///
+/// A slot outside `whole` may be left out of a block no store of it
+/// reaches: phi placement asks only at the frontiers of its stores, and
+/// such a block carries an indeterminate value back to the entry. The
+/// lists leave it out: a read ahead of every store in each of many
+/// disjoint regions would otherwise be live across all the regions before
+/// it.
+///
 /// Blocks are visited in postorder (every successor before its
 /// predecessors where the CFG is acyclic) off a worklist that re-queues
 /// a block's predecessors when its live-in grows, so the iteration
@@ -1057,8 +1064,9 @@ fn slot_live_in_sets(
     func: &FunctionSsa,
     promotable: &BTreeSet<i64>,
     escape: &SlotEscape,
+    whole: &BTreeSet<i64>,
 ) -> SlotLiveIn {
-    slot_live_in_sets_within(func, promotable, escape, ROWS_MAX)
+    slot_live_in_sets_within(func, promotable, escape, whole, ROWS_MAX)
 }
 
 /// The words of bit rows a function's liveness takes without asking
@@ -1074,6 +1082,7 @@ fn slot_live_in_sets_within(
     func: &FunctionSsa,
     promotable: &BTreeSet<i64>,
     escape: &SlotEscape,
+    whole: &BTreeSet<i64>,
     rows_max: usize,
 ) -> SlotLiveIn {
     let nblocks = func.blocks.len();
@@ -1117,11 +1126,26 @@ fn slot_live_in_sets_within(
     }
     let graph = SuccGraph::current(func);
     let rows = nblocks.saturating_mul(words);
-    if rows > rows_max
-        && let Some((lists, _)) = slot_live_lists(&graph, nblocks, &exposed, &stores, rows, false)
-    {
-        let sets = LiveInSets::Lists(lists);
-        return SlotLiveIn { rank, sets };
+    if rows > rows_max {
+        let (comp, _) = graph.scc();
+        // Per slot, one past the latest component a store of it is in; a
+        // block of a component from there on is past every store.
+        let reach: Vec<u32> = (promotable.iter().zip(&stores))
+            .map(|(s, at)| match whole.contains(s) {
+                true => u32::MAX,
+                false => at.iter().map(|&b| comp[b as usize] + 1).max().unwrap_or(0),
+            })
+            .collect();
+        let cut = Reach {
+            comp: &comp,
+            reach: &reach,
+        };
+        if let Some((lists, _)) =
+            slot_live_lists(&graph, nblocks, &exposed, &stores, rows, false, Some(cut))
+        {
+            let sets = LiveInSets::Lists(lists);
+            return SlotLiveIn { rank, sets };
+        }
     }
     // gen_set[B]: the slots exposed in B. kill[B]: the slots stored in B.
     let mut gen_set: Vec<u64> = alloc::vec![0; nblocks * words];
@@ -1166,6 +1190,21 @@ fn slot_live_in_sets_within(
     SlotLiveIn { rank, sets }
 }
 
+/// Per block its component of the condensation, numbered so an edge
+/// never leads to a larger one, and per slot the first component no
+/// store of it reaches.
+#[derive(Clone, Copy)]
+pub(crate) struct Reach<'a> {
+    comp: &'a [u32],
+    reach: &'a [u32],
+}
+
+impl Reach<'_> {
+    fn past(&self, r: usize, b: usize) -> bool {
+        self.comp[b] >= self.reach[r]
+    }
+}
+
 /// The ranks of the slots in a set, ascending, for each block.
 pub(crate) type SlotLists = Vec<Vec<u32>>;
 
@@ -1176,6 +1215,7 @@ pub(crate) type SlotLists = Vec<Vec<u32>>;
 /// into the blocks its exposed loads are in and, back from each of those,
 /// out of every predecessor and into each that does not store it: the
 /// least fixed point the rows' dataflow reaches, one slot at a time.
+/// With `cut`, the walk stops at a block past every store of the slot.
 pub(crate) fn slot_live_lists(
     graph: &SuccGraph,
     nblocks: usize,
@@ -1183,7 +1223,9 @@ pub(crate) fn slot_live_lists(
     stores: &[Vec<BlockId>],
     most: usize,
     outs: bool,
+    cut: Option<Reach<'_>>,
 ) -> Option<(SlotLists, SlotLists)> {
+    let past = |r: usize, b: usize| cut.is_some_and(|c| c.past(r, b));
     let mut ins: Vec<Vec<u32>> = alloc::vec![Vec::new(); nblocks];
     let mut out: Vec<Vec<u32>> = alloc::vec![Vec::new(); if outs { nblocks } else { 0 }];
     // The slot, by rank plus one, each block was last marked for.
@@ -1197,7 +1239,7 @@ pub(crate) fn slot_live_lists(
         for &b in &stores[r] {
             stored[b as usize] = mark;
         }
-        for &b in &exposed[r] {
+        for &b in exposed[r].iter().filter(|&&b| !past(r, b as usize)) {
             live[b as usize] = mark;
             ins[b as usize].push(r as u32);
             work.push(b);
@@ -1211,7 +1253,7 @@ pub(crate) fn slot_live_lists(
                     out[p].push(r as u32);
                     members += 1;
                 }
-                if stored[p] != mark && live[p] != mark {
+                if stored[p] != mark && live[p] != mark && !past(r, p) {
                     live[p] = mark;
                     ins[p].push(r as u32);
                     work.push(p as BlockId);
@@ -2478,11 +2520,11 @@ fn fold_direct_slot_accesses(func: &mut FunctionSsa) {
         }
     }
     let free = address_free_slots(func);
-    let aggregate = |off: i64| {
-        (func.multi_cell_slots.iter()).any(|&(base, cells)| (base..base + cells).contains(&off))
-            || func.array_slots.contains(&off)
-            || func.vector_objects.contains(&off)
-    };
+    let objects = crate::c5::ir::ObjectCells::new(&func.multi_cell_slots);
+    let arrays: BTreeSet<i64> = (func.array_slots.iter().chain(&func.vector_objects))
+        .copied()
+        .collect();
+    let aggregate = |off: i64| objects.holder(off).is_some() || arrays.contains(&off);
     let keep: BTreeSet<i64> = (folded.iter())
         .map(|&(_, _, off)| off)
         .filter(|&off| free.contains(&off) && width.get(&off) != Some(&0) && !aggregate(off))
@@ -2757,8 +2799,11 @@ fn promote(func: &mut FunctionSsa) -> Vec<i64> {
     // value (C99 6.2.4p5, 6.7.8p10), which the rename supplies; a
     // parameter cell, or storage the prologue or a call fills, holds a
     // value no instruction stores and stays in memory.
-    let live = slot_live_in_sets(func, &promotable, &escape);
     let filled = filled_locals(func);
+    let whole: BTreeSet<i64> = (promotable.iter().copied())
+        .filter(|&s| s >= 0 || filled.contains(&s))
+        .collect();
+    let live = slot_live_in_sets(func, &promotable, &escape, &whole);
     let promotable: BTreeSet<i64> = promotable
         .into_iter()
         .filter(|&s| !(live.contains(0, s) && (s >= 0 || filled.contains(&s))))
@@ -4765,7 +4810,12 @@ mod tests {
         assert!(promotable.contains(&-1));
         let idom = dominators(&f);
         let df = dominance_frontiers(&f, &idom);
-        let live = slot_live_in_sets(&f, &promotable, &SlotEscape::new(&f, &promotable));
+        let live = slot_live_in_sets(
+            &f,
+            &promotable,
+            &SlotEscape::new(&f, &promotable),
+            &BTreeSet::new(),
+        );
         let phis = phi_placement(&f, &promotable, &df, &live);
         assert_eq!(phis.get(&-1), Some(&BTreeSet::from([3])));
     }
@@ -4842,7 +4892,12 @@ mod tests {
         let promotable = BTreeSet::from([-1i64]);
         let idom = dominators(&f);
         let df = dominance_frontiers(&f, &idom);
-        let live = slot_live_in_sets(&f, &promotable, &SlotEscape::new(&f, &promotable));
+        let live = slot_live_in_sets(
+            &f,
+            &promotable,
+            &SlotEscape::new(&f, &promotable),
+            &BTreeSet::new(),
+        );
         let phi_blocks = phi_placement(&f, &promotable, &df, &live);
         let mut slot_kind = alloc::collections::BTreeMap::new();
         slot_kind.insert(-1i64, LoadKind::I64);
@@ -4977,7 +5032,12 @@ mod tests {
         let promotable = BTreeSet::from([-1i64]);
         let idom = dominators(&f);
         let df = dominance_frontiers(&f, &idom);
-        let live = slot_live_in_sets(&f, &promotable, &SlotEscape::new(&f, &promotable));
+        let live = slot_live_in_sets(
+            &f,
+            &promotable,
+            &SlotEscape::new(&f, &promotable),
+            &BTreeSet::new(),
+        );
         let phi_blocks = phi_placement(&f, &promotable, &df, &live);
         let mut slot_kind = alloc::collections::BTreeMap::new();
         slot_kind.insert(-1i64, LoadKind::I64);
@@ -5535,8 +5595,8 @@ mod tests {
             let f = func_with(insts, blocks);
             let promotable: BTreeSet<i64> = (1..=K as i64 + 1).map(|s| -s).collect();
             let escape = SlotEscape::new(&f, &promotable);
-            let rows = slot_live_in_sets_within(&f, &promotable, &escape, usize::MAX);
-            let sought = slot_live_in_sets_within(&f, &promotable, &escape, 0);
+            let rows = slot_live_in_sets_within(&f, &promotable, &escape, &promotable, usize::MAX);
+            let sought = slot_live_in_sets_within(&f, &promotable, &escape, &promotable, 0);
             assert!(matches!(rows.sets, LiveInSets::Rows { .. }));
             assert_eq!(matches!(sought.sets, LiveInSets::Lists(_)), scoped);
             for b in 0..f.blocks.len() as BlockId {
@@ -5553,6 +5613,82 @@ mod tests {
                 assert!(members <= 2 * f.blocks.len(), "{members} members");
             }
         }
+    }
+
+    /// A chain of diamonds, each storing a slot of its own in one arm and
+    /// loading it at the join: the slot is read on a path no store reaches,
+    /// as a structure returned with a member set on one path only is. Each
+    /// slot's lists stop at its own diamond, where its stores may reach, so
+    /// they hold a few members a diamond rather than one a block before it.
+    /// They are a part of the rows, and phis go where the rows place them.
+    #[test]
+    fn slot_liveness_stops_where_no_store_reaches() {
+        const K: usize = 64;
+        let mut insts = alloc::vec![Inst::Imm(1)];
+        let mut blocks: Vec<Block> = Vec::new();
+        for d in 0..K {
+            let (head, own) = ((3 * d) as BlockId, -(d as i64) - 1);
+            let at = insts.len() as u32;
+            let block = |range, terminator| Block {
+                start_pc: 0,
+                term_src: Default::default(),
+                inst_range: range,
+                terminator,
+            };
+            let (cond, fall_through) = (0, head + 2);
+            blocks.push(block(
+                at..at,
+                Terminator::Bz {
+                    cond,
+                    target: head + 1,
+                    fall_through,
+                },
+            ));
+            insts.push(Inst::StoreLocal {
+                off: own,
+                disp: 0,
+                value: 0,
+                kind: StoreKind::I64,
+                volatile: false,
+                nsw: false,
+            });
+            blocks.push(block(at..at + 1, Terminator::Jmp(head + 2)));
+            insts.push(Inst::LoadLocal {
+                disp: 0,
+                off: own,
+                kind: LoadKind::I64,
+                volatile: false,
+            });
+            let last = d + 1 == K;
+            blocks.push(block(
+                at + 1..at + 2,
+                match last {
+                    true => Terminator::Return(Some(at + 1)),
+                    false => Terminator::Jmp(head + 3),
+                },
+            ));
+        }
+        let f = func_with(insts, blocks);
+        let promotable: BTreeSet<i64> = (1..=K as i64).map(|s| -s).collect();
+        let escape = SlotEscape::new(&f, &promotable);
+        let none = BTreeSet::new();
+        let rows = slot_live_in_sets_within(&f, &promotable, &escape, &none, usize::MAX);
+        let sought = slot_live_in_sets_within(&f, &promotable, &escape, &none, 0);
+        let LiveInSets::Lists(lists) = &sought.sets else {
+            panic!("the sets are rows");
+        };
+        let members: usize = lists.iter().map(Vec::len).sum();
+        assert!(members <= 2 * K, "{members} members over {K} diamonds");
+        for b in 0..f.blocks.len() as BlockId {
+            for &slot in &promotable {
+                assert!(rows.contains(b, slot) || !sought.contains(b, slot));
+            }
+        }
+        let df = dominance_frontiers(&f, &dominators(&f));
+        assert_eq!(
+            phi_placement(&f, &promotable, &df, &rows),
+            phi_placement(&f, &promotable, &df, &sought)
+        );
     }
 
     /// The iterative scheme of Cooper, Harvey and Kennedy, the reference
@@ -5706,7 +5842,12 @@ mod tests {
         }
         let f = func_with(insts, blocks);
         let promotable = BTreeSet::from([-1i64]);
-        let live = slot_live_in_sets(&f, &promotable, &SlotEscape::new(&f, &promotable));
+        let live = slot_live_in_sets(
+            &f,
+            &promotable,
+            &SlotEscape::new(&f, &promotable),
+            &BTreeSet::new(),
+        );
         for b in 0..N {
             assert!(
                 live.contains(b as BlockId, -1),

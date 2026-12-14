@@ -3625,6 +3625,45 @@ impl FunctionSsa {
     }
 }
 
+/// A function's `multi_cell_slots` by the cells they hold, for a pass
+/// that asks per access: the first object listed that holds a cell.
+/// Where no two objects overlap they are sorted by base and found by a
+/// search; otherwise the list is read in order.
+pub(crate) struct ObjectCells<'a> {
+    listed: &'a [(i64, i64)],
+    sorted: Option<Vec<(i64, i64)>>,
+}
+
+impl<'a> ObjectCells<'a> {
+    pub(crate) fn new(listed: &'a [(i64, i64)]) -> Self {
+        let mut sorted = listed.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        let disjoint = sorted.windows(2).all(|w| w[0].0 + w[0].1 <= w[1].0);
+        ObjectCells {
+            listed,
+            sorted: disjoint.then_some(sorted),
+        }
+    }
+
+    /// The first listed object, `(base, cells)`, that holds `cell`.
+    pub(crate) fn holder(&self, cell: i64) -> Option<(i64, i64)> {
+        let holds = |&(b, c): &(i64, i64)| b <= cell && cell < b + c;
+        match &self.sorted {
+            Some(s) => s[..s.partition_point(|&(b, _)| b <= cell)]
+                .last()
+                .copied()
+                .filter(holds),
+            None => self.listed.iter().copied().find(holds),
+        }
+    }
+
+    /// [`Self::holder`], or the cell alone.
+    pub(crate) fn of(&self, cell: i64) -> (i64, i64) {
+        self.holder(cell).unwrap_or((cell, 1))
+    }
+}
+
 /// Functions that contain stack-pointer asm or reach one through the
 /// unit's direct `Inst::Call` graph, by ent_pc. A caller of such a
 /// function may acquire the asm by inlining, and its frame may then host
@@ -3850,6 +3889,35 @@ impl crate::c5::layout::DataOffsets for FunctionSsa {
 
 #[cfg(test)]
 mod tests {
+    /// A cell belongs to the first listed object that holds it: found by
+    /// a search where no two objects overlap, and down the list where two
+    /// do. A cell of no object stands alone.
+    #[test]
+    fn a_cell_belongs_to_the_first_object_listed_that_holds_it() {
+        let disjoint = [(-8, 4), (-3, 2), (-20, 10), (-8, 4)];
+        let o = ObjectCells::new(&disjoint);
+        assert!(o.sorted.is_some());
+        for (cell, object) in [
+            (-6, (-8, 4)),
+            (-2, (-3, 2)),
+            (-11, (-20, 10)),
+            (-9, (-9, 1)),
+        ] {
+            assert_eq!(o.of(cell), object, "cell {cell}");
+        }
+        let overlapping = [(-10, 2), (-10, 4), (-12, 4)];
+        let o = ObjectCells::new(&overlapping);
+        assert!(o.sorted.is_none());
+        for (cell, object) in [
+            (-9, (-10, 2)),
+            (-7, (-10, 4)),
+            (-11, (-12, 4)),
+            (-13, (-13, 1)),
+        ] {
+            assert_eq!(o.of(cell), object, "cell {cell}");
+        }
+    }
+
     #[test]
     fn a_template_reading_or_writing_machine_state_is_not_register_pure() {
         for t in [

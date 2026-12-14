@@ -1908,6 +1908,7 @@ fn result_read_without_value(reads: &[bool], call_pc: u32, callee: &FunctionSsa)
 fn lasting_cells(callee: &FunctionSsa, live: &[bool], param_copy: bool, relocated: usize) -> i64 {
     let vectors = crate::c5::codegen::ssa::vector_slots::spliced_slots(callee);
     let params = param_agg_slots(callee);
+    let objects = crate::c5::ir::ObjectCells::new(&callee.multi_cell_slots);
     let mut kept: BTreeMap<i64, i64> = BTreeMap::new();
     for (v, inst) in callee.insts.iter().enumerate() {
         let off = match *inst {
@@ -1922,12 +1923,7 @@ fn lasting_cells(callee: &FunctionSsa, live: &[bool], param_copy: bool, relocate
         if !live[v] || off >= 0 {
             continue;
         }
-        let (base, cells) = callee
-            .multi_cell_slots
-            .iter()
-            .copied()
-            .find(|&(b, c)| b <= off && off < b + c)
-            .unwrap_or((off, 1));
+        let (base, cells) = objects.of(off);
         if !vectors.contains(&base) && (param_copy || !params.contains(&base)) {
             kept.insert(base, cells);
         }
@@ -3742,21 +3738,23 @@ fn merge_frames(original: &mut FunctionSsa, plans: &[SitePlan<'_>]) -> MergedFra
         ssp: original.ssp,
         fenv_access: original.fenv_access,
     };
+    let mut objects: BTreeSet<(i64, i64)> = m.multi_cell_slots.iter().copied().collect();
+    let mut arrays: BTreeSet<i64> = m.array_slots.iter().copied().collect();
+    let mut vectors: BTreeSet<i64> = m.vector_objects.iter().copied().collect();
     for p in plans {
         let (callee, base) = (p.callee, p.region_base);
         m.locals = m.locals.max(base + p.needed);
         for &(slot, size) in &callee.multi_cell_slots {
-            let rec = (slot - base, size);
-            if !m.multi_cell_slots.contains(&rec) {
-                m.multi_cell_slots.push(rec);
+            if objects.insert((slot - base, size)) {
+                m.multi_cell_slots.push((slot - base, size));
             }
         }
-        for (from, to) in [
-            (&callee.array_slots, &mut m.array_slots),
-            (&callee.vector_objects, &mut m.vector_objects),
+        for (from, to, seen) in [
+            (&callee.array_slots, &mut m.array_slots, &mut arrays),
+            (&callee.vector_objects, &mut m.vector_objects, &mut vectors),
         ] {
             for &slot in from {
-                if !to.contains(&(slot - base)) {
+                if seen.insert(slot - base) {
                     to.push(slot - base);
                 }
             }

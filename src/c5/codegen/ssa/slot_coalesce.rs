@@ -1520,7 +1520,7 @@ fn slot_live_out(
     let words = n.div_ceil(64);
     let rows = nb.saturating_mul(words);
     let listed = (rows > super::mem2reg::ROWS_MAX)
-        .then(|| super::mem2reg::slot_live_lists(graph, nb, exposed, stores, rows, true))
+        .then(|| super::mem2reg::slot_live_lists(graph, nb, exposed, stores, rows, true, None))
         .flatten();
     let dense = || {
         let mut gen_bits = alloc::vec![0u64; nb * words];
@@ -3318,7 +3318,7 @@ mod tests {
             let (exposed, stores) = slot_accesses(&f, &slot_bit);
             let graph = SuccGraph::new(&f);
             let lists = crate::c5::codegen::ssa::mem2reg::slot_live_lists;
-            let (_, out) = lists(&graph, nb, &exposed, &stores, usize::MAX, true).unwrap();
+            let (_, out) = lists(&graph, nb, &exposed, &stores, usize::MAX, true, None).unwrap();
             let live = LiveOut::Lists(out);
             let apart = scalar_interference(&f, &slot_bit, &live);
             let (color, ncolors) = color_by_spans(&f, &slot_bit, (&exposed, &stores), &live);

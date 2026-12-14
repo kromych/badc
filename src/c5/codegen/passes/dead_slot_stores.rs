@@ -57,12 +57,8 @@ pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
         read_over.iter().any(|&(rlo, rhi)| lo < rhi && rlo < hi)
     };
     // Object of a cell: the first cell and count of its multi-cell object.
-    let object = |cell: i64| {
-        (func.multi_cell_slots.iter())
-            .find(|&&(base, cells)| (base..base + cells).contains(&cell))
-            .copied()
-            .unwrap_or((cell, 1))
-    };
+    let objects = crate::c5::ir::ObjectCells::new(&func.multi_cell_slots);
+    let object = |cell: i64| objects.of(cell);
     let mut read: Vec<(i64, i64)> = Vec::new();
     let mut mark = |cells: (i64, i64)| {
         if !read.contains(&cells) {

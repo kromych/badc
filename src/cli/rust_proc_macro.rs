@@ -460,6 +460,19 @@ pub(crate) fn expand_proc_macros(
         );
     }
 
+    // Rewrite any macro-expanded `#[pinned_drop] impl PinnedDrop for ...` items that
+    // could not be sliced from raw source text during Pass 1.
+    for fid in 0..files.len() {
+        if file_crates[fid]
+            .as_ref()
+            .is_some_and(|c| pm_crates.contains(c))
+        {
+            continue;
+        }
+        let pp_crate = resolve_dep_alias(file_crates[fid].as_deref(), "pin_project", dep_map);
+        rewrite_macro_pinned_drop_items(&mut files[fid].ast.items, pp_crate);
+    }
+
     // Pass 2: expand `#[proc_macro_derive]` invocations (appends items).
     let mut derive_calls = Vec::new();
     for fid in 0..files.len() {
@@ -560,6 +573,53 @@ pub(crate) fn expand_proc_macros(
                     extra_file_meta,
                 );
             }
+        }
+    }
+}
+
+fn rewrite_macro_pinned_drop_items(items: &mut [Item], pp_crate: &str) {
+    for item in items.iter_mut() {
+        match &mut item.kind {
+            ItemKind::Impl(imp) => {
+                if item
+                    .attrs
+                    .iter()
+                    .any(|a| a.path.last().map(String::as_str) == Some("pinned_drop"))
+                    && let Some((segs, _)) = &mut imp.trait_path
+                    && segs.last().map(String::as_str) == Some("PinnedDrop")
+                {
+                    item.attrs
+                        .retain(|a| a.path.last().map(String::as_str) != Some("pinned_drop"));
+                    *segs = vec![
+                        String::new(),
+                        String::from(pp_crate),
+                        String::from("__private"),
+                        String::from("PinnedDrop"),
+                    ];
+                }
+            }
+            ItemKind::Mod {
+                items: Some(inner), ..
+            } => rewrite_macro_pinned_drop_items(inner, pp_crate),
+            ItemKind::Fn(f) => {
+                if let Some(body) = &mut f.body {
+                    rewrite_macro_pinned_drop_block(body, pp_crate);
+                }
+            }
+            ItemKind::Const(c) => {
+                if let ExprKind::Block { block, .. } = &mut c.init.kind {
+                    rewrite_macro_pinned_drop_block(block, pp_crate);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn rewrite_macro_pinned_drop_block(block: &mut Block, pp_crate: &str) {
+    for st in &mut block.stmts {
+        if let StmtKind::Item(item) = &mut st.kind {
+            rewrite_macro_pinned_drop_items(core::slice::from_mut(item), pp_crate);
         }
     }
 }

@@ -367,9 +367,7 @@ int __isoc23_vsscanf(const char *, const char *, __builtin_va_list);
 #pragma binding(msvcrt::fseek,     "fseek")
 #pragma binding(msvcrt::ftell,     "ftell")
 #pragma binding(msvcrt::_fseeki64, "_fseeki64")
-// The legacy msvcrt.dll exports no _ftelli64 (unlike _fseeki64); UCRT does.
-#pragma dylib(ucrtbase, "ucrtbase.dll")
-#pragma binding(ucrtbase::_ftelli64, "_ftelli64")
+// msvcrt.dll exports no _ftelli64; libc/lib/ucrt_stdio.c defines it.
 #pragma binding(msvcrt::fgetpos,   "fgetpos")
 #pragma binding(msvcrt::fsetpos,   "fsetpos")
 #pragma binding(msvcrt::rewind,    "rewind")

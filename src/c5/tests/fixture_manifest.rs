@@ -1374,6 +1374,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("string_memmem.c", 0),
     row("stat_timespec.c", 0),
     row("malloc_size.c", 0),
+    row("windows_ftelli64_reports_the_stream_position.c", 0),
     row("windows_recalloc_zeroes_the_bytes_a_block_grows_by.c", 0),
     // On Native:
     // sprintf with two fixed args + four variadic. macOS arm64

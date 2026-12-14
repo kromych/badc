@@ -1865,10 +1865,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("pointer_to_array_struct_field.c", 0),
     row("predefined_macros_are_defined.c", 0),
     row("preinc_narrow_lvalue_wraps.c", 0),
-    row("setlocale_decimal_point.c", 0).skip(
-        JIT,
-        "it runs in the test process, where its `setlocale(LC_ALL, ..)` outlives the run",
-    ),
+    row("setlocale_decimal_point.c", 0),
     row("sizeof_deref_array_clears_decay.c", 0),
     row("sizeof_function_call_truncation.c", 0),
     row("sizeof_pointer_to_array_subscript.c", 0).skip(WINDOWS, SIZE_T_LONG),

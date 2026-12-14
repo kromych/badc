@@ -181,7 +181,9 @@ impl Drop for Turn {
 }
 
 /// Run the program `src` under [`C_LIBRARY_STATE`] and its own turn: alone
-/// when it sets the process's C library state, else beside the others.
+/// when it sets the process's C library state, else beside the others. A
+/// program that ran alone leaves the C locale, in which each program starts
+/// (C17 7.11.1.1p4).
 pub(super) fn beside_others<R>(src: &str, run: impl FnOnce() -> R) -> R {
     let _turn = Turn::take(src);
     if [
@@ -206,12 +208,53 @@ pub(super) fn beside_others<R>(src: &str, run: impl FnOnce() -> R) -> R {
     .any(|call| src.contains(call))
     {
         let _alone = C_LIBRARY_STATE.write().unwrap_or_else(|e| e.into_inner());
+        let _locale = CLocale;
         #[cfg(unix)]
         super::signals::set_process_mask(&super::signals::Set::empty());
         run()
     } else {
         let _shared = C_LIBRARY_STATE.read().unwrap_or_else(|e| e.into_inner());
         run()
+    }
+}
+
+/// Sets the locale of each C library the programs bind to "C" when dropped.
+struct CLocale;
+
+impl Drop for CLocale {
+    fn drop(&mut self) {
+        use core::ffi::{c_char, c_int};
+        type SetLocale = unsafe extern "C" fn(c_int, *const c_char) -> *mut c_char;
+        #[cfg(unix)]
+        let libraries: [SetLocale; 1] = {
+            unsafe extern "C" {
+                fn setlocale(category: c_int, locale: *const c_char) -> *mut c_char;
+            }
+            [setlocale]
+        };
+        #[cfg(windows)]
+        let libraries = [c"msvcrt.dll", c"ucrtbase.dll"]
+            .into_iter()
+            .filter_map(|dll| {
+                use core::ffi::c_void;
+                unsafe extern "system" {
+                    fn GetModuleHandleA(name: *const c_char) -> *mut c_void;
+                    fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
+                }
+                let module = unsafe { GetModuleHandleA(dll.as_ptr()) };
+                let f = (!module.is_null())
+                    .then(|| unsafe { GetProcAddress(module, c"setlocale".as_ptr()) });
+                // SAFETY: the C library's `setlocale` has this signature.
+                f.filter(|f| !f.is_null())
+                    .map(|f| unsafe { core::mem::transmute::<*mut c_void, SetLocale>(f) })
+            });
+        #[cfg(target_os = "linux")]
+        const LC_ALL: c_int = 6;
+        #[cfg(not(target_os = "linux"))]
+        const LC_ALL: c_int = 0;
+        for setlocale in libraries {
+            unsafe { setlocale(LC_ALL, c"C".as_ptr()) };
+        }
     }
 }
 
@@ -705,6 +748,19 @@ int main(void) {
             .contains("undefined reference to `nowhere_obj`"),
         "{err}"
     );
+}
+
+/// A program starts in the C locale (C17 7.11.1.1p4) when one run before it
+/// in the test process set another.
+#[test]
+fn a_program_starts_in_the_c_locale_another_left() {
+    let set = "#include <locale.h>\nint main(void) {\n\
+        return !setlocale(LC_ALL, \"C.UTF-8\") && !setlocale(LC_ALL, \"en_US.UTF-8\")\n\
+            && !setlocale(LC_ALL, \".1252\");\n}\n";
+    assert_eq!(jit_exit(set, &[]), 0, "no locale besides C to set");
+    let read = "#include <locale.h>\n#include <string.h>\n\
+        int main(void) { return strcmp(setlocale(LC_ALL, 0), \"C\") != 0; }\n";
+    assert_eq!(jit_exit(read, &[]), 0);
 }
 
 /// A program's exception handlers end with its run: the vectored handlers it

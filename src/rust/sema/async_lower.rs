@@ -1079,6 +1079,7 @@ impl<'a> BodyChecker<'a> {
         let pre_registered: Option<(TypeId, u32, u32, FnId, String, FnId, String)> =
             if let (Some(cur_fid), Some(out_ty)) = (self.current_fn_id, explicit_ret)
                 && self.is_inferring_ret
+                && capture_all_locals
                 && self.sema.fn_sigs[cur_fid.0 as usize].ret == TY_UNIT
                 && let Some(poll_gid) = self.sema.core_poll_gid()
                 && let Ok(poll_enum_ty) = self.sema.instantiate_generic_type_mono(
@@ -1225,6 +1226,7 @@ impl<'a> BodyChecker<'a> {
             rpit_future_output: None,
             arg_future_output: None,
             expected_closure_sig: None,
+            expected_closure_iter_item: None,
             rpit_inner_fn_sig: None,
             expected_closure_partial_ret: None,
             expected_partial_ty: None,

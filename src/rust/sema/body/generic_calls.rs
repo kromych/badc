@@ -3485,6 +3485,33 @@ impl<'a> BodyChecker<'a> {
                     } = &pte.kind
                     && psegs.len() == 1
                     && pargs.is_empty()
+                    && let Some(exp_ty) = expected
+                    && let Some(ret_te) = &decl.ret
+                    && {
+                        let p_name = &psegs[0];
+                        matches!(
+                            &ret_te.kind,
+                            TypeExprKind::Path { segs: os, args: oa }
+                                if os.len() == 2 && oa.is_empty() && &os[0] == p_name && os[1] == "Output"
+                        ) || matches!(
+                            &ret_te.kind,
+                            TypeExprKind::Qualified { self_ty: qst, assoc, .. }
+                                if assoc == "Output"
+                                    && matches!(&qst.kind, TypeExprKind::Path { segs: bs, args: ba } if bs.len() == 1 && ba.is_empty() && &bs[0] == p_name)
+                        )
+                    }
+                {
+                    self.arg_future_output = Some(exp_ty);
+                    set_arg_rfo = true;
+                }
+                if hint.is_none()
+                    && !set_arg_rfo
+                    && let TypeExprKind::Path {
+                        segs: psegs,
+                        args: pargs,
+                    } = &pte.kind
+                    && psegs.len() == 1
+                    && pargs.is_empty()
                     && let Some(exp_fut_out) = outer_rfo
                         .or_else(|| {
                             let exp_ty = expected?;
@@ -3838,11 +3865,7 @@ impl<'a> BodyChecker<'a> {
                         for (k, &v) in &inf_consts {
                             pr_sub.consts.insert(k.clone(), v);
                         }
-                        let pr_sub_opt = if pr_sub.types.is_empty() && pr_sub.consts.is_empty() {
-                            None
-                        } else {
-                            Some(pr_sub)
-                        };
+                        let pr_sub_opt = Some(pr_sub);
                         let direct = decl.generics.iter().find_map(|g| match g {
                             GenericParam::Type {
                                 name,
@@ -3968,6 +3991,7 @@ impl<'a> BodyChecker<'a> {
                 let saved_prok = self.provisional_result_ok;
                 let saved_prer = self.provisional_result_err;
                 let saved_rfo = self.arg_future_output;
+                let mut set_arg_rfo_b = false;
                 if exp_hint.is_none()
                     && let TypeExprKind::Path {
                         segs: psegs,
@@ -3996,8 +4020,28 @@ impl<'a> BodyChecker<'a> {
                             )
                         {
                             self.arg_future_output = Some(out_ty);
+                            set_arg_rfo_b = true;
                             break;
                         }
+                    }
+                    if !set_arg_rfo_b
+                        && let Some(exp_ty) = expected
+                        && let Some(ret_te) = &decl.ret
+                        && {
+                            let p_name = &psegs[0];
+                            matches!(
+                                &ret_te.kind,
+                                TypeExprKind::Path { segs: os, args: oa }
+                                    if os.len() == 2 && oa.is_empty() && &os[0] == p_name && os[1] == "Output"
+                            ) || matches!(
+                                &ret_te.kind,
+                                TypeExprKind::Qualified { self_ty: qst, assoc, .. }
+                                    if assoc == "Output"
+                                        && matches!(&qst.kind, TypeExprKind::Path { segs: bs, args: ba } if bs.len() == 1 && ba.is_empty() && &bs[0] == p_name)
+                            )
+                        }
+                    {
+                        self.arg_future_output = Some(exp_ty);
                     }
                     if let Some(fb) = fn_bound
                         && let Some(ret_te) = fb.ret.as_deref()

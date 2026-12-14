@@ -14954,7 +14954,8 @@ pub fn main() u8 {
 
 /// A convention Zig rejects is an error, not the default one: an
 /// alignment not a power of two, a value not known at comptime, a
-/// convention of another architecture, and one no backend lowers.
+/// convention of another architecture, one no backend lowers, one
+/// `CallingConvention` lacks, and an initializer of two.
 #[test]
 fn a_calling_convention_the_target_lacks_is_an_error() {
     let (other, archs) = if cfg!(target_arch = "x86_64") {
@@ -14978,6 +14979,14 @@ fn a_calling_convention_the_target_lacks_is_an_error() {
         (
             String::from(".async"),
             String::from("calling convention `async` not supported by compiler backend `other`"),
+        ),
+        (
+            String::from(".{ .nosuch = .{} }"),
+            String::from("no field named `nosuch` in union `std.builtin.CallingConvention`"),
+        ),
+        (
+            String::from(".{ .auto = {}, .naked = {} }"),
+            String::from("union initialization expects exactly one field"),
         ),
     ];
     for (cc, msg) in cases {
@@ -15059,6 +15068,68 @@ pub fn main() u8 {{
         let prog = compile_source_with_options(&src, &opts)
             .unwrap_or_else(|errs| panic!("{target:?}: {}", format_errors(&src, &errs)));
         assert_eq!(Vm::new(prog).run().expect("VM failed"), 42, "{target:?}");
+    }
+}
+
+/// An initializer names fields of its type, at comptime and at runtime:
+/// an unknown name, a union initializer of other than one field, and a
+/// positional one of a union are errors, as Zig's `zirStructInit` reports
+/// them, and a name given twice is one, as AstGen reports it.
+#[test]
+fn an_initializer_names_fields_of_its_type() {
+    let cases = [
+        (
+            "S",
+            ".{ .a = 1, .nosuch = 2 }",
+            "no field named `nosuch` in struct `root.S`",
+            "struct declared here",
+        ),
+        (
+            "U",
+            ".{ .nosuch = 1 }",
+            "no field named `nosuch` in union `root.U`",
+            "union declared here",
+        ),
+        (
+            "U",
+            ".{ .a = 1, .b = {} }",
+            "union initialization expects exactly one field",
+            "",
+        ),
+        (
+            "U",
+            ".{}",
+            "union initializer must initialize one field",
+            "",
+        ),
+        (
+            "U",
+            ".{ 1 }",
+            "type `root.U` does not support array initialization syntax",
+            "",
+        ),
+        (
+            "S",
+            ".{ .a = 1, .a = 2 }",
+            "duplicate struct field name",
+            "duplicate name here",
+        ),
+    ];
+    for (ty, init, msg, note) in cases {
+        let decl = alloc::format!("const v: {ty} = {init};\n    _ = v;");
+        for body in [
+            alloc::format!("comptime {{\n    {decl}\n}}\n"),
+            alloc::format!("export fn f() void {{\n    {decl}\n}}\n"),
+        ] {
+            let src = alloc::format!(
+                "const S = struct {{ a: u32 }};\nconst U = union(enum) {{ a: u32, b: void }};\n{body}"
+            );
+            let errs = compile_errors(&src);
+            let found = errs.iter().any(|e| {
+                e.message == msg && (note.is_empty() || e.notes.iter().any(|n| n.message == note))
+            });
+            assert!(found, "{}", format_errors(&src, &errs));
+        }
     }
 }
 

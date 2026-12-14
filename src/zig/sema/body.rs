@@ -6509,6 +6509,9 @@ impl<'a> FnAnalyzer<'a> {
             self.sema.ensure_fields(ty);
             match self.sema.types.get(ty).clone() {
                 TypeKind::Struct(s) => {
+                    if !self.sema.struct_init_names(self.file, ty, fields) {
+                        return self.void_expr(span);
+                    }
                     let mut out_fields = Vec::new();
                     let mut missing = Vec::new();
                     let is_named = fields.iter().any(|f| matches!(f, InitField::Named { .. }));
@@ -6580,30 +6583,31 @@ impl<'a> FnAnalyzer<'a> {
                     };
                 }
                 TypeKind::Union(u) => {
-                    if let Some(InitField::Named { name, value, .. }) = fields.first()
-                        && let Some((idx, f)) =
-                            u.fields.iter().enumerate().find(|(_, f)| &f.name == name)
-                    {
-                        let p = if f.ty == TypeId::VOID {
-                            None
-                        } else {
-                            let h = self.check_expr(*value, Some(f.ty));
-                            Some(Box::new(self.coerce_value(*value, h, f.ty)))
-                        };
-                        let res = HirExpr {
-                            kind: HirExprKind::UnionInit {
-                                field_idx: idx,
-                                payload: p,
-                            },
-                            ty,
-                            span,
-                        };
-                        return if let Some(tt) = target_ty {
-                            self.coerce_hir(res, tt)
-                        } else {
-                            res
-                        };
-                    }
+                    let file = self.file;
+                    let Some((idx, value)) = self.sema.union_init_field(file, span, ty, fields)
+                    else {
+                        return self.void_expr(span);
+                    };
+                    let fty = u.fields[idx].ty;
+                    let p = if fty == TypeId::VOID {
+                        None
+                    } else {
+                        let h = self.check_expr(value, Some(fty));
+                        Some(Box::new(self.coerce_value(value, h, fty)))
+                    };
+                    let res = HirExpr {
+                        kind: HirExprKind::UnionInit {
+                            field_idx: idx,
+                            payload: p,
+                        },
+                        ty,
+                        span,
+                    };
+                    return if let Some(tt) = target_ty {
+                        self.coerce_hir(res, tt)
+                    } else {
+                        res
+                    };
                 }
                 TypeKind::Array(a) => {
                     let mut elems = Vec::with_capacity(fields.len());

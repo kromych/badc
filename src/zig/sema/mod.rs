@@ -1140,6 +1140,62 @@ impl Sema {
         true
     }
 
+    /// Whether every name the initializer `fields` gives is a field of the
+    /// struct `ty`, as Zig's `zirStructInit` requires; the first that is not
+    /// is reported.
+    pub(crate) fn struct_init_names(
+        &mut self,
+        file: FileId,
+        ty: TypeId,
+        fields: &[InitField],
+    ) -> bool {
+        fields.iter().all(|f| match f {
+            InitField::Named { name, span, .. } => {
+                !self.report_missing_field(file, *span, ty, name)
+            }
+            InitField::Positional(_) => true,
+        })
+    }
+
+    /// The field index and value of the initializer `fields` of the union
+    /// `ty`, which must name exactly one of its fields, as Zig's
+    /// `zirStructInit` and `zirStructInitEmpty` require; else reported.
+    pub(crate) fn union_init_field(
+        &mut self,
+        file: FileId,
+        span: Span,
+        ty: TypeId,
+        fields: &[InitField],
+    ) -> Option<(usize, ExprId)> {
+        let (name, value, at) = match fields {
+            [InitField::Named { name, value, span }] => (name, *value, *span),
+            [] => {
+                self.err(file, span, "union initializer must initialize one field");
+                return None;
+            }
+            [InitField::Positional(_), ..] => {
+                let name = self.types.type_name(ty);
+                let msg = format!("type `{name}` does not support array initialization syntax");
+                self.err(file, span, msg);
+                return None;
+            }
+            _ => {
+                self.err(file, span, "union initialization expects exactly one field");
+                return None;
+            }
+        };
+        let TypeKind::Union(u) = self.types.get(ty) else {
+            return None;
+        };
+        match u.fields.iter().position(|f| &f.name == name) {
+            Some(idx) => Some((idx, value)),
+            None => {
+                self.report_missing_field(file, at, ty, name);
+                None
+            }
+        }
+    }
+
     /// Resolves the fields of `cid` as an analysis unit of its own, as Zig
     /// resolves a container's type; a use of one that failed fails too.
     pub fn ensure_container_fields(&mut self, cid: ContainerId) {

@@ -1616,8 +1616,10 @@ impl Parser {
     }
 
     fn parse_init_list(&mut self) -> Vec<InitField> {
+        let lbrace = self.span();
         self.expect(&TokenKind::LBrace, "'{' in initializer list");
         let mut fields = Vec::new();
+        let mut names: Vec<(String, Vec<Span>)> = Vec::new();
         while *self.peek() != TokenKind::RBrace && *self.peek() != TokenKind::Eof {
             let fstart = self.span();
             if *self.peek() == TokenKind::Dot
@@ -1626,6 +1628,10 @@ impl Parser {
             {
                 self.bump(); // '.'
                 let name = self.expect_ident("field name");
+                match names.iter_mut().find(|(n, _)| *n == name) {
+                    Some((_, at)) => at.push(self.prev_span()),
+                    None => names.push((name.clone(), vec![self.prev_span()])),
+                }
                 self.bump(); // '='
                 let value = self.parse_expr(true);
                 fields.push(InitField::Named {
@@ -1642,7 +1648,25 @@ impl Parser {
             }
         }
         self.expect(&TokenKind::RBrace, "'}' after initializer list");
+        self.check_init_names(lbrace, names);
         fields
+    }
+
+    /// A name an initializer gives twice is an error at its first use, as
+    /// Zig's AstGen reports it.
+    fn check_init_names(&mut self, lbrace: Span, names: Vec<(String, Vec<Span>)>) {
+        for (_, at) in names.into_iter().filter(|(_, at)| at.len() > 1) {
+            let mut e = ZigError::new(Phase::Parse, at[0], "duplicate struct field name");
+            let later = at[1..].iter().map(|&span| (span, "duplicate name here"));
+            for (span, message) in later.chain([(lbrace, "struct declared here")]) {
+                e.notes.push(ZigNote {
+                    span,
+                    file: None,
+                    message: message.into(),
+                });
+            }
+            self.ast.astgen_errors.push(e);
+        }
     }
 
     /// Whether the next token ends the optional operand of `return`,

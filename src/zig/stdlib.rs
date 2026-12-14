@@ -585,6 +585,21 @@ pub const debug = struct {
         if (!ok) @panic("assertion failure");
     }
 
+    // Zig's `SafetyLock` as it is without runtime safety: it checks nothing.
+    pub const SafetyLock = struct {
+        state: State = .unknown,
+
+        pub const State = enum { unknown };
+
+        pub fn lock(l: *SafetyLock) void { _ = l; }
+        pub fn unlock(l: *SafetyLock) void { _ = l; }
+        pub fn lockShared(l: *SafetyLock) void { _ = l; }
+        pub fn unlockShared(l: *SafetyLock) void { _ = l; }
+        pub fn assertUnlocked(l: SafetyLock) void { _ = l; }
+        pub fn assertLocked(l: SafetyLock) void { _ = l; }
+        pub fn assertLockedShared(l: SafetyLock) void { _ = l; }
+    };
+
     pub fn panic(comptime format_str: []const u8, args: anytype) noreturn {
         panicExtra(@returnAddress(), format_str, args);
     }
@@ -1661,6 +1676,7 @@ pub fn ArrayList(comptime T: type) type {
     return struct {
         items: []T = &.{},
         capacity: usize = 0,
+        pointer_stability: debug.SafetyLock = .{},
 
         const Self = @This();
         pub const empty = Self{};
@@ -1746,6 +1762,7 @@ pub const array_list = struct {
             items: []T = &.{},
             capacity: usize = 0,
             allocator: mem.Allocator,
+            pointer_stability: debug.SafetyLock = .{},
 
             const Self = @This();
 

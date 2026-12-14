@@ -4000,6 +4000,9 @@ impl Sema {
             self.ensure_fields(ty);
             match self.types.get(ty).clone() {
                 TypeKind::Struct(s) => {
+                    if !self.struct_init_names(file, ty, fields) {
+                        return EvalFlow::Err;
+                    }
                     let mut vals = Vec::with_capacity(s.fields.len());
                     let mut missing = Vec::new();
                     let is_named = fields.iter().any(|f| matches!(f, InitField::Named { .. }));
@@ -4054,24 +4057,22 @@ impl Sema {
                     return EvalFlow::Value(TypedComptime::new(ty, ComptimeVal::Struct(vals)));
                 }
                 TypeKind::Union(u) => {
-                    if let Some(InitField::Named { name, value, .. }) = fields.first()
-                        && let Some((idx, f)) =
-                            u.fields.iter().enumerate().find(|(_, f)| &f.name == name)
-                    {
-                        let pv = match self.eval_expr_flow(file, cid, frame, *value, Some(f.ty)) {
-                            EvalFlow::Value(v) => self.coerce_comptime(file, span, v, f.ty).val,
-                            other => return other,
-                        };
-                        return EvalFlow::Value(TypedComptime::new(
-                            ty,
-                            ComptimeVal::Union {
-                                field_idx: idx,
-                                tag_val: f.tag_val,
-                                payload: Box::new(pv),
-                            },
-                        ));
-                    }
-                    return EvalFlow::Err;
+                    let Some((idx, value)) = self.union_init_field(file, span, ty, fields) else {
+                        return EvalFlow::Err;
+                    };
+                    let f = &u.fields[idx];
+                    let pv = match self.eval_expr_flow(file, cid, frame, value, Some(f.ty)) {
+                        EvalFlow::Value(v) => self.coerce_comptime(file, span, v, f.ty).val,
+                        other => return other,
+                    };
+                    return EvalFlow::Value(TypedComptime::new(
+                        ty,
+                        ComptimeVal::Union {
+                            field_idx: idx,
+                            tag_val: f.tag_val,
+                            payload: Box::new(pv),
+                        },
+                    ));
                 }
                 TypeKind::Array(a) => {
                     let mut elems = Vec::with_capacity(fields.len());

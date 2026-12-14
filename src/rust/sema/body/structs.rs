@@ -943,7 +943,9 @@ impl<'a> BodyChecker<'a> {
             let mut checked_fields: BTreeMap<String, HirExpr> = BTreeMap::new();
             for pass_deferred in [false, true] {
                 for (fname, fexpr) in fields {
-                    let is_deferred = is_untyped_num_lit(fexpr) || expr_needs_inference_hint(fexpr);
+                    let is_deferred = is_untyped_num_lit(fexpr)
+                        || expr_needs_inference_hint(fexpr)
+                        || matches!(fexpr.kind, ExprKind::Closure { .. });
                     if is_deferred != pass_deferred {
                         continue;
                     }
@@ -967,6 +969,36 @@ impl<'a> BodyChecker<'a> {
                                 &inf_consts,
                             )
                         });
+                    if hint.is_none()
+                        && matches!(fexpr.kind, ExprKind::Closure { .. })
+                        && let Some(field_csig) = self.closure_hint_for_param(
+                            &nf.ty,
+                            &tpl.generics,
+                            tpl.mod_id,
+                            None,
+                            None,
+                            &inf_types,
+                            &inf_consts,
+                            None,
+                        )
+                    {
+                        let prev_csig = self.expected_closure_sig.take();
+                        self.expected_closure_sig = Some(field_csig);
+                        let hres = self.check_expr(fexpr, hint);
+                        self.expected_closure_sig = prev_csig;
+                        let hf = hres?;
+                        self.sema.unify_type_expr(
+                            &nf.ty,
+                            hf.ty,
+                            &tpl.generics,
+                            &mut inf_types,
+                            &mut inf_consts,
+                            tpl.mod_id,
+                            None,
+                        );
+                        checked_fields.insert(fname.clone(), hf);
+                        continue;
+                    }
                     if hint.is_none() && pass_deferred {
                         let mut def_types = inf_types.clone();
                         let mut def_consts = inf_consts.clone();

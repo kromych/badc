@@ -2532,7 +2532,16 @@ impl<'a> BodyChecker<'a> {
                                 let e = self.check_expr(v, Some(pt))?;
                                 Some(Box::new(e))
                             } else {
-                                let exp = self.inferred_ret;
+                                let exp = self.inferred_ret.or_else(|| {
+                                    expr_needs_inference_hint(v)
+                                        .then(|| {
+                                            self.loops
+                                                .last()
+                                                .and_then(|l| l.break_ty)
+                                                .filter(|&t| t != TY_UNIT)
+                                        })
+                                        .flatten()
+                                });
                                 let e = self.check_expr(v, exp)?;
                                 let target = match self.inferred_ret {
                                     Some(t) => t,

@@ -496,8 +496,7 @@ fn compute_high_observed_through(
                 ..
             } => observe(&mut hi, &mut work, *lhs),
             Inst::Phi { incoming, .. } => {
-                let ops: Vec<ValueId> = incoming.iter().map(|(_, v)| *v).collect();
-                for v in ops {
+                for &(_, v) in incoming {
                     observe(&mut hi, &mut work, v);
                 }
             }

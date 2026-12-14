@@ -1012,8 +1012,7 @@ __BADC_INTRIN int _mm256_movemask_pd(__m256d __A) {
 #define _CMP_TRUE_US 0x1f
 
 __BADC_INTRIN __m256 _mm256_cvtepi32_ps(__m256i __A) {
-    return __badc_join_ps(_mm_cvtepi32_ps(_mm256_castsi256_si128(__A)),
-                          _mm_cvtepi32_ps(_mm256_extracti128_si256(__A, 1)));
+    return __builtin_ia32_cvtdq2ps256(__A);
 }
 
 __BADC_INTRIN __m256i _mm256_cvtps_epi32(__m256 __A) {
@@ -1061,7 +1060,7 @@ __BADC_INTRIN __m128 _mm256_cvtpd_ps(__m256d __A) {
 }
 
 __BADC_INTRIN __m256d _mm256_cvtepi32_pd(__m128i __A) {
-    return __badc_join_pd(_mm_cvtepi32_pd(__A), _mm_cvtepi32_pd(_mm_shuffle_epi32(__A, 0x0E)));
+    return __builtin_ia32_cvtdq2pd256(__A);
 }
 
 __BADC_INTRIN __m128i _mm256_cvtpd_epi32(__m256d __A) {

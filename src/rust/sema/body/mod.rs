@@ -3674,6 +3674,39 @@ impl<'a> BodyChecker<'a> {
                                     }
                                 }
                             }
+                            if self.provisional_result_err.is_none()
+                                && self.arg_future_output.is_none()
+                                && let Some(fut_ty) = self.infer_local_hint(
+                                    name,
+                                    rem,
+                                    block.tail.as_deref(),
+                                    expected,
+                                )
+                                && matches!(self.sema.types.get(fut_ty), TypeKind::DynTrait(_))
+                                && let Some(out_ty) =
+                                    self.sema
+                                        .resolve_assoc_type(fut_ty, Some(fut_tid), "Output")
+                            {
+                                self.arg_future_output = Some(out_ty);
+                                if let TypeKind::Enum(et) = self.sema.types.get(out_ty).clone() {
+                                    if let Some(ev) = et
+                                        .variants
+                                        .iter()
+                                        .find(|v| v.name == "Err" && v.fields.len() == 1)
+                                    {
+                                        self.provisional_result_err = Some(ev.fields[0].ty);
+                                    }
+                                    if self.provisional_result_ok.is_none()
+                                        && let Some(ov) = et
+                                            .variants
+                                            .iter()
+                                            .find(|v| v.name == "Ok" && v.fields.len() == 1)
+                                    {
+                                        self.provisional_result_ok = Some(ov.fields[0].ty);
+                                    }
+                                }
+                                set_prov_try = true;
+                            }
                         }
                         if ann_ty.is_none()
                             && hint_ty.is_none()

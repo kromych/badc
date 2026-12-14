@@ -474,7 +474,8 @@ impl<'a> BodyChecker<'a> {
             is_mut_binding: bool,
         }
 
-        let closure_num = self.sema.closures.len();
+        let closure_num = self.sema.next_closure_id;
+        self.sema.next_closure_id += 1;
         let env_name = format!("__closure_{closure_num}");
         let mut field_specs: Vec<(String, TypeId)> = Vec::with_capacity(raw_captures.len());
         let mut capture_entries: Vec<CapEntry> = Vec::with_capacity(raw_captures.len());

@@ -5546,13 +5546,34 @@ impl<'a> BodyChecker<'a> {
                                 {
                                     for (tpath, targs) in trait_bound_args {
                                         let tlast = tpath.last().map(String::as_str);
-                                        if matches!(tlast, Some("AsRef" | "RangeBounds" | "Extend"))
+                                        if matches!(
+                                            tlast,
+                                            Some("AsRef" | "RangeBounds" | "Extend" | "Into")
+                                        )
                                             && let Some(GenericArg::Type(target_te)) = targs.first()
                                             && !type_expr_has_infer(target_te)
                                             && let Ok(target_ty) =
                                                 self.sema.resolve_type(target_te, fn_mod, Some(resolved_rty))
                                         {
-                                            let found_t = if tlast == Some("Extend") {
+                                            let found_t = if tlast == Some("Into") {
+                                                if pte_ref_mut.is_none()
+                                                    && !self.sema.types.is_unsized(target_ty)
+                                                    && !matches!(
+                                                        self.sema.types.get(target_ty),
+                                                        TypeKind::DynTrait(_)
+                                                    )
+                                                    && self.hint_target_gid.is_none_or(|g| {
+                                                        self.sema
+                                                            .mono_type_origin
+                                                            .get(&target_ty)
+                                                            .is_some_and(|(og, _)| *og == g)
+                                                    })
+                                                {
+                                                    self.unwrap_var_use(a, name, target_ty)
+                                                } else {
+                                                    None
+                                                }
+                                            } else if tlast == Some("Extend") {
                                                 if self.hint_target_gid == self.sema.core_vec_gid()
                                                     && let Some(vgid) = self.sema.core_vec_gid()
                                                     && let Ok(vty) = self.sema.instantiate_generic_type_mono(

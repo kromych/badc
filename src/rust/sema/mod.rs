@@ -277,6 +277,7 @@ pub(crate) struct Sema {
     pub(crate) pending_rpit_fns: BTreeMap<FnId, PendingFn>,
     pub(crate) completed_hir_fns: Vec<HirFn>,
     pub(crate) closures: BTreeMap<TypeId, ClosureInfo>,
+    pub(crate) next_closure_id: usize,
     pub(crate) async_futures: BTreeMap<TypeId, async_lower::AsyncFutureInfo>,
     pub(crate) async_cancel_drops:
         BTreeMap<FnId, BTreeMap<LocalId, drops::elaborate::LocalDropInfo>>,
@@ -383,6 +384,7 @@ impl Sema {
             pending_rpit_fns: BTreeMap::new(),
             completed_hir_fns: Vec::new(),
             closures: BTreeMap::new(),
+            next_closure_id: 0,
             async_futures: BTreeMap::new(),
             async_cancel_drops: BTreeMap::new(),
             subst_stack: Vec::new(),

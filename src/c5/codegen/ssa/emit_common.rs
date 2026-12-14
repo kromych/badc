@@ -3464,7 +3464,7 @@ fn allocate_unit(
                         super::super::aarch64::emit::frame_pointer_free(f, target, native);
                 }
                 super::mem2reg::zero_read_undefs(f);
-                if native.optimizes() && !f.has_seh() {
+                let allocation = if native.optimizes() && !f.has_seh() {
                     let capacity = super::reg_alloc::bank_capacity(target, native.fixed_regs);
                     super::pressure_order::lower_peaks(f, capacity);
                     super::remat::split_across_calls(f, target);
@@ -3478,7 +3478,12 @@ fn allocate_unit(
                     )
                 } else {
                     super::reg_alloc::allocate(f, target, native.fixed_regs)
+                };
+                // Verification checks the held tables at the end of the pass.
+                if !pipeline.verify {
+                    f.use_counts = Default::default();
                 }
+                allocation
             })
             .collect()
     })
@@ -3672,6 +3677,11 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         prepare_for_allocation(f, target, &native, (abs32, extern_abs))?;
     }
     let ssa_allocs = allocate_unit(pipeline, &mut ssa_funcs, program, target, &native, &objects);
+    if pipeline.verify {
+        for f in &mut ssa_funcs {
+            f.use_counts = Default::default();
+        }
+    }
     #[cfg(feature = "std")]
     if super::dump::enabled(&native) {
         b.dump_unit(program, &ssa_funcs, &ssa_allocs, &mut ssa_dump);

@@ -1765,6 +1765,29 @@ pub fn compile_str_bare_for(src: &str, target: crate::Target) -> Program {
 /// bundled headers under the wrong OS macros: on a Windows host the
 /// `<stdlib.h>` `_WIN32` branch then contributes an `environ` symbol
 /// that collides with the runtime's when the image is emitted as ELF.
+/// `program` as a single image for `target`, else, when the image leaves a
+/// name undefined, linked as the driver links it: the on-demand compiler
+/// runtime and C library sources a single image has no link step for
+/// define what a fixture's library calls need.
+// TODO(#2774): a single image takes the compiler-runtime routines itself.
+#[cfg(all(feature = "linker", target_os = "linux"))]
+pub fn single_image_or_linked(
+    program: &Program,
+    target: crate::Target,
+    opts: crate::NativeOptions,
+) -> Result<Vec<u8>, String> {
+    match crate::emit_native_with_options(program, target, opts.clone()) {
+        Ok(bytes) => Ok(bytes),
+        Err(e)
+            if (e.diagnostics().iter())
+                .any(|d| d.code == crate::c5::diag::Code::UNDEFINED_SYMBOL) =>
+        {
+            link_executable_with_runtime(program, target, opts).map_err(|e| format!("link: {e}"))
+        }
+        Err(e) => Err(format!("emit_native: {e}")),
+    }
+}
+
 #[cfg(feature = "linker")]
 pub fn link_executable_with_runtime(
     program: &Program,

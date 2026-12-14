@@ -51,9 +51,9 @@ fn build_and_run_outcome_with_options(src: &str, stem: &str, opts: NativeOptions
         Ok(p) => p,
         Err(e) => return RunOutcome::BuildError(format!("compile: {e}")),
     };
-    let bytes = match emit_native_with_options(&program, Target::LinuxX64, opts) {
+    let bytes = match super::single_image_or_linked(&program, Target::LinuxX64, opts) {
         Ok(b) => b,
-        Err(e) => return RunOutcome::BuildError(format!("emit_native: {e}")),
+        Err(e) => return RunOutcome::BuildError(e),
     };
 
     let path = super::unique_temp_path("badc-elf64-test", stem, ".bin");
@@ -522,9 +522,8 @@ fn build_and_run_fixture_with_options(name: &str, opts: NativeOptions, suffix: &
 
 /// glibc exports `strlcpy` and `strlcat` only above the version floor, so a
 /// Linux image takes them from `libc/lib/string_ext.c`, which joins the link
-/// because the fixture leaves them undefined. `fixture_parity` emits one
-/// object and never links; this builds the fixture through the
-/// object-then-link writer.
+/// because the fixture leaves them undefined. This builds the fixture
+/// without the test prelude through the object-then-link writer.
 #[test]
 fn string_extensions_join_the_linux_link() {
     let src = super::load_fixture("self_declared_string_and_ctype_extensions.c");

@@ -1270,11 +1270,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("creat_creates_and_truncates.c", 0),
     row("object_size_of_a_dereferenced_pointer_variable.c", 0),
     row("object_size_of_an_array_completed_later.c", 0),
-    row("self_declared_string_and_ctype_extensions.c", 0).skip(
-        ELF | ELF_X64,
-        "its `strlcpy` comes from the on-demand join, which a single image has no link step for; \
-             `string_extensions_join_the_linux_link` runs it",
-    ),
+    row("self_declared_string_and_ctype_extensions.c", 0),
     row("semaphore_counts_and_waits.c", 0),
     row("temp_files_truncate_sleep.c", 0),
     row("basename_dirname_split.c", 0),

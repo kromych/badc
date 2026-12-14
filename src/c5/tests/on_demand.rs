@@ -108,6 +108,18 @@ fn a_weak_definition_pulls_its_on_demand_source_under_the_interpreter() {
     assert_eq!(interp_exit_with_pool(WEAK_USER, WEAK_POOL), 7);
 }
 
+/// `<e.c>` does not compile; its index names nothing the run wants.
+const UNWANTED_POOL: &[(&str, &str)] = &[
+    ("<b.c>", "int g(void) { return 6; }"),
+    ("<e.c>", "int unwanted(void) { return undeclared; }"),
+];
+const CALLS_G: &str = "int g(void); int main(void) { return g(); }";
+
+#[test]
+fn a_source_defining_no_wanted_name_is_not_compiled_under_the_interpreter() {
+    assert_eq!(interp_exit_with_pool(CALLS_G, UNWANTED_POOL), 6);
+}
+
 #[cfg(any(
     target_os = "linux",
     all(target_os = "macos", target_arch = "aarch64"),
@@ -162,6 +174,11 @@ mod jit {
     fn a_members_reference_binds_to_the_programs_definition_under_the_jit() {
         assert_eq!(jit_exit_with_pool(PROGRAM_FIRST, SHADOWED_POOL), 7);
     }
+
+    #[test]
+    fn a_source_defining_no_wanted_name_is_not_compiled_under_the_jit() {
+        assert_eq!(jit_exit_with_pool(CALLS_G, UNWANTED_POOL), 6);
+    }
 }
 
 /// A unit given whole beside the program: it defines nothing the program
@@ -193,4 +210,113 @@ fn a_joined_program_is_taken_whole_under_the_interpreter() {
         .run()
         .expect("run");
     assert_eq!(rc, 42);
+}
+
+type Names = alloc::collections::BTreeSet<String>;
+
+/// What `src` defines as its index reads it, as its program and as its
+/// object list it; `None` where `options` does not compile it.
+fn definitions(src: &str, target: Target, options: &CompileOptions) -> Option<[Names; 3]> {
+    let indexed = crate::source_definitions(src, target, options).expect("index");
+    let program = Compiler::with_options(src.to_string(), target, options.clone());
+    let program = program.compile().ok()?;
+    let (strong, weak) = program.external_definitions();
+    let mut emit = crate::NativeOptions::new().for_embedded_sources();
+    emit.output_kind = crate::OutputKind::Relocatable;
+    let image = crate::emit_native_reporting(program, target, emit, None)
+        .ok()?
+        .image;
+    let object = crate::parse_native_elf(&image).expect("object");
+    let defined =
+        |s: &&crate::NativeSymbol| s.binding != 0 && s.section != crate::NativeSymSection::Undef;
+    let in_object = object
+        .symbols
+        .iter()
+        .filter(defined)
+        .map(|s| s.name.clone())
+        .collect();
+    Some([indexed, strong.into_iter().chain(weak).collect(), in_object])
+}
+
+/// The declarations an index reads, each with what it defines.
+const DECLARATIONS: &[&str] = &[
+    "int f(void) { return 0; }",
+    "static int g(void) { return 1; } int h; static int k;",
+    "extern int e; extern int i = 3; extern int fn(void);",
+    "typedef int T; T v, (w); typedef T U;",
+    "int (*fp)(void) = 0; int (pf)(void) { return 0; }",
+    "void (*handler(int s, void (*h)(int)))(int) { (void)s; return h; }",
+    "struct S { int a; } s; struct Tag; enum E { A, B } e1;",
+    "int lab(void) __asm__(\"renamed\"); int lab(void) { return 2; }",
+    "__attribute__((weak)) int wk(void) { return 0; }",
+    "int tgt(void) { return 0; } int al(void) __attribute__((alias(\"tgt\")));",
+    "#pragma weak pw\nint pw(void) { return 0; }\n#pragma weak nowhere",
+    "int f2(void) { return 0; }\n#pragma weak walias = f2",
+    "inline int inl(void) { return 0; } extern inline int einl(void) { return 1; }",
+    "int plain(void); inline int plain(void) { return 0; }",
+    "inline int called(void) { return 0; } int caller(void) { return called(); }",
+    "static int st(void); int st(void) { return 0; } int use_st(void) { return st(); }",
+    "inline int ex(void); extern int ex(void); inline int ex(void) { return 0; }",
+    "inline int gi(void); extern inline int gi(void) { return 0; }",
+    "__attribute__((gnu_inline)) inline int ga(void) { return 0; }",
+    "__attribute__((gnu_inline)) extern inline int gb(void) { return 0; }",
+    "__attribute__((used)) inline int kept(void) { return 0; }",
+    "__asm__(\".globl asm_fn\\nasm_fn:\\n ret\\n\");",
+    "#define DEF(n) int n(void) { return 0; }\nDEF(made)",
+    "#ifdef _WIN32\nint win_only(void) { return 0; }\n#else\nint not_win(void) { return 0; }\n#endif",
+    "int arr[3] = {1, 2, 3}, *ptr = arr; _Thread_local int tl;",
+    "#include <math.h>\nint uses_math(void) { return (int)fabs(-1.0); }",
+];
+
+/// The index of a source lists the external names its object defines, under
+/// the C17 6.7.4p7 and the GNU89 inline rules, on every target.
+#[test]
+fn a_sources_index_lists_the_names_it_defines() {
+    let options = CompileOptions::default().with_no_entry_point(true);
+    for options in [options.clone(), options.with_gnu89_inline(true)] {
+        for target in Target::ALL {
+            for src in DECLARATIONS {
+                let [indexed, _, in_object] = definitions(src, target, &options).expect("compile");
+                assert_eq!(indexed, in_object, "{target:?}: {src}");
+            }
+        }
+    }
+}
+
+/// Each on-demand source's index lists the names its program and its object
+/// define on every target, under each setting the pool compiles it with.
+/// Release-only: it compiles every source 30 times.
+#[test]
+#[cfg(not(debug_assertions))]
+fn each_on_demand_sources_index_lists_the_names_it_defines() {
+    let base = || CompileOptions::default().with_no_entry_point(true);
+    let define = |name: &str| base().with_defines(alloc::vec![(name.to_string(), "1".to_string())]);
+    let settings = [
+        base(),
+        define("__BADC_EFI__"),
+        define("__BADC_INTERP__"),
+        base().with_code_model(crate::c5::CodeModel::Kernel),
+        base().with_optimize(true),
+        base().with_no_fp_regs(true),
+    ];
+    let sources = crate::c5::runtime::embedded_compiler_rt().iter();
+    let sources: alloc::vec::Vec<_> = sources.chain(crate::c5::runtime::embedded_libc()).collect();
+    let mut wrong = alloc::vec::Vec::new();
+    for target in Target::ALL {
+        for (i, options) in settings.iter().enumerate() {
+            for (name, body) in &sources {
+                let Some([indexed, in_program, in_object]) = definitions(body, target, options)
+                else {
+                    continue;
+                };
+                if indexed != in_object || indexed != in_program {
+                    let at = alloc::format!("{target:?} setting {i} {name}");
+                    wrong.push(alloc::format!(
+                        "{at}: {indexed:?} {in_program:?} {in_object:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

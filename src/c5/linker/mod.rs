@@ -74,6 +74,8 @@ pub(crate) mod object;
 #[cfg(feature = "std")]
 pub(crate) mod on_demand;
 #[cfg(feature = "std")]
+mod pool_index;
+#[cfg(feature = "std")]
 pub(crate) mod relocatable;
 #[cfg(feature = "std")]
 mod section_groups;
@@ -175,7 +177,9 @@ pub use object::{
     parse_native_object, parse_native_object_for, parse_shared_library,
 };
 #[cfg(feature = "std")]
-pub use on_demand::OnDemandSources;
+pub use on_demand::{OnDemandSources, map_concurrently};
+#[cfg(feature = "std")]
+pub use pool_index::source_definitions;
 #[cfg(feature = "std")]
 #[allow(unused_imports)]
 pub use relocatable::{

@@ -22,7 +22,8 @@ pub(crate) struct Member {
     pub(crate) eager: bool,
 }
 
-/// The on-demand sources for one target, compiled once a run needs them.
+/// The on-demand sources for one target, indexed once a run needs them and
+/// each compiled once a name its index lists is wanted.
 pub struct OnDemandSources {
     target: Target,
     options: CompileOptions,
@@ -33,9 +34,9 @@ pub struct OnDemandSources {
     /// Names the run treats as referenced (`-u`), so the member defining
     /// one is pulled.
     required: Vec<String>,
-    members: core::cell::OnceCell<Result<Vec<Member>, C5Error>>,
+    members: core::cell::OnceCell<Result<Pool, C5Error>>,
     /// The members as the interpreter runs them ([`Self::interp_members`]).
-    interp_members: core::cell::OnceCell<Result<Vec<Member>, C5Error>>,
+    interp_members: core::cell::OnceCell<Result<Pool, C5Error>>,
 }
 
 impl OnDemandSources {
@@ -98,44 +99,108 @@ impl OnDemandSources {
         }
     }
 
-    /// The members defining anything for the target.
-    pub(crate) fn members(&self) -> Result<&[Member], C5Error> {
-        let compiled = self.members.get_or_init(|| self.compile(false));
-        compiled.as_deref().map_err(Clone::clone)
+    /// The members a native run joins.
+    pub(crate) fn members(&self) -> Result<&Pool, C5Error> {
+        let pool = self.members.get_or_init(|| self.pool(false));
+        pool.as_ref().map_err(Clone::clone)
     }
 
     /// [`Self::members`] for the interpreter, which runs no assembly: the
     /// sources see `__BADC_INTERP__` and take their C forms.
-    pub(crate) fn interp_members(&self) -> Result<&[Member], C5Error> {
-        let compiled = self.interp_members.get_or_init(|| self.compile(true));
-        compiled.as_deref().map_err(Clone::clone)
+    pub(crate) fn interp_members(&self) -> Result<&Pool, C5Error> {
+        let pool = self.interp_members.get_or_init(|| self.pool(true));
+        pool.as_ref().map_err(Clone::clone)
     }
 
-    fn compile(&self, interp: bool) -> Result<Vec<Member>, C5Error> {
-        let mut out: Vec<Member> =
-            Vec::with_capacity(self.extra_programs.len() + self.sources.len());
-        for program in &self.extra_programs {
-            let (strong, weak) = program.external_definitions();
-            out.push(Member {
-                program: program.clone(),
-                strong,
-                weak,
-                eager: true,
-            });
-        }
+    fn pool(&self, interp: bool) -> Result<Pool, C5Error> {
+        let eager = (self.extra_programs.iter())
+            .map(|program| {
+                let (strong, weak) = program.external_definitions();
+                let program = program.clone();
+                Member {
+                    program,
+                    strong,
+                    weak,
+                    eager: true,
+                }
+            })
+            .collect();
         let mut options = self.options.clone();
         if interp {
             (options.defines).push(("__BADC_INTERP__".to_string(), "1".to_string()));
         }
-        let (target, options) = (self.target, &options);
-        let compile = |(label, body): &(String, &str)| {
-            // The runtime is compiled as a toolchain builds its own: a
-            // sanitizer handler running a check would recurse into it.
-            let options = (options.clone())
-                .with_source_label(label.clone())
+        // The runtime is compiled as a toolchain builds its own: a
+        // sanitizer handler running a check would recurse into it.
+        let options = |label: &str| {
+            (options.clone())
+                .with_source_label(label.to_string())
                 .with_no_entry_point(true)
-                .with_sanitize(Default::default());
-            let program = Compiler::with_options(body.to_string(), target, options).compile()?;
+                .with_sanitize(Default::default())
+        };
+        let target = self.target;
+        let index = map_concurrently(&self.sources, |(label, body)| {
+            let options = options(label);
+            super::pool_index::source_definitions(body, target, &options).map(|names| Source {
+                text: body,
+                options,
+                names,
+                member: core::cell::OnceCell::new(),
+            })
+        });
+        let sources = index.into_iter().collect::<Result<_, C5Error>>()?;
+        Ok(Pool {
+            target,
+            eager,
+            sources,
+        })
+    }
+}
+
+/// `f` over `items`, each on a thread of its own where the host has threads;
+/// the results come back in the order of `items`.
+pub fn map_concurrently<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    if !crate::c5::host::STD_HAS_THREADS {
+        return items.iter().map(f).collect();
+    }
+    std::thread::scope(|scope| {
+        let f = &f;
+        let jobs: Vec<_> = (items.iter())
+            .map(|item| scope.spawn(move || f(item)))
+            .collect();
+        (jobs.into_iter())
+            .map(|job| job.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+            .collect()
+    })
+}
+
+/// One on-demand source: what it compiles under, the names its index lists,
+/// and the member it compiles to.
+struct Source {
+    text: &'static str,
+    options: CompileOptions,
+    names: BTreeSet<String>,
+    member: core::cell::OnceCell<Member>,
+}
+
+/// The programs a run was given whole, then the on-demand sources.
+pub(crate) struct Pool {
+    target: Target,
+    eager: Vec<Member>,
+    sources: Vec<Source>,
+}
+
+impl Pool {
+    /// Compile, together, every source not yet compiled whose index lists a
+    /// name `wanted` holds.
+    fn compile_wanted(&self, wanted: impl Fn(&str) -> bool) -> Result<(), C5Error> {
+        let due: Vec<&Source> = (self.sources.iter())
+            .filter(|s| s.member.get().is_none() && s.names.iter().any(|n| wanted(n)))
+            .collect();
+        let jobs: Vec<(&str, &CompileOptions)> = due.iter().map(|s| (s.text, &s.options)).collect();
+        let target = self.target;
+        let compiled = map_concurrently(&jobs, |&(text, options)| {
+            let program = Compiler::with_options(text.to_string(), target, options.clone());
+            let program = program.compile()?;
             let (strong, weak) = program.external_definitions();
             Ok(Member {
                 program,
@@ -143,46 +208,47 @@ impl OnDemandSources {
                 weak,
                 eager: false,
             })
+        });
+        for (s, member) in due.into_iter().zip(compiled) {
+            let _ = s.member.set(member?);
+        }
+        Ok(())
+    }
+
+    /// Member `i`: a program given whole, else the source compiled when its
+    /// index lists a name `wanted` holds.
+    fn member(&self, i: usize, wanted: impl Fn(&str) -> bool) -> Result<Option<&Member>, C5Error> {
+        let Some(s) = i.checked_sub(self.eager.len()) else {
+            return Ok(Some(&self.eager[i]));
         };
-        let members: Vec<Member> = if crate::c5::host::STD_HAS_THREADS {
-            std::thread::scope(|scope| {
-                let jobs: Vec<_> = (self.sources.iter())
-                    .map(|source| scope.spawn(move || compile(source)))
-                    .collect();
-                (jobs.into_iter())
-                    .map(|job| job.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
-                    .collect::<Result<_, C5Error>>()
-            })?
-        } else {
-            (self.sources.iter())
-                .map(compile)
-                .collect::<Result<_, C5Error>>()?
-        };
-        out.extend(
-            members
-                .into_iter()
-                .filter(|m| !m.strong.is_empty() || !m.weak.is_empty()),
-        );
-        Ok(out)
+        let source = &self.sources[s];
+        if !source.names.iter().any(|n| wanted(n)) {
+            return Ok(None);
+        }
+        self.compile_wanted(wanted)?;
+        Ok(source.member.get())
     }
 }
 
 /// Pull, as a link rescans an archive, each member defining a name in
 /// `undefined`, globally or weakly (gABI, Symbol Table), until a pass pulls
-/// none; `pull(i)` joins member `i` and returns the strong references it
-/// leaves undefined.
+/// none; `pull` joins a member and returns the strong references it leaves
+/// undefined.
 pub(crate) fn select(
-    members: &[Member],
+    pool: &Pool,
     defined: &mut BTreeSet<String>,
     undefined: &mut BTreeSet<String>,
-    mut pull: impl FnMut(usize) -> Result<Vec<String>, C5Error>,
+    mut pull: impl FnMut(&Member) -> Result<Vec<String>, C5Error>,
 ) -> Result<(), C5Error> {
-    let mut pulled = alloc::vec![false; members.len()];
+    let count = pool.eager.len() + pool.sources.len();
+    let mut pulled = alloc::vec![false; count];
     let pull_wanted = |pulled: &mut Vec<bool>, i: usize| {
         if pulled[i] {
             return Ok(false);
         }
-        let m = &members[i];
+        let Some(m) = pool.member(i, |n| undefined.contains(n))? else {
+            return Ok(false);
+        };
         let names = || m.strong.iter().chain(&m.weak);
         if !m.eager && !names().any(|n| undefined.contains(n)) {
             return Ok(false);
@@ -192,12 +258,12 @@ pub(crate) fn select(
             undefined.remove(n);
             defined.insert(n.clone());
         }
-        for n in pull(i)? {
+        for n in pull(m)? {
             if !defined.contains(&n) {
                 undefined.insert(n);
             }
         }
         Ok(true)
     };
-    super::rescan_members(members.len(), &mut pulled, pull_wanted, |_| false)
+    super::rescan_members(count, &mut pulled, pull_wanted, |_| false)
 }

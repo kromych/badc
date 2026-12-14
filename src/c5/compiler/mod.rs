@@ -3505,6 +3505,22 @@ impl Compiler {
         Ok((text, pp.include_records))
     }
 
+    /// [`Self::preprocess`], with the names the `#pragma weak name = target`
+    /// lines the pass consumed define.
+    pub(crate) fn preprocess_weak_aliases(
+        source: String,
+        target: Target,
+        opts: CompileOptions,
+    ) -> Result<(String, Vec<String>), C5Error> {
+        let mut pp = Self::configure_preprocessor(target, &opts);
+        let text = pp.process(&source)?;
+        let aliases = pp
+            .weak_pragmas
+            .into_iter()
+            .filter(|(_, target)| target.is_some());
+        Ok((text, aliases.map(|(name, _)| name).collect()))
+    }
+
     /// The `#define` lines of the macros `source` ends with (`-dM -E`).
     pub fn preprocess_macros(
         source: String,

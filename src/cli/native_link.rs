@@ -394,22 +394,26 @@ impl EmbeddedSources<'_> {
         extra: &[(&str, &str)],
         dump: bool,
     ) -> Result<(Vec<u8>, String), badc::C5Error> {
-        let cli = self.cli;
-        // The embedded runtime gates its sections on macros the
-        // driver sets per image: `__BADC_C5_START__`
-        // (an entry stub is emitted), `__BADC_WIN_WINMAIN__`
-        // (WinMain-shaped entry), `__BADC_WIN_WIDE__` (wide
-        // `wmain` / `wWinMain` entry), `__BADC_WIN_UCRT__` (the link
-        // supplies the UCRT), `__BADC_WIN_VCRT__` (the link names the
-        // static VC runtime).
-        let defines = (extra.iter()).map(|(k, v)| (k.to_string(), v.to_string()));
-        let copts = (embedded_compile_options(cli, label))
-            .with_defines(defines.collect())
-            .with_no_entry_point(true);
-        let program = Compiler::with_options(src, cli.target, copts).compile()?;
+        let copts = self.source_options(label, extra);
+        let program = Compiler::with_options(src, self.cli.target, copts).compile()?;
         let mut opts = self.reloc_opts.clone().for_embedded_sources();
         opts.dump_ssa &= dump;
-        badc::emit_native_reporting(program, cli.target, opts, None).map(|e| (e.image, e.ssa_dump))
+        badc::emit_native_reporting(program, self.cli.target, opts, None)
+            .map(|e| (e.image, e.ssa_dump))
+    }
+
+    /// What an embedded source compiles under. The embedded runtime gates
+    /// its sections on macros the driver sets per image in `extra`:
+    /// `__BADC_C5_START__` (an entry stub is emitted),
+    /// `__BADC_WIN_WINMAIN__` (WinMain-shaped entry), `__BADC_WIN_WIDE__`
+    /// (wide `wmain` / `wWinMain` entry), `__BADC_WIN_UCRT__` (the link
+    /// supplies the UCRT), `__BADC_WIN_VCRT__` (the link names the static
+    /// VC runtime).
+    fn source_options(&self, label: &str, extra: &[(&str, &str)]) -> badc::CompileOptions {
+        let defines = (extra.iter()).map(|(k, v)| (k.to_string(), v.to_string()));
+        (embedded_compile_options(self.cli, label))
+            .with_defines(defines.collect())
+            .with_no_entry_point(true)
     }
 
     /// Compile the startup runtime for this image and append its
@@ -510,66 +514,118 @@ impl EmbeddedSources<'_> {
 
     /// Compiler-runtime helpers (a libgcc / compiler-rt subset) and the
     /// bundled C-library sources join the pool on demand, after the
-    /// user's archives so a real libgcc on the link line wins.
-    /// Source-level target gating leaves the object empty for a target
-    /// that references none of them, so it is never pulled. Whether the
-    /// selection stalls turns on the link's inputs, the host's C library
-    /// among them, so this compile stays out of the `--dump-ssa` output.
-    /// The pool joins `slots` as its last archive.
+    /// user's archives so a real libgcc on the link line wins. Each source
+    /// is a member whose index lists the names it defines for this image, a
+    /// source gating itself off for the target none, and compiles once the
+    /// link wants one of them. Whether the selection stalls turns on the
+    /// link's inputs, the host's C library among them, so these compiles
+    /// stay out of the `--dump-ssa` output. The pool joins `slots` as its
+    /// last archive.
     fn push_pool(&mut self, slots: &mut Vec<Slot>, stats: &mut LinkStats) {
         self.pool_slot = Some(slots.len());
         let target = self.cli.target;
         let label = |dir, name| badc::embedded_source_label(dir, name, target);
-        let sources: Vec<(String, &str)> = (badc::embedded_compiler_rt().iter())
+        let sources: Vec<(String, &'static str)> = (badc::embedded_compiler_rt().iter())
             .map(|(name, body)| (label("compiler-rt", name), *body))
             .chain((badc::embedded_libc().iter()).map(|(name, body)| (label("libc", name), *body)))
             .collect();
-        // Each source compiles alone; the objects join in source order.
-        let this = &*self;
         let extra: &[(&str, &str)] = if self.efi {
             &[("__BADC_EFI__", "1")]
         } else {
             &[]
         };
-        let compiled: Vec<_> = std::thread::scope(|scope| {
-            let jobs: Vec<_> = (sources.iter())
-                .map(|(label, body)| {
-                    scope.spawn(move || {
-                        this.compile(label, body.to_string(), extra, false)
-                            .map(|(bytes, _)| bytes)
-                    })
-                })
-                .collect();
-            (jobs.into_iter())
-                .map(|job| job.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
-                .collect()
+        let mut emit = self.reloc_opts.clone().for_embedded_sources();
+        emit.dump_ssa = false;
+        let emit = std::sync::Arc::new(emit);
+        let this = &*self;
+        let indexed = badc::map_concurrently(&sources, |(label, body)| {
+            let options = this.source_options(label, extra);
+            badc::source_definitions(body, target, &options).map(|names| (options, names))
         });
         let mut members = Vec::new();
-        for ((label, _), bytes) in sources.into_iter().zip(compiled) {
-            let bytes = match bytes {
-                Ok(bytes) => bytes,
-                // A source that needs the FP registers the image withholds
-                // is no member: an image needing one of its symbols finds
-                // that symbol undefined.
-                Err(e) if e.needs_withheld_fp() => continue,
-                Err(e) => {
-                    eprint_error("", &e);
-                    std::process::exit(1);
-                }
-            };
-            match badc::parse_native_elf(&bytes) {
-                Ok(mut o) => {
-                    o.source = label;
-                    members.push(o);
-                }
-                Err(e) => {
-                    eprint_diagnostic(format!("badc: {label}: {e}"));
-                    std::process::exit(1);
-                }
+        for ((label, body), indexed) in sources.into_iter().zip(indexed) {
+            let (options, names) = indexed.unwrap_or_else(|e| {
+                eprint_error("", &e);
+                std::process::exit(1);
+            });
+            if !names.is_empty() {
+                let emit = emit.clone();
+                let source = PoolSource {
+                    label,
+                    body,
+                    options,
+                    emit,
+                    target,
+                    names,
+                };
+                members.push(Member::Source(Box::new(source)));
             }
         }
         stats.mark("rtlib");
-        slots.push(Slot::lazy(members));
+        slots.push(Slot::Lazy {
+            members,
+            pulled: Vec::new(),
+        });
+    }
+}
+
+/// An on-demand source of the pool and the names its index lists.
+struct PoolSource {
+    label: String,
+    body: &'static str,
+    options: badc::CompileOptions,
+    emit: std::sync::Arc<badc::NativeOptions>,
+    target: badc::Target,
+    names: std::collections::BTreeSet<String>,
+}
+
+impl PoolSource {
+    fn compile(&self) -> Result<Vec<u8>, badc::C5Error> {
+        let body = self.body.to_string();
+        let program = Compiler::with_options(body, self.target, self.options.clone()).compile()?;
+        let emit = (*self.emit).clone();
+        badc::emit_native_reporting(program, self.target, emit, None).map(|e| e.image)
+    }
+}
+
+/// Compile, together, the on-demand sources of `members` whose index lists
+/// a name `wanted` holds.
+fn read_sources(members: &mut [Member], wanted: impl Fn(&str) -> bool) {
+    let due: Vec<usize> = (0..members.len())
+        .filter(|&i| matches!(&members[i], Member::Source(s) if s.names.iter().any(|n| wanted(n))))
+        .collect();
+    let jobs: Vec<&PoolSource> = (due.iter())
+        .filter_map(|&i| match &members[i] {
+            Member::Source(s) => Some(&**s),
+            _ => None,
+        })
+        .collect();
+    let compiled = badc::map_concurrently(&jobs, |s| s.compile());
+    for (i, bytes) in due.into_iter().zip(compiled) {
+        let Member::Source(s) = core::mem::replace(&mut members[i], Member::Absent) else {
+            continue;
+        };
+        let bytes = match bytes {
+            Ok(bytes) => bytes,
+            // A source that needs the FP registers the image withholds
+            // is no member: an image needing one of its symbols finds
+            // that symbol undefined.
+            Err(e) if e.needs_withheld_fp() => continue,
+            Err(e) => {
+                eprint_error("", &e);
+                std::process::exit(1);
+            }
+        };
+        match badc::parse_native_elf(&bytes) {
+            Ok(mut o) => {
+                o.source = s.label;
+                members[i] = Member::Read(Box::new(o));
+            }
+            Err(e) => {
+                eprint_diagnostic(format!("badc: {}: {e}", s.label));
+                std::process::exit(1);
+            }
+        }
     }
 }
 
@@ -791,11 +847,14 @@ struct Unread {
     names: Vec<String>,
 }
 
-/// An archive member: unread, read, or moved into the link.
+/// An archive member: unread, read, or moved into the link; an on-demand
+/// source before it compiles, or one that compiles to nothing.
 enum Member {
     Unread(Unread),
+    Source(Box<PoolSource>),
     Read(Box<badc::NativeObject>),
     Pulled,
+    Absent,
 }
 
 impl Member {
@@ -829,7 +888,7 @@ impl Member {
     fn object(&self) -> Option<&badc::NativeObject> {
         match self {
             Member::Read(o) => Some(o),
-            Member::Unread(_) | Member::Pulled => None,
+            _ => None,
         }
     }
 
@@ -838,7 +897,7 @@ impl Member {
         self.read_now(target);
         match self {
             Member::Read(o) => Some(*o),
-            Member::Unread(_) | Member::Pulled => None,
+            _ => None,
         }
     }
 }
@@ -860,16 +919,6 @@ enum Slot {
 }
 
 impl Slot {
-    fn lazy(members: Vec<badc::NativeObject>) -> Self {
-        Slot::Lazy {
-            members: members
-                .into_iter()
-                .map(|o| Member::Read(Box::new(o)))
-                .collect(),
-            pulled: Vec::new(),
-        }
-    }
-
     /// The objects the slot holds or may pull, of the members read.
     fn objects(&self) -> impl Iterator<Item = &badc::NativeObject> {
         let (fixed, members): (&[_], &[_]) = match self {
@@ -887,6 +936,7 @@ impl Slot {
 fn read_members_naming(slots: &mut [Slot], names: &[&str], target: badc::Target) {
     for slot in slots.iter_mut() {
         if let Slot::Lazy { members, .. } = slot {
+            read_sources(members, |n| names.contains(&n));
             for m in members.iter_mut() {
                 m.read_if(target, |n| names.contains(&n));
             }
@@ -1099,8 +1149,12 @@ impl Selection {
         let Slot::Lazy { members, pulled } = &mut slots[k] else {
             return false;
         };
+        let wanted = |n: &str| self.undefined.contains_key(n);
+        if matches!(&members[i], Member::Source(s) if s.names.iter().any(|n| wanted(n))) {
+            read_sources(members, wanted);
+        }
         let member = &mut members[i];
-        member.read_if(self.target, |n| self.undefined.contains_key(n));
+        member.read_if(self.target, wanted);
         let wanted = member.object().and_then(|o| {
             let defined = o.symbols.iter().find_map(|s| {
                 (s.binding != 0

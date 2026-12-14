@@ -666,6 +666,15 @@ fn first_declaring(
         .or_else(|| (own.iter().flat_map(|&h| header_includers(h)).copied()).find(|&h| serves(h)))
 }
 
+/// The macros spelling the specifiers of a definition `<header>` or a header
+/// it includes holds; an includer defines one to take the definition.
+pub(crate) fn definition_macros(header: &str) -> &'static [&'static str] {
+    DEFINITION_MACROS
+        .binary_search_by_key(&header, |&(n, _)| n)
+        .ok()
+        .map_or(&[], |i| DEFINITION_MACROS[i].1)
+}
+
 /// The bundled headers that `#include <header>`.
 fn header_includers(header: &str) -> &'static [&'static str] {
     HEADER_INCLUDERS

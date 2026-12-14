@@ -319,7 +319,8 @@ fn emit_binding_to_header_index() {
     if env::var_os("CARGO_FEATURE_HEADERS").is_none() {
         let empty = "pub(super) const BINDING_TO_HEADER: &[(&str, &[&str])] = &[];\n\
                      pub(super) const HEADER_INCLUDERS: &[(&str, &[&str])] = &[];\n\
-                     pub(super) const SYMBOL_TO_HEADER: &[(&str, &[&str])] = &[];\n";
+                     pub(super) const SYMBOL_TO_HEADER: &[(&str, &[&str])] = &[];\n\
+                     pub(super) const DEFINITION_MACROS: &[(&str, &[&str])] = &[];\n";
         fs::write(&dest, empty).expect("write binding index");
         return;
     }
@@ -441,6 +442,31 @@ fn emit_binding_to_header_index() {
             .collect::<Vec<_>>()
             .join(", ");
         out.push_str(&format!("    ({symbol:?}, &[{list}]),\n"));
+    }
+    out.push_str("];\n");
+    // The macros that spell the specifiers of a definition each header or
+    // one it includes holds, sorted by the header.
+    out.push_str("pub(super) const DEFINITION_MACROS: &[(&str, &[&str])] = &[\n");
+    let own: BTreeMap<&str, Vec<String>> = (bodies.iter())
+        .map(|(rel, body)| (*rel, extract_definition_macros(body)))
+        .collect();
+    for (rel, body) in &bodies {
+        let (mut seen, mut i) = (vec![*rel], 0);
+        while i < seen.len() {
+            let more = included_headers(if i == 0 { body } else { &bodies[seen[i]] });
+            for inc in more.filter(|h| bodies.contains_key(h)) {
+                if !seen.contains(&inc) {
+                    seen.push(inc);
+                }
+            }
+            i += 1;
+        }
+        let macros: std::collections::BTreeSet<&String> =
+            seen.iter().flat_map(|h| &own[h]).collect();
+        if !macros.is_empty() {
+            let list: Vec<String> = macros.iter().map(|m| format!("{m:?}")).collect();
+            out.push_str(&format!("    ({rel:?}, &[{}]),\n", list.join(", ")));
+        }
     }
     out.push_str("];\n");
     fs::write(&dest, out).expect("write binding index");
@@ -611,6 +637,73 @@ fn extract_prototype_names(body: &str) -> Vec<String> {
         }
         // A `;` ends a declaration; a `}` here closes an `extern "C"` block.
         start = matches!(toks[i], Tok::Punct(b';' | b'}'));
+        i += 1;
+    }
+    out
+}
+
+/// The identifiers, keywords aside, that spell the declaration specifiers of
+/// a file-scope definition in `body` -- a function with a body or an
+/// initialized object -- that does not spell `static`: by C17 6.9p5 a header
+/// holds such a definition for one includer, which defines these macros.
+fn extract_definition_macros(body: &str) -> Vec<String> {
+    let toks = header_tokens(body);
+    let mut out = Vec::new();
+    let mut take = |decl: &[Tok<'_>]| {
+        if decl
+            .iter()
+            .any(|t| matches!(t, Tok::Word("static" | "typedef")))
+        {
+            return;
+        }
+        let mut words = Vec::new();
+        let mut i = 0;
+        while i < decl.len() {
+            match decl[i] {
+                Tok::Word(w)
+                    if is_operand_keyword(w) && decl.get(i + 1) == Some(&Tok::Punct(b'(')) =>
+                {
+                    i = group_end(decl, i + 1, b'(', b')');
+                    continue;
+                }
+                Tok::Punct(b'(' | b'=' | b'[') => break,
+                Tok::Word(w) if !is_c_keyword(w) => words.push(w),
+                _ => {}
+            }
+            i += 1;
+        }
+        words.pop();
+        out.extend(words.into_iter().map(String::from));
+    };
+    let (mut i, mut start) = (0, 0);
+    while i < toks.len() {
+        match toks[i] {
+            Tok::Word("extern")
+                if matches!(toks.get(i + 1), Some(Tok::Str))
+                    && toks.get(i + 2) == Some(&Tok::Punct(b'{')) =>
+            {
+                (i, start) = (i + 3, i + 3);
+                continue;
+            }
+            Tok::Punct(b'(') => {
+                i = group_end(&toks, i, b'(', b')');
+                continue;
+            }
+            Tok::Punct(b'{') => {
+                let function = i > start && toks[i - 1] == Tok::Punct(b')');
+                if function {
+                    take(&toks[start..i]);
+                }
+                i = group_end(&toks, i, b'{', b'}');
+                if function {
+                    start = i;
+                }
+                continue;
+            }
+            Tok::Punct(b'=') => take(&toks[start..i]),
+            Tok::Punct(b';' | b'}') => start = i + 1,
+            _ => {}
+        }
         i += 1;
     }
     out

@@ -1294,13 +1294,9 @@ mod jit_impl {
         let members = sources.members()?;
         let mut embedded_opts = options.clone().for_embedded_sources();
         embedded_opts.dump_ssa = false;
-        crate::c5::linker::on_demand::select(members, &mut defined, &mut undefined, |i| {
-            let unit_opts = if members[i].eager {
-                options
-            } else {
-                &embedded_opts
-            };
-            let unit = prepare_unit(&members[i].program, target, unit_opts, &mut |_| {})?;
+        crate::c5::linker::on_demand::select(members, &mut defined, &mut undefined, |m| {
+            let unit_opts = if m.eager { options } else { &embedded_opts };
+            let unit = prepare_unit(&m.program, target, unit_opts, &mut |_| {})?;
             let refs = unit.undefined().into_iter().collect();
             units.push(unit);
             Ok(refs)

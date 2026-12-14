@@ -1217,7 +1217,10 @@ impl<'a> BodyChecker<'a> {
             is_inferring_ret: explicit_ret.is_none(),
             inferred_ret: None,
             provisional_try_ret: None,
-            provisional_result_ok: None,
+            provisional_result_ok: explicit_ret
+                .is_none()
+                .then_some(self.provisional_result_ok)
+                .flatten(),
             provisional_result_err: explicit_ret
                 .is_none()
                 .then_some(self.provisional_result_err)

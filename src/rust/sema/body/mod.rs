@@ -1089,6 +1089,7 @@ impl<'a> BodyChecker<'a> {
                                     hint_ty = Some(et);
                                 } else if expr_needs_inference_hint(ie)
                                     || self.expr_has_unbound_generic_ret(ie)
+                                    || self.expr_branches_have_unbound_generic(ie)
                                     || matches!(
                                         &ie.kind,
                                         ExprKind::StructLit { path, ty_args, .. }
@@ -2465,7 +2466,7 @@ impl<'a> BodyChecker<'a> {
                                 if inferred_elems.iter().any(Option::is_some)
                                     && inferred_elems.iter().any(Option::is_none)
                                 {
-                                    let (call_expr, is_try) = match &ie.kind {
+                                    let (mut call_expr, is_try) = match &ie.kind {
                                         ExprKind::Try(inner) => (inner.as_ref(), true),
                                         _ => {
                                             if let Some(scrut) = tri_match_scrutinee {
@@ -2474,6 +2475,29 @@ impl<'a> BodyChecker<'a> {
                                                 (ie, false)
                                             }
                                         }
+                                    };
+                                    if is_try {
+                                        while let ExprKind::MethodCall {
+                                            receiver, method, ..
+                                        } = &call_expr.kind
+                                            && matches!(
+                                                method.as_str(),
+                                                "map_err" | "context" | "with_context"
+                                            )
+                                        {
+                                            call_expr = receiver.as_ref();
+                                        }
+                                    }
+                                    let is_await = if let ExprKind::Field {
+                                        base,
+                                        field: FieldName::Named(fnm),
+                                    } = &call_expr.kind
+                                        && fnm == "await"
+                                    {
+                                        call_expr = base.as_ref();
+                                        true
+                                    } else {
+                                        false
                                     };
                                     if let ExprKind::MethodCall {
                                         receiver: m_recv,
@@ -2492,13 +2516,33 @@ impl<'a> BodyChecker<'a> {
                                             .or_else(|| {
                                                 self.sema.find_trait_impl_method(rty, m_name, None)
                                             })
-                                            && let Some(tup_tes) =
+                                            && let Some((unify_mod, tup_tes)) =
                                                 fdecl.ret.as_ref().and_then(|ret_te| {
+                                                    let eff_ret = if is_await {
+                                                        match &ret_te.kind {
+                                                            TypeExprKind::ImplTrait {
+                                                                assoc_bounds,
+                                                                ..
+                                                            } => assoc_bounds.iter().find_map(
+                                                                |(_, aname, ate)| {
+                                                                    (aname == "Output")
+                                                                        .then_some(ate.clone())
+                                                                },
+                                                            )?,
+                                                            _ => ret_te.clone(),
+                                                        }
+                                                    } else {
+                                                        ret_te.clone()
+                                                    };
+                                                    let (umod, exp_ret) = self
+                                                        .expand_type_alias_for_unify(
+                                                            fn_mod, eff_ret,
+                                                        );
                                                     if is_try {
                                                         if let TypeExprKind::Path {
                                                             segs: rsegs,
                                                             args: rargs,
-                                                        } = &ret_te.kind
+                                                        } = &exp_ret.kind
                                                             && matches!(
                                                                 rsegs.last().map(String::as_str),
                                                                 Some("Result" | "Option")
@@ -2510,14 +2554,14 @@ impl<'a> BodyChecker<'a> {
                                                             && let TypeExprKind::Tuple(tes) =
                                                                 &ok_te.kind
                                                         {
-                                                            Some(tes.clone())
+                                                            Some((umod, tes.clone()))
                                                         } else {
                                                             None
                                                         }
                                                     } else if let TypeExprKind::Tuple(tes) =
-                                                        &ret_te.kind
+                                                        &exp_ret.kind
                                                     {
-                                                        Some(tes.clone())
+                                                        Some((umod, tes.clone()))
                                                     } else {
                                                         None
                                                     }
@@ -2552,6 +2596,7 @@ impl<'a> BodyChecker<'a> {
                                                 inferred_elems.iter().zip(tup_tes.iter())
                                             {
                                                 if let Some(st) = *slot {
+                                                    let before = inf_t.len() + inf_c.len();
                                                     self.sema.unify_type_expr(
                                                         rte,
                                                         st,
@@ -2561,20 +2606,48 @@ impl<'a> BodyChecker<'a> {
                                                         fn_mod,
                                                         Some(rty),
                                                     );
+                                                    if inf_t.len() + inf_c.len() == before
+                                                        && unify_mod != fn_mod
+                                                    {
+                                                        self.sema.unify_type_expr(
+                                                            rte,
+                                                            st,
+                                                            &fdecl.generics,
+                                                            &mut inf_t,
+                                                            &mut inf_c,
+                                                            unify_mod,
+                                                            Some(rty),
+                                                        );
+                                                    }
                                                 }
                                             }
                                             for (slot, rte) in
                                                 inferred_elems.iter_mut().zip(tup_tes.iter())
                                             {
                                                 if slot.is_none()
-                                                    && let Some(rt) = self.try_resolve_under(
-                                                        rte,
-                                                        fn_mod,
-                                                        Some(rty),
-                                                        Some(&imp_subst),
-                                                        &inf_t,
-                                                        &inf_c,
-                                                    )
+                                                    && let Some(rt) = self
+                                                        .try_resolve_under(
+                                                            rte,
+                                                            fn_mod,
+                                                            Some(rty),
+                                                            Some(&imp_subst),
+                                                            &inf_t,
+                                                            &inf_c,
+                                                        )
+                                                        .or_else(|| {
+                                                            (unify_mod != fn_mod)
+                                                                .then(|| {
+                                                                    self.try_resolve_under(
+                                                                        rte,
+                                                                        unify_mod,
+                                                                        Some(rty),
+                                                                        Some(&imp_subst),
+                                                                        &inf_t,
+                                                                        &inf_c,
+                                                                    )
+                                                                })
+                                                                .flatten()
+                                                        })
                                                 {
                                                     *slot = Some(rt);
                                                 }
@@ -3439,13 +3512,32 @@ impl<'a> BodyChecker<'a> {
                                     set_prov_try = true;
                                 }
                             } else if self.provisional_result_ok.is_none()
-                                && let Some(Expr {
-                                    kind:
-                                        ExprKind::Block {
-                                            block: sel_outer, ..
-                                        },
-                                    ..
-                                }) = block.tail.as_deref()
+                                && let Some(sel_outer) = {
+                                    let mut cur_e = block.tail.as_deref();
+                                    let mut found = None;
+                                    for _ in 0..4 {
+                                        if let Some(Expr {
+                                            kind: ExprKind::Block { block: b, .. },
+                                            ..
+                                        }) = cur_e
+                                        {
+                                            if matches!(
+                                                b.tail.as_deref(),
+                                                Some(Expr {
+                                                    kind: ExprKind::Match { scrutinee, .. },
+                                                    ..
+                                                }) if is_var_path(scrutinee, "__select_result")
+                                            ) {
+                                                found = Some(b);
+                                                break;
+                                            }
+                                            cur_e = b.tail.as_deref();
+                                        } else {
+                                            break;
+                                        }
+                                    }
+                                    found
+                                }
                                 && let Some(Expr {
                                     kind:
                                         ExprKind::Match {
@@ -4770,6 +4862,14 @@ impl<'a> BodyChecker<'a> {
                             te.span,
                             0,
                         )?
+                    } else if tail_exp.is_none()
+                        && self.scopes.len() <= 2
+                        && let Some(fut_out) = self.rpit_future_output
+                    {
+                        let prev_rfo = self.arg_future_output.replace(fut_out);
+                        let res = self.check_expr(te, tail_exp);
+                        self.arg_future_output = prev_rfo;
+                        res?
                     } else {
                         self.check_expr(te, tail_exp)?
                     };
@@ -5355,7 +5455,47 @@ impl<'a> BodyChecker<'a> {
                     if let Some(t) = block.tail.as_deref()
                         && !is_diverging_expr(t)
                     {
-                        collect_live_branches(t, out);
+                        let mut found_local_init = false;
+                        for st in block.stmts.iter().rev() {
+                            if let StmtKind::Let {
+                                pat,
+                                ty: None,
+                                init: Some(ie),
+                                ..
+                            } = &st.kind
+                            {
+                                let mut bnames = Vec::new();
+                                fn collect_pat_idents<'b>(p: &'b Pat, out: &mut Vec<&'b str>) {
+                                    match &p.kind {
+                                        PatKind::Ident { name, subpat, .. } => {
+                                            out.push(name.as_str());
+                                            if let Some(sp) = subpat {
+                                                collect_pat_idents(sp, out);
+                                            }
+                                        }
+                                        PatKind::Tuple { elems, .. }
+                                        | PatKind::TupleStruct { elems, .. } => {
+                                            for e in elems {
+                                                collect_pat_idents(e, out);
+                                            }
+                                        }
+                                        PatKind::Ref { inner, .. } => {
+                                            collect_pat_idents(inner, out);
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                collect_pat_idents(pat, &mut bnames);
+                                if bnames.iter().any(|bn| ast_util::expr_mentions_ident(t, bn)) {
+                                    out.push(ie);
+                                    found_local_init = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if !found_local_init {
+                            collect_live_branches(t, out);
+                        }
                     }
                 }
                 _ => {

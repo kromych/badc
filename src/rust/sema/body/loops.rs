@@ -466,6 +466,30 @@ impl<'a> BodyChecker<'a> {
         {
             self.check_expr(iter, Some(vty))
                 .or_else(|_| self.check_expr(iter, None))?
+        } else if {
+            fn iter_has_as_chunks(e: &Expr) -> bool {
+                match &e.kind {
+                    ExprKind::MethodCall {
+                        receiver,
+                        method,
+                        ty_args,
+                        args,
+                        ..
+                    } => {
+                        (matches!(method.as_str(), "as_chunks" | "as_chunks_mut")
+                            && ty_args.is_empty()
+                            && args.is_empty())
+                            || iter_has_as_chunks(receiver)
+                    }
+                    ExprKind::Field { base, .. } => iter_has_as_chunks(base),
+                    _ => false,
+                }
+            }
+            iter_has_as_chunks(iter)
+        } && let Some(elem_ty) =
+            self.infer_pat_hint_from_block(pat, &body.stmts, body.tail.as_deref())
+        {
+            self.check_iter_expr_with_item_hint(iter, elem_ty)?
         } else {
             self.check_expr(iter, None)?
         };

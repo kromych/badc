@@ -726,6 +726,15 @@ pub mod slice {
         }
     }
 
+    #[inline]
+    pub const fn as_mut_array<const N: usize, T>(s: &mut [T]) -> Option<&mut [T; N]> {
+        if s.len() == N {
+            Option::Some(unsafe { &mut *(s.as_mut_ptr() as *mut [T; N]) })
+        } else {
+            Option::None
+        }
+    }
+
     pub fn trim_ascii_start(s: &[u8]) -> &[u8] {
         let mut i: usize = 0;
         while i < s.len() {

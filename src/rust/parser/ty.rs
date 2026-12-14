@@ -693,8 +693,14 @@ impl<'a> Parser<'a> {
                         extra_assoc_bounds.push((ty.clone(), tpath, aname, ate));
                     }
                     for (tpath, targs) in tbargs {
-                        if !targs.is_empty() {
-                            extra_trait_bounds.push((ty.clone(), tpath, targs));
+                        extra_trait_bounds.push((ty.clone(), tpath, targs));
+                    }
+                    for tpath in tbounds {
+                        if !extra_trait_bounds
+                            .iter()
+                            .any(|(lhs, tp, _)| *tp == tpath && lhs.span == ty.span)
+                        {
+                            extra_trait_bounds.push((ty.clone(), tpath, Vec::new()));
                         }
                     }
                 }

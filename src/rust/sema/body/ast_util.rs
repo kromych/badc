@@ -941,6 +941,20 @@ pub(in crate::rust::sema) fn type_expr_mentions_ident(te: &TypeExpr, ident: &str
                             .is_some_and(|r| type_expr_mentions_ident(r, ident))
                 })
         }
+        TypeExprKind::ImplTrait {
+            bound_args,
+            assoc_bounds,
+            ..
+        } => {
+            bound_args.iter().any(|(_, args)| {
+                args.iter().any(|a| match a {
+                    GenericArg::Type(t) => type_expr_mentions_ident(t, ident),
+                    GenericArg::Const(ce) => is_var_path(ce, ident),
+                })
+            }) || assoc_bounds
+                .iter()
+                .any(|(_, _, t)| type_expr_mentions_ident(t, ident))
+        }
         TypeExprKind::Qualified {
             self_ty,
             trait_args,
@@ -995,6 +1009,20 @@ pub(super) fn type_expr_mentions_ident_directly(te: &TypeExpr, ident: &str) -> b
                     .ret
                     .as_deref()
                     .is_some_and(|r| type_expr_mentions_ident_directly(r, ident))
+        }
+        TypeExprKind::ImplTrait {
+            bound_args,
+            assoc_bounds,
+            ..
+        } => {
+            bound_args.iter().any(|(_, args)| {
+                args.iter().any(|a| match a {
+                    GenericArg::Type(t) => type_expr_mentions_ident_directly(t, ident),
+                    GenericArg::Const(ce) => is_var_path(ce, ident),
+                })
+            }) || assoc_bounds
+                .iter()
+                .any(|(_, _, t)| type_expr_mentions_ident_directly(t, ident))
         }
         TypeExprKind::DynTrait {
             args,

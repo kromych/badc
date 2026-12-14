@@ -68,6 +68,7 @@ pub(super) fn is_mut_slice_or_str_method(method: &str) -> bool {
             | "rchunks_exact_mut"
             | "as_chunks_mut"
             | "as_array_mut"
+            | "as_mut_array"
             | "align_to_mut"
             | "as_mut_ptr_range"
             | "as_mut_ptr"
@@ -290,6 +291,7 @@ impl<'a> BodyChecker<'a> {
                 | "rchunks_exact_mut"
                 | "as_chunks_mut"
                 | "as_array_mut"
+                | "as_mut_array"
                 | "as_mut_ptr_range" => {
                     let sl = self.sema.types.intern_slice(elem);
                     let sl_ref = self.sema.types.intern_ref(true, sl);
@@ -492,6 +494,7 @@ impl<'a> BodyChecker<'a> {
                         | "rchunks_exact_mut"
                         | "as_chunks_mut"
                         | "as_array_mut"
+                        | "as_mut_array"
                         | "as_mut_ptr_range"
                 );
                 let ref_ty = self.sema.types.intern_ref(want_mut, rty);
@@ -899,6 +902,7 @@ impl<'a> BodyChecker<'a> {
                 | "rchunks_exact_mut"
                 | "as_chunks_mut"
                 | "as_array_mut"
+                | "as_mut_array"
                 | "as_mut_ptr_range"
                     if !self.sema.types.is_str_ref(rty) =>
                 {

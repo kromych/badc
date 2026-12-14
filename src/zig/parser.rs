@@ -148,9 +148,12 @@ impl Parser {
     }
 
     fn err_here(&mut self, msg: impl Into<String>) {
+        self.err_at(self.span(), msg);
+    }
+
+    fn err_at(&mut self, span: Span, msg: impl Into<String>) {
         if self.errors.len() < 32 {
-            self.errors
-                .push(ZigError::new(Phase::Parse, self.span(), msg));
+            self.errors.push(ZigError::new(Phase::Parse, span, msg));
         }
     }
 
@@ -1622,10 +1625,24 @@ impl Parser {
         let mut names: Vec<(String, Vec<Span>)> = Vec::new();
         while *self.peek() != TokenKind::RBrace && *self.peek() != TokenKind::Eof {
             let fstart = self.span();
-            if *self.peek() == TokenKind::Dot
+            let named = *self.peek() == TokenKind::Dot
                 && matches!(self.peek_at(1), TokenKind::Ident(_))
-                && *self.peek_at(2) == TokenKind::Eq
-            {
+                && *self.peek_at(2) == TokenKind::Eq;
+            // The grammar's `InitList` holds field initializers or expressions.
+            match fields.first() {
+                Some(InitField::Named { .. }) if !named => {
+                    self.err_here("expected field initializer");
+                }
+                Some(InitField::Positional(_)) if named => {
+                    let eq = self
+                        .tokens
+                        .get(self.pos + 2)
+                        .map_or(Span::DUMMY, |t| t.span);
+                    self.err_at(eq, "expected ',' after initializer");
+                }
+                _ => {}
+            }
+            if named {
                 self.bump(); // '.'
                 let name = self.expect_ident("field name");
                 match names.iter_mut().find(|(n, _)| *n == name) {
@@ -2512,6 +2529,21 @@ mod tests {
 
     fn first_error(src: &str) -> alloc::string::String {
         parse(src).unwrap_err()[0].message.clone()
+    }
+
+    /// An initializer list holds field initializers or expressions, as the
+    /// grammar's `InitList`: an element of the other form is an error.
+    #[test]
+    fn an_initializer_list_does_not_mix_fields_and_expressions() {
+        assert_eq!(
+            first_error("const x = .{ .a = 1, 2 };"),
+            "expected field initializer"
+        );
+        assert_eq!(
+            first_error("const x = .{ 1, .a = 2 };"),
+            "expected ',' after initializer"
+        );
+        assert!(parse("const x = .{ .a = 1, .b = 2 };\nconst y = .{ 1, .a };").is_ok());
     }
 
     /// A parse error names the token it met as spelled.

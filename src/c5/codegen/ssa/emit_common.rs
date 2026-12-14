@@ -3474,8 +3474,8 @@ fn allocate_unit(
                     && !f.has_seh()
                 {
                     let capacity = limits.of(f);
-                    super::pressure_order::lower_peaks(f, capacity);
-                    super::remat::split_across_calls(f, target);
+                    let crowded = super::pressure_order::lower_peaks(f, capacity);
+                    super::remat::split_ranges(f, target, &crowded);
                     super::licm::allocate_hoisted_with_summaries(
                         f,
                         cx,

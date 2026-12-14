@@ -30,13 +30,16 @@ const NO_BANK: u8 = u8::MAX;
 type Key = (i32, i32, usize, u32);
 
 /// Reorder the blocks of `func` whose peak passes `capacity`, where a new
-/// order lowers it. Returns whether any block changed.
-pub(crate) fn lower_peaks(func: &mut FunctionSsa, capacity: BankCapacity) -> bool {
-    lower_peaks_counting(func, capacity).0
+/// order lowers it. Return positions where the integer bank remains full.
+pub(crate) fn lower_peaks(func: &mut FunctionSsa, capacity: BankCapacity) -> Vec<ValueId> {
+    lower_peaks_counting(func, capacity).2
 }
 
 /// [`lower_peaks`], and how many priorities its runs computed.
-fn lower_peaks_counting(func: &mut FunctionSsa, capacity: BankCapacity) -> (bool, usize) {
+fn lower_peaks_counting(
+    func: &mut FunctionSsa,
+    capacity: BankCapacity,
+) -> (bool, usize, Vec<ValueId>) {
     let n = func.insts.len();
     let use_counts = compute_use_counts(func);
     let reads = operands_read(func, &use_counts);
@@ -58,6 +61,7 @@ fn lower_peaks_counting(func: &mut FunctionSsa, capacity: BankCapacity) -> (bool
     let mut order: Vec<ValueId> = (0..n as ValueId).collect();
     let mut live = Live::new(n);
     let mut changed = false;
+    let mut crowded = Vec::new();
     for (b, blk) in func.blocks.iter().enumerate() {
         let (lo, hi) = (blk.inst_range.start as usize, blk.inst_range.end as usize);
         if hi - lo < 2 || hi > n {
@@ -75,25 +79,36 @@ fn lower_peaks_counting(func: &mut FunctionSsa, capacity: BankCapacity) -> (bool
         // No order holds fewer than the values live at the block's ends.
         let floor = [end[0].max(live.count[0]), end[1].max(live.count[1])];
         let full = [0, 1].map(|k| before[k] > capacity.total[k] && before[k] > floor[k]);
-        if !full.contains(&true) {
-            continue;
+        if full.contains(&true) {
+            at_end(&mut live);
+            let new = cx.schedule(&old, &blk.terminator, &mut live, full);
+            at_end(&mut live);
+            let after = cx.peak(&new, &mut live);
+            let lower = (0..2).any(|k| full[k] && after[k] < before[k]);
+            let higher = (0..2).any(|k| after[k] > before[k].max(capacity.total[k]));
+            if lower && !higher {
+                order[lo..hi].copy_from_slice(&new);
+                changed = true;
+            }
         }
-        at_end(&mut live);
-        let new = cx.schedule(&old, &blk.terminator, &mut live, full);
-        at_end(&mut live);
-        let after = cx.peak(&new, &mut live);
-        let lower = (0..2).any(|k| full[k] && after[k] < before[k]);
-        let higher = (0..2).any(|k| after[k] > before[k].max(capacity.total[k]));
-        if lower && !higher {
-            order[lo..hi].copy_from_slice(&new);
-            changed = true;
+        // Preserve full-bank positions for rematerialization in the
+        // final order. No second liveness analysis or per-value table.
+        if before[0] >= capacity.total[0] {
+            at_end(&mut live);
+            for j in (lo..hi).rev() {
+                if live.count[0] >= capacity.total[0] {
+                    crowded.push(j as ValueId);
+                }
+                cx.step_up(order[j], &mut live);
+            }
         }
     }
+    crowded.sort_unstable();
     let keys = cx.keys.get();
     if changed {
         super::tape::reorder(func, &order);
     }
-    (changed, keys)
+    (changed, keys, crowded)
 }
 
 struct Cx<'a> {
@@ -488,7 +503,7 @@ mod tests {
             total: [12, 12],
             callee: [6, 6],
         };
-        let (changed, keys) = lower_peaks_counting(&mut f, capacity);
+        let (changed, keys, _) = lower_peaks_counting(&mut f, capacity);
         assert!(changed, "the run's peak passes the bank");
         let reads = 4 * n as usize;
         assert!(keys <= 2 * (len as usize + reads), "{keys} priorities");

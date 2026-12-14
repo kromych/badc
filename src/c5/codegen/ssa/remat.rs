@@ -322,7 +322,13 @@ fn flags_reader_start(func: &FunctionSsa, layout: &Layout, block: BlockId, at: u
 }
 
 /// The runs of `uses` reached across a call; a value with such a run in a loop keeps every use.
-fn plan(func: &FunctionSsa, layout: &Layout, uses: &[Use]) -> Vec<Run> {
+fn plan(
+    func: &FunctionSsa,
+    layout: &Layout,
+    uses: &[Use],
+    target: Target,
+    crowded: &[ValueId],
+) -> Vec<Run> {
     let weights = block_weights(func);
     let succ = SuccGraph::current(func);
     let mut reach = Reach::new(func.blocks.len());
@@ -340,8 +346,50 @@ fn plan(func: &FunctionSsa, layout: &Layout, uses: &[Use]) -> Vec<Run> {
         if d == NO_BLOCK {
             continue;
         }
-        if uses[group.clone()].iter().any(|u| u.block != d) {
+        let local = uses[group.clone()].iter().all(|u| u.block == d);
+        if !local {
             reach.compute(func, &succ, layout, v);
+        }
+        // Split a gap between two actual reads. The new definition and
+        // every use stay in the original block, outside loops. Only
+        // self-contained, single-instruction values are eligible.
+        let cheap = || match func.insts[v as usize] {
+            Inst::Imm(k) if k != 0 && !func.is_f32(v) => {
+                if target.is_aarch64() {
+                    crate::c5::codegen::aarch64::encode::imm64_insts(k as u64) == 1
+                } else {
+                    !crate::c5::codegen::x86_64::encode::imm_needs_movabs(k)
+                }
+            }
+            Inst::LocalAddr(_) => true,
+            Inst::ImmData(_) | Inst::ImmCode(_) => target.is_x86_64(),
+            _ => false,
+        };
+        if !crowded.is_empty()
+            && local
+            && group.len() >= 2
+            && weights[d as usize] <= 1
+            && cheap()
+            && layout.calls_in(v + 1, layout.read_at(func, &uses[group.end - 1])) == 0
+        {
+            for j in group.start + 1..group.end {
+                let last = layout.read_at(func, &uses[j - 1]);
+                let next = uses[j].at;
+                if next == END || next <= last + 4 {
+                    continue;
+                }
+                let at = flags_reader_start(func, layout, d, next);
+                let p = crowded.partition_point(|&pos| pos <= last);
+                if crowded.get(p).is_some_and(|&pos| pos + 1 < at) {
+                    runs.push(Run {
+                        value: v,
+                        at: At::Before(at),
+                        uses: j..group.end,
+                    });
+                    break;
+                }
+            }
+            continue;
         }
         let reached = |u: &Use| {
             let at = layout.read_at(func, u);
@@ -391,8 +439,13 @@ fn plan(func: &FunctionSsa, layout: &Layout, uses: &[Use]) -> Vec<Run> {
     runs
 }
 
-/// Give every use reached across a call a definition after the call.
-pub(crate) fn split_across_calls(func: &mut FunctionSsa, target: Target) {
+#[cfg(test)]
+fn split_across_calls(func: &mut FunctionSsa, target: Target) {
+    split_ranges(func, target, &[]);
+}
+
+/// Split cheap values across calls or a full integer bank.
+pub(crate) fn split_ranges(func: &mut FunctionSsa, target: Target, crowded: &[ValueId]) {
     let n = func.insts.len();
     if n == 0 || func.blocks.is_empty() {
         return;
@@ -409,7 +462,7 @@ pub(crate) fn split_across_calls(func: &mut FunctionSsa, target: Target) {
     let reads = operands_read(func, &use_counts);
     let layout = Layout::new(func, tls_call);
     let uses = collect_uses(func, &layout, &cand, &reads);
-    let runs = plan(func, &layout, &uses);
+    let runs = plan(func, &layout, &uses, target, crowded);
     if runs.is_empty() {
         return;
     }
@@ -584,6 +637,28 @@ mod tests {
     /// `k = 5; store k; call; store k; store k`: the stores past the
     /// call read one new definition placed ahead of the first, and the
     /// original keeps the store before the call.
+    #[test]
+    fn a_full_bank_splits_a_local_constant_between_reads() {
+        let mut f = func_with(
+            vec![
+                Inst::Imm(5),
+                store_of(0),
+                Inst::Imm(7),
+                store_of(2),
+                store_of(2),
+                store_of(2),
+                store_of(0),
+            ],
+            vec![block(0..7, Terminator::Return(None))],
+        );
+        split_ranges(&mut f, Target::LinuxX64, &[]);
+        assert_eq!(imms(&f, 5), vec![0]);
+        split_ranges(&mut f, Target::LinuxX64, &[3]);
+        assert_eq!(imms(&f, 5), vec![0, 6]);
+        assert_eq!(stored(&f, 1), 0);
+        assert_eq!(stored(&f, 7), 6);
+    }
+
     #[test]
     fn uses_past_a_call_read_a_definition_after_it() {
         let mut f = func_with(

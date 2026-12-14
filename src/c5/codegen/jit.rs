@@ -1286,6 +1286,7 @@ mod jit_impl {
             .collect();
         let mut units = alloc::vec![user];
         let Some(sources) = sources.filter(|_| stalled) else {
+            open_c_library_parts(&libc, &mut units);
             return Ok((units, spellings));
         };
         let (strong, weak) = units[0].program.external_definitions();
@@ -1309,7 +1310,30 @@ mod jit_impl {
                 spellings.insert(n.clone(), String::from(sym));
             }
         }
+        open_c_library_parts(&libc, &mut units);
         Ok((units, spellings))
+    }
+
+    /// Open the libraries of the C library that admitted a name beside each
+    /// unit's own: a function a program declares itself (C99 7.1.4p2) names
+    /// no library, and glibc's libm and the rest are not all loaded in the
+    /// host process, as a native link records each in DT_NEEDED.
+    #[cfg(feature = "linker")]
+    fn open_c_library_parts(libc: &crate::c5::linker::TargetCLibrary, units: &mut [JitUnit]) {
+        let admitted = (libc.libraries()).filter(|l| !l.soname.is_empty() && !l.exports.is_empty());
+        let paths: Vec<&str> = admitted.map(|l| l.soname.as_str()).collect();
+        for unit in units {
+            let dylibs = &mut unit.build.imports.dylibs;
+            for &path in &paths {
+                if !dylibs.iter().any(|d| d.path == path) {
+                    dylibs.push(super::super::ResolvedDylib {
+                        name: String::from(path),
+                        path: String::from(path),
+                        main_executable: false,
+                    });
+                }
+            }
+        }
     }
 
     fn link_table(units: &[JitUnit]) -> LinkTable {

@@ -4727,3 +4727,16 @@ fn operator_arguments_are_one_operator_and_float128_is_a_name() {
         3
     );
 }
+
+/// `$defined` of a macro, by name or by module path, holds when the module
+/// may call it, as for a function.
+#[test]
+#[cfg(feature = "std")]
+fn defined_holds_for_a_macro_the_module_may_call() {
+    let src = "module m;\nmacro int twice(x) => x * 2;\nmacro int hidden() @private => 1;\n\
+               fn int f() => 1;\nmodule main;\nimport m;\nmacro int local_mac() => 7;\n\
+               fn int main() => ($defined(m::twice) ? 1 : 0) + ($defined(local_mac) ? 2 : 0)\n\
+               + ($defined(m::hidden) ? 4 : 0) + ($defined(m::absent) ? 8 : 0)\n\
+               + ($defined(m::f) ? 16 : 0) + ($defined(m::twice, m::f) ? 32 : 0);\n";
+    assert_eq!(run_all(src), 51);
+}

@@ -3190,8 +3190,12 @@ impl Analyzer {
                     || self.lookup_type_in_scope(n).is_some()
                     || self.lookup_fn_in_scope(n).is_some()
                     || self.lookup_global_in_scope(n).is_some()
-                    || self.lookup_fault_in_scope(n).is_some();
+                    || self.lookup_fault_in_scope(n).is_some()
+                    || self.names_visible_macro(expr);
             }
+        }
+        if matches!(expr.kind, ExprKind::Path { .. }) && self.names_visible_macro(expr) {
+            return true;
         }
         // Speculative semantic check with full state rollback so `$defined(...)`
         // cannot poison generic caches, method/operator tables, globals, locals, or CT bindings.
@@ -3205,6 +3209,18 @@ impl Analyzer {
             this.in_defined_probe = prev_defined;
         });
         ok
+    }
+
+    /// `expr`, a name or a module path, names a macro the current module
+    /// may call.
+    fn names_visible_macro(&mut self, expr: &Expr) -> bool {
+        let (found, ok) = self.with_speculative_probe(|this| {
+            this.resolve_macro_callee(expr, expr.span)
+                .is_some_and(|(m, mac)| {
+                    m == "__prelude__" || this.is_item_accessible(&m, &mac.name)
+                })
+        });
+        found && ok
     }
 
     pub(crate) fn eval_ct_iterable(&mut self, expr: &Expr) -> Vec<ConstVal> {

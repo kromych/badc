@@ -372,7 +372,7 @@ fn build_use_blocks(func: &FunctionSsa) -> Vec<Vec<BlockId>> {
         let bid = b as BlockId;
         for pc in blk.inst_range.clone() {
             let inst = &func.insts[pc as usize];
-            if counts[pc as usize] == 0 && operands::removable(func, inst) {
+            if !operands::reads_operands(func, &counts, pc as usize) {
                 continue;
             }
             inst.for_each_operand(|op| {

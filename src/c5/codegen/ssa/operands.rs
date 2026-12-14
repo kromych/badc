@@ -55,7 +55,7 @@ pub(crate) fn check_held_use_counts(func: &FunctionSsa) -> Result<(), alloc::str
 }
 
 /// Only the result of a phi or a pure operation can keep it alive.
-pub(crate) fn removable(func: &FunctionSsa, inst: &Inst) -> bool {
+fn removable(func: &FunctionSsa, inst: &Inst) -> bool {
     matches!(inst, Inst::Phi { .. }) || func.is_pure(inst)
 }
 
@@ -90,6 +90,12 @@ fn count_uses(func: &FunctionSsa) -> Vec<u32> {
     counts
 }
 
+/// A value kept as a folded operand can still be inspected even if it
+/// issues no instruction and therefore reads no operands of its own.
+pub(crate) fn reads_operands(func: &FunctionSsa, uses: &[u32], v: usize) -> bool {
+    uses.get(v).copied().unwrap_or(0) != 0 || !removable(func, &func.insts[v])
+}
+
 /// Per instruction: whether its lowering reads its operands. A dead pure
 /// value ([`super::emit_common::is_dead_pure_counts`]) lowers to nothing,
 /// and so does a phi nothing reads, whose predecessor-exit moves are
@@ -97,10 +103,8 @@ fn count_uses(func: &FunctionSsa) -> Vec<u32> {
 /// instruction itself stays as it is, since a site that folds it reads
 /// its contents.
 pub(crate) fn operands_read(func: &FunctionSsa, use_counts: &[u32]) -> Vec<bool> {
-    func.insts
-        .iter()
-        .enumerate()
-        .map(|(v, inst)| use_counts.get(v).copied().unwrap_or(0) != 0 || !removable(func, inst))
+    (0..func.insts.len())
+        .map(|v| reads_operands(func, use_counts, v))
         .collect()
 }
 
@@ -271,6 +275,68 @@ mod tests {
             pc_rel: false,
         };
         assert_eq!(*compute_use_counts(&f), [2, 1, 1]);
+    }
+
+    #[test]
+    fn effectful_roots_keep_their_inputs_even_without_a_reader() {
+        use crate::c5::ir::{AsmBlock, CallOperands, FpCastKind, MemOrder};
+        let mut f = add_of_two();
+        f.blocks[0].terminator = Terminator::Return(None);
+        for inst in [
+            Inst::AtomicLoad {
+                addr: 0,
+                width: 4,
+                order: MemOrder::Relaxed,
+            },
+            Inst::Call {
+                target_pc: 1,
+                call: CallOperands {
+                    args: vec![0],
+                    ..Default::default()
+                }
+                .into(),
+            },
+            Inst::InlineAsm {
+                args: vec![0],
+                asm: AsmBlock {
+                    template: vec![],
+                    operands: vec![],
+                    clobber_regs: 0,
+                    clobber_fp_regs: 0,
+                    clobber_memory: true,
+                    basic: false,
+                    volatile: true,
+                }
+                .into(),
+            },
+        ] {
+            f.insts[2] = inst;
+            let counts = compute_use_counts(&f);
+            assert_eq!(*counts, [1, 0, 0]);
+            assert!(super::reads_operands(&f, &counts, 2));
+        }
+        f.insts[2] = Inst::FpCast {
+            kind: FpCastKind::FpToInt,
+            value: 0,
+        };
+        assert_eq!(*compute_use_counts(&f), [0, 0, 0]);
+        f.fenv_access = true;
+        assert_eq!(*compute_use_counts(&f), [1, 0, 0]);
+    }
+
+    #[test]
+    fn a_dead_phi_does_not_discount_another_read_of_its_literal() {
+        let mut f = add_of_two();
+        f.insts[2] = Inst::Phi {
+            kind: crate::c5::ir::LoadKind::F64,
+            incoming: vec![(0, 0)],
+        };
+        f.blocks[0].terminator = Terminator::Return(Some(0));
+        let mut uses = compute_use_counts(&f);
+        assert!(!super::reads_operands(&f, &uses, 2));
+        super::super::reg_alloc::drop_unread_incomes(&f, &mut uses);
+        assert_eq!(*uses, [1, 0, 0]);
+        assert_eq!(*super::operand_reads(&f), [2, 0, 0]);
     }
 
     #[test]

@@ -5,8 +5,8 @@ Demos that pull a third-party library (`miniz`, `kissfft`,
 `monocypher`, `bearssl`, `lua`, `curl`, `mbedtls`, `raylib`, `nasm`,
 `picocom`, `screen`, `vim`, `simplevisor`, `nuklear`, `openssl`,
 `symcrypt`, `systeminformer`, `coroutines`, `libdill`, `libmill`,
-`harec`, `qbe`, `hare`, `c3c`, `gm2-suite`, `ack-m2`, `gm2-mc`, `fcvs`, the `demos/fortran`
-libraries, the `demos/zig`
+`harec`, `qbe`, `hare`, `c3c`, `gm2-suite`, `ack-m2`, `gm2-mc`, `fcvs`, `f2c`, the
+`demos/fortran` libraries, the `demos/zig`
 libraries and Zig itself, and `csmith` for
 the fuzzer)
 fetch the upstream
@@ -73,6 +73,7 @@ project's identifier for the release:
 | gm2-mc     | gcc release tarball; mc subset packed   | packed-sha256   |
 | fcvs       | NIST fcvs21.tar.Z (Wayback); repacked   | packed-sha256   |
 | fortran-libs | four github commits, `build_fortran_libs.py` | packed-sha256 |
+| f2c        | netlib src.tgz and libf2c.zip; packed   | packed-sha256   |
 | c3c        | github c3lang/c3c commit (`master` or a release tag) | git |
 | zig        | github ziglang/zig release commit archive | git           |
 | zig libraries | github commit archives, `demos/zig/setup.py` | git        |
@@ -224,6 +225,19 @@ python3 scripts/vendor_deps/build_fcvs.py --archive fcvs21.tar.Z \
     --retrieved 2026-12-13 --out /tmp/fcvs
 ```
 
+## FORTRAN 77 to C translator (`f2c`)
+
+netlib serves the translator f2c as `src.tgz` and its run-time library
+libf2c as `libf2c.zip`. `build_f2c.py` checks both, and netlib's README,
+against the sha256s it records, and packs their files unmodified under
+`f2c/src/` and `f2c/libf2c/` with an ATTRIBUTION into a reproducible
+tarball named after its own sha256:
+
+```sh
+for f in src.tgz libf2c.zip README; do curl -LO https://www.netlib.org/f2c/$f; done
+python3 scripts/vendor_deps/build_f2c.py --dir . --retrieved 2026-12-13 --out /tmp/f2c
+```
+
 ## Licenses and attribution
 
 Each asset carries its upstream license files or an ATTRIBUTION naming
@@ -231,9 +245,10 @@ the origin, the retrieval date, the version and the license:
 
 | asset | source | sha kind | license | attribution |
 |-------|--------|----------|---------|-------------|
-| `gm2-mc-16.2.0-bbc78dd9.tar.gz` | https://ftp.gnu.org/gnu/gcc/gcc-16.2.0/gcc-16.2.0.tar.xz, retrieved 2026-12-13 | packed-sha256 | GPL-3.0-or-later; the gm2 libraries with the GCC Runtime Library Exception 3.1 | `ATTRIBUTION`, `COPYING3`, `COPYING.RUNTIME` |
-| `fcvs-2.1-3dde0db8.tar.gz` | NIST ITL, http://www.itl.nist.gov/div897/ctg/suites/fcvs21.tar.Z (Last-Modified 1999-09-27), through its Wayback capture of 2014-09-08, retrieved 2026-12-13 | packed-sha256 | US government work, not subject to copyright in the US (17 U.S.C. 105); NIST's licensing statement for its software | `ATTRIBUTION`, quoting https://www.nist.gov/open/license |
-| `c3c-0.8.7-90de6bba.tar.gz` | https://github.com/c3lang/c3c/archive/90de6bbabdd68f80fc3f558fdfae95faec69ca88.tar.gz (tag v0.8.7), retrieved 2026-12-13 | git | MIT (`LICENSE`), except the compiler sources under `src/`, LGPL-3.0 (`LICENSE_SRC`) | upstream `LICENSE`, `LICENSE_SRC`, `README.md` "Licensing" |
+| `gm2-mc-16.2.0-bbc78dd9.tar.gz` | https://ftp.gnu.org/gnu/gcc/gcc-16.2.0/gcc-16.2.0.tar.xz, retrieved 2026-12-13 | packed-sha256 | GPL-3.0-or-later; the gm2 libraries with the GCC Runtime Library Exception 3.1 | `ATTRIBUTION`, `COPYING3`, `COPYING.RUNTIME`; `gm2-mc-16.2.0-bbc78dd9.ATTRIBUTION` |
+| `fcvs-2.1-3dde0db8.tar.gz` | NIST ITL, http://www.itl.nist.gov/div897/ctg/suites/fcvs21.tar.Z (Last-Modified 1999-09-27), through its Wayback capture of 2014-09-08, retrieved 2026-12-13 | packed-sha256 | US government work, not subject to copyright in the US (17 U.S.C. 105); NIST's licensing statement for its software | `ATTRIBUTION`, quoting https://www.nist.gov/open/license; `fcvs-2.1-3dde0db8.ATTRIBUTION` |
+| `f2c-20240504-29b810f1.tar.gz` | https://www.netlib.org/f2c/src.tgz (Last-Modified 2025-03-03) and https://www.netlib.org/f2c/libf2c.zip (Last-Modified 2024-01-31), retrieved 2026-12-13 | packed-sha256 | the AT&T, Lucent and Bellcore permission notice | `ATTRIBUTION`, quoting `src/Notice`, which `libf2c/Notice` repeats; `f2c-20240504-29b810f1.ATTRIBUTION` |
+| `c3c-0.8.7-90de6bba.tar.gz` | https://github.com/c3lang/c3c/archive/90de6bbabdd68f80fc3f558fdfae95faec69ca88.tar.gz (tag v0.8.7), retrieved 2026-12-13 | git | MIT (`LICENSE`), except the compiler sources under `src/`, LGPL-3.0 (`LICENSE_SRC`) | upstream `LICENSE`, `LICENSE_SRC`, `README.md` "Licensing"; `c3c-0.8.7-90de6bba.ATTRIBUTION` |
 
 ## x86 ROM set (`pc-bios-x86`)
 

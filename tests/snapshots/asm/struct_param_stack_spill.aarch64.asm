@@ -57,13 +57,11 @@ Disassembly of section .text:
                	ldrsw	x1, [sp]
                	mov	x17, #0x64              // =100
                	mul	x1, x1, x17
-               	sxtw	x1, w1
-               	add	x0, x0, x1
+               	add	x0, x0, w1, sxtw
                	ldrsw	x1, [sp, #0x4]
                	add	x1, x1, x1, lsl #2
                	lsl	x1, x1, #1
-               	sxtw	x1, w1
-               	add	x0, x0, x1
+               	add	x0, x0, w1, sxtw
                	ldrsw	x1, [sp, #0x8]
                	add	x0, x0, x1
                	add	sp, sp, #0x10

@@ -872,10 +872,15 @@ fn unguarded_increment_keeps_its_renormalization() {
             .iter()
             .position(|&w| w & 0xFFFF_FC00 == 0x9100_0400)
             .expect("an increment");
-        m.expect(
-            ws[inc..].iter().any(|&w| a64_is_sxtw(w)) == renormalized,
-            || format!("aarch64 `{src}`: {ws:08x?}"),
-        );
+        // ADD Xd, Xn, Wm, SXTW can extend the increment in place
+        // of a separate SXTW. Check that Wm is the increment result.
+        let incremented = ws[inc] & 31;
+        let extends = ws[inc..].iter().any(|&w| {
+            a64_is_sxtw(w) || (w & 0xFFE0_FC00 == 0x8B20_C000 && (w >> 16) & 31 == incremented)
+        });
+        m.expect(extends == renormalized, || {
+            format!("aarch64 `{src}`: {ws:08x?}")
+        });
         let insns = x64(src, "f");
         // `lea r, [r + 1]`, `add r, 1` or `inc r`.
         let reg_op = |i: &X64Insn| i.modrm.map(|m| (m >> 3) & 7);
@@ -4524,6 +4529,30 @@ d2 dz(double x) { return (d2){x}; }\n";
         m.expect(insns.len() == 2, || format!("x86-64 {name}: {insns:x?}"));
     }
     m.finish();
+}
+
+#[test]
+fn a64_index_add_extends_a_single_use_word() {
+    const SRC: &str = "
+        typedef unsigned long long U;
+        U idx(U *p, unsigned x) { return (U)(p + x); }
+        U idx4(U p, U x) { return p + ((U)(unsigned)x << 4); }
+        U idx5(U p, U x) { return p + ((U)(unsigned)x << 5); }
+        U sidx(U p, U x) { return p + ((U)(int)x << 2); }
+        U ix(U p, U x) { return p + (unsigned)x; }
+        U second(U p, U x, U *q) { U n = (unsigned)x; *q = n; return p + (n << 4); }
+    ";
+    for (name, word) in [
+        ("idx", 0x8B21_4C00),
+        ("idx4", 0x8B21_5000),
+        ("sidx", 0x8B21_C800),
+        ("ix", 0x8B21_4000),
+    ] {
+        assert_eq!(a64(SRC, name), [word, 0xD65F_03C0], "{name}");
+    }
+    for name in ["idx5", "second"] {
+        assert_eq!(a64(SRC, name)[0], 0x2A01_03E1, "{name}");
+    }
 }
 
 #[test]

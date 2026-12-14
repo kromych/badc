@@ -6082,8 +6082,7 @@ Disassembly of section .text:
                	bl	<addr>
                	ldpsw	x1, x2, [x21, #0x1c]
                	mul	x0, x1, x2
-               	sxtw	x0, w0
-               	add	x0, x24, x0
+               	add	x0, x24, w0, sxtw
                	mul	x1, x1, x2
                	sxtw	x2, w1
                	mov	x1, x26

@@ -50,8 +50,7 @@ Disassembly of section .text:
                	cmp	w10, #0x0
                	csel	x8, x8, x9, gt
                	add	x8, x8, x8, lsl #2
-               	sxtw	x8, w8
-               	add	x6, x6, x8
+               	add	x6, x6, w8, sxtw
                	ldrsb	x8, [x29, #0x10]
                	add	x6, x6, x8
                	add	x0, x6, x0

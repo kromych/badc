@@ -84,8 +84,7 @@ Disassembly of section .text:
                	mov	x1, x2
                	cmp	w1, #0x0
                	b.gt	<addr>
-               	sxtw	x0, w0
-               	add	x8, x8, x0
+               	add	x8, x8, w0, sxtw
                	add	x3, x3, #0x1
                	cmp	w3, #0x1f4
                	b.lt	<addr>

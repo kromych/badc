@@ -173,6 +173,21 @@ LEGS = {
 }
 # The leg this run is: `--leg`.
 LEG = LEGS["default"]
+# Optional cross-target for `badc` (e.g. `wasm32-wasi`); empty for host native.
+TARGET = ""
+# When TARGET is wasm* and reference is clang with wasm32 support, holds the
+# installed badc WASI header directory and badc binary so the reference compiles
+# as true ILP32 wasm32-wasi (avoiding LP64 vs ILP32 `long` literal differences).
+WASM_REF: tuple[Path, Path] | None = None
+NODE_WASI_RUN_JS = (
+    "const fs=require('node:fs');const {WASI}=require('node:wasi');"
+    "const b=fs.readFileSync(process.argv[1]);"
+    "if(!WebAssembly.validate(b)){new WebAssembly.Module(b);process.exit(2);}"
+    "const m=new WebAssembly.Module(b);"
+    "const w=new WASI({version:'preview1',returnOnExit:true,args:[process.argv[1]]});"
+    "const i=new WebAssembly.Instance(m,w.getImportObject());"
+    "process.exit((w.start(i)||0)&0xff);"
+)
 # `--keep`: case directories stay after their case. Otherwise each goes as
 # its case ends, so scratch use stays at the cases in flight.
 KEEP = False
@@ -664,6 +679,7 @@ def run_case_in(
             limits,
             limits.reference_run,
             tag=reference.name,
+            wasm_ref=WASM_REF is not None,
         )
         steps.extend(gate.steps)
         if gate.checksum is None:
@@ -678,6 +694,7 @@ def run_case_in(
         expected = gate.checksum
 
     env = dict(os.environ, RUST_BACKTRACE="1", **dict(LEG.badc_env))
+    target_flags = (f"--target={TARGET}",) if TARGET else ()
     outcomes = {}
     for config in CONFIGS:
         outcome = build_and_run(
@@ -688,7 +705,8 @@ def run_case_in(
             limits,
             limits.run,
             env=env,
-            flags=(*BADC_FLAGS, *LEG.badc_flags),
+            flags=(*BADC_FLAGS, *LEG.badc_flags, *target_flags),
+            wasm=TARGET.startswith("wasm"),
         )
         steps.extend(outcome.steps)
         outcomes[config] = outcome
@@ -738,12 +756,57 @@ def build_and_run(
     env: dict[str, str] | None = None,
     tag: str = "badc",
     flags: tuple[str, ...] = (),
+    wasm: bool = False,
+    wasm_ref: bool = False,
 ) -> Outcome:
+    if wasm_ref and WASM_REF is not None and not flags:
+        hdr_inc, badc_bin = WASM_REF
+        obj = f"case-{tag}{config}.o"
+        binary = f"case-{tag}{config}.wasm"
+        (workdir / obj).unlink(missing_ok=True)
+        (workdir / binary).unlink(missing_ok=True)
+        cc_argv = [
+            str(compiler),
+            f"--target={TARGET}",
+            config,
+            "-w",
+            "-isystem",
+            str(hdr_inc),
+            "-I",
+            str(include),
+            "-c",
+            "case.c",
+            "-o",
+            obj,
+        ]
+        built = run_command(cc_argv, workdir, limits.compile, env)
+        if not built.ok or not (workdir / obj).exists():
+            reason = "compile timed out" if built.timed_out else "compile failed"
+            if storage_full(built):
+                reason = "scratch storage full"
+            return Outcome(config, built, None, None, reason, [built])
+        link_argv = [
+            str(badc_bin),
+            f"--target={TARGET}",
+            obj,
+            "-o",
+            binary,
+        ]
+        linked = run_command(link_argv, workdir, limits.compile, env)
+        if not linked.ok or not (workdir / binary).exists():
+            reason = "compile timed out" if linked.timed_out else "compile failed"
+            return Outcome(config, linked, None, None, reason, [built, linked])
+        run_argv = ["node", "--no-warnings", "-e", NODE_WASI_RUN_JS, binary]
+        ran = run_command(run_argv, workdir, run_timeout, threads=1)
+        checksum = extract_checksum(ran.stdout) if ran.ok else None
+        skip = None if ran.ok else ("run timed out" if ran.timed_out else "run failed")
+        return Outcome(config, linked, ran, checksum, skip, [built, linked, ran])
+
     # The output name carries the compiler as well as the level: the
     # reference's gate build and badc's are both at `-O0`, and one name for
     # both would leave a stale binary standing in for a build that produced
     # none.
-    binary = f"case-{tag}{config}"
+    binary = f"case-{tag}{config}.wasm" if wasm else f"case-{tag}{config}"
     argv = compile_argv(compiler, config, include, "case.c", binary, flags)
     (workdir / binary).unlink(missing_ok=True)
     built = run_command(argv, workdir, limits.compile, env)
@@ -752,7 +815,12 @@ def build_and_run(
         if storage_full(built):
             reason = "scratch storage full"
         return Outcome(config, built, None, None, reason, [built])
-    ran = run_command([f"./{binary}"], workdir, run_timeout, threads=1)
+    run_argv = (
+        ["node", "--no-warnings", "-e", NODE_WASI_RUN_JS, binary]
+        if wasm
+        else [f"./{binary}"]
+    )
+    ran = run_command(run_argv, workdir, run_timeout, threads=1)
     checksum = extract_checksum(ran.stdout) if ran.ok else None
     skip = None if ran.ok else ("run timed out" if ran.timed_out else "run failed")
     return Outcome(config, built, ran, checksum, skip, [built, ran])
@@ -948,6 +1016,7 @@ def confirm(
             timeout,
             tag=tag,
             flags=flags,
+            wasm_ref=(WASM_REF is not None and not flags),
         )
         steps.extend(again.steps)
         what = f"{reference.name} {level}" + (" under UBSan" if flags else "")
@@ -1013,6 +1082,8 @@ COMPILE_TIMEOUT = @compile_timeout@
 RUN_TIMEOUT = @run_timeout@
 REF_RUN_TIMEOUT = @ref_run_timeout@
 GUARD = @guard@
+WASM_TARGET = @wasm_target@
+NODE_WASI_RUN_JS = @node_wasi_run_js@
 CHECKSUM_RE = re.compile(r"checksum\s*=\s*([0-9A-Fa-f]+)")
 CPUS = os.cpu_count() or 1
 POSIX = os.name == "posix"
@@ -1053,8 +1124,9 @@ def build(cc, flags, out):
     return run([cc, *flags, *own, "-I", INCLUDE, "-o", out, SRC], COMPILE_TIMEOUT)
 
 
-def checksum(out, timeout):
-    status, text = run(["./" + out], timeout, threads=1)
+def checksum(out, timeout, wasm=False):
+    argv = ["node", "--no-warnings", "-e", NODE_WASI_RUN_JS, out] if wasm else ["./" + out]
+    status, text = run(argv, timeout, threads=1)
     if status is None:
         return None, None
     found = CHECKSUM_RE.search(text)
@@ -1097,10 +1169,11 @@ def main():
         sys.exit(0)
     expected = reference()
     for config in ("-O0", "-O"):
-        status, _ = build(BADC, [config], "out" + config)
+        out_bin = ("out" + config + ".wasm") if WASM_TARGET else ("out" + config)
+        status, _ = build(BADC, [config], out_bin)
         if status != 0:
             sys.exit(1)
-        status, got = checksum("out" + config, RUN_TIMEOUT)
+        status, got = checksum(out_bin, RUN_TIMEOUT, wasm=WASM_TARGET)
         if config not in CONFIGS:
             # The other configuration keeps behaving: the finding names
             # exactly the configurations that are wrong.
@@ -1195,11 +1268,12 @@ def render_test(
     found = re.search(r"signal (\d+)|exited (\d+)", finding.detail)
     if found:
         detail = found.group(1) or found.group(2)
+    target_flags = [f"--target={TARGET}"] if TARGET else []
     values = {
         "badc": repr(str(badc)),
         "ref": repr(str(reference.binary) if reference else None),
         "include": repr(str(include)),
-        "badc_flags": repr([*BADC_FLAGS, *LEG.badc_flags]),
+        "badc_flags": repr([*BADC_FLAGS, *LEG.badc_flags, *target_flags]),
         "badc_env": repr(dict(LEG.badc_env)),
         "verdict": repr(finding.verdict),
         "configs": repr(finding.config.split(",")),
@@ -1209,6 +1283,8 @@ def render_test(
         "run_timeout": repr(limits.run),
         "ref_run_timeout": repr(max(limits.reference_run, 2.0)),
         "guard": repr(list(REFERENCE_GUARD)),
+        "wasm_target": repr(TARGET.startswith("wasm")),
+        "node_wasi_run_js": repr(NODE_WASI_RUN_JS),
     }
     text = TEST_TEMPLATE
     for name, value in values.items():
@@ -2433,6 +2509,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="default",
         help="what the run varies (LEGS); its findings file apart",
     )
+    parser.add_argument(
+        "--target",
+        default="",
+        help="cross-target for badc (e.g. wasm32-wasi); runs .wasm via node:wasi",
+    )
     parser.add_argument("--self-test", action="store_true")
     return parser.parse_args(argv)
 
@@ -2443,8 +2524,9 @@ def headers_problem(badc: Path, csmith: Csmith, work: Path) -> str | None:
     reference's compile, which skips the case, and the run would be empty."""
     probe = work / "csmith-probe.c"
     probe.write_text('#include "csmith.h"\n', encoding="utf-8")
+    target_flags = [f"--target={TARGET}"] if TARGET else []
     done = subprocess.run(
-        [str(badc), "-E", "-I", str(csmith.include), str(probe)],
+        [str(badc), *target_flags, "-E", "-I", str(csmith.include), str(probe)],
         capture_output=True,
         text=True,
         cwd=work,
@@ -2478,13 +2560,41 @@ def output_problem(paths: list[str | None]) -> str | None:
     return None
 
 
+def setup_wasm_ref(badc: Path, reference: Reference | None, root: Path) -> tuple[Path, Path] | None:
+    """When fuzzing a wasm32 target with clang as reference, install badc's
+    bundled WASI headers and check whether clang can emit wasm32 objects so
+    the reference executes as exact ILP32 wasm32-wasi."""
+    if not TARGET.startswith("wasm") or reference is None:
+        return None
+    hdr_root = root / "wasi-headers"
+    inst = subprocess.run([str(badc), "--install", str(hdr_root)], capture_output=True, text=True)
+    if inst.returncode != 0:
+        return None
+    inc = hdr_root / "include"
+    probe_c = root / "wasm-ref-probe.c"
+    probe_o = root / "wasm-ref-probe.o"
+    probe_c.write_text("#include <stdio.h>\nint main(int argc, char **argv) { (void)argv; return argc - 1; }\n", encoding="utf-8")
+    chk = subprocess.run(
+        [str(reference.binary), f"--target={TARGET}", "-O0", "-w", "-isystem", str(inc), "-c", str(probe_c), "-o", str(probe_o)],
+        capture_output=True,
+        text=True,
+    )
+    if chk.returncode != 0 or not probe_o.is_file():
+        return None
+    return (inc, badc)
+
+
 def main(argv: list[str] | None = None) -> int:
-    global LEG, KEEP
+    global LEG, KEEP, TARGET, WASM_REF
     args = parse_args(argv)
     if args.self_test:
         return self_test()
     LEG = LEGS[args.leg]
     KEEP = args.keep
+    TARGET = args.target
+    if TARGET.startswith("wasm") and shutil.which("node") is None:
+        print("error: node not found; required for --target=wasm*", file=sys.stderr)
+        return 2
     problem = output_problem([args.report, args.summary])
     if problem:
         print(f"error: {problem}", file=sys.stderr)
@@ -2515,8 +2625,9 @@ def main(argv: list[str] | None = None) -> int:
     reference = None if args.reference == "none" else find_reference(args.reference)
 
     day = dt.datetime.now(dt.timezone.utc).date()
+    target_flags = [f"--target={TARGET}"] if TARGET else []
     run = Run(
-        arch=host_arch(),
+        arch=TARGET or host_arch(),
         started=dt.datetime.now(dt.timezone.utc),
         csmith=csmith.version,
         badc=" ".join(
@@ -2525,6 +2636,7 @@ def main(argv: list[str] | None = None) -> int:
                 tool_version(badc),
                 *BADC_FLAGS,
                 *LEG.badc_flags,
+                *target_flags,
             ]
         ),
         reference=(
@@ -2547,6 +2659,7 @@ def main(argv: list[str] | None = None) -> int:
 
     root = Path(tempfile.mkdtemp(prefix="badc-csmith-"))
     try:
+        WASM_REF = setup_wasm_ref(badc, reference, root)
         csmith = private_headers(csmith, root / "csmith-include")
         problem = headers_problem(badc, csmith, root)
         if problem:

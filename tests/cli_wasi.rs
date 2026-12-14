@@ -1,0 +1,638 @@
+//! End-to-end CLI tests for hosted `wasm32-wasi` executables, bundled WASI
+//! Preview 1 libc, constructors/destructors/`atexit`, reactor modules,
+//! external `--sysroot`, and `-g` / `--strip-debug` DWARF output, validated
+//! and executed under Node.js (`node:wasi`).
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+mod common;
+use common::TempDir;
+
+fn badc() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_badc"))
+}
+
+fn tempdir(name: &str) -> TempDir {
+    TempDir::new(&format!("badc-wasi-cli-{name}"))
+}
+
+fn write_src(dir: &Path, name: &str, body: &str) -> PathBuf {
+    let p = dir.join(name);
+    if let Some(parent) = p.parent() {
+        std::fs::create_dir_all(parent).expect("create parent dir");
+    }
+    std::fs::write(&p, body).expect("write source");
+    p
+}
+
+fn run_badc(dir: &Path, args: &[&str]) -> std::process::Output {
+    Command::new(badc())
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("run badc")
+}
+
+fn must_badc(dir: &Path, args: &[&str]) -> std::process::Output {
+    let out = run_badc(dir, args);
+    assert!(
+        out.status.success(),
+        "badc {:?} failed:\nstdout: {}\nstderr: {}",
+        args,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out
+}
+
+struct WasiOut {
+    exit: i32,
+    stdout: String,
+    stderr: String,
+}
+
+fn run_wasi(
+    wasm_path: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    preopens: &[(&str, &Path)],
+    stdin_bytes: &[u8],
+) -> WasiOut {
+    let args_json = {
+        let mut s = String::from("[");
+        for (i, a) in args.iter().enumerate() {
+            if i > 0 {
+                s.push(',');
+            }
+            s.push_str(&format!("{a:?}"));
+        }
+        s.push(']');
+        s
+    };
+    let env_json = {
+        let mut s = String::from("{");
+        for (i, (k, v)) in env.iter().enumerate() {
+            if i > 0 {
+                s.push(',');
+            }
+            s.push_str(&format!("{k:?}:{v:?}"));
+        }
+        s.push('}');
+        s
+    };
+    let preopens_json = {
+        let mut s = String::from("{");
+        for (i, (k, p)) in preopens.iter().enumerate() {
+            if i > 0 {
+                s.push(',');
+            }
+            let ps = p.to_string_lossy();
+            s.push_str(&format!("{k:?}:{ps:?}"));
+        }
+        s.push('}');
+        s
+    };
+
+    let script = format!(
+        r#"
+        const fs = require('node:fs');
+        const {{ WASI }} = require('node:wasi');
+        const bytes = fs.readFileSync(process.argv[1]);
+        if (!WebAssembly.validate(bytes)) {{
+            new WebAssembly.Module(bytes);
+            process.exit(2);
+        }}
+        const mod = new WebAssembly.Module(bytes);
+        const wasi = new WASI({{
+            version: 'preview1',
+            returnOnExit: true,
+            args: {args_json},
+            env: {env_json},
+            preopens: {preopens_json},
+        }});
+        const inst = new WebAssembly.Instance(mod, wasi.getImportObject());
+        const rc = wasi.start(inst);
+        process.exit(rc & 0xff);
+        "#
+    );
+
+    let mut child = Command::new("node")
+        .arg("--no-warnings")
+        .arg("-e")
+        .arg(&script)
+        .arg(wasm_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn node WASI");
+    if !stdin_bytes.is_empty() {
+        use std::io::Write;
+        child
+            .stdin
+            .as_mut()
+            .expect("stdin")
+            .write_all(stdin_bytes)
+            .expect("write stdin");
+    }
+    let output = child.wait_with_output().expect("wait node WASI");
+    WasiOut {
+        exit: output.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
+}
+
+#[test]
+fn wasi_main_signatures_and_custom_entry() {
+    let dir = tempdir("main_sigs");
+
+    let cases: &[(&str, &str, &[&str], i32)] = &[
+        ("void_args.c", "int main(void) { return 7; }\n", &[], 7),
+        (
+            "argc_argv.c",
+            "#include <string.h>\nint main(int argc, char **argv) { return argc == 3 && strcmp(argv[2], \"hi\") == 0 ? 11 : 1; }\n",
+            &[],
+            11,
+        ),
+        (
+            "argc_argv_envp.c",
+            "#include <string.h>\nint main(int argc, char **argv, char **envp) { (void)argv; int n = 0; while (envp[n]) n++; return argc + n == 5 ? 19 : 2; }\n",
+            &[],
+            19,
+        ),
+        (
+            "void_ret.c",
+            "#include <stdio.h>\nvoid main(void) { puts(\"void-ok\"); }\n",
+            &[],
+            0,
+        ),
+        (
+            "custom_entry.c",
+            "int custom_go(int argc, char **argv) { (void)argv; return argc == 3 ? 23 : 3; }\n",
+            &["--entry=custom_go"],
+            23,
+        ),
+    ];
+
+    for &(file, src, extra, want) in cases {
+        write_src(&dir, file, src);
+        let out_name = format!("{file}.wasm");
+        let mut args = vec!["--target=wasm32-wasi", "-O"];
+        args.extend_from_slice(extra);
+        args.push("-o");
+        args.push(&out_name);
+        args.push(file);
+        must_badc(&dir, &args);
+        let res = run_wasi(
+            &dir.join(&out_name),
+            &["prog", "a", "hi"],
+            &[("K1", "V1"), ("K2", "V2")],
+            &[],
+            b"",
+        );
+        assert_eq!(res.exit, want, "case {file} stderr={}", res.stderr);
+        if file == "void_ret.c" {
+            assert_eq!(res.stdout.trim(), "void-ok");
+        }
+    }
+}
+
+#[test]
+fn wasi_stdio_files_dirs_heap_math_time_regex_and_assert() {
+    let dir = tempdir("hosted_libc");
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).expect("create work dir");
+
+    write_src(
+        &dir,
+        "full.c",
+        r#"
+#include <assert.h>
+#include <dirent.h>
+#include <errno.h>
+#include <getopt.h>
+#include <math.h>
+#include <regex.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+static int cmp_int(const void *a, const void *b) {
+    int x = *(const int *)a, y = *(const int *)b;
+    return (x > y) - (x < y);
+}
+
+int main(int argc, char **argv) {
+    // 1. getopt + argv
+    int opt, saw_v = 0;
+    const char *name = NULL;
+    while ((opt = getopt(argc, argv, "vn:")) != -1) {
+        if (opt == 'v') saw_v = 1;
+        else if (opt == 'n') name = optarg;
+    }
+    assert(saw_v == 1);
+    assert(name && strcmp(name, "wasi") == 0);
+
+    // 2. environ: getenv / setenv / unsetenv
+    assert(getenv("INIT_VAR") && strcmp(getenv("INIT_VAR"), "hello") == 0);
+    assert(setenv("DYN_VAR", "world", 1) == 0);
+    assert(strcmp(getenv("DYN_VAR"), "world") == 0);
+    assert(unsetenv("DYN_VAR") == 0);
+    assert(getenv("DYN_VAR") == NULL);
+
+    // 3. stdin -> stdout & stderr
+    char line[64];
+    assert(fgets(line, sizeof(line), stdin) != NULL);
+    assert(strncmp(line, "ping", 4) == 0);
+    printf("OUT:%s %.4f %a\n", name, 3.14159265, 1.5);
+    fprintf(stderr, "ERR:ok\n");
+
+    // 4. sscanf + strtod
+    int si = 0;
+    double sd = 0.0;
+    assert(sscanf("42 -12.5", "%d %lf", &si, &sd) == 2);
+    assert(si == 42 && fabs(sd + 12.5) < 1e-12);
+    char *ep = NULL;
+    assert(fabs(strtod("0x1.8p+2!", &ep) - 6.0) < 1e-12 && *ep == '!');
+
+    // 5. heap growth across multiple Wasm pages + realloc + free
+    unsigned char *big = calloc(1, 200000);
+    assert(big != NULL && big[0] == 0 && big[199999] == 0);
+    memset(big, 0x5A, 200000);
+    big = realloc(big, 300000);
+    assert(big != NULL && big[0] == 0x5A && big[199999] == 0x5A);
+    free(big);
+
+    // 6. qsort + bsearch
+    int arr[6] = {9, 1, 5, 3, 7, 2};
+    qsort(arr, 6, sizeof(int), cmp_int);
+    assert(arr[0] == 1 && arr[5] == 9);
+    int key = 5;
+    int *found = bsearch(&key, arr, 6, sizeof(int), cmp_int);
+    assert(found && *found == 5);
+
+    // 7. math + software fma
+    assert(fabs(sin(0.5) * sin(0.5) + cos(0.5) * cos(0.5) - 1.0) < 1e-12);
+    assert(fma(1.0 + 0x1p-30, 1.0 + 0x1p-30, -(1.0 + 0x1p-29)) == 0x1p-60);
+    assert(fabs(pow(2.0, 10.0) - 1024.0) < 1e-12);
+
+    // 8. time + strftime
+    struct timespec ts;
+    assert(clock_gettime(CLOCK_REALTIME, &ts) == 0 && ts.tv_sec > 1000000000);
+    time_t epoch = 0;
+    struct tm g;
+    assert(gmtime_r(&epoch, &g) != NULL);
+    char tbuf[32];
+    assert(strftime(tbuf, sizeof(tbuf), "%Y-%m-%d", &g) == 10);
+    assert(strcmp(tbuf, "1970-01-01") == 0);
+
+    // 9. POSIX regex
+    regex_t rx;
+    assert(regcomp(&rx, "^[a-z]+-[0-9]+$", REG_EXTENDED) == 0);
+    assert(regexec(&rx, "wasm-32", 0, NULL, 0) == 0);
+    assert(regexec(&rx, "WASM-32", 0, NULL, 0) == REG_NOMATCH);
+    regfree(&rx);
+
+    // 10. preopened dir file IO, stat, opendir/readdir, rename, unlink
+    FILE *fp = fopen("/tmp/a.txt", "w+");
+    assert(fp != NULL);
+    fprintf(fp, "data=%d\n", 123);
+    rewind(fp);
+    char fbuf[32];
+    assert(fgets(fbuf, sizeof(fbuf), fp) != NULL && strcmp(fbuf, "data=123\n") == 0);
+    fclose(fp);
+    struct stat st;
+    assert(stat("/tmp/a.txt", &st) == 0 && st.st_size == 9);
+    assert(rename("/tmp/a.txt", "/tmp/b.txt") == 0);
+    DIR *dp = opendir("/tmp");
+    assert(dp != NULL);
+    int saw_b = 0;
+    struct dirent *de;
+    while ((de = readdir(dp)) != NULL) {
+        if (strcmp(de->d_name, "b.txt") == 0) saw_b = 1;
+    }
+    closedir(dp);
+    assert(saw_b == 1);
+    assert(unlink("/tmp/b.txt") == 0);
+    assert(stat("/tmp/b.txt", &st) == -1 && errno == ENOENT);
+    return 0;
+}
+"#,
+    );
+
+    for opt in ["-O0", "-O"] {
+        let out_name = format!("full{opt}.wasm");
+        must_badc(
+            &dir,
+            &["--target=wasm32-wasi", opt, "-o", &out_name, "full.c"],
+        );
+        let res = run_wasi(
+            &dir.join(&out_name),
+            &["full", "-v", "-n", "wasi"],
+            &[("INIT_VAR", "hello")],
+            &[("/tmp", &work)],
+            b"ping\n",
+        );
+        assert_eq!(res.exit, 0, "opt={opt} stderr={}", res.stderr);
+        assert_eq!(res.stdout, "OUT:wasi 3.1416 0x1.8p+0\n");
+        assert_eq!(res.stderr, "ERR:ok\n");
+    }
+
+    // Verify failing assert() writes diagnostic to stderr and exits 134 (128 + SIGABRT).
+    write_src(
+        &dir,
+        "fail_assert.c",
+        "#include <assert.h>\nint main(void) { assert(2 + 2 == 5); return 0; }\n",
+    );
+    must_badc(
+        &dir,
+        &["--target=wasm32-wasi", "-o", "fail_assert.wasm", "fail_assert.c"],
+    );
+    let res = run_wasi(&dir.join("fail_assert.wasm"), &["fail"], &[], &[], b"");
+    assert_eq!(res.exit, 134, "assert abort exit code");
+    assert!(
+        res.stderr.contains("2 + 2 == 5"),
+        "expected failing expression in stderr, got: {}",
+        res.stderr
+    );
+}
+
+#[test]
+fn wasi_constructors_destructors_and_atexit_order() {
+    let dir = tempdir("ctor_dtor");
+    write_src(
+        &dir,
+        "mod_a.c",
+        r#"
+#include <stdio.h>
+#include <stdlib.h>
+
+static void at_from_ctor(void) { puts("atexit-from-ctor"); }
+static void at_from_main(void) { puts("atexit-from-main"); }
+
+__attribute__((constructor(101))) static void c101(void) { puts("ctor-101"); }
+__attribute__((constructor(200))) static void c200(void) {
+    puts("ctor-200");
+    atexit(at_from_ctor);
+}
+__attribute__((destructor)) static void d_a(void) { puts("dtor-a"); }
+
+void register_main_atexit(void) { atexit(at_from_main); }
+"#,
+    );
+    write_src(
+        &dir,
+        "main.c",
+        r#"
+#include <stdio.h>
+extern void register_main_atexit(void);
+
+__attribute__((constructor)) static void c_def(void) { puts("ctor-default"); }
+__attribute__((destructor)) static void d_main(void) { puts("dtor-main"); }
+
+int main(void) {
+    puts("in-main");
+    register_main_atexit();
+    return 0;
+}
+"#,
+    );
+    must_badc(
+        &dir,
+        &["--target=wasm32-wasi", "-O", "-o", "order.wasm", "mod_a.c", "main.c"],
+    );
+    let res = run_wasi(&dir.join("order.wasm"), &["order"], &[], &[], b"");
+    assert_eq!(res.exit, 0, "stderr={}", res.stderr);
+    let lines: Vec<&str> = res.stdout.lines().collect();
+    // Priority constructors run in ascending priority order before main.
+    let p101 = lines.iter().position(|&l| l == "ctor-101").expect("ctor-101");
+    let p200 = lines.iter().position(|&l| l == "ctor-200").expect("ctor-200");
+    let pdef = lines.iter().position(|&l| l == "ctor-default").expect("ctor-default");
+    let pmain = lines.iter().position(|&l| l == "in-main").expect("in-main");
+    // LIFO atexit handlers: atexit-from-main runs before atexit-from-ctor, and BOTH run before dtors.
+    let pam = lines.iter().position(|&l| l == "atexit-from-main").expect("atexit-from-main");
+    let pac = lines.iter().position(|&l| l == "atexit-from-ctor").expect("atexit-from-ctor");
+    let pda = lines.iter().position(|&l| l == "dtor-a").expect("dtor-a");
+    let pdm = lines.iter().position(|&l| l == "dtor-main").expect("dtor-main");
+    assert!(p101 < p200 && p200 < pdef && pdef < pmain, "ctor order: {lines:?}");
+    assert!(pmain < pam && pam < pac && pac < pda && pac < pdm, "atexit/dtor order: {lines:?}");
+}
+
+#[test]
+fn wasi_reactor_mode_no_entry() {
+    let dir = tempdir("reactor");
+    write_src(
+        &dir,
+        "lib.c",
+        r#"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+int compute(int x) {
+    char *buf = malloc(64);
+    if (!buf) return -1;
+    int n = snprintf(buf, 64, "v=%d", x * 3);
+    int sum = n + (int)strlen(buf) + (int)buf[2];
+    free(buf);
+    return sum;
+}
+"#,
+    );
+    must_badc(
+        &dir,
+        &[
+            "--target=wasm32-wasi",
+            "--no-entry",
+            "--export=compute",
+            "-o",
+            "reactor.wasm",
+            "lib.c",
+        ],
+    );
+    let script = r#"
+        const fs = require('node:fs');
+        const { WASI } = require('node:wasi');
+        const bytes = fs.readFileSync(process.argv[1]);
+        if (!WebAssembly.validate(bytes)) { new WebAssembly.Module(bytes); process.exit(2); }
+        const mod = new WebAssembly.Module(bytes);
+        const wasi = new WASI({ version: 'preview1', returnOnExit: true });
+        const inst = new WebAssembly.Instance(mod, wasi.getImportObject());
+        wasi.initialize(inst);
+        if (typeof inst.exports._start === 'function') {
+            console.error('unexpected _start export in reactor');
+            process.exit(3);
+        }
+        console.log(inst.exports.compute(7));
+    "#;
+    let out = Command::new("node")
+        .arg("--no-warnings")
+        .arg("-e")
+        .arg(script)
+        .arg(dir.join("reactor.wasm"))
+        .output()
+        .expect("run node reactor");
+    assert!(
+        out.status.success(),
+        "reactor failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // "v=21": len 4, sum = 4 + 4 + '2'(50) = 58
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "58");
+}
+
+#[test]
+fn wasi_external_sysroot_overrides_bundled_libc() {
+    let dir = tempdir("sysroot");
+    let sysroot = dir.join("sysroot");
+    let inc_dir = sysroot.join("include");
+    let lib_dir = sysroot.join("lib").join("wasm32-wasi");
+    std::fs::create_dir_all(&inc_dir).expect("create sysroot/include");
+    std::fs::create_dir_all(&lib_dir).expect("create sysroot/lib/wasm32-wasi");
+
+    // Custom header only present in the external sysroot.
+    write_src(&inc_dir, "wasi_sysroot_sentinel.h", "int sysroot_magic(int x);\n");
+
+    // Mock external crt1.o calling `main()` and reporting via WASI `proc_exit`.
+    write_src(
+        &dir,
+        "crt1.c",
+        r#"
+__attribute__((import_module("wasi_snapshot_preview1"), import_name("proc_exit")))
+extern void __wasi_proc_exit(int code);
+extern int main(void);
+__attribute__((export_name("_start")))
+void _start(void) {
+    int r = main();
+    __wasi_proc_exit(r + 10);
+}
+"#,
+    );
+    // Mock external libc.a providing `sysroot_magic`.
+    write_src(
+        &dir,
+        "libc_stub.c",
+        "int sysroot_magic(int x) { return x * 2 + 1; }\n",
+    );
+
+    must_badc(
+        &dir,
+        &[
+            "--target=wasm32",
+            "-ffreestanding",
+            "-c",
+            "-o",
+            lib_dir.join("crt1.o").to_str().unwrap(),
+            "crt1.c",
+        ],
+    );
+    must_badc(
+        &dir,
+        &[
+            "--target=wasm32",
+            "-ffreestanding",
+            "-c",
+            "-o",
+            "libc_stub.o",
+            "libc_stub.c",
+        ],
+    );
+    must_badc(
+        &dir,
+        &[
+            "--ar",
+            "rcs",
+            lib_dir.join("libc.a").to_str().unwrap(),
+            "libc_stub.o",
+        ],
+    );
+
+    // User program compiled and linked with `--sysroot`: should find
+    // `<wasi_sysroot_sentinel.h>`, link `sysroot/lib/wasm32-wasi/crt1.o` + `libc.a`,
+    // and NOT use bundled runtime.c (so exit code is sysroot_magic(15) + 10 = 41).
+    write_src(
+        &dir,
+        "app.c",
+        "#include <wasi_sysroot_sentinel.h>\nint main(void) { return sysroot_magic(15); }\n",
+    );
+    let sysroot_flag = format!("--sysroot={}", sysroot.display());
+    must_badc(
+        &dir,
+        &["--target=wasm32-wasi", &sysroot_flag, "-o", "app.wasm", "app.c"],
+    );
+    let res = run_wasi(&dir.join("app.wasm"), &["app"], &[], &[], b"");
+    assert_eq!(res.exit, 41, "expected external sysroot crt1+libc exit 41, stderr={}", res.stderr);
+}
+
+#[test]
+fn wasi_cli_debug_info_and_strip_debug() {
+    let dir = tempdir("dwarf_cli");
+    write_src(&dir, "a.c", "int twice(int n) { return n + n; }\n");
+    write_src(
+        &dir,
+        "b.c",
+        "#include <stdio.h>\nextern int twice(int n);\nint main(void) { printf(\"%d\\n\", twice(21)); return 0; }\n",
+    );
+    must_badc(
+        &dir,
+        &["--target=wasm32-wasi", "-g", "-o", "dbg.wasm", "a.c", "b.c"],
+    );
+    must_badc(
+        &dir,
+        &[
+            "--target=wasm32-wasi",
+            "-g",
+            "--strip-debug",
+            "-o",
+            "stripped.wasm",
+            "a.c",
+            "b.c",
+        ],
+    );
+
+    let res_dbg = run_wasi(&dir.join("dbg.wasm"), &["dbg"], &[], &[], b"");
+    assert_eq!(res_dbg.exit, 0);
+    assert_eq!(res_dbg.stdout.trim(), "42");
+    let res_stripped = run_wasi(&dir.join("stripped.wasm"), &["s"], &[], &[], b"");
+    assert_eq!(res_stripped.exit, 0);
+    assert_eq!(res_stripped.stdout.trim(), "42");
+
+    let check_script = r#"
+        const fs = require('node:fs');
+        const dbg = new WebAssembly.Module(fs.readFileSync(process.argv[1]));
+        const str = new WebAssembly.Module(fs.readFileSync(process.argv[2]));
+        const names = ['.debug_info', '.debug_abbrev', '.debug_line', '.debug_str'];
+        for (const n of names) {
+            if (WebAssembly.Module.customSections(dbg, n).length !== 1) {
+                console.error('missing in dbg:', n); process.exit(2);
+            }
+            if (WebAssembly.Module.customSections(str, n).length !== 0) {
+                console.error('not stripped:', n); process.exit(3);
+            }
+        }
+        if (WebAssembly.Module.customSections(str, 'name').length !== 1) {
+            console.error('name section missing in stripped'); process.exit(4);
+        }
+        console.log('ok');
+    "#;
+    let out = Command::new("node")
+        .arg("--no-warnings")
+        .arg("-e")
+        .arg(check_script)
+        .arg(dir.join("dbg.wasm"))
+        .arg(dir.join("stripped.wasm"))
+        .output()
+        .expect("check custom sections");
+    assert!(
+        out.status.success(),
+        "custom section check failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "ok");
+}

@@ -96,7 +96,6 @@ Disassembly of section .text:
                	movq	0x30(%rsp), %rdi
                	movq	<rip>, %r10 # <addr>
                	movq	%r10, 0x28(%rsp)
-               	movl	%eax, %eax
                	movabsq	$0x300000000, %r11      # imm = 0x300000000
                	orq	%r11, %rax
                	movq	$0x7, (%rsp)

@@ -1003,6 +1003,8 @@ fn run_one(func: &mut FunctionSsa) {
             .is_some_and(|(ibits, ebits)| ibits <= ebits);
     }
     let high = compute_high_observed_through(func, &collapsing, false);
+    let mut reads = None;
+    let mut unsigned = Vec::new();
     let mut redirect: Vec<Option<ValueId>> = alloc::vec![None; n];
     for (idx, inst) in func.insts.iter().enumerate() {
         // (2) for the unsigned renormalization: the mask changes bits
@@ -1011,6 +1013,38 @@ fn run_one(func: &mut FunctionSsa) {
             && !high[idx]
         {
             redirect[idx] = Some(operand);
+            continue;
+        }
+        // A signed load immediately converted to the unsigned type
+        // of the same width can zero-extend at the load. Keep its
+        // access (including volatility), and require that no other
+        // reader relies on the original sign extension.
+        if let Inst::BinopI {
+            op: BinOp::And,
+            lhs,
+            rhs_imm: 0xffff_ffff,
+        } = *inst
+            && matches!(
+                func.insts.get(lhs as usize),
+                Some(
+                    Inst::Load {
+                        kind: LoadKind::I32,
+                        ..
+                    } | Inst::LoadLocal {
+                        kind: LoadKind::I32,
+                        ..
+                    } | Inst::LoadIndexed {
+                        kind: LoadKind::I32,
+                        ..
+                    }
+                )
+            )
+            && reads.get_or_insert_with(|| crate::c5::codegen::ssa::operands::operand_reads(func))
+                [lhs as usize]
+                == 1
+        {
+            unsigned.push(lhs);
+            redirect[idx] = Some(lhs);
             continue;
         }
         let Inst::Extend { value, kind, .. } = inst else {
@@ -1037,6 +1071,14 @@ fn run_one(func: &mut FunctionSsa) {
             );
         if load_covers || converted || collapsing[idx] || (*kind == LoadKind::I32 && !high[idx]) {
             redirect[idx] = Some(*value);
+        }
+    }
+    for v in unsigned {
+        match &mut func.insts[v as usize] {
+            Inst::Load { kind, .. }
+            | Inst::LoadLocal { kind, .. }
+            | Inst::LoadIndexed { kind, .. } => *kind = LoadKind::U32,
+            _ => unreachable!(),
         }
     }
     dedup_dominated_extends(func, &mut redirect);

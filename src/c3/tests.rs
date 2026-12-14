@@ -4254,7 +4254,8 @@ fn malformed_literals_and_declarations_are_refused() {
 
 /// `@link` on a function, a global or the module section requests its
 /// libraries once the declaration is emitted, as c3c links them: an uncalled
-/// function's and a `false` condition's are left out.
+/// function's and a `false` condition's are left out. The target is one with
+/// no libraries of its own.
 #[test]
 fn link_attributes_request_the_libraries_of_emitted_declarations() {
     let src = "module m @link(\"lib_section\");\n\
@@ -4263,7 +4264,8 @@ fn link_attributes_request_the_libraries_of_emitted_declarations() {
                extern fn int off(int x) @link(false, \"lib_off\");\n\
                extern int counter @link(true, \"lib_data\");\n\
                fn int main() { return used(1) + off(2) + counter; }\n";
-    let prog = compile_source(src).expect("compiles");
+    let opts = CompileOptions::default().with_target(Target::LinuxX64);
+    let prog = compile_source_with_options(src, &opts).expect("compiles");
     assert_eq!(
         prog.default_libs,
         ["lib_a", "lib_b", "lib_section", "lib_data"]

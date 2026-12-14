@@ -5131,8 +5131,13 @@ fn run_x86_simd_wide(
             // The two output halves use consecutive pairs from a single XMM.
             let mut out = [0u8; 64];
             let src = mem.read_bytes(operand(1)?, usize::from(row.arg_bytes(0)))?;
-            for (lane, dest) in src.chunks_exact(4).zip(out.chunks_exact_mut(8)) {
-                let x = i32::from_le_bytes(lane.try_into().unwrap());
+            for (lane, dest) in src
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(out.as_chunks_mut::<8>().0)
+            {
+                let x = i32::from_le_bytes(*lane);
                 dest.copy_from_slice(&f64::from(x).to_le_bytes());
             }
             out

@@ -532,8 +532,9 @@ fn section64(
 
 /// `Section64` for one named section, declared inside `segname`.
 fn named_section64(n: &NamedOut<'_>, segname: &str, zerofill: bool) -> Section64 {
+    let sect = crate::c5::linker::object::macho_section_pair(n.name).map_or(n.name, |(_, s)| s);
     section64(
-        &n.name[..n.name.len().min(16)],
+        &sect[..sect.len().min(16)],
         segname,
         n.addr,
         n.size,

@@ -33,6 +33,16 @@ pub(crate) fn shown(text: &str) -> Cow<'_, str> {
     }
 }
 
+/// Parse a Mach-O `"__SEG,__sect[,flags...]"` section specifier into `(seg, sect)`.
+pub(crate) fn macho_section_pair(name: &str) -> Option<(&str, &str)> {
+    let (seg, rest) = name.split_once(',')?;
+    let sect = rest.split(',').next()?;
+    let ok = |s: &str| {
+        !s.is_empty() && s.len() <= 16 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    };
+    (seg.starts_with("__") && ok(seg) && ok(sect)).then_some((seg, sect))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

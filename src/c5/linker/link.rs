@@ -1204,6 +1204,8 @@ pub fn link_resolves_symbol(name: &str) -> bool {
         || name == TLS_GET_ADDR
         || name.starts_with("__start_")
         || name.starts_with("__stop_")
+        || name.starts_with("section$start$")
+        || name.starts_with("section$end$")
 }
 
 /// The PE image's TLS support the link supplies itself: the index slot and
@@ -2744,12 +2746,16 @@ impl<'a> Link<'a> {
         );
         self.start_stop_bounds = named_extents
             .iter()
-            .filter(|e| super::object::is_c_identifier(&e.name))
             .flat_map(|e| {
-                [
-                    (format!("__start_{}", e.name), e.sec, e.start),
-                    (format!("__stop_{}", e.name), e.sec, e.end),
-                ]
+                let mut pairs = Vec::new();
+                if super::object::is_c_identifier(&e.name) {
+                    pairs.push((format!("__start_{}", e.name), e.sec, e.start));
+                    pairs.push((format!("__stop_{}", e.name), e.sec, e.end));
+                } else if let Some((seg, sect)) = super::object::macho_section_pair(&e.name) {
+                    pairs.push((format!("section$start${seg}${sect}"), e.sec, e.start));
+                    pairs.push((format!("section$end${seg}${sect}"), e.sec, e.end));
+                }
+                pairs
             })
             .collect();
         // The same extents as output sections, for a writer that gives
@@ -3454,6 +3460,31 @@ impl<'a> Link<'a> {
                     weak: false,
                 },
             );
+        }
+        // Empty Mach-O `section$start$` / `section$end$` references (e.g. an
+        // empty `linkme` distributed slice) resolve both bounds to a common
+        // aligned offset so `end - start == 0`.
+        let empty_bound = align_usize(self.data.len(), 8) as u64;
+        for obj in self.objs {
+            for sym in &obj.symbols {
+                if sym.section == NativeSymSection::Undef
+                    && (sym.name.starts_with("section$start$")
+                        || sym.name.starts_with("section$end$"))
+                    && !self.defined.contains_key(sym.name.as_str())
+                {
+                    self.defined.insert(
+                        Cow::Owned(sym.name.clone()),
+                        MergedSymbol {
+                            section: NativeSymSection::Data,
+                            value: empty_bound,
+                            size: 0,
+                            kind: STT_NOTYPE,
+                            visibility: STV_PROTECTED,
+                            weak: false,
+                        },
+                    );
+                }
+            }
         }
     }
 

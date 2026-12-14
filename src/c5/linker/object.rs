@@ -3004,13 +3004,18 @@ pub(crate) fn crt_init_table(name: &str) -> Option<InitTable> {
 
 pub(crate) use crate::c5::ident::is_c_identifier;
 
+pub(crate) use crate::c5::mach_o_name::macho_section_pair;
 pub(crate) use crate::c5::object::eh_frame::EH_FRAME;
 
 /// Whether the merge gathers every unit's contribution to `name` into one
 /// output section: a C-identifier name, which `__start_` / `__stop_` bound,
-/// a COFF grouped section of one, and the unwind table.
+/// a COFF grouped section of one, a Mach-O `"__SEG,__sect"` section, and
+/// the unwind table.
 pub fn grouped_by_name(name: &str) -> bool {
-    is_c_identifier(name) || name == EH_FRAME || coff_group_base(name).is_some()
+    is_c_identifier(name)
+        || name == EH_FRAME
+        || coff_group_base(name).is_some()
+        || macho_section_pair(name).is_some()
 }
 
 /// The C-identifier `base` of a COFF grouped section name `base$suffix`.
@@ -3044,6 +3049,14 @@ fn family_by_name(name: &str) -> Option<SectionFamily> {
         Some(SectionFamily::Tdata)
     } else if name == ".tbss" || name.starts_with(".tbss.") {
         Some(SectionFamily::Tbss)
+    } else if let Some((seg, sect)) = macho_section_pair(name) {
+        match seg {
+            "__DATA" => Some(SectionFamily::Data),
+            "__DATA_CONST" => Some(SectionFamily::RelRo),
+            "__TEXT" if sect == "__text" => Some(SectionFamily::Text),
+            "__TEXT" => Some(SectionFamily::RoData),
+            _ => None,
+        }
     } else {
         None
     }

@@ -4340,9 +4340,11 @@ pub(crate) fn unit_definitions(program: &Program, build: &Build) -> UnitDefs {
 /// functions or objects name, which its own image defines as a link does:
 /// the lowering groups a section's functions and the layout its objects.
 pub(crate) fn section_bounds(program: &Program, build: &Build) -> Vec<(String, UnitDef)> {
+    use crate::c5::mach_o_name::macho_section_pair;
     use crate::c5::token::Token;
     fn named(s: &crate::c5::symbol::Symbol) -> Option<&str> {
-        (s.section_name.as_deref()).filter(|n| crate::c5::ident::is_c_identifier(n))
+        (s.section_name.as_deref())
+            .filter(|n| crate::c5::ident::is_c_identifier(n) || macho_section_pair(n).is_some())
     }
     let functions =
         || (program.symbols.iter()).filter(|s| s.class == Token::Fun as i64 && s.defined_here);
@@ -4377,15 +4379,33 @@ pub(crate) fn section_bounds(program: &Program, build: &Build) -> Vec<(String, U
         }
     }
     let pair = |sec: &str, a: UnitDef, b: UnitDef| {
-        [(format!("__start_{sec}"), a), (format!("__stop_{sec}"), b)]
+        if let Some((seg, sect)) = macho_section_pair(sec) {
+            [
+                (format!("section$start${seg}${sect}"), a),
+                (format!("section$end${seg}${sect}"), b),
+            ]
+        } else {
+            [(format!("__start_{sec}"), a), (format!("__stop_{sec}"), b)]
+        }
     };
-    (text.into_iter())
+    let mut out: Vec<(String, UnitDef)> = (text.into_iter())
         .flat_map(|(sec, (a, b))| pair(sec, UnitDef::Text(a), UnitDef::Text(b)))
         .chain(
             (data.into_iter())
                 .flat_map(|(sec, (a, b))| pair(sec, UnitDef::Data(a), UnitDef::Data(b))),
         )
-        .collect()
+        .collect();
+    let empty_off = (build.data.len() as u64 + 7) & !7;
+    for s in &program.symbols {
+        if s.class == Token::Glo as i64
+            && !s.defined_here
+            && (s.name.starts_with("section$start$") || s.name.starts_with("section$end$"))
+            && !out.iter().any(|(n, _)| n == &s.name)
+        {
+            out.push((s.name.clone(), UnitDef::Data(empty_off)));
+        }
+    }
+    out
 }
 
 /// Whether the RIP-relative field at `field` is the operand of a `lea`.

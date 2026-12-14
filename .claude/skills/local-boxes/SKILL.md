@@ -52,7 +52,7 @@ refs that are not checked out needs no `receive.denyCurrentBranch` change.
 - Caches it keeps: `~/.cache/badc-kernel-gate` (the gate's kernel tree; nothing else
   touches it) and `~/.cache/badc-kernel-agent-<x>` (one per queue).
 - Memory decides concurrency: a box with 7 GB runs one kernel build or test suite at
-  a time. Queue agents and the gate serialize through `flock ~/.badc-heavy.lock`
+  a time, and `scripts/cargo_test.py` builds with one job there. Queue agents and the gate serialize through `flock ~/.badc-heavy.lock`
   (any heavy job) and `flock ~/.badc-kernel.lock` (kernel builds).
 
 ## A Windows box

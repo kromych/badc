@@ -52,7 +52,9 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     `with_default_registers`, which neither setting reaches.
     Each of these suites runs through `scripts/cargo_test.py`, which fails a test
     binary that ends without reporting every test it announced: cargo judges a
-    binary by its exit status alone.
+    binary by its exit status alone. It builds with as many jobs as the host's
+    memory holds (`memory_jobs`): one on the 7 GB box, where 8 jobs ran the
+    debug build out of memory, and one per CPU on the others.
   * the opt-in language frontends (`modula2`, `hare`, `c3`, `zig`, `fortran`,
     outside `full`), as CI's `frontends` job runs them: badc built with `full`
     and all five into `target/frontends`, beside the `full` binary, and the
@@ -247,7 +249,7 @@ demo caches. Never `rsync --delete-excluded` from the Mac (its openrsync fails
 against the boxes' rsync).
 
 A lane that fails with OOM or `echo: write error` (the 7 GB box) is rerun alone with
-only its `--box`. When agent queues share the boxes, take their locks first: the
+only its `--box`, after the kernel log (`journalctl -k`) shows what held the memory. When agent queues share the boxes, take their locks first: the
 queue-coordinator skill's `scripts/run_gate.sh`.
 
 ## Traps that produced wrong conclusions

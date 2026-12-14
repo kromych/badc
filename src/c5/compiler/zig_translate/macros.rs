@@ -22,6 +22,8 @@ pub(super) enum Tok {
     Punct(&'static str),
     /// A function-like macro's parameter, by position.
     Param(usize),
+    /// `#` and the parameter it spells as a string.
+    Stringify,
 }
 
 impl Tok {
@@ -34,7 +36,7 @@ impl Tok {
             Tok::Str(_) => "a string literal".to_string(),
             Tok::Keyword(k) => k.clone(),
             Tok::Punct(p) => p.to_string(),
-            Tok::Param(_) => String::new(),
+            Tok::Param(_) | Tok::Stringify => String::new(),
         }
     }
 }
@@ -209,21 +211,47 @@ pub(super) fn builtin(name: &str) -> Option<&'static str> {
 /// unit declares.
 pub(super) fn self_defined(m: &MacroDef) -> bool {
     m.params.is_none()
-        && matches!(tokenize(&m.body, &[]).ok().as_deref(), Some([Tok::Ident(n), ..]) if *n == m.name)
+        && matches!(tokenize(m).ok().map(|b| b.0).as_deref(), Some([Tok::Ident(n), ..]) if *n == m.name)
 }
 
-/// The tokens of a macro body; `params` names the parameters.
-pub(super) fn tokenize(body: &str, params: &[String]) -> Result<Vec<Tok>, String> {
+/// The tokens of a macro's body, and whether whitespace precedes each, as
+/// a function-like macro's definition records it.
+pub(super) fn tokenize(m: &MacroDef) -> Result<(Vec<Tok>, Vec<bool>), String> {
+    let (mut toks, mut ws) = (Vec::new(), Vec::new());
+    let mut it = body_tokens(m)?.into_iter().peekable();
+    while let Some((mut t, space)) = it.next() {
+        if t == Tok::Punct("#") && m.params.is_some() {
+            let va = Tok::Keyword("__VA_ARGS__".to_string());
+            if !matches!(it.peek(), Some((p, _)) if matches!(p, Tok::Param(_)) || *p == va) {
+                return Err("'#' is not followed by a macro parameter".to_string());
+            }
+            it.next();
+            t = Tok::Stringify;
+        }
+        ws.push(space && !toks.is_empty() && t != Tok::Punct("##"));
+        toks.push(t);
+    }
+    Ok((toks, ws))
+}
+
+/// The tokens of a macro's body, each with whether whitespace precedes it;
+/// a variadic macro's `__VA_OPT__(...)` is one token.
+fn body_tokens(m: &MacroDef) -> Result<Vec<(Tok, bool)>, String> {
+    let (body, params) = (m.body.as_str(), m.params.as_deref().unwrap_or_default());
     let b = body.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
+    let mut space = false;
     while i < b.len() {
         let c = b[i];
         if c.is_ascii_whitespace() {
             i += 1;
+            space = true;
             continue;
         }
         let start = i;
+        let before = core::mem::take(&mut space);
+        let mut push = |t: Tok| out.push((t, before));
         let quote = match c {
             b'\'' | b'"' => Some(c),
             b'L' | b'U' | b'u' => {
@@ -247,7 +275,7 @@ pub(super) fn tokenize(body: &str, params: &[String]) -> Result<Vec<Tok>, String
             }
             i += 1;
             let text = body[start..i].to_string();
-            out.push(if q == b'"' {
+            push(if q == b'"' {
                 Tok::Str(text)
             } else {
                 Tok::Char(text)
@@ -270,7 +298,7 @@ pub(super) fn tokenize(body: &str, params: &[String]) -> Result<Vec<Tok>, String
                     break;
                 }
             }
-            out.push(Tok::Num(body[start..i].to_string()));
+            push(Tok::Num(body[start..i].to_string()));
             continue;
         }
         if c.is_ascii_alphabetic() || c == b'_' || c == b'$' || c >= 0x80 {
@@ -280,9 +308,23 @@ pub(super) fn tokenize(body: &str, params: &[String]) -> Result<Vec<Tok>, String
                 i += 1;
             }
             let w = &body[start..i];
-            out.push(match params.iter().position(|p| p == w) {
+            let va = m.variadic && (w == "__VA_ARGS__" || m.va_name.as_deref() == Some(w));
+            if m.variadic && w == "__VA_OPT__" {
+                let mut depth = 0;
+                while let Some(&d) = b.get(i) {
+                    i += 1;
+                    depth += i32::from(d == b'(') - i32::from(d == b')');
+                    if d == b')' && depth == 0 {
+                        break;
+                    }
+                }
+            }
+            push(match params.iter().position(|p| p == w) {
+                _ if va => Tok::Keyword("__VA_ARGS__".to_string()),
                 Some(k) => Tok::Param(k),
-                None if KEYWORDS.contains(&w) => Tok::Keyword(w.to_string()),
+                None if KEYWORDS.contains(&w) || (m.variadic && w == "__VA_OPT__") => {
+                    Tok::Keyword(w.to_string())
+                }
                 None => Tok::Ident(w.to_string()),
             });
             continue;
@@ -291,7 +333,7 @@ pub(super) fn tokenize(body: &str, params: &[String]) -> Result<Vec<Tok>, String
             return Err(format!("unexpected character '{}'", c as char));
         };
         i += p.len();
-        out.push(Tok::Punct(p));
+        push(Tok::Punct(p));
     }
     Ok(out)
 }
@@ -299,32 +341,49 @@ pub(super) fn tokenize(body: &str, params: &[String]) -> Result<Vec<Tok>, String
 impl Tr<'_> {
     pub(super) fn trans_macros(&mut self) {
         let z = self.z;
+        let patterns = patterns();
         for m in &z.macros {
-            if self.sym_table.contains(&m.name) || m.params.is_some() {
+            if self.sym_table.contains(&m.name) {
                 continue;
             }
             let at = (m.file.clone(), m.line, m.col);
-            let toks = match tokenize(&m.body, &[]) {
+            let (toks, ws) = match tokenize(m) {
                 Ok(t) => t,
                 Err(why) => {
                     self.fail_decl(&at, &m.name, &format!("macro tokenizing failed: {why}"));
                     continue;
                 }
             };
-            if let Some(why) = self.untranslatable(&toks) {
+            let params = m.params.as_deref();
+            if let Some(n) = params.map(<[String]>::len)
+                && let Some((_, imp)) = patterns.iter().find(|((k, p), _)| *k == n && *p == toks)
+            {
+                self.add_decl(
+                    &m.name,
+                    format!("pub const {} = __helpers.{imp};\n", names::id(&m.name)),
+                );
+                continue;
+            }
+            if let Some(why) = self.untranslatable(&toks, params.unwrap_or_default()) {
                 self.fail_decl(&at, &m.name, &why);
                 continue;
             }
             let mut p = Parser {
                 t: self,
                 toks: &toks,
+                ws: &ws,
                 i: 0,
                 refs_var: false,
-                labels: Vec::new(),
+                scope: Vec::new(),
+                params: params.unwrap_or_default(),
             };
-            match p.object_macro(&m.name) {
+            let text = match params {
+                Some(_) => p.fn_macro(&m.name),
+                None => p.object_macro(&m.name),
+            };
+            match text {
                 Ok(text) => {
-                    if p.refs_var {
+                    if p.refs_var && params.is_none() {
                         let w = format!(
                             "\n// {}:{}:{}: warning: macro '{}' contains a runtime value, translated to function\n",
                             at.0, at.1, at.2, m.name
@@ -340,7 +399,7 @@ impl Tr<'_> {
 
     /// Why a macro body cannot be translated before parsing it: an
     /// identifier that names nothing the unit declares.
-    fn untranslatable(&self, toks: &[Tok]) -> Option<String> {
+    fn untranslatable(&self, toks: &[Tok], params: &[String]) -> Option<String> {
         let mut i = 0;
         let mut after_tag_kw = false;
         while i < toks.len() {
@@ -352,6 +411,12 @@ impl Tr<'_> {
                     after_tag_kw = true;
                     i += 1;
                     continue;
+                }
+                Tok::Param(k) if after_tag_kw => {
+                    return Some(format!(
+                        "unable to translate macro: untranslatable usage of arg `{}`",
+                        params[*k]
+                    ));
                 }
                 Tok::Ident(n) if !self.contains_global(n) && builtin(n).is_none() => {
                     return Some(format!(
@@ -367,15 +432,90 @@ impl Tr<'_> {
     }
 }
 
+/// The templates of the function-like macros `__helpers` implements, as
+/// parameter counts and bodies, with the helper's name.
+const TEMPLATES: &[(usize, &str, &str)] = &[
+    (1, "(X ## f)", "F_SUFFIX"),
+    (1, "(X ## F)", "F_SUFFIX"),
+    (1, "(X ## u)", "U_SUFFIX"),
+    (1, "(X ## U)", "U_SUFFIX"),
+    (1, "(X ## l)", "L_SUFFIX"),
+    (1, "(X ## L)", "L_SUFFIX"),
+    (1, "(X ## ul)", "UL_SUFFIX"),
+    (1, "(X ## uL)", "UL_SUFFIX"),
+    (1, "(X ## Ul)", "UL_SUFFIX"),
+    (1, "(X ## UL)", "UL_SUFFIX"),
+    (1, "(X ## ll)", "LL_SUFFIX"),
+    (1, "(X ## LL)", "LL_SUFFIX"),
+    (1, "(X ## ull)", "ULL_SUFFIX"),
+    (1, "(X ## uLL)", "ULL_SUFFIX"),
+    (1, "(X ## Ull)", "ULL_SUFFIX"),
+    (1, "(X ## ULL)", "ULL_SUFFIX"),
+    (1, "X ## f", "F_SUFFIX"),
+    (1, "X ## F", "F_SUFFIX"),
+    (1, "X ## u", "U_SUFFIX"),
+    (1, "X ## U", "U_SUFFIX"),
+    (1, "X ## l", "L_SUFFIX"),
+    (1, "X ## L", "L_SUFFIX"),
+    (1, "X ## ul", "UL_SUFFIX"),
+    (1, "X ## uL", "UL_SUFFIX"),
+    (1, "X ## Ul", "UL_SUFFIX"),
+    (1, "X ## UL", "UL_SUFFIX"),
+    (1, "X ## ll", "LL_SUFFIX"),
+    (1, "X ## LL", "LL_SUFFIX"),
+    (1, "X ## ull", "ULL_SUFFIX"),
+    (1, "X ## uLL", "ULL_SUFFIX"),
+    (1, "X ## Ull", "ULL_SUFFIX"),
+    (1, "X ## ULL", "ULL_SUFFIX"),
+    (2, "(X)(Y)", "CAST_OR_CALL"),
+    (2, "((X)(Y))", "CAST_OR_CALL"),
+    (
+        3,
+        "(__typeof__(Y))((char *)(X) - offsetof(__typeof__(*Y), Z))",
+        "WL_CONTAINER_OF",
+    ),
+    (1, "((void)(X))", "DISCARD"),
+    (1, "(void)(X)", "DISCARD"),
+    (1, "((const void)(X))", "DISCARD"),
+    (1, "(const void)(X)", "DISCARD"),
+    (1, "((volatile void)(X))", "DISCARD"),
+    (1, "(volatile void)(X)", "DISCARD"),
+    (1, "((const volatile void)(X))", "DISCARD"),
+    (1, "(const volatile void)(X)", "DISCARD"),
+    (1, "((volatile const void)(X))", "DISCARD"),
+    (1, "(volatile const void)(X)", "DISCARD"),
+];
+
+type Pattern = ((usize, Vec<Tok>), &'static str);
+
+/// [`TEMPLATES`] tokenized, a body naming its parameters `X`, `Y` and `Z`.
+fn patterns() -> Vec<Pattern> {
+    TEMPLATES
+        .iter()
+        .filter_map(|&(n, body, imp)| {
+            let def = MacroDef {
+                params: Some(["X", "Y", "Z"][..n].iter().map(|p| p.to_string()).collect()),
+                body: body.to_string(),
+                ..MacroDef::default()
+            };
+            Some(((n, tokenize(&def).ok()?.0), imp))
+        })
+        .collect()
+}
+
 /// A recursive-descent parse of a macro body as a C expression.
 struct Parser<'p, 't, 'c> {
     t: &'p mut Tr<'c>,
     toks: &'t [Tok],
+    /// Whether whitespace precedes each token.
+    ws: &'t [bool],
     i: usize,
     /// The body reads an object that is not constant.
     refs_var: bool,
-    /// The labels of the blocks the expressions being parsed open.
-    labels: Vec<String>,
+    /// The names the enclosing blocks declare and what each is spelled as:
+    /// the parameters, then each block's label under the name `blk`.
+    scope: Vec<(String, String)>,
+    params: &'t [String],
 }
 
 type P<T> = Result<T, String>;
@@ -416,6 +556,70 @@ impl Parser<'_, '_, '_> {
         self.t.blank_macros.contains(n)
     }
 
+    /// Whether an enclosing block or the file scope declares `n`.
+    fn contains(&self, n: &str) -> bool {
+        self.scope.iter().any(|(_, a)| a == n) || self.t.contains_global(n)
+    }
+
+    /// What the innermost declaration of `n` is spelled as.
+    fn alias(&self, n: &str) -> String {
+        let hit = self.scope.iter().rev().find(|(m, _)| m == n);
+        hit.map_or_else(|| n.to_string(), |(_, a)| a.clone())
+    }
+
+    /// `base` as a new block declares it: suffixed `_N` while the name is
+    /// taken, `count` numbering the block's renames.
+    fn mangle(&self, base: &str, count: &mut usize) -> String {
+        let mut name = base.to_string();
+        while self.contains(&name) {
+            *count += 1;
+            name = format!("{base}_{count}");
+        }
+        name
+    }
+
+    /// Parameter `k` as the body spells it.
+    fn param(&self, k: usize) -> E {
+        E::Ident(names::id(&self.alias(&self.params[k])))
+    }
+
+    /// The declaration of function-like macro `name`: an inline function
+    /// of `anytype` parameters returning the body's value.
+    fn fn_macro(&mut self, name: &str) -> P<String> {
+        let mut count = 0;
+        let mut head = Vec::new();
+        let mut discards = String::new();
+        for p in self.params {
+            let a = self.mangle(p, &mut count);
+            self.scope.push((p.clone(), a.clone()));
+            head.push(format!("{}: anytype", names::id(&a)));
+            discards.push_str(&format!("    _ = &{};\n", names::id(&a)));
+        }
+        let (id, head) = (names::id(name), head.join(", "));
+        if self.peek().is_none() {
+            return Ok(format!(
+                "pub inline fn {id}({head}) void {{\n{discards}    return;\n}}\n"
+            ));
+        }
+        let e = self.expr()?;
+        if let Some(t) = self.peek() {
+            return Err(unexpected(t));
+        }
+        let value = match &e {
+            E::Block(_, _, last) => last,
+            e => e,
+        };
+        let ret = match value {
+            E::Helper("cast", args) => args[0].render(0),
+            E::ZeroInit(ty, _) => ty.render(0),
+            v => format!("@TypeOf({})", v.render(0)),
+        };
+        Ok(format!(
+            "pub inline fn {id}({head}) {ret} {{\n{discards}    return {};\n}}\n",
+            e.render(4)
+        ))
+    }
+
     /// The declaration of object-like macro `name`.
     fn object_macro(&mut self, name: &str) -> P<String> {
         while let Some(Tok::Ident(n)) = self.peek() {
@@ -447,14 +651,10 @@ impl Parser<'_, '_, '_> {
     /// Each opens a block, labeled `blk` unless an enclosing one or a
     /// global claims the name, which the comma operator breaks out of.
     fn expr(&mut self) -> P<E> {
-        let (mut label, mut n) = (String::from("blk"), 0);
-        while self.labels.contains(&label) || self.t.contains_global(&label) {
-            n += 1;
-            label = format!("blk_{n}");
-        }
-        self.labels.push(label);
+        let label = self.mangle("blk", &mut 0);
+        self.scope.push(("blk".to_string(), label));
         let operands = self.comma_list();
-        let label = self.labels.pop().unwrap_or_default();
+        let (_, label) = self.scope.pop().unwrap_or_default();
         let mut operands = operands?;
         let last = operands.pop().unwrap_or(E::atom("{}"));
         Ok(match operands.is_empty() {
@@ -651,6 +851,11 @@ impl Parser<'_, '_, '_> {
         loop {
             if self.eat(".") || self.is("->") {
                 let arrow = self.eat("->");
+                if let Some(&Tok::Param(k)) = self.peek() {
+                    self.i += 1;
+                    node = E::Builtin("field", alloc::vec![node, self.param(k)]);
+                    continue;
+                }
                 let Some(Tok::Ident(f)) = self.peek().cloned() else {
                     let got = self.peek().map(Tok::symbol).unwrap_or_default();
                     return Err(format!(
@@ -690,7 +895,7 @@ impl Parser<'_, '_, '_> {
             return Ok(E::Call(Box::new(callee), args));
         }
         let bools = match &callee {
-            E::Atom(n) => self.t.bool_params.get(n).cloned().unwrap_or_default(),
+            E::Ident(n) => self.t.bool_params.get(n).cloned().unwrap_or_default(),
             _ => Vec::new(),
         };
         loop {
@@ -768,16 +973,21 @@ impl Parser<'_, '_, '_> {
             }
             Tok::Ident(n) => {
                 self.i += 1;
-                if let Some(z) = builtin_typedef(&n) {
+                let m = self.alias(&n);
+                if let Some(z) = builtin_typedef(&m) {
                     return Ok(E::atom(z));
                 }
-                if let Some(b) = builtin(&n) {
+                if let Some(b) = builtin(&m) {
                     return Ok(E::Atom(format!("__builtin.{b}")));
                 }
                 if self.t.mutable_vars.contains(&n) {
                     self.refs_var = true;
                 }
-                Ok(E::Atom(names::id(&n)))
+                Ok(E::Ident(names::id(&m)))
+            }
+            Tok::Param(k) => {
+                self.i += 1;
+                Ok(self.param(k))
             }
             _ => match self.type_name()? {
                 Some(ty) => Ok(ty),
@@ -806,6 +1016,19 @@ impl Parser<'_, '_, '_> {
             return Ok(None);
         };
         match t {
+            // A parameter is a type only as `(T)identifier`, positions
+            // counted as the definition records whitespace.
+            Tok::Param(k) => {
+                let raw: Vec<Option<&Tok>> = (self.toks.iter().zip(self.ws))
+                    .flat_map(|(t, &w)| [None, Some(t)].into_iter().skip(usize::from(!w)))
+                    .collect();
+                let at = |n: usize| raw.get(self.i + n).copied().flatten();
+                if at(1) != Some(&Tok::Punct(")")) || !matches!(at(2), Some(Tok::Ident(_))) {
+                    return Ok(None);
+                }
+                self.i += 1;
+                Ok(Some(self.param(k)))
+            }
             Tok::Ident(n) => {
                 if self.is_blank(&n) {
                     self.i += 1;

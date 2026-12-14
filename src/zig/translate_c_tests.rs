@@ -1,5 +1,5 @@
-//! The Zig translation of C declarations and object-like macros, against
-//! the text `zig translate-c` 0.17.1 writes for the same source.
+//! The Zig translation of C declarations and macros, against the text
+//! `zig translate-c` 0.17.1 writes for the same source.
 
 use crate::{CompileOptions, Compiler, Target};
 
@@ -236,6 +236,44 @@ fn object_like_macros_are_constants() {
             "\n// t.h:14:9: warning: macro 'RUNTIME' contains a runtime value, translated to \
              function\npub inline fn RUNTIME() @TypeOf(counter) {\n    return counter;\n}\n",
             "pub const BLANK = \"\";\n",
+        ],
+    );
+}
+
+/// A function-like macro is an inline function of `anytype` parameters, a
+/// parameter renamed where it would shadow a file-scope name; the shapes
+/// `__helpers` implements bind to it, and the rest fail as upstream's do.
+#[test]
+fn function_like_macros_are_inline_functions() {
+    let out = translate(
+        "int g;\nstruct pt { int x, y; };\n#define ADD(a, b) ((a) + (b))\n#define EMPTY(x)\n\
+         #define MEMBER(p, m) ((p)->m)\n#define U32(x) (x ## U)\n#define MYCAST(T, v) (T)(v)\n\
+         #define DISC(x) ((void)(x))\n#define VA(...) g(__VA_ARGS__)\n#define COMMA(a, b) (a, b)\n\
+         #define GLOBP(g) (g + 1)\n#define TAGARG(x) sizeof(struct x)\n#define TOINT(v) ((int)(v))\n\
+         #define MKPT(a, b) ((struct pt){ (a), (b) })\n#define STR(x) #x\n\
+         #define Z1(v) ((struct pt){ .x = (v) })\n",
+    );
+    has(
+        &out,
+        &[
+            "pub inline fn ADD(a: anytype, b: anytype) @TypeOf(a + b) {\n    _ = &a;\n    \
+             _ = &b;\n    return a + b;\n}\n",
+            "pub inline fn EMPTY(x: anytype) void {\n    _ = &x;\n    return;\n}\n",
+            "pub inline fn MEMBER(p: anytype, m: anytype) @TypeOf(@field(p, m)) {\n",
+            "pub const U32 = __helpers.U_SUFFIX;\npub const MYCAST = __helpers.CAST_OR_CALL;\n\
+             pub const DISC = __helpers.DISCARD;\n",
+            "pub const VA = @compileError(\"unable to translate C expr: unexpected token \
+             '__VA_ARGS__'\");\n// t.h:9:9\n",
+            "    return blk_1: {\n        _ = &a;\n        break :blk_1 b;\n    };\n",
+            "pub inline fn GLOBP(g_1: anytype) @TypeOf(g_1 + @as(c_int, 1)) {\n",
+            "pub const TAGARG = @compileError(\"unable to translate macro: untranslatable usage of \
+             arg `x`\");\n",
+            "pub inline fn TOINT(v: anytype) c_int {\n    _ = &v;\n    \
+             return __helpers.cast(c_int, v);\n}\n",
+            "pub inline fn MKPT(a: anytype, b: anytype) struct_pt {\n    _ = &a;\n    _ = &b;\n    \
+             return @import(\"std\").mem.zeroInit(struct_pt, .{ a, b });\n}\n",
+            "pub const STR = @compileError(\"unable to translate C expr: unexpected token ''\");\n",
+            "    return @import(\"std\").mem.zeroInit(struct_pt, .{\n        .x = v,\n    });\n",
         ],
     );
 }

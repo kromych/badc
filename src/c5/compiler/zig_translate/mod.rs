@@ -79,8 +79,7 @@ struct Tr<'c> {
     sym_table: HashSet<String>,
     /// Typedef, function, object and macro names of the unit.
     global_names: HashSet<String>,
-    /// Tag names, bare and prefixed, of the tags file-scope declarations
-    /// name: the names a tag's declaration may take without mangling.
+    /// Tag names, bare and prefixed, a tag's declaration may take unmangled.
     weak_names: HashSet<String>,
     /// An untagged tag's first typedef.
     unnamed_typedefs: HashMap<usize, String>,
@@ -95,8 +94,7 @@ struct Tr<'c> {
     mangle: u32,
     aliases: Vec<(String, String)>,
     blank_macros: HashSet<String>,
-    /// Objects whose translation is not `const`, which a macro naming
-    /// them reads at run time.
+    /// Objects whose translation is not `const`, read by a macro at run time.
     mutable_vars: HashSet<String>,
     /// Which parameters of each function are `bool`.
     bool_params: HashMap<String, Vec<bool>>,
@@ -377,8 +375,7 @@ fn member_alias<'f>(container: &str, f: &'f str) -> Option<&'f str> {
 }
 
 impl Compiler {
-    /// `translation` importing the modules a build binds as `c_builtins`
-    /// and `helpers`, as a build's C translation step writes it.
+    /// `translation` importing the build's modules `c_builtins` and `helpers`.
     pub fn zig_module_imports(translation: &str) -> String {
         match translation.strip_prefix(STD_IMPORTS) {
             Some(rest) => format!("{MODULE_IMPORTS}{rest}"),

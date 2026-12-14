@@ -17,8 +17,7 @@ pub(crate) type SrcAt = (String, u32, u32);
 #[cfg_attr(not(feature = "zig"), allow(dead_code))]
 #[derive(Debug, Clone)]
 pub(crate) enum ZigItem {
-    /// A struct, union or enum tag a file-scope declaration first named,
-    /// outside any member list.
+    /// A tag a file-scope declaration first named outside a member list.
     Tag(usize),
     Typedef(usize, SrcAt),
     Function {
@@ -43,8 +42,7 @@ pub(crate) struct ParamSpelling {
     pub spelling: DeclSpelling,
 }
 
-/// The parameter lists a declaration spelled with their parameters'
-/// spellings: the names and typedefs the function types it holds drop.
+/// A declaration's parameter lists with the names and typedefs it spelled.
 pub(crate) type Protos = Vec<(FnParams, Vec<ParamSpelling>)>;
 
 /// The record a translated unit keeps, `None` on the compiler otherwise.
@@ -179,8 +177,7 @@ impl Compiler {
         }
     }
 
-    /// The member about to be appended to record `id` was named where the
-    /// last member declarator was.
+    /// The member next appended to record `id` was named at the last declarator.
     pub(super) fn zig_note_field(&mut self, id: usize) {
         let at = self.structs[id].fields.len();
         let Some(z) = self.zig.as_mut() else {

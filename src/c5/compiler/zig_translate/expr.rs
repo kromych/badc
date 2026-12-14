@@ -9,8 +9,10 @@ use alloc::vec::Vec;
 
 #[derive(Clone, Debug)]
 pub(super) enum E {
-    /// A literal, an identifier or a type, rendered as is.
+    /// A literal or a type, rendered as is.
     Atom(String),
+    /// An identifier, rendered as is.
+    Ident(String),
     Builtin(&'static str, Vec<E>),
     Helper(&'static str, Vec<E>),
     Call(Box<E>, Vec<E>),
@@ -59,7 +61,7 @@ impl E {
                 .join(", ")
         };
         match self {
-            E::Atom(s) => s.clone(),
+            E::Atom(s) | E::Ident(s) => s.clone(),
             E::Builtin(n, args) => format!("@{n}({})", list(args)),
             E::Helper(n, args) => format!("__helpers.{n}({})", list(args)),
             E::Call(f, args) => format!("{}({})", f.grouped(indent), list(args)),
@@ -80,7 +82,8 @@ impl E {
                 let pad = " ".repeat(indent + 4);
                 let mut s = format!("{label}: {{\n");
                 for st in stmts {
-                    s.push_str(&format!("{pad}_ = {};\n", st.render(indent + 4)));
+                    let amp = if matches!(st, E::Ident(_)) { "&" } else { "" };
+                    s.push_str(&format!("{pad}_ = {amp}{};\n", st.render(indent + 4)));
                 }
                 s.push_str(&format!(
                     "{pad}break :{label} {};\n",
@@ -91,18 +94,21 @@ impl E {
                 s
             }
             E::ZeroInit(t, inits) => {
-                let items: Vec<String> = inits
-                    .iter()
-                    .map(|(n, v)| match n {
-                        Some(n) => format!(".{} = {}", super::names::field_id(n), v.render(indent)),
-                        None => v.render(indent),
-                    })
-                    .collect();
-                format!(
-                    "@import(\"std\").mem.zeroInit({}, .{{ {} }})",
-                    t.render(indent),
-                    items.join(", ")
-                )
+                let head = format!("@import(\"std\").mem.zeroInit({}, .{{", t.render(indent));
+                if inits.iter().any(|(n, _)| n.is_some()) {
+                    let pad = " ".repeat(indent + 4);
+                    let mut s = head + "\n";
+                    for (n, v) in inits {
+                        let n = super::names::field_id(n.as_deref().unwrap_or_default());
+                        s.push_str(&format!("{pad}.{n} = {},\n", v.render(indent + 4)));
+                    }
+                    return s + &" ".repeat(indent) + "})";
+                }
+                let items: Vec<String> = inits.iter().map(|(_, v)| v.render(indent)).collect();
+                match items.len() {
+                    1 => format!("{head}{}}})", items[0]),
+                    _ => format!("{head} {} }})", items.join(", ")),
+                }
             }
         }
     }

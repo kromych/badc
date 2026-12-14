@@ -1,6 +1,5 @@
-//! The macro definitions of a unit in definition order, for a consumer that
-//! lists them after the pass: a redefinition keeps its place and `#undef`
-//! drops the name, as an insertion-ordered table does.
+//! The macro definitions of a unit in definition order: a redefinition
+//! keeps its place and `#undef` drops the name.
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -9,13 +8,14 @@ use hashbrown::HashMap;
 use super::directive::Directive;
 use super::{FnMacro, LinePass, Preprocessor, Site};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct MacroDef {
     pub name: String,
-    /// The parameter names of a function-like macro, `None` for an
-    /// object-like one. A variadic macro's `...` is not among them.
+    /// A function-like macro's parameters, without a variadic `...`.
     pub params: Option<Vec<String>>,
     pub variadic: bool,
+    /// The GNU named-rest parameter of `#define f(a, rest...)`.
+    pub va_name: Option<String>,
     pub body: String,
     /// Where the name was defined: file, line and column, 1-based.
     pub file: String,
@@ -44,8 +44,7 @@ const DYNAMIC: [&str; 8] = [
 ];
 
 impl Preprocessor {
-    /// Record each definition from now on. The macros defined so far are
-    /// the predefines, listed first in name order at `<builtin>`.
+    /// Record each definition from now on, after the predefines by name.
     pub fn log_macros(&mut self) {
         let mut log = MacroLog::default();
         let mut names: Vec<&String> = self.macros.keys().chain(self.fn_macros.keys()).collect();
@@ -79,24 +78,31 @@ impl Preprocessor {
             if DYNAMIC.contains(&name.as_str()) {
                 continue;
             }
-            let (params, variadic, body) = match (self.macros.get(name), self.fn_macros.get(name)) {
-                (Some(body), _) => (None, false, body.clone()),
-                (
-                    None,
-                    Some(FnMacro {
-                        params,
-                        body,
-                        is_variadic,
-                        ..
-                    }),
-                ) => (Some(params.clone()), *is_variadic, body.clone()),
-                (None, None) => continue,
-            };
+            let (params, variadic, va_name, body) =
+                match (self.macros.get(name), self.fn_macros.get(name)) {
+                    (Some(body), _) => (None, false, None, body.clone()),
+                    (
+                        None,
+                        Some(FnMacro {
+                            params,
+                            body,
+                            is_variadic,
+                            va_name,
+                        }),
+                    ) => (
+                        Some(params.clone()),
+                        *is_variadic,
+                        va_name.clone(),
+                        body.clone(),
+                    ),
+                    (None, None) => continue,
+                };
             let (file, line, col) = log.sites.get(name).cloned().unwrap_or_default();
             out.push(MacroDef {
                 name: name.clone(),
                 params,
                 variadic,
+                va_name,
                 body,
                 file,
                 line,
@@ -108,8 +114,7 @@ impl Preprocessor {
 }
 
 impl LinePass<'_, '_> {
-    /// Log the definition or removal an active directive made. `line` is
-    /// the directive's line, which the directive's name is a slice of.
+    /// Log the definition or removal a directive on `line` made.
     pub(super) fn log_directive(&mut self, parsed: &Directive<'_>, line: &str, line_no: usize) {
         let name = match parsed {
             Directive::Define(name, _) | Directive::DefineFn(name, ..) => *name,

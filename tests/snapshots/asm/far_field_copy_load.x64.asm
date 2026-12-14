@@ -40,7 +40,6 @@ Disassembly of section .text:
 <word_from_big>:
                	movzbq	0x5(%rdi), %rax
                	addl	0x9c44(%rdi), %eax
-               	movl	%eax, %eax
                	retq
 
 <wide_from_big>:

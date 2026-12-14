@@ -46,18 +46,15 @@ Disassembly of section .text:
 
 <as_ulong>:
                	leal	0x2(%rdi), %eax
-               	movl	%eax, %eax
                	retq
 
 <shr4>:
                	leal	0x2(%rdi), %eax
-               	movl	%eax, %eax
                	shrq	$0x4, %rax
                	retq
 
 <div3>:
                	leal	0x2(%rdi), %eax
-               	movl	%eax, %eax
                	movl	$0xaaaaaaab, %r11d      # imm = 0xAAAAAAAB
                	imulq	%r11, %rax
                	shrq	$0x21, %rax
@@ -65,7 +62,6 @@ Disassembly of section .text:
 
 <divv>:
                	leal	0x2(%rdi), %eax
-               	movl	%eax, %eax
                	movl	$0xaaaaaaab, %r11d      # imm = 0xAAAAAAAB
                	imulq	%r11, %rax
                	shrq	$0x21, %rax
@@ -73,7 +69,6 @@ Disassembly of section .text:
 
 <modv>:
                	leal	0x8(%rdi), %eax
-               	movl	%eax, %eax
                	movl	$0xcccccccd, %ecx       # imm = 0xCCCCCCCD
                	imulq	%rax, %rcx
                	shrq	$0x22, %rcx
@@ -83,7 +78,6 @@ Disassembly of section .text:
 
 <less64>:
                	leal	0x2(%rdi), %eax
-               	movl	%eax, %eax
                	cmpq	$0x2, %rax
                	setl	%al
                	movzbq	%al, %rax
@@ -91,7 +85,6 @@ Disassembly of section .text:
 
 <store8>:
                	leal	0x2(%rdi), %eax
-               	movl	%eax, %eax
                	movq	%rax, (%rdx)
                	retq
 
@@ -106,13 +99,11 @@ Disassembly of section .text:
 
 <index_of>:
                	leal	0x2(%rsi), %eax
-               	movl	%eax, %eax
                	movq	(%rdi,%rax,8), %rax
                	retq
 
 <as_double>:
                	leal	0x2(%rdi), %eax
-               	movl	%eax, %eax
                	xorps	%xmm0, %xmm0
                	cvtsi2sd	%rax, %xmm0
                	retq

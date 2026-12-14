@@ -98,7 +98,6 @@ Disassembly of section .text:
 
 <wrapped_unsigned>:
                	leal	(%rsi,%rdx), %eax
-               	movl	%eax, %eax
                	movq	(%rdi,%rax,8), %rax
                	retq
 
@@ -136,7 +135,6 @@ Disassembly of section .text:
                	cmpl	%ecx, %edx
                	jae	<addr>
                	leal	(%rsi,%rdx), %r8d
-               	movl	%r8d, %r8d
                	movzbq	(%rdi,%r8), %r8
                	addq	%r8, %rax
                	incl	%edx

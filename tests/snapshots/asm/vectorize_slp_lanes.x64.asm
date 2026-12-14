@@ -125,12 +125,10 @@ Disassembly of section .text:
 
 <cross_seed_interleave>:
                	leal	0x1(%rdx), %eax
-               	movl	%eax, %eax
                	incq	%rcx
                	movq	%rcx, (%rdi,%rax,8)
                	movq	(%rdi), %rax
                	leal	0x2(%rdx), %ecx
-               	movl	%ecx, %ecx
                	leaq	0x1(%r8), %rdx
                	movq	%rdx, (%rdi,%rcx,8)
                	movq	0x8(%rdi), %rcx

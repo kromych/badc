@@ -173,7 +173,6 @@ Disassembly of section .text:
                	movl	%edi, %eax
                	shll	$0x2, %eax
                	addl	%esi, %eax
-               	movl	%eax, %eax
                	xorq	%rcx, %rax
                	retq
 

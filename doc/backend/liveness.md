@@ -8,15 +8,16 @@ A loop computing both a sum and an unused hash can retain the entire hash recurr
 
 [Loop planning](../../src/c5/codegen/passes/vectorize/loop_vec.rs) skips dead users and carries inactive header phis separately. Their original inputs dominate the new vector exit and supply a valid value there. This maintains one input per predecessor both with a guarded scalar tail and when all iterations run in the vector loop. Allocation discounts no-place phi inputs only for live phis.
 
-## Proposed boundary
+## Demand and liveness
 
 Keep *value demand* separate from register liveness at a program point. The first tells a consumer whether an instruction's operands are needed. The second establishes interference, including edge uses. Derive both decisions from the same operand semantics. Leave instruction IDs intact when an emitter may still consult an otherwise unused constant, address or shift. Never remove an observable operation solely because its result has no uses.
 
-## Implementation sequence
+[Operand demand](../../src/c5/codegen/ssa/operands.rs) exposes `reads_operands` for a single instruction and `operands_read` for the entire function. Loop planning, interference construction and pressure estimation use this predicate. Index folding and effect-free call elimination use the corresponding live counts. A dead floating phi cannot discount the live use of a shared literal.
 
-1. Give consumers a named query for whether an instruction reads its operands. Use it in loop planning, interference construction and pressure estimation. Audit `live_reads` in index folding and effect-free call elimination separately because it currently retains reads through phis.
-2. Test roots covering volatile loads, effectful calls, inline assembly, atomic operations and floating-point environment access. Test a live and a dead recurrence sharing a load. Include a dead floating phi and a live ordinary use of the same literal.
-3. Evaluate physical deletion only after the final consumer of folded SSA metadata. Use [tape rebuilding](../../src/c5/codegen/ssa/tape.rs) to remap operand IDs, source positions and relocations. Start with an opt-in experiment on long chains of dead arithmetic. Keep logical elimination if rebuilding costs more than later walks save.
-4. Compare the existing guarded and fixed-trip vector tests with lengths around zero, the vector width and the scalar tail. Return the recurrence in a control variant and require every update to remain observable.
+## Optional physical deletion
 
-**Acceptance.** Both targets vectorize the independent sum and compute reference results. Doubling an alternating phi and arithmetic chain should approximately double work. Reject a change that drops a volatile read, changes a floating-point exception, or leaves a stale edge after pruning.
+The default keeps the tape intact. With the `codegen_test` feature, `BADC_COMPACT_DEAD=1` at `-O` runs [compaction](../../src/c5/codegen/ssa/tape.rs) after final addressing rewrites and before allocation constructs fold plans. The pass is timed as `ssa::tape::compact_dead` and participates in `--verify-ssa`.
+
+Only unneeded binary arithmetic, negations and phis are candidates. Starting from the other rows and every live result, the pass follows all structural operands, including metadata edges the lowering walk skips. It maps old block boundaries to the remaining rows and renumbers operands, terminators, source positions, width marks and relocations together. The regression test removes 4,096 negations, keeps the PC-relative load and its relocation, and checks that a second run removes nothing.
+
+Before changing the default, compare compaction time with the work saved during allocation and emission. Check the entire recurrence length range, including zero and vector tails, and retain the control that returns the hash. Timing a dead chain alone misses the added structural walk in functions with very little dead code.

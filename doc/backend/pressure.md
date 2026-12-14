@@ -4,19 +4,22 @@
 
 Forwarding a store into a later load removes memory traffic but can lengthen the stored value's live range. A fixed limit of eight live values let a four-word update spill with seven reserved x64 registers. The result cost more than retaining the reload.
 
-[Store forwarding](../../src/c5/codegen/passes/store_forward.rs) now gets the integer capacity from [the same bank computation as CSE](../../src/c5/codegen/ssa/pipeline.rs). The long-distance rule covers integer store origins 17 to 48 emitted instructions away in a single leaf block. Its limit is the smaller of eight and the available integer registers less two staging registers, saturating at zero. It checks that the rewrite is legal before charging it. Short forwards keep their old rule. Counting all operand types against this limit and charging disjoint ranges together can reject profitable cases.
+## Shared analysis
 
-## Proposed interface
+[Pressure](../../src/c5/codegen/ssa/pressure.rs) uses the allocator's block liveness, including phi edge uses, and the same predicate for skipped operands. A reverse sweep records integer and FP live counts after each instruction, block peaks, call peaks and a separate call-presence bit. Even an empty bank at an indirect call needs a callee-saved register for the first extension across that call.
 
-Extract the existing [CSE pressure analysis](../../src/c5/codegen/passes/cse.rs) into `ssa/pressure.rs`. A query takes a source value, its proposed last use, a register bank and the extra temporaries needed by the selected form. It returns the incremental peak per bank, whether the extension crosses a call or a hotter loop, and the limiting point. Each pass owns its profitability rule. The shared service owns capacity, liveness and the effects of accepted edits.
+The common capacity comes from the target bank after fixed registers and pool limits. A function may reserve a frame base or the registers that naked code must preserve. The pressure limits cache the usual capacity for a translation unit and recompute it for exceptions. The allocation order, loop hoisting and loop vectorization also consult the function's reservations.
 
-Calculate capacity from the actual target and fixed-register mask. Apply the test pool limits, ABI preservation rules and function-specific register availability. Treat values outside the supported banks conservatively. Do not assume a register that holds an ABI argument or an implicit operand is always free. Separate registers permanently withheld by the target from transient scratch demand to avoid counting a reservation twice.
+## Profitability rules
 
-## Implementation sequence
+[Common-subexpression elimination](../../src/c5/codegen/passes/cse.rs) uses bounded backward regions. It combines exact endpoint spans with interior block summaries, including call pressure and loop depth. The walk stops after 24 interior blocks or an endpoint span longer than 256 instructions. In an interior block with zero original call pressure, prior extensions still count against the hard preserved-register limit. The estimate covers the whole block, so the gate omits the extra recomputation margin for those calls. A pass can query a region without changing the estimate. An accepted merge charges it once. The existing dominance and cost checks decide whether a recomputation pays for a longer range.
 
-1. Extract the existing CSE counters, preserving its decisions. Record the original peak, rejected extensions and spill traffic after allocation in diagnostic builds. Cross-check peaks on small graphs against the allocator's liveness.
-2. Add a single-block query for store forwarding. Compute last reads lazily. Charge only the interval between the existing last use and the new one. A value live throughout needs no additional register. Update the estimate only after accepting a redirect or replacement instruction. Overlapping extensions accumulate and disjoint ones can reuse a register.
-3. Compare the new estimate with the current conservative rule on both targets before enabling it. Include independent integer and FP pressure, a call between store and load, reserved registers, indirect calls and a bitcast requiring another bank. Keep the current distance limits while changing the estimate.
-4. Evaluate a block-level summary for cross-block CSE queries. Restrict any initial extension to a single-entry path. Retain the conservative decision at unknown joins, back edges or inline assembly until their constraints are modeled. Avoid a full liveness reconstruction for each candidate.
+[Store forwarding](../../src/c5/codegen/passes/store_forward.rs) builds last reads lazily for a single return block without calls, assembly or phis. For an integer store 17 to 48 emitted instructions away, the peak includes the additional source from its previous last use up to the reload. The reload's own result already occupies a register. A direct redirect inherits its last use. A cast or extension reads the source at the rewrite and keeps its own output range.
 
-**Acceptance.** Preserve the default four-word update at 44 x64 and 32 ARM64 instructions without spills. Reserving r8, r9, r12–r15 and rbx must keep the Linux and Windows x64 examples spill-free. Compare instructions, callee saves, stack traffic, frame size and dependent-call timing. Reject a faster heuristic if it causes the original constrained case to spill.
+Overlapping accepted intervals accumulate within a bank. Disjoint intervals reuse capacity. An already-live source costs nothing extra. The limit is the smaller of eight and the available integer registers less two staging registers, saturating at zero. Short forwards keep their earlier rule. The leaf path deliberately excludes cross-block forwarding at these longer distances.
+
+## Diagnostics
+
+With `full,codegen_test` and `BADC_PRESSURE_STATS=1`, `pressure peak` reports the original integer and FP peaks. The `cse` records show the leader, duplicate and decision. A `forward` record identifies the source, destination, limiting position, proposed integer peak and limit. The `allocation` record gives final spill slots and the allocator's loop-weighted traffic estimate, which includes copies and saves. Measure real memory instructions separately.
+
+For the four-word update, test Linux and Windows x64 with the seven reservations r8, r9, r12 through r15 and rbx. Also test the default pools and a two-register cap on those targets and Linux ARM64. Validate the returned value and the four words of memory in each configuration.

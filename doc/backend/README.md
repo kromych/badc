@@ -1,8 +1,8 @@
-# Backend design and implementation plans
+# Backend architecture
 
-These proposals cover the path from optimized SSA to native instructions. Each document distinguishes the behavior already in the compiler from the remaining work. File links point to the code that owns each decision.
+These five components cover the path from optimized SSA to native instructions. File links point to the code that owns each decision.
 
-| Order | Design | Decision to make in one place | First check |
+| Order | Design | Shared decision | First check |
 | --- | --- | --- | --- |
 | 1 | [Target instruction selection](selection.md) | Which instructions a lowering emits and which flags survive | Packed accesses across a comparison |
 | 2 | [Operand counts](counts.md) | Which body revision and which kind of read a caller needs | Mutate an instruction and a terminator independently |
@@ -10,7 +10,7 @@ These proposals cover the path from optimized SSA to native instructions. Each d
 | 4 | [Register pressure](pressure.md) | How much a rewrite extends a live range in each register bank | Forwarding with reserved registers |
 | 5 | [Coloring retries](coloring.md) | What can be reused while constraints tighten | Deterministic placement across scratch retries |
 
-Start the selection work independently. Define the operand queries before migrating more passes to dead-code analysis. Use that analysis in pressure estimates, so a dead recurrence does not consume register capacity. The retry work can proceed separately while the allocation graph and cost model stay fixed.
+Operand demand feeds pressure and interference. Coloring can retry under tighter constraints without rebuilding those analyses. Selection uses the same target options in speculative allocations and final lowering. The only experimental path here is physical deletion of unused arithmetic and phis. It requires a diagnostic build and explicit opt-in.
 
 ## Starting points
 

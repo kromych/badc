@@ -2196,7 +2196,7 @@ fn verify_scratch_sites(func: &FunctionSsa, target: Target, alloc: &Allocation) 
     }
 }
 
-/// What [`allocate`] leaves true on x86-64: no value holds a register of
+/// What [`allocate_in`] leaves true on x86-64: no value holds a register of
 /// [`X86_SCRATCH_PAIR`] at a site whose plan then has fewer than two
 /// scratch registers, so a site borrows the pair at worst.
 #[cfg(any(feature = "codegen_test", all(debug_assertions, feature = "std")))]
@@ -2245,7 +2245,7 @@ impl From<Allocation> for RoundTables {
     }
 }
 
-/// The rounds of [`allocate`]: `keeping` colors `func` with the values it
+/// The rounds of [`allocate_in`]: `keeping` colors `func` with the values it
 /// is handed kept off [`X86_SCRATCH_PAIR`].
 fn scratch_rounds(
     func: &FunctionSsa,
@@ -2342,7 +2342,7 @@ pub fn allocation_stats() -> AllocationStats {
     }
 }
 
-/// [`allocate`]: what no round changes, from liveness to each node's costs,
+/// [`allocate_in`]: what no round changes, from liveness to each node's costs,
 /// is found once, and each round of [`scratch_rounds`] colors over it.
 fn allocate_rounds(func: &FunctionSsa, cx: super::selection::Context<'_>) -> Allocation {
     let (target, fixed) = (cx.target, cx.fixed);

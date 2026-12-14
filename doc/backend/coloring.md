@@ -7,18 +7,19 @@
 | Lifetime | Owner | State |
 | --- | --- | --- |
 | One SSA revision and target | `RoundInput` and `ColorPlan` | Interference, class membership, bank and hint data, widths, primary order and lazy density order |
-| One scratch round | `RoundInput::keeping` | Scratch exclusions and mutable copies of constraints and assembly sites |
+| One scratch round | `RoundInput::keeping` | Accumulated scratch exclusions, per-root overrides and copy-on-write assembly sites |
 | One coloring attempt | `ColorWork` | Reusable placement buffer, holder list, spill and neighbor marks |
 | A candidate that may win | `Coloring` | Owned places, spill count and save decisions |
 
 The split above is implemented. Every attempt begins with empty placements. Stamps separate neighbor and spill marks across attempts and a wrap check clears both arrays. Density ordering is built only on the first spill. Both orders break ties by value ID. A graph, bank, membership, hint or cost change requires a new plan.
 
-## Remaining implementation sequence
+## Retry boundaries
 
-1. Extract the structures and colorer to `ssa/reg_alloc/color.rs`. Keep one test helper for coloring a synthetic graph. Require identical output with the same costs, including the winner when two orders tie.
-2. Restrict retry inputs to a base constraint slice and explicit forbidden-register masks. Assert that retries leave membership, widths, hints and order untouched. For a sparse change, log only the affected roots and clear those entries when starting the next scratch round.
-3. Profile the clones at the start of `keeping`. Move values consumed only by the winning allocation into finalization. Keep any data needed by the scratch-starvation check available on each candidate. Never let preparing a second candidate mutate the first one's placements or saves.
-4. Compare scratch reuse against constructing fresh buffers for each attempt on generated graphs with spills, wide slots and loops. Force stamp rollover in a small test. Include returns-twice functions, tied assembly outputs, and the final fallback that excludes every value from the scratch pair.
+[The colorer](../../src/c5/codegen/ssa/reg_alloc/color.rs) borrows the base constraints. `RetryMasks` adds exclusions for touched roots and two bank-wide masks. Reset clears only the touched entries and the two masks. Assembly retries can grow the exclusions without changing the graph. A different spill order uses the same class membership and hint data. Rebuilding any of those inputs requires a new plan.
+
+`RoundTables` owns the fold data, floating constants, widths and last uses. Each scratch check can inspect them on the allocation it is checking. A rejected allocation gives the tables back before the next round. The winning allocation alone takes the block weights and test hints. Coloring candidates still own their placements and saves independently.
+
+The rollover test compares fresh and reused storage on twelve generated graphs, including spill slots of different widths and exclusions on slot sharing. For a retry policy change, also exercise tied assembly operands, returns-twice functions, and the scratch-pair fallback.
 
 ## Measurements and acceptance
 

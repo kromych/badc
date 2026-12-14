@@ -1,6 +1,6 @@
 //! Live-range splitting for values the allocator spilled.
 //!
-//! [`super::reg_alloc::allocate`] gives every SSA value one `Place` for
+//! [`super::reg_alloc::allocate_in`] gives every SSA value one `Place` for
 //! its whole live range, so a value that spills reloads at each of its
 //! use sites -- including sites in a region where nothing forces it to
 //! memory. A range that crosses one cold call is spilled everywhere,

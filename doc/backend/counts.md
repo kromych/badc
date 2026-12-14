@@ -16,11 +16,16 @@ The first two queries use [the lowering operand walk](../../src/c5/codegen/ssa/o
 
 Branch simplification and phi-input adjustment use copy-on-write for their local decrements. Allocation takes ownership of a mutable copy before discounting encoded operands. Parameter protection reads the raw table directly. SSA verification recomputes both tables independently when their keys match. The cache has no global map or cross-function eviction policy.
 
-## Remaining implementation sequence
+## Invalidation and ownership
 
-1. Classify every count consumer using the table above. Document the special contract of `live_reads`, which removes unused pure readers while retaining phi edges. Require a dead-cycle and shared-literal test before migrating either of its callers. Keep a distinct query if the caller needs those structural uses.
-2. Record lookups, hits, rows scanned on misses, and bytes copied at the sites that request mutable data. Attribute them to the requesting pass in a diagnostic build. A cache hit that shares a vector still costs a reference-count operation.
-3. Measure retained memory at the end of inlining, after loop optimization and after each function is emitted. If large single-use raw tables raise peak memory, release them after their last consumer or keep only the live table across stages. Check retained references in reachability analysis as well as the table on the function.
-4. Avoid speculative invalidation by checking whether an edit changes the value before taking mutable access in hot no-op passes. Keep the existing stamp mechanism as the authority. A pass that mutates instructions, terminators or the floating-point policy must never reuse a result under an invalid key.
+Index folding and effect-free call elimination use live demand. The old zero-reader walk kept cycles of phi edges alive and has been removed. Integer-only general-register lowering skips the mutable body walk when there is no floating-point work. The cache still relies on the instruction and block stamps for every actual write.
 
-**Acceptance.** Tests exercise cloned callers, reader multiplicity, independent instruction and terminator edits, and a floating-point policy change. In checking builds, deliberately insert a stale table and require the verifier to reject it. Compare object bytes on both targets. Report scan and clone reductions alongside wall time, CPU time and peak memory. Limit retention if memory cost outweighs the saved work.
+After a function's last allocation, lowering releases its two cached tables. Verification retains them until the post-allocation check has independently recomputed the matching revisions. Allocations own their discounted counts. A caller holding an earlier snapshot can still read it after the function drops its references.
+
+## Measurement
+
+Build with `full,codegen_test` and set `BADC_OPERAND_STATS=1`. Each `operands` record names the query or copy, the number of rows and the request site. Sum miss rows to measure walks and multiply copy rows by four for the logical bytes copied. A hit measures reuse even when the caller later requests a mutable copy.
+
+The `operand-bytes` lines report raw and live capacity in bytes across the functions at each pass boundary, then for each emitted function. Shared allocations can occur in multiple function totals. These counters measure the references held by functions. Use process RSS for total memory. Run timings with diagnostics off.
+
+The tests cover multiplicity, cloned functions, independent edits to instructions and terminators, floating-point policy changes, deliberate corruption of both cached tables, and zero edits in an integer body.

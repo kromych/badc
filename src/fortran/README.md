@@ -124,8 +124,6 @@ measured against.
   derived types are not implemented.
 * Fortran 2003/2008/2018 constructs not yet implemented include `ENUM`,
   `SELECT RANK`, coarrays, and `ASYNC` I/O.
-* A list-directed or namelist `READ` keeps only the first 255 characters of a
-  character value.
 * `REAL(16)` (quad precision) maps to IEEE 754 `f64` (`real128 = 8`).
 * Internal `CONTAINS` procedures passed as direct call arguments save and
   restore their static-link slot across re-entrant calls; closures escaped into

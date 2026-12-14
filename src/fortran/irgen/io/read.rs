@@ -12,9 +12,9 @@ use crate::fortran::types::*;
 use super::super::expr::RVal;
 use super::super::load_store_for_scalar;
 use super::super::runtime::{
-    REC_INLINE, emit_ftell_i64, ensure_io_direct_read, ensure_io_direct_seek, ensure_io_readline,
-    ensure_next_token, ensure_nml_scan, ensure_parse_real, ensure_rec_release, ensure_rec_reserve,
-    ensure_str_copy,
+    REC_INLINE, TOK_INLINE, emit_ftell_i64, ensure_io_direct_read, ensure_io_direct_seek,
+    ensure_io_readline, ensure_next_token, ensure_nml_scan, ensure_parse_real, ensure_rec_release,
+    ensure_rec_reserve, ensure_str_copy,
 };
 use super::super::stmt::FuncIrGen;
 use super::{FMT_STATE_SIZE, FormatText};
@@ -128,13 +128,18 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
 
         // A formatted transfer hands an end of file to the engine, which reports it.
         let engine = matches!(fmt, HirIoFmt::Label(_) | HirIoFmt::Expr(_));
-        let rec_slot = self.b.alloc_synthetic_struct(16 + REC_INLINE, 8);
+        let rec_slot = self
+            .b
+            .alloc_synthetic_struct(32 + REC_INLINE + TOK_INLINE, 8);
         let rec_buf = self.b.local_addr(rec_slot);
-        let inline = self.b.binop_imm(BinOp::Add, rec_buf, 16);
-        self.b.store(rec_buf, inline, StoreKind::I64);
-        let cap_p = self.b.binop_imm(BinOp::Add, rec_buf, 8);
-        let cap = self.b.imm(REC_INLINE);
-        self.b.store(cap_p, cap, StoreKind::I64);
+        let tok_buf = self.token_buffer(rec_buf);
+        for (buf, size) in [(rec_buf, REC_INLINE), (tok_buf, TOK_INLINE)] {
+            let inline = self.b.binop_imm(BinOp::Add, buf, 16);
+            self.b.store(buf, inline, StoreKind::I64);
+            let cap_p = self.b.binop_imm(BinOp::Add, buf, 8);
+            let cap = self.b.imm(size);
+            self.b.store(cap_p, cap, StoreKind::I64);
+        }
         let cur_slot = self.b.alloc_synthetic_local();
         let z = self.b.imm(0);
         self.b.store_local(cur_slot, z, StoreKind::I64);
@@ -398,6 +403,11 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let end_p = self.b.binop(BinOp::Add, buf, n);
         let nul = self.b.imm(0);
         self.b.store(end_p, nul, StoreKind::I8);
+    }
+
+    /// The token buffer that follows the record buffer `rec_buf`.
+    fn token_buffer(&mut self, rec_buf: ValueId) -> ValueId {
+        self.b.binop_imm(BinOp::Add, rec_buf, 16 + REC_INLINE)
     }
 
     /// Make the record in `rec_buf` empty.
@@ -871,9 +881,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.b.branch_zero(skip_flag, run_bb, done_bb);
         self.b.switch_to(run_bb);
 
-        let tok_slot = self.b.alloc_synthetic_struct(256, 8);
-        let tok = self.b.local_addr(tok_slot);
-        let cap = self.b.imm(256);
+        let tok_buf = self.token_buffer(rec_buf);
         let nt_pc = ensure_next_token(self.m);
 
         let n_slot = self.b.alloc_synthetic_local();
@@ -889,12 +897,13 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let buf = self.b.load(rec_buf, LoadKind::I64);
         let n0 = self.b.call(
             nt_pc,
-            alloc::vec![buf, cur_ptr, tok, cap],
-            4,
+            alloc::vec![buf, cur_ptr, tok_buf],
+            3,
             false,
             FpMask::EMPTY,
             CallConv::Target,
         );
+        let tok = self.b.load(tok_buf, LoadKind::I64);
         self.b.store_local(n_slot, n0, StoreKind::I64);
         let is_neg = self.b.binop_imm(BinOp::Lt, n0, 0);
         self.b.branch_nonzero(is_neg, neg_bb, got_bb);
@@ -1337,11 +1346,9 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         group: &str,
         entries: &[HirNamelistEntry],
     ) {
-        let tok_slot = self.b.alloc_synthetic_struct(256, 8);
-        let tok = self.b.local_addr(tok_slot);
+        let tok_buf = self.token_buffer(rec_buf);
         let name_slot = self.b.alloc_synthetic_struct(256, 8);
         let name_buf = self.b.local_addr(name_slot);
-        let cap = self.b.imm(256);
         let nml_pc = ensure_nml_scan(self.m);
         let strcmp_b = self.m.ensure_libc_fn(
             "strcmp",
@@ -1365,8 +1372,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             let buf = this.b.load(rec_buf, LoadKind::I64);
             this.b.call(
                 nml_pc,
-                alloc::vec![buf, cur_ptr, tok, cap, mv],
-                5,
+                alloc::vec![buf, cur_ptr, tok_buf, mv],
+                4,
                 false,
                 FpMask::EMPTY,
                 CallConv::Target,
@@ -1392,6 +1399,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
 
         self.b.switch_to(find_chk_bb);
         let has2 = self.b.binop_imm(BinOp::Ge, fn0, 2);
+        let tok = self.b.load(tok_buf, LoadKind::I64);
         let c0 = self.b.load(tok, LoadKind::U8);
         let is_amp = self.b.binop_imm(BinOp::Eq, c0, i64::from(b'&'));
         let is_dol = self.b.binop_imm(BinOp::Eq, c0, i64::from(b'$'));
@@ -1400,6 +1408,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.b.branch_nonzero(try_grp, find_cmp_bb, find_bb);
 
         self.b.switch_to(find_cmp_bb);
+        let tok = self.b.load(tok_buf, LoadKind::I64);
         let tok1 = self.b.binop_imm(BinOp::Add, tok, 1);
         let gptr = self.b.imm_data(grp_str);
         let cmp = self
@@ -1448,6 +1457,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
 
         self.b.switch_to(a_end_chk);
         let e1p = self.b.imm_data(end1_cstr);
+        let tok = self.b.load(tok_buf, LoadKind::I64);
         let c1 = self
             .b
             .call_ext(strcmp_b, alloc::vec![tok, e1p], FpMask::EMPTY, false);
@@ -1455,13 +1465,18 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
 
         self.b.switch_to(assign_end2_bb);
         let e2p = self.b.imm_data(end2_cstr);
+        let tok = self.b.load(tok_buf, LoadKind::I64);
         let c2 = self
             .b
             .call_ext(strcmp_b, alloc::vec![tok, e2p], FpMask::EMPTY, false);
         self.b.branch_zero(c2, nml_done_bb, assign_save_bb);
 
         self.b.switch_to(assign_save_bb);
+        let tok = self.b.load(tok_buf, LoadKind::I64);
         self.b.mcpy(name_buf, tok, 256, 8);
+        let name_end = self.b.binop_imm(BinOp::Add, name_buf, 255);
+        let nul = self.b.imm(0);
+        self.b.store(name_end, nul, StoreKind::I8);
         let z0 = self.b.imm(0);
         self.b.store_local(has_sub_s, z0, StoreKind::I64);
         self.b.store_local(sub_idx_s, z0, StoreKind::I64);
@@ -1505,6 +1520,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.b.switch_to(sub_parse_bb);
         let nul_p = self.b.imm(0);
         let ten = self.b.imm(10);
+        let tok = self.b.load(tok_buf, LoadKind::I64);
         let idx_v = self.b.call_ext(
             strtoll_b,
             alloc::vec![tok, nul_p, ten],
@@ -1552,6 +1568,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 self.b.switch_to(vparse_bb);
                 if ent.target.ty.base.is_character() {
                     if let RVal::Char { ptr, len } = self.eval_expr(&ent.target) {
+                        let tok = self.b.load(tok_buf, LoadKind::I64);
                         self.parse_token_into_ptr(
                             tok,
                             vn,
@@ -1563,6 +1580,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     }
                 } else {
                     let dst = self.eval_lvalue_ptr(&ent.target);
+                    let tok = self.b.load(tok_buf, LoadKind::I64);
                     self.parse_token_into_ptr(tok, vn, dst, ent.target.ty.base, None, err_hit_s);
                 }
                 self.b.jmp(assign_loop_bb);
@@ -1625,6 +1643,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
 
                     self.b.switch_to(arr_chk_lhs_bb);
                     let pk = scan_next(self, 2);
+                    let tok = self.b.load(tok_buf, LoadKind::I64);
                     let tc0 = self.b.load(tok, LoadKind::U8);
                     let t_amp = self.b.binop_imm(BinOp::Eq, tc0, i64::from(b'&'));
                     let t_dol = self.b.binop_imm(BinOp::Eq, tc0, i64::from(b'$'));
@@ -1658,6 +1677,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                         byte_off = self.b.binop(BinOp::Add, byte_off, term);
                     }
                     let dst = self.b.binop(BinOp::Add, base_ptr, byte_off);
+                    let tok = self.b.load(tok_buf, LoadKind::I64);
                     self.parse_token_into_ptr(
                         tok,
                         avn,

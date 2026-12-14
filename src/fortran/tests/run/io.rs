@@ -1232,6 +1232,58 @@ end program
     assert_eq!(run_all(src), 0);
 }
 
+/// List-directed and namelist input read a character value of any length, quoted or
+/// not, from an internal file, an internal file array, and a unit.
+#[test]
+#[cfg(feature = "std")]
+fn list_directed_and_namelist_input_read_a_value_of_any_length() {
+    let src = r#"
+program long_values
+  implicit none
+  call check(255, 0)
+  call check(256, 20)
+  call check(5000, 40)
+contains
+  subroutine check(n, c)
+    integer, intent(in) :: n, c
+    character(len=:), allocatable :: s, rec, nml_rec, recs(:)
+    character(len=5000) :: t
+    integer :: u, k
+    namelist /nl/ t
+    s = repeat('x', n - 1) // 'y'
+    rec = "'" // s // "'"
+    nml_rec = '&nl t=' // rec // ' /'
+    t = ''
+    read(rec, *) t
+    if (t /= s) stop c + 1
+    t = ''
+    read(s, *) t
+    if (t /= s) stop c + 2
+    allocate(character(len=n + 2) :: recs(2))
+    recs(1) = ' 7'
+    recs(2) = rec
+    t = ''
+    read(recs, *) k, t
+    if (k /= 7 .or. t /= s) stop c + 3
+    t = ''
+    read(nml_rec, nml=nl)
+    if (t /= s) stop c + 4
+    open(newunit=u, status='scratch')
+    write(u, '(A)') rec, nml_rec
+    rewind(u)
+    t = ''
+    read(u, *) t
+    if (t /= s) stop c + 5
+    t = ''
+    read(u, nml=nl)
+    if (t /= s) stop c + 6
+    close(u)
+  end subroutine
+end program
+"#;
+    assert_eq!(run_all(src), 0);
+}
+
 /// An end of file that no IOSTAT= or END= handles ends the program (F2018 12.11.3).
 #[test]
 #[cfg(feature = "std")]

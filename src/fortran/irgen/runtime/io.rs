@@ -287,8 +287,10 @@ pub(crate) fn ensure_io_getc(m: &mut ModuleIrGen<'_>) -> usize {
 }
 
 /// Inline bytes of a `READ` statement's record buffer `[ptr@0, cap@8, inline@16]` in
-/// the statement's frame; `ptr` addresses them until a record outgrows them.
+/// the statement's frame; `ptr` addresses them until a record outgrows them. The
+/// token buffer of list-directed and namelist input follows, with `TOK_INLINE` bytes.
 pub(crate) const REC_INLINE: i64 = 4096;
+pub(crate) const TOK_INLINE: i64 = 256;
 
 /// Make the record buffer at `rb` hold `need` bytes, moving it to the heap; returns its
 /// address. A failed allocation ends the program.
@@ -369,7 +371,7 @@ pub(crate) fn ensure_rec_reserve(m: &mut ModuleIrGen<'_>) -> usize {
     finish_helper(m, NAME, ent_pc, b, ll)
 }
 
-/// Free the heap storage of the record buffer at `rb`, if it has any.
+/// Free the heap storage of the record buffer at `rb` and of the token buffer after it.
 /// Signature: `(rb: ptr)`.
 pub(crate) fn ensure_rec_release(m: &mut ModuleIrGen<'_>) -> usize {
     const NAME: &str = "__f90_rec_release";
@@ -378,17 +380,19 @@ pub(crate) fn ensure_rec_release(m: &mut ModuleIrGen<'_>) -> usize {
     }
     let free_b = m.ensure_libc_fn("free", &[Ty::LongLong as i64], 0, false);
     let (ent_pc, mut b, args) = begin_helper(m, NAME, &[(LoadKind::I64, false)], false, 0);
-    let rb = args[0];
-    let p = b.load(rb, LoadKind::I64);
-    let inline = b.binop_imm(BinOp::Add, rb, 16);
-    let on_heap = b.binop(BinOp::Ne, p, inline);
-    let free_bb = b.new_block();
-    let done_bb = b.new_block();
-    b.branch_nonzero(on_heap, free_bb, done_bb);
-    b.switch_to(free_bb);
-    b.call_ext(free_b, alloc::vec![p], FpMask::EMPTY, false);
-    b.jmp(done_bb);
-    b.switch_to(done_bb);
+    for off in [0, 16 + REC_INLINE] {
+        let buf = b.binop_imm(BinOp::Add, args[0], off);
+        let p = b.load(buf, LoadKind::I64);
+        let inline = b.binop_imm(BinOp::Add, buf, 16);
+        let on_heap = b.binop(BinOp::Ne, p, inline);
+        let free_bb = b.new_block();
+        let done_bb = b.new_block();
+        b.branch_nonzero(on_heap, free_bb, done_bb);
+        b.switch_to(free_bb);
+        b.call_ext(free_b, alloc::vec![p], FpMask::EMPTY, false);
+        b.jmp(done_bb);
+        b.switch_to(done_bb);
+    }
     b.return_none();
     finish_helper(m, NAME, ent_pc, b, 0)
 }
@@ -502,13 +506,15 @@ pub(crate) fn ensure_io_readline(m: &mut ModuleIrGen<'_>) -> usize {
 /// Extract next list-directed token from NUL-terminated buffer starting at `*cursor_ptr`.
 /// Skips spaces, tabs, and one optional comma separator; handles `'...'`/`"..."` quoted strings
 /// and `(re, im)` complex pairs as a single token when `allow_complex != 0`.
-/// Copies token NUL-terminated into `tok_buf[0..tok_cap-1]`. Returns token length (>= 0), or -1 if exhausted.
-/// Signature: `(line_buf: ptr, cursor_ptr: ptr, tok_buf: ptr, tok_cap: i64) -> i64`.
+/// Copies the token NUL-terminated into the token buffer at `tok_rb`, growing it.
+/// Returns the token length (>= 0), or -1 if exhausted.
+/// Signature: `(line_buf: ptr, cursor_ptr: ptr, tok_rb: ptr) -> i64`.
 pub(crate) fn ensure_next_token(m: &mut ModuleIrGen<'_>) -> usize {
     const NAME: &str = "__f90_next_token";
     if let Some(&pc) = m.runtime_pcs.get(NAME) {
         return pc;
     }
+    let reserve_pc = ensure_rec_reserve(m);
     let (ent_pc, mut b, args) = begin_helper(
         m,
         NAME,
@@ -516,12 +522,11 @@ pub(crate) fn ensure_next_token(m: &mut ModuleIrGen<'_>) -> usize {
             (LoadKind::I64, false),
             (LoadKind::I64, false),
             (LoadKind::I64, false),
-            (LoadKind::I64, false),
         ],
         false,
         Ty::LongLong as i64,
     );
-    let (line, cur_ptr, tok, cap) = (args[0], args[1], args[2], args[3]);
+    let (line, cur_ptr, tok_rb) = (args[0], args[1], args[2]);
     let pos_s = b.alloc_synthetic_local();
     let out_s = b.alloc_synthetic_local();
     let q_s = b.alloc_synthetic_local();
@@ -529,7 +534,6 @@ pub(crate) fn ensure_next_token(m: &mut ModuleIrGen<'_>) -> usize {
     b.store_local(pos_s, init_pos, StoreKind::I64);
     let z = b.imm(0);
     b.store_local(out_s, z, StoreKind::I64);
-    let lim = b.binop_imm(BinOp::Sub, cap, 1);
 
     // Skip leading spaces and tabs (NOT commas--a leading comma is a Fortran null value).
     let skip_bb = b.new_block();
@@ -605,7 +609,6 @@ pub(crate) fn ensure_next_token(m: &mut ModuleIrGen<'_>) -> usize {
     let is_lp = b.binop_imm(BinOp::Eq, ch, i64::from(b'('));
     let paren_loop = b.new_block();
     let paren_store = b.new_block();
-    let paren_put = b.new_block();
     let paren_adv = b.new_block();
     b.branch_nonzero(is_lp, paren_loop, plain_loop);
 
@@ -618,11 +621,7 @@ pub(crate) fn ensure_next_token(m: &mut ModuleIrGen<'_>) -> usize {
 
     b.switch_to(paren_store);
     let lon = b.load_local(out_s, LoadKind::I64);
-    let lroom = b.binop(BinOp::Lt, lon, lim);
-    b.branch_nonzero(lroom, paren_put, paren_adv);
-    b.switch_to(paren_put);
-    let lop = b.binop(BinOp::Add, tok, lon);
-    b.store(lop, lch, StoreKind::I8);
+    emit_buf_push(&mut b, reserve_pc, tok_rb, lon, lch);
     let nlon = b.binop_imm(BinOp::Add, lon, 1);
     b.store_local(out_s, nlon, StoreKind::I64);
     b.jmp(paren_adv);
@@ -670,17 +669,9 @@ pub(crate) fn ensure_next_token(m: &mut ModuleIrGen<'_>) -> usize {
     b.switch_to(quote_store);
     let qp_s = b.load_local(pos_s, LoadKind::I64);
     let on = b.load_local(out_s, LoadKind::I64);
-    let room = b.binop(BinOp::Lt, on, lim);
-    let qput = b.new_block();
-    let qadv = b.new_block();
-    b.branch_nonzero(room, qput, qadv);
-    b.switch_to(qput);
-    let op = b.binop(BinOp::Add, tok, on);
-    b.store(op, qch, StoreKind::I8);
+    emit_buf_push(&mut b, reserve_pc, tok_rb, on, qch);
     let non = b.binop_imm(BinOp::Add, on, 1);
     b.store_local(out_s, non, StoreKind::I64);
-    b.jmp(qadv);
-    b.switch_to(qadv);
     let np2 = b.binop_imm(BinOp::Add, qp_s, 1);
     b.store_local(pos_s, np2, StoreKind::I64);
     b.jmp(quote_loop);
@@ -702,17 +693,9 @@ pub(crate) fn ensure_next_token(m: &mut ModuleIrGen<'_>) -> usize {
 
     b.switch_to(plain_store);
     let on2 = b.load_local(out_s, LoadKind::I64);
-    let room2 = b.binop(BinOp::Lt, on2, lim);
-    let pput = b.new_block();
-    let padv = b.new_block();
-    b.branch_nonzero(room2, pput, padv);
-    b.switch_to(pput);
-    let op2 = b.binop(BinOp::Add, tok, on2);
-    b.store(op2, pch, StoreKind::I8);
+    emit_buf_push(&mut b, reserve_pc, tok_rb, on2, pch);
     let non2 = b.binop_imm(BinOp::Add, on2, 1);
     b.store_local(out_s, non2, StoreKind::I64);
-    b.jmp(padv);
-    b.switch_to(padv);
     let npp = b.binop_imm(BinOp::Add, pp, 1);
     b.store_local(pos_s, npp, StoreKind::I64);
     b.jmp(plain_loop);
@@ -753,6 +736,7 @@ pub(crate) fn ensure_next_token(m: &mut ModuleIrGen<'_>) -> usize {
     let fp = b.load_local(pos_s, LoadKind::I64);
     b.store(cur_ptr, fp, StoreKind::I64);
     let fon = b.load_local(out_s, LoadKind::I64);
+    let tok = b.load(tok_rb, LoadKind::I64);
     let fend = b.binop(BinOp::Add, tok, fon);
     let nul = b.imm(0);
     b.store(fend, nul, StoreKind::I8);
@@ -1096,7 +1080,8 @@ pub(crate) fn ensure_io_backspace(m: &mut ModuleIrGen<'_>) -> usize {
 
 /// Runtime helper: scan a NAMELIST token or peek ahead for an assignment LHS.
 ///
-/// Signature: `(line_buf: ptr, cur_ptr: ptr, tok_buf: ptr, tok_cap: i64, mode: i64) -> i64`
+/// Signature: `(line_buf: ptr, cur_ptr: ptr, tok_rb: ptr, mode: i64) -> i64`; the token goes
+/// NUL-terminated into the token buffer at `tok_rb`, which grows to hold it.
 /// - `mode == 2`: peek without advancing `cur_ptr`; returns `1` if next non-space char is `=` or `(`, else `0`.
 /// - `mode == 1`: LHS/name mode (lowercases ASCII letters; stops at ws, `,`, `=`, `/`, `!`, `(`, `)`).
 /// - `mode == 0`: value mode (handles `'...'`, `"..."`, and complex `(...)`).
@@ -1106,6 +1091,7 @@ pub(crate) fn ensure_nml_scan(m: &mut ModuleIrGen<'_>) -> usize {
     if let Some(&pc) = m.runtime_pcs.get(NAME) {
         return pc;
     }
+    let reserve_pc = ensure_rec_reserve(m);
     let (ent_pc, mut b, args) = begin_helper(
         m,
         NAME,
@@ -1114,12 +1100,11 @@ pub(crate) fn ensure_nml_scan(m: &mut ModuleIrGen<'_>) -> usize {
             (LoadKind::I64, false),
             (LoadKind::I64, false),
             (LoadKind::I64, false),
-            (LoadKind::I64, false),
         ],
         false,
         Ty::LongLong as i64,
     );
-    let (line, cur_ptr, tok, cap, mode) = (args[0], args[1], args[2], args[3], args[4]);
+    let (line, cur_ptr, tok_rb, mode) = (args[0], args[1], args[2], args[3]);
     let pos_s = b.alloc_synthetic_local();
     let out_s = b.alloc_synthetic_local();
     let q_s = b.alloc_synthetic_local();
@@ -1127,7 +1112,6 @@ pub(crate) fn ensure_nml_scan(m: &mut ModuleIrGen<'_>) -> usize {
     b.store_local(pos_s, init_pos, StoreKind::I64);
     let z = b.imm(0);
     b.store_local(out_s, z, StoreKind::I64);
-    let lim = b.binop_imm(BinOp::Sub, cap, 1);
 
     let is_peek = b.binop_imm(BinOp::Eq, mode, 2);
     let peek_loop = b.new_block();
@@ -1291,12 +1275,7 @@ pub(crate) fn ensure_nml_scan(m: &mut ModuleIrGen<'_>) -> usize {
     let qcur_p1 = b.binop_imm(BinOp::Add, qcur_p, 1);
     b.store_local(pos_s, qcur_p1, StoreKind::I64);
     let qo = b.load_local(out_s, LoadKind::I64);
-    let qhas = b.binop(BinOp::Lt, qo, lim);
-    let qw_bb = b.new_block();
-    b.branch_nonzero(qhas, qw_bb, q_loop);
-    b.switch_to(qw_bb);
-    let qdst = b.binop(BinOp::Add, tok, qo);
-    b.store(qdst, qbyte, StoreKind::I8);
+    emit_buf_push(&mut b, reserve_pc, tok_rb, qo, qbyte);
     let qo1 = b.binop_imm(BinOp::Add, qo, 1);
     b.store_local(out_s, qo1, StoreKind::I64);
     b.jmp(q_loop);
@@ -1319,17 +1298,9 @@ pub(crate) fn ensure_nml_scan(m: &mut ModuleIrGen<'_>) -> usize {
     let cp1 = b.binop_imm(BinOp::Add, cp, 1);
     b.store_local(pos_s, cp1, StoreKind::I64);
     let co = b.load_local(out_s, LoadKind::I64);
-    let chas = b.binop(BinOp::Lt, co, lim);
-    let cw_bb = b.new_block();
-    let cend_chk = b.new_block();
-    b.branch_nonzero(chas, cw_bb, cend_chk);
-    b.switch_to(cw_bb);
-    let cdst = b.binop(BinOp::Add, tok, co);
-    b.store(cdst, cch, StoreKind::I8);
+    emit_buf_push(&mut b, reserve_pc, tok_rb, co, cch);
     let co1 = b.binop_imm(BinOp::Add, co, 1);
     b.store_local(out_s, co1, StoreKind::I64);
-    b.jmp(cend_chk);
-    b.switch_to(cend_chk);
     let cis_rp = b.binop_imm(BinOp::Eq, cch, i64::from(b')'));
     b.branch_nonzero(cis_rp, done_bb, cmplx_loop);
 
@@ -1373,12 +1344,7 @@ pub(crate) fn ensure_nml_scan(m: &mut ModuleIrGen<'_>) -> usize {
     let delta = b.binop_imm(BinOp::Mul, do_lc, 32);
     let wch = b.binop(BinOp::Add, tch, delta);
     let to = b.load_local(out_s, LoadKind::I64);
-    let thas = b.binop(BinOp::Lt, to, lim);
-    let tw_bb = b.new_block();
-    b.branch_nonzero(thas, tw_bb, plain_loop);
-    b.switch_to(tw_bb);
-    let tdst = b.binop(BinOp::Add, tok, to);
-    b.store(tdst, wch, StoreKind::I8);
+    emit_buf_push(&mut b, reserve_pc, tok_rb, to, wch);
     let to1 = b.binop_imm(BinOp::Add, to, 1);
     b.store_local(out_s, to1, StoreKind::I64);
     b.jmp(plain_loop);
@@ -1387,6 +1353,7 @@ pub(crate) fn ensure_nml_scan(m: &mut ModuleIrGen<'_>) -> usize {
     let final_p = b.load_local(pos_s, LoadKind::I64);
     b.store(cur_ptr, final_p, StoreKind::I64);
     let final_o = b.load_local(out_s, LoadKind::I64);
+    let tok = b.load(tok_rb, LoadKind::I64);
     let nul_dst = b.binop(BinOp::Add, tok, final_o);
     b.store(nul_dst, z, StoreKind::I8);
     b.return_(final_o);

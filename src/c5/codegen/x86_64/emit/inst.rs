@@ -418,11 +418,17 @@ pub(super) fn emit_inst(
         Inst::Binop { op, lhs, rhs } => {
             emit_binop(code, *op, v, dst, *lhs, *rhs, func, alloc, frame)
         }
-        Inst::BinopI { op, lhs, rhs_imm } if alloc.int_mem_operand(*lhs) => {
-            super::arith::emit_int_binop_imm_mem(out, *op, v, dst, *lhs, *rhs_imm, fcx)
-        }
         Inst::BinopI { op, lhs, rhs_imm } => {
-            emit_binop_imm(code, *op, v, dst, *lhs, *rhs_imm, func, alloc, frame)
+            let imm = alloc
+                .selection
+                .carry_inc
+                .get(&v)
+                .map_or(*rhs_imm, |x| x.threshold);
+            if alloc.int_mem_operand(*lhs) {
+                super::arith::emit_int_binop_imm_mem(out, *op, v, dst, *lhs, imm, fcx)
+            } else {
+                emit_binop_imm(code, *op, v, dst, *lhs, imm, func, alloc, frame)
+            }
         }
         Inst::Call { .. } | Inst::CallExt { .. } | Inst::CallIndirect { .. } => {
             emit_call_inst(out, inst, v, dst, fcx)

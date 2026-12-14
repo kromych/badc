@@ -12878,6 +12878,89 @@ fn x64_aggregate_tags_use_the_return_register_after_a_call() {
 }
 
 #[test]
+fn x64_split_memory_access_ends_a_flag_window() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
+    const SRC: &str = r#"
+typedef unsigned long long U;
+
+struct __attribute__((packed)) P {
+    unsigned char pad;
+    unsigned x;
+};
+struct __attribute__((packed)) Wide {
+    unsigned char pad;
+    U n;
+};
+
+unsigned store(struct P *p, unsigned a, unsigned b, unsigned v) {
+    int flag = a == b;
+    p->x = v;
+    if (flag) p->pad++;
+    return p->pad;
+}
+
+unsigned load(volatile struct P *p, unsigned a, unsigned b) {
+    int flag = a == b;
+    unsigned v = p->x;
+    if (flag) p->pad++;
+    return p->pad + v;
+}
+
+U pick(U x, U y, struct Wide *p) {
+    int ok;
+    __asm__ volatile("testq %1, %1" : "=@ccs"(ok) : "r"(x) : "cc");
+    p->n = ok ? y : x;
+    if (ok) return y + 1;
+    return x ^ y;
+}
+
+unsigned aligned(unsigned *p, unsigned a, unsigned b, unsigned v) {
+    int flag = a == b;
+    *p = v;
+    if (flag) (*p)++;
+    return *p;
+}
+"#;
+    let target = Target::LinuxX64;
+    let program = Compiler::with_options(
+        SRC.to_string(),
+        target,
+        CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_optimize(true),
+    )
+    .compile()
+    .expect("compile");
+    let opts = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        strict_align: true,
+        ..NativeOptions::new().with_optimize()
+    };
+    let obj = emit_native_with_options(&program, target, opts).expect("emit");
+    let setcc = |i: &X64Insn| matches!(i.op, 0x0F90..=0x0F9F);
+    for name in ["store", "load", "pick"] {
+        let insns = x64_insns(&function_bytes(&obj, name));
+        // The shifts in a split access write flags. Capture the condition
+        // before the first shift and retest it before the branch.
+        let save = insns
+            .iter()
+            .position(setcc)
+            .expect("materialized condition");
+        let shift = insns
+            .iter()
+            .position(|i| i.op == 0xC1)
+            .expect("split access");
+        assert!(save < shift, "{name}: {insns:x?}");
+        assert!(
+            insns[shift..].iter().any(|i| i.op == 0x85),
+            "{name}: {insns:x?}"
+        );
+    }
+    let aligned = x64_insns(&function_bytes(&obj, "aligned"));
+    assert!(!aligned.iter().any(setcc), "{aligned:x?}");
+}
+
+#[test]
 fn x64_asm_flags_feed_select_and_branch_across_the_select_join() {
     const SRC: &str = r#"
 typedef unsigned long long U;

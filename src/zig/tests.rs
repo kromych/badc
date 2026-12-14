@@ -9119,6 +9119,46 @@ pub fn main() u8 {{
     }
 }
 
+/// A coercion or `@floatCast` between `c_longdouble` and the float type of its
+/// width keeps every bit: the two share one representation.
+#[test]
+fn c_longdouble_converts_exactly_to_the_float_of_its_width() {
+    for (target, float, bits, image) in [
+        (Target::LinuxX64, "f80", "u80", "0x3fff800000000000091a"),
+        (
+            Target::LinuxAarch64,
+            "f128",
+            "u128",
+            "0x3fff0000000000001234000000000000",
+        ),
+    ] {
+        let src = format!(
+            r#"
+pub fn main() u8 {{
+    var x: c_longdouble = 0x1.0000000000001234p0;
+    _ = &x;
+    const f: {float} = x;
+    if (@as({bits}, @bitCast(f)) != {image}) return 1;
+    var g: {float} = f;
+    _ = &g;
+    const back: c_longdouble = g;
+    if (@as({bits}, @bitCast(back)) != {image}) return 2;
+    const c: {float} = @floatCast(x);
+    if (@as({bits}, @bitCast(c)) != {image}) return 3;
+    return 0;
+}}
+"#
+        );
+        let opts = CompileOptions {
+            target,
+            ..CompileOptions::default()
+        };
+        let prog = compile_source_with_options(&src, &opts)
+            .unwrap_or_else(|errs| panic!("{}", format_errors(&src, &errs)));
+        assert_eq!(Vm::new(prog).run().expect("VM failed"), 0, "{target:?}");
+    }
+}
+
 #[test]
 fn bit_operations_take_the_width_of_their_operand() {
     run_zig_both(

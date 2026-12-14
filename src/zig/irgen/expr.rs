@@ -2559,7 +2559,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         src_ty: TypeId,
         dst_ty: TypeId,
     ) -> IrVal {
-        if src_ty == dst_ty {
+        // `c_longdouble` shares its representation with the float type of its width.
+        let floats = self
+            .types()
+            .float_bits(src_ty)
+            .zip(self.types().float_bits(dst_ty));
+        if src_ty == dst_ty || floats.is_some_and(|(s, d)| s == d) {
             return ov;
         }
         match kind {

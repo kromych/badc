@@ -12326,6 +12326,12 @@ void blend_gt(
             .any(|i| is_vex_ymm(&mul_bytes, i) && i.op == 0x0F5E),
         "expected ymm vdivpd in mul_a_row: {mul_insns:x?}"
     );
+    assert!(
+        mul_insns
+            .iter()
+            .any(|i| is_vex_ymm(&mul_bytes, i) && i.op == 0x0FE6),
+        "expected vcvtdq2pd ymm, xmm in mul_a_row: {mul_insns:x?}"
+    );
     let mul_a64 = a64(SRC, "mul_a_row");
     // AArch64: `fdiv v.2d` (`0x6E60_FC00`) + `scvtf v.2d` (`0x4E61_D800`).
     assert!(

@@ -1966,11 +1966,15 @@ impl<'a> BodyChecker<'a> {
             let err_ty = err_info.fields[0].ty;
             let ret_ty =
                 if self.is_inferring_ret && self.inferred_ret.is_none() && self.ret_ty == TY_UNIT {
-                    if let Some(ok_t) = self.provisional_result_ok
+                    if (self.provisional_result_ok.is_some()
+                        || self.provisional_result_err.is_some())
                         && let Some(rgid) = self.sema.core_result_gid()
                         && let Ok(comb) = self.sema.instantiate_generic_type_mono(
                             rgid,
-                            vec![MonoArg::Type(ok_t), MonoArg::Type(err_ty)],
+                            vec![
+                                MonoArg::Type(self.provisional_result_ok.unwrap_or(ok_ty)),
+                                MonoArg::Type(self.provisional_result_err.unwrap_or(err_ty)),
+                            ],
                             span,
                         )
                     {

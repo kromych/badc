@@ -790,6 +790,14 @@ impl Sema {
                         &mut subst,
                         is_default,
                     );
+                    if !is_default && !block.where_trait_bounds.is_empty() {
+                        self.bind_where_trait_bound_args(
+                            &block.where_trait_bounds,
+                            imp_mod,
+                            Some(target_ty),
+                            &mut subst,
+                        );
+                    }
                     if concrete_only {
                         return Some((idx, subst, fdecl, fattrs, fn_mod, fn_file));
                     }
@@ -903,6 +911,14 @@ impl Sema {
                     &mut subst,
                     is_default,
                 );
+                if !is_default && !block.where_trait_bounds.is_empty() {
+                    self.bind_where_trait_bound_args(
+                        &block.where_trait_bounds,
+                        imp_mod,
+                        Some(target_ty),
+                        &mut subst,
+                    );
+                }
                 return Some((idx, subst, fdecl, fattrs, fn_mod, fn_file));
             }
         }
@@ -952,6 +968,14 @@ impl Sema {
             subst,
             false,
         );
+        if !imp.block.where_trait_bounds.is_empty() {
+            self.bind_where_trait_bound_args(
+                &imp.block.where_trait_bounds,
+                imp.mod_id,
+                Some(target_ty),
+                subst,
+            );
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1807,6 +1831,14 @@ impl Sema {
                     concrete_ty,
                     &mut subst,
                 );
+                if !block.where_trait_bounds.is_empty() {
+                    self.bind_where_trait_bound_args(
+                        &block.where_trait_bounds,
+                        imp_mod,
+                        Some(concrete_ty),
+                        &mut subst,
+                    );
+                }
                 for gp in imp_gens {
                     if let GenericParam::Type {
                         name,
@@ -1999,6 +2031,14 @@ impl Sema {
                     concrete_ty,
                     &mut subst,
                 );
+                if !block.where_trait_bounds.is_empty() {
+                    self.bind_where_trait_bound_args(
+                        &block.where_trait_bounds,
+                        imp_mod,
+                        Some(concrete_ty),
+                        &mut subst,
+                    );
+                }
                 for gp in imp_gens {
                     if let GenericParam::Type {
                         name,
@@ -2297,6 +2337,12 @@ impl Sema {
                     &mut subst,
                 );
                 if !block.where_trait_bounds.is_empty() {
+                    self.bind_where_trait_bound_args(
+                        &block.where_trait_bounds,
+                        imp_mod,
+                        Some(concrete_ty),
+                        &mut subst,
+                    );
                     self.push_subst(subst.clone());
                     let mut extra_ty_bounds: Vec<(TypeId, TraitId, Vec<TypeId>)> = Vec::new();
                     for (lhs_te, tpath, targs) in &block.where_trait_bounds {

@@ -45,6 +45,7 @@ impl<'a> BodyChecker<'a> {
             return Ok(expr);
         }
         let span = expr.span;
+        let mut deferred_vtable_err: Option<RustError> = None;
 
         // Non-capturing closure -> `fn(...) -> ...` function pointer coercion.
         if let Some(cinfo) = self.sema.closures.get(&src).cloned()
@@ -97,7 +98,7 @@ impl<'a> BodyChecker<'a> {
             if let (TypeKind::Array { elem: ae, len }, TypeKind::Slice(se)) = (
                 self.sema.types.get(src_leaf).clone(),
                 self.sema.types.get(dst_leaf).clone(),
-            ) && ae == se
+            ) && (ae == se || (len == 0 && ae == TY_UNIT))
                 && (!tm || sm)
             {
                 return Ok(HirExpr {
@@ -140,19 +141,27 @@ impl<'a> BodyChecker<'a> {
                 });
             }
             // Unsized coercion: `&T` / `&mut T` -> `&dyn Trait` / `&mut dyn Trait` (including DST wrappers).
+            // If `src_leaf` does not implement `dst_leaf`, fall through so `Deref` coercions
+            // (e.g. `&SmallBox<dyn Trait, S>` -> `&dyn Trait`) can still succeed.
             if !self.sema.types.is_unsized(src_leaf)
                 && matches!(self.sema.types.get(dst_leaf), TypeKind::DynTrait(_))
                 && (!tm || sm)
             {
-                let vtable = self.sema.get_or_create_vtable(src_leaf, dst_leaf, span)?;
-                return Ok(HirExpr {
-                    kind: HirExprKind::UnsizeToDyn {
-                        expr: Box::new(expr),
-                        vtable,
-                    },
-                    ty: target,
-                    span,
-                });
+                match self.sema.get_or_create_vtable(src_leaf, dst_leaf, span) {
+                    Ok(vtable) => {
+                        return Ok(HirExpr {
+                            kind: HirExprKind::UnsizeToDyn {
+                                expr: Box::new(expr),
+                                vtable,
+                            },
+                            ty: target,
+                            span,
+                        });
+                    }
+                    Err(e) => {
+                        deferred_vtable_err = Some(e);
+                    }
+                }
             }
             // Trait object upcast coercion: `&dyn Sub` -> `&dyn Super` when supertrait vtable prefix matches.
             if (!tm || sm)
@@ -215,20 +224,43 @@ impl<'a> BodyChecker<'a> {
             }
         }
 
-        // `Box<Concrete>` -> `Box<dyn Trait>`, `Box<[T; N]>` -> `Box<[T]>`, `Box<dyn Sub>` -> `Box<dyn Super>`.
-        if let (Some(si), Some(ti)) = (self.sema.box_inner_ty(src), self.sema.box_inner_ty(target))
-            && let Some(coerced) = self.try_coerce_box(expr.clone(), si, target, ti, span)?
+        // `Box<Concrete>` -> `Box<dyn Trait>`, `Box<[T; N]>` -> `Box<[T]>`, `Box<dyn Sub>` -> `Box<dyn Super>`,
+        // and `NonNull<Concrete>` -> `NonNull<dyn Trait>`, `NonNull<[T; N]>` -> `NonNull<[T]>`.
+        let box_pair = self
+            .sema
+            .box_inner_ty(src)
+            .zip(self.sema.box_inner_ty(target))
+            .map(|(si, ti)| (si, ti, true));
+        let nonnull_pair = if box_pair.is_none()
+            && let (Some((sgid, sargs)), Some((tgid, targs))) = (
+                self.sema.mono_type_origin.get(&src),
+                self.sema.mono_type_origin.get(&target),
+            )
+            && sgid == tgid
+            && self.sema.generic_types[sgid.0 as usize].name == "NonNull"
+            && let (Some(MonoArg::Type(si)), Some(MonoArg::Type(ti))) =
+                (sargs.first(), targs.first())
+        {
+            Some((*si, *ti, false))
+        } else {
+            None
+        };
+        if let Some((si, ti, is_box)) = box_pair.or(nonnull_pair)
+            && let Some(coerced) =
+                self.try_coerce_box(expr.clone(), si, target, ti, is_box, span)?
         {
             return Ok(coerced);
         }
 
-        // `Arc<Concrete>` -> `Arc<dyn Trait>`, `Rc<Concrete>` -> `Rc<dyn Trait>` (and `[T; N]` -> `[T]`).
+        // `Arc<Concrete>` -> `Arc<dyn Trait>`, `Rc<Concrete>` -> `Rc<dyn Trait>`,
+        // `Weak<Concrete>` -> `Weak<dyn Trait>` (and `[T; N]` -> `[T]`).
         if let (Some((sgid, _)), Some((tgid, _))) = (
             self.sema.mono_type_origin.get(&src).cloned(),
             self.sema.mono_type_origin.get(&target).cloned(),
         ) && sgid == tgid
-            && self.sema.rc_inner_ty(src).is_some()
-            && self.sema.rc_inner_ty(target).is_some()
+            && ((self.sema.rc_inner_ty(src).is_some() && self.sema.rc_inner_ty(target).is_some())
+                || (self.sema.weak_inner_ty(src).is_some()
+                    && self.sema.weak_inner_ty(target).is_some()))
             && let Some(coerced) = self.try_coerce_rc_arc(expr.clone(), target, span)?
         {
             return Ok(coerced);
@@ -294,7 +326,11 @@ impl<'a> BodyChecker<'a> {
                 && let Some(rc_ptr_f) = st.fields.first()
                 && let Some(inner_box_ty) = self.sema.types.deref_inner(rc_ptr_f.ty)
                 && let TypeKind::Struct(ib) = self.sema.types.get(inner_box_ty).clone()
-                && ib.fields.len() >= 2
+                && let Some((val_idx, val_field)) = ib
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .find(|(_, f)| f.name == "value")
             {
                 let derefed_rc = HirExpr {
                     kind: HirExprKind::Unary {
@@ -325,8 +361,8 @@ impl<'a> BodyChecker<'a> {
                 let val_place = HirExpr {
                     kind: HirExprKind::Field {
                         base: Box::new(deref_box),
-                        field_idx: 1,
-                        offset: ib.fields[1].offset,
+                        field_idx: val_idx,
+                        offset: val_field.offset,
                         is_packed: false,
                     },
                     ty: rc_in,
@@ -484,6 +520,33 @@ impl<'a> BodyChecker<'a> {
             _ => {}
         }
 
+        // `Pin<P1>` -> `Pin<P2>` unsizing coercion (e.g. `Pin<Box<F>>` -> `Pin<Box<dyn Future>>`,
+        // `Pin<&mut F>` -> `Pin<&mut dyn Future>`).
+        if let (Some(src_pin_inner), Some(dst_pin_inner)) =
+            (self.sema.pin_inner_ty(src), self.sema.pin_inner_ty(target))
+            && src_pin_inner != dst_pin_inner
+        {
+            let inner_expr = HirExpr {
+                kind: HirExprKind::Field {
+                    base: Box::new(expr.clone()),
+                    field_idx: 0,
+                    offset: 0,
+                    is_packed: false,
+                },
+                ty: src_pin_inner,
+                span,
+            };
+            if let Ok(coerced_inner) = self.coerce_expr(inner_expr, dst_pin_inner) {
+                return Ok(HirExpr {
+                    kind: HirExprKind::StructInit {
+                        fields: vec![(0, coerced_inner)],
+                    },
+                    ty: target,
+                    span,
+                });
+            }
+        }
+
         // Element-wise tuple coercion (e.g. `(&[u8; 64], &[u8; 64])` -> `(&[u8], &[u8])`,
         // `(&Vec<T>, &U)` -> `(&[T], &U)`).
         if let (TypeKind::Tuple(st), TypeKind::Tuple(tt)) = (
@@ -542,6 +605,10 @@ impl<'a> BodyChecker<'a> {
             }
         }
 
+        if let Some(e) = deferred_vtable_err {
+            return Err(e);
+        }
+
         Err(RustError::new(
             Phase::Sema,
             span,
@@ -564,6 +631,17 @@ impl<'a> BodyChecker<'a> {
                 .sema
                 .rc_inner_ty(exp)
                 .is_some_and(|ri| self.sema.types.is_unsized(ri))
+            || self.sema.pin_inner_ty(exp).is_some_and(|pi| {
+                self.sema.types.is_fat_ptr(pi)
+                    || self
+                        .sema
+                        .box_inner_ty(pi)
+                        .is_some_and(|bi| self.sema.types.is_unsized(bi))
+                    || self
+                        .sema
+                        .rc_inner_ty(pi)
+                        .is_some_and(|ri| self.sema.types.is_unsized(ri))
+            })
     }
 
     pub(super) fn try_coerce_rc_arc(
@@ -635,10 +713,20 @@ impl<'a> BodyChecker<'a> {
             self.sema.types.get(dst_leaf).clone(),
         ) && sdt.fn_sig.is_none()
             && tdt.fn_sig.is_none()
-            && self
+            && (self
                 .sema
                 .collect_supertraits(TraitId(sdt.trait_id as u32))
                 .contains(&TraitId(tdt.trait_id as u32))
+                || (self.sema.traits[sdt.trait_id].decl.items.is_empty()
+                    && self.sema.traits[tdt.trait_id].decl.items.is_empty()
+                    && matches!(
+                        self.sema.traits[sdt.trait_id].decl.name.as_str(),
+                        "Send" | "Sync" | "Unpin"
+                    )
+                    && matches!(
+                        self.sema.traits[tdt.trait_id].decl.name.as_str(),
+                        "Send" | "Sync" | "Unpin"
+                    )))
         {
             HirExpr {
                 kind: HirExprKind::Cast {
@@ -721,13 +809,14 @@ impl<'a> BodyChecker<'a> {
         src_inner: TypeId,
         target_box: TypeId,
         dst_inner: TypeId,
+        is_box: bool,
         span: Span,
     ) -> Result<Option<HirExpr>, RustError> {
         if src_inner == dst_inner {
             return Ok(Some(expr));
         }
-        let src_ptr_ty = self.sema.types.intern_ptr(true, src_inner);
-        let dst_ptr_ty = self.sema.types.intern_ptr(true, dst_inner);
+        let src_ptr_ty = self.sema.types.intern_ptr(is_box, src_inner);
+        let dst_ptr_ty = self.sema.types.intern_ptr(is_box, dst_inner);
         let b_lid = self.alloc_local(String::from("__box_unsize"), expr.ty, false, false, span);
         let b_ptr = HirExpr {
             kind: HirExprKind::Field {
@@ -776,10 +865,20 @@ impl<'a> BodyChecker<'a> {
             self.sema.types.get(dst_inner).clone(),
         ) && sdt.fn_sig.is_none()
             && tdt.fn_sig.is_none()
-            && self
+            && (self
                 .sema
                 .collect_supertraits(TraitId(sdt.trait_id as u32))
                 .contains(&TraitId(tdt.trait_id as u32))
+                || (self.sema.traits[sdt.trait_id].decl.items.is_empty()
+                    && self.sema.traits[tdt.trait_id].decl.items.is_empty()
+                    && matches!(
+                        self.sema.traits[sdt.trait_id].decl.name.as_str(),
+                        "Send" | "Sync" | "Unpin"
+                    )
+                    && matches!(
+                        self.sema.traits[tdt.trait_id].decl.name.as_str(),
+                        "Send" | "Sync" | "Unpin"
+                    )))
         {
             HirExpr {
                 kind: HirExprKind::Cast {
@@ -1476,6 +1575,8 @@ impl<'a> BodyChecker<'a> {
             is_extern: false,
             is_exported: false,
             is_thread_local: false,
+            is_used: false,
+            link_section: None,
             init: HirGlobalInit::Bytes { bytes, relocs },
             file: self.file,
             span,
@@ -1494,6 +1595,7 @@ impl<'a> BodyChecker<'a> {
             HirExprKind::ByteStrLit(b) => Some(ConstVal::Bytes(b.clone())),
             HirExprKind::CStrLit(b) => Some(ConstVal::CStr(b.clone())),
             HirExprKind::FnRef(fid) => Some(ConstVal::FnRef(*fid)),
+            HirExprKind::ExternFnRef(eid) => Some(ConstVal::ExternFnRef(*eid)),
             HirExprKind::ConstBytes { bytes, relocs, .. } => Some(ConstVal::Aggregate {
                 bytes: bytes.clone(),
                 relocs: relocs.clone(),

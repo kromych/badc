@@ -5,6 +5,7 @@
 //! `badc` itself, runs it on invoked items, and splices the parsed AST items
 //! back into the module graph before semantic analysis.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -12,8 +13,9 @@ use std::process::{Command, Stdio};
 use std::time::UNIX_EPOCH;
 
 use badc::rust::ast::{
-    Attr, AttrArgs, AttrMeta, Block, Expr, ExprKind, FnParam, GenericArg, Item, ItemKind, StmtKind,
-    StructKind, TraitItem, TypeExpr, TypeExprKind, UseTree,
+    AsmOperandKind, Attr, AttrArgs, AttrMeta, Block, Expr, ExprKind, FieldName, FnParam,
+    GenericArg, Item, ItemKind, Stmt, StmtKind, StructKind, TraitItem, TypeExpr, TypeExprKind,
+    UseTree, Vis,
 };
 use badc::rust::{CfgContext, FileId, LineMap, MacroDef, ParseEnv, SourceFile, parse_with_env};
 
@@ -24,6 +26,266 @@ use super::diag::eprint_diagnostic;
 enum ProcMacroKind {
     Attribute,
     Derive { trait_name: String },
+    FunctionLike,
+}
+
+pub(crate) type DepMap = BTreeMap<Option<String>, BTreeMap<String, String>>;
+
+fn proc_macros_disabled() -> bool {
+    std::env::var_os("BADC_NO_PROC_MACRO").is_some()
+        || std::env::var("BADC_PM_DEPTH")
+            .ok()
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(0)
+            >= 4
+}
+
+pub(crate) fn build_dep_map(cli: &Cli) -> DepMap {
+    let mut map: DepMap = BTreeMap::new();
+    for (owner, alias, target) in &cli.front.rust_extern_deps {
+        let key = if owner.is_empty() {
+            None
+        } else {
+            Some(owner.clone())
+        };
+        map.entry(key)
+            .or_default()
+            .insert(alias.clone(), target.clone());
+    }
+    map
+}
+
+fn resolve_dep_alias<'a>(
+    owner: Option<&str>,
+    crate_alias: &'a str,
+    dep_map: &'a DepMap,
+) -> &'a str {
+    let key = owner.map(String::from);
+    dep_map
+        .get(&key)
+        .and_then(|m| m.get(crate_alias))
+        .map(String::as_str)
+        .unwrap_or(crate_alias)
+}
+
+/// Build an owner-scoped view of `extern_macros` applying any `--extern-dep` overrides.
+/// Returns `None` when the owner has no overrides so callers can borrow `extern_macros` zero-copy.
+pub(crate) fn scoped_extern_macros_for(
+    owner: Option<&str>,
+    extern_macros: &BTreeMap<String, BTreeMap<String, MacroDef>>,
+    dep_map: &DepMap,
+) -> Option<BTreeMap<String, BTreeMap<String, MacroDef>>> {
+    let key = owner.map(String::from);
+    let overrides = dep_map.get(&key)?;
+    if overrides.is_empty() {
+        return None;
+    }
+    let mut scoped = extern_macros.clone();
+    for (alias, target) in overrides {
+        if let Some(m) = extern_macros.get(target) {
+            scoped.insert(alias.clone(), m.clone());
+        }
+    }
+    Some(scoped)
+}
+
+/// Registry for function-like `#[proc_macro]` entrypoints discovered incrementally
+/// as `--extern` crates are parsed in topological order.
+pub(crate) struct FuncProcMacroRegistry {
+    entries: Vec<ProcMacroEntry>,
+    qual: BTreeMap<(String, String), usize>,
+    short: BTreeMap<String, usize>,
+    dep_map: DepMap,
+    dispatchers: RefCell<BTreeMap<String, Option<PathBuf>>>,
+    expansion_cache: RefCell<BTreeMap<(usize, String), String>>,
+}
+
+impl FuncProcMacroRegistry {
+    pub(crate) fn new(dep_map: DepMap) -> Self {
+        Self {
+            entries: Vec::new(),
+            qual: BTreeMap::new(),
+            short: BTreeMap::new(),
+            dep_map,
+            dispatchers: RefCell::new(BTreeMap::new()),
+            expansion_cache: RefCell::new(BTreeMap::new()),
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub(crate) fn register_crate(
+        &mut self,
+        cname: &str,
+        root_fid: FileId,
+        files: &[SourceFile],
+        file_crates: &[Option<String>],
+    ) {
+        let Some(sf) = files.get(root_fid.0 as usize) else {
+            return;
+        };
+        for item in &sf.ast.items {
+            if let ItemKind::Fn(fdecl) = &item.kind {
+                let is_fn_pm = item
+                    .attrs
+                    .iter()
+                    .any(|a| a.path.last().map(String::as_str) == Some("proc_macro"));
+                if is_fn_pm {
+                    let idx = self.entries.len();
+                    self.entries.push(ProcMacroEntry {
+                        pm_crate: String::from(cname),
+                        fn_name: fdecl.name.clone(),
+                        kind: ProcMacroKind::FunctionLike,
+                    });
+                    self.qual
+                        .insert((String::from(cname), fdecl.name.clone()), idx);
+                    self.short.entry(fdecl.name.clone()).or_insert(idx);
+                }
+            }
+        }
+        // Propagate `pub use other_crate::pm;` / `pub use other_crate::*;` across all crate modules.
+        let mut reexports: Vec<(String, String, Option<String>)> = Vec::new();
+        for (fid, fc) in file_crates.iter().enumerate() {
+            if fc.as_deref() == Some(cname)
+                && let Some(csf) = files.get(fid)
+            {
+                collect_pub_use_reexports_in_items(&csf.ast.items, &mut reexports);
+            }
+        }
+        for (src_crate, src_item, alias) in reexports {
+            let resolved_src = resolve_dep_alias(Some(cname), &src_crate, &self.dep_map);
+            if src_item == "*" {
+                let adds: Vec<_> = self
+                    .qual
+                    .iter()
+                    .filter(|((c, _), _)| c == resolved_src)
+                    .map(|((_, n), &idx)| ((String::from(cname), n.clone()), idx))
+                    .collect();
+                for (k, v) in adds {
+                    self.qual.entry(k).or_insert(v);
+                }
+            } else {
+                let exported = alias.unwrap_or_else(|| src_item.clone());
+                if let Some(&idx) = self.qual.get(&(String::from(resolved_src), src_item)) {
+                    self.qual.insert((String::from(cname), exported), idx);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn propagate_reexports(
+        &mut self,
+        extern_crates: &BTreeMap<String, FileId>,
+        files: &[SourceFile],
+        file_crates: &[Option<String>],
+    ) {
+        if self.entries.is_empty() {
+            return;
+        }
+        for _ in 0..3 {
+            let before = self.qual.len();
+            for cname in extern_crates.keys() {
+                let mut reexports: Vec<(String, String, Option<String>)> = Vec::new();
+                for (fid, fc) in file_crates.iter().enumerate() {
+                    if fc.as_deref() == Some(cname.as_str())
+                        && let Some(csf) = files.get(fid)
+                    {
+                        collect_pub_use_reexports_in_items(&csf.ast.items, &mut reexports);
+                    }
+                }
+                for (src_crate, src_item, alias) in reexports {
+                    let resolved_src = resolve_dep_alias(Some(cname), &src_crate, &self.dep_map);
+                    if src_item == "*" {
+                        let adds: Vec<_> = self
+                            .qual
+                            .iter()
+                            .filter(|((c, _), _)| c == resolved_src)
+                            .map(|((_, n), &idx)| ((cname.clone(), n.clone()), idx))
+                            .collect();
+                        for (k, v) in adds {
+                            self.qual.entry(k).or_insert(v);
+                        }
+                    } else {
+                        let exported = alias.unwrap_or_else(|| src_item.clone());
+                        if let Some(&idx) = self.qual.get(&(String::from(resolved_src), src_item)) {
+                            self.qual.entry((cname.clone(), exported)).or_insert(idx);
+                        }
+                    }
+                }
+            }
+            if self.qual.len() == before {
+                break;
+            }
+        }
+    }
+
+    pub(crate) fn expand(
+        &self,
+        owner: Option<&str>,
+        segs: &[String],
+        arg_src: &str,
+        cli: &Cli,
+        files: &[SourceFile],
+        file_crates: &[Option<String>],
+    ) -> Option<String> {
+        if self.entries.is_empty() || proc_macros_disabled() {
+            return None;
+        }
+        let eff_segs = if segs.first().is_some_and(String::is_empty) {
+            &segs[1..]
+        } else {
+            segs
+        };
+        let entry_idx = if eff_segs.len() == 1 {
+            self.short.get(&eff_segs[0]).copied()?
+        } else {
+            let first = resolve_dep_alias(owner, eff_segs.first()?, &self.dep_map);
+            let last = eff_segs.last()?.as_str();
+            self.qual
+                .get(&(String::from(first), String::from(last)))
+                .copied()
+                .or_else(|| {
+                    let prev = eff_segs.get(eff_segs.len().checked_sub(2)?)?;
+                    let resolved_prev = resolve_dep_alias(owner, prev, &self.dep_map);
+                    self.qual
+                        .get(&(String::from(resolved_prev), String::from(last)))
+                        .copied()
+                })?
+        };
+        let cache_key = (entry_idx, String::from(arg_src));
+        if let Some(hit) = self.expansion_cache.borrow().get(&cache_key) {
+            return Some(hit.clone());
+        }
+        let e = &self.entries[entry_idx];
+        let bin = {
+            let cached = self.dispatchers.borrow().get(&e.pm_crate).cloned();
+            if let Some(opt_path) = cached {
+                opt_path?
+            } else {
+                let used: BTreeSet<usize> = self
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, ent)| ent.pm_crate == e.pm_crate)
+                    .map(|(i, _)| i)
+                    .collect();
+                let built = build_or_get_dispatcher(cli, files, file_crates, &self.entries, &used);
+                self.dispatchers
+                    .borrow_mut()
+                    .insert(e.pm_crate.clone(), built.clone());
+                built?
+            }
+        };
+        let req_key = format!("{}::{}", e.pm_crate, e.fn_name);
+        let outs = invoke_dispatcher(&bin, &[(req_key, String::new(), String::from(arg_src))])?;
+        let res = outs.into_iter().next()?;
+        self.expansion_cache
+            .borrow_mut()
+            .insert(cache_key, res.clone());
+        Some(res)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -33,15 +295,42 @@ struct ProcMacroEntry {
     kind: ProcMacroKind,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum AstStep {
+    Mod(usize),
+    Const(usize),
+    Fn(usize),
+    Impl(usize),
+    TraitFn(usize, usize),
+    StmtExpr(usize),
+    StmtLetInit(usize),
+    StmtLetElse(usize),
+    StmtItem(usize),
+    BlockTail,
+    ExprBlock,
+    ExprIfThen,
+    ExprIfElse,
+    ExprMatchArm(usize),
+    ExprLoopBody,
+    ExprCallArg(usize),
+    ExprMethodRecv,
+    ExprMethodArg(usize),
+    ExprClosureBody,
+    ExprAsyncBody,
+    ExprUnary,
+    ExprAssignRhs,
+}
+
 #[derive(Clone, Debug)]
 struct PendingCall {
     fid: usize,
-    mod_path: Vec<usize>,
+    ast_path: Vec<AstStep>,
     item_idx: usize,
     entry_idx: usize,
     attr_idx: Option<usize>,
     attr_src: String,
     item_src: String,
+    imported: BTreeMap<String, String>,
 }
 
 const BUILTIN_ATTRS: &[&str] = &[
@@ -110,9 +399,11 @@ pub(crate) fn expand_proc_macros(
     file_scope_macros: &[BTreeMap<String, MacroDef>],
     extern_crates: &BTreeMap<String, FileId>,
     extern_macros: &BTreeMap<String, BTreeMap<String, MacroDef>>,
+    dep_map: &DepMap,
+    func_pm: &FuncProcMacroRegistry,
     extra_file_meta: &mut Vec<(String, String, LineMap)>,
 ) {
-    if std::env::var_os("BADC_NO_PROC_MACRO").is_some() || extern_crates.is_empty() {
+    if proc_macros_disabled() || extern_crates.is_empty() {
         return;
     }
 
@@ -122,7 +413,7 @@ pub(crate) fn expand_proc_macros(
     }
 
     let (attr_qual, attr_short, derive_qual, derive_short) =
-        build_lookup_tables(&entries, files, extern_crates);
+        build_lookup_tables(&entries, files, file_crates, extern_crates, dep_map);
 
     // Pass 1: expand `#[proc_macro_attribute]` invocations (replaces item).
     let mut attr_calls = Vec::new();
@@ -133,26 +424,34 @@ pub(crate) fn expand_proc_macros(
         {
             continue;
         }
-        let mut mod_path = Vec::new();
+        let owner = file_crates[fid].as_deref();
+        let imported = collect_imported_names(&files[fid].ast.items);
+        let mut ast_path = Vec::new();
         collect_attr_calls(
             fid,
+            owner,
             &files[fid].ast.items,
             &file_texts[fid],
+            &imported,
+            dep_map,
             &attr_qual,
             &attr_short,
-            &mut mod_path,
+            &mut ast_path,
             &mut attr_calls,
         );
     }
-    let mut pass1_slices: BTreeMap<(usize, Vec<usize>, String), String> = BTreeMap::new();
+    let mut pass1_slices: BTreeMap<(usize, Vec<AstStep>, String), String> = BTreeMap::new();
+    let mut pass1_extern_macros: Option<BTreeMap<String, BTreeMap<String, MacroDef>>> = None;
     if !attr_calls.is_empty() {
-        run_and_splice(
+        pass1_extern_macros = run_and_splice(
             cli,
             cfg,
             files,
             file_crates,
             file_scope_macros,
             extern_macros,
+            dep_map,
+            func_pm,
             &entries,
             &attr_calls,
             true,
@@ -170,35 +469,98 @@ pub(crate) fn expand_proc_macros(
         {
             continue;
         }
+        let owner = file_crates[fid].as_deref();
         let imported = collect_imported_names(&files[fid].ast.items);
-        let mut mod_path = Vec::new();
+        let mut ast_path = Vec::new();
         collect_derive_calls(
             fid,
+            owner,
             &files[fid].ast.items,
             &file_texts[fid],
             &pass1_slices,
             &imported,
+            dep_map,
             &derive_qual,
             &derive_short,
-            &mut mod_path,
+            &mut ast_path,
             &mut derive_calls,
         );
     }
     if !derive_calls.is_empty() {
         let mut unused_slices = BTreeMap::new();
-        run_and_splice(
+        let pass2_ext = pass1_extern_macros.as_ref().unwrap_or(extern_macros);
+        let _ = run_and_splice(
             cli,
             cfg,
             files,
             file_crates,
             file_scope_macros,
-            extern_macros,
+            pass2_ext,
+            dep_map,
+            func_pm,
             &entries,
             &derive_calls,
             false,
             &mut unused_slices,
             extra_file_meta,
         );
+
+        // Pass 3: expand `distributed_slice` attributes emitted inside `#[derive]` expansions
+        // (e.g. `#[derive(SavedStateRoot)]` -> `const _: () = { #[linkme::distributed_slice(...)] static ... };`).
+        let mut post_attr_calls = Vec::new();
+        let mut dist_qual = BTreeMap::new();
+        for (k, &v) in &attr_qual {
+            if k.1 == "distributed_slice" {
+                dist_qual.insert(k.clone(), v);
+            }
+        }
+        let mut dist_short = BTreeMap::new();
+        if let Some(&v) = attr_short.get("distributed_slice") {
+            dist_short.insert(String::from("distributed_slice"), v);
+        }
+        if !dist_qual.is_empty() || !dist_short.is_empty() {
+            for fid in 0..files.len() {
+                if file_crates[fid]
+                    .as_ref()
+                    .is_some_and(|c| pm_crates.contains(c))
+                {
+                    continue;
+                }
+                let owner = file_crates[fid].as_deref();
+                let imported = collect_imported_names(&files[fid].ast.items);
+                let mut ast_path = Vec::new();
+                collect_attr_calls(
+                    fid,
+                    owner,
+                    &files[fid].ast.items,
+                    &file_texts[fid],
+                    &imported,
+                    dep_map,
+                    &dist_qual,
+                    &dist_short,
+                    &mut ast_path,
+                    &mut post_attr_calls,
+                );
+            }
+            if !post_attr_calls.is_empty() {
+                let mut unused2 = BTreeMap::new();
+                let _ = run_and_splice(
+                    cli,
+                    cfg,
+                    files,
+                    file_crates,
+                    file_scope_macros,
+                    pass2_ext,
+                    dep_map,
+                    func_pm,
+                    &entries,
+                    &post_attr_calls,
+                    true,
+                    &mut unused2,
+                    extra_file_meta,
+                );
+            }
+        }
     }
 }
 
@@ -248,7 +610,9 @@ fn discover_proc_macros(
 fn build_lookup_tables(
     entries: &[ProcMacroEntry],
     files: &[SourceFile],
+    file_crates: &[Option<String>],
     extern_crates: &BTreeMap<String, FileId>,
+    dep_map: &DepMap,
 ) -> (
     BTreeMap<(String, String), usize>,
     BTreeMap<String, usize>,
@@ -272,27 +636,28 @@ fn build_lookup_tables(
                     derive_short.entry(trait_name.clone()).or_insert(idx);
                 }
             }
+            ProcMacroKind::FunctionLike => {}
         }
     }
 
     // Propagate re-exports (`pub use pm_crate::macro_name;` or `pub use pm_crate::*;`).
     for _ in 0..3 {
         let mut changed = false;
-        for (cname, &root_fid) in extern_crates {
-            let Some(sf) = files.get(root_fid.0 as usize) else {
-                continue;
-            };
+        for cname in extern_crates.keys() {
             let mut reexports: Vec<(String, String, Option<String>)> = Vec::new();
-            for item in &sf.ast.items {
-                if let ItemKind::Use(tree) = &item.kind {
-                    collect_use_reexports(&[], tree, &mut reexports);
+            for (fid, fc) in file_crates.iter().enumerate() {
+                if fc.as_deref() == Some(cname.as_str())
+                    && let Some(sf) = files.get(fid)
+                {
+                    collect_pub_use_reexports_in_items(&sf.ast.items, &mut reexports);
                 }
             }
             for (src_crate, src_item, alias) in reexports {
+                let resolved_src = resolve_dep_alias(Some(cname.as_str()), &src_crate, dep_map);
                 if src_item == "*" {
                     let aqual_add: Vec<_> = attr_qual
                         .iter()
-                        .filter(|((c, _), _)| c == &src_crate)
+                        .filter(|((c, _), _)| c == resolved_src)
                         .map(|((_, n), &idx)| ((cname.clone(), n.clone()), idx))
                         .collect();
                     for (k, v) in aqual_add {
@@ -302,7 +667,7 @@ fn build_lookup_tables(
                     }
                     let dqual_add: Vec<_> = derive_qual
                         .iter()
-                        .filter(|((c, _), _)| c == &src_crate)
+                        .filter(|((c, _), _)| c == resolved_src)
                         .map(|((_, n), &idx)| ((cname.clone(), n.clone()), idx))
                         .collect();
                     for (k, v) in dqual_add {
@@ -312,14 +677,15 @@ fn build_lookup_tables(
                     }
                 } else {
                     let exported_name = alias.unwrap_or_else(|| src_item.clone());
-                    if let Some(&idx) = attr_qual.get(&(src_crate.clone(), src_item.clone()))
+                    if let Some(&idx) =
+                        attr_qual.get(&(String::from(resolved_src), src_item.clone()))
                         && attr_qual
                             .insert((cname.clone(), exported_name.clone()), idx)
                             .is_none()
                     {
                         changed = true;
                     }
-                    if let Some(&idx) = derive_qual.get(&(src_crate, src_item))
+                    if let Some(&idx) = derive_qual.get(&(String::from(resolved_src), src_item))
                         && derive_qual
                             .insert((cname.clone(), exported_name), idx)
                             .is_none()
@@ -337,6 +703,25 @@ fn build_lookup_tables(
     (attr_qual, attr_short, derive_qual, derive_short)
 }
 
+fn collect_pub_use_reexports_in_items(
+    items: &[Item],
+    out: &mut Vec<(String, String, Option<String>)>,
+) {
+    for item in items {
+        match &item.kind {
+            ItemKind::Use(tree) if !matches!(item.vis, Vis::Private) => {
+                collect_use_reexports(&[], tree, out);
+            }
+            ItemKind::Mod {
+                items: Some(inner), ..
+            } => {
+                collect_pub_use_reexports_in_items(inner, out);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn collect_use_reexports(
     prefix: &[String],
     tree: &UseTree,
@@ -345,7 +730,9 @@ fn collect_use_reexports(
     match tree {
         UseTree::Path { prefix: seg, rest } => {
             let mut p = prefix.to_vec();
-            p.push(seg.clone());
+            if !seg.is_empty() {
+                p.push(seg.clone());
+            }
             collect_use_reexports(&p, rest, out);
         }
         UseTree::Name { name, alias } => {
@@ -371,6 +758,25 @@ fn collect_imported_names(items: &[Item]) -> BTreeMap<String, String> {
     let mut raw = Vec::new();
     for item in items {
         if let ItemKind::Use(tree) = &item.kind {
+            collect_use_reexports(&[], tree, &mut raw);
+        }
+    }
+    for (src_crate, src_item, alias) in raw {
+        if src_item != "*" {
+            let local = alias.unwrap_or(src_item);
+            map.insert(local, src_crate);
+        }
+    }
+    map
+}
+
+fn collect_imported_names_in_stmts(stmts: &[Stmt]) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    let mut raw = Vec::new();
+    for st in stmts {
+        if let StmtKind::Item(item) = &st.kind
+            && let ItemKind::Use(tree) = &item.kind
+        {
             collect_use_reexports(&[], tree, &mut raw);
         }
     }
@@ -478,43 +884,99 @@ fn valid_item_slice<'a>(src: &'a str, item: &Item) -> Option<&'a str> {
             | "unsafe"
             | "async"
     );
-    ok.then_some(slice)
+    if !ok {
+        return None;
+    }
+    let expected_name = match &item.kind {
+        ItemKind::Struct(s) => Some(s.name.as_str()),
+        ItemKind::Enum(e) => Some(e.name.as_str()),
+        ItemKind::Union(u) => Some(u.name.as_str()),
+        ItemKind::Fn(f) => Some(f.name.as_str()),
+        ItemKind::Static(s) => Some(s.name.as_str()),
+        _ => None,
+    };
+    if let Some(nm) = expected_name
+        && !slice.contains(nm)
+    {
+        return None;
+    }
+    Some(slice)
 }
 
-fn collect_attr_calls(
+#[allow(clippy::too_many_arguments)]
+fn try_collect_attr_item(
     fid: usize,
-    items: &[Item],
+    owner: Option<&str>,
+    idx: usize,
+    item: &Item,
     src: &str,
+    imported: &BTreeMap<String, String>,
+    dep_map: &DepMap,
     attr_qual: &BTreeMap<(String, String), usize>,
     attr_short: &BTreeMap<String, usize>,
-    mod_path: &mut Vec<usize>,
+    ast_path: &[AstStep],
     out: &mut Vec<PendingCall>,
-) {
-    for (idx, item) in items.iter().enumerate() {
-        let mut matched: Option<(usize, usize)> = None;
-        for (ai, attr) in item.attrs.iter().enumerate() {
-            if attr.path.len() >= 2 {
-                let first = &attr.path[0];
-                let last = attr.path.last().unwrap();
-                if let Some(&eidx) = attr_qual.get(&(first.clone(), last.clone())) {
+) -> bool {
+    let mut matched: Option<(usize, usize)> = None;
+    for (ai, attr) in item.attrs.iter().enumerate() {
+        let eff_path = if attr.path.first().is_some_and(String::is_empty) {
+            &attr.path[1..]
+        } else {
+            &attr.path[..]
+        };
+        if eff_path.len() >= 2 {
+            let first = resolve_dep_alias(owner, &eff_path[0], dep_map);
+            let last = eff_path.last().unwrap();
+            if let Some(&eidx) = attr_qual.get(&(String::from(first), last.clone())) {
+                matched = Some((ai, eidx));
+                break;
+            }
+            for mid in eff_path[1..eff_path.len() - 1].iter().rev() {
+                let eff_mid = resolve_dep_alias(owner, mid, dep_map);
+                if let Some(&eidx) = attr_qual.get(&(String::from(eff_mid), last.clone())) {
                     matched = Some((ai, eidx));
                     break;
                 }
-            } else if attr.path.len() == 1 {
-                let name = &attr.path[0];
-                if !BUILTIN_ATTRS.contains(&name.as_str())
-                    && let Some(&eidx) = attr_short.get(name)
-                {
+            }
+            if matched.is_some() {
+                break;
+            }
+        } else if eff_path.len() == 1 {
+            let name = &eff_path[0];
+            if !BUILTIN_ATTRS.contains(&name.as_str()) {
+                let eidx = imported
+                    .get(name)
+                    .and_then(|src_crate| {
+                        let resolved = resolve_dep_alias(owner, src_crate, dep_map);
+                        attr_qual
+                            .get(&(String::from(resolved), name.clone()))
+                            .copied()
+                    })
+                    .or_else(|| attr_short.get(name).copied());
+                if let Some(eidx) = eidx {
                     matched = Some((ai, eidx));
                     break;
                 }
             }
         }
-        if let Some((ai, eidx)) = matched
-            && let Some(body_slice) = valid_item_slice(src, item)
-        {
+    }
+    if let Some((ai, eidx)) = matched {
+        let synth_slice;
+        let raw_slice = valid_item_slice(src, item);
+        let body_slice_opt = match raw_slice {
+            Some(vs) if !vs.contains("#[cfg(") && !vs.contains("#[cfg_attr(") => Some(vs),
+            _ => {
+                synth_slice = render_adt_for_derive(item);
+                synth_slice.as_deref().or(raw_slice)
+            }
+        };
+        if let Some(body_slice) = body_slice_opt {
             let attr_src = format_attr_args_inner(&item.attrs[ai].args);
-            let mut item_src = extract_preceding_doc_comments(src, item.span.start as usize);
+            let mut item_src = if raw_slice.is_some() {
+                extract_preceding_doc_comments(src, item.span.start as usize)
+            } else {
+                String::new()
+            };
             for (j, a) in item.attrs.iter().enumerate() {
                 if j == ai {
                     continue;
@@ -528,129 +990,1615 @@ fn collect_attr_calls(
             item_src.push_str(body_slice);
             out.push(PendingCall {
                 fid,
-                mod_path: mod_path.clone(),
+                ast_path: ast_path.to_vec(),
                 item_idx: idx,
                 entry_idx: eidx,
                 attr_idx: Some(ai),
                 attr_src,
                 item_src,
+                imported: imported.clone(),
             });
+            return true;
+        }
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_attr_calls_in_item_children(
+    fid: usize,
+    owner: Option<&str>,
+    item: &Item,
+    src: &str,
+    imported: &BTreeMap<String, String>,
+    dep_map: &DepMap,
+    attr_qual: &BTreeMap<(String, String), usize>,
+    attr_short: &BTreeMap<String, usize>,
+    ast_path: &mut Vec<AstStep>,
+    idx: usize,
+    in_stmt: bool,
+    out: &mut Vec<PendingCall>,
+) {
+    match &item.kind {
+        ItemKind::Mod {
+            items: Some(inner), ..
+        } => {
+            ast_path.push(if in_stmt {
+                AstStep::StmtItem(idx)
+            } else {
+                AstStep::Mod(idx)
+            });
+            let mut sub_imp = imported.clone();
+            sub_imp.extend(collect_imported_names(inner));
+            collect_attr_calls(
+                fid, owner, inner, src, &sub_imp, dep_map, attr_qual, attr_short, ast_path, out,
+            );
+            ast_path.pop();
+        }
+        ItemKind::Const(c) => {
+            ast_path.push(if in_stmt {
+                AstStep::StmtItem(idx)
+            } else {
+                AstStep::Const(idx)
+            });
+            collect_attr_calls_in_expr(
+                fid, owner, &c.init, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
+            );
+            ast_path.pop();
+        }
+        ItemKind::Fn(f) => {
+            if let Some(body) = &f.body {
+                ast_path.push(if in_stmt {
+                    AstStep::StmtItem(idx)
+                } else {
+                    AstStep::Fn(idx)
+                });
+                collect_attr_calls_in_block(
+                    fid, owner, body, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
+                );
+                ast_path.pop();
+            }
+        }
+        ItemKind::Impl(imp) => {
+            ast_path.push(if in_stmt {
+                AstStep::StmtItem(idx)
+            } else {
+                AstStep::Impl(idx)
+            });
+            collect_attr_calls(
+                fid, owner, &imp.items, src, imported, dep_map, attr_qual, attr_short, ast_path,
+                out,
+            );
+            ast_path.pop();
+        }
+        ItemKind::Trait(tr) if !in_stmt => {
+            for (ti, titem) in tr.items.iter().enumerate() {
+                if let TraitItem::Fn(f) = titem
+                    && let Some(body) = &f.body
+                {
+                    ast_path.push(AstStep::TraitFn(idx, ti));
+                    collect_attr_calls_in_block(
+                        fid, owner, body, src, imported, dep_map, attr_qual, attr_short, ast_path,
+                        out,
+                    );
+                    ast_path.pop();
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_attr_calls_in_block(
+    fid: usize,
+    owner: Option<&str>,
+    block: &Block,
+    src: &str,
+    imported: &BTreeMap<String, String>,
+    dep_map: &DepMap,
+    attr_qual: &BTreeMap<(String, String), usize>,
+    attr_short: &BTreeMap<String, usize>,
+    ast_path: &mut Vec<AstStep>,
+    out: &mut Vec<PendingCall>,
+) {
+    let local_imp = collect_imported_names_in_stmts(&block.stmts);
+    let sub_imp_owned;
+    let eff_imp = if local_imp.is_empty() {
+        imported
+    } else {
+        let mut m = imported.clone();
+        m.extend(local_imp);
+        sub_imp_owned = m;
+        &sub_imp_owned
+    };
+    for (si, st) in block.stmts.iter().enumerate() {
+        match &st.kind {
+            StmtKind::Item(item) => {
+                if try_collect_attr_item(
+                    fid, owner, si, item, src, eff_imp, dep_map, attr_qual, attr_short, ast_path,
+                    out,
+                ) {
+                    continue;
+                }
+                collect_attr_calls_in_item_children(
+                    fid, owner, item, src, eff_imp, dep_map, attr_qual, attr_short, ast_path, si,
+                    true, out,
+                );
+            }
+            StmtKind::Expr { expr, .. } => {
+                ast_path.push(AstStep::StmtExpr(si));
+                collect_attr_calls_in_expr(
+                    fid, owner, expr, src, eff_imp, dep_map, attr_qual, attr_short, ast_path, out,
+                );
+                ast_path.pop();
+            }
+            StmtKind::Let { init, else_blk, .. } => {
+                if let Some(ie) = init {
+                    ast_path.push(AstStep::StmtLetInit(si));
+                    collect_attr_calls_in_expr(
+                        fid, owner, ie, src, eff_imp, dep_map, attr_qual, attr_short, ast_path, out,
+                    );
+                    ast_path.pop();
+                }
+                if let Some(eb) = else_blk {
+                    ast_path.push(AstStep::StmtLetElse(si));
+                    collect_attr_calls_in_block(
+                        fid, owner, eb, src, eff_imp, dep_map, attr_qual, attr_short, ast_path, out,
+                    );
+                    ast_path.pop();
+                }
+            }
+        }
+    }
+    if let Some(tail) = &block.tail {
+        ast_path.push(AstStep::BlockTail);
+        collect_attr_calls_in_expr(
+            fid, owner, tail, src, eff_imp, dep_map, attr_qual, attr_short, ast_path, out,
+        );
+        ast_path.pop();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_attr_calls_in_expr(
+    fid: usize,
+    owner: Option<&str>,
+    expr: &Expr,
+    src: &str,
+    imported: &BTreeMap<String, String>,
+    dep_map: &DepMap,
+    attr_qual: &BTreeMap<(String, String), usize>,
+    attr_short: &BTreeMap<String, usize>,
+    ast_path: &mut Vec<AstStep>,
+    out: &mut Vec<PendingCall>,
+) {
+    match &expr.kind {
+        ExprKind::Block { block, .. } | ExprKind::ConstBlock(block) => {
+            ast_path.push(AstStep::ExprBlock);
+            collect_attr_calls_in_block(
+                fid, owner, block, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
+            );
+            ast_path.pop();
+        }
+        ExprKind::If {
+            then_blk,
+            else_expr,
+            ..
+        }
+        | ExprKind::IfLet {
+            then_blk,
+            else_expr,
+            ..
+        } => {
+            ast_path.push(AstStep::ExprIfThen);
+            collect_attr_calls_in_block(
+                fid, owner, then_blk, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
+            );
+            ast_path.pop();
+            if let Some(ee) = else_expr {
+                ast_path.push(AstStep::ExprIfElse);
+                collect_attr_calls_in_expr(
+                    fid, owner, ee, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
+                );
+                ast_path.pop();
+            }
+        }
+        ExprKind::Match { arms, .. } => {
+            for (ai, arm) in arms.iter().enumerate() {
+                ast_path.push(AstStep::ExprMatchArm(ai));
+                collect_attr_calls_in_expr(
+                    fid, owner, &arm.body, src, imported, dep_map, attr_qual, attr_short, ast_path,
+                    out,
+                );
+                ast_path.pop();
+            }
+        }
+        ExprKind::Loop { body, .. }
+        | ExprKind::While { body, .. }
+        | ExprKind::WhileLet { body, .. }
+        | ExprKind::For { body, .. } => {
+            ast_path.push(AstStep::ExprLoopBody);
+            collect_attr_calls_in_block(
+                fid, owner, body, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
+            );
+            ast_path.pop();
+        }
+        ExprKind::Call { args, .. } => {
+            for (ai, a) in args.iter().enumerate() {
+                ast_path.push(AstStep::ExprCallArg(ai));
+                collect_attr_calls_in_expr(
+                    fid, owner, a, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
+                );
+                ast_path.pop();
+            }
+        }
+        ExprKind::MethodCall { receiver, args, .. } => {
+            ast_path.push(AstStep::ExprMethodRecv);
+            collect_attr_calls_in_expr(
+                fid, owner, receiver, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
+            );
+            ast_path.pop();
+            for (ai, a) in args.iter().enumerate() {
+                ast_path.push(AstStep::ExprMethodArg(ai));
+                collect_attr_calls_in_expr(
+                    fid, owner, a, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
+                );
+                ast_path.pop();
+            }
+        }
+        ExprKind::Closure { body, .. } => {
+            ast_path.push(AstStep::ExprClosureBody);
+            collect_attr_calls_in_expr(
+                fid, owner, body, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
+            );
+            ast_path.pop();
+        }
+        ExprKind::Async { body, .. } => {
+            ast_path.push(AstStep::ExprAsyncBody);
+            collect_attr_calls_in_block(
+                fid, owner, body, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
+            );
+            ast_path.pop();
+        }
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Try(inner)
+        | ExprKind::Cast { expr: inner, .. } => {
+            ast_path.push(AstStep::ExprUnary);
+            collect_attr_calls_in_expr(
+                fid, owner, inner, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
+            );
+            ast_path.pop();
+        }
+        ExprKind::Assign { rhs, .. } | ExprKind::CompoundAssign { rhs, .. } => {
+            ast_path.push(AstStep::ExprAssignRhs);
+            collect_attr_calls_in_expr(
+                fid, owner, rhs, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
+            );
+            ast_path.pop();
+        }
+        _ => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_attr_calls(
+    fid: usize,
+    owner: Option<&str>,
+    items: &[Item],
+    src: &str,
+    imported: &BTreeMap<String, String>,
+    dep_map: &DepMap,
+    attr_qual: &BTreeMap<(String, String), usize>,
+    attr_short: &BTreeMap<String, usize>,
+    ast_path: &mut Vec<AstStep>,
+    out: &mut Vec<PendingCall>,
+) {
+    for (idx, item) in items.iter().enumerate() {
+        if try_collect_attr_item(
+            fid, owner, idx, item, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
+        ) {
             continue;
         }
-        if let ItemKind::Mod {
-            items: Some(inner), ..
-        } = &item.kind
-        {
-            mod_path.push(idx);
-            collect_attr_calls(fid, inner, src, attr_qual, attr_short, mod_path, out);
-            mod_path.pop();
+        collect_attr_calls_in_item_children(
+            fid, owner, item, src, imported, dep_map, attr_qual, attr_short, ast_path, idx, false,
+            out,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_collect_derive_item(
+    fid: usize,
+    owner: Option<&str>,
+    idx: usize,
+    item: &Item,
+    src: &str,
+    pass1_slices: &BTreeMap<(usize, Vec<AstStep>, String), String>,
+    imported: &BTreeMap<String, String>,
+    dep_map: &DepMap,
+    derive_qual: &BTreeMap<(String, String), usize>,
+    derive_short: &BTreeMap<String, usize>,
+    ast_path: &[AstStep],
+    out: &mut Vec<PendingCall>,
+) {
+    let override_slice = item_type_name(item)
+        .and_then(|nm| pass1_slices.get(&(fid, ast_path.to_vec(), String::from(nm))))
+        .map(String::as_str);
+    let synth_slice;
+    let body_slice_opt = if let Some(ov) = override_slice {
+        Some(ov)
+    } else if let Some(vs) = valid_item_slice(src, item)
+        && !vs.contains("#[cfg(")
+        && !vs.contains("#[cfg_attr(")
+    {
+        Some(vs)
+    } else {
+        synth_slice = render_adt_for_derive(item);
+        synth_slice
+            .as_deref()
+            .or_else(|| valid_item_slice(src, item))
+    };
+    if matches!(
+        item.kind,
+        ItemKind::Struct(_) | ItemKind::Enum(_) | ItemKind::Union(_)
+    ) && let Some(body_slice) = body_slice_opt
+    {
+        let mut matched_entries: Vec<usize> = Vec::new();
+        for attr in &item.attrs {
+            if attr.path.len() == 1
+                && attr.path[0] == "derive"
+                && let AttrArgs::List(metas) = &attr.args
+            {
+                for m in metas {
+                    let AttrMeta::Word(w) = m else {
+                        continue;
+                    };
+                    let segs: Vec<&str> = w.trim_start_matches("::").split("::").collect();
+                    let last = *segs.last().unwrap_or(&"");
+                    if BUILTIN_DERIVES.contains(&last) {
+                        continue;
+                    }
+                    let eidx = if segs.len() >= 2 {
+                        let first = resolve_dep_alias(owner, segs[0], dep_map);
+                        derive_qual
+                            .get(&(String::from(first), String::from(last)))
+                            .copied()
+                    } else if let Some(src_crate) = imported.get(last) {
+                        let resolved = resolve_dep_alias(owner, src_crate, dep_map);
+                        derive_qual
+                            .get(&(String::from(resolved), String::from(last)))
+                            .copied()
+                            .or_else(|| derive_short.get(last).copied())
+                    } else {
+                        derive_short.get(last).copied()
+                    };
+                    if let Some(ei) = eidx
+                        && !matched_entries.contains(&ei)
+                    {
+                        matched_entries.push(ei);
+                    }
+                }
+            }
         }
+        if !matched_entries.is_empty() {
+            let mut item_src = if override_slice.is_none() {
+                extract_preceding_doc_comments(src, item.span.start as usize)
+            } else {
+                String::new()
+            };
+            for a in &item.attrs {
+                if a.path.len() == 1 && (a.path[0] == "cfg" || a.path[0] == "cfg_attr") {
+                    continue;
+                }
+                item_src.push_str(&format_outer_attr(a));
+                item_src.push('\n');
+            }
+            item_src.push_str(body_slice);
+            for ei in matched_entries {
+                out.push(PendingCall {
+                    fid,
+                    ast_path: ast_path.to_vec(),
+                    item_idx: idx,
+                    entry_idx: ei,
+                    attr_idx: None,
+                    attr_src: String::new(),
+                    item_src: item_src.clone(),
+                    imported: imported.clone(),
+                });
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_derive_calls_in_item_children(
+    fid: usize,
+    owner: Option<&str>,
+    item: &Item,
+    src: &str,
+    pass1_slices: &BTreeMap<(usize, Vec<AstStep>, String), String>,
+    imported: &BTreeMap<String, String>,
+    dep_map: &DepMap,
+    derive_qual: &BTreeMap<(String, String), usize>,
+    derive_short: &BTreeMap<String, usize>,
+    ast_path: &mut Vec<AstStep>,
+    idx: usize,
+    in_stmt: bool,
+    out: &mut Vec<PendingCall>,
+) {
+    match &item.kind {
+        ItemKind::Mod {
+            items: Some(inner), ..
+        } => {
+            ast_path.push(if in_stmt {
+                AstStep::StmtItem(idx)
+            } else {
+                AstStep::Mod(idx)
+            });
+            let mut sub_imp = imported.clone();
+            sub_imp.extend(collect_imported_names(inner));
+            collect_derive_calls(
+                fid,
+                owner,
+                inner,
+                src,
+                pass1_slices,
+                &sub_imp,
+                dep_map,
+                derive_qual,
+                derive_short,
+                ast_path,
+                out,
+            );
+            ast_path.pop();
+        }
+        ItemKind::Const(c) => {
+            ast_path.push(if in_stmt {
+                AstStep::StmtItem(idx)
+            } else {
+                AstStep::Const(idx)
+            });
+            collect_derive_calls_in_expr(
+                fid,
+                owner,
+                &c.init,
+                src,
+                pass1_slices,
+                imported,
+                dep_map,
+                derive_qual,
+                derive_short,
+                ast_path,
+                out,
+            );
+            ast_path.pop();
+        }
+        ItemKind::Fn(f) => {
+            if let Some(body) = &f.body {
+                ast_path.push(if in_stmt {
+                    AstStep::StmtItem(idx)
+                } else {
+                    AstStep::Fn(idx)
+                });
+                collect_derive_calls_in_block(
+                    fid,
+                    owner,
+                    body,
+                    src,
+                    pass1_slices,
+                    imported,
+                    dep_map,
+                    derive_qual,
+                    derive_short,
+                    ast_path,
+                    out,
+                );
+                ast_path.pop();
+            }
+        }
+        ItemKind::Impl(imp) => {
+            ast_path.push(if in_stmt {
+                AstStep::StmtItem(idx)
+            } else {
+                AstStep::Impl(idx)
+            });
+            collect_derive_calls(
+                fid,
+                owner,
+                &imp.items,
+                src,
+                pass1_slices,
+                imported,
+                dep_map,
+                derive_qual,
+                derive_short,
+                ast_path,
+                out,
+            );
+            ast_path.pop();
+        }
+        ItemKind::Trait(tr) if !in_stmt => {
+            for (ti, titem) in tr.items.iter().enumerate() {
+                if let TraitItem::Fn(f) = titem
+                    && let Some(body) = &f.body
+                {
+                    ast_path.push(AstStep::TraitFn(idx, ti));
+                    collect_derive_calls_in_block(
+                        fid,
+                        owner,
+                        body,
+                        src,
+                        pass1_slices,
+                        imported,
+                        dep_map,
+                        derive_qual,
+                        derive_short,
+                        ast_path,
+                        out,
+                    );
+                    ast_path.pop();
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_derive_calls_in_block(
+    fid: usize,
+    owner: Option<&str>,
+    block: &Block,
+    src: &str,
+    pass1_slices: &BTreeMap<(usize, Vec<AstStep>, String), String>,
+    imported: &BTreeMap<String, String>,
+    dep_map: &DepMap,
+    derive_qual: &BTreeMap<(String, String), usize>,
+    derive_short: &BTreeMap<String, usize>,
+    ast_path: &mut Vec<AstStep>,
+    out: &mut Vec<PendingCall>,
+) {
+    let local_imp = collect_imported_names_in_stmts(&block.stmts);
+    let sub_imp_owned;
+    let eff_imp = if local_imp.is_empty() {
+        imported
+    } else {
+        let mut m = imported.clone();
+        m.extend(local_imp);
+        sub_imp_owned = m;
+        &sub_imp_owned
+    };
+    for (si, st) in block.stmts.iter().enumerate() {
+        match &st.kind {
+            StmtKind::Item(item) => {
+                try_collect_derive_item(
+                    fid,
+                    owner,
+                    si,
+                    item,
+                    src,
+                    pass1_slices,
+                    eff_imp,
+                    dep_map,
+                    derive_qual,
+                    derive_short,
+                    ast_path,
+                    out,
+                );
+                collect_derive_calls_in_item_children(
+                    fid,
+                    owner,
+                    item,
+                    src,
+                    pass1_slices,
+                    eff_imp,
+                    dep_map,
+                    derive_qual,
+                    derive_short,
+                    ast_path,
+                    si,
+                    true,
+                    out,
+                );
+            }
+            StmtKind::Expr { expr, .. } => {
+                ast_path.push(AstStep::StmtExpr(si));
+                collect_derive_calls_in_expr(
+                    fid,
+                    owner,
+                    expr,
+                    src,
+                    pass1_slices,
+                    eff_imp,
+                    dep_map,
+                    derive_qual,
+                    derive_short,
+                    ast_path,
+                    out,
+                );
+                ast_path.pop();
+            }
+            StmtKind::Let { init, else_blk, .. } => {
+                if let Some(ie) = init {
+                    ast_path.push(AstStep::StmtLetInit(si));
+                    collect_derive_calls_in_expr(
+                        fid,
+                        owner,
+                        ie,
+                        src,
+                        pass1_slices,
+                        eff_imp,
+                        dep_map,
+                        derive_qual,
+                        derive_short,
+                        ast_path,
+                        out,
+                    );
+                    ast_path.pop();
+                }
+                if let Some(eb) = else_blk {
+                    ast_path.push(AstStep::StmtLetElse(si));
+                    collect_derive_calls_in_block(
+                        fid,
+                        owner,
+                        eb,
+                        src,
+                        pass1_slices,
+                        eff_imp,
+                        dep_map,
+                        derive_qual,
+                        derive_short,
+                        ast_path,
+                        out,
+                    );
+                    ast_path.pop();
+                }
+            }
+        }
+    }
+    if let Some(tail) = &block.tail {
+        ast_path.push(AstStep::BlockTail);
+        collect_derive_calls_in_expr(
+            fid,
+            owner,
+            tail,
+            src,
+            pass1_slices,
+            eff_imp,
+            dep_map,
+            derive_qual,
+            derive_short,
+            ast_path,
+            out,
+        );
+        ast_path.pop();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_derive_calls_in_expr(
+    fid: usize,
+    owner: Option<&str>,
+    expr: &Expr,
+    src: &str,
+    pass1_slices: &BTreeMap<(usize, Vec<AstStep>, String), String>,
+    imported: &BTreeMap<String, String>,
+    dep_map: &DepMap,
+    derive_qual: &BTreeMap<(String, String), usize>,
+    derive_short: &BTreeMap<String, usize>,
+    ast_path: &mut Vec<AstStep>,
+    out: &mut Vec<PendingCall>,
+) {
+    match &expr.kind {
+        ExprKind::Block { block, .. } | ExprKind::ConstBlock(block) => {
+            ast_path.push(AstStep::ExprBlock);
+            collect_derive_calls_in_block(
+                fid,
+                owner,
+                block,
+                src,
+                pass1_slices,
+                imported,
+                dep_map,
+                derive_qual,
+                derive_short,
+                ast_path,
+                out,
+            );
+            ast_path.pop();
+        }
+        ExprKind::If {
+            then_blk,
+            else_expr,
+            ..
+        }
+        | ExprKind::IfLet {
+            then_blk,
+            else_expr,
+            ..
+        } => {
+            ast_path.push(AstStep::ExprIfThen);
+            collect_derive_calls_in_block(
+                fid,
+                owner,
+                then_blk,
+                src,
+                pass1_slices,
+                imported,
+                dep_map,
+                derive_qual,
+                derive_short,
+                ast_path,
+                out,
+            );
+            ast_path.pop();
+            if let Some(ee) = else_expr {
+                ast_path.push(AstStep::ExprIfElse);
+                collect_derive_calls_in_expr(
+                    fid,
+                    owner,
+                    ee,
+                    src,
+                    pass1_slices,
+                    imported,
+                    dep_map,
+                    derive_qual,
+                    derive_short,
+                    ast_path,
+                    out,
+                );
+                ast_path.pop();
+            }
+        }
+        ExprKind::Match { arms, .. } => {
+            for (ai, arm) in arms.iter().enumerate() {
+                ast_path.push(AstStep::ExprMatchArm(ai));
+                collect_derive_calls_in_expr(
+                    fid,
+                    owner,
+                    &arm.body,
+                    src,
+                    pass1_slices,
+                    imported,
+                    dep_map,
+                    derive_qual,
+                    derive_short,
+                    ast_path,
+                    out,
+                );
+                ast_path.pop();
+            }
+        }
+        ExprKind::Loop { body, .. }
+        | ExprKind::While { body, .. }
+        | ExprKind::WhileLet { body, .. }
+        | ExprKind::For { body, .. } => {
+            ast_path.push(AstStep::ExprLoopBody);
+            collect_derive_calls_in_block(
+                fid,
+                owner,
+                body,
+                src,
+                pass1_slices,
+                imported,
+                dep_map,
+                derive_qual,
+                derive_short,
+                ast_path,
+                out,
+            );
+            ast_path.pop();
+        }
+        ExprKind::Call { args, .. } => {
+            for (ai, a) in args.iter().enumerate() {
+                ast_path.push(AstStep::ExprCallArg(ai));
+                collect_derive_calls_in_expr(
+                    fid,
+                    owner,
+                    a,
+                    src,
+                    pass1_slices,
+                    imported,
+                    dep_map,
+                    derive_qual,
+                    derive_short,
+                    ast_path,
+                    out,
+                );
+                ast_path.pop();
+            }
+        }
+        ExprKind::MethodCall { receiver, args, .. } => {
+            ast_path.push(AstStep::ExprMethodRecv);
+            collect_derive_calls_in_expr(
+                fid,
+                owner,
+                receiver,
+                src,
+                pass1_slices,
+                imported,
+                dep_map,
+                derive_qual,
+                derive_short,
+                ast_path,
+                out,
+            );
+            ast_path.pop();
+            for (ai, a) in args.iter().enumerate() {
+                ast_path.push(AstStep::ExprMethodArg(ai));
+                collect_derive_calls_in_expr(
+                    fid,
+                    owner,
+                    a,
+                    src,
+                    pass1_slices,
+                    imported,
+                    dep_map,
+                    derive_qual,
+                    derive_short,
+                    ast_path,
+                    out,
+                );
+                ast_path.pop();
+            }
+        }
+        ExprKind::Closure { body, .. } => {
+            ast_path.push(AstStep::ExprClosureBody);
+            collect_derive_calls_in_expr(
+                fid,
+                owner,
+                body,
+                src,
+                pass1_slices,
+                imported,
+                dep_map,
+                derive_qual,
+                derive_short,
+                ast_path,
+                out,
+            );
+            ast_path.pop();
+        }
+        ExprKind::Async { body, .. } => {
+            ast_path.push(AstStep::ExprAsyncBody);
+            collect_derive_calls_in_block(
+                fid,
+                owner,
+                body,
+                src,
+                pass1_slices,
+                imported,
+                dep_map,
+                derive_qual,
+                derive_short,
+                ast_path,
+                out,
+            );
+            ast_path.pop();
+        }
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Try(inner)
+        | ExprKind::Cast { expr: inner, .. } => {
+            ast_path.push(AstStep::ExprUnary);
+            collect_derive_calls_in_expr(
+                fid,
+                owner,
+                inner,
+                src,
+                pass1_slices,
+                imported,
+                dep_map,
+                derive_qual,
+                derive_short,
+                ast_path,
+                out,
+            );
+            ast_path.pop();
+        }
+        ExprKind::Assign { rhs, .. } | ExprKind::CompoundAssign { rhs, .. } => {
+            ast_path.push(AstStep::ExprAssignRhs);
+            collect_derive_calls_in_expr(
+                fid,
+                owner,
+                rhs,
+                src,
+                pass1_slices,
+                imported,
+                dep_map,
+                derive_qual,
+                derive_short,
+                ast_path,
+                out,
+            );
+            ast_path.pop();
+        }
+        _ => {}
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn collect_derive_calls(
     fid: usize,
+    owner: Option<&str>,
     items: &[Item],
     src: &str,
-    pass1_slices: &BTreeMap<(usize, Vec<usize>, String), String>,
+    pass1_slices: &BTreeMap<(usize, Vec<AstStep>, String), String>,
     imported: &BTreeMap<String, String>,
+    dep_map: &DepMap,
     derive_qual: &BTreeMap<(String, String), usize>,
     derive_short: &BTreeMap<String, usize>,
-    mod_path: &mut Vec<usize>,
+    ast_path: &mut Vec<AstStep>,
     out: &mut Vec<PendingCall>,
 ) {
     for (idx, item) in items.iter().enumerate() {
-        let override_slice = item_type_name(item)
-            .and_then(|nm| pass1_slices.get(&(fid, mod_path.clone(), String::from(nm))))
-            .map(String::as_str);
-        if matches!(
-            item.kind,
-            ItemKind::Struct(_) | ItemKind::Enum(_) | ItemKind::Union(_)
-        ) && let Some(body_slice) = override_slice.or_else(|| valid_item_slice(src, item))
-        {
-            let mut matched_entries: Vec<usize> = Vec::new();
-            for attr in &item.attrs {
-                if attr.path.len() == 1
-                    && attr.path[0] == "derive"
-                    && let AttrArgs::List(metas) = &attr.args
-                {
-                    for m in metas {
-                        let AttrMeta::Word(w) = m else {
-                            continue;
-                        };
-                        let segs: Vec<&str> = w.split("::").collect();
-                        let last = *segs.last().unwrap_or(&"");
-                        if BUILTIN_DERIVES.contains(&last) {
-                            continue;
+        try_collect_derive_item(
+            fid,
+            owner,
+            idx,
+            item,
+            src,
+            pass1_slices,
+            imported,
+            dep_map,
+            derive_qual,
+            derive_short,
+            ast_path,
+            out,
+        );
+        collect_derive_calls_in_item_children(
+            fid,
+            owner,
+            item,
+            src,
+            pass1_slices,
+            imported,
+            dep_map,
+            derive_qual,
+            derive_short,
+            ast_path,
+            idx,
+            false,
+            out,
+        );
+    }
+}
+
+fn render_adt_for_derive(item: &Item) -> Option<String> {
+    use badc::rust::ast::{BinOpKind, GenericParam, UnaryOp};
+    fn fmt_ident(s: &str) -> String {
+        let is_kw = matches!(
+            s,
+            "as" | "async"
+                | "await"
+                | "break"
+                | "const"
+                | "continue"
+                | "dyn"
+                | "else"
+                | "enum"
+                | "extern"
+                | "false"
+                | "fn"
+                | "for"
+                | "if"
+                | "impl"
+                | "in"
+                | "let"
+                | "loop"
+                | "match"
+                | "mod"
+                | "move"
+                | "mut"
+                | "pub"
+                | "ref"
+                | "return"
+                | "static"
+                | "struct"
+                | "trait"
+                | "true"
+                | "type"
+                | "unsafe"
+                | "use"
+                | "where"
+                | "while"
+                | "abstract"
+                | "become"
+                | "box"
+                | "do"
+                | "final"
+                | "macro"
+                | "override"
+                | "priv"
+                | "try"
+                | "typeof"
+                | "unsized"
+                | "virtual"
+                | "yield"
+                | "gen"
+        );
+        if is_kw {
+            format!("r#{s}")
+        } else {
+            String::from(s)
+        }
+    }
+    fn fmt_vis(v: Vis) -> &'static str {
+        match v {
+            Vis::Private => "",
+            Vis::Pub => "pub ",
+            Vis::PubCrate => "pub(crate) ",
+            Vis::PubSuper => "pub(super) ",
+        }
+    }
+    fn fmt_expr(e: &Expr) -> String {
+        match &e.kind {
+            ExprKind::IntLit { value, .. } => format!("{value}"),
+            ExprKind::FloatLit { value, .. } => format!("{value:?}"),
+            ExprKind::BoolLit(b) => String::from(if *b { "true" } else { "false" }),
+            ExprKind::CharLit(c) => format!("{c:?}"),
+            ExprKind::ByteLit(b) => format!("{b}u8"),
+            ExprKind::StrLit(s) => escape_rust_str(s),
+            ExprKind::ByteStrLit(bs) => {
+                let mut out = String::from("b\"");
+                for &b in bs {
+                    out.push_str(&format!("\\x{b:02x}"));
+                }
+                out.push('"');
+                out
+            }
+            ExprKind::Path {
+                segs,
+                parent_ty_args,
+                ty_args,
+            } => {
+                let mut s = if !parent_ty_args.is_empty() && segs.len() >= 2 {
+                    let mut p = segs[..segs.len() - 1].join("::");
+                    p.push_str("::<");
+                    for (i, a) in parent_ty_args.iter().enumerate() {
+                        if i > 0 {
+                            p.push_str(", ");
                         }
-                        let eidx = if segs.len() >= 2 {
-                            derive_qual
-                                .get(&(String::from(segs[0]), String::from(last)))
-                                .copied()
-                        } else if let Some(src_crate) = imported.get(last) {
-                            derive_qual
-                                .get(&(src_crate.clone(), String::from(last)))
-                                .copied()
-                                .or_else(|| derive_short.get(last).copied())
-                        } else {
-                            None
-                        };
-                        if let Some(ei) = eidx
-                            && !matched_entries.contains(&ei)
-                        {
-                            matched_entries.push(ei);
+                        p.push_str(&fmt_garg(a));
+                    }
+                    p.push_str(">::");
+                    p.push_str(segs.last().unwrap());
+                    p
+                } else {
+                    segs.join("::")
+                };
+                if !ty_args.is_empty() {
+                    s.push_str("::<");
+                    for (i, a) in ty_args.iter().enumerate() {
+                        if i > 0 {
+                            s.push_str(", ");
                         }
+                        s.push_str(&fmt_garg(a));
+                    }
+                    s.push('>');
+                }
+                s
+            }
+            ExprKind::QualifiedPath {
+                self_ty,
+                trait_path,
+                trait_args,
+                item,
+                ty_args,
+            } => {
+                let mut s = format!("<{}", fmt_ty(self_ty));
+                if let Some(tp) = trait_path {
+                    s.push_str(" as ");
+                    s.push_str(&tp.join("::"));
+                    if !trait_args.is_empty() {
+                        s.push('<');
+                        for (i, a) in trait_args.iter().enumerate() {
+                            if i > 0 {
+                                s.push_str(", ");
+                            }
+                            s.push_str(&fmt_garg(a));
+                        }
+                        s.push('>');
+                    }
+                }
+                s.push_str(">::");
+                s.push_str(item);
+                if !ty_args.is_empty() {
+                    s.push_str("::<");
+                    for (i, a) in ty_args.iter().enumerate() {
+                        if i > 0 {
+                            s.push_str(", ");
+                        }
+                        s.push_str(&fmt_garg(a));
+                    }
+                    s.push('>');
+                }
+                s
+            }
+            ExprKind::Call { callee, args } => {
+                let mut s = format!("{}(", fmt_expr(callee));
+                for (i, a) in args.iter().enumerate() {
+                    if i > 0 {
+                        s.push_str(", ");
+                    }
+                    s.push_str(&fmt_expr(a));
+                }
+                s.push(')');
+                s
+            }
+            ExprKind::MethodCall {
+                receiver,
+                method,
+                ty_args,
+                args,
+            } => {
+                let mut s = format!("{}.{method}", fmt_expr(receiver));
+                if !ty_args.is_empty() {
+                    s.push_str("::<");
+                    for (i, a) in ty_args.iter().enumerate() {
+                        if i > 0 {
+                            s.push_str(", ");
+                        }
+                        s.push_str(&fmt_garg(a));
+                    }
+                    s.push('>');
+                }
+                s.push('(');
+                for (i, a) in args.iter().enumerate() {
+                    if i > 0 {
+                        s.push_str(", ");
+                    }
+                    s.push_str(&fmt_expr(a));
+                }
+                s.push(')');
+                s
+            }
+            ExprKind::Unary { op, expr } => match op {
+                UnaryOp::Neg => format!("-{}", fmt_expr(expr)),
+                UnaryOp::Not => format!("!{}", fmt_expr(expr)),
+                UnaryOp::Deref => format!("*{}", fmt_expr(expr)),
+                UnaryOp::AddrOf => format!("&{}", fmt_expr(expr)),
+                UnaryOp::AddrOfMut => format!("&mut {}", fmt_expr(expr)),
+                UnaryOp::RawAddrOfConst => format!("&raw const {}", fmt_expr(expr)),
+                UnaryOp::RawAddrOfMut => format!("&raw mut {}", fmt_expr(expr)),
+            },
+            ExprKind::Binary { op, lhs, rhs } => {
+                let sym = match op {
+                    BinOpKind::Add => "+",
+                    BinOpKind::Sub => "-",
+                    BinOpKind::Mul => "*",
+                    BinOpKind::Div => "/",
+                    BinOpKind::Rem => "%",
+                    BinOpKind::Shl => "<<",
+                    BinOpKind::Shr => ">>",
+                    BinOpKind::BitOr => "|",
+                    BinOpKind::BitAnd => "&",
+                    BinOpKind::BitXor => "^",
+                    _ => "+",
+                };
+                format!("({} {sym} {})", fmt_expr(lhs), fmt_expr(rhs))
+            }
+            ExprKind::Cast { expr, ty } => format!("({} as {})", fmt_expr(expr), fmt_ty(ty)),
+            ExprKind::Field { base, field } => match field {
+                FieldName::Named(n) => format!("{}.{n}", fmt_expr(base)),
+                FieldName::Index(i) => format!("{}.{i}", fmt_expr(base)),
+            },
+            ExprKind::Tuple(es) => {
+                let mut s = String::from("(");
+                for (i, x) in es.iter().enumerate() {
+                    if i > 0 {
+                        s.push_str(", ");
+                    }
+                    s.push_str(&fmt_expr(x));
+                }
+                if es.len() == 1 {
+                    s.push(',');
+                }
+                s.push(')');
+                s
+            }
+            ExprKind::Array(es) => {
+                let mut s = String::from("[");
+                for (i, x) in es.iter().enumerate() {
+                    if i > 0 {
+                        s.push_str(", ");
+                    }
+                    s.push_str(&fmt_expr(x));
+                }
+                s.push(']');
+                s
+            }
+            ExprKind::ArrayRepeat { value, count } => {
+                format!("[{}; {}]", fmt_expr(value), fmt_expr(count))
+            }
+            ExprKind::Range {
+                start,
+                end,
+                inclusive,
+            } => {
+                let mut s = String::new();
+                if let Some(st) = start {
+                    s.push_str(&fmt_expr(st));
+                }
+                s.push_str(if *inclusive { "..=" } else { ".." });
+                if let Some(en) = end {
+                    s.push_str(&fmt_expr(en));
+                }
+                s
+            }
+            ExprKind::StructLit {
+                path,
+                ty_args,
+                fields,
+                base,
+            } => {
+                let mut s = path.join("::");
+                if !ty_args.is_empty() {
+                    s.push_str("::<");
+                    for (i, a) in ty_args.iter().enumerate() {
+                        if i > 0 {
+                            s.push_str(", ");
+                        }
+                        s.push_str(&fmt_garg(a));
+                    }
+                    s.push('>');
+                }
+                s.push_str(" { ");
+                for (i, (fnm, fe)) in fields.iter().enumerate() {
+                    if i > 0 {
+                        s.push_str(", ");
+                    }
+                    s.push_str(&format!("{fnm}: {}", fmt_expr(fe)));
+                }
+                if let Some(b) = base {
+                    if !fields.is_empty() {
+                        s.push_str(", ");
+                    }
+                    s.push_str(&format!("..{}", fmt_expr(b)));
+                }
+                s.push_str(" }");
+                s
+            }
+            ExprKind::Block { block, .. } | ExprKind::ConstBlock(block)
+                if block.stmts.is_empty() && block.tail.is_some() =>
+            {
+                format!("{{ {} }}", fmt_expr(block.tail.as_deref().unwrap()))
+            }
+            _ => String::from("0"),
+        }
+    }
+    fn fmt_garg(ga: &GenericArg) -> String {
+        match ga {
+            GenericArg::Type(t) => fmt_ty(t),
+            GenericArg::Const(e) => fmt_expr(e),
+        }
+    }
+    fn fmt_ty(ty: &TypeExpr) -> String {
+        match &ty.kind {
+            TypeExprKind::Path { segs, args } => {
+                let mut s = segs.join("::");
+                if !args.is_empty() {
+                    s.push('<');
+                    for (i, a) in args.iter().enumerate() {
+                        if i > 0 {
+                            s.push_str(", ");
+                        }
+                        s.push_str(&fmt_garg(a));
+                    }
+                    s.push('>');
+                }
+                s
+            }
+            TypeExprKind::Qualified {
+                self_ty,
+                trait_path,
+                trait_args,
+                assoc,
+                args,
+            } => {
+                let mut s = format!("<{}", fmt_ty(self_ty));
+                if let Some(tp) = trait_path {
+                    s.push_str(" as ");
+                    s.push_str(&tp.join("::"));
+                    if !trait_args.is_empty() {
+                        s.push('<');
+                        for (i, a) in trait_args.iter().enumerate() {
+                            if i > 0 {
+                                s.push_str(", ");
+                            }
+                            s.push_str(&fmt_garg(a));
+                        }
+                        s.push('>');
+                    }
+                }
+                s.push_str(">::");
+                s.push_str(assoc);
+                if !args.is_empty() {
+                    s.push('<');
+                    for (i, a) in args.iter().enumerate() {
+                        if i > 0 {
+                            s.push_str(", ");
+                        }
+                        s.push_str(&fmt_garg(a));
+                    }
+                    s.push('>');
+                }
+                s
+            }
+            TypeExprKind::Tuple(es) => {
+                let mut s = String::from("(");
+                for (i, e) in es.iter().enumerate() {
+                    if i > 0 {
+                        s.push_str(", ");
+                    }
+                    s.push_str(&fmt_ty(e));
+                }
+                if es.len() == 1 {
+                    s.push(',');
+                }
+                s.push(')');
+                s
+            }
+            TypeExprKind::Array(elem, len) => format!("[{}; {}]", fmt_ty(elem), fmt_expr(len)),
+            TypeExprKind::Slice(elem) => format!("[{}]", fmt_ty(elem)),
+            TypeExprKind::Ptr { mutable, inner } => {
+                if *mutable {
+                    format!("*mut {}", fmt_ty(inner))
+                } else {
+                    format!("*const {}", fmt_ty(inner))
+                }
+            }
+            TypeExprKind::Ref { mutable, inner } => {
+                let inner_s = fmt_ty(inner);
+                let wrap = matches!(inner.kind, TypeExprKind::DynTrait { .. });
+                match (*mutable, wrap) {
+                    (true, true) => format!("&mut ({inner_s})"),
+                    (true, false) => format!("&mut {inner_s}"),
+                    (false, true) => format!("&({inner_s})"),
+                    (false, false) => format!("&{inner_s}"),
+                }
+            }
+            TypeExprKind::DynTrait {
+                path,
+                args,
+                assoc_bindings,
+                ..
+            } => {
+                let mut s = format!("dyn {}", path.join("::"));
+                if !args.is_empty() || !assoc_bindings.is_empty() {
+                    let mut parts: Vec<String> = args.iter().map(fmt_garg).collect();
+                    for (aname, ate) in assoc_bindings {
+                        parts.push(format!("{aname} = {}", fmt_ty(ate)));
+                    }
+                    s.push('<');
+                    s.push_str(&parts.join(", "));
+                    s.push('>');
+                }
+                s
+            }
+            TypeExprKind::FnPtr {
+                params, ret, abi, ..
+            } => {
+                let mut s = String::new();
+                if let Some(a) = abi {
+                    s.push_str(&format!("extern {} ", escape_rust_str(a)));
+                }
+                s.push_str("fn(");
+                for (i, p) in params.iter().enumerate() {
+                    if i > 0 {
+                        s.push_str(", ");
+                    }
+                    s.push_str(&fmt_ty(p));
+                }
+                s.push(')');
+                if let Some(r) = ret {
+                    s.push_str(" -> ");
+                    s.push_str(&fmt_ty(r));
+                }
+                s
+            }
+            TypeExprKind::Never => String::from("!"),
+            TypeExprKind::Infer => String::from("_"),
+            _ => String::from("()"),
+        }
+    }
+    fn fmt_generics(gs: &[GenericParam]) -> String {
+        if gs.is_empty() {
+            return String::new();
+        }
+        let mut s = String::from("<");
+        for (i, g) in gs.iter().enumerate() {
+            if i > 0 {
+                s.push_str(", ");
+            }
+            match g {
+                GenericParam::Type {
+                    name,
+                    trait_bounds,
+                    trait_bound_args,
+                    assoc_bounds,
+                    default,
+                    ..
+                } => {
+                    s.push_str(name);
+                    if !trait_bounds.is_empty() {
+                        s.push_str(": ");
+                        for (j, tb) in trait_bounds.iter().enumerate() {
+                            if j > 0 {
+                                s.push_str(" + ");
+                            }
+                            s.push_str(&tb.join("::"));
+                            let extra_args: Vec<String> = trait_bound_args
+                                .iter()
+                                .find(|(p, _)| p == tb)
+                                .map(|(_, args)| args.iter().map(fmt_garg).collect())
+                                .unwrap_or_default();
+                            let extra_assocs: Vec<String> = assoc_bounds
+                                .iter()
+                                .filter(|(p, _, _)| p == tb)
+                                .map(|(_, aname, ate)| format!("{aname} = {}", fmt_ty(ate)))
+                                .collect();
+                            if !extra_args.is_empty() || !extra_assocs.is_empty() {
+                                let mut all = extra_args;
+                                all.extend(extra_assocs);
+                                s.push('<');
+                                s.push_str(&all.join(", "));
+                                s.push('>');
+                            }
+                        }
+                    }
+                    if let Some(d) = default {
+                        s.push_str(" = ");
+                        s.push_str(&fmt_ty(d));
+                    }
+                }
+                GenericParam::Const {
+                    name, ty, default, ..
+                } => {
+                    s.push_str(&format!("const {name}: {}", fmt_ty(ty)));
+                    if let Some(d) = default {
+                        s.push_str(" = ");
+                        s.push_str(&fmt_expr(d));
                     }
                 }
             }
-            if !matched_entries.is_empty() {
-                let mut item_src = if override_slice.is_none() {
-                    extract_preceding_doc_comments(src, item.span.start as usize)
-                } else {
+        }
+        s.push('>');
+        s
+    }
+    fn fmt_kind(k: &StructKind, is_variant: bool) -> String {
+        match k {
+            StructKind::Unit => {
+                if is_variant {
                     String::new()
-                };
-                for a in &item.attrs {
+                } else {
+                    String::from(";")
+                }
+            }
+            StructKind::Tuple(fs) => {
+                let mut s = String::from("(");
+                for (i, f) in fs.iter().enumerate() {
+                    if i > 0 {
+                        s.push_str(", ");
+                    }
+                    for a in &f.attrs {
+                        if a.path.len() == 1 && (a.path[0] == "cfg" || a.path[0] == "cfg_attr") {
+                            continue;
+                        }
+                        s.push_str(&format_outer_attr(a));
+                        s.push(' ');
+                    }
+                    if !is_variant {
+                        s.push_str(fmt_vis(f.vis));
+                    }
+                    s.push_str(&fmt_ty(&f.ty));
+                }
+                s.push(')');
+                if !is_variant {
+                    s.push(';');
+                }
+                s
+            }
+            StructKind::Named(fs) => {
+                let mut s = String::from(" {\n");
+                for f in fs {
+                    for a in &f.attrs {
+                        if a.path.len() == 1 && (a.path[0] == "cfg" || a.path[0] == "cfg_attr") {
+                            continue;
+                        }
+                        s.push_str("    ");
+                        s.push_str(&format_outer_attr(a));
+                        s.push('\n');
+                    }
+                    s.push_str("    ");
+                    if !is_variant {
+                        s.push_str(fmt_vis(f.vis));
+                    }
+                    s.push_str(&format!("{}: {},\n", fmt_ident(&f.name), fmt_ty(&f.ty)));
+                }
+                s.push('}');
+                s
+            }
+        }
+    }
+    match &item.kind {
+        ItemKind::Struct(sd) => Some(format!(
+            "{}struct {}{}{}",
+            fmt_vis(item.vis),
+            fmt_ident(&sd.name),
+            fmt_generics(&sd.generics),
+            fmt_kind(&sd.kind, false)
+        )),
+        ItemKind::Enum(ed) => {
+            let mut s = format!(
+                "{}enum {}{} {{\n",
+                fmt_vis(item.vis),
+                fmt_ident(&ed.name),
+                fmt_generics(&ed.generics)
+            );
+            for v in &ed.variants {
+                for a in &v.attrs {
                     if a.path.len() == 1 && (a.path[0] == "cfg" || a.path[0] == "cfg_attr") {
                         continue;
                     }
-                    item_src.push_str(&format_outer_attr(a));
-                    item_src.push('\n');
+                    s.push_str("    ");
+                    s.push_str(&format_outer_attr(a));
+                    s.push('\n');
                 }
-                item_src.push_str(body_slice);
-                for ei in matched_entries {
-                    out.push(PendingCall {
-                        fid,
-                        mod_path: mod_path.clone(),
-                        item_idx: idx,
-                        entry_idx: ei,
-                        attr_idx: None,
-                        attr_src: String::new(),
-                        item_src: item_src.clone(),
-                    });
+                s.push_str("    ");
+                s.push_str(&fmt_ident(&v.name));
+                s.push_str(&fmt_kind(&v.kind, true));
+                if let Some(d) = &v.discriminant {
+                    s.push_str(" = ");
+                    s.push_str(&fmt_expr(d));
                 }
+                s.push_str(",\n");
             }
+            s.push('}');
+            Some(s)
         }
-        if let ItemKind::Mod {
-            items: Some(inner), ..
-        } = &item.kind
-        {
-            mod_path.push(idx);
-            let mut sub_imp = imported.clone();
-            sub_imp.extend(collect_imported_names(inner));
-            collect_derive_calls(
-                fid,
-                inner,
-                src,
-                pass1_slices,
-                &sub_imp,
-                derive_qual,
-                derive_short,
-                mod_path,
-                out,
+        ItemKind::Union(ud) => {
+            let mut s = format!(
+                "{}union {}{} {{\n",
+                fmt_vis(item.vis),
+                ud.name,
+                fmt_generics(&ud.generics)
             );
-            mod_path.pop();
+            for f in &ud.fields {
+                for a in &f.attrs {
+                    if a.path.len() == 1 && (a.path[0] == "cfg" || a.path[0] == "cfg_attr") {
+                        continue;
+                    }
+                    s.push_str("    ");
+                    s.push_str(&format_outer_attr(a));
+                    s.push('\n');
+                }
+                s.push_str(&format!(
+                    "    {}{}: {},\n",
+                    fmt_vis(f.vis),
+                    f.name,
+                    fmt_ty(&f.ty)
+                ));
+            }
+            s.push('}');
+            Some(s)
         }
+        ItemKind::Static(sd) => {
+            let mut s = format!(
+                "{}static {}{}: {}",
+                fmt_vis(item.vis),
+                if sd.is_mut { "mut " } else { "" },
+                sd.name,
+                fmt_ty(&sd.ty)
+            );
+            if let Some(init) = &sd.init {
+                s.push_str(" = ");
+                s.push_str(&fmt_expr(init));
+            }
+            s.push(';');
+            Some(s)
+        }
+        _ => None,
     }
 }
 
@@ -681,6 +2629,7 @@ fn format_attr_meta(m: &AttrMeta) -> String {
             let inner: Vec<String> = items.iter().map(format_attr_meta).collect();
             format!("{name}({})", inner.join(", "))
         }
+        AttrMeta::RawList { name, raw } => format!("{name}({raw})"),
     }
 }
 
@@ -726,6 +2675,11 @@ fn compute_transitive_externs(
     let mut needed = seed_crates.clone();
     loop {
         let mut added = Vec::new();
+        for (owner, _alias, target) in &cli.front.rust_extern_deps {
+            if !owner.is_empty() && needed.contains(owner) && !needed.contains(target) {
+                added.push(target.clone());
+            }
+        }
         for (fid, fc) in file_crates.iter().enumerate() {
             let Some(cname) = fc.as_ref() else {
                 continue;
@@ -760,12 +2714,68 @@ fn record_path_root(segs: &[String], all_names: &BTreeSet<String>, out: &mut BTr
     }
 }
 
+fn collect_attr_meta_crate_refs(
+    metas: &[AttrMeta],
+    all_names: &BTreeSet<String>,
+    out: &mut BTreeSet<String>,
+) {
+    for m in metas {
+        match m {
+            AttrMeta::Word(s) => {
+                if let Some((first, _)) = s.split_once("::") {
+                    let first = first.strip_prefix("::").unwrap_or(first);
+                    if all_names.contains(first) {
+                        out.insert(String::from(first));
+                    }
+                }
+            }
+            AttrMeta::NameValue { key, .. } => {
+                if let Some((first, _)) = key.split_once("::") {
+                    let first = first.strip_prefix("::").unwrap_or(first);
+                    if all_names.contains(first) {
+                        out.insert(String::from(first));
+                    }
+                }
+            }
+            AttrMeta::List { name, items } => {
+                if let Some((first, _)) = name.split_once("::") {
+                    let first = first.strip_prefix("::").unwrap_or(first);
+                    if all_names.contains(first) {
+                        out.insert(String::from(first));
+                    }
+                }
+                collect_attr_meta_crate_refs(items, all_names, out);
+            }
+            AttrMeta::RawList { name, .. } => {
+                if let Some((first, _)) = name.split_once("::") {
+                    let first = first.strip_prefix("::").unwrap_or(first);
+                    if all_names.contains(first) {
+                        out.insert(String::from(first));
+                    }
+                }
+            }
+            AttrMeta::Int(_) => {}
+        }
+    }
+}
+
 fn collect_ast_crate_refs(
     items: &[Item],
     all_names: &BTreeSet<String>,
     out: &mut BTreeSet<String>,
 ) {
     for item in items {
+        for attr in &item.attrs {
+            let eff = if attr.path.first().is_some_and(String::is_empty) {
+                &attr.path[1..]
+            } else {
+                &attr.path[..]
+            };
+            record_path_root(eff, all_names, out);
+            if let AttrArgs::List(metas) = &attr.args {
+                collect_attr_meta_crate_refs(metas, all_names, out);
+            }
+        }
         match &item.kind {
             ItemKind::Use(tree) => collect_use_roots(tree, all_names, out),
             ItemKind::ExternCrate { name, .. } => {
@@ -1082,6 +3092,42 @@ fn collect_expr_crate_refs(e: &Expr, all_names: &BTreeSet<String>, out: &mut BTr
             }
             collect_expr_crate_refs(body, all_names, out);
         }
+        ExprKind::Async { body, ret, .. } => {
+            if let Some(r) = ret {
+                collect_ty_crate_refs(r, all_names, out);
+            }
+            collect_block_crate_refs(body, all_names, out);
+        }
+        ExprKind::InlineAsm { operands, .. } => {
+            for op in operands {
+                match &op.kind {
+                    AsmOperandKind::In { expr, .. } | AsmOperandKind::Const(expr) => {
+                        collect_expr_crate_refs(expr, all_names, out);
+                    }
+                    AsmOperandKind::Out { expr: Some(e), .. } => {
+                        collect_expr_crate_refs(e, all_names, out);
+                    }
+                    AsmOperandKind::Out { expr: None, .. } => {}
+                    AsmOperandKind::InOut {
+                        in_expr, out_expr, ..
+                    } => {
+                        collect_expr_crate_refs(in_expr, all_names, out);
+                        if let Some(oe) = out_expr {
+                            collect_expr_crate_refs(oe, all_names, out);
+                        }
+                    }
+                    AsmOperandKind::Sym { path, ty_args } => {
+                        record_path_root(path, all_names, out);
+                        for a in ty_args {
+                            if let GenericArg::Type(t) = a {
+                                collect_ty_crate_refs(t, all_names, out);
+                            }
+                        }
+                    }
+                    AsmOperandKind::Label(blk) => collect_block_crate_refs(blk, all_names, out),
+                }
+            }
+        }
         ExprKind::Return { value } | ExprKind::Break { value, .. } => {
             if let Some(v) = value {
                 collect_expr_crate_refs(v, all_names, out);
@@ -1142,7 +3188,7 @@ fn build_or_get_dispatcher(
                     e.pm_crate, e.fn_name
                 ));
             }
-            ProcMacroKind::Derive { .. } => {
+            ProcMacroKind::Derive { .. } | ProcMacroKind::FunctionLike => {
                 match_arms.push_str(&format!(
                     "            \"{key}\" => {}::{}(item_ts),\n",
                     e.pm_crate, e.fn_name
@@ -1233,6 +3279,13 @@ fn main() {{
             h = fnv1a_update(h, val.as_bytes());
         }
     }
+    for (owner, alias, target) in &cli.front.rust_extern_deps {
+        if !owner.is_empty() && dep_crates.contains(owner) && dep_crates.contains(target) {
+            h = fnv1a_update(h, owner.as_bytes());
+            h = fnv1a_update(h, alias.as_bytes());
+            h = fnv1a_update(h, target.as_bytes());
+        }
+    }
 
     let cache_dir = std::env::temp_dir().join("badc_pm_cache");
     let _ = std::fs::create_dir_all(&cache_dir);
@@ -1247,7 +3300,12 @@ fn main() {{
     std::fs::write(&src_path, &driver_src).ok()?;
 
     let mut cmd = Command::new(&exe);
-    cmd.env("BADC_NO_PROC_MACRO", "1");
+    let next_depth = std::env::var("BADC_PM_DEPTH")
+        .ok()
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(0)
+        + 1;
+    cmd.env("BADC_PM_DEPTH", next_depth.to_string());
     for (cname, cpath) in &cli.front.rust_externs {
         if dep_crates.contains(cname) {
             cmd.arg("--extern").arg(format!("{cname}={cpath}"));
@@ -1269,6 +3327,12 @@ fn main() {{
     for (cname, k, v) in &cli.front.rust_extern_envs {
         if dep_crates.contains(cname) {
             cmd.arg("--extern-env").arg(format!("{cname}:{k}={v}"));
+        }
+    }
+    for (owner, alias, target) in &cli.front.rust_extern_deps {
+        if !owner.is_empty() && dep_crates.contains(owner) && dep_crates.contains(target) {
+            cmd.arg("--extern-dep")
+                .arg(format!("{owner}:{alias}={target}"));
         }
     }
     cmd.arg(&src_path).arg("-o").arg(&tmp_bin);
@@ -1316,8 +3380,10 @@ fn invoke_dispatcher(bin: &Path, requests: &[(String, String, String)]) -> Optio
     if !output.status.success() {
         if std::env::var_os("BADC_PM_DEBUG").is_some() {
             eprint_diagnostic(format!(
-                "badc: note: proc-macro runner failed:\n{}",
-                String::from_utf8_lossy(&output.stderr)
+                "badc: note: proc-macro runner failed (status={}):\nstderr:\n{}\nstdout:\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr),
+                String::from_utf8_lossy(&output.stdout),
             ));
         }
         return None;
@@ -1348,12 +3414,14 @@ fn run_and_splice(
     file_crates: &[Option<String>],
     file_scope_macros: &[BTreeMap<String, MacroDef>],
     extern_macros: &BTreeMap<String, BTreeMap<String, MacroDef>>,
+    dep_map: &DepMap,
+    func_pm: &FuncProcMacroRegistry,
     entries: &[ProcMacroEntry],
     calls: &[PendingCall],
     replace_item: bool,
-    pass1_slices: &mut BTreeMap<(usize, Vec<usize>, String), String>,
+    pass1_slices: &mut BTreeMap<(usize, Vec<AstStep>, String), String>,
     extra_file_meta: &mut Vec<(String, String, LineMap)>,
-) {
+) -> Option<BTreeMap<String, BTreeMap<String, MacroDef>>> {
     // Partition calls by proc-macro crate so each proc-macro crate compiles
     // and caches its own minimal host binary independently.
     let mut by_crate: BTreeMap<String, Vec<usize>> = BTreeMap::new();
@@ -1390,132 +3458,418 @@ fn run_and_splice(
         }
     }
 
-    // Group parsed expansions by `(fid, mod_path, item_idx)` so we splice in
-    // reverse index order within each module without shifting earlier indices.
-    let mut by_slot: BTreeMap<(usize, Vec<usize>, usize), Vec<Item>> = BTreeMap::new();
-    for (ci, (call, out_opt)) in calls.iter().zip(outputs).enumerate() {
-        let Some(out_src) = out_opt else {
-            continue;
-        };
-        if out_src.trim().is_empty() {
-            continue;
-        }
-        let crate_name = file_crates[call.fid].as_deref();
-        let is_extern = crate_name.is_some();
-        let file_cfg = if is_extern {
-            let mut ec = CfgContext::for_target(cli.target);
-            ec.debug_assertions = !cli.front.optimize;
-            ec.test_mode = false;
-            if let Some(cname) = crate_name {
-                for (target_crate, k, v) in &cli.front.rust_extern_cfgs {
-                    if target_crate == cname {
-                        match v {
-                            Some(val) => {
-                                ec.key_values
-                                    .entry(k.clone())
-                                    .or_default()
-                                    .push(val.clone());
+    // Group parsed expansions by `(fid, ast_path, item_idx)` so we splice in
+    // reverse index order within each container without shifting earlier indices.
+    // Re-try calls that failed to parse whenever earlier proc-macro outputs
+    // define new macros (e.g. `linkme::distributed_slice` declaration -> element).
+    let mut by_slot: BTreeMap<(usize, Vec<AstStep>, usize), Vec<Item>> = BTreeMap::new();
+    let mut extra_local_macros: BTreeMap<Option<String>, BTreeMap<String, MacroDef>> =
+        BTreeMap::new();
+    type ExternMacroTable = BTreeMap<String, BTreeMap<String, MacroDef>>;
+    let mut merged_extern_macros: Option<ExternMacroTable> = None;
+    let mut cfg_cache: BTreeMap<Option<String>, CfgContext> = BTreeMap::new();
+    let mut scoped_cache: BTreeMap<Option<String>, Option<ExternMacroTable>> = BTreeMap::new();
+    let mut pending: Vec<usize> = (0..calls.len()).collect();
+    for pass in 0..4 {
+        let mut next_pending: Vec<(usize, Vec<badc::rust::RustError>)> = Vec::new();
+        let mut added_macros = false;
+        for &ci in &pending {
+            let call = &calls[ci];
+            let Some(out_src) = outputs[ci].as_deref() else {
+                continue;
+            };
+            if out_src.trim().is_empty() {
+                continue;
+            }
+            let crate_name = file_crates[call.fid].as_deref();
+            let file_cfg = cfg_cache
+                .entry(file_crates[call.fid].clone())
+                .or_insert_with(|| {
+                    if let Some(cname) = crate_name {
+                        let mut ec = CfgContext::for_target(cli.target);
+                        ec.debug_assertions = !cli.front.optimize;
+                        ec.test_mode = false;
+                        for (target_crate, k, v) in &cli.front.rust_extern_cfgs {
+                            if target_crate == cname {
+                                match v {
+                                    Some(val) => {
+                                        ec.key_values
+                                            .entry(k.clone())
+                                            .or_default()
+                                            .push(val.clone());
+                                    }
+                                    None => {
+                                        ec.flags.insert(k.clone());
+                                    }
+                                }
                             }
-                            None => {
-                                ec.flags.insert(k.clone());
-                            }
+                        }
+                        ec
+                    } else {
+                        cfg.clone()
+                    }
+                })
+                .clone();
+            let env_lookup = |key: &str| {
+                if let Some(cname) = crate_name
+                    && let Some((_, _, val)) = cli
+                        .front
+                        .rust_extern_envs
+                        .iter()
+                        .rev()
+                        .find(|(c, k, _)| c == cname && k == key)
+                {
+                    return Some(val.clone());
+                }
+                std::env::var(key).ok()
+            };
+            let base_ext = merged_extern_macros.as_ref().unwrap_or(extern_macros);
+            let cached_scoped = scoped_cache
+                .entry(file_crates[call.fid].clone())
+                .or_insert_with(|| scoped_extern_macros_for(crate_name, base_ext, dep_map));
+            let base_scoped_ext = cached_scoped.as_ref().unwrap_or(base_ext);
+            let mut local_macros_owned =
+                extra_local_macros.get(&file_crates[call.fid]).map(|extra| {
+                    let mut m = file_scope_macros[call.fid].clone();
+                    for (k, v) in extra {
+                        m.insert(k.clone(), v.clone());
+                    }
+                    m
+                });
+            // Expose macros imported into the surrounding item/block scope (such as
+            // `use mesh_worker::private;` -> `private::WORKERS!` or
+            // `use vm_resource::private::STATIC_RESOLVERS;` -> `STATIC_RESOLVERS!`),
+            // only when the expanded output actually invokes a macro referencing them.
+            let mut alias_ext_owned: Option<BTreeMap<String, BTreeMap<String, MacroDef>>> = None;
+            if !call.imported.is_empty() && out_src.contains('!') {
+                let mut import_locals: Vec<(String, MacroDef)> = Vec::new();
+                let mut import_ext_aliases: Vec<(String, BTreeMap<String, MacroDef>)> = Vec::new();
+                for (local_name, src_crate) in &call.imported {
+                    if !out_src.contains(local_name.as_str()) {
+                        continue;
+                    }
+                    let resolved_src = resolve_dep_alias(crate_name, src_crate, dep_map);
+                    if let Some(src_macros) = base_scoped_ext.get(resolved_src) {
+                        if let Some(def) = src_macros.get(local_name) {
+                            import_locals.push((local_name.clone(), def.clone()));
+                        } else if !base_scoped_ext.contains_key(local_name)
+                            && !src_macros.is_empty()
+                        {
+                            import_ext_aliases.push((local_name.clone(), src_macros.clone()));
                         }
                     }
                 }
+                if !import_locals.is_empty() {
+                    let m = local_macros_owned
+                        .get_or_insert_with(|| file_scope_macros[call.fid].clone());
+                    for (k, v) in import_locals {
+                        m.entry(k).or_insert(v);
+                    }
+                }
+                if !import_ext_aliases.is_empty() {
+                    let mut em = base_scoped_ext.clone();
+                    for (alias, macros) in import_ext_aliases {
+                        em.entry(alias).or_insert(macros);
+                    }
+                    alias_ext_owned = Some(em);
+                }
             }
-            ec
-        } else {
-            cfg.clone()
-        };
-        let env_lookup = |key: &str| {
-            if let Some(cname) = crate_name
-                && let Some((_, _, val)) = cli
+            let eff_ext_macros = alias_ext_owned.as_ref().unwrap_or(base_scoped_ext);
+            let eff_local_macros = local_macros_owned
+                .as_ref()
+                .unwrap_or(&file_scope_macros[call.fid]);
+            let pm_expander = |segs: &[String], arg_src: &str| {
+                func_pm.expand(crate_name, segs, arg_src, cli, files, file_crates)
+            };
+            let penv = ParseEnv {
+                crate_name,
+                extern_macros: Some(eff_ext_macros),
+                initial_macros: Some(eff_local_macros),
+                mod_loader: None,
+                file_loader: None,
+                env_loader: Some(&env_lookup),
+                proc_macro_expander: if func_pm.is_empty() {
+                    None
+                } else {
+                    Some(&pm_expander)
+                },
+                disable_builtin_bitfield: cli
                     .front
-                    .rust_extern_envs
+                    .rust_externs
                     .iter()
-                    .rev()
-                    .find(|(c, k, _)| c == cname && k == key)
-            {
-                return Some(val.clone());
-            }
-            std::env::var(key).ok()
-        };
-        let penv = ParseEnv {
-            crate_name,
-            extern_macros: Some(extern_macros),
-            initial_macros: Some(&file_scope_macros[call.fid]),
-            mod_loader: None,
-            file_loader: None,
-            env_loader: Some(&env_lookup),
-        };
-        let e = &entries[call.entry_idx];
-        let vpath = format!("<proc-macro {}::{} #{ci}>", e.pm_crate, e.fn_name);
-        match parse_with_env(&out_src, &vpath, &file_cfg, &penv) {
-            Ok(parsed) => {
-                if !parsed.ast.items.is_empty() {
-                    if replace_item {
-                        for it in &parsed.ast.items {
-                            if let Some(nm) = item_type_name(it)
-                                && let Some(sl) = valid_item_slice(&out_src, it)
-                            {
-                                pass1_slices.insert(
-                                    (call.fid, call.mod_path.clone(), String::from(nm)),
-                                    String::from(sl),
-                                );
+                    .any(|(n, _)| n == "bitfield_struct" || n.starts_with("bitfield_struct__")),
+            };
+            let e = &entries[call.entry_idx];
+            let vpath = format!("<proc-macro {}::{} #{ci}>", e.pm_crate, e.fn_name);
+            match parse_with_env(out_src, &vpath, &file_cfg, &penv) {
+                Ok(parsed) => {
+                    let crate_key = file_crates[call.fid].clone();
+                    for (k, v) in &parsed.scope_macros {
+                        let entry = extra_local_macros.entry(crate_key.clone()).or_default();
+                        if !entry.contains_key(k) {
+                            entry.insert(k.clone(), v.clone());
+                            added_macros = true;
+                        }
+                    }
+                    for (k, v) in &parsed.exported_macros {
+                        let entry = extra_local_macros.entry(crate_key.clone()).or_default();
+                        if !entry.contains_key(k) {
+                            entry.insert(k.clone(), v.clone());
+                            added_macros = true;
+                        }
+                        if let Some(cname) = crate_name {
+                            let ext_map = merged_extern_macros
+                                .get_or_insert_with(|| extern_macros.clone())
+                                .entry(String::from(cname))
+                                .or_default();
+                            if !ext_map.contains_key(k) {
+                                ext_map.insert(k.clone(), v.clone());
+                                added_macros = true;
+                                scoped_cache.clear();
                             }
                         }
                     }
-                    let map = LineMap::new(&out_src);
-                    extra_file_meta.push((vpath, out_src, map));
-                    by_slot
-                        .entry((call.fid, call.mod_path.clone(), call.item_idx))
-                        .or_default()
-                        .extend(parsed.ast.items);
-                }
-            }
-            Err(errs) => {
-                if std::env::var_os("BADC_PM_DEBUG").is_some() {
-                    let map = LineMap::new(&out_src);
-                    for err in &errs {
-                        eprint_diagnostic(err.render_rich(&vpath, &out_src, &map));
+                    if !parsed.ast.items.is_empty() {
+                        if replace_item {
+                            for it in &parsed.ast.items {
+                                if let Some(nm) = item_type_name(it)
+                                    && let Some(sl) = valid_item_slice(out_src, it)
+                                {
+                                    pass1_slices.insert(
+                                        (call.fid, call.ast_path.clone(), String::from(nm)),
+                                        String::from(sl),
+                                    );
+                                }
+                            }
+                        }
+                        let owned_src = String::from(out_src);
+                        let map = LineMap::new(&owned_src);
+                        extra_file_meta.push((vpath, owned_src, map));
+                        by_slot
+                            .entry((call.fid, call.ast_path.clone(), call.item_idx))
+                            .or_default()
+                            .extend(parsed.ast.items);
                     }
+                }
+                Err(errs) => {
+                    next_pending.push((ci, errs));
                 }
             }
         }
+        if next_pending.is_empty() || !added_macros || pass == 3 {
+            if std::env::var_os("BADC_PM_DEBUG").is_some() {
+                for (ci, errs) in next_pending {
+                    let call = &calls[ci];
+                    let e = &entries[call.entry_idx];
+                    let vpath = format!("<proc-macro {}::{} #{ci}>", e.pm_crate, e.fn_name);
+                    if let Some(out_src) = outputs[ci].as_deref() {
+                        let map = LineMap::new(out_src);
+                        for err in &errs {
+                            eprint_diagnostic(err.render_rich(&vpath, out_src, &map));
+                        }
+                    }
+                }
+            }
+            break;
+        }
+        pending = next_pending.into_iter().map(|(ci, _)| ci).collect();
     }
 
-    // Apply edits in reverse `(fid, mod_path, item_idx)` order so indices stay valid.
-    for ((fid, mod_path, item_idx), new_items) in by_slot.into_iter().rev() {
-        let Some(target_vec) = resolve_item_vec_mut(&mut files[fid].ast.items, &mod_path) else {
+    // Apply edits in reverse `(fid, ast_path, item_idx)` order so indices stay valid.
+    for ((fid, ast_path, item_idx), new_items) in by_slot.into_iter().rev() {
+        let Some(target) = resolve_target_mut(&mut files[fid].ast.items, &ast_path) else {
             continue;
         };
-        if item_idx >= target_vec.len() {
-            continue;
-        }
-        if replace_item {
-            target_vec.splice(item_idx..=item_idx, new_items);
-        } else {
-            let insert_at = item_idx + 1;
-            target_vec.splice(insert_at..insert_at, new_items);
+        match target {
+            TargetList::Items(target_vec) => {
+                if item_idx >= target_vec.len() {
+                    continue;
+                }
+                if replace_item {
+                    target_vec.splice(item_idx..=item_idx, new_items);
+                } else {
+                    let insert_at = item_idx + 1;
+                    target_vec.splice(insert_at..insert_at, new_items);
+                }
+            }
+            TargetList::Stmts(stmts) => {
+                if item_idx >= stmts.len() {
+                    continue;
+                }
+                let new_stmts: Vec<Stmt> = new_items
+                    .into_iter()
+                    .map(|it| {
+                        let sp = it.span;
+                        Stmt {
+                            kind: StmtKind::Item(it),
+                            span: sp,
+                        }
+                    })
+                    .collect();
+                if replace_item {
+                    stmts.splice(item_idx..=item_idx, new_stmts);
+                } else {
+                    let insert_at = item_idx + 1;
+                    stmts.splice(insert_at..insert_at, new_stmts);
+                }
+            }
         }
     }
     let _ = calls.first().and_then(|c| c.attr_idx);
+    merged_extern_macros
 }
 
-fn resolve_item_vec_mut<'a>(
-    mut items: &'a mut Vec<Item>,
-    mod_path: &[usize],
-) -> Option<&'a mut Vec<Item>> {
-    for &idx in mod_path {
-        let item = items.get_mut(idx)?;
-        match &mut item.kind {
-            ItemKind::Mod {
-                items: Some(inner), ..
-            } => {
-                items = inner;
-            }
-            _ => return None,
-        }
+enum TargetList<'a> {
+    Items(&'a mut Vec<Item>),
+    Stmts(&'a mut Vec<Stmt>),
+}
+
+fn resolve_target_mut<'a>(
+    root_items: &'a mut Vec<Item>,
+    ast_path: &[AstStep],
+) -> Option<TargetList<'a>> {
+    enum Cursor<'a> {
+        Items(&'a mut Vec<Item>),
+        Block(&'a mut Block),
+        Expr(&'a mut Expr),
     }
-    Some(items)
+    let mut cur = Cursor::Items(root_items);
+    for step in ast_path {
+        cur = match (cur, step) {
+            (Cursor::Items(items), AstStep::Mod(idx)) => match &mut items.get_mut(*idx)?.kind {
+                ItemKind::Mod {
+                    items: Some(inner), ..
+                } => Cursor::Items(inner),
+                _ => return None,
+            },
+            (Cursor::Items(items), AstStep::Const(idx)) => match &mut items.get_mut(*idx)?.kind {
+                ItemKind::Const(c) => Cursor::Expr(&mut c.init),
+                _ => return None,
+            },
+            (Cursor::Items(items), AstStep::Fn(idx)) => match &mut items.get_mut(*idx)?.kind {
+                ItemKind::Fn(f) => Cursor::Block(f.body.as_mut()?),
+                _ => return None,
+            },
+            (Cursor::Items(items), AstStep::Impl(idx)) => match &mut items.get_mut(*idx)?.kind {
+                ItemKind::Impl(imp) => Cursor::Items(&mut imp.items),
+                _ => return None,
+            },
+            (Cursor::Items(items), AstStep::TraitFn(idx, ti)) => {
+                match &mut items.get_mut(*idx)?.kind {
+                    ItemKind::Trait(tr) => match tr.items.get_mut(*ti)? {
+                        TraitItem::Fn(f) => Cursor::Block(f.body.as_mut()?),
+                        _ => return None,
+                    },
+                    _ => return None,
+                }
+            }
+            (Cursor::Block(block), AstStep::StmtItem(si)) => {
+                match &mut block.stmts.get_mut(*si)?.kind {
+                    StmtKind::Item(item) => match &mut item.kind {
+                        ItemKind::Mod {
+                            items: Some(inner), ..
+                        } => Cursor::Items(inner),
+                        ItemKind::Const(c) => Cursor::Expr(&mut c.init),
+                        ItemKind::Fn(f) => Cursor::Block(f.body.as_mut()?),
+                        ItemKind::Impl(imp) => Cursor::Items(&mut imp.items),
+                        _ => return None,
+                    },
+                    _ => return None,
+                }
+            }
+            (Cursor::Block(block), AstStep::StmtExpr(si)) => {
+                match &mut block.stmts.get_mut(*si)?.kind {
+                    StmtKind::Expr { expr, .. } => Cursor::Expr(expr),
+                    _ => return None,
+                }
+            }
+            (Cursor::Block(block), AstStep::StmtLetInit(si)) => {
+                match &mut block.stmts.get_mut(*si)?.kind {
+                    StmtKind::Let {
+                        init: Some(expr), ..
+                    } => Cursor::Expr(expr),
+                    _ => return None,
+                }
+            }
+            (Cursor::Block(block), AstStep::StmtLetElse(si)) => {
+                match &mut block.stmts.get_mut(*si)?.kind {
+                    StmtKind::Let {
+                        else_blk: Some(eb), ..
+                    } => Cursor::Block(eb),
+                    _ => return None,
+                }
+            }
+            (Cursor::Block(block), AstStep::BlockTail) => Cursor::Expr(block.tail.as_deref_mut()?),
+            (Cursor::Expr(expr), AstStep::ExprBlock) => match &mut expr.kind {
+                ExprKind::Block { block, .. } | ExprKind::ConstBlock(block) => Cursor::Block(block),
+                _ => return None,
+            },
+            (Cursor::Expr(expr), AstStep::ExprIfThen) => match &mut expr.kind {
+                ExprKind::If { then_blk, .. } | ExprKind::IfLet { then_blk, .. } => {
+                    Cursor::Block(then_blk)
+                }
+                _ => return None,
+            },
+            (Cursor::Expr(expr), AstStep::ExprIfElse) => match &mut expr.kind {
+                ExprKind::If {
+                    else_expr: Some(ee),
+                    ..
+                }
+                | ExprKind::IfLet {
+                    else_expr: Some(ee),
+                    ..
+                } => Cursor::Expr(ee),
+                _ => return None,
+            },
+            (Cursor::Expr(expr), AstStep::ExprMatchArm(ai)) => match &mut expr.kind {
+                ExprKind::Match { arms, .. } => Cursor::Expr(&mut arms.get_mut(*ai)?.body),
+                _ => return None,
+            },
+            (Cursor::Expr(expr), AstStep::ExprLoopBody) => match &mut expr.kind {
+                ExprKind::Loop { body, .. }
+                | ExprKind::While { body, .. }
+                | ExprKind::WhileLet { body, .. }
+                | ExprKind::For { body, .. } => Cursor::Block(body),
+                _ => return None,
+            },
+            (Cursor::Expr(expr), AstStep::ExprCallArg(ai)) => match &mut expr.kind {
+                ExprKind::Call { args, .. } => Cursor::Expr(args.get_mut(*ai)?),
+                _ => return None,
+            },
+            (Cursor::Expr(expr), AstStep::ExprMethodRecv) => match &mut expr.kind {
+                ExprKind::MethodCall { receiver, .. } => Cursor::Expr(receiver),
+                _ => return None,
+            },
+            (Cursor::Expr(expr), AstStep::ExprMethodArg(ai)) => match &mut expr.kind {
+                ExprKind::MethodCall { args, .. } => Cursor::Expr(args.get_mut(*ai)?),
+                _ => return None,
+            },
+            (Cursor::Expr(expr), AstStep::ExprClosureBody) => match &mut expr.kind {
+                ExprKind::Closure { body, .. } => Cursor::Expr(body),
+                _ => return None,
+            },
+            (Cursor::Expr(expr), AstStep::ExprAsyncBody) => match &mut expr.kind {
+                ExprKind::Async { body, .. } => Cursor::Block(body),
+                _ => return None,
+            },
+            (Cursor::Expr(expr), AstStep::ExprUnary) => match &mut expr.kind {
+                ExprKind::Unary { expr: inner, .. }
+                | ExprKind::Try(inner)
+                | ExprKind::Cast { expr: inner, .. } => Cursor::Expr(inner),
+                _ => return None,
+            },
+            (Cursor::Expr(expr), AstStep::ExprAssignRhs) => match &mut expr.kind {
+                ExprKind::Assign { rhs, .. } | ExprKind::CompoundAssign { rhs, .. } => {
+                    Cursor::Expr(rhs)
+                }
+                _ => return None,
+            },
+            _ => return None,
+        };
+    }
+    match cur {
+        Cursor::Items(items) => Some(TargetList::Items(items)),
+        Cursor::Block(block) => Some(TargetList::Stmts(&mut block.stmts)),
+        Cursor::Expr(_) => None,
+    }
 }

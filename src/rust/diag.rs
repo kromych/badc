@@ -61,9 +61,11 @@ impl RustError {
         let width = self.span.end.saturating_sub(self.span.start).clamp(1, 40) as usize;
         let mut out = format!("{fname}:{}:{}: error: {}\n", lc.line, lc.col, self.message);
         if !line_text.is_empty() {
-            out.push_str(&format!("  |\n{:>4} | {line_text}\n  | ", lc.line));
-            for _ in 0..caret_col.min(line_text.len()) {
-                out.push(' ');
+            let line_num = format!("{}", lc.line);
+            let pad = " ".repeat(line_num.len());
+            out.push_str(&format!("{pad} |\n{line_num} | {line_text}\n{pad} | "));
+            for ch in line_text.chars().take(caret_col) {
+                out.push(if ch == '\t' { '\t' } else { ' ' });
             }
             for _ in 0..width {
                 out.push('^');

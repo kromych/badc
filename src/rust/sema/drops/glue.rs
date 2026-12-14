@@ -407,6 +407,7 @@ impl Sema {
                     ty: TY_UNIT,
                     span,
                 },
+                async_meta: None,
                 file: FileId(0),
                 span,
             });
@@ -440,7 +441,7 @@ impl Sema {
         }
 
         // Step 2: recursively drop owned sub-parts in declaration order.
-        if !self.is_no_drop_wrapper(ty) {
+        if !self.is_no_drop_wrapper(ty) && !self.async_futures.contains_key(&ty) {
             let deref_ptr = || HirExpr {
                 kind: HirExprKind::Unary {
                     op: UnaryOp::Deref,
@@ -921,6 +922,7 @@ impl Sema {
                 ty: TY_UNIT,
                 span,
             },
+            async_meta: None,
             file: FileId(0),
             span,
         });

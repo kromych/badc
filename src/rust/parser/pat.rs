@@ -90,6 +90,95 @@ impl<'a> Parser<'a> {
             });
         }
 
+        // Qualified path pattern: `<T as Trait>::ASSOC` or `<T>::ASSOC`.
+        if self.eat_opening_angle() {
+            let self_ty = self.parse_type()?;
+            let mut trait_args = Vec::new();
+            let trait_path = if self.eat_kw(Kw::As) {
+                let (segs, _) = self.parse_simple_path()?;
+                if self.at(&TokenKind::ColonColon)
+                    && matches!(self.peek(1).kind, TokenKind::Lt | TokenKind::Shl)
+                {
+                    self.bump();
+                }
+                if self.at_opening_angle() {
+                    trait_args = self.parse_type_generic_args()?;
+                }
+                Some(segs)
+            } else {
+                None
+            };
+            self.expect_closing_angle()?;
+            self.expect(&TokenKind::ColonColon)?;
+            let (mut item, mut end) = self.expect_ident()?;
+            let mut cur_self_ty = self_ty;
+            let mut cur_trait_path = trait_path;
+            let mut cur_trait_args = trait_args;
+            while self.at(&TokenKind::ColonColon)
+                && matches!(self.peek(1).kind, TokenKind::Ident(_))
+            {
+                self.bump();
+                let (next_item, nend) = self.expect_ident()?;
+                let prev_as_ty = TypeExpr {
+                    kind: TypeExprKind::Qualified {
+                        self_ty: Box::new(cur_self_ty),
+                        trait_path: cur_trait_path,
+                        trait_args: cur_trait_args,
+                        assoc: item,
+                        args: Vec::new(),
+                    },
+                    span: start.merge(end),
+                };
+                cur_self_ty = prev_as_ty;
+                cur_trait_path = None;
+                cur_trait_args = Vec::new();
+                item = next_item;
+                end = nend;
+            }
+            let qspan = start.merge(end);
+            if self.at(&TokenKind::DotDotEq)
+                || self.at(&TokenKind::DotDotDot)
+                || self.at(&TokenKind::DotDot)
+            {
+                let inclusive = self.at(&TokenKind::DotDotEq) || self.at(&TokenKind::DotDotDot);
+                self.bump();
+                let lo = Expr {
+                    kind: ExprKind::QualifiedPath {
+                        self_ty: Box::new(cur_self_ty),
+                        trait_path: cur_trait_path,
+                        trait_args: cur_trait_args,
+                        item,
+                        ty_args: Vec::new(),
+                    },
+                    span: qspan,
+                };
+                let (hi, rend) = if self.is_pat_range_bound_start() {
+                    let h = self.parse_pat_range_bound()?;
+                    let sp = h.span;
+                    (Some(Box::new(h)), sp)
+                } else {
+                    (None, self.tokens[self.pos.saturating_sub(1)].span)
+                };
+                return Ok(Pat {
+                    kind: PatKind::Range {
+                        lo: Some(Box::new(lo)),
+                        hi,
+                        inclusive,
+                    },
+                    span: qspan.merge(rend),
+                });
+            }
+            return Ok(Pat {
+                kind: PatKind::QualifiedPath {
+                    self_ty: Box::new(cur_self_ty),
+                    trait_path: cur_trait_path,
+                    trait_args: cur_trait_args,
+                    item,
+                },
+                span: qspan,
+            });
+        }
+
         // Reference patterns: `&pat`, `&mut pat`, `&&pat`.
         if self.eat(&TokenKind::And) {
             let mutable = self.eat_kw(Kw::Mut);
@@ -295,16 +384,22 @@ impl<'a> Parser<'a> {
         if self.is_path_start() {
             let (mut segs, mut pspan) = self.parse_simple_path()?;
             // Optional turbofish inside patterns: `Option::<i32>::Some(x)` or `Pair::<i32> { .. }`.
+            let mut pat_ty_args: Vec<GenericArg> = Vec::new();
             while self.at(&TokenKind::ColonColon) && self.peek(1).kind == TokenKind::Lt {
                 self.bump(); // `::`
-                let _ = self.parse_type_generic_args()?;
+                let gargs = self.parse_type_generic_args()?;
                 let end = self.tokens[self.pos.saturating_sub(1)].span;
                 pspan = pspan.merge(end);
+                let mut had_more = false;
                 while self.at(&TokenKind::ColonColon) && self.peek(1).kind != TokenKind::Lt {
                     self.bump();
                     let (seg, ssp) = self.expect_path_seg()?;
                     segs.push(seg);
                     pspan = pspan.merge(ssp);
+                    had_more = true;
+                }
+                if !had_more {
+                    pat_ty_args = gargs;
                 }
             }
 
@@ -325,7 +420,9 @@ impl<'a> Parser<'a> {
                     return sub.parse_pat();
                 }
                 let mname = segs.last().map(String::as_str).unwrap_or("");
-                if let Some(expr) = self.eval_builtin_macro_expr(mname, arg_toks, full_span)? {
+                if let Some(expr) =
+                    self.eval_builtin_macro_expr(mname, arg_toks.clone(), full_span)?
+                {
                     let lit = match expr.kind {
                         ExprKind::StrLit(s) => Some(LitPat::Str(s)),
                         ExprKind::ByteStrLit(b) => Some(LitPat::ByteStr(b)),
@@ -345,6 +442,12 @@ impl<'a> Parser<'a> {
                             span: full_span,
                         });
                     }
+                }
+                if let Some(expanded) =
+                    self.try_expand_func_proc_macro(&segs, &arg_toks, full_span)?
+                {
+                    let mut sub = self.sub_parser(expanded, self.macro_depth + 1);
+                    return sub.parse_pat();
                 }
                 return Err(RustError::new(
                     Phase::Macro,
@@ -429,7 +532,19 @@ impl<'a> Parser<'a> {
                     let fstart = self.cur().span;
                     let by_ref = self.eat_kw(Kw::Ref);
                     let is_mut = self.eat_kw(Kw::Mut);
-                    let (fname, fspan) = self.expect_ident()?;
+                    let (fname, fspan) = if !by_ref
+                        && !is_mut
+                        && let TokenKind::IntLit {
+                            value,
+                            suffix: None,
+                        } = self.cur().kind
+                    {
+                        let sp = self.cur().span;
+                        self.pos += 1;
+                        (alloc::format!("{value}"), sp)
+                    } else {
+                        self.expect_ident()?
+                    };
                     let pat = if !by_ref && !is_mut && self.eat(&TokenKind::Colon) {
                         self.parse_pat()?
                     } else {
@@ -459,6 +574,7 @@ impl<'a> Parser<'a> {
                 return Ok(Pat {
                     kind: PatKind::Struct {
                         path: segs,
+                        ty_args: pat_ty_args,
                         fields,
                         rest,
                     },

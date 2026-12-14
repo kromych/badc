@@ -28,6 +28,10 @@ pub mod str {
         unsafe { *(&v as *const &[u8] as *const &str) }
     }
 
+    pub unsafe fn from_utf8_unchecked_mut(mut v: &mut [u8]) -> &mut str {
+        unsafe { *(&mut v as *mut &mut [u8] as *mut &mut str) }
+    }
+
     pub fn from_utf8(v: &[u8]) -> Result<&str, Utf8Error> {
         let len = v.len();
         let ptr = v.as_ptr() as usize;
@@ -169,6 +173,7 @@ pub mod str {
         pub s: &str,
         pub sep: u8,
         pub pos: usize,
+        pub end: usize,
         pub done: bool,
     }
 
@@ -180,7 +185,7 @@ pub mod str {
             let bytes = self.s.as_bytes();
             let start = self.pos;
             let mut i = start;
-            while i < bytes.len() {
+            while i < self.end {
                 if bytes[i] == self.sep {
                     self.pos = i + 1;
                     return Option::Some(&self.s[start..i]);
@@ -188,7 +193,25 @@ pub mod str {
                 i += 1;
             }
             self.done = true;
-            Option::Some(&self.s[start..])
+            Option::Some(&self.s[start..self.end])
+        }
+
+        pub fn next_back(&mut self) -> Option<&str> {
+            if self.done {
+                return Option::None;
+            }
+            let bytes = self.s.as_bytes();
+            let mut i = self.end;
+            while i > self.pos {
+                i -= 1;
+                if bytes[i] == self.sep {
+                    let old_end = self.end;
+                    self.end = i;
+                    return Option::Some(&self.s[i + 1..old_end]);
+                }
+            }
+            self.done = true;
+            Option::Some(&self.s[self.pos..self.end])
         }
     }
 
@@ -199,11 +222,18 @@ pub mod str {
         }
     }
 
+    impl crate::iter::DoubleEndedIterator for SplitChar {
+        fn next_back(&mut self) -> Option<&str> {
+            SplitChar::next_back(self)
+        }
+    }
+
     pub fn split(s: &str, ch: char) -> SplitChar {
         SplitChar {
             s,
             sep: (ch as u32) as u8,
             pos: 0,
+            end: s.len(),
             done: false,
         }
     }
@@ -1243,6 +1273,44 @@ pub mod str {
         out
     }
 
+    pub fn replacen(s: &str, from: &str, to: &str, count: usize) -> crate::string::String {
+        let mut out = crate::string::String::new();
+        if count == 0 || from.len() == 0 {
+            out.push_str(s);
+            return out;
+        }
+        let mut rest = s;
+        let mut done: usize = 0;
+        while done < count {
+            match find(rest, from) {
+                Option::Some(pos) => {
+                    out.push_str(&rest[..pos]);
+                    out.push_str(to);
+                    rest = &rest[pos + from.len()..];
+                    done += 1;
+                }
+                Option::None => break,
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+
+    pub fn replacen_char(s: &str, from: char, to: &str, count: usize) -> crate::string::String {
+        let mut out = crate::string::String::new();
+        let mut ci = chars(s);
+        let mut done: usize = 0;
+        while let Option::Some(c) = ci.next() {
+            if c == from && done < count {
+                out.push_str(to);
+                done += 1;
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
     pub fn replace_fn<F: crate::ops::FnMut(char) -> bool>(
         s: &str,
         mut pred: F,
@@ -1355,15 +1423,24 @@ pub mod str {
         Result::Ok(acc)
     }
 
+    #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+    pub struct ParseBoolError;
+    impl crate::fmt::Display for ParseBoolError {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            f.write_str("provided string was not `true` or `false`")
+        }
+    }
+    impl crate::error::Error for ParseBoolError {}
+
     impl FromStr for bool {
-        type Err = crate::num::ParseIntError;
-        fn from_str(s: &str) -> Result<bool, crate::num::ParseIntError> {
+        type Err = ParseBoolError;
+        fn from_str(s: &str) -> Result<bool, ParseBoolError> {
             if s == "true" {
                 Result::Ok(true)
             } else if s == "false" {
                 Result::Ok(false)
             } else {
-                Result::Err(crate::num::ParseIntError)
+                Result::Err(ParseBoolError)
             }
         }
     }
@@ -2377,6 +2454,64 @@ pub mod str {
             crate::fmt::Debug::fmt(&&self.buf.as_str()[self.pos..], f)
         }
     }
+    fn decode_utf8_char(bytes: &[u8], pos: usize) -> (char, usize) {
+        let b0 = bytes[pos];
+        if b0 < 0x80 {
+            (b0 as char, 1)
+        } else if b0 < 0xE0 && pos + 1 < bytes.len() {
+            let cp = (((b0 & 0x1F) as u32) << 6) | ((bytes[pos + 1] & 0x3F) as u32);
+            (unsafe { crate::mem::transmute::<u32, char>(cp) }, 2)
+        } else if b0 < 0xF0 && pos + 2 < bytes.len() {
+            let cp = (((b0 & 0x0F) as u32) << 12)
+                | (((bytes[pos + 1] & 0x3F) as u32) << 6)
+                | ((bytes[pos + 2] & 0x3F) as u32);
+            (unsafe { crate::mem::transmute::<u32, char>(cp) }, 3)
+        } else if pos + 3 < bytes.len() {
+            let cp = (((b0 & 0x07) as u32) << 18)
+                | (((bytes[pos + 1] & 0x3F) as u32) << 12)
+                | (((bytes[pos + 2] & 0x3F) as u32) << 6)
+                | ((bytes[pos + 3] & 0x3F) as u32);
+            (unsafe { crate::mem::transmute::<u32, char>(cp) }, 4)
+        } else {
+            ('\u{FFFD}', 1)
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct EncodeUtf16 {
+        s: &str,
+        pos: usize,
+        extra: u16,
+    }
+    impl crate::iter::Iterator for EncodeUtf16 {
+        type Item = u16;
+        fn next(&mut self) -> Option<u16> {
+            if self.extra != 0 {
+                let x = self.extra;
+                self.extra = 0;
+                return Option::Some(x);
+            }
+            let bytes = self.s.as_bytes();
+            if self.pos >= bytes.len() {
+                return Option::None;
+            }
+            let (ch, w) = decode_utf8_char(bytes, self.pos);
+            self.pos += w;
+            let cp = ch as u32;
+            if cp <= 0xFFFF {
+                Option::Some(cp as u16)
+            } else {
+                let adj = cp - 0x10000;
+                let hi = (0xD800 + (adj >> 10)) as u16;
+                let lo = (0xDC00 + (adj & 0x3FF)) as u16;
+                self.extra = lo;
+                Option::Some(hi)
+            }
+        }
+    }
+    pub fn encode_utf16(s: &str) -> EncodeUtf16 {
+        EncodeUtf16 { s, pos: 0, extra: 0 }
+    }
+
     pub fn escape_debug(s: &str) -> EscapeDebug {
         let mut out = crate::string::String::with_capacity(s.len());
         let mut it = chars(s);
@@ -2401,6 +2536,45 @@ pub mod str {
                         out.push('}');
                     } else {
                         out.push(c);
+                    }
+                }
+            }
+        }
+        EscapeDebug { buf: out, pos: 0 }
+    }
+
+    pub type EscapeDefault = EscapeDebug;
+
+    pub fn escape_default(s: &str) -> EscapeDefault {
+        let mut out = crate::string::String::with_capacity(s.len());
+        let mut it = chars(s);
+        while let Option::Some(c) = it.next() {
+            match c {
+                '\t' => out.push_str("\\t"),
+                '\r' => out.push_str("\\r"),
+                '\n' => out.push_str("\\n"),
+                '\\' => out.push_str("\\\\"),
+                '\'' => out.push_str("\\'"),
+                '\"' => out.push_str("\\\""),
+                _ => {
+                    let cp = c as u32;
+                    if cp >= 0x20 && cp <= 0x7E {
+                        out.push(c);
+                    } else {
+                        out.push_str("\\u{");
+                        let hex = b"0123456789abcdef";
+                        let mut shift: u32 = 20;
+                        let mut started = false;
+                        while shift > 0 {
+                            let nib = ((cp >> shift) & 0xF) as usize;
+                            if started || nib != 0 {
+                                out.push(hex[nib] as char);
+                                started = true;
+                            }
+                            shift -= 4;
+                        }
+                        out.push(hex[(cp & 0xF) as usize] as char);
+                        out.push('}');
                     }
                 }
             }

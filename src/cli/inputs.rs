@@ -200,6 +200,110 @@ pub(crate) fn find_library(name: &str, search_paths: &[String], target: Target) 
     None
 }
 
+/// Locate a macOS SDK root for Mach-O framework and `.tbd` stub lookup.
+pub(crate) fn macos_sdk_root(sysroot: Option<&std::path::Path>) -> Option<String> {
+    if let Some(p) = sysroot
+        && (p.join("System/Library/Frameworks").is_dir() || p.join("usr/lib").is_dir())
+    {
+        return Some(p.to_string_lossy().into_owned());
+    }
+    if let Ok(sdk) = std::env::var("SDKROOT")
+        && !sdk.is_empty()
+        && std::path::Path::new(&sdk).is_dir()
+    {
+        return Some(sdk);
+    }
+    for cand in [
+        "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk",
+        "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk",
+    ] {
+        if std::path::Path::new(cand).is_dir() {
+            return Some(cand.to_string());
+        }
+    }
+    None
+}
+
+/// Locate a Mach-O `-framework <name>` `.tbd` stub or framework binary.
+pub(crate) fn find_framework(
+    name: &str,
+    framework_paths: &[String],
+    sysroot: Option<&std::path::Path>,
+) -> Option<String> {
+    let mut dirs: Vec<String> = framework_paths.to_vec();
+    if let Some(sdk) = macos_sdk_root(sysroot) {
+        dirs.push(format!("{sdk}/System/Library/Frameworks"));
+        dirs.push(format!("{sdk}/Library/Frameworks"));
+    }
+    dirs.push(String::from("/Library/Frameworks"));
+    dirs.push(String::from("/System/Library/Frameworks"));
+    for dir in &dirs {
+        let fw = std::path::Path::new(dir).join(format!("{name}.framework"));
+        for rel in [
+            format!("{name}.tbd"),
+            format!("Versions/Current/{name}.tbd"),
+            name.to_string(),
+        ] {
+            let p = fw.join(&rel);
+            if p.is_file() {
+                return Some(p.to_string_lossy().into_owned());
+            }
+        }
+    }
+    None
+}
+
+/// Resolve Rust `#[link(name = "...", kind = "...")]` directives into `inputs`.
+#[cfg(feature = "rust")]
+pub(crate) fn ingest_rust_native_links(
+    inputs: &mut Inputs,
+    cli: &Cli,
+    native_links: &[(String, Option<String>)],
+) {
+    let mut lib_paths: Vec<String> = cli.link.library_paths.clone();
+    if let Some(root) = &cli.sysroot {
+        lib_paths.extend(sysroot_library_paths(cli.target, root));
+    }
+    if cli.target.binary_format() == badc::BinaryFormat::MachO
+        && let Some(sdk) = macos_sdk_root(cli.sysroot.as_deref())
+    {
+        lib_paths.push(format!("{sdk}/usr/lib"));
+    }
+    lib_paths.extend(super::paths::pe_lib_env_paths(cli.target));
+    for (name, kind) in native_links {
+        if kind.as_deref() == Some("framework") {
+            if cli.target.binary_format() != badc::BinaryFormat::MachO {
+                continue;
+            }
+            let Some(p) = find_framework(name, &cli.link.framework_paths, cli.sysroot.as_deref())
+            else {
+                eprint_diagnostic(format!("badc: error: cannot find framework `{name}`"));
+                std::process::exit(1);
+            };
+            if inputs.shared_lib_paths.iter().any(|s| s == &p) {
+                continue;
+            }
+            if let Err(e) = ingest_linker_input(inputs, &p, &lib_paths, cli.target, false, 0) {
+                eprint_diagnostic(format!("badc: error: {e}"));
+                std::process::exit(1);
+            }
+        } else {
+            if !cli.freestanding && badc::c_library_part(name, cli.target) {
+                continue;
+            }
+            if let Some(p) = find_library(name, &lib_paths, cli.target) {
+                if inputs.shared_lib_paths.iter().any(|s| s == &p) {
+                    continue;
+                }
+                if let Err(e) = ingest_linker_input(inputs, &p, &lib_paths, cli.target, false, 0) {
+                    eprint_diagnostic(format!("badc: error: {e}"));
+                    std::process::exit(1);
+                }
+            }
+        }
+    }
+}
+
 /// Extract the file entries of a GNU ld script's GROUP / INPUT /
 /// AS_NEEDED directives. After stripping `/* ... */` comments, an
 /// entry is any `/absolute` path or `-l<name>` token; the directive
@@ -441,6 +545,7 @@ enum Named {
         name: String,
         whole: bool,
     },
+    Framework(String),
     /// A shared library given by its path, read as `-l` reads one.
     SharedPath(String),
 }
@@ -520,6 +625,7 @@ impl Inputs {
                         name: name.clone(),
                         whole: *whole,
                     }),
+                    LinkMarker::Framework(name) => named.push(Named::Framework(name.clone())),
                     LinkMarker::Group(open) => named.push(Named::Input(LinkInput::Group(*open))),
                     LinkMarker::WholeArchive(on) => *whole = *on,
                 }
@@ -655,6 +761,30 @@ impl Inputs {
                     continue;
                 }
                 Named::Lib { name, whole } => (name, whole),
+                Named::Framework(name) if in_process => refuse(format!("`-framework {name}`")),
+                Named::Framework(name) => {
+                    if cli.target.binary_format() != badc::BinaryFormat::MachO {
+                        eprintln!(
+                            "badc: error: `-framework {name}` applies only to Mach-O targets"
+                        );
+                        std::process::exit(1);
+                    }
+                    match find_framework(&name, &cli.link.framework_paths, cli.sysroot.as_deref()) {
+                        Some(p) => {
+                            if let Err(e) =
+                                ingest_linker_input(self, &p, &search_paths, cli.target, false, 0)
+                            {
+                                eprintln!("badc: error: {e}");
+                                std::process::exit(1);
+                            }
+                        }
+                        None => {
+                            eprintln!("badc: error: cannot find framework `{name}`");
+                            std::process::exit(1);
+                        }
+                    }
+                    continue;
+                }
                 Named::SharedPath(path) if in_process => refuse(format!("`{path}`")),
                 Named::SharedPath(path) => {
                     if let Err(e) =

@@ -476,6 +476,118 @@ impl<'a> BodyChecker<'a> {
                     span,
                 });
             }
+            if matches!(self.sema.types.get(w_ty), TypeKind::DynTrait(_))
+                && let Some(str_ty) = self.sema.core_string_ty()
+                && let Some(&str_new_fid) = self
+                    .sema
+                    .inherent_methods
+                    .get(&(str_ty, String::from("new")))
+                && let Some(&str_as_str_fid) = self
+                    .sema
+                    .inherent_methods
+                    .get(&(str_ty, String::from("as_str")))
+                && let Some((slot_idx, (_, _, _))) = self
+                    .sema
+                    .dyn_vtable_slots(w_ty)
+                    .into_iter()
+                    .enumerate()
+                    .find(|(_, (st, mname, _))| *st == Some(write_tid) && mname == "write_str")
+            {
+                let buf_lid =
+                    self.alloc_local(String::from("__dyn_fmt_buf"), str_ty, true, false, span);
+                let buf_ref_mut = self.sema.types.intern_ref(true, str_ty);
+                let buf_ref_immut = self.sema.types.intern_ref(false, str_ty);
+                let str_ref_ty = self.sema.types.intern_ref(false, TY_STR);
+                let fmt_call = self.check_format_write_hir(
+                    HirExpr {
+                        kind: HirExprKind::Unary {
+                            op: UnaryOp::AddrOfMut,
+                            expr: Box::new(HirExpr {
+                                kind: HirExprKind::Local(buf_lid),
+                                ty: str_ty,
+                                span,
+                            }),
+                        },
+                        ty: buf_ref_mut,
+                        span,
+                    },
+                    target_span,
+                    newline,
+                    fmt,
+                    checked_args,
+                    span,
+                )?;
+                let fmt_res_ty = fmt_call.ty;
+                let as_str_call = HirExpr {
+                    kind: HirExprKind::CallDirect {
+                        callee: str_as_str_fid,
+                        args: vec![HirExpr {
+                            kind: HirExprKind::Unary {
+                                op: UnaryOp::AddrOf,
+                                expr: Box::new(HirExpr {
+                                    kind: HirExprKind::Local(buf_lid),
+                                    ty: str_ty,
+                                    span,
+                                }),
+                            },
+                            ty: buf_ref_immut,
+                            span,
+                        }],
+                    },
+                    ty: str_ref_ty,
+                    span,
+                };
+                let dyn_write_call = HirExpr {
+                    kind: HirExprKind::DynMethodCall {
+                        receiver: Box::new(w_init),
+                        slot: slot_idx,
+                        args: vec![as_str_call],
+                        self_param_ty: TY_USIZE,
+                        param_tys: vec![str_ref_ty],
+                        ret_ty: fmt_res_ty,
+                    },
+                    ty: fmt_res_ty,
+                    span,
+                };
+                return Ok(HirExpr {
+                    kind: HirExprKind::Block {
+                        label_id: None,
+                        block: HirBlock {
+                            stmts: vec![
+                                HirStmt::Let {
+                                    pat: HirPat {
+                                        kind: HirPatKind::Binding {
+                                            local: buf_lid,
+                                            by_ref: false,
+                                            subpat: None,
+                                        },
+                                        ty: str_ty,
+                                        span,
+                                    },
+                                    init: Some(HirExpr {
+                                        kind: HirExprKind::CallDirect {
+                                            callee: str_new_fid,
+                                            args: Vec::new(),
+                                        },
+                                        ty: str_ty,
+                                        span,
+                                    }),
+                                    span,
+                                },
+                                HirStmt::Expr {
+                                    expr: fmt_call,
+                                    span,
+                                },
+                            ],
+                            tail: Some(Box::new(dyn_write_call)),
+                            ty: fmt_res_ty,
+                            span,
+                        },
+                    },
+                    ty: fmt_res_ty,
+                    span,
+                });
+            }
             return Err(RustError::new(
                 Phase::Sema,
                 target_span,
@@ -795,6 +907,7 @@ impl<'a> BodyChecker<'a> {
                                         receiver: Box::new(dyn_recv),
                                         slot: slot_idx,
                                         args: vec![fmtr_arg],
+                                        self_param_ty: TY_USIZE,
                                         param_tys: vec![f_ref_ty],
                                         ret_ty: fmt_res_ty,
                                     },

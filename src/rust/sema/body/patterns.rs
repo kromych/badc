@@ -67,8 +67,11 @@ impl<'a> BodyChecker<'a> {
         None
     }
 
-    fn resolve_pat_struct(&self, segs: &[String], expected_ty: TypeId) -> Option<TypeId> {
-        if let Some(st_ty) = self.sema.resolve_type_path(segs, self.mod_id, self.self_ty) {
+    fn resolve_pat_struct(&mut self, segs: &[String], expected_ty: TypeId) -> Option<TypeId> {
+        if let Some(st_ty) = self
+            .sema
+            .resolve_type_path_or_assoc(segs, self.mod_id, self.self_ty)
+        {
             return Some(st_ty);
         }
         if let Some(gid) = self.sema.resolve_generic_type_path(segs, self.mod_id)
@@ -140,6 +143,31 @@ impl<'a> BodyChecker<'a> {
                 PatKind::Ident { subpat: None, .. } => true,
                 PatKind::Path(segs) => {
                     if let Some((_, cty)) = self.resolve_pat_const_path(segs) {
+                        ty_ref_depth <= ref_depth_of(&self.sema.types, cty)
+                    } else {
+                        false
+                    }
+                }
+                PatKind::QualifiedPath {
+                    self_ty: qself,
+                    trait_path,
+                    trait_args,
+                    item,
+                } => {
+                    let qexpr = Expr {
+                        kind: ExprKind::QualifiedPath {
+                            self_ty: qself.clone(),
+                            trait_path: trait_path.clone(),
+                            trait_args: trait_args.clone(),
+                            item: item.clone(),
+                            ty_args: Vec::new(),
+                        },
+                        span,
+                    };
+                    if let Ok((_, cty)) =
+                        self.sema
+                            .eval_const_expr(&qexpr, Some(ty), self.mod_id, self.self_ty)
+                    {
                         ty_ref_depth <= ref_depth_of(&self.sema.types, cty)
                     } else {
                         false
@@ -448,10 +476,66 @@ impl<'a> BodyChecker<'a> {
                 if let Some((cv, _)) = self.resolve_pat_const_path(segs) {
                     return self.const_val_to_pat(&cv, ty, span);
                 }
+                if let Some(st_ty) = self.sema.resolve_type_path(segs, self.mod_id, self.self_ty)
+                    && st_ty == ty
+                    && matches!(self.sema.types.get(st_ty), TypeKind::Struct(s) if s.fields.is_empty())
+                {
+                    return Ok(HirPat {
+                        kind: HirPatKind::Wildcard,
+                        ty,
+                        span,
+                    });
+                }
                 Err(RustError::new(
                     Phase::Sema,
                     span,
                     format!("unresolved pattern path `{}`", segs.join("::")),
+                ))
+            }
+            PatKind::QualifiedPath {
+                self_ty: qself,
+                trait_path,
+                trait_args,
+                item,
+            } => {
+                let qexpr = Expr {
+                    kind: ExprKind::QualifiedPath {
+                        self_ty: qself.clone(),
+                        trait_path: trait_path.clone(),
+                        trait_args: trait_args.clone(),
+                        item: item.clone(),
+                        ty_args: Vec::new(),
+                    },
+                    span,
+                };
+                if let Ok((cv, _)) =
+                    self.sema
+                        .eval_const_expr(&qexpr, Some(ty), self.mod_id, self.self_ty)
+                {
+                    return self.const_val_to_pat(&cv, ty, span);
+                }
+                // Enum variant via qualified type path `<T as Trait>::Assoc::Variant` or `<EnumTy>::Variant`.
+                if trait_path.is_none()
+                    && let Ok(enum_ty) = self.sema.resolve_type(qself, self.mod_id, self.self_ty)
+                    && enum_ty == ty
+                    && let TypeKind::Enum(e) = self.sema.types.get(enum_ty)
+                    && let Some(v_idx) = e.variants.iter().position(|v| v.name == *item)
+                {
+                    let disc = e.variants[v_idx].discriminant;
+                    return Ok(HirPat {
+                        kind: HirPatKind::EnumVariant {
+                            variant_idx: v_idx,
+                            discriminant: disc,
+                            fields: Vec::new(),
+                        },
+                        ty,
+                        span,
+                    });
+                }
+                Err(RustError::new(
+                    Phase::Sema,
+                    span,
+                    format!("unresolved qualified pattern path `::{item}`"),
                 ))
             }
             PatKind::TupleStruct {
@@ -516,6 +600,7 @@ impl<'a> BodyChecker<'a> {
             }
             PatKind::Struct {
                 path,
+                ty_args: _,
                 fields,
                 rest: _,
             } => {
@@ -826,9 +911,12 @@ impl<'a> BodyChecker<'a> {
                 self.mod_id,
                 self.self_ty,
             )
-            && let Some(c) =
-                self.sema
-                    .resolve_trait_assoc_const(t, None, segs.last().unwrap(), None)
+            && let Some(c) = self.sema.resolve_trait_assoc_const_in_mod(
+                t,
+                segs.last().unwrap(),
+                None,
+                self.mod_id,
+            )
         {
             return Some(c);
         }

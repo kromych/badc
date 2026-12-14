@@ -38,6 +38,19 @@ pub mod io {
         ResourceBusy,
         CrossesDevices,
         StorageFull,
+        NetworkUnreachable,
+        HostUnreachable,
+        NetworkDown,
+        NotSeekable,
+        FileTooLarge,
+        ExecutableFileBusy,
+        Deadlock,
+        TooManyLinks,
+        InvalidFilename,
+        ArgumentListTooLong,
+        StaleNetworkFileHandle,
+        QuotaExceeded,
+        FilesystemLoop,
         Other,
     }
 
@@ -49,10 +62,12 @@ pub mod io {
     }
 
     impl Error {
-        pub fn new<E: crate::error::Error>(kind: ErrorKind, error: E) -> Error {
-            let msg = format!("{}", error);
-            let boxed: crate::boxed::Box<dyn crate::error::Error> =
-                crate::boxed::Box::new(error);
+        pub fn new<E: crate::convert::Into<crate::boxed::Box<dyn crate::error::Error>>>(
+            kind: ErrorKind,
+            error: E,
+        ) -> Error {
+            let boxed: crate::boxed::Box<dyn crate::error::Error> = error.into();
+            let msg = format!("{}", &*boxed);
             Error {
                 kind_: kind,
                 msg_: msg,
@@ -60,7 +75,9 @@ pub mod io {
                 os_code_: Option::None,
             }
         }
-        pub fn other<E: crate::error::Error>(error: E) -> Error {
+        pub fn other<E: crate::convert::Into<crate::boxed::Box<dyn crate::error::Error>>>(
+            error: E,
+        ) -> Error {
             Error::new(ErrorKind::Other, error)
         }
         pub fn from_raw_os_error(code: i32) -> Error {
@@ -115,6 +132,21 @@ pub mod io {
         pub fn new(buf: &'a [u8]) -> IoSlice<'a> { IoSlice { vec: buf } }
         pub fn advance(&mut self, n: usize) { self.vec = &self.vec[n..]; }
         pub fn as_slice(&self) -> &'a [u8] { self.vec }
+        pub fn advance_slices(bufs: &mut &mut [IoSlice<'a>], n: usize) {
+            let mut remove = 0usize;
+            let mut rem = n;
+            while remove < bufs.len() && rem >= bufs[remove].vec.len() {
+                rem -= bufs[remove].vec.len();
+                remove += 1;
+            }
+            if remove > 0 {
+                let slice = crate::mem::take(bufs);
+                *bufs = &mut slice[remove..];
+            }
+            if !bufs.is_empty() && rem > 0 {
+                bufs[0].advance(rem);
+            }
+        }
     }
     impl<'a> crate::ops::Deref for IoSlice<'a> {
         type Target = [u8];
@@ -139,6 +171,21 @@ pub mod io {
             let p = unsafe { self.vec.as_mut_ptr().add(n) };
             let len = self.vec.len() - n;
             self.vec = unsafe { crate::slice::from_raw_parts_mut(p, len) };
+        }
+        pub fn advance_slices(bufs: &mut &mut [IoSliceMut<'a>], n: usize) {
+            let mut remove = 0usize;
+            let mut rem = n;
+            while remove < bufs.len() && rem >= bufs[remove].vec.len() {
+                rem -= bufs[remove].vec.len();
+                remove += 1;
+            }
+            if remove > 0 {
+                let slice = crate::mem::take(bufs);
+                *bufs = &mut slice[remove..];
+            }
+            if !bufs.is_empty() && rem > 0 {
+                bufs[0].advance(rem);
+            }
         }
     }
     impl<'a> crate::ops::Deref for IoSliceMut<'a> {
@@ -193,6 +240,21 @@ pub mod io {
     pub trait Read {
         fn read(&mut self, buf: &mut [u8]) -> Result<usize>;
 
+        fn read_vectored(&mut self, bufs: &mut [IoSliceMut<'_>]) -> Result<usize> {
+            let mut i: usize = 0;
+            while i < bufs.len() {
+                if !bufs[i].vec.is_empty() {
+                    return self.read(&mut bufs[i].vec);
+                }
+                i += 1;
+            }
+            self.read(&mut [])
+        }
+
+        fn is_read_vectored(&self) -> bool {
+            false
+        }
+
         fn read_to_end(&mut self, buf: &mut Vec<u8>) -> Result<usize> {
             let mut total: usize = 0;
             let mut tmp = [0u8; 512];
@@ -246,6 +308,13 @@ pub mod io {
             Self: crate::marker::Sized,
         {
             Take { inner: self, limit }
+        }
+
+        fn by_ref(&mut self) -> &mut Self
+        where
+            Self: crate::marker::Sized,
+        {
+            self
         }
     }
 
@@ -312,6 +381,21 @@ pub mod io {
         fn write(&mut self, buf: &[u8]) -> Result<usize>;
         fn flush(&mut self) -> Result<()>;
 
+        fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> Result<usize> {
+            let mut i: usize = 0;
+            while i < bufs.len() {
+                if !bufs[i].vec.is_empty() {
+                    return self.write(bufs[i].vec);
+                }
+                i += 1;
+            }
+            self.write(&[])
+        }
+
+        fn is_write_vectored(&self) -> bool {
+            false
+        }
+
         fn write_all(&mut self, mut buf: &[u8]) -> Result<()> {
             while !buf.is_empty() {
                 match self.write(buf) {
@@ -326,6 +410,43 @@ pub mod io {
         fn write_fmt(&mut self, fmt: crate::fmt::Arguments) -> Result<()> {
             let s = format!("{}", fmt);
             self.write_all(s.as_bytes())
+        }
+
+        fn by_ref(&mut self) -> &mut Self
+        where
+            Self: crate::marker::Sized,
+        {
+            self
+        }
+    }
+
+    impl<W: Write> Write for &mut W {
+        fn write(&mut self, buf: &[u8]) -> Result<usize> {
+            (**self).write(buf)
+        }
+        fn flush(&mut self) -> Result<()> {
+            (**self).flush()
+        }
+        fn write_all(&mut self, buf: &[u8]) -> Result<()> {
+            (**self).write_all(buf)
+        }
+        fn write_fmt(&mut self, fmt: crate::fmt::Arguments) -> Result<()> {
+            (**self).write_fmt(fmt)
+        }
+    }
+
+    impl<R: Read> Read for &mut R {
+        fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
+            (**self).read(buf)
+        }
+        fn read_to_end(&mut self, buf: &mut Vec<u8>) -> Result<usize> {
+            (**self).read_to_end(buf)
+        }
+        fn read_to_string(&mut self, buf: &mut String) -> Result<usize> {
+            (**self).read_to_string(buf)
+        }
+        fn read_exact(&mut self, buf: &mut [u8]) -> Result<()> {
+            (**self).read_exact(buf)
         }
     }
 
@@ -373,10 +494,45 @@ pub mod io {
                 CoreResult::Err(_) => CoreResult::Err(Error::from(ErrorKind::InvalidData)),
             }
         }
+
+        fn lines(self) -> Lines<Self>
+        where
+            Self: Sized,
+        {
+            Lines { buf: self }
+        }
+    }
+
+    pub struct Lines<B> {
+        buf: B,
+    }
+
+    impl<B: BufRead> crate::iter::Iterator for Lines<B> {
+        type Item = Result<String>;
+        fn next(&mut self) -> Option<Result<String>> {
+            let mut buf = String::new();
+            match self.buf.read_line(&mut buf) {
+                CoreResult::Ok(0) => Option::None,
+                CoreResult::Ok(_) => {
+                    if buf.ends_with("\n") {
+                        let _ = buf.pop();
+                        if buf.ends_with("\r") {
+                            let _ = buf.pop();
+                        }
+                    }
+                    Option::Some(CoreResult::Ok(buf))
+                }
+                CoreResult::Err(e) => Option::Some(CoreResult::Err(e)),
+            }
+        }
     }
 
     pub trait Seek {
         fn seek(&mut self, pos: SeekFrom) -> Result<u64>;
+        fn rewind(&mut self) -> Result<()> {
+            self.seek(SeekFrom::Start(0))?;
+            Ok(())
+        }
         fn stream_position(&mut self) -> Result<u64> {
             self.seek(SeekFrom::Current(0))
         }
@@ -496,6 +652,41 @@ pub mod io {
         }
         fn flush(&mut self) -> Result<()> { CoreResult::Ok(()) }
     }
+    impl Write for Cursor<&mut [u8]> {
+        fn write(&mut self, buf: &[u8]) -> Result<usize> {
+            let pos = self.pos as usize;
+            if pos >= self.inner.len() {
+                return CoreResult::Ok(0);
+            }
+            let avail = self.inner.len() - pos;
+            let n = if buf.len() < avail { buf.len() } else { avail };
+            let mut i: usize = 0;
+            while i < n {
+                self.inner[pos + i] = buf[i];
+                i += 1;
+            }
+            self.pos += n as u64;
+            CoreResult::Ok(n)
+        }
+        fn flush(&mut self) -> Result<()> { CoreResult::Ok(()) }
+    }
+    impl Write for Cursor<&mut Vec<u8>> {
+        fn write(&mut self, buf: &[u8]) -> Result<usize> {
+            let pos = self.pos as usize;
+            let end = pos + buf.len();
+            if end > self.inner.len() {
+                self.inner.resize(end, 0);
+            }
+            let mut i: usize = 0;
+            while i < buf.len() {
+                self.inner[pos + i] = buf[i];
+                i += 1;
+            }
+            self.pos = end as u64;
+            CoreResult::Ok(buf.len())
+        }
+        fn flush(&mut self) -> Result<()> { CoreResult::Ok(()) }
+    }
     impl<T: crate::convert::AsRef<[u8]>> Seek for Cursor<T> {
         fn seek(&mut self, pos: SeekFrom) -> Result<u64> {
             let len = self.inner.as_ref().len() as i64;
@@ -530,6 +721,7 @@ pub mod io {
         pub fn into_inner(self) -> R { self.inner }
         pub fn get_ref(&self) -> &R { &self.inner }
         pub fn get_mut(&mut self) -> &mut R { &mut self.inner }
+        pub fn buffer(&self) -> &[u8] { &self.buf[self.pos..self.cap] }
     }
     impl<R: Read> Read for BufReader<R> {
         fn read(&mut self, dst: &mut [u8]) -> Result<usize> {
@@ -589,6 +781,13 @@ pub mod io {
                 self.buf.clear();
             }
             self.inner.flush()
+        }
+    }
+
+    impl<W: Write + Seek> Seek for BufWriter<W> {
+        fn seek(&mut self, pos: SeekFrom) -> Result<u64> {
+            self.flush()?;
+            self.inner.seek(pos)
         }
     }
 
@@ -673,6 +872,27 @@ pub mod io {
     }
     impl Read for StdinLock {
         fn read(&mut self, buf: &mut [u8]) -> Result<usize> { stdin().read(buf) }
+    }
+    impl BufRead for StdinLock {
+        fn fill_buf(&mut self) -> Result<&[u8]> { CoreResult::Ok(&[]) }
+        fn consume(&mut self, _amt: usize) {}
+        fn read_until(&mut self, byte: u8, buf: &mut Vec<u8>) -> Result<usize> {
+            let mut total: usize = 0;
+            let mut b: [u8; 1] = [0];
+            loop {
+                match self.read(&mut b) {
+                    CoreResult::Ok(0) => return CoreResult::Ok(total),
+                    CoreResult::Ok(_) => {
+                        buf.push(b[0]);
+                        total += 1;
+                        if b[0] == byte {
+                            return CoreResult::Ok(total);
+                        }
+                    }
+                    CoreResult::Err(e) => return CoreResult::Err(e),
+                }
+            }
+        }
     }
     impl crate::os::fd::AsFd for Stdin {
         fn as_fd(&self) -> crate::os::fd::BorrowedFd { unsafe { crate::os::fd::BorrowedFd::borrow_raw(0) } }
@@ -904,6 +1124,9 @@ pub mod path {
         pub fn is_absolute(&self) -> bool {
             self.as_str().starts_with("/")
         }
+        pub fn has_root(&self) -> bool {
+            self.as_str().starts_with("/")
+        }
         pub fn is_relative(&self) -> bool {
             !self.is_absolute()
         }
@@ -995,6 +1218,18 @@ pub mod path {
         pub fn exists(&self) -> bool {
             crate::fs::exists(self)
         }
+        pub fn try_exists(&self) -> crate::io::Result<bool> {
+            match crate::fs::metadata(self) {
+                crate::result::Result::Ok(_) => crate::result::Result::Ok(true),
+                crate::result::Result::Err(e) => {
+                    if e.kind() == crate::io::ErrorKind::NotFound {
+                        crate::result::Result::Ok(false)
+                    } else {
+                        crate::result::Result::Err(e)
+                    }
+                }
+            }
+        }
         pub fn is_dir(&self) -> bool {
             match crate::fs::metadata(self) {
                 crate::result::Result::Ok(m) => m.is_dir(),
@@ -1006,6 +1241,12 @@ pub mod path {
                 crate::result::Result::Ok(m) => m.is_file(),
                 crate::result::Result::Err(_) => false,
             }
+        }
+        pub fn read_dir(&self) -> crate::io::Result<crate::fs::ReadDir> {
+            crate::fs::read_dir(self)
+        }
+        pub fn read_link(&self) -> crate::io::Result<PathBuf> {
+            crate::fs::read_link(self)
         }
         pub fn components(&self) -> Components<'_> {
             let s = self.as_str();
@@ -1095,6 +1336,9 @@ pub mod path {
                     },
                 }
             }
+        }
+        pub fn metadata(&self) -> crate::io::Result<crate::fs::Metadata> {
+            crate::fs::metadata(self)
         }
     }
 
@@ -1221,6 +1465,14 @@ pub mod path {
             true
         }
         pub fn into_os_string(self) -> OsString { OsString { inner: self.inner } }
+        pub fn into_boxed_path(self) -> crate::boxed::Box<Path> {
+            <crate::boxed::Box<Path> as crate::convert::From<&Path>>::from(self.as_path())
+        }
+    }
+    impl crate::boxed::Box<Path> {
+        pub fn into_path_buf(self) -> PathBuf {
+            self.to_path_buf()
+        }
     }
     impl crate::ops::Deref for PathBuf {
         type Target = Path;
@@ -1406,13 +1658,33 @@ pub mod path {
             }
         }
     }
+    impl<'a> crate::convert::From<&'a Path> for crate::borrow::Cow<'a, Path> {
+        fn from(p: &'a Path) -> crate::borrow::Cow<'a, Path> {
+            crate::borrow::Cow::Borrowed(p)
+        }
+    }
+    impl<'a> crate::convert::From<PathBuf> for crate::borrow::Cow<'a, Path> {
+        fn from(p: PathBuf) -> crate::borrow::Cow<'a, Path> {
+            crate::borrow::Cow::Owned(p)
+        }
+    }
+    impl<'a> crate::convert::From<&'a OsStr> for crate::borrow::Cow<'a, OsStr> {
+        fn from(s: &'a OsStr) -> crate::borrow::Cow<'a, OsStr> {
+            crate::borrow::Cow::Borrowed(s)
+        }
+    }
+    impl<'a> crate::convert::From<OsString> for crate::borrow::Cow<'a, OsStr> {
+        fn from(s: OsString) -> crate::borrow::Cow<'a, OsStr> {
+            crate::borrow::Cow::Owned(s)
+        }
+    }
     impl crate::convert::From<&Path> for crate::sync::Arc<Path> {
         fn from(p: &Path) -> crate::sync::Arc<Path> {
             let bs = p.as_str().as_bytes();
             let len = bs.len();
             let raw = unsafe { crate::alloc::malloc(8 + len) };
             unsafe {
-                *(raw as *mut usize) = 1usize;
+                *(raw as *mut u64) = (1u64 << 32) | 1u64;
                 if len > 0 {
                     crate::alloc::memcpy(((raw as usize) + 8) as *mut u8, bs.as_ptr(), len);
                 }
@@ -1456,6 +1728,10 @@ pub mod fs {
 
     extern "C" {
         fn fopen(path: *const i8, mode: *const i8) -> *mut u8;
+        fn fdopen(fd: i32, mode: *const i8) -> *mut u8;
+        fn dup(fd: i32) -> i32;
+        fn fsync(fd: i32) -> i32;
+        fn ftruncate(fd: i32, length: i64) -> i32;
         fn fread(ptr: *mut u8, size: usize, nmemb: usize, stream: *mut u8) -> usize;
         fn fwrite(ptr: *const u8, size: usize, nmemb: usize, stream: *mut u8) -> usize;
         fn fclose(stream: *mut u8) -> i32;
@@ -1478,6 +1754,10 @@ pub mod fs {
         fn closedir(dir: *mut u8) -> i32;
         fn readlink(path: *const i8, buf: *mut u8, bufsiz: usize) -> isize;
         fn chmod(path: *const i8, mode: u32) -> i32;
+        fn fchmod(fd: i32, mode: u32) -> i32;
+        fn flock(fd: i32, operation: i32) -> i32;
+        fn pread(fd: i32, buf: *mut u8, count: usize, offset: i64) -> isize;
+        fn pwrite(fd: i32, buf: *const u8, count: usize, offset: i64) -> isize;
         #[link_name = "stat"]
         fn c_stat(path: *const i8, buf: *mut u8) -> i32;
     }
@@ -1519,6 +1799,26 @@ pub mod fs {
         }
         unsafe { free(res as *mut u8) };
         let out = String::from_utf8(bytes).unwrap_or_else(|_| String::from(s));
+        CoreResult::Ok(PathBuf::from(out))
+    }
+
+    pub fn read_link<P: crate::convert::AsRef<Path>>(path: P) -> Result<PathBuf> {
+        let s = <P as crate::convert::AsRef<Path>>::as_ref(&path).as_str();
+        let Ok(c_path) = CString::new(s) else {
+            return CoreResult::Err(Error::from(ErrorKind::InvalidInput));
+        };
+        let mut buf: Vec<u8> = Vec::with_capacity(4096);
+        let mut i: usize = 0;
+        while i < 4096 {
+            buf.push(0);
+            i += 1;
+        }
+        let n = unsafe { readlink(c_path.as_ptr(), buf.as_mut_ptr(), 4096) };
+        if n < 0 {
+            return CoreResult::Err(Error::from(ErrorKind::NotFound));
+        }
+        buf.truncate(n as usize);
+        let out = String::from_utf8(buf).unwrap_or_else(|_| String::new());
         CoreResult::Ok(PathBuf::from(out))
     }
 
@@ -1570,17 +1870,23 @@ pub mod fs {
         is_dir: bool,
         is_file: bool,
         is_symlink: bool,
+        mode: u32,
     }
     impl FileType {
         pub fn is_dir(&self) -> bool { self.is_dir }
         pub fn is_file(&self) -> bool { self.is_file }
         pub fn is_symlink(&self) -> bool { self.is_symlink }
+        pub fn is_socket(&self) -> bool { (self.mode & 0o170000) == 0o140000 }
+        pub fn is_fifo(&self) -> bool { (self.mode & 0o170000) == 0o010000 }
+        pub fn is_block_device(&self) -> bool { (self.mode & 0o170000) == 0o060000 }
+        pub fn is_char_device(&self) -> bool { (self.mode & 0o170000) == 0o020000 }
     }
 
     pub struct Metadata {
         is_dir: bool,
         is_file: bool,
         is_symlink: bool,
+        mode: u32,
         len: u64,
         dev: u64,
         ino: u64,
@@ -1596,6 +1902,7 @@ pub mod fs {
                 is_dir: self.is_dir,
                 is_file: self.is_file,
                 is_symlink: self.is_symlink,
+                mode: self.mode,
             }
         }
         pub fn len(&self) -> u64 { self.len }
@@ -1631,6 +1938,7 @@ pub mod fs {
                 is_dir: ftype == 0o040000,
                 is_file: ftype == 0o100000,
                 is_symlink: ftype == 0o120000,
+                mode: st_mode as u32,
                 len: if st_size > 0 { st_size as u64 } else { 0u64 },
                 dev: st_dev,
                 ino: st_ino,
@@ -1654,7 +1962,7 @@ pub mod fs {
             let d = unsafe { opendir(p_cstr.as_ptr()) };
             if (d as usize) != 0 {
                 unsafe { let _ = closedir(d); }
-                return CoreResult::Ok(Metadata { is_dir: true, is_file: false, is_symlink: false, len: 0u64, dev: 1, ino: h, mtime_secs: 0, mtime_nanos: 0 });
+                return CoreResult::Ok(Metadata { is_dir: true, is_file: false, is_symlink: false, mode: 0o040755, len: 0u64, dev: 1, ino: h, mtime_secs: 0, mtime_nanos: 0 });
             }
             let mut sz: u64 = 0;
             let mode = CString::new("rb").unwrap();
@@ -1666,7 +1974,7 @@ pub mod fs {
                 }
                 unsafe { let _ = fclose(fp); }
             }
-            CoreResult::Ok(Metadata { is_dir: false, is_file: true, is_symlink: false, len: sz, dev: 1, ino: h, mtime_secs: 0, mtime_nanos: 0 })
+            CoreResult::Ok(Metadata { is_dir: false, is_file: true, is_symlink: false, mode: 0o100644, len: sz, dev: 1, ino: h, mtime_secs: 0, mtime_nanos: 0 })
         }
     }
 
@@ -1677,7 +1985,7 @@ pub mod fs {
         };
         let mut probe: [u8; 4] = [0u8; 4];
         if unsafe { readlink(p_cstr.as_ptr(), probe.as_mut_ptr(), 4) } >= 0 {
-            return CoreResult::Ok(Metadata { is_dir: false, is_file: false, is_symlink: true, len: 0u64, dev: 1, ino: 0, mtime_secs: 0, mtime_nanos: 0 });
+            return CoreResult::Ok(Metadata { is_dir: false, is_file: false, is_symlink: true, mode: 0o120777, len: 0u64, dev: 1, ino: 0, mtime_secs: 0, mtime_nanos: 0 });
         }
         metadata(path)
     }
@@ -1699,16 +2007,25 @@ pub mod fs {
         }
         pub fn file_type(&self) -> Result<FileType> {
             if self.d_type == 4 {
-                return CoreResult::Ok(FileType { is_dir: true, is_file: false, is_symlink: false });
+                return CoreResult::Ok(FileType { is_dir: true, is_file: false, is_symlink: false, mode: 0o040755 });
             }
             if self.d_type == 8 {
-                return CoreResult::Ok(FileType { is_dir: false, is_file: true, is_symlink: false });
+                return CoreResult::Ok(FileType { is_dir: false, is_file: true, is_symlink: false, mode: 0o100644 });
             }
             if self.d_type == 10 {
-                return CoreResult::Ok(FileType { is_dir: false, is_file: false, is_symlink: true });
+                return CoreResult::Ok(FileType { is_dir: false, is_file: false, is_symlink: true, mode: 0o120777 });
+            }
+            if self.d_type == 12 {
+                return CoreResult::Ok(FileType { is_dir: false, is_file: false, is_symlink: false, mode: 0o140755 });
             }
             let m = metadata(self.path.as_path())?;
             CoreResult::Ok(m.file_type())
+        }
+        pub fn __ino(&self) -> u64 {
+            match metadata(self.path.as_path()) {
+                CoreResult::Ok(m) => m.__ino(),
+                CoreResult::Err(_) => 0,
+            }
         }
     }
 
@@ -1785,6 +2102,49 @@ pub mod fs {
         })
     }
 
+    #[derive(Debug)]
+    pub enum TryLockError {
+        Error(Error),
+        WouldBlock,
+    }
+    impl crate::fmt::Display for TryLockError {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            match self {
+                TryLockError::Error(e) => crate::fmt::Display::fmt(e, f),
+                TryLockError::WouldBlock => f.write_str("file is already locked"),
+            }
+        }
+    }
+    impl crate::error::Error for TryLockError {}
+    impl crate::convert::From<Error> for TryLockError {
+        fn from(e: Error) -> TryLockError {
+            TryLockError::Error(e)
+        }
+    }
+
+    #[derive(Copy, Clone, Debug)]
+    pub struct FileTimes {
+        accessed: crate::option::Option<crate::time::SystemTime>,
+        modified: crate::option::Option<crate::time::SystemTime>,
+    }
+
+    impl FileTimes {
+        pub fn new() -> FileTimes {
+            FileTimes {
+                accessed: crate::option::Option::None,
+                modified: crate::option::Option::None,
+            }
+        }
+        pub fn set_accessed(mut self, t: crate::time::SystemTime) -> FileTimes {
+            self.accessed = crate::option::Option::Some(t);
+            self
+        }
+        pub fn set_modified(mut self, t: crate::time::SystemTime) -> FileTimes {
+            self.modified = crate::option::Option::Some(t);
+            self
+        }
+    }
+
     pub struct File {
         fp: *mut u8,
         path: String,
@@ -1797,9 +2157,157 @@ pub mod fs {
         }
     }
 
+    impl crate::os::fd::AsRawFd for File {
+        fn as_raw_fd(&self) -> crate::os::fd::RawFd {
+            if (self.fp as usize) == 0 { -1 } else { unsafe { fileno(self.fp) } }
+        }
+    }
+
+    impl crate::os::fd::FromRawFd for File {
+        unsafe fn from_raw_fd(fd: crate::os::fd::RawFd) -> File {
+            if fd < 0 {
+                return File { fp: 0 as *mut u8, path: String::new() };
+            }
+            let mut fp = fdopen(fd, b"r+\0".as_ptr() as *const i8);
+            if (fp as usize) == 0 {
+                fp = fdopen(fd, b"r\0".as_ptr() as *const i8);
+            }
+            if (fp as usize) == 0 {
+                fp = fdopen(fd, b"w\0".as_ptr() as *const i8);
+            }
+            File { fp, path: String::new() }
+        }
+    }
+
+    impl crate::os::fd::IntoRawFd for File {
+        fn into_raw_fd(mut self) -> crate::os::fd::RawFd {
+            if (self.fp as usize) == 0 {
+                return -1;
+            }
+            unsafe {
+                let _ = fflush(self.fp);
+                let new_fd = dup(fileno(self.fp));
+                let _ = fclose(self.fp);
+                self.fp = 0 as *mut u8;
+                new_fd
+            }
+        }
+    }
+
     impl File {
         pub(crate) fn from_raw_fd_stub() -> File {
             File { fp: 0 as *mut u8, path: String::new() }
+        }
+        pub fn set_times(&self, _times: FileTimes) -> Result<()> {
+            CoreResult::Ok(())
+        }
+        pub fn set_modified(&self, time: crate::time::SystemTime) -> Result<()> {
+            self.set_times(FileTimes::new().set_modified(time))
+        }
+        pub fn sync_all(&self) -> Result<()> {
+            if (self.fp as usize) != 0 {
+                unsafe {
+                    let _ = fflush(self.fp);
+                    if fsync(fileno(self.fp)) != 0 {
+                        return CoreResult::Err(Error::last_os_error());
+                    }
+                }
+            }
+            CoreResult::Ok(())
+        }
+        pub fn sync_data(&self) -> Result<()> {
+            self.sync_all()
+        }
+        pub fn set_len(&self, size: u64) -> Result<()> {
+            if (self.fp as usize) != 0 {
+                unsafe {
+                    let _ = fflush(self.fp);
+                    if ftruncate(fileno(self.fp), size as i64) != 0 {
+                        return CoreResult::Err(Error::last_os_error());
+                    }
+                }
+            }
+            CoreResult::Ok(())
+        }
+        pub fn try_clone(&self) -> Result<File> {
+            if (self.fp as usize) == 0 {
+                return CoreResult::Err(Error::from(ErrorKind::InvalidInput));
+            }
+            let new_fd = unsafe { dup(fileno(self.fp)) };
+            if new_fd < 0 {
+                return CoreResult::Err(Error::last_os_error());
+            }
+            let mut f = unsafe { <File as crate::os::fd::FromRawFd>::from_raw_fd(new_fd) };
+            f.path = self.path.clone();
+            CoreResult::Ok(f)
+        }
+        pub fn set_permissions(&self, perm: Permissions) -> Result<()> {
+            if (self.fp as usize) != 0 {
+                if unsafe { fchmod(fileno(self.fp), perm.__mode()) } != 0 {
+                    return CoreResult::Err(Error::last_os_error());
+                }
+            }
+            CoreResult::Ok(())
+        }
+        pub fn lock(&self) -> Result<()> {
+            if (self.fp as usize) != 0 && unsafe { flock(fileno(self.fp), 2) } != 0 {
+                return CoreResult::Err(Error::last_os_error());
+            }
+            CoreResult::Ok(())
+        }
+        pub fn lock_shared(&self) -> Result<()> {
+            if (self.fp as usize) != 0 && unsafe { flock(fileno(self.fp), 1) } != 0 {
+                return CoreResult::Err(Error::last_os_error());
+            }
+            CoreResult::Ok(())
+        }
+        pub fn try_lock(&self) -> CoreResult<(), TryLockError> {
+            if (self.fp as usize) != 0 && unsafe { flock(fileno(self.fp), 2 | 4) } != 0 {
+                let err = Error::last_os_error();
+                if err.kind() == ErrorKind::WouldBlock {
+                    return CoreResult::Err(TryLockError::WouldBlock);
+                }
+                return CoreResult::Err(TryLockError::Error(err));
+            }
+            CoreResult::Ok(())
+        }
+        pub fn try_lock_shared(&self) -> CoreResult<(), TryLockError> {
+            if (self.fp as usize) != 0 && unsafe { flock(fileno(self.fp), 1 | 4) } != 0 {
+                let err = Error::last_os_error();
+                if err.kind() == ErrorKind::WouldBlock {
+                    return CoreResult::Err(TryLockError::WouldBlock);
+                }
+                return CoreResult::Err(TryLockError::Error(err));
+            }
+            CoreResult::Ok(())
+        }
+        pub fn unlock(&self) -> Result<()> {
+            if (self.fp as usize) != 0 && unsafe { flock(fileno(self.fp), 8) } != 0 {
+                return CoreResult::Err(Error::last_os_error());
+            }
+            CoreResult::Ok(())
+        }
+        pub fn __read_at(&self, buf: &mut [u8], offset: u64) -> Result<usize> {
+            if (self.fp as usize) == 0 {
+                return CoreResult::Err(Error::from(ErrorKind::InvalidInput));
+            }
+            let n = unsafe { pread(fileno(self.fp), buf.as_mut_ptr(), buf.len(), offset as i64) };
+            if n < 0 {
+                CoreResult::Err(Error::last_os_error())
+            } else {
+                CoreResult::Ok(n as usize)
+            }
+        }
+        pub fn __write_at(&self, buf: &[u8], offset: u64) -> Result<usize> {
+            if (self.fp as usize) == 0 {
+                return CoreResult::Err(Error::from(ErrorKind::InvalidInput));
+            }
+            let n = unsafe { pwrite(fileno(self.fp), buf.as_ptr(), buf.len(), offset as i64) };
+            if n < 0 {
+                CoreResult::Err(Error::last_os_error())
+            } else {
+                CoreResult::Ok(n as usize)
+            }
         }
         fn open_mode<P: crate::convert::AsRef<Path>>(path: P, mode: &str) -> Result<File> {
             let p_str = <P as crate::convert::AsRef<Path>>::as_ref(&path).as_str();
@@ -1840,7 +2348,7 @@ pub mod fs {
                     if cur >= 0 { let _ = unsafe { fseek(self.fp, cur, 0) }; }
                 }
             }
-            CoreResult::Ok(Metadata { is_dir: false, is_file: true, is_symlink: false, len: sz, dev: 1, ino: 0, mtime_secs: 0, mtime_nanos: 0 })
+            CoreResult::Ok(Metadata { is_dir: false, is_file: true, is_symlink: false, mode: 0o100644, len: sz, dev: 1, ino: 0, mtime_secs: 0, mtime_nanos: 0 })
         }
     }
 
@@ -1886,6 +2394,39 @@ pub mod fs {
         }
     }
 
+    impl Read for &File {
+        fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
+            let n = unsafe { fread(buf.as_mut_ptr(), 1, buf.len(), self.fp) };
+            CoreResult::Ok(n)
+        }
+    }
+
+    impl Write for &File {
+        fn write(&mut self, buf: &[u8]) -> Result<usize> {
+            let n = unsafe { fwrite(buf.as_ptr(), 1, buf.len(), self.fp) };
+            CoreResult::Ok(n)
+        }
+        fn flush(&mut self) -> Result<()> {
+            let _ = unsafe { fflush(self.fp) };
+            CoreResult::Ok(())
+        }
+    }
+
+    impl Seek for &File {
+        fn seek(&mut self, pos: SeekFrom) -> Result<u64> {
+            let (off, whence) = match pos {
+                SeekFrom::Start(n) => (n as isize, 0),
+                SeekFrom::Current(n) => (n as isize, 1),
+                SeekFrom::End(n) => (n as isize, 2),
+            };
+            if unsafe { fseek(self.fp, off, whence) } != 0 {
+                return CoreResult::Err(Error::from(ErrorKind::Other));
+            }
+            let cur = unsafe { ftell(self.fp) };
+            if cur < 0 { CoreResult::Err(Error::from(ErrorKind::Other)) } else { CoreResult::Ok(cur as u64) }
+        }
+    }
+
     #[derive(Clone, Debug)]
     pub struct OpenOptions {
         read_: bool,
@@ -1911,6 +2452,7 @@ pub mod fs {
         pub fn __set_mode(&mut self, mode: u32) {
             self.mode_ = crate::option::Option::Some(mode);
         }
+        pub fn __set_custom_flags(&mut self, _flags: i32) {}
         pub fn read(&mut self, read: bool) -> &mut OpenOptions { self.read_ = read; self }
         pub fn write(&mut self, write: bool) -> &mut OpenOptions { self.write_ = write; self }
         pub fn append(&mut self, append: bool) -> &mut OpenOptions { self.append_ = append; self }
@@ -2028,6 +2570,38 @@ pub mod fs {
         let len = data.len() as u64;
         write(to, &data)?;
         CoreResult::Ok(len)
+    }
+
+    #[derive(Clone, Debug)]
+    pub struct DirBuilder {
+        recursive_: bool,
+        mode_: u32,
+    }
+    impl DirBuilder {
+        pub fn new() -> DirBuilder {
+            DirBuilder { recursive_: false, mode_: 0o777 }
+        }
+        pub fn recursive(&mut self, recursive: bool) -> &mut DirBuilder {
+            self.recursive_ = recursive;
+            self
+        }
+        pub fn __set_mode(&mut self, mode: u32) {
+            self.mode_ = mode;
+        }
+        pub fn create<P: crate::convert::AsRef<Path>>(&self, path: P) -> Result<()> {
+            let p = <P as crate::convert::AsRef<Path>>::as_ref(&path);
+            if self.recursive_ {
+                create_dir_all(p)?;
+            } else {
+                create_dir(p)?;
+            }
+            if self.mode_ != 0o777 {
+                if let CoreResult::Ok(c_path) = CString::new(p.as_str().as_bytes()) {
+                    unsafe { let _ = chmod(c_path.as_ptr(), self.mode_); }
+                }
+            }
+            CoreResult::Ok(())
+        }
     }
 
     pub fn exists<P: crate::convert::AsRef<Path>>(path: P) -> bool {

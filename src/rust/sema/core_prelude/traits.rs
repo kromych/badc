@@ -181,8 +181,16 @@ pub mod default {
 }
 
 pub mod convert {
-    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
     pub enum Infallible {}
+
+    impl crate::fmt::Display for Infallible {
+        fn fmt(&self, _f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            match *self {}
+        }
+    }
+
+    impl crate::error::Error for Infallible {}
 
     pub trait From<T> {
         fn from(value: T) -> Self;
@@ -268,10 +276,10 @@ pub mod convert {
         fn try_from(value: T) -> crate::result::Result<Self, Self::Error>;
     }
 
-    impl<T> TryFrom<T> for T {
+    impl<T, U> TryFrom<U> for T where T: From<U> {
         type Error = Infallible;
-        fn try_from(value: T) -> crate::result::Result<Self, Infallible> {
-            crate::result::Result::Ok(value)
+        fn try_from(value: U) -> crate::result::Result<Self, Infallible> {
+            crate::result::Result::Ok(<T as From<U>>::from(value))
         }
     }
 
@@ -326,6 +334,9 @@ pub mod convert {
     impl<T> AsRef<[T]> for [T] {
         fn as_ref(&self) -> &[T] { self }
     }
+    impl<T> AsMut<[T]> for [T] {
+        fn as_mut(&mut self) -> &mut [T] { self }
+    }
     impl<T> AsRef<[T]> for &[T] {
         fn as_ref(&self) -> &[T] { *self }
     }
@@ -349,6 +360,11 @@ pub mod convert {
     impl<T: ?Sized, U: ?Sized> AsRef<U> for &mut T where T: AsRef<U> {
         fn as_ref(&self) -> &U {
             <T as AsRef<U>>::as_ref(*self)
+        }
+    }
+    impl<T: ?Sized, U: ?Sized> AsMut<U> for &mut T where T: AsMut<U> {
+        fn as_mut(&mut self) -> &mut U {
+            <T as AsMut<U>>::as_mut(*self)
         }
     }
 }

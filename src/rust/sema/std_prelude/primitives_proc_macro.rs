@@ -74,11 +74,14 @@ pub mod char {
     }
     impl crate::error::Error for CharTryFromError {}
 
+    #[derive(Clone)]
     pub struct EscapeDebug {
         buf: [char; 12],
         idx: usize,
         len: usize,
     }
+    pub type EscapeDefault = EscapeDebug;
+    pub type EscapeUnicode = EscapeDebug;
     impl EscapeDebug {
         fn is_printable(cp: u32) -> bool {
             if cp < 0x20 || cp == 0x7f || cp == 0xad || cp == 0xfeff { return false; }
@@ -146,6 +149,25 @@ pub mod char {
                 let c = self.buf[self.idx];
                 self.idx += 1;
                 crate::option::Option::Some(c)
+            } else {
+                crate::option::Option::None
+            }
+        }
+        fn size_hint(&self) -> (usize, crate::option::Option<usize>) {
+            let n = self.len - self.idx;
+            (n, crate::option::Option::Some(n))
+        }
+    }
+    impl crate::iter::ExactSizeIterator for EscapeDebug {
+        fn len(&self) -> usize {
+            self.len - self.idx
+        }
+    }
+    impl crate::iter::DoubleEndedIterator for EscapeDebug {
+        fn next_back(&mut self) -> crate::option::Option<char> {
+            if self.idx < self.len {
+                self.len -= 1;
+                crate::option::Option::Some(self.buf[self.len])
             } else {
                 crate::option::Option::None
             }

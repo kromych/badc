@@ -228,6 +228,9 @@ pub(crate) struct FrontEnd {
     /// `--extern-env <crate>:<KEY>=<VAL>`: per-dependency env var for `env!`/`option_env!`.
     #[cfg(feature = "rust")]
     pub(crate) rust_extern_envs: Vec<(String, String, String)>,
+    /// `--extern-dep <owner>:<alias>=<target>`: per-crate extern alias override (empty owner = primary crate).
+    #[cfg(feature = "rust")]
+    pub(crate) rust_extern_deps: Vec<(String, String, String)>,
     /// `--crate-name <name>`: primary Rust crate name for `module_path!()`.
     #[cfg(feature = "rust")]
     pub(crate) rust_crate_name: Option<String>,
@@ -338,6 +341,8 @@ impl Default for Codegen {
 pub(crate) enum LinkMarker {
     /// `-l<name>`.
     Lib(String),
+    /// `-framework <name>` (Mach-O).
+    Framework(String),
     /// `--start-group` / `-(` when true, `--end-group` / `-)` when false.
     Group(bool),
     /// `--whole-archive` when true, `--no-whole-archive` when false.
@@ -361,6 +366,8 @@ pub(crate) struct Link {
     /// ld64's `-bundle_loader`: the executable a bundle binds its imports to.
     pub(crate) bundle_loader: Option<PathBuf>,
     pub(crate) library_paths: Vec<String>,
+    /// `-F<dir>`: Mach-O framework search paths.
+    pub(crate) framework_paths: Vec<String>,
     /// `-T` / `--script`: switches to the per-input-section engine.
     pub(crate) script_path: Option<PathBuf>,
     pub(crate) orphan_handling: badc::OrphanHandling,
@@ -477,6 +484,7 @@ impl Default for Link {
             mach_o: badc::MachOImageOptions::default(),
             bundle_loader: None,
             library_paths: Vec::new(),
+            framework_paths: Vec::new(),
             script_path: None,
             orphan_handling: badc::OrphanHandling::Place,
             build_id: badc::BuildId::None,
@@ -943,6 +951,33 @@ fn push_rust_extern_env(
     Ok(())
 }
 
+#[cfg(feature = "rust")]
+fn push_rust_extern_dep(
+    out: &mut Vec<(String, String, String)>,
+    spec: &str,
+) -> Result<(), ParseError> {
+    let Some((owner, mapping)) = spec.split_once(':') else {
+        return Err(ParseError::diag(format!(
+            "badc: error: `--extern-dep` requires `<owner>:<alias>=<target>`, got `{spec}`"
+        )));
+    };
+    let Some((alias, target)) = mapping.split_once('=') else {
+        return Err(ParseError::diag(format!(
+            "badc: error: `--extern-dep` requires `<owner>:<alias>=<target>`, got `{spec}`"
+        )));
+    };
+    let owner = owner.trim();
+    let alias = alias.trim();
+    let target = target.trim();
+    if alias.is_empty() || target.is_empty() {
+        return Err(ParseError::diag(format!(
+            "badc: error: `--extern-dep` requires non-empty `<alias>=<target>`, got `{spec}`"
+        )));
+    }
+    out.push((owner.to_string(), alias.to_string(), target.to_string()));
+    Ok(())
+}
+
 /// A byte count: a decimal integer with an optional unit, decimal (`kB`,
 /// `MB`, `GB`, `TB`, `PB`, `EB`) or binary (`KiB`, `MiB`, `GiB`, `TiB`,
 /// `PiB`, `EiB`).
@@ -1057,7 +1092,11 @@ pub(crate) fn parse_args(argv: Vec<String>) -> Result<Parsed, ParseError> {
                 continue;
             }
             if a.starts_with('-') && a != "-" {
-                let is_link = linker_group(a) || a.starts_with("-l") || a.starts_with("-L");
+                let is_link = linker_group(a)
+                    || a.starts_with("-l")
+                    || a.starts_with("-L")
+                    || a.starts_with("-F")
+                    || a == "-framework";
                 if saw_positional && !is_link {
                     break;
                 }
@@ -1073,6 +1112,8 @@ pub(crate) fn parse_args(argv: Vec<String>) -> Result<Parsed, ParseError> {
                         | "-U"
                         | "-L"
                         | "-l"
+                        | "-F"
+                        | "-framework"
                         | "-u"
                         | "-T"
                         | "-e"
@@ -2127,6 +2168,18 @@ impl Parser {
                 push_rust_extern_env(&mut front.rust_extern_envs, &s["--extern-env=".len()..])?;
             }
             #[cfg(feature = "rust")]
+            "--extern-dep" => {
+                let spec = operand(
+                    iter,
+                    "badc: error: --extern-dep requires <owner>:<alias>=<target>",
+                )?;
+                push_rust_extern_dep(&mut front.rust_extern_deps, &spec)?;
+            }
+            #[cfg(feature = "rust")]
+            s if s.starts_with("--extern-dep=") => {
+                push_rust_extern_dep(&mut front.rust_extern_deps, &s["--extern-dep=".len()..])?;
+            }
+            #[cfg(feature = "rust")]
             "--crate-name" => {
                 let name = operand(iter, "badc: error: --crate-name requires <name>")?;
                 front.rust_crate_name = Some(name);
@@ -2988,6 +3041,17 @@ impl Parser {
                 .library_paths
                 .push(operand(iter, "badc: error: -L requires a directory")?),
             s if s.starts_with("-L") && s.len() > 2 => link.library_paths.push(s[2..].to_string()),
+            "-F" => link
+                .framework_paths
+                .push(operand(iter, "badc: error: -F requires a directory")?),
+            s if s.starts_with("-F") && s.len() > 2 => {
+                link.framework_paths.push(s[2..].to_string())
+            }
+            "-framework" => {
+                let name = operand(iter, "badc: error: -framework requires a framework name")?;
+                link.markers
+                    .push((self.positional.len(), LinkMarker::Framework(name)));
+            }
             // `--entry=<sym>` fixes the image entry symbol at the link
             // step, so precompiled `.o` inputs need no `#pragma
             // entrypoint` stub. Mirrors the pragma but wins over it.

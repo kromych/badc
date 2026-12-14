@@ -9,7 +9,8 @@ Pins:
 Each asset is verified against its pinned sha256 before extraction into
 ``demos/hare/.cache/``, and the patches under ``patches/`` are applied to it:
 harec emits Mach-O sections for an ``<arch>-darwin`` target and carries a
-Darwin test runtime, and QBE writes an Apple section name unquoted. Exits with
+Darwin test runtime, QBE writes an Apple section name unquoted, and the
+standard library and ``cmd/hare`` gain a ``darwin`` platform. Exits with
 status ``MISSING_ASSET`` when the release does not carry an asset yet; the
 smoke reports that as a skip.
 """
@@ -76,6 +77,7 @@ HARE = Archive(
     sha256="dcf1d7153df834715fd9a18cfc5fabf2eb2076db9c46833668d57f2622f8eb19",
     src_dirname="hare-0.26.3",
     markers=("Makefile", "makefiles/linux.x86_64.mk", "makefiles/linux.aarch64.mk"),
+    patches=("hare-darwin.patch",),
 )
 ARCHIVES = (HAREC, QBE, HARE)
 

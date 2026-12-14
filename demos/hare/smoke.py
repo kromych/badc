@@ -25,7 +25,9 @@ Pipeline:
     Darwin test runtime's constants and struct layouts against the SDK
     (compiled by the host cc and by badc), and harec's 39-test suite runs
     for the ``-O0`` and ``-O`` builds, compiled for ``aarch64-darwin``,
-    assembled and linked by badc.
+    assembled and linked by badc. ``sys/+darwin`` is checked against the
+    SDK, and the ``hare`` driver, built by the ``-O`` harec and QBE with badc
+    as ``AS`` and ``LD``, rebuilds itself to a fixed point and runs a program.
   - Native execution on Linux (``x86_64`` and ``aarch64``):
       * runs ``harec``'s full 39-test suite (``./tests/run``) for both ``-O0``
         and ``-O`` builds (which also invokes ``./.bin/harec`` via
@@ -40,7 +42,8 @@ Pipeline:
     and the standard library's tests, each count against its floor.
 
 POSIX only: upstream Hare and harec target POSIX hosts (Linux / *BSD runtime);
-``patches/`` adds harec's Mach-O output and Darwin test runtime.
+``patches/`` adds harec's Mach-O output and Darwin test runtime, and the
+Hare standard library's ``darwin`` platform.
 Override the badc binary via ``BADC`` (default: ``target/release/badc``).
 """
 
@@ -473,6 +476,72 @@ def run_darwin_execution(
         if r.returncode != 0:
             fail(f"[{label}] harec ./tests/run on macOS", r.stdout + r.stderr)
         print(f"smoke OK [{label}]: harec ./tests/run on macOS ({len(test_names)} native tests passed)")
+    run_darwin_hare_driver(badc, *toolchains["badc-O"], work)
+
+
+def run_darwin_hare_driver(badc: Path, hb: Path, qb: Path, work: Path) -> None:
+    """cmd/hare on macOS: sys/+darwin checked against the SDK, the driver
+    bootstrapped by the badc-built harec and QBE with badc as AS and LD, two
+    stages rebuilding it with distinct caches and outputs to the same image,
+    and the last stage running a program."""
+    start = time.monotonic()
+    r = subprocess.run(
+        [sys.executable, str(HARE_DIR / "darwin_abi.py"), "sys", "--check",
+         str(HARE_SRC / "sys" / "+openbsd"), str(HARE_SRC / "sys" / "+darwin")],
+        capture_output=True, text=True,
+    )
+    if r.returncode != 0:
+        fail("sys/+darwin against the SDK", r.stdout + r.stderr)
+    tree = work / "darwin-hare"
+    shutil.copytree(HARE_SRC, tree)
+    shutil.copy2(tree / "configs" / "darwin.mk", tree / "config.mk")
+    tools = {}
+    for name, flags in (("as", "-q -c"), ("ld", "-q")):
+        tools[name] = work / f"darwin-hare-{name}"
+        tools[name].write_text(f'#!/bin/sh\nexec "{badc}" {flags} "$@"\n')
+        tools[name].chmod(0o755)
+    env = {
+        **os.environ, "HAREPATH": ".", "HAREC": str(hb), "QBE": str(qb),
+        "AS": str(tools["as"]), "LD": str(tools["ld"]), "CC": str(tools["ld"]), "NO_COLOR": "1",
+    }
+    r = subprocess.run(
+        ["make", f"-j{min(4, os.cpu_count() or 1)}", f"HAREC={hb}", f"QBE={qb}",
+         f"AS={tools['as']}", f"LD={tools['ld']}", ".bin/hare-configured"],
+        cwd=tree, env=env, capture_output=True, text=True,
+    )
+    if r.returncode != 0:
+        fail("hare driver bootstrap on macOS", r.stdout + r.stderr)
+    stage = tree / ".bin" / "hare-configured"
+    images = []
+    for name in ("s2", "s3"):
+        out = work / f"darwin-hare-{name}"
+        r = subprocess.run(
+            [str(stage), "build", "-o", str(out / "hare"), "./cmd/hare"],
+            cwd=tree, env={**env, "HARECACHE": str(out / "cache")}, capture_output=True, text=True,
+        )
+        if r.returncode != 0:
+            fail(f"cmd/hare {name} on macOS", r.stdout + r.stderr)
+        stage = out / "hare"
+        images.append(stage.read_bytes())
+    if images[0] != images[1]:
+        fail("cmd/hare on macOS: the second and third stages differ")
+    # A `-` or `+` in a file name is a build tag, so the name has none.
+    hello = work / "darwin-hare-run" / "hello.ha"
+    hello.parent.mkdir()
+    hello.write_text(
+        'use fmt;\n\nexport fn main() void = {\n\tfmt::println("hello from hare on macOS")!;\n};\n'
+    )
+    r = subprocess.run(
+        [str(stage), "run", str(hello)],
+        cwd=tree, env={**env, "HARECACHE": str(hello.parent / "cache")},
+        capture_output=True, text=True,
+    )
+    if r.returncode != 0 or r.stdout.strip() != "hello from hare on macOS":
+        fail("hare run on macOS", r.stdout + r.stderr)
+    print(
+        f"smoke OK [badc-O]: cmd/hare on macOS rebuilds itself to a fixed point "
+        f"({len(images[1])} bytes) and runs a program ({time.monotonic() - start:.1f}s)"
+    )
 
 
 def build_selfhosted_hare_driver(

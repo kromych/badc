@@ -30,11 +30,20 @@ It then applies `patches/`:
 * `harec-darwin-rt.patch`: the Darwin test runtime (`rt/+darwin`, through
   libSystem after `rt/+openbsd`), `configs/darwin.mk`, and the platform
   makefiles naming their own `rt/initfini.ha` and link script;
-* `qbe-apple-section.patch`: QBE writes an Apple `.section` name unquoted.
+* `qbe-apple-section.patch`: QBE writes an Apple `.section` name unquoted;
+* `hare-darwin.patch`: the standard library's `darwin` platform, through
+  libSystem after `+openbsd`; `rt` starts from the C library's `main` and
+  bounds its tables by ld64's section names; `cmd/hare` builds for `Darwin`
+  with QBE's Apple target and harec's `-darwin` target. `kevent` and
+  `kqueue` are not bound yet.
 
 `darwin_abi.py check FILE...` compares the constants and struct layouts of
 Hare files with the macOS SDK's headers, through a C program compiled by the
-host cc and by badc; `darwin_abi.py errno` generates `rt/+darwin/errno.ha`.
+host cc and by badc, and each libc binding's parameters, variadism, and
+availability with the C function's; `darwin_abi.py errno` generates
+`rt/+darwin/errno.ha`. `darwin_abi.py sys` generates the types, sockets,
+signals, errno, and `ucontext` of `sys/+darwin` from OpenBSD's files and the
+SDK, and `sys --check` verifies the patched tree against them.
 
 ## What the smoke checks
 
@@ -62,7 +71,9 @@ host cc and by badc; `darwin_abi.py errno` generates `rt/+darwin/errno.ha`.
 4. **Native execution on macOS** (`aarch64`): checks `rt/+darwin` against the
    SDK and runs `harec`'s 39-test suite for `aarch64-darwin`, with the
    `badc`-built `harec` and QBE at `-O0` and `-O`, assembled and linked by
-   `badc`.
+   `badc`; checks `sys/+darwin` against the SDK; bootstraps `cmd/hare` with
+   the `-O` pair and `badc` as `AS` and `LD`, rebuilds it twice, with
+   distinct caches and outputs, to the same image, and runs a program with it.
 5. **Native execution** (Linux `x86_64` and `aarch64`):
    * runs `harec`'s full 39-test suite (`./tests/run`) on the `badc`-assembled,
      `badc --ld`-linked binaries at both `-O0` and `-O` (including `rt::compile`
@@ -98,4 +109,5 @@ See [`src/hare/README.md`](../../src/hare/README.md) for full documentation of
 the `badc --hare` frontend.
 
 POSIX only: upstream Hare targets POSIX systems and has no Darwin or Windows
-runtime; on Windows the smoke prints a skip and exits 0.
+runtime, which `patches/` adds for Darwin; on Windows the smoke prints a skip
+and exits 0.

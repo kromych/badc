@@ -248,7 +248,7 @@ def _discover_hare_modules(root: Path, active: set[str]) -> dict[str, tuple[list
         if not mod_parts:
             continue
         if len(mod_parts) >= 2 and mod_parts[0] == "rt" and mod_parts[1] in (
-            "linux", "freebsd", "openbsd", "netbsd", "dragonflybsd", "libc", "test"
+            "linux", "freebsd", "openbsd", "netbsd", "dragonflybsd", "darwin", "libc", "test"
         ):
             dirnames[:] = []
             continue

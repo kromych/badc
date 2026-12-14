@@ -1349,3 +1349,84 @@ fn zig_translate_c_prints_a_header_as_zig() {
         assert!(text.contains(want), "missing:\n{want}\nin:\n{text}");
     }
 }
+
+/// A `.h` module root is the header's translation: its functions call into
+/// the C objects linked beside, and its macros and records are usable. It
+/// imports `c_builtins` and `helpers` when its module depends on both, else
+/// the `std` namespaces (the stub `cast` tells them apart); diagnostics in
+/// it name the translation.
+#[test]
+fn zig_module_rooted_at_a_c_header_is_its_translation() {
+    let dir = TempDir::new("badc-cli-zig-c-header-module");
+    let files = [
+        (
+            "add.h",
+            "int add(int a, int b);\nstruct pair { int a, b; };\n\
+             int pair_sum(const struct pair *p);\n#define BASE 40\n#define TWO ((int)2)\n\
+             #define BAD (1 +\n",
+        ),
+        (
+            "add.c",
+            "#include \"add.h\"\nint add(int a, int b) { return a + b; }\n\
+             int pair_sum(const struct pair *p) { return p->a + p->b; }\n",
+        ),
+        (
+            "main.zig",
+            "const c = @import(\"c\");\npub fn main() u8 {\n    \
+             const p = c.struct_pair{ .a = 1, .b = 2 };\n    \
+             return @intCast(c.add(c.BASE, c.TWO) + c.pair_sum(&p) - 3);\n}\n",
+        ),
+        (
+            "bad.zig",
+            "const c = @import(\"c\");\npub fn main() u8 {\n    return c.BAD;\n}\n",
+        ),
+        ("builtins.zig", "pub const unused = 0;\n"),
+        (
+            "helpers.zig",
+            "pub fn cast(comptime T: type, x: anytype) T {\n    return x * 3;\n}\n",
+        ),
+    ];
+    for (name, text) in files {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let path = |name: &str| dir.join(name).display().to_string();
+    let header = path("add.h");
+    let built = [
+        "--zig-no-stdlib".to_string(),
+        format!("--zig-dep=c={header}"),
+        format!("--zig-module=c={header}"),
+        format!("--zig-dep=c_builtins={}", path("builtins.zig")),
+        format!("--zig-dep=helpers={}", path("helpers.zig")),
+    ];
+    let std_form = [format!("--zig-dep=c={header}")];
+    for (tag, flags, code) in [("std", &std_form[..], 42), ("build", &built, 46)] {
+        let bin = exe_path(&dir, tag);
+        let out = badc()
+            .args(flags)
+            .arg(path("main.zig"))
+            .arg(path("add.c"))
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{tag}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            Command::new(&bin).output().unwrap().status.code(),
+            Some(code),
+            "{tag}"
+        );
+    }
+    let out = badc()
+        .args(["--interp", &format!("--zig-dep=c={header}")])
+        .arg(path("bad.zig"))
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    let want = format!("{header} (translated):");
+    assert!(!out.status.success() && err.contains(&want), "{err}");
+    assert!(err.contains("unable to translate C expr"), "{err}");
+}

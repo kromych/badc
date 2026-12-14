@@ -230,6 +230,27 @@ pub(crate) fn zig_translate_c(cli: &Cli, inputs: &Inputs, stdin: &StdinSource) {
     });
 }
 
+/// The Zig translation of the C header `path` a Zig module binds, under
+/// the C options; its diagnostics are written and an error exits.
+#[cfg(feature = "zig")]
+pub(crate) fn zig_translate_header(cli: &Cli, path: &str) -> String {
+    let mut front = cli.front.clone();
+    front.zig_translate_c = true;
+    let sources = [path.to_string()];
+    let reloc_opts =
+        cli.codegen
+            .relocatable_options(cli.front.optimize, pic_link_default(cli), &cli.front.diag);
+    let mut cfg = CompileCfg::new(cli, reloc_opts, &sources, None);
+    (cfg.front, cfg.deps) = (&front, None);
+    let mut log = TuLog::default();
+    let res = translate_tu(path, None, &cfg, &mut log);
+    log.flush();
+    match res {
+        Ok(p) => p.zig_translation,
+        Err(()) => std::process::exit(1),
+    }
+}
+
 /// `--dump-enumerators`: one `<name>\t<value>` line per enumeration
 /// constant each source declares at file scope.
 pub(crate) fn dump_enumerators(cli: &Cli, inputs: &Inputs, stdin: &StdinSource) {

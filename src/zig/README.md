@@ -84,7 +84,13 @@ builds each one on its own. `-c -o` does not take C inputs beside Zig ones.
 
 - `--zig-test`: build a runner for the reachable `test` declarations;
   `--zig-test-filter=<text>` keeps those whose name contains it.
-- `--zig-dep=<name>=<path>`: `@import("<name>")` is the source at `<path>`.
+- `--zig-dep=<name>=<path>`: `@import("<name>")` is the source at `<path>`;
+  a `.h` path is the C header's translation, made under the C options. It
+  imports the modules `c_builtins` and `helpers` when its module depends on
+  both, as a build's translation step writes it, else
+  `std.zig.c_translation`.
+- `--zig-translate-c`: print each C input's declarations and macros as the
+  Zig module `zig translate-c` writes.
 - `--zig-std=<dir>`: `@import("std")` is `<dir>/std.zig`, or `<dir>` when it
   is a file, instead of the bundled `std`.
 - `--zig-no-stdlib`: leave the bundled `std` out.

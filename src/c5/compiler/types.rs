@@ -737,6 +737,7 @@ fn const_level_bit(level: i64) -> i64 {
 
 /// Whether `ty` records `const`, `volatile` and `_Atomic` at derivation
 /// `level`, 0 being the base type.
+#[cfg(feature = "zig")]
 pub(crate) fn level_qualifiers(ty: i64, level: i64) -> (bool, bool, bool) {
     let has = |bit: i64| ty & bit != 0;
     (

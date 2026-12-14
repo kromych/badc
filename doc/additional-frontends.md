@@ -65,7 +65,8 @@ Each frontend adds options of its own:
   `--zig-test-filter` selects by name, `--zig-dep=<name>=<path>` binds
   `@import("<name>")` in the root module or in the last
   `--zig-module=<name>=<path>`, as each Zig module has its own imports,
-  `--zig-std=<dir>` replaces the bundled `std`,
+  and a `.h` `<path>` binds the C header's translation, which
+  `--zig-translate-c` prints; `--zig-std=<dir>` replaces the bundled `std`,
   `--zig-no-stdlib` leaves it out, and `--zig-mode` sets the build mode
   `@import("builtin").mode` reports.
 * Fortran: `-ffree-form`, `-ffixed-form` and `--fortran-form=free|fixed`

@@ -36,6 +36,7 @@ pub(crate) enum ZigItem {
 }
 
 /// What a parameter declaration spelled beyond its type tag.
+#[cfg_attr(not(feature = "zig"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct ParamSpelling {
     pub sym: Option<u32>,

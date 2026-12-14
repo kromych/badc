@@ -842,7 +842,9 @@ Zig options (the `zig` feature; `.zig` inputs are Zig sources):
                            options after it are its dependencies.
   --zig-dep=<name>=<path>  `@import(\"<name>\")` in the files of the last
                            --zig-module, or of the root module before any,
-                           is the module rooted at <path>.
+                           is the module rooted at <path>. A `.h` <path>
+                           is a C header, translated as --zig-translate-c
+                           does under the C options.
   --zig-translate-c        Print each C source's declarations and macros as
                            a Zig module, as `zig translate-c` does; the C
                            options apply.

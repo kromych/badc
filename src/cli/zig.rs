@@ -118,8 +118,9 @@ fn parse_build_mode(cli: &Cli) -> BuildMode {
     }
 }
 
-/// The file system, and standard input for `-`, which imports nothing.
-struct FsLoader<'a>(&'a StdinSource);
+/// The file system, and standard input for `-`, which imports nothing; a
+/// C header a module names reads as its translation, by canonical path.
+struct FsLoader<'a>(&'a StdinSource, std::collections::HashMap<String, String>);
 
 impl Loader for FsLoader<'_> {
     fn load(&mut self, from: Option<&str>, path: &str) -> Result<Option<Loaded>, String> {
@@ -137,10 +138,15 @@ impl Loader for FsLoader<'_> {
             },
         };
         let canon = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
-        let text = std::fs::read_to_string(&canon)
-            .map_err(|e| format!("cannot read `{}`: {e}", p.display()))?;
         let key = canon.to_string_lossy().into_owned();
         let shown = from.map_or_else(|| path.to_string(), |_| p.to_string_lossy().into_owned());
+        let (text, shown) = match self.1.get(&key) {
+            Some(t) => (t.clone(), format!("{shown} (translated)")),
+            None => match std::fs::read_to_string(&canon) {
+                Ok(t) => (t, shown),
+                Err(e) => return Err(format!("cannot read `{}`: {e}", p.display())),
+            },
+        };
         Ok(Some(Loaded {
             key,
             path: shown,
@@ -164,8 +170,47 @@ fn embed_beside(from: &str, path: &str) -> Option<Vec<u8>> {
     std::fs::read(dir.join(path)).ok()
 }
 
+/// The Zig translation of each C header (`.h`) a `--zig-module` or
+/// `--zig-dep` binds, by canonical path: importing the modules
+/// `c_builtins` and `helpers` when the header's module depends on both, as
+/// a build's translation step writes it, else their `std` namespaces.
+fn translate_headers(cli: &Cli) -> std::collections::HashMap<String, String> {
+    let canon = |p: &str| {
+        std::fs::canonicalize(p).map_or_else(|_| p.to_string(), |c| c.to_string_lossy().into())
+    };
+    let mut deps: std::collections::HashMap<String, Vec<&str>> = Default::default();
+    let mut module = None;
+    for arg in &cli.front.zig_modules {
+        match arg {
+            ZigModuleArg::Module(_, path) => module = Some(canon(path)),
+            ZigModuleArg::Dep(name, _) => {
+                if let Some(m) = &module {
+                    deps.entry(m.clone()).or_default().push(name);
+                }
+            }
+        }
+    }
+    let mut out = std::collections::HashMap::new();
+    for arg in &cli.front.zig_modules {
+        let (ZigModuleArg::Module(_, path) | ZigModuleArg::Dep(_, path)) = arg;
+        let key = canon(path);
+        if !path.ends_with(".h") || out.contains_key(&key) {
+            continue;
+        }
+        let text = super::objects::zig_translate_header(cli, path);
+        let built =
+            (deps.get(&key)).is_some_and(|d| d.contains(&"c_builtins") && d.contains(&"helpers"));
+        let text = match built {
+            true => badc::Compiler::zig_module_imports(&text),
+            false => text,
+        };
+        out.insert(key, text);
+    }
+    out
+}
+
 fn compile_zig_sources(cli: &Cli, zig_sources: &[String], stdin: &StdinSource) -> badc::Program {
-    let mut loader = FsLoader(stdin);
+    let mut loader = FsLoader(stdin, translate_headers(cli));
     let mut builder = GraphBuilder::new();
     let mut add = |builder: &mut GraphBuilder, name: &str, path: &str| {
         (builder.add_module(&mut loader, name, path)).unwrap_or_else(|e| unreadable(e))

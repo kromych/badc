@@ -349,10 +349,7 @@ mod tests {
     #[test]
     fn self_backedge_keeps_a_loop_label() {
         let f = FunctionSsa {
-            blocks: vec![
-                mk_block(Terminator::Jmp(1)),
-                mk_block(Terminator::Jmp(1)),
-            ].into(),
+            blocks: vec![mk_block(Terminator::Jmp(1)), mk_block(Terminator::Jmp(1))].into(),
             ..Default::default()
         };
         let StructuredCfg::Tree(nodes) = structurize(&f, false) else {
@@ -361,7 +358,10 @@ mod tests {
         let StructNode::BasicBlock {
             term: StructTerm::Jmp(BranchAction::Inline { body, .. }),
             ..
-        } = &nodes[0] else { panic!("entry jump") };
+        } = &nodes[0]
+        else {
+            panic!("entry jump")
+        };
         assert!(matches!(body[0], StructNode::Loop { header: 1, .. }));
     }
 

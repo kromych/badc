@@ -432,7 +432,13 @@ fn nested_calls_share_the_outgoing_varargs_area() {
         for opt in ["-O0", "-O"] {
             must_badc(
                 &dir,
-                &[&format!("--target={target}"), opt, "nested.c", "-o", "nested.wasm"],
+                &[
+                    &format!("--target={target}"),
+                    opt,
+                    "nested.c",
+                    "-o",
+                    "nested.wasm",
+                ],
             );
             let out = run_freestanding(&dir.join("nested.wasm"));
             assert_eq!(out.exit, 0, "{target} {opt} {}", out.stderr);
@@ -452,7 +458,10 @@ fn large_functions_recycle_locals_across_temporaries() {
     src.push_str("int main(void) { return check(3); }\n");
     write_src(&dir, "large.c", &src);
     for opt in ["-O0", "-O"] {
-        must_badc(&dir, &["--target=wasm32", opt, "large.c", "-o", "large.wasm"]);
+        must_badc(
+            &dir,
+            &["--target=wasm32", opt, "large.c", "-o", "large.wasm"],
+        );
         let out = run_freestanding(&dir.join("large.wasm"));
         assert_eq!(out.exit, 0, "{opt} {}", out.stderr);
     }

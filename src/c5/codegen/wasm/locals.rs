@@ -1975,7 +1975,15 @@ fn allocate_coalesced_locals(
     }
     // Cap quadratic adjacency storage on giant generated functions.
     if m > MAX_COLOR_NODES {
-        allocate_block_locals(func, &nodes, val_types, tree_inline, root_consumer, val_locals, alloc);
+        allocate_block_locals(
+            func,
+            &nodes,
+            val_types,
+            tree_inline,
+            root_consumer,
+            val_locals,
+            alloc,
+        );
         return;
     }
 
@@ -2567,12 +2575,21 @@ pub(crate) fn build_layout(
         );
         ti
     } else {
-        let nodes = func.insts.iter().enumerate()
+        let nodes = func
+            .insts
+            .iter()
+            .enumerate()
             .filter(|(i, inst)| live[*i] && has_use[*i] && inst_has_value(inst))
             .map(|(i, _)| i as ValueId);
         if n > MAX_COLOR_NODES {
             allocate_block_locals(
-                func, &nodes.collect::<Vec<_>>(), &val_types, &[], &[], &mut val_locals, &mut alloc,
+                func,
+                &nodes.collect::<Vec<_>>(),
+                &val_types,
+                &[],
+                &[],
+                &mut val_locals,
+                &mut alloc,
             );
         } else {
             for v in nodes {

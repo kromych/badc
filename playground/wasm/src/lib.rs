@@ -1,3 +1,4 @@
+mod bindings;
 mod debug;
 mod flags;
 mod gfx;

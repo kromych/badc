@@ -2,7 +2,8 @@
 // for <playground.h> -- pixels and textures, 2D drawing, text and transforms,
 // lit 3D meshes, shaders and render targets, controls and input -- its
 // resource limits and pointer checks, the debugger across pg_frame(), a run
-// in site/worker.js, and site/gfx.js's renderers over mock contexts.
+// in site/worker.js, site/gfx.js's renderers over mock contexts, and the
+// other languages' bindings.
 //   node playground/check_gfx.mjs
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -895,5 +896,123 @@ int main(void) {
   console.log("11. Adversarial PGFX truncation fuzz, implicit init, C2D stack, controls, Escape blur: ok");
 }
 
+
+// 12. The bindings of Modula-2, Hare, C3, Zig and Fortran compile and draw frames
+{
+  const langs = [
+    {
+      name: "Modula-2",
+      file: "Demo.mod",
+      src: `MODULE Demo;
+FROM Playground IMPORT pg_init, pg_frame, pg_clear, pg_rect, pg_text, pg_slider_f;
+VAR s: REAL;
+BEGIN
+  IF pg_init(160, 120, "M2") # 0 THEN
+    WHILE pg_frame() # 0 DO
+      s := pg_slider_f("s", "Scale", 0.5, 2.0, 1.0, 0.1);
+      pg_clear(101420FFH);
+      pg_rect(4.0, 4.0, 32.0 * s, 24.0, 4C8DFFFFH);
+      pg_text(8.0, 8.0, 12.0, 0FFFFFFFFH, "M2");
+    END;
+  END;
+END Demo.
+`,
+    },
+    {
+      name: "Hare",
+      file: "main.ha",
+      src: `use playground;
+fn cstr(s: str) *const u8 = *(&s: **const u8);
+export fn main() void = {
+	playground::init(160, 120, cstr("Hare\\0"));
+	for (playground::frame() != 0) {
+		const s = playground::slider_f(cstr("s\\0"), cstr("Scale\\0"), 0.5f32, 2.0f32, 1.0f32, 0.1f32);
+		playground::clear(0x101420FFu32);
+		playground::circle(80.0f32, 60.0f32, 20.0f32 * s, 0x36C98CFFu32);
+		playground::text(8.0f32, 8.0f32, 12.0f32, 0xFFFFFFFFu32, cstr("Hare\\0"));
+	};
+};
+`,
+    },
+    {
+      name: "C3",
+      file: "main.c3",
+      src: `module demo;
+import playground;
+fn int main() {
+    playground::init(160, 120, "C3");
+    while (playground::frame() != 0) {
+        float s = playground::slider_f("s", "Scale", 0.5f, 2.0f, 1.0f, 0.1f);
+        playground::clear(playground::rgb(16, 20, 32));
+        playground::rect(10.0f, 10.0f, 40.0f * s, 30.0f, playground::colormap(0.75f, playground::CMAP_VIRIDIS));
+        playground::text(8.0f, 8.0f, 12.0f, playground::rgb(255, 255, 255), "C3");
+    }
+    return 0;
+}
+`,
+    },
+    {
+      name: "Zig",
+      file: "main.zig",
+      src: `const pg = @import("playground");
+pub fn main() void {
+    _ = pg.init(160, 120, "Zig");
+    while (pg.frame()) {
+        const s = pg.pg_slider_f("s", "Scale", 0.5, 2.0, 1.0, 0.1);
+        pg.clear(pg.rgb(16, 20, 32));
+        pg.circle(80.0, 60.0, 20.0 * s, pg.colormap(0.6, pg.CMAP_PLASMA));
+        pg.text(8.0, 8.0, 12.0, pg.rgb(255, 255, 255), "Zig");
+    }
+}
+`,
+    },
+    {
+      name: "Fortran",
+      file: "main.f90",
+      src: `program demo
+  use playground
+  implicit none
+  integer(c_int32_t) :: ok
+  real(c_float) :: s
+  ok = pg_init(160, 120, 'Fortran')
+  do while (pg_frame() /= 0)
+    s = pg_slider_f('s', 'Scale', 0.5, 2.0, 1.0, 0.1)
+    call pg_clear(pg_rgb(16, 20, 32))
+    call pg_rect(10.0, 10.0, 40.0 * s, 30.0, pg_colormap(0.5, PG_CMAP_TURBO))
+    call pg_text(8.0, 8.0, 12.0, pg_rgb(255, 255, 255), 'Fortran')
+  end do
+end program demo
+`,
+    },
+  ];
+  for (const l of langs) {
+    resetCapture();
+    const req = encodeRunRequest({
+      mode: "run",
+      target: "linux-x64",
+      flags: "-O",
+      binaryKind: "exe",
+      activeFile: l.file,
+      files: [{ name: l.file, content: l.src }],
+    });
+    const m0 = decodeRunReply(callExport(wasm, wasm.wasm_run_start, req)).meta;
+    assert.equal(m0.ok, true, `${l.name} start failed: ${m0.error}`);
+    assert.equal(m0.suspended, true, `${l.name} expected suspend`);
+    const m1 = resumeRun({ dt: 0.016, time: 0.016 });
+    assert.equal(m1.ok, true, `${l.name} frame 1 failed: ${m1.error}`);
+    assert.equal(m1.suspended, true);
+    const m2 = resumeRun({ stop: true, dt: 0.016, time: 0.032 });
+    assert.equal(m2.ok, true, `${l.name} stop failed: ${m2.error}`);
+    assert.equal(m2.exit_code, 0, `${l.name} exit code`);
+    assert.ok(frames.length >= 2, `${l.name} expected >= 2 frames`);
+    const parsed0 = parsePgfx(frames[0]);
+    const parsed1 = parsePgfx(frames[1]);
+    assert.equal(parsed0.cmds[0].op, OP.INIT, `${l.name} INIT`);
+    assert.ok(parsed1.cmds.some((c) => c.op === OP.CONTROL_SPEC), `${l.name} CONTROL_SPEC`);
+    assert.ok(parsed1.cmds.some((c) => c.op === OP.CLEAR), `${l.name} CLEAR`);
+    assert.ok(parsed1.cmds.some((c) => c.op === OP.TEXT), `${l.name} TEXT`);
+  }
+  console.log("12. Multi-language bindings (Modula-2, Hare, C3, Zig, Fortran): ok");
+}
 
 console.log("all graphics runtime checks passed");

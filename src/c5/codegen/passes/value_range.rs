@@ -1258,9 +1258,11 @@ fn edge_bounds(
 /// The branch bounds in force per block, for the range of a value as a
 /// reader in that block sees it.
 struct Guards {
-    /// Per canonical value: `(block the bound holds from, bound)`. The
-    /// bound holds in every block that one dominates.
-    on: crate::hash::HashMap<ValueId, Vec<(BlockId, Bound)>>,
+    /// Per canonical value, its index into `lists`, or `NO_GUARDS`.
+    at: Vec<u32>,
+    /// `(block the bound holds from, bound)` lists. A bound holds in every
+    /// block that block dominates.
+    lists: Vec<Vec<(BlockId, Bound)>>,
     /// Dominator-tree entry / exit stamps; `u32::MAX` off the tree.
     tin: Vec<u32>,
     tout: Vec<u32>,
@@ -1268,6 +1270,8 @@ struct Guards {
 
 /// Bounds kept per value; the ones past it are not applied.
 const MAX_GUARDS: usize = 16;
+
+const NO_GUARDS: u32 = u32::MAX;
 
 /// `(cond, holds)` of the conditional edge `pred -> succ`.
 fn edge_condition(func: &FunctionSsa, pred: BlockId, succ: BlockId) -> Option<(ValueId, bool)> {
@@ -1333,7 +1337,8 @@ impl Guards {
     ) -> Self {
         let n = func.blocks.len();
         let (tin, tout) = dom_stamps(idom);
-        let mut on: crate::hash::HashMap<ValueId, Vec<(BlockId, Bound)>> = Default::default();
+        let mut at: Vec<u32> = Vec::new();
+        let mut lists: Vec<Vec<(BlockId, Bound)>> = Vec::new();
         for b in 0..n as BlockId {
             let Some(p) = sole_pred(graph, b) else {
                 continue;
@@ -1350,19 +1355,36 @@ impl Guards {
                 .copied()
                 .unwrap_or(false);
             edge_bounds(func, numbers, params, cond, holds, low_word, |v, bound| {
-                let list = on.entry(v).or_default();
+                if at.len() <= v as usize {
+                    at.resize(func.insts.len().max(v as usize + 1), NO_GUARDS);
+                }
+                if at[v as usize] == NO_GUARDS {
+                    at[v as usize] = lists.len() as u32;
+                    lists.push(Vec::new());
+                }
+                let list = &mut lists[at[v as usize] as usize];
                 if list.len() < MAX_GUARDS {
                     list.push((b, bound));
                 }
             });
         }
-        Guards { on, tin, tout }
+        Guards {
+            at,
+            lists,
+            tin,
+            tout,
+        }
+    }
+
+    fn list(&self, c: ValueId) -> Option<&[(BlockId, Bound)]> {
+        let i = *self.at.get(c as usize)?;
+        self.lists.get(i as usize).map(Vec::as_slice)
     }
 
     /// `r`, the range of canonical value `c`, as a reader in block `b`
     /// sees it.
     fn narrow(&self, b: BlockId, c: ValueId, mut r: Range) -> Range {
-        let Some(list) = self.on.get(&c) else {
+        let Some(list) = self.list(c) else {
             return r;
         };
         let (Some(&at), Some(&until)) = (self.tin.get(b as usize), self.tout.get(b as usize))
@@ -1380,7 +1402,7 @@ impl Guards {
     /// Whether a dominating guard proves canonical value `c` is non-zero at
     /// `width` bytes (4 = low 32 bits, 8 = full 64 bits).
     fn proves_nonzero(&self, b: BlockId, c: ValueId, width: u8, def_range: Range) -> bool {
-        let Some(list) = self.on.get(&c) else {
+        let Some(list) = self.list(c) else {
             return false;
         };
         let (Some(&at), Some(&until)) = (self.tin.get(b as usize), self.tout.get(b as usize))

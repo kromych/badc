@@ -2406,12 +2406,6 @@ impl CLibrary {
     }
 }
 
-/// The library and the exported symbol of C library function `name` on
-/// `target`, as the bundled headers bind it. msvcrt.dll exports the C89
-/// math functions; the C99 ones are the Universal CRT's (ucrtbase.dll),
-/// which also takes `pow` and `frexp` for their IEEE 754 edge cases, and
-/// `hypot`, `hypotf` and `nextafter` are exported under their legacy
-/// underscored names.
 /// `(FE_TOWARDZERO, FE_TONEAREST, FE_UPWARD, FE_DOWNWARD)` as the bundled
 /// <fenv.h> defines them for `target`: the UCRT's values on Windows, the
 /// FPCR's encoding on other AArch64 targets, the x87 control word's else.
@@ -2425,6 +2419,12 @@ pub(crate) fn fe_rounding_modes(target: Target) -> (i64, i64, i64, i64) {
     }
 }
 
+/// The library and the exported symbol of C library function `name` on
+/// `target`, as the bundled headers bind it. msvcrt.dll exports the C89
+/// math functions; the C99 ones are the Universal CRT's (ucrtbase.dll),
+/// which also takes `pow` and `frexp` for their IEEE 754 edge cases, and
+/// `hypot`, `hypotf` and `nextafter` are exported under their legacy
+/// underscored names.
 pub(crate) fn c_library_binding(target: Target, name: &str) -> (CLibrary, &str) {
     if !is_known_libm_fn(name) {
         return (CLibrary::C, name);

@@ -1375,6 +1375,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("stat_timespec.c", 0),
     row("malloc_size.c", 0),
     row("windows_ftelli64_reports_the_stream_position.c", 0),
+    row("windows_getws_reads_the_c_library_stdin.c", 0),
     row("windows_recalloc_zeroes_the_bytes_a_block_grows_by.c", 0),
     row("windows_ucrt_64_bit_time_conversions_and_timezone.c", 0),
     // On Native:

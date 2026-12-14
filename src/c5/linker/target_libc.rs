@@ -547,8 +547,9 @@ mod tests {
     /// On PE, a name the bundled headers bind to ucrtbase.dll, such as an
     /// entry point the UCRT's own inline functions call, joins its set; a
     /// name msvcrt.dll exports stays msvcrt's, and no name is bound to both.
-    /// The UCRT's stream accessor, stream formatters and `_ftelli64` are no
-    /// DLL's: the libc sources define them over msvcrt.dll's streams.
+    /// The UCRT's stream accessor, stream formatters, `_ftelli64` and
+    /// `_getws` on arm64 are no DLL's: the libc sources define them over
+    /// msvcrt.dll's streams.
     #[test]
     fn a_pe_target_takes_ucrtbase_bindings() {
         for target in [Target::WindowsX64, Target::WindowsAarch64] {
@@ -568,6 +569,7 @@ mod tests {
             ] {
                 assert!(!win.admit(name), "{name}");
             }
+            assert_eq!(win.admit("_getws"), target == Target::WindowsX64);
             let ucrt = &win.parts[0].1;
             assert_eq!(ucrt.soname, "ucrtbase.dll");
             assert!(ucrt.exports.contains("__stdio_common_vsnwprintf_s"));

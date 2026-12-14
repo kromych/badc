@@ -281,6 +281,8 @@ fn compute_high_observed_through(
             }
             Inst::Binop { op, lhs, rhs } => match op {
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor => {}
+                // Ror32 reads the low word and the low five count bits.
+                BinOp::Ror32 => {}
                 BinOp::Shl => observe(&mut hi, &mut work, *rhs),
                 _ if cmp32 => {}
                 BinOp::Div | BinOp::Mod | BinOp::Divu | BinOp::Modu
@@ -297,7 +299,8 @@ fn compute_high_observed_through(
                 | BinOp::And
                 | BinOp::Or
                 | BinOp::Xor
-                | BinOp::Shl => {}
+                | BinOp::Shl
+                | BinOp::Ror32 => {}
                 _ if cmp32 => {}
                 BinOp::Div | BinOp::Mod | BinOp::Divu | BinOp::Modu
                     if super::narrow::is_div32(&func.div32, i as ValueId) => {}

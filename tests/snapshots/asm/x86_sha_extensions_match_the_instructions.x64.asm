@@ -42,13 +42,11 @@ Disassembly of section .text:
                	andl	%esi, %r9d
                	andnl	%edx, %ecx, %r8d
                	xorl	%r8d, %r9d
-               	movl	%edi, %r8d
-               	rorl	$0x1b, %r8d
+               	rorxl	$0x1b, %edi, %r8d
                	addl	%r9d, %r8d
                	addl	0x10(%rsp,%rax,4), %r8d
                	addl	%r10d, %r8d
                	addl	$0x5a827999, %r8d       # imm = 0x5A827999
-               	movl	%ecx, %ecx
                	rorl	$0x2, %ecx
                	incq	%rax
                	movq	%rdx, %r10
@@ -89,13 +87,11 @@ Disassembly of section .text:
                	movl	%esi, %r8d
                	xorl	%edx, %r8d
                	xorl	%ecx, %r8d
-               	movl	%edi, %r9d
-               	rorl	$0x1b, %r9d
-               	addl	%r9d, %r8d
+               	rorxl	$0x1b, %edi, %r11d
+               	addl	%r11d, %r8d
                	addl	0x10(%rsp,%rax,4), %r8d
                	addl	%r10d, %r8d
                	addl	$0x6ed9eba1, %r8d       # imm = 0x6ED9EBA1
-               	movl	%esi, %esi
                	rorl	$0x2, %esi
                	incq	%rax
                	movq	%rcx, %r10
@@ -135,19 +131,17 @@ Disassembly of section .text:
                	movq	%rax, %r10
                	movl	%esi, %r8d
                	andl	%edx, %r8d
-               	movl	%esi, %r9d
-               	andl	%ecx, %r9d
-               	xorl	%r9d, %r8d
-               	movl	%edx, %r9d
-               	andl	%ecx, %r9d
-               	xorl	%r9d, %r8d
-               	movl	%edi, %r9d
-               	rorl	$0x1b, %r9d
-               	addl	%r9d, %r8d
+               	movl	%esi, %r11d
+               	andl	%ecx, %r11d
+               	xorl	%r11d, %r8d
+               	movl	%edx, %r11d
+               	andl	%ecx, %r11d
+               	xorl	%r11d, %r8d
+               	rorxl	$0x1b, %edi, %r11d
+               	addl	%r11d, %r8d
                	addl	0x10(%rsp,%rax,4), %r8d
                	addl	%r10d, %r8d
                	addl	$0x8f1bbcdc, %r8d       # imm = 0x8F1BBCDC
-               	movl	%esi, %esi
                	rorl	$0x2, %esi
                	incq	%rax
                	movq	%rcx, %r10
@@ -188,13 +182,11 @@ Disassembly of section .text:
                	movl	%esi, %r8d
                	xorl	%edx, %r8d
                	xorl	%ecx, %r8d
-               	movl	%edi, %r9d
-               	rorl	$0x1b, %r9d
-               	addl	%r9d, %r8d
+               	rorxl	$0x1b, %edi, %r11d
+               	addl	%r11d, %r8d
                	addl	0x10(%rsp,%rax,4), %r8d
                	addl	%r10d, %r8d
                	addl	$0xca62c1d6, %r8d       # imm = 0xCA62C1D6
-               	movl	%esi, %esi
                	rorl	$0x2, %esi
                	incq	%rax
                	movq	%rcx, %r10

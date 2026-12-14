@@ -80,8 +80,10 @@ impl Host for TestHost {
                 let count = args[1].max(0) as usize;
                 let res = mem.read_bytes(ptr, count * 4).map(|bytes| {
                     let sum: u64 = bytes
-                        .chunks_exact(4)
-                        .map(|c| u64::from(u32::from_le_bytes(c.try_into().unwrap())))
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|&c| u64::from(u32::from_le_bytes(c)))
                         .sum();
                     HostCall::Return(sum as i64)
                 });
@@ -279,14 +281,17 @@ int main(void) {
     return count;
 }
 ";
-    let mut dbg = VmDebugger::with_host(compile_c(src), TestHost::default())
-        .with_user_files(["main.c"]);
+    let mut dbg =
+        VmDebugger::with_host(compile_c(src), TestHost::default()).with_user_files(["main.c"]);
     let bps = dbg.set_breakpoints(&[("main.c".to_string(), 5)]);
     assert!(bps[0].verified);
 
     // Run to first ext_frame() suspension (before hitting line 5).
     let s1 = dbg.resume(StepMode::Continue, 100_000).expect("run");
-    assert!(matches!(s1, DebugStop::HostSuspended { tag: 1, .. }), "{s1:?}");
+    assert!(
+        matches!(s1, DebugStop::HostSuspended { tag: 1, .. }),
+        "{s1:?}"
+    );
 
     // Resuming with 1 enters the loop body and hits the breakpoint on line 5.
     let s2 = dbg.resume_after_host(1, None, 100_000).expect("resume");
@@ -302,24 +307,42 @@ int main(void) {
     // StepOver line 5 -> back to line 4 -> suspend on second frame.
     let s3 = dbg.resume(StepMode::StepOver, 100_000).expect("step");
     assert!(
-        matches!(s3, DebugStop::Paused { reason: StopReason::Step, .. }),
+        matches!(
+            s3,
+            DebugStop::Paused {
+                reason: StopReason::Step,
+                ..
+            }
+        ),
         "{s3:?}"
     );
     let s4 = dbg.resume(StepMode::Continue, 100_000).expect("cont");
-    assert!(matches!(s4, DebugStop::HostSuspended { tag: 2, .. }), "{s4:?}");
+    assert!(
+        matches!(s4, DebugStop::HostSuspended { tag: 2, .. }),
+        "{s4:?}"
+    );
 
     // Pause while host-suspended -> resume_after_host with 1 lands immediately.
     let p = dbg.pause_now().expect("pause_now");
-    assert!(matches!(p, DebugStop::HostSuspended { tag: 2, .. }), "{p:?}");
+    assert!(
+        matches!(p, DebugStop::HostSuspended { tag: 2, .. }),
+        "{p:?}"
+    );
     let s5 = dbg.resume_after_host(1, None, 100_000).expect("land");
     assert!(matches!(s5, DebugStop::Paused { .. }), "{s5:?}");
 
     // Clear breakpoints and finish on frame 3 with return 0.
     dbg.set_breakpoints(&[]);
     let s6 = dbg.resume(StepMode::Continue, 100_000).expect("cont");
-    assert!(matches!(s6, DebugStop::HostSuspended { tag: 3, .. }), "{s6:?}");
+    assert!(
+        matches!(s6, DebugStop::HostSuspended { tag: 3, .. }),
+        "{s6:?}"
+    );
     let done = dbg.resume_after_host(0, None, 100_000).expect("done");
-    assert!(matches!(done, DebugStop::Exited { code: 2, .. }), "{done:?}");
+    assert!(
+        matches!(done, DebugStop::Exited { code: 2, .. }),
+        "{done:?}"
+    );
 }
 
 #[test]

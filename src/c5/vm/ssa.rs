@@ -11,10 +11,10 @@ use alloc::vec::Vec;
 
 use super::super::error::C5Error;
 use super::super::host::{Host, HostCall};
-use super::VmMemory;
 use super::super::ir::{
     AtomicRmwOp, BinOp, FpCastKind, FunctionSsa, Inst, LoadKind, StoreKind, Terminator, ValueId,
 };
+use super::VmMemory;
 use super::eval::{self, round_if_f32};
 use super::fenv::{BINARY32, BINARY64, Format, FpEnv, Round};
 
@@ -451,7 +451,10 @@ impl Memory {
                         alloc.len
                     )));
                 }
-                if addr.checked_add(len).is_none_or(|end| end > alloc.start + alloc.len) {
+                if addr
+                    .checked_add(len)
+                    .is_none_or(|end| end > alloc.start + alloc.len)
+                {
                     return Err(C5Error::Runtime(format!(
                         "out-of-bounds: {}-byte {} access at 0x{addr:x} runs past allocation #{} end=0x{:x}",
                         len,

@@ -403,7 +403,11 @@ pub fn handle_debug_cmd(req: &[u8]) -> u64 {
                             &[][..]
                         };
                         dbg.host_mut().gfx.apply_input(input);
-                        let ret = if dbg.host().gfx.stop_requested() { 0 } else { 1 };
+                        let ret = if dbg.host().gfx.stop_requested() {
+                            0
+                        } else {
+                            1
+                        };
                         let mode = if pause_after != 0 {
                             Some(StepMode::StartPaused)
                         } else {

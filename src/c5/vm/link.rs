@@ -260,11 +260,7 @@ fn pull_members(
     }
     let members = sources.interp_members()?;
     crate::c5::linker::on_demand::select(members, &mut defined, &mut undefined, |i| {
-        let unit = VmUnit::lift_as(
-            members[i].program.clone(),
-            members[i].eager,
-            host_supplies,
-        )?;
+        let unit = VmUnit::lift_as(members[i].program.clone(), members[i].eager, host_supplies)?;
         let refs = unit.undefined(host_supplies).into_iter().collect();
         units.push(unit);
         Ok(refs)

@@ -212,14 +212,24 @@ fn compile_modula2(unit: &ProjectFile, target: Target, hosted: bool) -> Result<P
                 || (imp.from.is_none() && imp.names.iter().any(|id| id.name == "Playground"))
         })
     };
-    let uses_playground = defs.iter().chain(&impls).chain(&mains).any(|u| match &u.kind {
-        m2::UnitKind::Definition(d) => m2_imports_pg(&d.imports),
-        m2::UnitKind::Implementation(m) | m2::UnitKind::Program(m) => m2_imports_pg(&m.imports),
-    });
-    let has_user_pg = defs.iter().chain(&impls).chain(&mains).any(|u| match &u.kind {
-        m2::UnitKind::Definition(d) => d.name.name == "Playground",
-        m2::UnitKind::Implementation(m) | m2::UnitKind::Program(m) => m.name.name == "Playground",
-    });
+    let uses_playground = defs
+        .iter()
+        .chain(&impls)
+        .chain(&mains)
+        .any(|u| match &u.kind {
+            m2::UnitKind::Definition(d) => m2_imports_pg(&d.imports),
+            m2::UnitKind::Implementation(m) | m2::UnitKind::Program(m) => m2_imports_pg(&m.imports),
+        });
+    let has_user_pg = defs
+        .iter()
+        .chain(&impls)
+        .chain(&mains)
+        .any(|u| match &u.kind {
+            m2::UnitKind::Definition(d) => d.name.name == "Playground",
+            m2::UnitKind::Implementation(m) | m2::UnitKind::Program(m) => {
+                m.name.name == "Playground"
+            }
+        });
     if uses_playground && !has_user_pg {
         let pg_unit_id = unit.group.len() as u32 + 1;
         opts.source_names
@@ -228,7 +238,11 @@ fn compile_modula2(unit: &ProjectFile, target: Target, hosted: bool) -> Result<P
             bindings::PLAYGROUND_MODULA2_DEF,
             opts.parse.clone().with_unit(pg_unit_id),
         )
-        .map_err(|_| C5Error::Runtime(String::from("internal error: Playground.def failed to parse")))?;
+        .map_err(|_| {
+            C5Error::Runtime(String::from(
+                "internal error: Playground.def failed to parse",
+            ))
+        })?;
         defs.push(u);
     }
     // Without a program module the files are a library; the binary kind
@@ -329,8 +343,11 @@ fn compile_c3(unit: &ProjectFile, target: Target) -> Result<Program, C5Error> {
                 .any(|sec| sec.name.len() == 1 && sec.name[0] == "playground")
     });
     if uses_playground && !has_user_pg {
-        let pg_file = c3::parse(bindings::PLAYGROUND_C3)
-            .map_err(|_| C5Error::Runtime(String::from("internal error: playground.c3 failed to parse")))?;
+        let pg_file = c3::parse(bindings::PLAYGROUND_C3).map_err(|_| {
+            C5Error::Runtime(String::from(
+                "internal error: playground.c3 failed to parse",
+            ))
+        })?;
         units.push(SourceUnit {
             default_module: String::from("playground"),
             file_name: String::from("<playground.c3>"),
@@ -487,7 +504,11 @@ fn compile_fortran(
     });
     if uses_playground && !has_user_pg {
         let pg_file = fortran::parse(bindings::PLAYGROUND_FORTRAN, fortran::SourceForm::Free)
-            .map_err(|_| C5Error::Runtime(String::from("internal error: playground.f90 failed to parse")))?;
+            .map_err(|_| {
+                C5Error::Runtime(String::from(
+                    "internal error: playground.f90 failed to parse",
+                ))
+            })?;
         parsed_units.insert(
             0,
             SourceUnit {

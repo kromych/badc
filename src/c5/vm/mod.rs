@@ -583,8 +583,7 @@ impl<H: Host> VmSession<H> {
             .with_host_ext(&self.host)
             .with_tls_base(self.launch.tls_base);
         let env = self.host.environment();
-        let (mem, argv) =
-            ssa::engine::load(&prog, &self.launch, &self.options, &env, self.target)?;
+        let (mem, argv) = ssa::engine::load(&prog, &self.launch, &self.options, &env, self.target)?;
         self.mem = Some(mem);
         self.argv = argv;
         self.phase = Phase::NotStarted.next(&self.launch, 0);
@@ -623,8 +622,8 @@ impl<H: Host> VmSession<H> {
             .with_bindings(&self.binding_names)
             .with_host_ext(&self.host)
             .with_tls_base(self.launch.tls_base);
-        let mut active = core::mem::replace(&mut self.active, ssa::engine::ParkedStack::root())
-            .attach(funcs);
+        let mut active =
+            core::mem::replace(&mut self.active, ssa::engine::ParkedStack::root()).attach(funcs);
         let mut coros: BTreeMap<_, _> = (core::mem::take(&mut self.coros).into_iter())
             .map(|(ctx, stack)| (ctx, stack.attach(funcs)))
             .collect();

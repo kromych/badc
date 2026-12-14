@@ -537,14 +537,12 @@ impl PlaygroundGfx {
             PIXFMT_RGB8 => 3usize,
             PIXFMT_R8 => 1usize,
             _ => {
-                return Err(C5Error::Runtime(format!(
-                    "pg: unknown pixel format {fmt}"
-                )));
+                return Err(C5Error::Runtime(format!("pg: unknown pixel format {fmt}")));
             }
         };
-        let row_bytes = wu.checked_mul(bpp).ok_or_else(|| {
-            C5Error::Runtime("pg: pixel row size overflow".to_string())
-        })?;
+        let row_bytes = wu
+            .checked_mul(bpp)
+            .ok_or_else(|| C5Error::Runtime("pg: pixel row size overflow".to_string()))?;
         let stride = if stride_bytes <= 0 {
             row_bytes
         } else {
@@ -665,26 +663,31 @@ impl PlaygroundGfx {
         let arg_i32 = |i: usize| -> Result<i32, C5Error> { Ok(arg(i)? as i32) };
         let arg_u32 = |i: usize| -> Result<u32, C5Error> { Ok(arg(i)? as u32) };
         let arg_f32 = |i: usize| -> Result<f32, C5Error> { Ok(vm_arg_f32(arg(i)?)) };
-        let read_opt_str = |addr: u64, max_len: usize, mem: &VmMemory<'_>| -> Result<String, C5Error> {
-            if addr == 0 {
-                return Ok(String::new());
-            }
-            let bytes = mem.read_cstring(addr, max_len)?;
-            Ok(String::from_utf8_lossy(&bytes).into_owned())
-        };
+        let read_opt_str =
+            |addr: u64, max_len: usize, mem: &VmMemory<'_>| -> Result<String, C5Error> {
+                if addr == 0 {
+                    return Ok(String::new());
+                }
+                let bytes = mem.read_cstring(addr, max_len)?;
+                Ok(String::from_utf8_lossy(&bytes).into_owned())
+            };
 
         match name {
             "pg_init" | "pg_init_ex" => {
                 let raw_w = arg_i32(0)?;
                 let raw_h = arg_i32(1)?;
                 let title = read_opt_str(arg(2)? as u64, 256, mem)?;
-                let flags = if name == "pg_init_ex" {
-                    arg_u32(3)?
+                let flags = if name == "pg_init_ex" { arg_u32(3)? } else { 0 };
+                let w = if raw_w <= 0 {
+                    640
                 } else {
-                    0
+                    raw_w.clamp(1, MAX_CANVAS_DIM)
                 };
-                let w = if raw_w <= 0 { 640 } else { raw_w.clamp(1, MAX_CANVAS_DIM) };
-                let h = if raw_h <= 0 { 480 } else { raw_h.clamp(1, MAX_CANVAS_DIM) };
+                let h = if raw_h <= 0 {
+                    480
+                } else {
+                    raw_h.clamp(1, MAX_CANVAS_DIM)
+                };
                 self.initialized = true;
                 self.used = true;
                 self.width = w;
@@ -865,7 +868,8 @@ impl PlaygroundGfx {
                     def_v: f64::from(def_idx),
                     step: 1.0,
                 });
-                let iv = (finite_f64(val, f64::from(def_idx)).round() as i32).clamp(0, opt_count - 1);
+                let iv =
+                    (finite_f64(val, f64::from(def_idx)).round() as i32).clamp(0, opt_count - 1);
                 Ok(HostCall::Return(i64::from(iv)))
             }
 
@@ -1066,8 +1070,13 @@ impl PlaygroundGfx {
                 Ok(HostCall::Return(0))
             }
             "pg_rect" => {
-                let (x, y, w, h, rgba) =
-                    (arg_f32(0)?, arg_f32(1)?, arg_f32(2)?, arg_f32(3)?, arg_u32(4)?);
+                let (x, y, w, h, rgba) = (
+                    arg_f32(0)?,
+                    arg_f32(1)?,
+                    arg_f32(2)?,
+                    arg_f32(3)?,
+                    arg_u32(4)?,
+                );
                 self.push_cmd(OP_RECT, 0, |p| {
                     for f in [x, y, w, h] {
                         p.extend_from_slice(&f.to_le_bytes());
@@ -1104,8 +1113,13 @@ impl PlaygroundGfx {
                 Ok(HostCall::Return(0))
             }
             "pg_circle_stroke" => {
-                let (cx, cy, r, lw, rgba) =
-                    (arg_f32(0)?, arg_f32(1)?, arg_f32(2)?, arg_f32(3)?, arg_u32(4)?);
+                let (cx, cy, r, lw, rgba) = (
+                    arg_f32(0)?,
+                    arg_f32(1)?,
+                    arg_f32(2)?,
+                    arg_f32(3)?,
+                    arg_u32(4)?,
+                );
                 self.push_cmd(OP_CIRCLE_STROKE, 0, |p| {
                     for f in [cx, cy, r, lw] {
                         p.extend_from_slice(&f.to_le_bytes());
@@ -1240,7 +1254,9 @@ impl PlaygroundGfx {
             }
             "pg_3d_state" => {
                 let flags = arg_u32(0)?;
-                self.push_cmd(OP_STATE_3D, 0, |p| p.extend_from_slice(&flags.to_le_bytes()));
+                self.push_cmd(OP_STATE_3D, 0, |p| {
+                    p.extend_from_slice(&flags.to_le_bytes())
+                });
                 Ok(HostCall::Return(0))
             }
             "pg_3d_ambient" => {
@@ -1364,7 +1380,10 @@ impl PlaygroundGfx {
                     0
                 };
                 let new_bytes = vbytes_len.saturating_add(ibytes_len);
-                if self.mesh_bytes.saturating_sub(old_bytes).saturating_add(new_bytes)
+                if self
+                    .mesh_bytes
+                    .saturating_sub(old_bytes)
+                    .saturating_add(new_bytes)
                     > MAX_MESH_BYTES
                 {
                     return Ok(HostCall::Return(0));
@@ -1585,7 +1604,9 @@ impl PlaygroundGfx {
             "pg_target_bind" => {
                 let id = arg_i32(0)?;
                 if id == 0 || self.targets.contains_key(&id) {
-                    self.push_cmd(OP_TARGET_BIND, 0, |p| p.extend_from_slice(&id.to_le_bytes()));
+                    self.push_cmd(OP_TARGET_BIND, 0, |p| {
+                        p.extend_from_slice(&id.to_le_bytes())
+                    });
                 }
                 Ok(HostCall::Return(0))
             }

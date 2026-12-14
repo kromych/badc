@@ -77,6 +77,7 @@ pub(super) struct BodyChecker<'a> {
     pub(super) rpit_future_output: Option<TypeId>,
     pub(super) arg_future_output: Option<TypeId>,
     pub(super) expected_closure_sig: Option<(Vec<TypeId>, Option<TypeId>)>,
+    pub(super) expected_closure_iter_item: Option<TypeId>,
     pub(super) rpit_inner_fn_sig: Option<(Vec<TypeId>, Option<TypeId>)>,
     pub(super) expected_closure_partial_ret: Option<(usize, TypeExpr, Option<SubstEnv>)>,
     pub(super) expected_partial_ty: Option<(usize, TypeExpr, Option<SubstEnv>)>,
@@ -621,6 +622,7 @@ impl Sema {
             rpit_future_output,
             arg_future_output: None,
             expected_closure_sig: rpit_closure_hint.clone(),
+            expected_closure_iter_item: None,
             rpit_inner_fn_sig,
             expected_closure_partial_ret: None,
             expected_partial_ty: None,
@@ -1094,6 +1096,15 @@ impl<'a> BodyChecker<'a> {
                                             base,
                                             field: FieldName::Named(fnm),
                                         } if fnm == "await" && matches!(base.kind, ExprKind::Async { .. })
+                                    )
+                                    || matches!(
+                                        &ie.kind,
+                                        ExprKind::Call { callee, args }
+                                            if args.is_empty()
+                                                && matches!(
+                                                    callee.kind,
+                                                    ExprKind::Closure { ret: None, .. }
+                                                )
                                     )
                                     || (!self.sema.subst_stack.is_empty()
                                         && matches!(
@@ -2144,7 +2155,9 @@ impl<'a> BodyChecker<'a> {
                                             } if name == vname
                                                 && (is_untyped_int_expr(le)
                                                     || is_untyped_float_expr(le)
-                                                    || this.expr_has_unbound_generic_ret(le))
+                                                    || expr_needs_inference_hint(le)
+                                                    || this.expr_has_unbound_generic_ret(le)
+                                                    || this.expr_branches_have_unbound_generic(le))
                                         )
                                     });
                                     }
@@ -2206,6 +2219,7 @@ impl<'a> BodyChecker<'a> {
                                     ExprKind::If { .. }
                                         | ExprKind::IfLet { .. }
                                         | ExprKind::Match { .. }
+                                        | ExprKind::Block { .. }
                                 ) && expr_branch_tuple_needs_hint(self, ie, elems.len(), &[])
                             };
                             let tri_match_scrutinee = if let ExprKind::Match { scrutinee, arms } =
@@ -3768,7 +3782,31 @@ impl<'a> BodyChecker<'a> {
                                             && let TypeExprKind::Tuple(pts) = &pt_eff.kind
                                             && pts.len() == 2
                                         {
-                                            let hrecv = self.check_expr(receiver, None)?;
+                                            let hrecv = if method == "unzip"
+                                                && let Some(se) = seed_eff
+                                                && let TypeKind::Tuple(ts) =
+                                                    self.sema.types.get(se).clone()
+                                                && ts.elems.len() == 2
+                                                && let (Some(a), Some(b)) = (
+                                                    self.infer_collect_elem_ty(
+                                                        receiver,
+                                                        &[],
+                                                        Some(ts.elems[0]),
+                                                    ),
+                                                    self.infer_collect_elem_ty(
+                                                        receiver,
+                                                        &[],
+                                                        Some(ts.elems[1]),
+                                                    ),
+                                                ) {
+                                                let pair_ty =
+                                                    self.sema.types.intern_tuple(vec![a, b]);
+                                                self.check_iter_expr_with_item_hint(
+                                                    receiver, pair_ty,
+                                                )?
+                                            } else {
+                                                self.check_expr(receiver, None)?
+                                            };
                                             let item_ty = self
                                                 .sema
                                                 .core_trait_id("iter", "Iterator")

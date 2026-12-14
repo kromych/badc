@@ -67,7 +67,8 @@ impl<'a> BodyChecker<'a> {
                 } = &qself.kind
                 && let Some(egid) = self.sema.resolve_generic_type_path(qsegs, self.mod_id)
             {
-                let eff_gid = self.unwrap_generic_type_alias(egid);
+                let (eff_gid, prefilled) =
+                    self.unwrap_generic_type_alias_with_args(egid, qargs, span)?;
                 let v_idx_opt = if let GenericTypeKind::Enum(ed) =
                     &self.sema.generic_types[eff_gid.0 as usize].kind
                 {
@@ -76,8 +77,15 @@ impl<'a> BodyChecker<'a> {
                     None
                 };
                 if let Some(v_idx) = v_idx_opt {
+                    let eff_explicit: &[GenericArg] = if eff_gid == egid { qargs } else { &[] };
                     return self.check_generic_tuple_enum_init(
-                        eff_gid, v_idx, qargs, args, expected, span,
+                        eff_gid,
+                        v_idx,
+                        eff_explicit,
+                        &prefilled,
+                        args,
+                        expected,
+                        span,
                     );
                 }
             }
@@ -371,11 +379,24 @@ impl<'a> BodyChecker<'a> {
                     TypeKind::Slice(_) | TypeKind::Str | TypeKind::Array { .. }
                 ) && !args.is_empty()
                 {
-                    let hrecv = if let Some((h, _)) = inferred_self_recv.clone() {
+                    let mut hrecv = if let Some((h, _)) = inferred_self_recv.clone() {
                         h
                     } else {
                         self.check_expr(&args[0], None)?
                     };
+                    while let TypeKind::Ref { inner, .. } = *self.sema.types.get(hrecv.ty)
+                        && matches!(self.sema.types.get(inner), TypeKind::Ref { .. })
+                    {
+                        let rspan = hrecv.span;
+                        hrecv = HirExpr {
+                            kind: HirExprKind::Unary {
+                                op: UnaryOp::Deref,
+                                expr: Box::new(hrecv),
+                            },
+                            ty: inner,
+                            span: rspan,
+                        };
+                    }
                     if let Some(res) = self.try_builtin_slice_or_array_method(
                         hrecv,
                         item,
@@ -1528,8 +1549,33 @@ impl<'a> BodyChecker<'a> {
                 } else {
                     ty_args.as_slice()
                 };
-                return self
-                    .check_generic_tuple_enum_init(gid, v_idx, explicit, args, expected, span);
+                let (eff_gid, prefilled, eff_explicit): (
+                    GenericTypeId,
+                    Vec<Option<MonoArg>>,
+                    &[GenericArg],
+                ) = if segs.len() >= 2
+                    && let Some(raw_gid) = self
+                        .sema
+                        .resolve_generic_type_path(&segs[..segs.len() - 1], self.mod_id)
+                    && matches!(
+                        self.sema.generic_types[raw_gid.0 as usize].kind,
+                        GenericTypeKind::Alias(_)
+                    ) {
+                    let (ug, pf) =
+                        self.unwrap_generic_type_alias_with_args(raw_gid, explicit, span)?;
+                    (ug, pf, &[])
+                } else {
+                    (gid, Vec::new(), explicit)
+                };
+                return self.check_generic_tuple_enum_init(
+                    eff_gid,
+                    v_idx,
+                    eff_explicit,
+                    &prefilled,
+                    args,
+                    expected,
+                    span,
+                );
             }
 
             // Concrete tuple struct constructor: `Pair(1, 2)`.
@@ -3824,11 +3870,13 @@ impl<'a> BodyChecker<'a> {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn check_generic_tuple_enum_init(
         &mut self,
         gid: GenericTypeId,
         v_idx: usize,
         explicit_ty_args: &[GenericArg],
+        prefilled: &[Option<MonoArg>],
         args: &[Expr],
         expected: Option<TypeId>,
         span: Span,
@@ -3860,6 +3908,21 @@ impl<'a> BodyChecker<'a> {
 
         let mut inf_types = BTreeMap::new();
         let mut inf_consts = BTreeMap::new();
+        for (gp, pf) in tpl.generics.iter().zip(prefilled.iter()) {
+            match (gp, pf) {
+                (GenericParam::Type { name, .. }, Some(MonoArg::Type(t))) => {
+                    inf_types.insert(name.clone(), *t);
+                }
+                (GenericParam::Const { name, ty, .. }, Some(MonoArg::Const(v))) => {
+                    let cty = self
+                        .sema
+                        .resolve_type(ty, tpl.mod_id, None)
+                        .unwrap_or(TY_USIZE);
+                    inf_consts.insert(name.clone(), (*v, cty));
+                }
+                _ => {}
+            }
+        }
         self.bind_explicit_generic_args(
             &tpl.generics,
             explicit_ty_args,
@@ -4015,6 +4078,26 @@ impl<'a> BodyChecker<'a> {
                 };
                 let ha = if let Some(item_ty) = iter_item_hint {
                     self.check_iter_expr_with_item_hint(a, item_ty)?
+                } else if hint.is_none()
+                    && Some(gid) == self.sema.core_result_gid()
+                    && variant.name == "Ok"
+                    && let Some(fut_out) = self.rpit_future_output
+                    && let ExprKind::Async {
+                        is_move,
+                        ret,
+                        body,
+                        capture_all_locals,
+                    } = &a.kind
+                {
+                    self.check_async_expr_with_out(
+                        *is_move,
+                        ret.as_deref(),
+                        body,
+                        *capture_all_locals,
+                        None,
+                        Some(fut_out),
+                        a.span,
+                    )?
                 } else {
                     self.check_expr(a, hint)?
                 };

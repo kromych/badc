@@ -8857,6 +8857,39 @@ fn a64_a_single_use_shift_is_its_readers_operand() {
     m.finish();
 }
 
+/// A left shift can use a word destination when its sole reader masks to
+/// 32 bits. A right shift still needs the high half of its input.
+#[test]
+fn a64_shifted_word_results_clear_the_high_half_in_place() {
+    const SRC: &str = "typedef unsigned long long T;\n\
+        T ax(T x,T y) { return (unsigned)(x ^ (y << 6)); }\n\
+        T aa(T x,T y) { return (unsigned)(x + (y << 31)); }\n\
+        T asub(T x,T y) { return (unsigned)(x - (y << 1)); }\n\
+        T ao(T x,T y) { return (unsigned)(x | (y << 20)); }\n\
+        T an(T x,T y) { return (unsigned)(x & (y << 17)); }\n\
+        T right(T x,T y) { return (unsigned)(x ^ (y >> 6)); }\n\
+        T wide(T x,T y) { return x ^ (y << 6); }\n\
+        T large(T x,T y) { return (unsigned)(x ^ (y << 33)); }\n";
+    for (name, base, amount, len) in [
+        ("ax", 0x4a00_0000, 6, 2),
+        ("aa", 0x0b00_0000, 31, 2),
+        ("asub", 0x4b00_0000, 1, 2),
+        ("ao", 0x2a00_0000, 20, 2),
+        ("an", 0x0a00_0000, 17, 2),
+        ("right", 0xca40_0000, 6, 3),
+        ("wide", 0xca00_0000, 6, 2),
+        ("large", 0xca00_0000, 33, 3),
+    ] {
+        let ws = a64(SRC, name);
+        assert_eq!(ws.len(), len, "{name}: {ws:08x?}");
+        assert_eq!(
+            ws[0] & 0xffe0_fc00,
+            base | (amount << 10),
+            "{name}: {ws:08x?}"
+        );
+    }
+}
+
 /// A shift whose one reader combines it with an immediate the emit builds
 /// into a register is that reader's shifted operand over the built
 /// immediate; an immediate the instruction encodes keeps the shift.

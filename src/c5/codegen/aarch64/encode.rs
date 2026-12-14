@@ -840,10 +840,12 @@ pub(crate) enum RegShift {
     Asr = 2,
 }
 
-/// The shifted-register base words of the 64-bit ADD, SUB, AND, ORR, EOR
-/// and BIC.
-const ADD_W: &Form = tb::form("add", &[W, W, W, OptShift]);
-const SUB_W: &Form = tb::form("sub", &[W, W, W, OptShift]);
+/// Register forms with an optional shift, at the destination width.
+pub(crate) const ADD_W: &Form = tb::form("add", &[W, W, W, OptShift]);
+pub(crate) const SUB_W: &Form = tb::form("sub", &[W, W, W, OptShift]);
+pub(crate) const AND_W: &Form = tb::form("and", &[W, W, W, OptShift]);
+pub(crate) const ORR_W: &Form = tb::form("orr", &[W, W, W, OptShift]);
+pub(crate) const EOR_W: &Form = tb::form("eor", &[W, W, W, OptShift]);
 pub(crate) const ADD_REG: &Form = tb::form("add", &[X, X, X, OptShift]);
 pub(crate) const SUB_REG: &Form = tb::form("sub", &[X, X, X, OptShift]);
 pub(crate) const AND_REG: &Form = tb::form("and", &[X, X, X, OptShift]);
@@ -853,8 +855,7 @@ pub(crate) const BIC_REG: &Form = tb::form("bic", &[X, X, X, OptShift]);
 pub(crate) const ORN_REG: &Form = tb::form("orn", &[X, X, X, OptShift]);
 pub(crate) const EON_REG: &Form = tb::form("eon", &[X, X, X, OptShift]);
 
-/// `<base> <Xd>, <Xn>, <Xm>, <shift> #<amount>`: one of the words above
-/// with its `Xm` operand shifted by a 6-bit amount.
+/// The shift amount has five bits for W registers and six for X registers.
 pub(crate) fn enc_rrr_shifted(
     base: &'static Form,
     rd: Reg,
@@ -871,9 +872,9 @@ pub(crate) fn enc_rrr_shifted(
         tb::place(base, &[g(base, rd), g(base, rn), g(base, rm), shift_op]),
         base.mnemonic,
         [
-            t::x(rd),
-            t::x(rn),
-            t::x(rm),
+            t::r(rd, base.ops[0] != W),
+            t::r(rn, base.ops[0] != W),
+            t::r(rm, base.ops[0] != W),
             t::shift(shift as u8, amount as u8),
         ]
     )
@@ -1103,12 +1104,7 @@ pub(crate) fn enc_orr_reg(rd: Reg, rn: Reg, rm: Reg) -> Insn {
 /// also the one-instruction zero-extension of the low word (`x & 0xffffffff`).
 pub(crate) fn enc_mov_w_w(rd: Reg, rn: Reg) -> Insn {
     insn!(
-        rrr(
-            const { tb::form("orr", &[W, W, W, OptShift]) },
-            rd,
-            Reg::XZR,
-            rn
-        ),
+        rrr(ORR_W, rd, Reg::XZR, rn),
         "orr",
         [t::w(rd), t::w(Reg::XZR), t::w(rn)]
     )

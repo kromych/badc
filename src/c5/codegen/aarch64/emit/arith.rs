@@ -486,21 +486,25 @@ pub(super) fn emit_bit_field(
     Ok(())
 }
 
-/// The 64-bit ADD, SUB, AND, ORR or EOR (shifted register) form for `op`
+/// The ADD, SUB, AND, ORR or EOR (shifted register) form for `op`
 /// and the LSL, LSR or ASR that applies `shift` (Arm ARM C6.2).
 pub(super) fn shifted_reg_form(
     op: BinOp,
     shift: BinOp,
+    word: bool,
 ) -> Option<(&'static super::table::Form, super::encode::RegShift)> {
-    use super::encode::{ADD_REG, AND_REG, EOR_REG, ORR_REG, RegShift, SUB_REG};
-    let base = match op {
-        BinOp::Add => ADD_REG,
-        BinOp::Sub => SUB_REG,
-        BinOp::And => AND_REG,
-        BinOp::Or => ORR_REG,
-        BinOp::Xor => EOR_REG,
+    use super::encode::{
+        ADD_REG, ADD_W, AND_REG, AND_W, EOR_REG, EOR_W, ORR_REG, ORR_W, RegShift, SUB_REG, SUB_W,
+    };
+    let (w, x) = match op {
+        BinOp::Add => (ADD_W, ADD_REG),
+        BinOp::Sub => (SUB_W, SUB_REG),
+        BinOp::And => (AND_W, AND_REG),
+        BinOp::Or => (ORR_W, ORR_REG),
+        BinOp::Xor => (EOR_W, EOR_REG),
         _ => return None,
     };
+    let base = if word { w } else { x };
     let kind = match shift {
         BinOp::Shl => RegShift::Lsl,
         BinOp::Shru => RegShift::Lsr,
@@ -515,7 +519,7 @@ pub(super) fn shifted_reg_form(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_shift_op(
     code: &mut CodeBuf,
-    dst: Place,
+    v: super::super::ir::ValueId,
     op: BinOp,
     lhs: u32,
     rhs: u32,
@@ -525,7 +529,12 @@ pub(super) fn emit_shift_op(
     frame: Frame,
     scratch: &ScratchPool,
 ) -> Emit {
-    let Some((base, shift)) = shifted_reg_form(op, shift) else {
+    let dst = place_of(alloc, v);
+    let word = alloc
+        .arm_forms()
+        .and_then(|forms| forms.word_mask(v))
+        .is_some();
+    let Some((base, shift)) = shifted_reg_form(op, shift, word) else {
         return fail("ShiftOp: no shifted-register form");
     };
     let Some(rd) = int_or_spill_scratch(dst, scratch) else {
@@ -1105,7 +1114,13 @@ fn cmp_reg_word(
 /// Whether this arithmetic lowering can zero the high half by writing Wd.
 pub(crate) fn supports_word_output(inst: &Inst) -> bool {
     match *inst {
-        Inst::BinopI {
+        // Right shifts may bring bits from the high half into the result.
+        Inst::ShiftOp {
+            shift: BinOp::Shl,
+            amount: 1..=31,
+            ..
+        }
+        | Inst::BinopI {
             op: BinOp::Shl,
             rhs_imm: 1..=31,
             ..

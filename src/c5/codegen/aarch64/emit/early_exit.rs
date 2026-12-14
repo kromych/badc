@@ -34,7 +34,7 @@ fn shifted_operand(
     let ShadowExpr::Imm(k @ 1..=63) = **rhs else {
         return None;
     };
-    let (base, kind) = shifted_reg_form(op, *shift)?;
+    let (base, kind) = shifted_reg_form(op, *shift, false)?;
     Some((base, kind, lhs, k as u32))
 }
 

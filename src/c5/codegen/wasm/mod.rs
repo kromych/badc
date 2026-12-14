@@ -1,0 +1,1167 @@
+//! WebAssembly (`wasm32`) SSA-to-Wasm backend (`no_std + alloc`).
+//!
+//! Architecture:
+//! - [`encode`] -- Wasm 2.0 binary LEB128 and opcode encoder.
+//! - [`abi`] -- WebAssembly Tool Conventions Basic C ABI signature lowering.
+//! - [`cfg`] -- Dominator-tree CFG structurization ("Beyond Relooper") plus
+//!   state-dispatcher fallback for irreducible CFGs and GNU C computed gotos.
+//! - [`locals`] -- Stage 1 (`i64`-internal) local variable typing, parameter
+//!   promotion, and 16-byte-aligned shadow-stack frame layout.
+//! - [`emit`] -- Per-instruction, arithmetic, memory, call, and intrinsic
+//!   lowering onto Wasm bytecode.
+//! - [`wat`] -- Structured deterministic WAT text renderer for `-S` listings
+//!   and snapshots.
+
+pub(crate) mod abi;
+pub(crate) mod cfg;
+pub(crate) mod emit;
+pub(crate) mod encode;
+pub(crate) mod locals;
+#[cfg_attr(not(any(feature = "listing", test)), allow(dead_code))]
+pub(crate) mod wat;
+
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use abi::{FuncAbi, WasmFuncType, call_abi, func_abi, scalar_tag_valtype};
+use cfg::StructuredCfg;
+use emit::{FuncEmitter, ModuleCtx};
+use encode::{ValType, WasmEncoder, desc};
+use crate::c5::codegen::{LowerMode, NativeOptions, ResolvedImports, Target};
+use crate::c5::diag::{Code, Diagnostic, Sink};
+use crate::c5::error::C5Error;
+use crate::c5::ir::{FunctionSsa, Inst};
+use crate::c5::program::Program;
+use crate::c5::token::Token;
+
+/// Default shadow-stack reservation (1 MiB, matching WASI SDK default).
+pub(crate) const DEFAULT_STACK_SIZE: u32 = 1_048_576;
+/// WebAssembly linear memory page size (64 KiB).
+pub(crate) const WASM_PAGE_SIZE: u32 = 65_536;
+/// Global index of the mutable shadow-stack pointer `$__stack_pointer`.
+pub(crate) const GLOBAL_STACK_POINTER: u32 = 0;
+
+/// An imported Wasm function declared in section 2 (`Import`).
+#[derive(Debug, Clone)]
+pub(crate) struct WasmImport {
+    pub module: String,
+    pub field: String,
+    pub local_name: String,
+    pub type_idx: u32,
+}
+
+/// One defined Wasm function body ready for the `Code` section.
+#[derive(Debug, Clone)]
+pub(crate) struct WasmFunc {
+    pub name: String,
+    pub ent_pc: usize,
+    pub type_idx: u32,
+    /// Run-length encoded non-parameter locals `(count, ValType)`.
+    pub locals: Vec<(u32, ValType)>,
+    /// Encoded instruction stream (excluding trailing `0x0B` end byte).
+    pub body: Vec<u8>,
+}
+
+/// One Wasm module export entry (section 7).
+#[derive(Debug, Clone)]
+pub(crate) struct WasmExport {
+    pub name: String,
+    pub kind: u8,
+    pub index: u32,
+}
+
+/// One active linear-memory data segment (section 11).
+#[derive(Debug, Clone)]
+pub(crate) struct WasmDataSeg {
+    pub offset: u32,
+    pub bytes: Vec<u8>,
+}
+
+/// Complete lowered WebAssembly build produced from one or more optimized units.
+#[derive(Debug, Clone)]
+pub(crate) struct WasmBuild {
+    pub types: Vec<WasmFuncType>,
+    pub imports: Vec<WasmImport>,
+    pub funcs: Vec<WasmFunc>,
+    /// Function indices (imports + defined) placed into `table 0` starting at
+    /// slot `1` (slot `0` is left null so indirect call of `NULL` traps).
+    pub table_elems: Vec<u32>,
+    /// True if any function emits `call_indirect`, requiring `table 0`.
+    pub has_indirect_call: bool,
+    pub exports: Vec<WasmExport>,
+    /// Active data segments (`.rodata`/`.data` and optional `.tdata`).
+    pub data_segments: Vec<WasmDataSeg>,
+    /// Initial value of `$__stack_pointer` (16-aligned top of shadow stack).
+    pub stack_top: u32,
+    /// First byte past static data and `.bss` (`__data_end`).
+    pub data_end: u32,
+    /// First 16-aligned address past static data and `.bss` (`__heap_base`).
+    pub heap_base: u32,
+    /// Initial linear memory size in 64 KiB pages.
+    pub initial_pages: u32,
+    /// Diagnostics produced during optimization/lowering.
+    pub diagnostics: Vec<Diagnostic>,
+    /// Optional SSA dump (when requested via `NativeOptions::dump_ssa`).
+    pub ssa_dump: String,
+}
+
+/// One optimized compilation unit participating in a standalone `.wasm` build.
+struct UnitInput<'a> {
+    program: &'a Program,
+    funcs: Vec<FunctionSsa>,
+    data_base: u32,
+    tls_base: u32,
+}
+
+/// Lower one compiled `Program` for `Target::Wasm32` / `Target::Wasm32Wasi`
+/// into a [`WasmBuild`] ready for `object::wasm::write_wasm_module` and `wat::render`.
+///
+/// When `feature = "linker"` is enabled and emitting a standalone module, any
+/// unresolved freestanding compiler-rt helpers (`__divti3`, `__addtf3`,
+/// `__extendhfsf2`, etc.) are pulled on demand from the bundled runtime sources.
+pub(crate) fn lower_unit(
+    program: &Program,
+    target: Target,
+    options: &NativeOptions,
+) -> Result<WasmBuild, C5Error> {
+    let resolved_imports = ResolvedImports::default();
+    let mut sink = Sink::new(options.diag.clone(), program.diag_control.clone());
+    let opt = crate::c5::codegen::ssa::pipeline::optimize_unit(
+        program,
+        target,
+        options,
+        &resolved_imports,
+        None,
+        LowerMode::Full,
+        "wasm32",
+        &[],
+        &mut sink,
+    )?;
+
+    #[cfg(feature = "linker")]
+    let rt_units: Vec<(Program, Vec<FunctionSsa>)> =
+        if options.output_kind != crate::c5::codegen::OutputKind::Relocatable {
+            pull_compiler_rt(program, &opt.funcs, target, options)?
+        } else {
+            Vec::new()
+        };
+    #[cfg(not(feature = "linker"))]
+    let rt_units: Vec<(Program, Vec<FunctionSsa>)> = Vec::new();
+
+    // 1. Compute stack-first linear memory layout across unit 0 and pulled RT units.
+    let stack_top = DEFAULT_STACK_SIZE;
+    let mut cursor = stack_top;
+    let mut rt_funcs: Vec<Vec<FunctionSsa>> = Vec::with_capacity(rt_units.len());
+    let mut rt_progs: Vec<Program> = Vec::with_capacity(rt_units.len());
+    for (p, funcs) in rt_units {
+        rt_progs.push(p);
+        rt_funcs.push(funcs);
+    }
+    let mut units: Vec<UnitInput<'_>> = Vec::with_capacity(1 + rt_progs.len());
+    for (p, funcs) in core::iter::once((program, opt.funcs)).chain(rt_progs.iter().zip(rt_funcs)) {
+        let data_align = (p.data_align.max(16) as u32).next_power_of_two();
+        let data_base = cursor.next_multiple_of(data_align);
+        let data_len = p.image_len() as u32;
+        cursor = if data_len > 0 {
+            data_base + data_len.next_multiple_of(16)
+        } else {
+            data_base
+        };
+        let tls_len = (p.tls_data.len() + p.tls_zero_fill_len) as u32;
+        let tls_base = if tls_len > 0 {
+            let tls_align = (p.tls_align.max(16) as u32).next_power_of_two();
+            let base = cursor.next_multiple_of(tls_align);
+            cursor = base + tls_len.next_multiple_of(16);
+            base
+        } else {
+            cursor
+        };
+        units.push(UnitInput {
+            program: p,
+            funcs,
+            data_base,
+            tls_base,
+        });
+    }
+
+    let data_end = cursor;
+    let heap_base = data_end.next_multiple_of(16);
+    let initial_pages = heap_base.div_ceil(WASM_PAGE_SIZE).max(1);
+
+    let mut ctx = ModuleCtx {
+        target,
+        unit_idx: 0,
+        program,
+        types: Vec::new(),
+        type_map: BTreeMap::new(),
+        imports: Vec::new(),
+        func_by_ent_pc: BTreeMap::new(),
+        func_abis: BTreeMap::new(),
+        func_by_name: BTreeMap::new(),
+        import_by_binding: BTreeMap::new(),
+        import_by_ent_pc: BTreeMap::new(),
+        import_by_name: BTreeMap::new(),
+        data_by_name: BTreeMap::new(),
+        table_slots: BTreeMap::new(),
+        table_elems: Vec::new(),
+        has_indirect_call: false,
+        data_base: units[0].data_base,
+        tls_base: units[0].tls_base,
+        label_ids: BTreeMap::new(),
+    };
+
+    // Index all external data definitions across all units.
+    for u in &units {
+        for sym in &u.program.symbols {
+            if sym.defined_here && !sym.is_extern_decl && sym.class == Token::Glo as i64 {
+                let base = if sym.is_thread_local {
+                    u.tls_base
+                } else {
+                    u.data_base
+                };
+                ctx.data_by_name
+                    .entry(String::from(sym.link_name()))
+                    .or_insert(base.wrapping_add(sym.val as u32));
+            }
+        }
+    }
+
+    // 2. Discover and register all referenced external imports FIRST because
+    //    Wasm function indices place all imports ahead of defined functions.
+    let mut defined_names: BTreeSet<String> = BTreeSet::new();
+    let mut defined_pcs: BTreeSet<(usize, usize)> = BTreeSet::new();
+    for (uid, u) in units.iter().enumerate() {
+        for f in &u.funcs {
+            defined_pcs.insert((uid, f.ent_pc));
+            defined_names.insert(f.name.clone());
+            if let Some(ln) = link_name_for_pc(u.program, f.ent_pc) {
+                defined_names.insert(String::from(ln));
+            }
+        }
+        for alias in &u.program.function_aliases {
+            defined_names.insert(alias.name.clone());
+        }
+    }
+    collect_imports(&mut ctx, &units, &defined_pcs, &defined_names, target)?;
+
+    // 3. Assign function indices and compute FuncAbi for every defined function.
+    let import_count = ctx.imports.len() as u32;
+    let total_funcs: usize = units.iter().map(|u| u.funcs.len()).sum();
+    let mut def_abis: Vec<(usize, usize, FuncAbi, u32)> = Vec::with_capacity(total_funcs);
+    let mut next_def = 0u32;
+    for (uid, u) in units.iter().enumerate() {
+        for (fi, f) in u.funcs.iter().enumerate() {
+            let wasm_idx = import_count + next_def;
+            next_def += 1;
+            let abi = func_abi(f, target);
+            let type_idx = ctx.intern_type(abi.sig.clone());
+            ctx.func_by_ent_pc.insert((uid, f.ent_pc), wasm_idx);
+            ctx.func_abis.insert((uid, f.ent_pc), abi.clone());
+            let link_name = link_name_for_pc(u.program, f.ent_pc).unwrap_or(f.name.as_str());
+            ctx.func_by_name
+                .entry(String::from(link_name))
+                .or_insert_with(|| (wasm_idx, abi.clone()));
+            if link_name != f.name {
+                ctx.func_by_name
+                    .entry(f.name.clone())
+                    .or_insert_with(|| (wasm_idx, abi.clone()));
+            }
+            def_abis.push((uid, fi, abi, type_idx));
+        }
+        for _ in 0..u.program.function_aliases.len() {
+            for alias in &u.program.function_aliases {
+                if !ctx.func_by_name.contains_key(&alias.name)
+                    && let Some(entry) = ctx.func_by_name.get(&alias.target).cloned()
+                {
+                    ctx.func_by_name.insert(alias.name.clone(), entry);
+                }
+            }
+        }
+    }
+
+    // 4. Lower every defined function body across all units.
+    let mut wasm_funcs: Vec<WasmFunc> = Vec::with_capacity(total_funcs + 1);
+    for (uid, fi, abi, type_idx) in &def_abis {
+        let u = &units[*uid];
+        let f = &u.funcs[*fi];
+        ctx.unit_idx = *uid;
+        ctx.program = u.program;
+        ctx.data_base = u.data_base;
+        ctx.tls_base = u.tls_base;
+
+        let structured = cfg::structurize(f);
+        let block_to_id = match &structured {
+            StructuredCfg::Dispatch { block_to_id, .. } => {
+                for r in &f.label_data_relocs {
+                    if let Some(&id) = block_to_id.get(&r.block) {
+                        ctx.label_ids.insert((*uid, f.ent_pc, r.block), id);
+                    }
+                }
+                Some(block_to_id)
+            }
+            StructuredCfg::Tree(_) => None,
+        };
+        let is_dispatch = block_to_id.is_some();
+        let callee_variadic = |inst: &Inst| -> bool { is_call_variadic(inst, *uid, &ctx) };
+        let layout = locals::build_layout(f, abi, is_dispatch, &callee_variadic);
+        let body = {
+            let mut emitter = FuncEmitter::new(&mut ctx, f, abi, &layout, block_to_id);
+            emitter.emit_function(&structured)?;
+            emitter.enc.into_bytes()
+        };
+        wasm_funcs.push(WasmFunc {
+            name: f.name.clone(),
+            ent_pc: if *uid == 0 { f.ent_pc } else { usize::MAX },
+            type_idx: *type_idx,
+            locals: layout.decl_locals,
+            body,
+        });
+    }
+
+    // 5. Synthesize `__wasm_call_ctors` when constructors exist.
+    let ctors_idx = synthesize_ctors(&mut ctx, &units, &mut wasm_funcs);
+
+    // 6. Patch active static data and TLS data segments across all units.
+    let mut data_segments = Vec::new();
+    for (uid, u) in units.iter().enumerate() {
+        ctx.unit_idx = uid;
+        ctx.program = u.program;
+        ctx.data_base = u.data_base;
+        ctx.tls_base = u.tls_base;
+        let segs = build_data_segments(&mut ctx, uid, u.program, &u.funcs, u.data_base, u.tls_base)?;
+        data_segments.extend(segs);
+    }
+
+    // 7. Assemble module exports from unit 0.
+    ctx.unit_idx = 0;
+    ctx.program = program;
+    let exports = build_exports(&ctx, program, &wasm_funcs, ctors_idx);
+
+    Ok(WasmBuild {
+        types: ctx.types,
+        imports: ctx.imports,
+        funcs: wasm_funcs,
+        table_elems: ctx.table_elems,
+        has_indirect_call: ctx.has_indirect_call,
+        exports,
+        data_segments,
+        stack_top,
+        data_end,
+        heap_base,
+        initial_pages,
+        diagnostics: sink.diagnostics().to_vec(),
+        ssa_dump: String::new(),
+    })
+}
+
+#[cfg(feature = "linker")]
+struct CachedRtMember {
+    program: Program,
+    strong: BTreeSet<String>,
+    weak: BTreeSet<String>,
+}
+
+#[cfg(feature = "linker")]
+fn with_wasm_rt_members<R>(
+    target: Target,
+    f: impl FnOnce(&[CachedRtMember]) -> Result<R, C5Error>,
+) -> Result<R, C5Error> {
+    use core::cell::OnceCell;
+    std::thread_local! {
+        static WASM32_RT: OnceCell<Result<Vec<CachedRtMember>, C5Error>> = const { OnceCell::new() };
+        static WASI_RT: OnceCell<Result<Vec<CachedRtMember>, C5Error>> = const { OnceCell::new() };
+    }
+    let key = if target.is_wasi() {
+        &WASI_RT
+    } else {
+        &WASM32_RT
+    };
+    key.with(|cell| {
+        let res = cell.get_or_init(|| {
+            let sources = crate::c5::linker::OnDemandSources::new(
+                target,
+                crate::c5::compiler::CompileOptions::default(),
+            );
+            let members = sources.members()?;
+            Ok(members
+                .iter()
+                .map(|m| CachedRtMember {
+                    program: m.program.clone(),
+                    strong: m.strong.clone(),
+                    weak: m.weak.clone(),
+                })
+                .collect())
+        });
+        match res {
+            Ok(list) => f(list),
+            Err(e) => Err(e.clone()),
+        }
+    })
+}
+
+#[cfg(feature = "linker")]
+fn collect_unit_undefined(
+    program: &Program,
+    funcs: &[FunctionSsa],
+    defined: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let local_pcs: BTreeSet<usize> = funcs.iter().map(|f| f.ent_pc).collect();
+    let extern_pc_names: BTreeMap<usize, &str> = program
+        .extern_function_imports
+        .iter()
+        .map(|(pc, n)| (*pc, n.as_str()))
+        .collect();
+    let binding_syms: BTreeMap<i64, usize> = program
+        .symbols
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.class == Token::Sys as i64)
+        .map(|(i, s)| (s.val, i))
+        .collect();
+
+    let mut note = |name: &str, sym: Option<&crate::c5::symbol::Symbol>| {
+        if defined.contains(name) {
+            return;
+        }
+        if let Some(s) = sym
+            && (s.is_weak || s.wasm_import_module.is_some() || s.wasm_import_name.is_some())
+        {
+            return;
+        }
+        out.insert(String::from(name));
+    };
+
+    for f in funcs {
+        let (live, _) = locals::compute_live_insts(f);
+        let ext_call_map: BTreeMap<u32, u32> = f.extern_call_refs.iter().copied().collect();
+        let ext_code_map: BTreeMap<u32, u32> = f.extern_imm_code_refs.iter().copied().collect();
+        for (vi, inst) in f.insts.iter().enumerate() {
+            if !live[vi] {
+                continue;
+            }
+            let v = vi as u32;
+            match inst {
+                Inst::Call { target_pc, .. } => {
+                    if let Some(&si) = ext_call_map.get(&v) {
+                        let s = &program.symbols[si as usize];
+                        note(s.link_name(), Some(s));
+                    } else if !local_pcs.contains(target_pc)
+                        && let Some(&name) = extern_pc_names.get(target_pc)
+                    {
+                        let s = program
+                            .symbols
+                            .iter()
+                            .find(|s| s.is_fun_entity() && s.link_name() == name);
+                        note(name, s);
+                    }
+                }
+                Inst::CallExt { binding_idx, .. } => {
+                    if let Some(&si) = binding_syms.get(binding_idx) {
+                        let s = &program.symbols[si];
+                        note(s.link_name(), Some(s));
+                    }
+                }
+                Inst::ImmCode(ent_pc) => {
+                    if let Some(&si) = ext_code_map.get(&v) {
+                        let s = &program.symbols[si as usize];
+                        note(s.link_name(), Some(s));
+                    } else if !local_pcs.contains(ent_pc)
+                        && let Some(&name) = extern_pc_names.get(ent_pc)
+                    {
+                        let s = program
+                            .symbols
+                            .iter()
+                            .find(|s| s.is_fun_entity() && s.link_name() == name);
+                        note(name, s);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    for r in program.code_relocs.iter().chain(&program.tls_code_relocs) {
+        let pc = r.target_ent_pc as usize;
+        if !local_pcs.contains(&pc)
+            && let Some(&name) = extern_pc_names.get(&pc)
+        {
+            let s = program
+                .symbols
+                .iter()
+                .find(|s| s.is_fun_entity() && s.link_name() == name);
+            note(name, s);
+        }
+    }
+    out
+}
+
+#[cfg(feature = "linker")]
+fn pull_compiler_rt(
+    user: &Program,
+    user_funcs: &[FunctionSsa],
+    target: Target,
+    options: &NativeOptions,
+) -> Result<Vec<(Program, Vec<FunctionSsa>)>, C5Error> {
+    let (strong, weak) = user.external_definitions();
+    let mut defined: BTreeSet<String> = strong.into_iter().chain(weak).collect();
+    for f in user_funcs {
+        defined.insert(f.name.clone());
+    }
+    let mut undefined = collect_unit_undefined(user, user_funcs, &defined);
+    if undefined.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Quick bail-out when no unresolved symbol could belong to freestanding compiler-rt.
+    let maybe_rt = undefined
+        .iter()
+        .any(|n| n.starts_with("__") || n.ends_with('q'));
+    if !maybe_rt {
+        return Ok(Vec::new());
+    }
+
+    with_wasm_rt_members(target, |members| {
+        let mut pulled = vec![false; members.len()];
+        let mut result: Vec<(Program, Vec<FunctionSsa>)> = Vec::new();
+        let mut rt_opts = options.clone();
+        rt_opts.listing = false;
+        rt_opts.dump_ssa = false;
+        let resolved_imports = ResolvedImports::default();
+
+        loop {
+            let mut progress = false;
+            for (i, m) in members.iter().enumerate() {
+                if pulled[i] {
+                    continue;
+                }
+                let supplies = m
+                    .strong
+                    .iter()
+                    .chain(&m.weak)
+                    .any(|n| undefined.contains(n));
+                if !supplies {
+                    continue;
+                }
+                pulled[i] = true;
+                progress = true;
+                for n in m.strong.iter().chain(&m.weak) {
+                    undefined.remove(n);
+                    defined.insert(n.clone());
+                }
+                let mut rt_sink = Sink::new(Default::default(), m.program.diag_control.clone());
+                let opt = crate::c5::codegen::ssa::pipeline::optimize_unit(
+                    &m.program,
+                    target,
+                    &rt_opts,
+                    &resolved_imports,
+                    None,
+                    LowerMode::Full,
+                    "wasm32",
+                    &[],
+                    &mut rt_sink,
+                )?;
+                for name in collect_unit_undefined(&m.program, &opt.funcs, &defined) {
+                    if !defined.contains(&name) {
+                        undefined.insert(name);
+                    }
+                }
+                result.push((m.program.clone(), opt.funcs));
+            }
+            if !progress {
+                break;
+            }
+        }
+        Ok(result)
+    })
+}
+
+fn is_call_variadic(inst: &Inst, unit_idx: usize, ctx: &ModuleCtx<'_>) -> bool {
+    match inst {
+        Inst::Call { target_pc, call } => {
+            if let Some(abi) = ctx.func_abis.get(&(unit_idx, *target_pc)) {
+                return abi.varargs_wasm_param.is_some();
+            }
+            call.callee_variadic || call.fixed_args < call.args.len()
+        }
+        Inst::CallIndirect {
+            callee_variadic,
+            call,
+            ..
+        } => *callee_variadic || call.callee_variadic,
+        Inst::CallExt { call, .. } => {
+            call.callee_variadic || call.fixed_args < call.args.len()
+        }
+        _ => false,
+    }
+}
+
+fn link_name_for_pc(program: &Program, ent_pc: usize) -> Option<&str> {
+    program
+        .symbols
+        .iter()
+        .find(|s| s.is_fun_entity() && s.defined_here && !s.is_alias && s.val as usize == ent_pc)
+        .map(|s| s.link_name())
+}
+
+fn default_import_module(target: Target) -> &'static str {
+    if target.is_wasi() {
+        "wasi_snapshot_preview1"
+    } else {
+        "env"
+    }
+}
+
+struct PendingImport {
+    sig: WasmFuncType,
+    unit_sym: Option<(usize, usize)>,
+    bindings: Vec<(usize, i64)>,
+    ext_pcs: Vec<(usize, usize)>,
+}
+
+fn collect_imports(
+    ctx: &mut ModuleCtx<'_>,
+    units: &[UnitInput<'_>],
+    defined_pcs: &BTreeSet<(usize, usize)>,
+    defined_names: &BTreeSet<String>,
+    target: Target,
+) -> Result<(), C5Error> {
+    let mut wanted_by_name: BTreeMap<String, PendingImport> = BTreeMap::new();
+
+    let mut note_import = |name: &str,
+                           sig: WasmFuncType,
+                           unit_sym: Option<(usize, usize)>,
+                           binding: Option<(usize, i64)>,
+                           ext_pc: Option<(usize, usize)>| {
+        if defined_names.contains(name) {
+            return;
+        }
+        let entry = wanted_by_name
+            .entry(String::from(name))
+            .or_insert_with(|| PendingImport {
+                sig,
+                unit_sym,
+                bindings: Vec::new(),
+                ext_pcs: Vec::new(),
+            });
+        if entry.unit_sym.is_none() {
+            entry.unit_sym = unit_sym;
+        }
+        if let Some(b) = binding
+            && !entry.bindings.contains(&b)
+        {
+            entry.bindings.push(b);
+        }
+        if let Some(pc) = ext_pc
+            && !entry.ext_pcs.contains(&pc)
+        {
+            entry.ext_pcs.push(pc);
+        }
+    };
+
+    for (uid, u) in units.iter().enumerate() {
+        let program = u.program;
+        let extern_pc_names: BTreeMap<usize, &str> = program
+            .extern_function_imports
+            .iter()
+            .map(|(pc, name)| (*pc, name.as_str()))
+            .collect();
+        let binding_syms: BTreeMap<i64, usize> = program
+            .symbols
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.class == Token::Sys as i64)
+            .map(|(i, s)| (s.val, i))
+            .collect();
+
+        for f in &u.funcs {
+            let (live, _) = locals::compute_live_insts(f);
+            let ext_call_map: BTreeMap<u32, u32> = f.extern_call_refs.iter().copied().collect();
+            let ext_code_map: BTreeMap<u32, u32> = f.extern_imm_code_refs.iter().copied().collect();
+            for (vi, inst) in f.insts.iter().enumerate() {
+                if !live[vi] {
+                    continue;
+                }
+                let v = vi as u32;
+                match inst {
+                    Inst::Call { target_pc, call } => {
+                        if let Some(&sym_i) = ext_call_map.get(&v) {
+                            let sym = &program.symbols[sym_i as usize];
+                            let variadic = sym.is_variadic() || call.callee_variadic;
+                            let sig = call_abi(call, &f.agg_descs, target, variadic).sig;
+                            note_import(
+                                sym.link_name(),
+                                sig,
+                                Some((uid, sym_i as usize)),
+                                None,
+                                Some((uid, *target_pc)),
+                            );
+                        } else if !defined_pcs.contains(&(uid, *target_pc))
+                            && let Some(&name) = extern_pc_names.get(target_pc)
+                        {
+                            let sym_i = program
+                                .symbols
+                                .iter()
+                                .position(|s| s.is_fun_entity() && s.link_name() == name);
+                            let sym_var = sym_i.is_some_and(|i| program.symbols[i].is_variadic());
+                            let variadic = sym_var || call.callee_variadic;
+                            let sig = call_abi(call, &f.agg_descs, target, variadic).sig;
+                            note_import(
+                                name,
+                                sig,
+                                sym_i.map(|i| (uid, i)),
+                                None,
+                                Some((uid, *target_pc)),
+                            );
+                        }
+                    }
+                    Inst::CallExt { binding_idx, call } => {
+                        if let Some(&sym_i) = binding_syms.get(binding_idx) {
+                            let sym = &program.symbols[sym_i];
+                            let variadic = sym.is_variadic()
+                                || call.callee_variadic
+                                || call.fixed_args < call.args.len();
+                            let sig = call_abi(call, &f.agg_descs, target, variadic).sig;
+                            note_import(
+                                sym.link_name(),
+                                sig,
+                                Some((uid, sym_i)),
+                                Some((uid, *binding_idx)),
+                                None,
+                            );
+                        }
+                    }
+                    Inst::ImmCode(ent_pc) => {
+                        if let Some(&sym_i) = ext_code_map.get(&v) {
+                            let sym = &program.symbols[sym_i as usize];
+                            if !sym.is_weak {
+                                let sig = sym_fallback_sig(sym, target);
+                                note_import(
+                                    sym.link_name(),
+                                    sig,
+                                    Some((uid, sym_i as usize)),
+                                    None,
+                                    Some((uid, *ent_pc)),
+                                );
+                            }
+                        } else if !defined_pcs.contains(&(uid, *ent_pc))
+                            && let Some(&name) = extern_pc_names.get(ent_pc)
+                        {
+                            let sym_i = program
+                                .symbols
+                                .iter()
+                                .position(|s| s.is_fun_entity() && s.link_name() == name);
+                            if !sym_i.is_some_and(|i| program.symbols[i].is_weak) {
+                                let sig = sym_i
+                                    .map(|i| sym_fallback_sig(&program.symbols[i], target))
+                                    .unwrap_or(WasmFuncType {
+                                        params: Vec::new(),
+                                        results: Vec::new(),
+                                    });
+                                note_import(
+                                    name,
+                                    sig,
+                                    sym_i.map(|i| (uid, i)),
+                                    None,
+                                    Some((uid, *ent_pc)),
+                                );
+                            }
+                        }
+                    }
+                    Inst::ImmExtCode(binding_idx) => {
+                        if let Some(&sym_i) = binding_syms.get(binding_idx) {
+                            let sym = &program.symbols[sym_i];
+                            let sig = sym_fallback_sig(sym, target);
+                            note_import(
+                                sym.link_name(),
+                                sig,
+                                Some((uid, sym_i)),
+                                Some((uid, *binding_idx)),
+                                None,
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for b in f.blocks.iter() {
+                if let crate::c5::ir::Terminator::TailExt(binding_idx) = b.terminator
+                    && let Some(&sym_i) = binding_syms.get(&binding_idx)
+                {
+                    let sym = &program.symbols[sym_i];
+                    let sig = sym_fallback_sig(sym, target);
+                    note_import(
+                        sym.link_name(),
+                        sig,
+                        Some((uid, sym_i)),
+                        Some((uid, binding_idx)),
+                        None,
+                    );
+                }
+            }
+        }
+
+        for r in program.code_relocs.iter().chain(&program.tls_code_relocs) {
+            let pc = r.target_ent_pc as usize;
+            if let Some(&(_, binding_idx)) =
+                program.sys_trampolines.iter().find(|t| t.0 == r.target_ent_pc)
+            {
+                if let Some(&sym_i) = binding_syms.get(&binding_idx) {
+                    let sym = &program.symbols[sym_i];
+                    let sig = sym_fallback_sig(sym, target);
+                    note_import(
+                        sym.link_name(),
+                        sig,
+                        Some((uid, sym_i)),
+                        Some((uid, binding_idx)),
+                        Some((uid, pc)),
+                    );
+                }
+            } else if !defined_pcs.contains(&(uid, pc))
+                && let Some(&name) = extern_pc_names.get(&pc)
+            {
+                let sym_i = program
+                    .symbols
+                    .iter()
+                    .position(|s| s.is_fun_entity() && s.link_name() == name);
+                if !sym_i.is_some_and(|i| program.symbols[i].is_weak) {
+                    let sig = sym_i
+                        .map(|i| sym_fallback_sig(&program.symbols[i], target))
+                        .unwrap_or(WasmFuncType {
+                            params: Vec::new(),
+                            results: Vec::new(),
+                        });
+                    note_import(name, sig, sym_i.map(|i| (uid, i)), None, Some((uid, pc)));
+                }
+            }
+        }
+    }
+
+    let def_mod = default_import_module(target);
+    for (name, pending) in wanted_by_name {
+        let (owner_prog, sym) = match pending.unit_sym {
+            Some((uid, si)) => (units[uid].program, Some(&units[uid].program.symbols[si])),
+            None => (units[0].program, None),
+        };
+        let (module, field) = resolve_import_names(owner_prog, sym, &name, def_mod);
+        let type_idx = ctx.intern_type(pending.sig.clone());
+        let wasm_idx = ctx.imports.len() as u32;
+        ctx.imports.push(WasmImport {
+            module,
+            field,
+            local_name: name.clone(),
+            type_idx,
+        });
+        ctx.import_by_name
+            .insert(name, (wasm_idx, pending.sig.clone()));
+        for b in pending.bindings {
+            ctx.import_by_binding
+                .insert(b, (wasm_idx, pending.sig.clone()));
+        }
+        for pc in pending.ext_pcs {
+            ctx.import_by_ent_pc
+                .insert(pc, (wasm_idx, pending.sig.clone()));
+        }
+    }
+    Ok(())
+}
+
+fn resolve_import_names(
+    program: &Program,
+    sym: Option<&crate::c5::symbol::Symbol>,
+    name: &str,
+    default_module: &str,
+) -> (String, String) {
+    if let Some(s) = sym
+        && (s.wasm_import_module.is_some() || s.wasm_import_name.is_some())
+    {
+        let module = s
+            .wasm_import_module
+            .clone()
+            .unwrap_or_else(|| String::from(default_module));
+        let field = s
+            .wasm_import_name
+            .clone()
+            .unwrap_or_else(|| String::from(name));
+        return (module, field);
+    }
+    for d in &program.dylibs {
+        for b in &d.bindings {
+            if b.local_name == name {
+                let module = if d.path.is_empty() {
+                    String::from(default_module)
+                } else {
+                    d.path.clone()
+                };
+                return (module, b.real_symbol.clone());
+            }
+        }
+    }
+    (String::from(default_module), String::from(name))
+}
+
+fn sym_fallback_sig(sym: &crate::c5::symbol::Symbol, target: Target) -> WasmFuncType {
+    let mut params = Vec::new();
+    for &ty_tag in sym.params() {
+        if let Some(ty) = scalar_tag_valtype(ty_tag, target) {
+            params.push(ty);
+        } else {
+            params.push(ValType::I32);
+        }
+    }
+    if sym.is_variadic() {
+        params.push(ValType::I32);
+    }
+    let results = match scalar_tag_valtype(sym.type_, target) {
+        Some(ty) => vec![ty],
+        None => Vec::new(),
+    };
+    WasmFuncType { params, results }
+}
+
+fn synthesize_ctors(
+    ctx: &mut ModuleCtx<'_>,
+    units: &[UnitInput<'_>],
+    wasm_funcs: &mut Vec<WasmFunc>,
+) -> Option<u32> {
+    let mut ctors: Vec<(Option<u32>, usize, usize)> = Vec::new();
+    for (uid, u) in units.iter().enumerate() {
+        for f in &u.program.init_funcs {
+            if !f.is_destructor {
+                ctors.push((f.priority, uid, f.ent_pc));
+            }
+        }
+    }
+    if ctors.is_empty() {
+        return None;
+    }
+    ctors.sort_by_key(|&(p, _, _)| (p.is_none(), p.unwrap_or(0)));
+    let mut enc = WasmEncoder::new();
+    for &(_, uid, pc) in &ctors {
+        if let Some(&wasm_idx) = ctx.func_by_ent_pc.get(&(uid, pc)) {
+            enc.call(wasm_idx);
+            if let Some(abi) = ctx.func_abis.get(&(uid, pc)) {
+                for _ in &abi.sig.results {
+                    enc.drop_();
+                }
+            }
+        }
+    }
+    let type_idx = ctx.intern_type(WasmFuncType {
+        params: Vec::new(),
+        results: Vec::new(),
+    });
+    let func_idx = (ctx.imports.len() + wasm_funcs.len()) as u32;
+    wasm_funcs.push(WasmFunc {
+        name: String::from("__wasm_call_ctors"),
+        ent_pc: usize::MAX,
+        type_idx,
+        locals: Vec::new(),
+        body: enc.into_bytes(),
+    });
+    Some(func_idx)
+}
+
+fn build_data_segments(
+    ctx: &mut ModuleCtx<'_>,
+    unit_idx: usize,
+    program: &Program,
+    funcs: &[FunctionSsa],
+    data_base: u32,
+    tls_base: u32,
+) -> Result<Vec<WasmDataSeg>, C5Error> {
+    let mut segs = Vec::new();
+    if !program.data.is_empty() {
+        let mut bytes = program.data.clone();
+        patch_relocs(
+            ctx,
+            unit_idx,
+            program,
+            &mut bytes,
+            &program.data_relocs,
+            &program.code_relocs,
+            &program.extern_data_relocs,
+            data_base,
+            tls_base,
+        )?;
+        for f in funcs {
+            for r in &f.label_data_relocs {
+                let id = ctx
+                    .label_ids
+                    .get(&(unit_idx, f.ent_pc, r.block))
+                    .copied()
+                    .unwrap_or(0);
+                let at = r.data_offset as usize;
+                bytes[at..at + 4].copy_from_slice(&(id as u32).to_le_bytes());
+            }
+        }
+        segs.push(WasmDataSeg {
+            offset: data_base,
+            bytes,
+        });
+    }
+    if !program.tls_data.is_empty() {
+        let mut bytes = program.tls_data.clone();
+        patch_relocs(
+            ctx,
+            unit_idx,
+            program,
+            &mut bytes,
+            &program.tls_data_relocs,
+            &program.tls_code_relocs,
+            &program.tls_extern_data_relocs,
+            data_base,
+            tls_base,
+        )?;
+        segs.push(WasmDataSeg {
+            offset: tls_base,
+            bytes,
+        });
+    }
+    Ok(segs)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn patch_relocs(
+    ctx: &mut ModuleCtx<'_>,
+    unit_idx: usize,
+    program: &Program,
+    bytes: &mut [u8],
+    data_relocs: &[crate::c5::program::DataReloc],
+    code_relocs: &[crate::c5::program::CodeReloc],
+    extern_data_relocs: &[crate::c5::program::ExternDataReloc],
+    data_base: u32,
+    tls_base: u32,
+) -> Result<(), C5Error> {
+    for r in data_relocs {
+        let at = r.data_offset as usize;
+        let val = data_base.wrapping_add(r.target_offset as u32);
+        bytes[at..at + 4].copy_from_slice(&val.to_le_bytes());
+    }
+    for r in code_relocs {
+        let at = r.data_offset as usize;
+        let wasm_idx = if let Some(&(_, bi)) = program
+            .sys_trampolines
+            .iter()
+            .find(|t| t.0 == r.target_ent_pc)
+        {
+            ctx.import_by_binding.get(&(unit_idx, bi)).map(|&(i, _)| i)
+        } else {
+            ctx.resolve_code_pc(r.target_ent_pc as usize)
+        };
+        let slot = match wasm_idx {
+            Some(idx) => ctx.table_slot_for(idx),
+            None => 0,
+        };
+        let val = slot.wrapping_add_signed(r.addend as i32);
+        bytes[at..at + 4].copy_from_slice(&val.to_le_bytes());
+    }
+    for r in extern_data_relocs {
+        let at = r.data_offset as usize;
+        let addr = resolve_named_data_or_code(ctx, program, &r.symbol_name, data_base, tls_base)?;
+        let val = addr.wrapping_add_signed(r.addend as i32);
+        bytes[at..at + 4].copy_from_slice(&val.to_le_bytes());
+    }
+    Ok(())
+}
+
+fn resolve_named_data_or_code(
+    ctx: &mut ModuleCtx<'_>,
+    program: &Program,
+    name: &str,
+    data_base: u32,
+    tls_base: u32,
+) -> Result<u32, C5Error> {
+    if let Some(def) = program.symbols.iter().find(|s| {
+        s.defined_here && !s.is_extern_decl && s.class == Token::Glo as i64 && s.link_name() == name
+    }) {
+        let base = if def.is_thread_local {
+            tls_base
+        } else {
+            data_base
+        };
+        return Ok(base.wrapping_add(def.val as u32));
+    }
+    if let Some(&addr) = ctx.data_by_name.get(name) {
+        return Ok(addr);
+    }
+    if let Some(&(idx, _)) = ctx.func_by_name.get(name) {
+        return Ok(ctx.table_slot_for(idx));
+    }
+    if let Some(&(idx, _)) = ctx.import_by_name.get(name) {
+        return Ok(ctx.table_slot_for(idx));
+    }
+    if program.weak_link_names().contains(name) {
+        return Ok(0);
+    }
+    Err(C5Error::hard(
+        Code::UNDEFINED_SYMBOL,
+        format!("undefined reference to `{name}`"),
+    ))
+}
+
+fn build_exports(
+    ctx: &ModuleCtx<'_>,
+    program: &Program,
+    wasm_funcs: &[WasmFunc],
+    ctors_idx: Option<u32>,
+) -> Vec<WasmExport> {
+    let mut exports = vec![
+        WasmExport {
+            name: String::from("memory"),
+            kind: desc::MEMORY,
+            index: 0,
+        },
+        WasmExport {
+            name: String::from("__data_end"),
+            kind: desc::GLOBAL,
+            index: 1,
+        },
+        WasmExport {
+            name: String::from("__heap_base"),
+            kind: desc::GLOBAL,
+            index: 2,
+        },
+    ];
+    let mut exported_names: BTreeSet<String> = exports.iter().map(|e| e.name.clone()).collect();
+    let import_count = ctx.imports.len() as u32;
+
+    let mut push_fn_export = |name: String, idx: u32| {
+        if exported_names.insert(name.clone()) {
+            exports.push(WasmExport {
+                name,
+                kind: desc::FUNC,
+                index: idx,
+            });
+        }
+    };
+
+    if let Some(idx) = ctors_idx {
+        push_fn_export(String::from("__wasm_call_ctors"), idx);
+    }
+
+    for (i, wf) in wasm_funcs.iter().enumerate() {
+        if wf.ent_pc == usize::MAX {
+            continue;
+        }
+        let idx = import_count + i as u32;
+        if let Some(sym) = program
+            .symbols
+            .iter()
+            .find(|s| s.is_fun_entity() && s.defined_here && !s.is_alias && s.val as usize == wf.ent_pc)
+            && let Some(ref exp_name) = sym.wasm_export_name
+        {
+            push_fn_export(exp_name.clone(), idx);
+        }
+        if wf.name == "main" {
+            push_fn_export(String::from("main"), idx);
+        }
+    }
+    for exp in &program.exports {
+        if let Some(&idx) = ctx.func_by_ent_pc.get(&(0, exp.ent_pc)) {
+            push_fn_export(exp.name.clone(), idx);
+        }
+    }
+    exports
+}

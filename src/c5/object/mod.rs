@@ -64,6 +64,8 @@ pub(crate) mod so_versions;
 pub(crate) mod strtab;
 #[cfg(feature = "native-emit")]
 pub(crate) mod unwind_info;
+#[cfg(all(feature = "native-emit", feature = "target-wasm"))]
+pub(crate) mod wasm;
 pub(crate) mod weak_undef;
 #[cfg(feature = "native-emit")]
 pub(crate) mod xxh3;
@@ -543,6 +545,9 @@ pub fn emit_native_reporting(
     options: NativeOptions,
     shared_lib_name: Option<&str>,
 ) -> Result<NativeEmit, C5Error> {
+    if target.is_wasm() {
+        return emit_wasm_reporting(program, target, options);
+    }
     let output_kind = options.output_kind;
     let freed_by_exit = options.freed_by_exit;
     let (exec_form, mach_o) = (options.exec_form, options.mach_o);
@@ -648,6 +653,70 @@ pub fn emit_native_reporting(
         listing_lines,
         listing_files,
     })
+}
+
+#[cfg(feature = "native-emit")]
+fn emit_wasm_reporting(
+    program: Program,
+    target: Target,
+    options: NativeOptions,
+) -> Result<NativeEmit, C5Error> {
+    if options.listing && !cfg!(feature = "listing") {
+        return Err(C5Error::hard(
+            Code::UNSUPPORTED,
+            "assembly listing requires the `listing` feature",
+        ));
+    }
+    if options.optimize && !cfg!(feature = "optimizer") {
+        return Err(C5Error::hard(
+            Code::UNSUPPORTED,
+            "optimization (`-O`) requires the `optimizer` feature",
+        ));
+    }
+    if options.output_kind == OutputKind::Relocatable && !options.listing {
+        return Err(C5Error::hard(
+            Code::UNSUPPORTED,
+            "WebAssembly relocatable object emission is not yet implemented",
+        ));
+    }
+    #[cfg(not(feature = "target-wasm"))]
+    {
+        let _ = (program, target, options);
+        return Err(C5Error::hard(
+            Code::UNSUPPORTED,
+            "WebAssembly emission requires the `target-wasm` feature",
+        ));
+    }
+    #[cfg(feature = "target-wasm")]
+    {
+        if let Some(d) = &program.image_align_error {
+            return Err(C5Error::of(d.clone()));
+        }
+        let build = crate::c5::codegen::wasm::lower_unit(&program, target, &options)?;
+        let image = if options.output_kind == OutputKind::Relocatable {
+            Vec::new()
+        } else {
+            wasm::write_wasm_module(&build)
+        };
+        #[cfg(feature = "listing")]
+        let listing = if options.listing {
+            crate::c5::codegen::wasm::wat::render(&build)
+        } else {
+            alloc::string::String::new()
+        };
+        #[cfg(not(feature = "listing"))]
+        let listing = alloc::string::String::new();
+        Ok(NativeEmit {
+            image,
+            dsym: None,
+            diagnostics: build.diagnostics,
+            ssa_dump: build.ssa_dump,
+            ssa_lines: Vec::new(),
+            listing,
+            listing_lines: Vec::new(),
+            listing_files: Vec::new(),
+        })
+    }
 }
 
 /// A PE loader writes an imported object's address into the import table alone.
@@ -821,6 +890,23 @@ pub(crate) fn single_tu_image_for_test(
     target: Target,
     options: NativeOptions,
 ) -> Result<(NativeImage, SingleTuRegions), C5Error> {
+    if target.is_wasm() {
+        let emitted = emit_wasm_reporting(program.clone(), target, options)?;
+        let regions = SingleTuRegions {
+            ro_len: program.data_ro_len,
+            relro_len: program.data_relro_len,
+            sym_offsets: Vec::new(),
+        };
+        return Ok((
+            NativeImage {
+                image: emitted.image,
+                pdb: None,
+                dsym: None,
+                placement: StreamPlacement::default(),
+            },
+            regions,
+        ));
+    }
     use crate::c5::token::Token;
     let (compacted, bss_size, mut build) = compact_and_lower(program.clone(), target, options)?;
     crate::c5::codegen::emit_ssa_dump(&mut build);

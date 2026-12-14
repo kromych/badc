@@ -1,0 +1,660 @@
+//! WebAssembly 2.0 binary encoding primitives (`no_std + alloc`).
+//!
+//! Provides LEB128 encoders (compact and 5-byte relocatable padded forms),
+//! value/block types, memory immediates, section framing, and a bytecode
+//! instruction encoder covering the Wasm 2.0 baseline (core, sign-extension,
+//! bulk-memory, and nontrapping float-to-int).
+
+use alloc::vec::Vec;
+
+/// WebAssembly value type byte encoding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub(crate) enum ValType {
+    I32 = 0x7F,
+    I64 = 0x7E,
+    F32 = 0x7D,
+    F64 = 0x7C,
+    V128 = 0x7B,
+    FuncRef = 0x70,
+}
+
+impl ValType {
+    pub(crate) const fn byte(self) -> u8 {
+        self as u8
+    }
+
+    pub(crate) const fn wat_name(self) -> &'static str {
+        match self {
+            ValType::I32 => "i32",
+            ValType::I64 => "i64",
+            ValType::F32 => "f32",
+            ValType::F64 => "f64",
+            ValType::V128 => "v128",
+            ValType::FuncRef => "funcref",
+        }
+    }
+}
+
+/// WebAssembly structured control block type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BlockType {
+    Empty,
+    Val(ValType),
+    #[allow(dead_code)]
+    TypeIdx(u32),
+}
+
+/// Memory instruction immediate (`align = log2(bytes)`, unsigned byte offset).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MemArg {
+    pub align: u32,
+    pub offset: u32,
+}
+
+impl MemArg {
+    pub(crate) const fn new(align: u32, offset: u32) -> Self {
+        Self { align, offset }
+    }
+
+    /// Build a `MemArg` clamping `align_bytes` to the instruction's natural
+    /// alignment `nat_bytes` (Wasm validation requires `2^align <= width`).
+    pub(crate) fn aligned(align_bytes: u32, nat_bytes: u32, offset: u32) -> Self {
+        let eff = if align_bytes == 0 {
+            nat_bytes
+        } else {
+            align_bytes.min(nat_bytes)
+        };
+        let log2 = eff.max(1).trailing_zeros();
+        Self {
+            align: log2,
+            offset,
+        }
+    }
+}
+
+/// Standard Wasm binary section IDs.
+pub(crate) mod section {
+    pub(crate) const CUSTOM: u8 = 0;
+    pub(crate) const TYPE: u8 = 1;
+    pub(crate) const IMPORT: u8 = 2;
+    pub(crate) const FUNCTION: u8 = 3;
+    pub(crate) const TABLE: u8 = 4;
+    pub(crate) const MEMORY: u8 = 5;
+    pub(crate) const GLOBAL: u8 = 6;
+    pub(crate) const EXPORT: u8 = 7;
+    pub(crate) const ELEMENT: u8 = 9;
+    pub(crate) const CODE: u8 = 10;
+    pub(crate) const DATA: u8 = 11;
+}
+
+/// Standard Wasm export/import descriptor kinds.
+pub(crate) mod desc {
+    pub(crate) const FUNC: u8 = 0x00;
+    pub(crate) const TABLE: u8 = 0x01;
+    pub(crate) const MEMORY: u8 = 0x02;
+    pub(crate) const GLOBAL: u8 = 0x03;
+}
+
+/// Append unsigned LEB128 encoding of `val`.
+pub(crate) fn write_u32_leb(out: &mut Vec<u8>, mut val: u32) {
+    loop {
+        let mut byte = (val & 0x7F) as u8;
+        val >>= 7;
+        if val != 0 {
+            byte |= 0x80;
+        }
+        out.push(byte);
+        if val == 0 {
+            break;
+        }
+    }
+}
+
+/// Append fixed 5-byte unsigned LEB128 encoding (for relocatable `.o` slots).
+#[allow(dead_code)]
+pub(crate) fn write_u32_leb_padded5(out: &mut Vec<u8>, mut val: u32) {
+    for i in 0..5 {
+        let mut byte = (val & 0x7F) as u8;
+        val >>= 7;
+        if i < 4 {
+            byte |= 0x80;
+        }
+        out.push(byte);
+    }
+}
+
+/// Append signed LEB128 encoding of `val` (`i32`).
+pub(crate) fn write_i32_leb(out: &mut Vec<u8>, mut val: i32) {
+    loop {
+        let byte = (val & 0x7F) as u8;
+        val >>= 7;
+        let done = (val == 0 && (byte & 0x40) == 0) || (val == -1 && (byte & 0x40) != 0);
+        out.push(if done { byte } else { byte | 0x80 });
+        if done {
+            break;
+        }
+    }
+}
+
+/// Append fixed 5-byte signed LEB128 encoding (for relocatable `.o` slots).
+#[allow(dead_code)]
+pub(crate) fn write_i32_leb_padded5(out: &mut Vec<u8>, mut val: i32) {
+    for i in 0..5 {
+        let mut byte = (val & 0x7F) as u8;
+        val >>= 7;
+        if i < 4 {
+            byte |= 0x80;
+        }
+        out.push(byte);
+    }
+}
+
+/// Append signed LEB128 encoding of `val` (`i64`).
+pub(crate) fn write_i64_leb(out: &mut Vec<u8>, mut val: i64) {
+    loop {
+        let byte = (val & 0x7F) as u8;
+        val >>= 7;
+        let done = (val == 0 && (byte & 0x40) == 0) || (val == -1 && (byte & 0x40) != 0);
+        out.push(if done { byte } else { byte | 0x80 });
+        if done {
+            break;
+        }
+    }
+}
+
+/// Append a length-prefixed UTF-8 Wasm name.
+pub(crate) fn write_name(out: &mut Vec<u8>, name: &str) {
+    write_u32_leb(out, name.len() as u32);
+    out.extend_from_slice(name.as_bytes());
+}
+
+/// Append a complete Wasm section (`id || byte_len || payload`).
+pub(crate) fn write_section(out: &mut Vec<u8>, id: u8, payload: &[u8]) {
+    out.push(id);
+    write_u32_leb(out, payload.len() as u32);
+    out.extend_from_slice(payload);
+}
+
+/// Append a custom section (`0 || len || name || data`).
+pub(crate) fn write_custom_section(out: &mut Vec<u8>, name: &str, data: &[u8]) {
+    let mut payload = Vec::with_capacity(name.len() + 8 + data.len());
+    write_name(&mut payload, name);
+    payload.extend_from_slice(data);
+    write_section(out, section::CUSTOM, &payload);
+}
+
+/// Wasm 2.0 instruction bytecode stream builder.
+#[derive(Debug, Default)]
+pub(crate) struct WasmEncoder {
+    buf: Vec<u8>,
+}
+
+impl WasmEncoder {
+    pub(crate) fn new() -> Self {
+        Self { buf: Vec::new() }
+    }
+
+    pub(crate) fn into_bytes(self) -> Vec<u8> {
+        self.buf
+    }
+
+    fn write_block_type(&mut self, bt: BlockType) {
+        match bt {
+            BlockType::Empty => self.buf.push(0x40),
+            BlockType::Val(v) => self.buf.push(v.byte()),
+            BlockType::TypeIdx(idx) => write_i32_leb(&mut self.buf, idx as i32),
+        }
+    }
+
+    fn write_memarg(&mut self, m: MemArg) {
+        write_u32_leb(&mut self.buf, m.align);
+        write_u32_leb(&mut self.buf, m.offset);
+    }
+
+    // ---- Control flow ----
+
+    pub(crate) fn unreachable(&mut self) {
+        self.buf.push(0x00);
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn nop(&mut self) {
+        self.buf.push(0x01);
+    }
+
+    pub(crate) fn block(&mut self, bt: BlockType) {
+        self.buf.push(0x02);
+        self.write_block_type(bt);
+    }
+
+    pub(crate) fn loop_(&mut self, bt: BlockType) {
+        self.buf.push(0x03);
+        self.write_block_type(bt);
+    }
+
+    pub(crate) fn if_(&mut self, bt: BlockType) {
+        self.buf.push(0x04);
+        self.write_block_type(bt);
+    }
+
+    pub(crate) fn else_(&mut self) {
+        self.buf.push(0x05);
+    }
+
+    pub(crate) fn end(&mut self) {
+        self.buf.push(0x0B);
+    }
+
+    pub(crate) fn br(&mut self, depth: u32) {
+        self.buf.push(0x0C);
+        write_u32_leb(&mut self.buf, depth);
+    }
+
+    pub(crate) fn br_if(&mut self, depth: u32) {
+        self.buf.push(0x0D);
+        write_u32_leb(&mut self.buf, depth);
+    }
+
+    pub(crate) fn br_table(&mut self, targets: &[u32], default: u32) {
+        self.buf.push(0x0E);
+        write_u32_leb(&mut self.buf, targets.len() as u32);
+        for &t in targets {
+            write_u32_leb(&mut self.buf, t);
+        }
+        write_u32_leb(&mut self.buf, default);
+    }
+
+    pub(crate) fn return_(&mut self) {
+        self.buf.push(0x0F);
+    }
+
+    pub(crate) fn call(&mut self, func_idx: u32) {
+        self.buf.push(0x10);
+        write_u32_leb(&mut self.buf, func_idx);
+    }
+
+    pub(crate) fn call_indirect(&mut self, type_idx: u32, table_idx: u32) {
+        self.buf.push(0x11);
+        write_u32_leb(&mut self.buf, type_idx);
+        write_u32_leb(&mut self.buf, table_idx);
+    }
+
+    // ---- Parametric ----
+
+    pub(crate) fn drop_(&mut self) {
+        self.buf.push(0x1A);
+    }
+
+    pub(crate) fn select(&mut self) {
+        self.buf.push(0x1B);
+    }
+
+    // ---- Variable access ----
+
+    pub(crate) fn local_get(&mut self, idx: u32) {
+        self.buf.push(0x20);
+        write_u32_leb(&mut self.buf, idx);
+    }
+
+    pub(crate) fn local_set(&mut self, idx: u32) {
+        self.buf.push(0x21);
+        write_u32_leb(&mut self.buf, idx);
+    }
+
+    pub(crate) fn local_tee(&mut self, idx: u32) {
+        self.buf.push(0x22);
+        write_u32_leb(&mut self.buf, idx);
+    }
+
+    pub(crate) fn global_get(&mut self, idx: u32) {
+        self.buf.push(0x23);
+        write_u32_leb(&mut self.buf, idx);
+    }
+
+    pub(crate) fn global_set(&mut self, idx: u32) {
+        self.buf.push(0x24);
+        write_u32_leb(&mut self.buf, idx);
+    }
+
+    // ---- Memory ----
+
+    pub(crate) fn i32_load(&mut self, m: MemArg) {
+        self.buf.push(0x28);
+        self.write_memarg(m);
+    }
+
+    pub(crate) fn i64_load(&mut self, m: MemArg) {
+        self.buf.push(0x29);
+        self.write_memarg(m);
+    }
+
+    pub(crate) fn f32_load(&mut self, m: MemArg) {
+        self.buf.push(0x2A);
+        self.write_memarg(m);
+    }
+
+    pub(crate) fn f64_load(&mut self, m: MemArg) {
+        self.buf.push(0x2B);
+        self.write_memarg(m);
+    }
+
+    pub(crate) fn i32_load8_u(&mut self, m: MemArg) {
+        self.buf.push(0x2D);
+        self.write_memarg(m);
+    }
+
+    pub(crate) fn i32_load16_u(&mut self, m: MemArg) {
+        self.buf.push(0x2F);
+        self.write_memarg(m);
+    }
+
+    pub(crate) fn i64_load8_s(&mut self, m: MemArg) {
+        self.buf.push(0x30);
+        self.write_memarg(m);
+    }
+
+    pub(crate) fn i64_load8_u(&mut self, m: MemArg) {
+        self.buf.push(0x31);
+        self.write_memarg(m);
+    }
+
+    pub(crate) fn i64_load16_s(&mut self, m: MemArg) {
+        self.buf.push(0x32);
+        self.write_memarg(m);
+    }
+
+    pub(crate) fn i64_load16_u(&mut self, m: MemArg) {
+        self.buf.push(0x33);
+        self.write_memarg(m);
+    }
+
+    pub(crate) fn i64_load32_s(&mut self, m: MemArg) {
+        self.buf.push(0x34);
+        self.write_memarg(m);
+    }
+
+    pub(crate) fn i64_load32_u(&mut self, m: MemArg) {
+        self.buf.push(0x35);
+        self.write_memarg(m);
+    }
+
+    pub(crate) fn i32_store(&mut self, m: MemArg) {
+        self.buf.push(0x36);
+        self.write_memarg(m);
+    }
+
+    pub(crate) fn i64_store(&mut self, m: MemArg) {
+        self.buf.push(0x37);
+        self.write_memarg(m);
+    }
+
+    pub(crate) fn f32_store(&mut self, m: MemArg) {
+        self.buf.push(0x38);
+        self.write_memarg(m);
+    }
+
+    pub(crate) fn f64_store(&mut self, m: MemArg) {
+        self.buf.push(0x39);
+        self.write_memarg(m);
+    }
+
+    pub(crate) fn i32_store8(&mut self, m: MemArg) {
+        self.buf.push(0x3A);
+        self.write_memarg(m);
+    }
+
+    pub(crate) fn i32_store16(&mut self, m: MemArg) {
+        self.buf.push(0x3B);
+        self.write_memarg(m);
+    }
+
+    pub(crate) fn i64_store8(&mut self, m: MemArg) {
+        self.buf.push(0x3C);
+        self.write_memarg(m);
+    }
+
+    pub(crate) fn i64_store16(&mut self, m: MemArg) {
+        self.buf.push(0x3D);
+        self.write_memarg(m);
+    }
+
+    pub(crate) fn i64_store32(&mut self, m: MemArg) {
+        self.buf.push(0x3E);
+        self.write_memarg(m);
+    }
+
+    pub(crate) fn memory_copy(&mut self) {
+        self.buf.push(0xFC);
+        write_u32_leb(&mut self.buf, 10);
+        self.buf.push(0x00);
+        self.buf.push(0x00);
+    }
+
+    pub(crate) fn memory_fill(&mut self) {
+        self.buf.push(0xFC);
+        write_u32_leb(&mut self.buf, 11);
+        self.buf.push(0x00);
+    }
+
+    pub(crate) fn v128_load(&mut self, m: MemArg) {
+        self.buf.push(0xFD);
+        write_u32_leb(&mut self.buf, 0x00);
+        self.write_memarg(m);
+    }
+
+    pub(crate) fn v128_store(&mut self, m: MemArg) {
+        self.buf.push(0xFD);
+        write_u32_leb(&mut self.buf, 0x0B);
+        self.write_memarg(m);
+    }
+
+    pub(crate) fn v128_const_zero(&mut self) {
+        self.buf.push(0xFD);
+        write_u32_leb(&mut self.buf, 0x0C);
+        self.buf.extend_from_slice(&[0u8; 16]);
+    }
+
+    // ---- Constants ----
+
+    pub(crate) fn i32_const(&mut self, val: i32) {
+        self.buf.push(0x41);
+        write_i32_leb(&mut self.buf, val);
+    }
+
+    pub(crate) fn i64_const(&mut self, val: i64) {
+        self.buf.push(0x42);
+        write_i64_leb(&mut self.buf, val);
+    }
+
+    pub(crate) fn f32_const_bits(&mut self, bits: u32) {
+        self.buf.push(0x43);
+        self.buf.extend_from_slice(&bits.to_le_bytes());
+    }
+
+    pub(crate) fn f64_const_bits(&mut self, bits: u64) {
+        self.buf.push(0x44);
+        self.buf.extend_from_slice(&bits.to_le_bytes());
+    }
+
+    // ---- Numeric single-byte & 0xFC opcodes ----
+
+    pub(crate) fn op(&mut self, opcode: u8) {
+        self.buf.push(opcode);
+    }
+
+    pub(crate) fn op_fc(&mut self, sub: u32) {
+        self.buf.push(0xFC);
+        write_u32_leb(&mut self.buf, sub);
+    }
+}
+
+/// Core Wasm 2.0 numeric opcodes (`0x45..=0xC4`).
+#[allow(dead_code)]
+pub(crate) mod op {
+    // i32 comparisons
+    pub(crate) const I32_EQZ: u8 = 0x45;
+    pub(crate) const I32_EQ: u8 = 0x46;
+    pub(crate) const I32_NE: u8 = 0x47;
+    pub(crate) const I32_LT_S: u8 = 0x48;
+    pub(crate) const I32_LT_U: u8 = 0x49;
+    pub(crate) const I32_GT_S: u8 = 0x4A;
+    pub(crate) const I32_GT_U: u8 = 0x4B;
+    pub(crate) const I32_LE_S: u8 = 0x4C;
+    pub(crate) const I32_LE_U: u8 = 0x4D;
+    pub(crate) const I32_GE_S: u8 = 0x4E;
+    pub(crate) const I32_GE_U: u8 = 0x4F;
+
+    // i64 comparisons
+    pub(crate) const I64_EQZ: u8 = 0x50;
+    pub(crate) const I64_EQ: u8 = 0x51;
+    pub(crate) const I64_NE: u8 = 0x52;
+    pub(crate) const I64_LT_S: u8 = 0x53;
+    pub(crate) const I64_LT_U: u8 = 0x54;
+    pub(crate) const I64_GT_S: u8 = 0x55;
+    pub(crate) const I64_GT_U: u8 = 0x56;
+    pub(crate) const I64_LE_S: u8 = 0x57;
+    pub(crate) const I64_LE_U: u8 = 0x58;
+    pub(crate) const I64_GE_S: u8 = 0x59;
+    pub(crate) const I64_GE_U: u8 = 0x5A;
+
+    // f32 comparisons
+    pub(crate) const F32_EQ: u8 = 0x5B;
+    pub(crate) const F32_NE: u8 = 0x5C;
+    pub(crate) const F32_LT: u8 = 0x5D;
+    pub(crate) const F32_GT: u8 = 0x5E;
+    pub(crate) const F32_LE: u8 = 0x5F;
+    pub(crate) const F32_GE: u8 = 0x60;
+
+    // f64 comparisons
+    pub(crate) const F64_EQ: u8 = 0x61;
+    pub(crate) const F64_NE: u8 = 0x62;
+    pub(crate) const F64_LT: u8 = 0x63;
+    pub(crate) const F64_GT: u8 = 0x64;
+    pub(crate) const F64_LE: u8 = 0x65;
+    pub(crate) const F64_GE: u8 = 0x66;
+
+    // i32 arithmetic
+    pub(crate) const I32_CLZ: u8 = 0x67;
+    pub(crate) const I32_CTZ: u8 = 0x68;
+    pub(crate) const I32_POPCNT: u8 = 0x69;
+    pub(crate) const I32_ADD: u8 = 0x6A;
+    pub(crate) const I32_SUB: u8 = 0x6B;
+    pub(crate) const I32_MUL: u8 = 0x6C;
+    pub(crate) const I32_DIV_S: u8 = 0x6D;
+    pub(crate) const I32_DIV_U: u8 = 0x6E;
+    pub(crate) const I32_REM_S: u8 = 0x6F;
+    pub(crate) const I32_REM_U: u8 = 0x70;
+    pub(crate) const I32_AND: u8 = 0x71;
+    pub(crate) const I32_OR: u8 = 0x72;
+    pub(crate) const I32_XOR: u8 = 0x73;
+    pub(crate) const I32_SHL: u8 = 0x74;
+    pub(crate) const I32_SHR_S: u8 = 0x75;
+    pub(crate) const I32_SHR_U: u8 = 0x76;
+    pub(crate) const I32_ROTL: u8 = 0x77;
+    pub(crate) const I32_ROTR: u8 = 0x78;
+
+    // i64 arithmetic
+    pub(crate) const I64_CLZ: u8 = 0x79;
+    pub(crate) const I64_CTZ: u8 = 0x7A;
+    pub(crate) const I64_POPCNT: u8 = 0x7B;
+    pub(crate) const I64_ADD: u8 = 0x7C;
+    pub(crate) const I64_SUB: u8 = 0x7D;
+    pub(crate) const I64_MUL: u8 = 0x7E;
+    pub(crate) const I64_DIV_S: u8 = 0x7F;
+    pub(crate) const I64_DIV_U: u8 = 0x80;
+    pub(crate) const I64_REM_S: u8 = 0x81;
+    pub(crate) const I64_REM_U: u8 = 0x82;
+    pub(crate) const I64_AND: u8 = 0x83;
+    pub(crate) const I64_OR: u8 = 0x84;
+    pub(crate) const I64_XOR: u8 = 0x85;
+    pub(crate) const I64_SHL: u8 = 0x86;
+    pub(crate) const I64_SHR_S: u8 = 0x87;
+    pub(crate) const I64_SHR_U: u8 = 0x88;
+    pub(crate) const I64_ROTL: u8 = 0x89;
+    pub(crate) const I64_ROTR: u8 = 0x8A;
+
+    // f32 arithmetic
+    pub(crate) const F32_ABS: u8 = 0x8B;
+    pub(crate) const F32_NEG: u8 = 0x8C;
+    pub(crate) const F32_CEIL: u8 = 0x8D;
+    pub(crate) const F32_FLOOR: u8 = 0x8E;
+    pub(crate) const F32_TRUNC: u8 = 0x8F;
+    pub(crate) const F32_SQRT: u8 = 0x91;
+    pub(crate) const F32_ADD: u8 = 0x92;
+    pub(crate) const F32_SUB: u8 = 0x93;
+    pub(crate) const F32_MUL: u8 = 0x94;
+    pub(crate) const F32_DIV: u8 = 0x95;
+
+    // f64 arithmetic
+    pub(crate) const F64_ABS: u8 = 0x99;
+    pub(crate) const F64_NEG: u8 = 0x9A;
+    pub(crate) const F64_CEIL: u8 = 0x9B;
+    pub(crate) const F64_FLOOR: u8 = 0x9C;
+    pub(crate) const F64_TRUNC: u8 = 0x9D;
+    pub(crate) const F64_SQRT: u8 = 0x9F;
+    pub(crate) const F64_ADD: u8 = 0xA0;
+    pub(crate) const F64_SUB: u8 = 0xA1;
+    pub(crate) const F64_MUL: u8 = 0xA2;
+    pub(crate) const F64_DIV: u8 = 0xA3;
+
+    // Conversions and reinterpretations
+    pub(crate) const I32_WRAP_I64: u8 = 0xA7;
+    pub(crate) const I64_EXTEND_I32_S: u8 = 0xAC;
+    pub(crate) const I64_EXTEND_I32_U: u8 = 0xAD;
+    pub(crate) const F32_CONVERT_I32_S: u8 = 0xB2;
+    pub(crate) const F32_CONVERT_I32_U: u8 = 0xB3;
+    pub(crate) const F32_CONVERT_I64_S: u8 = 0xB4;
+    pub(crate) const F32_CONVERT_I64_U: u8 = 0xB5;
+    pub(crate) const F32_DEMOTE_F64: u8 = 0xB6;
+    pub(crate) const F64_CONVERT_I32_S: u8 = 0xB7;
+    pub(crate) const F64_CONVERT_I32_U: u8 = 0xB8;
+    pub(crate) const F64_CONVERT_I64_S: u8 = 0xB9;
+    pub(crate) const F64_CONVERT_I64_U: u8 = 0xBA;
+    pub(crate) const F64_PROMOTE_F32: u8 = 0xBB;
+    pub(crate) const I32_REINTERPRET_F32: u8 = 0xBC;
+    pub(crate) const I64_REINTERPRET_F64: u8 = 0xBD;
+    pub(crate) const F32_REINTERPRET_I32: u8 = 0xBE;
+    pub(crate) const F64_REINTERPRET_I64: u8 = 0xBF;
+
+    // Sign-extension ops
+    pub(crate) const I32_EXTEND8_S: u8 = 0xC0;
+    pub(crate) const I32_EXTEND16_S: u8 = 0xC1;
+    pub(crate) const I64_EXTEND8_S: u8 = 0xC2;
+    pub(crate) const I64_EXTEND16_S: u8 = 0xC3;
+    pub(crate) const I64_EXTEND32_S: u8 = 0xC4;
+
+    // 0xFC nontrapping float-to-int saturating truncations
+    pub(crate) const FC_I32_TRUNC_SAT_F32_S: u32 = 0;
+    pub(crate) const FC_I32_TRUNC_SAT_F32_U: u32 = 1;
+    pub(crate) const FC_I32_TRUNC_SAT_F64_S: u32 = 2;
+    pub(crate) const FC_I32_TRUNC_SAT_F64_U: u32 = 3;
+    pub(crate) const FC_I64_TRUNC_SAT_F32_S: u32 = 4;
+    pub(crate) const FC_I64_TRUNC_SAT_F32_U: u32 = 5;
+    pub(crate) const FC_I64_TRUNC_SAT_F64_S: u32 = 6;
+    pub(crate) const FC_I64_TRUNC_SAT_F64_U: u32 = 7;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leb128_roundtrips_and_padded5() {
+        let mut v = Vec::new();
+        write_u32_leb(&mut v, 0);
+        assert_eq!(v, [0x00]);
+        v.clear();
+        write_u32_leb(&mut v, 624485);
+        assert_eq!(v, [0xE5, 0x8E, 0x26]);
+        v.clear();
+        write_i32_leb(&mut v, -123456);
+        assert_eq!(v, [0xC0, 0xBB, 0x78]);
+        v.clear();
+        write_i64_leb(&mut v, i64::MIN);
+        assert_eq!(v.len(), 10);
+        v.clear();
+        write_u32_leb_padded5(&mut v, 42);
+        assert_eq!(v, [0xAA, 0x80, 0x80, 0x80, 0x00]);
+    }
+}

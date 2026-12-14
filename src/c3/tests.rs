@@ -1728,6 +1728,35 @@ fn windows_math_bindings_follow_the_bundled_headers() {
     }
 }
 
+/// `$$get_rounding_mode` and `$$set_rounding_mode` pass the C library's
+/// fegetround and fesetround the FE_* values the bundled <fenv.h> defines
+/// for the target.
+#[test]
+fn rounding_modes_are_the_bundled_fenv_values() {
+    use crate::c5::codegen::Target;
+    let src = "#include <fenv.h>\nFE_TOWARDZERO FE_TONEAREST FE_UPWARD FE_DOWNWARD\n";
+    for target in [
+        Target::MacOSAarch64,
+        Target::LinuxAarch64,
+        Target::LinuxX64,
+        Target::WindowsX64,
+        Target::WindowsAarch64,
+    ] {
+        let text = crate::Compiler::preprocess(src.into(), target, Default::default())
+            .unwrap_or_else(|e| panic!("{target:?}: {e}"));
+        let line = text
+            .lines()
+            .rfind(|l| l.contains("0x"))
+            .expect("the values");
+        let values: Vec<i64> = line
+            .split_whitespace()
+            .map(|v| i64::from_str_radix(v.trim_start_matches("0x"), 16).expect(v))
+            .collect();
+        let (zero, near, up, down) = crate::c3::irgen::fe_rounding_modes(target);
+        assert_eq!(values, [zero, near, up, down], "{target:?}");
+    }
+}
+
 #[test]
 #[cfg(all(
     feature = "native-emit",

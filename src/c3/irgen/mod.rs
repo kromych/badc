@@ -2412,6 +2412,19 @@ impl CLibrary {
 /// which also takes `pow` and `frexp` for their IEEE 754 edge cases, and
 /// `hypot`, `hypotf` and `nextafter` are exported under their legacy
 /// underscored names.
+/// `(FE_TOWARDZERO, FE_TONEAREST, FE_UPWARD, FE_DOWNWARD)` as the bundled
+/// <fenv.h> defines them for `target`: the UCRT's values on Windows, the
+/// FPCR's encoding on other AArch64 targets, the x87 control word's else.
+pub(crate) fn fe_rounding_modes(target: Target) -> (i64, i64, i64, i64) {
+    if target.is_windows() {
+        (0x0300, 0x0000, 0x0200, 0x0100)
+    } else if target.is_aarch64() {
+        (0x00c0_0000, 0x0000_0000, 0x0040_0000, 0x0080_0000)
+    } else {
+        (0x0c00, 0x0000, 0x0800, 0x0400)
+    }
+}
+
 pub(crate) fn c_library_binding(target: Target, name: &str) -> (CLibrary, &str) {
     if !is_known_libm_fn(name) {
         return (CLibrary::C, name);

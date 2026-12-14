@@ -1095,18 +1095,6 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         }
     }
 
-    fn target_fe_rounding_consts(&self) -> (i64, i64, i64, i64) {
-        use crate::c5::Target;
-        // (FE_TOWARDZERO, FE_TONEAREST, FE_UPWARD, FE_DOWNWARD)
-        match self.m.target {
-            Target::MacOSAarch64 | Target::LinuxAarch64 => {
-                (0x00c0_0000, 0x0000_0000, 0x0040_0000, 0x0080_0000)
-            }
-            Target::WindowsX64 => (0x0300, 0x0000, 0x0200, 0x0100),
-            _ => (0x0c00, 0x0000, 0x0800, 0x0400),
-        }
-    }
-
     /// `$$syscall(number, args...)` through the C library's variadic
     /// `syscall`, as c3c's C backend lowers it: on failure it returns -1
     /// and sets `errno` where the instruction itself returns `-errno`.
@@ -1169,7 +1157,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             .m
             .ensure_named_libc_binding("fegetround", &[], TypeId::INT, false);
         let raw = self.b.call_ext(bidx, Vec::new(), FpMask::EMPTY, false);
-        let (fe_zero, fe_near, fe_up, fe_down) = self.target_fe_rounding_consts();
+        let (fe_zero, fe_near, fe_up, fe_down) = super::fe_rounding_modes(self.m.target);
         let mut res = self.b.imm(-1);
         for (fe_code, c3_code) in [(fe_down, 3i64), (fe_up, 2), (fe_near, 1), (fe_zero, 0)] {
             let eq = self.b.binop_imm(BinOp::Eq, raw, fe_code);
@@ -1180,7 +1168,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
     }
 
     fn emit_set_rounding_mode(&mut self, mode: ValueId) -> ValueId {
-        let (fe_zero, fe_near, fe_up, fe_down) = self.target_fe_rounding_consts();
+        let (fe_zero, fe_near, fe_up, fe_down) = super::fe_rounding_modes(self.m.target);
         let mut fe = self.b.imm(fe_near);
         for (c3_code, fe_code) in [(0i64, fe_zero), (1, fe_near), (2, fe_up), (3, fe_down)] {
             let eq = self.b.binop_imm(BinOp::Eq, mode, c3_code);

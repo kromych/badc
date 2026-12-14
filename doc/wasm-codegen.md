@@ -9,9 +9,9 @@ emission, linking, and WASI Preview 1 execution in `badc`.
 | Milestone | Scope | Status | Last Updated |
 | --- | --- | --- | --- |
 | M0 | ILP32 data model, VM parity, `CallOperands` signatures, pipeline split | Complete | 2026-12-13 |
-| M1 | Freestanding `wasm32` single-TU codegen & `-S` WAT listing | In Progress | 2026-12-13 |
-| M2 | Relocatable `.o` (`linking` v2), built-in Wasm linker & CLI | Planned | -- |
-| M3 | Hosted `wasm32-wasi`, bundled runtime/libc, external sysroot & DWARF | Planned | -- |
+| M1 | Freestanding `wasm32` single-TU codegen & `-S` WAT listing | Complete | 2026-12-14 |
+| M2 | Relocatable `.o` (`linking` v2), built-in Wasm linker & CLI | Complete | 2026-12-14 |
+| M3 | Hosted `wasm32-wasi`, bundled runtime/libc, external sysroot & DWARF | In Progress | 2026-12-14 |
 | M4 | `i32` narrowing, stackification, local coalescing & `v128` SIMD | Planned | -- |
 | M5 | Extended Wasm proposals (`memory64`/`wasm64`, EH `setjmp`, tail-call, atomics) | Planned | -- |
 | M6 | Additional frontends (`c3`, `hare`, `m2`, `zig`, `fortran`) on `wasm32` | Planned | -- |
@@ -610,6 +610,18 @@ to this document:
   4. `tests/cli_reproducible_smoke.rs` extended for `wasm32` multi-TU builds.
   5. All Repository-Wide Baseline Gates pass, plus adversarial & simplify passes
      to fixed point.
+
+* **Status**: **Complete** (2026-12-14).
+  * **Commits**:
+    * `31361d5b5e` -- Relocatable `linking` v2 `.o` emission (`src/c5/codegen/wasm/reloc.rs`, 5-byte padded LEB128 encoders/patchers in `encode.rs`, reloc-aware lowering in `mod.rs`/`emit/`, `write_wasm_relocatable` + `--import-memory`/`--max-memory` support in `object/wasm.rs`), `linking` v2 object parser & `ar(5)` symbol extractor (`src/c5/linker/wasm_object.rs`), built-in WebAssembly static linker (`src/c5/linker/wasm_link.rs`), and crate exports (`object.rs`, `linker/mod.rs`, `c5/mod.rs`, `lib.rs`).
+    * `ed7505b9e0` -- CLI WebAssembly linking driver (`src/cli/native_link.rs`, `compile.rs`), `ar(5)` `\0asm` member indexing (`inputs.rs`), default `.wasm` output path without `+x` (`paths.rs`), and Wasm linker flags (`--export`, `--no-entry`, `--gc-sections`, `--import-memory`, `--initial-memory`, `--max-memory`, `--stack-size`, `-Wl,-z,stack-size=`, `--allow-undefined` in `args.rs`/`usage.rs`).
+    * `7502e20e18` -- End-to-end Wasm linker, archive, CLI flag, Clang interop, and adversarial edge-case suite (`tests/cli_wasm_linker.rs`) plus multi-TU `wasm32` determinism test (`tests/cli_reproducible_smoke.rs`).
+  * **Gate Outcomes**:
+    * `tests/cli_wasm_linker.rs` (10/10 pass under Node.js V8): relocatable `-c` `.o` validation + `parse_wasm_object` round-trip + `wasm_archive_symbols`, multi-TU globals/statics/TLS/function-pointer equality at `-O0` and `-O`, `badc --ar rcs` + `--ar -o` + `-L`/`-l` + `--start-group`/`--end-group` + `--whole-archive`, strong/weak override + weak-undefined null/trap-stub + duplicate/undefined errors, cross-TU `__wasm_call_ctors` priority ordering, `--gc-sections` dead code & 8 KiB data removal, on-demand freestanding `compiler-rt` (`__int128` + `long double`), all CLI flags (`--export`, `--export-all` + `visibility("hidden")`, `--no-entry`, `--import-memory`, `--initial-memory`, `--max-memory`, `-Wl,-z,stack-size=`, `--allow-undefined`, `.wasm` extension without `+x`, ELF mismatch error), bidirectional `/usr/bin/clang --target=wasm32 -O1 -c` + `badc` linking and execution under Node.js V8, and adversarial edge cases (direct conditional weak-undef call, function alias, conflicting host imports, data-symbol `--entry`, truncated/count-overflow `.o` fuzz cases).
+    * `tests/cli_reproducible_smoke.rs` (9/9 pass): multi-TU `wasm32` `-c` `.o`, `.a`, and `--gc-sections` `.wasm` builds are byte-for-byte identical across `-j1` and `-j4`.
+    * `an_instruction_is_five_words` (`size_of::<Inst>() == 40`): pass; lib `wasm` + `wasm32` (25/25 pass, including 1,182 `-O0` and 1,172 `-O` freestanding corpus parity); CLI `--bin badc` unit tests (88/88 pass).
+    * `cargo clippy --all-targets --features full -- -D warnings`: 0 warnings; `scripts/feature_combos.py`: all 23/23 feature combinations pass under `-D warnings`; `scripts/long_functions.py` (0 functions past 500 lines), `scripts/diagnostics_doc.py`, `scripts/snapshots.py --check` (0 drift), ASCII-only (0 non-ASCII), and comment-to-code ratio (0.0488 < 0.10): all pass.
+    * Adversarial + simplify passes ran to fixed point: fixed `cfg.export_all` leaking `visibility("hidden")` functions into relocatable `.o` exports, eliminated `dummy_opts` in `assign_indices_and_table` / `patch_and_emit` so direct conditional calls to weak-undefined functions emit `unreachable` trap stubs instead of panicking on `import_map`, added conflicting host import signature rejection, added data-symbol `--entry` rejection, added count-vs-payload bounds and 5-byte LEB128 overflow guards in `wasm_object.rs`, removed unchecked map indexing in `wasm_link.rs`, and cleaned all 6 clippy lints.
 
 ### Milestone M3: Hosted `wasm32-wasi`, Bundled Libc, External Sysroot & DWARF
 

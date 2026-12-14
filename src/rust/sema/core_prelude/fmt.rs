@@ -9,6 +9,12 @@ pub mod fmt {
 
     #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
     pub struct Error;
+    impl Display for Error {
+        fn fmt(&self, f: &mut Formatter) -> Result {
+            f.write_str("an error occurred when formatting an argument")
+        }
+    }
+    impl crate::error::Error for Error {}
     pub type Result = CoreResult<(), Error>;
 
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -46,6 +52,10 @@ pub mod fmt {
         }
     }
 
+    pub fn __fn_ptr_debug_fmt(_p: *const u8, f: &mut Formatter) -> Result {
+        f.write_str("<fn>")
+    }
+
     impl<W: Write> Write for &mut W {
         fn write_str(&mut self, s: &str) -> Result {
             <W as Write>::write_str(*self, s)
@@ -58,7 +68,7 @@ pub mod fmt {
     }
 
     impl DebugStruct {
-        pub fn field<T: Debug + ?Sized>(&mut self, name: &str, value: &T) -> &mut DebugStruct {
+        pub fn field(&mut self, name: &str, value: &dyn Debug) -> &mut DebugStruct {
             unsafe {
                 let f = &mut *self.fmt;
                 if f.__alt {
@@ -70,7 +80,7 @@ pub mod fmt {
                     let _ = f.__write_indent();
                     let _ = f.write_str(name);
                     let _ = f.write_str(": ");
-                    let _ = Debug::fmt(value, f);
+                    let _ = value.fmt(f);
                     f.__indent -= 4;
                     let _ = f.write_str(",\n");
                 } else {
@@ -82,7 +92,7 @@ pub mod fmt {
                     }
                     let _ = f.write_str(name);
                     let _ = f.write_str(": ");
-                    let _ = Debug::fmt(value, f);
+                    let _ = value.fmt(f);
                 }
             }
             self
@@ -129,7 +139,7 @@ pub mod fmt {
     }
 
     impl DebugTuple {
-        pub fn field<T: Debug + ?Sized>(&mut self, value: &T) -> &mut DebugTuple {
+        pub fn field(&mut self, value: &dyn Debug) -> &mut DebugTuple {
             unsafe {
                 let f = &mut *self.fmt;
                 if f.__alt {
@@ -139,7 +149,7 @@ pub mod fmt {
                     }
                     f.__indent += 4;
                     let _ = f.__write_indent();
-                    let _ = Debug::fmt(value, f);
+                    let _ = value.fmt(f);
                     f.__indent -= 4;
                     let _ = f.write_str(",\n");
                 } else {
@@ -149,7 +159,7 @@ pub mod fmt {
                         let _ = f.write_str("(");
                         self.has_fields = true;
                     }
-                    let _ = Debug::fmt(value, f);
+                    let _ = value.fmt(f);
                 }
             }
             self
@@ -167,6 +177,25 @@ pub mod fmt {
                 }
             }
         }
+        pub fn finish_non_exhaustive(&mut self) -> Result {
+            unsafe {
+                let f = &mut *self.fmt;
+                if self.has_fields {
+                    if f.__alt {
+                        f.__indent += 4;
+                        let _ = f.__write_indent();
+                        let _ = f.write_str("..\n");
+                        f.__indent -= 4;
+                        let _ = f.__write_indent();
+                        f.write_str(")")
+                    } else {
+                        f.write_str(", ..)")
+                    }
+                } else {
+                    f.write_str("(..)")
+                }
+            }
+        }
     }
 
     pub struct DebugList {
@@ -175,7 +204,7 @@ pub mod fmt {
     }
 
     impl DebugList {
-        pub fn entry<T: Debug + ?Sized>(&mut self, value: &T) -> &mut DebugList {
+        pub fn entry(&mut self, value: &dyn Debug) -> &mut DebugList {
             unsafe {
                 let f = &mut *self.fmt;
                 if f.__alt {
@@ -185,7 +214,7 @@ pub mod fmt {
                     }
                     f.__indent += 4;
                     let _ = f.__write_indent();
-                    let _ = Debug::fmt(value, f);
+                    let _ = value.fmt(f);
                     f.__indent -= 4;
                     let _ = f.write_str(",\n");
                 } else {
@@ -194,7 +223,7 @@ pub mod fmt {
                     } else {
                         self.has_fields = true;
                     }
-                    let _ = Debug::fmt(value, f);
+                    let _ = value.fmt(f);
                 }
             }
             self
@@ -222,7 +251,7 @@ pub mod fmt {
     }
 
     impl DebugMap {
-        pub fn entry<K: Debug + ?Sized, V: Debug + ?Sized>(&mut self, key: &K, value: &V) -> &mut DebugMap {
+        pub fn entry(&mut self, key: &dyn Debug, value: &dyn Debug) -> &mut DebugMap {
             unsafe {
                 let f = &mut *self.fmt;
                 if f.__alt {
@@ -232,9 +261,9 @@ pub mod fmt {
                     }
                     f.__indent += 4;
                     let _ = f.__write_indent();
-                    let _ = Debug::fmt(key, f);
+                    let _ = key.fmt(f);
                     let _ = f.write_str(": ");
-                    let _ = Debug::fmt(value, f);
+                    let _ = value.fmt(f);
                     f.__indent -= 4;
                     let _ = f.write_str(",\n");
                 } else {
@@ -243,9 +272,9 @@ pub mod fmt {
                     } else {
                         self.has_fields = true;
                     }
-                    let _ = Debug::fmt(key, f);
+                    let _ = key.fmt(f);
                     let _ = f.write_str(": ");
-                    let _ = Debug::fmt(value, f);
+                    let _ = value.fmt(f);
                 }
             }
             self
@@ -273,7 +302,7 @@ pub mod fmt {
     }
 
     impl DebugSet {
-        pub fn entry<T: Debug + ?Sized>(&mut self, value: &T) -> &mut DebugSet {
+        pub fn entry(&mut self, value: &dyn Debug) -> &mut DebugSet {
             unsafe {
                 let f = &mut *self.fmt;
                 if f.__alt {
@@ -283,7 +312,7 @@ pub mod fmt {
                     }
                     f.__indent += 4;
                     let _ = f.__write_indent();
-                    let _ = Debug::fmt(value, f);
+                    let _ = value.fmt(f);
                     f.__indent -= 4;
                     let _ = f.write_str(",\n");
                 } else {
@@ -292,7 +321,7 @@ pub mod fmt {
                     } else {
                         self.has_fields = true;
                     }
-                    let _ = Debug::fmt(value, f);
+                    let _ = value.fmt(f);
                 }
             }
             self
@@ -1437,6 +1466,24 @@ pub mod fmt {
 
     pub fn format(args: Arguments<'_>) -> crate::string::String {
         args.fmt
+    }
+
+    pub struct FromFn<F>(pub F);
+
+    impl<F: crate::ops::Fn(&mut Formatter) -> Result> Display for FromFn<F> {
+        fn fmt(&self, f: &mut Formatter) -> Result {
+            (self.0)(f)
+        }
+    }
+
+    impl<F: crate::ops::Fn(&mut Formatter) -> Result> Debug for FromFn<F> {
+        fn fmt(&self, f: &mut Formatter) -> Result {
+            (self.0)(f)
+        }
+    }
+
+    pub fn from_fn<F: crate::ops::Fn(&mut Formatter) -> Result>(f: F) -> FromFn<F> {
+        FromFn(f)
     }
 }
 

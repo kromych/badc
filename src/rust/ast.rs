@@ -35,6 +35,7 @@ pub enum AttrMeta {
     Word(String),
     NameValue { key: String, val: String },
     List { name: String, items: Vec<AttrMeta> },
+    RawList { name: String, raw: String },
     Int(i64),
 }
 
@@ -94,6 +95,7 @@ pub enum UseTree {
 pub struct FnBound {
     pub params: Vec<TypeExpr>,
     pub ret: Option<Box<TypeExpr>>,
+    pub is_async: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -178,6 +180,7 @@ pub struct FieldDecl {
 
 #[derive(Debug, Clone)]
 pub struct TupleFieldDecl {
+    pub attrs: Vec<Attr>,
     pub vis: Vis,
     pub ty: TypeExpr,
     pub span: Span,
@@ -193,6 +196,7 @@ pub struct EnumDecl {
 
 #[derive(Debug, Clone)]
 pub struct VariantDecl {
+    pub attrs: Vec<Attr>,
     pub name: String,
     pub kind: StructKind,
     pub discriminant: Option<Expr>,
@@ -237,6 +241,7 @@ pub struct TraitDecl {
     pub name: String,
     pub generics: Vec<GenericParam>,
     pub supertraits: Vec<Vec<String>>,
+    pub supertrait_bound_args: Vec<(Vec<String>, Vec<GenericArg>)>,
     pub supertrait_assocs: Vec<(String, TypeExpr)>,
     pub items: Vec<TraitItem>,
     pub span: Span,
@@ -247,6 +252,7 @@ pub enum TraitItem {
     Fn(FnDecl),
     Type {
         name: String,
+        trait_bound_args: Vec<(Vec<String>, Vec<GenericArg>)>,
         default: Option<TypeExpr>,
         span: Span,
     },
@@ -261,6 +267,7 @@ pub enum TraitItem {
 #[derive(Debug, Clone)]
 pub struct ImplBlock {
     pub generics: Vec<GenericParam>,
+    pub where_trait_bounds: Vec<(TypeExpr, Vec<String>, Vec<GenericArg>)>,
     pub trait_path: Option<(Vec<String>, Vec<GenericArg>)>,
     pub target: TypeExpr,
     pub items: Vec<Item>,
@@ -341,6 +348,12 @@ pub enum PatKind {
         inclusive: bool,
     },
     Path(Vec<String>),
+    QualifiedPath {
+        self_ty: Box<TypeExpr>,
+        trait_path: Option<Vec<String>>,
+        trait_args: Vec<GenericArg>,
+        item: String,
+    },
     TupleStruct {
         path: Vec<String>,
         elems: Vec<Pat>,
@@ -348,6 +361,7 @@ pub enum PatKind {
     },
     Struct {
         path: Vec<String>,
+        ty_args: Vec<GenericArg>,
         fields: Vec<FieldPat>,
         rest: bool,
     },
@@ -436,6 +450,8 @@ pub enum UnaryOp {
     Deref,
     AddrOf,
     AddrOfMut,
+    RawAddrOfConst,
+    RawAddrOfMut,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -621,6 +637,12 @@ pub enum ExprKind {
         ret: Option<Box<TypeExpr>>,
         body: Box<Expr>,
     },
+    Async {
+        is_move: bool,
+        ret: Option<Box<TypeExpr>>,
+        body: Block,
+        capture_all_locals: bool,
+    },
     Range {
         start: Option<Box<Expr>>,
         end: Option<Box<Expr>>,
@@ -654,4 +676,56 @@ pub enum ExprKind {
         fields: Vec<FieldName>,
     },
     NakedAsm(String),
+    InlineAsm {
+        templates: Vec<String>,
+        operands: Vec<AsmOperandSpec>,
+        clobber_abis: Vec<String>,
+        options: AsmOptions,
+        brace_delim: bool,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct AsmOperandSpec {
+    pub name: Option<String>,
+    pub kind: AsmOperandKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum AsmOperandKind {
+    In {
+        reg: String,
+        expr: Box<Expr>,
+    },
+    Out {
+        reg: String,
+        late: bool,
+        expr: Option<Box<Expr>>,
+    },
+    InOut {
+        reg: String,
+        late: bool,
+        in_expr: Box<Expr>,
+        out_expr: Option<Box<Expr>>,
+        is_split: bool,
+    },
+    Const(Box<Expr>),
+    Sym {
+        path: Vec<String>,
+        ty_args: Vec<GenericArg>,
+    },
+    Label(Block),
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AsmOptions {
+    pub pure_asm: bool,
+    pub nomem: bool,
+    pub readonly: bool,
+    pub preserves_flags: bool,
+    pub noreturn: bool,
+    pub nostack: bool,
+    pub att_syntax: bool,
+    pub raw: bool,
 }

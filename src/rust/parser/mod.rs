@@ -115,7 +115,7 @@ impl CfgContext {
                 "not" => items.first().is_none_or(|m| !self.eval_meta(m)),
                 _ => false,
             },
-            AttrMeta::Int(_) => false,
+            AttrMeta::Int(_) | AttrMeta::RawList { .. } => false,
         }
     }
 
@@ -146,6 +146,8 @@ pub type ModLoaderFn<'a> = &'a dyn Fn(&[String], &str, Option<&str>) -> Option<(
 pub type FileLoaderFn<'a> = &'a dyn Fn(&str) -> Option<(String, String)>;
 /// Callback for resolving `env!` / `option_env!` variables.
 pub type EnvLoaderFn<'a> = &'a dyn Fn(&str) -> Option<String>;
+/// Callback for expanding function-like `#[proc_macro]` invocations.
+pub type ProcMacroExpanderFn<'a> = &'a dyn Fn(&[String], &str) -> Option<String>;
 
 /// Optional environment passed to the parser for cross-crate macros, eager
 /// `#[macro_use] mod` loading, `include!`, and `env!`.
@@ -163,6 +165,11 @@ pub struct ParseEnv<'a> {
     pub file_loader: Option<FileLoaderFn<'a>>,
     /// Lookup for `env!(key)` / `option_env!(key)`.
     pub env_loader: Option<EnvLoaderFn<'a>>,
+    /// Expander for function-like `#[proc_macro]` invocations.
+    pub proc_macro_expander: Option<ProcMacroExpanderFn<'a>>,
+    /// When true, skip the built-in `#[bitfield(...)]` parser desugaring so an
+    /// external `bitfield_struct` proc-macro crate can expand it instead.
+    pub disable_builtin_bitfield: bool,
 }
 
 /// Output of `parse_with_env`: parsed crate AST, `#[macro_export]` macros, and
@@ -197,74 +204,83 @@ pub fn prescan_exported_macros(
     crate_name: Option<&str>,
 ) -> BTreeMap<String, MacroDef> {
     let mut out = BTreeMap::new();
-    if !source.contains("macro_export") {
+    let has_export = source.contains("macro_export");
+    let has_reexport = source.contains("macro_rules") && source.contains("use ");
+    if !has_export && !has_reexport {
         return out;
     }
-    let Ok(tokens) = lexer::lex(source) else {
-        return out;
-    };
-    let line_map = LineMap::new(source);
-    let env = ParseEnv {
-        crate_name,
-        ..Default::default()
-    };
-    let mut p = Parser::new_with_env(tokens, "<prescan>", &line_map, cfg, &env);
-    while !p.at_eof() {
-        if p.at(&TokenKind::Pound) && p.peek(1).kind == TokenKind::LBracket {
-            let Ok(attrs) = p.parse_outer_attrs() else {
-                p.bump();
-                continue;
-            };
-            let enabled = cfg.attrs_enabled(&attrs);
-            if !enabled {
-                if p.at_kw(Kw::Pub) {
-                    let _ = p.parse_vis();
-                }
-                if p.eat_kw(Kw::Mod) {
-                    let _ = p.expect_ident();
-                    if p.at(&TokenKind::LBrace) {
+    if has_export {
+        let Ok(tokens) = lexer::lex(source) else {
+            return out;
+        };
+        let line_map = LineMap::new(source);
+        let env = ParseEnv {
+            crate_name,
+            ..Default::default()
+        };
+        let mut p = Parser::new_with_env(tokens, "<prescan>", &line_map, cfg, &env);
+        while !p.at_eof() {
+            if p.at(&TokenKind::Pound) && p.peek(1).kind == TokenKind::LBracket {
+                let Ok(attrs) = p.parse_outer_attrs() else {
+                    p.bump();
+                    continue;
+                };
+                let enabled = cfg.attrs_enabled(&attrs);
+                if !enabled {
+                    if p.at_kw(Kw::Pub) {
+                        let _ = p.parse_vis();
+                    }
+                    if p.eat_kw(Kw::Mod) {
+                        let _ = p.expect_ident();
+                        if p.at(&TokenKind::LBrace) {
+                            let _ = p.parse_delim_group();
+                        }
+                    } else if matches!(&p.cur().kind, TokenKind::Ident(s) if s == "macro_rules")
+                        && p.peek(1).kind == TokenKind::Bang
+                    {
+                        p.bump();
+                        p.bump();
+                        let _ = p.expect_ident();
                         let _ = p.parse_delim_group();
                     }
-                } else if matches!(&p.cur().kind, TokenKind::Ident(s) if s == "macro_rules")
+                    continue;
+                }
+                let is_exported = attrs
+                    .iter()
+                    .any(|a| a.path.last().map(String::as_str) == Some("macro_export"));
+                if is_exported
+                    && matches!(&p.cur().kind, TokenKind::Ident(s) if s == "macro_rules")
                     && p.peek(1).kind == TokenKind::Bang
                 {
+                    let start = p.cur().span;
                     p.bump();
                     p.bump();
-                    let _ = p.expect_ident();
-                    let _ = p.parse_delim_group();
+                    if let Ok((name, _)) = p.expect_ident()
+                        && let Ok((_, body_toks, body_span)) = p.parse_delim_group()
+                        && let Ok(mut def) =
+                            macros::parse_macro_rules_body(name, &body_toks, start.merge(body_span))
+                    {
+                        def.origin_crate = crate_name.map(String::from);
+                        def.local_inner_macros = attrs.iter().any(|a| {
+                            a.path.last().map(String::as_str) == Some("macro_export")
+                                && matches!(
+                                    &a.args,
+                                    AttrArgs::List(items)
+                                        if items.iter().any(|m| matches!(m, AttrMeta::Word(w) if w == "local_inner_macros"))
+                                )
+                        });
+                        out.entry(def.name.clone()).or_insert(def);
+                    }
                 }
                 continue;
             }
-            let is_exported = attrs
-                .iter()
-                .any(|a| a.path.last().map(String::as_str) == Some("macro_export"));
-            if is_exported
-                && matches!(&p.cur().kind, TokenKind::Ident(s) if s == "macro_rules")
-                && p.peek(1).kind == TokenKind::Bang
-            {
-                let start = p.cur().span;
-                p.bump();
-                p.bump();
-                if let Ok((name, _)) = p.expect_ident()
-                    && let Ok((_, body_toks, body_span)) = p.parse_delim_group()
-                    && let Ok(mut def) =
-                        macros::parse_macro_rules_body(name, &body_toks, start.merge(body_span))
-                {
-                    def.origin_crate = crate_name.map(String::from);
-                    def.local_inner_macros = attrs.iter().any(|a| {
-                        a.path.last().map(String::as_str) == Some("macro_export")
-                            && matches!(
-                                &a.args,
-                                AttrArgs::List(items)
-                                    if items.iter().any(|m| matches!(m, AttrMeta::Word(w) if w == "local_inner_macros"))
-                            )
-                    });
-                    out.entry(def.name.clone()).or_insert(def);
-                }
-            }
-            continue;
+            p.bump();
         }
-        p.bump();
+    }
+    if has_reexport {
+        for (k, v) in prescan_reexported_macros(source, cfg, crate_name) {
+            out.entry(k).or_insert(v);
+        }
     }
     out
 }
@@ -337,13 +353,36 @@ fn prescan_reexported_macros(
                     defs.entry(def.name.clone()).or_insert(def);
                 }
             }
-            TokenKind::Kw(Kw::Pub) => {
-                let _ = p.parse_vis();
+            TokenKind::Kw(Kw::Pub | Kw::Use) => {
+                if p.at_kw(Kw::Pub) {
+                    let _ = p.parse_vis();
+                }
                 if p.eat_kw(Kw::Use) {
                     let _ = p.eat(&TokenKind::ColonColon);
                     let mut last_ident: Option<String> = None;
                     let mut saw_path = false;
                     loop {
+                        if p.eat(&TokenKind::LBrace) {
+                            while !p.at(&TokenKind::RBrace) && !p.at_eof() {
+                                if let TokenKind::Ident(id) = &p.cur().kind {
+                                    let src_name = id.clone();
+                                    p.bump();
+                                    if p.eat_kw(Kw::As) {
+                                        if let Ok((alias, _)) = p.expect_ident() {
+                                            reexports.push((src_name, alias));
+                                        }
+                                    } else {
+                                        reexports.push((src_name.clone(), src_name));
+                                    }
+                                } else {
+                                    p.bump();
+                                }
+                                let _ = p.eat(&TokenKind::Comma);
+                            }
+                            let _ = p.eat(&TokenKind::RBrace);
+                            last_ident = None;
+                            break;
+                        }
                         match &p.cur().kind {
                             TokenKind::Ident(id) => {
                                 last_ident = Some(id.clone());
@@ -402,6 +441,7 @@ fn prescan_reexported_macros(
                 | "debug_assert_eq"
                 | "debug_assert_ne"
                 | "matches"
+                | "ready"
                 | "vec"
                 | "cfg"
                 | "concat"
@@ -475,6 +515,8 @@ pub(crate) struct Parser<'a> {
     pub(crate) mod_loader: Option<ModLoaderFn<'a>>,
     pub(crate) file_loader: Option<FileLoaderFn<'a>>,
     pub(crate) env_loader: Option<EnvLoaderFn<'a>>,
+    pub(crate) proc_macro_expander: Option<ProcMacroExpanderFn<'a>>,
+    pub(crate) disable_builtin_bitfield: bool,
     pub(crate) mod_prefix: Vec<String>,
     pub(crate) active_macro_origin_crate: Option<String>,
     pub(crate) macros: Vec<BTreeMap<String, MacroDef>>,
@@ -482,10 +524,12 @@ pub(crate) struct Parser<'a> {
     pub(crate) exported_macros: BTreeMap<String, MacroDef>,
     pub(crate) parent_exported_macros: Option<&'a BTreeMap<String, MacroDef>>,
     pub(crate) crate_aliases: BTreeMap<String, String>,
+    pub(crate) proc_macro_aliases: BTreeMap<String, Vec<String>>,
     pub(crate) pending_use_macros: Vec<(UseTree, bool)>,
     pub(crate) macro_depth: usize,
     pub(crate) skip_macros: bool,
     pub(crate) in_cast_type: bool,
+    pub(crate) no_bare_plus_type: bool,
     pub(crate) errors: Vec<RustError>,
     pub(crate) nesting: usize,
 }
@@ -513,6 +557,8 @@ impl<'a> Parser<'a> {
             mod_loader: env.mod_loader,
             file_loader: env.file_loader,
             env_loader: env.env_loader,
+            proc_macro_expander: env.proc_macro_expander,
+            disable_builtin_bitfield: env.disable_builtin_bitfield,
             mod_prefix: Vec::new(),
             active_macro_origin_crate: None,
             macros: vec![env.initial_macros.cloned().unwrap_or_default()],
@@ -520,10 +566,12 @@ impl<'a> Parser<'a> {
             exported_macros: BTreeMap::new(),
             parent_exported_macros: None,
             crate_aliases: BTreeMap::new(),
+            proc_macro_aliases: BTreeMap::new(),
             pending_use_macros: Vec::new(),
             macro_depth: 0,
             skip_macros: false,
             in_cast_type: false,
+            no_bare_plus_type: false,
             errors: Vec::new(),
             nesting: 0,
         }
@@ -554,6 +602,8 @@ impl<'a> Parser<'a> {
             mod_loader: self.mod_loader,
             file_loader: self.file_loader,
             env_loader: self.env_loader,
+            proc_macro_expander: self.proc_macro_expander,
+            disable_builtin_bitfield: self.disable_builtin_bitfield,
             mod_prefix: self.mod_prefix.clone(),
             active_macro_origin_crate: self.active_macro_origin_crate.clone(),
             macros: all_macros,
@@ -561,10 +611,12 @@ impl<'a> Parser<'a> {
             exported_macros: all_exported,
             parent_exported_macros: None,
             crate_aliases: self.crate_aliases.clone(),
+            proc_macro_aliases: self.proc_macro_aliases.clone(),
             pending_use_macros: Vec::new(),
             macro_depth: depth,
             skip_macros: self.skip_macros,
             in_cast_type: false,
+            no_bare_plus_type: false,
             errors: Vec::new(),
             nesting: self.nesting,
         }
@@ -602,6 +654,8 @@ impl<'a> Parser<'a> {
             mod_loader: self.mod_loader,
             file_loader: self.file_loader,
             env_loader: self.env_loader,
+            proc_macro_expander: self.proc_macro_expander,
+            disable_builtin_bitfield: self.disable_builtin_bitfield,
             mod_prefix: self.mod_prefix.clone(),
             active_macro_origin_crate: self.active_macro_origin_crate.clone(),
             macros,
@@ -609,10 +663,12 @@ impl<'a> Parser<'a> {
             exported_macros,
             parent_exported_macros,
             crate_aliases: self.crate_aliases.clone(),
+            proc_macro_aliases: self.proc_macro_aliases.clone(),
             pending_use_macros: Vec::new(),
             macro_depth: depth,
             skip_macros: self.skip_macros,
             in_cast_type: false,
+            no_bare_plus_type: false,
             errors: Vec::new(),
             nesting: self.nesting,
         }
@@ -626,6 +682,87 @@ impl<'a> Parser<'a> {
             sub.active_macro_origin_crate = Some(oc.clone());
         }
         sub
+    }
+
+    pub(crate) fn try_expand_func_proc_macro(
+        &self,
+        segs: &[String],
+        arg_toks: &[Token],
+        span: Span,
+    ) -> Result<Option<Vec<Token>>, RustError> {
+        let Some(expander) = self.proc_macro_expander else {
+            return Ok(None);
+        };
+        if self.macro_depth >= 128 {
+            return Err(RustError::new(
+                Phase::Macro,
+                span,
+                format!(
+                    "proc-macro recursion limit exceeded for `{}!`",
+                    segs.join("::")
+                ),
+            ));
+        }
+        let trimmed: &[String] = if segs.first().is_some_and(String::is_empty) {
+            &segs[1..]
+        } else {
+            segs
+        };
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let resolved: Vec<String> = if trimmed.len() == 1
+            && let Some(target) = self.proc_macro_aliases.get(&trimmed[0])
+        {
+            target.clone()
+        } else if trimmed.len() >= 2
+            && let Some(aliased_crate) = self.crate_aliases.get(&trimmed[0])
+        {
+            let mut v = Vec::with_capacity(trimmed.len());
+            v.push(aliased_crate.clone());
+            v.extend(trimmed[1..].iter().cloned());
+            v
+        } else {
+            trimmed.to_vec()
+        };
+        let mut arg_src = String::new();
+        for tok in arg_toks {
+            if matches!(
+                tok.kind,
+                TokenKind::Eof | TokenKind::FragOpen(_) | TokenKind::FragClose(_)
+            ) {
+                continue;
+            }
+            let s = tok.to_source_string();
+            if s.is_empty() {
+                continue;
+            }
+            if !arg_src.is_empty() {
+                arg_src.push(' ');
+            }
+            arg_src.push_str(&s);
+        }
+        let Some(expanded_src) = expander(&resolved, &arg_src) else {
+            return Ok(None);
+        };
+        let mut toks = lexer::lex(&expanded_src).map_err(|errs| {
+            let msg = errs
+                .first()
+                .map(|e| e.message.as_str())
+                .unwrap_or("lex error");
+            RustError::new(
+                Phase::Macro,
+                span,
+                format!(
+                    "proc-macro `{}` produced invalid tokens: {msg}",
+                    segs.join("::")
+                ),
+            )
+        })?;
+        if matches!(toks.last().map(|t| &t.kind), Some(TokenKind::Eof)) {
+            toks.pop();
+        }
+        Ok(Some(toks))
     }
 
     pub(crate) fn push_macro_scope(&mut self) {
@@ -1103,6 +1240,42 @@ impl<'a> Parser<'a> {
         Ok(attrs)
     }
 
+    fn push_attr_meta(&self, sub: &AttrMeta, span: Span, out: &mut Vec<Attr>) {
+        match sub {
+            AttrMeta::Word(w) => out.push(Attr {
+                path: w.split("::").map(String::from).collect(),
+                args: AttrArgs::Empty,
+                span,
+            }),
+            AttrMeta::NameValue { key, val } => out.push(Attr {
+                path: key.split("::").map(String::from).collect(),
+                args: AttrArgs::EqStr(val.clone()),
+                span,
+            }),
+            AttrMeta::List { name, items } if name == "unsafe" => {
+                for inner in items {
+                    self.push_attr_meta(inner, span, out);
+                }
+            }
+            AttrMeta::List { name, items } => {
+                let a = Attr {
+                    path: name.split("::").map(String::from).collect(),
+                    args: AttrArgs::List(items.clone()),
+                    span,
+                };
+                self.expand_cfg_attr(a, out);
+            }
+            AttrMeta::RawList { name, raw } => {
+                out.push(Attr {
+                    path: name.split("::").map(String::from).collect(),
+                    args: AttrArgs::Raw(raw.clone()),
+                    span,
+                });
+            }
+            AttrMeta::Int(_) => {}
+        }
+    }
+
     fn expand_cfg_attr(&self, attr: Attr, out: &mut Vec<Attr>) {
         if attr.path.len() == 1
             && attr.path[0] == "cfg_attr"
@@ -1111,24 +1284,7 @@ impl<'a> Parser<'a> {
         {
             if self.cfg.eval_meta(pred) {
                 for sub in &items[1..] {
-                    match sub {
-                        AttrMeta::Word(w) => out.push(Attr {
-                            path: w.split("::").map(String::from).collect(),
-                            args: AttrArgs::Empty,
-                            span: attr.span,
-                        }),
-                        AttrMeta::NameValue { key, val } => out.push(Attr {
-                            path: key.split("::").map(String::from).collect(),
-                            args: AttrArgs::EqStr(val.clone()),
-                            span: attr.span,
-                        }),
-                        AttrMeta::List { name, items } => out.push(Attr {
-                            path: name.split("::").map(String::from).collect(),
-                            args: AttrArgs::List(items.clone()),
-                            span: attr.span,
-                        }),
-                        AttrMeta::Int(_) => {}
-                    }
+                    self.push_attr_meta(sub, attr.span, out);
                 }
             }
             return;
@@ -1190,7 +1346,7 @@ impl<'a> Parser<'a> {
             }
         } else if self.at(&TokenKind::LParen) {
             let needs_structured = (path.len() == 1
-                && matches!(
+                && (matches!(
                     path[0].as_str(),
                     "cfg"
                         | "cfg_attr"
@@ -1200,10 +1356,11 @@ impl<'a> Parser<'a> {
                         | "inline"
                         | "macro_export"
                         | "proc_macro_derive"
-                        | "bitfield"
-                        | "bits"
-                ))
-                || path.last().map(String::as_str) == Some("bitfield");
+                ) || (!self.disable_builtin_bitfield
+                    && matches!(path[0].as_str(), "bitfield" | "bits"))))
+                || path.last().map(String::as_str) == Some("derive")
+                || (!self.disable_builtin_bitfield
+                    && path.last().map(String::as_str) == Some("bitfield"));
             if needs_structured {
                 self.bump();
                 let mut items = Vec::new();
@@ -1297,7 +1454,23 @@ impl<'a> Parser<'a> {
                 }
                 TokenKind::Ident(s) if self.peek(1).kind != TokenKind::Bang => {
                     self.bump();
-                    s
+                    let mut out = s;
+                    while self.at(&TokenKind::ColonColon) {
+                        self.bump();
+                        out.push_str("::");
+                        match &self.cur().kind {
+                            TokenKind::Ident(seg) => {
+                                out.push_str(seg);
+                                self.bump();
+                            }
+                            TokenKind::Kw(k) => {
+                                out.push_str(k.as_str());
+                                self.bump();
+                            }
+                            _ => break,
+                        }
+                    }
+                    out
                 }
                 TokenKind::Kw(k) => {
                     self.bump();
@@ -1319,8 +1492,9 @@ impl<'a> Parser<'a> {
             });
         }
         if self.at(&TokenKind::LParen) {
+            let meta_leaf = full_name.rsplit("::").next().unwrap_or(full_name.as_str());
             if matches!(
-                full_name.as_str(),
+                meta_leaf,
                 "all"
                     | "any"
                     | "not"
@@ -1332,6 +1506,7 @@ impl<'a> Parser<'a> {
                     | "inline"
                     | "packed"
                     | "align"
+                    | "unsafe"
             ) {
                 self.bump();
                 let mut items = Vec::new();
@@ -1347,10 +1522,15 @@ impl<'a> Parser<'a> {
                     items,
                 });
             }
-            let _ = self.parse_delim_group()?;
-            return Ok(AttrMeta::List {
+            let (_, inner, _) = self.parse_delim_group()?;
+            let raw = inner
+                .iter()
+                .map(|t| t.kind.to_source_string())
+                .collect::<Vec<_>>()
+                .join(" ");
+            return Ok(AttrMeta::RawList {
                 name: full_name,
-                items: Vec::new(),
+                raw,
             });
         }
         Ok(AttrMeta::Word(full_name))

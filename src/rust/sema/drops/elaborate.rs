@@ -18,7 +18,7 @@ use crate::rust::span::Span;
 use crate::rust::types::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum PlaceStep {
+pub(crate) enum PlaceStep {
     Field {
         field_idx: usize,
         offset: u64,
@@ -47,23 +47,23 @@ impl PlaceStep {
 }
 
 #[derive(Clone)]
-pub(super) struct FieldDropSlot {
-    pub(super) path: Vec<PlaceStep>,
-    pub(super) ty: TypeId,
-    pub(super) flag: LocalId,
-    pub(super) drop_fn: FnId,
+pub(crate) struct FieldDropSlot {
+    pub(crate) path: Vec<PlaceStep>,
+    pub(crate) ty: TypeId,
+    pub(crate) flag: LocalId,
+    pub(crate) drop_fn: FnId,
 }
 
 #[derive(Clone)]
-pub(super) struct BoxFreeSlot {
-    pub(super) path: Vec<PlaceStep>,
-    pub(super) ptr_ty: TypeId,
-    pub(super) inner_ty: TypeId,
-    pub(super) flag: LocalId,
+pub(crate) struct BoxFreeSlot {
+    pub(crate) path: Vec<PlaceStep>,
+    pub(crate) ptr_ty: TypeId,
+    pub(crate) inner_ty: TypeId,
+    pub(crate) flag: LocalId,
 }
 
 #[derive(Clone)]
-pub(super) enum LocalDropInfo {
+pub(crate) enum LocalDropInfo {
     Whole {
         ty: TypeId,
         flag: LocalId,
@@ -80,7 +80,7 @@ pub(super) fn path_starts_with(steps: &[PlaceStep], prefix: &[PathKey]) -> bool 
     steps.len() >= prefix.len() && steps.iter().zip(prefix.iter()).all(|(s, &p)| s.key() == p)
 }
 
-pub(super) fn build_place_expr(
+pub(crate) fn build_place_expr(
     lid: LocalId,
     root_ty: TypeId,
     path: &[PlaceStep],
@@ -159,6 +159,11 @@ impl<'a> DropElaborator<'a> {
     pub(super) fn new(sema: &'a mut Sema, hfn: &'a mut HirFn) -> Result<Self, RustError> {
         let partial_locals = collect_partial_move_locals(sema, hfn);
         let orig_locals = hfn.locals.clone();
+        let async_cap_set: BTreeSet<LocalId> = hfn
+            .async_meta
+            .as_ref()
+            .map(|m| m.capture_locals.iter().map(|&(l, _)| l).collect())
+            .unwrap_or_default();
         let mut elab = Self {
             sema,
             hfn,
@@ -171,7 +176,7 @@ impl<'a> DropElaborator<'a> {
             if !elab.sema.type_needs_drop(l.ty) {
                 continue;
             }
-            let init_live = l.is_param;
+            let init_live = l.is_param || async_cap_set.contains(&l.id);
             if let Some(deref_boxes) = partial_locals.get(&l.id)
                 && let Some(info) =
                     elab.alloc_field_drop_info(l.ty, init_live, deref_boxes, l.span)?
@@ -414,13 +419,20 @@ impl<'a> DropElaborator<'a> {
 
     pub(super) fn run(&mut self) -> Result<(), RustError> {
         let span = self.hfn.span;
-        let param_locals: Vec<LocalId> = self
+        let mut param_locals: Vec<LocalId> = self
             .hfn
             .params
             .iter()
             .map(|(lid, _)| *lid)
             .filter(|lid| self.drop_info.contains_key(lid))
             .collect();
+        if let Some(meta) = &self.hfn.async_meta {
+            for &(lid, _) in &meta.capture_locals {
+                if self.drop_info.contains_key(&lid) && !param_locals.contains(&lid) {
+                    param_locals.push(lid);
+                }
+            }
+        }
 
         self.scopes.push(DropScope {
             kind: ScopeKind::FnRoot,
@@ -1128,14 +1140,14 @@ impl<'a> DropElaborator<'a> {
                     }
                 } else {
                     out.extend(self.set_local_live_stmts(src, false, span));
-                    if !self.hfn.locals[src.0 as usize].is_param {
+                    if !self.hfn.locals[src.0 as usize].is_param && self.hfn.async_meta.is_none() {
                         out.push(HirStmt::StorageDead { local: src, span });
                     }
                 }
             }
             Some(_) => {
                 out.extend(self.set_local_live_stmts(src, false, span));
-                if !self.hfn.locals[src.0 as usize].is_param {
+                if !self.hfn.locals[src.0 as usize].is_param && self.hfn.async_meta.is_none() {
                     out.push(HirStmt::StorageDead { local: src, span });
                 }
             }
@@ -1204,6 +1216,29 @@ impl<'a> DropElaborator<'a> {
                 ty,
                 span,
             }),
+            HirExprKind::Await {
+                into_fut,
+                fut_ty,
+                poll_fn,
+                poll_dyn_slot,
+                poll_ret_ty,
+                await_idx,
+            } => {
+                let efut = self.elaborate_expr(*into_fut, None)?;
+                Ok(HirExpr {
+                    kind: HirExprKind::Await {
+                        into_fut: Box::new(efut),
+                        fut_ty,
+                        poll_fn,
+                        poll_dyn_slot,
+                        poll_ret_ty,
+                        await_idx,
+                    },
+                    ty,
+                    span,
+                })
+            }
+
             other => Ok(HirExpr {
                 kind: other,
                 ty,
@@ -1242,7 +1277,7 @@ impl<'a> DropElaborator<'a> {
                         span,
                     }];
                     stmts.extend(self.set_local_live_stmts(lid, false, span));
-                    if !self.hfn.locals[lid.0 as usize].is_param {
+                    if !self.hfn.locals[lid.0 as usize].is_param && self.hfn.async_meta.is_none() {
                         stmts.push(HirStmt::StorageDead { local: lid, span });
                     }
                     return Ok(HirExpr {
@@ -1342,7 +1377,7 @@ impl<'a> DropElaborator<'a> {
                 }
                 if bpath.is_empty() {
                     stmts.extend(self.set_local_live_stmts(blid, false, span));
-                    if !self.hfn.locals[blid.0 as usize].is_param {
+                    if !self.hfn.locals[blid.0 as usize].is_param && self.hfn.async_meta.is_none() {
                         stmts.push(HirStmt::StorageDead { local: blid, span });
                     }
                 } else {
@@ -2288,6 +2323,7 @@ impl<'a> DropElaborator<'a> {
                 receiver,
                 slot,
                 args,
+                self_param_ty,
                 param_tys,
                 ret_ty,
             } => {
@@ -2301,6 +2337,7 @@ impl<'a> DropElaborator<'a> {
                         receiver: Box::new(er),
                         slot,
                         args: eargs,
+                        self_param_ty,
                         param_tys,
                         ret_ty,
                     },
@@ -2409,6 +2446,79 @@ impl<'a> DropElaborator<'a> {
                 span,
             }),
 
+            HirExprKind::InlineAsm {
+                template,
+                operands,
+                labels,
+                sym_fns,
+                sym_globals,
+                clobber_regs,
+                clobber_fp_regs,
+                clobber_memory,
+                volatile,
+                noreturn,
+            } => {
+                let mut eops = Vec::with_capacity(operands.len());
+                for op in operands {
+                    eops.push(match op {
+                        HirAsmOperand::In { reg, expr } => HirAsmOperand::In {
+                            reg,
+                            expr: self.elaborate_expr(expr, None)?,
+                        },
+                        HirAsmOperand::Out {
+                            reg,
+                            late,
+                            place,
+                            ty: oty,
+                        } => HirAsmOperand::Out {
+                            reg,
+                            late,
+                            place: match place {
+                                Some(p) => Some(self.elaborate_expr(p, None)?),
+                                None => None,
+                            },
+                            ty: oty,
+                        },
+                        HirAsmOperand::InOut {
+                            reg,
+                            late,
+                            in_expr,
+                            out_place,
+                            ty: oty,
+                        } => HirAsmOperand::InOut {
+                            reg,
+                            late,
+                            in_expr: self.elaborate_expr(in_expr, None)?,
+                            out_place: match out_place {
+                                Some(p) => Some(self.elaborate_expr(p, None)?),
+                                None => None,
+                            },
+                            ty: oty,
+                        },
+                    });
+                }
+                let mut elabels = Vec::with_capacity(labels.len());
+                for blk in labels {
+                    elabels.push(self.elaborate_block(blk, ScopeKind::Block(None), None)?);
+                }
+                Ok(HirExpr {
+                    kind: HirExprKind::InlineAsm {
+                        template,
+                        operands: eops,
+                        labels: elabels,
+                        sym_fns,
+                        sym_globals,
+                        clobber_regs,
+                        clobber_fp_regs,
+                        clobber_memory,
+                        volatile,
+                        noreturn,
+                    },
+                    ty,
+                    span,
+                })
+            }
+
             HirExprKind::NakedAsm(s) => Ok(HirExpr {
                 kind: HirExprKind::NakedAsm(s),
                 ty,
@@ -2464,6 +2574,29 @@ impl<'a> DropElaborator<'a> {
                 ty,
                 span,
             }),
+
+            HirExprKind::Await {
+                into_fut,
+                fut_ty,
+                poll_fn,
+                poll_dyn_slot,
+                poll_ret_ty,
+                await_idx,
+            } => {
+                let efut = self.elaborate_expr(*into_fut, None)?;
+                Ok(HirExpr {
+                    kind: HirExprKind::Await {
+                        into_fut: Box::new(efut),
+                        fut_ty,
+                        poll_fn,
+                        poll_dyn_slot,
+                        poll_ret_ty,
+                        await_idx,
+                    },
+                    ty,
+                    span,
+                })
+            }
 
             other => Ok(HirExpr {
                 kind: other,

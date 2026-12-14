@@ -260,25 +260,25 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         return;
                     }
                 }
-                let slot = self.local_slots[local.0 as usize];
                 let local_ty = self.f.locals[local.0 as usize].ty;
+                let has_storage = self.local_has_storage(*local);
                 if *by_ref {
                     if self.types().is_fat_ptr(local_ty) {
                         if let Some(fat_addr) = src_addr
-                            && slot != 0
+                            && has_storage
                         {
-                            let dst = self.b.local_addr(slot);
+                            let dst = self.local_addr_of(*local);
                             self.b.mcpy(dst, fat_addr, 16, 8);
                         }
                     } else {
                         let addr =
                             src_addr.unwrap_or_else(|| self.materialize_fresh_temp_addr(val, ty));
-                        if slot != 0 {
-                            self.b.store_local(slot, addr, StoreKind::I64);
+                        if has_storage {
+                            self.store_local_val(*local, IrVal::Scalar(addr), local_ty);
                         }
                     }
                 } else {
-                    self.store_irval_to_slot(slot, val, ty);
+                    self.store_local_val(*local, val, ty);
                 }
             }
             HirPatKind::BoolLit(bval) => {
@@ -601,7 +601,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     self.emit_pat_with_addr(ev, Some(eaddr), elem_ty, pp, fail_bb);
                 }
                 if let Some(rlid) = *rest_binding {
-                    let rslot = self.local_slots[rlid.0 as usize];
                     let pre_bytes = (prefix.len() as i64) * esz;
                     let rptr = if pre_bytes == 0 {
                         data_ptr
@@ -609,7 +608,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         self.b.binop_imm(BinOp::Add, data_ptr, pre_bytes)
                     };
                     let rlen = self.b.binop_imm(BinOp::Sub, len_v, min_len);
-                    let raddr = self.b.local_addr(rslot);
+                    let raddr = self.local_addr_of(rlid);
                     self.b.store(raddr, rptr, StoreKind::I64);
                     let rladdr = self.b.binop_imm(BinOp::Add, raddr, 8);
                     self.b.store(rladdr, rlen, StoreKind::I64);
@@ -1036,24 +1035,24 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         src_addr: Option<ValueId>,
         ty: TypeId,
     ) {
-        let slot = self.local_slots[local.0 as usize];
         let local_ty = self.f.locals[local.0 as usize].ty;
+        let has_storage = self.local_has_storage(local);
         if by_ref {
             if self.types().is_fat_ptr(local_ty) {
                 if let Some(fat_addr) = src_addr
-                    && slot != 0
+                    && has_storage
                 {
-                    let dst = self.b.local_addr(slot);
+                    let dst = self.local_addr_of(local);
                     self.b.mcpy(dst, fat_addr, 16, 8);
                 }
             } else {
                 let addr = src_addr.unwrap_or_else(|| self.materialize_fresh_temp_addr(val, ty));
-                if slot != 0 {
-                    self.b.store_local(slot, addr, StoreKind::I64);
+                if has_storage {
+                    self.store_local_val(local, IrVal::Scalar(addr), local_ty);
                 }
             }
         } else {
-            self.store_irval_to_slot(slot, val, ty);
+            self.store_local_val(local, val, ty);
         }
     }
 

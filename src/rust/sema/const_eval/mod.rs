@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
-use crate::rust::hir::{FnId, GlobalId, HirReloc};
+use crate::rust::hir::{ExternFnId, FnId, GlobalId, HirReloc};
 use crate::rust::types::*;
 
 const MAX_CONST_DEPTH: usize = 64;
@@ -34,6 +34,7 @@ pub(crate) enum ConstVal {
     Bytes(Vec<u8>),
     CStr(Vec<u8>),
     FnRef(FnId),
+    ExternFnRef(ExternFnId),
     GlobalRef(GlobalId),
     LocalRef {
         frame: usize,
@@ -159,6 +160,14 @@ impl ConstVal {
                     relocs.push(HirReloc::Fn {
                         offset: base_offset,
                         target: *fid,
+                    });
+                }
+            }
+            ConstVal::ExternFnRef(eid) => {
+                if sz == 8 {
+                    relocs.push(HirReloc::ExternFn {
+                        offset: base_offset,
+                        target: *eid,
                     });
                 }
             }

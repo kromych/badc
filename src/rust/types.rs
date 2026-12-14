@@ -297,6 +297,7 @@ pub struct TypeTable {
     tuple_cache: HashMap<Vec<TypeId>, TypeId>,
     fn_ptr_cache: HashMap<FnPtrType, TypeId>,
     dyn_trait_cache: HashMap<DynTraitType, TypeId>,
+    pin_last_types: alloc::collections::BTreeSet<TypeId>,
 }
 
 impl Default for TypeTable {
@@ -341,7 +342,12 @@ impl TypeTable {
             tuple_cache: HashMap::new(),
             fn_ptr_cache: HashMap::new(),
             dyn_trait_cache: HashMap::new(),
+            pin_last_types: alloc::collections::BTreeSet::new(),
         }
+    }
+
+    pub fn mark_pin_last(&mut self, id: TypeId) {
+        self.pin_last_types.insert(id);
     }
 
     pub fn len(&self) -> usize {
@@ -471,8 +477,12 @@ impl TypeTable {
     }
 
     pub fn recompute_all_aggregate_layouts(&mut self) -> bool {
+        self.recompute_aggregate_layouts_from(0)
+    }
+
+    pub fn recompute_aggregate_layouts_from(&mut self, start: usize) -> bool {
         let mut changed = false;
-        for i in 0..self.kinds.len() {
+        for i in start..self.kinds.len() {
             match self.kinds[i].clone() {
                 TypeKind::Tuple(t) => {
                     let mut offsets = Vec::with_capacity(t.elems.len());
@@ -499,7 +509,9 @@ impl TypeTable {
                 TypeKind::Struct(st) if !st.fields.is_empty() => {
                     let flist: Vec<(String, TypeId)> =
                         st.fields.iter().map(|f| (f.name.clone(), f.ty)).collect();
-                    let (fields, size, align) = self.layout_fields(&flist, st.repr);
+                    let pin_last = self.pin_last_types.contains(&TypeId(i as u32));
+                    let (fields, size, align) =
+                        self.layout_fields_with_tail_pin(&flist, st.repr, pin_last);
                     let off_diff = st
                         .fields
                         .iter()
@@ -941,6 +953,18 @@ impl TypeTable {
         fields: &[(String, TypeId)],
         repr: Repr,
     ) -> (Vec<StructFieldInfo>, u64, u64) {
+        self.layout_fields_with_tail_pin(fields, repr, false)
+    }
+
+    /// Compute field offsets, optionally pinning the last field in place so
+    /// generic structs with `?Sized` tail fields (e.g. `GuestMemoryInner<T: ?Sized>`)
+    /// share identical prefix field offsets across sized and unsized instantiations.
+    pub fn layout_fields_with_tail_pin(
+        &self,
+        fields: &[(String, TypeId)],
+        repr: Repr,
+        pin_last: bool,
+    ) -> (Vec<StructFieldInfo>, u64, u64) {
         let mut out: Vec<StructFieldInfo> = fields
             .iter()
             .map(|(name, ty)| StructFieldInfo {
@@ -949,7 +973,8 @@ impl TypeTable {
                 offset: 0,
             })
             .collect();
-        let has_unsized_tail = fields.last().is_some_and(|(_, ty)| self.is_unsized(*ty));
+        let has_unsized_tail =
+            pin_last || fields.last().is_some_and(|(_, ty)| self.is_unsized(*ty));
         let can_reorder = !repr.is_c
             && !repr.is_transparent
             && repr.packed.is_none()

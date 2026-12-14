@@ -53,18 +53,40 @@ impl Sema {
                 "extern function cannot be called in constant context",
             ));
         };
-        let sig_ret = self.fn_sigs[fid.0 as usize].ret;
-        if self.fn_sigs[fid.0 as usize].params.len() != decl.params.len() {
-            return Err(RustError::new(
-                Phase::Sema,
-                span,
-                "const fn signature not yet resolved",
-            ));
-        }
+        let (param_tys, sig_ret) = if self.fn_sigs[fid.0 as usize].params.len() == decl.params.len()
+        {
+            (
+                self.fn_sigs[fid.0 as usize].params.clone(),
+                self.fn_sigs[fid.0 as usize].ret,
+            )
+        } else {
+            let mut pts = Vec::with_capacity(decl.params.len());
+            for p in &decl.params {
+                match p {
+                    FnParam::SelfParam { is_ref, is_mut, .. } => {
+                        let base = fn_self.unwrap_or(TY_UNIT);
+                        let pt = if *is_ref {
+                            self.types.intern_ref(*is_mut, base)
+                        } else {
+                            base
+                        };
+                        pts.push(pt);
+                    }
+                    FnParam::Typed { ty, .. } => {
+                        pts.push(self.resolve_type(ty, fn_mod, fn_self)?);
+                    }
+                }
+            }
+            let rty = match &decl.ret {
+                Some(rt) => self.resolve_type(rt, fn_mod, fn_self)?,
+                None => TY_UNIT,
+            };
+            (pts, rty)
+        };
         let mut frame: BTreeMap<String, (ConstVal, TypeId)> = BTreeMap::new();
         let mut arg_idx = 0usize;
         for (pi, p) in decl.params.iter().enumerate() {
-            let expected_pt = self.fn_sigs[fid.0 as usize].params.get(pi).copied();
+            let expected_pt = param_tys.get(pi).copied();
             match p {
                 FnParam::SelfParam { .. } => {
                     let (rv, rty) = if let Some(r) = recv.clone() {
@@ -367,8 +389,7 @@ impl Sema {
                                         f,
                                         &sub.attrs,
                                     )?;
-                                    self.inherent_methods
-                                        .insert((target_ty, f.name.clone()), fid);
+                                    self.insert_inherent_method(target_ty, f.name.clone(), fid);
                                 }
                             }
                         }
@@ -424,6 +445,12 @@ impl Sema {
                             is_extern: s.init.is_none(),
                             is_exported: false,
                             is_thread_local: false,
+                            is_used: crate::rust::sema::resolve::has_attr(&it.attrs, "used"),
+                            link_section: crate::rust::sema::resolve::attr_str(
+                                &it.attrs,
+                                "link_section",
+                            )
+                            .map(crate::rust::sema::resolve::normalize_link_section),
                             init,
                             file,
                             span: s.span,
@@ -708,6 +735,19 @@ impl Sema {
                 self.write_const_local(&segs[0], val, val_ty);
                 Ok(())
             }
+            ExprKind::Tuple(elems) => {
+                if let TypeKind::Tuple(tt) = self.types.get(val_ty).clone()
+                    && let ConstVal::Aggregate { bytes, relocs } = &val
+                {
+                    for (i, ep) in elems.iter().enumerate() {
+                        if let (Some(&et), Some(&off)) = (tt.elems.get(i), tt.offsets.get(i)) {
+                            let ev = decode_const_val(&self.types, et, off as usize, bytes, relocs);
+                            self.write_const_place(ep, ev, et, mod_id, self_ty)?;
+                        }
+                    }
+                }
+                Ok(())
+            }
             ExprKind::Unary {
                 op: UnaryOp::Deref,
                 expr: inner,
@@ -866,6 +906,11 @@ impl Sema {
                                                 ok = false;
                                                 break;
                                             }
+                                        }
+                                        TypeKind::Array { .. } | TypeKind::Slice(_) => {
+                                            // Transparent DST wrapper (e.g. `UintRef { limbs: [Limb] }`)
+                                            // whose LocalRef resolved directly to the underlying array.
+                                            cur_ty = st_ty;
                                         }
                                         _ => {
                                             ok = false;
@@ -1031,6 +1076,14 @@ impl Sema {
                 callee_self,
             );
         }
+        self.infer_const_call_generics_from_bounds(
+            &all_generics,
+            &decl.where_trait_bounds,
+            callee_mod,
+            callee_self,
+            &mut inf_types,
+            &mut inf_consts,
+        );
         let typed_params: Vec<&TypeExpr> = decl
             .params
             .iter()
@@ -1045,7 +1098,7 @@ impl Sema {
                 let partial = crate::rust::sema::generics::SubstEnv {
                     types: inf_types.clone(),
                     consts: inf_consts.clone(),
-                    trait_bound_args: BTreeMap::new(),
+                    ..Default::default()
                 };
                 self.push_subst(partial);
                 let r = self.resolve_type(pte, callee_mod, callee_self).ok();
@@ -1064,14 +1117,214 @@ impl Sema {
             );
             arg_vals.push((av, aty));
         }
-        Ok((
-            crate::rust::sema::generics::SubstEnv {
-                types: inf_types,
-                consts: inf_consts,
-                trait_bound_args: BTreeMap::new(),
-            },
-            arg_vals,
-        ))
+        self.infer_const_call_generics_from_bounds(
+            &all_generics,
+            &decl.where_trait_bounds,
+            callee_mod,
+            callee_self,
+            &mut inf_types,
+            &mut inf_consts,
+        );
+        let mut out_subst = crate::rust::sema::generics::SubstEnv {
+            types: inf_types,
+            consts: inf_consts,
+            ..Default::default()
+        };
+        self.bind_generic_trait_bound_args(&all_generics, callee_mod, callee_self, &mut out_subst);
+        if !decl.where_trait_bounds.is_empty() {
+            self.push_subst(out_subst.clone());
+            let mut extra_bounds: Vec<(String, crate::rust::sema::generics::TraitId, Vec<TypeId>)> =
+                Vec::new();
+            for (lhs_te, tpath, targs) in &decl.where_trait_bounds {
+                if !targs.is_empty()
+                    && let TypeExprKind::Path {
+                        segs: lsegs,
+                        args: largs,
+                    } = &lhs_te.kind
+                    && lsegs.len() == 1
+                    && largs.is_empty()
+                    && out_subst.types.contains_key(&lsegs[0])
+                    && let Some(btid) = self.resolve_trait_path(tpath, callee_mod)
+                {
+                    let mut resolved = Vec::new();
+                    let mut ok = true;
+                    for ga in targs {
+                        if let GenericArg::Type(te) = ga {
+                            if let Ok(rt) = self.resolve_type(te, callee_mod, callee_self) {
+                                resolved.push(rt);
+                            } else {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if ok && !resolved.is_empty() {
+                        extra_bounds.push((lsegs[0].clone(), btid, resolved));
+                    }
+                }
+            }
+            self.pop_subst();
+            for (pname, btid, resolved) in extra_bounds {
+                let entry = out_subst.trait_bound_args.entry(pname).or_default();
+                let pair = (btid, resolved);
+                if !entry.contains(&pair) {
+                    entry.push(pair);
+                }
+            }
+        }
+        Ok((out_subst, arg_vals))
+    }
+
+    fn infer_const_call_generics_from_bounds(
+        &mut self,
+        all_generics: &[GenericParam],
+        where_bounds: &[(TypeExpr, Vec<String>, Vec<GenericArg>)],
+        callee_mod: usize,
+        callee_self: Option<TypeId>,
+        inf_types: &mut BTreeMap<String, TypeId>,
+        inf_consts: &mut BTreeMap<String, (i128, TypeId)>,
+    ) {
+        let unify_trait_bound =
+            |this: &mut Sema,
+             lhs_ty: TypeId,
+             tpath: &[String],
+             targs: &[GenericArg],
+             inf_types: &mut BTreeMap<String, TypeId>,
+             inf_consts: &mut BTreeMap<String, (i128, TypeId)>| {
+                if targs.is_empty() {
+                    return;
+                }
+                let Some(btid) = this.resolve_trait_path(tpath, callee_mod) else {
+                    return;
+                };
+                for idx in 0..this.trait_impls.len() {
+                    if this.trait_impls[idx].trait_id != Some(btid) {
+                        continue;
+                    }
+                    if let Some(rt) = this.trait_impls[idx].resolved_target
+                        && rt != lhs_ty
+                    {
+                        continue;
+                    }
+                    let imp_mod = this.trait_impls[idx].mod_id;
+                    let block = alloc::rc::Rc::clone(&this.trait_impls[idx].block);
+                    let Some(imp_subst) =
+                        this.match_impl_target(&block.generics, &block.target, lhs_ty, imp_mod)
+                    else {
+                        continue;
+                    };
+                    let Some((_, ref imp_targs)) = block.trait_path else {
+                        continue;
+                    };
+                    if imp_targs.len() != targs.len() {
+                        continue;
+                    }
+                    this.push_subst(imp_subst);
+                    let mut resolved_imp_args: Vec<Option<TypeId>> =
+                        Vec::with_capacity(imp_targs.len());
+                    for iga in imp_targs {
+                        let r = match iga {
+                            GenericArg::Type(ite) => {
+                                this.resolve_type(ite, imp_mod, Some(lhs_ty)).ok()
+                            }
+                            _ => None,
+                        };
+                        resolved_imp_args.push(r);
+                    }
+                    this.pop_subst();
+                    // Ensure all already-bound bound args match this impl.
+                    let mut compatible = true;
+                    for (bga, opt_rt) in targs.iter().zip(resolved_imp_args.iter()) {
+                        if let (GenericArg::Type(bte), Some(rt)) = (bga, opt_rt) {
+                            let partial = crate::rust::sema::generics::SubstEnv {
+                                types: inf_types.clone(),
+                                consts: inf_consts.clone(),
+                                ..Default::default()
+                            };
+                            this.push_subst(partial);
+                            let known = this.resolve_type(bte, callee_mod, callee_self).ok();
+                            this.pop_subst();
+                            if let Some(k) = known
+                                && k != *rt
+                            {
+                                compatible = false;
+                                break;
+                            }
+                        }
+                    }
+                    if !compatible {
+                        continue;
+                    }
+                    for (bga, opt_rt) in targs.iter().zip(resolved_imp_args.iter()) {
+                        if let (GenericArg::Type(bte), Some(rt)) = (bga, opt_rt) {
+                            this.unify_type_expr(
+                                bte,
+                                *rt,
+                                all_generics,
+                                inf_types,
+                                inf_consts,
+                                callee_mod,
+                                callee_self,
+                            );
+                        }
+                    }
+                    break;
+                }
+            };
+
+        for _ in 0..3 {
+            let before = inf_types.len() + inf_consts.len();
+            if all_generics.iter().all(|gp| match gp {
+                GenericParam::Type { name, .. } => inf_types.contains_key(name),
+                GenericParam::Const { name, .. } => inf_consts.contains_key(name),
+            }) {
+                break;
+            }
+            for gp in all_generics {
+                if let GenericParam::Type {
+                    name,
+                    trait_bound_args,
+                    assoc_bounds,
+                    ..
+                } = gp
+                    && let Some(&lhs_ty) = inf_types.get(name)
+                {
+                    for (tpath, targs) in trait_bound_args {
+                        unify_trait_bound(self, lhs_ty, tpath, targs, inf_types, inf_consts);
+                    }
+                    for (tpath, aname, ate) in assoc_bounds {
+                        let btid = self.resolve_trait_path(tpath, callee_mod);
+                        if let Some(actual) = self.resolve_assoc_type(lhs_ty, btid, aname) {
+                            self.unify_type_expr(
+                                ate,
+                                actual,
+                                all_generics,
+                                inf_types,
+                                inf_consts,
+                                callee_mod,
+                                callee_self,
+                            );
+                        }
+                    }
+                }
+            }
+            for (lhs_te, tpath, targs) in where_bounds {
+                let partial = crate::rust::sema::generics::SubstEnv {
+                    types: inf_types.clone(),
+                    consts: inf_consts.clone(),
+                    ..Default::default()
+                };
+                self.push_subst(partial);
+                let lhs_opt = self.resolve_type(lhs_te, callee_mod, callee_self).ok();
+                self.pop_subst();
+                if let Some(lhs_ty) = lhs_opt {
+                    unify_trait_bound(self, lhs_ty, tpath, targs, inf_types, inf_consts);
+                }
+            }
+            if inf_types.len() + inf_consts.len() == before {
+                break;
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1315,6 +1568,7 @@ impl Sema {
                         };
                         arg_idx += 1;
                         let final_ty = self.resolve_type(ty, fn_mod, fn_self).unwrap_or(aty);
+                        let (av, aty) = self.coerce_const_unsized(av, aty, final_ty, span)?;
                         let (final_val, _) = coerce_const_val(&self.types, av, aty, final_ty);
                         if let PatKind::Ident { name, .. } = &pat.kind {
                             frame.insert(name.clone(), (final_val, final_ty));
@@ -1330,10 +1584,12 @@ impl Sema {
             self.pop_const_frame();
             match eval? {
                 ConstControl::Value(v, vty) | ConstControl::Return(v, vty) => {
+                    let (v, vty) = self.coerce_const_unsized(v, vty, ret_ty, span)?;
                     let (v, _) = coerce_const_val(&self.types, v, vty, ret_ty);
                     Ok((v, ret_ty))
                 }
                 ConstControl::Break(_, v, vty) => {
+                    let (v, vty) = self.coerce_const_unsized(v, vty, ret_ty, span)?;
                     let (v, _) = coerce_const_val(&self.types, v, vty, ret_ty);
                     Ok((v, ret_ty))
                 }
@@ -1364,8 +1620,92 @@ impl Sema {
             let cloned = self.modules[mod_id].clone();
             self.modules.push(cloned);
             active_mod = blk_mod;
+            // Pre-register block-scoped `static` items so mutually recursive statics
+            // (e.g. `tracing`'s `static META` / `static __CALLSITE`) resolve by address.
+            for st in &block.stmts {
+                if let StmtKind::Item(it) = &st.kind {
+                    match &it.kind {
+                        ItemKind::Static(s) => {
+                            if let Ok(ty) = self.resolve_type(&s.ty, active_mod, self_ty) {
+                                let gid = crate::rust::hir::GlobalId(self.globals.len() as u32);
+                                let link_name = alloc::format!("__rs_cstatic_{}_{}", gid.0, s.name);
+                                self.globals.push(crate::rust::hir::HirGlobal {
+                                    id: gid,
+                                    name: s.name.clone(),
+                                    link_name,
+                                    ty,
+                                    is_mut: s.is_mut,
+                                    is_extern: s.init.is_none(),
+                                    is_exported: false,
+                                    is_thread_local: crate::rust::sema::resolve::has_attr(
+                                        &it.attrs,
+                                        "thread_local",
+                                    ),
+                                    is_used: crate::rust::sema::resolve::has_attr(
+                                        &it.attrs, "used",
+                                    ),
+                                    link_section: crate::rust::sema::resolve::attr_str(
+                                        &it.attrs,
+                                        "link_section",
+                                    )
+                                    .map(crate::rust::sema::resolve::normalize_link_section),
+                                    init: crate::rust::hir::HirGlobalInit::Zero,
+                                    file: crate::rust::FileId(0),
+                                    span: s.span,
+                                });
+                                self.modules[active_mod]
+                                    .statics
+                                    .insert(s.name.clone(), (gid, ty));
+                            }
+                        }
+                        ItemKind::ExternBlock(eb) => {
+                            for eitem in &eb.items {
+                                if let ItemKind::Static(es) = &eitem.kind
+                                    && let Ok(ty) = self.resolve_type(&es.ty, active_mod, self_ty)
+                                {
+                                    let gid = crate::rust::hir::GlobalId(self.globals.len() as u32);
+                                    let link_name = crate::rust::sema::resolve::attr_str(
+                                        &eitem.attrs,
+                                        "link_name",
+                                    )
+                                    .unwrap_or_else(|| es.name.clone());
+                                    self.globals.push(crate::rust::hir::HirGlobal {
+                                        id: gid,
+                                        name: es.name.clone(),
+                                        link_name,
+                                        ty,
+                                        is_mut: es.is_mut,
+                                        is_extern: true,
+                                        is_exported: false,
+                                        is_thread_local: crate::rust::sema::resolve::has_attr(
+                                            &eitem.attrs,
+                                            "thread_local",
+                                        ),
+                                        is_used: crate::rust::sema::resolve::has_attr(
+                                            &eitem.attrs,
+                                            "used",
+                                        ),
+                                        link_section: crate::rust::sema::resolve::attr_str(
+                                            &eitem.attrs,
+                                            "link_section",
+                                        )
+                                        .map(crate::rust::sema::resolve::normalize_link_section),
+                                        init: crate::rust::hir::HirGlobalInit::Zero,
+                                        file: crate::rust::FileId(0),
+                                        span: es.span,
+                                    });
+                                    self.modules[active_mod]
+                                        .statics
+                                        .insert(es.name.clone(), (gid, ty));
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
         }
-        for st in &block.stmts {
+        for (stmt_idx, st) in block.stmts.iter().enumerate() {
             *steps += 1;
             if *steps > MAX_CONST_STEPS {
                 return Err(RustError::new(
@@ -1388,11 +1728,28 @@ impl Sema {
                         _ => None,
                     };
                     if let Some(ie) = init {
-                        let (v, t) =
-                            match self.eval_const_stmt_expr(ie, ann, active_mod, self_ty, steps)? {
-                                ConstControl::Value(v, t) => (v, t),
-                                ctrl => return Ok(ctrl),
+                        let inferred_hint =
+                            if ann.is_none() && matches!(&ie.kind, ExprKind::Call { .. }) {
+                                self.infer_const_let_hint_from_usage(
+                                    pat,
+                                    &block.stmts[stmt_idx + 1..],
+                                    block.tail.as_deref(),
+                                    active_mod,
+                                    self_ty,
+                                )
+                            } else {
+                                None
                             };
+                        let (v, t) = match self.eval_const_stmt_expr(
+                            ie,
+                            ann.or(inferred_hint),
+                            active_mod,
+                            self_ty,
+                            steps,
+                        )? {
+                            ConstControl::Value(v, t) => (v, t),
+                            ctrl => return Ok(ctrl),
+                        };
                         let (v, eff_ty) = match ann {
                             Some(ann_ty) => (coerce_const_val(&self.types, v, t, ann_ty).0, ann_ty),
                             None => (v, t),
@@ -1482,6 +1839,59 @@ impl Sema {
                             .consts
                             .insert(c.name.clone(), (cv, cty));
                     }
+                    ItemKind::ExternBlock(_) => {}
+                    ItemKind::Static(s) => {
+                        let (gid, ty) = if let Some(&(g, t)) =
+                            self.modules[active_mod].statics.get(&s.name)
+                        {
+                            (g, t)
+                        } else {
+                            let t = self.resolve_type(&s.ty, active_mod, self_ty)?;
+                            let g = crate::rust::hir::GlobalId(self.globals.len() as u32);
+                            let link_name = alloc::format!("__rs_cstatic_{}_{}", g.0, s.name);
+                            self.globals.push(crate::rust::hir::HirGlobal {
+                                id: g,
+                                name: s.name.clone(),
+                                link_name,
+                                ty: t,
+                                is_mut: s.is_mut,
+                                is_extern: s.init.is_none(),
+                                is_exported: false,
+                                is_thread_local: crate::rust::sema::resolve::has_attr(
+                                    &it.attrs,
+                                    "thread_local",
+                                ),
+                                is_used: crate::rust::sema::resolve::has_attr(&it.attrs, "used"),
+                                link_section: crate::rust::sema::resolve::attr_str(
+                                    &it.attrs,
+                                    "link_section",
+                                )
+                                .map(crate::rust::sema::resolve::normalize_link_section),
+                                init: crate::rust::hir::HirGlobalInit::Zero,
+                                file: crate::rust::FileId(0),
+                                span: s.span,
+                            });
+                            self.modules[active_mod]
+                                .statics
+                                .insert(s.name.clone(), (g, t));
+                            (g, t)
+                        };
+                        if let Some(init_expr) = &s.init {
+                            let (cv, _) =
+                                self.eval_const_expr(init_expr, Some(ty), active_mod, self_ty)?;
+                            self.static_vals.insert(gid, cv.clone());
+                            let sz = self.types.size_of(ty) as usize;
+                            let mut bytes = alloc::vec![0u8; sz];
+                            let mut relocs = Vec::new();
+                            cv.encode(&self.types, ty, 0, &mut bytes, &mut relocs);
+                            self.globals[gid.0 as usize].init =
+                                if bytes.iter().all(|&b| b == 0) && relocs.is_empty() {
+                                    crate::rust::hir::HirGlobalInit::Zero
+                                } else {
+                                    crate::rust::hir::HirGlobalInit::Bytes { bytes, relocs }
+                                };
+                        }
+                    }
                     ItemKind::Fn(f) if f.is_const && f.generics.is_empty() => {
                         let fid = FnId(self.fn_sigs.len() as u32);
                         let mut p_tys = Vec::new();
@@ -1567,11 +1977,37 @@ impl Sema {
                                 ty: TY_NEVER,
                                 span: f.span,
                             },
+                            async_meta: None,
                             file: core_fid,
                             span: f.span,
                         });
                         self.const_fns
                             .insert(fid, (active_mod, self_ty, alloc::rc::Rc::new(f.clone())));
+                        self.modules[active_mod].fns.insert(f.name.clone(), fid);
+                    }
+                    ItemKind::Fn(f) if !f.generics.is_empty() => {
+                        let gid =
+                            crate::rust::sema::generics::GenericFnId(self.generic_fns.len() as u32);
+                        self.generic_fns
+                            .push(crate::rust::sema::generics::GenericFnTemplate {
+                                mod_id: active_mod,
+                                file: crate::rust::FileId(0),
+                                name: f.name.clone(),
+                                decl: f.clone(),
+                                attrs: it.attrs.clone(),
+                            });
+                        self.modules[active_mod]
+                            .generic_fns
+                            .insert(f.name.clone(), gid);
+                    }
+                    ItemKind::Fn(f) if !f.is_const && f.generics.is_empty() => {
+                        let fid = self.register_local_fn(
+                            active_mod,
+                            crate::rust::FileId(0),
+                            self_ty,
+                            f,
+                            &it.attrs,
+                        )?;
                         self.modules[active_mod].fns.insert(f.name.clone(), fid);
                     }
                     ItemKind::Struct(s) if s.generics.is_empty() => {
@@ -1667,6 +2103,179 @@ impl Sema {
                 })
         } else {
             Ok(ConstControl::Value(ConstVal::Unit, TY_UNIT))
+        }
+    }
+
+    fn infer_const_var_ty_in_expr(
+        &mut self,
+        var_name: &str,
+        expr: &Expr,
+        mod_id: usize,
+        self_ty: Option<TypeId>,
+    ) -> Option<TypeId> {
+        match &expr.kind {
+            ExprKind::StructLit {
+                path,
+                ty_args,
+                fields,
+                base,
+            } => {
+                for (fname, fexpr) in fields {
+                    if let ExprKind::Path {
+                        segs,
+                        parent_ty_args,
+                        ty_args: fta,
+                    } = &fexpr.kind
+                        && segs.len() == 1
+                        && segs[0] == var_name
+                        && parent_ty_args.is_empty()
+                        && fta.is_empty()
+                    {
+                        let st_ty = if !ty_args.is_empty() {
+                            self.resolve_generic_type_path(path, mod_id)
+                                .and_then(|gid| {
+                                    self.instantiate_generic_type(
+                                        gid, ty_args, mod_id, self_ty, expr.span,
+                                    )
+                                    .ok()
+                                })
+                        } else {
+                            self.resolve_type_path(path, mod_id, self_ty)
+                        };
+                        if let Some(sty) = st_ty
+                            && let TypeKind::Struct(st) = self.types.get(sty)
+                            && let Some(fi) = st.fields.iter().find(|f| f.name == *fname)
+                        {
+                            return Some(fi.ty);
+                        }
+                    }
+                    if let Some(t) =
+                        self.infer_const_var_ty_in_expr(var_name, fexpr, mod_id, self_ty)
+                    {
+                        return Some(t);
+                    }
+                }
+                if let Some(b) = base {
+                    return self.infer_const_var_ty_in_expr(var_name, b, mod_id, self_ty);
+                }
+                None
+            }
+            ExprKind::Assign { rhs, .. } => {
+                self.infer_const_var_ty_in_expr(var_name, rhs, mod_id, self_ty)
+            }
+            ExprKind::Block { block, .. } | ExprKind::ConstBlock(block) => self
+                .infer_const_var_ty_in_stmts(
+                    var_name,
+                    &block.stmts,
+                    block.tail.as_deref(),
+                    mod_id,
+                    self_ty,
+                ),
+            ExprKind::If {
+                then_blk,
+                else_expr,
+                ..
+            } => self
+                .infer_const_var_ty_in_stmts(
+                    var_name,
+                    &then_blk.stmts,
+                    then_blk.tail.as_deref(),
+                    mod_id,
+                    self_ty,
+                )
+                .or_else(|| {
+                    else_expr.as_deref().and_then(|ee| {
+                        self.infer_const_var_ty_in_expr(var_name, ee, mod_id, self_ty)
+                    })
+                }),
+            ExprKind::While { body, .. } | ExprKind::Loop { body, .. } => self
+                .infer_const_var_ty_in_stmts(
+                    var_name,
+                    &body.stmts,
+                    body.tail.as_deref(),
+                    mod_id,
+                    self_ty,
+                ),
+            ExprKind::Tuple(es) | ExprKind::Array(es) => es
+                .iter()
+                .find_map(|e| self.infer_const_var_ty_in_expr(var_name, e, mod_id, self_ty)),
+            ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } => args
+                .iter()
+                .find_map(|e| self.infer_const_var_ty_in_expr(var_name, e, mod_id, self_ty)),
+            _ => None,
+        }
+    }
+
+    fn infer_const_var_ty_in_stmts(
+        &mut self,
+        var_name: &str,
+        stmts: &[Stmt],
+        tail: Option<&Expr>,
+        mod_id: usize,
+        self_ty: Option<TypeId>,
+    ) -> Option<TypeId> {
+        for st in stmts {
+            match &st.kind {
+                StmtKind::Expr { expr, .. } => {
+                    if let Some(t) =
+                        self.infer_const_var_ty_in_expr(var_name, expr, mod_id, self_ty)
+                    {
+                        return Some(t);
+                    }
+                }
+                StmtKind::Let { init: Some(ie), .. } => {
+                    if let Some(t) = self.infer_const_var_ty_in_expr(var_name, ie, mod_id, self_ty)
+                    {
+                        return Some(t);
+                    }
+                }
+                _ => {}
+            }
+        }
+        tail.and_then(|t| self.infer_const_var_ty_in_expr(var_name, t, mod_id, self_ty))
+    }
+
+    fn infer_const_let_hint_from_usage(
+        &mut self,
+        pat: &Pat,
+        rest_stmts: &[Stmt],
+        tail: Option<&Expr>,
+        mod_id: usize,
+        self_ty: Option<TypeId>,
+    ) -> Option<TypeId> {
+        match &pat.kind {
+            PatKind::Ident {
+                name, subpat: None, ..
+            } => self.infer_const_var_ty_in_stmts(name, rest_stmts, tail, mod_id, self_ty),
+            PatKind::Tuple {
+                elems,
+                rest_pos: None,
+            } => {
+                let mut elem_tys = Vec::with_capacity(elems.len());
+                let mut any = false;
+                for ep in elems {
+                    let found = if let PatKind::Ident {
+                        name, subpat: None, ..
+                    } = &ep.kind
+                    {
+                        self.infer_const_var_ty_in_stmts(name, rest_stmts, tail, mod_id, self_ty)
+                    } else {
+                        None
+                    };
+                    if let Some(t) = found {
+                        any = true;
+                        elem_tys.push(t);
+                    } else {
+                        elem_tys.push(TY_NEVER);
+                    }
+                }
+                if any {
+                    Some(self.types.intern_tuple(elem_tys))
+                } else {
+                    None
+                }
+            }
+            _ => None,
         }
     }
 
@@ -2242,6 +2851,42 @@ impl Sema {
                 }
                 Ok(None)
             }
+            ("overflowing_shl" | "overflowing_shr", 1) => {
+                let rhs = eval_arg(self, 0, TY_U32)? as u32;
+                let s = rhs % bits;
+                let ovf = rhs >= bits;
+                let wrapped = if method == "overflowing_shl" {
+                    mask_int(&self.types, rty, iv.wrapping_shl(s))
+                } else if signed {
+                    mask_int(&self.types, rty, iv >> s)
+                } else {
+                    mask_int(&self.types, rty, (uv >> s) as i128)
+                };
+                let tup_ty = self.types.intern_tuple(vec![rty, TY_BOOL]);
+                if let TypeKind::Tuple(tt) = self.types.get(tup_ty).clone() {
+                    let mut bytes = vec![0u8; tt.size as usize];
+                    let mut relocs = Vec::new();
+                    let s0 = self.types.size_of(rty) as usize;
+                    let o0 = tt.offsets[0] as usize;
+                    ConstVal::Int(wrapped).encode(
+                        &self.types,
+                        rty,
+                        o0,
+                        &mut bytes[o0..o0 + s0],
+                        &mut relocs,
+                    );
+                    let o1 = tt.offsets[1] as usize;
+                    ConstVal::Bool(ovf).encode(
+                        &self.types,
+                        TY_BOOL,
+                        o1,
+                        &mut bytes[o1..o1 + 1],
+                        &mut relocs,
+                    );
+                    return Ok(Some((ConstVal::Aggregate { bytes, relocs }, tup_ty)));
+                }
+                Ok(None)
+            }
             ("overflowing_add" | "overflowing_sub" | "overflowing_mul", 1) => {
                 let b = eval_arg(self, 0, rty)?;
                 let (wrapped, ovf) = if !signed {
@@ -2344,6 +2989,14 @@ impl Sema {
                     uv.leading_zeros() - (128 - bits)
                 };
                 Ok(Some((ConstVal::Int(i128::from(lz)), TY_U32)))
+            }
+            ("bit_width", 0) => {
+                let lz = if uv == 0 {
+                    bits
+                } else {
+                    uv.leading_zeros() - (128 - bits)
+                };
+                Ok(Some((ConstVal::Int(i128::from(bits - lz)), TY_U32)))
             }
             ("trailing_zeros", 0) => {
                 let tz = if uv == 0 { bits } else { uv.trailing_zeros() };
@@ -2819,6 +3472,27 @@ impl Sema {
                 }
                 Ok(false)
             }
+            PatKind::QualifiedPath {
+                self_ty: qself,
+                trait_path,
+                trait_args,
+                item,
+            } => {
+                let qexpr = Expr {
+                    kind: ExprKind::QualifiedPath {
+                        self_ty: qself.clone(),
+                        trait_path: trait_path.clone(),
+                        trait_args: trait_args.clone(),
+                        item: item.clone(),
+                        ty_args: Vec::new(),
+                    },
+                    span: pat.span,
+                };
+                if let Ok((cv, _)) = self.eval_const_expr(&qexpr, Some(ty), mod_id, self_ty) {
+                    return Ok(const_vals_equal(&self.types, val, &cv, ty));
+                }
+                Ok(false)
+            }
             PatKind::Or(alts) => {
                 for a in alts {
                     let mark = bindings.len();
@@ -2896,30 +3570,61 @@ impl Sema {
                 }
                 _ => Ok(false),
             },
-            PatKind::Struct { fields, .. } => {
-                if let TypeKind::Struct(st) = self.types.get(ty).clone()
-                    && let ConstVal::Aggregate { bytes, relocs } = val
-                {
-                    for fp in fields {
-                        if let Some(fi) = st.fields.iter().find(|f| f.name == fp.name) {
-                            let ev = decode_const_val(
-                                &self.types,
-                                fi.ty,
-                                fi.offset as usize,
-                                bytes,
-                                relocs,
-                            );
-                            if !self
-                                .match_const_pat(&fp.pat, &ev, fi.ty, mod_id, self_ty, bindings)?
-                            {
-                                return Ok(false);
+            PatKind::Struct { path, fields, .. } => match self.types.get(ty).clone() {
+                TypeKind::Struct(st) => {
+                    if let ConstVal::Aggregate { bytes, relocs } = val {
+                        for fp in fields {
+                            if let Some(fi) = st.fields.iter().find(|f| f.name == fp.name) {
+                                let ev = decode_const_val(
+                                    &self.types,
+                                    fi.ty,
+                                    fi.offset as usize,
+                                    bytes,
+                                    relocs,
+                                );
+                                if !self.match_const_pat(
+                                    &fp.pat, &ev, fi.ty, mod_id, self_ty, bindings,
+                                )? {
+                                    return Ok(false);
+                                }
+                            }
+                        }
+                        return Ok(true);
+                    }
+                    Ok(false)
+                }
+                TypeKind::Enum(e) => {
+                    let Some(last) = path.last() else {
+                        return Ok(false);
+                    };
+                    let Some(v) = e.variants.iter().find(|v| v.name == *last) else {
+                        return Ok(false);
+                    };
+                    if read_const_enum_disc(&self.types, val, ty) != Some(v.discriminant) {
+                        return Ok(false);
+                    }
+                    if let ConstVal::Aggregate { bytes, relocs } = val {
+                        for fp in fields {
+                            if let Some(fi) = v.fields.iter().find(|f| f.name == fp.name) {
+                                let ev = decode_const_val(
+                                    &self.types,
+                                    fi.ty,
+                                    (e.payload_offset + fi.offset) as usize,
+                                    bytes,
+                                    relocs,
+                                );
+                                if !self.match_const_pat(
+                                    &fp.pat, &ev, fi.ty, mod_id, self_ty, bindings,
+                                )? {
+                                    return Ok(false);
+                                }
                             }
                         }
                     }
-                    return Ok(true);
+                    Ok(true)
                 }
-                Ok(false)
-            }
+                _ => Ok(false),
+            },
             PatKind::Slice {
                 prefix,
                 rest,

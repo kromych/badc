@@ -28,7 +28,7 @@ pub use hir::HirProgram;
 pub use irgen::{LowerOptions, lower_to_program};
 pub use macros::MacroDef;
 pub use parser::{
-    CfgContext, ParseEnv, ParseOutput, parse, parse_with_cfg, parse_with_env,
+    CfgContext, ParseEnv, ParseOutput, ProcMacroExpanderFn, parse, parse_with_cfg, parse_with_env,
     prescan_exported_macros,
 };
 pub use sema::{SemaConfig, SourceFile, analyze};
@@ -107,6 +107,8 @@ pub struct ModuleGraph {
     pub files: Vec<SourceFile>,
     pub child_files: BTreeMap<(FileId, String), FileId>,
     pub extern_crates: BTreeMap<String, FileId>,
+    /// Per-crate dependency remappings: `(owner_crate_or_None_for_primary, alias) -> target_extern_id`.
+    pub extern_crate_deps: BTreeMap<(Option<String>, String), String>,
 }
 
 /// Build a single-file `ModuleGraph` from `source`.
@@ -123,6 +125,7 @@ pub fn root_graph(source: &str, opts: &CompileOptions) -> Result<ModuleGraph, Ve
         files: vec![root],
         child_files: BTreeMap::new(),
         extern_crates: BTreeMap::new(),
+        extern_crate_deps: BTreeMap::new(),
     })
 }
 
@@ -136,6 +139,7 @@ pub fn analyze_graph(
         test_mode: opts.test_mode,
         child_files: graph.child_files,
         extern_crates: graph.extern_crates,
+        extern_crate_deps: graph.extern_crate_deps,
     };
     analyze(graph.files, config)
 }
@@ -155,12 +159,25 @@ pub fn compile_source_with_options(
 
 /// Compile a pre-parsed multi-file Rust `ModuleGraph` into a `badc::Program`.
 pub fn compile_graph(graph: ModuleGraph, opts: &CompileOptions) -> Result<Program, Vec<RustError>> {
+    Ok(compile_graph_with_links(graph, opts)?.0)
+}
+
+/// Compiled program together with native library/framework link directives (`#[link(...)]`).
+pub type CompiledProgramWithLinks = (Program, Vec<(String, Option<String>)>);
+
+/// Compile a pre-parsed multi-file Rust `ModuleGraph` into a `badc::Program`,
+/// also returning native library/framework link directives from `#[link(...)]`.
+pub fn compile_graph_with_links(
+    graph: ModuleGraph,
+    opts: &CompileOptions,
+) -> Result<CompiledProgramWithLinks, Vec<RustError>> {
     let hir = analyze_graph(graph, opts)?;
     let lower = LowerOptions {
         runtime_checks: opts.runtime_checks,
         test_mode: opts.test_mode,
     };
-    Ok(lower_to_program(&hir, opts.target, lower))
+    let links = hir.native_links.clone();
+    Ok((lower_to_program(&hir, opts.target, lower), links))
 }
 
 /// Return the embedded source text for virtual `<core>` / `<std>` diagnostic files.
@@ -290,6 +307,7 @@ fn collect_mod_decls_in_expr(
             }
         }
         ast::ExprKind::Closure { body, .. } => collect_mod_decls_in_expr(body, prefix, out),
+        ast::ExprKind::Async { body, .. } => collect_mod_decls_in_block(body, prefix, out),
         _ => {}
     }
 }

@@ -1,8 +1,8 @@
 //! Automatic destructor (`Drop`) glue synthesis and HIR drop elaboration.
 
-mod elaborate;
+pub(super) mod elaborate;
 mod glue;
-mod places;
+pub(super) mod places;
 
 use alloc::collections::BTreeSet;
 use elaborate::DropElaborator;
@@ -80,6 +80,60 @@ impl Sema {
         if !hit_cycle {
             self.needs_drop_cache.insert(ty, res);
         }
+        res
+    }
+
+    pub(crate) fn type_is_non_copy_for_capture(&mut self, ty: TypeId) -> bool {
+        let mut visiting = BTreeSet::new();
+        self.type_is_non_copy_for_capture_rec(ty, &mut visiting)
+    }
+
+    fn type_is_non_copy_for_capture_rec(
+        &mut self,
+        ty: TypeId,
+        visiting: &mut BTreeSet<TypeId>,
+    ) -> bool {
+        if self.type_needs_drop(ty) {
+            return true;
+        }
+        if !visiting.insert(ty) {
+            return false;
+        }
+        let res = match self.types.get(ty).clone() {
+            TypeKind::Ref { mutable: true, .. } | TypeKind::DynTrait(_) => true,
+            TypeKind::Unit
+            | TypeKind::Never
+            | TypeKind::Bool
+            | TypeKind::Char
+            | TypeKind::Int(_)
+            | TypeKind::Float(_)
+            | TypeKind::Str
+            | TypeKind::Ref { mutable: false, .. }
+            | TypeKind::Ptr { .. }
+            | TypeKind::FnPtr(_)
+            | TypeKind::Union(_) => false,
+            TypeKind::Slice(elem) => self.type_is_non_copy_for_capture_rec(elem, visiting),
+            TypeKind::Array { elem, len } => {
+                len > 0 && self.type_is_non_copy_for_capture_rec(elem, visiting)
+            }
+            TypeKind::Tuple(tt) => tt
+                .elems
+                .iter()
+                .any(|&e| self.type_is_non_copy_for_capture_rec(e, visiting)),
+            TypeKind::Struct(st) => {
+                self.closures.get(&ty).is_some_and(|ci| ci.consumes_env)
+                    || st
+                        .fields
+                        .iter()
+                        .any(|f| self.type_is_non_copy_for_capture_rec(f.ty, visiting))
+            }
+            TypeKind::Enum(et) => et.variants.iter().any(|v| {
+                v.fields
+                    .iter()
+                    .any(|f| self.type_is_non_copy_for_capture_rec(f.ty, visiting))
+            }),
+        };
+        visiting.remove(&ty);
         res
     }
 
@@ -355,9 +409,16 @@ impl Sema {
                 self.vtables[i].drop_fn = Some(df);
             }
         }
+        self.elaborate_pending_drops_from(0)
+    }
+
+    pub(crate) fn elaborate_pending_drops_from(
+        &mut self,
+        start_idx: usize,
+    ) -> Result<(), RustError> {
         self.drain_mono_and_rpit();
 
-        let mut idx = 0;
+        let mut idx = start_idx;
         while idx < self.completed_hir_fns.len() {
             let fid = self.completed_hir_fns[idx].id;
             let skip = self.drop_glue_fn_ids.contains(&fid)
@@ -401,8 +462,15 @@ impl Sema {
         if !self.fn_touches_drop(hfn) {
             return Ok(());
         }
+        let is_async = hfn.async_meta.is_some();
+        let fid = hfn.id;
         let mut elab = DropElaborator::new(self, hfn)?;
         elab.run()?;
+        if is_async {
+            let info = core::mem::take(&mut elab.drop_info);
+            drop(elab);
+            self.async_cancel_drops.insert(fid, info);
+        }
         Ok(())
     }
 
@@ -483,12 +551,31 @@ impl Sema {
             | HirExprKind::ArrayToSlice { array_ptr: e, .. }
             | HirExprKind::DropBoxDyn(e)
             | HirExprKind::SliceLen(e)
-            | HirExprKind::SlicePtr(e) => self.expr_touches_drop(e),
+            | HirExprKind::SlicePtr(e)
+            | HirExprKind::Await { into_fut: e, .. } => self.expr_touches_drop(e),
             HirExprKind::MakeSlice { ptr, len } => {
                 self.expr_touches_drop(ptr) || self.expr_touches_drop(len)
             }
             HirExprKind::PtrWrite { dst, val, .. } => {
                 self.expr_touches_drop(dst) || self.expr_touches_drop(val)
+            }
+            HirExprKind::InlineAsm {
+                operands, labels, ..
+            } => {
+                operands.iter().any(|op| match op {
+                    HirAsmOperand::In { expr, .. } => self.expr_touches_drop(expr),
+                    HirAsmOperand::Out { place, .. } => {
+                        place.as_ref().is_some_and(|p| self.expr_touches_drop(p))
+                    }
+                    HirAsmOperand::InOut {
+                        in_expr, out_place, ..
+                    } => {
+                        self.expr_touches_drop(in_expr)
+                            || out_place
+                                .as_ref()
+                                .is_some_and(|p| self.expr_touches_drop(p))
+                    }
+                }) || labels.iter().any(|b| self.block_touches_drop(b))
             }
             HirExprKind::AtomicOp { ptr, val, val2, .. } => {
                 ptr.as_deref().is_some_and(|e| self.expr_touches_drop(e))

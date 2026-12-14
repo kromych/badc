@@ -824,7 +824,7 @@ pub(crate) fn drop_unread_incomes(func: &FunctionSsa, use_counts: &mut alloc::sy
         };
         for &(_, v) in incoming {
             if super::emit_common::phi_income_reads_no_place(func, *kind, v) {
-                let c = &mut alloc::sync::Arc::make_mut(use_counts)[v as usize];
+                let c = &mut super::operands::edit_counts(use_counts)[v as usize];
                 *c = c.saturating_sub(1);
             }
         }
@@ -2468,7 +2468,7 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
     let mut use_counts = compute_use_counts(func);
     drop_unread_incomes(func, &mut use_counts);
     // Lowering discounts encoded operands in its own mutable copy.
-    let mut use_counts = alloc::sync::Arc::unwrap_or_clone(use_counts);
+    let mut use_counts = super::operands::owned_counts(use_counts);
     let depths = crate::c5::codegen::passes::layout::loop_depths(func);
     let weights = block_weights_at(func, &depths);
     // Unread, an argument its call sets is unemitted, and the liveness

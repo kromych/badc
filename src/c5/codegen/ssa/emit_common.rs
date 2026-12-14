@@ -3721,6 +3721,8 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         if super::dump::enabled(&native) {
             b.dump_function(func_ssa, alloc_for, lowered.is_ok(), &mut ssa_dump);
         }
+        #[cfg(feature = "codegen_test")]
+        super::operands::report("emitted", core::slice::from_ref(func_ssa));
         if let Err(e) = lowered {
             return Err(unsupported_error(&e, B::ARCH, &func_ssa.name));
         }

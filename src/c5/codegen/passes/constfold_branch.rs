@@ -329,7 +329,7 @@ pub(crate) fn strip_zero_test_conds(func: &mut FunctionSsa) -> bool {
                     *c = c.saturating_sub(1);
                 }
             };
-            let uses = alloc::sync::Arc::make_mut(&mut uses);
+            let uses = crate::c5::codegen::ssa::operands::edit_counts(&mut uses);
             if let Some(c) = uses.get_mut(lhs as usize) {
                 *c += 1;
             }
@@ -394,7 +394,7 @@ pub(crate) fn strip_zero_test_conds(func: &mut FunctionSsa) -> bool {
             ) {
                 break;
             }
-            let uses = alloc::sync::Arc::make_mut(&mut uses);
+            let uses = crate::c5::codegen::ssa::operands::edit_counts(&mut uses);
             uses[lhs as usize] += 1;
             uses[cond as usize] -= 1;
             if func.is_pure(&func.insts[cond as usize]) {

@@ -197,6 +197,8 @@ impl Pipeline {
     ) -> R {
         let r = time_pass_arch(label, self.arch, || pass(funcs));
         self.check(funcs, label);
+        #[cfg(feature = "codegen_test")]
+        super::operands::report(label, funcs);
         dump_after_pass(funcs, label);
         r
     }

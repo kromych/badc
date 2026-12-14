@@ -129,8 +129,7 @@ pub(crate) fn run_partial(
         {
             continue;
         }
-        let kept = keep(func);
-        partial_unroll_loops(func, kept);
+        partial_unroll_loops(func, keep);
     }
 }
 
@@ -191,18 +190,19 @@ fn run_one(func: &mut FunctionSsa) {
 /// trip count is an exact multiple of 4 (`trip > MAX_TRIP`, `trip % 4 == 0`).
 /// Duplicates the latch body 4 times inside the loop with no remainder loop
 /// and preserves exact evaluation order.
-fn partial_unroll_loops(func: &mut FunctionSsa, kept: BTreeSet<BlockId>) {
+fn partial_unroll_loops(func: &mut FunctionSsa, keep: &dyn Fn(&FunctionSsa) -> BTreeSet<BlockId>) {
     const FACTOR: usize = 4;
     const MAX_LATCH_INSTS: usize = 32;
     const MAX_PARTIAL: usize = 8;
 
-    let mut done_headers = kept;
+    let mut done_headers = None;
     for _ in 0..MAX_PARTIAL {
         if emitted_insts(func) > MAX_FUNC_INSTS {
             return;
         }
+        let done_headers = done_headers.get_or_insert_with(|| keep(func));
         let Some((h, chain, phis)) =
-            find_partial_unrollable(func, &done_headers, FACTOR, MAX_LATCH_INSTS)
+            find_partial_unrollable(func, done_headers, FACTOR, MAX_LATCH_INSTS)
         else {
             return;
         };
@@ -1681,6 +1681,18 @@ mod tests {
             inst_range: range,
             terminator,
         }
+    }
+
+    #[test]
+    fn partial_unrolling_skips_vector_planning_over_the_instruction_limit() {
+        let n = MAX_FUNC_INSTS + 1;
+        let mut f = func_with(
+            vec![Inst::Imm(0); n],
+            vec![block(0..n as u32, Terminator::Return(None))],
+        );
+        run_partial(core::slice::from_mut(&mut f), &|_| {
+            panic!("planned an oversized body")
+        });
     }
 
     /// The walker's counted-loop shape with two loop-carried phis:

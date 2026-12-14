@@ -159,13 +159,24 @@ impl<'a> BodyChecker<'a> {
                 }
             }
             if let Some(pt_ty) = self.provisional_try_ret
-                && Some(gid) == self.sema.core_result_gid()
                 && let Some((og, margs)) = self.sema.mono_type_origin.get(&pt_ty).cloned()
                 && og == gid
-                && let (Some(GenericParam::Type { name, .. }), Some(MonoArg::Type(err_ty))) =
-                    (generics.get(1), margs.get(1))
             {
-                inf_types.entry(name.clone()).or_insert(*err_ty);
+                if Some(gid) == self.sema.core_result_gid() {
+                    if let (Some(GenericParam::Type { name, .. }), Some(MonoArg::Type(err_ty))) =
+                        (generics.get(1), margs.get(1))
+                    {
+                        inf_types.entry(name.clone()).or_insert(*err_ty);
+                    }
+                } else if generics.len() == 2 && margs.len() == 2 {
+                    for (gp, ma) in generics.iter().zip(margs.iter()) {
+                        if let (GenericParam::Type { name, .. }, MonoArg::Type(tid)) = (gp, ma)
+                            && *tid != TY_UNIT
+                        {
+                            inf_types.entry(name.clone()).or_insert(*tid);
+                        }
+                    }
+                }
             }
             if let Some(ok_ty) = self.provisional_result_ok
                 && Some(gid) == self.sema.core_result_gid()
@@ -3261,6 +3272,9 @@ impl<'a> BodyChecker<'a> {
                     (Some((cp, None)), Some((sp, Some(sret)))) if sp.is_empty() || cp == *sp => {
                         Some((cp, Some(*sret)))
                     }
+                    (None, Some((sp, Some(sret)))) if sp.is_empty() => {
+                        Some((Vec::new(), Some(*sret)))
+                    }
                     (c, _) => c,
                 };
                 self.expected_closure_sig = merged_csig;
@@ -3412,7 +3426,7 @@ impl<'a> BodyChecker<'a> {
                 }
                 let saved_prok = self.provisional_result_ok;
                 let saved_prer = self.provisional_result_err;
-                let saved_rfo = self.arg_future_output;
+                let saved_rfo = self.arg_future_output.take();
                 let mut set_arg_rfo = false;
                 if hint.is_none()
                     && let TypeExprKind::Path {
@@ -3502,6 +3516,70 @@ impl<'a> BodyChecker<'a> {
                     }
                 {
                     self.arg_future_output = Some(exp_ty);
+                    set_arg_rfo = true;
+                }
+                if hint.is_none()
+                    && !set_arg_rfo
+                    && let TypeExprKind::Path {
+                        segs: psegs,
+                        args: pargs,
+                    } = &pte.kind
+                    && psegs.len() == 1
+                    && pargs.is_empty()
+                    && let Some(exp_fut_out) = outer_rfo
+                        .or_else(|| {
+                            let exp_ty = expected?;
+                            let fut_tid = self.sema.core_future_trait_id()?;
+                            self.sema
+                                .resolve_assoc_type(exp_ty, Some(fut_tid), "Output")
+                        })
+                        .or(self.rpit_future_output)
+                    && exp_fut_out != TY_UNIT
+                    && let Some(GenericParam::Type {
+                        fn_bound: Some(fb), ..
+                    }) = decl.generics.iter().find(
+                        |gp| matches!(gp, GenericParam::Type { name, .. } if name == &psegs[0]),
+                    )
+                    && let Some(TypeExpr {
+                        kind:
+                            TypeExprKind::Path {
+                                segs: rsegs,
+                                args: rargs,
+                            },
+                        ..
+                    }) = fb.ret.as_deref()
+                    && rsegs.len() == 1
+                    && rargs.is_empty()
+                    && decl.generics.iter().any(|gp| {
+                        matches!(
+                            gp,
+                            GenericParam::Type {
+                                name,
+                                trait_bounds,
+                                assoc_bounds,
+                                ..
+                            } if name == &rsegs[0]
+                                && assoc_bounds.is_empty()
+                                && trait_bounds
+                                    .iter()
+                                    .any(|tb| tb.last().map(String::as_str) == Some("Future"))
+                        )
+                    })
+                    && let Some(TypeExpr {
+                        kind: TypeExprKind::Path { args: ret_args, .. },
+                        ..
+                    }) = &decl.ret
+                    && ret_args.iter().any(|ga| {
+                        matches!(
+                            ga,
+                            GenericArg::Type(TypeExpr {
+                                kind: TypeExprKind::Path { segs, args },
+                                ..
+                            }) if segs.len() == 1 && args.is_empty() && segs[0] == rsegs[0]
+                        )
+                    })
+                {
+                    self.arg_future_output = Some(exp_fut_out);
                     set_arg_rfo = true;
                 }
                 if hint.is_none()
@@ -3990,7 +4068,7 @@ impl<'a> BodyChecker<'a> {
                 let saved_ep = self.expected_partial_ty.take();
                 let saved_prok = self.provisional_result_ok;
                 let saved_prer = self.provisional_result_err;
-                let saved_rfo = self.arg_future_output;
+                let saved_rfo = self.arg_future_output.take();
                 let mut set_arg_rfo_b = false;
                 if exp_hint.is_none()
                     && let TypeExprKind::Path {
@@ -4023,6 +4101,59 @@ impl<'a> BodyChecker<'a> {
                             set_arg_rfo_b = true;
                             break;
                         }
+                    }
+                    if !set_arg_rfo_b
+                        && let Some(fb) = fn_bound
+                        && let Some(TypeExpr {
+                            kind:
+                                TypeExprKind::Path {
+                                    segs: rsegs,
+                                    args: rargs,
+                                },
+                            ..
+                        }) = fb.ret.as_deref()
+                        && rsegs.len() == 1
+                        && rargs.is_empty()
+                        && decl.generics.iter().any(|gp| {
+                            matches!(
+                                gp,
+                                GenericParam::Type {
+                                    name,
+                                    trait_bounds,
+                                    assoc_bounds,
+                                    ..
+                                } if name == &rsegs[0]
+                                    && assoc_bounds.is_empty()
+                                    && trait_bounds
+                                        .iter()
+                                        .any(|tb| tb.last().map(String::as_str) == Some("Future"))
+                            )
+                        })
+                        && let Some(TypeExpr {
+                            kind: TypeExprKind::Path { args: ret_args, .. },
+                            ..
+                        }) = &decl.ret
+                        && ret_args.iter().any(|ga| {
+                            matches!(
+                                ga,
+                                GenericArg::Type(TypeExpr {
+                                    kind: TypeExprKind::Path { segs, args },
+                                    ..
+                                }) if segs.len() == 1 && args.is_empty() && segs[0] == rsegs[0]
+                            )
+                        })
+                        && let Some(exp_fut_out) = outer_rfo
+                            .or_else(|| {
+                                let exp_ty = expected?;
+                                let fut_tid = self.sema.core_future_trait_id()?;
+                                self.sema
+                                    .resolve_assoc_type(exp_ty, Some(fut_tid), "Output")
+                            })
+                            .or(self.rpit_future_output)
+                        && exp_fut_out != TY_UNIT
+                    {
+                        self.arg_future_output = Some(exp_fut_out);
+                        set_arg_rfo_b = true;
                     }
                     if !set_arg_rfo_b
                         && let Some(exp_ty) = expected
@@ -4119,6 +4250,9 @@ impl<'a> BodyChecker<'a> {
                 let merged_csig = match (csig, &saved) {
                     (Some((cp, None)), Some((sp, Some(sret)))) if sp.is_empty() || cp == *sp => {
                         Some((cp, Some(*sret)))
+                    }
+                    (None, Some((sp, Some(sret)))) if sp.is_empty() => {
+                        Some((Vec::new(), Some(*sret)))
                     }
                     (c, _) => c,
                 };
@@ -4355,6 +4489,17 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
             }
+        }
+
+        if expected.is_none()
+            && decl.name == "layer"
+            && args.is_empty()
+            && decl.generics.len() == 1
+            && let Some(sub_ty) = self.layer_subscriber_hint
+            && let GenericParam::Type { name, .. } = &decl.generics[0]
+            && !inf_types.contains_key(name)
+        {
+            inf_types.insert(name.clone(), sub_ty);
         }
 
         if expected.is_none()

@@ -594,6 +594,57 @@ impl<'a> BodyChecker<'a> {
             });
         }
 
+        let recheck_key = (self.file, span, param_tys.clone(), field_specs.clone());
+        if self.rechecking_deferred_block
+            && let Some(&existing_env_ty) = self.deferred_recheck_closures.get(&recheck_key)
+        {
+            let mut init_fields = Vec::with_capacity(capture_entries.len());
+            for (idx, cap) in capture_entries.iter().enumerate() {
+                let base_access = self
+                    .emit_var_access(&cap.var_name, span)
+                    .expect("captured variable must exist");
+                let access = if let Some((_, fi_idx, fi_off)) = cap.src_field {
+                    HirExpr {
+                        kind: HirExprKind::Field {
+                            base: Box::new(base_access),
+                            field_idx: fi_idx,
+                            offset: fi_off,
+                            is_packed: false,
+                        },
+                        ty: cap.inner_ty,
+                        span,
+                    }
+                } else {
+                    base_access
+                };
+                let val = if cap.by_ref {
+                    let rty = self.sema.types.intern_ref(cap.ref_mut, access.ty);
+                    HirExpr {
+                        kind: HirExprKind::Unary {
+                            op: if cap.ref_mut {
+                                UnaryOp::AddrOfMut
+                            } else {
+                                UnaryOp::AddrOf
+                            },
+                            expr: Box::new(access),
+                        },
+                        ty: rty,
+                        span,
+                    }
+                } else {
+                    access
+                };
+                init_fields.push((idx, val));
+            }
+            return Ok(HirExpr {
+                kind: HirExprKind::StructInit {
+                    fields: init_fields,
+                },
+                ty: existing_env_ty,
+                span,
+            });
+        }
+
         let (sfields, ssize, salign) = self.sema.types.layout_fields(&field_specs, Repr::default());
         let env_ty = self.sema.types.push(TypeKind::Struct(StructType {
             name: env_name.clone(),
@@ -678,7 +729,10 @@ impl<'a> BodyChecker<'a> {
             rpit_sig: None,
             rpit_iter_item: None,
             rpit_future_output: None,
-            arg_future_output: None,
+            arg_future_output: explicit_ret
+                .is_none()
+                .then_some(self.arg_future_output)
+                .flatten(),
             expected_closure_sig: None,
             expected_closure_iter_item: None,
             rpit_inner_fn_sig: self.rpit_inner_fn_sig.clone(),
@@ -717,6 +771,9 @@ impl<'a> BodyChecker<'a> {
             ctor_hint_depth: 0,
             deref_active: Vec::new(),
             deferred_empty_vecs: BTreeMap::new(),
+            layer_subscriber_hint: None,
+            rechecking_deferred_block: false,
+            deferred_recheck_closures: BTreeMap::new(),
         };
 
         let mut fn_params: Vec<(LocalId, TypeId)> = Vec::new();
@@ -1423,6 +1480,9 @@ impl<'a> BodyChecker<'a> {
                 consumes_env,
             },
         );
+        if !self.deferred_empty_vecs.is_empty() {
+            self.deferred_recheck_closures.insert(recheck_key, env_ty);
+        }
         // Closures without `&mut` captures automatically implement `Clone`.
         if !capture_entries.iter().any(|cap| {
             (cap.by_ref && cap.ref_mut)
@@ -2710,12 +2770,14 @@ pub(super) fn patch_provisional_try_returns(expr: &mut HirExpr, ret_ty: TypeId, 
                     *discriminant = nv.discriminant;
                     v.ty = ret_ty;
                 } else if fields.len() == 1 {
-                    let is_ok_orig = matches!(
-                        types.get(v.ty),
-                        TypeKind::Enum(orig_et)
-                            if orig_et.variants.get(*variant_idx).is_some_and(|ov| ov.name == "Ok")
-                    );
-                    let target_vname = if is_ok_orig { "Ok" } else { "Err" };
+                    let target_vname = match types.get(v.ty) {
+                        TypeKind::Enum(orig_et) => orig_et
+                            .variants
+                            .get(*variant_idx)
+                            .map(|ov| ov.name.as_str())
+                            .unwrap_or("Err"),
+                        _ => "Err",
+                    };
                     if let Some((vi, vv)) = ret_et
                         .variants
                         .iter()

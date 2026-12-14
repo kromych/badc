@@ -110,7 +110,12 @@ pub(super) struct BodyChecker<'a> {
     pub(super) ctor_hint_depth: u8,
     pub(super) deref_active: Vec<TypeId>,
     pub(super) deferred_empty_vecs: BTreeMap<LocalId, DeferredEmptyVec>,
+    pub(super) layer_subscriber_hint: Option<TypeId>,
+    pub(super) rechecking_deferred_block: bool,
+    pub(super) deferred_recheck_closures: BTreeMap<DeferredClosureKey, TypeId>,
 }
+
+pub(super) type DeferredClosureKey = (FileId, Span, Vec<TypeId>, Vec<(String, TypeId)>);
 
 pub(super) struct DeferredEmptyVec {
     pub(super) container_gid: GenericTypeId,
@@ -655,6 +660,9 @@ impl Sema {
             ctor_hint_depth: 0,
             deref_active: Vec::new(),
             deferred_empty_vecs: BTreeMap::new(),
+            layer_subscriber_hint: None,
+            rechecking_deferred_block: false,
+            deferred_recheck_closures: BTreeMap::new(),
         };
 
         // Bind parameters (including pattern destructuring in parameter lists).
@@ -3063,7 +3071,10 @@ impl<'a> BodyChecker<'a> {
                         self.expected_closure_sig = closure_sig_hint;
                         let mut set_prov_try = false;
                         let prev_prov_try = self.provisional_try_ret;
+                        let prev_prov_ok = self.provisional_result_ok;
                         let prev_prov_err = self.provisional_result_err;
+                        let prev_arg_rfo_let = self.arg_future_output;
+                        let prev_layer_sub = self.layer_subscriber_hint;
                         if ann_ty.is_none()
                             && hint_ty.is_none()
                             && let PatKind::TupleStruct {
@@ -3175,6 +3186,37 @@ impl<'a> BodyChecker<'a> {
                                 set_prov_try = true;
                             }
                         }
+                        let is_async_or_pinned_async = |e: &Expr| -> bool {
+                            let mut cur = e;
+                            loop {
+                                match &cur.kind {
+                                    ExprKind::Async { .. } => return true,
+                                    ExprKind::MethodCall {
+                                        receiver, method, ..
+                                    } if method == "fuse" => cur = receiver,
+                                    ExprKind::Call { callee, args }
+                                        if args.len() == 1
+                                            && matches!(
+                                                &callee.kind,
+                                                ExprKind::Path { segs, .. }
+                                                    if matches!(segs.last().map(String::as_str), Some("new" | "new_unchecked"))
+                                            ) =>
+                                    {
+                                        cur = &args[0];
+                                    }
+                                    ExprKind::Unary {
+                                        op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
+                                        expr,
+                                    } => cur = expr,
+                                    ExprKind::Block { block, .. }
+                                        if block.stmts.is_empty() && block.tail.is_some() =>
+                                    {
+                                        cur = block.tail.as_deref().unwrap();
+                                    }
+                                    _ => return false,
+                                }
+                            }
+                        };
                         if ann_ty.is_none()
                             && hint_ty.is_none()
                             && self.provisional_result_err.is_none()
@@ -3182,35 +3224,149 @@ impl<'a> BodyChecker<'a> {
                                 name, subpat: None, ..
                             } = &pat.kind
                             && let Some(ie) = init
-                            && matches!(ie.kind, ExprKind::Async { .. })
+                            && is_async_or_pinned_async(ie)
                             && let Some(fut_tid) = self.sema.core_future_trait_id()
                         {
-                            fn find_try_join_peer<'b>(e: &'b Expr, name: &str) -> Option<&'b Expr> {
+                            fn peel_pin_var(e: &Expr) -> Option<&Expr> {
+                                if matches!(e.kind, ExprKind::Path { .. }) {
+                                    return Some(e);
+                                }
+                                if let ExprKind::Block { block, .. } = &e.kind {
+                                    if block.stmts.is_empty()
+                                        && let Some(t) = block.tail.as_deref()
+                                    {
+                                        return peel_pin_var(t);
+                                    }
+                                    for st in &block.stmts {
+                                        if let StmtKind::Let { init: Some(ie), .. } = &st.kind
+                                            && matches!(ie.kind, ExprKind::Path { .. })
+                                        {
+                                            return Some(ie);
+                                        }
+                                    }
+                                }
+                                if let ExprKind::Call { callee, args } = &e.kind
+                                    && args.len() == 1
+                                    && matches!(
+                                        &callee.kind,
+                                        ExprKind::Path { segs, .. }
+                                            if matches!(segs.last().map(String::as_str), Some("new" | "new_unchecked"))
+                                    )
+                                {
+                                    let inner = match &args[0].kind {
+                                        ExprKind::Unary {
+                                            op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
+                                            expr,
+                                        } => expr.as_ref(),
+                                        _ => &args[0],
+                                    };
+                                    return peel_pin_var(inner);
+                                }
+                                None
+                            }
+                            fn find_try_join_peer<'b>(
+                                e: &'b Expr,
+                                name: &str,
+                                in_or_select_match: bool,
+                                in_try: bool,
+                            ) -> Option<(&'b Expr, bool, bool)> {
                                 match &e.kind {
                                     ExprKind::Call { callee, args } if args.len() == 2 => {
-                                        let is_tj = matches!(
-                                            &callee.kind,
-                                            ExprKind::Path { segs, .. }
-                                                if segs.last().map(String::as_str) == Some("try_join")
-                                        );
-                                        if is_tj {
-                                            if is_var_path(&args[0], name) {
-                                                return Some(&args[1]);
+                                        let fname = match &callee.kind {
+                                            ExprKind::Path { segs, .. } => {
+                                                segs.last().map(String::as_str)
                                             }
-                                            if is_var_path(&args[1], name) {
-                                                return Some(&args[0]);
+                                            _ => None,
+                                        };
+                                        if fname == Some("try_join") {
+                                            let a0 = peel_pin_var(&args[0]);
+                                            let a1 = peel_pin_var(&args[1]);
+                                            if a0.is_some_and(|x| is_var_path(x, name)) {
+                                                return Some((
+                                                    a1.unwrap_or(&args[1]),
+                                                    false,
+                                                    in_try,
+                                                ));
+                                            }
+                                            if a1.is_some_and(|x| is_var_path(x, name)) {
+                                                return Some((
+                                                    a0.unwrap_or(&args[0]),
+                                                    false,
+                                                    in_try,
+                                                ));
                                             }
                                         }
-                                        args.iter().find_map(|a| find_try_join_peer(a, name))
+                                        if in_or_select_match && fname == Some("select") {
+                                            let a0 = peel_pin_var(&args[0]);
+                                            let a1 = peel_pin_var(&args[1]);
+                                            if a0.is_some_and(|x| is_var_path(x, name))
+                                                && let Some(peer) = a1
+                                            {
+                                                return Some((peer, true, in_try));
+                                            }
+                                            if a1.is_some_and(|x| is_var_path(x, name))
+                                                && let Some(peer) = a0
+                                            {
+                                                return Some((peer, true, in_try));
+                                            }
+                                        }
+                                        args.iter().find_map(|a| {
+                                            find_try_join_peer(a, name, in_or_select_match, false)
+                                        })
+                                    }
+                                    ExprKind::Match { scrutinee, arms } => {
+                                        let has_either_or = arms.iter().any(|arm| {
+                                            matches!(&arm.pat.kind, PatKind::Or(ps)
+                                                if ps.iter().any(|p| matches!(&p.kind, PatKind::TupleStruct { path, .. } if path.last().map(String::as_str) == Some("Left")))
+                                                    && ps.iter().any(|p| matches!(&p.kind, PatKind::TupleStruct { path, .. } if path.last().map(String::as_str) == Some("Right"))))
+                                        });
+                                        find_try_join_peer(scrutinee, name, has_either_or, false)
+                                    }
+                                    ExprKind::Assign { rhs, .. } => {
+                                        find_try_join_peer(rhs, name, in_or_select_match, false)
+                                    }
+                                    ExprKind::Try(base) => {
+                                        find_try_join_peer(base, name, in_or_select_match, true)
                                     }
                                     ExprKind::Field { base, .. }
-                                    | ExprKind::Try(base)
                                     | ExprKind::Unary { expr: base, .. } => {
-                                        find_try_join_peer(base, name)
+                                        find_try_join_peer(base, name, in_or_select_match, in_try)
                                     }
-                                    ExprKind::MethodCall { receiver, args, .. } => {
-                                        find_try_join_peer(receiver, name).or_else(|| {
-                                            args.iter().find_map(|a| find_try_join_peer(a, name))
+                                    ExprKind::MethodCall {
+                                        receiver,
+                                        method,
+                                        args,
+                                        ..
+                                    } => {
+                                        if method == "try_join"
+                                            && args.is_empty()
+                                            && let ExprKind::Tuple(es) = &receiver.kind
+                                            && es.len() == 2
+                                        {
+                                            let a0 = peel_pin_var(&es[0]);
+                                            let a1 = peel_pin_var(&es[1]);
+                                            if a0.is_some_and(|x| is_var_path(x, name)) {
+                                                return Some((a1.unwrap_or(&es[1]), false, in_try));
+                                            }
+                                            if a1.is_some_and(|x| is_var_path(x, name)) {
+                                                return Some((a0.unwrap_or(&es[0]), false, in_try));
+                                            }
+                                        }
+                                        find_try_join_peer(
+                                            receiver,
+                                            name,
+                                            in_or_select_match,
+                                            in_try,
+                                        )
+                                        .or_else(|| {
+                                            args.iter().find_map(|a| {
+                                                find_try_join_peer(
+                                                    a,
+                                                    name,
+                                                    in_or_select_match,
+                                                    false,
+                                                )
+                                            })
                                         })
                                     }
                                     _ => None,
@@ -3220,9 +3376,11 @@ impl<'a> BodyChecker<'a> {
                             let peer_opt = rem
                                 .iter()
                                 .find_map(|rs| match &rs.kind {
-                                    StmtKind::Expr { expr, .. } => find_try_join_peer(expr, name),
+                                    StmtKind::Expr { expr, .. } => {
+                                        find_try_join_peer(expr, name, false, false)
+                                    }
                                     StmtKind::Let { init: Some(e), .. } => {
-                                        find_try_join_peer(e, name)
+                                        find_try_join_peer(e, name, false, false)
                                     }
                                     _ => None,
                                 })
@@ -3230,21 +3388,218 @@ impl<'a> BodyChecker<'a> {
                                     block
                                         .tail
                                         .as_deref()
-                                        .and_then(|t| find_try_join_peer(t, name))
+                                        .and_then(|t| find_try_join_peer(t, name, false, false))
                                 });
-                            if let Some(peer) = peer_opt
-                                && let Some(peer_ty) = self.quick_infer_expr_ty(peer)
-                                && let Some(out_ty) =
-                                    self.sema
-                                        .resolve_assoc_type(peer_ty, Some(fut_tid), "Output")
-                                && let TypeKind::Enum(et) = self.sema.types.get(out_ty)
-                                && let Some(ev) = et
-                                    .variants
-                                    .iter()
-                                    .find(|v| v.name == "Err" && v.fields.len() == 1)
+                            if let Some((peer, is_same_out_select, is_tried_tj)) = peer_opt {
+                                if let Some(peer_ty) = self.quick_infer_expr_ty(peer)
+                                    && let Some(out_ty) = self.sema.resolve_assoc_type(
+                                        peer_ty,
+                                        Some(fut_tid),
+                                        "Output",
+                                    )
+                                {
+                                    if is_same_out_select && self.arg_future_output.is_none() {
+                                        self.arg_future_output = Some(out_ty);
+                                        set_prov_try = true;
+                                    }
+                                    if let TypeKind::Enum(et) = self.sema.types.get(out_ty)
+                                        && let Some(ev) = et
+                                            .variants
+                                            .iter()
+                                            .find(|v| v.name == "Err" && v.fields.len() == 1)
+                                    {
+                                        self.provisional_result_err = Some(ev.fields[0].ty);
+                                        set_prov_try = true;
+                                    }
+                                } else if is_tried_tj
+                                    && !is_same_out_select
+                                    && let TypeKind::Enum(ret_et) =
+                                        self.sema.types.get(self.ret_ty).clone()
+                                    && let Some(ev) = ret_et
+                                        .variants
+                                        .iter()
+                                        .find(|v| v.name == "Err" && v.fields.len() == 1)
+                                {
+                                    self.provisional_result_err = Some(ev.fields[0].ty);
+                                    set_prov_try = true;
+                                }
+                            } else if self.provisional_result_ok.is_none()
+                                && let Some(Expr {
+                                    kind:
+                                        ExprKind::Block {
+                                            block: sel_outer, ..
+                                        },
+                                    ..
+                                }) = block.tail.as_deref()
+                                && let Some(Expr {
+                                    kind:
+                                        ExprKind::Match {
+                                            scrutinee: sel_scrut,
+                                            arms: sel_arms,
+                                        },
+                                    ..
+                                }) = sel_outer.tail.as_deref()
+                                && is_var_path(sel_scrut, "__select_result")
+                                && let Some(sel_inner) =
+                                    sel_outer.stmts.iter().find_map(|st| match &st.kind {
+                                        StmtKind::Let {
+                                            pat:
+                                                Pat {
+                                                    kind: PatKind::Ident { name: sn, .. },
+                                                    ..
+                                                },
+                                            init:
+                                                Some(Expr {
+                                                    kind: ExprKind::Block { block: sb, .. },
+                                                    ..
+                                                }),
+                                            ..
+                                        } if sn == "__select_result" => Some(sb),
+                                        _ => None,
+                                    })
                             {
-                                self.provisional_result_err = Some(ev.fields[0].ty);
-                                set_prov_try = true;
+                                // Check `futures::select!` / `select_biased!` tail where `name` is
+                                // polled and its arm does `result?` while a peer arm has a concrete type.
+                                let my_vname = sel_inner.stmts.iter().find_map(|sst| {
+                                    if let StmtKind::Let {
+                                        pat:
+                                            Pat {
+                                                kind: PatKind::Ident { name: vn, .. },
+                                                ..
+                                            },
+                                        init: Some(fie),
+                                        ..
+                                    } = &sst.kind
+                                        && vn.starts_with('_')
+                                        && !vn.starts_with("__")
+                                        && ast_util::expr_mentions_ident(fie, name)
+                                    {
+                                        Some(vn.clone())
+                                    } else {
+                                        None
+                                    }
+                                });
+                                let arm_tries_res = my_vname.as_deref().is_some_and(|vn| {
+                                    sel_arms.iter().any(|a| {
+                                        matches!(
+                                            &a.pat.kind,
+                                            PatKind::TupleStruct { path, elems, .. }
+                                                if path.last().map(String::as_str) == Some(vn)
+                                                    && elems.len() == 1
+                                                    && matches!(
+                                                        &elems[0].kind,
+                                                        PatKind::Ident { name: rn, .. }
+                                                            if matches!(&a.body.kind, ExprKind::Try(ti) if is_var_path(ti, rn))
+                                                    )
+                                        )
+                                    })
+                                });
+                                if arm_tries_res {
+                                    let rmark = self.hint_env.len();
+                                    for rst in rem {
+                                        if let StmtKind::Let {
+                                            pat: rpat,
+                                            init: Some(rie),
+                                            ..
+                                        } = &rst.kind
+                                            && !ast_util::pat_binds_name(rpat, name)
+                                            && let Some(rt) = self.quick_infer_expr_ty(rie)
+                                        {
+                                            self.push_pat_hint_bindings(rpat, rt, name);
+                                        }
+                                    }
+                                    let peer_arm_ty = block
+                                        .tail
+                                        .as_deref()
+                                        .and_then(|t| self.quick_infer_expr_ty(t));
+                                    self.hint_env.truncate(rmark);
+                                    if let Some(pt) = peer_arm_ty
+                                        && !self.sema.types.is_unsized(pt)
+                                    {
+                                        self.provisional_result_ok = Some(pt);
+                                        set_prov_try = true;
+                                    }
+                                }
+                            }
+                        }
+                        if ann_ty.is_none()
+                            && hint_ty.is_none()
+                            && self.layer_subscriber_hint.is_none()
+                            && let PatKind::Ident {
+                                name, subpat: None, ..
+                            } = &pat.kind
+                            && let Some(ie) = init
+                        {
+                            let mut root_e = ie;
+                            while let ExprKind::MethodCall { receiver, .. } = &root_e.kind {
+                                root_e = receiver;
+                            }
+                            if let ExprKind::Call { callee, args } = &root_e.kind
+                                && args.is_empty()
+                                && matches!(
+                                    &callee.kind,
+                                    ExprKind::Path { segs, ty_args, .. }
+                                        if ty_args.is_empty()
+                                            && segs.last().map(String::as_str) == Some("layer")
+                                )
+                            {
+                                fn find_with_recv<'b>(e: &'b Expr, var: &str) -> Option<&'b Expr> {
+                                    match &e.kind {
+                                        ExprKind::MethodCall {
+                                            receiver,
+                                            method,
+                                            args,
+                                            ..
+                                        } => {
+                                            if method == "with"
+                                                && args.len() == 1
+                                                && is_var_path(&args[0], var)
+                                            {
+                                                return Some(receiver.as_ref());
+                                            }
+                                            find_with_recv(receiver, var).or_else(|| {
+                                                args.iter().find_map(|a| find_with_recv(a, var))
+                                            })
+                                        }
+                                        ExprKind::Block { block, .. } => block
+                                            .stmts
+                                            .iter()
+                                            .find_map(|s| match &s.kind {
+                                                StmtKind::Expr { expr, .. } => {
+                                                    find_with_recv(expr, var)
+                                                }
+                                                StmtKind::Let { init: Some(i), .. } => {
+                                                    find_with_recv(i, var)
+                                                }
+                                                _ => None,
+                                            })
+                                            .or_else(|| {
+                                                block
+                                                    .tail
+                                                    .as_deref()
+                                                    .and_then(|t| find_with_recv(t, var))
+                                            }),
+                                        _ => None,
+                                    }
+                                }
+                                let rem = &block.stmts[stmt_idx + 1..];
+                                if let Some(wrecv) = rem
+                                    .iter()
+                                    .find_map(|rs| match &rs.kind {
+                                        StmtKind::Expr { expr, .. } => find_with_recv(expr, name),
+                                        StmtKind::Let { init: Some(e), .. } => {
+                                            find_with_recv(e, name)
+                                        }
+                                        _ => None,
+                                    })
+                                    .or_else(|| {
+                                        block.tail.as_deref().and_then(|t| find_with_recv(t, name))
+                                    })
+                                    && let Some(sub_ty) = self.quick_infer_expr_ty(wrecv)
+                                {
+                                    self.layer_subscriber_hint = Some(sub_ty);
+                                    set_prov_try = true;
+                                }
                             }
                         }
                         if !did_recheck
@@ -3300,7 +3655,10 @@ impl<'a> BodyChecker<'a> {
                                 self.expected_closure_sig = prev_csig;
                                 if set_prov_try {
                                     self.provisional_try_ret = prev_prov_try;
+                                    self.provisional_result_ok = prev_prov_ok;
                                     self.provisional_result_err = prev_prov_err;
+                                    self.arg_future_output = prev_arg_rfo_let;
+                                    self.layer_subscriber_hint = prev_layer_sub;
                                 }
                                 let provisional_result_ok = self.infer_vec_item_result_ok_hint(
                                     name,
@@ -3659,6 +4017,23 @@ impl<'a> BodyChecker<'a> {
                                                             ii,
                                                             &map_args[0],
                                                         )
+                                                        .or_else(|| {
+                                                            let is_res_partial = matches!(
+                                                                &pt_eff.kind,
+                                                                TypeExprKind::Path { segs, .. }
+                                                                    if segs.last().map(String::as_str) == Some("Result")
+                                                            );
+                                                            (!is_res_partial)
+                                                                .then_some(seed_eff)
+                                                                .flatten()
+                                                                .and_then(|se| {
+                                                                    self.infer_collect_elem_ty(
+                                                                        receiver,
+                                                                        &[],
+                                                                        Some(se),
+                                                                    )
+                                                                })
+                                                        })
                                                 {
                                                     self.expected_closure_sig =
                                                         Some((vec![ii], Some(ret_h)));
@@ -3893,11 +4268,14 @@ impl<'a> BodyChecker<'a> {
                                             self.check_iter_expr_with_item_hint(ie, ih)?
                                         } else {
                                             let prev_ep = self.expected_partial_ty.take();
-                                            if seed.is_none() {
+                                            let merged_seed = seed.map(|s| {
+                                                self.resolve_partial_type_expr(pt, s).unwrap_or(s)
+                                            });
+                                            if merged_seed.is_none() {
                                                 self.expected_partial_ty =
                                                     Some((self.mod_id, pt.clone(), None));
                                             }
-                                            let r = self.check_expr(ie, seed);
+                                            let r = self.check_expr(ie, merged_seed);
                                             self.expected_partial_ty = prev_ep;
                                             r?
                                         };
@@ -3923,7 +4301,10 @@ impl<'a> BodyChecker<'a> {
                                 self.expected_closure_sig = prev_csig;
                                 if set_prov_try {
                                     self.provisional_try_ret = prev_prov_try;
+                                    self.provisional_result_ok = prev_prov_ok;
                                     self.provisional_result_err = prev_prov_err;
+                                    self.arg_future_output = prev_arg_rfo_let;
+                                    self.layer_subscriber_hint = prev_layer_sub;
                                 }
                                 let checked = check_res?;
                                 let checked = if ann_ty.is_none() {
@@ -3937,7 +4318,10 @@ impl<'a> BodyChecker<'a> {
                                 self.expected_closure_sig = prev_csig;
                                 if set_prov_try {
                                     self.provisional_try_ret = prev_prov_try;
+                                    self.provisional_result_ok = prev_prov_ok;
                                     self.provisional_result_err = prev_prov_err;
+                                    self.arg_future_output = prev_arg_rfo_let;
+                                    self.layer_subscriber_hint = prev_layer_sub;
                                 }
                                 None
                             }
@@ -4050,6 +4434,7 @@ impl<'a> BodyChecker<'a> {
                                         }
                                         block_deferred_vecs.retain(|(id, _, _, _)| *id != lid);
                                         did_recheck = true;
+                                        self.rechecking_deferred_block = true;
                                         stmts.truncate(hir_idx + 1);
                                         if let Some(top) = self.scopes.last_mut() {
                                             *top = scope_snap;
@@ -4208,6 +4593,7 @@ impl<'a> BodyChecker<'a> {
             }
             if !did_recheck && let Some((ast_idx, hir_idx, scope_snap)) = recheck_target {
                 did_recheck = true;
+                self.rechecking_deferred_block = true;
                 stmts.truncate(hir_idx + 1);
                 if let Some(top) = self.scopes.last_mut() {
                     *top = scope_snap;
@@ -4217,6 +4603,9 @@ impl<'a> BodyChecker<'a> {
             }
             break (tail, ty);
         };
+        if did_recheck {
+            self.rechecking_deferred_block = false;
+        }
 
         if has_items && self.sema.mono_worklist.len() > block_wl_start {
             self.drain_local_worklist(block_wl_start, false);

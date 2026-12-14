@@ -320,6 +320,7 @@ impl<'a> BodyChecker<'a> {
                     })
                     && let Some(ee_ty) = else_expr
                         .as_deref()
+                        .filter(|ee| !super::ast_util::expr_has_untyped_num_lit(ee))
                         .and_then(|ee| self.quick_infer_expr_ty(ee))
                 {
                     expected = Some(ee_ty);
@@ -884,6 +885,63 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
                 if scrut_exp.is_none()
+                    && let ExprKind::Try(try_inner) = &scrutinee.kind
+                    && let Some(data_expr) = match &try_inner.kind {
+                        ExprKind::Call { callee, args } if args.len() == 1 => {
+                            let is_variant = matches!(
+                                &callee.kind,
+                                ExprKind::Path { segs, ty_args, .. }
+                                    if ty_args.is_empty()
+                                        && segs.last().map(String::as_str) == Some("variant")
+                            );
+                            is_variant.then_some(&args[0])
+                        }
+                        ExprKind::MethodCall {
+                            receiver,
+                            method,
+                            ty_args,
+                            args,
+                        } if method == "variant" && ty_args.is_empty() && args.is_empty() => {
+                            Some(receiver.as_ref())
+                        }
+                        _ => None,
+                    }
+                    && let Some(data_ty) = self.quick_infer_expr_ty(data_expr)
+                    && let Some(variant_ty) = self
+                        .sema
+                        .resolve_assoc_type(data_ty, None, "Variant")
+                        .or_else(|| {
+                            self.sema
+                                .types
+                                .deref_inner(data_ty)
+                                .and_then(|d| self.sema.resolve_assoc_type(d, None, "Variant"))
+                        })
+                {
+                    for a in arms {
+                        if let PatKind::Tuple { elems, .. } = &a.pat.kind
+                            && elems.len() == 2
+                        {
+                            let t0_opt = match &elems[0].kind {
+                                PatKind::Path(ip)
+                                | PatKind::TupleStruct { path: ip, .. }
+                                | PatKind::Struct { path: ip, .. } => self
+                                    .sema
+                                    .resolve_enum_variant_path(ip, self.mod_id, self.self_ty)
+                                    .map(|(et, _)| et)
+                                    .or_else(|| {
+                                        self.sema.resolve_type_path(ip, self.mod_id, self.self_ty)
+                                    }),
+                                _ => None,
+                            };
+                            if let Some(t0) = t0_opt {
+                                scrut_exp =
+                                    Some(self.sema.types.intern_tuple(vec![t0, variant_ty]));
+                                break;
+                            }
+                        }
+                    }
+                }
+                if scrut_exp.is_none()
                     && let ExprKind::MethodCall {
                         receiver,
                         method,
@@ -938,6 +996,7 @@ impl<'a> BodyChecker<'a> {
                 if scrut_exp.is_none()
                     && (scrut_needs_hint || self.expr_has_unbound_generic_ret(scrutinee))
                     && let Some(exp) = expected
+                    && exp != TY_UNIT
                     && arms.len() == 2
                     && arms.iter().any(|a| {
                         matches!(
@@ -2437,6 +2496,41 @@ impl<'a> BodyChecker<'a> {
                                     self.inferred_ret = Some(e.ty);
                                     Some(Box::new(e))
                                 }
+                            } else if self.inferred_ret.is_none()
+                                && self.provisional_try_ret.is_none()
+                                && let ExprKind::Call { callee, args } = &v.kind
+                                && args.len() == 1
+                                && let ExprKind::Path {
+                                    segs,
+                                    parent_ty_args,
+                                    ty_args,
+                                } = &callee.kind
+                                && parent_ty_args.is_empty()
+                                && ty_args.is_empty()
+                                && !matches!(segs.last().map(String::as_str), Some("Ok" | "Err"))
+                                && self
+                                    .sema
+                                    .resolve_enum_variant_path(segs, self.mod_id, self.self_ty)
+                                    .is_none()
+                                && let Some((egid, v_idx)) = self
+                                    .sema
+                                    .resolve_generic_enum_variant_path(segs, self.mod_id)
+                                && self.sema.generic_types[egid.0 as usize].generics.len() == 2
+                                && v_idx < 2
+                                && let Ok(harg) = self.check_expr(&args[0], None)
+                                && let Ok(pt) = self.sema.instantiate_generic_type_mono(
+                                    egid,
+                                    if v_idx == 0 {
+                                        vec![MonoArg::Type(harg.ty), MonoArg::Type(TY_UNIT)]
+                                    } else {
+                                        vec![MonoArg::Type(TY_UNIT), MonoArg::Type(harg.ty)]
+                                    },
+                                    v.span,
+                                )
+                            {
+                                self.provisional_try_ret.get_or_insert(pt);
+                                let e = self.check_expr(v, Some(pt))?;
+                                Some(Box::new(e))
                             } else {
                                 let exp = self.inferred_ret;
                                 let e = self.check_expr(v, exp)?;

@@ -7831,6 +7831,11 @@ fn a_rotate_count_read_by_a_return_keeps_its_value() {
 }
 
 #[test]
+fn a_select_on_the_low_word_of_a_wide_mask_tests_that_word() {
+    assert_eq!(run_fixture("a_select_on_the_low_word_of_a_wide_mask.c"), 0);
+}
+
+#[test]
 fn phi_group_dead_phi_interference_terminates() {
     // A dead phi shared the loop counter's register because the
     // interference sweep sequenced the block's phi definitions, so the

@@ -527,6 +527,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("rotate_variable_count.c", 0),
     row("rotate_32bit_words.c", 0),
     row("rotate_count_read_by_a_return.c", 0),
+    row("a_select_on_the_low_word_of_a_wide_mask.c", 0),
     row("bits_between_register_files.c", 0),
     row("vector_lane_runs_keep_what_they_do_not_write.c", 0),
     row("vector_parts_of_wider_vectors.c", 0),

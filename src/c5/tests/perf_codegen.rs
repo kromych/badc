@@ -12902,6 +12902,51 @@ int main(void) {
     assert_eq!(rc, 0, "readers with a wrong condition, as a mask");
 }
 
+/// A select reading the low word of `x & m` fuses the mask into its test
+/// only when `m` lies in the low word: `tst` / `test` read the whole
+/// immediate. A wider `m` keeps its `and` and tests the 32-bit result.
+#[test]
+fn a_select_on_the_low_word_fuses_only_a_low_word_mask() {
+    const SRC: &str =
+        include_str!("../../../tests/fixtures/c/a_select_on_the_low_word_of_a_wide_mask.c");
+    // `ands` with the zero register as destination, and `and`, immediate forms.
+    let a64_tst = |w: u32| w & 0x7F80_001F == 0x7200_001F;
+    let a64_and = |w: u32| w & 0x7F80_0000 == 0x1200_0000;
+    let csel = |w: u32| w & 0x7FE0_0C00 == 0x1A80_0000;
+    let x64_test = |i: &X64Insn| {
+        matches!(i.op, 0xA8 | 0xA9)
+            || (matches!(i.op, 0xF6 | 0xF7) && i.modrm.is_some_and(|m| (m >> 3) & 7 == 0))
+    };
+    let x64_and = |i: &X64Insn| {
+        matches!(i.op, 0x20..=0x25)
+            || (matches!(i.op, 0x80 | 0x81 | 0x83) && i.modrm.is_some_and(|m| (m >> 3) & 7 == 4))
+    };
+    let cmov = |i: &X64Insn| (0x0F40..=0x0F4F).contains(&i.op);
+    let mut m = Misses::default();
+    // The `unsigned` cast narrows `low_bit`'s mask to bit 0 before selection.
+    for (name, fused) in [
+        ("sign_word", false),
+        ("two_bits", false),
+        ("low_bit", true),
+        ("low_mask", true),
+    ] {
+        let ws = a64(SRC, name);
+        let tst = ws.iter().any(|&w| a64_tst(w));
+        let and = ws.iter().any(|&w| a64_and(w));
+        m.expect(
+            ws.iter().any(|&w| csel(w)) && tst == fused && and != fused,
+            || format!("aarch64 {name}: fused {fused}, tst {tst}, and {and}"),
+        );
+        let xs = x64(SRC, name);
+        let and = xs.iter().any(x64_and);
+        let test = xs.iter().any(x64_test);
+        m.expect(xs.iter().any(cmov) && test == fused && and != fused, || {
+            format!("x86-64 {name}: fused {fused}, test {test}, and {and}")
+        });
+    }
+    m.finish();
+}
+
 #[test]
 fn x64_flag_output_branch_fuses_sign_and_overflow_inversions() {
     const SRC: &str = "\

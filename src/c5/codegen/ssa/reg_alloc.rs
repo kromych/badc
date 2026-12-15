@@ -3761,12 +3761,17 @@ fn plan_selection(
     }
     for block in &func.blocks {
         for c in block.inst_range.clone() {
+            let selects = selects_of.get(&c).map_or(&[][..], |s| &s[..]);
+            let low_word_reader =
+                (selects.iter()).any(|&p| super::super::passes::narrow::is_cmp32(&func.cmp32, p));
             let (fuses, tests) = match func.insts[c as usize] {
                 Inst::BinopI {
                     op: BinOp::And,
                     rhs_imm,
                     ..
-                } if is_x86 => (branch_mask_fuses(rhs_imm, false, true), false),
+                } if is_x86 => (branch_mask_fuses(rhs_imm, low_word_reader, true), false),
+                // `tst` reads the whole mask; a low-word reader needs one
+                // with a clear high word.
                 Inst::BinopI {
                     op: BinOp::And,
                     rhs_imm,
@@ -3776,7 +3781,8 @@ fn plan_selection(
                         rhs_imm as u64,
                         true,
                     );
-                    (tst.is_some(), true)
+                    let low = !low_word_reader || u32::try_from(rhs_imm).is_ok();
+                    (tst.is_some() && low, true)
                 }
                 Inst::Binop { op, .. } | Inst::BinopI { op, .. } => (
                     is_compare_op(op)
@@ -3808,9 +3814,6 @@ fn plan_selection(
                     ..
                 }
             );
-            let selects = selects_of.get(&c).map_or(&[][..], |s| &s[..]);
-            let low_word_reader =
-                (selects.iter()).any(|&p| super::super::passes::narrow::is_cmp32(&func.cmp32, p));
             if quad && low_word_reader {
                 continue;
             }

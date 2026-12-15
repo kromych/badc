@@ -103,10 +103,40 @@ impl CfgContext {
                 },
                 "target_has_atomic" => matches!(val.as_str(), "8" | "16" | "32" | "64" | "ptr"),
                 "target_feature" => {
-                    let builtin = if self.target.is_aarch64() {
-                        val == "neon"
-                    } else {
-                        matches!(val.as_str(), "sse" | "sse2" | "fxsr")
+                    let builtin = match self.target {
+                        Target::MacOSAarch64 => matches!(
+                            val.as_str(),
+                            "aes"
+                                | "crc"
+                                | "dit"
+                                | "dotprod"
+                                | "dpb"
+                                | "dpb2"
+                                | "fcma"
+                                | "fhm"
+                                | "flagm"
+                                | "fp16"
+                                | "frintts"
+                                | "jsconv"
+                                | "lor"
+                                | "lse"
+                                | "neon"
+                                | "paca"
+                                | "pacg"
+                                | "pan"
+                                | "pmuv3"
+                                | "ras"
+                                | "rcpc"
+                                | "rcpc2"
+                                | "rdm"
+                                | "sb"
+                                | "sha2"
+                                | "sha3"
+                                | "ssbs"
+                                | "vh"
+                        ),
+                        _ if self.target.is_aarch64() => val == "neon",
+                        _ => matches!(val.as_str(), "sse" | "sse2" | "fxsr"),
                     };
                     builtin
                         || self

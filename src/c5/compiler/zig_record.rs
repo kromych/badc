@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 
 use super::types;
 use super::{Compiler, Site};
-use crate::c5::ast::{FinishedFunction, LocalInit};
+use crate::c5::ast::{CaseLabel, FinishedFunction, LocalInit};
 use crate::c5::lexer::LexerSnapshot;
 use crate::c5::preprocessor::MacroDef;
 use crate::c5::symbol::{DeclSpelling, FnParams};
@@ -383,6 +383,38 @@ impl Compiler {
             self.ast.spellings.insert(lit, Spelling::String { bytes });
             self.ast.spellings.insert(first, Spelling::StringInit(lit));
         }
+    }
+
+    /// The `case` label of `values` at `from` parsed again, unevaluated, as
+    /// expressions; `None` unless it ends where the constant parse did.
+    pub(super) fn zig_case_label(
+        &mut self,
+        from: LexerSnapshot,
+        (lo_val, hi_val): (i128, Option<i128>),
+    ) -> Option<(CaseLabel, Option<CaseLabel>)> {
+        use crate::c5::token::Token;
+        let (end, reported, at) = (self.lex.snapshot(), self.sink.mark(), self.lex.tok_start());
+        self.restore_lex(from);
+        let (mut lo, mut ranged) = (None, false);
+        let hi = self.discard_operand(
+            |c| {
+                c.expr(Token::Cond as i64)?;
+                lo = c.ast_acc;
+                ranged = c.lex.tk == Token::Ellipsis;
+                if ranged {
+                    c.next()?;
+                    c.expr(Token::Cond as i64)?;
+                }
+                Ok(())
+            },
+            |c| c.ast_acc,
+        );
+        let whole = hi.is_ok() && self.lex.tok_start() == at;
+        self.sink.rollback(reported);
+        self.restore_lex(end);
+        let hi = hi.ok().flatten().filter(|_| ranged).zip(hi_val);
+        lo.filter(|_| whole && hi.is_some() == ranged)
+            .map(|lo| ((lo, lo_val), hi))
     }
 
     /// The function types the parse recorded for the body's nodes stay with

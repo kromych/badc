@@ -13,8 +13,8 @@ use super::expr::E;
 use super::types::{self, View, bounds, field_dims};
 use super::{Tr, names};
 use crate::c5::ast::{
-    Decl, Expr, ExprId, FinishedFunction, LocalInit, RuntimeInitElement, RuntimeInitValue,
-    ShortCircuitOp, Spelling, Stmt, StmtId, UnOp,
+    CaseLabel, Decl, Expr, ExprId, FinishedFunction, LocalInit, RuntimeInitElement,
+    RuntimeInitValue, ShortCircuitOp, Spelling, Stmt, StmtId, UnOp,
 };
 use crate::c5::ir::BinOp;
 use crate::c5::op::Intrinsic;
@@ -41,11 +41,16 @@ enum S {
     Block(Vec<S>),
     If(E, Box<S>, Option<Box<S>>),
     While(E, Box<S>, Option<E>),
-    Break,
+    /// `break`, to the labeled block of a `switch` when it names one.
+    Break(Option<String>),
     Continue,
+    /// A `switch` in its block, labeled when a `break` leaves it; prongs.
+    Switch(Option<String>, E, Vec<Prong>),
     /// A declaration on lines of its own, its `;` included.
     Text(String),
 }
+
+type Prong = (Option<Vec<E>>, Vec<S>);
 
 /// A block scope: the names it declares with their aliases, and its count
 /// of renames (Scope.Block).
@@ -71,6 +76,9 @@ struct Body<'b, 'c> {
     /// The objects in scope by symbol and frame offset (any offset for a
     /// parameter), with their Zig names.
     objects: Vec<(u32, Option<i64>, String)>,
+    /// What a `break` leaves, innermost last: a loop, or a `switch` with its
+    /// label and whether a `break` names it (Scope.Switch).
+    breaks: Vec<Option<(String, bool)>>,
 }
 
 /// The parameter list and the statements of definition `f`. `Err` when a
@@ -90,6 +98,7 @@ pub(super) fn translate<'c>(
         vars,
         blocks: alloc::vec![Block::default()],
         objects: Vec::new(),
+        breaks: Vec::new(),
     };
     let mut heads = Vec::new();
     let mut stmts = Vec::new();
@@ -133,6 +142,7 @@ pub(super) fn static_init(t: &mut Tr<'_>, sym: usize, zig_ty: &str) -> Option<(S
         vars: Vec::new(),
         blocks: alloc::vec![Block::default()],
         objects: Vec::new(),
+        breaks: Vec::new(),
     };
     let mut ty = zig_ty.to_string();
     let td = s.binding.decl_spelling.typedef;
@@ -209,7 +219,7 @@ impl<'c> Body<'_, 'c> {
                     match out.last() {
                         // An empty block adds nothing (transCompoundStmtInline).
                         Some(S::Block(b)) if b.is_empty() => _ = out.pop(),
-                        Some(S::Return(_) | S::Break | S::Continue) => break,
+                        Some(s) if noreturn(s) => break,
                         _ => {}
                     }
                 }
@@ -276,17 +286,17 @@ impl<'c> Body<'_, 'c> {
             }
             Stmt::While { cond, body } => {
                 let c = self.cond(*cond)?;
-                S::While(c, Box::new(self.body(*body)?), None)
+                S::While(c, Box::new(self.looped(|b| b.body(*body))?), None)
             }
             Stmt::DoWhile { body, cond } => {
                 let c = self.cond(*cond)?;
-                let mut b = match self.block(*body)? {
+                let mut b = match self.looped(|b| b.block(*body))? {
                     S::Block(b) => b,
                     _ => return Err(()),
                 };
-                if !matches!(c, E::Atom(ref s) if s == "true") {
+                if !matches!(c, E::Atom(ref s) if s == "true") && !b.last().is_some_and(noreturn) {
                     let stop = E::Prefix("!", Box::new(c));
-                    b.push(S::If(stop, Box::new(S::Break), None));
+                    b.push(S::If(stop, Box::new(S::Break(None)), None));
                 }
                 S::While(E::atom("true"), Box::new(S::Block(b)), None)
             }
@@ -296,8 +306,9 @@ impl<'c> Body<'_, 'c> {
                 post,
                 body,
             } => self.for_loop(*init, *cond, *post, *body)?,
-            Stmt::Break => S::Break,
+            Stmt::Break => S::Break(self.break_label()),
             Stmt::Continue => S::Continue,
+            Stmt::Switch { disc, body } => self.switch(*disc, *body)?,
             Stmt::Decl(d) => match self.f.ast.decls[*d as usize] {
                 Decl::Tag { id } => return self.tag(out, id),
                 _ => return self.local(out, *d),
@@ -334,7 +345,7 @@ impl<'c> Body<'_, 'c> {
                 },
                 None => None,
             };
-            let w = S::While(c, Box::new(self.body(body)?), cont);
+            let w = S::While(c, Box::new(self.looped(|b| b.body(body))?), cont);
             Ok(match init.is_some() {
                 true => {
                     out.push(w);
@@ -346,6 +357,137 @@ impl<'c> Body<'_, 'c> {
         self.blocks.pop();
         self.objects.truncate(depth);
         r
+    }
+
+    /// `f` with a `break` leaving the loop whose body it translates.
+    fn looped<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        self.breaks.push(None);
+        let r = f(self);
+        self.breaks.pop();
+        r
+    }
+
+    /// The innermost `switch`'s label, unless a loop is nearer (transBreakStmt).
+    fn break_label(&mut self) -> Option<String> {
+        let (label, used) = self.breaks.last_mut()?.as_mut()?;
+        *used = true;
+        Some(label.clone())
+    }
+
+    /// Translator.transSwitch: a prong per run of labels in the body, an
+    /// empty `else` without a `default`, in a block a `break` leaves.
+    fn switch(&mut self, disc: ExprId, body: StmtId) -> R<S> {
+        let f = self.f;
+        let Stmt::Compound(items) = &f.ast.stmts[body as usize] else {
+            return Err(());
+        };
+        let ty = aro_promote(self.ty(disc)).ok_or(())?;
+        self.blocks.push(Block::default());
+        let label = self.declare("blk", false);
+        self.breaks.push(Some((label.clone(), false)));
+        let r = (|| {
+            let cond = self.operand(disc, ty)?;
+            let (mut prongs, mut i) = (Vec::new(), 0);
+            while i < items.len() {
+                let Some((cases, n)) = self.labels(&items[i..], ty)? else {
+                    i += 1;
+                    continue;
+                };
+                prongs.push((cases, self.prong(&items[i..])?));
+                i += n;
+            }
+            if prongs.iter().all(|p| p.0.is_some()) {
+                prongs.push((None, Vec::new()));
+            }
+            Ok((cond, prongs))
+        })();
+        let used = matches!(self.breaks.pop(), Some(Some((_, true))));
+        self.blocks.pop();
+        let (cond, prongs) = r?;
+        Ok(S::Switch(used.then_some(label), cond, prongs))
+    }
+
+    /// The labels `items` starts with as prong items, `None` with a `default`,
+    /// and their count (transCaseStmt); a label before another has no statement.
+    fn labels(&mut self, items: &[StmtId], ty: i64) -> R<Option<(Option<Vec<E>>, usize)>> {
+        let f = self.f;
+        let mut cases = Some(Vec::new());
+        for (n, &s) in items.iter().enumerate() {
+            let body = match &f.ast.stmts[s as usize] {
+                Stmt::Case { body, .. } => {
+                    if let Some(c) = cases.as_mut() {
+                        let &(lo, hi) = f.ast.case_labels.get(&s).ok_or(())?;
+                        let lo = self.case_item(lo, ty)?;
+                        c.push(match hi {
+                            Some(hi) => {
+                                let hi = self.case_item(hi, ty)?;
+                                E::Atom(format!("{}...{}", lo.render(0), hi.render(0)))
+                            }
+                            None => lo,
+                        });
+                    }
+                    *body
+                }
+                Stmt::Default { body } => {
+                    cases = None;
+                    *body
+                }
+                _ => return Ok(None),
+            };
+            let empty = matches!(&f.ast.stmts[body as usize], Stmt::Compound(b) if b.is_empty());
+            let chained = items.get(n + 1).is_some_and(|&s| {
+                matches!(
+                    f.ast.stmts[s as usize],
+                    Stmt::Case { .. } | Stmt::Default { .. }
+                )
+            });
+            if !(empty && chained) {
+                return Ok(Some((cases, n + 1)));
+            }
+        }
+        Err(())
+    }
+
+    /// Case label `e` of value `val` converted to the controlling type `ty`.
+    /// A label whose value `ty` holds coerces as written, as Aro's evaluated
+    /// constant does (Translator.transCastExpr, `.int_cast`).
+    fn case_item(&mut self, (e, val): CaseLabel, ty: i64) -> R<E> {
+        let from = self.ty(e);
+        let fits = i64::try_from(val).is_ok_and(|v| self.fits(v, ty));
+        match int(from) && !aro_eql(from, ty) && self.literal(e).is_none() && fits {
+            true => {
+                let x = self.expr(e, As::No)?;
+                self.wrap(x, ty, As::With)
+            }
+            false => self.operand(e, ty),
+        }
+    }
+
+    /// A prong's statements, from its labels to the first that does not
+    /// complete (transSwitchProngStmtInline).
+    fn prong(&mut self, items: &[StmtId]) -> R<Vec<S>> {
+        let f = self.f;
+        self.blocks.push(Block::default());
+        let depth = self.objects.len();
+        let mut out = Vec::new();
+        let r = (|| {
+            for &s in items {
+                let s = match f.ast.stmts[s as usize] {
+                    Stmt::Case { body, .. } | Stmt::Default { body } => body,
+                    _ => s,
+                };
+                self.stmt(&mut out, s)?;
+                match out.last() {
+                    Some(S::Block(b)) if b.is_empty() => _ = out.pop(),
+                    Some(s) if noreturn(s) => break,
+                    _ => {}
+                }
+            }
+            Ok(())
+        })();
+        self.blocks.pop();
+        self.objects.truncate(depth);
+        r.map(|()| out)
     }
 
     /// A tag defined in the body, as the `const` its block declares
@@ -1890,6 +2032,30 @@ fn render(out: &mut String, s: &S, ind: usize) {
     out.push('\n');
 }
 
+/// Statements `items` as a block.
+fn block(items: &[S], ind: usize) -> String {
+    if items.is_empty() {
+        return "{}".to_string();
+    }
+    let mut t = "{\n".to_string();
+    for i in items {
+        render(&mut t, i, ind + 4);
+    }
+    t.push_str(&" ".repeat(ind));
+    t.push('}');
+    t
+}
+
+/// Whether control does not continue past `s` (Node.isNoreturn).
+fn noreturn(s: &S) -> bool {
+    match s {
+        S::Return(_) | S::Break(_) | S::Continue => true,
+        S::Block(b) => b.last().is_some_and(noreturn),
+        S::Switch(None, _, prongs) => prongs.iter().all(|p| p.1.last().is_some_and(noreturn)),
+        _ => false,
+    }
+}
+
 /// Whether body `s` is an `if` or a loop, which Zig parses as an expression.
 fn nested(s: &S) -> bool {
     matches!(s, S::If(..) | S::While(..))
@@ -1902,20 +2068,33 @@ fn inline(s: &S, ind: usize) -> (String, bool) {
         S::Var(head, e) => (format!("{head}{}", e.render(ind)), false),
         S::Return(None) => ("return".to_string(), false),
         S::Return(Some(e)) => (format!("return {}", e.render(ind)), false),
-        S::Break => ("break".to_string(), false),
+        S::Break(None) => ("break".to_string(), false),
+        S::Break(Some(l)) => (format!("break :{l}"), false),
         S::Continue => ("continue".to_string(), false),
         S::Text(t) => {
             let pad = alloc::format!("\n{}", " ".repeat(ind));
             (t.trim_end().replace('\n', &pad), true)
         }
-        S::Block(items) if items.is_empty() => ("{}".to_string(), true),
-        S::Block(items) => {
-            let mut t = "{\n".to_string();
-            for i in items {
-                render(&mut t, i, ind + 4);
+        S::Block(items) => (block(items, ind), true),
+        S::Switch(label, c, prongs) => {
+            let (p1, p2) = (" ".repeat(ind + 4), " ".repeat(ind + 8));
+            let mut t = match label {
+                Some(l) => format!("{l}: {{\n"),
+                None => "{\n".to_string(),
+            };
+            t.push_str(&format!("{p1}switch ({}) {{\n", c.render(ind + 4)));
+            for (cases, body) in prongs {
+                let head = match cases {
+                    Some(c) => c
+                        .iter()
+                        .map(|e| e.render(ind + 8))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    None => "else".to_string(),
+                };
+                t.push_str(&format!("{p2}{head} => {},\n", block(body, ind + 8)));
             }
-            t.push_str(&" ".repeat(ind));
-            t.push('}');
+            t.push_str(&format!("{p1}}}\n{}}}", " ".repeat(ind)));
             (t, true)
         }
         S::If(c, then, els) => {

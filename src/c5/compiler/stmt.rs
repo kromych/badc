@@ -2740,6 +2740,7 @@ impl Compiler {
             // Block-scope `const` scalar objects fold to their recorded
             // initializer values here, another form of constant expression
             // C99 6.6p10 lets an implementation accept.
+            let from = self.zig.is_some().then(|| self.lex.snapshot());
             let lo = self.parse_constant_folding_const_objects()?;
             // GNU case range `case lo ... hi:` (C extension): the label
             // covers every value in [lo, hi].
@@ -2749,6 +2750,8 @@ impl Compiler {
             } else {
                 None
             };
+            let values = (lo.as_i128(), hi.map(|h| h.as_i128()));
+            let spelled = from.and_then(|f| self.zig_case_label(f, values));
             self.consume(b':', "expected colon after case")?;
             self.check_switch_label(at.line)?;
             let range = self.case_label_range(at, lo, hi)?;
@@ -2772,7 +2775,10 @@ impl Compiler {
             }
             let body_s = self.ast_wrap_stmts_since(body_before);
             if let Some((lo, hi)) = range {
-                self.ast_emit_case(lo, hi, body_s);
+                let id = self.ast_emit_case(lo, hi, body_s);
+                if let Some(s) = spelled {
+                    self.ast.case_labels.insert(id, s);
+                }
             }
         } else if self.lex.tk == Token::Default {
             let line = self.lex.line;

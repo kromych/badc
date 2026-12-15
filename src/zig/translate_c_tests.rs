@@ -1389,6 +1389,116 @@ fn a_pointer_to_an_array_of_function_pointers_keeps_their_type() {
 }
 
 #[test]
+fn a_switch_prong_takes_the_statements_its_case_falls_through() {
+    // C17 6.8.4.2: control jumps to the matching label and falls through
+    // the labels after it. Zig gives a prong the statements from its
+    // labels to the first that does not complete, an empty `else` without
+    // `default`, and a labeled block only when a `break` leaves the
+    // `switch` (Translator.transSwitch).
+    let out = translate(
+        "enum E { EA, EB };\n\
+         extern void x(void), y(void);\n\
+         static inline void f(int b, enum E e, long l) {\n    \
+         switch (b) { case 1: case 2: x(); case 3: y(); break; default: return; }\n    \
+         switch (e) { case EA: x(); }\n    \
+         switch (l) { case 1 ... 3: x(); break; case sizeof(int): break; }\n    \
+         for (;;) switch (b) { case 1: continue; default: switch (e) { case EB: break; } break; }\n\
+         }\n",
+    );
+    has(
+        &out,
+        &["    blk: {\n        \
+           switch (b) {\n            \
+           @as(c_int, 1), @as(c_int, 2) => {\n                \
+           x();\n                \
+           y();\n                \
+           break :blk;\n            \
+           },\n            \
+           @as(c_int, 3) => {\n                \
+           y();\n                \
+           break :blk;\n            \
+           },\n            \
+           else => {\n                \
+           return;\n            \
+           },\n        \
+           }\n    \
+           }\n    \
+           {\n        \
+           switch (e) {\n            \
+           @as(enum_E, EA) => {\n                \
+           x();\n            \
+           },\n            \
+           else => {},\n        \
+           }\n    \
+           }\n    \
+           blk: {\n        \
+           switch (l) {\n            \
+           @as(c_long, 1)...@as(c_long, 3) => {\n                \
+           x();\n                \
+           break :blk;\n            \
+           },\n            \
+           @as(c_long, @sizeOf(c_int)) => {\n                \
+           break :blk;\n            \
+           },\n            \
+           else => {},\n        \
+           }\n    \
+           }\n    \
+           while (true) {\n        \
+           blk: {\n            \
+           switch (b) {\n                \
+           @as(c_int, 1) => {\n                    \
+           continue;\n                \
+           },\n                \
+           else => {\n                    \
+           blk_1: {\n                        \
+           switch (e) {\n                            \
+           @as(enum_E, EB) => {\n                                \
+           break :blk_1;\n                            \
+           },\n                            \
+           else => {},\n                        \
+           }\n                    \
+           }\n                    \
+           break :blk;\n                \
+           },\n            \
+           }\n        \
+           }\n    \
+           }\n"],
+    );
+}
+
+#[test]
+fn a_block_ends_at_a_statement_that_does_not_complete() {
+    // Zig drops what follows a statement that does not complete, a block
+    // or `switch` included, and the condition of a `do` whose body does
+    // not complete (Node.isNoreturn, Translator.transDoWhileStmt).
+    let out = translate(
+        "extern void x(void);\n\
+         static inline void d(int a) {\n    \
+         do { x(); return; } while (a);\n    \
+         switch (a) { case 1: return; default: return; }\n    \
+         x();\n\
+         }\n",
+    );
+    has(
+        &out,
+        &["    while (true) {\n        \
+           x();\n        \
+           return;\n    \
+           }\n    \
+           {\n        \
+           switch (a) {\n            \
+           @as(c_int, 1) => {\n                \
+           return;\n            \
+           },\n            \
+           else => {\n                \
+           return;\n            \
+           },\n        \
+           }\n    \
+           }\n}\n"],
+    );
+}
+
+#[test]
 fn a_builtin_named_by_a_keyword_is_quoted() {
     // Zig's `__builtin_unreachable` is the builtins field `@"unreachable"`,
     // as a keyword is not an identifier (Zig grammar, IDENTIFIER).

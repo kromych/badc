@@ -1127,7 +1127,13 @@ pub(crate) struct Ast {
     /// names and its pointer levels, keyed by the declaration; recorded for
     /// a Zig translation.
     pub decl_fn_types: alloc::collections::BTreeMap<DeclId, (crate::c5::symbol::FnType, i64)>,
+    /// The `case` labels as written, by statement; recorded for a Zig translation.
+    pub case_labels: alloc::collections::BTreeMap<StmtId, (CaseLabel, Option<CaseLabel>)>,
 }
+
+/// A `case` label's expression, and its value before the conversion to the
+/// promoted type of the controlling expression (C17 6.8.4.2p5).
+pub(crate) type CaseLabel = (ExprId, i128);
 
 /// How the source spelled a node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

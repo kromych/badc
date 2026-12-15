@@ -920,7 +920,7 @@ pub(crate) fn cmn_imm12(imm: i64) -> Option<u32> {
 pub(super) fn binop_imm_peephole(
     op: BinOp,
     imm: i64,
-    high_dead: bool,
+    high_dead: impl FnOnce() -> bool,
     rd: Reg,
     rn: Reg,
 ) -> Option<Insn> {
@@ -1022,16 +1022,24 @@ fn page_imm(imm: i64) -> Option<u32> {
 /// `and` / `orr` / `eor` with a bitmask immediate; the 32-bit form clears the
 /// high word, so it serves an `and` mask with a clear high word or `high_dead`,
 /// which the caller also sets when the operand and immediate high words are clear.
-fn logical_imm_word(op: BinOp, imm: u64, high_dead: bool, rd: Reg, rn: Reg) -> Option<Insn> {
+fn logical_imm_word(
+    op: BinOp,
+    imm: u64,
+    high_dead: impl FnOnce() -> bool,
+    rd: Reg,
+    rn: Reg,
+) -> Option<Insn> {
     use super::encode::{LogicalOp, enc_logical_imm};
     let op = match op {
         BinOp::And => LogicalOp::And,
         BinOp::Or => LogicalOp::Orr,
         _ => LogicalOp::Eor,
     };
-    let narrow = high_dead || (op == LogicalOp::And && imm >> 32 == 0);
-    enc_logical_imm(op, true, rd, rn, imm)
-        .or_else(|| enc_logical_imm(op, false, rd, rn, imm & 0xffff_ffff).filter(|_| narrow))
+    // `high_dead` may build the function's ranges: ask it only for a W-only encoding.
+    enc_logical_imm(op, true, rd, rn, imm).or_else(|| {
+        enc_logical_imm(op, false, rd, rn, imm & 0xffff_ffff)
+            .filter(|_| (op == LogicalOp::And && imm >> 32 == 0) || high_dead())
+    })
 }
 
 /// Whether lowering `Inst::BinopI { op, rhs_imm: imm }` builds the
@@ -1042,7 +1050,7 @@ pub(crate) fn binop_imm_materializes(op: BinOp, imm: i64, high_dead: bool) -> bo
     if matches!(op, BinOp::Mod | BinOp::Modu) {
         return false;
     }
-    if binop_imm_peephole(op, imm, high_dead, Reg(0), Reg(0)).is_some() {
+    if binop_imm_peephole(op, imm, || high_dead, Reg(0), Reg(0)).is_some() {
         return false;
     }
     !(compare_cond(op).is_some() && (cmp_imm12(imm).is_some() || cmn_imm12(imm).is_some()))
@@ -1170,7 +1178,8 @@ pub(super) fn emit_binop_imm(
         Some(r) => r,
         None => return fail("BinopI: lhs not int reg / spill"),
     };
-    let narrow = alloc.high_dead(v) || (alloc.high_clear(func, lhs) && (rhs_imm as u64) >> 32 == 0);
+    let narrow =
+        || alloc.high_dead(v) || ((rhs_imm as u64) >> 32 == 0 && alloc.high_clear(func, lhs));
     if let Some(word) = binop_imm_peephole(op, rhs_imm, narrow, rd, rn) {
         emit(code, word);
         store_spilled_int(code, frame, dst, rd);

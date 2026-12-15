@@ -34,11 +34,9 @@
 //! Determinism: a fixed dominator-tree DFS fills the leader map and a
 //! tape-order rewrite consumes it, so no hash order reaches the output.
 
-use crate::c5::codegen::ssa::liveness::BlockLiveness;
-use crate::c5::codegen::ssa::operands::{compute_use_counts, for_each_operand, operands_read};
-use crate::c5::codegen::ssa::reg_alloc::{
-    BankCapacity, produces_fp_result, produces_pred_result, produces_value,
-};
+use crate::c5::codegen::ssa::operands::{compute_use_counts, operands_read};
+use crate::c5::codegen::ssa::pressure::{FP, GPR, Regions, pressure};
+use crate::c5::codegen::ssa::reg_alloc::{BankCapacity, produces_fp_result};
 use crate::c5::ir::{
     BinOp, BitCountOp, BlockId, FpCastKind, FunctionSsa, Inst, LoadKind, Marks, NO_VALUE,
     Terminator, ValueId, is_comparison_op,
@@ -47,12 +45,6 @@ use crate::hash::HashMap;
 use alloc::vec::Vec;
 
 const NO_BLOCK: BlockId = BlockId::MAX;
-const MAX_REGION_BLOCKS: usize = 24;
-const MAX_REGION_INSTS: u32 = 256;
-
-const GPR: usize = 0;
-const FP: usize = 1;
-
 /// Value-number key over leader-resolved operands: equal keys, equal
 /// values. Every variant but the addresses, which carry their bound
 /// symbol, carries the value's [`Marks`], which are part of its identity
@@ -199,20 +191,6 @@ fn commutative_int(op: BinOp) -> bool {
     )
 }
 
-fn is_call(inst: &Inst) -> bool {
-    match inst {
-        Inst::Call { .. }
-        | Inst::CallExt { .. }
-        | Inst::CallIndirect { .. }
-        | Inst::Intrinsic { .. } => true,
-        Inst::InlineAsm { asm, .. } => {
-            let reg_free = asm.clobber_regs == 0 && asm.clobber_fp_regs == 0;
-            !(reg_free && (asm.template.is_empty() || asm.is_pure_value()))
-        }
-        _ => false,
-    }
-}
-
 fn remat_cost(inst: &Inst) -> u32 {
     match inst {
         Inst::Imm(k) => {
@@ -252,115 +230,6 @@ fn headroom(inst: &Inst, capacity: u32) -> u32 {
         _ => 0,
     };
     want.min(capacity / 3)
-}
-
-/// Live-value counts per bank, measured over the pre-merge code.
-struct Pressure {
-    at: Vec<[u32; 2]>,
-    /// Per-block maximum of `at`, and of `at` over the block's calls.
-    block_peak: Vec<[u32; 2]>,
-    block_call_peak: Vec<[u32; 2]>,
-    /// Whether a block holds a call at all. `block_call_peak` reads zero
-    /// for a call with nothing of that bank live across it, so it cannot
-    /// stand in for this.
-    block_has_call: Vec<bool>,
-    call_at: Vec<bool>,
-}
-
-struct LiveCount<'a> {
-    live: Vec<bool>,
-    touched: Vec<ValueId>,
-    cnt: [u32; 2],
-    bank: &'a [u8],
-}
-
-impl LiveCount<'_> {
-    fn add(&mut self, v: ValueId) {
-        let Some(&bank) = self.bank.get(v as usize) else {
-            return;
-        };
-        if bank == u8::MAX || self.live[v as usize] {
-            return;
-        }
-        self.live[v as usize] = true;
-        self.touched.push(v);
-        self.cnt[bank as usize] += 1;
-    }
-
-    fn remove(&mut self, v: ValueId) {
-        if !matches!(self.live.get(v as usize), Some(true)) {
-            return;
-        }
-        self.live[v as usize] = false;
-        self.cnt[self.bank[v as usize] as usize] -= 1;
-    }
-
-    fn reset(&mut self) {
-        for &v in &self.touched {
-            self.live[v as usize] = false;
-        }
-        self.touched.clear();
-        self.cnt = [0, 0];
-    }
-}
-
-/// The allocator's liveness view: `reads` from `operands_read`, so an
-/// instruction the emitters skip keeps no operand live here either.
-fn pressure(func: &FunctionSsa, reads: &[bool]) -> Pressure {
-    let n = func.insts.len();
-    let live_sets = BlockLiveness::compute_reading(func, reads);
-    // Bank per value, `u8::MAX` for one the allocator never places.
-    let bank: Vec<u8> = func
-        .insts
-        .iter()
-        .map(|i| match (produces_value(i), produces_fp_result(i)) {
-            (false, _) => u8::MAX,
-            _ if produces_pred_result(i) => u8::MAX,
-            (true, true) => FP as u8,
-            (true, false) => GPR as u8,
-        })
-        .collect();
-    let mut p = Pressure {
-        at: alloc::vec![[0; 2]; n],
-        block_peak: alloc::vec![[0; 2]; func.blocks.len()],
-        block_call_peak: alloc::vec![[0; 2]; func.blocks.len()],
-        block_has_call: alloc::vec![false; func.blocks.len()],
-        call_at: alloc::vec![false; n],
-    };
-    let mut lc = LiveCount {
-        live: alloc::vec![false; n],
-        touched: Vec::new(),
-        cnt: [0, 0],
-        bank: &bank,
-    };
-    for (b, blk) in func.blocks.iter().enumerate() {
-        lc.reset();
-        live_sets.for_each_live_out(b as BlockId, |v| lc.add(v));
-        blk.terminator.for_each_operand(|v| lc.add(v));
-        for idx in blk.inst_range.clone().rev() {
-            let i = idx as usize;
-            if i >= n {
-                continue;
-            }
-            p.at[i] = lc.cnt;
-            for k in 0..2 {
-                p.block_peak[b][k] = p.block_peak[b][k].max(lc.cnt[k]);
-            }
-            if is_call(&func.insts[i]) {
-                p.call_at[i] = true;
-                p.block_has_call[b] = true;
-                for k in 0..2 {
-                    p.block_call_peak[b][k] = p.block_call_peak[b][k].max(lc.cnt[k]);
-                }
-            }
-            lc.remove(idx);
-            // Phi operands are edge uses, in the predecessors' live-out.
-            if !matches!(func.insts[i], Inst::Phi { .. }) && reads[i] {
-                for_each_operand(&func.insts[i], |op| lc.add(op));
-            }
-        }
-    }
-    p
 }
 
 /// Values a `Bz` / `Bnz` consumes alone, through the zero-test chain
@@ -476,127 +345,13 @@ fn loop_depth(
     depth
 }
 
-/// A merge's cost: peak live count over its region, count at its calls,
-/// whether the region calls at all, and the deepest loop nesting reached.
-struct Cost {
-    peak: [u32; 2],
-    call_peak: Option<[u32; 2]>,
-    has_call: bool,
-    hottest: u32,
-}
-
-/// The analyses the gate reads, plus the scratch its region walk reuses.
 struct Gate<'a> {
-    preds: &'a crate::c5::codegen::ssa::mem2reg::Preds,
-    p: &'a Pressure,
-    depth: &'a [u32],
+    regions: Regions<'a>,
     caps: BankCapacity,
-    seen: Vec<u32>,
-    stamp_gen: u32,
-    stack: Vec<BlockId>,
-    /// What the merges already taken added, whole-block over a region's
-    /// interior and per instruction over its endpoint stretches (with
-    /// the per-block maximum of those alongside). `Pressure` measures
-    /// the code as it arrived, so without this a run of merges over one
-    /// region would each see the same headroom and jointly overrun it.
-    extra_block: Vec<[u32; 2]>,
-    extra_inst: Vec<[u32; 2]>,
-    extra_inst_peak: Vec<[u32; 2]>,
-    /// What the last `region_cost` covered, replayed when it commits.
-    region: Vec<BlockId>,
-    spans: Vec<(BlockId, ValueId, ValueId)>,
+    depth: &'a [u32],
 }
 
 impl Gate<'_> {
-    /// Fold one stretch of a block into the cost, recording it.
-    fn span(&mut self, c: &mut Cost, blk: BlockId, lo: ValueId, hi: ValueId) -> bool {
-        if hi.saturating_sub(lo) > MAX_REGION_INSTS {
-            return false;
-        }
-        let base = self.extra_block[blk as usize];
-        for i in lo..hi {
-            let at = self.p.at[i as usize];
-            let add = self.extra_inst[i as usize];
-            for (k, &v) in at.iter().enumerate() {
-                c.peak[k] = c.peak[k].max(v + add[k] + base[k]);
-            }
-            if self.p.call_at[i as usize] {
-                c.has_call = true;
-                let cp = c.call_peak.get_or_insert([0; 2]);
-                for (k, &v) in at.iter().enumerate() {
-                    cp[k] = cp[k].max(v + add[k] + base[k]);
-                }
-            }
-        }
-        self.spans.push((blk, lo, hi));
-        true
-    }
-
-    /// Fold a whole interior block into the cost.
-    fn whole(&mut self, c: &mut Cost, x: BlockId) {
-        self.region.push(x);
-        c.has_call |= self.p.block_has_call[x as usize];
-        for k in 0..2 {
-            let add = self.extra_block[x as usize][k] + self.extra_inst_peak[x as usize][k];
-            c.peak[k] = c.peak[k].max(self.p.block_peak[x as usize][k] + add);
-            if self.p.block_call_peak[x as usize][k] != 0 {
-                let cp = c.call_peak.get_or_insert([0; 2]);
-                cp[k] = cp[k].max(self.p.block_call_peak[x as usize][k] + add);
-            }
-        }
-        c.hottest = c.hottest.max(self.depth[x as usize]);
-    }
-
-    fn region_cost(
-        &mut self,
-        func: &FunctionSsa,
-        lb: BlockId,
-        b: BlockId,
-        leader: ValueId,
-        dup: ValueId,
-    ) -> Option<Cost> {
-        let mut c = Cost {
-            peak: [0; 2],
-            call_peak: None,
-            has_call: false,
-            hottest: self.depth[b as usize].max(self.depth[lb as usize]),
-        };
-        self.region.clear();
-        self.spans.clear();
-        if lb == b {
-            return self.span(&mut c, lb, leader, dup + 1).then_some(c);
-        }
-        // Blocks from the leader's to the duplicate's, walked backward.
-        self.stamp_gen += 1;
-        self.seen[lb as usize] = self.stamp_gen;
-        self.stack.clear();
-        self.stack.extend_from_slice(&self.preds[b as usize]);
-        let mut count = 0usize;
-        while let Some(x) = self.stack.pop() {
-            if self.seen[x as usize] == self.stamp_gen {
-                continue;
-            }
-            self.seen[x as usize] = self.stamp_gen;
-            count += 1;
-            if count > MAX_REGION_BLOCKS {
-                return None;
-            }
-            self.whole(&mut c, x);
-            self.stack.extend_from_slice(&self.preds[x as usize]);
-        }
-        // An endpoint contributes its covered stretch; a loop that
-        // re-entered the duplicate's block already folded all of it in.
-        if self.seen[b as usize] != self.stamp_gen
-            && !self.span(&mut c, b, func.blocks[b as usize].inst_range.start, dup + 1)
-        {
-            return None;
-        }
-        if !self.span(&mut c, lb, leader, func.blocks[lb as usize].inst_range.end) {
-            return None;
-        }
-        Some(c)
-    }
-
     /// Whether the leader reaches the duplicate without overrunning a
     /// bank, pinning a register through hotter code, or billing the
     /// function's entry and exit for a recomputation that runs once.
@@ -618,7 +373,7 @@ impl Gate<'_> {
             GPR
         };
         let need = 1 + headroom(&func.insts[dup as usize], self.caps.total[bank]);
-        let Some(c) = self.region_cost(func, lb, b, leader, dup) else {
+        let Some(c) = self.regions.region_cost(func, lb, b, leader, dup) else {
             return false;
         };
         if c.hottest > self.depth[b as usize] || c.peak[bank] + need > self.caps.total[bank] {
@@ -636,17 +391,7 @@ impl Gate<'_> {
         {
             return false;
         }
-        for &x in &self.region {
-            self.extra_block[x as usize][bank] += 1;
-        }
-        for &(blk, lo, hi) in &self.spans {
-            for i in lo..hi {
-                let v = self.extra_inst[i as usize][bank] + 1;
-                self.extra_inst[i as usize][bank] = v;
-                let peak = &mut self.extra_inst_peak[blk as usize][bank];
-                *peak = (*peak).max(v);
-            }
-        }
+        self.regions.charge(bank);
         true
     }
 }
@@ -809,18 +554,9 @@ fn run_one(func: &mut FunctionSsa, caps: BankCapacity) {
     let inputs = KeyInputs::new(func);
     let p = pressure(func, &operands_read(func, &use_counts));
     let mut gate = Gate {
-        preds: &preds,
-        p: &p,
+        regions: Regions::new(&p, &preds, &depth),
         depth: &depth,
         caps,
-        seen: alloc::vec![u32::MAX; nb],
-        stamp_gen: 0,
-        stack: Vec::new(),
-        extra_block: alloc::vec![[0; 2]; nb],
-        extra_inst: alloc::vec![[0; 2]; n],
-        extra_inst_peak: alloc::vec![[0; 2]; nb],
-        region: Vec::new(),
-        spans: Vec::new(),
     };
 
     let mut inst_block = alloc::vec![NO_BLOCK; n];

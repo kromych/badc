@@ -655,12 +655,19 @@ scoped_binding! {
     is_void_typedef: bool,
 }
 
+/// Why a use is diagnosed: `deprecated` warns, unavailable is an error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Disuse {
+    pub unavailable: bool,
+    pub message: alloc::boxed::Box<str>,
+}
+
 /// One binding of a name: its declaration site and its uses. Each binding
 /// starts with a fresh one and gives it up at its scope's exit.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct BindingInfo {
-    /// `deprecated` on the declaration: its message, or an empty one.
-    pub deprecated: Option<alloc::boxed::Box<str>>,
+    /// `deprecated` or unavailable on the target.
+    pub deprecated: Option<Disuse>,
 
     /// How the declaration spelled the type; see [`DeclSpelling`].
     /// Debug info only.

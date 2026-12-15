@@ -7156,6 +7156,21 @@ fn has_feature_reports_what_gcc_reports_for_what_badc_implements() {
     assert_eq!(lines("c17"), ["ops", "f 1 1 1 1", "e 1 1", "no 0 0 0 0"]);
     assert_eq!(lines("c23"), ["ops", "f 1 1 1 1", "e 1 1", "no 0 0 0 0"]);
     assert_eq!(lines("gnu89"), ["ops", "f 0 0 1 1", "e 1 1", "no 0 0 0 0"]);
+    // gcc 16 on Darwin: the `availability` features badc implements.
+    let probe = "__has_feature(attribute_unavailable_with_message) \
+                 __has_feature(attribute_availability) \
+                 __has_feature(attribute_availability_with_message) \
+                 __has_feature(attribute_availability_with_replacement) \
+                 __has_extension(attribute_availability_with_version_underscores) \
+                 __has_feature(attribute_availability_with_strict)\n";
+    let on = |target: Target| {
+        let out = Preprocessor::new("t.c", target, "0")
+            .process(probe)
+            .unwrap();
+        String::from(out.lines().last().unwrap_or_default().trim())
+    };
+    assert_eq!(on(Target::MacOSAarch64), "1 1 1 1 1 0");
+    assert_eq!(on(Target::LinuxAarch64), "1 0 0 0 0 0");
 }
 
 #[test]
@@ -7169,6 +7184,8 @@ fn has_attribute_reports_what_the_parser_applies() {
         "weak_import",
         "__packed__",
         "dllimport",
+        "availability",
+        "unavailable",
         "maybe_unused",
         "thread",
         "align",
@@ -7200,6 +7217,9 @@ fn has_attribute_reports_what_the_parser_applies() {
             assert!(has(n), "{target:?}: {n}");
         }
         assert_eq!(has("dllimport"), target.is_windows(), "{target:?}");
+        let mach_o = target.binary_format() == crate::c5::codegen::BinaryFormat::MachO;
+        assert_eq!(has("availability"), mach_o, "{target:?}");
+        assert!(has("unavailable"), "{target:?}");
         for n in ["maybe_unused", "thread", "align", "no_such_attribute"] {
             assert!(!has(n), "{target:?}: {n}");
         }

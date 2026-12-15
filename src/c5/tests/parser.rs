@@ -6709,6 +6709,129 @@ fn a_deprecated_enumerator_warns_where_it_is_used() {
     assert_eq!(super::Vm::new(prog).run().unwrap(), 0);
 }
 
+/// clang's `availability` on macOS: a use of a declaration deprecated at or
+/// before the deployment target warns, and one obsoleted at or before it,
+/// unavailable there, or `strict` and introduced after it is an error.
+/// Another platform's clauses, and every clause on another target, leave
+/// the use alone; clang's `unavailable` makes a use of a function, object,
+/// typedef, tag, or enumerator an error on every target. The
+/// operands of an attribute badc does not model name no attribute.
+#[test]
+fn availability_is_checked_against_the_deployment_target() {
+    use crate::c5::diag::Code;
+    use crate::{CompileOptions, Compiler, Target};
+    let decls = "void dep(void) __attribute__((availability(macos,introduced=10.4,\
+                     deprecated=10.10,message=\"use g\")));\n\
+                 void dep3(void) __attribute__((availability(macosx, introduced = 10_4, \
+                     deprecated = 10.12.4)));\n\
+                 void obs(void) __attribute__((availability(macos,obsoleted=10.15)));\n\
+                 void una(void) __attribute__((availability(macos,unavailable,message=\"gone\")));\n\
+                 void ios(void) __attribute__((availability(ios,unavailable), \
+                     availability(macos,introduced=14.0,deprecated=100000)));\n\
+                 void late(void) __attribute__((availability(macos,strict,introduced=12.0)));\n\
+                 void plain(void) __attribute__((unavailable(\"no\")));\n\
+                 void other(void) __attribute__((no_such_attribute(deprecated, unavailable)));\n\
+                 enum { OLD __attribute__((availability(macos,deprecated=10.0))) = 1 };\n\
+                 typedef int T __attribute__((unavailable(\"t\")));\n\
+                 struct __attribute__((unavailable)) S { int a; };\n\
+                 enum { E __attribute__((unavailable)) = 1 };\n\
+                 extern int v __attribute__((availability(macos,unavailable)));\n";
+    let compile = |body: &str, target: Target, min: Option<u32>| {
+        let opts = CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_macos_min(min);
+        let src = alloc::format!("{decls}int f(void) {{ {body} return 0; }}\n");
+        Compiler::with_options(src, target, opts).compile()
+    };
+    // The rows of `code`: an unavailable use is an error the parse goes past.
+    let rows = |body: &str, target: Target, min: Option<u32>, code| -> Vec<String> {
+        let program = compile(body, target, min).expect(body);
+        (program.warnings.iter())
+            .filter(|w| w.code == code)
+            .inspect(|w| assert_eq!(w.level, code.default_level(), "{w:?}"))
+            .map(|w| w.text.clone())
+            .collect()
+    };
+    let deprecated = |body: &str, min: Option<u32>| {
+        rows(
+            body,
+            Target::MacOSAarch64,
+            min,
+            Code::DEPRECATED_DECLARATIONS,
+        )
+    };
+    let unavailable = |body: &str, target: Target, min: Option<u32>| {
+        rows(body, target, min, Code::UNAVAILABLE_DECLARATIONS)
+    };
+    let all = "dep(); dep3(); ios(); other(); (void)OLD;";
+    assert_eq!(
+        deprecated(all, None),
+        [
+            "`dep` is deprecated: first deprecated in macOS 10.10 - use g",
+            "`dep3` is deprecated: first deprecated in macOS 10.12.4",
+            "`OLD` is deprecated: first deprecated in macOS 10.0",
+        ]
+    );
+    let at_10_11 = Some(10 << 16 | 11 << 8);
+    assert_eq!(
+        deprecated(all, at_10_11),
+        [
+            "`dep` is deprecated: first deprecated in macOS 10.10 - use g",
+            "`OLD` is deprecated: first deprecated in macOS 10.0",
+        ]
+    );
+    for (body, min, error) in [
+        (
+            "obs();",
+            None,
+            Some("`obs` is unavailable: obsoleted in macOS 10.15"),
+        ),
+        ("obs();", at_10_11, None),
+        (
+            "una();",
+            None,
+            Some("`una` is unavailable: not available on macOS - gone"),
+        ),
+        (
+            "late();",
+            None,
+            Some("`late` is unavailable: introduced in macOS 12.0"),
+        ),
+        ("late();", Some(12 << 16), None),
+        ("plain();", None, Some("`plain` is unavailable: no")),
+        ("T t = 0; (void)t;", None, Some("`T` is unavailable: t")),
+        (
+            "struct S *s = 0; (void)s;",
+            None,
+            Some("`S` is unavailable"),
+        ),
+        ("(void)E;", None, Some("`E` is unavailable")),
+        (
+            "(void)&v;",
+            None,
+            Some("`v` is unavailable: not available on macOS"),
+        ),
+    ] {
+        let want: Vec<&str> = error.into_iter().collect();
+        assert_eq!(unavailable(body, Target::MacOSAarch64, min), want, "{body}");
+    }
+    assert_eq!(
+        unavailable("una(); obs();", Target::MacOSAarch64, None).len(),
+        2
+    );
+    for target in [Target::LinuxX64, Target::WindowsAarch64] {
+        let all = "dep(); obs(); una(); late(); plain();";
+        assert_eq!(
+            rows(all, target, None, Code::DEPRECATED_DECLARATIONS),
+            [""; 0]
+        );
+        assert_eq!(
+            unavailable(all, target, None),
+            ["`plain` is unavailable: no"]
+        );
+    }
+}
+
 #[test]
 fn deprecated_declarations_warn_where_they_are_used() {
     // GNU C `deprecated`, as gcc 16 diagnoses these sources: a use of a

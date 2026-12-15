@@ -51,6 +51,10 @@ pub(crate) enum Attr {
     AddressSpace,
     /// `deprecated`, with an optional message.
     Deprecated,
+    /// `availability(platform, ...)`, clang's and Darwin GCC's.
+    Availability,
+    /// clang's `unavailable`, with an optional message: a use is an error.
+    Unavailable,
     /// Parsed with its operands and without effect on the code badc emits.
     Accepted,
 }
@@ -127,7 +131,8 @@ const TABLE: &[(&str, Attr, Spelling)] = &[
     ("noclone", Accepted, Gnu),
     ("error", CallDiagnostic, Gnu),
     ("warning", CallDiagnostic, Gnu),
-    ("unavailable", Accepted, Gnu),
+    ("unavailable", Unavailable, Gnu),
+    ("availability", Availability, Gnu),
     // Validated for its feature names; badc emits every instruction its
     // intrinsic surface carries on x86-64, so it selects nothing further.
     ("target", Accepted, Gnu),

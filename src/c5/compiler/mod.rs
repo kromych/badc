@@ -13,6 +13,7 @@ use super::symbol::Symbol;
 use super::token::Token;
 
 mod aggregate;
+mod availability;
 mod call_fixups;
 mod const_expr;
 mod constexpr_eval;
@@ -1975,8 +1976,8 @@ pub(super) struct DeclAttrs {
     /// choice.
     pub visibility: Option<Option<crate::c5::program::SymVisibility>>,
     pub section: Option<alloc::string::String>,
-    /// `deprecated`, with its message or an empty one.
-    pub deprecated: Option<alloc::boxed::Box<str>>,
+    /// `deprecated`, or unavailable on the target.
+    pub deprecated: Option<crate::c5::symbol::Disuse>,
     pub deprecated_type: Option<alloc::boxed::Box<diag::DeprecatedUse>>,
     /// `error("message")` (`true`) or `warning("message")`.
     pub call_diagnostic: Option<(bool, alloc::string::String)>,
@@ -2737,7 +2738,7 @@ pub struct Compiler {
     /// The `deprecated` struct, union and enum tags and members: the entry,
     /// the member's name or an empty one for the tag, and the message.
     @[keep Keyed]
-    pub(super) deprecated_tags: Vec<(u32, alloc::boxed::Box<str>, alloc::boxed::Box<str>)>,
+    pub(super) deprecated_tags: Vec<(u32, alloc::boxed::Box<str>, crate::c5::symbol::Disuse)>,
 
     /// Where every controllable diagnostic the front end reports goes.
     /// The sink resolves each one's level and drops the ignored ones.
@@ -3078,6 +3079,9 @@ pub struct Compiler {
     /// `__BIGGEST_ALIGNMENT__`, 32 under AVX.
     @[keep Unit]
     biggest_align: i64,
+    /// The macOS deployment target, `major << 16 | minor << 8 | patch`.
+    @[keep Unit]
+    macos_min: u32,
 
     /// Side-channel state shared between parser layers -- the
     /// transient flags / decay records / chain-depth counters
@@ -4002,6 +4006,7 @@ impl Compiler {
             } else {
                 16
             },
+            macos_min: opts.macos_min.unwrap_or(11 << 16),
             next_ent_pc: 0,
             data,
             data_object_starts: Vec::new(),

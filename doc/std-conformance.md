@@ -737,12 +737,15 @@ These take effect:
 | `error("msg")`, `warning("msg")` | A call of the function left in the emitted code is an error (B4007 `attribute-error`) or a warning (B4008 `attribute-warning`) quoting the message. |
 | `__declspec(thread)` | As `_Thread_local`. |
 | `deprecated`, `deprecated("msg")` | A use of the function, object, structure member, enumerator, typedef, or tag is diagnosed (B3038 `deprecated-declarations`), quoting the message; a declaration whose specifiers name a deprecated type is diagnosed for each declarator that is not deprecated itself, as gcc does. A designator is not a use. |
+| `availability(platform, ...)` | For the `macos` (or `macosx`) platform on a Darwin target, checked against the deployment target as clang checks it: a use of a declaration `deprecated=` at or before it is diagnosed as for `deprecated`, and one `obsoleted=` at or before it, `unavailable`, or `strict` and `introduced=` after it, is an error (B3039 `unavailable-declarations`); both quote clang's text and the `message=`. Other platforms' clauses, and all clauses on other targets, are parsed and ignored. A declaration introduced after the deployment target is neither weak-imported nor diagnosed. |
+| `unavailable`, `unavailable("msg")` | A use of the function, object, enumerator, typedef, or tag is an error (B3039), quoting the message, as in clang. |
 | `dllexport`, `dllimport` | PE targets: exports the definition; a dllimport reference reads the import-address slot `__imp_<name>`, as MSVC, mingw-w64 gcc and clang emit it. Elsewhere `dllimport` is ignored with a warning and `dllexport` without one. |
 
 Other attributes, such as `format`, `pure`, `const`, and `fallthrough`,
 are parsed and discarded without a diagnostic.
 `__has_attribute` answers 1 for each GNU attribute badc applies or accepts,
-`dllexport` and `dllimport` on the PE targets only, and 0 otherwise. The `[[...]]` form honors
+`dllexport` and `dllimport` on the PE targets only, `availability` on the
+Darwin targets only, and 0 otherwise. The `[[...]]` form honors
 the attributes without arguments plus `aligned`, `constructor`,
 `deprecated`, and `destructor`. It drops any other attribute with arguments, so
 `[[gnu::section("x")]]` has no effect while `__attribute__((section("x")))`

@@ -27,6 +27,7 @@ use super::types::{
     self, CONST_BIT, SEG_FS_BIT, SEG_GS_BIT, VOLATILE_BIT, apply_qual_bits, as_long_double,
     is_decl_modifier, long_double_ty, ptr_depth_of, remove_ptr_level, struct_ty_for, unsigned_ty,
 };
+use crate::c5::symbol::Disuse;
 
 /// The declaration decorators a `__attribute__` / `__declspec` / `[[ ]]`
 /// run names. `note_attribute_name` fills one of these per attribute; the
@@ -1180,6 +1181,8 @@ impl Compiler {
             | Attr::ReturnsNonnull
             | Attr::AddressSpace
             | Attr::Deprecated
+            | Attr::Availability
+            | Attr::Unavailable
             | Attr::Accepted => {}
         }
     }
@@ -1244,6 +1247,8 @@ impl Compiler {
         let is_patchable_entry = named == Some(Attr::PatchableFunctionEntry);
         let is_address_space = named == Some(Attr::AddressSpace);
         let is_deprecated = named == Some(Attr::Deprecated);
+        let is_availability = named == Some(Attr::Availability);
+        let is_unavailable = named == Some(Attr::Unavailable);
         // Where `nonnull` / `returns_nonnull` is written, which
         // a sanitizer report's note names.
         let nonnull_at = matches!(named, Some(Attr::Nonnull | Attr::ReturnsNonnull)).then(|| {
@@ -1297,6 +1302,23 @@ impl Compiler {
                 return Err(self.compile_err(Code::SYNTAX, "`)` expected after `mode` operand"));
             }
             self.next()?;
+        } else if is_availability && self.lex.tk == '(' {
+            self.parse_availability()?;
+        } else if is_unavailable {
+            let mut why = alloc::string::String::new();
+            if self.lex.tk == '(' {
+                self.next()?;
+                why = self.parse_attribute_string_operand("unavailable")?;
+                if self.lex.tk != ')' {
+                    let text = "`)` expected after `unavailable` operand";
+                    return Err(self.compile_err(Code::SYNTAX, text));
+                }
+                self.next()?;
+            }
+            self.note_disuse(Disuse {
+                unavailable: true,
+                message: why.into(),
+            });
         } else if is_deprecated {
             let mut message = alloc::string::String::new();
             if self.lex.tk == '(' {
@@ -1308,7 +1330,10 @@ impl Compiler {
                 }
                 self.next()?;
             }
-            self.pending.attrs.deprecated = Some(message.into());
+            self.note_disuse(Disuse {
+                unavailable: false,
+                message: message.into(),
+            });
         } else if is_section && self.lex.tk == '(' {
             // `section("name")`: place the declared symbol's
             // bytes in the named object section.
@@ -1724,7 +1749,7 @@ impl Compiler {
     /// is `("...")`. The current token is the opening `"`; on return
     /// the cursor is at the token after the literal. Adjacent literals
     /// concatenate (C99 5.1.1.2 phase 6).
-    fn parse_attribute_string_operand(
+    pub(super) fn parse_attribute_string_operand(
         &mut self,
         attr: &str,
     ) -> Result<alloc::string::String, C5Error> {

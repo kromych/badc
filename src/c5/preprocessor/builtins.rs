@@ -579,9 +579,10 @@ pub(super) fn has_builtin(name: &str, target: Target) -> bool {
     }
 }
 
-/// Who reports a `FEATURES` row: badc's C, the Aro emulation.
+/// Who reports a `FEATURES` row: badc's C, the Aro emulation, badc's C on Darwin.
 pub(super) const BADC: u8 = 1;
 pub(super) const ARO: u8 = 2;
+pub(super) const BADC_DARWIN: u8 = 4;
 const BOTH: u8 = BADC | ARO;
 /// The version of a feature only `__has_extension` reports.
 const EXTENSION: u32 = u32::MAX;
@@ -597,9 +598,16 @@ const FEATURES: &[(&str, u32, u8)] = &[
     ),
     ("c_attributes c_fixed_enum", 202311, ARO),
     (
-        "enumerator_attributes attribute_deprecated_with_message",
+        "enumerator_attributes attribute_deprecated_with_message \
+         attribute_unavailable_with_message",
         0,
         BOTH,
+    ),
+    (
+        "attribute_availability attribute_availability_with_message \
+         attribute_availability_with_replacement attribute_availability_with_version_underscores",
+        0,
+        BADC_DARWIN,
     ),
     (
         "assume_nonnull c_thread_safety_attributes nullability nullability_on_arrays \
@@ -623,8 +631,8 @@ const FEATURES: &[(&str, u32, u8)] = &[
          attribute_cf_returns_on_parameters attribute_deprecated_with_replacement \
          attribute_ext_vector_type attribute_ns_returns_not_retained \
          attribute_ns_returns_retained attribute_ns_consumes_self attribute_ns_consumed \
-         attribute_cf_consumed attribute_overloadable attribute_unavailable_with_message \
-         attribute_unused_on_fields attribute_diagnose_if_objc",
+         attribute_cf_consumed attribute_overloadable attribute_unused_on_fields \
+         attribute_diagnose_if_objc",
         0,
         ARO,
     ),

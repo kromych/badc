@@ -61,7 +61,12 @@ impl Preprocessor {
             "__has_builtin" => builtins::has_builtin(operand, self.target),
             "__has_feature" | "__has_extension" => {
                 let extension = op == "__has_extension";
-                builtins::has_feature(operand, self.std.0, builtins::BADC, extension)
+                let who =
+                    match self.target.binary_format() == crate::c5::codegen::BinaryFormat::MachO {
+                        true => builtins::BADC | builtins::BADC_DARWIN,
+                        false => builtins::BADC,
+                    };
+                builtins::has_feature(operand, self.std.0, who, extension)
             }
             _ => has_attribute(operand, self.target),
         };
@@ -1334,13 +1339,13 @@ pub(super) fn balanced_operand<'a>(
 }
 
 /// `__has_attribute(NAME)` on `target`: `dllimport` / `dllexport` are known
-/// on the PE targets only.
+/// on the PE targets only, and `availability` on Darwin's, as GCC has them.
 pub(super) fn has_attribute(name: &str, target: Target) -> bool {
     use crate::c5::attr::{Attr, gnu_attribute};
+    use crate::c5::codegen::BinaryFormat;
     match gnu_attribute(name) {
-        Some(Attr::Dllimport | Attr::Dllexport) => {
-            target.binary_format() == crate::c5::codegen::BinaryFormat::Pe
-        }
+        Some(Attr::Dllimport | Attr::Dllexport) => target.binary_format() == BinaryFormat::Pe,
+        Some(Attr::Availability) => target.binary_format() == BinaryFormat::MachO,
         found => found.is_some(),
     }
 }

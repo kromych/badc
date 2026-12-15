@@ -283,6 +283,9 @@ catalog! {
     3038, "deprecated-declarations", ["C4996"], Warning, Controllable,
         [DEFAULT], Live,
         "a use of a function, object, structure member, enumerator, typedef, or tag declared with the `deprecated` attribute";
+    3039, "unavailable-declarations", [], Error, Hard,
+        [], Live,
+        "a use of a function, object, enumerator, typedef, or tag that the `unavailable` attribute, or `availability` for the target's platform at its deployment target, makes unavailable";
     4001, "unsupported", [], Error, Hard,
         [], Live,
         "a well-formed construct badc does not implement";
@@ -603,6 +606,7 @@ impl Code {
     pub const UNDECLARED_FEATURE: Code = Code::new(3036);
     pub const UNKNOWN_FEATURE: Code = Code::new(3037);
     pub const DEPRECATED_DECLARATIONS: Code = Code::new(3038);
+    pub const UNAVAILABLE_DECLARATIONS: Code = Code::new(3039);
     pub const UNSUPPORTED: Code = Code::new(4001);
     pub const LIMIT: Code = Code::new(4002);
     pub const INLINE: Code = Code::new(4003);

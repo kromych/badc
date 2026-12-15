@@ -1032,7 +1032,7 @@ const GNU_ATTRIBUTES: &str = "\
 
 /// The GNU attributes badc knows and Aro's GNU set lacks.
 const NOT_GNU_ATTRIBUTES: &str = "\
-    aarch64_sve_pcs address_space naked unavailable uninitialized weak_import";
+    aarch64_sve_pcs address_space availability naked unavailable uninitialized weak_import";
 
 /// Aro's clang attributes.
 const CLANG_ATTRIBUTES: &str = "\

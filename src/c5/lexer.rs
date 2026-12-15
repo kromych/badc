@@ -1660,6 +1660,25 @@ impl Lexer {
         text.trim_end()
     }
 
+    /// The version after the current token (`10.15.4`, `10_15`), consumed as
+    /// written rather than lexed as a number; `None` when no digit follows.
+    pub fn take_version(&mut self) -> Option<String> {
+        let mut p = self.pos;
+        while p < self.src.len() && matches!(self.src[p], b' ' | b'\t') {
+            p += 1;
+        }
+        let start = p;
+        let part = |c: u8| c.is_ascii_digit() || c == b'.' || c == b'_';
+        while p < self.src.len() && part(self.src[p]) {
+            p += 1;
+        }
+        if !self.src.get(start).is_some_and(u8::is_ascii_digit) {
+            return None;
+        }
+        self.pos = p;
+        Some(String::from_utf8_lossy(&self.src[start..p]).into_owned())
+    }
+
     /// Return true if the next non-whitespace byte (after the current position) equals `b`.
     /// Used by the compiler to detect `name:` label syntax without consuming the colon.
     pub fn peek_after_whitespace(&self, b: u8) -> bool {

@@ -908,6 +908,12 @@ pub mod sync {
                 }
             }
         }
+        pub fn into_inner(this: Arc<T>) -> crate::option::Option<T> {
+            match Arc::try_unwrap(this) {
+                crate::result::Result::Ok(v) => crate::option::Option::Some(v),
+                crate::result::Result::Err(_) => crate::option::Option::None,
+            }
+        }
     }
 
     impl<T: ?Sized> Arc<T> {
@@ -1984,13 +1990,28 @@ pub mod sync {
         use crate::option::Option;
         use crate::result::Result;
 
-        #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+        #[derive(Copy, Clone, PartialEq, Eq)]
         pub struct SendError<T>(pub T);
 
-        #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+        impl<T> crate::fmt::Debug for SendError<T> {
+            fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+                f.write_str("SendError(..)")
+            }
+        }
+
+        #[derive(Copy, Clone, PartialEq, Eq)]
         pub enum TrySendError<T> {
             Full(T),
             Disconnected(T),
+        }
+
+        impl<T> crate::fmt::Debug for TrySendError<T> {
+            fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+                match self {
+                    TrySendError::Full(_) => f.write_str("Full(..)"),
+                    TrySendError::Disconnected(_) => f.write_str("Disconnected(..)"),
+                }
+            }
         }
 
         #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -2036,6 +2057,22 @@ pub mod sync {
 
         pub struct Receiver<T> {
             inner: crate::sync::Arc<crate::cell::UnsafeCell<ChannelInner<T>>>,
+        }
+
+        impl<T> crate::fmt::Debug for Sender<T> {
+            fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+                f.write_str("Sender { .. }")
+            }
+        }
+        impl<T> crate::fmt::Debug for SyncSender<T> {
+            fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+                f.write_str("SyncSender { .. }")
+            }
+        }
+        impl<T> crate::fmt::Debug for Receiver<T> {
+            fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+                f.write_str("Receiver { .. }")
+            }
         }
 
         pub fn channel<T>() -> (Sender<T>, Receiver<T>) {

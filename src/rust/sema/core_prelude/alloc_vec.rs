@@ -15,9 +15,21 @@ pub mod alloc {
 
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
     pub struct LayoutError;
+    impl crate::fmt::Display for LayoutError {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Write::write_str(f, "invalid parameters to Layout::from_size_align")
+        }
+    }
+    impl crate::error::Error for LayoutError {}
 
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
     pub struct TryReserveError;
+    impl crate::fmt::Display for TryReserveError {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Write::write_str(f, "memory allocation failed")
+        }
+    }
+    impl crate::error::Error for TryReserveError {}
 
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
     pub struct Layout {

@@ -1678,11 +1678,19 @@ impl<'a> BodyChecker<'a> {
     ) -> Result<HirExpr, RustError> {
         let skip_err_hint = matches!(
             &inner.kind,
-            ExprKind::MethodCall { method, .. }
+            ExprKind::MethodCall { method, ty_args, .. }
                 if matches!(
                     method.as_str(),
                     "map_err" | "ok_or" | "ok_or_else" | "context" | "with_context" | "optional"
                 )
+                || (method == "collect"
+                    && !ty_args.is_empty()
+                    && ty_args.iter().any(|ga| {
+                        matches!(
+                            ga,
+                            GenericArg::Type(te) if super::ast_util::type_expr_has_infer(te)
+                        )
+                    }))
                 || (method == "transpose"
                     && matches!(
                         &inner.kind,

@@ -197,9 +197,27 @@ impl<'a> BodyChecker<'a> {
                 span,
             });
         }
-        if let Some((enum_ty, v_idx)) =
-            self.sema
-                .resolve_enum_variant_path(segs, self.mod_id, self.self_ty)
+        if let Some((enum_ty, v_idx)) = self
+            .sema
+            .resolve_enum_variant_path(segs, self.mod_id, self.self_ty)
+            .or_else(|| {
+                if segs.len() >= 3
+                    && let Some(et) = self.sema.resolve_type_path_or_assoc(
+                        &segs[..segs.len() - 1],
+                        self.mod_id,
+                        self.self_ty,
+                    )
+                    && let TypeKind::Enum(e) = self.sema.types.get(et)
+                    && let Some(idx) = e
+                        .variants
+                        .iter()
+                        .position(|v| v.name == *segs.last().unwrap())
+                {
+                    Some((et, idx))
+                } else {
+                    None
+                }
+            })
         {
             let (disc, nfields, vname) = match self.sema.types.get(enum_ty) {
                 TypeKind::Enum(e) => {
@@ -1816,13 +1834,15 @@ impl<'a> BodyChecker<'a> {
                         );
                     }
                     if let (Some(ret_te), Some(rt)) = (&fdecl.ret, *r) {
+                        let (unify_mod, exp_rt) =
+                            self.expand_type_alias_for_unify(imp_mod, ret_te.clone());
                         self.sema.unify_type_expr(
-                            ret_te,
+                            &exp_rt,
                             rt,
                             &fdecl.generics,
                             &mut inf_types,
                             &mut inf_consts,
-                            imp_mod,
+                            unify_mod,
                             Some(concrete),
                         );
                     }
@@ -2114,16 +2134,6 @@ impl<'a> BodyChecker<'a> {
         expected: Option<TypeId>,
         span: Span,
     ) -> Result<HirExpr, RustError> {
-        let concrete = self.sema.resolve_type(qself, self.mod_id, self.self_ty)?;
-        let req_trait = trait_path.and_then(|tp| self.sema.resolve_trait_path(tp, self.mod_id));
-        let mut resolved_targs = Vec::new();
-        for ga in trait_args {
-            if let GenericArg::Type(te) = ga
-                && let Ok(t) = self.sema.resolve_type(te, self.mod_id, self.self_ty)
-            {
-                resolved_targs.push(t);
-            }
-        }
         let fn_hint = self
             .expected_closure_sig
             .as_ref()
@@ -2134,6 +2144,25 @@ impl<'a> BodyChecker<'a> {
                     _ => None,
                 })
             });
+        let concrete = if super::type_expr_has_infer(qself)
+            && let Some((ref exp_ps, _)) = fn_hint
+            && let Some(&p0) = exp_ps.first()
+        {
+            let p0_base = self.sema.types.deref_inner(p0).unwrap_or(p0);
+            self.resolve_partial_type_expr(qself, p0_base)
+                .or_else(|_| self.resolve_partial_type_expr(qself, p0))?
+        } else {
+            self.sema.resolve_type(qself, self.mod_id, self.self_ty)?
+        };
+        let req_trait = trait_path.and_then(|tp| self.sema.resolve_trait_path(tp, self.mod_id));
+        let mut resolved_targs = Vec::new();
+        for ga in trait_args {
+            if let GenericArg::Type(te) = ga
+                && let Ok(t) = self.sema.resolve_type(te, self.mod_id, self.self_ty)
+            {
+                resolved_targs.push(t);
+            }
+        }
         if let Some((cv, cty)) = self.sema.resolve_trait_assoc_const_with_args(
             concrete,
             req_trait,

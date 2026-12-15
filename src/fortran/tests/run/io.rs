@@ -1728,12 +1728,13 @@ fn an_unhandled_end_of_file_in_a_formatted_read_ends_the_program() {
     assert_eq!(run_all(src), 2);
 }
 
-/// A format given at run time is checked by the grammar the compile-time check uses.
+/// A format given at run time is checked by the grammar the compile-time check uses, for
+/// output and for input.
 #[test]
 #[cfg(feature = "std")]
 fn a_format_given_at_run_time_follows_the_constant_format_grammar() {
     let mut src = String::from(
-        "program corpus\n  implicit none\n  character(len=80) :: f\n  character(len=20) :: b\n  integer :: ios\n",
+        "program corpus\n  implicit none\n  character(len=80) :: f\n  character(len=20) :: b\n  integer :: ios, k\n",
     );
     for (n, (spec, valid)) in FORMAT_CORPUS.iter().enumerate() {
         let spec = spec.replace('\'', "''");
@@ -1742,7 +1743,9 @@ fn a_format_given_at_run_time_follows_the_constant_format_grammar() {
             n + 1
         );
     }
-    src += "end program\n";
+    src += "  b = '  5'\n  f = '(1PI3)'\n  read(b, f, iostat=ios) k\n  if (ios /= 5006) stop 998\n\
+            f = '(1P,I3)'\n  read(b, f, iostat=ios) k\n  if (ios /= 0 .or. k /= 5) stop 999\n\
+            end program\n";
     let rc = run_all(&src);
     assert_eq!(rc, 0, "{:?}", FORMAT_CORPUS.get(rc.max(1) as usize - 1));
 }

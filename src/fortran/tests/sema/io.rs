@@ -492,3 +492,26 @@ fn open_takes_file_as_its_status_requires() {
         }
     }
 }
+
+/// A data edit descriptor's width is not zero on input (F2018 13.7.2.1 p1): a READ with
+/// such a constant format, or naming such a FORMAT statement, is rejected; output takes it.
+#[test]
+fn an_input_format_takes_no_zero_width() {
+    let want = "invalid format: a data edit descriptor has a zero width on input";
+    for stmt in [
+        "read(*, '(I0)') n",
+        "read(*, 10) n",
+        "read(*, '(2X,F0.2)') x",
+        "read(*, '(G0)') x",
+    ] {
+        let src = format!(
+            "program p\n  integer :: n\n  real :: x\n  {stmt}\n  write(*, '(I0)') n\n  \
+             write(*, 10) n\n10 format(I3,I0)\nend program\n"
+        );
+        let errs = analyze(&src).expect_err(stmt);
+        assert!(errs.iter().any(|e| e.message == want), "{stmt}: {errs:?}");
+    }
+    let src = "program p\n  integer :: n\n  read(*, '(I3)') n\n  write(*, 10) n\n\
+               10 format(I0)\nend program\n";
+    analyze(src).unwrap_or_else(|e| panic!("{e:?}"));
+}

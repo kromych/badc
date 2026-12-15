@@ -26,17 +26,23 @@ pub(crate) fn format_diagnostic(spec: &str, span: Span) -> Option<FortranError> 
 
 /// Why `spec`, a format specification from its opening parenthesis, is invalid.
 pub(crate) fn format_error(spec: &str) -> Option<&'static str> {
-    Scan {
-        s: spec.as_bytes(),
-        i: 0,
-        data_seen: 0,
-        groups: Vec::new(),
-    }
-    .format()
-    .err()
+    Scan::new(spec, false).format().err()
+}
+
+/// The diagnostic for the format specification `spec` of an input statement at `span`:
+/// a data edit descriptor's width is not zero on input (F2018 13.7.2.1 p1).
+pub(crate) fn input_format_diagnostic(spec: &str, span: Span) -> Option<FortranError> {
+    let why = Scan::new(spec, true).format().err()?;
+    Some(FortranError::new(
+        Phase::Sema,
+        span,
+        format!("invalid format: {why}"),
+    ))
 }
 
 type Check = Result<(), &'static str>;
+
+const P_COMMA: &str = "a P edit descriptor is not followed by a comma";
 
 struct Scan<'a> {
     s: &'a [u8],
@@ -45,9 +51,25 @@ struct Scan<'a> {
     data_seen: usize,
     /// For each open group, `data_seen` at its start if it is an unlimited format item.
     groups: Vec<Option<usize>>,
+    /// The format is one of an input statement.
+    input: bool,
+    /// What precedes: 0 for '(', b',', b'P' for a scale factor, or b'I' for another item.
+    prev: u8,
 }
 
-impl Scan<'_> {
+impl<'a> Scan<'a> {
+    fn new(spec: &'a str, input: bool) -> Self {
+        let (s, groups) = (spec.as_bytes(), Vec::new());
+        Scan {
+            s,
+            i: 0,
+            data_seen: 0,
+            groups,
+            input,
+            prev: 0,
+        }
+    }
+
     /// The next byte that is not a blank, in upper case; 0 at the end.
     fn peek(&mut self) -> u8 {
         while matches!(self.s.get(self.i), Some(b' ' | b'\t')) {
@@ -84,15 +106,26 @@ impl Scan<'_> {
         while depth > 0 {
             match self.peek() {
                 0 => return Err("the format specification has no closing ')'"),
-                b',' => self.i += 1,
+                // F2018 R1303: a comma separates two format items.
+                b',' if matches!(self.prev, 0 | b',') => {
+                    return Err("a comma does not follow a format item");
+                }
+                b',' => (self.i, self.prev) = (self.i + 1, b','),
+                b')' if self.prev == b',' => {
+                    return Err("a comma is not followed by a format item");
+                }
                 b')' => {
-                    self.i += 1;
+                    (self.i, self.prev) = (self.i + 1, b'I');
                     depth -= 1;
                     if depth > 0 && self.groups.pop().flatten() == Some(self.data_seen) {
                         return Err("an unlimited format item has no data edit descriptor");
                     }
                 }
-                q @ (b'\'' | b'"') => self.literal(q)?,
+                b'\'' | b'"' if self.prev == b'P' => return Err(P_COMMA),
+                q @ (b'\'' | b'"') => {
+                    self.literal(q)?;
+                    self.prev = b'I';
+                }
                 _ => self.item(&mut depth)?,
             }
         }
@@ -127,6 +160,17 @@ impl Scan<'_> {
             return Err("the format specification has no closing ')'");
         }
         self.i += 1;
+        // C1302: the comma after a P edit descriptor is left out only before F, E, EN, ES,
+        // EX, D, or G, a slash without a repeat count, and a colon.
+        let p_ok = b"FEDG:".contains(&kind) || (kind == b'/' && n.is_none());
+        if self.prev == b'P' && !p_ok {
+            return Err(P_COMMA);
+        }
+        self.prev = match kind {
+            b'P' => b'P',
+            b'(' | b'*' => 0,
+            _ => b'I',
+        };
         if kind == b'P' {
             return n.map(|_| ()).ok_or("P has no scale factor");
         }
@@ -154,11 +198,11 @@ impl Scan<'_> {
             }
             b'/' | b'X' => {}
             _ if n.is_some() => return self.data(kind, c2),
-            b':' | b'$' | b'\\' => {}
+            b':' | b'$' => {}
             b'T' => {
                 self.i += usize::from(matches!(c2, b'L' | b'R'));
                 match self.number()? {
-                    Some(0) if !matches!(c2, b'L' | b'R') => return Err("T0 is not a position"),
+                    Some(0) => return Err("a T, TL, or TR position is not positive"),
                     None => return Err("a T edit descriptor has no position"),
                     _ => {}
                 }
@@ -181,6 +225,11 @@ impl Scan<'_> {
         }
         let exp = c == b'E' && matches!(c2, b'N' | b'S' | b'X');
         self.i += usize::from(exp);
+        let at = self.i;
+        if self.input && b"IBOZFDEG".contains(&c) && self.number()? == Some(0) {
+            return Err("a data edit descriptor has a zero width on input");
+        }
+        self.i = at;
         match c {
             b'I' | b'B' | b'O' | b'Z' => {
                 let (w, m) = self.widths(false, false, false)?;
@@ -218,8 +267,17 @@ impl Scan<'_> {
         let d = self
             .number()?
             .ok_or("'.' is not followed by a digit count")?;
-        if allow_e && self.eat(b'E') && !matches!(self.number()?, Some(1..)) {
-            return Err("an exponent width is not positive");
+        // G0.d edits a real value as E or F editing with d digits (13.7.2.3.3 p5); C1308.
+        if g && w == 0 && d == 0 {
+            return Err("the digit count of G0.d is not positive");
+        }
+        if allow_e && self.eat(b'E') {
+            if g && w == 0 {
+                return Err("G0.d takes no exponent width");
+            }
+            if !matches!(self.number()?, Some(1..)) {
+                return Err("an exponent width is not positive");
+            }
         }
         Ok((w, Some(d)))
     }

@@ -13,8 +13,8 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-/// Format specifications and whether they are valid: the compile-time check and the
-/// run-time format engine have to agree on each.
+/// Format specifications and whether they are valid: the compile-time check and the format
+/// engine, with the check of a format given at run time, have to agree on each.
 const FORMAT_CORPUS: &[(&str, bool)] = &[
     ("(I5)", true),
     ("(I5.3,I0,I0.0)", true),
@@ -26,12 +26,15 @@ const FORMAT_CORPUS: &[(&str, bool)] = &[
     ("(3I4,2(I3,1X),4(2(I1)))", true),
     ("(I3,/,I3,3/,5X,I3)", true),
     ("(I2,X,I2)", true),
-    ("(T10,I2,TL3,TR2,TL0)", true),
+    ("(T10,I2,TL3,TR2,TL1)", true),
     ("(SP,I3,SS,I3,S,I3,BN,BZ)", true),
     ("(RU,RD,RZ,RN,RC,RP,DC,F8.2,DP)", true),
     ("(2P,E12.4,-1P,F8.2,+1P,F8.2,0P)", true),
     ("('it''s',I2,\"q\"\"\",3Habc)", true),
-    ("(I3:,I3$,I3\\)", true),
+    ("(I3:,I3$,I3)", true),
+    ("(1PF6.2,1P2E9.2,1P/,1P:,1P,I3,-2P EN9.2)", true),
+    ("(I3 I4,'a'I2,2(I1)I1)", true),
+    ("(G0.1)", true),
     ("( 1x, i 1 2 , s p, e n 9 . 2 , r u )", true),
     ("(I3) trailing text", true),
     ("(A,*(I3))", true),
@@ -72,6 +75,17 @@ const FORMAT_CORPUS: &[(&str, bool)] = &[
     ("(2*(I3))", false),
     ("(*)", false),
     ("(*(5X,:))", false),
+    ("(TL0,I3)", false),
+    ("(TR0)", false),
+    ("(G0.0)", false),
+    ("(G0.3E2)", false),
+    ("(,I3)", false),
+    ("(I3,)", false),
+    ("(I3,,I4)", false),
+    ("(1PI3)", false),
+    ("(1P'a')", false),
+    ("(1P2/)", false),
+    ("(I3,\\)", false),
 ];
 
 #[cfg(all(feature = "std", feature = "optimizer"))]

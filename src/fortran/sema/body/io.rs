@@ -11,7 +11,7 @@ use crate::fortran::hir::*;
 use crate::fortran::span::Span;
 use crate::fortran::types::*;
 
-use super::super::format::format_diagnostic;
+use super::super::format::{format_diagnostic, format_error, input_format_diagnostic};
 use super::ProcAnalyzer;
 use super::expr::{
     expr_has_paren_in_designator, hir_expr_has_vector_subscript, hir_expr_is_lvalue_designator,
@@ -393,6 +393,9 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
         }
         let internal = matches!(unit, HirIoUnit::InternalString(_));
         let list = matches!(fmt, HirIoFmt::ListDirected | HirIoFmt::Namelist { .. });
+        if is_read {
+            self.check_input_format(&fmt, span);
+        }
         let unformatted = matches!(fmt, HirIoFmt::Unformatted);
         // F2018 12.6.2.1: C1216 for NML=, C1221 for ADVANCE=.
         if nml && (fmt_given && !matches!(fmt, HirIoFmt::Namelist { .. }) || !items.is_empty()) {
@@ -822,6 +825,22 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                 }
             };
             self.io_error(span, &msg);
+        }
+    }
+
+    /// Report a constant format of an input statement, or the FORMAT statement it names,
+    /// that is valid only for output.
+    fn check_input_format(&mut self, fmt: &HirIoFmt, span: Span) {
+        let spec = match fmt {
+            HirIoFmt::Label(l) => self.formats.get(l).map(|s| format!("({s})")),
+            HirIoFmt::Expr(HirExpr {
+                kind: HirExprKind::Const(ConstVal::Char(t)),
+                ..
+            }) => Some(String::from_utf8_lossy(t).into_owned()),
+            _ => None,
+        };
+        if let Some(spec) = spec.filter(|s| format_error(s).is_none()) {
+            self.ctx.errors.extend(input_format_diagnostic(&spec, span));
         }
     }
 

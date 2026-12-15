@@ -277,7 +277,7 @@ static int parse(struct parser *p) {
         }
         if (!has)
             switch (kind) {
-            case ':': case '$': case '\\':
+            case ':': case '$':
                 if (!add(p, kind == ':' ? K_COLON : K_DOLLAR))
                     return 0;
                 continue;
@@ -285,7 +285,7 @@ static int parse(struct parser *p) {
                 if (!(it = add(p, c2 == 'L' ? K_TL : c2 == 'R' ? K_X : K_T)))
                     return 0;
                 p->i += c2 == 'L' || c2 == 'R';
-                if (number(p, &it->w) <= 0 || (it->kind == K_T && it->w == 0))
+                if (number(p, &it->w) <= 0 || it->w == 0)
                     return 0;
                 continue;
             case 'S':

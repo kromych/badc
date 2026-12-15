@@ -1281,3 +1281,42 @@ end program fortn
         std::fs::remove_file(dir.join("fort.11")).unwrap();
     }
 }
+
+/// A constant format is checked at compile time (F2018 13.3), so a program links the run-time
+/// check of a format only with a format given at run time, for output or for input.
+#[test]
+fn only_a_format_given_at_run_time_links_its_check() {
+    let dir = TempDir::new("badc-cli-f90-fmtcheck");
+    for (stem, body, checked) in [
+        ("list", "  print *, 1\n", false),
+        (
+            "label",
+            "  write(*, '(I3)') 1\n  write(*, 10) 2.0\n10 format(1PE9.2)\n",
+            false,
+        ),
+        (
+            "output",
+            "  character(4) :: f = '(I3)'\n  write(*, f) 1\n",
+            true,
+        ),
+        (
+            "input",
+            "  character(4) :: f = '(I3)'\n  read(*, f) k\n",
+            true,
+        ),
+    ] {
+        let src = dir.join(format!("{stem}.f90"));
+        std::fs::write(&src, format!("program {stem}\n{body}end program\n")).unwrap();
+        let map = dir.join(format!("{stem}.map"));
+        let out = badc(&dir)
+            .arg(&src)
+            .arg("-o")
+            .arg(exe_path(&dir, stem))
+            .arg(format!("-Wl,-Map={}", map.display()))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{stem}: {out:?}");
+        let map = std::fs::read_to_string(&map).unwrap();
+        assert_eq!(map.contains("fortran_fmtcheck.c"), checked, "{stem}");
+    }
+}

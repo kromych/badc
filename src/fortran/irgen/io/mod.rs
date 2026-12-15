@@ -211,7 +211,10 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
     }
 
     /// The address and length of the format `fmt` names: a FORMAT statement's or a
-    /// character constant's text, or a character variable's value.
+    /// character constant's text, or a character variable's value. A format given at run
+    /// time is checked first against the rules of F2018 13.3 that the engine does not need to
+    /// read it (`libc/lib/fortran_fmtcheck.c`): one that breaks a rule gets the length 0, an
+    /// invalid format. A constant one is checked at compile time.
     pub(super) fn format_spec(&mut self, fmt: &HirIoFmt) -> Option<FormatText> {
         let text = match fmt {
             HirIoFmt::Label(lbl) => format!("({})", self.proc.formats.get(lbl)?),
@@ -234,6 +237,11 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     let esz = self.load_desc_elem_size(desc_ptr);
                     let n = self.emit_desc_total_elems(desc_ptr, rank);
                     let len = self.b.binop(BinOp::Mul, esz, n);
+                    let len = self.fmt_call(
+                        "__badc_f90_fmt_check",
+                        alloc::vec![tbuf, len],
+                        FpMask::EMPTY,
+                    );
                     let mut temps = alloc::vec![(tdesc, tbuf, rank, base)];
                     temps.extend(owned_buf.map(|ob| (desc_ptr, ob, rank, base)));
                     return Some(FormatText {
@@ -244,6 +252,11 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 }
                 _ => match self.eval_expr(e) {
                     RVal::Char { ptr, len } => {
+                        let len = self.fmt_call(
+                            "__badc_f90_fmt_check",
+                            alloc::vec![ptr, len],
+                            FpMask::EMPTY,
+                        );
                         let temps = Vec::new();
                         return Some(FormatText { ptr, len, temps });
                     }

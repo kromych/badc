@@ -1695,3 +1695,67 @@ fn main() {
         );
     }
 }
+
+#[test]
+fn cli_rust_named_thread_tls_and_transparent_abi() {
+    let dir = TempDir::new("badc-cli-rust-thread-tls-abi");
+    let src = dir.join("main.rs");
+    std::fs::write(
+        &src,
+        r#"
+use std::sync::mpsc;
+
+#[repr(transparent)]
+#[derive(Copy, Clone)]
+struct PairF32([f32; 2]);
+
+extern "C" fn sum_pair(p: PairF32) -> f32 {
+    p.0[0] + p.0[1]
+}
+
+fn main() {
+    assert_eq!(std::thread::current().name(), Some("main"));
+    let main_id = std::thread::current().id();
+    let (tx, rx) = mpsc::channel();
+    let jh = std::thread::Builder::new()
+        .name(String::from("badc-worker"))
+        .spawn(move || {
+            let cur = std::thread::current();
+            assert_eq!(cur.name(), Some("badc-worker"));
+            assert_ne!(cur.id(), main_id);
+            tx.send(sum_pair(PairF32([1.5, 2.5]))).unwrap();
+            42i32
+        })
+        .unwrap();
+    assert_eq!(jh.thread().name(), Some("badc-worker"));
+    assert_eq!(jh.join().unwrap(), 42);
+    assert_eq!(rx.recv().unwrap(), 4.0);
+}
+"#,
+    )
+    .unwrap();
+
+    for (tag, flags) in [("o0", vec!["-O0"]), ("opt", vec!["-O", "--verify-ssa"])] {
+        let bin = exe_path(&dir, &format!("th_{tag}"));
+        let out = badc()
+            .args(&flags)
+            .arg(&src)
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "build ({tag}) failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let run = Command::new(&bin).output().unwrap();
+        assert!(
+            run.status.success(),
+            "run ({tag}) failed (rc={:?}):\nstdout={}\nstderr={}",
+            run.status.code(),
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+}

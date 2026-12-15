@@ -2471,3 +2471,353 @@ fn main() -> i32 {
         "misaligned gutter bars {pipe_cols:?} in:\n{rendered}"
     );
 }
+
+#[test]
+fn test_std_core_abi_and_layout_guarantees() {
+    run_rust_both(
+        r#"
+use std::cell::{Cell, UnsafeCell};
+use std::io::{IoSlice, IoSliceMut};
+use std::mem::{align_of, size_of, transmute, MaybeUninit};
+use std::num::{NonZeroI64, NonZeroU32, NonZeroU8};
+use std::os::fd::{BorrowedFd, OwnedFd};
+use std::ptr::NonNull;
+
+trait Foo {
+    fn val(&self) -> i32;
+}
+struct Bar(i32);
+impl Foo for Bar {
+    fn val(&self) -> i32 { self.0 }
+}
+
+#[repr(C)]
+enum ReprCEnum {
+    A(u8),
+    B(u64),
+}
+
+#[repr(C, u8)]
+enum ReprCU8Enum {
+    A(u16) = 3,
+    B(u32) = 7,
+}
+
+#[repr(u8)]
+enum ReprU8Enum {
+    X(u8) = 1,
+    Y(u32) = 2,
+}
+
+#[repr(transparent)]
+struct WrapF64((), f64, [u8; 0]);
+
+#[repr(transparent)]
+enum SingleVarTransparent {
+    Only((), i32),
+}
+
+extern "C" fn add_wrap(a: WrapF64, b: SingleVarTransparent) -> WrapF64 {
+    let SingleVarTransparent::Only((), iv) = b;
+    WrapF64((), a.1 + (iv as f64), [])
+}
+
+fn main() -> i32 {
+    // Niche optimization sizes for guaranteed NPO types.
+    assert_eq!(size_of::<Option<Box<i32>>>(), size_of::<*mut i32>());
+    assert_eq!(size_of::<Option<NonNull<u8>>>(), size_of::<*mut u8>());
+    assert_eq!(size_of::<Option<&u64>>(), size_of::<*const u64>());
+    assert_eq!(size_of::<Option<&mut u64>>(), size_of::<*mut u64>());
+    assert_eq!(size_of::<Option<fn(i32) -> i32>>(), size_of::<usize>());
+    assert_eq!(size_of::<Option<NonZeroU8>>(), 1);
+    assert_eq!(size_of::<Option<NonZeroU32>>(), 4);
+    assert_eq!(size_of::<Option<NonZeroI64>>(), 8);
+    assert_eq!(size_of::<Option<OwnedFd>>(), 4);
+    assert_eq!(size_of::<Option<BorrowedFd>>(), 4);
+    assert_eq!(size_of::<Option<Box<dyn Foo>>>(), 16);
+    assert_eq!(size_of::<Option<&[u8]>>(), 16);
+    assert_eq!(size_of::<Option<&str>>(), 16);
+    assert_eq!(size_of::<Option<Option<NonZeroU8>>>(), 2);
+
+    // Exact niche bit-patterns: 0 for NonNull/NonZero, -1 for OwnedFd/BorrowedFd.
+    let none_nz: Option<NonZeroU32> = None;
+    let raw_nz: u32 = unsafe { transmute(none_nz) };
+    assert_eq!(raw_nz, 0);
+    let none_bfd: Option<BorrowedFd> = None;
+    let raw_bfd: i32 = unsafe { transmute(none_bfd) };
+    assert_eq!(raw_bfd, -1);
+    let some_bfd: Option<BorrowedFd> = Some(unsafe { BorrowedFd::borrow_raw(0) });
+    let raw_some_bfd: i32 = unsafe { transmute(some_bfd) };
+    assert_eq!(raw_some_bfd, 0);
+
+    // Niche suppression inside interior-mutability / uninit wrappers.
+    assert!(size_of::<Option<UnsafeCell<NonZeroU8>>>() > 1);
+    assert!(size_of::<Option<Cell<NonZeroU8>>>() > 1);
+    assert!(size_of::<Option<MaybeUninit<NonZeroU8>>>() > 1);
+
+    // RFC 2195 repr(C) / repr(C, u8) / repr(u8) enums.
+    assert_eq!(size_of::<ReprCEnum>(), 16);
+    assert_eq!(align_of::<ReprCEnum>(), 8);
+    assert_eq!(size_of::<ReprCU8Enum>(), 8);
+    assert_eq!(align_of::<ReprCU8Enum>(), 4);
+    assert_eq!(size_of::<ReprU8Enum>(), 8);
+    let e = ReprCU8Enum::B(42);
+    let tag: u8 = unsafe { *(&e as *const ReprCU8Enum as *const u8) };
+    assert_eq!(tag, 7);
+
+    // IoSlice / IoSliceMut match POSIX iovec layout.
+    assert_eq!(size_of::<IoSlice>(), 16);
+    assert_eq!(align_of::<IoSlice>(), 8);
+    assert_eq!(size_of::<IoSliceMut>(), 16);
+    assert_eq!(align_of::<IoSliceMut>(), 8);
+
+    // repr(transparent) ABI call.
+    let r = add_wrap(WrapF64((), 12.5, []), SingleVarTransparent::Only((), 30));
+    assert_eq!(r.1 as i32, 42);
+    r.1 as i32
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn test_async_disjoint_field_capture_and_unsized_drop_in_place() {
+    run_rust_both(
+        r#"
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::Arc;
+use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+
+fn noop_waker() -> Waker {
+    fn clone(_: *const ()) -> RawWaker { RawWaker::new(std::ptr::null(), &VT) }
+    fn noop(_: *const ()) {}
+    static VT: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
+    unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VT)) }
+}
+
+fn block_on<F: Future>(mut fut: F) -> F::Output {
+    let w = noop_waker();
+    let mut cx = Context::from_waker(&w);
+    let mut p = unsafe { Pin::new_unchecked(&mut fut) };
+    loop {
+        if let Poll::Ready(v) = p.as_mut().poll(&mut cx) {
+            return v;
+        }
+    }
+}
+
+static DROPS: AtomicI32 = AtomicI32::new(0);
+
+struct DropCount(i32);
+impl Drop for DropCount {
+    fn drop(&mut self) {
+        DROPS.fetch_add(self.0, Ordering::SeqCst);
+    }
+}
+
+trait DynItem {
+    fn get(&self) -> i32;
+}
+struct DynImpl {
+    v: i32,
+    _d: DropCount,
+}
+impl DynItem for DynImpl {
+    fn get(&self) -> i32 { self.v }
+}
+
+struct Holder {
+    a: DropCount,
+    b: i32,
+}
+
+async fn yield_val(x: i32) -> i32 { x }
+
+fn main() -> i32 {
+    // 1. Disjoint field capture in async block must NOT capture unreferenced field `a`.
+    let h = Holder { a: DropCount(100), b: 10 };
+    let fut = async {
+        let x = yield_val(h.b).await;
+        x + 5
+    };
+    let moved_a = h.a;
+    assert_eq!(DROPS.load(Ordering::SeqCst), 0);
+    drop(moved_a);
+    assert_eq!(DROPS.load(Ordering::SeqCst), 100);
+    let r = block_on(fut);
+    assert_eq!(r, 15);
+
+    // 2. Unsized drop_in_place on Arc<dyn Trait>, Rc<dyn Trait>, and Box<[DropCount]>.
+    {
+        let a: Arc<dyn DynItem> = Arc::new(DynImpl { v: 7, _d: DropCount(1) });
+        assert_eq!(a.get(), 7);
+    }
+    assert_eq!(DROPS.load(Ordering::SeqCst), 101);
+    {
+        let rc: Rc<dyn DynItem> = Rc::new(DynImpl { v: 9, _d: DropCount(2) });
+        assert_eq!(rc.get(), 9);
+    }
+    assert_eq!(DROPS.load(Ordering::SeqCst), 103);
+    {
+        let mut arr = [DropCount(10), DropCount(20)];
+        let slice_ptr: *mut [DropCount] = &mut arr[..];
+        unsafe { std::ptr::drop_in_place(slice_ptr); }
+        std::mem::forget(arr);
+    }
+    assert_eq!(DROPS.load(Ordering::SeqCst), 133);
+    r
+}
+"#,
+        15,
+    );
+}
+
+#[test]
+fn test_openvmm_unit_test_fixes() {
+    run_rust_both(
+        r#"
+use std::assert_matches;
+use std::collections::VecDeque;
+use std::future::Future;
+use std::io::{BufRead, Read, Write};
+use std::panic::AssertUnwindSafe;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+
+// 1. Forward recursive where-bound inference before struct default fallback.
+struct DefaultRes;
+struct NoRes;
+trait MyEncoding<T, R> {}
+trait DefaultEnc {
+    type Encoding;
+}
+struct Enc;
+struct Msg(i32);
+impl DefaultEnc for Msg {
+    type Encoding = Enc;
+}
+impl MyEncoding<Msg, NoRes> for Enc {}
+
+struct Serialized<R = DefaultRes> {
+    data: i32,
+    _r: Vec<R>,
+}
+impl<R> Serialized<R> {
+    fn from_msg<T: DefaultEnc>(m: T) -> Self
+    where
+        T::Encoding: MyEncoding<T, R>,
+    {
+        let _ = m;
+        Serialized { data: 11, _r: Vec::new() }
+    }
+}
+
+// 2. Self::to_le_bytes(self) inside trait impl for u32 must resolve to inherent method.
+trait Observable: Copy {
+    fn to_le_bytes(self) -> [u8; 4];
+}
+impl Observable for u32 {
+    fn to_le_bytes(self) -> [u8; 4] {
+        Self::to_le_bytes(self)
+    }
+}
+fn call_obs<T: Observable>(x: T) -> [u8; 4] {
+    x.to_le_bytes()
+}
+
+// 3. Extension trait assoc fn returning a different generic type.
+struct BuilderBox<T>(Vec<T>);
+impl<T> BuilderBox<T> {
+    fn weak(&self) -> Option<T> {
+        None
+    }
+    fn build(mut self, v: T) -> usize {
+        self.0.push(v);
+        self.0.len()
+    }
+}
+fn take_opt(_: Option<i32>) {}
+trait ArcExt<T> {
+    fn new_builder() -> BuilderBox<T>;
+}
+impl<T> ArcExt<T> for Arc<T> {
+    fn new_builder() -> BuilderBox<T> {
+        BuilderBox(Vec::new())
+    }
+}
+
+fn make_waker(tag: usize) -> Waker {
+    fn clone(p: *const ()) -> RawWaker { RawWaker::new(p, &V) }
+    fn noop(_: *const ()) {}
+    static V: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
+    unsafe { Waker::from_raw(RawWaker::new(tag as *const (), &V)) }
+}
+
+struct ReadyVal(i32);
+impl Future for ReadyVal {
+    type Output = i32;
+    fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<i32> {
+        Poll::Ready(self.0)
+    }
+}
+
+fn main() -> i32 {
+    // 1. Serialized::<NoRes> inferred via where bound (size_of::<NoRes>() == 0).
+    let s = Serialized::from_msg(Msg(1));
+    assert_eq!(s.data, 11);
+
+    // 2. Primitive Self::to_le_bytes(self) does not infinitely recurse.
+    let le = call_obs(0x0403_0201u32);
+    assert_eq!(le, [1, 2, 3, 4]);
+
+    // 3. Extension trait assoc fn on Arc returning BuilderBox<i32>.
+    let b = Arc::new_builder();
+    take_opt(b.weak());
+    assert_eq!(b.build(99i32), 1);
+
+    // 4. Main thread name & ThreadId accessible single-threaded.
+    let cur = std::thread::current();
+    assert_eq!(cur.name(), Some("main"));
+    let _main_id = cur.id();
+
+    // 5. Waker::will_wake + AssertUnwindSafe<F>: Future.
+    let w1 = make_waker(1);
+    let w2 = make_waker(1);
+    assert!(w1.will_wake(&w2));
+    let mut cx = Context::from_waker(&w1);
+    let mut aus = AssertUnwindSafe(ReadyVal(5));
+    let polled = unsafe { Pin::new_unchecked(&mut aus) }.poll(&mut cx);
+    assert_matches!(polled, Poll::Ready(5));
+
+    // 6. VecDeque<u8>: Read + BufRead + Write + untyped vec![0xa5; n] + symmetric &[u8] == Vec<u8>.
+    let mut q: VecDeque<u8> = VecDeque::new();
+    let src = vec![0xa5; 4];
+    q.write_all(&src).unwrap();
+    assert_eq!(q.fill_buf().unwrap().len(), 4);
+    let mut dst = vec![0; 4];
+    q.read_exact(&mut dst).unwrap();
+    assert_eq!(dst.as_slice(), src);
+    assert_eq!(&dst[..], src);
+
+    // 7. Mixed &[u8; N] and &[u8] slice unsizing + ptr::dangling_mut.
+    let joined = [&[0x12][..], &0x3456u16.to_ne_bytes(), &0x789abcdeu32.to_ne_bytes()].concat();
+    assert_eq!(joined.len(), 7);
+    assert!(!std::ptr::dangling_mut::<u64>().is_null());
+
+    // 8. Tuple-let slice-to-array hint + array .contains(&u8).
+    let (mut buf, len): ([u8; 3], usize) = ([0; 3], 3);
+    buf[0] = 2;
+    assert!([1, 2, 4, 8].contains(&buf[0]));
+    assert_eq!(len, 3);
+
+    s.data + 5 + (joined.len() as i32)
+}
+"#,
+        23,
+    );
+}

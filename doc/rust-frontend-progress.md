@@ -380,3 +380,33 @@ Structured in topological order so foundational IR-shape and lifetime fixes unlo
   - **`25 / 25`** Top 25 crates + **`50 / 50`** Next 50 crates (`100.0%`)
   - `cargo fmt --check` clean, `0` Clippy warnings under both `--locked --all-features --all-targets -- -D warnings` and `--locked --no-default-features -- -D warnings`, `0` non-ASCII lines, and `<10%` comment ratio across all modified files.
 
+### Phase 18: OpenVMM Full Bring-Up, Linux 6.18.33 Boot (`-O0` & `-O --verify-ssa`), `std`/`core` ABI & Layout Audit, and OpenVMM Unit Tests
+
+- [x] **Track 18A -- Mutability Enforcement & Rich Diagnostic Gutter Alignment**
+  - Enforced Rust mutability rules across assignments, compound assignments, destructuring assignments, `&mut` borrows, field/index projections, deferred initialization (`let a; a = 1;`), closures, and `static` bindings (`src/rust/sema/body/{mod,ops,expr}.rs`).
+  - Fixed multi-digit line-number vertical bar (`|`) alignment in `RustError::render_rich` (`src/rust/error.rs`).
+- [x] **Track 18B -- True Suspending Async State Machines, `#[link_section]` / `linkme`, & macOS `-framework` Linking**
+  - Replaced synchronous `async` lowering with true suspending coroutine state machines (`src/rust/sema/async_lower.rs`, `src/rust/sema/closures.rs`, `src/rust/irgen/`), supporting `.await` across nested control flow, cancellation drops, multi-threaded wakers, and RFC 2229 disjoint field captures in `async` blocks, `async` closures, and nested closure/async captures.
+  - Added `#[link_section]` emission and Mach-O/ELF start/stop section symbols (`linkme` distributed slices), plus macOS `-framework` / `--sysroot` `.tbd` linking in `badc`'s native linker.
+  - Added unsized `core::ptr::drop_in_place` glue (`src/rust/sema/drops/glue.rs`, `HirExprKind::DropBoxDyn { ptr, free_mem }`) for `dyn Trait` (`Arc<dyn Trait>`, `Rc<dyn Trait>`, `*mut dyn Trait`), `[T]` slices, and unsized structs.
+- [x] **Track 18C -- `std`/`core` Guaranteed ABI & Data Layout Audit**
+  - Audited and aligned all guaranteed Rust `std`/`core` layouts and ABIs against `rustc` and bidirectional C+Rust FFI (`cc -O2` + `badc` at `-O0` and `-O --verify-ssa`):
+    - Niche optimization (`EnumNiche` in `src/rust/types.rs` / `sema` / `irgen`) for `Box<T>`, `NonNull<T>`, `&T`, `&mut T`, `fn(...)`, `NonZero*`, `OwnedFd` / `BorrowedFd` (sentinel `-1`), fat pointers (`Box<dyn Trait>`, `&[T]`, `&str`), and nested `Option<Option<NonZero*>>`, with niche suppression inside `UnsafeCell`, `Cell`, and `MaybeUninit`.
+    - RFC 2195 `#[repr(C)]`, `#[repr(C, u8)]`, and `#[repr(u8)]` enums with fields.
+    - `#[repr(transparent)]` FFI ABI lowering (floats, HFAs, small ints, single-variant enums, ZST fields) matching the underlying non-ZST field.
+    - POSIX `IoSlice` / `IoSliceMut` matching `iovec` (`size_of == 16`, `align_of == 8`), `c_char` / `c_long`, and `ArcInner<T>` / `Arc<T>` layout parity.
+- [x] **Track 18D -- OpenVMM 472-Crate Full Build & Linux 6.18.33 Boot on Apple Silicon HVF (`rc=0`)**
+  - Built and linked the complete `openvmm` binary (472 crates, including `hypervisor` HVF, `mesh`, `pal_async`, `vmcore`, `virtio`, `serial_pl011`, `acpi`, `pci_core`, `linkme` distributed slices, and proc-macros) with `badc` at BOTH `-O0` (`338.9s`, `122M` `.o`) and `-O --verify-ssa` (`688.0s`, `62M` `.o`, `0` panics, `0` SSA errors).
+  - Both `openvmm_o0` and `openvmm_opt` boot Linux 6.18.33 on Apple Silicon HVF (`--single-process --com1`), print `BADC_VM_BOOT_OK` and `Linux (none) 6.18.33`, execute `poweroff -f`, cleanly tear down all state units (`state_unit: stop`: `1.29ms` at `-O0`, `279us` at `-O`), and exit with **`rc=0`**.
+- [x] **Track 18E -- OpenVMM Workspace Unit Tests (`badc --rust-test`) & Real Bug Fixes**
+  - Fixed forward-direction recursive `where` trait-bound inference before struct default fallback (`SerializedMessage::from_message` in `generic_calls.rs` / `calls.rs`), per-thread TLS `std::thread::current()` / `Builder::name` / `ThreadId` (`std_prelude/os_sys.rs`), `Self::to_le_bytes(self)` inherent-primitive precedence over trait impls (fixing infinite self-recursion in `rand_core::Observable`), `Waker::will_wake` vtable value equality, `AssertUnwindSafe<F>: Future`, `VecDeque<u8>: Read/BufRead/Write`, `core::ptr::{dangling, dangling_mut}`, `assert_matches!` / `debug_assert_matches!`, symmetric `&[T] == Vec<T>`, untyped `vec![lit; n]` inference, mixed `&[T; N]`/`&[T]` slice unsizing, and extension-trait assoc fn `hint_target_gid` resolution (`Arc::new_cyclic_builder`).
+  - **240 passing OpenVMM unit tests across 12 workspace crates** via `badc --rust-test`:
+    - `acpi` (`50/50`), `vm_topology` (`44/44`), `mesh_channel_core` (`36/36`), `vmcore` (`34/34`), `sparse_mmap` (`23/23` macOS-valid tests; matches `rustc` on macOS `MADV_DONTNEED`), `serial_pl011` (`15/15`), `trycopy` (`15/15`), `serial_16550` (`7/7`), `state_unit` (`7/7`), `chipset_device` (`4/4`), `arc_cyclic_builder` (`4/4`), `vm_resource` (`1/1`).
+- [x] **Full Phase 18 Verification Gate (All Green)**:
+  - `cargo fmt --check` clean, `0` Clippy warnings under both `--locked --all-features --all-targets -- -D warnings` and `--locked --no-default-features -- -D warnings`.
+  - **`54 / 54`** `rust::` unit tests (`test_std_core_abi_and_layout_guarantees`, `test_async_disjoint_field_capture_and_unsized_drop_in_place`, `test_openvmm_unit_test_fixes`, `mutability_checks_and_diagnostic_gutter_alignment`).
+  - **`18 / 18`** `cli_rust` native integration tests (`cli_rust_named_thread_tls_and_transparent_abi`).
+  - **`6,092 / 6,092`** C library & backend tests (`cargo test --features full --lib`, `0` failed).
+  - `0` non-ASCII lines across all modified `.rs` files.
+
+

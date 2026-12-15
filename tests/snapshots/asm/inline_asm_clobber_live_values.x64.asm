@@ -68,27 +68,27 @@ Disassembly of section .text:
                	movq	0x68(%rsp), %r10
                	shlq	$0x2, %r10
                	movq	%r10, 0x68(%rsp)
-               	addq	0x68(%rsp), %rax
+               	addq	%r10, %rax
                	movq	0x60(%rsp), %r10
                	shlq	$0x3, %r10
                	movq	%r10, 0x60(%rsp)
-               	addq	0x60(%rsp), %rax
+               	addq	%r10, %rax
                	movq	0x58(%rsp), %r10
                	shlq	$0x4, %r10
                	movq	%r10, 0x58(%rsp)
-               	addq	0x58(%rsp), %rax
+               	addq	%r10, %rax
                	movq	0x50(%rsp), %r10
                	shlq	$0x5, %r10
                	movq	%r10, 0x50(%rsp)
-               	addq	0x50(%rsp), %rax
+               	addq	%r10, %rax
                	movq	0x48(%rsp), %r10
                	shlq	$0x6, %r10
                	movq	%r10, 0x48(%rsp)
-               	addq	0x48(%rsp), %rax
+               	addq	%r10, %rax
                	movq	0x40(%rsp), %r10
                	shlq	$0x7, %r10
                	movq	%r10, 0x40(%rsp)
-               	addq	0x40(%rsp), %rax
+               	addq	%r10, %rax
                	popq	%rbp
                	popq	%rbx
                	popq	%r12

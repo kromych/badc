@@ -59,7 +59,7 @@ Disassembly of section .text:
                	rorl	$0x18, %ebx
                	addl	%ebx, %eax
                	movq	%rax, 0x40(%rsp)
-               	xorl	0x40(%rsp), %ebp
+               	xorl	%eax, %ebp
                	rorl	$0x19, %ebp
                	movl	0x64(%rsp), %ecx
                	movl	%ecx, %edx
@@ -74,11 +74,11 @@ Disassembly of section .text:
                	rorl	$0x14, %r8d
                	leal	(%rdx,%r8), %eax
                	movq	%rax, 0x50(%rsp)
-               	xorl	0x50(%rsp), %edi
+               	xorl	%eax, %edi
                	rorl	$0x18, %edi
                	leal	(%rcx,%rdi), %eax
                	movq	%rax, 0x48(%rsp)
-               	xorl	0x48(%rsp), %r8d
+               	xorl	%eax, %r8d
                	rorl	$0x19, %r8d
                	movl	0x68(%rsp), %ecx
                	movl	%ecx, %edx
@@ -93,7 +93,7 @@ Disassembly of section .text:
                	rorl	$0x14, %esi
                	leal	(%rdx,%rsi), %eax
                	movq	%rax, 0x58(%rsp)
-               	xorl	0x58(%rsp), %r9d
+               	xorl	%eax, %r9d
                	rorl	$0x18, %r9d
                	leal	(%rcx,%r9), %r15d
                	xorl	%r15d, %esi

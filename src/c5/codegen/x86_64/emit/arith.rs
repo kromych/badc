@@ -1328,6 +1328,12 @@ fn emit_fp_compare(
 /// register (a scratch could hold a live lhs under high pressure). Shifts
 /// are excluded: x86 reads the shift count from cl. `None` when the op
 /// takes the register path.
+///
+/// The operand comes from a register instead when [`CodeBuf::holding`]
+/// names the one the slot was stored from: it does so only while nothing
+/// follows the store and no branch lands after it. Between that answer and
+/// the read only the lhs read is emitted, which writes `rd` alone, so a
+/// register other than `rd` still holds the value.
 #[allow(clippy::too_many_arguments)]
 fn emit_binop_spilled_rhs(
     code: &mut CodeBuf,
@@ -1350,11 +1356,18 @@ fn emit_binop_spilled_rhs(
     if !arith && cmp_cc.is_none() {
         return None;
     }
+    let held = code
+        .holding(rhs_base.0, rhs_off, SpillWidth::Int)
+        .filter(|&r| r != rd.0);
     let Some(rn) = int_operand_into_rd(code, lhs_place, rd, frame) else {
         return Some(fail("Binop: lhs not int reg / spill"));
     };
     if let Some(cc) = cmp_cc {
-        emit_rm(code, Mnem::Cmp, cmp_width(func, v), rn, rhs_base, rhs_off);
+        let w = cmp_width(func, v);
+        match held {
+            Some(r) => emit_rr(code, Mnem::Cmp, w, rn, Reg(r)),
+            None => emit_rm(code, Mnem::Cmp, w, rn, rhs_base, rhs_off),
+        }
         if finish_int_cmp(code, v, cc, rd, alloc) {
             return Some(Ok(()));
         }
@@ -1367,14 +1380,19 @@ fn emit_binop_spilled_rhs(
                 emit_mov_rr(code, rd, rn);
             }
         }
-        match op {
-            BinOp::Add => emit_rm(code, Mnem::Add, w, rd, rhs_base, rhs_off),
-            BinOp::Sub => emit_rm(code, Mnem::Sub, w, rd, rhs_base, rhs_off),
-            BinOp::Mul => emit_imul_r_mem(code, w, rd, rhs_base, rhs_off),
-            BinOp::And => emit_rm(code, Mnem::And, w, rd, rhs_base, rhs_off),
-            BinOp::Or => emit_rm(code, Mnem::Or, w, rd, rhs_base, rhs_off),
-            BinOp::Xor => emit_rm(code, Mnem::Xor, w, rd, rhs_base, rhs_off),
+        let mnem = match op {
+            BinOp::Add => Mnem::Add,
+            BinOp::Sub => Mnem::Sub,
+            BinOp::Mul => Mnem::Imul,
+            BinOp::And => Mnem::And,
+            BinOp::Or => Mnem::Or,
+            BinOp::Xor => Mnem::Xor,
             _ => unreachable!(),
+        };
+        match held {
+            Some(r) => emit_rr(code, mnem, w, rd, Reg(r)),
+            None if op == BinOp::Mul => emit_imul_r_mem(code, w, rd, rhs_base, rhs_off),
+            None => emit_rm(code, mnem, w, rd, rhs_base, rhs_off),
         }
     }
     spill_dst_to_slot(code, dst, rd, frame);

@@ -9437,7 +9437,7 @@ Disassembly of section .text:
                	movslq	%r8d, %r10
                	movq	%r10, -0x68(%rbp)
                	movq	%r12, %rdi
-               	andq	-0x68(%rbp), %rdi
+               	andq	%r10, %rdi
                	testq	%rdi, %rdi
                	setge	%r8b
                	movzbq	%r8b, %r8
@@ -9446,7 +9446,7 @@ Disassembly of section .text:
                	movslq	%r10d, %r10
                	movq	%r10, -0x70(%rbp)
                	movq	%rdx, %rdi
-               	andq	-0x70(%rbp), %rdi
+               	andq	%r10, %rdi
                	testq	%rdi, %rdi
                	setge	%dil
                	movzbq	%dil, %rdi
@@ -9456,7 +9456,7 @@ Disassembly of section .text:
                	movslq	%r10d, %r10
                	movq	%r10, -0x78(%rbp)
                	movq	%rsi, %rdi
-               	andq	-0x78(%rbp), %rdi
+               	andq	%r10, %rdi
                	testq	%rdi, %rdi
                	setge	%dil
                	movzbq	%dil, %rdi
@@ -9466,7 +9466,7 @@ Disassembly of section .text:
                	movslq	%r10d, %r10
                	movq	%r10, -0x80(%rbp)
                	movq	%r9, %rdi
-               	andq	-0x80(%rbp), %rdi
+               	andq	%r10, %rdi
                	testq	%rdi, %rdi
                	setge	%dil
                	movzbq	%dil, %rdi
@@ -9476,7 +9476,7 @@ Disassembly of section .text:
                	movslq	%r10d, %r10
                	movq	%r10, -0x88(%rbp)
                	movq	%r14, %rdi
-               	andq	-0x88(%rbp), %rdi
+               	andq	%r10, %rdi
                	testq	%rdi, %rdi
                	setge	%dil
                	movzbq	%dil, %rdi
@@ -9486,7 +9486,7 @@ Disassembly of section .text:
                	movslq	%r10d, %r10
                	movq	%r10, -0x90(%rbp)
                	movq	%r13, %rdi
-               	andq	-0x90(%rbp), %rdi
+               	andq	%r10, %rdi
                	testq	%rdi, %rdi
                	setge	%dil
                	movzbq	%dil, %rdi
@@ -9498,7 +9498,7 @@ Disassembly of section .text:
                	movslq	%r10d, %r10
                	movq	%r10, -0x98(%rbp)
                	movq	-0x58(%rbp), %rdi
-               	andq	-0x98(%rbp), %rdi
+               	andq	%r10, %rdi
                	testq	%rdi, %rdi
                	setge	%dil
                	movzbq	%dil, %rdi
@@ -9510,7 +9510,7 @@ Disassembly of section .text:
                	movslq	%r10d, %r10
                	movq	%r10, -0xa0(%rbp)
                	movq	-0x60(%rbp), %rdi
-               	andq	-0xa0(%rbp), %rdi
+               	andq	%r10, %rdi
                	testq	%rdi, %rdi
                	setge	%dil
                	movzbq	%dil, %rdi
@@ -9573,7 +9573,6 @@ Disassembly of section .text:
                	movq	-0xc0(%rbp), %r9
                	movq	-0xc8(%rbp), %r14
                	movq	-0xd0(%rbp), %r13
-               	nopl	(%rax)
                	jmp	<addr>
                	cmpl	$0x10, %r9d
                	jne	<addr>
@@ -9619,6 +9618,7 @@ Disassembly of section .text:
                	movzbq	%dil, %rdi
                	andl	%edi, %r8d
                	xorl	%edi, %edi
+               	nop
                	testl	%r8d, %r8d
                	jne	<addr>
                	vmovq	%xmm0, %rdi
@@ -9739,6 +9739,7 @@ Disassembly of section .text:
                	movzbq	%dil, %rdi
                	andl	%edi, %r8d
                	xorl	%edi, %edi
+               	nop
                	testl	%r8d, %r8d
                	jne	<addr>
                	andnq	%r14, %r12, %r12
@@ -9768,19 +9769,21 @@ Disassembly of section .text:
                	movq	-0xc0(%rbp), %r9
                	movq	-0xc8(%rbp), %r14
                	movq	-0xd0(%rbp), %r13
+               	nopl	(%rax)
                	jmp	<addr>
                	addq	$0x4, %r14
-               	nopl	(%rax,%rax)
                	cmpl	$0x8, %r14d
                	jle	<addr>
                	jmp	<addr>
                	vzeroupper
                	movq	%rdx, %rax
+               	nopl	(%rax,%rax)
                	jmp	<addr>
                	movq	%rax, %rdx
                	jmp	<addr>
                	addq	$0x1, -0xa8(%rbp)
                	movq	-0xa8(%rbp), %rax
+               	nopl	(%rax)
                	cmpl	$0x4, %eax
                	jl	<addr>
                	movl	$0x40, %eax

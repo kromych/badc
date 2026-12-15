@@ -1367,7 +1367,7 @@ Disassembly of section .text:
                	movq	0x38(%rsp), %r10
                	andq	%r11, %r10
                	movq	%r10, 0x38(%rsp)
-               	orq	0x38(%rsp), %rax
+               	orq	%r10, %rax
                	andnq	%rcx, %rsi, %rcx
                	andq	%rsi, %rax
                	orq	%rax, %rcx
@@ -1625,7 +1625,7 @@ Disassembly of section .text:
                	movq	0x38(%rsp), %r10
                	andq	%r11, %r10
                	movq	%r10, 0x38(%rsp)
-               	orq	0x38(%rsp), %rax
+               	orq	%r10, %rax
                	andnq	%rcx, %rdx, %rcx
                	andq	%rdx, %rax
                	orq	%rax, %rcx

@@ -132,7 +132,7 @@ Disassembly of section .text:
                	setb	%r10b
                	movzbq	%r10b, %r10
                	movq	%r10, 0x20(%rsp)
-               	andq	0x20(%rsp), %rax
+               	andq	%r10, %rax
                	orq	%rax, %r9
                	xorq	$0x1, %r9
                	leaq	(%rdi,%r9), %rax

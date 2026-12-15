@@ -655,7 +655,7 @@ Disassembly of section .text:
                	movsbq	%al, %rax
                	movsbq	%bpl, %r10
                	movq	%r10, 0x60(%rsp)
-               	cmpl	0x60(%rsp), %eax
+               	cmpl	%r10d, %eax
                	movq	0x58(%rsp), %r10
                	je	<addr>
                	movl	$0x6, %eax

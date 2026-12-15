@@ -10110,6 +10110,77 @@ s->row[r] &= ~bit;\n s->col[c] &= ~bit;\n s->box[b] &= ~bit;\n }\n}\n";
 /// stack slot to stage it through. Here a variadic call fills every
 /// argument register and `al`, and the target spills as it holds a
 /// callee-saved register for less than the save and restore would cost.
+/// A ChaCha block over a local array: more live words than registers.
+const CHACHA_BLOCK: &str = "#define R(a, b) (((a) << (b)) | ((a) >> (32 - (b))))\n\
+#define QR(a, b, c, d) (a += b, d ^= a, d = R(d, 16), c += d, b ^= c, b = R(b, 12), \\\n\
+    a += b, d ^= a, d = R(d, 8), c += d, b ^= c, b = R(b, 7))\n\
+void block(unsigned out[16], const unsigned in[16]) {\n\
+    unsigned x[16];\n\
+    for (int i = 0; i < 16; ++i) x[i] = in[i];\n\
+    for (int i = 0; i < 20; i += 2) {\n\
+        QR(x[0], x[4], x[8], x[12]); QR(x[1], x[5], x[9], x[13]);\n\
+        QR(x[2], x[6], x[10], x[14]); QR(x[3], x[7], x[11], x[15]);\n\
+        QR(x[0], x[5], x[10], x[15]); QR(x[1], x[6], x[11], x[12]);\n\
+        QR(x[2], x[7], x[8], x[13]); QR(x[3], x[4], x[9], x[14]);\n\
+    }\n\
+    for (int i = 0; i < 16; ++i) out[i] = x[i] + in[i];\n\
+}\n";
+
+/// An ALU operand spilled by the instruction just before is read from the
+/// register the store wrote it from, not back from its slot.
+#[test]
+fn x64_an_operand_just_spilled_is_read_from_its_register() {
+    let insns = x64_at(CHACHA_BLOCK, "block", true);
+    // `mov [rsp + disp], r`.
+    let spill = |i: &X64Insn| i.op == 0x89 && i.mem_base() == Some(4);
+    assert!(insns.iter().any(spill), "no spill: {insns:x?}");
+    for w in insns.windows(2) {
+        let reread = w[1].op != 0x89 && w[1].mem_base() == Some(4) && w[1].disp == w[0].disp;
+        assert!(
+            !(spill(&w[0]) && reread),
+            "the slot stored at {:#x} is read back: {insns:x?}",
+            w[0].at
+        );
+    }
+}
+
+/// With two general registers a result spills through the register that
+/// loading the next operation's first operand then overwrites: the
+/// just-spilled second operand is read from its slot, never from the
+/// overwritten register.
+#[test]
+fn x64_an_overwritten_spill_register_leaves_the_slot_read() {
+    let object = object_with_pool(CHACHA_BLOCK, Target::LinuxX64, (2, 2));
+    let insns = x64_insns(&function_bytes(&object, "block"));
+    // `mov [rsp + disp], r`; a write of `r`; then an ALU op on `r` with
+    // the slot as its memory source, or with `r` as both operands.
+    let (mut kept, mut stale) = (0, 0);
+    for w in insns.windows(3) {
+        let (st, wr, op) = (&w[0], &w[1], &w[2]);
+        let r = st.regs().0;
+        let writes_r = match wr.op {
+            0x8B => wr.regs().0 == r,
+            0x89 => wr.reg_form() && wr.regs().1 == r,
+            _ => false,
+        };
+        if !(st.op == 0x89 && st.mem_base() == Some(4) && writes_r) {
+            continue;
+        }
+        let alu_mem = matches!(op.op, 0x03 | 0x2B | 0x23 | 0x0B | 0x33 | 0x3B | 0x0FAF);
+        let alu_rr = matches!(op.op, 0x01 | 0x29 | 0x21 | 0x09 | 0x31 | 0x39 | 0x0FAF);
+        if alu_mem && op.mem_base() == Some(4) && op.disp == st.disp && op.regs().0 == r {
+            kept += 1;
+        }
+        if alu_rr && op.reg_form() && op.regs() == (r, r) {
+            stale += 1;
+        }
+    }
+    assert!(
+        kept > 0 && stale == 0,
+        "kept {kept}, stale {stale}: {insns:x?}"
+    );
+}
+
 #[test]
 fn x64_spilled_indirect_call_target_reloads_from_its_slot() {
     const SRC: &str = "typedef int (*vfn)(char *, unsigned long, const char *, ...);\n\

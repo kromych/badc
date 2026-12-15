@@ -240,7 +240,7 @@ Disassembly of section .text:
                	movq	%rsi, %r10
                	shlq	$0x3f, %r10
                	movq	%r10, 0x28(%rsp)
-               	orq	0x28(%rsp), %rdx
+               	orq	%r10, %rdx
                	movq	%r11, 0x18(%rsp)
                	movq	%rax, %r11
                	movq	%rdx, %rax
@@ -361,7 +361,7 @@ Disassembly of section .text:
                	movq	%rsi, %r10
                	shlq	$0x3f, %r10
                	movq	%r10, 0x18(%rsp)
-               	orq	0x18(%rsp), %rax
+               	orq	%r10, %rax
                	divq	%r11
                	movq	0x10(%rsp), %r10
                	shrxq	%r10, %rax, %r10

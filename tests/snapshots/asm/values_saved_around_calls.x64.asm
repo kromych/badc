@@ -88,7 +88,7 @@ Disassembly of section .text:
                	movq	0x78(%rsp), %r10
                	xorq	%rax, %r10
                	movq	%r10, 0x78(%rsp)
-               	addq	0x78(%rsp), %rdi
+               	addq	%r10, %rdi
                	xorq	%rdi, %rsi
                	addq	%rsi, %r9
                	xorq	%r9, %r8

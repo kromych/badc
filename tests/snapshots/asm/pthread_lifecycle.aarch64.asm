@@ -361,7 +361,6 @@ Disassembly of section .text:
                	mov	x20, x0
                	mov	x0, #0x0                // =0
                	bl	<addr>
-               	sxtw	x0, w0
                	str	x0, [sp, #0x18]
                	cmp	w20, w0
                	b.le	<addr>

@@ -1419,17 +1419,7 @@ impl Compiler {
         // that the walker never visits (it iterates the
         // Compound's items, which point at the canonical top-
         // level ids).
-        let block_id = match &top_level_ids[..] {
-            // A translation keeps the braces of a one-statement block, which
-            // decide the `if` an `else` belongs to (C17 6.8.4.1p3).
-            [_] if self.zig.is_some() => {
-                let pos = self.ast_src_pos();
-                let items = top_level_ids.clone();
-                self.ast
-                    .push_stmt(super::super::ast::Stmt::Compound(items), pos)
-            }
-            _ => self.ast_wrap_block_items(&top_level_ids),
-        };
+        let block_id = self.ast_compound(&top_level_ids);
         let close_pos = self.ast_src_pos();
         self.lex.fp_contract = fp_contract;
         self.lex.fenv_access = fenv_access;

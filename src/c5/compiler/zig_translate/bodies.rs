@@ -19,7 +19,7 @@ use crate::c5::ast::{
 use crate::c5::ir::BinOp;
 use crate::c5::op::Intrinsic;
 use crate::c5::program::VariableInfo;
-use crate::c5::token::Token;
+use crate::c5::token::{Token, Ty};
 
 type R<T> = Result<T, ()>;
 
@@ -87,6 +87,7 @@ pub(super) fn translate<'c>(
     t: &mut Tr<'c>,
     f: &'c FinishedFunction,
     params: &[Param],
+    main: bool,
 ) -> Result<(Vec<String>, String), Option<Vec<String>>> {
     let body = f.ast.body.ok_or(None)?;
     let vars = (t.c.variables.iter())
@@ -118,6 +119,11 @@ pub(super) fn translate<'c>(
     }
     if b.items(&mut stmts, body).is_err() {
         return Err(Some(heads));
+    }
+    if !stmts.last().is_some_and(noreturn)
+        && let Some(r) = b.implicit_return(body, main)
+    {
+        stmts.push(r);
     }
     let mut out = String::new();
     for s in &stmts {
@@ -357,6 +363,52 @@ impl<'c> Body<'_, 'c> {
         self.blocks.pop();
         self.objects.truncate(depth);
         r
+    }
+
+    /// The `return` Aro adds where control may reach the end of body `s`, as
+    /// Zig writes it (Parser.compoundStmt, Translator.transReturnStmt).
+    fn implicit_return(&self, s: StmtId, main: bool) -> Option<S> {
+        let f = self.f;
+        let last = match &f.ast.stmts[s as usize] {
+            Stmt::Compound(items) => (items.iter().rev())
+                .find(|&&i| !matches!(f.ast.stmts[i as usize], Stmt::ScopeEnd(_)))
+                .copied(),
+            _ => Some(s),
+        };
+        let int = same(f.return_ty, Ty::Int as i64);
+        match last.map_or(Some(false), |l| self.ends(l)) {
+            Some(true) => None,
+            Some(false) if main && int => Some(S::Return(Some(E::atom("0")))),
+            _ if ct::is_void_ty(f.return_ty) => None,
+            _ => Some(S::Return(Some(E::atom("undefined")))),
+        }
+    }
+
+    /// Whether control cannot leave statement `s` at its end; `None` where Aro
+    /// does not judge it (Parser.nodeIsNoreturn).
+    fn ends(&self, s: StmtId) -> Option<bool> {
+        match &self.f.ast.stmts[s as usize] {
+            Stmt::Break | Stmt::Continue | Stmt::Return(_) => Some(true),
+            Stmt::If {
+                then_s,
+                else_s: Some(e),
+                ..
+            } => match (self.ends(*then_s)?, self.ends(*e)?) {
+                (true, true) => Some(true),
+                _ => Some(false),
+            },
+            Stmt::Compound(items) => (items.iter().map(|&i| self.ends(i)))
+                .find(|k| *k != Some(false))
+                .unwrap_or(Some(false)),
+            Stmt::Labeled { body, .. } | Stmt::Default { body } => self.ends(*body),
+            Stmt::While { .. }
+            | Stmt::DoWhile { .. }
+            | Stmt::For { .. }
+            | Stmt::Switch { .. }
+            | Stmt::Goto(_)
+            | Stmt::GotoIndirect(_) => None,
+            _ => Some(false),
+        }
     }
 
     /// `f` with a `break` leaving the loop whose body it translates.

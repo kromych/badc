@@ -1525,6 +1525,30 @@ fn a_narrow_controlling_expression_is_promoted() {
 }
 
 #[test]
+fn a_function_whose_end_is_reachable_returns_undefined() {
+    // C17 6.9.1p12 leaves the value undefined when control reaches the `}`
+    // of a function that returns one, 5.1.2.2.3 makes it 0 for `main`. Aro
+    // adds that `return` unless the last statement surely does not complete
+    // (Parser.nodeIsNoreturn); a block keeps its braces.
+    let out = translate(
+        "extern void x(void);\n\
+         static inline int g(int a) { if (a) return 1; }\n\
+         static inline int k(void) { { return 2; } }\n\
+         static inline int n(int a) { while (a) return 1; }\n\
+         int main(void) { x(); }\n",
+    );
+    has(
+        &out,
+        &[
+            "    if (a != 0) return 1;\n    return undefined;\n}\n",
+            "pub fn k() callconv(.c) c_int {\n    {\n        return 2;\n    }\n}\n",
+            "    while (a != 0) return 1;\n    return undefined;\n}\n",
+            "pub export fn main() c_int {\n    x();\n    return 0;\n}\n",
+        ],
+    );
+}
+
+#[test]
 fn a_builtin_named_by_a_keyword_is_quoted() {
     // Zig's `__builtin_unreachable` is the builtins field `@"unreachable"`,
     // as a keyword is not an identifier (Zig grammar, IDENTIFIER).

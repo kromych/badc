@@ -2142,7 +2142,7 @@ impl Compiler {
         // Compound and pin it as `ast.body` so the
         // walker has a single tree root to descend
         // without double-walking inner-wrapped stmts.
-        let body_root = self.ast_wrap_block_items(&top_level_ids);
+        let body_root = self.ast_compound(&top_level_ids);
         self.ast.body = Some(body_root);
         Ok(())
     }

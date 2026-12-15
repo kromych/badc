@@ -578,7 +578,7 @@ impl<'c> Tr<'c> {
             _ => ("export ", self.callconv(&s.fn_type, false)),
         };
         let id = names::id(&s.name);
-        let translated = f.map(|f| bodies::translate(self, f, &params));
+        let translated = f.map(|f| bodies::translate(self, f, &params, s.name == "main"));
         let ret = &parts.ret;
         let (heads, stmts) = match translated {
             Some(Ok(t)) => t,

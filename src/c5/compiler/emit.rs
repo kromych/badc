@@ -1835,6 +1835,22 @@ impl Compiler {
             .push_stmt(super::super::ast::Stmt::Compound(items), pos)
     }
 
+    /// The compound statement of `item_ids`. A translation keeps a block of one
+    /// statement, whose braces pick the `if` of an `else` (C17 6.8.4.1p3).
+    pub(super) fn ast_compound(
+        &mut self,
+        item_ids: &[super::super::ast::StmtId],
+    ) -> super::super::ast::StmtId {
+        match item_ids {
+            [_] if self.zig.is_some() => {
+                let pos = self.ast_src_pos();
+                self.ast
+                    .push_stmt(super::super::ast::Stmt::Compound(item_ids.to_vec()), pos)
+            }
+            _ => self.ast_wrap_block_items(item_ids),
+        }
+    }
+
     /// Push `Stmt::If { cond, then_s, else_s }`. The caller passes
     /// the source position captured at the `if` keyword so the
     /// walker's `set_src` lands on the line a debugger user types

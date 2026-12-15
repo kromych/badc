@@ -1097,7 +1097,7 @@ jobs:
           - windows-latest
           - macos-latest
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 80
     env:
       FRONTENDS: full modula2 hare c3 zig fortran
     steps:

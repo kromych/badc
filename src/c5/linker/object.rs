@@ -1098,6 +1098,9 @@ pub struct InputSection {
     /// `sh_addralign`, needed where the linker re-places the section
     /// away from the offset its family blob gave it.
     pub align: u64,
+    /// The size of each mergeable constant (`SHF_MERGE`, a Mach-O literal
+    /// section type): 1 for NUL-terminated strings, else 4, 8, or 16.
+    pub literals: Option<u8>,
 }
 
 /// link.exe's `/EXPORT:name=target`: `name` exports `target`, a definition
@@ -2152,6 +2155,7 @@ fn input_section_records(
                 offset: base,
                 size: shdrs[sh_i].sh_size,
                 align: shdrs[sh_i].sh_addralign.max(1),
+                literals: elf_literals(&shdrs[sh_i]),
             });
         }
     }
@@ -2168,9 +2172,45 @@ fn input_section_records(
             offset: base,
             size: shdrs[sh_i].sh_size,
             align: shdrs[sh_i].sh_addralign.max(1),
+            literals: None,
         });
     }
     Ok((sections, record_of))
+}
+
+/// [`InputSection::literals`] of an ELF section.
+fn elf_literals(sh: &Elf64Shdr) -> Option<u8> {
+    use crate::c5::object::elf_abi::{SHF_MERGE, SHF_STRINGS};
+    let size = match (sh.sh_flags & SHF_MERGE != 0, sh.sh_flags & SHF_STRINGS != 0) {
+        (true, true) if sh.sh_entsize == 1 => 1,
+        (true, false) if matches!(sh.sh_entsize, 4 | 8 | 16) => sh.sh_entsize as u8,
+        _ => return None,
+    };
+    Some(size)
+}
+
+/// The stream the Mach-O section `seg,sect` joins by its segment, as ld64
+/// places it, whichever object format carries it; a relocated read-only
+/// section joins the relro stream. `None` for another segment.
+pub(crate) fn mach_o_family(
+    (seg, sect): (&str, &str),
+    code: bool,
+    zerofill: bool,
+    has_relocs: bool,
+) -> Option<SectionFamily> {
+    let read_only = match has_relocs {
+        true => SectionFamily::RelRo,
+        false => SectionFamily::RoData,
+    };
+    Some(match seg {
+        _ if code => SectionFamily::Text,
+        _ if zerofill => SectionFamily::Bss,
+        "__TEXT" => read_only,
+        "__DATA_CONST" => SectionFamily::RelRo,
+        "__DATA" if sect == "__const" => read_only,
+        "__DATA" => SectionFamily::Data,
+        _ => return None,
+    })
 }
 
 /// Decode the symbol table, each symbol's value rebased by its
@@ -3115,6 +3155,17 @@ fn classify_section(
     if sh_flags & SHF_ALLOC == 0 {
         return Ok(SectionFamily::Discard);
     }
+    if let Some(pair) = crate::c5::mach_o_name::section_pair(name)
+        && sh_flags & SHF_TLS == 0
+        && let Some(f) = mach_o_family(
+            pair,
+            sh_flags & SHF_EXECINSTR != 0,
+            sh_type == SHT_NOBITS,
+            has_relocs,
+        )
+    {
+        return Ok(f);
+    }
     if sh_flags & SHF_TLS != 0 {
         // `_Thread_local` storage under a non-standard name: the merged
         // TLS block is built from `.tdata` / `.tbss` only.
@@ -3822,6 +3873,18 @@ pub(crate) mod tests {
             (".my.code", SHT_PROGBITS, A | X, SectionFamily::Text),
             (".comment", SHT_PROGBITS, 0, SectionFamily::Discard),
             (".note.gnu.property", SHT_NOTE, A, SectionFamily::Discard),
+            // A Mach-O `seg,sect` joins its segment's stream.
+            ("__TEXT,__s", SHT_PROGBITS, A, SectionFamily::RoData),
+            ("__TEXT,__s", SHT_PROGBITS, A | W, SectionFamily::RoData),
+            ("__TEXT,__f", SHT_PROGBITS, A | X, SectionFamily::Text),
+            ("__DATA,__x", SHT_PROGBITS, A, SectionFamily::Data),
+            ("__DATA,__z", SHT_NOBITS, A | W, SectionFamily::Bss),
+            (
+                "__DATA_CONST,__c",
+                SHT_PROGBITS,
+                A | W,
+                SectionFamily::RelRo,
+            ),
         ];
         for &(name, ty, flags, want) in cases {
             let got =

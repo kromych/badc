@@ -716,7 +716,7 @@ These take effect:
 |-----------|--------|
 | `packed` | Packs a structure or union. An anonymous union inside a packed structure keeps its members overlapping. |
 | `aligned(N)`, `aligned`, `_Alignas` | Sets the alignment; bare `aligned` takes `__BIGGEST_ALIGNMENT__`: 16, and on x86-64 32 under AVX and 64 under AVX-512F. |
-| `section("name")` | Places the object or function in that section. |
+| `section("name")` | Places the object or function in that section. On Mach-O a name with a comma is a section specifier, `segname,sectname[,type[,attributes[,stub size]]]`, read as clang reads it; the types other than `regular`, `zerofill`, `coalesced`, and the literal types are refused, as are segments other than `__TEXT`, `__DATA`, and `__DATA_CONST` and zero-fill outside `__DATA`. A name without a comma, which clang refuses, names a section of `__TEXT` for read-only data and of `__DATA` for writable data; a function's goes into `__TEXT,__text`. |
 | `alias("target")` | Defines the name as an alias of `target`. |
 | `visibility("kind")` | `default`, `hidden`, `protected` or `internal`, written to the ELF symbol. |
 | `weak` | A weak definition or reference. On Mach-O a reference binds as a weak import, and the link fails when no input defines the name, as under ld64. |

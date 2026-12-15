@@ -938,6 +938,8 @@ struct NamedExtent {
     align: u64,
     bss: bool,
     write: bool,
+    /// The contributions' [`super::object::InputSection::literals`], if one.
+    literals: Option<u8>,
 }
 
 /// Record one contribution's extent, widening the entry an earlier
@@ -948,6 +950,7 @@ fn note_extent(extents: &mut Vec<NamedExtent>, e: NamedExtent) {
             x.start = x.start.min(e.start);
             x.end = x.end.max(e.end);
             x.align = x.align.max(e.align);
+            x.literals = x.literals.filter(|&l| e.literals == Some(l));
         }
         None => extents.push(e),
     }
@@ -1076,6 +1079,7 @@ fn group_named_bytes(
                 align: s.align.max(1),
                 bss: false,
                 write,
+                literals: s.literals,
             },
         );
     }
@@ -1182,6 +1186,7 @@ fn group_named_zerofill(
                 align: s.align.max(1),
                 bss: true,
                 write: true,
+                literals: None,
             },
         );
     }
@@ -2812,6 +2817,7 @@ impl<'a> Link<'a> {
             align: e.align,
             bss: e.bss,
             write: e.write,
+            literals: e.literals,
         };
         let own = || (named_extents.iter()).filter(|e| !self.groups.folded(&e.name));
         self.named_code_sections = own()
@@ -7567,6 +7573,7 @@ mod tests {
             offset: 0,
             size: 0x40,
             align: 4,
+            literals: None,
         }];
         let origin = RelocOrigin::in_input("image.o", &sections, SectionFamily::Text);
         // R_AARCH64_MOVW_PREL_G0 has no patcher in the native path.
@@ -7592,6 +7599,7 @@ mod tests {
             offset,
             size,
             align: 8,
+            literals: None,
         };
         let sym = |name: &str, section| NativeSymbol {
             name: name.to_string(),
@@ -7640,6 +7648,7 @@ mod tests {
             offset,
             size,
             align: 8,
+            literals: None,
         };
         let sections = alloc::vec![
             sec(".text", SectionFamily::Text, 0, 0x40),
@@ -8443,6 +8452,7 @@ mod tests {
                 offset: 0,
                 size: 12,
                 align: 8,
+                literals: None,
             }],
             ..blank_object(NativeMachine::X86_64)
         };
@@ -8489,6 +8499,7 @@ mod tests {
             offset: 0,
             size,
             align: 8,
+            literals: None,
         };
         let symbol = |name: &str| NativeSymbol {
             name: name.to_string(),

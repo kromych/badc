@@ -673,6 +673,26 @@ fn carve_partition_relas(bytes: &mut Vec<u8>, carve: &mut CarvePlan, text_sym: u
     *bytes = kept;
 }
 
+/// The ELF section a named placement takes.
+struct NamedShape {
+    name: String,
+    flags: u64,
+    nobits: bool,
+    entsize: u64,
+}
+
+impl NamedShape {
+    fn plain(name: &str, flags: u64) -> Self {
+        let nobits = is_bss_family(name);
+        Self {
+            name: name.into(),
+            flags,
+            nobits,
+            entsize: 0,
+        }
+    }
+}
+
 /// A section-attributed data object: unified offset, its own byte size
 /// (`copy`), its unified storage extent including the 8-byte-slot rounding
 /// (`extent`), placement alignment, and section-table entry.
@@ -1478,13 +1498,15 @@ impl<'a> RelocWriter<'a> {
             g.0 = g.0.min(lo);
             g.1 = g.1.max(hi);
         }
-        let carve = &mut self.layout.carve;
         let text_align = build.text_align.max(16) as u64;
         for (sec, (lo, hi)) in &text_groups {
+            let shape = self.named_shape(sec, true, SHF_ALLOC | SHF_EXECINSTR)?;
+            let carve = &mut self.layout.carve;
             let e = carve
                 .table
-                .get_or_insert(sec, SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, text_align)
+                .get_or_insert(&shape.name, SHT_PROGBITS, shape.flags, text_align)
                 .map_err(Self::internal)?;
+            carve.table.entries[e].entsize = shape.entsize;
             carve.text_ranges.push(CarveRange {
                 old_lo: *lo as u64,
                 old_hi: *hi as u64,
@@ -1492,6 +1514,7 @@ impl<'a> RelocWriter<'a> {
                 entry: e,
             });
         }
+        let carve = &mut self.layout.carve;
         carve.text_ranges.sort_by_key(|r| r.old_lo);
         // The groups must tile the `.text` tail: every carved byte sits
         // past every default-section function, and no two groups
@@ -1519,6 +1542,26 @@ impl<'a> RelocWriter<'a> {
         Ok(())
     }
 
+    /// The ELF section a placement in `name` takes: on Mach-O, a section
+    /// specifier's; else `name` with `flags`, zero-fill for a `.bss` name.
+    fn named_shape(&self, name: &str, code: bool, flags: u64) -> Result<NamedShape, C5Error> {
+        use crate::c5::codegen::BinaryFormat;
+        if self.target.binary_format() != BinaryFormat::MachO || !name.contains(',') {
+            return Ok(NamedShape::plain(name, flags));
+        }
+        let err = |text: String| C5Error::hard(Code::OBJECT_FORMAT, text);
+        let spec = crate::c5::mach_o_name::MachOSection::parse(name)
+            .map_err(|why| err(format!("mach-o section specifier `{name}` {why}")))?;
+        let form = spec.elf_form(code).map_err(err)?;
+        let (flags, _) = asm_section_flags(&form.name, &form.flags, false)?;
+        Ok(NamedShape {
+            name: form.name,
+            flags,
+            nobits: form.nobits,
+            entsize: u64::from(form.entsize),
+        })
+    }
+
     /// Data objects, in declaration order so the in-section packing matches
     /// the emission order a toolchain assembler produces.
     fn plan_named_data(&mut self) -> Result<Vec<NamedDataObj>, C5Error> {
@@ -1527,7 +1570,6 @@ impl<'a> RelocWriter<'a> {
         let (program, build) = (self.program, self.build);
         let reloc_slots = relocated_data_offsets(program, &build.label_relocs);
         let data_file_len = build.data.len() as u64;
-        let carve = &mut self.layout.carve;
         let mut named_objs: Vec<NamedDataObj> = Vec::new();
         for sym in &program.symbols {
             if sym.class != Token::Glo as i64
@@ -1543,15 +1585,14 @@ impl<'a> RelocWriter<'a> {
             };
             let val = sym.val as u64;
             let read_only = sym.storage_is_const && !sym.runtime_initialized;
-            let (sec, flags) = match sym.section_name.as_deref() {
-                Some(name) => (
-                    name,
-                    if read_only {
-                        SHF_ALLOC
-                    } else {
-                        SHF_ALLOC | SHF_WRITE
-                    },
-                ),
+            let shape = match sym.section_name.as_deref() {
+                Some(name) => {
+                    let flags = match read_only {
+                        true => SHF_ALLOC,
+                        false => SHF_ALLOC | SHF_WRITE,
+                    };
+                    self.named_shape(name, false, flags)?
+                }
                 None => {
                     if !read_only || val + size.extent > data_file_len {
                         continue;
@@ -1560,15 +1601,16 @@ impl<'a> RelocWriter<'a> {
                         .range(val..val.saturating_add(size.extent))
                         .next()
                         .is_some();
-                    if holds_reloc && build.pic_link {
-                        (DATA_REL_RO_SECTION, SHF_ALLOC | SHF_WRITE)
-                    } else {
-                        (RODATA_SECTION, SHF_ALLOC)
-                    }
+                    let (name, flags) = match holds_reloc && build.pic_link {
+                        true => (DATA_REL_RO_SECTION, SHF_ALLOC | SHF_WRITE),
+                        false => (RODATA_SECTION, SHF_ALLOC),
+                    };
+                    NamedShape::plain(name, flags)
                 }
             };
+            let (sec, flags) = (shape.name.as_str(), shape.flags);
             let align = sym.data_align.max(1) as u64;
-            let sh_type = if is_bss_family(sec) {
+            let sh_type = if shape.nobits {
                 if val < data_file_len {
                     let hi = ((val + size.copy).min(data_file_len)) as usize;
                     if build.data[val as usize..hi].iter().any(|&b| b != 0)
@@ -1590,10 +1632,12 @@ impl<'a> RelocWriter<'a> {
             } else {
                 SHT_PROGBITS
             };
+            let carve = &mut self.layout.carve;
             let e = carve
                 .table
                 .get_or_insert(sec, sh_type, flags, align)
                 .map_err(Self::internal)?;
+            carve.table.entries[e].entsize = shape.entsize;
             named_objs.push(NamedDataObj {
                 val,
                 copy: size.copy,
@@ -1602,6 +1646,7 @@ impl<'a> RelocWriter<'a> {
                 entry: e,
             });
         }
+        let carve = &mut self.layout.carve;
         carve_anonymous_const_data(program, build, &reloc_slots, carve, &mut named_objs)?;
         let mut by_val: Vec<(u64, u64)> = named_objs.iter().map(|o| (o.val, o.extent)).collect();
         by_val.sort_unstable();

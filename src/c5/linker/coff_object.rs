@@ -726,6 +726,7 @@ fn concat_families(bytes: &[u8], sects: &mut [Sect]) -> Result<Blobs, C5Error> {
             offset: base,
             size: s.size as u64,
             align: align as u64,
+            literals: None,
         });
     }
     Ok(b)

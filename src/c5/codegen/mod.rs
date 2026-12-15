@@ -2284,6 +2284,8 @@ pub struct NamedSection {
     pub bss: bool,
     /// Loader-writable, as the data and relro families are.
     pub write: bool,
+    /// A literal section's constant size: 1 for strings, else 4, 8, or 16.
+    pub literals: Option<u8>,
 }
 
 /// The `/EXPORT:` options past a plain export: `@ordinal`, the name's slot

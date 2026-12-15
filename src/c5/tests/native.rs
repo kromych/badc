@@ -1193,6 +1193,43 @@ int main(void) { return pushed_word[0] == 42 ? 0 : 1; }
     assert!(outcome.matches(0), "{outcome:?}");
 }
 
+/// A section attribute's or an asm directive's `segname,sectname[,type]` is
+/// the image's section, which `getsectiondata` finds, in the segment named,
+/// with a `cstring_literals` type.
+#[test]
+fn a_section_specifier_names_the_images_segment_and_section() {
+    let src = r#"
+#include <mach-o/getsect.h>
+extern const struct mach_header_64 _mh_execute_header;
+extern const int pushed[];
+__asm__(".pushsection __DATA,__pushed,regular\n.globl _pushed\n.p2align 2\n"
+        "_pushed: .long 3\n.popsection\n");
+__attribute__((section("__DATA,__mine"), used)) int mine[2] = {7, 9};
+__attribute__((section("__DATA_CONST,__ro"), used)) const long ro = 5;
+__attribute__((section(" __TEXT , __strs , cstring_literals "), used))
+static const char s1[] = "abc";
+__attribute__((section("__TEXT,__strs,cstring_literals"), used)) static const char s2[] = "de";
+static int within(const void *p, const char *seg, const char *sect) {
+    unsigned long n = 0;
+    const char *at = (const char *)getsectiondata(&_mh_execute_header, seg, sect, &n);
+    return at && (const char *)p >= at && (const char *)p < at + n;
+}
+int main(void) {
+    if (!within(mine, "__DATA", "__mine") || !within(&mine[1], "__DATA", "__mine"))
+        return 1;
+    if (!within(&ro, "__DATA_CONST", "__ro") || !within(pushed, "__DATA", "__pushed"))
+        return 2;
+    if (!within(s1, "__TEXT", "__strs") || !within(s2, "__TEXT", "__strs"))
+        return 3;
+    const struct section_64 *strs = getsectbyname("__TEXT", "__strs");
+    if (!strs || (strs->flags & 0xff) != 2)
+        return 4;
+    return mine[1] + ro + pushed[0] == 17 ? 0 : 5;
+}
+"#;
+    assert_eq!(link_run_capture(src, "mach-o-section-specifier").0, 0);
+}
+
 /// A `#pragma binding(data ...)` object the unit does not define is the C
 /// library's: the image binds every reference to it, asm operands included,
 /// and a definition under the binding's name is the unit's own object.

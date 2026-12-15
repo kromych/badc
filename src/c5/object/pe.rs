@@ -4045,6 +4045,7 @@ mod tests {
                 align: 8,
                 bss: false,
                 write: true,
+                literals: None,
             });
         }
         write(&program, &build, Machine::X86_64, target).expect("write PE")
@@ -4127,6 +4128,7 @@ mod tests {
                     align: 8,
                     bss: false,
                     write: true,
+                    literals: None,
                 });
             }
             let bytes = write(&program, &build, machine, target).expect("write PE");
@@ -4191,6 +4193,7 @@ mod tests {
                     align: 8,
                     bss,
                     write: offset >= 64 || bss,
+                    literals: None,
                 });
             }
             let bytes = write(&program, &build, machine, target).expect("write PE");
@@ -4252,6 +4255,7 @@ mod tests {
                 align: 8,
                 bss: false,
                 write: false,
+                literals: None,
             });
             let bytes = write(&program, &build, machine, target).expect("write PE");
             let pe_off = u32::from_le_bytes(bytes[60..64].try_into().unwrap()) as usize;

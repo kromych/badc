@@ -808,47 +808,26 @@ fn reenter_section(
     Ok(first.clone_identity())
 }
 
-/// The ELF section an Apple `.section SEGMENT,SECTION[,TYPE[,ATTRIBUTES]]`
-/// stands for: one the Mach-O writer lays out itself
-/// ([`crate::c5::mach_o_name::standard_section`]), or the pair as its name,
-/// classified as the Mach-O reader classifies one -- `pure_instructions`
-/// code, the rest of `__TEXT` read-only data, a `zerofill` section
-/// zero-fill, the rest of `__DATA` writable data.
+/// The ELF section an Apple `.section segname,sectname[,type[,attributes]]`
+/// stands for ([`crate::c5::mach_o_name::MachOSection::elf_form`]).
 fn mach_o_section(
     seg: &str,
     sect: &str,
     rest: &[&str],
 ) -> Result<AsmSectionBlock, alloc::string::String> {
-    let code = rest
-        .iter()
-        .any(|a| a.split('+').any(|a| a.trim() == "pure_instructions"));
-    let zerofill = rest.first().is_some_and(|t| t.trim() == "zerofill");
-    let standard = crate::c5::mach_o_name::standard_section(seg, sect);
-    let (name, flags, sh_type) = match (seg, standard) {
-        (_, Some(".text")) => (".text", "ax", "progbits"),
-        (_, Some(".rodata")) => (".rodata", "a", "progbits"),
-        (_, Some(".bss")) => (".bss", "aw", "nobits"),
-        (_, Some(name)) => (name, "aw", "progbits"),
-        ("__TEXT", _) if code => ("", "ax", "progbits"),
-        ("__TEXT", _) => ("", "a", "progbits"),
-        ("__DATA" | "__DATA_CONST", _) if zerofill => ("", "aw", "nobits"),
-        ("__DATA" | "__DATA_CONST", _) => ("", "aw", "progbits"),
-        _ => {
-            return Err(alloc::format!(
-                "inline asm: section `{seg},{sect}` is in a segment the Mach-O writer \
-                 places no section of"
-            ));
-        }
-    };
-    let name = match name {
-        "" => alloc::format!("{seg},{sect}"),
-        n => alloc::string::String::from(n),
-    };
+    let fields = [seg, sect].into_iter().chain(rest.iter().copied());
+    let spec = crate::c5::mach_o_name::MachOSection::from_fields(fields).map_err(|why| {
+        alloc::format!("inline asm: mach-o section specifier `{seg},{sect}` {why}")
+    })?;
+    let form = spec
+        .elf_form(false)
+        .map_err(|e| alloc::format!("inline asm: {e}"))?;
+    let sh_type = if form.nobits { "nobits" } else { "progbits" };
     Ok(AsmSectionBlock {
-        name,
-        flags: alloc::string::String::from(flags),
+        name: form.name,
+        flags: form.flags,
         sh_type: Some(alloc::string::String::from(sh_type)),
-        entsize: 0,
+        entsize: u32::from(form.entsize),
         link: None,
         group: None,
         unique: None,

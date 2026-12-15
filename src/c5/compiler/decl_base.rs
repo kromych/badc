@@ -17,6 +17,7 @@
 //! there a storage-class keyword ends the specifier run.
 
 use alloc::format;
+use alloc::string::ToString;
 
 use super::super::codegen::CallConv;
 use super::super::diag::Code;
@@ -1339,6 +1340,7 @@ impl Compiler {
             // bytes in the named object section.
             self.next()?; // `(`
             let name = self.parse_attribute_string_operand("section")?;
+            let name = self.section_operand(name)?;
             self.pending.attrs.section = Some(name);
             if self.lex.tk != ')' {
                 return Err(self.compile_err(Code::SYNTAX, "`)` expected after `section` operand"));
@@ -1770,6 +1772,28 @@ impl Compiler {
             bytes.pop();
         }
         Ok(alloc::string::String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// A `section` operand as the target reads it: on Mach-O, one with a
+    /// comma is a section specifier, kept in one spelling.
+    fn section_operand(
+        &self,
+        name: alloc::string::String,
+    ) -> Result<alloc::string::String, C5Error> {
+        use crate::c5::codegen::BinaryFormat;
+        if self.target.binary_format() != BinaryFormat::MachO || !name.contains(',') {
+            return Ok(name);
+        }
+        let spec = crate::c5::mach_o_name::MachOSection::parse(&name).map_err(|why| {
+            let text = format!(
+                "argument to `section` is not valid for this target: \
+                 mach-o section specifier {why}"
+            );
+            self.compile_err(Code::INVALID_DECLARATION, text)
+        })?;
+        spec.elf_form(false)
+            .map_err(|text| self.compile_err(Code::UNSUPPORTED, text))?;
+        Ok(spec.to_string())
     }
 
     /// Parse the operand of `__attribute__((mode(M)))` and return the

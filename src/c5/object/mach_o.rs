@@ -128,6 +128,8 @@ enum NamedFamily {
 struct NamedOut<'a> {
     name: &'a str,
     family: NamedFamily,
+    /// [`crate::c5::codegen::NamedSection::literals`].
+    literals: Option<u8>,
     start: u64,
     size: u64,
     addr: u64,
@@ -536,14 +538,21 @@ fn section64(
 
 /// `Section64` for one named section, declared inside `segname`.
 fn named_section64(n: &NamedOut<'_>, segname: &str, zerofill: bool) -> Section64 {
+    use crate::c5::mach_o_name::{literal_type, section_pair};
+    let sectname = section_pair(n.name).map_or(&n.name[..n.name.len().min(16)], |(_, s)| s);
+    let flags = match (zerofill, n.literals) {
+        (true, _) => S_ZEROFILL,
+        (false, Some(size)) => literal_type(size),
+        (false, None) => 0,
+    };
     section64(
-        &n.name[..n.name.len().min(16)],
+        sectname,
         segname,
         n.addr,
         n.size,
         if zerofill { 0 } else { n.fileoff },
         n.align_log2,
-        if zerofill { S_ZEROFILL } else { 0 },
+        flags,
     )
 }
 
@@ -2380,6 +2389,7 @@ impl<'a> MachOWriter<'a> {
                 NamedOut {
                     name: &n.name,
                     family,
+                    literals: n.literals,
                     start: n.offset,
                     size: n.size,
                     addr,

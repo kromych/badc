@@ -386,33 +386,19 @@ fn classify(sect: &Sect, has_relocs: bool) -> Result<SectionFamily, C5Error> {
         }
         _ => {}
     }
-    let family = if sect.flags & S_ATTR_PURE_INSTRUCTIONS != 0 {
-        SectionFamily::Text
-    } else if sect.seg == "__TEXT" || sect.seg == "__DATA_CONST" {
-        SectionFamily::RoData
-    } else if sect.seg == "__DATA" {
-        // `__DATA,__const` is relocated read-only data -- the `.data.rel.ro`
-        // shape; the demotion below routes it once relocations confirm it.
-        if sect.name == "__const" {
-            SectionFamily::RoData
-        } else {
-            SectionFamily::Data
-        }
-    } else {
-        return Err(link_err(
-            Code::UNSUPPORTED,
-            MODULE,
-            &format!(
-                "section `{}` is in a segment the merge has no stream for",
-                sect.label(),
-            ),
-        ));
-    };
-    Ok(if family == SectionFamily::RoData && has_relocs {
-        SectionFamily::RelRo
-    } else {
-        family
-    })
+    let code = sect.flags & S_ATTR_PURE_INSTRUCTIONS != 0;
+    super::object::mach_o_family((&sect.seg, &sect.name), code, false, has_relocs).ok_or_else(
+        || {
+            link_err(
+                Code::UNSUPPORTED,
+                MODULE,
+                &format!(
+                    "section `{}` is in a segment the merge has no stream for",
+                    sect.label(),
+                ),
+            )
+        },
+    )
 }
 
 /// One decoded `relocation_info`.
@@ -1116,6 +1102,7 @@ fn concat_families(bytes: &[u8], sects: &mut [Sect]) -> Result<FamilyBlobs, C5Er
             offset: base,
             size: s.size,
             align: 1 << s.align,
+            literals: crate::c5::mach_o_name::literal_size(s.kind()),
         });
     }
     Ok(blobs)

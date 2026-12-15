@@ -341,7 +341,10 @@ than those the image writer lays out itself (`__TEXT,__text`,
 `__TEXT,__const`, `__DATA,__const`, `__DATA,__data`, `__DATA,__bss`), into one
 output section, and defines `section$start$SEG$SECT` and
 `section$end$SEG$SECT` at its bounds; for a section no input holds, both name
-one address.
+one address. The segment places the section: `__TEXT` read-only,
+`__DATA_CONST` read-only after its fixups, and `__DATA` writable. A literal
+section type (`cstring_literals`, `4byte_literals`, `8byte_literals`,
+`16byte_literals`) is the output section's type.
 
 Invoked as `ld`, `ld.badc`, or `<prefix>-ld`, or as `badc --ld`, badc takes GNU
 ld's command line with its own flag table. That is how it serves as `LD=` in

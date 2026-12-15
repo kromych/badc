@@ -7488,6 +7488,56 @@ int main(void) { return 0; }
     );
 }
 
+/// On Mach-O a `section` operand with a comma is a section specifier, read
+/// as clang reads it; elsewhere it names an ELF or COFF section.
+#[test]
+fn a_mach_o_section_attribute_is_a_section_specifier() {
+    use crate::{CompileOptions, Compiler, Target};
+    let compile = |spec: &str, target: Target| {
+        let src = alloc::format!("int v __attribute__((section(\"{spec}\"))) = 1;\n");
+        let opts = CompileOptions::default().with_no_entry_point(true);
+        Compiler::with_options(src, target, opts)
+            .compile()
+            .map(|_| ())
+    };
+    for (spec, want) in [
+        ("__DATA,__x,bogus", "uses an unknown section type"),
+        ("__DATA,__x,regular,bogus", "has invalid attribute"),
+        ("__DATA,__x,symbol_stubs", "requires a size specifier"),
+        (",__x", "requires a segment whose length"),
+        (
+            "__DATA,__0123456789abcdefg",
+            "requires a section whose length",
+        ),
+        (
+            "__DATA,__init,mod_init_funcs",
+            "which badc's images do not model",
+        ),
+        (
+            "__FOO,__x",
+            "segment `__FOO`, which badc's images do not model",
+        ),
+        (
+            "__TEXT,__z,zerofill",
+            "where badc's images do not model one",
+        ),
+        ("__DATA_CONST,__z,zerofill", "`__DATA_CONST`, where"),
+    ] {
+        let err = compile(spec, Target::MacOSAarch64)
+            .expect_err(spec)
+            .to_string();
+        assert!(err.contains(want), "{spec}: {err}");
+        compile(spec, Target::LinuxX64).expect(spec);
+    }
+    for spec in [
+        " __TEXT , __s , cstring_literals ",
+        "__DATA,__x,regular,no_dead_strip",
+        "plain",
+    ] {
+        compile(spec, Target::MacOSAarch64).expect(spec);
+    }
+}
+
 /// Under the interpreter a checking builtin makes its plain function's call
 /// when the write fits the object size, and aborts the program when not.
 #[test]

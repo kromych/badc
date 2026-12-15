@@ -18,7 +18,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=10
     v65  Extend { value=v61, kind=I32 }                   -> -
     v66  BinopI { op=shl, lhs=v61, rhs_imm=3 }            -> -
     v67  Binop { op=add, lhs=v6, rhs=v66 }                -> -
-    v68  LoadIndexed { base=v6, index=v61, scale=8, kind=F64 } -> -
+    v68  Load { addr=v67, disp=0, kind=F64 }              -> -
     v69  Extend { value=v61, kind=I32 }                   -> -
     v70  BinopI { op=add, lhs=v61, rhs_imm=1 }            -> x0
     v71  Extend { value=v70, kind=I32, nsw }              -> -
@@ -42,7 +42,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=10
     v76  Extend { value=v72, kind=I32 }                   -> -
     v77  BinopI { op=shl, lhs=v72, rhs_imm=3 }            -> -
     v78  Binop { op=add, lhs=v13, rhs=v77 }               -> -
-    v79  LoadIndexed { base=v13, index=v72, scale=8, kind=F64 } -> -
+    v79  Load { addr=v78, disp=0, kind=F64 }              -> -
     v80  Extend { value=v72, kind=I32 }                   -> -
     v81  BinopI { op=add, lhs=v72, rhs_imm=1 }            -> x0
     v82  Extend { value=v81, kind=I32, nsw }              -> -
@@ -66,7 +66,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=10
     v87  Extend { value=v83, kind=I32 }                   -> -
     v88  BinopI { op=shl, lhs=v83, rhs_imm=3 }            -> -
     v89  Binop { op=add, lhs=v23, rhs=v88 }               -> -
-    v90  LoadIndexed { base=v23, index=v83, scale=8, kind=F64 } -> -
+    v90  Load { addr=v89, disp=0, kind=F64 }              -> -
     v91  Extend { value=v83, kind=I32 }                   -> -
     v92  BinopI { op=add, lhs=v83, rhs_imm=1 }            -> x0
     v93  Extend { value=v92, kind=I32, nsw }              -> -
@@ -91,7 +91,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=10
     v98  Extend { value=v94, kind=I32 }                   -> -
     v99  BinopI { op=shl, lhs=v94, rhs_imm=3 }            -> -
     v100 Binop { op=add, lhs=v34, rhs=v99 }               -> -
-    v101 LoadIndexed { base=v34, index=v94, scale=8, kind=F64 } -> -
+    v101 Load { addr=v100, disp=0, kind=F64 }             -> -
     v102 Extend { value=v94, kind=I32 }                   -> -
     v103 BinopI { op=add, lhs=v94, rhs_imm=1 }            -> x0
     v104 Extend { value=v103, kind=I32, nsw }             -> -
@@ -116,7 +116,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=10
     v109 Extend { value=v105, kind=I32 }                  -> -
     v110 BinopI { op=shl, lhs=v105, rhs_imm=3 }           -> -
     v111 Binop { op=add, lhs=v45, rhs=v110 }              -> -
-    v112 LoadIndexed { base=v45, index=v105, scale=8, kind=F64 } -> -
+    v112 Load { addr=v111, disp=0, kind=F64 }             -> -
     v113 Extend { value=v105, kind=I32 }                  -> -
     v114 BinopI { op=add, lhs=v105, rhs_imm=1 }           -> x0
     v115 Extend { value=v114, kind=I32, nsw }             -> -

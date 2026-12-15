@@ -12986,6 +12986,27 @@ fn x64_aggregate_tags_use_the_return_register_after_a_call() {
     );
 }
 
+#[test]
+fn an_unused_recurrence_does_not_block_a_vector_sum() {
+    const SRC: &str = "
+        unsigned sum(const unsigned *p, unsigned n) {
+            unsigned dead = 0, total = 0;
+            for (unsigned i = 0; i < n; ++i) {
+                dead = dead * 33 + p[i];
+                total += p[i];
+            }
+            return total;
+        }
+    ";
+    // Exercise both the guarded scalar tail and a fixed whole-vector trip.
+    for src in [SRC.to_string(), SRC.replace("i < n", "i < 1024")] {
+        let x = x64(&src, "sum");
+        assert!(x.iter().any(|i| i.vex && i.op == 0x0FFE), "{x:x?}");
+        let a = a64(&src, "sum");
+        assert!(a.iter().any(|w| w & 0xFFE0_FC00 == 0x4EA0_8400), "{a:08x?}");
+    }
+}
+
 /// The selects of a recurrence nothing reads set no arm: a zero they read
 /// is still materialized for the store, the return and the phi reading it.
 #[test]

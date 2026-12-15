@@ -699,7 +699,11 @@ fn operand_files(func: &FunctionSsa, inst: &Inst, f: &mut impl FnMut(ValueId, bo
 
 /// Take the phi incomes whose edge move reads no place off the use counts.
 pub(crate) fn drop_unread_incomes(func: &FunctionSsa, use_counts: &mut [u32]) {
-    for inst in &func.insts {
+    for (i, inst) in func.insts.iter().enumerate() {
+        // Dead phis contributed no reads, even of a shared literal.
+        if use_counts[i] == 0 {
+            continue;
+        }
         let Inst::Phi { incoming, kind } = inst else {
             continue;
         };

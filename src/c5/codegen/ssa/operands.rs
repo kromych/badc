@@ -4,17 +4,10 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::c5::ir::{FunctionSsa, Inst, NO_VALUE, ValueId};
+use crate::c5::ir::{FunctionSsa, Inst, ValueId};
 
-/// Count consumers for every SSA value, then iterate to fixed point
-/// so transitively-dead pure insts and phis also drop to
-/// use_count == 0. A phi nothing reads keeps its incoming values
-/// alive no more: its predecessor-exit moves are dropped, so its
-/// reads stop counting. Phis reading only one another form cycles,
-/// so the live phis grow backward from those some instruction or
-/// terminator reads, and the rest die. Drives the emit pass's
-/// dead-code skip, and the static DCE's address edges: both must
-/// agree on which materializations lower.
+/// Count the operands read by live instructions and terminators. The
+/// emitter and static DCE must agree on which values need materializing.
 pub(crate) fn compute_use_counts(func: &FunctionSsa) -> Vec<u32> {
     let key = use_counts_key(func);
     if let Some(held) = func.use_counts.held(&key) {
@@ -44,104 +37,46 @@ pub(crate) fn check_held_use_counts(func: &FunctionSsa) -> Result<(), alloc::str
     }
 }
 
+/// Only the result of a phi or a pure operation can keep it alive.
+fn removable(func: &FunctionSsa, inst: &Inst) -> bool {
+    matches!(inst, Inst::Phi { .. }) || func.is_pure(inst)
+}
+
+/// A phi and its back-edge arithmetic can keep each other referenced
+/// without reaching any observable use. Trace from effects and terminators
+/// instead. Each incoming edge counts, but only a definition's first read
+/// schedules a walk of its operands. Effectful instructions are roots even
+/// when their own result is unused.
 fn count_uses(func: &FunctionSsa) -> Vec<u32> {
-    let n = func.insts.len();
-    let mut counts = operand_reads(func);
-    let decrement = |counts: &mut Vec<u32>, v: ValueId| {
-        if v != NO_VALUE && (v as usize) < n && counts[v as usize] > 0 {
-            counts[v as usize] -= 1;
-        }
-    };
-    // A pure inst with zero uses is dead, and so is a phi nothing reads.
-    // The pure ones die through a worklist: a death decrements its
-    // operands once, and an operand reaching zero joins the list. Phi
-    // deaths feed the list too, so a round follows only a round in which
-    // a phi died, and a function with no phis takes none.
-    let mut killed: Vec<bool> = vec![false; n];
-    let phis: Vec<usize> = (0..n)
-        .filter(|&i| matches!(func.insts[i], Inst::Phi { .. }))
-        .collect();
-    let mut dying: Vec<usize> = (0..n).filter(|&i| counts[i] == 0).collect();
-    loop {
-        while let Some(i) = dying.pop() {
-            let inst = &func.insts[i];
-            if killed[i] || counts[i] != 0 || !func.is_pure(inst) {
-                continue;
-            }
-            killed[i] = true;
-            for_each_operand(inst, |op| {
-                decrement(&mut counts, op);
-                if op != NO_VALUE && (op as usize) < n && counts[op as usize] == 0 {
-                    dying.push(op as usize);
-                }
-            });
-        }
-        if phis.is_empty() {
-            break;
-        }
-        // Phi liveness: a phi read by a non-phi instruction or a
-        // terminator that still emits is live, and liveness flows
-        // backward along the phi edges, so a phi read only by dead
-        // phis dies -- a cycle of phis reading only one another dies
-        // as a whole.
-        let mut live: Vec<bool> = vec![false; n];
-        let mut work: Vec<usize> = Vec::new();
-        let seed = |live: &mut Vec<bool>, work: &mut Vec<usize>, v: ValueId| {
-            if v != NO_VALUE
-                && (v as usize) < n
-                && !killed[v as usize]
-                && matches!(func.insts[v as usize], Inst::Phi { .. })
-                && !live[v as usize]
-            {
-                live[v as usize] = true;
-                work.push(v as usize);
-            }
+    let mut counts = vec![0; func.insts.len()];
+    let mut work = Vec::new();
+    let mut read = |work: &mut Vec<ValueId>, v: ValueId| {
+        let Some(c) = counts.get_mut(v as usize) else {
+            return;
         };
-        for (i, inst) in func.insts.iter().enumerate() {
-            if killed[i] || matches!(inst, Inst::Phi { .. }) {
-                continue;
-            }
-            for_each_operand(inst, |op| seed(&mut live, &mut work, op));
+        if *c == 0 && removable(func, &func.insts[v as usize]) {
+            work.push(v);
         }
-        for block in &func.blocks {
-            block
-                .terminator
-                .for_each_operand(|v| seed(&mut live, &mut work, v));
-        }
-        while let Some(p) = work.pop() {
-            let Inst::Phi { incoming, .. } = &func.insts[p] else {
-                continue;
-            };
-            for &(_, s) in incoming {
-                seed(&mut live, &mut work, s);
-            }
-        }
-        let mut phi_died = false;
-        for &i in &phis {
-            let Inst::Phi { incoming, kind } = &func.insts[i] else {
-                continue;
-            };
-            if killed[i] || live[i] {
-                continue;
-            }
-            killed[i] = true;
-            phi_died = true;
-            // Decrement the incomes whose edge move read a place;
-            // `drop_unread_incomes` removes the no-place ones.
-            for &(_, s) in incoming {
-                if !super::emit_common::phi_income_reads_no_place(func, *kind, s) {
-                    decrement(&mut counts, s);
-                    if s != NO_VALUE && (s as usize) < n && counts[s as usize] == 0 {
-                        dying.push(s as usize);
-                    }
-                }
-            }
-        }
-        if !phi_died {
-            break;
+        *c += 1;
+    };
+    for inst in &func.insts {
+        if !removable(func, inst) {
+            for_each_operand(inst, |v| read(&mut work, v));
         }
     }
+    for block in &func.blocks {
+        block.terminator.for_each_operand(|v| read(&mut work, v));
+    }
+    while let Some(v) = work.pop() {
+        for_each_operand(&func.insts[v as usize], |op| read(&mut work, op));
+    }
     counts
+}
+
+/// A value kept as a folded operand can still be inspected even if it
+/// issues no instruction and therefore reads no operands of its own.
+pub(crate) fn reads_operands(func: &FunctionSsa, uses: &[u32], v: usize) -> bool {
+    uses.get(v).copied().unwrap_or(0) != 0 || !removable(func, &func.insts[v])
 }
 
 /// Per instruction: whether its lowering reads its operands. A dead pure
@@ -151,38 +86,9 @@ fn count_uses(func: &FunctionSsa) -> Vec<u32> {
 /// instruction itself stays as it is, since a site that folds it reads
 /// its contents.
 pub(crate) fn operands_read(func: &FunctionSsa, use_counts: &[u32]) -> Vec<bool> {
-    func.insts
-        .iter()
-        .enumerate()
-        .map(|(v, inst)| {
-            let dead_phi =
-                matches!(inst, Inst::Phi { .. }) && use_counts.get(v).copied().unwrap_or(0) == 0;
-            !dead_phi
-                && !super::emit_common::is_dead_pure_counts(func, inst, v as ValueId, use_counts)
-        })
+    (0..func.insts.len())
+        .map(|v| reads_operands(func, use_counts, v))
         .collect()
-}
-
-/// [`operand_reads`] less the reads of pure values nothing reads, which the
-/// emit skips: their operands lose those uses, transitively.
-pub(crate) fn live_reads(func: &FunctionSsa) -> Vec<u32> {
-    let mut counts = operand_reads(func);
-    let mut dead: Vec<usize> = (0..counts.len())
-        .filter(|&i| counts[i] == 0 && func.is_pure(&func.insts[i]))
-        .collect();
-    while let Some(i) = dead.pop() {
-        for_each_operand(&func.insts[i], |v| {
-            if let Some(c) = counts.get_mut(v as usize)
-                && *c > 0
-            {
-                *c -= 1;
-                if *c == 0 && func.is_pure(&func.insts[v as usize]) {
-                    dead.push(v as usize);
-                }
-            }
-        });
-    }
-    counts
 }
 
 /// How many times each value is read by an instruction's operands and
@@ -278,6 +184,109 @@ mod tests {
             .into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_recurrence_needs_a_live_reader() {
+        use crate::c5::ir::LoadKind;
+        let mut f = add_of_two();
+        f.insts[1] = Inst::Phi {
+            incoming: vec![(0, 0), (1, 2)],
+            kind: LoadKind::I64,
+        };
+        f.blocks[0].inst_range = 0..1;
+        f.blocks[0].terminator = Terminator::Jmp(1);
+        f.blocks.push(Block {
+            start_pc: 0,
+            term_src: Default::default(),
+            inst_range: 1..3,
+            terminator: Terminator::Bz {
+                cond: 0,
+                target: 1,
+                fall_through: 2,
+            },
+        });
+        f.blocks.push(Block {
+            start_pc: 0,
+            term_src: Default::default(),
+            inst_range: 3..3,
+            terminator: Terminator::Return(None),
+        });
+        assert_eq!(compute_use_counts(&f), [1, 0, 0]);
+        f.blocks[2].terminator = Terminator::Return(Some(2));
+        assert_eq!(compute_use_counts(&f), [3, 1, 2]);
+        f.blocks[2].terminator = Terminator::Return(None);
+        f.insts[2] = Inst::Load {
+            addr: 1,
+            disp: 0,
+            kind: LoadKind::I64,
+            volatile: true,
+            align: 0,
+            pc_rel: false,
+        };
+        assert_eq!(compute_use_counts(&f), [2, 1, 1]);
+    }
+
+    #[test]
+    fn effectful_roots_keep_their_inputs_even_without_a_reader() {
+        use crate::c5::ir::{AsmBlock, CallOperands, FpCastKind, MemOrder};
+        let mut f = add_of_two();
+        f.blocks[0].terminator = Terminator::Return(None);
+        for inst in [
+            Inst::AtomicLoad {
+                addr: 0,
+                width: 4,
+                order: MemOrder::Relaxed,
+            },
+            Inst::Call {
+                target_pc: 1,
+                call: CallOperands {
+                    args: vec![0],
+                    ..Default::default()
+                }
+                .into(),
+            },
+            Inst::InlineAsm {
+                args: vec![0],
+                asm: AsmBlock {
+                    template: vec![],
+                    operands: vec![],
+                    clobber_regs: 0,
+                    clobber_fp_regs: 0,
+                    clobber_memory: true,
+                    basic: false,
+                    volatile: true,
+                }
+                .into(),
+            },
+        ] {
+            f.insts[2] = inst;
+            let counts = compute_use_counts(&f);
+            assert_eq!(counts, [1, 0, 0]);
+            assert!(super::reads_operands(&f, &counts, 2));
+        }
+        f.insts[2] = Inst::FpCast {
+            kind: FpCastKind::FpToInt,
+            value: 0,
+        };
+        assert_eq!(compute_use_counts(&f), [0, 0, 0]);
+        f.fenv_access = true;
+        assert_eq!(compute_use_counts(&f), [1, 0, 0]);
+    }
+
+    #[test]
+    fn a_dead_phi_does_not_discount_another_read_of_its_literal() {
+        let mut f = add_of_two();
+        f.insts[2] = Inst::Phi {
+            kind: crate::c5::ir::LoadKind::F64,
+            incoming: vec![(0, 0)],
+        };
+        f.blocks[0].terminator = Terminator::Return(Some(0));
+        let mut uses = compute_use_counts(&f);
+        assert!(!super::reads_operands(&f, &uses, 2));
+        super::super::reg_alloc::drop_unread_incomes(&f, &mut uses);
+        assert_eq!(uses, [1, 0, 0]);
+        assert_eq!(super::operand_reads(&f), [2, 0, 0]);
     }
 
     /// The counts are held for the body they were taken over: a read

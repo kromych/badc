@@ -32,7 +32,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v28  Imm(0)                                           -> -
     terminator Jmp(b3)
   block 3  start_pc=0
-    v33  Phi { incoming=[b2:v7], kind=F64 }               -> -
+    v33  Phi { incoming=[b2:v27], kind=F64 }              -> -
     v34  Imm(0)                                           -> -
     v35  Imm(4607182418800017408)                         -> -
     v36  Imm(0)                                           -> -
@@ -42,7 +42,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v40  Imm(0)                                           -> -
     terminator Jmp(b4)
   block 4  start_pc=0
-    v44  Phi { incoming=[b3:v16], kind=F64 }              -> -
+    v44  Phi { incoming=[b3:v39], kind=F64 }              -> -
     v45  Imm(0)                                           -> -
     v46  Imm(4611686018427387904)                         -> -
     v47  Imm(0)                                           -> -
@@ -52,7 +52,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v51  Imm(0)                                           -> -
     terminator Jmp(b5)
   block 5  start_pc=0
-    v55  Phi { incoming=[b4:v7], kind=F64 }               -> -
+    v55  Phi { incoming=[b4:v50], kind=F64 }              -> -
     v56  Imm(0)                                           -> -
     v57  Imm(4607182418800017408)                         -> -
     v58  Imm(0)                                           -> -
@@ -61,7 +61,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v61  Imm(0)                                           -> -
     terminator Jmp(b6)
   block 6  start_pc=0
-    v66  Phi { incoming=[b5:v16], kind=F64 }              -> -
+    v66  Phi { incoming=[b5:v60], kind=F64 }              -> -
     v67  Imm(0)                                           -> -
     v68  Imm(4611686018427387904)                         -> -
     v69  Imm(0)                                           -> -

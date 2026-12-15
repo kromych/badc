@@ -33,7 +33,6 @@ Disassembly of section .text:
                	movl	%eax, 0x8(%rsp)
                	leaq	<rip>, %rcx # <addr>
                	movl	%eax, <rip> # <addr>
-               	movl	%eax, %eax
                	cmpl	$0x2a, %eax
                	je	<addr>
                	movl	$0x1, %eax

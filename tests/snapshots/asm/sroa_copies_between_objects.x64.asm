@@ -100,7 +100,6 @@ Disassembly of section .text:
                	movl	%eax, %edx
                	andl	%esi, %edx
                	orl	%r8d, %edx
-               	movl	%edx, %edx
                	shlq	$0x20, %rax
                	orq	%rdx, %rax
                	incq	%rcx

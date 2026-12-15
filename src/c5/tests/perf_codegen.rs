@@ -895,6 +895,30 @@ fn unguarded_increment_keeps_its_renormalization() {
     m.finish();
 }
 
+#[test]
+fn x64_an_alu_write_can_supply_the_zero_extension() {
+    const SRC: &str = "
+        unsigned long step(unsigned x) { return ((x << 6) ^ x) >> 13; }
+        unsigned long mix(unsigned long x) { return (unsigned)(x * 0x85ebca6bU); }
+        unsigned long sum(unsigned long x, unsigned long y) { return (unsigned)(x + y); }
+        unsigned long wide(unsigned long x, unsigned long *p) {
+            unsigned long t = x << 11;
+            *p = t;
+            return (unsigned)t;
+        }";
+    for name in ["step", "mix", "sum"] {
+        let insns = x64(SRC, name);
+        assert!(
+            !insns
+                .iter()
+                .any(|i| x64_is_mask(i) && i.regs().0 == i.regs().1),
+            "{name}: redundant movl: {insns:x?}"
+        );
+    }
+    let insns = x64(SRC, "wide");
+    assert!(insns.iter().any(x64_is_mask), "{insns:x?}");
+}
+
 /// An unsigned renormalization read above bit 31 stays: a conversion to
 /// `unsigned long`, a right shift, a division, a 64-bit comparison, an
 /// 8-byte store and a call argument.
@@ -916,8 +940,12 @@ fn unsigned_renormalization_read_at_64_bits_is_kept() {
             format!("aarch64: no mask in `{src}`: {ws:08x?}")
         });
         let insns = x64(src, "f");
-        m.expect(insns.iter().any(x64_is_mask), || {
-            format!("x86-64: no mask in `{src}`: {insns:x?}")
+        // A 32-bit add or lea also clears the upper word.
+        let clears = insns
+            .iter()
+            .any(|i| x64_is_mask(i) || (!i.rex_w() && matches!(i.op, 0x01 | 0x03 | 0x8D)));
+        m.expect(clears, || {
+            format!("x86-64: no zero extension in `{src}`: {insns:x?}")
         });
     }
     m.finish();

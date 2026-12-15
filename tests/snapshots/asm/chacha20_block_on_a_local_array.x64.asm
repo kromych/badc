@@ -154,14 +154,12 @@ Disassembly of section .text:
                	leal	(%r10,%rsi), %eax
                	movl	%eax, 0x60(%rsp)
                	movl	%edx, %ecx
-               	movl	%eax, %eax
                	xorq	%rax, %rcx
                	rorl	$0x18, %ecx
                	movl	%ecx, 0x9c(%rsp)
                	leal	(%r11,%rcx), %eax
                	movl	%eax, 0x88(%rsp)
                	movl	%esi, %ecx
-               	movl	%eax, %eax
                	xorq	%rax, %rcx
                	rorl	$0x19, %ecx
                	movl	%ecx, 0x74(%rsp)
@@ -179,14 +177,12 @@ Disassembly of section .text:
                	leal	(%rcx,%rsi), %eax
                	movl	%eax, 0x64(%rsp)
                	movl	%edx, %ecx
-               	movl	%eax, %eax
                	xorq	%rax, %rcx
                	rorl	$0x18, %ecx
                	movl	%ecx, 0x90(%rsp)
                	leal	(%r10,%rcx), %eax
                	movl	%eax, 0x8c(%rsp)
                	movl	%esi, %ecx
-               	movl	%eax, %eax
                	xorq	%rax, %rcx
                	rorl	$0x19, %ecx
                	movl	%ecx, 0x78(%rsp)
@@ -205,14 +201,12 @@ Disassembly of section .text:
                	leal	(%rcx,%rsi), %eax
                	movl	%eax, 0x68(%rsp)
                	movl	%edx, %ecx
-               	movl	%eax, %eax
                	xorq	%rax, %rcx
                	rorl	$0x18, %ecx
                	movl	%ecx, 0x94(%rsp)
                	leal	(%r9,%rcx), %eax
                	movl	%eax, 0x80(%rsp)
                	movl	%esi, %ecx
-               	movl	%eax, %eax
                	xorq	%rax, %rcx
                	rorl	$0x19, %ecx
                	movl	%ecx, 0x7c(%rsp)
@@ -231,14 +225,12 @@ Disassembly of section .text:
                	leal	(%rcx,%rsi), %eax
                	movl	%eax, 0x6c(%rsp)
                	movl	%edx, %ecx
-               	movl	%eax, %eax
                	xorq	%rax, %rcx
                	rorl	$0x18, %ecx
                	movl	%ecx, 0x98(%rsp)
                	leal	(%r8,%rcx), %eax
                	movl	%eax, 0x84(%rsp)
                	movl	%esi, %ecx
-               	movl	%eax, %eax
                	xorq	%rax, %rcx
                	rorl	$0x19, %ecx
                	movl	%ecx, 0x70(%rsp)

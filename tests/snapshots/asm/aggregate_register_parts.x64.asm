@@ -150,7 +150,6 @@ Disassembly of section .text:
 
 <w4>:
                	leal	0x1(%rdi), %eax
-               	movl	%eax, %eax
                	retq
 
 <w8>:

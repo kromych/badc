@@ -2053,6 +2053,28 @@ pub(crate) fn binop_imm_materializes(op: BinOp, imm: i64, high_dead: bool) -> bo
     }
 }
 
+/// Whether `v` is a 32-bit ALU write to a register, which clears its upper
+/// word: not one with a wide immediate, a zero shift or a multiply by one.
+fn writes_low_word(func: &FunctionSsa, alloc: &Allocation, v: u32) -> bool {
+    if !alloc.high_dead(v) || !matches!(place_of(alloc, v), Place::IntReg(_)) {
+        return false;
+    }
+    match func.insts[v as usize] {
+        Inst::Binop { op, .. } => alu_mnem(op).is_some(),
+        Inst::BinopI {
+            op: BinOp::Shl,
+            rhs_imm,
+            ..
+        } => (1..32).contains(&rhs_imm),
+        Inst::BinopI { op, rhs_imm, .. } => {
+            alu_mnem(op).is_some()
+                && fits_imm_for_width(rhs_imm, true)
+                && !(op == BinOp::Mul && rhs_imm == 1)
+        }
+        _ => false,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_binop_imm(
     code: &mut CodeBuf,
@@ -2221,7 +2243,9 @@ pub(super) fn emit_binop_imm(
             true
         }
         BinOp::And if rhs_imm == 0xffff_ffff => {
-            super::encode::emit_mov_r32_r32(code, rd, rn);
+            if rd != rn || !writes_low_word(func, alloc, lhs) {
+                super::encode::emit_mov_r32_r32(code, rd, rn);
+            }
             true
         }
         BinOp::Xor if rhs_imm == -1 || (narrow && rhs_imm as u64 == 0xffff_ffff) => {

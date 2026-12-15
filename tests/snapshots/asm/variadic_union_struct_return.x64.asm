@@ -82,7 +82,6 @@ Disassembly of section .text:
                	je	<addr>
                	movsbq	(%rax), %rax
                	addl	%ecx, %eax
-               	movl	%eax, %eax
                	movl	$0x7, %edx
                	leave
                	retq

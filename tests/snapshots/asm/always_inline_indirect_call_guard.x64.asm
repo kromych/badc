@@ -45,7 +45,6 @@ Disassembly of section .text:
                	movl	$0x4, %eax
                	jmp	<addr>
                	leal	0x1(%rsi), %eax
-               	movl	%eax, %eax
                	leaq	(%rax,%rax,2), %rax
                	movq	%rax, (%rdx)
                	xorl	%eax, %eax

@@ -164,7 +164,6 @@ Disassembly of section .text:
                	movl	%ebx, %ecx
                	shll	%ecx
                	addl	$0x5, %ecx
-               	movl	%ecx, %ecx
                	movq	%rax, %rdx
                	orq	$0x10, %rdx
                	cmpq	%rcx, <rip> # <addr>

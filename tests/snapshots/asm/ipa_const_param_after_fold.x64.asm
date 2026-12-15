@@ -28,7 +28,6 @@ Disassembly of section .text:
 <fill>:
                	movl	%edi, %eax
                	addl	<rip>, %eax # <addr>
-               	movl	%eax, %eax
                	retq
 
 <fill_first>:

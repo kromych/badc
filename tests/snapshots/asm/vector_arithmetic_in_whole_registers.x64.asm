@@ -317,7 +317,6 @@ Disassembly of section .text:
                	movl	0x80(%rsp), %ecx
                	movl	%eax, %edx
                	subl	%ecx, %edx
-               	movl	%edx, %edx
                	orq	%rcx, %rax
                	xorq	%rax, %rdx
                	cmpq	%rdx, %rsi
@@ -331,7 +330,6 @@ Disassembly of section .text:
                	movl	0x84(%rsp), %ecx
                	movl	%eax, %edx
                	subl	%ecx, %edx
-               	movl	%edx, %edx
                	orq	%rcx, %rax
                	xorq	%rax, %rdx
                	cmpq	%rdx, %rsi
@@ -341,7 +339,6 @@ Disassembly of section .text:
                	movl	0x88(%rsp), %ecx
                	movl	%eax, %edx
                	subl	%ecx, %edx
-               	movl	%edx, %edx
                	orq	%rcx, %rax
                	xorq	%rax, %rdx
                	cmpq	%rdx, %rsi
@@ -351,7 +348,6 @@ Disassembly of section .text:
                	movl	0x8c(%rsp), %ecx
                	movl	%eax, %edx
                	subl	%ecx, %edx
-               	movl	%edx, %edx
                	orq	%rcx, %rax
                	xorq	%rax, %rdx
                	cmpq	%rdx, %rsi

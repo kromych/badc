@@ -6568,6 +6568,7 @@ impl Compiler {
             let mty = self.ty;
             self.lvalue_at = member_at;
             self.ast_emit_member(obj, field.offset as i64, None, mty, field.array_size);
+            self.zig_member(field_idx);
             if let Some(id) = self.ast_acc
                 && let Some((f, depth)) = self.field_fn_type(&field)
             {

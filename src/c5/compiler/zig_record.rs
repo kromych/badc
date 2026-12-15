@@ -145,6 +145,14 @@ impl Compiler {
         }
     }
 
+    /// The member node at the accumulator names entry `idx` of its
+    /// record's fields.
+    pub(super) fn zig_member(&mut self, idx: usize) {
+        if let (Some(_), Some(id)) = (&self.zig, self.ast_acc) {
+            self.ast.members.insert(id, idx as u32);
+        }
+    }
+
     /// How the current token, constant `id`, is spelled: a character
     /// constant, or one a macro gave, whose name stands for it
     /// (Translator.checkLiteralMacro).

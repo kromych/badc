@@ -1628,6 +1628,48 @@ fn a_pointer_to_an_array_typedef_is_spelled_through_it() {
 }
 
 #[test]
+fn an_anonymous_member_is_reached_through_its_unnamed_field() {
+    // C17 6.7.2.1p13: the members of an anonymous structure or union are
+    // members of the containing one; Aro names the anonymous member
+    // `unnamed_N` and reaches and initializes them through it.
+    let out = translate(
+        "struct A { int tag; union { int x; float y; }; };\n\
+         union M { struct { int p, q; }; long all; };\n\
+         struct A ga = { .tag = 1, .y = 2.0f };\n\
+         union M gm = { .q = 4 };\n\
+         static inline int k(struct A *a, union M m) {\n    \
+         struct A b = { a->x, { 3 } };\n    \
+         return a->x + b.x + m.q;\n\
+         }\n",
+    );
+    has(
+        &out,
+        &[
+            "pub export var ga: struct_A = struct_A{\n    \
+             .tag = 1,\n    \
+             .unnamed_0 = union_unnamed_1{\n        \
+             .y = 2.0,\n    \
+             },\n\
+             };\n\
+             pub export var gm: union_M = union_M{\n    \
+             .unnamed_0 = struct_unnamed_2{\n        \
+             .p = 0,\n        \
+             .q = 4,\n    \
+             },\n\
+             };\n",
+            "    var b: struct_A = struct_A{\n        \
+             .tag = a.*.unnamed_0.x,\n        \
+             .unnamed_0 = union_unnamed_1{\n            \
+             .x = 3,\n        \
+             },\n    \
+             };\n    \
+             _ = &b;\n    \
+             return (a.*.unnamed_0.x + b.unnamed_0.x) + m.unnamed_0.q;\n",
+        ],
+    );
+}
+
+#[test]
 fn a_union_initializes_the_member_its_list_names() {
     // C17 6.7.9p17, p18: a union's list initializes its first member or the
     // one a designator names, also through a designator list; the member

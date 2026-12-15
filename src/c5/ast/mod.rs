@@ -1143,6 +1143,10 @@ pub(crate) struct Ast {
     /// The macro whose replacement list gave a constant, by its node;
     /// recorded for a Zig translation.
     pub literal_macros: alloc::collections::BTreeMap<ExprId, alloc::string::String>,
+    /// The member a member node names, by its position in the fields of
+    /// its record, an anonymous member's promoted ones included; recorded
+    /// for a Zig translation.
+    pub members: alloc::collections::BTreeMap<ExprId, u32>,
 }
 
 /// A `case` label's expression, and its value before the conversion to the

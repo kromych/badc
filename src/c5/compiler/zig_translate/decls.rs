@@ -28,6 +28,27 @@ struct Member<'a> {
     align: usize,
 }
 
+/// A member of a record as its Zig container declares it: the position of
+/// its first entry in the record's fields, the entries it spans, its name,
+/// and the record of an anonymous member.
+pub(super) struct ZigMember {
+    pub index: usize,
+    pub count: usize,
+    pub name: String,
+    pub anon: Option<usize>,
+}
+
+/// The name of member `m`, the record's next `unnamed_N` where it has none.
+fn member_name(m: &Member, unnamed: &mut usize) -> String {
+    match m.field {
+        Some(f) if !f.name.is_empty() => f.name.clone(),
+        _ => {
+            *unnamed += 1;
+            format!("unnamed_{}", *unnamed - 1)
+        }
+    }
+}
+
 impl<'c> Tr<'c> {
     /// The name tag `id` is translated under, translating it first.
     pub(super) fn tag_name(&mut self, id: usize) -> R<String> {
@@ -260,13 +281,7 @@ impl<'c> Tr<'c> {
         let mut unnamed = 0;
         let last = members.len().saturating_sub(1);
         for (i, m) in members.iter().enumerate() {
-            let fname = match m.field {
-                Some(f) if !f.name.is_empty() => f.name.clone(),
-                _ => {
-                    unnamed += 1;
-                    format!("unnamed_{}", unnamed - 1)
-                }
-            };
+            let fname = member_name(m, &mut unnamed);
             let (zig_ty, view_dims, flexible) = self
                 .member_ty(m, i == last || kind == "union")
                 .map_err(|_| {
@@ -353,6 +368,26 @@ impl<'c> Tr<'c> {
             protos: m.protos,
         };
         self.zero_value(&v, zig_ty)
+    }
+
+    /// The members of record `id` as its container declares them.
+    pub(super) fn zig_members(&self, id: usize) -> Vec<ZigMember> {
+        let runs = &self.c.structs[id].anon_members;
+        let mut unnamed = 0;
+        (self.members(id).iter())
+            .map(|m| ZigMember {
+                index: m.index,
+                count: match m.anon {
+                    Some(_) => runs
+                        .iter()
+                        .find(|a| a.first as usize == m.index)
+                        .map_or(1, |a| a.count as usize),
+                    None => 1,
+                },
+                name: member_name(m, &mut unnamed),
+                anon: m.anon,
+            })
+            .collect()
     }
 
     /// The members of record `id` as declared.

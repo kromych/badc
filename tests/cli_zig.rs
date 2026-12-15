@@ -1592,6 +1592,53 @@ fn zig_runs_translated_union_initializers() {
     assert_eq!(Command::new(&bin).output().unwrap().status.code(), Some(42));
 }
 
+/// Translated members of anonymous structures and unions are read, written
+/// and initialized through the anonymous member (C17 6.7.2.1p13).
+#[test]
+fn zig_runs_translated_anonymous_members() {
+    let dir = TempDir::new("badc-cli-zig-c-anonymous-members");
+    let files = [
+        (
+            "anon.h",
+            "struct N { int a; union { struct { int b, c; }; long d; }; int e[2]; };
+             union V { int i; int j; };
+             static inline int n(int x) {
+                 struct N s = { .c = x, .e[1] = 2 };
+                 union V v = { .j = 5 };
+                 s.b = s.c + v.i;
+                 s.e[0] += s.b;
+                 return s.a + s.b + s.c + s.e[0] + s.e[1];
+             }
+",
+        ),
+        (
+            "main.zig",
+            "const c = @import(\"c\");
+             pub fn main() u8 {
+                 return @intCast(c.n(7));
+             }
+",
+        ),
+    ];
+    for (name, text) in files {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let bin = exe_path(&dir, "anonymous_members");
+    let out = badc()
+        .arg(format!("--zig-dep=c={}", dir.join("anon.h").display()))
+        .arg(dir.join("main.zig"))
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(Command::new(&bin).output().unwrap().status.code(), Some(33));
+}
+
 /// A translated block-scope static object keeps its value across calls and
 /// starts from its initializer, or from zero without one (C17 6.2.4p3,
 /// 6.7.9p10).

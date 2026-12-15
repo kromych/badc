@@ -9,6 +9,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use super::super::types::{self as ct, integer_promote, level_qualifiers};
+use super::decls::ZigMember;
 use super::expr::E;
 use super::types::{self, View, bounds, field_dims};
 use super::{Tr, names};
@@ -818,22 +819,44 @@ impl<'c> Body<'_, 'c> {
                 }
                 _ => return Err(()),
             };
-            let v = self.member_init(id, i, inits, base)?;
-            let name = s.fields.get(i).ok_or(())?.name.clone();
-            return Ok(E::Init(zig_ty.to_string(), alloc::vec![(name, v)]));
+            let m = (self.t.zig_members(id).into_iter())
+                .find(|m| (m.index..m.index + m.count).contains(&i))
+                .ok_or(())?;
+            let v = self.member_init(id, &m, inits, base)?;
+            return Ok(E::Init(zig_ty.to_string(), alloc::vec![(m.name, v)]));
         }
         let mut fields = Vec::new();
-        for (i, f) in s.fields.iter().enumerate() {
-            fields.push((f.name.clone(), self.member_init(id, i, inits, base)?));
+        for m in self.t.zig_members(id) {
+            let v = self.member_init(id, &m, inits, base)?;
+            fields.push((m.name, v));
         }
         Ok(E::Init(zig_ty.to_string(), fields))
     }
 
-    /// The value of member `i` of record `id` at offset `base` from the
-    /// elements within it, its zero value where none is.
-    fn member_init(&mut self, id: usize, i: usize, inits: Inits, base: i64) -> R<E> {
+    /// The value of member `m` of record `id` at offset `base` from the
+    /// elements within it, its zero value where none is; an anonymous
+    /// member's is its record's.
+    fn member_init(&mut self, id: usize, m: &ZigMember, inits: Inits, base: i64) -> R<E> {
         let c = self.t.c;
-        let f = c.structs[id].fields.get(i).ok_or(())?;
+        let f = c.structs[id].fields.get(m.index).ok_or(())?;
+        let (member_ty, zero) = self.t.member_spelling(id, m.index).ok_or(())?;
+        if let Some(record) = m.anon {
+            let run = c.structs[id]
+                .anon_members
+                .iter()
+                .find(|a| a.first as usize == m.index);
+            let (at, size) = run
+                .map(|a| (base + a.offset as i64, a.size as i64))
+                .ok_or(())?;
+            let within: Vec<_> = (inits.0.iter())
+                .filter(|el| (at..at + size).contains(&el.offset))
+                .copied()
+                .collect();
+            return match within.is_empty() {
+                true => Ok(E::Atom(zero)),
+                false => self.record_init(record, &member_ty, (&within[..], inits.1), at),
+            };
+        }
         let at = base + f.offset as i64;
         let end = at + c.size_of_type(f.ty) as i64 * f.array_size.max(1);
         let within: Vec<_> = (inits.0.iter())
@@ -841,7 +864,6 @@ impl<'c> Body<'_, 'c> {
             .copied()
             .collect();
         let inner = (&within[..], inits.1);
-        let (member_ty, zero) = self.t.member_spelling(id, i).ok_or(())?;
         let value = match &within[..] {
             [el] if whole(el, f, base) => match el.value {
                 RuntimeInitValue::Expr(e) => Some(e),
@@ -1658,13 +1680,7 @@ impl<'c> Body<'_, 'c> {
             Expr::Call {
                 callee, ref args, ..
             } => self.call(callee, args)?,
-            Expr::Member {
-                obj,
-                field_off,
-                bitfield: None,
-                ty,
-                array_size,
-            } => self.member(obj, field_off, (ty, array_size))?,
+            Expr::Member { bitfield: None, .. } => self.member(e)?,
             Expr::Intrinsic { kind, ref args, .. } => self.intrinsic(kind, args)?,
             Expr::Index { array, idx, ty } => {
                 let i = self.unscale(idx, ty).ok_or(())?;
@@ -1939,16 +1955,7 @@ impl<'c> Body<'_, 'c> {
             } => self.base_name(child),
             Expr::Index { array, .. } => self.base_name(array),
             Expr::Call { callee, .. } => self.base_name(callee),
-            Expr::Member {
-                obj,
-                field_off,
-                bitfield: None,
-                ty,
-                array_size,
-            } => {
-                let (f, _) = self.field_of(obj, field_off, (ty, array_size))?;
-                f.decl_spelling.typedef
-            }
+            Expr::Member { .. } => self.field_of(e)?.1.decl_spelling.typedef,
             _ => None,
         }
     }
@@ -2221,29 +2228,40 @@ impl<'c> Body<'_, 'c> {
         Ok(E::Call(Box::new(target), out))
     }
 
-    /// `obj.f`, or `p.*.f` through a pointer, the field found by offset
-    /// and type in a record with no anonymous members, and whether it is a
+    /// `obj.f`, or `p.*.f` through a pointer, through the anonymous members
+    /// `f` is promoted from (`obj.unnamed_0.f`), and whether it is a
     /// flexible array member. An array member's type is the pointer its
     /// first element decays to, qualified as `obj` is (C17 6.5.2.3p3).
-    fn field(&mut self, obj: ExprId, off: i64, ty_len: (i64, i64)) -> R<(E, bool)> {
-        let (f, flexible) = self.field_of(obj, off, ty_len).ok_or(())?;
+    fn field(&mut self, e: ExprId) -> R<(E, bool)> {
+        let Expr::Member { obj, .. } = *self.node(e) else {
+            return Err(());
+        };
+        let (path, f, flexible) = self.field_of(e).ok_or(())?;
         let name = f.name.clone();
         let base = self.expr(obj, As::With)?;
         let base = match ct::ptr_depth_of(self.ty(obj)) {
             1 => E::Deref(Box::new(base)),
             _ => base,
         };
+        let base = (path.into_iter()).fold(base, |x, n| E::Field(Box::new(x), n));
         Ok((E::Field(Box::new(base), name), flexible))
     }
 
-    /// The member [`Self::field`] accesses, and whether it is a flexible
-    /// array member.
-    fn field_of(
-        &self,
-        obj: ExprId,
-        off: i64,
-        (ty, len): (i64, i64),
-    ) -> Option<(&'c super::super::StructField, bool)> {
+    /// The member member node `e` accesses, after the anonymous members it
+    /// is promoted from, by name, and whether it is a flexible array member:
+    /// the one the parse recorded, else the one at its offset and of its
+    /// type in a record with no anonymous members.
+    fn field_of(&self, e: ExprId) -> Option<(Vec<String>, &'c super::super::StructField, bool)> {
+        let Expr::Member {
+            obj,
+            field_off: off,
+            ty,
+            array_size: len,
+            bitfield: None,
+        } = *self.node(e)
+        else {
+            return None;
+        };
         let ot = self.ty(obj);
         let depth = ct::ptr_depth_of(ot);
         let base_ty = ct::strip_ptr_levels(ot);
@@ -2253,7 +2271,18 @@ impl<'c> Body<'_, 'c> {
         let id = ct::struct_id_of(base_ty);
         let c = self.t.c;
         let s = &c.structs[id];
-        if !s.anon_members.is_empty() || self.t.opaque_demotes.contains(&id) {
+        if self.t.opaque_demotes.contains(&id) {
+            return None;
+        }
+        if let Some(&i) = self.f.ast.members.get(&e) {
+            let (path, id, i) = self.promoted(id, i as usize)?;
+            let s = &c.structs[id];
+            let f = s.fields.get(i)?;
+            let flexible = (i + 1 == s.fields.len() || self.t.tag_keyword(id) == "union")
+                && field_dims(f).first().is_some_and(|&d| d <= 0);
+            return Some((path, f, flexible));
+        }
+        if !s.anon_members.is_empty() {
             return None;
         }
         let row = c.ptr_array_id_depth1(ty).map(|id| &c.structs[id].fields[0]);
@@ -2270,11 +2299,29 @@ impl<'c> Body<'_, 'c> {
         };
         let flexible = (i + 1 == s.fields.len() || self.t.tag_keyword(id) == "union")
             && field_dims(f).first().is_some_and(|&d| d <= 0);
-        Some((f, flexible))
+        Some((Vec::new(), f, flexible))
     }
 
-    fn member(&mut self, obj: ExprId, off: i64, ty_len: (i64, i64)) -> R<E> {
-        Ok(match self.field(obj, off, ty_len)? {
+    /// Entry `i` of the fields of record `id` as the anonymous members it is
+    /// promoted from name it, outermost first, with the record that declares
+    /// it and its position there (C17 6.7.2.1p13).
+    fn promoted(&self, mut id: usize, mut i: usize) -> Option<(Vec<String>, usize, usize)> {
+        let mut path = Vec::new();
+        loop {
+            let m = (self.t.zig_members(id).into_iter())
+                .find(|m| (m.index..m.index + m.count).contains(&i))?;
+            match m.anon {
+                Some(inner) => {
+                    (id, i) = (inner, i - m.index);
+                    path.push(m.name);
+                }
+                None => return Some((path, id, i)),
+            }
+        }
+    }
+
+    fn member(&mut self, e: ExprId) -> R<E> {
+        Ok(match self.field(e)? {
             (field, true) => E::Call(Box::new(field), Vec::new()),
             (field, false) => field,
         })
@@ -2306,12 +2353,10 @@ impl<'c> Body<'_, 'c> {
                 ..
             } if array_size > 0 => Some(self.ident(sym, class, val)?),
             Expr::Member {
-                obj,
-                field_off,
                 bitfield: None,
-                ty,
                 array_size,
-            } if array_size != 0 => match self.field(obj, field_off, (ty, array_size))? {
+                ..
+            } if array_size != 0 => match self.field(e)? {
                 (field, false) => Some(field),
                 (_, true) => None,
             },

@@ -1549,6 +1549,39 @@ fn a_function_whose_end_is_reachable_returns_undefined() {
 }
 
 #[test]
+fn an_explicitly_cast_constant_converts_as_written() {
+    // Aro gives an implicit conversion the value of an integer constant
+    // that fits, so it coerces; an explicit cast converts the constant
+    // as an operand of its type (Translator.transCastExpr, `.int_cast`).
+    let out = translate(
+        "static inline void k(unsigned u) {\n    \
+         unsigned long a = (unsigned long)0;\n    \
+         int b = (int)5u;\n    \
+         int c = (int)(long)0;\n    \
+         int d = (int)'a';\n    \
+         unsigned e = 5;\n    \
+         u = (unsigned)7 + u;\n\
+         }\n",
+    );
+    has(
+        &out,
+        &[
+            "    var a: c_ulong = @bitCast(@as(c_long, @as(c_int, 0)));\n    \
+           _ = &a;\n    \
+           var b: c_int = @bitCast(@as(c_uint, @truncate(@as(c_uint, 5))));\n    \
+           _ = &b;\n    \
+           var c: c_int = @truncate(@as(c_long, @as(c_int, 0)));\n    \
+           _ = &c;\n    \
+           var d: c_int = 'a';\n    \
+           _ = &d;\n    \
+           var e: c_uint = 5;\n    \
+           _ = &e;\n    \
+           u = @as(c_uint, @bitCast(@as(c_int, @as(c_int, 7)))) +% u;\n",
+        ],
+    );
+}
+
+#[test]
 fn a_builtin_named_by_a_keyword_is_quoted() {
     // Zig's `__builtin_unreachable` is the builtins field `@"unreachable"`,
     // as a keyword is not an identifier (Zig grammar, IDENTIFIER).

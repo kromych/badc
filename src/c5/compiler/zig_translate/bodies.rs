@@ -1182,8 +1182,13 @@ impl<'c> Body<'_, 'c> {
         }
         let (from, fns) = (self.ty(child), (self.value_fn(e), self.value_fn(child)));
         let kept = fns.0 == fns.1 && (fns.0.is_none() || same(from, to));
-        // An explicit cast that adds qualifiers is a bitcast (Result.castType).
-        if kept && !adds_qualifiers(from, to) || self.null_const(child) {
+        // An explicit cast that adds qualifiers is a bitcast (Result.castType),
+        // and one of an integer constant converts it as written: only an
+        // implicit conversion takes its value (Translator.transCastExpr).
+        let literal = int(from) && int(to) && !aro_eql(from, to) && self.literal(child).is_some();
+        if kept && !adds_qualifiers(from, to) && !literal
+            || ct::is_pointer_ty(to) && self.null_const(child)
+        {
             return self.convert(child, to, a);
         }
         // A function pointer cast to another pointer type, or a pointer to

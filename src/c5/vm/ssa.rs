@@ -303,7 +303,7 @@ impl Memory {
             let slot = base + STDIO_SLOTS + i * 8;
             mem.bytes[slot..slot + 8].copy_from_slice(&file.to_le_bytes());
             mem.streams
-                .insert(host_index_u64(file), stream::Stream::new(i as i64));
+                .insert(host_index_u64(file), stream::Stream::new(i as i64, i > 0));
         }
         mem.stdio = base;
         Ok(mem)
@@ -1410,7 +1410,7 @@ impl Host for CtfeHost {
         -1
     }
     fn write(&mut self, _fd: i64, _buf: &[u8]) -> i64 {
-        -1
+        -crate::c5::host::EBADF
     }
     fn getenv(&mut self, _name: &str) -> Option<alloc::string::String> {
         None
@@ -1652,7 +1652,7 @@ impl Host for NullHost {
         -1
     }
     fn write(&mut self, _fd: i64, _buf: &[u8]) -> i64 {
-        -1
+        -crate::c5::host::EBADF
     }
     fn open(&mut self, _path: &str) -> i64 {
         -1
@@ -2793,10 +2793,6 @@ fn std_stream_index(sym: &str) -> Option<usize> {
 }
 
 /// The descriptor of the stream that standard stream `i` names.
-fn std_stream_fd(name: &str, i: usize, mem: &Memory) -> Result<i64, C5Error> {
-    stream_fd(name, &[mem.std_stream(i)], 0, mem)
-}
-
 /// The descriptor of the open stream argument `idx` of `name` names.
 fn stream_fd(name: &str, args: &[i64], idx: usize, mem: &Memory) -> Result<i64, C5Error> {
     let stream = args.get(idx).copied().unwrap_or(0);
@@ -2894,15 +2890,8 @@ pub(super) fn interp_supplies(name: &str) -> bool {
                 | "free"
                 | "__iob_func"
                 | "errno_location"
-                | "fputs"
-                | "puts"
-                | "fputc"
-                | "putc"
-                | "fwrite"
-                | "fflush"
                 | "fileno"
                 | "_fileno"
-                | "putchar"
                 | "getenv"
                 | "setenv"
                 | "_putenv_s"
@@ -3146,14 +3135,8 @@ fn dispatch_callext<H: Host>(
                     "vm_ssa: write: negative buf addr 0x{buf_addr:x}",
                 )));
             }
-            let slice = mem.read_bytes(host_index(buf_addr), n)?;
-            // `host.write` returns an i64; we trust its sign convention.
-            // Take a small detour through an owned Vec to drop the
-            // borrow on `mem` before any &mut-touching follow-on
-            // (none today, but it keeps the borrow checker tame as
-            // the dispatch grows).
-            let owned: alloc::vec::Vec<u8> = slice.to_vec();
-            Ok(host.write(fd, &owned))
+            let owned = mem.read_bytes(host_index(buf_addr), n)?.to_vec();
+            Ok(host_written(host.write(fd, &owned), mem))
         }
         // `ssize_t read(int fd, void *buf, size_t count)`, and `_read`.
         "read" | "_read" => {
@@ -3207,7 +3190,7 @@ fn dispatch_callext<H: Host>(
                 got
             } else {
                 let owned = mem.read_bytes(buf_addr, n)?.to_vec();
-                host.write(fd, &owned)
+                host_written(host.write(fd, &owned), mem)
             };
             host.seek(fd, here, 0);
             Ok(done)
@@ -3257,7 +3240,7 @@ fn dispatch_callext<H: Host>(
             let mut buf = alloc::vec![0u8; len];
             let got = host.read(fd_in, &mut buf);
             let done = if got > 0 {
-                host.write(fd_out, &buf[..host_index(got)])
+                host_written(host.write(fd_out, &buf[..host_index(got)]), mem)
             } else {
                 got
             };
@@ -3328,40 +3311,7 @@ fn dispatch_callext<H: Host>(
         // below) or `__iob_func()`, and `errno` through `errno_location()`.
         "__iob_func" => Ok(mem.stdio() as i64),
         "errno_location" => Ok((mem.stdio() + STDIO_ERRNO) as i64),
-        "fputs" => {
-            let fd = stream_fd(name, args, 1, mem)?;
-            let _ = host.write(fd, &cstring_arg(name, args, 0, mem)?);
-            Ok(0)
-        }
-        "puts" => {
-            let mut line = cstring_arg(name, args, 0, mem)?;
-            line.push(b'\n');
-            let _ = host.write(std_stream_fd(name, 1, mem)?, &line);
-            Ok(0)
-        }
-        "fputc" | "putc" => {
-            let fd = stream_fd(name, args, 1, mem)?;
-            let byte = args.first().copied().unwrap_or(-1) as u8;
-            let _ = host.write(fd, &[byte]);
-            Ok(i64::from(byte))
-        }
-        "fwrite" => {
-            let fd = stream_fd(name, args, 3, mem)?;
-            let (buf, size, n) = libc_three_arg(name, args)?;
-            let bytes = mem.read_bytes(buf, size.saturating_mul(n))?.to_vec();
-            let _ = host.write(fd, &bytes);
-            Ok(if size == 0 { 0 } else { n as i64 })
-        }
-        "fflush" => Ok(0),
         "fileno" | "_fileno" => stream_fd(name, args, 0, mem),
-        // `int putchar(int c)` -- write one byte to stdout, returns
-        // the byte (or EOF on error; we return the byte unconditionally).
-        "putchar" => {
-            let c = args.first().copied().unwrap_or(-1);
-            let byte = c as u8;
-            let _ = host.write(std_stream_fd(name, 1, mem)?, &[byte]);
-            Ok(c)
-        }
         // `char *getenv(const char *name)` -- on hit, the host's
         // value is copied into the heap so the returned pointer
         // stays valid through subsequent allocations (the host's
@@ -3521,6 +3471,15 @@ pub(super) fn dispatch_host_or_lib<H: Host>(
         }
     }
     dispatch_callext(name, args, mem, host).map(HostCall::Return)
+}
+
+/// The result of `write` for the host's `wrote`: the count, or -1 with `errno` set.
+fn host_written(wrote: i64, mem: &mut Memory) -> i64 {
+    if wrote < 0 {
+        mem.set_errno(-wrote as i32);
+        return -1;
+    }
+    wrote
 }
 
 /// Read a NUL-terminated C string out of memory. Bounds-checks
@@ -6892,15 +6851,8 @@ mod tests {
             "__iob_func",
             "errno_location",
             "fprintf",
-            "fputs",
-            "puts",
-            "fputc",
-            "putc",
-            "fwrite",
-            "fflush",
             "fileno",
             "_fileno",
-            "putchar",
             "getenv",
             "setenv",
             "_putenv_s",

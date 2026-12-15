@@ -9778,6 +9778,81 @@ impl crate::Host for FixedEnv {
     }
 }
 
+/// A host whose standard output takes 4 bytes, and then fails each write with `EFBIG`.
+#[derive(Default)]
+struct FullOutput {
+    taken: usize,
+}
+
+impl crate::Host for FullOutput {
+    fn open(&mut self, _: &str) -> i64 {
+        -1
+    }
+    fn close(&mut self, _: i64) -> i64 {
+        0
+    }
+    fn read(&mut self, _: i64, _: &mut [u8]) -> i64 {
+        -1
+    }
+    fn write(&mut self, _: i64, buf: &[u8]) -> i64 {
+        let n = buf.len().min(4 - self.taken);
+        self.taken += n;
+        if n == 0 { -27 } else { n as i64 }
+    }
+    fn getenv(&mut self, _: &str) -> Option<alloc::string::String> {
+        None
+    }
+    fn setenv(&mut self, _: &str, _: &str, _: crate::Overwrite) {}
+    fn dlopen(&mut self, _: Option<&str>, _: i64) -> i64 {
+        0
+    }
+    fn dlsym(&mut self, _: i64, _: &str) -> i64 {
+        0
+    }
+    fn dlclose(&mut self, _: i64) -> i64 {
+        0
+    }
+    fn dlerror(&mut self) -> Option<alloc::string::String> {
+        None
+    }
+}
+
+/// A write error sets the error indicator and `errno`; the output function returns EOF, a
+/// short count, or a negative value (C17 7.21.7.3, 7.21.7.4, 7.21.7.9, 7.21.8.2, 7.21.6.1p14),
+/// and the next fflush, fclose, fseek, or rewind sets `errno` for it once more, where
+/// fflush, fclose, and fseek other than msvcrt's fail. write(2) returns -1, and a stream
+/// opened for input takes no output (EBADF).
+#[test]
+fn a_write_error_is_reported_under_the_interpreter() {
+    let src = "#include <errno.h>\n#include <stdio.h>\n#include <unistd.h>\n\
+               #ifdef _WIN32\n#define SEEK_ERRNO ESPIPE\n#else\n#define SEEK_ERRNO EFBIG\n#endif\n\
+               int main(void) {\n\
+               \x20   if (fputs(\"ab\", stdout) == EOF || ferror(stdout)) return 1;\n\
+               \x20   if (fwrite(\"cdef\", 1, 4, stdout) != 2 || !ferror(stdout)) return 2;\n\
+               \x20   if (errno != EFBIG) return 3;\n\
+               \x20   errno = 0;\n\
+               \x20   if (fflush(stdout) != EOF || errno != EFBIG || fflush(NULL)) return 4;\n\
+               \x20   clearerr(stdout);\n\
+               \x20   if (putchar('x') != EOF || !ferror(stdout)) return 5;\n\
+               \x20   if (printf(\"%d\", 1) >= 0 || fputc('y', stdout) != EOF) return 6;\n\
+               \x20   if (fputs(\"z\", stdout) != EOF || puts(\"w\") != EOF) return 7;\n\
+               \x20   errno = 0;\n\
+               \x20   if (fseek(stdout, 0, SEEK_SET) != -1 || errno != SEEK_ERRNO) return 10;\n\
+               \x20   errno = 0;\n\
+               \x20   if (write(1, \"v\", 1) != -1 || errno != EFBIG) return 8;\n\
+               \x20   FILE *in = fdopen(0, \"r\");\n\
+               \x20   if (fputs(\"u\", in) != EOF || errno != EBADF || fclose(in)) return 11;\n\
+               \x20   if (fputc('t', stdout) != EOF) return 12;\n\
+               \x20   errno = 0;\n\
+               \x20   rewind(stdout);\n\
+               \x20   if (errno != SEEK_ERRNO || ferror(stdout)) return 13;\n\
+               \x20   if (fputc('s', stdout) != EOF) return 14;\n\
+               \x20   return fclose(stdout) == EOF ? 0 : 9;\n\
+               }\n";
+    let vm = super::Vm::with_host(super::compile_str(src), FullOutput::default());
+    assert_eq!(vm.run().expect("run"), 0);
+}
+
 /// C17 J.5.1: `main`'s third parameter is the null-terminated array of the
 /// environment's strings, and `argv[argc]` is a null pointer (5.1.2.2.1).
 #[test]

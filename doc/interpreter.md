@@ -137,7 +137,14 @@ functions write and `fgetc`, `getc`, `getchar`, `ungetc`, `fgets`,
 `clearerr`, `fseek`, `ftell`, `rewind`, and `fclose` work on it as on the
 standard streams. Output is unbuffered. A failed `fopen` sets `errno`
 from the host's error. A true `feof` or `ferror` is 1, or msvcrt's flag bit
-on Windows.
+on Windows. A write error sets the stream's error indicator and `errno`,
+and the output function returns `EOF`, a short count, or a negative value;
+the next `fflush`, `fclose`, `fseek`, or `rewind` of the stream sets `errno`
+for it too, as a buffered stream reports the failed write of its output
+there: `fflush` and `fclose` return `EOF`, and outside Windows `fseek`
+returns -1 and neither seeks. Output to a stream not opened for it fails at
+once with `EBADF`. `fflush` delivers the host's line-buffered standard
+output.
 
 `qsort` and `bsearch`, and msvcrt's `qsort_s` and `bsearch_s`, call the
 program's comparison function. `qsort` is glibc's merge sort on Linux and

@@ -157,9 +157,15 @@ pub trait Host {
     /// number of bytes read, or `-1` on failure. fd 0 reads stdin.
     fn read(&mut self, fd: i64, buf: &mut [u8]) -> i64;
 
-    /// Write `buf` to `fd`. Returns bytes written, or `-1` on failure.
-    /// fd 1 -> stdout, fd 2 -> stderr.
+    /// Write `buf` to `fd`. Returns the bytes written, which may be fewer than `buf.len()`,
+    /// or minus the `errno` value of the failure. fd 1 -> stdout, fd 2 -> stderr.
     fn write(&mut self, fd: i64, buf: &[u8]) -> i64;
+
+    /// Deliver the output to `fd` that the host holds in a buffer. Returns 0, or minus the
+    /// `errno` value of the failure; the default holds none.
+    fn flush(&mut self, _fd: i64) -> i64 {
+        0
+    }
 
     /// Look up `name` in the host environment. None on miss.
     fn getenv(&mut self, name: &str) -> Option<String>;
@@ -278,7 +284,7 @@ pub trait Host {
 
 /// The `errno` values the host reports, the same on every target.
 const ENOENT: i64 = 2;
-const EBADF: i64 = 9;
+pub(crate) const EBADF: i64 = 9;
 const EROFS: i64 = 30;
 
 #[cfg(feature = "std")]
@@ -387,7 +393,7 @@ mod std_host {
         }
     }
 
-    /// The `errno` value of an open failure, numbered as on every target.
+    /// The `errno` value of a failure, numbered as on every target.
     fn errno_of(e: &std::io::Error) -> i64 {
         use std::io::ErrorKind;
         match e.kind() {
@@ -397,6 +403,10 @@ mod std_host {
             ErrorKind::NotADirectory => 20,
             ErrorKind::IsADirectory => 21,
             ErrorKind::InvalidInput => 22,
+            ErrorKind::FileTooLarge => 27,
+            ErrorKind::StorageFull => 28,
+            ErrorKind::ReadOnlyFilesystem => 30,
+            ErrorKind::BrokenPipe => 32,
             _ => 5,
         }
     }
@@ -695,10 +705,20 @@ mod std_host {
                 2 => std::io::stderr().write(buf),
                 _ => match self.fd_table.get_mut(&fd) {
                     Some(file) => file.write(buf),
-                    None => return -1,
+                    None => return -super::EBADF,
                 },
             };
-            res.map(|n| n as i64).unwrap_or(-1)
+            res.map_or_else(|e| -errno_of(&e), |n| n as i64)
+        }
+
+        /// Standard output is line buffered; the other descriptors write through.
+        fn flush(&mut self, fd: i64) -> i64 {
+            match fd {
+                1 => std::io::stdout()
+                    .flush()
+                    .map_or_else(|e| -errno_of(&e), |()| 0),
+                _ => 0,
+            }
         }
 
         fn getenv(&mut self, name: &str) -> Option<String> {

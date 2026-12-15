@@ -1277,7 +1277,9 @@ end program units
 /// delivers buffered output, and the termination that closes the units (12.5.7.1 p6) and
 /// delivers standard output, which ends the program with status 2; an ERROR STOP keeps its
 /// own status and reports the error. The files lie past RLIMIT_FSIZE, which makes each
-/// write fail with EFBIG. ENDFILE leaves a file other than a regular one as it is.
+/// write fail with EFBIG, natively and under --interp. A WRITE of a short record takes
+/// IOSTAT=: a buffered stream meets the error later, the interpreter's at once. ENDFILE
+/// leaves a file other than a regular one as it is.
 #[test]
 #[cfg(unix)]
 fn fortran_stream_errors_are_error_conditions() {
@@ -1299,11 +1301,11 @@ program fsz
   if (ios /= 0) error stop 1
   close(9)
   open(10, file='a.txt', position='append')
-  write(10, '(A)') 'x'
+  write(10, '(A)', iostat=ios) 'x'
   flush(10, iostat=ios, iomsg=m)
   if (ios == 0 .or. m /= 'File too large') error stop 2
   open(11, file='b.txt', position='append')
-  write(11, '(A)') 'x'
+  write(11, '(A)', iostat=ios) 'x'
   close(11, iostat=ios)
   if (ios == 0) error stop 3
   open(12, file='c.txt', position='append')
@@ -1313,7 +1315,7 @@ program fsz
   end do
   if (ios == 0) error stop 4
   open(13, file='d.txt', position='append')
-  write(13, '(A)') 'z'
+  write(13, '(A)', iostat=ios) 'z'
   if (a == 'error') error stop 5
   stop 28
 contains
@@ -1332,22 +1334,30 @@ end program fsz
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    // TODO(#2942): run under --interp too once the VM reports write errors.
     // Each file is past the limit of one block; SIGXFSZ would end the program instead.
     // The argument "print" sends standard output to one such file. macOS checks the limit at
     // an append descriptor's offset before a write moves it to the end: the shell writes first.
     let script = "ulimit -f 1; trap '' XFSZ; \
-                  if [ \"$1\" = print ]; then exec >> e.txt; printf . 2> /dev/null; fi; \
-                  exec \"$0\" \"$1\"";
-    for (arg, code) in [("", 2), ("error", 5), ("print", 2)] {
+                  if [ \"$0\" = print ]; then exec >> e.txt; printf . 2> /dev/null; fi; \
+                  exec \"$@\" \"$0\"";
+    let interp = [
+        env!("CARGO_BIN_EXE_badc").as_ref(),
+        "--interp".as_ref(),
+        src.as_os_str(),
+    ];
+    let cases = [("", 2), ("error", 5), ("print", 2)];
+    for (run, (arg, code)) in [&[bin.as_os_str()][..], &interp]
+        .map(|r| cases.map(|c| (r, c)))
+        .concat()
+    {
         for f in ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"] {
             std::fs::write(dir.join(f), [b'.'; 4096]).unwrap();
         }
         let run = Command::new("sh")
             .arg("-c")
             .arg(script)
-            .arg(&bin)
             .arg(arg)
+            .args(run)
             .current_dir(&dir)
             .output()
             .unwrap();
@@ -1356,7 +1366,7 @@ end program fsz
         assert_eq!(
             err.trim_end(),
             "Fortran runtime error: File too large",
-            "{arg}"
+            "{arg}: {run:?}"
         );
     }
 }

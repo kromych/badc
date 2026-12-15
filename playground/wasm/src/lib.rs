@@ -189,15 +189,16 @@ impl Host for BrowserHost {
                     .filter(|(k, _)| **k != fd)
                     .map(|(_, f)| f.data.len())
                     .sum();
+                // Minus EBADF, EFBIG, and ENOSPC.
                 let Some(file) = self.files.get_mut(&fd) else {
-                    return -1;
+                    return -9;
                 };
                 let Some(end) = file.pos.checked_add(buf.len()) else {
-                    return -1;
+                    return -27;
                 };
                 let next_len = file.data.len().max(end);
                 if other_bytes.saturating_add(next_len) > MAX_TMPFILE_BYTES {
-                    return -1;
+                    return -28;
                 }
                 if end > file.data.len() {
                     file.data.resize(end, 0);

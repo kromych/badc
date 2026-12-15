@@ -1389,6 +1389,20 @@ fn a_pointer_to_an_array_of_function_pointers_keeps_their_type() {
 }
 
 #[test]
+fn a_builtin_named_by_a_keyword_is_quoted() {
+    // Zig's `__builtin_unreachable` is the builtins field `@"unreachable"`,
+    // as a keyword is not an identifier (Zig grammar, IDENTIFIER).
+    let out = translate("#define U() __builtin_unreachable()\n");
+    has(
+        &out,
+        &[
+            "pub inline fn U() @TypeOf(__builtin.@\"unreachable\"()) {\n    \
+           return __builtin.@\"unreachable\"();\n}\n",
+        ],
+    );
+}
+
+#[test]
 fn a_braced_if_keeps_its_else() {
     // C17 6.8.4.1p3: an `else` belongs to the nearest `if` the syntax
     // allows, so the braces around an inner `if` decide which one. Zig

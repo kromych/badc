@@ -978,7 +978,7 @@ impl Parser<'_, '_, '_> {
                     return Ok(E::atom(z));
                 }
                 if let Some(b) = builtin(&m) {
-                    return Ok(E::Atom(format!("__builtin.{b}")));
+                    return Ok(E::Atom(format!("__builtin.{}", names::field_id(b))));
                 }
                 if self.t.mutable_vars.contains(&n) {
                     self.refs_var = true;

@@ -24,6 +24,11 @@ enum { R_N, R_U, R_D, R_Z, R_C };
 // IOSTAT= values, those of gfortran.
 enum { E_END = -1, E_EOR = -2, E_FORMAT = 5006, E_VALUE = 5010, E_OVERFLOW = 5011, E_MEMORY = 5014 };
 
+// A number in a format is at most gfortran's limit, INT_MAX. The characters
+// one numeric field takes are at most FIELD_MAX, which keeps their count an int.
+#define NUMBER_MAX 2147483647
+#define FIELD_MAX (1 << 28)
+
 struct item {
     int kind, rep, w, d, e; // rep: -1 for an unlimited format item
     int lit, len; // K_LIT: literal in the pool
@@ -75,10 +80,10 @@ static int peek(struct parser *p) {
 static int number(struct parser *p, int *out) {
     if (peek(p) < '0' || peek(p) > '9')
         return 0;
-    long v = 0;
+    i64 v = 0;
     while (peek(p) >= '0' && peek(p) <= '9') {
         v = v * 10 + (p->f[p->i++] - '0');
-        if (v > 100000000)
+        if (v > NUMBER_MAX)
             return -1;
     }
     *out = (int)v;
@@ -479,15 +484,17 @@ static char digit_at(const struct num *r, int i) {
 struct out {
     char inl[400];
     char *b;
-    int n, cap;
+    int n, cap, lost;
 };
 
 static void out_c(struct out *o, char c) {
     if (o->n == o->cap) {
         int cap = o->cap * 2;
         char *g = o->b == o->inl ? malloc((size_t)cap) : realloc(o->b, (size_t)cap);
-        if (!g)
+        if (!g) {
+            o->lost = 1;
             return;
+        }
         if (o->b == o->inl)
             memcpy(g, o->inl, (size_t)o->n);
         o->b = g;
@@ -499,7 +506,7 @@ static void out_c(struct out *o, char c) {
 // Start a field with the sign character `c`, if any.
 static void out_init(struct out *o, int c) {
     o->b = o->inl;
-    o->n = 0;
+    o->n = o->lost = 0;
     o->cap = (int)sizeof o->inl;
     if (c)
         out_c(o, (char)c);
@@ -518,9 +525,24 @@ static void digits(struct out *o, u64 a, unsigned base, int min) {
 }
 
 static void out_done(struct fmt *s, struct out *o, i64 w) {
-    field(s, o->b, o->n, w);
+    if (o->lost)
+        fail(s, E_MEMORY, "out of memory");
+    else
+        field(s, o->b, o->n, w);
     if (o->b != o->inl)
         free(o->b);
+}
+
+// Whether a field of width w > 0 cannot hold `need` characters, written as
+// asterisks, or a field needs more than FIELD_MAX of them (IOSTAT 5014).
+static int oversized(struct fmt *s, i64 w, i64 need) {
+    if (w > 0 && need > w)
+        stars(s, w);
+    else if (need > FIELD_MAX)
+        fail(s, E_MEMORY, "a field is too long");
+    else
+        return 0;
+    return 1;
 }
 
 static int sign_char(const struct fmt *s, int neg) {
@@ -547,9 +569,13 @@ static void special(struct fmt *s, const struct num *r, i64 w) {
 
 // F2018 13.7.2.3.2: Fw.d of a value scaled by 10^k, followed by `trail`
 // blanks; the optional zero is written when the field fits in `room`.
-static void edit_f(struct fmt *s, struct num *r, int w, int d, int k, int trail, int room) {
+static void edit_f(struct fmt *s, struct num *r, int w, int d, int k, i64 trail, int room) {
+    i64 whole = r->n ? (i64)r->x + k : 0;
+    if (oversized(s, w, (whole > 0 ? whole : 0) + 1 + (i64)d + trail))
+        return;
+    // Below -(d + 400), every scale factor rounds the value alike.
     if (r->n)
-        r->x += k;
+        r->x += k < -(d + 400) ? -(d + 400) : k;
     round_to(r, r->x + d, s->round);
     struct out o;
     out_init(&o, sign_char(s, r->neg));
@@ -590,6 +616,12 @@ static int exponent(struct out *o, int letter, int e, int x, int ex) {
 // exponent, as gfortran does in a G0 or G0.d field.
 static void edit_e(struct fmt *s, struct num *r, int kind, int w, int d, int e, int k, int g0) {
     int before, sig;
+    if ((kind == K_E || kind == K_D) && (k <= -d || k >= (i64)d + 2)) {
+        fail(s, E_FORMAT, "scale factor out of range for E or D editing");
+        return;
+    }
+    if (oversized(s, w, (i64)d + 1 + (e > 0 ? e : 0)))
+        return;
     if (kind == K_ES) {
         before = 1;
         sig = d + 1;
@@ -598,10 +630,6 @@ static void edit_e(struct fmt *s, struct num *r, int kind, int w, int d, int e, 
         before = ((x - 1) % 3 + 3) % 3 + 1;
         sig = before + d;
     } else {
-        if (k <= -d || k >= d + 2) {
-            fail(s, E_FORMAT, "scale factor out of range for E or D editing");
-            return;
-        }
         before = k > 0 ? k : 0;
         sig = k > 0 ? d + 1 : d + k;
     }
@@ -641,6 +669,8 @@ static void edit_e(struct fmt *s, struct num *r, int kind, int w, int d, int e, 
 // EX editing (F2018 13.7.2.3.6): a hexadecimal significand 1.h... and a
 // binary exponent; d = 0 takes the digits the value needs.
 static void edit_ex(struct fmt *s, double v, int w, int d, int e) {
+    if (oversized(s, w, (i64)d + 4 + (e > 0 ? e : 0)))
+        return;
     u64 bits;
     memcpy(&bits, &v, sizeof bits);
     int neg = (int)(bits >> 63), be = (int)((bits >> 52) & 0x7ff), x = be ? be - 1023 : 0;
@@ -714,7 +744,7 @@ static void edit_real(struct fmt *s, const struct item *it, double v, int kind) 
     int g0 = w == 0 && d <= 0;
     if (g0)
         d = digits;
-    int trail = w == 0 ? 0 : e > 0 ? e + 2 : 4;
+    i64 trail = w == 0 ? 0 : e > 0 ? (i64)e + 2 : 4;
     struct num t = r;
     if (t.n)
         round_to(&t, d, s->round);
@@ -731,6 +761,8 @@ static void edit_real(struct fmt *s, const struct item *it, double v, int kind) 
 static void edit_int(struct fmt *s, const struct item *it, u64 a, int c) {
     unsigned base = it->kind == K_B ? 2 : it->kind == K_O ? 8 : it->kind == K_Z ? 16 : 10;
     int m = it->d < 0 ? 1 : it->d;
+    if (oversized(s, it->w, m))
+        return;
     struct out o;
     out_init(&o, a || m ? c : 0);
     digits(&o, a, base, m);
@@ -1228,17 +1260,18 @@ static int in_real(const struct fmt *s, i64 p, i64 w, int d, int kind, u64 *out)
         *out = to_bits(q, e10 + (int)x, sticky, neg, kind, s->round);
         return 0;
     }
-    e10 += (has_exp ? (int)x : -s->scale) - (point || d < 0 ? 0 : d);
+    i64 e64 = e10 + (has_exp ? (i64)x : -(i64)s->scale) - (point || d < 0 ? 0 : d);
     if (!n) {
         *out = sign;
         return 0;
     }
     // A value beyond the range of every kind keeps its side of it.
-    if (n + e10 > 320 || n + e10 < -340) {
-        e10 = n + e10 > 0 ? 400 : -400;
+    if (n + e64 > 320 || n + e64 < -340) {
+        e64 = n + e64 > 0 ? 400 : -400;
         n = 1;
         dg[0] = '1';
     }
+    e10 = (int)e64;
     *out = decimal_bits(dg, n, e10, sticky, neg, kind, s->round);
     return 0;
 }

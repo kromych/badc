@@ -8,10 +8,20 @@ use alloc::vec::Vec;
 use crate::fortran::diag::{FortranError, Phase};
 use crate::fortran::span::Span;
 
+/// Defined derived-type input/output (F2018 12.6.4.8), which DT edit descriptors call for.
+const DT_UNSUPPORTED: &str =
+    "DT edit descriptor: defined derived-type input/output is not supported";
+
 /// The diagnostic for an invalid format specification `spec` at `span`.
 pub(crate) fn format_diagnostic(spec: &str, span: Span) -> Option<FortranError> {
-    format_error(spec)
-        .map(|why| FortranError::new(Phase::Sema, span, format!("invalid format: {why}")))
+    format_error(spec).map(|why| {
+        let msg = if why == DT_UNSUPPORTED {
+            why.into()
+        } else {
+            format!("invalid format: {why}")
+        };
+        FortranError::new(Phase::Sema, span, msg)
+    })
 }
 
 /// Why `spec`, a format specification from its opening parenthesis, is invalid.
@@ -52,14 +62,15 @@ impl Scan<'_> {
         hit
     }
 
+    /// A number in the format, at most `i32::MAX` as in gfortran.
     fn number(&mut self) -> Result<Option<u32>, &'static str> {
         let mut v: Option<u32> = None;
         while self.peek().is_ascii_digit() {
-            let n = v.unwrap_or(0) * 10 + u32::from(self.s[self.i] - b'0');
-            if n > 100_000_000 {
-                return Err("a number in the format is too large");
+            let n = u64::from(v.unwrap_or(0)) * 10 + u64::from(self.s[self.i] - b'0');
+            if n > i32::MAX as u64 {
+                return Err("a number in the format exceeds 2147483647");
             }
-            v = Some(n);
+            v = Some(n as u32);
             self.i += 1;
         }
         Ok(v)
@@ -165,6 +176,9 @@ impl Scan<'_> {
     /// The data edit descriptor `c`, consumed, with `c2` after it.
     fn data(&mut self, c: u8, c2: u8) -> Check {
         self.data_seen += 1;
+        if c == b'D' && c2 == b'T' {
+            return Err(DT_UNSUPPORTED);
+        }
         let exp = c == b'E' && matches!(c2, b'N' | b'S' | b'X');
         self.i += usize::from(exp);
         match c {

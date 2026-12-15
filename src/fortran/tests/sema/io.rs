@@ -159,6 +159,26 @@ fn the_format_check_and_the_format_engine_share_one_grammar() {
     }
 }
 
+/// A number in a format is at most 2147483647, gfortran's limit, and a DT edit descriptor
+/// is reported as unsupported rather than as an invalid format.
+#[test]
+fn format_limits_and_dt_are_stated_in_the_diagnostic() {
+    for (spec, want) in [
+        (
+            "(2147483648I3)",
+            "invalid format: a number in the format exceeds 2147483647",
+        ),
+        (
+            "(I3,DT'x'(1))",
+            "DT edit descriptor: defined derived-type input/output is not supported",
+        ),
+    ] {
+        let src = format!("program p\n  write(*, \"{spec}\") 1\nend program\n");
+        let errs = analyze(&src).expect_err(spec);
+        assert!(errs.iter().any(|e| e.message == want), "{spec}: {errs:?}");
+    }
+}
+
 /// A FORMAT statement or constant format that is not a format specification is an error
 /// (F2018 13.2.1).
 #[test]

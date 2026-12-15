@@ -1490,6 +1490,51 @@ end program
     assert_eq!(run_all(src), 0);
 }
 
+/// Each number of a format reaches 2147483647. A field of width w > 0 that its digit
+/// count or exponent width cannot fit in is asterisks (F2018 13.7.2.3.2), and a scale
+/// factor scales exactly: by 10^k on output, 10^-k on input with no exponent. A field
+/// longer than 2^28 characters is an allocation failure, IOSTAT 5014.
+#[test]
+#[cfg(feature = "std")]
+fn format_numbers_reach_the_largest_default_integer() {
+    let src = r#"
+program limits
+  implicit none
+  integer :: a(3) = [1, 2, 3], ios, i
+  character(len=12) :: b
+  real(8) :: x
+  write(b, '(999999999I3)') a
+  if (b /= '  1  2  3') stop 1
+  write(b, '(2147483647(I2))') a
+  if (b /= ' 1 2 3') stop 2
+  write(b, '(I2147483647)', iostat=ios) 7
+  if (ios /= -2) stop 3
+  write(b, '(T2147483647,I1)', iostat=ios) 7
+  if (ios /= -2) stop 4
+  write(b, '(-2147483647P,F6.2)') 1.5d0
+  if (b /= '  0.00') stop 5
+  write(b, '(RU,-2147483647P,F6.2)') 1.5d0
+  if (b /= '  0.01') stop 6
+  write(b, '(2147483647P,F6.2)') 1.5d0
+  if (b /= '******') stop 7
+  write(b, '(2147483647P,E10.2)', iostat=ios) 1.5d0
+  if (ios /= 5006) stop 8
+  write(b, '(E10.2E2147483647)') 1.5d0
+  if (b /= '**********') stop 9
+  b = '15'
+  read(b, '(2147483647P,F4.0)') x
+  if (x /= 0) stop 10
+  read(b, '(-2147483647P,F4.0)') x
+  if (.not. (x > huge(x))) stop 11
+  write(b, '(F0.300000000)', iostat=ios) 1.5d0
+  if (ios /= 5014) stop 12
+  write(b, '(I0.300000000)', iostat=ios) 7
+  if (ios /= 5014) stop 13
+end program
+"#;
+    assert_eq!(run_all(src), 0);
+}
+
 /// The end of a program -- its last statement, STOP, and the EXIT intrinsic -- closes
 /// the units it connected, and FLUSH of a unit with no file flushes `stdout`, while the
 /// process holds the lock of a stream the program does not own. The C library's other

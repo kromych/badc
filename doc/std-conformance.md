@@ -985,7 +985,12 @@ partial, `__ARM_FEATURE_SVE` stays undefined and `-march=` / `-mcpu=` refuse
   reports all of them in every edition, as gcc does.
 - A directive name badc does not implement is an error in a group that is
   not skipped (`directive`, B1010); `#ident` and `#sccs`
-  are accepted without effect. A missing `#include` file is an error.
+  are accepted without effect. `#import`, a GNU extension, includes its
+  file unless the unit has read it already, the primary source included,
+  and later includes of the file are dropped as under `#pragma once`, as
+  gcc and clang do. Under `--gnu` it warns outside a system header, as
+  gcc's `-Wdeprecated` does (`import-preprocessor-directive-pedantic`,
+  B1017). A missing `#include` file is an error.
 - C23 6.10.4 `#embed` is accepted in every edition: the `limit`, `prefix`,
   `suffix`, and `if_empty` parameters, the `gnu::offset` / `clang::offset`
   parameter, the `__has_embed` operator, and the

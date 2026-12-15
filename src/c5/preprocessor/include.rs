@@ -1,4 +1,5 @@
 use super::Preprocessor;
+use super::directive::IncludeKind;
 use crate::c5::codegen::Target;
 use crate::c5::diag::Code;
 use crate::c5::error::C5Error;
@@ -235,29 +236,19 @@ impl Preprocessor {
     pub(super) fn process_include(
         &mut self,
         name: &str,
+        kind: IncludeKind,
         line_no: usize,
         filename: &str,
         quoted: bool,
         out: &mut String,
     ) -> Result<(), C5Error> {
-        let resolved = self.resolve_include(name, IncludeForm::plain(quoted), filename);
-        self.finish_include(resolved, name, line_no, filename, out)
-    }
-
-    /// `#include_next <header>` (extension): resolve `name` from the search
-    /// step *after* the one that supplied the file holding the directive,
-    /// so a shim header that shadows a system header can pull in the
-    /// shadowed one. The step is recorded when the file is included.
-    pub(super) fn process_include_next(
-        &mut self,
-        name: &str,
-        line_no: usize,
-        filename: &str,
-        quoted: bool,
-        out: &mut String,
-    ) -> Result<(), C5Error> {
-        let resolved = self.resolve_include(name, IncludeForm::next(quoted), filename);
-        self.finish_include(resolved, name, line_no, filename, out)
+        let form = match kind {
+            IncludeKind::Next => IncludeForm::next(quoted),
+            IncludeKind::Include | IncludeKind::Import => IncludeForm::plain(quoted),
+        };
+        let resolved = self.resolve_include(name, form, filename);
+        let import = kind == IncludeKind::Import;
+        self.finish_include(resolved, name, import, line_no, filename, out)
     }
 
     /// Resolve `name` the way the matching directive would. Shared by
@@ -347,13 +338,14 @@ impl Preprocessor {
         self.embed_search_paths.order.is_empty()
     }
 
-    /// Shared tail of `process_include` / `process_include_next`: error on
-    /// a miss, honor `#pragma once`, bound the include depth, and process
+    /// Shared tail of the include directives: error on a miss, honor
+    /// `#pragma once` and `#import`, bound the include depth, and process
     /// the resolved body.
     pub(super) fn finish_include(
         &mut self,
         resolved: Option<Resolved>,
         name: &str,
+        import: bool,
         line_no: usize,
         filename: &str,
         out: &mut String,
@@ -382,10 +374,21 @@ impl Preprocessor {
         // controlling macro is defined, since that is what makes the body
         // inactive.
         let origin = found.step.origin();
-        if self.include_dropped(&found.id) {
+        let mut dropped = self.include_dropped(&found.id);
+        if import {
+            // gcc and clang read an imported file once, as if it held
+            // `#pragma once`, and not at all where the unit read it before.
+            dropped |= self.entered_files.contains(&found.id);
+            self.pragma_once_files.insert(found.id.clone());
+            if let Some(r) = self.reuse.as_deref_mut() {
+                r.imported.insert(found.id.clone());
+            }
+        }
+        if dropped {
             self.record_include(name, found.path.clone(), origin, IncludeStatus::Cached);
             return Ok(());
         }
+        self.entered_files.insert(found.id.clone());
         self.record_include(name, found.path.clone(), origin, IncludeStatus::Opened);
         if origin != IncludeOrigin::User {
             self.system_headers.insert(found.key.clone());

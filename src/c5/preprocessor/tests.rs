@@ -5207,6 +5207,47 @@ fn a_pragma_once_operator_from_an_expansion_marks_its_header() {
 /// where the file system folds it) is the same file, and a file of the
 /// same name in another directory is another.
 #[test]
+fn import_reads_a_file_once_and_not_after_the_unit_read_it() {
+    // gcc and clang: an imported file is read once, whatever guards it,
+    // and never where the unit read it before, the primary source among
+    // them; a later `#include` of it is dropped as under `#pragma once`.
+    // Under --gnu outside a system header the directive warns, as gcc's
+    // -Wdeprecated does.
+    let (mut pp, base) = pp_with_headers(
+        "import-once",
+        &[
+            ("a.h", "int a_def;\n"),
+            ("b.h", "int b_def;\n"),
+            ("self.c", "int self_def;\n#import \"self.c\"\n"),
+        ],
+    );
+    pp.set_source_label(base.join("self.c").to_str().unwrap());
+    let src = "int self_def;\n#import \"self.c\"\n\
+               #import \"a.h\"\n#import <a.h>\n#include \"a.h\"\n\
+               #include \"b.h\"\n#define B <b.h>\n#import B\n";
+    let out = pp.process(src).expect("preprocessor failed");
+    for decl in ["int self_def;", "int a_def;", "int b_def;"] {
+        assert_eq!(out.matches(decl).count(), 1, "{decl}: {out}");
+    }
+    assert_eq!(codes(&pp), vec![]);
+    let mut pp = Preprocessor::new("macos-aarch64", Target::MacOSAarch64, "0.1.0");
+    pp.add_search_path(base.to_str().unwrap());
+    pp.enable_gnu(false, true);
+    pp.process("#import \"a.h\"\n")
+        .expect("preprocessor failed");
+    assert_eq!(codes(&pp), vec![super::IMPORT_DIRECTIVE]);
+    let mut pp = Preprocessor::new("macos-aarch64", Target::MacOSAarch64, "0.1.0");
+    std::fs::write(base.join("sys.h"), "#import \"a.h\"\n").unwrap();
+    pp.add_isystem_path(base.to_str().unwrap());
+    pp.enable_gnu(false, true);
+    let out = pp
+        .process("#include <sys.h>\n")
+        .expect("preprocessor failed");
+    std::fs::remove_dir_all(&base).ok();
+    assert_eq!((out.matches("int a_def;").count(), codes(&pp)), (1, vec![]));
+}
+
+#[test]
 fn pragma_once_and_the_guard_drop_identify_a_file_by_its_identity() {
     let (mut pp, base) = pp_with_headers(
         "once-identity",
@@ -5615,6 +5656,20 @@ fn retry_reuse_declines_when_the_extension_defines_an_observed_name() {
 }
 
 #[test]
+fn retry_reuse_declines_when_the_extension_reads_a_file_the_source_imports() {
+    // An unguarded header the extension reads turns the source's
+    // `#import` of it from open to skip, with no macro or registry change.
+    let (mut pp, base) = pp_with_headers("reuse-import", &[("x.h", "int x_def;\n")]);
+    let src = "#import \"x.h\"\n";
+    let (_, cache) = pp.process_recording(src).expect("recording run succeeds");
+    let (mut reused, _) = pp_with_headers("reuse-import", &[]);
+    reused.add_force_include("x.h");
+    let declined = reused.process_reusing(&cache).is_none();
+    std::fs::remove_dir_all(&base).ok();
+    assert!(declined, "an import the extension pre-empts must fall back");
+}
+
+#[test]
 fn retry_reuse_declines_when_the_extension_covers_a_source_include() {
     // The extension once-registers (and pre-defines) what the source's
     // own `#include` supplied, flipping that include from open to skip.
@@ -5763,8 +5818,7 @@ fn directive_kind(line: &str) -> &'static str {
         Directive::Else => "else",
         Directive::Endif => "endif",
         Directive::Pragma(_) => "pragma",
-        Directive::Include { .. } => "include",
-        Directive::IncludeNext { .. } => "include_next",
+        Directive::Include { kind, .. } => kind.name(),
         Directive::IncludeMacro { .. } => "include-macro",
         Directive::Line { .. } => "line",
         Directive::LineMacro(_) => "line-macro",
@@ -5812,6 +5866,8 @@ fn directives_are_recognized_by_their_whole_name() {
         ("include HEADER", "include-macro"),
         ("include_next <stdio.h>", "include_next"),
         ("include_nextx <stdio.h>", "other"),
+        ("import \"a.h\"", "import"),
+        ("importx \"a.h\"", "other"),
         ("includex <stdio.h>", "other"),
         ("line 5", "line"),
         ("line 5 \"a.c\"", "line"),
@@ -6032,6 +6088,7 @@ fn preprocessor_codes_are_live_catalog_rows() {
         UNDEF,
         super::MACRO_REDEFINED,
         super::EXPANSION_TO_DEFINED,
+        super::IMPORT_DIRECTIVE,
         UNKNOWN_WARNING_OPTION,
         crate::c5::diag::Code::UNIMPLEMENTED_WARNING_OPTION,
     ] {

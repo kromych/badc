@@ -100,6 +100,9 @@ catalog! {
     1016, "expansion-to-defined", [], Ignore, Controllable,
         [EXTRA, PEDANTIC], Live,
         "a `defined` in an `#if` expression that a macro replacement produced (C99 6.10.1p4 leaves it undefined), outside a system header; its operand is taken as written";
+    1017, "import-preprocessor-directive-pedantic", ["deprecated"], Warning, Controllable,
+        [DEFAULT], Live,
+        "an `#import` directive under `--gnu`, as gcc deprecates it, outside a system header; the file is included once";
     2001, "unused-variable", ["C4101", "unused"], Ignore, Controllable,
         [ALL], Live,
         "a variable declared and never used";

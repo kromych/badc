@@ -113,10 +113,10 @@ fn a_shared_spelling_selects_every_row_that_carries_it() {
         Some(alloc::vec![nested, code("B3029")])
     );
     // gcc's `deprecated` selects each row for a construct its language
-    // deprecates.
+    // or gcc itself deprecates.
     assert_eq!(
         Selector::parse("deprecated").map(Selector::codes),
-        Some(alloc::vec![code("B2012"), code("B3036")])
+        Some(alloc::vec![code("B1017"), code("B2012"), code("B3036")])
     );
 }
 

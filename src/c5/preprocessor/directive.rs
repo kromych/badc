@@ -212,6 +212,26 @@ pub(super) fn apply_endif(
     Ok(frame.parent_active)
 }
 
+/// The directives that include a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum IncludeKind {
+    Include,
+    /// `#include_next`: the search resumes past the current file's step.
+    Next,
+    /// `#import`, a GNU extension: the file is included once.
+    Import,
+}
+
+impl IncludeKind {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            IncludeKind::Include => "include",
+            IncludeKind::Next => "include_next",
+            IncludeKind::Import => "import",
+        }
+    }
+}
+
 pub(super) enum Directive<'a> {
     /// Object-like macro: `#define NAME body`.
     Define(&'a str, &'a str),
@@ -234,19 +254,14 @@ pub(super) enum Directive<'a> {
     Endif,
     Pragma(&'a str),
     /// `#include "header"` (`quoted = true`) or `#include <header>`
-    /// (`quoted = false`). A quoted include searches the directory of
-    /// the including file before the system search paths (C99
-    /// 6.10.2p2-3); an angle include searches only the system paths.
+    /// (`quoted = false`), or the same form of the other `kind`s. A
+    /// quoted include searches the directory of the including file before
+    /// the system search paths (C99 6.10.2p2-3); an angle include searches
+    /// only the system paths.
     Include {
         name: &'a str,
         quoted: bool,
-    },
-    /// `#include_next <header>` -- resume the header search from the
-    /// entry after the one that supplied the current file, so a shim
-    /// header can augment and forward to the next same-named header.
-    IncludeNext {
-        name: &'a str,
-        quoted: bool,
+        kind: IncludeKind,
     },
     /// `#line N` or `#line N "file"` (C99 6.10.4). The filename
     /// is optional -- bare `#line N` keeps the current file and
@@ -262,7 +277,7 @@ pub(super) enum Directive<'a> {
     /// accepted without effect.
     Ident,
     /// `#include <pp-tokens>` -- C99 6.10.2p4, or the same form of
-    /// `#include_next` (`next`). The operand isn't
+    /// the other `kind`s. The operand isn't
     /// already in `<...>` or `"..."` form, so the preprocessor
     /// has to macro-substitute the tokens before reparsing the
     /// result as one of the two literal include forms. The raw
@@ -270,7 +285,7 @@ pub(super) enum Directive<'a> {
     /// handler.
     IncludeMacro {
         args: &'a str,
-        next: bool,
+        kind: IncludeKind,
     },
     /// `#line pp-tokens` whose tokens are not already a literal line
     /// number (C99 6.10.4): the operand is macro-expanded and reparsed
@@ -461,22 +476,20 @@ pub(super) fn parse_directive(rest: &str, asm: bool) -> Directive<'_> {
         "line" => line_operand(after),
         "embed" => Some(Directive::Embed(after.trim())),
         "ident" | "sccs" => Some(Directive::Ident),
-        "include" | "include_next" => {
-            let next = name == "include_next";
+        "include" | "include_next" | "import" => {
+            let kind = match name {
+                "include" => IncludeKind::Include,
+                "include_next" => IncludeKind::Next,
+                _ => IncludeKind::Import,
+            };
             header_name(after)
-                .map(|(name, quoted)| {
-                    if next {
-                        Directive::IncludeNext { name, quoted }
-                    } else {
-                        Directive::Include { name, quoted }
-                    }
-                })
+                .map(|(name, quoted)| Directive::Include { name, quoted, kind })
                 .or_else(|| {
                     // C99 6.10.2p4: an operand in neither literal form is
                     // macro-expanded and reparsed by the handler, which has
                     // the macro table.
                     let args = after.trim();
-                    (!args.is_empty()).then_some(Directive::IncludeMacro { args, next })
+                    (!args.is_empty()).then_some(Directive::IncludeMacro { args, kind })
                 })
         }
         _ => None,

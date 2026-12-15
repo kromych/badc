@@ -245,6 +245,7 @@ pub(crate) struct ModuleIrGen<'a> {
     pub unit_modes_table: Option<RuntimeGlobal>,
     pub unit_recl_table: Option<RuntimeGlobal>,
     pub unit_conn_table: Option<RuntimeGlobal>,
+    pub unit_trunc: Option<RuntimeGlobal>,
     pub argc_global: Option<RuntimeGlobal>,
     pub argv_global: Option<RuntimeGlobal>,
     pub rng_state: Option<RuntimeGlobal>,
@@ -348,6 +349,7 @@ impl<'a> ModuleIrGen<'a> {
             unit_modes_table: None,
             unit_recl_table: None,
             unit_conn_table: None,
+            unit_trunc: None,
             argc_global: None,
             argv_global: None,
             rng_state: None,
@@ -642,6 +644,17 @@ impl<'a> ModuleIrGen<'a> {
         let g = self
             .alloc_weak_runtime_global("__badc_f90_unit_conn", (TOTAL_UNIT_SLOTS as usize) * 16);
         self.unit_conn_table = Some(g);
+        g
+    }
+
+    /// The address of `__badc_f90_trunc` (libc/lib/fortran_unit.c), which an OPEN sets:
+    /// a program without OPEN links no truncation.
+    pub fn ensure_unit_trunc(&mut self) -> RuntimeGlobal {
+        if let Some(g) = self.unit_trunc {
+            return g;
+        }
+        let g = self.alloc_weak_runtime_global("__badc_f90_unit_trunc", 8);
+        self.unit_trunc = Some(g);
         g
     }
 

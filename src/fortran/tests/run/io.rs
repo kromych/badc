@@ -982,7 +982,8 @@ program append_io
   call host_use_shadow(ra, rb)
   if (ra /= 31 .or. rb /= 42) stop 17
 
-  ! 8. OPEN(..., POSITION='APPEND'): BACKSPACE, REWIND+WRITE overwrite, ACTION='READ' missing & EOF.
+  ! 8. OPEN(..., POSITION='APPEND'): BACKSPACE, a WRITE after REWIND ends the file at its record
+  ! (F2018 12.3.4.3 p4), ACTION='READ' missing & EOF.
   open(newunit=u, file='{append}', status='replace')
   write(u, '(A)') 'first'
   write(u, '(A)') 'second'
@@ -998,10 +999,9 @@ program append_io
   write(u, '(A)') 'HEAD!'
   rewind(u)
   read(u, '(A)') l1
-  read(u, '(A)') l2
-  read(u, '(A)') l3
+  read(u, '(A)', iostat=ios) l2
   close(u)
-  if (trim(l1) /= 'HEAD!' .or. trim(l2) /= 'second' .or. trim(l3) /= 'third') stop 20
+  if (trim(l1) /= 'HEAD!' .or. ios /= -1) stop 20
 
   open(newunit=u, file='{missing}', action='read', position='append', iostat=ios)
   if (ios == 0) stop 21
@@ -1011,11 +1011,8 @@ program append_io
   open(newunit=u, file='{append}', status='old', action='read', position='append', iostat=ios)
   if (ios /= 0) stop 23
   read(u, '(A)', iostat=ios) l1
-  if (ios >= 0) stop 24
-  backspace(u)
-  read(u, '(A)', iostat=ios) l1
   close(u, status='delete')
-  if (ios /= 0 .or. trim(l1) /= 'third') stop 25
+  if (ios /= -1) stop 24
 
   ! 9. Direct READ <-> WRITE switching on update streams (formatted and unformatted).
   open(newunit=u, status='scratch')
@@ -1026,27 +1023,31 @@ program append_io
   read(u, '(A)') l1
   if (trim(l1) /= 'line1') stop 26
   write(u, '(A)') 'MOD2!'
-  read(u, '(A)') l3
-  if (trim(l3) /= 'line3') stop 27
+  read(u, '(A)', iostat=ios) l3
+  if (ios /= -1) stop 27
   rewind(u)
   read(u, '(A)') l1
   read(u, '(A)') l2
-  read(u, '(A)') l3
+  read(u, '(A)', iostat=ios) l3
   close(u)
-  if (trim(l1) /= 'line1' .or. trim(l2) /= 'MOD2!' .or. trim(l3) /= 'line3') stop 28
+  if (trim(l1) /= 'line1' .or. trim(l2) /= 'MOD2!' .or. ios /= -1) stop 28
 
   open(newunit=u, status='scratch', form='unformatted')
-  write(u) 11, 22, 33
+  write(u) 11
+  write(u) 22
+  write(u) 33
   rewind(u)
   read(u) v1i
   if (v1i /= 11) stop 29
   write(u) 99
-  read(u) v3i
-  if (v3i /= 33) stop 30
+  read(u, iostat=ios) v3i
+  if (ios /= -1) stop 30
   rewind(u)
-  read(u) v1i, v2i, v3i
+  read(u) v1i
+  read(u) v2i
+  read(u, iostat=ios) v3i
   close(u)
-  if (v1i /= 11 .or. v2i /= 99 .or. v3i /= 33) stop 31
+  if (v1i /= 11 .or. v2i /= 99 .or. ios /= -1) stop 31
 
   ! 10. Aw wider than the item pads a short record before taking the rightmost characters (external and internal).
   open(newunit=u, status='scratch')
@@ -2036,4 +2037,93 @@ fn windows_formatted_open_uses_binary_mode() {
     let prog = lower_to_program(&hir, Target::WindowsX64, LowerOptions::default());
     assert!(prog.data.windows(5).any(|w| w == b"w+bN\0"), "no w+bN mode");
     assert!(!prog.data.windows(3).any(|w| w == b"w+\0"), "w+ mode");
+}
+
+/// A sequential WRITE ends the file at the record it writes (F2018 12.3.4.3 p4), after a
+/// READ, a REWIND, or a BACKSPACE, formatted or unformatted; so do ENDFILE (12.8.3) and a
+/// formatted stream WRITE (12.3.4.4 p6). Unformatted stream output leaves the rest.
+#[test]
+#[cfg(feature = "std")]
+fn a_sequential_write_ends_the_file_at_its_record() {
+    let src = r#"
+program p
+  implicit none
+  character(8) :: s
+  character(4) :: u
+  integer :: n
+  call fill('formatted')
+  read(10, '(A)') s
+  write(10, '(A)') 'X'
+  if (.not. ends(2, 'X')) stop 1
+  call fill('formatted')
+  write(10, '(A)') 'Y'
+  if (.not. ends(1, 'Y')) stop 2
+  call fill('formatted')
+  read(10, '(A)') s
+  read(10, '(A)') s
+  backspace(10)
+  write(10, '(A)') 'Z'
+  if (.not. ends(2, 'Z')) stop 3
+  call fill('formatted')
+  read(10, '(A)') s
+  endfile(10)
+  if (.not. ends(1, 'aaaa')) stop 4
+  call fill('unformatted')
+  read(10) u
+  write(10) 'XXXX'
+  rewind(10)
+  read(10) u
+  read(10) u
+  if (u /= 'XXXX') stop 5
+  read(10, iostat=n) u
+  if (n /= -1) stop 6
+  close(10)
+  open(10, file='@tr@', access='stream', status='replace')
+  write(10) 'abcdefgh'
+  rewind(10)
+  write(10) 'XY'
+  inquire(10, size=n)
+  if (n /= 8) stop 7
+  close(10)
+  open(10, file='@tr@', access='stream', form='formatted', status='replace')
+  write(10, '(A)') 'abcdefgh'
+  rewind(10)
+  write(10, '(A)') 'XY'
+  inquire(10, size=n)
+  if (n /= 3) stop 8
+  stop 60
+contains
+  subroutine fill(form)
+    character(*), intent(in) :: form
+    open(10, file='@tr@', form=form, status='replace')
+    if (form == 'formatted') then
+      write(10, '(A)') 'aaaa'
+      write(10, '(A)') 'bbbb'
+      write(10, '(A)') 'cccc'
+    else
+      write(10) 'aaaa'
+      write(10) 'bbbb'
+      write(10) 'cccc'
+    end if
+    rewind(10)
+  end subroutine
+  logical function ends(n, last)
+    integer, intent(in) :: n
+    character(*), intent(in) :: last
+    integer :: k, ios
+    character(8) :: t
+    rewind(10)
+    ends = .false.
+    do k = 1, n
+      read(10, '(A)', iostat=ios) t
+      if (ios /= 0) return
+    end do
+    read(10, '(A)', iostat=ios) s
+    ends = t == last .and. ios == -1
+    close(10)
+  end function
+end program p
+"#;
+    let dir = ScratchDir::new("a_sequential_write_ends_the_file_at_its_record");
+    assert_eq!(run_all(&src.replace("@tr@", &dir.path("tr.dat"))), 60);
 }

@@ -325,6 +325,8 @@ int main(void) {
     assert_eq!(run.status.code(), Some(28));
 }
 
+/// A WRITE after a READ ends the file at its record (F2018 12.3.4.3 p4), in a program the
+/// preprocessor and the default-kind flags shape.
 #[test]
 fn fortran_file_io_cpp_and_flags() {
     let dir = TempDir::new("badc-cli-f90-io-cpp");
@@ -338,7 +340,8 @@ fn fortran_file_io_cpp_and_flags() {
 program fio
   implicit none
   real :: x
-  integer :: a, b
+  integer :: a, b, ios
+  character(3) :: c, d
 #ifdef EXTRA_VAL
   integer, parameter :: E = EXTRA_VAL
 #else
@@ -346,8 +349,15 @@ program fio
 #endif
   open(unit=11, file='{}', status='replace')
   write(11, '(I4, 1X, I4)') 12, 18
+  write(11, '(A)') 'aaa', 'bbb'
   rewind(11)
   read(11, *) a, b
+  write(11, '(A)') 'end'
+  rewind(11)
+  read(11, *)
+  read(11, '(A)') c
+  read(11, '(A)', iostat=ios) d
+  if (c /= 'end' .or. ios /= -1) stop 92
   close(11)
   x = 1.0
   if (kind(x) /= 8) stop 91

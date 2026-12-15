@@ -224,6 +224,13 @@ pub trait Host {
         -1
     }
 
+    /// Cut or extend the file of `fd` to `len` bytes, as `ftruncate` does; the position
+    /// stays. Returns 0, or minus the `errno` value of the failure; the default refuses
+    /// writes.
+    fn truncate(&mut self, _fd: i64, _len: i64) -> i64 {
+        -EROFS
+    }
+
     /// The metadata of the file `of` names, or minus the `errno` value of the
     /// failure, as every target numbers it. The default has no files.
     fn stat(&mut self, of: StatOf<'_>) -> Result<FileStat, i64> {
@@ -650,6 +657,15 @@ mod std_host {
             match self.fd_table.get_mut(&fd) {
                 Some(file) => file.seek(pos).map_or(-1, |p| p as i64),
                 None => -1,
+            }
+        }
+
+        fn truncate(&mut self, fd: i64, len: i64) -> i64 {
+            match self.fd_table.get_mut(&fd) {
+                Some(file) => file
+                    .set_len(len as u64)
+                    .map_or_else(|e| -errno_of(&e), |()| 0),
+                None => -super::EBADF,
             }
         }
 

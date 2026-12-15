@@ -822,6 +822,8 @@ pub(crate) fn ensure_io_sync_mode(m: &mut ModuleIrGen<'_>) -> usize {
     }
     let units_g = m.ensure_units_table();
     let modes_g = m.ensure_unit_modes_table();
+    let conn_g = m.ensure_unit_conn_table();
+    let trunc_g = m.ensure_unit_trunc();
     let fseek_b = m.ensure_libc_fn(
         "fseek",
         &[Ty::LongLong as i64, Ty::LongLong as i64, Ty::Int as i64],
@@ -843,6 +845,8 @@ pub(crate) fn ensure_io_sync_mode(m: &mut ModuleIrGen<'_>) -> usize {
     let chk_mode = b.new_block();
     let do_seek = b.new_block();
     let store_bb = b.new_block();
+    let cut_bb = b.new_block();
+    let mark_bb = b.new_block();
     let done_bb = b.new_block();
     b.branch_nonzero(in_range, chk_fp, done_bb);
 
@@ -872,7 +876,36 @@ pub(crate) fn ensure_io_sync_mode(m: &mut ModuleIrGen<'_>) -> usize {
     b.call_ext(fseek_b, alloc::vec![fp2, z, seek_cur], FpMask::EMPTY, false);
     b.jmp(store_bb);
 
+    // The first WRITE after an OPEN, a READ, or a positioning statement ends the file
+    // where it writes, through the routine an OPEN sets.
     b.switch_to(store_bb);
+    let tbase = m.emit_runtime_global(&mut b, trunc_g);
+    let trunc = b.load(tbase, LoadKind::I64);
+    let to_write = b.binop_imm(BinOp::Eq, want_mode, 2);
+    let from_other = b.binop_imm(BinOp::Ne, prev, 2);
+    let first = b.binop(BinOp::And, to_write, from_other);
+    let set = b.binop_imm(BinOp::Ne, trunc, 0);
+    let cut = b.binop(BinOp::And, first, set);
+    b.branch_nonzero(cut, cut_bb, mark_bb);
+    b.switch_to(cut_bb);
+    let cbase = m.emit_runtime_global(&mut b, conn_g);
+    let coff = b.binop_imm(BinOp::Shl, slot_idx, 4);
+    let row = b.binop(BinOp::Add, cbase, coff);
+    let codes = b.load(row, LoadKind::I64);
+    let fp3 = b.load_local(fp_s, LoadKind::I64);
+    let args = alloc::vec![fp3, codes];
+    b.call_indirect(
+        trunc,
+        args,
+        false,
+        2,
+        false,
+        FpMask::EMPTY,
+        CallConv::Target,
+    );
+    b.jmp(mark_bb);
+
+    b.switch_to(mark_bb);
     let mbase2 = m.emit_runtime_global(&mut b, modes_g);
     let mslot2 = b.binop(BinOp::Add, mbase2, slot_idx);
     b.store(mslot2, want_mode, StoreKind::I8);

@@ -15,12 +15,23 @@ static int same_file(FILE *fp, const char *name) {
            a.dwVolumeSerialNumber == b.dwVolumeSerialNumber && a.nFileIndexHigh == b.nFileIndexHigh &&
            a.nFileIndexLow == b.nFileIndexLow;
 }
+// msvcrt's fseek leaves the descriptor at the stream's position.
+static void cut(FILE *fp) {
+    int fd = _fileno(fp);
+    _chsize_s(fd, _lseeki64(fd, 0, SEEK_CUR));
+}
 #else
 #include <sys/stat.h>
+#include <unistd.h>
 static int same_file(FILE *fp, const char *name) {
     struct stat a, b;
     return fstat(fileno(fp), &a) == 0 && stat(name, &b) == 0 && a.st_dev == b.st_dev &&
            a.st_ino == b.st_ino;
+}
+// The stream flushes before its descriptor is used (POSIX XSH 2.5.1): glibc keeps the data
+// it read past the position otherwise, and a later seek into that data reads it again.
+static void cut(FILE *fp) {
+    if (!fflush(fp)) ftruncate(fileno(fp), ftello(fp));
 }
 #endif
 
@@ -52,4 +63,11 @@ i64 __badc_f90_open_held(FILE *fp, i64 *row, const char *name, i64 spec, i64 mod
         if (modes >> k & 15) row[0] = (row[0] & ~(15ll << (32 + k))) | (modes >> k & 15) << (32 + k);
     if (pos == 1) rewind(fp);
     return 0;
+}
+
+// End the file of `fp` at its position, as the record of a sequential WRITE (F2018
+// 12.3.4.3 p4), the data of a formatted stream WRITE (12.3.4.4 p6), and ENDFILE (12.8.3)
+// do. `codes` are the connection's; unformatted stream output ends nothing.
+void __badc_f90_trunc(FILE *fp, i64 codes) {
+    if ((codes & 15) != 6 && !fseek(fp, 0, SEEK_CUR)) cut(fp);
 }

@@ -410,6 +410,12 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let row = self.b.binop(BinOp::Add, conn, row);
         let args = alloc::vec![held_fp, row, name, spec, modes];
         let held = self.fmt_call("__badc_f90_open_held", args, FpMask::EMPTY);
+        let trunc_g = self.m.ensure_unit_trunc();
+        let trunc_p = self.m.emit_runtime_global(&mut self.b, trunc_g);
+        let trunc = self
+            .b
+            .imm_code(self.m.ensure_runtime_c_fn("__badc_f90_trunc"));
+        self.b.store(trunc_p, trunc, StoreKind::I64);
         let kept = self.b.binop_imm(BinOp::Ge, held, 0);
         let kept_bb = self.b.new_block();
         let reconnect_bb = self.b.new_block();
@@ -1014,7 +1020,12 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     .call_ext(rewind_b, alloc::vec![fp], FpMask::EMPTY, false);
                 self.emit_reset_slot_mode(slot_idx);
             }
-            FilePosOp::Endfile | FilePosOp::Flush => self.emit_flush_unit(slot_idx, fp),
+            FilePosOp::Flush => self.emit_flush_unit(slot_idx, fp),
+            FilePosOp::Endfile => {
+                let z = self.b.imm(0);
+                self.fmt_call("__badc_f90_trunc", alloc::vec![fp, z], FpMask::EMPTY);
+                self.emit_reset_slot_mode(slot_idx);
+            }
             FilePosOp::Backspace => {
                 let bs_pc = ensure_io_backspace(self.m);
                 self.b.call(
@@ -1025,6 +1036,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     FpMask::EMPTY,
                     CallConv::Target,
                 );
+                self.emit_reset_slot_mode(slot_idx);
             }
         }
         self.b.jmp(done_bb);

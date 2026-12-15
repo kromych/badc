@@ -1,6 +1,7 @@
 //! Descriptors (POSIX `<fcntl.h>`, `<unistd.h>`, `<stdlib.h>`): `open`
-//! with the target's flags, `unlink`, `mkstemp` and `mkostemp`. The
-//! interpreter starts no process, so `O_CLOEXEC` changes nothing here.
+//! with the target's flags, `unlink`, `mkstemp`, `mkostemp`, and
+//! `ftruncate` with msvcrt's `_chsize_s`. The interpreter starts no process,
+//! so `O_CLOEXEC` changes nothing here.
 
 use alloc::format;
 use alloc::string::String;
@@ -11,7 +12,14 @@ use crate::c5::host::{Host, OpenHow};
 
 use super::Memory;
 
-pub(super) const NAMES: &[&str] = &["open", "unlink", "mkstemp", "mkostemp"];
+pub(super) const NAMES: &[&str] = &[
+    "open",
+    "unlink",
+    "mkstemp",
+    "mkostemp",
+    "ftruncate",
+    "_chsize_s",
+];
 
 /// `errno` values, as every target numbers them.
 const EEXIST: i64 = 17;
@@ -122,11 +130,16 @@ pub(super) fn call<H: Host>(
                 };
                 return make_temp(mem, host, arg(name, args, 0)?, how);
             }
+            "ftruncate" | "_chsize_s" => match arg(name, args, 1)? {
+                len if len < 0 => -i64::from(EINVAL),
+                len => host.truncate(arg(name, args, 0)?, len),
+            },
             _ => unreachable!("{name}"),
         };
         if rc < 0 {
             mem.set_errno(-rc as i32);
-            return Ok(-1);
+            // `_chsize_s` returns the `errno` value.
+            return Ok(if name == "_chsize_s" { -rc } else { -1 });
         }
         Ok(rc)
     })())

@@ -2609,7 +2609,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
         let (st_fields, size, align, packed) = match self.types().get(ty).clone() {
             TypeKind::Struct(s) => (
-                s.fields,
+                s.fields.clone(),
                 s.size as i64,
                 s.align.max(1) as u32,
                 s.repr.packed.is_some(),

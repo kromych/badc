@@ -256,7 +256,15 @@ impl<'a> BodyChecker<'a> {
         }
         // Infer missing type params from inherent method calls on `vname` inside `block.stmts`.
         let mut impl_methods: Vec<(Vec<GenericParam>, usize, String, Vec<TypeExpr>)> = Vec::new();
-        for imp in &self.sema.generic_impls {
+        self.sema.sync_generic_impl_index();
+        let cand_gis = self
+            .sema
+            .generic_impls_by_gid
+            .get(&gid)
+            .cloned()
+            .unwrap_or_default();
+        for idx in cand_gis {
+            let imp = &self.sema.generic_impls[idx];
             if let TypeExprKind::Path { segs: isegs, .. } = &imp.block.target.kind
                 && self.sema.resolve_generic_type_path(isegs, imp.mod_id) == Some(gid)
             {
@@ -357,10 +365,17 @@ impl<'a> BodyChecker<'a> {
         let raw_gid = self.sema.resolve_generic_type_path(segs, self.mod_id)?;
         let gid = self.unwrap_generic_type_alias(raw_gid);
         let fi_tid = self.sema.core_trait_id("iter", "FromIterator")?;
-        for idx in 0..self.sema.trait_impls.len() {
-            if self.sema.trait_impls[idx].trait_id != Some(fi_tid) {
-                continue;
+        self.sema.sync_trait_impl_index();
+        let mut cand_idxs = Vec::new();
+        for head in [
+            crate::rust::sema::ImplTargetHead::Generic(gid),
+            crate::rust::sema::ImplTargetHead::Unresolved,
+        ] {
+            if let Some(v) = self.sema.trait_impls_by_trait_head.get(&(fi_tid, head)) {
+                cand_idxs.extend_from_slice(v);
             }
+        }
+        for idx in cand_idxs {
             let imp_mod = self.sema.trait_impls[idx].mod_id;
             let imp_block = self.sema.trait_impls[idx].block.clone();
             let TypeExprKind::Path {
@@ -526,10 +541,17 @@ impl<'a> BodyChecker<'a> {
         let gid = self.unwrap_generic_type_alias(raw_gid);
         let fi_tid = self.sema.core_trait_id("iter", "FromIterator")?;
         let mut inferred_elem: Option<TypeId> = None;
-        for idx in 0..self.sema.trait_impls.len() {
-            if self.sema.trait_impls[idx].trait_id != Some(fi_tid) {
-                continue;
+        self.sema.sync_trait_impl_index();
+        let mut cand_idxs = Vec::new();
+        for head in [
+            crate::rust::sema::ImplTargetHead::Generic(gid),
+            crate::rust::sema::ImplTargetHead::Unresolved,
+        ] {
+            if let Some(v) = self.sema.trait_impls_by_trait_head.get(&(fi_tid, head)) {
+                cand_idxs.extend_from_slice(v);
             }
+        }
+        for idx in cand_idxs {
             let imp_mod = self.sema.trait_impls[idx].mod_id;
             let imp_block = self.sema.trait_impls[idx].block.clone();
             let TypeExprKind::Path {
@@ -661,10 +683,17 @@ impl<'a> BodyChecker<'a> {
         let from_tid = self.sema.core_trait_id("convert", "From")?;
         let tpl_gens = self.sema.generic_types[gid.0 as usize].generics.clone();
         let tpl_mod = self.sema.generic_types[gid.0 as usize].mod_id;
-        for idx in 0..self.sema.trait_impls.len() {
-            if self.sema.trait_impls[idx].trait_id != Some(from_tid) {
-                continue;
+        self.sema.sync_trait_impl_index();
+        let mut cand_idxs = Vec::new();
+        for head in [
+            crate::rust::sema::ImplTargetHead::Generic(gid),
+            crate::rust::sema::ImplTargetHead::Unresolved,
+        ] {
+            if let Some(v) = self.sema.trait_impls_by_trait_head.get(&(from_tid, head)) {
+                cand_idxs.extend_from_slice(v);
             }
+        }
+        for idx in cand_idxs {
             let imp_mod = self.sema.trait_impls[idx].mod_id;
             let imp_block = self.sema.trait_impls[idx].block.clone();
             let TypeExprKind::Path {
@@ -2758,11 +2787,15 @@ impl<'a> BodyChecker<'a> {
     ) -> Option<TypeId> {
         let ii_tid = self.sema.core_trait_id("iter", "IntoIterator")?;
         let mut key_ty_opt: Option<(TypeId, usize)> = None;
-        let n_ti = self.sema.trait_impls.len();
-        for ti_idx in 0..n_ti {
-            if self.sema.trait_impls[ti_idx].trait_id != Some(ii_tid)
-                || self.sema.trait_impls[ti_idx].block.generics.len() != 1
-            {
+        self.sema.sync_trait_impl_index();
+        let ii_idxs = self
+            .sema
+            .trait_impls_by_trait
+            .get(&ii_tid)
+            .cloned()
+            .unwrap_or_default();
+        for ti_idx in ii_idxs {
+            if self.sema.trait_impls[ti_idx].block.generics.len() != 1 {
                 continue;
             }
             let ti_mod = self.sema.trait_impls[ti_idx].mod_id;
@@ -4012,17 +4045,15 @@ impl<'a> BodyChecker<'a> {
             && args.is_empty()
             && is_var_path(receiver, name)
         {
-            let n_gi = self.sema.generic_impls.len();
-            for idx in 0..n_gi {
+            self.sema.sync_generic_impl_index();
+            let cand_gis = self
+                .sema
+                .generic_impls_by_gid
+                .get(&gid)
+                .cloned()
+                .unwrap_or_default();
+            for idx in cand_gis {
                 let imp_mod = self.sema.generic_impls[idx].mod_id;
-                let matches_gid = matches!(
-                    &self.sema.generic_impls[idx].block.target.kind,
-                    TypeExprKind::Path { segs, .. }
-                        if self.sema.resolve_generic_type_path(segs, imp_mod) == Some(gid)
-                );
-                if !matches_gid {
-                    continue;
-                }
                 let fdecl_opt = self.sema.generic_impls[idx]
                     .block
                     .items
@@ -4094,19 +4125,21 @@ impl<'a> BodyChecker<'a> {
             }
             let mut method_specs: Vec<(String, usize, usize, ArgExtract)> = Vec::new();
             let mut fn_param_specs: Vec<FnParamSpec> = Vec::new();
-            for imp in &self.sema.generic_impls {
+            self.sema.sync_generic_impl_index();
+            let cand_gis = self
+                .sema
+                .generic_impls_by_gid
+                .get(&gid)
+                .cloned()
+                .unwrap_or_default();
+            for idx in cand_gis {
+                let imp = &self.sema.generic_impls[idx];
                 if imp.block.generics.len() != 1 {
                     continue;
                 }
                 let GenericParam::Type { name: tname, .. } = &imp.block.generics[0] else {
                     continue;
                 };
-                let TypeExprKind::Path { segs: tsegs, .. } = &imp.block.target.kind else {
-                    continue;
-                };
-                if self.sema.resolve_generic_type_path(tsegs, imp.mod_id) != Some(gid) {
-                    continue;
-                }
                 for it in &imp.block.items {
                     if let ItemKind::Fn(f) = &it.kind
                         && matches!(f.params.first(), Some(FnParam::SelfParam { .. }))
@@ -4583,11 +4616,38 @@ impl<'a> BodyChecker<'a> {
         {
             return None;
         }
-        let n_impls = self.sema.trait_impls.len();
+        self.sema.sync_trait_impl_index();
+        let eff_gid = self.sema.unwrap_generic_type_alias(gid);
+        let cand_idxs: Vec<usize> = if let Some(req_tid) = required_trait {
+            self.sema
+                .trait_impls_by_trait
+                .get(&req_tid)
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            let mut v = self
+                .sema
+                .trait_impl_by_generic_target
+                .get(&(eff_gid, String::from(mname)))
+                .cloned()
+                .unwrap_or_default();
+            if eff_gid != gid
+                && let Some(v2) = self
+                    .sema
+                    .trait_impl_by_generic_target
+                    .get(&(gid, String::from(mname)))
+            {
+                v.extend_from_slice(v2);
+            }
+            if let Some((b0, _, _)) = self.sema.trait_impl_method_index.get(mname) {
+                v.extend_from_slice(b0);
+            }
+            v
+        };
         let mut unique_target: Option<TypeId> = None;
         let mut ambiguous = false;
         let mut has_generic_for_gid = false;
-        for idx in 0..n_impls {
+        for idx in cand_idxs {
             if let Some(req_tid) = required_trait {
                 if self.sema.trait_impls[idx].trait_id != Some(req_tid) {
                     continue;
@@ -4650,11 +4710,17 @@ impl<'a> BodyChecker<'a> {
         required_trait: TraitId,
         trait_arg_tys: &[TypeId],
     ) -> Option<TypeId> {
-        let n_impls = self.sema.trait_impls.len();
+        self.sema.sync_trait_impl_index();
+        let cand_idxs = self
+            .sema
+            .trait_impls_by_trait
+            .get(&required_trait)
+            .cloned()
+            .unwrap_or_default();
         let mut unique_target: Option<TypeId> = None;
         let mut ambiguous = false;
         let mut has_generic_for_gid = false;
-        for idx in 0..n_impls {
+        for idx in cand_idxs {
             if self.sema.trait_impls[idx].trait_id != Some(required_trait) {
                 continue;
             }

@@ -416,14 +416,16 @@ impl Sema {
                                 }
                             }
                             let (fields, size, align) = self.types.layout_fields(&flist, repr);
-                            let tid = self.types.push(TypeKind::Struct(StructType {
-                                name: s.name.clone(),
-                                is_tuple: matches!(s.kind, StructKind::Tuple(_)),
-                                repr,
-                                fields,
-                                size,
-                                align,
-                            }));
+                            let tid =
+                                self.types
+                                    .push(TypeKind::Struct(alloc::rc::Rc::new(StructType {
+                                        name: s.name.clone(),
+                                        is_tuple: matches!(s.kind, StructKind::Tuple(_)),
+                                        repr,
+                                        fields,
+                                        size,
+                                        align,
+                                    })));
                             self.modules[sub_id].types.insert(s.name.clone(), tid);
                             if !it.attrs.is_empty() {
                                 self.synthesize_derives_for(
@@ -2141,14 +2143,16 @@ impl Sema {
                             }
                         }
                         let (fields, size, align) = self.types.layout_fields(&flist, repr);
-                        let tid = self.types.push(TypeKind::Struct(StructType {
-                            name: s.name.clone(),
-                            is_tuple: matches!(s.kind, StructKind::Tuple(_)),
-                            repr,
-                            fields,
-                            size,
-                            align,
-                        }));
+                        let tid =
+                            self.types
+                                .push(TypeKind::Struct(alloc::rc::Rc::new(StructType {
+                                    name: s.name.clone(),
+                                    is_tuple: matches!(s.kind, StructKind::Tuple(_)),
+                                    repr,
+                                    fields,
+                                    size,
+                                    align,
+                                })));
                         self.modules[active_mod].types.insert(s.name.clone(), tid);
                     }
                     ItemKind::TypeAlias { name, generics, ty } if generics.is_empty() => {

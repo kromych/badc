@@ -342,6 +342,7 @@ impl<'a> BodyChecker<'a> {
                 if (ty_args.is_empty() || item == "to_int_unchecked")
                     && !args.is_empty()
                     && (self.sema.types.is_int(concrete) || self.sema.types.is_float(concrete))
+                    && Self::is_builtin_primitive_assoc_method(item)
                     && let Ok(hrecv) = self.check_expr(&args[0], Some(concrete))
                     && let Ok(hrecv) = self.coerce_expr(hrecv, concrete)
                     && let Some(res) = self.try_builtin_primitive_method(
@@ -2027,6 +2028,7 @@ impl<'a> BodyChecker<'a> {
                         && !args.is_empty()
                         && (self.sema.types.is_int(parent_ty)
                             || self.sema.types.is_float(parent_ty))
+                        && Self::is_builtin_primitive_assoc_method(fn_name)
                         && let Ok(hrecv) = self.check_expr(&args[0], Some(parent_ty))
                         && let Ok(hrecv) = self.coerce_expr(hrecv, parent_ty)
                         && let Some(res) = self.try_builtin_primitive_method(
@@ -2115,11 +2117,23 @@ impl<'a> BodyChecker<'a> {
                             {
                                 let mut uniq: Option<TypeId> = None;
                                 let mut multi = false;
-                                for imp_idx in 0..self.sema.trait_impls.len() {
+                                self.sema.sync_trait_impl_index();
+                                let mut cand_idxs = Vec::new();
+                                if let Some(v) = self.sema.trait_impls_by_trait_head.get(&(
+                                    from_tid,
+                                    crate::rust::sema::ImplTargetHead::Concrete(parent_ty),
+                                )) {
+                                    cand_idxs.extend_from_slice(v);
+                                }
+                                if let Some(v) = self
+                                    .sema
+                                    .trait_impls_by_trait_head
+                                    .get(&(from_tid, crate::rust::sema::ImplTargetHead::Unresolved))
+                                {
+                                    cand_idxs.extend_from_slice(v);
+                                }
+                                for imp_idx in cand_idxs {
                                     let imp_ref = &self.sema.trait_impls[imp_idx];
-                                    if imp_ref.trait_id != Some(from_tid) {
-                                        continue;
-                                    }
                                     let imp_rt = if let Some(rt) = imp_ref.resolved_target {
                                         Some(rt)
                                     } else if imp_ref.block.generics.is_empty() {
@@ -2474,10 +2488,12 @@ impl<'a> BodyChecker<'a> {
                             }
                         }
                         if candidate_tys.is_empty() && args.is_empty() {
+                            self.sema.sync_trait_impl_index();
                             let mut uniq_impl: Option<TypeId> = None;
                             let mut multi = false;
-                            for imp in &self.sema.trait_impls {
-                                if imp.trait_id == Some(trait_id) {
+                            if let Some(idxs) = self.sema.trait_impls_by_trait.get(&trait_id) {
+                                for &idx in idxs {
+                                    let imp = &self.sema.trait_impls[idx];
                                     if let Some(rt) = imp.resolved_target {
                                         if uniq_impl.is_some_and(|u| u != rt) {
                                             multi = true;
@@ -3050,23 +3066,27 @@ impl<'a> BodyChecker<'a> {
                     if ty_args.is_empty() {
                         let matching_fids: Vec<FnId> = self
                             .sema
-                            .inherent_methods
-                            .iter()
-                            .filter_map(|((ty_id, mname), &fid)| {
-                                if mname == fn_name
-                                    && self
-                                        .sema
-                                        .mono_type_origin
-                                        .get(ty_id)
-                                        .is_some_and(|(og, _)| *og == eff_gid)
-                                    && self.sema.fn_sigs[fid.0 as usize].params.len() == args.len()
-                                {
-                                    Some(fid)
-                                } else {
-                                    None
-                                }
+                            .inherent_methods_by_name
+                            .get(fn_name)
+                            .map(|list| {
+                                list.iter()
+                                    .filter_map(|&(ty_id, fid)| {
+                                        if self
+                                            .sema
+                                            .mono_type_origin
+                                            .get(&ty_id)
+                                            .is_some_and(|(og, _)| *og == eff_gid)
+                                            && self.sema.fn_sigs[fid.0 as usize].params.len()
+                                                == args.len()
+                                        {
+                                            Some(fid)
+                                        } else {
+                                            None
+                                        }
+                                    })
+                                    .collect()
                             })
-                            .collect();
+                            .unwrap_or_default();
                         if matching_fids.len() == 1 {
                             return self.call_concrete_fn(matching_fids[0], args, span);
                         }
@@ -4307,8 +4327,28 @@ impl<'a> BodyChecker<'a> {
                 (ok_t, err_t)
             };
             if ret_ok.is_some() || ret_err.is_some() {
-                let n_ti = self.sema.trait_impls.len();
-                for ti in 0..n_ti {
+                self.sema.sync_trait_impl_index();
+                let eff_gid = self.sema.unwrap_generic_type_alias(gid);
+                let mut cand_tis = Vec::new();
+                for aname in ["Error", "Value"] {
+                    for head in [
+                        crate::rust::sema::ImplTargetHead::Generic(eff_gid),
+                        crate::rust::sema::ImplTargetHead::Unresolved,
+                    ] {
+                        if let Some(v) = self
+                            .sema
+                            .trait_impl_assoc_by_head
+                            .get(&(String::from(aname), head))
+                        {
+                            for &ti in v {
+                                if !cand_tis.contains(&ti) {
+                                    cand_tis.push(ti);
+                                }
+                            }
+                        }
+                    }
+                }
+                for ti in cand_tis {
                     let (imp_mod, imp_gens, imp_target, assoc_items) = {
                         let imp = &self.sema.trait_impls[ti];
                         let TypeExprKind::Path {
@@ -4578,16 +4618,37 @@ impl<'a> BodyChecker<'a> {
         required_trait: Option<TraitId>,
     ) -> Option<(usize, SubstEnv, FnDecl, Vec<Attr>, usize, FileId)> {
         self.sema.sync_trait_impl_index();
+        let fn_key = String::from(fn_name);
         let mut concrete_cands: Vec<usize> = self
             .sema
             .trait_impl_concrete_methods
-            .get(&(target_ty, String::from(fn_name)))
+            .get(&(target_ty, fn_key.clone()))
             .cloned()
             .unwrap_or_default();
         let mut generic_cands: Vec<usize> = Vec::new();
-        if let Some((b0, b1, b2)) = self.sema.trait_impl_method_index.get(fn_name) {
+        if let Some(v) = self.sema.trait_impl_method_by_head.get(&(
+            fn_key.clone(),
+            crate::rust::sema::ImplTargetHead::Concrete(target_ty),
+        )) {
+            generic_cands.extend_from_slice(v);
+        }
+        if let Some(sh) = self.sema.secondary_head_for_ty(target_ty)
+            && let Some(v) = self
+                .sema
+                .trait_impl_method_by_head
+                .get(&(fn_key.clone(), sh))
+        {
+            generic_cands.extend_from_slice(v);
+        }
+        if let Some(v) = self
+            .sema
+            .trait_impl_method_by_head
+            .get(&(fn_key, crate::rust::sema::ImplTargetHead::Unresolved))
+        {
+            generic_cands.extend_from_slice(v);
+        }
+        if let Some((b0, _, b2)) = self.sema.trait_impl_method_index.get(fn_name) {
             concrete_cands.extend(b0.iter().copied());
-            generic_cands.extend(b1.iter().copied());
             generic_cands.extend(b2.iter().copied());
         }
         type TraitCallCandidate = (usize, SubstEnv, FnDecl, Vec<Attr>, usize, FileId);

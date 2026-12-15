@@ -2048,9 +2048,16 @@ impl<'a> BodyChecker<'a> {
                     let mut uniq: Option<TypeId> = None;
                     let mut ambiguous = false;
                     if let Some(from_tid) = from_tid {
-                        for imp_idx in 0..self.sema.trait_impls.len() {
+                        self.sema.sync_trait_impl_index();
+                        let from_idxs = self
+                            .sema
+                            .trait_impls_by_trait
+                            .get(&from_tid)
+                            .cloned()
+                            .unwrap_or_default();
+                        for imp_idx in from_idxs {
                             let imp = &self.sema.trait_impls[imp_idx];
-                            if imp.trait_id != Some(from_tid) || !imp.block.generics.is_empty() {
+                            if !imp.block.generics.is_empty() {
                                 continue;
                             }
                             let imp_mod = imp.mod_id;

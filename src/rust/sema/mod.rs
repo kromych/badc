@@ -194,9 +194,24 @@ pub(super) struct PendingUse {
     tree: UseTree,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ImplTargetHead {
+    Concrete(TypeId),
+    Generic(GenericTypeId),
+    Ref,
+    Ptr,
+    Slice,
+    Array,
+    Tuple(usize),
+    FnPtr,
+    DynTrait,
+    Unresolved,
+    Blanket,
+}
+
 pub(crate) type TraitImplMethodBuckets = (Vec<usize>, Vec<usize>, Vec<usize>);
 pub(crate) type AssocTypeKey = (TypeId, Option<TraitId>, Vec<TypeId>, String);
-pub(crate) type AssocTypeCache = (usize, BTreeMap<AssocTypeKey, Option<TypeId>>);
+pub(crate) type AssocTypeCache = (usize, HashMap<AssocTypeKey, Option<TypeId>>);
 pub(crate) type AssocConstCache =
     BTreeMap<(TypeId, usize, String, Vec<TypeId>), (ConstVal, TypeId)>;
 pub(crate) type GenericMethodCache = (
@@ -209,6 +224,7 @@ pub(crate) type TraitMethodCache = (
     HashMap<TraitMethodCacheKey, Option<(usize, SubstEnv)>>,
 );
 pub(crate) type TypeImplsTraitCache = (usize, HashMap<(TypeId, TraitId, Vec<TypeId>), bool>);
+pub(crate) type TypeImplsTraitNoArgsCache = (usize, HashMap<(TypeId, TraitId), bool>);
 
 pub(crate) struct DeferredAsyncConst {
     pub(crate) gid: GlobalId,
@@ -245,15 +261,21 @@ pub(crate) struct Sema {
     pub(crate) trait_impls: Vec<TraitImplTemplate>,
     pub(crate) trait_impl_method_index: BTreeMap<String, TraitImplMethodBuckets>,
     pub(crate) trait_impl_concrete_methods: HashMap<(TypeId, String), Vec<usize>>,
+    pub(crate) trait_impl_method_by_head: HashMap<(String, ImplTargetHead), Vec<usize>>,
     pub(crate) trait_impl_by_generic_target: HashMap<(GenericTypeId, String), Vec<usize>>,
     pub(crate) trait_impl_const_index: BTreeMap<String, (Vec<usize>, Vec<usize>)>,
+    pub(crate) trait_impl_const_by_head: HashMap<(String, ImplTargetHead), Vec<usize>>,
     pub(crate) trait_impl_assoc_type_index: BTreeMap<String, (Vec<usize>, Vec<usize>)>,
+    pub(crate) trait_impl_assoc_by_head: HashMap<(String, ImplTargetHead), Vec<usize>>,
     pub(crate) trait_impls_by_trait: BTreeMap<TraitId, Vec<usize>>,
+    pub(crate) trait_impls_by_trait_head: HashMap<(TraitId, ImplTargetHead), Vec<usize>>,
     pub(crate) trait_fn_bound_blanket_impls: BTreeMap<TraitId, Vec<usize>>,
     pub(crate) trait_fn_bound_blanket_by_method: BTreeMap<String, Vec<usize>>,
     pub(crate) trait_impl_index_len: usize,
     pub(crate) trait_impl_method_cache: TraitMethodCache,
     pub(crate) type_impls_trait_cache: TypeImplsTraitCache,
+    pub(crate) type_impls_trait_cache_noargs: TypeImplsTraitNoArgsCache,
+    pub(crate) trait_depth_limit_hit: bool,
     pub(crate) assoc_type_active: Vec<(TypeId, usize, String)>,
     pub(crate) deduce_assoc_depth: u32,
     pub(crate) assoc_type_cache: AssocTypeCache,
@@ -282,6 +304,8 @@ pub(crate) struct Sema {
     pub(crate) generic_fns: Vec<GenericFnTemplate>,
     pub(crate) generic_impls: Vec<GenericImplTemplate>,
     pub(crate) generic_impl_method_index: BTreeMap<String, Vec<(usize, usize)>>,
+    pub(crate) generic_impl_by_gid_method: HashMap<(GenericTypeId, String), Vec<(usize, usize)>>,
+    pub(crate) generic_impls_by_gid: HashMap<GenericTypeId, Vec<usize>>,
     pub(crate) generic_impl_const_index: BTreeMap<String, Vec<(usize, usize)>>,
     pub(crate) generic_impl_index_len: usize,
     pub(crate) generic_impl_method_cache: GenericMethodCache,
@@ -304,7 +328,7 @@ pub(crate) struct Sema {
     pub(crate) ctor_fn_cache: BTreeMap<(TypeId, Option<usize>), FnId>,
     pub(crate) drop_trait_id: Option<TraitId>,
     pub(crate) local_trait_impl_methods: BTreeMap<(TypeId, TraitId, String), FnId>,
-    pub(crate) needs_drop_cache: BTreeMap<TypeId, bool>,
+    pub(crate) needs_drop_cache: HashMap<TypeId, bool>,
     pub(crate) bitwise_clone_cache: BTreeMap<TypeId, bool>,
     pub(crate) drop_glue_cache: BTreeMap<TypeId, FnId>,
     pub(crate) drop_glue_fn_ids: BTreeSet<FnId>,
@@ -359,18 +383,24 @@ impl Sema {
             trait_impls: Vec::new(),
             trait_impl_method_index: BTreeMap::new(),
             trait_impl_concrete_methods: HashMap::new(),
+            trait_impl_method_by_head: HashMap::new(),
             trait_impl_by_generic_target: HashMap::new(),
             trait_impl_const_index: BTreeMap::new(),
+            trait_impl_const_by_head: HashMap::new(),
             trait_impl_assoc_type_index: BTreeMap::new(),
+            trait_impl_assoc_by_head: HashMap::new(),
             trait_impls_by_trait: BTreeMap::new(),
+            trait_impls_by_trait_head: HashMap::new(),
             trait_fn_bound_blanket_impls: BTreeMap::new(),
             trait_fn_bound_blanket_by_method: BTreeMap::new(),
             trait_impl_index_len: 0,
             trait_impl_method_cache: (0, HashMap::new()),
             type_impls_trait_cache: (0, HashMap::new()),
+            type_impls_trait_cache_noargs: (0, HashMap::new()),
+            trait_depth_limit_hit: false,
             assoc_type_active: Vec::new(),
             deduce_assoc_depth: 0,
-            assoc_type_cache: (0, BTreeMap::new()),
+            assoc_type_cache: (0, HashMap::new()),
             assoc_const_active: Vec::new(),
             assoc_const_cache: BTreeMap::new(),
             const_fns: BTreeMap::new(),
@@ -395,6 +425,8 @@ impl Sema {
             generic_fns: Vec::new(),
             generic_impls: Vec::new(),
             generic_impl_method_index: BTreeMap::new(),
+            generic_impl_by_gid_method: HashMap::new(),
+            generic_impls_by_gid: HashMap::new(),
             generic_impl_const_index: BTreeMap::new(),
             generic_impl_index_len: 0,
             generic_impl_method_cache: (0, HashMap::new()),
@@ -416,7 +448,7 @@ impl Sema {
             ctor_fn_cache: BTreeMap::new(),
             drop_trait_id: None,
             local_trait_impl_methods: BTreeMap::new(),
-            needs_drop_cache: BTreeMap::new(),
+            needs_drop_cache: HashMap::new(),
             bitwise_clone_cache: BTreeMap::new(),
             drop_glue_cache: BTreeMap::new(),
             drop_glue_fn_ids: BTreeSet::new(),

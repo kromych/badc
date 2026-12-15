@@ -135,7 +135,7 @@ pub struct FnDecl {
     pub params: Vec<FnParam>,
     pub is_variadic: bool,
     pub ret: Option<TypeExpr>,
-    pub body: Option<Block>,
+    pub body: Option<alloc::rc::Rc<Block>>,
     pub span: Span,
 }
 

@@ -275,7 +275,7 @@ impl<'c> Body<'_, 'c> {
         let st = match &self.f.ast.stmts[s as usize] {
             Stmt::ScopeEnd(_) => return Ok(()),
             Stmt::Compound(_) => self.block(s)?,
-            Stmt::Expr(e) => self.unused(*e)?,
+            Stmt::Expr(e) => return self.effects(out, *e),
             Stmt::Return(None) => S::Return(None),
             Stmt::Return(Some(e)) => S::Return(Some(self.coerced(*e, self.f.return_ty)?)),
             Stmt::If {
@@ -365,7 +365,7 @@ impl<'c> Body<'_, 'c> {
             };
             let cont = match post {
                 Some(p) => match self.unused(p)? {
-                    s @ S::Expr(_) => Some(Box::new(s)),
+                    s @ (S::Expr(_) | S::Block(_)) => Some(Box::new(s)),
                     _ => return Err(()),
                 },
                 None => None,
@@ -903,8 +903,29 @@ impl<'c> Body<'_, 'c> {
         }
     }
 
+    /// Expression statement `e` onto `out`: the operands of a comma
+    /// expression each as one (Translator.transCommaExpr, unused).
+    fn effects(&mut self, out: &mut Vec<S>, e: ExprId) -> R<()> {
+        match *self.node(e) {
+            Expr::Comma { lhs, rhs, .. } => {
+                self.effects(out, lhs)?;
+                self.effects(out, rhs)
+            }
+            Expr::Cast { child, to_ty } if ct::is_void_ty(to_ty) => self.effects(out, child),
+            _ => {
+                out.push(self.unused(e)?);
+                Ok(())
+            }
+        }
+    }
+
     /// `e` as an expression statement (Translator.transExpr, unused).
     fn unused(&mut self, e: ExprId) -> R<S> {
+        if let Expr::Comma { .. } = self.node(e) {
+            let mut out = Vec::new();
+            self.effects(&mut out, e)?;
+            return Ok(S::Block(out));
+        }
         Ok(S::Expr(match *self.node(e) {
             Expr::Assign { lhs, rhs, .. } => {
                 let lt = self.ty(lhs);

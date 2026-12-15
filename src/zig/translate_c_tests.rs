@@ -1549,6 +1549,41 @@ fn a_function_whose_end_is_reachable_returns_undefined() {
 }
 
 #[test]
+fn a_comma_expression_statement_is_its_operands_in_turn() {
+    // Translator.transCommaExpr: in a compound statement the operands are
+    // statements of it; a loop step or a lone body is a block of them.
+    let out = translate(
+        "static inline int k(unsigned size, int n) {\n    \
+         int shift, a = 0, b = 0;\n    \
+         for (shift = 32; size > 1; size >>= 1, --shift) {\n        \
+         continue;\n    \
+         }\n    \
+         a = 1, b = 2;\n    \
+         if (n) a++, b--;\n    \
+         return shift + a + b;\n\
+         }\n",
+    );
+    has(
+        &out,
+        &["    {\n        \
+             shift = 32;\n        \
+             while (size > @as(c_uint, 1)) : ({\n            \
+             size >>= @intCast(@as(c_uint, 1));\n            \
+             shift -= 1;\n        \
+             }) {\n            \
+             continue;\n        \
+             }\n    \
+             }\n    \
+             a = 1;\n    \
+             b = 2;\n    \
+             if (n != 0) {\n        \
+             a += 1;\n        \
+             b -= 1;\n    \
+             }\n"],
+    );
+}
+
+#[test]
 fn a_bitwise_complement_is_written_as_one() {
     // `~` of any integer type is Zig's `~`; an exclusive or and a mask the
     // source writes are written as written.

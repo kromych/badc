@@ -7442,6 +7442,52 @@ fn sponentry_is_an_aarch64_builtin() {
     }
 }
 
+/// clang's os_log builtins take a string literal format with no `%n` and
+/// a mask type of 1 to 8 characters, and scalar arguments; the size
+/// builtin, which clang does not check the format for, accepts `%n`.
+#[test]
+fn os_log_builtins_check_the_format_and_arguments() {
+    for (call, want) in [
+        ("__builtin_os_log_format(b, g, 1)", "is a string literal"),
+        (
+            "__builtin_os_log_format(b, \"%n\", &i)",
+            "`%n` is not allowed",
+        ),
+        (
+            "__builtin_os_log_format(b, \"%{mask.abcdefghi}d\", 1)",
+            "mask type is 1 to 8 characters",
+        ),
+        (
+            "__builtin_os_log_format(b, \"%{mask.}d\", 1)",
+            "mask type is 1 to 8 characters",
+        ),
+        (
+            "__builtin_os_log_format(b, \"%d\", p)",
+            "argument 3 of `__builtin_os_log_format` is not a scalar",
+        ),
+        (
+            "__builtin_os_log_format_buffer_size(\"%d\", p)",
+            "argument 2 of `__builtin_os_log_format_buffer_size` is not a scalar",
+        ),
+        ("__builtin_os_log_format(b)", "too few arguments"),
+    ] {
+        let src = alloc::format!(
+            "struct P {{ int a; }};
+const char *g;
+void f(unsigned char *b, struct P p, int i) {{ {call}; }}
+"
+        );
+        expect_compile_error(&src, want);
+    }
+    expect_compiles(
+        "int i;
+_Static_assert(__builtin_os_log_format_buffer_size(\"%n %d\", &i, 1) == 2 + 10 + 6, \"\");
+int main(void) { return 0; }
+",
+        "a %n in the size builtin's format",
+    );
+}
+
 /// Under the interpreter a checking builtin makes its plain function's call
 /// when the write fits the object size, and aborts the program when not.
 #[test]

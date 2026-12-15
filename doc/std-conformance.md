@@ -613,6 +613,10 @@ stream accepts writes past its size and keeps only `size` bytes of them.
   and on AArch64 targets `__builtin_sponentry`;
 - variadic: `__builtin_va_list`, `__builtin_va_start`, `va_arg`, `va_end`, and
   `va_copy`;
+- logging: `__builtin_os_log_format` and the constant
+  `__builtin_os_log_format_buffer_size`, which lay out the buffer the Darwin
+  logging functions read as clang does, with the `{public}`, `{private}`,
+  `{sensitive}`, and `{mask.X}` annotations and the `*` and `n$` operands;
 - compile-time queries: `__builtin_constant_p`, `__builtin_choose_expr`,
   `__builtin_types_compatible_p`, `__builtin_offsetof`,
   `__builtin_object_size`;

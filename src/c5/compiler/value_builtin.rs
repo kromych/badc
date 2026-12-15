@@ -799,7 +799,7 @@ impl Compiler {
         self.ast_node(Expr::IntLit { val, ty })
     }
 
-    fn ast_cast(&mut self, child: ExprId, to_ty: i64) -> ExprId {
+    pub(super) fn ast_cast(&mut self, child: ExprId, to_ty: i64) -> ExprId {
         self.ast_node(Expr::Cast { child, to_ty })
     }
 

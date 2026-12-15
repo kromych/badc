@@ -122,6 +122,8 @@ pub(super) const BUILTINS: &[Builtin] = &[
     direct("__builtin_dynamic_object_size"),
     direct("__builtin_offsetof"),
     direct("__builtin_has_attribute"),
+    direct("__builtin_os_log_format"),
+    direct("__builtin_os_log_format_buffer_size"),
     direct("__builtin_add_overflow"),
     direct("__builtin_sub_overflow"),
     direct("__builtin_mul_overflow"),

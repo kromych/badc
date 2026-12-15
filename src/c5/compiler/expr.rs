@@ -2389,6 +2389,18 @@ impl Compiler {
             Some(BuiltinCall::ShuffleVector) => self.parse_shufflevector_builtin(),
             Some(BuiltinCall::ConstantP) => self.parse_constant_p_builtin(),
             Some(BuiltinCall::HasAttribute) => self.parse_has_attribute_builtin(),
+            Some(BuiltinCall::OsLog(false)) => {
+                let name = self.symbols[id_idx].name.clone();
+                self.parse_os_log_format(&name)
+            }
+            Some(BuiltinCall::OsLog(true)) => {
+                let name = self.symbols[id_idx].name.clone();
+                let size = self.os_log_buffer_size(&name)?;
+                self.emit_imm(size);
+                self.ty = self.size_t_ty();
+                self.ast_emit_int_lit(size, self.ty);
+                Ok(())
+            }
             Some(BuiltinCall::ObjectSize) => {
                 let name = self.symbols[id_idx].name.clone();
                 self.parse_object_size_builtin(&name)
@@ -2520,6 +2532,8 @@ impl Compiler {
                 "__builtin_shufflevector" => return Some(BuiltinCall::ShuffleVector),
                 "__builtin_constant_p" => return Some(BuiltinCall::ConstantP),
                 "__builtin_has_attribute" => return Some(BuiltinCall::HasAttribute),
+                "__builtin_os_log_format" => return Some(BuiltinCall::OsLog(false)),
+                "__builtin_os_log_format_buffer_size" => return Some(BuiltinCall::OsLog(true)),
                 // GCC lets the dynamic form's value vary at run time; the
                 // translation-time answer is one such value.
                 "__builtin_object_size" | "__builtin_dynamic_object_size" => {
@@ -7907,6 +7921,8 @@ enum BuiltinCall {
     ShuffleVector,
     ConstantP,
     HasAttribute,
+    /// clang's os_log buffer builtins; `true` for the buffer size.
+    OsLog(bool),
     ObjectSize,
     Overflow,
     GccAtomic,

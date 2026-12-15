@@ -37,6 +37,7 @@ mod library_builtin;
 mod locals;
 mod loop_idiom;
 mod ms_intrinsic;
+mod os_log;
 mod redeclaration;
 mod run_compile;
 pub(crate) mod sanitize;

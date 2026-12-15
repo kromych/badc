@@ -1885,6 +1885,21 @@ impl Compiler {
             self.skip_balanced_to_close_paren()?;
             return Ok(ConstVal::int(0));
         }
+        if self.lex.tk == Token::Id
+            && self.symbols[self.lex.curr_id_idx].name == "__builtin_os_log_format_buffer_size"
+        {
+            self.next()?;
+            self.consume(
+                b'(',
+                "`(` expected after `__builtin_os_log_format_buffer_size`",
+            )?;
+            let size = self.os_log_buffer_size("__builtin_os_log_format_buffer_size")?;
+            return Ok(ConstVal::Int {
+                val: i128::from(size),
+                ty: self.size_t_ty(),
+                enumeration: None,
+            });
+        }
         if let Some(v) = self.try_fold_value_builtin()? {
             return Ok(v);
         }

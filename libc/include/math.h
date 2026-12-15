@@ -618,132 +618,34 @@
 #endif
 
 // C99 7.12.3: the classification macros take any real floating type and
-// classify the value in its own type. Each dispatches on the argument's
-// size, as the macOS SDK does, to a form that inspects the fields of the
-// format directly, so none needs a library call. The
-// functions keep the macros' names so `(isnan)(x)` and `&isnan` still name
-// a callable, as the double form.
-static inline int __badc_fpclassifyf(float x) {
-    union {
-        float f;
-        unsigned int u;
-    } a;
-    a.f = x;
-    unsigned int exp = (a.u >> 23) & 0xff;
-    unsigned int man = a.u & 0x7fffff;
-    if (exp == 0) {
-        return man == 0 ? FP_ZERO : FP_SUBNORMAL;
-    }
-    if (exp == 0xff) {
-        return man == 0 ? FP_INFINITE : FP_NAN;
-    }
-    return FP_NORMAL;
-}
+// classify the value in its own type, from its encoding, as the builtins
+// do. The functions keep the macros' names so `(isnan)(x)` and `&isnan`
+// still name a callable, as the double form.
+#define __BADC_FP_CLASSES FP_NAN, FP_INFINITE, FP_NORMAL, FP_SUBNORMAL, FP_ZERO
 static inline int fpclassify(double x) {
-    union {
-        double d;
-        unsigned long long u;
-    } a;
-    a.d = x;
-    unsigned long long exp = (a.u >> 52) & 0x7ff;
-    unsigned long long man = a.u & 0xfffffffffffffULL;
-    if (exp == 0) {
-        return man == 0 ? FP_ZERO : FP_SUBNORMAL;
-    }
-    if (exp == 0x7ff) {
-        return man == 0 ? FP_INFINITE : FP_NAN;
-    }
-    return FP_NORMAL;
-}
-#if __LDBL_MANT_DIG__ == 53
-static inline int __badc_fpclassifyl(long double x) {
-    return fpclassify((double)x);
-}
-#else
-// The x87 format keeps its integer bit explicit and the sign and exponent
-// in the upper word; binary128 has the binary64 layout widened.
-union __badc_ldbl {
-    long double l;
-    unsigned long long w[2];
-};
-static inline int __badc_fpclassifyl(long double x) {
-    union __badc_ldbl a;
-    a.l = x;
-#if __LDBL_MANT_DIG__ == 64
-    unsigned long long exp = a.w[1] & 0x7fff;
-    unsigned long long man = a.w[0] & 0x7fffffffffffffffULL;
-    if (exp == 0) {
-        return a.w[0] == 0 ? FP_ZERO : FP_SUBNORMAL;
-    }
-    if (exp == 0x7fff) {
-        return man == 0 ? FP_INFINITE : FP_NAN;
-    }
-    // An unnormal, its integer bit clear, is no valid encoding.
-    return a.w[0] >> 63 ? FP_NORMAL : FP_NAN;
-#else
-    unsigned long long exp = (a.w[1] >> 48) & 0x7fff;
-    unsigned long long man = (a.w[1] & 0xffffffffffffULL) | a.w[0];
-    if (exp == 0) {
-        return man == 0 ? FP_ZERO : FP_SUBNORMAL;
-    }
-    if (exp == 0x7fff) {
-        return man == 0 ? FP_INFINITE : FP_NAN;
-    }
-    return FP_NORMAL;
-#endif
-}
-#endif
-static inline int __badc_signbitf(float x) {
-    union {
-        float f;
-        unsigned int u;
-    } a;
-    a.f = x;
-    return (int)(a.u >> 31);
+    return __builtin_fpclassify(__BADC_FP_CLASSES, x);
 }
 static inline int signbit(double x) {
-    union {
-        double d;
-        unsigned long long u;
-    } a;
-    a.d = x;
-    return (int)(a.u >> 63);
-}
-static inline int __badc_signbitl(long double x) {
-#if __LDBL_MANT_DIG__ == 53
-    return signbit((double)x);
-#else
-    union __badc_ldbl a;
-    a.l = x;
-    return (int)(a.w[1] >> (__LDBL_MANT_DIG__ == 64 ? 15 : 63)) & 1;
-#endif
+    return __builtin_signbit(x);
 }
 static inline int isnan(double x) {
-    return fpclassify(x) == FP_NAN;
+    return __builtin_isnan(x);
 }
 static inline int isinf(double x) {
-    return fpclassify(x) == FP_INFINITE;
-}
-// The category codes are unordered: msvcrt's are bit masks.
-static inline int __badc_finite_class(int c) {
-    return c != FP_NAN && c != FP_INFINITE;
+    return __builtin_isinf(x);
 }
 static inline int isfinite(double x) {
-    return __badc_finite_class(fpclassify(x));
+    return __builtin_isfinite(x);
 }
 static inline int isnormal(double x) {
-    return fpclassify(x) == FP_NORMAL;
+    return __builtin_isnormal(x);
 }
-#define fpclassify(x) \
-    (sizeof(x) == sizeof(float) ? __badc_fpclassifyf(x) \
-     : sizeof(x) == sizeof(double) ? fpclassify(x) : __badc_fpclassifyl(x))
-#define isnan(x) (fpclassify(x) == FP_NAN)
-#define isinf(x) (fpclassify(x) == FP_INFINITE)
-#define isfinite(x) __badc_finite_class(fpclassify(x))
-#define isnormal(x) (fpclassify(x) == FP_NORMAL)
-#define signbit(x) \
-    (sizeof(x) == sizeof(float) ? __badc_signbitf(x) \
-     : sizeof(x) == sizeof(double) ? signbit(x) : __badc_signbitl(x))
+#define fpclassify(x) __builtin_fpclassify(__BADC_FP_CLASSES, x)
+#define isnan(x) __builtin_isnan(x)
+#define isinf(x) __builtin_isinf(x)
+#define isfinite(x) __builtin_isfinite(x)
+#define isnormal(x) __builtin_isnormal(x)
+#define signbit(x) __builtin_signbit(x)
 // C99 7.12.14 relational macros over the builtins, as glibc's, the macOS
 // SDK's and mingw-w64's headers have them: each argument is evaluated
 // once, and a quiet NaN raises no invalid exception.

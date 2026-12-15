@@ -26,94 +26,34 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	xorl	%ecx, %ecx
-               	movq	%rcx, %xmm14
-               	movq	%rcx, %xmm15
+               	xorl	%eax, %eax
+               	movq	%rax, %xmm14
+               	movq	%rax, %xmm15
                	vdivsd	%xmm15, %xmm14, %xmm0
-               	movq	%xmm0, %rdx
-               	movq	%rdx, %rax
-               	shrq	$0x34, %rax
-               	andl	$0x7ff, %eax            # imm = 0x7FF
-               	movabsq	$0xfffffffffffff, %rsi  # imm = 0xFFFFFFFFFFFFF
-               	andq	%rdx, %rsi
-               	testl	%eax, %eax
-               	jne	<addr>
-               	movl	$0x2, %ecx
-               	movl	$0x3, %edi
-               	testq	%rsi, %rsi
-               	cmovneq	%rdi, %rcx
-               	testl	%ecx, %ecx
-               	je	<addr>
+               	movq	%xmm0, %rcx
+               	movabsq	$0x7fffffffffffffff, %r11 # imm = 0x7FFFFFFFFFFFFFFF
+               	andq	%r11, %rcx
+               	movabsq	$0x7ff0000000000000, %r11 # imm = 0x7FF0000000000000
+               	movq	%rcx, %rdx
+               	cmpq	%r11, %rcx
+               	ja	<addr>
                	movl	$0x1, %eax
                	retq
-               	testl	%eax, %eax
-               	jne	<addr>
-               	movl	$0x2, %ecx
-               	movl	$0x3, %edi
-               	testq	%rsi, %rsi
-               	cmovneq	%rdi, %rcx
-               	cmpl	$0x1, %ecx
+               	movabsq	$0x7ff0000000000000, %r11 # imm = 0x7FF0000000000000
+               	movq	%rcx, %rdx
+               	cmpq	%r11, %rcx
                	jne	<addr>
                	movl	$0x7, %eax
                	retq
-               	movabsq	$0xfffffffffffff, %rcx  # imm = 0xFFFFFFFFFFFFF
-               	andq	%rdx, %rcx
-               	testl	%eax, %eax
-               	jne	<addr>
-               	movl	$0x2, %eax
-               	movl	$0x3, %edx
-               	testq	%rcx, %rcx
-               	cmovneq	%rdx, %rax
-               	testl	%eax, %eax
-               	je	<addr>
-               	cmpl	$0x1, %eax
-               	je	<addr>
+               	movabsq	$0x7ff0000000000000, %r11 # imm = 0x7FF0000000000000
+               	movq	%rcx, %rdx
+               	cmpq	%r11, %rcx
+               	jae	<addr>
                	movl	$0xb, %eax
                	retq
-               	movq	%xmm0, %rcx
-               	movq	%rcx, %rax
-               	shrq	$0x34, %rax
-               	andl	$0x7ff, %eax            # imm = 0x7FF
-               	movabsq	$0xfffffffffffff, %r11  # imm = 0xFFFFFFFFFFFFF
-               	andq	%r11, %rcx
-               	testl	%eax, %eax
-               	jne	<addr>
-               	movl	$0x2, %eax
-               	movl	$0x3, %edx
-               	testq	%rcx, %rcx
-               	cmovneq	%rdx, %rax
-               	testl	%eax, %eax
-               	je	<addr>
+               	movabsq	$0x7ff0000000000000, %r11 # imm = 0x7FF0000000000000
+               	cmpq	%r11, %rcx
+               	jbe	<addr>
+               	retq
                	movl	$0xc, %eax
                	retq
-               	xorl	%eax, %eax
-               	retq
-               	cmpl	$0x7ff, %eax            # imm = 0x7FF
-               	jne	<addr>
-               	movl	$0x1, %eax
-               	xorl	%edx, %edx
-               	testq	%rcx, %rcx
-               	cmovneq	%rdx, %rax
-               	jmp	<addr>
-               	cmpl	$0x7ff, %eax            # imm = 0x7FF
-               	jne	<addr>
-               	movl	$0x1, %eax
-               	xorl	%edx, %edx
-               	testq	%rcx, %rcx
-               	cmovneq	%rdx, %rax
-               	jmp	<addr>
-               	movl	$0x4, %eax
-               	jmp	<addr>
-               	cmpl	$0x7ff, %eax            # imm = 0x7FF
-               	jne	<addr>
-               	movl	$0x1, %ecx
-               	xorl	%edi, %edi
-               	testq	%rsi, %rsi
-               	cmovneq	%rdi, %rcx
-               	jmp	<addr>
-               	cmpl	$0x7ff, %eax            # imm = 0x7FF
-               	jne	<addr>
-               	movl	$0x1, %edi
-               	testq	%rsi, %rsi
-               	cmoveq	%rdi, %rcx
-               	jmp	<addr>

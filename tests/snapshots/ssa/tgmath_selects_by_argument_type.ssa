@@ -1,6 +1,6 @@
-; --- SSA dump (ok=true) ent_pc=19 ---
+; --- SSA dump (ok=true) ent_pc=14 ---
 ; name=main
-fn ent_pc=19 n_params=0 variadic=false locals=1
+fn ent_pc=14 n_params=0 variadic=false locals=1
   spill_count=1 gpr_used=[] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
@@ -58,7 +58,7 @@ fn ent_pc=19 n_params=0 variadic=false locals=1
     v50  Imm(16384)                                       -> -
     v51  BinopI { op=add, lhs=v47, rhs_imm=8 }            -> -
     v52  StoreLocal { off=-49, disp=8, value=v50, kind=I64 } -> -
-    v53  Call { target_pc=28, args=[v46, v47], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v53  Call { target_pc=23, args=[v46, v47], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v54  Extend { value=v53, kind=I32 }                   -> -
     v55  BinopI { op=ne, lhs=v53, rhs_imm=0 }             -> - [cmp32]
     v56  BinopI { op=ne, lhs=v55, rhs_imm=0 }             -> - [cmp32]

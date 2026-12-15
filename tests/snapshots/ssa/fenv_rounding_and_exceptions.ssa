@@ -1,6 +1,6 @@
-; --- SSA dump (ok=true) ent_pc=21 ---
+; --- SSA dump (ok=true) ent_pc=16 ---
 ; name=f
-fn ent_pc=21 n_params=2 variadic=false locals=1
+fn ent_pc=16 n_params=2 variadic=false locals=1
   spill_count=0 gpr_used=[] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
@@ -91,9 +91,9 @@ fn ent_pc=21 n_params=2 variadic=false locals=1
   block 18  start_pc=0
     v20  ImmData(18)                                      -> x6
     terminator Jmp(b2)
-; --- SSA dump (ok=true) ent_pc=23 ---
+; --- SSA dump (ok=true) ent_pc=18 ---
 ; name=main
-fn ent_pc=23 n_params=0 variadic=false locals=15
+fn ent_pc=18 n_params=0 variadic=false locals=15
   spill_count=0 gpr_used=[3, 5, 14] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
@@ -1163,26 +1163,26 @@ fn ent_pc=23 n_params=0 variadic=false locals=15
     v757 ImmData(732)                                     -> -
     v758 Load { addr=v757, disp=0, kind=F32, volatile pc_rel } -> d1 [f32]
     v759 Binop { op=fdiv, lhs=v756, rhs=v758 }            -> d0 [f32]
-    v760 Call { target_pc=21, args=[v754, v759], fixed_args=2, fp_return=false, fp_arg_mask=0x2 } -> x0
+    v760 Call { target_pc=16, args=[v754, v759], fixed_args=2, fp_return=false, fp_arg_mask=0x2 } -> x0
     v761 ImmData(223)                                     -> -
     v762 ImmData(736)                                     -> -
     v763 Load { addr=v762, disp=0, kind=F32, volatile pc_rel } -> d0 [f32]
     v764 ImmData(732)                                     -> -
     v765 Load { addr=v764, disp=0, kind=F32, volatile pc_rel } -> d1 [f32]
     v766 Binop { op=fmul, lhs=v763, rhs=v765 }            -> d0 [f32]
-    v767 Call { target_pc=21, args=[v761, v766], fixed_args=2, fp_return=false, fp_arg_mask=0x2 } -> x0
+    v767 Call { target_pc=16, args=[v761, v766], fixed_args=2, fp_return=false, fp_arg_mask=0x2 } -> x0
     v768 ImmData(228)                                     -> -
     v769 ImmData(740)                                     -> -
     v770 Load { addr=v769, disp=0, kind=F32, volatile pc_rel } -> d0 [f32]
     v771 ImmData(732)                                     -> -
     v772 Load { addr=v771, disp=0, kind=F32, volatile pc_rel } -> d1 [f32]
     v773 Binop { op=fdiv, lhs=v770, rhs=v772 }            -> d0 [f32]
-    v774 Call { target_pc=21, args=[v768, v773], fixed_args=2, fp_return=false, fp_arg_mask=0x2 } -> x0
+    v774 Call { target_pc=16, args=[v768, v773], fixed_args=2, fp_return=false, fp_arg_mask=0x2 } -> x0
     v775 ImmData(233)                                     -> -
     v776 ImmData(732)                                     -> -
     v777 Load { addr=v776, disp=0, kind=F32, volatile pc_rel } -> d0 [f32]
     v778 Intrinsic { kind=Sqrtf, args=[v777] }            -> d0 [f32]
-    v779 Call { target_pc=21, args=[v775, v778], fixed_args=2, fp_return=false, fp_arg_mask=0x2 } -> x0
+    v779 Call { target_pc=16, args=[v775, v778], fixed_args=2, fp_return=false, fp_arg_mask=0x2 } -> x0
     v780 ImmData(239)                                     -> -
     v781 ImmData(728)                                     -> -
     v782 Load { addr=v781, disp=0, kind=F32, volatile pc_rel } -> d0 [f32]
@@ -1193,12 +1193,12 @@ fn ent_pc=23 n_params=0 variadic=false locals=15
     v787 Load { addr=v781, disp=0, kind=F32, volatile pc_rel } -> d2 [f32]
     v788 Fneg(v787)                                       -> d2 [f32]
     v789 Fma { a=v785, b=v786, c=v788, neg_product=false, neg_addend=false } -> d0 [f32]
-    v790 Call { target_pc=21, args=[v780, v789], fixed_args=2, fp_return=false, fp_arg_mask=0x2 } -> x0
+    v790 Call { target_pc=16, args=[v780, v789], fixed_args=2, fp_return=false, fp_arg_mask=0x2 } -> x0
     v791 ImmData(244)                                     -> -
     v792 ImmData(776)                                     -> -
     v793 Load { addr=v792, disp=0, kind=I32, volatile pc_rel } -> x0
     v794 FpCast { kind=IntToFp, value=v793 }              -> d0 [f32]
-    v795 Call { target_pc=21, args=[v791, v794], fixed_args=2, fp_return=false, fp_arg_mask=0x2 } -> x0
+    v795 Call { target_pc=16, args=[v791, v794], fixed_args=2, fp_return=false, fp_arg_mask=0x2 } -> x0
     v796 ImmData(248)                                     -> -
     v797 ImmData(760)                                     -> -
     v798 Load { addr=v797, disp=0, kind=I64, volatile pc_rel } -> x0
@@ -1263,7 +1263,7 @@ fn ent_pc=23 n_params=0 variadic=false locals=15
     v839 ImmData(760)                                     -> -
     v840 Load { addr=v839, disp=0, kind=I64, volatile pc_rel } -> x0
     v841 FpCast { kind=IntToFp, value=v840 }              -> d0 [f32]
-    v842 Call { target_pc=21, args=[v838, v841], fixed_args=2, fp_return=false, fp_arg_mask=0x2 } -> x0
+    v842 Call { target_pc=16, args=[v838, v841], fixed_args=2, fp_return=false, fp_arg_mask=0x2 } -> x0
     v843 ImmData(258)                                     -> -
     v844 ImmData(768)                                     -> -
     v845 Load { addr=v844, disp=0, kind=I64, volatile pc_rel } -> x0
@@ -1328,23 +1328,23 @@ fn ent_pc=23 n_params=0 variadic=false locals=15
     v886 ImmData(696)                                     -> -
     v887 Load { addr=v886, disp=0, kind=F64, volatile pc_rel } -> d0
     v888 FpCast { kind=F64ToF32, value=v887 }             -> d0 [f32]
-    v889 Call { target_pc=21, args=[v885, v888], fixed_args=2, fp_return=false, fp_arg_mask=0x2 } -> x0
+    v889 Call { target_pc=16, args=[v885, v888], fixed_args=2, fp_return=false, fp_arg_mask=0x2 } -> x0
     v890 ImmData(268)                                     -> -
     v891 ImmData(640)                                     -> -
     v892 Load { addr=v891, disp=0, kind=F64, volatile pc_rel } -> d0
     v893 FpCast { kind=F64ToF32, value=v892 }             -> d0 [f32]
-    v894 Call { target_pc=21, args=[v890, v893], fixed_args=2, fp_return=false, fp_arg_mask=0x2 } -> x0
+    v894 Call { target_pc=16, args=[v890, v893], fixed_args=2, fp_return=false, fp_arg_mask=0x2 } -> x0
     v895 ImmData(275)                                     -> -
     v896 ImmData(648)                                     -> -
     v897 Load { addr=v896, disp=0, kind=F64, volatile pc_rel } -> d0
     v898 FpCast { kind=F64ToF32, value=v897 }             -> d0 [f32]
-    v899 Call { target_pc=21, args=[v895, v898], fixed_args=2, fp_return=false, fp_arg_mask=0x2 } -> x0
+    v899 Call { target_pc=16, args=[v895, v898], fixed_args=2, fp_return=false, fp_arg_mask=0x2 } -> x0
     v900 ImmData(282)                                     -> -
     v901 ImmData(696)                                     -> -
     v902 Load { addr=v901, disp=0, kind=F64, volatile pc_rel } -> d0
-    v903 Call { target_pc=41, args=[v902], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
+    v903 Call { target_pc=36, args=[v902], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
     v904 LocalAddr(-729)                                  -> x9
-    v905 Call { target_pc=43, args=[v904], fixed_args=1, fp_return=true, fp_arg_mask=0x0 } -> d0
+    v905 Call { target_pc=38, args=[v904], fixed_args=1, fp_return=true, fp_arg_mask=0x0 } -> d0
     v906 FpCast { kind=FpBits, value=v905 }               -> x2
     v907 ImmData(34)                                      -> -
     v908 CallExt { binding_idx=203, args=[v907, v900, v906], fp_arg_mask=0x0 } -> x0
@@ -1405,15 +1405,15 @@ fn ent_pc=23 n_params=0 variadic=false locals=15
     v945 ImmData(285)                                     -> -
     v946 ImmData(696)                                     -> -
     v947 Load { addr=v946, disp=0, kind=F64, volatile pc_rel } -> d0
-    v948 Call { target_pc=41, args=[v947], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
+    v948 Call { target_pc=36, args=[v947], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
     v949 LocalAddr(-730)                                  -> x5
     v950 ImmData(624)                                     -> -
     v951 Load { addr=v950, disp=0, kind=F64, volatile pc_rel } -> d0
-    v952 Call { target_pc=41, args=[v951], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
+    v952 Call { target_pc=36, args=[v951], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
     v953 LocalAddr(-731)                                  -> x9
-    v954 Call { target_pc=29, args=[v949, v953], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v954 Call { target_pc=24, args=[v949, v953], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v955 LocalAddr(-732)                                  -> x9
-    v956 Call { target_pc=43, args=[v955], fixed_args=1, fp_return=true, fp_arg_mask=0x0 } -> d0
+    v956 Call { target_pc=38, args=[v955], fixed_args=1, fp_return=true, fp_arg_mask=0x0 } -> d0
     v957 FpCast { kind=FpBits, value=v956 }               -> x2
     v958 ImmData(34)                                      -> -
     v959 CallExt { binding_idx=203, args=[v958, v945, v957], fp_arg_mask=0x0 } -> x0
@@ -1775,7 +1775,7 @@ fn ent_pc=23 n_params=0 variadic=false locals=15
     v1207 ImmData(752)                                     -> -
     v1208 Load { addr=v1207, disp=0, kind=F32, volatile pc_rel } -> d0 [f32]
     v1209 CallExt { binding_idx=100, args=[v1208], fp_arg_mask=0x1, fp_return=true } -> d0 [f32]
-    v1210 Call { target_pc=21, args=[v1206, v1209], fixed_args=2, fp_return=false, fp_arg_mask=0x2 } -> x0
+    v1210 Call { target_pc=16, args=[v1206, v1209], fixed_args=2, fp_return=false, fp_arg_mask=0x2 } -> x0
     v1211 ImmData(324)                                     -> -
     v1212 ImmData(672)                                     -> -
     v1213 Load { addr=v1212, disp=0, kind=F64, volatile pc_rel } -> d0
@@ -2584,7 +2584,7 @@ fn ent_pc=23 n_params=0 variadic=false locals=15
     v1435 ImmData(748)                                     -> -
     v1436 Load { addr=v1435, disp=0, kind=F32, volatile pc_rel } -> d1 [f32]
     v1437 Binop { op=fmul, lhs=v1434, rhs=v1436 }          -> d0 [f32]
-    v1438 Call { target_pc=21, args=[v1432, v1437], fixed_args=2, fp_return=false, fp_arg_mask=0x2 } -> x0
+    v1438 Call { target_pc=16, args=[v1432, v1437], fixed_args=2, fp_return=false, fp_arg_mask=0x2 } -> x0
     v1439 Undef                                            -> -
     v1440 Imm(0)                                           -> -
     v1441 Imm(2048)                                        -> -

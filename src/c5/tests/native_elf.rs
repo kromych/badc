@@ -211,6 +211,13 @@ fn relro_const_store_faults() {
 // ---- Smoke tests -- the same shapes as src/c5/tests/native.rs but
 //      driving the Linux ELF writer end-to-end. ----
 
+/// [`super::ATEXIT_BY_ADDRESS`]: `atexit` is the C library member that
+/// registers the handler under the image's `__dso_handle`.
+#[test]
+fn atexit_is_a_function_a_program_may_take_the_address_of() {
+    assert_eq!(build_and_run(super::ATEXIT_BY_ADDRESS, "atexit-fn"), 0);
+}
+
 #[test]
 fn return_42() {
     assert_eq!(build_and_run("int main() { return 42; }", "elf-ret42"), 42);

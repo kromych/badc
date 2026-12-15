@@ -483,7 +483,7 @@ fn ent_pc=10 n_params=0 variadic=false locals=6
     v284 Imm(58)                                          -> -
     v285 LoadLocal { off=-2, kind=I64, volatile }         -> x1
     v286 Imm(16)                                          -> -
-    v287 Call { target_pc=14, args=[v276, v283, v284, v285, v286], fixed_args=5, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v287 Call { target_pc=16, args=[v276, v283, v284, v285, v286], fixed_args=5, fp_return=false, fp_arg_mask=0x0 } -> x0
     v288 LocalAddr(-4)                                    -> x1
     v289 BinopI { op=add, lhs=v288, rhs_imm=3 }           -> x1
     v290 Binop { op=ne, lhs=v287, rhs=v289 }              -> x0

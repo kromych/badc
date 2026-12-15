@@ -3108,6 +3108,12 @@ fn undefined_extern_object_is_a_link_error() {
     );
 }
 
+/// [`super::ATEXIT_BY_ADDRESS`]: the JIT serves `atexit` by name.
+#[test]
+fn atexit_is_a_function_under_the_jit() {
+    assert_eq!(jit_exit(super::ATEXIT_BY_ADDRESS, &[]), 0);
+}
+
 /// C99 7.20.4.3p2: `exit` runs the registered atexit handlers, and the
 /// program ends with the status `exit` was given. The JIT intercepts both
 /// `atexit` and `exit`, so the handler chain drains before the run returns

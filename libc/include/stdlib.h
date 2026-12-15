@@ -175,15 +175,6 @@ unsigned long long __isoc23_strtoull_l(const char *, char **, int, struct __loca
 #pragma binding(libc::rand,    "rand")
 #pragma binding(libc::srand,   "srand")
 #pragma binding(libc::rand_r,  "rand_r")
-// The Linux C library doesn't export `atexit` as a regular dynamic symbol --
-// it's an inline that calls per-DSO `__cxa_atexit(handler, NULL,
-// dso_handle)`, so `dlsym(libc.so.6, "atexit")` returns NULL and
-// any c5 binary that calls atexit fails at exec with
-// "undefined symbol: atexit". Bind the underlying entrypoint
-// directly and route atexit() through a header-side macro
-// (declared further down), filling in NULL for both the closure
-// arg and the dso handle. NULL as dso_handle is the Linux C library's spelling
-// for "register on the main program's exit chain."
 #pragma binding(libc::__cxa_atexit, "__cxa_atexit")
 #pragma binding(libc::strtoul, "strtoul")
 #pragma binding(libc::strtoull, "strtoull")
@@ -243,12 +234,6 @@ unsigned long long __isoc23_strtoull_l(const char *, char **, int, struct __loca
 #pragma binding(msvcrt::rand,      "rand")
 #pragma binding(msvcrt::srand,     "srand")
 #pragma binding(msvcrt::exit,      "exit")
-// msvcrt's atexit() takes a `void (*)(void)` and registers it on
-// the CRT's exit chain. On Linux the C library doesn't export atexit as
-// a regular dynamic symbol so the `#ifdef __linux__` branch
-// below routes through `__cxa_atexit(handler, NULL, NULL)`;
-// msvcrt exports the bare `atexit` directly so we bind it as
-// itself.
 #pragma binding(msvcrt::atexit,    "atexit")
 #pragma binding(msvcrt::_exit,     "_exit")
 // msvcrt.dll exports no `_Exit` (a UCRT addition); its `_exit` ends the
@@ -577,15 +562,15 @@ _Noreturn void abort(void);
 _Noreturn void exit(int status);
 _Noreturn void _Exit(int status);
 // C17 7.22.4.7 and 7.22.4.3; msvcrt.dll exports neither, and
-// libc/lib/stdlib_ext.c defines both on Windows. The Linux C library's
-// `at_quick_exit` is a static wrapper over `__cxa_at_quick_exit`, reached as
-// `atexit` is.
+// libc/lib/stdlib_ext.c defines both on Windows. The Linux C library keeps
+// `atexit` and `at_quick_exit` in its static libc_nonshared.a, and
+// libc/lib/compiler_rt.c defines them over the Itanium C++ ABI's
+// registration functions, as that archive does.
 _Noreturn void quick_exit(int status);
-#ifdef __linux__
-int __cxa_at_quick_exit(void (*handler)(void), void *dso);
-#define at_quick_exit(handler) __cxa_at_quick_exit((handler), 0)
-#else
 int at_quick_exit(void (*handler)(void));
+#ifdef __linux__
+int __cxa_atexit(void (*func)(void *), void *arg, void *dso);
+int __cxa_at_quick_exit(void (*func)(void *), void *dso);
 #endif
 int system(const char *cmd);
 char *getenv(const char *name);
@@ -627,16 +612,7 @@ void srand(unsigned int seed);
 // POSIX: rand's sequence over a caller-held state.
 int rand_r(unsigned int *seed);
 #endif
-#ifdef __linux__
-// See the binding-block comment above. `__cxa_atexit` takes a
-// 1-arg handler signature `void (*)(void *)`; c5 callees with
-// 0 declared params silently ignore the host's first arg
-// register.
-int __cxa_atexit(int *handler, char *arg, char *dso);
-#define atexit(handler) __cxa_atexit((handler), 0, 0)
-#else
 int atexit(void (*handler)(void));
-#endif
 // C99 7.20.1.4: strtoul returns unsigned long, strtoull returns
 // unsigned long long. The declared width must match the libc return
 // type; an `int` declaration truncates the result to its low 32 bits.

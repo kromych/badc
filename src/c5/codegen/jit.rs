@@ -879,10 +879,11 @@ mod jit_impl {
     /// bind_imports time means every JIT'd `atexit` /
     /// `__cxa_atexit` / exit call lands on our thunks instead. A program
     /// that owns the process ([`JitProcess::exec`](super::JitProcess::exec))
-    /// binds the C library's own.
+    /// binds the C library's own, [`process_registration_addr`] for those
+    /// it keeps in a static archive.
     fn atexit_thunk_addr(name: &str, owned: bool) -> u64 {
         if owned {
-            return 0;
+            return process_registration_addr(name);
         }
         #[cfg(target_os = "windows")]
         if let Some(addr) = handlers::thunk(name) {
@@ -902,6 +903,36 @@ mod jit_impl {
             }
             _ => 0,
         }
+    }
+
+    /// glibc's libc_nonshared.a members `atexit` and `at_quick_exit`, which
+    /// libc.so.6 does not export, over the functions it does, for a program
+    /// that owns the process; 0 for another name or C library.
+    fn process_registration_addr(name: &str) -> u64 {
+        #[cfg(target_os = "linux")]
+        {
+            unsafe extern "C" {
+                fn __cxa_atexit(
+                    f: extern "C" fn(*mut c_void),
+                    arg: *mut c_void,
+                    dso: *mut c_void,
+                ) -> c_int;
+                fn __cxa_at_quick_exit(f: extern "C" fn(*mut c_void), dso: *mut c_void) -> c_int;
+            }
+            extern "C" fn atexit(f: extern "C" fn(*mut c_void)) -> c_int {
+                unsafe { __cxa_atexit(f, core::ptr::null_mut(), core::ptr::null_mut()) }
+            }
+            extern "C" fn at_quick_exit(f: extern "C" fn(*mut c_void)) -> c_int {
+                unsafe { __cxa_at_quick_exit(f, core::ptr::null_mut()) }
+            }
+            match name {
+                "atexit" => return atexit as *const () as usize as u64,
+                "at_quick_exit" => return at_quick_exit as *const () as usize as u64,
+                _ => {}
+            }
+        }
+        let _ = name;
+        0
     }
 
     /// `__dso_handle`, the Itanium C++ ABI's handle of the image a unit runs
@@ -1276,16 +1307,19 @@ mod jit_impl {
     }
 
     /// The program, then the members a native link would pull for it: the
-    /// pool is offered once a name stays undefined that the C library lacks.
-    /// With them, the C library's symbol for each name it exports as another.
+    /// pool is offered once a name stays undefined that the C library lacks
+    /// and the JIT does not serve ([`atexit_thunk_addr`]). With them, the C
+    /// library's symbol for each name it exports as another.
     #[cfg(feature = "linker")]
     fn join_on_demand(
         user: JitUnit,
         sources: Sources<'_>,
         target: Target,
         options: &NativeOptions,
+        owned: bool,
     ) -> Result<(Vec<JitUnit>, Spellings), C5Error> {
         let mut undefined = user.undefined();
+        undefined.retain(|n| atexit_thunk_addr(n, owned) == 0);
         // A name `-u` lists is one the run references; only a member can
         // define it.
         let (strong, weak) = user.program.external_definitions();
@@ -1317,7 +1351,9 @@ mod jit_impl {
         crate::c5::linker::on_demand::select(members, &mut defined, &mut undefined, |m| {
             let unit_opts = if m.eager { options } else { &embedded_opts };
             let unit = prepare_unit(&m.program, target, unit_opts, &mut |_| {})?;
-            let refs = unit.undefined().into_iter().collect();
+            let refs = (unit.undefined().into_iter())
+                .filter(|n| atexit_thunk_addr(n, owned) == 0)
+                .collect();
             units.push(unit);
             Ok(refs)
         })?;
@@ -1473,7 +1509,16 @@ mod jit_impl {
                 return Ok(true);
             }
             let host = bound.map_or(spelled(spellings, &r.symbol_name), |(_, h, _)| h);
-            let addr = got.resolve_symbol(host);
+            let c_name = if cfg!(target_os = "macos") {
+                host.strip_prefix('_').unwrap_or(host)
+            } else {
+                host
+            };
+            // A slot naming a function the JIT serves holds it, as a call binds it.
+            let addr = match atexit_thunk_addr(c_name, owned) {
+                0 => got.resolve_symbol(host),
+                served => served,
+            };
             let at = r.data_offset as usize;
             match build.data.get_mut(at..at + 8) {
                 _ if addr == 0 => Ok(false),
@@ -1690,7 +1735,7 @@ mod jit_impl {
         };
         let user = prepare_unit(program, target, &options, report)?;
         #[cfg(feature = "linker")]
-        let (units, spellings) = join_on_demand(user, sources, target, &options)?;
+        let (units, spellings) = join_on_demand(user, sources, target, &options, owned)?;
         #[cfg(not(feature = "linker"))]
         let (units, spellings) = {
             let _ = sources;

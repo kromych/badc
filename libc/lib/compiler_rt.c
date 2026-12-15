@@ -151,14 +151,16 @@ extern int __cxa_at_quick_exit(void (*func)(void *), void *dso);
 extern int __register_atfork(void (*prepare)(void), void (*parent)(void),
                              void (*child)(void), void *dso);
 
-// dso == 0 registers the handler against the main program; exit() runs the
-// whole chain, matching the executable case the runtime already relies on.
+// As libc_nonshared.a does, a handler is registered under the image's
+// `__dso_handle`.
+extern void *__dso_handle;
+
 int atexit(void (*func)(void)) {
-    return __cxa_atexit((void (*)(void *))func, 0, 0);
+    return __cxa_atexit((void (*)(void *))func, 0, &__dso_handle);
 }
 
 int at_quick_exit(void (*func)(void)) {
-    return __cxa_at_quick_exit((void (*)(void *))func, 0);
+    return __cxa_at_quick_exit((void (*)(void *))func, &__dso_handle);
 }
 
 int pthread_atfork(void (*prepare)(void), void (*parent)(void),

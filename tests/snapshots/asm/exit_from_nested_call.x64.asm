@@ -78,8 +78,6 @@ Disassembly of section .text:
 <main>:
                	pushq	%rax
                	leaq	-<rip>, %rdi # <addr>
-               	xorl	%esi, %esi
-               	xorl	%edx, %edx
                	callq	<addr>
                	movl	$0x8, %edi
                	callq	<addr>

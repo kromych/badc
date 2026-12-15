@@ -1694,6 +1694,22 @@ pub fn zero_filled_storage_source() -> &'static str {
      }\n"
 }
 
+/// C17 7.1.4p1: `atexit` is a function, whose address a program may take and
+/// a static initializer may hold. The handlers run latest first; the first
+/// registered ends the program with 0 when the others ran in that order.
+pub const ATEXIT_BY_ADDRESS: &str = "#include <stdlib.h>\n\
+     static int trail;\n\
+     static void a(void) { trail = trail * 10 + 1; }\n\
+     static void b(void) { trail = trail * 10 + 2; }\n\
+     static void last(void) { _Exit(trail == 121 ? 0 : 1 + trail % 100); }\n\
+     static int (*const held)(void (*)(void)) = atexit;\n\
+     int main(void) {\n\
+         int (*p)(void (*)(void)) = atexit;\n\
+         if (atexit(last) || p(a) || (atexit)(b) || held(a))\n\
+             return 102;\n\
+         return 103;\n\
+     }\n";
+
 /// A unit whose thread-local's initializer sets only its first byte.
 pub const PARTIAL_TLS_PAD: &str = "_Thread_local char pad[5000] = {1};\n\
      char *pa(void) { return pad; }\n";

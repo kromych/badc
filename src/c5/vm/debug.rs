@@ -933,15 +933,18 @@ impl<H: Host> VmDebugger<H> {
         self.phase = phase;
         let funcs = self.ssa_funcs.as_deref().unwrap_or(&[]);
         let prog = SsaProgram::new(funcs, &self.ent_pc_to_idx, self.target);
-        let root = (self.phase.root(&prog, &self.launch, &self.argv))
-            .map(|root| root.map(|(func_idx, args)| (func_idx, args.to_vec())));
+        let at_exit = &mut self.mem.as_mut().expect("a started run has memory").at_exit;
+        let root = (self
+            .phase
+            .root(&prog, &self.launch, &self.argv, self.status, at_exit))
+        .map(|root| root.map(|(func_idx, args)| (func_idx, args.to_vec())));
         let entered = root.map(|root| {
             let (func_idx, args) = root?;
             self.with_machine(|m, w| m.push_root(w, func_idx, &args, Vec::new()))
         });
         match entered {
             Some(Ok(())) => None,
-            Some(Err(e)) => Some(self.handle_runtime_error(e)),
+            Some(Err(e)) => self.handle_runtime_error(e),
             None => {
                 self.stepper.step = None;
                 self.terminal_stop()
@@ -1003,8 +1006,10 @@ impl<H: Host> VmDebugger<H> {
                 "vm_debug: resume_after_host called when not host-suspended".to_string(),
             ));
         }
-        if let Err(e) = self.with_machine(|m, w| m.complete_host_suspend(w, ret)) {
-            return Ok(self.handle_runtime_error(e));
+        if let Err(e) = self.with_machine(|m, w| m.complete_host_suspend(w, ret))
+            && let Some(stop) = self.handle_runtime_error(e)
+        {
+            return Ok(stop);
         }
         if let Some(m) = mode {
             self.set_step_mode(m, false);
@@ -1058,7 +1063,11 @@ impl<H: Host> VmDebugger<H> {
                         return Ok(stop);
                     }
                 }
-                Err(e) => return Ok(self.handle_runtime_error(e)),
+                Err(e) => {
+                    if let Some(stop) = self.handle_runtime_error(e) {
+                        return Ok(stop);
+                    }
+                }
             }
         }
     }
@@ -1109,18 +1118,26 @@ impl<H: Host> VmDebugger<H> {
         })
     }
 
-    /// The stop an error ends the run with: the exit an `exit()` makes, or
-    /// a fault that keeps the frames for inspection.
-    fn handle_runtime_error(&mut self, e: C5Error) -> DebugStop {
-        self.stepper.step = None;
+    /// The stop an error ends the run with, or `None` when the run goes on:
+    /// an `exit()` goes on to the functions `atexit` registered and the
+    /// destructors, `_Exit()` and `abort()` end it, and a fault keeps the
+    /// frames for inspection.
+    fn handle_runtime_error(&mut self, e: C5Error) -> Option<DebugStop> {
         self.host_suspended = None;
-        if let Some(code) = ssa::exit_status_of(&e) {
-            self.active.frames.clear();
-            self.phase = Phase::Exited(code);
-        } else {
-            self.phase = Phase::Faulted(e.to_string());
+        match ssa::exit_status_of(&e) {
+            Some((status, true)) => {
+                self.with_machine(|m, _| m.abandon_frames());
+                self.status = status;
+                return self.enter_phase(self.phase.on_exit(&self.launch, status));
+            }
+            Some((code, false)) => {
+                self.active.frames.clear();
+                self.phase = Phase::Exited(code);
+            }
+            None => self.phase = Phase::Faulted(e.to_string()),
         }
-        self.terminal_stop().expect("the run ended")
+        self.stepper.step = None;
+        self.terminal_stop()
     }
 
     fn build_stack_frame_info(

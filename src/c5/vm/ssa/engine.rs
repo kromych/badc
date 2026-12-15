@@ -495,6 +495,21 @@ struct Cx<'c, 'a, H, M: Monitor> {
 const POOL: usize = 64;
 
 impl<'a, H: Host, D> Machine<'_, 'a, H, D> {
+    /// Drop the frames of every stack, as `exit` leaves them, and run on
+    /// the root stack, empty, over the memory's stack region.
+    pub(in crate::c5::vm) fn abandon_frames(&mut self) {
+        if !self.active.is_root {
+            let root = (self.coros.iter()).find_map(|(&ctx, s)| s.is_root.then_some(ctx));
+            if let Some(root) = root.and_then(|ctx| self.coros.remove(&ctx)) {
+                *self.active = root;
+                let mem = &mut *self.mem;
+                (mem.stack_base, mem.stack_top, mem.stack_limit) = self.active.region;
+            }
+        }
+        self.active.frames.clear();
+        self.mem.stack_top = self.mem.stack_base;
+    }
+
     /// Enter function `func_idx` with `args` as the bottom frame of the
     /// active stack.
     pub(in crate::c5::vm) fn push_root<M: Monitor<Data = D>>(
@@ -1122,14 +1137,16 @@ fn coro_init<'a, H: Host, M: Monitor>(
     Ok(())
 }
 
-/// The parts of a run: the constructors in order, the entry, then the
-/// destructors in reverse. An `exit()` ends the run where it is called; the
-/// interpreter has no atexit chain for the destructors.
+/// The parts of a run: the constructors in order, the entry, the functions
+/// `atexit` registered, latest first, then the destructors in reverse. An
+/// `exit()` leaves the constructors or the entry for the at-exit functions,
+/// and a destructor for the next one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::c5::vm) enum Phase {
     NotStarted,
     Init(usize),
     Entry,
+    AtExit,
     Fini(usize),
     Exited(i64),
     Faulted(String),
@@ -1138,29 +1155,47 @@ pub(in crate::c5::vm) enum Phase {
 impl Phase {
     /// The phase after this one ends; `status` is the entry's result.
     pub(in crate::c5::vm) fn next(&self, launch: &Launch, status: i64) -> Phase {
-        let fini = || match launch.fini_pcs.len() {
-            0 => Phase::Exited(status),
-            n => Phase::Fini(n - 1),
-        };
         match self {
             Phase::NotStarted if !launch.init_pcs.is_empty() => Phase::Init(0),
             Phase::Init(i) if i + 1 < launch.init_pcs.len() => Phase::Init(i + 1),
             Phase::NotStarted | Phase::Init(_) => Phase::Entry,
-            Phase::Entry => fini(),
+            Phase::Entry | Phase::AtExit => Phase::AtExit,
             Phase::Fini(0) => Phase::Exited(status),
             Phase::Fini(i) => Phase::Fini(i - 1),
             done => done.clone(),
         }
     }
 
+    /// The phase an `exit(status)` made in this phase goes on with.
+    pub(in crate::c5::vm) fn on_exit(&self, launch: &Launch, status: i64) -> Phase {
+        match self {
+            Phase::Fini(_) => self.next(launch, status),
+            _ => Phase::AtExit,
+        }
+    }
+
     /// The function this phase runs and its arguments; `None` once the run
-    /// is over.
+    /// is over. The at-exit phase takes the latest of `at_exit` and passes
+    /// on to the destructors once none is left.
     pub(in crate::c5::vm) fn root<'r>(
-        &self,
+        &mut self,
         prog: &Program<'_>,
         launch: &Launch,
         argv: &'r [i64; 3],
+        status: i64,
+        at_exit: &mut Vec<i64>,
     ) -> Option<Result<(usize, &'r [i64]), C5Error>> {
+        if *self == Phase::AtExit {
+            match at_exit.pop() {
+                Some(f) => return Some(super::function_at(prog, f).map(|idx| (idx, &[][..]))),
+                None => {
+                    *self = match launch.fini_pcs.len() {
+                        0 => Phase::Exited(status),
+                        n => Phase::Fini(n - 1),
+                    }
+                }
+            }
+        }
         let (pc, what) = match self {
             Phase::Init(i) => (launch.init_pcs[*i], "constructor"),
             Phase::Entry => (launch.entry_pc, "entry function"),
@@ -1295,7 +1330,11 @@ impl Phases {
         loop {
             let outcome = resumed.and_then(|resumed| {
                 if !resumed {
-                    let Some(root) = self.phase.root(machine.prog, launch, argv) else {
+                    let at_exit = &mut machine.mem.at_exit;
+                    let root = self
+                        .phase
+                        .root(machine.prog, launch, argv, self.status, at_exit);
+                    let Some(root) = root else {
                         return Ok(None);
                     };
                     let (func_idx, args) = root?;
@@ -1314,7 +1353,15 @@ impl Phases {
                 }
                 Ok(Some(Outcome::Suspended(tag))) => return Ok(Driven::Suspended(tag)),
                 Ok(Some(Outcome::Stopped)) => unreachable!("a run without stops"),
-                Err(e) => return super::exit_status_of(&e).map(Driven::Exited).ok_or(e),
+                Err(e) => match super::exit_status_of(&e) {
+                    Some((status, true)) => {
+                        machine.abandon_frames();
+                        self.status = status;
+                        self.phase = self.phase.on_exit(launch, status);
+                    }
+                    Some((status, false)) => return Ok(Driven::Exited(status)),
+                    None => return Err(e),
+                },
             }
         }
     }

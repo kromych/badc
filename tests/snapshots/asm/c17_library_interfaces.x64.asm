@@ -135,22 +135,16 @@ Disassembly of section .text:
                	retq
                	callq	<addr>
                	leaq	-<rip>, %rdi # <addr>
-               	xorl	%esi, %esi
                	callq	<addr>
-               	movslq	%eax, %rax
-               	testq	%rax, %rax
+               	testl	%eax, %eax
                	jne	<addr>
                	leaq	-<rip>, %rdi # <addr>
-               	xorl	%esi, %esi
                	callq	<addr>
-               	movslq	%eax, %rax
-               	testq	%rax, %rax
+               	testl	%eax, %eax
                	jne	<addr>
                	leaq	-<rip>, %rdi # <addr>
-               	xorl	%esi, %esi
                	callq	<addr>
-               	movslq	%eax, %rax
-               	testq	%rax, %rax
+               	testl	%eax, %eax
                	je	<addr>
                	movl	$0x2b, %eax
                	addq	$0x48, %rsp

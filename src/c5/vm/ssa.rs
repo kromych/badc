@@ -175,6 +175,9 @@ pub(super) struct Memory {
     path_handles: alloc::collections::BTreeMap<i64, alloc::string::String>,
     /// The generator `rand` draws from.
     rand: system::Rand,
+    /// The functions `atexit` registered, as function pointer values, in
+    /// the order of registration.
+    pub(super) at_exit: Vec<i64>,
     /// The `strerror` messages installed so far, by error number.
     messages: alloc::collections::BTreeMap<i32, usize>,
     /// CTFE mode: forbid writes into the data segment `[0..data_end)`.
@@ -292,6 +295,7 @@ impl Memory {
             locale: 0,
             path_handles: alloc::collections::BTreeMap::new(),
             rand: system::Rand::new(Libc::of(target)),
+            at_exit: Vec::new(),
             messages: alloc::collections::BTreeMap::new(),
             ctfe_readonly_data: false,
             ctfe_mutable_ranges: Vec::new(),
@@ -1595,11 +1599,14 @@ fn ctfe_run(
     }
 }
 
-/// `exit(status)` unwinds the interpreter through the `Result`
-/// channel. The sentinel stays private to this module: it is
-/// produced only by the `exit` shim and consumed at the program
-/// boundary above, so it never surfaces as a user-visible error.
+/// `exit`, `_Exit` and `abort` unwind the interpreter through the `Result`
+/// channel. The sentinels stay private to this module: they are produced
+/// only by those shims and consumed at the program boundary, so they never
+/// surface as a user-visible error. An `exit` goes on to the functions
+/// `atexit` registered and the destructors (C17 7.22.4.4); `_Exit` and
+/// `abort` end the program where it is (C17 7.22.4.5, 7.22.4.1).
 const EXIT_SIGNAL_PREFIX: &str = "vm_ssa-exit-status:";
+const ENDED_SIGNAL_PREFIX: &str = "vm_ssa-ended-status:";
 
 /// The failure of a program that reached a trap instruction.
 const TRAPPED: &str =
@@ -1609,11 +1616,19 @@ fn exit_signal(status: i64) -> C5Error {
     C5Error::Runtime(format!("{EXIT_SIGNAL_PREFIX}{status}"))
 }
 
-pub(super) fn exit_status_of(e: &C5Error) -> Option<i64> {
-    match e {
-        C5Error::Runtime(msg) => msg.strip_prefix(EXIT_SIGNAL_PREFIX)?.parse().ok(),
-        _ => None,
-    }
+fn ended_signal(status: i64) -> C5Error {
+    C5Error::Runtime(format!("{ENDED_SIGNAL_PREFIX}{status}"))
+}
+
+/// The status a program ending in `e` exits with, and whether the at-exit
+/// functions and the destructors run first.
+pub(super) fn exit_status_of(e: &C5Error) -> Option<(i64, bool)> {
+    let C5Error::Runtime(msg) = e else {
+        return None;
+    };
+    let status = |prefix| msg.strip_prefix(prefix)?.parse().ok();
+    (status(EXIT_SIGNAL_PREFIX).map(|s| (s, true)))
+        .or_else(|| status(ENDED_SIGNAL_PREFIX).map(|s| (s, false)))
 }
 
 /// The data image with `main`'s arguments staged past it, and the
@@ -2886,7 +2901,10 @@ pub(super) fn interp_supplies(name: &str) -> bool {
         || matches!(
             name,
             "exit"
+                | "_Exit"
+                | "_exit"
                 | "abort"
+                | "atexit"
                 | "memcpy"
                 | "memmove"
                 | "memset"
@@ -3079,11 +3097,22 @@ fn dispatch_callext<H: Host>(
             let code = args.first().copied().unwrap_or(0);
             Err(exit_signal(code))
         }
+        "_Exit" | "_exit" => Err(ended_signal(args.first().copied().unwrap_or(0))),
         // `abort()` ends the program abnormally (C17 7.22.4.1), with the
         // status a shell reports for a process SIGABRT ends (128 + 6) and
         // the C runtime's on Windows (3). The interpreter's own process
         // goes on: it may be a library's.
-        "abort" => Err(exit_signal(if mem.target.is_windows() { 3 } else { 134 })),
+        "abort" => Err(ended_signal(if mem.target.is_windows() { 3 } else { 134 })),
+        // `int atexit(void (*func)(void))` (C17 7.22.4.2): `exit` and the
+        // return from `main` call the function.
+        "atexit" => {
+            let f = args
+                .first()
+                .copied()
+                .ok_or_else(|| C5Error::Runtime(format!("vm_ssa: {name} expects 1 arg")))?;
+            mem.at_exit.push(f);
+            Ok(0)
+        }
         // `void *memcpy(void *dst, const void *src, size_t n)`.
         // c5's cdecl pushes args right-to-left; the walker
         // delivers them to `Inst::CallExt::args` in declared

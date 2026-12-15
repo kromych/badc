@@ -155,8 +155,8 @@ struct Launch {
     /// the VM calls them itself before `main`.
     init_pcs: Vec<usize>,
     /// Destructor entry pcs, in the same order; the VM runs them in
-    /// reverse after the entry returns (a direct `exit()` bypasses them,
-    /// as the VM has no atexit chain).
+    /// reverse after the `atexit` functions, whether the entry returns or
+    /// calls `exit`.
     fini_pcs: Vec<usize>,
 }
 

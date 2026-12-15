@@ -2097,6 +2097,48 @@ fn an_atexit_handler_a_constructor_installs_runs_before_the_destructors() {
     assert_eq!(linked, expected, "--jit object");
 }
 
+/// C17 7.1.4p1: `atexit` is a function a program may take the address of and
+/// a static initializer may hold, in a linked image, under `--jit`, where the
+/// program owns the process, and under `--interp`. The handlers run latest
+/// first; the first registered ends the program with 0 when the others ran
+/// in that order.
+#[test]
+fn atexit_is_a_function_in_an_image_and_under_the_jit_and_the_interpreter() {
+    let badc = env!("CARGO_BIN_EXE_badc");
+    let dir = TempDir::new("badc-atexit-fn");
+    let src = dir.join("atexit.c");
+    std::fs::write(
+        &src,
+        "#include <stdlib.h>\n\
+         static int trail;\n\
+         static void a(void) { trail = trail * 10 + 1; }\n\
+         static void b(void) { trail = trail * 10 + 2; }\n\
+         static void last(void) { _Exit(trail == 121 ? 0 : 1 + trail % 100); }\n\
+         static int (*const held)(void (*)(void)) = atexit;\n\
+         int main(void) {\n\
+         \x20   int (*p)(void (*)(void)) = atexit;\n\
+         \x20   if (atexit(last) || p(a) || (atexit)(b) || held(a))\n\
+         \x20       return 102;\n\
+         \x20   return 103;\n\
+         }\n",
+    )
+    .expect("write source");
+    let exe = dir.join(format!("atexit{}", std::env::consts::EXE_SUFFIX));
+    let out = Command::new(badc).arg(&src).arg("-o").arg(&exe).output();
+    let out = out.expect("run badc");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let run = Command::new(&exe).output().expect("run image");
+    assert_eq!(run.status.code(), Some(0), "image");
+    for mode in ["--jit", "--interp"] {
+        let out = Command::new(badc).arg(mode).arg(&src).output();
+        assert_eq!(out.expect("run badc").status.code(), Some(0), "{mode}");
+    }
+}
+
 // A `--jit` / `--interp` program receives the arguments after its input,
 // options and `--` included, and a shebang script without an extension
 // receives its own.

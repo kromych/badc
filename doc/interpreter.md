@@ -53,8 +53,10 @@ fp();   /* error: runtime: vm_ssa: CallIndirect: target raw=0x000000000000002a i
 ```
 
 The program ends as a native one does: a return from `main` or `exit` gives
-its status, and `abort()` gives 134, what a shell reports for a process
-`SIGABRT` ends, or 3 on a Windows target. Reaching `__builtin_trap()`,
+its status and calls the functions `atexit` registered, latest first, then
+the destructors; `_Exit` gives its status and calls neither, and `abort()`
+gives 134, what a shell reports for a process `SIGABRT` ends, or 3 on a
+Windows target. Reaching `__builtin_trap()`,
 `__builtin_unreachable()`, or a check under `-fsanitize-trap` stops it with an
 error saying the program trapped.
 
@@ -84,9 +86,9 @@ The interpreter has its own C library. It provides `malloc`, `calloc`,
 `fileno`, `stdin`, `stdout`, `stderr`, `tmpfile`, `open`, `read`, `write`,
 `pread`, `pwrite`, `lseek`, Linux's `copy_file_range`, `close`, msvcrt's
 `_fileno`, `_read`, `_write`, `_lseek`, and `_lseeki64`, `getenv`, `setenv`,
-`_putenv_s`, `exit`, and the `dlopen` family. A program may take the
-address of a function the interpreter provides, also of one it declares
-itself rather than through the header. Calls that
+`_putenv_s`, `exit`, `_Exit`, `atexit`, and the `dlopen` family. A program
+may take the address of a function the interpreter provides, also of one it
+declares itself rather than through the header. Calls that
 badc compiles to instructions, such as `sqrt`, `fabs`, `floor`, and `labs`,
 also work.
 

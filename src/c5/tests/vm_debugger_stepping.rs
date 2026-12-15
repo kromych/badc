@@ -556,8 +556,11 @@ int main(void) {
     }
 }
 
+/// C17 7.22.4.4: `exit` calls the functions `atexit` registered, latest
+/// first, a function registered meanwhile next; then the destructors run.
+/// `abort` ends the program where it is (C17 7.22.4.1).
 #[test]
-fn an_exit_ends_the_run_where_it_is_called() {
+fn an_exit_runs_the_atexit_functions_then_the_destructors() {
     let in_init = "\
 #include <stdlib.h>
 __attribute__((constructor)) static void init(void) {
@@ -570,11 +573,35 @@ int main(void) {
     let in_main = "\
 #include <stdio.h>
 #include <stdlib.h>
+static void late(void) {
+    puts(\"late\");
+}
+static void bye(void) {
+    puts(\"bye\");
+    atexit(late);
+}
 __attribute__((destructor)) static void last(void) {
     puts(\"fini\");
 }
-int main(void) {
+static void deep(int n) {
+    if (n)
+        deep(n - 1);
     exit(4);
+}
+int main(void) {
+    atexit(bye);
+    deep(3);
+}
+";
+    let aborted = "\
+#include <stdio.h>
+#include <stdlib.h>
+static void bye(void) {
+    puts(\"bye\");
+}
+int main(void) {
+    atexit(bye);
+    abort();
 }
 ";
     for target in targets() {
@@ -583,11 +610,27 @@ int main(void) {
         breakpoints(&mut dbg, &[6]);
         assert_eq!(go(&mut dbg, Continue), Stop::Exited(7));
 
-        assert_eq!(run_c(in_main, target), (Ok(4), String::new()));
+        let output = "bye\nlate\nfini\n".to_string();
+        assert_eq!(run_c(in_main, target), (Ok(4), output.clone()));
         let mut dbg = debug_c(in_main, target);
-        breakpoints(&mut dbg, &[4]);
+        breakpoints(&mut dbg, &[4, 7, 11]);
+        assert_eq!(go(&mut dbg, Continue), paused(Breakpoint, 7, &["bye"]));
+        assert_eq!(go(&mut dbg, Continue), paused(Breakpoint, 4, &["late"]));
+        assert_eq!(go(&mut dbg, Continue), paused(Breakpoint, 11, &["last"]));
         assert_eq!(go(&mut dbg, Continue), Stop::Exited(4));
-        assert_eq!(dbg.host().stdout, "");
+        assert_eq!(dbg.host().stdout, output);
+
+        let status = if target.is_windows() { 3 } else { 134 };
+        assert_eq!(run_c(aborted, target), (Ok(status), String::new()));
+    }
+}
+
+/// [`super::ATEXIT_BY_ADDRESS`] on every target, `atexit` the interpreter's.
+#[test]
+fn atexit_is_a_function_on_every_target() {
+    for target in Target::ALL {
+        let run = run_c(super::ATEXIT_BY_ADDRESS, target);
+        assert_eq!(run, (Ok(0), String::new()), "{target:?}");
     }
 }
 

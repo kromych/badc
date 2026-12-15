@@ -55,17 +55,12 @@ Disassembly of section .text:
 <main>:
                	pushq	%rax
                	leaq	-<rip>, %rdi # <addr>
-               	xorl	%esi, %esi
-               	xorl	%edx, %edx
                	callq	<addr>
                	leaq	-<rip>, %rdi # <addr>
-               	xorl	%esi, %esi
                	callq	<addr>
                	leaq	-<rip>, %rdi # <addr>
-               	xorl	%esi, %esi
                	callq	<addr>
                	leaq	-<rip>, %rdi # <addr>
-               	xorl	%esi, %esi
                	callq	<addr>
                	movl	$0x3, %edi
                	callq	<addr>

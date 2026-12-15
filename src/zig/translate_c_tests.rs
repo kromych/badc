@@ -1389,6 +1389,37 @@ fn a_pointer_to_an_array_of_function_pointers_keeps_their_type() {
 }
 
 #[test]
+fn an_unused_identifier_is_discarded_by_address() {
+    // C17 6.8.3p2: an expression statement is evaluated for its effects.
+    // Zig discards an identifier as `_ = &x` (ast.zig, .discard), and an
+    // unused array without decaying it (Translator.transExpr).
+    let out = translate(
+        "enum E { EA, EB };\n\
+         struct S { int m[2]; };\n\
+         int g;\n\
+         static inline void w(int i, struct S *p) {\n    \
+         int x = i;\n    \
+         int a[2] = {1, 2};\n    \
+         (void)x;\n    \
+         (void)g;\n    \
+         (void)EA;\n    \
+         (void)(x + 1);\n    \
+         a;\n    \
+         (void)p->m;\n\
+         }\n",
+    );
+    has(
+        &out,
+        &["    _ = &x;\n    \
+           _ = &g;\n    \
+           _ = &EA;\n    \
+           _ = x + @as(c_int, 1);\n    \
+           _ = &a;\n    \
+           _ = p.*.m;\n"],
+    );
+}
+
+#[test]
 fn file_scope_initializers_are_spelled_as_written() {
     // C17 6.7.9: an object of static storage duration is initialized as its
     // initializer is written, which Zig writes as it writes an automatic

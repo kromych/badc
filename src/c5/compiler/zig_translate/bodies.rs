@@ -710,7 +710,11 @@ impl<'c> Body<'_, 'c> {
             Expr::Call { ty, .. } if ct::is_void_ty(ty) => self.expr(e, As::With)?,
             Expr::Cast { child, to_ty } if ct::is_void_ty(to_ty) => return self.unused(child),
             Expr::StmtExpr { block, .. } => return self.block(block),
-            _ => E::Discard(Box::new(self.expr(e, As::With)?)),
+            // An unused array does not decay (Translator.transExpr, .unused).
+            _ => match self.array(e)? {
+                Some(x) => E::Discard(Box::new(x)),
+                None => E::Discard(Box::new(self.expr(e, As::With)?)),
+            },
         }))
     }
 

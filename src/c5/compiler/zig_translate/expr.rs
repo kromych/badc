@@ -117,6 +117,9 @@ impl E {
             }
             E::Assign(op, l, r) => format!("{} {op} {}", l.render(indent), r.render(indent)),
             E::Const(n, v) => format!("const {n} = {}", v.render(indent)),
+            // An identifier is discarded by address, which Zig neither calls
+            // pointless nor takes for a use of a never-mutated `var` (ast.zig).
+            E::Discard(v) if matches!(**v, E::Ident(_)) => format!("_ = &{}", v.render(indent)),
             E::Discard(v) => format!("_ = {}", v.render(indent)),
             E::Labeled(label, body) => {
                 let pad = " ".repeat(indent + 4);

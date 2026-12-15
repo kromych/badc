@@ -830,14 +830,15 @@ fn parse_derived_type_def(stream: &mut StmtStream<'_>) -> Result<DerivedTypeDef,
         } else if c.peek().is_some_and(|t| t.is_ident("bind")) {
             let _ = parse_bind_c(&mut c)?;
             bind_c = true;
-        } else if c.eat_ident("abstract") {
-            // Ignored.
         } else {
-            return Err(FortranError::new(
-                Phase::Parse,
-                c.cur_span(),
-                "invalid attribute on TYPE definition",
-            ));
+            // F2018 7.5.7: type extension.
+            let what = match c.peek() {
+                Some(t) if t.is_ident("abstract") || t.is_ident("extends") => {
+                    "type extension (ABSTRACT, EXTENDS) is not supported"
+                }
+                _ => "invalid attribute on TYPE definition",
+            };
+            return Err(FortranError::new(Phase::Parse, c.cur_span(), what));
         }
     }
     c.eat(&TokenKind::DoubleColon);

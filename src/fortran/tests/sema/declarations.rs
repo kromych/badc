@@ -2471,3 +2471,21 @@ fn statement_function_expansion_and_reference_arguments_rejected() {
     let errs = analyze(&chain).expect_err("statement_function_chain_expands_exponentially");
     assert!(errs.iter().any(|e| e.phase == Phase::Sema), "{errs:?}");
 }
+
+/// Type extension (F2018 7.5.7) is not implemented: ABSTRACT and EXTENDS() are rejected by
+/// name rather than ignored.
+#[test]
+fn type_extension_is_rejected_by_name() {
+    for attr in ["abstract", "extends(t)"] {
+        let src = alloc::format!(
+            "module m\n  type :: t\n    integer :: a\n  end type\n  type, {attr} :: u\n    \
+             integer :: b\n  end type\nend module\n"
+        );
+        let errs = analyze(&src).expect_err(attr);
+        assert!(
+            errs.iter()
+                .any(|e| e.message == "type extension (ABSTRACT, EXTENDS) is not supported"),
+            "{attr}: {errs:?}"
+        );
+    }
+}

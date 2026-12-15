@@ -126,6 +126,7 @@ struct FuncState {
     term_users: Vec<Vec<BlockId>>,
     param_refs: Vec<Vec<ValueId>>,
     ret_dependents: Vec<(usize, ValueId)>,
+    tracks_return: Vec<bool>,
     ctfe_folded: BTreeSet<ValueId>,
     raw_i64_params: u64,
     extern_data_vals: BTreeSet<ValueId>,
@@ -194,6 +195,7 @@ impl FuncState {
             term_users,
             param_refs,
             ret_dependents: Vec::new(),
+            tracks_return: vec![false; n_insts],
             ctfe_folded: BTreeSet::new(),
             raw_i64_params,
             extern_data_vals,
@@ -319,15 +321,15 @@ impl<'a> Solver<'a> {
                 self.visit_terminator(fi, bid);
             }
             while let Some((fi, v)) = self.ssa_worklist.pop() {
-                let users = self.states[fi].val_users[v as usize].clone();
-                for u in users {
+                for i in 0..self.states[fi].val_users[v as usize].len() {
+                    let u = self.states[fi].val_users[v as usize][i];
                     let ub = self.states[fi].inst_block[u as usize];
                     if self.states[fi].block_exec[ub as usize] {
                         self.visit_inst(fi, u);
                     }
                 }
-                let tusers = self.states[fi].term_users[v as usize].clone();
-                for bid in tusers {
+                for i in 0..self.states[fi].term_users[v as usize].len() {
+                    let bid = self.states[fi].term_users[v as usize][i];
                     if self.states[fi].block_exec[bid as usize] {
                         self.visit_terminator(fi, bid);
                     }
@@ -375,8 +377,8 @@ impl<'a> Solver<'a> {
         self.states[callee].param_widens[idx] = widens;
         if joined != old {
             self.states[callee].param_vals[idx] = joined;
-            let refs = self.states[callee].param_refs[idx].clone();
-            for rv in refs {
+            for i in 0..self.states[callee].param_refs[idx].len() {
+                let rv = self.states[callee].param_refs[idx][i];
                 let rb = self.states[callee].inst_block[rv as usize];
                 if self.states[callee].block_exec[rb as usize] {
                     self.visit_inst(callee, rv);
@@ -392,8 +394,8 @@ impl<'a> Solver<'a> {
         self.states[fi].ret_widens = widens;
         if joined != old {
             self.states[fi].ret_val = joined;
-            let deps = self.states[fi].ret_dependents.clone();
-            for (caller, call_v) in deps {
+            for i in 0..self.states[fi].ret_dependents.len() {
+                let (caller, call_v) = self.states[fi].ret_dependents[i];
                 let cb = self.states[caller].inst_block[call_v as usize];
                 if self.states[caller].block_exec[cb as usize] {
                     self.visit_inst(caller, call_v);
@@ -542,7 +544,8 @@ impl<'a> Solver<'a> {
             }
         }
 
-        if !self.states[callee_idx].ret_dependents.contains(&(fi, v)) {
+        // Each direct call has one callee throughout the solve.
+        if !core::mem::replace(&mut self.states[fi].tracks_return[v as usize], true) {
             self.states[callee_idx].ret_dependents.push((fi, v));
         }
         let val = if simple_int_call && self.states[callee_idx].binds_here {
@@ -1120,5 +1123,39 @@ pub(crate) fn run(
     IpsccpResult {
         param_ranges,
         touched,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::c5::codegen::ssa::{mem2reg, shadow};
+
+    #[test]
+    fn repeated_visits_register_one_return_dependency_per_direct_call() {
+        let src = "int f(int x) { return x + 1; }
+                   int g(int x) { return f(x) + f(x + 1); }
+                   int main(void) { return g(2); }";
+        let target = Target::host();
+        let program = crate::Compiler::with_target(src.into(), target)
+            .compile()
+            .unwrap();
+        let mut funcs = shadow::produce_ssa_funcs(&program, target, false, true).unwrap();
+        for f in &mut funcs {
+            mem2reg::run(f);
+        }
+        let index = |name: &str| funcs.iter().position(|f| f.name == name).unwrap();
+        let (f, g) = (index("f"), index("g"));
+        let mut solver = Solver::new(&funcs, &program, target, &BTreeSet::new());
+        solver.run();
+        let deps = solver.states[f].ret_dependents.clone();
+        assert_eq!(deps.len(), 2);
+        assert_ne!(deps[0], deps[1]);
+        for &(caller, v) in &deps {
+            assert_eq!(caller, g);
+            solver.visit_call(caller, v);
+            assert!(solver.states[caller].tracks_return[v as usize]);
+        }
+        assert_eq!(solver.states[f].ret_dependents, deps);
     }
 }

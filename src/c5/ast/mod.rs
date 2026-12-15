@@ -1107,6 +1107,9 @@ pub(crate) struct Ast {
     /// container bits, where the target's format is wider than the
     /// binary64 its node's `bits` hold.
     pub long_double_lits: alloc::collections::BTreeMap<ExprId, u128>,
+    /// The expression the source wrote where the parse built a lowering of
+    /// it, keyed by the lowering's node; recorded for a Zig translation.
+    pub source_forms: alloc::collections::BTreeMap<ExprId, Expr>,
 }
 
 /// A runtime check of a node's value: the check, and what the value is

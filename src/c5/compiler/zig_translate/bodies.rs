@@ -131,7 +131,8 @@ impl<'c> Body<'_, 'c> {
     }
 
     fn node(&self, e: ExprId) -> &'c Expr {
-        &self.f.ast.exprs[e as usize]
+        let ast = &self.f.ast;
+        ast.source_forms.get(&e).unwrap_or(&ast.exprs[e as usize])
     }
 
     fn ty(&self, e: ExprId) -> i64 {

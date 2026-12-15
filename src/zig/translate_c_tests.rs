@@ -580,3 +580,21 @@ fn implicit_typedefs_are_named_where_spelled() {
         ],
     );
 }
+
+/// `==` and `!=` compare their operands in the common type (C17 6.5.9p4),
+/// whatever form the comparison takes in the generated code.
+#[test]
+fn mixed_signedness_equality_compares_in_the_common_type() {
+    let out = translate(
+        "static inline int eq(unsigned x, int y) { if (x == 0) return 1; return x != y; }\n\
+         static inline int ne(unsigned short s, long l) { return (unsigned)s == l; }\n",
+    );
+    has(
+        &out,
+        &[
+            "    if (x == @as(c_uint, 0)) return 1;\n",
+            "    return @intFromBool(x != @as(c_uint, @bitCast(@as(c_int, y))));\n",
+            "    return @intFromBool(@as(c_long, @as(c_uint, s)) == l);\n",
+        ],
+    );
+}

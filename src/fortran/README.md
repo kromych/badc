@@ -127,12 +127,95 @@ measured against.
 
 ## Limits
 
-* Object-oriented Fortran 2003 features (`EXTENDS`, `ABSTRACT`, `CLASS(*)`,
-  type-bound procedures, dynamic dispatch, derived-type I/O) and parameterized
-  derived types are not implemented.
-* Fortran 2003/2008/2018 constructs not yet implemented include `ENUM`,
-  `SELECT RANK`, coarrays, and `ASYNC` I/O.
+* The constructs the frontend does not implement, and how it rejects them, are
+  listed under [Deviations from the standard](#deviations-from-the-standard).
 * `REAL(16)` (quad precision) maps to IEEE 754 `f64` (`real128 = 8`).
 * Internal `CONTAINS` procedures passed as direct call arguments save and
   restore their static-link slot across re-entrant calls; closures escaped into
   long-lived procedure pointers share a per-procedure static-link slot.
+
+## Deviations from the standard
+
+The rules are F2018's (J3/18-007r1); gfortran 16 is the reference for the
+choices the standard leaves to the processor.
+
+### Not implemented
+
+A construct the frontend does not implement is a compile-time error. These
+are rejected by name:
+
+* Type extension, `EXTENDS` and `ABSTRACT` types (7.5.7): "type extension
+  (ABSTRACT, EXTENDS) is not supported".
+* Defined derived-type input/output, the `DT` edit descriptor (13.7.6).
+* The complex part designators `%RE` and `%IM` (9.4.4): "the complex part
+  designator %RE is not supported". `REAL` and `AIMAG` give the parts.
+* An I/O specifier outside these: "X= is not supported".
+  - Data transfer: `UNIT=`, `FMT=`, `NML=`, `ADVANCE=` as a constant, `REC=`,
+    `IOSTAT=`, `IOMSG=`, `ERR=`, `END=`, and the modes `BLANK=`, `DECIMAL=`,
+    `DELIM=`, `PAD=`, `ROUND=`, `SIGN=`. `EOR=`, `SIZE=`, `POS=`,
+    `ASYNCHRONOUS=`, and `ID=` are rejected.
+  - `OPEN`: `UNIT=`, `NEWUNIT=`, `FILE=`, `STATUS=`, `FORM=`, `ACCESS=`,
+    `ACTION=`, `POSITION=`, `RECL=`, the modes, `IOSTAT=`, `IOMSG=`, `ERR=`.
+  - `CLOSE`: `UNIT=`, `STATUS=`, `IOSTAT=`, `IOMSG=`, `ERR=`.
+  - `INQUIRE`: `UNIT=`, `FILE=`, `EXIST=`, `OPENED=`, `SIZE=`, `IOSTAT=`,
+    `IOMSG=`, `ERR=`.
+  - `BACKSPACE`, `ENDFILE`, `REWIND`, `FLUSH`: `UNIT=`, `IOSTAT=`, `IOMSG=`,
+    `ERR=`.
+* List-directed and namelist input read with `DECIMAL='POINT'` and round to
+  nearest (12.5.6.7, 12.5.6.16). A READ naming `DECIMAL='COMMA'`, another
+  `ROUND=` mode, or either mode as a run-time value is rejected. Such a READ on
+  a connection opened with `DECIMAL='COMMA'` or `ROUND='UP'`, `'DOWN'`,
+  `'ZERO'`, or `'COMPATIBLE'` is an error condition, IOSTAT 1 ("DECIMAL='COMMA'
+  is not supported on list-directed or namelist input"); gfortran reads `1,5`
+  as 1.5 and rounds by the mode.
+
+These are syntax errors that do not name the construct: parameterized
+derived types (`TYPE :: t(k)`, 7.5.3), `CLASS` declarations (7.3.2.3),
+type-bound procedures (`CONTAINS` in a type, 7.5.5), `ENUM` (7.6),
+`SELECT RANK` (11.1.10), and coarrays (`x[*]`, 5.4.7).
+
+### Processor-dependent behavior
+
+* IOSTAT values (12.11.5): an error the operating system reports gives its
+  `errno` and IOMSG its `strerror` text, as gfortran's do for OPEN. A failed
+  OPEN reads "cannot open file '<name>': <reason>". The frontend's own
+  conditions take gfortran's numbers: 5002 for a bad mode value or a re-OPEN
+  that changes the connection, 5006 for a format error, 5007 for a transfer the
+  connection's `ACTION=` excludes (12.5.6.4: "unit connected for reading only"
+  or "for writing only"; gfortran's ENDFILE there gives 22), 5010 for a bad
+  input value, 5011 for an integer input value outside its kind, 5014 when
+  memory runs out or an output field needs more than the engine's limit, 5016
+  for an input list longer than its record.
+* Stream errors (12.11.2): a WRITE, READ, FLUSH, CLOSE, ENDFILE, REWIND, or
+  BACKSPACE whose stream reports an error is an error condition of the
+  statement. gfortran 16 built with `-fno-backtrace` reports 0 for WRITE, FLUSH,
+  and CLOSE past a file size limit and exits 0; with its default options its
+  runtime takes SIGXFSZ and the program ends on the signal. PRINT and the `*`
+  unit forms check their stream only with `IOSTAT=` or `ERR=`; without them an
+  error can only end the program, and it comes out at the next statement on the
+  unit that checks, at its CLOSE, or at termination, which 12.11.1 p1 leaves to
+  the processor. Under `--interp` the streams write through, so a WRITE meets
+  the error that a native unit's buffer defers to FLUSH, CLOSE, or termination.
+* Termination (12.5.7.1 p6, 12.11.2 p2): normal termination closes each
+  connected unit and flushes standard output. A failure there, such as standard
+  output on a closed pipe with SIGPIPE ignored or a full device, is an error
+  termination: exit status 2 and "Fortran runtime error: <reason>". gfortran 16
+  exits 0 and the output is lost. Under ERROR STOP the failure is reported and
+  the ERROR STOP code stays the exit status. An I/O condition that no specifier
+  handles also exits with status 2 and "Fortran runtime error: <message>",
+  without gfortran's source location.
+* A transfer after the endfile record (12.8.3 p2, 12.3.4.4 p1) is not
+  diagnosed: a READ ends the file again (IOSTAT -1) and a WRITE adds a record,
+  where gfortran gives 5001.
+* Sequential unformatted records (12.2.3) carry a four-byte length before and
+  after, the default of gfortran and ifort. A record longer than 2147483647
+  bytes, and a file of subrecords (a negative length), are error conditions,
+  IOSTAT 1; gfortran writes and reads subrecords.
+* ENDFILE, and the end a sequential WRITE gives a file (12.3.4.3 p4), cut only
+  a regular file: on a device or a pipe the statement ends nothing and gives 0.
+  gfortran 16's ENDFILE there gives 22, the EINVAL of its `ftruncate`.
+* OPEN without `FILE=` of a status other than `'SCRATCH'` connects the unit to
+  `fort.<unit>` in the current directory, as gfortran and ifort do (12.5.6.10
+  leaves the file to the processor). A transfer on a unit that was never
+  opened is an error condition, "unit not connected", where gfortran connects
+  the unit to `fort.<unit>` on its first use (TODO(#2938)).

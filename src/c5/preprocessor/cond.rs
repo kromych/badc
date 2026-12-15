@@ -42,7 +42,13 @@ impl Preprocessor {
         if let Some(aro) = &self.aro {
             return aro.operator(name);
         }
-        matches!(name, "__has_builtin" | "__has_attribute").then_some(Operand::Name)
+        let ops = [
+            "__has_builtin",
+            "__has_attribute",
+            "__has_feature",
+            "__has_extension",
+        ];
+        ops.contains(&name).then_some(Operand::Name)
     }
 
     /// The value of the feature-check operator `op` for `operand`.
@@ -53,6 +59,10 @@ impl Preprocessor {
         }
         let known = match op {
             "__has_builtin" => builtins::has_builtin(operand, self.target),
+            "__has_feature" | "__has_extension" => {
+                let extension = op == "__has_extension";
+                builtins::has_feature(operand, self.std.0, builtins::BADC, extension)
+            }
             _ => has_attribute(operand, self.target),
         };
         known as u32

@@ -732,8 +732,8 @@ impl Unit {
             }
             "__has_c_attribute" => return self.c_attribute(operand),
             "__has_declspec_attribute" => false,
-            "__has_feature" => self.feature(normalize(operand)),
-            "__has_extension" => self.extension(normalize(operand)),
+            "__has_feature" => self.feature(operand, false),
+            "__has_extension" => self.feature(operand, true),
             "__has_builtin" => self.builtin(operand),
             "__has_warning" => operand.strip_prefix("-W").is_some_and(warning_exists),
             "__is_identifier" => self.is_identifier(operand),
@@ -779,36 +779,15 @@ impl Unit {
         known as u32
     }
 
-    /// Aro's `features.hasFeature`.
-    fn feature(&self, name: &str) -> bool {
-        let c11 = self.std_version.is_some_and(|v| v >= 201112);
-        let c23 = self.std_version.is_some_and(|v| v >= 202311);
-        match name {
-            "c_alignas" | "c_alignof" | "c_atomic" | "c_generic_selections" | "c_static_assert" => {
-                c11
-            }
-            "c_thread_local" => c11 && self.thread_local(),
-            "c_attributes" | "c_fixed_enum" => c23,
-            "assume_nonnull" | "c_thread_safety_attributes" | "enumerator_attributes" => true,
-            "nullability" | "nullability_on_arrays" | "nullability_nullable_result" => true,
-            _ => name
-                .strip_prefix("attribute_")
-                .is_some_and(|a| listed(ATTRIBUTE_FEATURES, a)),
-        }
-    }
-
-    /// Aro's `features.hasExtension`.
-    fn extension(&self, name: &str) -> bool {
-        self.feature(name)
-            || match name {
-                "c_alignas" | "c_alignof" | "c_atomic" | "c_generic_selections" => true,
-                "c_static_assert" | "c_attributes" | "c_fixed_enum" => true,
-                "statement_attributes_with_gnu_syntax" => true,
-                "gnu_asm" | "gnu_asm_goto_with_outputs" => true,
-                "c_thread_local" => self.thread_local(),
-                "define_target_os_macros" => self.clang(),
-                _ => false,
-            }
+    /// Aro's `features.hasFeature`, or its `hasExtension` when `extension`.
+    fn feature(&self, name: &str, extension: bool) -> bool {
+        let holds = match normalize(name) {
+            "c_thread_local" => self.thread_local(),
+            "define_target_os_macros" => self.clang(),
+            _ => true,
+        };
+        holds
+            && super::builtins::has_feature(name, self.std_version, super::builtins::ARO, extension)
     }
 
     /// Aro's `isTlsSupported`, which on macOS 10.7 and later answers no.
@@ -1090,16 +1069,6 @@ const C23_KEYWORDS: &str = "\
 const FLOAT_KEYWORDS: &str = "\
     _Float32 _Float64 _Float128 _Float32x _Float64x _Float128x _Decimal32 _Decimal64 _Decimal128 \
     _Decimal64x";
-
-/// The `attribute_` features Aro has, without the prefix.
-const ATTRIBUTE_FEATURES: &str = "\
-    analyzer_noreturn availability availability_with_message availability_app_extension \
-    availability_with_version_underscores availability_tvos availability_watchos \
-    availability_with_strict availability_with_replacement availability_in_templates \
-    availability_swift cf_returns_not_retained cf_returns_retained cf_returns_on_parameters \
-    deprecated_with_message deprecated_with_replacement ext_vector_type ns_returns_not_retained \
-    ns_returns_retained ns_consumes_self ns_consumed cf_consumed overloadable \
-    unavailable_with_message unused_on_fields diagnose_if_objc";
 
 /// What `zig translate-c` passes Aro beyond the C options.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

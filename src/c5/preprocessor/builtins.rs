@@ -531,6 +531,71 @@ pub(super) fn has_builtin(name: &str, target: Target) -> bool {
     }
 }
 
+/// Who reports a `FEATURES` row: badc's C, the Aro emulation.
+pub(super) const BADC: u8 = 1;
+pub(super) const ARO: u8 = 2;
+const BOTH: u8 = BADC | ARO;
+/// The version of a feature only `__has_extension` reports.
+const EXTENSION: u32 = u32::MAX;
+
+/// The `__has_feature` names (clang's Features.def), with the edition from
+/// which `__has_feature` reports them and who does; `__has_extension`
+/// reports them in every edition. badc's are gcc 16's that badc implements.
+const FEATURES: &[(&str, u32, u8)] = &[
+    (
+        "c_alignas c_alignof c_atomic c_generic_selections c_static_assert c_thread_local",
+        201112,
+        BOTH,
+    ),
+    ("c_attributes c_fixed_enum", 202311, ARO),
+    (
+        "enumerator_attributes attribute_deprecated_with_message",
+        0,
+        BOTH,
+    ),
+    (
+        "assume_nonnull c_thread_safety_attributes nullability nullability_on_arrays \
+         nullability_nullable_result",
+        0,
+        ARO,
+    ),
+    (
+        "statement_attributes_with_gnu_syntax gnu_asm gnu_asm_goto_with_outputs \
+         define_target_os_macros",
+        EXTENSION,
+        ARO,
+    ),
+    (
+        "attribute_analyzer_noreturn attribute_availability attribute_availability_with_message \
+         attribute_availability_app_extension attribute_availability_with_version_underscores \
+         attribute_availability_tvos attribute_availability_watchos \
+         attribute_availability_with_strict attribute_availability_with_replacement \
+         attribute_availability_in_templates attribute_availability_swift \
+         attribute_cf_returns_not_retained attribute_cf_returns_retained \
+         attribute_cf_returns_on_parameters attribute_deprecated_with_replacement \
+         attribute_ext_vector_type attribute_ns_returns_not_retained \
+         attribute_ns_returns_retained attribute_ns_consumes_self attribute_ns_consumed \
+         attribute_cf_consumed attribute_overloadable attribute_unavailable_with_message \
+         attribute_unused_on_fields attribute_diagnose_if_objc",
+        0,
+        ARO,
+    ),
+];
+
+/// Whether `who` reports the feature `name` (`__name__` as `name`) under
+/// `__STDC_VERSION__` `std`, to `__has_extension` when `extension`.
+pub(super) fn has_feature(name: &str, std: Option<u32>, who: u8, extension: bool) -> bool {
+    let name = match name.strip_prefix("__").and_then(|n| n.strip_suffix("__")) {
+        Some(inner) if name.len() >= 4 => inner,
+        _ => name,
+    };
+    let reported = |&&(_, since, w): &&(&str, u32, u8)| {
+        w & who != 0 && (extension || std.unwrap_or(0) >= since)
+    };
+    (FEATURES.iter().filter(reported))
+        .any(|(names, ..)| names.split_whitespace().any(|n| n == name))
+}
+
 /// The feature-test operators badc provides. They are not macros, but
 /// `#ifdef` / `defined(...)` on their names reports true so headers can
 /// guard the operator before using it.

@@ -976,8 +976,13 @@ partial, `__ARM_FEATURE_SVE` stays undefined and `-march=` / `-mcpu=` refuse
   `-I`, `-iquote`, or the including file's directory is a user header; the
   unused-binding warnings draw the same line. A header from the in-binary set
   has no file and is never a prerequisite.
-- The `__has_include`, `__has_include_next`, `__has_builtin`, and
-  `__has_attribute` operators. `__has_feature` is not implemented.
+- The `__has_include`, `__has_include_next`, `__has_builtin`,
+  `__has_attribute`, `__has_feature`, and `__has_extension` operators.
+  `__has_feature` reports the C11 features (`c_alignas`, `c_alignof`,
+  `c_atomic`, `c_generic_selections`, `c_static_assert`, `c_thread_local`)
+  from C11 on, and `enumerator_attributes` and
+  `attribute_deprecated_with_message` in every edition; `__has_extension`
+  reports all of them in every edition, as gcc does.
 - A directive name badc does not implement is an error in a group that is
   not skipped (`directive`, B1010); `#ident` and `#sccs`
   are accepted without effect. A missing `#include` file is an error.

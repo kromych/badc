@@ -7050,6 +7050,34 @@ fn include_operand_expanding_to_no_header_name_is_an_error() {
 /// only, and neither the C23 `maybe_unused` nor the `__declspec`-only
 /// `thread` and `align`.
 #[test]
+fn has_feature_reports_what_gcc_reports_for_what_badc_implements() {
+    // gcc 16 and clang: `__has_feature` reports a C11 feature from C11 on
+    // and `__has_extension` in every mode; both are operators `defined`
+    // sees. Clang's nullability and C23 `c_attributes` are not badc's.
+    let probe = "#if defined(__has_feature) && defined(__has_extension)\n\
+                 ops\n#endif\n\
+                 f __has_feature(c_alignas) __has_feature(__c_thread_local__) \
+                 __has_feature(enumerator_attributes) \
+                 __has_feature(attribute_deprecated_with_message)\n\
+                 e __has_extension(c_alignas) __has_extension(c_static_assert)\n\
+                 no __has_feature(nullability) __has_feature(c_attributes) \
+                 __has_extension(gnu_asm) __has_feature(attribute_availability)\n";
+    let lines = |std: &str| {
+        let mut pp = Preprocessor::new("t.c", Target::LinuxX64, "0");
+        pp.set_std(crate::c5::CStd::from_dialect(std).unwrap());
+        let out = pp.process(probe).unwrap();
+        out.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(String::from)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(lines("c17"), ["ops", "f 1 1 1 1", "e 1 1", "no 0 0 0 0"]);
+    assert_eq!(lines("c23"), ["ops", "f 1 1 1 1", "e 1 1", "no 0 0 0 0"]);
+    assert_eq!(lines("gnu89"), ["ops", "f 0 0 1 1", "e 1 1", "no 0 0 0 0"]);
+}
+
+#[test]
 fn has_attribute_reports_what_the_parser_applies() {
     let names = [
         "vector_size",

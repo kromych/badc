@@ -15,5 +15,6 @@ pub(crate) const CORE_LIB_SRC: &str = concat!(
     include_str!("ops_num_ffi.rs"),
     include_str!("alloc_vec.rs"),
     include_str!("string_rc.rs"),
+    include_str!("arch_x86.rs"),
     include_str!("misc_arch.rs"),
 );

@@ -53,7 +53,29 @@ impl<'a> BodyChecker<'a> {
             && let TypeKind::FnPtr(fp) = self.sema.types.get(target).clone()
             && !fp.is_variadic
             && cinfo.params == fp.params
-            && cinfo.ret == fp.ret
+            && (cinfo.ret == fp.ret
+                || matches!(
+                    (self.sema.types.get(cinfo.ret), self.sema.types.get(fp.ret)),
+                    (
+                        TypeKind::Ptr {
+                            mutable: true,
+                            inner: a
+                        },
+                        TypeKind::Ptr {
+                            mutable: false,
+                            inner: b
+                        },
+                    ) | (
+                        TypeKind::Ref {
+                            mutable: true,
+                            inner: a
+                        },
+                        TypeKind::Ref {
+                            mutable: false,
+                            inner: b
+                        },
+                    ) if a == b
+                ))
         {
             let fn_ref = HirExpr {
                 kind: HirExprKind::FnRef(pfid),
@@ -1111,7 +1133,20 @@ impl<'a> BodyChecker<'a> {
     }
 
     pub(super) fn make_string_str_expr(&mut self, str_val: HirExpr, span: Span) -> HirExpr {
+        self.make_string_str_expr_ex(str_val, false, span)
+    }
+
+    pub(super) fn make_string_mut_str_expr(&mut self, str_val: HirExpr, span: Span) -> HirExpr {
+        self.make_string_str_expr_ex(str_val, true, span)
+    }
+
+    fn make_string_str_expr_ex(&mut self, str_val: HirExpr, mutable: bool, span: Span) -> HirExpr {
         let sty = str_val.ty;
+        let out_str_ty = if mutable {
+            self.sema.types.intern_ref(true, TY_STR)
+        } else {
+            TY_STR_REF
+        };
         if is_cheap_hir_place(&str_val) {
             let vec_ty = match self.sema.types.get(sty) {
                 TypeKind::Struct(st) if !st.fields.is_empty() => st.fields[0].ty,
@@ -1127,36 +1162,41 @@ impl<'a> BodyChecker<'a> {
                 ty: vec_ty,
                 span,
             };
-            let byte_sl = self.make_vec_slice_expr(vec_field, TY_U8, false, span);
+            let byte_sl = self.make_vec_slice_expr(vec_field, TY_U8, mutable, span);
             return HirExpr {
                 kind: HirExprKind::Cast {
                     expr: Box::new(byte_sl),
                 },
-                ty: TY_STR_REF,
+                ty: out_str_ty,
                 span,
             };
         }
         // Rvalue `String`: call `String::as_str(&str_val)` directly so the temporary lives
         // for the full enclosing statement (or extended `let` binding) without premature drop.
+        let method_name = if mutable { "as_mut_str" } else { "as_str" };
         if let Some(&fid) = self
             .sema
             .inherent_methods
-            .get(&(sty, String::from("as_str")))
+            .get(&(sty, String::from(method_name)))
         {
-            let sref_ty = self.sema.types.intern_ref(false, sty);
+            let sref_ty = self.sema.types.intern_ref(mutable, sty);
             return HirExpr {
                 kind: HirExprKind::CallDirect {
                     callee: fid,
                     args: vec![HirExpr {
                         kind: HirExprKind::Unary {
-                            op: UnaryOp::AddrOf,
+                            op: if mutable {
+                                UnaryOp::AddrOfMut
+                            } else {
+                                UnaryOp::AddrOf
+                            },
                             expr: Box::new(str_val),
                         },
                         ty: sref_ty,
                         span,
                     }],
                 },
-                ty: TY_STR_REF,
+                ty: out_str_ty,
                 span,
             };
         }

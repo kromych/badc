@@ -93,6 +93,9 @@ impl Sema {
             TypeExprKind::DynTrait { .. } => ImplTargetHead::DynTrait,
             TypeExprKind::Never => ImplTargetHead::Concrete(TY_NEVER),
             TypeExprKind::Path { segs, args } => {
+                if segs.last().map(String::as_str) == Some("__FnPtrImpl") && args.len() == 1 {
+                    return ImplTargetHead::FnPtr;
+                }
                 if segs.len() == 1 && args.is_empty() {
                     let s = segs[0].as_str();
                     if let Some(prim) = match s {

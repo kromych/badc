@@ -775,6 +775,19 @@ pub mod collections {
             }
         }
 
+        impl<K: Eq + Hash, V, const N: usize> crate::convert::From<[(K, V); N]>
+            for HashMap<K, V, RandomState>
+        {
+            fn from(arr: [(K, V); N]) -> HashMap<K, V, RandomState> {
+                let mut m = HashMap::with_capacity(N);
+                let mut it = arr.into_iter();
+                while let Option::Some((k, v)) = it.next() {
+                    let _ = m.insert(k, v);
+                }
+                m
+            }
+        }
+
         impl<K: Eq + Hash, V, S: BuildHasher, Q: Hash + Eq> crate::ops::Index<&Q> for HashMap<K, V, S>
         where
             K: Borrow<Q>,
@@ -836,6 +849,11 @@ pub mod collections {
         impl<T: Eq + Hash, S: BuildHasher> HashSet<T, S> {
             pub fn insert(&mut self, value: T) -> bool {
                 self.map.insert(value, ()).is_none()
+            }
+            pub fn replace(&mut self, value: T) -> Option<T> {
+                let prev = self.take(&value);
+                let _ = self.map.insert(value, ());
+                prev
             }
             pub fn contains<Q: Hash + Eq>(&self, value: &Q) -> bool
             where
@@ -3035,6 +3053,58 @@ pub mod collections {
                 Iter { deque: self as *const VecDeque<T>, idx: 0, end: self.len }
             }
 
+            pub fn iter_mut(&mut self) -> IterMut<T> {
+                IterMut { deque: self as *mut VecDeque<T>, idx: 0, end: self.len }
+            }
+
+            pub fn swap(&mut self, i: usize, j: usize) {
+                if i >= self.len || j >= self.len {
+                    panic!("VecDeque::swap index out of bounds");
+                }
+                if i == j {
+                    return;
+                }
+                let elem_sz = crate::mem::size_of::<T>();
+                if elem_sz == 0 {
+                    return;
+                }
+                let pi = ((self.buf as usize) + self.phys(i) * elem_sz) as *mut T;
+                let pj = ((self.buf as usize) + self.phys(j) * elem_sz) as *mut T;
+                unsafe {
+                    let a = crate::ptr::read(pi);
+                    let b = crate::ptr::read(pj);
+                    crate::ptr::write(pi, b);
+                    crate::ptr::write(pj, a);
+                }
+            }
+
+            pub fn remove(&mut self, index: usize) -> Option<T> {
+                if index >= self.len {
+                    return Option::None;
+                }
+                if index == 0 {
+                    return self.pop_front();
+                }
+                if index + 1 == self.len {
+                    return self.pop_back();
+                }
+                let elem_sz = crate::mem::size_of::<T>();
+                let p = ((self.buf as usize) + self.phys(index) * elem_sz) as *mut T;
+                let val = unsafe { crate::ptr::read(p) };
+                let mut i = index;
+                while i + 1 < self.len {
+                    let dst = ((self.buf as usize) + self.phys(i) * elem_sz) as *mut T;
+                    let src = ((self.buf as usize) + self.phys(i + 1) * elem_sz) as *const T;
+                    unsafe {
+                        let v = crate::ptr::read(src);
+                        crate::ptr::write(dst, v);
+                    }
+                    i += 1;
+                }
+                self.len -= 1;
+                Option::Some(val)
+            }
+
             pub fn as_slices(&self) -> (&[T], &[T]) {
                 if self.len == 0 || self.cap == 0 {
                     let empty = unsafe { crate::slice::from_raw_parts(1 as *const T, 0) };
@@ -3083,6 +3153,24 @@ pub mod collections {
                 }
             }
         }
+        pub struct IterMut<T> {
+            deque: *mut VecDeque<T>,
+            idx: usize,
+            end: usize,
+        }
+        impl<T> crate::iter::Iterator for IterMut<T> {
+            type Item = &mut T;
+            fn next(&mut self) -> Option<&mut T> {
+                let d = unsafe { &mut *self.deque };
+                if self.idx < self.end {
+                    let i = self.idx;
+                    self.idx += 1;
+                    d.get_mut(i)
+                } else {
+                    Option::None
+                }
+            }
+        }
         impl<T> crate::iter::DoubleEndedIterator for Iter<T> {
             fn next_back(&mut self) -> Option<&T> {
                 let d = unsafe { &*self.deque };
@@ -3095,6 +3183,22 @@ pub mod collections {
             }
         }
         impl<T> crate::iter::ExactSizeIterator for Iter<T> {
+            fn len(&self) -> usize {
+                self.end - self.idx
+            }
+        }
+        impl<T> crate::iter::DoubleEndedIterator for IterMut<T> {
+            fn next_back(&mut self) -> Option<&mut T> {
+                let d = unsafe { &mut *self.deque };
+                if self.idx < self.end {
+                    self.end -= 1;
+                    d.get_mut(self.end)
+                } else {
+                    Option::None
+                }
+            }
+        }
+        impl<T> crate::iter::ExactSizeIterator for IterMut<T> {
             fn len(&self) -> usize {
                 self.end - self.idx
             }

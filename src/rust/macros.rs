@@ -899,6 +899,7 @@ impl HygieneRenames {
         collect_caller_bound_idents(template, bindings, &mut caller_bound);
         collect_hygiene_items(template, &caller_bound, &mut labels, &mut vars);
         exclude_colon_bound_idents(template, &mut vars);
+        exclude_format_interpolated_idents(template, &mut vars);
         let exp_id = if labels.is_empty() && vars.is_empty() {
             0
         } else {
@@ -1031,6 +1032,55 @@ fn is_hygienic_var_name(s: &str) -> bool {
     }
     let first = s.as_bytes()[0];
     first == b'_' || first.is_ascii_lowercase()
+}
+
+fn exclude_format_interpolated_idents(
+    items: &[TemplateItem],
+    vars: &mut alloc::collections::BTreeSet<String>,
+) {
+    if vars.is_empty() {
+        return;
+    }
+    for item in items {
+        match item {
+            TemplateItem::Token(tok) => {
+                let s = match &tok.kind {
+                    TokenKind::StrLit(s) | TokenKind::RawStrLit(s, _) => s.as_str(),
+                    _ => continue,
+                };
+                let bytes = s.as_bytes();
+                let mut i = 0;
+                while i < bytes.len() {
+                    if bytes[i] == b'{' {
+                        if i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+                            i += 2;
+                            continue;
+                        }
+                        let start = i + 1;
+                        let mut end = start;
+                        while end < bytes.len()
+                            && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
+                        {
+                            end += 1;
+                        }
+                        if end > start
+                            && end < bytes.len()
+                            && (bytes[end] == b'}' || bytes[end] == b':')
+                        {
+                            vars.remove(&s[start..end]);
+                        }
+                        i = end;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            TemplateItem::Group(_, _, sub) | TemplateItem::Repeat { items: sub, .. } => {
+                exclude_format_interpolated_idents(sub, vars);
+            }
+            TemplateItem::MetaVar(_, _, _) => {}
+        }
+    }
 }
 
 fn collect_hygiene_items(
@@ -1545,10 +1595,14 @@ fn transcribe_seq(
                                         TokenKind::Comma | TokenKind::Kw(Kw::Mut | Kw::Ref)
                                     )
                                 );
-                            let blocked_next = matches!(next_tok, Some(TokenKind::ColonColon))
-                                || (matches!(next_tok, Some(TokenKind::Colon))
-                                    && !allow_param_colon
-                                    && !matches!(prev_tok, Some(TokenKind::Kw(Kw::Let | Kw::Mut))));
+                            let blocked_next =
+                                matches!(next_tok, Some(TokenKind::ColonColon | TokenKind::Bang))
+                                    || (matches!(next_tok, Some(TokenKind::Colon))
+                                        && !allow_param_colon
+                                        && !matches!(
+                                            prev_tok,
+                                            Some(TokenKind::Kw(Kw::Let | Kw::Mut))
+                                        ));
                             if !blocked_prev && !blocked_next {
                                 TokenKind::Ident(alloc::format!("{v}__hyg_{}", hygiene.exp_id))
                             } else {

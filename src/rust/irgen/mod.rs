@@ -732,6 +732,17 @@ impl<'a> ModuleIrGen<'a> {
             && et.variants[1].name == "Err"
         {
             self.emit_result_is_err(&mut b, &et, ret_slot, call_v)
+        } else if let TypeKind::Struct(st) = self.hir.types.get(entry_f.ret).clone()
+            && st.name == "ExitCode"
+            && st.fields.len() == 1
+            && st.fields[0].ty == TY_U8
+        {
+            if let Some(slot) = ret_slot {
+                let addr = b.local_addr(slot);
+                b.load(addr, LoadKind::U8)
+            } else {
+                b.binop_imm(BinOp::And, call_v, 0xff)
+            }
         } else {
             b.imm(0)
         };

@@ -358,7 +358,9 @@ fn prescan_reexported_macros(
                     let _ = p.parse_vis();
                 }
                 if p.eat_kw(Kw::Use) {
-                    let _ = p.eat(&TokenKind::ColonColon);
+                    let has_leading_colon = p.eat(&TokenKind::ColonColon);
+                    let mut is_local_root = !has_leading_colon;
+                    let mut first_seg = true;
                     let mut last_ident: Option<String> = None;
                     let mut saw_path = false;
                     loop {
@@ -368,10 +370,12 @@ fn prescan_reexported_macros(
                                     let src_name = id.clone();
                                     p.bump();
                                     if p.eat_kw(Kw::As) {
-                                        if let Ok((alias, _)) = p.expect_ident() {
+                                        if let Ok((alias, _)) = p.expect_ident()
+                                            && is_local_root
+                                        {
                                             reexports.push((src_name, alias));
                                         }
-                                    } else {
+                                    } else if is_local_root {
                                         reexports.push((src_name.clone(), src_name));
                                     }
                                 } else {
@@ -385,10 +389,25 @@ fn prescan_reexported_macros(
                         }
                         match &p.cur().kind {
                             TokenKind::Ident(id) => {
+                                if first_seg {
+                                    first_seg = false;
+                                    // A leading ident followed by `::` (e.g. `use log::info as __log_info;`)
+                                    // is only a same-crate re-export if it matches `crate_name`
+                                    // (or if there is no `::`, i.e. bare `use foo [as bar];`).
+                                    if p.peek(1).kind == TokenKind::ColonColon
+                                        && crate_name.is_none_or(|cn| cn != id.as_str())
+                                    {
+                                        is_local_root = false;
+                                    }
+                                }
                                 last_ident = Some(id.clone());
                                 p.bump();
                             }
                             TokenKind::Kw(Kw::Crate | Kw::SelfLower | Kw::Super) => {
+                                if first_seg {
+                                    first_seg = false;
+                                    is_local_root = true;
+                                }
                                 last_ident = None;
                                 p.bump();
                             }
@@ -400,7 +419,7 @@ fn prescan_reexported_macros(
                         }
                         break;
                     }
-                    if let Some(src_name) = last_ident {
+                    if is_local_root && let Some(src_name) = last_ident {
                         if p.eat_kw(Kw::As) {
                             if let Ok((alias, _)) = p.expect_ident() {
                                 reexports.push((src_name, alias));
@@ -848,10 +867,20 @@ impl<'a> Parser<'a> {
         }
         if let Some(ext) = self.extern_macros {
             let eff_first = self.crate_aliases.get(first).unwrap_or(first);
-            if let Some(crate_macros) = ext.get(eff_first)
-                && let Some(def) = crate_macros.get(last)
-            {
-                return Some(def.clone());
+            if let Some(crate_macros) = ext.get(eff_first) {
+                if let Some(def) = crate_macros.get(last) {
+                    return Some(def.clone());
+                }
+                // Re-exported crate macro paths such as `::syn::__private::quote::quote!`.
+                for mid in trimmed[1..trimmed.len() - 1].iter().rev() {
+                    let eff_mid = self.crate_aliases.get(mid).unwrap_or(mid);
+                    if let Some(cm) = ext.get(eff_mid)
+                        && let Some(def) = cm.get(last)
+                    {
+                        return Some(def.clone());
+                    }
+                }
+                return None;
             }
             // Re-exported crate macro paths such as `::syn::__private::quote::quote!`.
             for mid in trimmed[1..trimmed.len() - 1].iter().rev() {
@@ -1376,6 +1405,42 @@ impl<'a> Parser<'a> {
         Ok((path, args))
     }
 
+    fn at_attr_macro_call(&self) -> bool {
+        if !matches!(self.cur().kind, TokenKind::Ident(_)) {
+            return false;
+        }
+        let mut off = 1usize;
+        while self.peek(off).kind == TokenKind::ColonColon {
+            off += 1;
+            if matches!(self.peek(off).kind, TokenKind::Ident(_) | TokenKind::Kw(_)) {
+                off += 1;
+            } else {
+                return false;
+            }
+        }
+        self.peek(off).kind == TokenKind::Bang
+    }
+
+    fn skip_delimited_group(&mut self) {
+        let open = self.cur().kind.clone();
+        let close = match open {
+            TokenKind::LParen => TokenKind::RParen,
+            TokenKind::LBracket => TokenKind::RBracket,
+            TokenKind::LBrace => TokenKind::RBrace,
+            _ => return,
+        };
+        self.bump();
+        let mut depth = 1usize;
+        while !self.at(&TokenKind::Eof) && depth > 0 {
+            if self.cur().kind == open {
+                depth += 1;
+            } else if self.cur().kind == close {
+                depth -= 1;
+            }
+            self.bump();
+        }
+    }
+
     pub(crate) fn parse_attr_meta(&mut self) -> Result<AttrMeta, RustError> {
         if let TokenKind::IntLit { value, .. } = self.cur().kind {
             self.bump();
@@ -1433,7 +1498,7 @@ impl<'a> Parser<'a> {
                     self.bump();
                     format!("{value}")
                 }
-                TokenKind::Ident(s) if self.peek(1).kind != TokenKind::Bang => {
+                TokenKind::Ident(s) if !self.at_attr_macro_call() => {
                     self.bump();
                     let mut out = s;
                     while self.at(&TokenKind::ColonColon) {
@@ -1452,6 +1517,21 @@ impl<'a> Parser<'a> {
                         }
                     }
                     out
+                }
+                TokenKind::Ident(_) if full_name == "doc" => {
+                    self.bump();
+                    while self.at(&TokenKind::ColonColon) {
+                        self.bump();
+                        if matches!(self.cur().kind, TokenKind::Ident(_) | TokenKind::Kw(_)) {
+                            self.bump();
+                        } else {
+                            break;
+                        }
+                    }
+                    if self.eat(&TokenKind::Bang) {
+                        self.skip_delimited_group();
+                    }
+                    String::new()
                 }
                 TokenKind::Kw(k) => {
                     self.bump();

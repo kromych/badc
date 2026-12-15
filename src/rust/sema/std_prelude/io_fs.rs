@@ -53,6 +53,11 @@ pub mod io {
         FilesystemLoop,
         Other,
     }
+    impl crate::fmt::Display for ErrorKind {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Debug::fmt(self, f)
+        }
+    }
 
     pub struct Error {
         kind_: ErrorKind,
@@ -960,6 +965,49 @@ pub mod io {
         }
     }
 
+    pub struct LineWriter<W: Write> {
+        inner: BufWriter<W>,
+    }
+    impl<W: Write> LineWriter<W> {
+        pub fn new(inner: W) -> LineWriter<W> {
+            LineWriter { inner: BufWriter::with_capacity(1024, inner) }
+        }
+        pub fn with_capacity(capacity: usize, inner: W) -> LineWriter<W> {
+            LineWriter { inner: BufWriter::with_capacity(capacity, inner) }
+        }
+        pub fn get_ref(&self) -> &W { self.inner.get_ref() }
+        pub fn get_mut(&mut self) -> &mut W { self.inner.get_mut() }
+        pub fn into_inner(self) -> CoreResult<W, Error> {
+            self.inner.into_inner()
+        }
+    }
+    impl<W: Write> Write for LineWriter<W> {
+        fn write(&mut self, buf: &[u8]) -> Result<usize> {
+            let n = self.inner.write(buf)?;
+            let mut has_nl = false;
+            let mut i = 0;
+            while i < n {
+                if buf[i] == b'\n' {
+                    has_nl = true;
+                    break;
+                }
+                i += 1;
+            }
+            if has_nl {
+                self.inner.flush()?;
+            }
+            CoreResult::Ok(n)
+        }
+        fn flush(&mut self) -> Result<()> {
+            self.inner.flush()
+        }
+    }
+    impl<W: Write + crate::fmt::Debug> crate::fmt::Debug for LineWriter<W> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            f.write_str("LineWriter")
+        }
+    }
+
     #[derive(Copy, Clone, Default, Debug)]
     pub struct Sink;
     pub const fn sink() -> Sink { Sink }
@@ -1002,6 +1050,18 @@ pub mod io {
     impl crate::os::fd::AsFd for StdoutLock {
         fn as_fd(&self) -> crate::os::fd::BorrowedFd { unsafe { crate::os::fd::BorrowedFd::borrow_raw(1) } }
     }
+    impl crate::os::fd::AsRawFd for Stdout {
+        fn as_raw_fd(&self) -> crate::os::fd::RawFd { 1 }
+    }
+    impl crate::os::fd::AsRawFd for StdoutLock {
+        fn as_raw_fd(&self) -> crate::os::fd::RawFd { 1 }
+    }
+    impl crate::fmt::Debug for Stdout {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { f.write_str("Stdout") }
+    }
+    impl crate::fmt::Debug for StdoutLock {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { f.write_str("StdoutLock") }
+    }
 
     pub struct Stderr;
     pub struct StderrLock;
@@ -1025,6 +1085,18 @@ pub mod io {
     }
     impl crate::os::fd::AsFd for StderrLock {
         fn as_fd(&self) -> crate::os::fd::BorrowedFd { unsafe { crate::os::fd::BorrowedFd::borrow_raw(2) } }
+    }
+    impl crate::os::fd::AsRawFd for Stderr {
+        fn as_raw_fd(&self) -> crate::os::fd::RawFd { 2 }
+    }
+    impl crate::os::fd::AsRawFd for StderrLock {
+        fn as_raw_fd(&self) -> crate::os::fd::RawFd { 2 }
+    }
+    impl crate::fmt::Debug for Stderr {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { f.write_str("Stderr") }
+    }
+    impl crate::fmt::Debug for StderrLock {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { f.write_str("StderrLock") }
     }
 
     pub struct Stdin;
@@ -1068,6 +1140,18 @@ pub mod io {
     }
     impl crate::os::fd::AsFd for StdinLock {
         fn as_fd(&self) -> crate::os::fd::BorrowedFd { unsafe { crate::os::fd::BorrowedFd::borrow_raw(0) } }
+    }
+    impl crate::os::fd::AsRawFd for Stdin {
+        fn as_raw_fd(&self) -> crate::os::fd::RawFd { 0 }
+    }
+    impl crate::os::fd::AsRawFd for StdinLock {
+        fn as_raw_fd(&self) -> crate::os::fd::RawFd { 0 }
+    }
+    impl crate::fmt::Debug for Stdin {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { f.write_str("Stdin") }
+    }
+    impl crate::fmt::Debug for StdinLock {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { f.write_str("StdinLock") }
     }
 
     pub trait IsTerminal {
@@ -1264,6 +1348,20 @@ pub mod path {
     }
     impl crate::error::Error for StripPrefixError {}
 
+    #[derive(Copy, Clone, Debug)]
+    pub struct Ancestors<'a> {
+        next: Option<&'a Path>,
+    }
+    impl<'a> crate::iter::Iterator for Ancestors<'a> {
+        type Item = &'a Path;
+        fn next(&mut self) -> Option<&'a Path> {
+            let cur = self.next?;
+            self.next = cur.parent();
+            Option::Some(cur)
+        }
+    }
+    impl<'a> crate::iter::FusedIterator for Ancestors<'a> {}
+
     impl Path {
         pub fn new<S: crate::convert::AsRef<OsStr>>(s: &S) -> &Path {
             unsafe {
@@ -1416,6 +1514,12 @@ pub mod path {
         }
         pub fn read_link(&self) -> crate::io::Result<PathBuf> {
             crate::fs::read_link(self)
+        }
+        pub fn canonicalize(&self) -> crate::io::Result<PathBuf> {
+            crate::fs::canonicalize(self)
+        }
+        pub fn ancestors(&self) -> Ancestors<'_> {
+            Ancestors { next: Option::Some(self) }
         }
         pub fn components(&self) -> Components<'_> {
             let s = self.as_str();
@@ -1819,6 +1923,24 @@ pub mod path {
             }
         }
     }
+    impl<P: crate::convert::AsRef<Path>> crate::iter::FromIterator<P> for PathBuf {
+        fn from_iter<I: crate::iter::IntoIterator<Item = P>>(iter: I) -> PathBuf {
+            let mut buf = PathBuf::new();
+            let mut it = iter.into_iter();
+            while let Option::Some(p) = it.next() {
+                buf.push(p);
+            }
+            buf
+        }
+    }
+    impl<P: crate::convert::AsRef<Path>> crate::iter::Extend<P> for PathBuf {
+        fn extend<I: crate::iter::IntoIterator<Item = P>>(&mut self, iter: I) {
+            let mut it = iter.into_iter();
+            while let Option::Some(p) = it.next() {
+                self.push(p);
+            }
+        }
+    }
     impl crate::convert::From<PathBuf> for OsString {
         fn from(p: PathBuf) -> OsString { p.into_os_string() }
     }
@@ -2070,6 +2192,7 @@ pub mod fs {
         is_file: bool,
         is_symlink: bool,
         mode: u32,
+        nlink: u64,
         len: u64,
         dev: u64,
         ino: u64,
@@ -2092,9 +2215,11 @@ pub mod fs {
         pub fn modified(&self) -> Result<crate::time::SystemTime> {
             CoreResult::Ok(crate::time::SystemTime::__from_unix(self.mtime_secs, self.mtime_nanos))
         }
-        pub fn permissions(&self) -> Permissions { Permissions { readonly: false, mode: 0o644 } }
+        pub fn permissions(&self) -> Permissions { Permissions { readonly: false, mode: self.mode } }
         pub fn __dev(&self) -> u64 { self.dev }
         pub fn __ino(&self) -> u64 { self.ino }
+        pub fn __mode(&self) -> u32 { self.mode }
+        pub fn __nlink(&self) -> u64 { self.nlink }
     }
 
     pub fn metadata<P: crate::convert::AsRef<Path>>(path: P) -> Result<Metadata> {
@@ -2112,6 +2237,7 @@ pub mod fs {
             }
             let st_dev = unsafe { *(base as *const i32) } as u64;
             let st_mode = unsafe { *(base.add(4) as *const u16) };
+            let st_nlink = unsafe { *(base.add(6) as *const u16) } as u64;
             let st_ino = unsafe { *(base.add(8) as *const u64) };
             let mt_sec = unsafe { *(base.add(48) as *const i64) };
             let mt_nsec = unsafe { *(base.add(56) as *const i64) };
@@ -2122,6 +2248,7 @@ pub mod fs {
                 is_file: ftype == 0o100000,
                 is_symlink: ftype == 0o120000,
                 mode: st_mode as u32,
+                nlink: st_nlink,
                 len: if st_size > 0 { st_size as u64 } else { 0u64 },
                 dev: st_dev,
                 ino: st_ino,
@@ -2145,7 +2272,7 @@ pub mod fs {
             let d = unsafe { opendir(p_cstr.as_ptr()) };
             if (d as usize) != 0 {
                 unsafe { let _ = closedir(d); }
-                return CoreResult::Ok(Metadata { is_dir: true, is_file: false, is_symlink: false, mode: 0o040755, len: 0u64, dev: 1, ino: h, mtime_secs: 0, mtime_nanos: 0 });
+                return CoreResult::Ok(Metadata { is_dir: true, is_file: false, is_symlink: false, mode: 0o040755, nlink: 1, len: 0u64, dev: 1, ino: h, mtime_secs: 0, mtime_nanos: 0 });
             }
             let mut sz: u64 = 0;
             let mode = CString::new("rb").unwrap();
@@ -2157,7 +2284,7 @@ pub mod fs {
                 }
                 unsafe { let _ = fclose(fp); }
             }
-            CoreResult::Ok(Metadata { is_dir: false, is_file: true, is_symlink: false, mode: 0o100644, len: sz, dev: 1, ino: h, mtime_secs: 0, mtime_nanos: 0 })
+            CoreResult::Ok(Metadata { is_dir: false, is_file: true, is_symlink: false, mode: 0o100644, nlink: 1, len: sz, dev: 1, ino: h, mtime_secs: 0, mtime_nanos: 0 })
         }
     }
 
@@ -2168,7 +2295,7 @@ pub mod fs {
         };
         let mut probe: [u8; 4] = [0u8; 4];
         if unsafe { readlink(p_cstr.as_ptr(), probe.as_mut_ptr(), 4) } >= 0 {
-            return CoreResult::Ok(Metadata { is_dir: false, is_file: false, is_symlink: true, mode: 0o120777, len: 0u64, dev: 1, ino: 0, mtime_secs: 0, mtime_nanos: 0 });
+            return CoreResult::Ok(Metadata { is_dir: false, is_file: false, is_symlink: true, mode: 0o120777, nlink: 1, len: 0u64, dev: 1, ino: 0, mtime_secs: 0, mtime_nanos: 0 });
         }
         metadata(path)
     }
@@ -2331,6 +2458,12 @@ pub mod fs {
     pub struct File {
         fp: *mut u8,
         path: String,
+    }
+
+    impl crate::fmt::Debug for File {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            f.write_str("File")
+        }
     }
 
     impl crate::os::fd::AsFd for File {
@@ -2531,7 +2664,7 @@ pub mod fs {
                     if cur >= 0 { let _ = unsafe { fseek(self.fp, cur, 0) }; }
                 }
             }
-            CoreResult::Ok(Metadata { is_dir: false, is_file: true, is_symlink: false, mode: 0o100644, len: sz, dev: 1, ino: 0, mtime_secs: 0, mtime_nanos: 0 })
+            CoreResult::Ok(Metadata { is_dir: false, is_file: true, is_symlink: false, mode: 0o100644, nlink: 1, len: sz, dev: 1, ino: 0, mtime_secs: 0, mtime_nanos: 0 })
         }
     }
 

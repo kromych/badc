@@ -667,6 +667,16 @@ pub mod iter {
     pub trait DoubleEndedIterator: Iterator {
         fn next_back(&mut self) -> Option<Self::Item>;
 
+        fn nth_back(&mut self, mut n: usize) -> Option<Self::Item> {
+            while let Option::Some(x) = self.next_back() {
+                if n == 0 {
+                    return Option::Some(x);
+                }
+                n -= 1;
+            }
+            Option::None
+        }
+
         fn rfind<P: FnMut(&Self::Item) -> bool>(&mut self, mut predicate: P) -> Option<Self::Item> {
             while let Option::Some(x) = self.next_back() {
                 if predicate(&x) {

@@ -426,5 +426,29 @@ Structured in topological order so foundational IR-shape and lifetime fixes unlo
 - [x] **Full Phase 19 Verification Gate**:
   - `cargo fmt --check`, Clippy (`--locked --all-features --all-targets -- -D warnings` and `--locked --no-default-features -- -D warnings`), `55/55` `rust::` tests (including `test_phase19_frontend_opt_regressions`), `18/18` `cli_rust` tests, `6,092/6,092` C library tests, and OpenVMM Linux 6.18.33 HVF boot check (`rc=0`).
 
+### Phase 20: Firecracker VMM Full Bring-Up (`linux-aarch64` & `linux-x64`, 100% Across Syntax, `-O0`, `-O --verify-ssa`, & Host Unit Tests)
+
+- [x] **100% Firecracker Dependency Graph & Workspace Compilation on Both Architectures**:
+  - **`linux-aarch64` (`124` crates total, `113` non-proc-macro crates, `11` workspace crates + `102` external crates)**:
+    - `-fsyntax-only`: **`113 / 113` (`100.0%`)**, `0` panics, `0` timeouts (`24.5s` wall).
+    - `-c -O0`: **`113 / 113` (`100.0%`)**, `0` panics, `0` timeouts (`23.1s` wall).
+    - `-c -O --verify-ssa`: **`113 / 113` (`100.0%`)**, `0` panics, `0` timeouts (`139.8s` wall).
+  - **`linux-x64` (`122` crates total, `111` non-proc-macro crates, `11` workspace crates + `100` external crates)**:
+    - `-fsyntax-only`: **`111 / 111` (`100.0%`)**, `0` panics, `0` timeouts (`32.5s` wall).
+    - `-c -O0`: **`111 / 111` (`100.0%`)**, `0` panics, `0` timeouts (`30.2s` wall).
+    - `-c -O --verify-ssa`: **`111 / 111` (`100.0%`)**, `0` panics, `0` timeouts (`89.6s` wall).
+  - All 11 runnable Firecracker workspace crates pass 100% on both targets: `vmm`, `firecracker`, `jailer`, `cpu-template-helper`, `snapshot-editor`, `seccompiler`, `rebase-snap`, `acpi_tables`, `utils`, `log-instrument`, `clippy-tracing`.
+- [x] **Native Host Unit Test Execution (`badc --rust-test` on macOS arm64)**:
+  - **`acpi_tables`**: **`22 / 22` (`100.0%`)** unit tests pass at both `-O0` and `-O --verify-ssa` (verifying ACPI AML bytecode generation and table checksums end-to-end).
+  - **`log-instrument`**: compiles, links, and passes at both `-O0` and `-O --verify-ssa`.
+- [x] **Key Language, Standard Library, Macro, Drop, & x86_64 Architecture Fixes**:
+  - **Crate-Scoped Macro/Import Visibility**: Scoped `extern crate name as alias;` into per-crate `dep_map` instead of mutating global `extern_macros` (preventing `serde_json`'s `extern crate serde_core as serde;` from shadowing `serde_derive` globally in `src/cli/rust.rs` and `src/cli/rust_proc_macro.rs`); tracked `private_generic_types` and `PendingUse.is_pub` in `src/rust/sema/{mod,collect}.rs` so private `use` imports do not leak across `UseTree::Glob`.
+  - **Synthetic `vec![...]` Temporary Lifetime Promotion**: Fixed drop elaboration in `src/rust/sema/drops/elaborate.rs` so temporaries created inside synthetic `vec![&Temp, ...]` / `vec![&Temp; n]` blocks live until the enclosing temporary/extended scope (matching upstream `<[_]>::into_vec(Box::new([...]))` and preventing dangling `&dyn Trait` pointers in `acpi_tables::aml::tests::test_device`).
+  - **Portable `core::arch::x86_64` / `x86` Module**: Added `src/rust/sema/core_prelude/arch_x86.rs` with ABI-accurate `__m128*`/`__m256*`/`__m512*`/`CpuidResult` types, inline-asm `_rdtsc`/`_rdtscp`/`__cpuid`/`__cpuid_count`/`__get_cpuid_max`/`_xgetbv`, and software SSE/SSE2/SSSE3/SSE4.1/PCLMULQDQ/AVX2/FMA/AVX-512 intrinsics, plus const-identifier turbofish forwarding (`_mm_srli_epi16::<BITS>`) in `src/rust/sema/body/calls.rs`.
+  - **Standard Library Additions**: Added `str::{split_terminator, rsplit_terminator}` (`core_prelude/str.rs`, `body/builtins.rs`), `VecDeque::{iter_mut, swap, remove}` and `DoubleEndedIterator`/`ExactSizeIterator` for `VecDeque::IterMut` (`std_prelude/collections.rs`), `Option::get_or_insert_default` (`core_prelude/option_result.rs`), `Debug` for `Sender`/`SyncSender`/`Receiver`/`SendError`/`TrySendError`/`File`/`Stdout*`/`Stderr*`/`Stdin*`/`dyn Any`/`Box<dyn Any>` (`core_prelude/sync.rs`, `std_prelude/{io_fs,os_sys}.rs`), `Display` for `PanicHookInfo`, `os::linux::fs::MetadataExt`, and `os::unix::thread::JoinHandleExt`.
+  - **Type Inference & Method Dispatch**: Fixed `Option::map(fn_returning_result).map(|x| x.expect(...))`, partial `HashMap<String, _>` + `.into_iter().map(...).collect()` with `hint_target_gid` scoping, non-`Copy` `*x` deref guard, labeled block `break 'label` tail inference, `&vec![0; n]` slice-ref seeding, `(&expr as &T)` cast hint, `assert_eq!(vec, &arr[..])` and intermediate `Vec::new()` + `extend_from_slice` scanning, overloaded `Mul<f32>` numeric `Rhs` inference (`glam`), `<[_]>::first` partial `qself`, `Self::Error::Variant` associated-enum paths, `serde_derive` non-`?` `EnumAccess::variant` matching, and closure-arg speculative pre-check guards (`bitcode`).
+- [x] **Full Phase 20 Verification Gate**:
+  - `cargo fmt --check`, Clippy (`--locked --all-features --all-targets -- -D warnings` and `--locked --no-default-features -- -D warnings`), `56/56` `rust::` tests (`test_phase20_firecracker_vmm_regressions`), `18/18` `cli_rust` tests, `6,092/6,092` C library tests, ASCII check clean.
+
 
 

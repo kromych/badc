@@ -567,6 +567,8 @@ impl<'a> BodyChecker<'a> {
                 "split_once"
                 | "rsplit_once"
                 | "split_inclusive"
+                | "split_terminator"
+                | "rsplit_terminator"
                 | "match_indices"
                 | "trim"
                 | "trim_start"
@@ -671,6 +673,7 @@ impl<'a> BodyChecker<'a> {
                             | "split"
                             | "rsplit"
                             | "split_inclusive"
+                            | "split_terminator"
                             | "match_indices"
                             | "split_once"
                             | "rsplit_once"
@@ -692,6 +695,7 @@ impl<'a> BodyChecker<'a> {
                             "split" => "split_fn",
                             "rsplit" => "rsplit_fn",
                             "split_inclusive" => "split_inclusive_fn",
+                            "split_terminator" => "split_terminator_fn",
                             "split_once" => "split_once_fn",
                             "rsplit_once" => "rsplit_once_fn",
                             _ => norm_method,
@@ -711,6 +715,7 @@ impl<'a> BodyChecker<'a> {
                             | "split"
                             | "rsplit"
                             | "split_inclusive"
+                            | "split_terminator"
                             | "split_once"
                             | "rsplit_once"
                     ) && (arg_is_char_arr || arg_is_char_slice)
@@ -742,6 +747,8 @@ impl<'a> BodyChecker<'a> {
                             ("rsplit", false) => "rsplit_char_slice",
                             ("split_inclusive", true) => "split_inclusive_char_arr",
                             ("split_inclusive", false) => "split_inclusive_char_slice",
+                            ("split_terminator", true) => "split_terminator_char_arr",
+                            ("split_terminator", false) => "split_terminator_char_slice",
                             ("split_once", true) => "split_once_char_arr",
                             ("split_once", false) => "split_once_char_slice",
                             ("rsplit_once", true) => "rsplit_once_char_arr",
@@ -763,6 +770,8 @@ impl<'a> BodyChecker<'a> {
                             | "trim_end_matches"
                             | "trim_matches"
                             | "split_inclusive"
+                            | "split_terminator"
+                            | "rsplit_terminator"
                     ) && args.len() == 1
                         && arg0_ty == Some(TY_CHAR)
                     {
@@ -780,17 +789,27 @@ impl<'a> BodyChecker<'a> {
                             "trim_end_matches" => "trim_end_matches_char",
                             "trim_matches" => "trim_matches_char",
                             "split_inclusive" => "split_inclusive_char",
+                            "split_terminator" => "split_terminator_char",
+                            "rsplit_terminator" => "rsplit_terminator_char",
                             _ => norm_method,
                         }
                     } else if matches!(
                         norm_method,
-                        "split" | "rsplit" | "split_inclusive" | "split_once" | "rsplit_once"
+                        "split"
+                            | "rsplit"
+                            | "split_inclusive"
+                            | "split_terminator"
+                            | "rsplit_terminator"
+                            | "split_once"
+                            | "rsplit_once"
                     ) && arg_is_str
                     {
                         match norm_method {
                             "split" => "split_str",
                             "rsplit" => "rsplit_str",
                             "split_inclusive" => "split_inclusive_str",
+                            "split_terminator" => "split_terminator_str",
+                            "rsplit_terminator" => "rsplit_terminator_str",
                             "split_once" => "split_once_str",
                             "rsplit_once" => "rsplit_once_str",
                             _ => norm_method,
@@ -814,6 +833,47 @@ impl<'a> BodyChecker<'a> {
                         && arg0_ty == Some(TY_CHAR)
                     {
                         "replace_char"
+                    } else if norm_method == "replace"
+                        && args.len() == 2
+                        && arg0_ty.is_some_and(|t| {
+                            let inner = self.sema.types.deref_inner(t).unwrap_or(t);
+                            matches!(
+                                self.sema.types.get(inner),
+                                TypeKind::Array { elem: TY_CHAR, .. } | TypeKind::Slice(TY_CHAR)
+                            )
+                        })
+                    {
+                        let mut patched_args;
+                        let call_args: &[Expr] = if arg0_ty.is_some_and(|t| {
+                            matches!(
+                                self.sema.types.get(t),
+                                TypeKind::Array { elem: TY_CHAR, .. }
+                            )
+                        }) {
+                            patched_args = args.to_vec();
+                            let a0 = patched_args[0].clone();
+                            patched_args[0] = Expr {
+                                kind: ExprKind::Unary {
+                                    op: UnaryOp::AddrOf,
+                                    expr: Box::new(a0),
+                                },
+                                span: args[0].span,
+                            };
+                            &patched_args
+                        } else {
+                            args
+                        };
+                        return self
+                            .call_core_helper(
+                                "str",
+                                "replace_chars",
+                                ty_args,
+                                recv,
+                                call_args,
+                                expected,
+                                span,
+                            )
+                            .map(Some);
                     } else if norm_method == "replacen"
                         && args.len() == 3
                         && arg0_ty == Some(TY_CHAR)
@@ -1836,6 +1896,7 @@ impl<'a> BodyChecker<'a> {
                 | "log10"
                 | "sin"
                 | "cos"
+                | "sin_cos"
                 | "tan"
                 | "asin"
                 | "acos"
@@ -2084,6 +2145,17 @@ impl<'a> BodyChecker<'a> {
                 "rotate_right" => (BuiltinIntOp::RotateRight, rty, true, TY_U32),
                 _ => return Ok(None),
             };
+            if need_arg
+                && args.len() == 1
+                && let Some(aty) = self.quick_infer_expr_ty(&args[0])
+                && !self.sema.types.is_int(aty)
+                && self
+                    .sema
+                    .find_trait_impl_method(rty, method, None)
+                    .is_some()
+            {
+                return Ok(None);
+            }
             let rhs = if need_arg {
                 if args.len() != 1 {
                     return Err(RustError::new(
@@ -2594,6 +2666,44 @@ impl<'a> BodyChecker<'a> {
                 ("cos", FloatKind::F32) => Some(("cosf", 0)),
                 ("tan", FloatKind::F64) => Some(("tan", 0)),
                 ("tan", FloatKind::F32) => Some(("tanf", 0)),
+                ("sin_cos", FloatKind::F64) => Some(("sin_cos_f64", 0)),
+                ("sin_cos", FloatKind::F32) => Some(("sin_cos_f32", 0)),
+                ("asin", FloatKind::F64) => Some(("asin", 0)),
+                ("asin", FloatKind::F32) => Some(("asinf", 0)),
+                ("acos", FloatKind::F64) => Some(("acos", 0)),
+                ("acos", FloatKind::F32) => Some(("acosf", 0)),
+                ("atan", FloatKind::F64) => Some(("atan", 0)),
+                ("atan", FloatKind::F32) => Some(("atanf", 0)),
+                ("atan2", FloatKind::F64) => Some(("atan2", 1)),
+                ("atan2", FloatKind::F32) => Some(("atan2f", 1)),
+                ("sinh", FloatKind::F64) => Some(("sinh", 0)),
+                ("sinh", FloatKind::F32) => Some(("sinhf", 0)),
+                ("cosh", FloatKind::F64) => Some(("cosh", 0)),
+                ("cosh", FloatKind::F32) => Some(("coshf", 0)),
+                ("tanh", FloatKind::F64) => Some(("tanh", 0)),
+                ("tanh", FloatKind::F32) => Some(("tanhf", 0)),
+                ("asinh", FloatKind::F64) => Some(("asinh", 0)),
+                ("asinh", FloatKind::F32) => Some(("asinhf", 0)),
+                ("acosh", FloatKind::F64) => Some(("acosh", 0)),
+                ("acosh", FloatKind::F32) => Some(("acoshf", 0)),
+                ("atanh", FloatKind::F64) => Some(("atanh", 0)),
+                ("atanh", FloatKind::F32) => Some(("atanhf", 0)),
+                ("cbrt", FloatKind::F64) => Some(("cbrt", 0)),
+                ("cbrt", FloatKind::F32) => Some(("cbrtf", 0)),
+                ("hypot", FloatKind::F64) => Some(("hypot", 1)),
+                ("hypot", FloatKind::F32) => Some(("hypotf", 1)),
+                ("exp2", FloatKind::F64) => Some(("exp2", 0)),
+                ("exp2", FloatKind::F32) => Some(("exp2f", 0)),
+                ("exp_m1", FloatKind::F64) => Some(("expm1", 0)),
+                ("exp_m1", FloatKind::F32) => Some(("expm1f", 0)),
+                ("ln_1p", FloatKind::F64) => Some(("log1p", 0)),
+                ("ln_1p", FloatKind::F32) => Some(("log1pf", 0)),
+                ("mul_add", FloatKind::F64) => Some(("fma", 2)),
+                ("mul_add", FloatKind::F32) => Some(("fmaf", 2)),
+                ("rem_euclid", FloatKind::F64) => Some(("rem_euclid_f64", 1)),
+                ("rem_euclid", FloatKind::F32) => Some(("rem_euclid_f32", 1)),
+                ("div_euclid", FloatKind::F64) => Some(("div_euclid_f64", 1)),
+                ("div_euclid", FloatKind::F32) => Some(("div_euclid_f32", 1)),
                 _ => None,
             };
             if let Some((hname, nargs)) = libm_helper
@@ -2602,6 +2712,21 @@ impl<'a> BodyChecker<'a> {
                 return self
                     .call_core_helper("__fmath", hname, &[], recv.clone(), args, expected, span)
                     .map(Some);
+            }
+            if method == "recip" && args.is_empty() {
+                return Ok(Some(HirExpr {
+                    kind: HirExprKind::Binary {
+                        op: BinOpKind::Div,
+                        lhs: Box::new(HirExpr {
+                            kind: HirExprKind::FloatLit(1.0),
+                            ty: rty,
+                            span,
+                        }),
+                        rhs: Box::new(recv.clone()),
+                    },
+                    ty: rty,
+                    span,
+                }));
             }
             let (op, ret_ty, need_arg) = match method {
                 "abs" => (BuiltinFloatOp::Abs, rty, false),

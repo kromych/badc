@@ -239,6 +239,14 @@ pub mod option {
         }
 
         #[inline]
+        pub fn get_or_insert_default(&mut self) -> &mut T
+        where
+            T: crate::default::Default,
+        {
+            self.get_or_insert_with(T::default)
+        }
+
+        #[inline]
         pub fn filter<P: FnOnce(&T) -> bool>(self, predicate: P) -> Option<T> {
             match self {
                 Option::Some(v) => {

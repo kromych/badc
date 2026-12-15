@@ -1273,6 +1273,28 @@ pub mod str {
         out
     }
 
+    pub fn replace_chars(s: &str, from: &[char], to: &str) -> crate::string::String {
+        let mut out = crate::string::String::new();
+        let mut ci = chars(s);
+        while let Option::Some(c) = ci.next() {
+            let mut matched = false;
+            let mut i: usize = 0;
+            while i < from.len() {
+                if from[i] == c {
+                    matched = true;
+                    break;
+                }
+                i += 1;
+            }
+            if matched {
+                out.push_str(to);
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
     pub fn replacen(s: &str, from: &str, to: &str, count: usize) -> crate::string::String {
         let mut out = crate::string::String::new();
         if count == 0 || from.len() == 0 {
@@ -2039,6 +2061,248 @@ pub mod str {
     }
     pub fn split_inclusive_char_slice(s: &str, pats: &[char]) -> SplitInclusiveCharSlice {
         SplitInclusiveCharSlice { s, pats, pos: 0 }
+    }
+
+    pub struct SplitTerminatorChar {
+        pub s: &str,
+        pub ch: char,
+        pub pos: usize,
+        pub end: usize,
+        pub done: bool,
+    }
+    impl crate::iter::Iterator for SplitTerminatorChar {
+        type Item = &str;
+        fn next(&mut self) -> Option<&str> {
+            if self.done {
+                return Option::None;
+            }
+            let rest = &self.s[self.pos..self.end];
+            match find_char(rest, self.ch) {
+                Option::Some(idx) => {
+                    self.pos += idx + self.ch.len_utf8();
+                    Option::Some(&rest[..idx])
+                }
+                Option::None => {
+                    self.done = true;
+                    Option::Some(rest)
+                }
+            }
+        }
+    }
+    impl crate::iter::DoubleEndedIterator for SplitTerminatorChar {
+        fn next_back(&mut self) -> Option<&str> {
+            if self.done {
+                return Option::None;
+            }
+            let rest = &self.s[self.pos..self.end];
+            match rfind_char(rest, self.ch) {
+                Option::Some(idx) => {
+                    let clen = self.ch.len_utf8();
+                    let out = &rest[idx + clen..];
+                    self.end = self.pos + idx;
+                    Option::Some(out)
+                }
+                Option::None => {
+                    self.done = true;
+                    Option::Some(rest)
+                }
+            }
+        }
+    }
+    pub fn split_terminator_char(s: &str, ch: char) -> SplitTerminatorChar {
+        if s.is_empty() {
+            return SplitTerminatorChar { s, ch, pos: 0, end: 0, done: true };
+        }
+        let clen = ch.len_utf8();
+        let end = match rfind_char(s, ch) {
+            Option::Some(idx) if idx + clen == s.len() => idx,
+            _ => s.len(),
+        };
+        SplitTerminatorChar { s, ch, pos: 0, end, done: false }
+    }
+    pub fn rsplit_terminator_char(s: &str, ch: char) -> crate::iter::Rev<SplitTerminatorChar> {
+        crate::iter::Iterator::rev(split_terminator_char(s, ch))
+    }
+
+    pub struct SplitTerminatorStr {
+        pub s: &str,
+        pub pat: &str,
+        pub pos: usize,
+        pub end: usize,
+        pub done: bool,
+    }
+    impl crate::iter::Iterator for SplitTerminatorStr {
+        type Item = &str;
+        fn next(&mut self) -> Option<&str> {
+            if self.done {
+                return Option::None;
+            }
+            let rest = &self.s[self.pos..self.end];
+            if self.pat.is_empty() {
+                if self.pos >= self.end {
+                    self.done = true;
+                    return Option::Some("");
+                }
+                let mut ci = char_indices(rest);
+                let step = match ci.next() {
+                    Option::Some((_, c)) => c.len_utf8(),
+                    Option::None => 1,
+                };
+                self.pos += step;
+                return Option::Some(&rest[..0]);
+            }
+            match find(rest, self.pat) {
+                Option::Some(idx) => {
+                    self.pos += idx + self.pat.len();
+                    Option::Some(&rest[..idx])
+                }
+                Option::None => {
+                    self.done = true;
+                    Option::Some(rest)
+                }
+            }
+        }
+    }
+    impl crate::iter::DoubleEndedIterator for SplitTerminatorStr {
+        fn next_back(&mut self) -> Option<&str> {
+            if self.done {
+                return Option::None;
+            }
+            let rest = &self.s[self.pos..self.end];
+            if self.pat.is_empty() {
+                if self.pos >= self.end {
+                    self.done = true;
+                    return Option::Some("");
+                }
+                let mut ci = char_indices(rest);
+                let step = match ci.next_back() {
+                    Option::Some((_, c)) => c.len_utf8(),
+                    Option::None => 1,
+                };
+                self.end -= step;
+                return Option::Some("");
+            }
+            match rfind(rest, self.pat) {
+                Option::Some(idx) => {
+                    let out = &rest[idx + self.pat.len()..];
+                    self.end = self.pos + idx;
+                    Option::Some(out)
+                }
+                Option::None => {
+                    self.done = true;
+                    Option::Some(rest)
+                }
+            }
+        }
+    }
+    pub fn split_terminator_str(s: &str, pat: &str) -> SplitTerminatorStr {
+        if s.is_empty() {
+            return SplitTerminatorStr { s, pat, pos: 0, end: 0, done: true };
+        }
+        let end = if !pat.is_empty() && ends_with(s, pat) {
+            s.len() - pat.len()
+        } else {
+            s.len()
+        };
+        SplitTerminatorStr { s, pat, pos: 0, end, done: false }
+    }
+    pub fn split_terminator(s: &str, pat: &str) -> SplitTerminatorStr {
+        split_terminator_str(s, pat)
+    }
+    pub fn rsplit_terminator_str(s: &str, pat: &str) -> crate::iter::Rev<SplitTerminatorStr> {
+        crate::iter::Iterator::rev(split_terminator_str(s, pat))
+    }
+    pub fn rsplit_terminator(s: &str, pat: &str) -> crate::iter::Rev<SplitTerminatorStr> {
+        crate::iter::Iterator::rev(split_terminator_str(s, pat))
+    }
+
+    pub struct SplitTerminatorFn<F> {
+        pub s: &str,
+        pub pred: F,
+        pub pos: usize,
+    }
+    impl<F: FnMut(char) -> bool> crate::iter::Iterator for SplitTerminatorFn<F> {
+        type Item = &str;
+        fn next(&mut self) -> Option<&str> {
+            if self.pos >= self.s.len() {
+                return Option::None;
+            }
+            let rest = &self.s[self.pos..];
+            let mut ci = char_indices(rest);
+            while let Option::Some((idx, ch)) = ci.next() {
+                if (self.pred)(ch) {
+                    self.pos += idx + ch.len_utf8();
+                    return Option::Some(&rest[..idx]);
+                }
+            }
+            self.pos = self.s.len();
+            Option::Some(rest)
+        }
+    }
+    pub fn split_terminator_fn<F: FnMut(char) -> bool>(s: &str, pred: F) -> SplitTerminatorFn<F> {
+        SplitTerminatorFn { s, pred, pos: 0 }
+    }
+
+    pub struct SplitTerminatorCharArr<const N: usize> {
+        pub s: &str,
+        pub pats: [char; N],
+        pub pos: usize,
+    }
+    impl<const N: usize> crate::iter::Iterator for SplitTerminatorCharArr<N> {
+        type Item = &str;
+        fn next(&mut self) -> Option<&str> {
+            if self.pos >= self.s.len() {
+                return Option::None;
+            }
+            let rest = &self.s[self.pos..];
+            let mut ci = char_indices(rest);
+            while let Option::Some((idx, ch)) = ci.next() {
+                let mut i: usize = 0;
+                while i < N {
+                    if self.pats[i] == ch {
+                        self.pos += idx + ch.len_utf8();
+                        return Option::Some(&rest[..idx]);
+                    }
+                    i += 1;
+                }
+            }
+            self.pos = self.s.len();
+            Option::Some(rest)
+        }
+    }
+    pub fn split_terminator_char_arr<const N: usize>(s: &str, pats: [char; N]) -> SplitTerminatorCharArr<N> {
+        SplitTerminatorCharArr { s, pats, pos: 0 }
+    }
+
+    pub struct SplitTerminatorCharSlice {
+        pub s: &str,
+        pub pats: &[char],
+        pub pos: usize,
+    }
+    impl crate::iter::Iterator for SplitTerminatorCharSlice {
+        type Item = &str;
+        fn next(&mut self) -> Option<&str> {
+            if self.pos >= self.s.len() {
+                return Option::None;
+            }
+            let rest = &self.s[self.pos..];
+            let mut ci = char_indices(rest);
+            while let Option::Some((idx, ch)) = ci.next() {
+                let mut i: usize = 0;
+                while i < self.pats.len() {
+                    if self.pats[i] == ch {
+                        self.pos += idx + ch.len_utf8();
+                        return Option::Some(&rest[..idx]);
+                    }
+                    i += 1;
+                }
+            }
+            self.pos = self.s.len();
+            Option::Some(rest)
+        }
+    }
+    pub fn split_terminator_char_slice(s: &str, pats: &[char]) -> SplitTerminatorCharSlice {
+        SplitTerminatorCharSlice { s, pats, pos: 0 }
     }
 
     pub struct MatchIndicesStr {

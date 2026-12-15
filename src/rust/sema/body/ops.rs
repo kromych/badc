@@ -183,8 +183,10 @@ impl<'a> BodyChecker<'a> {
             } else if !is_cmp
                 && !self.sema.types.is_numeric(hl.ty)
                 && hl.ty != TY_BOOL
-                && super::ast_util::is_untyped_int_expr(rhs)
+                && (super::ast_util::is_untyped_int_expr(rhs)
+                    || super::ast_util::is_untyped_float_expr(rhs))
             {
+                let want_int = super::ast_util::is_untyped_int_expr(rhs);
                 let trait_name = match op {
                     BinOpKind::Add => Some("Add"),
                     BinOpKind::Sub => Some("Sub"),
@@ -196,7 +198,7 @@ impl<'a> BodyChecker<'a> {
                     BinOpKind::BitXor => Some("BitXor"),
                     _ => None,
                 };
-                let mut uniq_int: Option<TypeId> = None;
+                let mut uniq_num: Option<TypeId> = None;
                 let mut multi = false;
                 if let Some(tname) = trait_name
                     && let Some(tid) = self.resolve_core_ops_trait(tname)
@@ -225,27 +227,39 @@ impl<'a> BodyChecker<'a> {
                                 Some(hl.ty)
                             };
                             self.sema.pop_subst();
+                            let kind_ok = rhs_ty.is_some_and(|rt| {
+                                if want_int {
+                                    self.sema.types.is_int(rt)
+                                } else {
+                                    self.sema.types.is_float(rt)
+                                }
+                            });
                             if let Some(rt) = rhs_ty
-                                && self.sema.types.is_int(rt)
+                                && kind_ok
                             {
-                                if uniq_int.is_some_and(|u| u != rt) {
+                                if uniq_num.is_some_and(|u| u != rt) {
                                     multi = true;
                                     break;
                                 }
-                                uniq_int = Some(rt);
+                                uniq_num = Some(rt);
                             }
                         }
                     }
                 }
-                if !multi && uniq_int.is_some() {
-                    uniq_int
+                if !multi && uniq_num.is_some() {
+                    uniq_num
                 } else {
                     Some(hl.ty)
                 }
             } else {
                 Some(hl.ty)
             };
-            let mut hr = self.check_expr(rhs, r_exp)?;
+            let mut hr = if is_cmp && r_exp.is_some() {
+                self.check_expr(rhs, r_exp)
+                    .or_else(|_| self.check_expr(rhs, None))?
+            } else {
+                self.check_expr(rhs, r_exp)?
+            };
             if !is_cmp
                 && (self.sema.types.is_numeric(hl.ty) || hl.ty == TY_BOOL)
                 && let TypeKind::Ref { inner, .. } = self.sema.types.get(hr.ty).clone()

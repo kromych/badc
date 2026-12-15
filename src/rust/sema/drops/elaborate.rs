@@ -792,6 +792,21 @@ impl<'a> DropElaborator<'a> {
         kind: ScopeKind,
         tail_extend: Option<usize>,
     ) -> Result<HirBlock, RustError> {
+        // Synthetic `vec![...]` blocks expand to `{ let mut __vec_lit = ...; __vec_lit.push(e); __vec_lit }`.
+        // In Rust (`<[_]>::into_vec(Box::new([...]))`), temporaries inside element expressions live until
+        // the enclosing temporary/extended scope, not just each inner `.push(...)` statement.
+        let vec_outer_temp = blk.tail.as_deref().and_then(|t| {
+            if let HirExprKind::Local(lid) = t.kind
+                && matches!(
+                    self.hfn.locals[lid.0 as usize].name.as_str(),
+                    "__vec_lit" | "__vec_buf" | "__v"
+                )
+            {
+                Some(tail_extend.unwrap_or_else(|| self.current_temp_scope()))
+            } else {
+                None
+            }
+        });
         let block_scope_idx = self.scopes.len();
         self.scopes.push(DropScope {
             kind,
@@ -800,7 +815,7 @@ impl<'a> DropElaborator<'a> {
 
         let mut out_stmts = Vec::new();
         for stmt in blk.stmts {
-            self.elaborate_stmt(stmt, block_scope_idx, &mut out_stmts)?;
+            self.elaborate_stmt(stmt, block_scope_idx, vec_outer_temp, &mut out_stmts)?;
         }
 
         let mut out_tail = None;
@@ -863,6 +878,7 @@ impl<'a> DropElaborator<'a> {
         &mut self,
         stmt: HirStmt,
         block_scope_idx: usize,
+        outer_temp_scope: Option<usize>,
         out: &mut Vec<HirStmt>,
     ) -> Result<(), RustError> {
         match stmt {
@@ -899,9 +915,15 @@ impl<'a> DropElaborator<'a> {
                         out.push(HirStmt::Expr { expr: ee, span });
                     }
                 }
-                let tdrops = self.emit_scope_drops(temp_idx, span);
-                self.scopes.pop();
-                out.extend(tdrops);
+                if let Some(outer_t) = outer_temp_scope {
+                    let tlocs = core::mem::take(&mut self.scopes[temp_idx].locals);
+                    self.scopes[outer_t].locals.extend(tlocs);
+                    self.scopes.pop();
+                } else {
+                    let tdrops = self.emit_scope_drops(temp_idx, span);
+                    self.scopes.pop();
+                    out.extend(tdrops);
+                }
             }
             HirStmt::StorageDead { local, span } => {
                 out.push(HirStmt::StorageDead { local, span });
@@ -949,7 +971,14 @@ impl<'a> DropElaborator<'a> {
                         subpat: None,
                     } => {
                         let lid = *lid;
-                        let einit = self.elaborate_expr(init_expr, Some(block_scope_idx))?;
+                        let is_vec_val = outer_temp_scope.is_some()
+                            && self.hfn.locals[lid.0 as usize].name == "__vec_val";
+                        let init_extend = if is_vec_val {
+                            outer_temp_scope
+                        } else {
+                            Some(block_scope_idx)
+                        };
+                        let einit = self.elaborate_expr(init_expr, init_extend)?;
                         out.push(HirStmt::Let {
                             pat,
                             init: Some(einit),
@@ -958,6 +987,9 @@ impl<'a> DropElaborator<'a> {
                         if is_for_scrutinee {
                             let tlocs = core::mem::take(&mut self.scopes[temp_idx].locals);
                             self.scopes[block_scope_idx].locals.extend(tlocs);
+                        } else if is_vec_val && let Some(outer_t) = outer_temp_scope {
+                            let tlocs = core::mem::take(&mut self.scopes[temp_idx].locals);
+                            self.scopes[outer_t].locals.extend(tlocs);
                         }
                         if self.drop_info.contains_key(&lid) {
                             out.extend(self.set_local_live_stmts(lid, true, span));

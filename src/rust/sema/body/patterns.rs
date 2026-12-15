@@ -776,8 +776,12 @@ impl<'a> BodyChecker<'a> {
                         hpre.push(self.check_pat_mode(p, elem, mode)?);
                     }
                     let rest_binding = if let Some(Some(bname)) = rest {
-                        let sl = self.sema.types.intern_slice(elem);
-                        let rty = self.sema.types.intern_ref(mode == PatBindMode::RefMut, sl);
+                        let rty = if mode == PatBindMode::Move {
+                            self.sema.types.intern_array(elem, len - min_len)
+                        } else {
+                            let sl = self.sema.types.intern_slice(elem);
+                            self.sema.types.intern_ref(mode == PatBindMode::RefMut, sl)
+                        };
                         let lid = self.alloc_local(bname.clone(), rty, false, false, span);
                         self.bind_local(bname.clone(), lid);
                         Some(lid)

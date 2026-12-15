@@ -111,6 +111,7 @@ pub(crate) struct ModuleScope {
     pub traits: BTreeMap<String, TraitId>,
     pub private_consts: BTreeSet<String>,
     pub private_submodules: BTreeSet<String>,
+    pub private_generic_types: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -192,6 +193,7 @@ pub(super) struct PendingImpl {
 pub(super) struct PendingUse {
     mod_id: usize,
     tree: UseTree,
+    is_pub: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

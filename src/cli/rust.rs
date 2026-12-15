@@ -138,7 +138,7 @@ fn compile_rust_sources_with_links(
     let mut extern_crates: BTreeMap<String, FileId> = BTreeMap::new();
     let mut extern_macros: BTreeMap<String, BTreeMap<String, MacroDef>> = BTreeMap::new();
     let mut queue: VecDeque<FileId> = VecDeque::new();
-    let dep_map = super::rust_proc_macro::build_dep_map(cli);
+    let mut dep_map = super::rust_proc_macro::build_dep_map(cli);
     let mut func_pm = super::rust_proc_macro::FuncProcMacroRegistry::new(dep_map.clone());
 
     // Reserve slot 0 for the primary crate root so `FileId(0)` is always the root crate,
@@ -176,6 +176,7 @@ fn compile_rust_sources_with_links(
                              is_extern: bool,
                              ext_macros: &BTreeMap<String, BTreeMap<String, MacroDef>>,
                              initial_macros: Option<&BTreeMap<String, MacroDef>>,
+                             cur_dep_map: &super::rust_proc_macro::DepMap,
                              pm_reg: &super::rust_proc_macro::FuncProcMacroRegistry,
                              cur_files: &[SourceFile],
                              cur_file_crates: &[Option<String>]|
@@ -259,8 +260,11 @@ fn compile_rust_sources_with_links(
             std::env::var(key).ok()
         };
         let owner_for_deps = if is_extern { crate_name } else { None };
-        let scoped_macros_owned =
-            super::rust_proc_macro::scoped_extern_macros_for(owner_for_deps, ext_macros, &dep_map);
+        let scoped_macros_owned = super::rust_proc_macro::scoped_extern_macros_for(
+            owner_for_deps,
+            ext_macros,
+            cur_dep_map,
+        );
         let eff_ext_macros = scoped_macros_owned.as_ref().unwrap_or(ext_macros);
         let pm_expander = |segs: &[String], arg_src: &str| {
             pm_reg.expand(
@@ -356,18 +360,33 @@ fn compile_rust_sources_with_links(
                        path_to_id: &mut BTreeMap<PathBuf, FileId>,
                        child_files: &mut BTreeMap<(FileId, String), FileId>,
                        extern_macros: &mut BTreeMap<String, BTreeMap<String, MacroDef>>,
-                       pm_reg: &super::rust_proc_macro::FuncProcMacroRegistry,
+                       parsed_exported: &mut std::collections::HashSet<(String, String)>,
+                       dep_map: &mut super::rust_proc_macro::DepMap,
+                       pm_reg: &mut super::rust_proc_macro::FuncProcMacroRegistry,
                        crate_root_dir: Option<&Path>| {
         while let Some(fid) = queue.pop_front() {
-            // Propagate `extern crate foo as bar;` aliases for macro resolution in submodules.
+            let owning_crate = file_crates[fid.0 as usize].clone();
+            // Propagate `extern crate foo as bar;` aliases scoped to the owning crate
+            // so e.g. `serde_json`'s `extern crate serde_core as serde;` only affects
+            // `serde_json` submodules and does not overwrite global `extern_macros["serde"]`.
             for item in &files[fid.0 as usize].ast.items {
                 if let badc::rust::ast::ItemKind::ExternCrate {
                     name,
                     alias: Some(al),
                 } = &item.kind
-                    && let Some(macros) = extern_macros.get(name).cloned()
                 {
-                    extern_macros.entry(al.clone()).or_default().extend(macros);
+                    let resolved = dep_map
+                        .get(&owning_crate)
+                        .and_then(|m| m.get(name))
+                        .cloned()
+                        .unwrap_or_else(|| name.clone());
+                    if extern_macros.contains_key(&resolved) {
+                        dep_map
+                            .entry(owning_crate.clone())
+                            .or_default()
+                            .insert(al.clone(), resolved.clone());
+                        pm_reg.record_crate_alias(owning_crate.as_deref(), al, &resolved);
+                    }
                 }
             }
             let mut decls = collect_mod_decls(&files[fid.0 as usize].ast);
@@ -378,7 +397,6 @@ fn compile_rust_sources_with_links(
                 continue;
             };
             let own_dir = file_own_dirs[fid.0 as usize].clone();
-            let owning_crate = file_crates[fid.0 as usize].clone();
             let parent_macros = file_scope_macros[fid.0 as usize].clone();
             for (inline_prefix, mod_name, path_attr) in decls {
                 let mut dir = base_dir.clone();
@@ -454,6 +472,7 @@ fn compile_rust_sources_with_links(
                             owning_crate.is_some(),
                             extern_macros,
                             Some(eff_macros),
+                            dep_map,
                             pm_reg,
                             files,
                             file_crates,
@@ -463,7 +482,11 @@ fn compile_rust_sources_with_links(
                         {
                             let entry = extern_macros.entry(String::from(cname)).or_default();
                             for (k, v) in loaded.exported {
-                                entry.entry(k).or_insert(v);
+                                if parsed_exported.insert((String::from(cname), k.clone())) {
+                                    entry.insert(k, v);
+                                } else {
+                                    entry.entry(k).or_insert(v);
+                                }
                             }
                         }
                         let cid = FileId(files.len() as u32);
@@ -519,6 +542,8 @@ fn compile_rust_sources_with_links(
 
     // 1. Load each `--extern name=path` dependency crate in order, discovering its
     //    submodules and collecting its `#[macro_export]` macros before later crates.
+    let mut parsed_exported: std::collections::HashSet<(String, String)> =
+        std::collections::HashSet::new();
     for ((crate_name, crate_path), (canon, canon_dir)) in
         cli.front.rust_externs.iter().zip(extern_canons.iter())
     {
@@ -570,15 +595,17 @@ fn compile_rust_sources_with_links(
                 true,
                 &extern_macros,
                 None,
+                &dep_map,
                 &func_pm,
                 &files,
                 &file_crates,
             );
             if !loaded.exported.is_empty() {
-                extern_macros
-                    .entry(crate_name.clone())
-                    .or_default()
-                    .extend(loaded.exported);
+                let entry = extern_macros.entry(crate_name.clone()).or_default();
+                for (k, v) in loaded.exported {
+                    parsed_exported.insert((crate_name.clone(), k.clone()));
+                    entry.insert(k, v);
+                }
             }
             let fid = FileId(files.len() as u32);
             path_to_id.insert(canon.clone(), fid);
@@ -609,7 +636,9 @@ fn compile_rust_sources_with_links(
             &mut path_to_id,
             &mut child_files,
             &mut extern_macros,
-            &func_pm,
+            &mut parsed_exported,
+            &mut dep_map,
+            &mut func_pm,
             canon.parent(),
         );
         func_pm.register_crate(crate_name, ext_id, &files, &file_crates);
@@ -663,6 +692,7 @@ fn compile_rust_sources_with_links(
             } else {
                 Some(&primary_init_macros)
             },
+            &dep_map,
             &func_pm,
             &files,
             &file_crates,
@@ -702,7 +732,9 @@ fn compile_rust_sources_with_links(
             &mut path_to_id,
             &mut child_files,
             &mut extern_macros,
-            &func_pm,
+            &mut parsed_exported,
+            &mut dep_map,
+            &mut func_pm,
             primary_root_dir.as_deref(),
         );
     }
@@ -1015,7 +1047,9 @@ fn prescan_dir_exported_macros(
         skip_loaded: &BTreeMap<PathBuf, FileId>,
         allow_file: Option<&Path>,
         allow_dir: Option<&Path>,
+        known_extern: &BTreeMap<String, BTreeMap<String, MacroDef>>,
         target: &mut BTreeMap<String, MacroDef>,
+        reexported: &mut BTreeMap<String, MacroDef>,
     ) {
         if depth > 6 {
             return;
@@ -1047,22 +1081,35 @@ fn prescan_dir_exported_macros(
                     skip_loaded,
                     allow_file,
                     allow_dir,
+                    known_extern,
                     target,
+                    reexported,
                 );
             } else if p.extension().and_then(|s| s.to_str()) == Some("rs")
+                && !(depth > 0
+                    && matches!(
+                        p.file_name().and_then(|s| s.to_str()),
+                        Some("lib.rs" | "main.rs")
+                    ))
                 && let Ok(src) = std::fs::read_to_string(&p)
-                && (src.contains("macro_export")
-                    || (src.contains("macro_rules") && src.contains("use ")))
             {
-                let found = prescan_exported_macros(&src, cfg, crate_name);
-                for (k, v) in found {
-                    target.entry(k).or_insert(v);
+                if src.contains("macro_export")
+                    || (src.contains("macro_rules") && src.contains("use "))
+                {
+                    let found = prescan_exported_macros(&src, cfg, crate_name);
+                    for (k, v) in found {
+                        target.entry(k).or_insert(v);
+                    }
+                }
+                if src.contains("pub use ") && !known_extern.is_empty() {
+                    prescan_pub_use_extern_macros(&src, known_extern, reexported);
                 }
             }
         }
     }
     let key = crate_name.unwrap_or("").to_string();
     let mut collected = BTreeMap::new();
+    let mut reexported = BTreeMap::new();
     walk(
         dir,
         0,
@@ -1072,10 +1119,67 @@ fn prescan_dir_exported_macros(
         skip_loaded,
         allow_file,
         allow_dir,
+        out,
         &mut collected,
+        &mut reexported,
     );
+    for (k, v) in reexported {
+        collected.entry(k).or_insert(v);
+    }
     if !collected.is_empty() {
         out.entry(key).or_default().extend(collected);
+    }
+}
+
+/// Collect `pub use ext_crate::{..., macro_name, ...};` and `pub use ext_crate::macro_name [as alias];`
+/// macro re-exports from a source file so forward references like `$crate::logger::log_enabled!`
+/// resolve before submodules are parsed.
+fn prescan_pub_use_extern_macros(
+    src: &str,
+    known_extern: &BTreeMap<String, BTreeMap<String, MacroDef>>,
+    out: &mut BTreeMap<String, MacroDef>,
+) {
+    let mut rest = src;
+    while let Some(idx) = rest.find("pub use ") {
+        let after = &rest[idx + 8..];
+        let Some(semi) = after.find(';') else {
+            break;
+        };
+        let stmt = after[..semi].trim().trim_start_matches("::");
+        rest = &after[semi + 1..];
+        let Some((head, tail)) = stmt.split_once("::") else {
+            continue;
+        };
+        let cname = head.trim();
+        let Some(crate_macros) = known_extern.get(cname) else {
+            continue;
+        };
+        let tail = tail.trim();
+        if let Some(inner) = tail.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+            for part in inner.split(',') {
+                let part = part.trim();
+                if part.is_empty() || part.contains('{') || part.contains("::") {
+                    continue;
+                }
+                let (orig, alias) = match part.split_once(" as ") {
+                    Some((o, a)) => (o.trim(), a.trim()),
+                    None => (part, part),
+                };
+                if let Some(def) = crate_macros.get(orig) {
+                    out.entry(String::from(alias))
+                        .or_insert_with(|| def.clone());
+                }
+            }
+        } else if !tail.contains('{') && !tail.contains("::") {
+            let (orig, alias) = match tail.split_once(" as ") {
+                Some((o, a)) => (o.trim(), a.trim()),
+                None => (tail, tail),
+            };
+            if let Some(def) = crate_macros.get(orig) {
+                out.entry(String::from(alias))
+                    .or_insert_with(|| def.clone());
+            }
+        }
     }
 }
 

@@ -536,6 +536,7 @@ impl Sema {
                     self.pending_uses.push(PendingUse {
                         mod_id,
                         tree: tree.clone(),
+                        is_pub: !matches!(item.vis, Vis::Private),
                     });
                 }
                 ItemKind::MacroDef(_) => {}
@@ -728,7 +729,7 @@ impl Sema {
             let mut changed = false;
             for u in &uses {
                 prefix.clear();
-                self.apply_use_tree_inner(u.mod_id, &mut prefix, &u.tree, &mut changed);
+                self.apply_use_tree_inner(u.mod_id, &mut prefix, &u.tree, u.is_pub, &mut changed);
             }
             if !changed {
                 break;
@@ -740,7 +741,7 @@ impl Sema {
     pub(super) fn apply_use_tree(&mut self, mod_id: usize, prefix: &[String], tree: &UseTree) {
         let mut buf = prefix.to_vec();
         let mut changed = false;
-        self.apply_use_tree_inner(mod_id, &mut buf, tree, &mut changed);
+        self.apply_use_tree_inner(mod_id, &mut buf, tree, false, &mut changed);
     }
 
     fn apply_use_tree_inner(
@@ -748,17 +749,18 @@ impl Sema {
         mod_id: usize,
         prefix: &mut Vec<String>,
         tree: &UseTree,
+        is_pub: bool,
         changed: &mut bool,
     ) {
         match tree {
             UseTree::Path { prefix: seg, rest } => {
                 prefix.push(seg.clone());
-                self.apply_use_tree_inner(mod_id, prefix, rest, changed);
+                self.apply_use_tree_inner(mod_id, prefix, rest, is_pub, changed);
                 prefix.pop();
             }
             UseTree::Group(list) => {
                 for sub in list {
-                    self.apply_use_tree_inner(mod_id, prefix, sub, changed);
+                    self.apply_use_tree_inner(mod_id, prefix, sub, is_pub, changed);
                 }
             }
             UseTree::Glob => {
@@ -846,8 +848,14 @@ impl Sema {
                         }
                     }
                     for (k, &v) in &src.generic_types {
+                        if !can_see_priv && src.private_generic_types.contains(k) {
+                            continue;
+                        }
                         if !dst.generic_types.contains_key(k) {
                             dst.generic_types.insert(k.clone(), v);
+                            if !is_pub {
+                                dst.private_generic_types.insert(k.clone());
+                            }
                             *changed = true;
                         }
                     }
@@ -928,11 +936,18 @@ impl Sema {
                             dst.types.insert(String::from(bind_name), v);
                             *changed = true;
                         }
-                        if let Some(v) = gid
-                            && dst.generic_types.get(bind_name) != Some(&v)
-                        {
-                            dst.generic_types.insert(String::from(bind_name), v);
-                            *changed = true;
+                        if let Some(v) = gid {
+                            if dst.generic_types.get(bind_name) != Some(&v) {
+                                dst.generic_types.insert(String::from(bind_name), v);
+                                if !is_pub {
+                                    dst.private_generic_types.insert(String::from(bind_name));
+                                } else {
+                                    dst.private_generic_types.remove(bind_name);
+                                }
+                                *changed = true;
+                            } else if is_pub && dst.private_generic_types.remove(bind_name) {
+                                *changed = true;
+                            }
                         }
                         if let Some(v) = tid
                             && dst.traits.get(bind_name) != Some(&v)

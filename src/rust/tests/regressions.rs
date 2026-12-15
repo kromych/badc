@@ -2897,3 +2897,217 @@ fn main() -> i32 {
         35,
     );
 }
+
+#[test]
+fn test_phase20_firecracker_vmm_regressions() {
+    run_rust_both(
+        r#"
+use std::collections::{HashMap, VecDeque};
+use std::ops::Mul;
+use std::sync::{Arc, atomic::{AtomicUsize, Ordering}, mpsc};
+
+static DROP_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+trait Emit {
+    fn emit(&self, out: &mut Vec<u8>);
+}
+
+struct Leaf {
+    data: Vec<u8>,
+}
+
+impl Drop for Leaf {
+    fn drop(&mut self) {
+        DROP_COUNT.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+impl Emit for Leaf {
+    fn emit(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.data);
+    }
+}
+
+struct Node<'a> {
+    children: Vec<&'a dyn Emit>,
+}
+
+impl Emit for Node<'_> {
+    fn emit(&self, out: &mut Vec<u8>) {
+        for c in &self.children {
+            c.emit(out);
+        }
+    }
+}
+
+struct NonDebug(i32);
+
+#[derive(Copy, Clone)]
+struct ScaleVec(f32, f32);
+
+impl Mul<f32> for ScaleVec {
+    type Output = ScaleVec;
+    fn mul(self, rhs: f32) -> ScaleVec {
+        ScaleVec(self.0 * rhs, self.1 * rhs)
+    }
+}
+
+impl Mul<ScaleVec> for ScaleVec {
+    type Output = ScaleVec;
+    fn mul(self, rhs: ScaleVec) -> ScaleVec {
+        ScaleVec(self.0 * rhs.0, self.1 * rhs.1)
+    }
+}
+
+struct WrapStr(String);
+
+impl TryFrom<&str> for WrapStr {
+    type Error = ();
+    fn try_from(s: &str) -> Result<Self, ()> {
+        Ok(WrapStr(String::from(s)))
+    }
+}
+
+fn deser_stub<T>() -> Result<T, ()> {
+    Err(())
+}
+
+fn seccomp_partial_map(run_err: bool) -> Result<HashMap<String, Arc<Vec<u64>>>, ()> {
+    if run_err {
+        return Ok(HashMap::new());
+    }
+    let result: HashMap<String, _> = deser_stub()?;
+    Ok(result
+        .into_iter()
+        .map(|(k, v)| (k.to_lowercase(), Arc::new(v)))
+        .collect())
+}
+
+fn labeled_block_break(hay: &[u8]) -> Result<(&[u8], &[u8]), &'static str> {
+    let (a, b) = 'outer: {
+        for i in 0..hay.len() {
+            if hay[i] == b':' {
+                break 'outer Ok(hay.split_at(i));
+            }
+        }
+        Err("missing")
+    }?;
+    Ok((a, b))
+}
+
+fn opt_map_result_expect(opt: Option<&String>) -> Option<usize> {
+    fn parse_len(s: &String) -> Result<usize, &'static str> {
+        Ok(s.len())
+    }
+    opt.map(parse_len).map(|x| x.expect("ok"))
+}
+
+fn accept_slice(s: &[u8]) -> usize {
+    s.len()
+}
+
+fn take_owned_box(v: Vec<u8>) -> usize {
+    v.len()
+}
+
+fn main() -> i32 {
+    // 1. vec![&Temp, ...] temporary lifetime promotion across nested vec! blocks.
+    let mut out = Vec::new();
+    Node {
+        children: vec![
+            &Leaf { data: vec![1, 2] },
+            &Node {
+                children: vec![&Leaf { data: vec![3, 4] }],
+            },
+        ],
+    }
+    .emit(&mut out);
+    assert_eq!(out, &[1, 2, 3, 4][..]);
+    assert_eq!(DROP_COUNT.load(Ordering::SeqCst), 2);
+
+    // 2. str::split_terminator and rsplit_terminator edge cases.
+    let a: Vec<&str> = "".split_terminator('/').collect();
+    assert_eq!(a.len(), 0);
+    let b: Vec<&str> = "a/b/".split_terminator('/').collect();
+    assert_eq!(b, &["a", "b"][..]);
+    let c: Vec<&str> = "a//".split_terminator('/').collect();
+    assert_eq!(c, &["a", ""][..]);
+    let d: Vec<&str> = "a/b/".rsplit_terminator('/').collect();
+    assert_eq!(d, &["b", "a"][..]);
+    let e: Vec<&str> = "x::y::".split_terminator("::").collect();
+    assert_eq!(e, &["x", "y"][..]);
+
+    // 3. VecDeque::iter_mut().rev() (DoubleEndedIterator + ExactSizeIterator) and remove/swap.
+    let mut dq = VecDeque::new();
+    dq.push_back(10);
+    dq.push_back(20);
+    dq.push_back(30);
+    let mut rev_sum = 0;
+    for x in dq.iter_mut().rev() {
+        *x += 1;
+        rev_sum = rev_sum * 100 + *x;
+    }
+    assert_eq!(rev_sum, 312111);
+    dq.swap(0, 2);
+    assert_eq!(dq.remove(1), Some(21));
+    assert_eq!(dq.pop_front(), Some(31));
+
+    // 4. mpsc Sender/Receiver/SendError Debug without T: Debug bound.
+    let (tx, rx) = mpsc::channel::<NonDebug>();
+    let _ = format!("{:?} {:?}", tx, rx);
+    drop(rx);
+    let err = tx.send(NonDebug(7)).unwrap_err();
+    let _ = format!("{:?}", err);
+
+    // 5. Option::get_or_insert_default + Option::map(fn_returning_result).map(|x| x.expect(...)).
+    let mut slot: Option<Vec<u8>> = None;
+    slot.get_or_insert_default().push(9);
+    assert_eq!(slot.unwrap(), &[9][..]);
+    let key = String::from("abcd");
+    assert_eq!(opt_map_result_expect(Some(&key)), Some(4));
+
+    // 6. Partial HashMap<String, _> + labeled block break + &vec![0; n] expecting &[u8].
+    assert!(seccomp_partial_map(true).unwrap().is_empty());
+    let (pre, post) = labeled_block_break(b"ab:cd").unwrap();
+    assert_eq!(pre, b"ab");
+    assert_eq!(post, b":cd");
+    assert_eq!(accept_slice(&vec![0; 5]), 5);
+
+    // 7. Non-Copy Box deref in if-let, reference cast hint, Vec::new + extend_from_slice assert_eq,
+    //    and overloaded Mul<f32> float hint.
+    let req = if true { Some(Box::new(vec![1u8, 2, 3])) } else { None };
+    if let Some(req) = req {
+        assert_eq!(take_owned_box(*req), 3);
+    }
+    assert_eq!((&"hi".try_into().unwrap() as &WrapStr).0.as_str(), "hi");
+    let expected_bytes = [0x01, 0x02, 0x03];
+    let mut buf = Vec::new();
+    buf.extend_from_slice(&vec![1u8, 2, 3]);
+    assert_eq!(&buf[..], &expected_bytes[..]);
+
+    let sv = ScaleVec(2.0, -3.0);
+    let bias = if sv.0 >= 0.0 { 1.0 } else { -1.0 };
+    let scaled = sv * bias;
+    assert_eq!(scaled.0 as i32, 2);
+
+    // 8. core::arch::x86_64 pure-Rust SIMD semantics + const-generic/legacy-arg parity.
+    unsafe {
+        use core::arch::x86_64::*;
+        let v = _mm_set_epi32(40, 30, 20, 10);
+        assert_eq!(_mm_extract_epi32::<1>(v), 20);
+        assert_eq!(_mm_extract_epi32(v, 2), 30);
+        let sh = _mm_shuffle_epi32::<0b00_01_10_11>(v);
+        assert_eq!(_mm_extract_epi32::<0>(sh), 40);
+        let cl = _mm_clmulepi64_si128(_mm_set_epi64x(0, 0b1011), _mm_set_epi64x(0, 0b11), 0x00);
+        assert_eq!(_mm_extract_epi64(cl, 0), 0b11101);
+        let f = _mm_setr_ps(1.0, 2.0, 3.0, 4.0);
+        let fs = _mm_shuffle_ps(f, f, 0b00_01_10_11);
+        assert_eq!(_mm_cvtss_f32(fs) as i32, 4);
+    }
+
+    42
+}
+"#,
+        42,
+    );
+}

@@ -146,6 +146,38 @@ pub mod ops {
         };
     }
     impl_prim_bin_ops!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize);
+    macro_rules! impl_prim_float_ops {
+        ($($t:ty),*) => {
+            $(
+                impl Add<$t> for $t { type Output = $t; #[inline] fn add(self, rhs: $t) -> $t { self + rhs } }
+                impl Add<&$t> for $t { type Output = $t; #[inline] fn add(self, rhs: &$t) -> $t { self + *rhs } }
+                impl Add<$t> for &$t { type Output = $t; #[inline] fn add(self, rhs: $t) -> $t { *self + rhs } }
+                impl Sub<$t> for $t { type Output = $t; #[inline] fn sub(self, rhs: $t) -> $t { self - rhs } }
+                impl Sub<&$t> for $t { type Output = $t; #[inline] fn sub(self, rhs: &$t) -> $t { self - *rhs } }
+                impl Sub<$t> for &$t { type Output = $t; #[inline] fn sub(self, rhs: $t) -> $t { *self - rhs } }
+                impl Mul<$t> for $t { type Output = $t; #[inline] fn mul(self, rhs: $t) -> $t { self * rhs } }
+                impl Mul<&$t> for $t { type Output = $t; #[inline] fn mul(self, rhs: &$t) -> $t { self * *rhs } }
+                impl Mul<$t> for &$t { type Output = $t; #[inline] fn mul(self, rhs: $t) -> $t { *self * rhs } }
+                impl Div<$t> for $t { type Output = $t; #[inline] fn div(self, rhs: $t) -> $t { self / rhs } }
+                impl Div<&$t> for $t { type Output = $t; #[inline] fn div(self, rhs: &$t) -> $t { self / *rhs } }
+                impl Div<$t> for &$t { type Output = $t; #[inline] fn div(self, rhs: $t) -> $t { *self / rhs } }
+                impl Rem<$t> for $t { type Output = $t; #[inline] fn rem(self, rhs: $t) -> $t { self % rhs } }
+                impl Rem<&$t> for $t { type Output = $t; #[inline] fn rem(self, rhs: &$t) -> $t { self % *rhs } }
+                impl Rem<$t> for &$t { type Output = $t; #[inline] fn rem(self, rhs: $t) -> $t { *self % rhs } }
+                impl AddAssign<$t> for $t { #[inline] fn add_assign(&mut self, rhs: $t) { *self += rhs; } }
+                impl AddAssign<&$t> for $t { #[inline] fn add_assign(&mut self, rhs: &$t) { *self += *rhs; } }
+                impl SubAssign<$t> for $t { #[inline] fn sub_assign(&mut self, rhs: $t) { *self -= rhs; } }
+                impl SubAssign<&$t> for $t { #[inline] fn sub_assign(&mut self, rhs: &$t) { *self -= *rhs; } }
+                impl MulAssign<$t> for $t { #[inline] fn mul_assign(&mut self, rhs: $t) { *self *= rhs; } }
+                impl MulAssign<&$t> for $t { #[inline] fn mul_assign(&mut self, rhs: &$t) { *self *= *rhs; } }
+                impl DivAssign<$t> for $t { #[inline] fn div_assign(&mut self, rhs: $t) { *self /= rhs; } }
+                impl DivAssign<&$t> for $t { #[inline] fn div_assign(&mut self, rhs: &$t) { *self /= *rhs; } }
+                impl RemAssign<$t> for $t { #[inline] fn rem_assign(&mut self, rhs: $t) { *self %= rhs; } }
+                impl RemAssign<&$t> for $t { #[inline] fn rem_assign(&mut self, rhs: &$t) { *self %= *rhs; } }
+            )*
+        };
+    }
+    impl_prim_float_ops!(f32, f64);
     macro_rules! impl_prim_neg {
         ($($t:ty),*) => {
             $(
@@ -585,6 +617,38 @@ pub mod __fmath {
         #[link_name = "cosf"] fn c_cosf(x: f32) -> f32;
         #[link_name = "tan"] fn c_tan(x: f64) -> f64;
         #[link_name = "tanf"] fn c_tanf(x: f32) -> f32;
+        #[link_name = "asin"] fn c_asin(x: f64) -> f64;
+        #[link_name = "asinf"] fn c_asinf(x: f32) -> f32;
+        #[link_name = "acos"] fn c_acos(x: f64) -> f64;
+        #[link_name = "acosf"] fn c_acosf(x: f32) -> f32;
+        #[link_name = "atan"] fn c_atan(x: f64) -> f64;
+        #[link_name = "atanf"] fn c_atanf(x: f32) -> f32;
+        #[link_name = "atan2"] fn c_atan2(y: f64, x: f64) -> f64;
+        #[link_name = "atan2f"] fn c_atan2f(y: f32, x: f32) -> f32;
+        #[link_name = "sinh"] fn c_sinh(x: f64) -> f64;
+        #[link_name = "sinhf"] fn c_sinhf(x: f32) -> f32;
+        #[link_name = "cosh"] fn c_cosh(x: f64) -> f64;
+        #[link_name = "coshf"] fn c_coshf(x: f32) -> f32;
+        #[link_name = "tanh"] fn c_tanh(x: f64) -> f64;
+        #[link_name = "tanhf"] fn c_tanhf(x: f32) -> f32;
+        #[link_name = "asinh"] fn c_asinh(x: f64) -> f64;
+        #[link_name = "asinhf"] fn c_asinhf(x: f32) -> f32;
+        #[link_name = "acosh"] fn c_acosh(x: f64) -> f64;
+        #[link_name = "acoshf"] fn c_acoshf(x: f32) -> f32;
+        #[link_name = "atanh"] fn c_atanh(x: f64) -> f64;
+        #[link_name = "atanhf"] fn c_atanhf(x: f32) -> f32;
+        #[link_name = "cbrt"] fn c_cbrt(x: f64) -> f64;
+        #[link_name = "cbrtf"] fn c_cbrtf(x: f32) -> f32;
+        #[link_name = "hypot"] fn c_hypot(x: f64, y: f64) -> f64;
+        #[link_name = "hypotf"] fn c_hypotf(x: f32, y: f32) -> f32;
+        #[link_name = "exp2"] fn c_exp2(x: f64) -> f64;
+        #[link_name = "exp2f"] fn c_exp2f(x: f32) -> f32;
+        #[link_name = "expm1"] fn c_expm1(x: f64) -> f64;
+        #[link_name = "expm1f"] fn c_expm1f(x: f32) -> f32;
+        #[link_name = "log1p"] fn c_log1p(x: f64) -> f64;
+        #[link_name = "log1pf"] fn c_log1pf(x: f32) -> f32;
+        #[link_name = "fma"] fn c_fma(x: f64, y: f64, z: f64) -> f64;
+        #[link_name = "fmaf"] fn c_fmaf(x: f32, y: f32, z: f32) -> f32;
     }
     #[inline] pub fn round(x: f64) -> f64 { unsafe { c_round(x) } }
     #[inline] pub fn roundf(x: f32) -> f32 { unsafe { c_roundf(x) } }
@@ -604,6 +668,64 @@ pub mod __fmath {
     #[inline] pub fn cosf(x: f32) -> f32 { unsafe { c_cosf(x) } }
     #[inline] pub fn tan(x: f64) -> f64 { unsafe { c_tan(x) } }
     #[inline] pub fn tanf(x: f32) -> f32 { unsafe { c_tanf(x) } }
+    #[inline] pub fn asin(x: f64) -> f64 { unsafe { c_asin(x) } }
+    #[inline] pub fn asinf(x: f32) -> f32 { unsafe { c_asinf(x) } }
+    #[inline] pub fn acos(x: f64) -> f64 { unsafe { c_acos(x) } }
+    #[inline] pub fn acosf(x: f32) -> f32 { unsafe { c_acosf(x) } }
+    #[inline] pub fn atan(x: f64) -> f64 { unsafe { c_atan(x) } }
+    #[inline] pub fn atanf(x: f32) -> f32 { unsafe { c_atanf(x) } }
+    #[inline] pub fn atan2(y: f64, x: f64) -> f64 { unsafe { c_atan2(y, x) } }
+    #[inline] pub fn atan2f(y: f32, x: f32) -> f32 { unsafe { c_atan2f(y, x) } }
+    #[inline] pub fn sinh(x: f64) -> f64 { unsafe { c_sinh(x) } }
+    #[inline] pub fn sinhf(x: f32) -> f32 { unsafe { c_sinhf(x) } }
+    #[inline] pub fn cosh(x: f64) -> f64 { unsafe { c_cosh(x) } }
+    #[inline] pub fn coshf(x: f32) -> f32 { unsafe { c_coshf(x) } }
+    #[inline] pub fn tanh(x: f64) -> f64 { unsafe { c_tanh(x) } }
+    #[inline] pub fn tanhf(x: f32) -> f32 { unsafe { c_tanhf(x) } }
+    #[inline] pub fn asinh(x: f64) -> f64 { unsafe { c_asinh(x) } }
+    #[inline] pub fn asinhf(x: f32) -> f32 { unsafe { c_asinhf(x) } }
+    #[inline] pub fn acosh(x: f64) -> f64 { unsafe { c_acosh(x) } }
+    #[inline] pub fn acoshf(x: f32) -> f32 { unsafe { c_acoshf(x) } }
+    #[inline] pub fn atanh(x: f64) -> f64 { unsafe { c_atanh(x) } }
+    #[inline] pub fn atanhf(x: f32) -> f32 { unsafe { c_atanhf(x) } }
+    #[inline] pub fn cbrt(x: f64) -> f64 { unsafe { c_cbrt(x) } }
+    #[inline] pub fn cbrtf(x: f32) -> f32 { unsafe { c_cbrtf(x) } }
+    #[inline] pub fn hypot(x: f64, y: f64) -> f64 { unsafe { c_hypot(x, y) } }
+    #[inline] pub fn hypotf(x: f32, y: f32) -> f32 { unsafe { c_hypotf(x, y) } }
+    #[inline] pub fn exp2(x: f64) -> f64 { unsafe { c_exp2(x) } }
+    #[inline] pub fn exp2f(x: f32) -> f32 { unsafe { c_exp2f(x) } }
+    #[inline] pub fn expm1(x: f64) -> f64 { unsafe { c_expm1(x) } }
+    #[inline] pub fn expm1f(x: f32) -> f32 { unsafe { c_expm1f(x) } }
+    #[inline] pub fn log1p(x: f64) -> f64 { unsafe { c_log1p(x) } }
+    #[inline] pub fn log1pf(x: f32) -> f32 { unsafe { c_log1pf(x) } }
+    #[inline] pub fn fma(x: f64, y: f64, z: f64) -> f64 { unsafe { c_fma(x, y, z) } }
+    #[inline] pub fn fmaf(x: f32, y: f32, z: f32) -> f32 { unsafe { c_fmaf(x, y, z) } }
+    #[inline] pub fn sin_cos_f64(x: f64) -> (f64, f64) { unsafe { (c_sin(x), c_cos(x)) } }
+    #[inline] pub fn sin_cos_f32(x: f32) -> (f32, f32) { unsafe { (c_sinf(x), c_cosf(x)) } }
+    #[inline] pub fn rem_euclid_f64(a: f64, b: f64) -> f64 {
+        let r = a % b;
+        if r < 0.0 { r + b.abs() } else { r }
+    }
+    #[inline] pub fn rem_euclid_f32(a: f32, b: f32) -> f32 {
+        let r = a % b;
+        if r < 0.0 { r + b.abs() } else { r }
+    }
+    #[inline] pub fn div_euclid_f64(a: f64, b: f64) -> f64 {
+        let q = (a / b).trunc();
+        if a % b < 0.0 {
+            if b > 0.0 { q - 1.0 } else { q + 1.0 }
+        } else {
+            q
+        }
+    }
+    #[inline] pub fn div_euclid_f32(a: f32, b: f32) -> f32 {
+        let q = (a / b).trunc();
+        if a % b < 0.0 {
+            if b > 0.0 { q - 1.0 } else { q + 1.0 }
+        } else {
+            q
+        }
+    }
     pub fn powi_f64(mut base: f64, exp: i32) -> f64 {
         let mut n: i64 = exp as i64;
         if n < 0 {
@@ -904,6 +1026,14 @@ pub mod num {
             impl crate::convert::From<$name> for $inner {
                 fn from(value: $name) -> $inner { value.0 }
             }
+            impl crate::ops::Div<$name> for $inner {
+                type Output = $inner;
+                fn div(self, other: $name) -> $inner { self / other.0 }
+            }
+            impl crate::ops::Rem<$name> for $inner {
+                type Output = $inner;
+                fn rem(self, other: $name) -> $inner { self % other.0 }
+            }
             impl crate::str::FromStr for $name {
                 type Err = ParseIntError;
                 fn from_str(s: &str) -> Result<$name, ParseIntError> {
@@ -975,6 +1105,127 @@ pub mod num {
         (NonZeroUsize, usize),
     );
     __impl_nonzero_signed!(
+        (NonZeroI8, i8),
+        (NonZeroI16, i16),
+        (NonZeroI32, i32),
+        (NonZeroI64, i64),
+        (NonZeroI128, i128),
+        (NonZeroIsize, isize),
+    );
+
+    #[doc(hidden)]
+    pub trait ZeroablePrimitive: crate::marker::Copy {
+        fn __is_zero(self) -> bool;
+    }
+    macro_rules! __impl_zeroable_prim {
+        ($($t:ty),* $(,)?) => {$(
+            impl ZeroablePrimitive for $t {
+                #[inline]
+                fn __is_zero(self) -> bool { self == 0 }
+            }
+        )*};
+    }
+    __impl_zeroable_prim!(u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize);
+
+    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    #[repr(transparent)]
+    pub struct NonZero<T>(T);
+    impl<T: ZeroablePrimitive> NonZero<T> {
+        #[inline]
+        pub fn new(n: T) -> crate::option::Option<NonZero<T>> {
+            if n.__is_zero() {
+                crate::option::Option::None
+            } else {
+                crate::option::Option::Some(NonZero(n))
+            }
+        }
+        #[inline]
+        pub const unsafe fn new_unchecked(n: T) -> NonZero<T> {
+            NonZero(n)
+        }
+        #[inline]
+        pub const fn get(self) -> T {
+            self.0
+        }
+    }
+    impl<T: crate::fmt::Display> crate::fmt::Display for NonZero<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Display::fmt(&self.0, f)
+        }
+    }
+    impl<T: crate::fmt::Debug> crate::fmt::Debug for NonZero<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Debug::fmt(&self.0, f)
+        }
+    }
+    macro_rules! __impl_generic_nonzero_unsigned {
+        ($(($alias:ident, $inner:ty)),* $(,)?) => {$(
+            impl NonZero<$inner> {
+                pub const MIN: NonZero<$inner> = NonZero(1);
+                pub const MAX: NonZero<$inner> = NonZero(<$inner>::MAX);
+                pub const fn leading_zeros(self) -> u32 { self.0.leading_zeros() }
+                pub const fn trailing_zeros(self) -> u32 { self.0.trailing_zeros() }
+                pub const fn is_power_of_two(self) -> bool { self.0.is_power_of_two() }
+            }
+            impl crate::convert::TryFrom<$inner> for NonZero<$inner> {
+                type Error = TryFromIntError;
+                fn try_from(value: $inner) -> Result<NonZero<$inner>, TryFromIntError> {
+                    if value == 0 { Result::Err(TryFromIntError) } else { Result::Ok(NonZero(value)) }
+                }
+            }
+            impl crate::convert::From<NonZero<$inner>> for $inner {
+                fn from(value: NonZero<$inner>) -> $inner { value.0 }
+            }
+            impl crate::convert::From<$alias> for NonZero<$inner> {
+                fn from(value: $alias) -> NonZero<$inner> { NonZero(value.get()) }
+            }
+            impl crate::convert::From<NonZero<$inner>> for $alias {
+                fn from(value: NonZero<$inner>) -> $alias { unsafe { $alias::new_unchecked(value.0) } }
+            }
+            impl crate::ops::Div<NonZero<$inner>> for $inner {
+                type Output = $inner;
+                fn div(self, other: NonZero<$inner>) -> $inner { self / other.0 }
+            }
+            impl crate::ops::Rem<NonZero<$inner>> for $inner {
+                type Output = $inner;
+                fn rem(self, other: NonZero<$inner>) -> $inner { self % other.0 }
+            }
+        )*};
+    }
+    __impl_generic_nonzero_unsigned!(
+        (NonZeroU8, u8),
+        (NonZeroU16, u16),
+        (NonZeroU32, u32),
+        (NonZeroU64, u64),
+        (NonZeroU128, u128),
+        (NonZeroUsize, usize),
+    );
+    macro_rules! __impl_generic_nonzero_signed {
+        ($(($alias:ident, $inner:ty)),* $(,)?) => {$(
+            impl NonZero<$inner> {
+                pub const MIN: NonZero<$inner> = NonZero(<$inner>::MIN);
+                pub const MAX: NonZero<$inner> = NonZero(<$inner>::MAX);
+                pub const fn leading_zeros(self) -> u32 { self.0.leading_zeros() }
+                pub const fn trailing_zeros(self) -> u32 { self.0.trailing_zeros() }
+            }
+            impl crate::convert::TryFrom<$inner> for NonZero<$inner> {
+                type Error = TryFromIntError;
+                fn try_from(value: $inner) -> Result<NonZero<$inner>, TryFromIntError> {
+                    if value == 0 { Result::Err(TryFromIntError) } else { Result::Ok(NonZero(value)) }
+                }
+            }
+            impl crate::convert::From<NonZero<$inner>> for $inner {
+                fn from(value: NonZero<$inner>) -> $inner { value.0 }
+            }
+            impl crate::convert::From<$alias> for NonZero<$inner> {
+                fn from(value: $alias) -> NonZero<$inner> { NonZero(value.get()) }
+            }
+            impl crate::convert::From<NonZero<$inner>> for $alias {
+                fn from(value: NonZero<$inner>) -> $alias { unsafe { $alias::new_unchecked(value.0) } }
+            }
+        )*};
+    }
+    __impl_generic_nonzero_signed!(
         (NonZeroI8, i8),
         (NonZeroI16, i16),
         (NonZeroI32, i32),
@@ -1634,6 +1885,21 @@ pub mod ffi {
         pub fn into_bytes_with_nul(self) -> crate::vec::Vec<u8> {
             self.inner
         }
+        pub fn into_string(self) -> crate::result::Result<crate::string::String, IntoStringError> {
+            let bytes = self.into_bytes();
+            match crate::string::String::from_utf8(bytes) {
+                crate::result::Result::Ok(s) => crate::result::Result::Ok(s),
+                crate::result::Result::Err(e) => {
+                    let utf8_err = e.utf8_error();
+                    let mut v = e.into_bytes();
+                    v.push(0);
+                    crate::result::Result::Err(IntoStringError {
+                        inner: CString { inner: v },
+                        error: utf8_err,
+                    })
+                }
+            }
+        }
         pub fn into_raw(self) -> *mut c_char {
             let len = self.inner.len();
             let raw = unsafe { crate::alloc::malloc(if len == 0 { 1 } else { len }) };
@@ -1665,6 +1931,30 @@ pub mod ffi {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             crate::fmt::Debug::fmt(self.as_c_str(), f)
         }
+    }
+    #[derive(Clone, PartialEq, Eq, Debug)]
+    pub struct IntoStringError {
+        inner: CString,
+        error: crate::str::Utf8Error,
+    }
+    impl IntoStringError {
+        pub fn into_cstring(self) -> CString { self.inner }
+        pub fn utf8_error(&self) -> crate::str::Utf8Error { self.error }
+    }
+    impl crate::fmt::Display for IntoStringError {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            f.write_str("C string contained non-utf8 bytes")
+        }
+    }
+    impl crate::error::Error for IntoStringError {}
+    impl crate::convert::AsRef<CStr> for CStr {
+        fn as_ref(&self) -> &CStr { self }
+    }
+    impl crate::convert::AsRef<CStr> for &CStr {
+        fn as_ref(&self) -> &CStr { *self }
+    }
+    impl crate::convert::AsRef<CStr> for CString {
+        fn as_ref(&self) -> &CStr { self.as_c_str() }
     }
 
     #[repr(transparent)]
@@ -2369,17 +2659,102 @@ pub mod os {
                 fn dev(&self) -> u64;
                 fn ino(&self) -> u64;
                 fn mode(&self) -> u32;
+                fn nlink(&self) -> u64;
+                fn uid(&self) -> u32;
+                fn gid(&self) -> u32;
+                fn rdev(&self) -> u64;
                 fn size(&self) -> u64;
+                fn blksize(&self) -> u64;
+                fn blocks(&self) -> u64;
             }
             impl MetadataExt for crate::fs::Metadata {
                 fn dev(&self) -> u64 { self.__dev() }
                 fn ino(&self) -> u64 { self.__ino() }
-                fn mode(&self) -> u32 { 0o644 }
+                fn mode(&self) -> u32 { self.__mode() }
+                fn nlink(&self) -> u64 { self.__nlink() }
+                fn uid(&self) -> u32 { 0 }
+                fn gid(&self) -> u32 { 0 }
+                fn rdev(&self) -> u64 { 0 }
                 fn size(&self) -> u64 { self.len() }
+                fn blksize(&self) -> u64 { 4096 }
+                fn blocks(&self) -> u64 { (self.len() + 511) / 512 }
+            }
+            extern "C" {
+                #[link_name = "fchown"]
+                fn __c_fchown(fd: i32, owner: u32, group: u32) -> i32;
+                #[link_name = "chown"]
+                fn __c_chown(path: *const crate::ffi::c_char, owner: u32, group: u32) -> i32;
+                #[link_name = "lchown"]
+                fn __c_lchown(path: *const crate::ffi::c_char, owner: u32, group: u32) -> i32;
+            }
+            pub fn fchown<F: crate::os::fd::AsFd>(
+                fd: F,
+                owner: crate::option::Option<u32>,
+                group: crate::option::Option<u32>,
+            ) -> crate::io::Result<()> {
+                use crate::os::fd::AsRawFd;
+                let raw = fd.as_fd().as_raw_fd();
+                let u = match owner { crate::option::Option::Some(v) => v, crate::option::Option::None => 0xFFFF_FFFFu32 };
+                let g = match group { crate::option::Option::Some(v) => v, crate::option::Option::None => 0xFFFF_FFFFu32 };
+                if unsafe { __c_fchown(raw, u, g) } == 0 {
+                    crate::result::Result::Ok(())
+                } else {
+                    crate::result::Result::Err(crate::io::Error::last_os_error())
+                }
+            }
+            pub fn chown<P: crate::convert::AsRef<crate::path::Path>>(
+                path: P,
+                owner: crate::option::Option<u32>,
+                group: crate::option::Option<u32>,
+            ) -> crate::io::Result<()> {
+                let s = <P as crate::convert::AsRef<crate::path::Path>>::as_ref(&path).as_str();
+                let cs = match crate::ffi::CString::new(s.as_bytes()) {
+                    crate::result::Result::Ok(c) => c,
+                    crate::result::Result::Err(_) => return crate::result::Result::Err(crate::io::Error::from(crate::io::ErrorKind::InvalidInput)),
+                };
+                let u = match owner { crate::option::Option::Some(v) => v, crate::option::Option::None => 0xFFFF_FFFFu32 };
+                let g = match group { crate::option::Option::Some(v) => v, crate::option::Option::None => 0xFFFF_FFFFu32 };
+                if unsafe { __c_chown(cs.as_ptr(), u, g) } == 0 {
+                    crate::result::Result::Ok(())
+                } else {
+                    crate::result::Result::Err(crate::io::Error::last_os_error())
+                }
+            }
+            pub fn lchown<P: crate::convert::AsRef<crate::path::Path>>(
+                path: P,
+                owner: crate::option::Option<u32>,
+                group: crate::option::Option<u32>,
+            ) -> crate::io::Result<()> {
+                let s = <P as crate::convert::AsRef<crate::path::Path>>::as_ref(&path).as_str();
+                let cs = match crate::ffi::CString::new(s.as_bytes()) {
+                    crate::result::Result::Ok(c) => c,
+                    crate::result::Result::Err(_) => return crate::result::Result::Err(crate::io::Error::from(crate::io::ErrorKind::InvalidInput)),
+                };
+                let u = match owner { crate::option::Option::Some(v) => v, crate::option::Option::None => 0xFFFF_FFFFu32 };
+                let g = match group { crate::option::Option::Some(v) => v, crate::option::Option::None => 0xFFFF_FFFFu32 };
+                if unsafe { __c_lchown(cs.as_ptr(), u, g) } == 0 {
+                    crate::result::Result::Ok(())
+                } else {
+                    crate::result::Result::Err(crate::io::Error::last_os_error())
+                }
             }
         }
 
         pub mod process {
+            pub trait CommandExt {
+                fn uid(&mut self, id: u32) -> &mut crate::process::Command;
+                fn gid(&mut self, id: u32) -> &mut crate::process::Command;
+                fn arg0<S: crate::convert::AsRef<crate::ffi::OsStr>>(&mut self, arg: S) -> &mut crate::process::Command;
+                fn process_group(&mut self, pgroup: i32) -> &mut crate::process::Command;
+                fn exec(&mut self) -> crate::io::Error;
+            }
+            impl CommandExt for crate::process::Command {
+                fn uid(&mut self, id: u32) -> &mut crate::process::Command { self.__set_uid(id) }
+                fn gid(&mut self, id: u32) -> &mut crate::process::Command { self.__set_gid(id) }
+                fn arg0<S: crate::convert::AsRef<crate::ffi::OsStr>>(&mut self, _arg: S) -> &mut crate::process::Command { self }
+                fn process_group(&mut self, _pgroup: i32) -> &mut crate::process::Command { self }
+                fn exec(&mut self) -> crate::io::Error { self.__exec() }
+            }
             pub trait ExitStatusExt {
                 fn from_raw(raw: i32) -> Self;
                 fn signal(&self) -> crate::option::Option<i32>;
@@ -2945,11 +3320,65 @@ pub mod os {
             }
         }
 
+        pub mod thread {
+            pub type RawPthread = u64;
+            pub trait JoinHandleExt {
+                fn as_pthread_t(&self) -> RawPthread;
+                fn into_pthread_t(self) -> RawPthread;
+            }
+            impl<T> JoinHandleExt for crate::thread::JoinHandle<T> {
+                fn as_pthread_t(&self) -> RawPthread { 0 }
+                fn into_pthread_t(self) -> RawPthread { 0 }
+            }
+        }
+
         pub mod prelude {
             pub use crate::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
             pub use crate::os::unix::ffi::{OsStrExt, OsStringExt};
             pub use crate::os::unix::fs::{DirBuilderExt, DirEntryExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-            pub use crate::os::unix::process::ExitStatusExt;
+            pub use crate::os::unix::process::{CommandExt, ExitStatusExt};
+            pub use crate::os::unix::thread::JoinHandleExt;
+        }
+    }
+
+    pub mod linux {
+        pub mod fs {
+            pub trait MetadataExt {
+                fn st_dev(&self) -> u64;
+                fn st_ino(&self) -> u64;
+                fn st_mode(&self) -> u32;
+                fn st_nlink(&self) -> u64;
+                fn st_uid(&self) -> u32;
+                fn st_gid(&self) -> u32;
+                fn st_rdev(&self) -> u64;
+                fn st_size(&self) -> u64;
+                fn st_atime(&self) -> i64;
+                fn st_atime_nsec(&self) -> i64;
+                fn st_mtime(&self) -> i64;
+                fn st_mtime_nsec(&self) -> i64;
+                fn st_ctime(&self) -> i64;
+                fn st_ctime_nsec(&self) -> i64;
+                fn st_blksize(&self) -> u64;
+                fn st_blocks(&self) -> u64;
+            }
+            impl MetadataExt for crate::fs::Metadata {
+                fn st_dev(&self) -> u64 { self.__dev() }
+                fn st_ino(&self) -> u64 { self.__ino() }
+                fn st_mode(&self) -> u32 { self.__mode() }
+                fn st_nlink(&self) -> u64 { self.__nlink() }
+                fn st_uid(&self) -> u32 { 0 }
+                fn st_gid(&self) -> u32 { 0 }
+                fn st_rdev(&self) -> u64 { 0 }
+                fn st_size(&self) -> u64 { self.len() }
+                fn st_atime(&self) -> i64 { 0 }
+                fn st_atime_nsec(&self) -> i64 { 0 }
+                fn st_mtime(&self) -> i64 { 0 }
+                fn st_mtime_nsec(&self) -> i64 { 0 }
+                fn st_ctime(&self) -> i64 { 0 }
+                fn st_ctime_nsec(&self) -> i64 { 0 }
+                fn st_blksize(&self) -> u64 { 4096 }
+                fn st_blocks(&self) -> u64 { (self.len() + 511) / 512 }
+            }
         }
     }
 }

@@ -1042,6 +1042,16 @@ pub mod time {
             self.saturating_duration_since(other)
         }
     }
+    impl crate::ops::AddAssign<Duration> for Instant {
+        fn add_assign(&mut self, other: Duration) {
+            *self = self.checked_add(other).unwrap();
+        }
+    }
+    impl crate::ops::SubAssign<Duration> for Instant {
+        fn sub_assign(&mut self, other: Duration) {
+            *self = self.checked_sub(other).unwrap();
+        }
+    }
 
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
     pub struct SystemTimeError(Duration);
@@ -1582,24 +1592,45 @@ pub mod array {
 
 pub mod arch {
     pub mod aarch64 {
-        #[repr(C)]
+        #[repr(C, align(16))]
         #[derive(Copy, Clone, Debug)]
         pub struct uint8x16_t(pub [u8; 16]);
-        #[repr(C)]
+        #[repr(C, align(8))]
         #[derive(Copy, Clone, Debug)]
         pub struct uint8x8_t(pub [u8; 8]);
-        #[repr(C)]
+        #[repr(C, align(16))]
         #[derive(Copy, Clone, Debug)]
         pub struct uint16x8_t(pub [u16; 8]);
-        #[repr(C)]
+        #[repr(C, align(16))]
         #[derive(Copy, Clone, Debug)]
         pub struct uint32x4_t(pub [u32; 4]);
-        #[repr(C)]
+        #[repr(C, align(8))]
         #[derive(Copy, Clone, Debug)]
         pub struct uint64x1_t(pub [u64; 1]);
-        #[repr(C)]
+        #[repr(C, align(16))]
         #[derive(Copy, Clone, Debug)]
         pub struct uint64x2_t(pub [u64; 2]);
+        #[repr(C, align(8))]
+        #[derive(Copy, Clone, Debug)]
+        pub struct int32x2_t(pub [i32; 2]);
+        #[repr(C, align(16))]
+        #[derive(Copy, Clone, Debug)]
+        pub struct int32x4_t(pub [i32; 4]);
+        #[repr(C, align(16))]
+        #[derive(Copy, Clone, Debug)]
+        pub struct int64x2_t(pub [i64; 2]);
+        #[repr(C, align(8))]
+        #[derive(Copy, Clone, Debug)]
+        pub struct uint32x2_t(pub [u32; 2]);
+        #[repr(C, align(8))]
+        #[derive(Copy, Clone, Debug)]
+        pub struct float32x2_t(pub [f32; 2]);
+        #[repr(C, align(16))]
+        #[derive(Copy, Clone, Debug)]
+        pub struct float32x4_t(pub [f32; 4]);
+        #[repr(C, align(16))]
+        #[derive(Copy, Clone, Debug)]
+        pub struct float64x2_t(pub [f64; 2]);
 
         pub unsafe fn vdupq_n_u8(val: u8) -> uint8x16_t {
             uint8x16_t([val; 16])
@@ -2072,8 +2103,341 @@ pub mod arch {
             a.0[0]
         }
         pub unsafe fn vgetq_lane_u64(a: uint64x2_t, lane: i32) -> u64 {
-            a.0[lane as usize]
+            a.0[(lane & 1) as usize]
         }
+        pub unsafe fn vgetq_lane_f32(a: float32x4_t, lane: i32) -> f32 {
+            a.0[(lane & 3) as usize]
+        }
+        pub unsafe fn vget_lane_f32(a: float32x2_t, lane: i32) -> f32 {
+            a.0[(lane & 1) as usize]
+        }
+        pub unsafe fn vdups_laneq_f32(a: float32x4_t, lane: i32) -> f32 {
+            a.0[(lane & 3) as usize]
+        }
+        pub unsafe fn vget_low_f32(a: float32x4_t) -> float32x2_t {
+            float32x2_t([a.0[0], a.0[1]])
+        }
+        pub unsafe fn vget_high_f32(a: float32x4_t) -> float32x2_t {
+            float32x2_t([a.0[2], a.0[3]])
+        }
+        pub unsafe fn vdupq_n_f32(val: f32) -> float32x4_t {
+            float32x4_t([val, val, val, val])
+        }
+        pub unsafe fn vdupq_n_s32(val: i32) -> int32x4_t {
+            int32x4_t([val, val, val, val])
+        }
+        pub unsafe fn vdupq_lane_f32(a: float32x2_t, lane: i32) -> float32x4_t {
+            let v = a.0[(lane & 1) as usize];
+            float32x4_t([v, v, v, v])
+        }
+        pub unsafe fn vdupq_laneq_f32(a: float32x4_t, lane: i32) -> float32x4_t {
+            let v = a.0[(lane & 3) as usize];
+            float32x4_t([v, v, v, v])
+        }
+        pub unsafe fn vld1q_f32(ptr: *const f32) -> float32x4_t {
+            float32x4_t([*ptr, *ptr.add(1), *ptr.add(2), *ptr.add(3)])
+        }
+        pub unsafe fn vld1q_dup_f32(ptr: *const f32) -> float32x4_t {
+            let v = *ptr;
+            float32x4_t([v, v, v, v])
+        }
+        pub unsafe fn vst1q_f32(ptr: *mut f32, a: float32x4_t) {
+            *ptr = a.0[0];
+            *ptr.add(1) = a.0[1];
+            *ptr.add(2) = a.0[2];
+            *ptr.add(3) = a.0[3];
+        }
+        pub unsafe fn vsetq_lane_f32(val: f32, mut a: float32x4_t, lane: i32) -> float32x4_t {
+            a.0[(lane & 3) as usize] = val;
+            a
+        }
+        pub unsafe fn vsetq_lane_u32(val: u32, mut a: uint32x4_t, lane: i32) -> uint32x4_t {
+            a.0[(lane & 3) as usize] = val;
+            a
+        }
+        pub unsafe fn vsetq_lane_u64(val: u64, mut a: uint64x2_t, lane: i32) -> uint64x2_t {
+            a.0[(lane & 1) as usize] = val;
+            a
+        }
+        pub unsafe fn vabsq_f32(a: float32x4_t) -> float32x4_t {
+            float32x4_t([a.0[0].abs(), a.0[1].abs(), a.0[2].abs(), a.0[3].abs()])
+        }
+        pub unsafe fn vnegq_f32(a: float32x4_t) -> float32x4_t {
+            float32x4_t([-a.0[0], -a.0[1], -a.0[2], -a.0[3]])
+        }
+        pub unsafe fn vaddq_f32(a: float32x4_t, b: float32x4_t) -> float32x4_t {
+            float32x4_t([
+                a.0[0] + b.0[0],
+                a.0[1] + b.0[1],
+                a.0[2] + b.0[2],
+                a.0[3] + b.0[3],
+            ])
+        }
+        pub unsafe fn vaddvq_f32(a: float32x4_t) -> f32 {
+            a.0[0] + a.0[1] + a.0[2] + a.0[3]
+        }
+        pub unsafe fn vsubq_f32(a: float32x4_t, b: float32x4_t) -> float32x4_t {
+            float32x4_t([
+                a.0[0] - b.0[0],
+                a.0[1] - b.0[1],
+                a.0[2] - b.0[2],
+                a.0[3] - b.0[3],
+            ])
+        }
+        pub unsafe fn vsub_f32(a: float32x2_t, b: float32x2_t) -> float32x2_t {
+            float32x2_t([a.0[0] - b.0[0], a.0[1] - b.0[1]])
+        }
+        pub unsafe fn vmulq_f32(a: float32x4_t, b: float32x4_t) -> float32x4_t {
+            float32x4_t([
+                a.0[0] * b.0[0],
+                a.0[1] * b.0[1],
+                a.0[2] * b.0[2],
+                a.0[3] * b.0[3],
+            ])
+        }
+        pub unsafe fn vmulq_n_f32(a: float32x4_t, b: f32) -> float32x4_t {
+            float32x4_t([a.0[0] * b, a.0[1] * b, a.0[2] * b, a.0[3] * b])
+        }
+        pub unsafe fn vmul_lane_f32(a: float32x2_t, b: float32x2_t, lane: i32) -> float32x2_t {
+            let s = b.0[(lane & 1) as usize];
+            float32x2_t([a.0[0] * s, a.0[1] * s])
+        }
+        pub unsafe fn vmuls_laneq_f32(a: f32, b: float32x4_t, lane: i32) -> f32 {
+            a * b.0[(lane & 3) as usize]
+        }
+        pub unsafe fn vdivq_f32(a: float32x4_t, b: float32x4_t) -> float32x4_t {
+            float32x4_t([
+                a.0[0] / b.0[0],
+                a.0[1] / b.0[1],
+                a.0[2] / b.0[2],
+                a.0[3] / b.0[3],
+            ])
+        }
+        pub unsafe fn vfmaq_f32(a: float32x4_t, b: float32x4_t, c: float32x4_t) -> float32x4_t {
+            float32x4_t([
+                a.0[0] + b.0[0] * c.0[0],
+                a.0[1] + b.0[1] * c.0[1],
+                a.0[2] + b.0[2] * c.0[2],
+                a.0[3] + b.0[3] * c.0[3],
+            ])
+        }
+        pub unsafe fn vfmaq_lane_f32(
+            a: float32x4_t,
+            b: float32x4_t,
+            c: float32x2_t,
+            lane: i32,
+        ) -> float32x4_t {
+            let s = c.0[(lane & 1) as usize];
+            float32x4_t([
+                a.0[0] + b.0[0] * s,
+                a.0[1] + b.0[1] * s,
+                a.0[2] + b.0[2] * s,
+                a.0[3] + b.0[3] * s,
+            ])
+        }
+        pub unsafe fn vfmsq_f32(a: float32x4_t, b: float32x4_t, c: float32x4_t) -> float32x4_t {
+            float32x4_t([
+                a.0[0] - b.0[0] * c.0[0],
+                a.0[1] - b.0[1] * c.0[1],
+                a.0[2] - b.0[2] * c.0[2],
+                a.0[3] - b.0[3] * c.0[3],
+            ])
+        }
+        pub unsafe fn vandq_u32(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+            uint32x4_t([
+                a.0[0] & b.0[0],
+                a.0[1] & b.0[1],
+                a.0[2] & b.0[2],
+                a.0[3] & b.0[3],
+            ])
+        }
+        pub unsafe fn vorrq_u32(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+            uint32x4_t([
+                a.0[0] | b.0[0],
+                a.0[1] | b.0[1],
+                a.0[2] | b.0[2],
+                a.0[3] | b.0[3],
+            ])
+        }
+        pub unsafe fn veorq_u32(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+            uint32x4_t([
+                a.0[0] ^ b.0[0],
+                a.0[1] ^ b.0[1],
+                a.0[2] ^ b.0[2],
+                a.0[3] ^ b.0[3],
+            ])
+        }
+        pub unsafe fn vmvnq_u32(a: uint32x4_t) -> uint32x4_t {
+            uint32x4_t([!a.0[0], !a.0[1], !a.0[2], !a.0[3]])
+        }
+        pub unsafe fn vceqq_f32(a: float32x4_t, b: float32x4_t) -> uint32x4_t {
+            uint32x4_t([
+                if a.0[0] == b.0[0] { 0xFFFF_FFFF } else { 0 },
+                if a.0[1] == b.0[1] { 0xFFFF_FFFF } else { 0 },
+                if a.0[2] == b.0[2] { 0xFFFF_FFFF } else { 0 },
+                if a.0[3] == b.0[3] { 0xFFFF_FFFF } else { 0 },
+            ])
+        }
+        pub unsafe fn vcgeq_f32(a: float32x4_t, b: float32x4_t) -> uint32x4_t {
+            uint32x4_t([
+                if a.0[0] >= b.0[0] { 0xFFFF_FFFF } else { 0 },
+                if a.0[1] >= b.0[1] { 0xFFFF_FFFF } else { 0 },
+                if a.0[2] >= b.0[2] { 0xFFFF_FFFF } else { 0 },
+                if a.0[3] >= b.0[3] { 0xFFFF_FFFF } else { 0 },
+            ])
+        }
+        pub unsafe fn vcgtq_f32(a: float32x4_t, b: float32x4_t) -> uint32x4_t {
+            uint32x4_t([
+                if a.0[0] > b.0[0] { 0xFFFF_FFFF } else { 0 },
+                if a.0[1] > b.0[1] { 0xFFFF_FFFF } else { 0 },
+                if a.0[2] > b.0[2] { 0xFFFF_FFFF } else { 0 },
+                if a.0[3] > b.0[3] { 0xFFFF_FFFF } else { 0 },
+            ])
+        }
+        pub unsafe fn vcleq_f32(a: float32x4_t, b: float32x4_t) -> uint32x4_t {
+            uint32x4_t([
+                if a.0[0] <= b.0[0] { 0xFFFF_FFFF } else { 0 },
+                if a.0[1] <= b.0[1] { 0xFFFF_FFFF } else { 0 },
+                if a.0[2] <= b.0[2] { 0xFFFF_FFFF } else { 0 },
+                if a.0[3] <= b.0[3] { 0xFFFF_FFFF } else { 0 },
+            ])
+        }
+        pub unsafe fn vcltq_f32(a: float32x4_t, b: float32x4_t) -> uint32x4_t {
+            uint32x4_t([
+                if a.0[0] < b.0[0] { 0xFFFF_FFFF } else { 0 },
+                if a.0[1] < b.0[1] { 0xFFFF_FFFF } else { 0 },
+                if a.0[2] < b.0[2] { 0xFFFF_FFFF } else { 0 },
+                if a.0[3] < b.0[3] { 0xFFFF_FFFF } else { 0 },
+            ])
+        }
+        pub unsafe fn vcltq_s32(a: int32x4_t, b: int32x4_t) -> uint32x4_t {
+            uint32x4_t([
+                if a.0[0] < b.0[0] { 0xFFFF_FFFF } else { 0 },
+                if a.0[1] < b.0[1] { 0xFFFF_FFFF } else { 0 },
+                if a.0[2] < b.0[2] { 0xFFFF_FFFF } else { 0 },
+                if a.0[3] < b.0[3] { 0xFFFF_FFFF } else { 0 },
+            ])
+        }
+        pub unsafe fn vbslq_f32(mask: uint32x4_t, a: float32x4_t, b: float32x4_t) -> float32x4_t {
+            float32x4_t([
+                f32::from_bits((a.0[0].to_bits() & mask.0[0]) | (b.0[0].to_bits() & !mask.0[0])),
+                f32::from_bits((a.0[1].to_bits() & mask.0[1]) | (b.0[1].to_bits() & !mask.0[1])),
+                f32::from_bits((a.0[2].to_bits() & mask.0[2]) | (b.0[2].to_bits() & !mask.0[2])),
+                f32::from_bits((a.0[3].to_bits() & mask.0[3]) | (b.0[3].to_bits() & !mask.0[3])),
+            ])
+        }
+        pub unsafe fn vreinterpretq_u32_f32(a: float32x4_t) -> uint32x4_t {
+            uint32x4_t([
+                a.0[0].to_bits(),
+                a.0[1].to_bits(),
+                a.0[2].to_bits(),
+                a.0[3].to_bits(),
+            ])
+        }
+        pub unsafe fn vreinterpretq_s32_f32(a: float32x4_t) -> int32x4_t {
+            int32x4_t([
+                a.0[0].to_bits() as i32,
+                a.0[1].to_bits() as i32,
+                a.0[2].to_bits() as i32,
+                a.0[3].to_bits() as i32,
+            ])
+        }
+        pub unsafe fn vreinterpretq_f32_u32(a: uint32x4_t) -> float32x4_t {
+            float32x4_t([
+                f32::from_bits(a.0[0]),
+                f32::from_bits(a.0[1]),
+                f32::from_bits(a.0[2]),
+                f32::from_bits(a.0[3]),
+            ])
+        }
+        pub unsafe fn vreinterpretq_u64_f32(a: float32x4_t) -> uint64x2_t {
+            uint64x2_t([
+                (a.0[0].to_bits() as u64) | ((a.0[1].to_bits() as u64) << 32),
+                (a.0[2].to_bits() as u64) | ((a.0[3].to_bits() as u64) << 32),
+            ])
+        }
+        pub unsafe fn vreinterpretq_f32_u64(a: uint64x2_t) -> float32x4_t {
+            float32x4_t([
+                f32::from_bits(a.0[0] as u32),
+                f32::from_bits((a.0[0] >> 32) as u32),
+                f32::from_bits(a.0[1] as u32),
+                f32::from_bits((a.0[1] >> 32) as u32),
+            ])
+        }
+        pub unsafe fn vextq_f32(a: float32x4_t, b: float32x4_t, n: i32) -> float32x4_t {
+            let all = [a.0[0], a.0[1], a.0[2], a.0[3], b.0[0], b.0[1], b.0[2], b.0[3]];
+            let k = (n & 3) as usize;
+            float32x4_t([all[k], all[k + 1], all[k + 2], all[k + 3]])
+        }
+        pub unsafe fn vextq_u32(a: uint32x4_t, b: uint32x4_t, n: i32) -> uint32x4_t {
+            let all = [a.0[0], a.0[1], a.0[2], a.0[3], b.0[0], b.0[1], b.0[2], b.0[3]];
+            let k = (n & 3) as usize;
+            uint32x4_t([all[k], all[k + 1], all[k + 2], all[k + 3]])
+        }
+        pub unsafe fn vrev64q_f32(a: float32x4_t) -> float32x4_t {
+            float32x4_t([a.0[1], a.0[0], a.0[3], a.0[2]])
+        }
+        pub unsafe fn vtrn1q_f32(a: float32x4_t, b: float32x4_t) -> float32x4_t {
+            float32x4_t([a.0[0], b.0[0], a.0[2], b.0[2]])
+        }
+        pub unsafe fn vtrn2q_f32(a: float32x4_t, b: float32x4_t) -> float32x4_t {
+            float32x4_t([a.0[1], b.0[1], a.0[3], b.0[3]])
+        }
+        pub unsafe fn vuzp1q_f32(a: float32x4_t, b: float32x4_t) -> float32x4_t {
+            float32x4_t([a.0[0], a.0[2], b.0[0], b.0[2]])
+        }
+        pub unsafe fn vuzp2q_f32(a: float32x4_t, b: float32x4_t) -> float32x4_t {
+            float32x4_t([a.0[1], a.0[3], b.0[1], b.0[3]])
+        }
+        pub unsafe fn vzip1q_f32(a: float32x4_t, b: float32x4_t) -> float32x4_t {
+            float32x4_t([a.0[0], b.0[0], a.0[1], b.0[1]])
+        }
+        pub unsafe fn vzip2q_f32(a: float32x4_t, b: float32x4_t) -> float32x4_t {
+            float32x4_t([a.0[2], b.0[2], a.0[3], b.0[3]])
+        }
+        pub unsafe fn vzip2q_u64(a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
+            uint64x2_t([a.0[1], b.0[1]])
+        }
+        #[inline]
+        fn __f32_round_ties_even(x: f32) -> f32 {
+            let f = x.floor();
+            let diff = x - f;
+            if diff < 0.5 {
+                f
+            } else if diff > 0.5 {
+                f + 1.0
+            } else if (f * 0.5).trunc() * 2.0 == f {
+                f
+            } else {
+                f + 1.0
+            }
+        }
+        pub unsafe fn vrndaq_f32(a: float32x4_t) -> float32x4_t {
+            float32x4_t([a.0[0].round(), a.0[1].round(), a.0[2].round(), a.0[3].round()])
+        }
+        pub unsafe fn vrndmq_f32(a: float32x4_t) -> float32x4_t {
+            float32x4_t([a.0[0].floor(), a.0[1].floor(), a.0[2].floor(), a.0[3].floor()])
+        }
+        pub unsafe fn vrndnq_f32(a: float32x4_t) -> float32x4_t {
+            float32x4_t([
+                __f32_round_ties_even(a.0[0]),
+                __f32_round_ties_even(a.0[1]),
+                __f32_round_ties_even(a.0[2]),
+                __f32_round_ties_even(a.0[3]),
+            ])
+        }
+        pub unsafe fn vrndpq_f32(a: float32x4_t) -> float32x4_t {
+            float32x4_t([a.0[0].ceil(), a.0[1].ceil(), a.0[2].ceil(), a.0[3].ceil()])
+        }
+        pub unsafe fn vrndq_f32(a: float32x4_t) -> float32x4_t {
+            float32x4_t([a.0[0].trunc(), a.0[1].trunc(), a.0[2].trunc(), a.0[3].trunc()])
+        }
+    }
+    pub mod x86_64 {
+        pub use crate::__arch_x86::*;
+    }
+    pub mod x86 {
+        pub use crate::__arch_x86::*;
     }
 }
 
@@ -2101,6 +2465,34 @@ impl str {
     }
     pub fn contains(&self, pat: &str) -> bool {
         crate::str::contains(self, pat)
+    }
+    pub fn make_ascii_lowercase(&mut self) {
+        let len = self.len();
+        let ptr = self.as_ptr() as *mut u8;
+        let mut i: usize = 0;
+        while i < len {
+            unsafe {
+                let b = *ptr.add(i);
+                if b >= b'A' && b <= b'Z' {
+                    *ptr.add(i) = b + 32;
+                }
+            }
+            i += 1;
+        }
+    }
+    pub fn make_ascii_uppercase(&mut self) {
+        let len = self.len();
+        let ptr = self.as_ptr() as *mut u8;
+        let mut i: usize = 0;
+        while i < len {
+            unsafe {
+                let b = *ptr.add(i);
+                if b >= b'a' && b <= b'z' {
+                    *ptr.add(i) = b - 32;
+                }
+            }
+            i += 1;
+        }
     }
 }
 

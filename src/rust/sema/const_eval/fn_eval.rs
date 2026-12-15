@@ -23,6 +23,117 @@ impl Sema {
         self.const_env.last()?.get(name).cloned()
     }
 
+    pub(crate) fn eval_const_fn_with_vals(
+        &mut self,
+        fid: FnId,
+        args: &[(ConstVal, TypeId)],
+        span: Span,
+    ) -> Result<(ConstVal, TypeId), RustError> {
+        if self.const_env.len() >= MAX_CONST_DEPTH {
+            return Err(RustError::new(
+                Phase::Sema,
+                span,
+                "constant evaluation recursion limit exceeded",
+            ));
+        }
+        let (fn_mod, fn_self, decl) = self.const_fns.get(&fid).cloned().ok_or_else(|| {
+            RustError::new(
+                Phase::Sema,
+                span,
+                "function is not `const fn` and cannot be called in constant context",
+            )
+        })?;
+        let Some(ref body) = decl.body else {
+            return Err(RustError::new(
+                Phase::Sema,
+                span,
+                "extern function cannot be called in constant context",
+            ));
+        };
+        let pushed_subst = if let Some(sub) = self.const_fn_substs.get(&fid).cloned() {
+            self.push_subst(sub);
+            true
+        } else {
+            false
+        };
+        let eval_res = (|| -> Result<(ConstVal, TypeId), RustError> {
+            let param_tys = self.fn_sigs[fid.0 as usize].params.clone();
+            let sig_ret = self.fn_sigs[fid.0 as usize].ret;
+            let mut frame: BTreeMap<String, (ConstVal, TypeId)> = BTreeMap::new();
+            for (pi, p) in decl.params.iter().enumerate() {
+                let Some((av, aty)) = args.get(pi) else {
+                    return Err(RustError::new(
+                        Phase::Sema,
+                        span,
+                        "too few arguments in const fn call",
+                    ));
+                };
+                let expected_pt = param_tys.get(pi).copied();
+                match p {
+                    FnParam::SelfParam { .. } => {
+                        frame.insert(String::from("self"), (av.clone(), *aty));
+                    }
+                    FnParam::Typed { pat, .. } => {
+                        let final_ty = expected_pt.unwrap_or(*aty);
+                        let final_val = match av {
+                            ConstVal::Int(v) if self.types.is_int(final_ty) => {
+                                ConstVal::Int(mask_int(&self.types, final_ty, *v))
+                            }
+                            other => other.clone(),
+                        };
+                        if let PatKind::Ident {
+                            name, subpat: None, ..
+                        } = &pat.kind
+                        {
+                            frame.insert(name.clone(), (final_val, final_ty));
+                        } else {
+                            let mut bindings = Vec::new();
+                            if self.match_const_pat(
+                                pat,
+                                &final_val,
+                                final_ty,
+                                fn_mod,
+                                fn_self,
+                                &mut bindings,
+                            )? {
+                                for (bn, bv, bt) in bindings {
+                                    frame.insert(bn, (bv, bt));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            self.const_env.push(frame);
+            self.const_fn_ret_ty.push(sig_ret);
+            self.const_eval_depth += 1;
+            let mut steps = 0usize;
+            let res = self.eval_const_block(body, Some(sig_ret), fn_mod, fn_self, &mut steps);
+            self.const_eval_depth -= 1;
+            self.const_fn_ret_ty.pop();
+            self.pop_const_frame();
+            match res? {
+                ConstControl::Value(v, t) | ConstControl::Return(v, t) => {
+                    let v2 = if t != sig_ret {
+                        coerce_const_val(&self.types, v, t, sig_ret).0
+                    } else {
+                        v
+                    };
+                    Ok((v2, sig_ret))
+                }
+                _ => Err(RustError::new(
+                    Phase::Sema,
+                    span,
+                    "unexpected break/continue in const fn",
+                )),
+            }
+        })();
+        if pushed_subst {
+            self.pop_subst();
+        }
+        eval_res
+    }
+
     pub(super) fn eval_const_fn_call(
         &mut self,
         fid: FnId,
@@ -1668,6 +1779,7 @@ impl Sema {
                                         &eitem.attrs,
                                         "link_name",
                                     )
+                                    .map(crate::rust::sema::resolve::normalize_extern_link_name)
                                     .unwrap_or_else(|| es.name.clone());
                                     self.globals.push(crate::rust::hir::HirGlobal {
                                         id: gid,

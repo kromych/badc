@@ -437,12 +437,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.b.load_local(res_slot, LoadKind::U8)
             }
             TypeKind::Enum(et) => {
-                if let Some((some_idx, _none_idx)) = et.null_ptr_niche {
-                    let lptr = self.b.load(la, LoadKind::I64);
-                    let rptr = self.b.load(ra, LoadKind::I64);
-                    let l_some = self.b.binop_imm(BinOp::Ne, lptr, 0);
-                    let r_some = self.b.binop_imm(BinOp::Ne, rptr, 0);
-                    let tag_eq = self.b.binop(BinOp::Eq, l_some, r_some);
+                if let Some(niche) = et.niche {
+                    let l_none = self.emit_niche_is_none(IrVal::Addr(la), Some(la), ty, niche);
+                    let r_none = self.emit_niche_is_none(IrVal::Addr(ra), Some(ra), ty, niche);
+                    let tag_eq = self.b.binop(BinOp::Eq, l_none, r_none);
                     let res_slot = self.b.alloc_synthetic_local();
                     let z = self.b.imm(0);
                     self.b.store_local(res_slot, z, StoreKind::I8);
@@ -452,27 +450,19 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     let bb_done = self.b.new_block();
                     self.b.branch_nonzero(tag_eq, bb_same_tag, bb_done);
                     self.b.switch_to(bb_same_tag);
-                    self.b.branch_nonzero(l_some, bb_both_some, bb_both_none);
+                    self.b.branch_nonzero(l_none, bb_both_none, bb_both_some);
                     self.b.switch_to(bb_both_none);
                     let one = self.b.imm(1);
                     self.b.store_local(res_slot, one, StoreKind::I8);
                     self.b.jmp(bb_done);
                     self.b.switch_to(bb_both_some);
-                    if let Some(fi) = et.variants[some_idx]
+                    if let Some(fi) = et.variants[niche.some_idx]
                         .fields
                         .iter()
                         .find(|f| !self.types().is_zero_sized(f.ty))
                     {
-                        let lv = if self.types().is_aggregate(fi.ty) {
-                            IrVal::Addr(la)
-                        } else {
-                            IrVal::Scalar(lptr)
-                        };
-                        let rv = if self.types().is_aggregate(fi.ty) {
-                            IrVal::Addr(ra)
-                        } else {
-                            IrVal::Scalar(rptr)
-                        };
+                        let lv = self.load_irval_from_addr(la, fi.ty, false);
+                        let rv = self.load_irval_from_addr(ra, fi.ty, false);
                         let feq = self.emit_structural_eq(lv, rv, fi.ty);
                         self.b.store_local(res_slot, feq, StoreKind::I8);
                     } else {
@@ -483,9 +473,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     self.b.switch_to(bb_done);
                     return self.b.load_local(res_slot, LoadKind::U8);
                 }
-                let tag_lk = load_kind_for(self.types(), et.tag_ty);
-                let ltag = self.b.load(la, tag_lk);
-                let rtag = self.b.load(ra, tag_lk);
+                let (ltag, rtag) = if et.tag_ty == TY_UNIT {
+                    (self.b.imm(0), self.b.imm(0))
+                } else {
+                    let tag_lk = load_kind_for(self.types(), et.tag_ty);
+                    (self.b.load(la, tag_lk), self.b.load(ra, tag_lk))
+                };
                 let tag_eq = self.b.binop(BinOp::Eq, ltag, rtag);
                 if !et.has_payload {
                     return tag_eq;
@@ -909,13 +902,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.b.load_local(res_slot, LoadKind::I8)
             }
             TypeKind::Enum(et) => {
-                if let Some((some_idx, none_idx)) = et.null_ptr_niche {
-                    let lptr = self.as_scalar(lhs, ty);
-                    let rptr = self.as_scalar(rhs, ty);
-                    let l_some = self.b.binop_imm(BinOp::Ne, lptr, 0);
-                    let r_some = self.b.binop_imm(BinOp::Ne, rptr, 0);
-                    let some_gt_none =
-                        et.variants[some_idx].discriminant > et.variants[none_idx].discriminant;
+                if let Some(niche) = et.niche {
+                    let l_none = self.emit_niche_is_none(lhs, None, ty, niche);
+                    let r_none = self.emit_niche_is_none(rhs, None, ty, niche);
+                    let l_some = self.b.binop_imm(BinOp::Eq, l_none, 0);
+                    let r_some = self.b.binop_imm(BinOp::Eq, r_none, 0);
+                    let some_gt_none = et.variants[niche.some_idx].discriminant
+                        > et.variants[niche.none_idx].discriminant;
                     let t_lt = self.b.binop(BinOp::Ult, l_some, r_some);
                     let t_gt = self.b.binop(BinOp::Ugt, l_some, r_some);
                     let t_code = if some_gt_none {
@@ -933,18 +926,21 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     self.b.switch_to(bb_same);
                     self.b.branch_nonzero(l_some, bb_both_some, bb_done);
                     self.b.switch_to(bb_both_some);
-                    if let Some(fi) = et.variants[some_idx]
+                    if let Some(fi) = et.variants[niche.some_idx]
                         .fields
                         .iter()
                         .find(|f| !self.types().is_zero_sized(f.ty))
                     {
                         let (lv, rv) = if self.types().is_aggregate(fi.ty) {
                             (
-                                IrVal::Addr(self.materialize_addr(IrVal::Scalar(lptr), ty)),
-                                IrVal::Addr(self.materialize_addr(IrVal::Scalar(rptr), ty)),
+                                IrVal::Addr(self.materialize_addr(lhs, ty)),
+                                IrVal::Addr(self.materialize_addr(rhs, ty)),
                             )
                         } else {
-                            (IrVal::Scalar(lptr), IrVal::Scalar(rptr))
+                            (
+                                IrVal::Scalar(self.as_scalar(lhs, fi.ty)),
+                                IrVal::Scalar(self.as_scalar(rhs, fi.ty)),
+                            )
                         };
                         let fc = self.emit_partial_cmp_code(lv, rv, fi.ty);
                         self.b.store_local(res_slot, fc, StoreKind::I8);
@@ -965,9 +961,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 }
                 let la = self.materialize_addr(lhs, ty);
                 let ra = self.materialize_addr(rhs, ty);
-                let lk = load_kind_for(self.types(), et.tag_ty);
-                let ltag = self.b.load(la, lk);
-                let rtag = self.b.load(ra, lk);
+                let (ltag, rtag) = if et.tag_ty == TY_UNIT {
+                    (self.b.imm(0), self.b.imm(0))
+                } else {
+                    let lk = load_kind_for(self.types(), et.tag_ty);
+                    (self.b.load(la, lk), self.b.load(ra, lk))
+                };
                 let t_lt = self.b.binop(lt_op, ltag, rtag);
                 let t_gt = self.b.binop(gt_op, ltag, rtag);
                 let t_code = self.b.binop(BinOp::Sub, t_gt, t_lt);

@@ -81,8 +81,48 @@ pub mod io {
             Error::new(ErrorKind::Other, error)
         }
         pub fn from_raw_os_error(code: i32) -> Error {
+            #[cfg(target_os = "macos")]
+            let kind = match code {
+                1 | 13 => ErrorKind::PermissionDenied,
+                2 => ErrorKind::NotFound,
+                4 => ErrorKind::Interrupted,
+                17 => ErrorKind::AlreadyExists,
+                20 => ErrorKind::NotADirectory,
+                21 => ErrorKind::IsADirectory,
+                22 => ErrorKind::InvalidInput,
+                32 => ErrorKind::BrokenPipe,
+                35 => ErrorKind::WouldBlock,
+                48 => ErrorKind::AddrInUse,
+                49 => ErrorKind::AddrNotAvailable,
+                54 => ErrorKind::ConnectionReset,
+                57 => ErrorKind::NotConnected,
+                60 => ErrorKind::TimedOut,
+                61 => ErrorKind::ConnectionRefused,
+                _ => ErrorKind::Other,
+            };
+            #[cfg(target_os = "linux")]
+            let kind = match code {
+                1 | 13 => ErrorKind::PermissionDenied,
+                2 => ErrorKind::NotFound,
+                4 => ErrorKind::Interrupted,
+                11 => ErrorKind::WouldBlock,
+                17 => ErrorKind::AlreadyExists,
+                20 => ErrorKind::NotADirectory,
+                21 => ErrorKind::IsADirectory,
+                22 => ErrorKind::InvalidInput,
+                32 => ErrorKind::BrokenPipe,
+                98 => ErrorKind::AddrInUse,
+                99 => ErrorKind::AddrNotAvailable,
+                104 => ErrorKind::ConnectionReset,
+                107 => ErrorKind::NotConnected,
+                110 => ErrorKind::TimedOut,
+                111 => ErrorKind::ConnectionRefused,
+                _ => ErrorKind::Other,
+            };
+            #[cfg(target_os = "windows")]
+            let kind = ErrorKind::Other;
             Error {
-                kind_: ErrorKind::Other,
+                kind_: kind,
                 msg_: format!("os error {}", code),
                 inner_: Option::None,
                 os_code_: Option::Some(code),
@@ -92,7 +132,24 @@ pub mod io {
             self.os_code_
         }
         pub fn last_os_error() -> Error {
-            Error::from(ErrorKind::Other)
+            #[cfg(target_os = "macos")]
+            {
+                extern "C" {
+                    fn __error() -> *mut i32;
+                }
+                return Error::from_raw_os_error(unsafe { *__error() });
+            }
+            #[cfg(target_os = "linux")]
+            {
+                extern "C" {
+                    fn __errno_location() -> *mut i32;
+                }
+                return Error::from_raw_os_error(unsafe { *__errno_location() });
+            }
+            #[cfg(target_os = "windows")]
+            {
+                return Error::from(ErrorKind::Other);
+            }
         }
         pub fn kind(&self) -> ErrorKind {
             self.kind_
@@ -123,20 +180,57 @@ pub mod io {
         }
     }
 
+    #[cfg(not(target_os = "windows"))]
     #[derive(Copy, Clone)]
-    #[repr(transparent)]
+    #[repr(C)]
     pub struct IoSlice<'a> {
-        vec: &'a [u8],
+        ptr: *const u8,
+        len: usize,
+        _marker: crate::marker::PhantomData<&'a [u8]>,
+    }
+    #[cfg(target_os = "windows")]
+    #[derive(Copy, Clone)]
+    #[repr(C)]
+    pub struct IoSlice<'a> {
+        len: u32,
+        ptr: *const u8,
+        _marker: crate::marker::PhantomData<&'a [u8]>,
     }
     impl<'a> IoSlice<'a> {
-        pub fn new(buf: &'a [u8]) -> IoSlice<'a> { IoSlice { vec: buf } }
-        pub fn advance(&mut self, n: usize) { self.vec = &self.vec[n..]; }
-        pub fn as_slice(&self) -> &'a [u8] { self.vec }
+        #[cfg(not(target_os = "windows"))]
+        pub fn new(buf: &'a [u8]) -> IoSlice<'a> {
+            IoSlice {
+                ptr: buf.as_ptr(),
+                len: buf.len(),
+                _marker: crate::marker::PhantomData,
+            }
+        }
+        #[cfg(target_os = "windows")]
+        pub fn new(buf: &'a [u8]) -> IoSlice<'a> {
+            IoSlice {
+                len: buf.len() as u32,
+                ptr: buf.as_ptr(),
+                _marker: crate::marker::PhantomData,
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        pub fn advance(&mut self, n: usize) {
+            self.ptr = unsafe { self.ptr.add(n) };
+            self.len -= n;
+        }
+        #[cfg(target_os = "windows")]
+        pub fn advance(&mut self, n: usize) {
+            self.ptr = unsafe { self.ptr.add(n) };
+            self.len -= n as u32;
+        }
+        pub fn as_slice(&self) -> &'a [u8] {
+            unsafe { crate::slice::from_raw_parts(self.ptr, self.len as usize) }
+        }
         pub fn advance_slices(bufs: &mut &mut [IoSlice<'a>], n: usize) {
             let mut remove = 0usize;
             let mut rem = n;
-            while remove < bufs.len() && rem >= bufs[remove].vec.len() {
-                rem -= bufs[remove].vec.len();
+            while remove < bufs.len() && rem >= (bufs[remove].len as usize) {
+                rem -= bufs[remove].len as usize;
                 remove += 1;
             }
             if remove > 0 {
@@ -150,33 +244,69 @@ pub mod io {
     }
     impl<'a> crate::ops::Deref for IoSlice<'a> {
         type Target = [u8];
-        fn deref(&self) -> &[u8] { self.vec }
+        fn deref(&self) -> &[u8] { self.as_slice() }
     }
     impl<'a> crate::convert::AsRef<[u8]> for IoSlice<'a> {
-        fn as_ref(&self) -> &[u8] { self.vec }
+        fn as_ref(&self) -> &[u8] { self.as_slice() }
     }
     impl<'a> crate::fmt::Debug for IoSlice<'a> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            crate::fmt::Debug::fmt(&self.vec, f)
+            crate::fmt::Debug::fmt(&self.as_slice(), f)
         }
     }
 
-    #[repr(transparent)]
+    #[cfg(not(target_os = "windows"))]
+    #[repr(C)]
     pub struct IoSliceMut<'a> {
-        vec: &'a mut [u8],
+        ptr: *mut u8,
+        len: usize,
+        _marker: crate::marker::PhantomData<&'a mut [u8]>,
+    }
+    #[cfg(target_os = "windows")]
+    #[repr(C)]
+    pub struct IoSliceMut<'a> {
+        len: u32,
+        ptr: *mut u8,
+        _marker: crate::marker::PhantomData<&'a mut [u8]>,
     }
     impl<'a> IoSliceMut<'a> {
-        pub fn new(buf: &'a mut [u8]) -> IoSliceMut<'a> { IoSliceMut { vec: buf } }
+        #[cfg(not(target_os = "windows"))]
+        pub fn new(buf: &'a mut [u8]) -> IoSliceMut<'a> {
+            IoSliceMut {
+                ptr: buf.as_mut_ptr(),
+                len: buf.len(),
+                _marker: crate::marker::PhantomData,
+            }
+        }
+        #[cfg(target_os = "windows")]
+        pub fn new(buf: &'a mut [u8]) -> IoSliceMut<'a> {
+            IoSliceMut {
+                len: buf.len() as u32,
+                ptr: buf.as_mut_ptr(),
+                _marker: crate::marker::PhantomData,
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
         pub fn advance(&mut self, n: usize) {
-            let p = unsafe { self.vec.as_mut_ptr().add(n) };
-            let len = self.vec.len() - n;
-            self.vec = unsafe { crate::slice::from_raw_parts_mut(p, len) };
+            self.ptr = unsafe { self.ptr.add(n) };
+            self.len -= n;
+        }
+        #[cfg(target_os = "windows")]
+        pub fn advance(&mut self, n: usize) {
+            self.ptr = unsafe { self.ptr.add(n) };
+            self.len -= n as u32;
+        }
+        pub fn as_slice(&self) -> &[u8] {
+            unsafe { crate::slice::from_raw_parts(self.ptr, self.len as usize) }
+        }
+        pub fn as_mut_slice(&mut self) -> &mut [u8] {
+            unsafe { crate::slice::from_raw_parts_mut(self.ptr, self.len as usize) }
         }
         pub fn advance_slices(bufs: &mut &mut [IoSliceMut<'a>], n: usize) {
             let mut remove = 0usize;
             let mut rem = n;
-            while remove < bufs.len() && rem >= bufs[remove].vec.len() {
-                rem -= bufs[remove].vec.len();
+            while remove < bufs.len() && rem >= (bufs[remove].len as usize) {
+                rem -= bufs[remove].len as usize;
                 remove += 1;
             }
             if remove > 0 {
@@ -190,20 +320,20 @@ pub mod io {
     }
     impl<'a> crate::ops::Deref for IoSliceMut<'a> {
         type Target = [u8];
-        fn deref(&self) -> &[u8] { self.vec }
+        fn deref(&self) -> &[u8] { self.as_slice() }
     }
     impl<'a> crate::ops::DerefMut for IoSliceMut<'a> {
-        fn deref_mut(&mut self) -> &mut [u8] { self.vec }
+        fn deref_mut(&mut self) -> &mut [u8] { self.as_mut_slice() }
     }
     impl<'a> crate::convert::AsRef<[u8]> for IoSliceMut<'a> {
-        fn as_ref(&self) -> &[u8] { self.vec }
+        fn as_ref(&self) -> &[u8] { self.as_slice() }
     }
     impl<'a> crate::convert::AsMut<[u8]> for IoSliceMut<'a> {
-        fn as_mut(&mut self) -> &mut [u8] { self.vec }
+        fn as_mut(&mut self) -> &mut [u8] { self.as_mut_slice() }
     }
     impl<'a> crate::fmt::Debug for IoSliceMut<'a> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            crate::fmt::Debug::fmt(&self.vec, f)
+            crate::fmt::Debug::fmt(&self.as_slice(), f)
         }
     }
 
@@ -243,8 +373,8 @@ pub mod io {
         fn read_vectored(&mut self, bufs: &mut [IoSliceMut<'_>]) -> Result<usize> {
             let mut i: usize = 0;
             while i < bufs.len() {
-                if !bufs[i].vec.is_empty() {
-                    return self.read(&mut bufs[i].vec);
+                if !bufs[i].as_slice().is_empty() {
+                    return self.read(bufs[i].as_mut_slice());
                 }
                 i += 1;
             }
@@ -384,8 +514,8 @@ pub mod io {
         fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> Result<usize> {
             let mut i: usize = 0;
             while i < bufs.len() {
-                if !bufs[i].vec.is_empty() {
-                    return self.write(bufs[i].vec);
+                if !bufs[i].as_slice().is_empty() {
+                    return self.write(bufs[i].as_slice());
                 }
                 i += 1;
             }
@@ -559,6 +689,45 @@ pub mod io {
     impl Write for Vec<u8> {
         fn write(&mut self, buf: &[u8]) -> Result<usize> {
             self.extend_from_slice(buf);
+            CoreResult::Ok(buf.len())
+        }
+        fn flush(&mut self) -> Result<()> { CoreResult::Ok(()) }
+    }
+
+    impl Read for crate::collections::VecDeque<u8> {
+        fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
+            let n = if self.len() < buf.len() { self.len() } else { buf.len() };
+            let mut i: usize = 0;
+            while i < n {
+                if let crate::option::Option::Some(b) = self.pop_front() {
+                    buf[i] = b;
+                }
+                i += 1;
+            }
+            CoreResult::Ok(n)
+        }
+    }
+
+    impl BufRead for crate::collections::VecDeque<u8> {
+        fn fill_buf(&mut self) -> Result<&[u8]> {
+            CoreResult::Ok(self.as_slices().0)
+        }
+        fn consume(&mut self, amt: usize) {
+            let mut i: usize = 0;
+            while i < amt {
+                let _ = self.pop_front();
+                i += 1;
+            }
+        }
+    }
+
+    impl Write for crate::collections::VecDeque<u8> {
+        fn write(&mut self, buf: &[u8]) -> Result<usize> {
+            let mut i: usize = 0;
+            while i < buf.len() {
+                self.push_back(buf[i]);
+                i += 1;
+            }
             CoreResult::Ok(buf.len())
         }
         fn flush(&mut self) -> Result<()> { CoreResult::Ok(()) }
@@ -1694,11 +1863,13 @@ pub mod path {
         fn from(p: &Path) -> crate::sync::Arc<Path> {
             let bs = p.as_str().as_bytes();
             let len = bs.len();
-            let raw = unsafe { crate::alloc::malloc(8 + len) };
+            let hdr = 2 * crate::mem::size_of::<usize>();
+            let raw = unsafe { crate::alloc::malloc(hdr + len) };
             unsafe {
-                *(raw as *mut u64) = (1u64 << 32) | 1u64;
+                *(raw as *mut usize) = 1;
+                *((raw as usize + crate::mem::size_of::<usize>()) as *mut usize) = 1;
                 if len > 0 {
-                    crate::alloc::memcpy(((raw as usize) + 8) as *mut u8, bs.as_ptr(), len);
+                    crate::alloc::memcpy(((raw as usize) + hdr) as *mut u8, bs.as_ptr(), len);
                 }
                 let fat = crate::ptr::slice_from_raw_parts(raw as *const u8, len);
                 crate::sync::Arc { __arc_ptr: crate::mem::transmute::<*const [u8], *mut crate::sync::ArcInner<Path>>(fat) }
@@ -1739,8 +1910,8 @@ pub mod fs {
     use crate::vec::Vec;
 
     extern "C" {
-        fn fopen(path: *const i8, mode: *const i8) -> *mut u8;
-        fn fdopen(fd: i32, mode: *const i8) -> *mut u8;
+        fn fopen(path: *const crate::ffi::c_char, mode: *const crate::ffi::c_char) -> *mut u8;
+        fn fdopen(fd: i32, mode: *const crate::ffi::c_char) -> *mut u8;
         fn dup(fd: i32) -> i32;
         fn fsync(fd: i32) -> i32;
         fn ftruncate(fd: i32, length: i64) -> i32;
@@ -1751,27 +1922,27 @@ pub mod fs {
         fn fileno(stream: *mut u8) -> i32;
         fn fseek(stream: *mut u8, offset: isize, whence: i32) -> i32;
         fn ftell(stream: *mut u8) -> isize;
-        fn remove(path: *const i8) -> i32;
-        fn rmdir(path: *const i8) -> i32;
-        fn access(path: *const i8, mode: i32) -> i32;
-        fn mkdir(path: *const i8, mode: u32) -> i32;
-        fn link(oldpath: *const i8, newpath: *const i8) -> i32;
+        fn remove(path: *const crate::ffi::c_char) -> i32;
+        fn rmdir(path: *const crate::ffi::c_char) -> i32;
+        fn access(path: *const crate::ffi::c_char, mode: i32) -> i32;
+        fn mkdir(path: *const crate::ffi::c_char, mode: u32) -> i32;
+        fn link(oldpath: *const crate::ffi::c_char, newpath: *const crate::ffi::c_char) -> i32;
         #[link_name = "rename"]
-        fn c_rename(oldpath: *const i8, newpath: *const i8) -> i32;
-        fn realpath(path: *const i8, resolved: *mut i8) -> *mut i8;
+        fn c_rename(oldpath: *const crate::ffi::c_char, newpath: *const crate::ffi::c_char) -> i32;
+        fn realpath(path: *const crate::ffi::c_char, resolved: *mut crate::ffi::c_char) -> *mut crate::ffi::c_char;
         fn free(ptr: *mut u8);
-        fn strlen(s: *const i8) -> usize;
-        fn opendir(name: *const i8) -> *mut u8;
+        fn strlen(s: *const crate::ffi::c_char) -> usize;
+        fn opendir(name: *const crate::ffi::c_char) -> *mut u8;
         fn readdir(dir: *mut u8) -> *mut u8;
         fn closedir(dir: *mut u8) -> i32;
-        fn readlink(path: *const i8, buf: *mut u8, bufsiz: usize) -> isize;
-        fn chmod(path: *const i8, mode: u32) -> i32;
+        fn readlink(path: *const crate::ffi::c_char, buf: *mut u8, bufsiz: usize) -> isize;
+        fn chmod(path: *const crate::ffi::c_char, mode: u32) -> i32;
         fn fchmod(fd: i32, mode: u32) -> i32;
         fn flock(fd: i32, operation: i32) -> i32;
         fn pread(fd: i32, buf: *mut u8, count: usize, offset: i64) -> isize;
         fn pwrite(fd: i32, buf: *const u8, count: usize, offset: i64) -> isize;
         #[link_name = "stat"]
-        fn c_stat(path: *const i8, buf: *mut u8) -> i32;
+        fn c_stat(path: *const crate::ffi::c_char, buf: *mut u8) -> i32;
     }
 
     pub fn rename<P: crate::convert::AsRef<Path>, Q: crate::convert::AsRef<Path>>(
@@ -1798,11 +1969,11 @@ pub mod fs {
         let Ok(c_path) = CString::new(s) else {
             return CoreResult::Err(Error::from(ErrorKind::InvalidInput));
         };
-        let res = unsafe { realpath(c_path.as_ptr(), 0 as *mut i8) };
+        let res = unsafe { realpath(c_path.as_ptr(), 0 as *mut crate::ffi::c_char) };
         if (res as usize) == 0 {
             return CoreResult::Err(Error::from(ErrorKind::NotFound));
         }
-        let n = unsafe { strlen(res as *const i8) };
+        let n = unsafe { strlen(res as *const crate::ffi::c_char) };
         let mut bytes: Vec<u8> = Vec::with_capacity(n);
         let mut i: usize = 0;
         while i < n {
@@ -2075,7 +2246,7 @@ pub mod fs {
                 let (d_type, name_ptr, name_len) = unsafe {
                     let dt = *ent.add(18);
                     let np = ent.add(19) as *const u8;
-                    let nlen = strlen(np as *const i8);
+                    let nlen = strlen(np as *const crate::ffi::c_char);
                     (dt, np, nlen)
                 };
                 let mut bytes: Vec<u8> = Vec::with_capacity(name_len);
@@ -2180,12 +2351,12 @@ pub mod fs {
             if fd < 0 {
                 return File { fp: 0 as *mut u8, path: String::new() };
             }
-            let mut fp = fdopen(fd, b"r+\0".as_ptr() as *const i8);
+            let mut fp = fdopen(fd, b"r+\0".as_ptr() as *const crate::ffi::c_char);
             if (fp as usize) == 0 {
-                fp = fdopen(fd, b"r\0".as_ptr() as *const i8);
+                fp = fdopen(fd, b"r\0".as_ptr() as *const crate::ffi::c_char);
             }
             if (fp as usize) == 0 {
-                fp = fdopen(fd, b"w\0".as_ptr() as *const i8);
+                fp = fdopen(fd, b"w\0".as_ptr() as *const crate::ffi::c_char);
             }
             File { fp, path: String::new() }
         }

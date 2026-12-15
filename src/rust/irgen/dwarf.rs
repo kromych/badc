@@ -14,7 +14,7 @@ use crate::c5::token::Ty;
 
 use crate::rust::hir::HirFn;
 use crate::rust::span::LineMap;
-use crate::rust::types::{FloatKind, IntKind, TY_U8, TypeId, TypeKind, TypeTable};
+use crate::rust::types::{FloatKind, IntKind, TY_U8, TY_UNIT, TypeId, TypeKind, TypeTable};
 
 pub(crate) struct DwarfBuilder {
     pub(crate) structs: Vec<StructDef>,
@@ -169,13 +169,28 @@ impl DwarfBuilder {
                 ]
             }
             TypeKind::Enum(e) if e.has_payload => {
-                if let Some((some_idx, _)) = e.null_ptr_niche
-                    && let Some(fi) = e.variants[some_idx]
+                if let Some(niche) = e.niche
+                    && let Some(fi) = e.variants[niche.some_idx]
                         .fields
                         .iter()
                         .find(|f| !types.is_zero_sized(f.ty))
                 {
-                    alloc::vec![self.field(types, String::from("ptr"), 0, fi.ty)]
+                    alloc::vec![self.field(types, String::from("payload"), 0, fi.ty)]
+                } else if e.tag_ty == TY_UNIT {
+                    if let Some(fi) = e
+                        .variants
+                        .first()
+                        .and_then(|v| v.fields.iter().find(|f| !types.is_zero_sized(f.ty)))
+                    {
+                        alloc::vec![self.field(
+                            types,
+                            String::from("payload"),
+                            fi.offset as usize,
+                            fi.ty,
+                        )]
+                    } else {
+                        Vec::new()
+                    }
                 } else {
                     alloc::vec![self.field(types, String::from("tag"), 0, e.tag_ty)]
                 }

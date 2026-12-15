@@ -1246,7 +1246,7 @@ impl<'a> Parser<'a> {
                         is_move: cl_move,
                         ret,
                         body: async_body,
-                        capture_all_locals: false,
+                        capture_all_locals: true,
                     },
                     span: bspan,
                 };

@@ -36,6 +36,7 @@ pub(crate) enum ConstVal {
     FnRef(FnId),
     ExternFnRef(ExternFnId),
     GlobalRef(GlobalId),
+    DeferredGlobal(GlobalId),
     LocalRef {
         frame: usize,
         name: String,
@@ -75,13 +76,12 @@ impl ConstVal {
             ConstVal::Unit => {}
             ConstVal::UntypedNone => {
                 if let TypeKind::Enum(e) = types.get(ty)
-                    && e.null_ptr_niche.is_none()
-                    && let Some(v) = e
+                    && let Some(v_idx) = e
                         .variants
                         .iter()
-                        .find(|v| v.name == "None" && v.fields.is_empty())
+                        .position(|v| v.name == "None" && v.fields.is_empty())
                 {
-                    ConstVal::Int(v.discriminant).encode(types, e.tag_ty, base_offset, out, relocs);
+                    encode_enum_tag_or_niche(types, e, v_idx, base_offset, out, relocs);
                 }
             }
             ConstVal::Bool(b) => {
@@ -180,7 +180,7 @@ impl ConstVal {
                     });
                 }
             }
-            ConstVal::LocalRef { .. } => {}
+            ConstVal::DeferredGlobal(_) | ConstVal::LocalRef { .. } => {}
             ConstVal::Aggregate { bytes, relocs: sub } => {
                 let n = bytes.len().min(sz);
                 out[..n].copy_from_slice(&bytes[..n]);
@@ -200,14 +200,93 @@ impl ConstVal {
     }
 }
 
+pub(super) fn encode_enum_tag_or_niche(
+    types: &TypeTable,
+    e: &EnumType,
+    v_idx: usize,
+    base_offset: usize,
+    bytes: &mut [u8],
+    relocs: &mut Vec<HirReloc>,
+) {
+    if let Some(niche) = e.niche {
+        if v_idx == niche.none_idx {
+            let noff = niche.niche_offset as usize;
+            let nsz = types.size_of(niche.niche_ty) as usize;
+            if noff + nsz <= bytes.len() {
+                ConstVal::Int(niche.niche_val).encode(
+                    types,
+                    niche.niche_ty,
+                    base_offset + noff,
+                    &mut bytes[noff..noff + nsz],
+                    relocs,
+                );
+            }
+        }
+    } else if e.tag_ty != TY_UNIT {
+        ConstVal::Int(e.variants[v_idx].discriminant).encode(
+            types,
+            e.tag_ty,
+            base_offset,
+            bytes,
+            relocs,
+        );
+    }
+}
+
 fn read_const_enum_disc(types: &TypeTable, val: &ConstVal, ty: TypeId) -> Option<i128> {
+    if let TypeKind::Enum(e) = types.get(ty)
+        && e.variants.len() == 1
+        && e.tag_ty == TY_UNIT
+    {
+        return Some(e.variants[0].discriminant);
+    }
     match val {
-        ConstVal::Int(n) => Some(*n),
+        ConstVal::UntypedNone => {
+            if let TypeKind::Enum(e) = types.get(ty) {
+                e.variants
+                    .iter()
+                    .find(|v| v.name == "None" && v.fields.is_empty())
+                    .map(|v| v.discriminant)
+            } else {
+                None
+            }
+        }
+        ConstVal::Int(n) => {
+            if let TypeKind::Enum(e) = types.get(ty)
+                && let Some(niche) = e.niche
+            {
+                let is_none = mask_int(types, niche.niche_ty, *n)
+                    == mask_int(types, niche.niche_ty, niche.niche_val);
+                let vidx = if is_none {
+                    niche.none_idx
+                } else {
+                    niche.some_idx
+                };
+                return Some(e.variants[vidx].discriminant);
+            }
+            Some(*n)
+        }
         ConstVal::Aggregate { bytes, relocs } => {
             if let TypeKind::Enum(e) = types.get(ty) {
-                if let Some((some_idx, none_idx)) = e.null_ptr_niche {
-                    let is_null = bytes.iter().all(|&b| b == 0) && relocs.is_empty();
-                    let vidx = if is_null { none_idx } else { some_idx };
+                if let Some(niche) = e.niche {
+                    let noff = niche.niche_offset as usize;
+                    let nsz = types.size_of(niche.niche_ty) as usize;
+                    let has_reloc = relocs.iter().any(|r| {
+                        let roff = hir_reloc_offset(r);
+                        roff >= noff && roff < noff + nsz
+                    });
+                    let is_none = !has_reloc
+                        && decode_const_val(types, niche.niche_ty, noff, bytes, relocs)
+                            .as_i128()
+                            .is_some_and(|v| {
+                                mask_int(types, niche.niche_ty, v)
+                                    == mask_int(types, niche.niche_ty, niche.niche_val)
+                            });
+                    let vidx = if is_none {
+                        niche.none_idx
+                    } else {
+                        niche.some_idx
+                    };
                     return Some(e.variants[vidx].discriminant);
                 }
                 decode_const_val(types, e.tag_ty, 0, bytes, relocs).as_i128()

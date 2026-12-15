@@ -10,7 +10,7 @@ use crate::rust::types::*;
 
 use super::expr::{FnIrGen, IrVal};
 use super::int128::load_i128;
-use super::{AbiSig, load_kind_for};
+use super::{AbiSig, load_kind_for, store_kind_for};
 
 pub(super) enum CallTarget {
     Direct(usize),
@@ -103,7 +103,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 continue;
             }
             let arg_pos = call_args.len();
-            if self.types().is_aggregate(aty) {
+            let abi_aty = self.types().unwrap_transparent_abi(aty);
+            if self.types().is_aggregate(abi_aty) {
                 let addr = self.materialize_addr(val, aty);
                 let desc_opt = abi
                     .param_agg_descs
@@ -114,8 +115,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 call_args.push(addr);
                 arg_aggs.push(desc_opt);
                 widths.set(arg_pos, 8);
-            } else if let Some(fk) = self.types().float_kind(aty) {
-                let mut fv = self.as_scalar(val, aty);
+            } else if let Some(fk) = self.types().float_kind(abi_aty) {
+                let mut fv = self.as_scalar(val, abi_aty);
                 // C variadic default argument promotion promotes `f32` -> `f64`.
                 let promote_f64 = is_variadic && i >= param_tys.len() && fk == FloatKind::F32;
                 let wbytes = if promote_f64 {
@@ -129,8 +130,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 arg_aggs.push(None);
                 widths.set(arg_pos, wbytes);
             } else {
-                let sv = self.as_scalar(val, aty);
-                let lk = load_kind_for(self.types(), aty);
+                let sv = self.as_scalar(val, abi_aty);
+                let lk = load_kind_for(self.types(), abi_aty);
                 call_args.push(sv);
                 arg_aggs.push(None);
                 widths.set(arg_pos, lk.bytes() as u32);
@@ -187,14 +188,27 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         } else if let Some(slot) = ret_slot {
             IrVal::Addr(self.local_addr_tracked(slot))
         } else {
-            let v = if ret_ty == TY_F32 {
+            let abi_ret = self.types().unwrap_transparent_abi(ret_ty);
+            let norm_ty = match self.types().get(abi_ret) {
+                TypeKind::Enum(e) if !e.has_payload => e.tag_ty,
+                TypeKind::Enum(e) if e.niche.is_some() => e.niche.unwrap().niche_ty,
+                _ => abi_ret,
+            };
+            let v = if abi_ret == TY_F32 {
                 self.b.mark_f32(call_v)
-            } else if self.types().is_int(ret_ty) || ret_ty == TY_BOOL {
-                self.normalize_int(call_v, ret_ty)
+            } else if self.types().is_int(norm_ty) || norm_ty == TY_BOOL {
+                self.normalize_int(call_v, norm_ty)
             } else {
                 call_v
             };
-            IrVal::Scalar(v)
+            if self.types().is_aggregate(ret_ty) {
+                let slot = ret_dst_slot.unwrap_or_else(|| self.alloc_temp_slot(ret_ty));
+                let addr = self.local_addr_tracked(slot);
+                self.b.store(addr, v, store_kind_for(self.types(), abi_ret));
+                IrVal::Addr(addr)
+            } else {
+                IrVal::Scalar(v)
+            }
         }
     }
 

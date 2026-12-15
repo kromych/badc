@@ -492,8 +492,11 @@ pub enum HirExprKind {
         poll_ret_ty: TypeId,
         await_idx: u32,
     },
-    /// Drop the concrete value behind a fat `*mut dyn Trait` via vtable word 0 and free heap memory if `size > 0`.
-    DropBoxDyn(Box<HirExpr>),
+    /// Drop the concrete value behind a fat `*mut dyn Trait` via vtable word 0, and optionally free heap memory if `size > 0`.
+    DropBoxDyn {
+        ptr: Box<HirExpr>,
+        free_mem: bool,
+    },
     SliceLen(Box<HirExpr>),
     SlicePtr(Box<HirExpr>),
     BuiltinInt {

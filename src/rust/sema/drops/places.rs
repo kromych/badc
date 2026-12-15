@@ -1139,7 +1139,7 @@ fn scan_expr_partial_moves(
         | HirExprKind::ArrayToSlice {
             array_ptr: inner, ..
         }
-        | HirExprKind::DropBoxDyn(inner)
+        | HirExprKind::DropBoxDyn { ptr: inner, .. }
         | HirExprKind::SliceLen(inner)
         | HirExprKind::SlicePtr(inner)
         | HirExprKind::Await {

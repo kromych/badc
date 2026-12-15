@@ -494,15 +494,38 @@ impl<'a> BodyChecker<'a> {
         match &item.kind {
             ItemKind::Const(c) => {
                 let ty = self.sema.resolve_type(&c.ty, self.mod_id, self.self_ty)?;
+                let prev_touched = self.sema.const_eval_touched_async;
+                self.sema.const_eval_touched_async = false;
                 let (cv, _) =
                     self.sema
                         .eval_const_expr(&c.init, Some(ty), self.mod_id, self.self_ty)?;
+                let touched = self.sema.const_eval_touched_async;
+                self.sema.const_eval_touched_async = prev_touched || touched;
+                let stored_cv = if touched
+                    && !self.sema.async_layouts_finalized
+                    && self.sema.const_eval_depth == 0
+                {
+                    let sub = self.sema.subst_stack.last().cloned();
+                    let gid = self.sema.register_deferred_async_const(
+                        None,
+                        &cv,
+                        ty,
+                        c.init.clone(),
+                        self.mod_id,
+                        self.self_ty,
+                        sub,
+                        c.span,
+                    );
+                    crate::rust::sema::const_eval::ConstVal::DeferredGlobal(gid)
+                } else {
+                    cv
+                };
                 if let Some(scope) = self.local_consts.last_mut() {
-                    scope.insert(c.name.clone(), (cv.clone(), ty));
+                    scope.insert(c.name.clone(), (stored_cv.clone(), ty));
                 }
                 let prev = self.sema.modules[self.mod_id]
                     .consts
-                    .insert(c.name.clone(), (cv, ty));
+                    .insert(c.name.clone(), (stored_cv, ty));
                 if let Some(restores) = self.local_const_restores.last_mut() {
                     restores.push((c.name.clone(), prev));
                 }
@@ -636,7 +659,7 @@ impl<'a> BodyChecker<'a> {
                         variants: lay.variants,
                         size: lay.size,
                         align: lay.align,
-                        null_ptr_niche: lay.null_ptr_niche,
+                        niche: lay.niche,
                     }));
                     self.sema
                         .local_item_types
@@ -1121,11 +1144,22 @@ impl<'a> BodyChecker<'a> {
                 {
                     *slot = Some(self.sema.modules[self.mod_id].clone());
                 }
+                for pair in crate::rust::sema::resolve::extract_link_attrs(&item.attrs) {
+                    if !self.sema.native_links.contains(&pair) {
+                        self.sema.native_links.push(pair);
+                    }
+                }
                 for eitem in &eb.items {
+                    for pair in crate::rust::sema::resolve::extract_link_attrs(&eitem.attrs) {
+                        if !self.sema.native_links.contains(&pair) {
+                            self.sema.native_links.push(pair);
+                        }
+                    }
                     match &eitem.kind {
                         ItemKind::Fn(ef) => {
                             let link_name =
                                 crate::rust::sema::resolve::attr_str(&eitem.attrs, "link_name")
+                                    .map(crate::rust::sema::resolve::normalize_extern_link_name)
                                     .unwrap_or_else(|| ef.name.clone());
                             let link_lib = crate::rust::sema::resolve::extract_link_lib(
                                 &item.attrs,
@@ -1167,6 +1201,7 @@ impl<'a> BodyChecker<'a> {
                             let ty = self.sema.resolve_type(&es.ty, self.mod_id, self.self_ty)?;
                             let link_name =
                                 crate::rust::sema::resolve::attr_str(&eitem.attrs, "link_name")
+                                    .map(crate::rust::sema::resolve::normalize_extern_link_name)
                                     .unwrap_or_else(|| es.name.clone());
                             let gid = GlobalId(self.sema.globals.len() as u32);
                             self.sema.globals.push(HirGlobal {

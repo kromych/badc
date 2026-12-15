@@ -40,6 +40,7 @@ impl RustReturnAbi {
 }
 
 pub(crate) fn build_agg_desc(types: &TypeTable, target: Target, ty: TypeId) -> AggDesc {
+    let ty = types.unwrap_transparent_abi(ty);
     let size = types.size_of(ty) as u32;
     let align = types.align_of(ty).max(1) as u32;
     let member_align = member_align_of(types, ty);
@@ -80,6 +81,7 @@ pub(crate) fn rust_param_agg_desc(
     target: Target,
     ty: TypeId,
 ) -> Option<AggDesc> {
+    let ty = types.unwrap_transparent_abi(ty);
     if !types.is_aggregate(ty) {
         return None;
     }
@@ -97,6 +99,7 @@ pub(crate) fn rust_param_agg_desc(
 }
 
 pub(crate) fn rust_return_abi(types: &TypeTable, target: Target, ty: TypeId) -> RustReturnAbi {
+    let ty = types.unwrap_transparent_abi(ty);
     if types.is_zero_sized(ty) || !types.is_aggregate(ty) {
         return RustReturnAbi::Scalar;
     }
@@ -306,6 +309,22 @@ fn flatten_type_fields(
         TypeKind::Enum(e) => {
             if !e.has_payload {
                 flatten_type_fields(types, e.tag_ty, base_off, checked, depth + 1, out);
+            } else if let Some(niche) = e.niche {
+                flatten_type_fields(types, niche.payload_ty, base_off, checked, depth + 1, out);
+            } else if e.repr.is_transparent && e.variants.len() == 1 && e.payload_offset == 0 {
+                for f in &e.variants[0].fields {
+                    if out.len() >= 64 {
+                        break;
+                    }
+                    flatten_type_fields(
+                        types,
+                        f.ty,
+                        base_off.saturating_add(f.offset as u32),
+                        checked,
+                        depth + 1,
+                        out,
+                    );
+                }
             } else {
                 // Classify payload enums via integer eightbytes (safe and uniform across all variants).
                 let al = e.align.clamp(1, 8) as u32;
@@ -364,6 +383,9 @@ fn collect_hfa(
     if depth >= 16 || *count > 4 {
         return false;
     }
+    if types.is_zero_sized(ty) {
+        return true;
+    }
     match types.get(ty) {
         TypeKind::Float(fk) => {
             let (k, w) = match fk {
@@ -403,6 +425,16 @@ fn collect_hfa(
             let esz = types.size_of(*elem);
             for i in 0..*len {
                 if !collect_hfa(types, *elem, base_off + i * esz, base, count, depth + 1) {
+                    return false;
+                }
+            }
+            true
+        }
+        TypeKind::Enum(e)
+            if e.repr.is_transparent && e.variants.len() == 1 && e.payload_offset == 0 =>
+        {
+            for f in &e.variants[0].fields {
+                if !collect_hfa(types, f.ty, base_off + f.offset, base, count, depth + 1) {
                     return false;
                 }
             }

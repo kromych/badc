@@ -374,6 +374,7 @@ pub mod task {
         }
     }
 
+    #[repr(transparent)]
     pub struct Waker {
         pub raw: RawWaker,
     }
@@ -387,8 +388,23 @@ pub mod task {
         }
         pub fn wake_by_ref(&self) { unsafe { ((*self.raw.vtable).wake_by_ref)(self.raw.data); } }
         pub fn will_wake(&self, other: &Waker) -> bool {
-            (self.raw.data as usize) == (other.raw.data as usize)
-                && (self.raw.vtable as usize) == (other.raw.vtable as usize)
+            if (self.raw.data as usize) != (other.raw.data as usize) {
+                return false;
+            }
+            if (self.raw.vtable as usize) == (other.raw.vtable as usize) {
+                return true;
+            }
+            if (self.raw.vtable as usize) == 0 || (other.raw.vtable as usize) == 0 {
+                return false;
+            }
+            unsafe {
+                let a = &*self.raw.vtable;
+                let b = &*other.raw.vtable;
+                (a.clone as usize) == (b.clone as usize)
+                    && (a.wake as usize) == (b.wake as usize)
+                    && (a.wake_by_ref as usize) == (b.wake_by_ref as usize)
+                    && (a.drop as usize) == (b.drop as usize)
+            }
         }
         pub fn as_raw(&self) -> &RawWaker { &self.raw }
         pub fn data(&self) -> *const () { self.raw.data }

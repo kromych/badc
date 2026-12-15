@@ -2229,8 +2229,11 @@ impl<'a> DropElaborator<'a> {
                 span,
             }),
 
-            HirExprKind::DropBoxDyn(e) => Ok(HirExpr {
-                kind: HirExprKind::DropBoxDyn(Box::new(self.elaborate_expr(*e, None)?)),
+            HirExprKind::DropBoxDyn { ptr: e, free_mem } => Ok(HirExpr {
+                kind: HirExprKind::DropBoxDyn {
+                    ptr: Box::new(self.elaborate_expr(*e, None)?),
+                    free_mem,
+                },
                 ty,
                 span,
             }),

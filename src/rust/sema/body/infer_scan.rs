@@ -224,7 +224,8 @@ impl<'a> BodyChecker<'a> {
                 && let Some(vgid) = self.sema.core_vec_gid()
                 && self.hint_target_gid.is_none_or(|g| g == vgid)
                 && let Some(inner) = self.sema.types.deref_inner(expected)
-                && let TypeKind::Slice(elem) = self.sema.types.get(inner).clone()
+                && let TypeKind::Slice(elem) | TypeKind::Array { elem, .. } =
+                    self.sema.types.get(inner).clone()
                 && !self.sema.types.is_unsized(elem)
                 && let Ok(vt) = self.sema.instantiate_generic_type_mono(
                     vgid,
@@ -1551,6 +1552,31 @@ impl<'a> BodyChecker<'a> {
                                     return Some(t);
                                 }
                             }
+                            StmtKind::Expr {
+                                expr:
+                                    Expr {
+                                        kind: ExprKind::If { then_blk, .. },
+                                        ..
+                                    },
+                                ..
+                            } => {
+                                for ist in &then_blk.stmts {
+                                    if let StmtKind::Let {
+                                        pat:
+                                            Pat {
+                                                kind: PatKind::Ident { name: lname, .. },
+                                                ..
+                                            },
+                                        init: Some(ie),
+                                        ..
+                                    } = &ist.kind
+                                        && lname == "__vec_val"
+                                        && let Some(t) = self.unwrap_var_use(ie, name, elem)
+                                    {
+                                        return Some(t);
+                                    }
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -2116,8 +2142,23 @@ impl<'a> BodyChecker<'a> {
                             }
                         }
                     }
+                    let is_untyped_vec_block = |ie: &Expr| -> bool {
+                        matches!(
+                            &ie.kind,
+                            ExprKind::Block { block, .. }
+                                if block.tail.as_deref().is_some_and(|t| {
+                                    is_var_path(t, "__v")
+                                        || is_var_path(t, "__vec_lit")
+                                        || is_var_path(t, "__vec_buf")
+                                })
+                        ) && super::ast_util::expr_has_untyped_num_lit(ie)
+                    };
                     let bty_opt = ann
-                        .or_else(|| init.as_ref().and_then(|ie| self.quick_infer_expr_ty(ie)))
+                        .or_else(|| {
+                            init.as_ref()
+                                .filter(|ie| !is_untyped_vec_block(ie))
+                                .and_then(|ie| self.quick_infer_expr_ty(ie))
+                        })
                         .or_else(|| {
                             if let PatKind::Ident {
                                 name: bname,
@@ -3064,8 +3105,20 @@ impl<'a> BodyChecker<'a> {
                 if !lhs_has && !rhs_has {
                     return None;
                 }
+                let is_untyped_vec = |e: &Expr| -> bool {
+                    matches!(
+                        &e.kind,
+                        ExprKind::Block { block, .. }
+                            if block.tail.as_deref().is_some_and(|t| {
+                                is_var_path(t, "__v")
+                                    || is_var_path(t, "__vec_lit")
+                                    || is_var_path(t, "__vec_buf")
+                            })
+                    ) && super::ast_util::expr_has_untyped_num_lit(e)
+                };
                 if lhs_has
                     && !is_untyped_int_expr(rhs)
+                    && !is_untyped_vec(rhs)
                     && let Some(rt) = self.quick_infer_expr_ty(rhs)
                     && let Some(t) = self.unwrap_var_use(lhs, name, rt)
                 {
@@ -3073,6 +3126,7 @@ impl<'a> BodyChecker<'a> {
                 }
                 if rhs_has
                     && !is_untyped_int_expr(lhs)
+                    && !is_untyped_vec(lhs)
                     && let Some(lt) = self.quick_infer_expr_ty(lhs)
                     && let Some(t) = self.unwrap_var_use(rhs, name, lt)
                 {
@@ -7672,7 +7726,26 @@ impl<'a> BodyChecker<'a> {
                     Some(elem)
                 }
             }
-            ExprKind::StructLit { path, ty_args, .. } => {
+            ExprKind::StructLit {
+                path,
+                ty_args,
+                fields,
+                ..
+            } => {
+                if ty_args.is_empty()
+                    && path.last().map(String::as_str) == Some("Pin")
+                    && fields.len() == 1
+                    && fields[0].0 == "pointer"
+                    && let Some(inner_ref_ty) = self.quick_infer_expr_ty(&fields[0].1)
+                    && let Some(pin_gid) = self.sema.core_pin_gid()
+                    && let Ok(pty) = self.sema.instantiate_generic_type_mono(
+                        pin_gid,
+                        vec![MonoArg::Type(inner_ref_ty)],
+                        expr.span,
+                    )
+                {
+                    return Some(pty);
+                }
                 if !ty_args.is_empty()
                     && !ty_args
                         .iter()
@@ -9860,6 +9933,21 @@ impl<'a> BodyChecker<'a> {
                 None
             }
             ExprKind::Field { base, field } => {
+                if let FieldName::Named(fname) = field
+                    && fname != "await"
+                    && let ExprKind::Path {
+                        segs,
+                        parent_ty_args,
+                        ty_args,
+                    } = &base.kind
+                    && segs.len() == 1
+                    && parent_ty_args.is_empty()
+                    && ty_args.is_empty()
+                    && self.lookup_local(&segs[0]).is_none()
+                    && let Some(fty) = self.capturable_field_ty(&segs[0], fname)
+                {
+                    return Some(fty);
+                }
                 if matches!(field, FieldName::Named(n) if n == "await")
                     && let ExprKind::Call { callee, args } = &base.kind
                     && let ExprKind::Path { segs, ty_args, .. } = &callee.kind

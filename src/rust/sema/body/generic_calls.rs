@@ -2013,6 +2013,7 @@ impl<'a> BodyChecker<'a> {
                 eff_impl_subst,
                 &mut inf_types,
                 &mut inf_consts,
+                false,
             );
         }
 
@@ -3996,6 +3997,7 @@ impl<'a> BodyChecker<'a> {
                         eff_impl_subst,
                         &mut inf_types,
                         &mut inf_consts,
+                        false,
                     );
                 }
                 checked_args[i] = Some(ha);
@@ -4696,6 +4698,7 @@ impl<'a> BodyChecker<'a> {
                         eff_impl_subst,
                         &mut inf_types,
                         &mut inf_consts,
+                        false,
                     );
                 }
                 checked_args[i] = Some(ha);
@@ -6022,6 +6025,19 @@ impl<'a> BodyChecker<'a> {
                 }
             }
         }
+        if !fdecl.where_assoc_bounds.is_empty() || !fdecl.where_trait_bounds.is_empty() {
+            self.propagate_where_bounds(
+                &fdecl.where_assoc_bounds,
+                &fdecl.where_trait_bounds,
+                &all_generics,
+                imp.mod_id,
+                None,
+                None,
+                &mut inf_types,
+                &mut inf_consts,
+                true,
+            );
+        }
         // Fill still-unbound impl generic parameters from defaults declared on the target
         // struct/enum definition (e.g. `struct Builder<'a, S = (), V = BubbleSortValidator>`).
         if let TypeExprKind::Path {
@@ -6241,7 +6257,209 @@ impl<'a> BodyChecker<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn propagate_where_bounds(
+    fn solve_where_trait_bound_fwd(
+        &mut self,
+        lhs_ty: TypeId,
+        req_tid: TraitId,
+        known_targs: &[Option<TypeId>],
+        depth: u32,
+    ) -> Option<Vec<Option<TypeId>>> {
+        if depth > 3 {
+            return None;
+        }
+        self.sema.sync_trait_impl_index();
+        let cand_idxs = self.sema.trait_impls_by_trait.get(&req_tid)?.clone();
+        let mut unique_match: Option<Vec<Option<TypeId>>> = None;
+        for idx in cand_idxs {
+            let imp = self.sema.trait_impls[idx].clone();
+            let Some((_, ref imp_targs)) = imp.block.trait_path else {
+                continue;
+            };
+            if imp_targs.len() != known_targs.len()
+                || imp_targs.iter().any(|ga| matches!(ga, GenericArg::Type(te) if super::super::type_expr_has_impl_trait(te)))
+            {
+                continue;
+            }
+            let mut imp_inf_t = BTreeMap::new();
+            let mut imp_inf_c = BTreeMap::new();
+            self.sema.unify_type_expr(
+                &imp.block.target,
+                lhs_ty,
+                &imp.block.generics,
+                &mut imp_inf_t,
+                &mut imp_inf_c,
+                imp.mod_id,
+                None,
+            );
+            if self.try_resolve_under(
+                &imp.block.target,
+                imp.mod_id,
+                None,
+                None,
+                &imp_inf_t,
+                &imp_inf_c,
+            ) != Some(lhs_ty)
+            {
+                continue;
+            }
+            for (ia, kt) in imp_targs.iter().zip(known_targs.iter()) {
+                if let (GenericArg::Type(ite), Some(rt)) = (ia, kt) {
+                    self.sema.unify_type_expr(
+                        ite,
+                        *rt,
+                        &imp.block.generics,
+                        &mut imp_inf_t,
+                        &mut imp_inf_c,
+                        imp.mod_id,
+                        Some(lhs_ty),
+                    );
+                }
+            }
+            let mut all_known_match = true;
+            for (ia, kt) in imp_targs.iter().zip(known_targs.iter()) {
+                if let (GenericArg::Type(ite), Some(rt)) = (ia, kt)
+                    && let Some(r) = self.try_resolve_under(
+                        ite,
+                        imp.mod_id,
+                        Some(lhs_ty),
+                        None,
+                        &imp_inf_t,
+                        &imp_inf_c,
+                    )
+                    && r != *rt
+                {
+                    all_known_match = false;
+                    break;
+                }
+            }
+            if !all_known_match {
+                continue;
+            }
+            // Solve nested `where` trait bounds (and inline generic trait bounds) on this impl
+            // when some impl generic params are still unbound (e.g. `impl<T, R> MessageEncode<T, R>
+            // for TableEncoder where T: StructEncodeMetadata<R>`).
+            let any_unbound = imp.block.generics.iter().any(|gp| match gp {
+                GenericParam::Type { name, .. } => !imp_inf_t.contains_key(name),
+                GenericParam::Const { name, .. } => !imp_inf_c.contains_key(name),
+            });
+            if any_unbound && depth < 3 {
+                let mut nested_bounds: Vec<(TypeExpr, Vec<String>, Vec<GenericArg>)> =
+                    imp.block.where_trait_bounds.clone();
+                for gp in &imp.block.generics {
+                    if let GenericParam::Type {
+                        name,
+                        trait_bound_args,
+                        ..
+                    } = gp
+                    {
+                        for (bp, ba) in trait_bound_args {
+                            nested_bounds.push((
+                                TypeExpr {
+                                    kind: TypeExprKind::Path {
+                                        segs: vec![name.clone()],
+                                        args: Vec::new(),
+                                    },
+                                    span: Span::DUMMY,
+                                },
+                                bp.clone(),
+                                ba.clone(),
+                            ));
+                        }
+                    }
+                }
+                for (w_lhs, w_tp, w_ta) in &nested_bounds {
+                    let Some(w_lhs_ty) = self.try_resolve_under(
+                        w_lhs,
+                        imp.mod_id,
+                        Some(lhs_ty),
+                        None,
+                        &imp_inf_t,
+                        &imp_inf_c,
+                    ) else {
+                        continue;
+                    };
+                    let Some(w_tid) = self.sema.resolve_trait_path(w_tp, imp.mod_id) else {
+                        continue;
+                    };
+                    let w_known: Vec<Option<TypeId>> = w_ta
+                        .iter()
+                        .filter_map(|ga| match ga {
+                            GenericArg::Type(ate) => Some(self.try_resolve_under(
+                                ate,
+                                imp.mod_id,
+                                Some(lhs_ty),
+                                None,
+                                &imp_inf_t,
+                                &imp_inf_c,
+                            )),
+                            _ => None,
+                        })
+                        .collect();
+                    if w_known.is_empty() || !w_known.iter().any(Option::is_none) {
+                        continue;
+                    }
+                    if let Some(w_res) =
+                        self.solve_where_trait_bound_fwd(w_lhs_ty, w_tid, &w_known, depth + 1)
+                    {
+                        for (ga, rt) in w_ta.iter().zip(w_res.iter()) {
+                            if let (GenericArg::Type(ate), Some(rty)) = (ga, rt) {
+                                self.sema.unify_type_expr(
+                                    ate,
+                                    *rty,
+                                    &imp.block.generics,
+                                    &mut imp_inf_t,
+                                    &mut imp_inf_c,
+                                    imp.mod_id,
+                                    Some(lhs_ty),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            let mut resolved = Vec::with_capacity(imp_targs.len());
+            let mut filled_new = false;
+            let mut conflict = false;
+            for (ia, kt) in imp_targs.iter().zip(known_targs.iter()) {
+                let r = if let GenericArg::Type(ite) = ia {
+                    self.try_resolve_under(
+                        ite,
+                        imp.mod_id,
+                        Some(lhs_ty),
+                        None,
+                        &imp_inf_t,
+                        &imp_inf_c,
+                    )
+                } else {
+                    None
+                };
+                if let (Some(k), Some(rv)) = (*kt, r)
+                    && k != rv
+                {
+                    conflict = true;
+                    break;
+                }
+                if kt.is_none() && r.is_some() {
+                    filled_new = true;
+                }
+                resolved.push(r);
+            }
+            if conflict || !filled_new {
+                continue;
+            }
+            if let Some(ref prev) = unique_match {
+                if *prev != resolved {
+                    return None;
+                }
+            } else {
+                unique_match = Some(resolved);
+            }
+        }
+        unique_match
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn propagate_where_bounds(
         &mut self,
         where_assoc: &[(TypeExpr, Vec<String>, String, TypeExpr)],
         where_traits: &[(TypeExpr, Vec<String>, Vec<GenericArg>)],
@@ -6251,6 +6469,7 @@ impl<'a> BodyChecker<'a> {
         base_subst: Option<&SubstEnv>,
         inf_types: &mut BTreeMap<String, TypeId>,
         inf_consts: &mut BTreeMap<String, (i128, TypeId)>,
+        allow_fwd: bool,
     ) {
         for _ in 0..3 {
             let before = inf_types.len() + inf_consts.len();
@@ -6268,10 +6487,38 @@ impl<'a> BodyChecker<'a> {
                 }
             }
             for (lhs_te, tpath, targs) in where_traits {
-                if self
+                if let Some(lhs_ty) = self
                     .try_resolve_under(lhs_te, tpl_mod, self_ty, base_subst, inf_types, inf_consts)
-                    .is_some()
                 {
+                    if allow_fwd
+                        && !targs.is_empty()
+                        && let Some(req_tid) = self.sema.resolve_trait_path(tpath, tpl_mod)
+                    {
+                        let known: Vec<Option<TypeId>> = targs
+                            .iter()
+                            .filter_map(|ga| match ga {
+                                GenericArg::Type(ate) => Some(self.try_resolve_under(
+                                    ate, tpl_mod, self_ty, base_subst, inf_types, inf_consts,
+                                )),
+                                _ => None,
+                            })
+                            .collect();
+                        if known.len() == targs.len()
+                            && known.iter().any(Option::is_some)
+                            && known.iter().any(Option::is_none)
+                            && let Some(solved) =
+                                self.solve_where_trait_bound_fwd(lhs_ty, req_tid, &known, 0)
+                        {
+                            for (ga, rt) in targs.iter().zip(solved.iter()) {
+                                if let (GenericArg::Type(ate), Some(rty)) = (ga, rt) {
+                                    self.sema.unify_type_expr(
+                                        ate, *rty, generics, inf_types, inf_consts, tpl_mod,
+                                        self_ty,
+                                    );
+                                }
+                            }
+                        }
+                    }
                     continue;
                 }
                 let Some(req_tid) = self.sema.resolve_trait_path(tpath, tpl_mod) else {

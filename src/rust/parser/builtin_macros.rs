@@ -305,6 +305,62 @@ impl<'a> Parser<'a> {
                     span,
                 }))
             }
+            "assert_matches" | "debug_assert_matches" => {
+                let is_debug = name == "debug_assert_matches";
+                let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
+                let scrutinee = sub.parse_expr()?;
+                sub.expect(&TokenKind::Comma)?;
+                let pat = sub.parse_pat()?;
+                let guard = if sub.eat_kw(Kw::If) {
+                    Some(sub.parse_expr()?)
+                } else {
+                    None
+                };
+                let (fmt, args) = if sub.eat(&TokenKind::Comma) && !sub.at_eof() {
+                    let (f, a) = parse_fmt_args(&mut sub)?;
+                    (Some(f), a)
+                } else {
+                    (
+                        Some(String::from("assertion `left matches right` failed")),
+                        Vec::new(),
+                    )
+                };
+                if is_debug && !self.cfg.debug_assertions {
+                    return Ok(Some(Expr {
+                        kind: ExprKind::Tuple(Vec::new()),
+                        span,
+                    }));
+                }
+                Ok(Some(Expr {
+                    kind: ExprKind::Match {
+                        scrutinee: Box::new(scrutinee),
+                        arms: vec![
+                            MatchArm {
+                                pat,
+                                guard,
+                                body: Expr {
+                                    kind: ExprKind::Tuple(Vec::new()),
+                                    span,
+                                },
+                                span,
+                            },
+                            MatchArm {
+                                pat: Pat {
+                                    kind: PatKind::Wildcard,
+                                    span,
+                                },
+                                guard: None,
+                                body: Expr {
+                                    kind: ExprKind::Panic { fmt, args },
+                                    span,
+                                },
+                                span,
+                            },
+                        ],
+                    },
+                    span,
+                }))
+            }
             "matches" => {
                 let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
                 let scrutinee = sub.parse_expr()?;
@@ -685,8 +741,8 @@ impl<'a> Parser<'a> {
                 let val_expr = sub.parse_expr()?;
                 let _ = sub.eat(&TokenKind::Comma);
                 let val_span = val_expr.span;
-                // Wrap `$value` in a block `{ $value }` so `pin!(x)` moves `x` into a
-                // mutable temporary (matching `core::pin::pin!` semantics on non-`mut` bindings).
+                // Wrap `$value` in `{ $value }` and build `::core::pin::Pin { pointer: &mut { $value } }`
+                // so `let p = pin!(x);` extends the temporary lifetime to the enclosing block.
                 let val_blk = Expr {
                     kind: ExprKind::Block {
                         label: None,
@@ -706,36 +762,17 @@ impl<'a> Parser<'a> {
                     },
                     span: val_span,
                 };
-                let callee = Expr {
-                    kind: ExprKind::Path {
-                        segs: vec![
+                Ok(Some(Expr {
+                    kind: ExprKind::StructLit {
+                        path: vec![
                             String::new(),
                             String::from("core"),
                             String::from("pin"),
                             String::from("Pin"),
-                            String::from("new_unchecked"),
                         ],
-                        parent_ty_args: Vec::new(),
                         ty_args: Vec::new(),
-                    },
-                    span,
-                };
-                let call = Expr {
-                    kind: ExprKind::Call {
-                        callee: Box::new(callee),
-                        args: vec![mut_ref],
-                    },
-                    span,
-                };
-                Ok(Some(Expr {
-                    kind: ExprKind::Block {
-                        label: None,
-                        block: Block {
-                            stmts: Vec::new(),
-                            tail: Some(Box::new(call)),
-                            span,
-                        },
-                        is_unsafe: true,
+                        fields: vec![(String::from("pointer"), mut_ref)],
+                        base: None,
                     },
                     span,
                 }))

@@ -420,18 +420,18 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                             e.tag_ty,
                             e.payload_offset,
                             e.variants[*variant_idx].fields.clone(),
-                            e.null_ptr_niche,
+                            e.niche,
                         ),
                         _ => return,
                     };
-                if let Some((_some_idx, none_idx)) = niche {
-                    let raw = self.as_scalar(val, ty);
+                if let Some(niche) = niche {
                     if let Some(fb) = fail_bb {
+                        let is_none = self.emit_niche_is_none(val, src_addr, ty, niche);
                         let bb_ok = self.b.new_block();
-                        if *variant_idx == none_idx {
-                            self.b.branch_zero(raw, bb_ok, fb);
+                        if *variant_idx == niche.none_idx {
+                            self.b.branch_nonzero(is_none, bb_ok, fb);
                         } else {
-                            self.b.branch_nonzero(raw, bb_ok, fb);
+                            self.b.branch_zero(is_none, bb_ok, fb);
                         }
                         self.b.switch_to(bb_ok);
                     }
@@ -447,9 +447,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                                     fail_bb,
                                 );
                             } else if self.types().is_aggregate(fi.ty) {
-                                let base_addr = src_addr.unwrap_or_else(|| {
-                                    self.materialize_addr(IrVal::Scalar(raw), ty)
-                                });
+                                let base_addr =
+                                    src_addr.unwrap_or_else(|| self.materialize_addr(val, ty));
                                 self.emit_pat_with_addr(
                                     IrVal::Addr(base_addr),
                                     Some(base_addr),
@@ -458,8 +457,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                                     fail_bb,
                                 );
                             } else {
+                                let sv = self.as_scalar(val, fi.ty);
                                 self.emit_pat_with_addr(
-                                    IrVal::Scalar(raw),
+                                    IrVal::Scalar(sv),
                                     src_addr,
                                     fi.ty,
                                     fpat,
@@ -470,7 +470,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     }
                     return;
                 }
-                if let Some(fb) = fail_bb {
+                if let Some(fb) = fail_bb
+                    && tag_ty != TY_UNIT
+                {
                     let tag_val = if !has_payload {
                         self.as_scalar(val, ty)
                     } else {
@@ -734,7 +736,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
         let target = match self.types().get(cur_ty) {
             TypeKind::Enum(e) => {
-                if e.null_ptr_niche.is_some() {
+                if e.niche.is_some() {
                     return None;
                 }
                 let ok_tag = match self.types().get(e.tag_ty) {

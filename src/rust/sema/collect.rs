@@ -172,7 +172,7 @@ impl Sema {
                             variants: Vec::new(),
                             size: 4,
                             align: 4,
-                            null_ptr_niche: None,
+                            niche: None,
                         }));
                         self.modules[mod_id].types.insert(e.name.clone(), ty_id);
                         if has_derive(&item.attrs, "PartialEq") || has_derive(&item.attrs, "Eq") {
@@ -1363,7 +1363,7 @@ impl Sema {
                         et.variants = lay.variants;
                         et.size = lay.size;
                         et.align = lay.align;
-                        et.null_ptr_niche = lay.null_ptr_niche;
+                        et.niche = lay.niche;
                     }
                     self.resolved_layouts.insert(pe.ty_id);
                     enum_variant_lists.push((pe.ty_id, pe.repr, vlist));
@@ -1539,7 +1539,7 @@ impl Sema {
                         || et.align != lay.align
                         || et.variants.len() != lay.variants.len()
                         || et.payload_offset != lay.payload_offset
-                        || et.null_ptr_niche != lay.null_ptr_niche
+                        || et.niche != lay.niche
                     {
                         changed = true;
                     }
@@ -1549,7 +1549,7 @@ impl Sema {
                     et.variants = lay.variants;
                     et.size = lay.size;
                     et.align = lay.align;
-                    et.null_ptr_niche = lay.null_ptr_niche;
+                    et.niche = lay.niche;
                 }
             }
             if self.types.recompute_all_aggregate_layouts() {

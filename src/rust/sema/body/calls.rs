@@ -459,8 +459,9 @@ impl<'a> BodyChecker<'a> {
                 } else {
                     self.check_expr(&args[0], None)?
                 };
-                if let Some((dyn_recv, dyn_ty)) = self.peel_to_dyn_ref(h0)
+                if let Some((dyn_recv, dyn_ty)) = self.peel_to_dyn_ref(h0.clone())
                     && let Some(res) = self.try_emit_dyn_method_call(
+                        &h0,
                         dyn_recv,
                         dyn_ty,
                         req_trait,
@@ -1286,11 +1287,38 @@ impl<'a> BodyChecker<'a> {
                     )?;
                     let tag_u64 = match self.sema.types.get(inner_ty).clone() {
                         TypeKind::Enum(et) => {
-                            if let Some((some_idx, none_idx)) = et.null_ptr_niche {
-                                let ptr_ty = self.sema.types.intern_ptr(false, TY_U64);
+                            if let Some(niche) = et.niche {
+                                let base_ptr = if niche.niche_offset == 0 {
+                                    arg0
+                                } else {
+                                    let byte_ptr_ty = self.sema.types.intern_ptr(false, TY_U8);
+                                    let as_u8 = HirExpr {
+                                        kind: HirExprKind::Cast {
+                                            expr: Box::new(arg0),
+                                        },
+                                        ty: byte_ptr_ty,
+                                        span,
+                                    };
+                                    HirExpr {
+                                        kind: HirExprKind::Binary {
+                                            op: BinOpKind::Add,
+                                            lhs: Box::new(as_u8),
+                                            rhs: Box::new(HirExpr {
+                                                kind: HirExprKind::IntLit(i128::from(
+                                                    niche.niche_offset,
+                                                )),
+                                                ty: TY_USIZE,
+                                                span,
+                                            }),
+                                        },
+                                        ty: byte_ptr_ty,
+                                        span,
+                                    }
+                                };
+                                let ptr_ty = self.sema.types.intern_ptr(false, niche.niche_ty);
                                 let cast_ptr = HirExpr {
                                     kind: HirExprKind::Cast {
-                                        expr: Box::new(arg0),
+                                        expr: Box::new(base_ptr),
                                     },
                                     ty: ptr_ty,
                                     span,
@@ -1300,16 +1328,16 @@ impl<'a> BodyChecker<'a> {
                                         op: UnaryOp::Deref,
                                         expr: Box::new(cast_ptr),
                                     },
-                                    ty: TY_U64,
+                                    ty: niche.niche_ty,
                                     span,
                                 };
-                                let is_zero = HirExpr {
+                                let is_none = HirExpr {
                                     kind: HirExprKind::Binary {
                                         op: BinOpKind::Eq,
                                         lhs: Box::new(loaded),
                                         rhs: Box::new(HirExpr {
-                                            kind: HirExprKind::IntLit(0),
-                                            ty: TY_U64,
+                                            kind: HirExprKind::IntLit(niche.niche_val),
+                                            ty: niche.niche_ty,
                                             span,
                                         }),
                                     },
@@ -1318,12 +1346,12 @@ impl<'a> BodyChecker<'a> {
                                 };
                                 HirExpr {
                                     kind: HirExprKind::If {
-                                        cond: Box::new(is_zero),
+                                        cond: Box::new(is_none),
                                         then_blk: HirBlock {
                                             stmts: Vec::new(),
                                             tail: Some(Box::new(HirExpr {
                                                 kind: HirExprKind::IntLit(
-                                                    et.variants[none_idx].discriminant,
+                                                    et.variants[niche.none_idx].discriminant,
                                                 ),
                                                 ty: TY_U64,
                                                 span,
@@ -1333,12 +1361,20 @@ impl<'a> BodyChecker<'a> {
                                         },
                                         else_expr: Some(Box::new(HirExpr {
                                             kind: HirExprKind::IntLit(
-                                                et.variants[some_idx].discriminant,
+                                                et.variants[niche.some_idx].discriminant,
                                             ),
                                             ty: TY_U64,
                                             span,
                                         })),
                                     },
+                                    ty: TY_U64,
+                                    span,
+                                }
+                            } else if et.tag_ty == TY_UNIT {
+                                HirExpr {
+                                    kind: HirExprKind::IntLit(
+                                        et.variants.first().map_or(0, |v| v.discriminant),
+                                    ),
                                     ty: TY_U64,
                                     span,
                                 }
@@ -1987,6 +2023,24 @@ impl<'a> BodyChecker<'a> {
                     let is_type_param =
                         segs.len() == 2 && self.sema.lookup_subst_type(&segs[0]).is_some();
                     if !is_type_param
+                        && (ty_args.is_empty() || fn_name == "to_int_unchecked")
+                        && !args.is_empty()
+                        && (self.sema.types.is_int(parent_ty)
+                            || self.sema.types.is_float(parent_ty))
+                        && let Ok(hrecv) = self.check_expr(&args[0], Some(parent_ty))
+                        && let Ok(hrecv) = self.coerce_expr(hrecv, parent_ty)
+                        && let Some(res) = self.try_builtin_primitive_method(
+                            &hrecv,
+                            fn_name,
+                            ty_args,
+                            &args[1..],
+                            expected,
+                            span,
+                        )?
+                    {
+                        return Ok(res);
+                    }
+                    if !is_type_param
                         && ty_args.is_empty()
                         && let Some(&fid) = self
                             .sema
@@ -2574,6 +2628,7 @@ impl<'a> BodyChecker<'a> {
                         // UFCS call on a trait object, e.g. `Foo::test(a)` or `Display::fmt(a, f)`.
                         if let Some((dyn_recv, dyn_ty)) = self.peel_to_dyn_ref(h0.clone())
                             && let Some(res) = self.try_emit_dyn_method_call(
+                                &h0,
                                 dyn_recv,
                                 dyn_ty,
                                 Some(trait_id),
@@ -2825,8 +2880,9 @@ impl<'a> BodyChecker<'a> {
                                 } else {
                                     self.check_expr(&args[0], None)?
                                 };
-                                if let Some((dyn_recv, dyn_ty)) = self.peel_to_dyn_ref(h0)
+                                if let Some((dyn_recv, dyn_ty)) = self.peel_to_dyn_ref(h0.clone())
                                     && let Some(res) = self.try_emit_dyn_method_call(
+                                        &h0,
                                         dyn_recv,
                                         dyn_ty,
                                         Some(trait_id),
@@ -3302,6 +3358,21 @@ impl<'a> BodyChecker<'a> {
                                         break;
                                     }
                                 }
+                                if !fdecl.where_assoc_bounds.is_empty()
+                                    || !fdecl.where_trait_bounds.is_empty()
+                                {
+                                    self.propagate_where_bounds(
+                                        &fdecl.where_assoc_bounds,
+                                        &fdecl.where_trait_bounds,
+                                        &combined_gens,
+                                        imp.mod_id,
+                                        None,
+                                        None,
+                                        &mut inf_types,
+                                        &mut inf_consts,
+                                        true,
+                                    );
+                                }
                                 // Fill any remaining unbound impl type params from defaults on `eff_gid`
                                 // (e.g. `S = RandomState` in `impl<K, V, S> FromIterator<(K, V)> for IndexMap<K, V, S>`).
                                 if let TypeExprKind::Path {
@@ -3684,9 +3755,15 @@ impl<'a> BodyChecker<'a> {
                 let ha = self.check_expr(a, Some(pt))?;
                 hargs.push(self.coerce_expr(ha, pt)?);
             }
+            let is_fn_once = dt.name.rsplit("::").next() == Some("FnOnce");
+            let recv = if is_fn_once && self.sema.box_inner_ty(hcallee.ty).is_some() {
+                hcallee
+            } else {
+                dyn_recv
+            };
             return Ok(HirExpr {
                 kind: HirExprKind::DynMethodCall {
-                    receiver: Box::new(dyn_recv),
+                    receiver: Box::new(recv),
                     slot: 0,
                     args: hargs,
                     self_param_ty: TY_USIZE,

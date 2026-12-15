@@ -606,6 +606,44 @@ pub mod cmp {
             true
         }
     }
+    impl<T: PartialEq<U>, U> PartialEq<crate::vec::Vec<U>> for [T] {
+        fn eq(&self, other: &crate::vec::Vec<U>) -> bool {
+            let b = other.as_slice();
+            if self.len() != b.len() { return false; }
+            let mut i: usize = 0;
+            while i < self.len() {
+                if !PartialEq::eq(&self[i], &b[i]) { return false; }
+                i += 1;
+            }
+            true
+        }
+    }
+    impl<T: PartialEq<U>, U> PartialEq<crate::vec::Vec<U>> for &[T] {
+        fn eq(&self, other: &crate::vec::Vec<U>) -> bool {
+            let a = *self;
+            let b = other.as_slice();
+            if a.len() != b.len() { return false; }
+            let mut i: usize = 0;
+            while i < a.len() {
+                if !PartialEq::eq(&a[i], &b[i]) { return false; }
+                i += 1;
+            }
+            true
+        }
+    }
+    impl<T: PartialEq<U>, U> PartialEq<crate::vec::Vec<U>> for &mut [T] {
+        fn eq(&self, other: &crate::vec::Vec<U>) -> bool {
+            let a: &[T] = *self;
+            let b = other.as_slice();
+            if a.len() != b.len() { return false; }
+            let mut i: usize = 0;
+            while i < a.len() {
+                if !PartialEq::eq(&a[i], &b[i]) { return false; }
+                i += 1;
+            }
+            true
+        }
+    }
     impl<T: Eq> Eq for crate::vec::Vec<T> {}
     impl<T: PartialOrd> PartialOrd for crate::vec::Vec<T> {
         fn partial_cmp(&self, other: &crate::vec::Vec<T>) -> Option<Ordering> {
@@ -978,6 +1016,12 @@ pub mod ptr {
     }
     pub const fn null_mut<T>() -> *mut T {
         0 as *mut T
+    }
+    pub const fn dangling<T>() -> *const T {
+        crate::mem::align_of::<T>() as *const T
+    }
+    pub const fn dangling_mut<T>() -> *mut T {
+        crate::mem::align_of::<T>() as *mut T
     }
     pub const fn without_provenance<T>(addr: usize) -> *const T {
         addr as *const T
@@ -1794,7 +1838,6 @@ pub mod cell {
 }
 
 pub mod pin {
-    #[repr(transparent)]
     #[repr(transparent)]
     pub struct Pin<P> {
         pub pointer: P,

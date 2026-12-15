@@ -549,7 +549,7 @@ impl Sema {
             | HirExprKind::Field { base: e, .. }
             | HirExprKind::UnionField { base: e, .. }
             | HirExprKind::ArrayToSlice { array_ptr: e, .. }
-            | HirExprKind::DropBoxDyn(e)
+            | HirExprKind::DropBoxDyn { ptr: e, .. }
             | HirExprKind::SliceLen(e)
             | HirExprKind::SlicePtr(e)
             | HirExprKind::Await { into_fut: e, .. } => self.expr_touches_drop(e),

@@ -209,6 +209,23 @@ pub(super) fn expr_has_untyped_num_lit(e: &Expr) -> bool {
                     StmtKind::Expr {
                         expr:
                             Expr {
+                                kind: ExprKind::If { then_blk, .. },
+                                ..
+                            },
+                        ..
+                    } => then_blk.stmts.iter().any(|ist| {
+                        matches!(
+                            &ist.kind,
+                            StmtKind::Let {
+                                pat: Pat { kind: PatKind::Ident { name, .. }, .. },
+                                init: Some(ie),
+                                ..
+                            } if name == "__vec_val" && expr_has_untyped_num_lit(ie)
+                        )
+                    }),
+                    StmtKind::Expr {
+                        expr:
+                            Expr {
                                 kind:
                                     ExprKind::MethodCall {
                                         receiver,

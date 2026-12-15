@@ -132,9 +132,32 @@ impl<'a> BodyChecker<'a> {
                     kind: ExprKind::ConstBlock(block.clone()),
                     span,
                 };
+                let prev_touched = self.sema.const_eval_touched_async;
+                self.sema.const_eval_touched_async = false;
                 let (cv, cty) =
                     self.sema
                         .eval_const_expr(&cexpr, expected, self.mod_id, self.self_ty)?;
+                let touched = self.sema.const_eval_touched_async;
+                self.sema.const_eval_touched_async = prev_touched || touched;
+                if touched && !self.sema.async_layouts_finalized && self.sema.const_eval_depth == 0
+                {
+                    let sub = self.sema.subst_stack.last().cloned();
+                    let gid = self.sema.register_deferred_async_const(
+                        None,
+                        &cv,
+                        cty,
+                        cexpr,
+                        self.mod_id,
+                        self.self_ty,
+                        sub,
+                        span,
+                    );
+                    return Ok(HirExpr {
+                        kind: HirExprKind::Global(gid),
+                        ty: cty,
+                        span,
+                    });
+                }
                 Ok(self.const_val_to_hir(&cv, cty, span))
             }
             ExprKind::Block {
@@ -1052,6 +1075,36 @@ impl<'a> BodyChecker<'a> {
                             )
                         {
                             scrut_exp = Some(ot);
+                            break;
+                        }
+                    }
+                }
+                if scrut_exp.is_none()
+                    && (scrut_needs_hint || self.expr_has_unbound_generic_ret(scrutinee))
+                {
+                    fn infer_direct_pat_ty(bc: &mut BodyChecker<'_>, pat: &Pat) -> Option<TypeId> {
+                        match &pat.kind {
+                            PatKind::Path(segs) => bc
+                                .sema
+                                .resolve_enum_variant_path(segs, bc.mod_id, bc.self_ty)
+                                .map(|(et, _)| et)
+                                .or_else(|| bc.resolve_pat_const_path(segs).map(|(_, ty)| ty)),
+                            PatKind::Struct { path, .. } | PatKind::TupleStruct { path, .. } => bc
+                                .sema
+                                .resolve_enum_variant_path(path, bc.mod_id, bc.self_ty)
+                                .map(|(et, _)| et)
+                                .or_else(|| bc.sema.resolve_type_path(path, bc.mod_id, bc.self_ty)),
+                            PatKind::Or(alts) => {
+                                alts.iter().find_map(|p| infer_direct_pat_ty(bc, p))
+                            }
+                            PatKind::Ref { inner, mutable } => infer_direct_pat_ty(bc, inner)
+                                .map(|it| bc.sema.types.intern_ref(*mutable, it)),
+                            _ => None,
+                        }
+                    }
+                    for arm in arms {
+                        if let Some(pty) = infer_direct_pat_ty(self, &arm.pat) {
+                            scrut_exp = Some(pty);
                             break;
                         }
                     }
@@ -3050,6 +3103,48 @@ impl<'a> BodyChecker<'a> {
                     let mutable = *op == UnaryOp::AddrOfMut;
                     // Handle promoted `&const { ... }` inline const blocks directly.
                     if !mutable && matches!(inner.kind, ExprKind::ConstBlock(_)) {
+                        let inner_exp = expected.and_then(|e| self.sema.types.deref_inner(e));
+                        let prev_touched = self.sema.const_eval_touched_async;
+                        self.sema.const_eval_touched_async = false;
+                        if let Ok((icv, icty)) =
+                            self.sema
+                                .eval_const_expr(inner, inner_exp, self.mod_id, self.self_ty)
+                            && self.sema.const_eval_touched_async
+                            && !self.sema.async_layouts_finalized
+                            && self.sema.const_eval_depth == 0
+                        {
+                            self.sema.const_eval_touched_async = prev_touched || true;
+                            let sub = self.sema.subst_stack.last().cloned();
+                            let gid = self.sema.register_deferred_async_const(
+                                None,
+                                &icv,
+                                icty,
+                                inner.as_ref().clone(),
+                                self.mod_id,
+                                self.self_ty,
+                                sub,
+                                span,
+                            );
+                            let ref_ty = self.sema.types.intern_ref(false, icty);
+                            let he = HirExpr {
+                                kind: HirExprKind::Unary {
+                                    op: UnaryOp::AddrOf,
+                                    expr: Box::new(HirExpr {
+                                        kind: HirExprKind::Global(gid),
+                                        ty: icty,
+                                        span: inner.span,
+                                    }),
+                                },
+                                ty: ref_ty,
+                                span,
+                            };
+                            return if let Some(exp) = expected {
+                                self.coerce_expr(he, exp)
+                            } else {
+                                Ok(he)
+                            };
+                        }
+                        self.sema.const_eval_touched_async = prev_touched;
                         let cexpr = Expr {
                             kind: ExprKind::Unary {
                                 op: *op,
@@ -4229,6 +4324,7 @@ impl<'a> BodyChecker<'a> {
         span: Span,
     ) -> Result<HirExpr, RustError> {
         if let FieldName::Named(fname) = field
+            && fname != "await"
             && let ExprKind::Path {
                 segs,
                 parent_ty_args,
@@ -5717,12 +5813,63 @@ impl<'a> BodyChecker<'a> {
         {
             return Some(et);
         }
+        let is_range_slice_ref = |e: &Expr| -> bool {
+            matches!(
+                &e.kind,
+                ExprKind::Unary {
+                    op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
+                    expr: inner,
+                } if matches!(
+                    &inner.kind,
+                    ExprKind::Index { index, .. } if matches!(index.kind, ExprKind::Range { .. })
+                )
+            )
+        };
+        let mut first_ty: Option<TypeId> = None;
         for &e in elems {
             if !is_untyped_num_lit(e)
                 && let Some(t) = self.quick_infer_expr_ty(e)
             {
-                return Some(t);
+                if let Some(prev) = first_ty {
+                    if prev != t
+                        && let TypeKind::Ref {
+                            mutable: m1,
+                            inner: i1,
+                        } = *self.sema.types.get(prev)
+                        && let TypeKind::Ref {
+                            mutable: m2,
+                            inner: i2,
+                        } = *self.sema.types.get(t)
+                    {
+                        let e1 = match self.sema.types.get(i1) {
+                            TypeKind::Array { elem, .. } | TypeKind::Slice(elem) => Some(*elem),
+                            _ => None,
+                        };
+                        let e2 = match self.sema.types.get(i2) {
+                            TypeKind::Array { elem, .. } | TypeKind::Slice(elem) => Some(*elem),
+                            _ => None,
+                        };
+                        if let (Some(a), Some(b)) = (e1, e2)
+                            && a == b
+                        {
+                            let sl = self.sema.types.intern_slice(a);
+                            first_ty = Some(self.sema.types.intern_ref(m1 && m2, sl));
+                        }
+                    }
+                } else {
+                    first_ty = Some(t);
+                }
             }
+        }
+        if let Some(t) = first_ty {
+            if let TypeKind::Ref { mutable, inner } = *self.sema.types.get(t)
+                && let TypeKind::Array { elem, .. } = *self.sema.types.get(inner)
+                && elems.iter().any(|e| is_range_slice_ref(e))
+            {
+                let sl = self.sema.types.intern_slice(elem);
+                return Some(self.sema.types.intern_ref(mutable, sl));
+            }
+            return Some(t);
         }
         if default_nums {
             for &e in elems {

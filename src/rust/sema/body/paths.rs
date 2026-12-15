@@ -1304,7 +1304,27 @@ impl<'a> BodyChecker<'a> {
             // across multi-version `syn 1.0 / 2.0 / 3.0`), match against all trait impls on
             // `concrete` and prefer the impl whose resolved signature matches `fn_hint`.
             let mut found = None;
-            if !bound_traits.is_empty() {
+            if let Some(thints) = this.ty_trait_bound_hints.get(&concrete).cloned() {
+                for (btid, bargs) in &thints {
+                    if !bargs.is_empty()
+                        && this.sema.traits[btid.0 as usize]
+                            .decl
+                            .items
+                            .iter()
+                            .any(|it| matches!(it, TraitItem::Fn(f) if f.name == mname))
+                        && let Some(m) = this.sema.find_trait_impl_method_with_trait_args(
+                            concrete,
+                            mname,
+                            Some(*btid),
+                            bargs,
+                        )
+                    {
+                        found = Some(m);
+                        break;
+                    }
+                }
+            }
+            if found.is_none() && !bound_traits.is_empty() {
                 for &btid in bound_traits {
                     if this.sema.traits[btid.0 as usize]
                         .decl
@@ -2165,24 +2185,51 @@ impl<'a> BodyChecker<'a> {
             }
         }
         let prefer_trait_over_inherent = matches!(qself.kind, TypeExprKind::Qualified { .. });
-        let trait_method_match = if prefer_trait_over_inherent {
-            if let Some(rt) = req_trait {
-                self.sema.find_trait_impl_method(concrete, item, Some(rt))
-            } else {
-                let in_scope: Vec<TraitId> = self.sema.modules[self.mod_id]
-                    .traits
-                    .values()
-                    .copied()
-                    .collect();
-                in_scope
-                    .into_iter()
-                    .find_map(|tid| {
-                        self.sema
-                            .find_trait_impl_method(concrete, item, Some(tid))
-                            .filter(|(_, _, fdecl, _, _, _)| fdecl.generics.is_empty())
+        let bound_hint_match =
+            self.ty_trait_bound_hints
+                .get(&concrete)
+                .cloned()
+                .and_then(|thints| {
+                    thints.into_iter().find_map(|(btid, bargs)| {
+                        if !bargs.is_empty()
+                            && req_trait.is_none_or(|rt| rt == btid)
+                            && self.sema.traits[btid.0 as usize]
+                                .decl
+                                .items
+                                .iter()
+                                .any(|it| matches!(it, TraitItem::Fn(f) if f.name == item))
+                        {
+                            self.sema.find_trait_impl_method_with_trait_args(
+                                concrete,
+                                item,
+                                Some(btid),
+                                &bargs,
+                            )
+                        } else {
+                            None
+                        }
                     })
-                    .or_else(|| self.sema.find_trait_impl_method(concrete, item, None))
-            }
+                });
+        let trait_method_match = if prefer_trait_over_inherent {
+            bound_hint_match.or_else(|| {
+                if let Some(rt) = req_trait {
+                    self.sema.find_trait_impl_method(concrete, item, Some(rt))
+                } else {
+                    let in_scope: Vec<TraitId> = self.sema.modules[self.mod_id]
+                        .traits
+                        .values()
+                        .copied()
+                        .collect();
+                    in_scope
+                        .into_iter()
+                        .find_map(|tid| {
+                            self.sema
+                                .find_trait_impl_method(concrete, item, Some(tid))
+                                .filter(|(_, _, fdecl, _, _, _)| fdecl.generics.is_empty())
+                        })
+                        .or_else(|| self.sema.find_trait_impl_method(concrete, item, None))
+                }
+            })
         } else {
             None
         };
@@ -2242,8 +2289,32 @@ impl<'a> BodyChecker<'a> {
                 });
             }
         }
-        if let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) =
-            self.sema.find_trait_impl_method(concrete, item, req_trait)
+        if let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) = self
+            .ty_trait_bound_hints
+            .get(&concrete)
+            .cloned()
+            .and_then(|thints| {
+                thints.into_iter().find_map(|(btid, bargs)| {
+                    if !bargs.is_empty()
+                        && req_trait.is_none_or(|rt| rt == btid)
+                        && self.sema.traits[btid.0 as usize]
+                            .decl
+                            .items
+                            .iter()
+                            .any(|it| matches!(it, TraitItem::Fn(f) if f.name == item))
+                    {
+                        self.sema.find_trait_impl_method_with_trait_args(
+                            concrete,
+                            item,
+                            Some(btid),
+                            &bargs,
+                        )
+                    } else {
+                        None
+                    }
+                })
+            })
+            .or_else(|| self.sema.find_trait_impl_method(concrete, item, req_trait))
             && fdecl.generics.is_empty()
         {
             let fid = self.instantiate_trait_method_direct(
@@ -2322,6 +2393,11 @@ impl<'a> BodyChecker<'a> {
             },
             ConstVal::ExternFnRef(eid) => HirExpr {
                 kind: HirExprKind::ExternFnRef(*eid),
+                ty,
+                span,
+            },
+            ConstVal::DeferredGlobal(gid) => HirExpr {
+                kind: HirExprKind::Global(*gid),
                 ty,
                 span,
             },

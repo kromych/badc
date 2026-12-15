@@ -12,10 +12,10 @@ pub mod env {
     pub static mut __badc_rs_argv: *const *const u8 = 0 as *const *const u8;
 
     extern "C" {
-        fn getenv(name: *const i8) -> *const i8;
-        fn setenv(name: *const i8, value: *const i8, overwrite: i32) -> i32;
-        fn unsetenv(name: *const i8) -> i32;
-        fn getcwd(buf: *mut i8, size: usize) -> *mut i8;
+        fn getenv(name: *const crate::ffi::c_char) -> *const crate::ffi::c_char;
+        fn setenv(name: *const crate::ffi::c_char, value: *const crate::ffi::c_char, overwrite: i32) -> i32;
+        fn unsetenv(name: *const crate::ffi::c_char) -> i32;
+        fn getcwd(buf: *mut crate::ffi::c_char, size: usize) -> *mut crate::ffi::c_char;
     }
 
     #[derive(Clone, PartialEq, Eq, Debug)]
@@ -96,12 +96,12 @@ pub mod env {
     }
 
     pub fn current_dir() -> IoResult<PathBuf> {
-        let mut buf = [0i8; 1024];
-        let p = unsafe { getcwd(buf.as_mut_ptr(), 1024) };
+        let mut buf = [0u8; 1024];
+        let p = unsafe { getcwd(buf.as_mut_ptr() as *mut crate::ffi::c_char, 1024) };
         if (p as usize) == 0 {
             return Result::Err(Error::from(ErrorKind::Other));
         }
-        let cs = unsafe { CStr::from_ptr(p as *const i8) };
+        let cs = unsafe { CStr::from_ptr(p as *const crate::ffi::c_char) };
         match cs.to_str() {
             Result::Ok(s) => Result::Ok(PathBuf::from(s)),
             Result::Err(_) => Result::Err(Error::from(ErrorKind::InvalidData)),
@@ -145,7 +145,7 @@ pub mod env {
             }
             let i = self.idx;
             self.idx += 1;
-            let ptr = unsafe { *self.argv.add(i) as *const i8 };
+            let ptr = unsafe { *self.argv.add(i) as *const crate::ffi::c_char };
             if (ptr as usize) == 0 {
                 return Option::None;
             }
@@ -290,7 +290,7 @@ pub mod process {
         fn c_abort() -> !;
         fn getpid() -> i32;
         fn fork() -> i32;
-        fn execvp(file: *const i8, argv: *const *const i8) -> i32;
+        fn execvp(file: *const crate::ffi::c_char, argv: *const *const crate::ffi::c_char) -> i32;
         fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
         fn kill(pid: i32, sig: i32) -> i32;
         fn pipe(fds: *mut i32) -> i32;
@@ -298,11 +298,11 @@ pub mod process {
         fn read(fd: i32, buf: *mut u8, count: usize) -> isize;
         #[link_name = "write"]
         fn c_write(fd: i32, buf: *const u8, count: usize) -> isize;
-        fn open(path: *const i8, oflag: i32) -> i32;
+        fn open(path: *const crate::ffi::c_char, oflag: i32) -> i32;
         fn close(fd: i32) -> i32;
-        fn setenv(name: *const i8, value: *const i8, overwrite: i32) -> i32;
-        fn unsetenv(name: *const i8) -> i32;
-        fn chdir(path: *const i8) -> i32;
+        fn setenv(name: *const crate::ffi::c_char, value: *const crate::ffi::c_char, overwrite: i32) -> i32;
+        fn unsetenv(name: *const crate::ffi::c_char) -> i32;
+        fn chdir(path: *const crate::ffi::c_char) -> i32;
     }
 
     pub fn exit(code: i32) -> ! {
@@ -642,13 +642,13 @@ pub mod process {
                 },
                 crate::option::Option::None => crate::option::Option::None,
             };
-            let mut argv: Vec<*const i8> = Vec::new();
+            let mut argv: Vec<*const crate::ffi::c_char> = Vec::new();
             let mut ai: usize = 0;
             while ai < cstrings.len() {
                 argv.push(cstrings[ai].as_ptr());
                 ai += 1;
             }
-            argv.push(0 as *const i8);
+            argv.push(0 as *const crate::ffi::c_char);
             let pid = unsafe { fork() };
             if pid < 0 {
                 return Result::Err(Error::from(ErrorKind::Other));
@@ -662,21 +662,21 @@ pub mod process {
                         let _ = dup2(in_pipe, 0);
                         let _ = close(in_pipe);
                     } else if self.stdin_cfg == 2 {
-                        let dn = open(b"/dev/null\0".as_ptr() as *const i8, 0);
+                        let dn = open(b"/dev/null\0".as_ptr() as *const crate::ffi::c_char, 0);
                         if dn >= 0 { let _ = dup2(dn, 0); let _ = close(dn); }
                     }
                     if out_pipe >= 0 {
                         let _ = dup2(out_pipe, 1);
                         let _ = close(out_pipe);
                     } else if self.stdout_cfg == 2 {
-                        let dn = open(b"/dev/null\0".as_ptr() as *const i8, 1);
+                        let dn = open(b"/dev/null\0".as_ptr() as *const crate::ffi::c_char, 1);
                         if dn >= 0 { let _ = dup2(dn, 1); let _ = close(dn); }
                     }
                     if err_pipe >= 0 {
                         let _ = dup2(err_pipe, 2);
                         let _ = close(err_pipe);
                     } else if self.stderr_cfg == 2 {
-                        let dn = open(b"/dev/null\0".as_ptr() as *const i8, 1);
+                        let dn = open(b"/dev/null\0".as_ptr() as *const crate::ffi::c_char, 1);
                         if dn >= 0 { let _ = dup2(dn, 2); let _ = close(dn); }
                     }
                     let mut j: usize = 0;
@@ -1146,14 +1146,51 @@ pub mod thread {
         pub fn unpark(&self) {}
     }
 
+    static __NEXT_THREAD_ID: crate::sync::atomic::AtomicU64 =
+        crate::sync::atomic::AtomicU64::new(2);
+    static __CURRENT_THREAD: __TlsCell = __TlsCell::new();
+
+    fn __next_thread_id() -> ThreadId {
+        ThreadId(__NEXT_THREAD_ID.fetch_add(1, crate::sync::atomic::Ordering::Relaxed))
+    }
+
+    fn __default_current_thread() -> crate::cell::RefCell<Thread> {
+        let is_main = if !__MT_ACTIVE.load(crate::sync::atomic::Ordering::Relaxed) {
+            true
+        } else {
+            #[cfg(not(target_os = "windows"))]
+            {
+                unsafe { pthread_self() }
+                    == __MT_MAIN_TID.load(crate::sync::atomic::Ordering::Acquire)
+            }
+            #[cfg(target_os = "windows")]
+            {
+                true
+            }
+        };
+        let th = if is_main {
+            Thread { id: ThreadId(1), name: Option::Some(String::from("main")) }
+        } else {
+            Thread { id: __next_thread_id(), name: Option::None }
+        };
+        crate::cell::RefCell::new(th)
+    }
+
+    fn __set_current_thread(th: Thread) {
+        let cell = unsafe { &*__tls_get_or_init(&__CURRENT_THREAD, __default_current_thread) };
+        *cell.borrow_mut() = th;
+    }
+
     struct __ThreadState<F, T> {
         func: Option<F>,
         result: Option<T>,
+        thread: Thread,
         detach_state: crate::sync::atomic::AtomicU8,
     }
 
     extern "C" fn __thread_entry<F: FnOnce() -> T, T>(arg: *mut u8) -> *mut u8 {
         let state = unsafe { &mut *(arg as *mut __ThreadState<F, T>) };
+        __set_current_thread(state.thread.clone());
         if let Option::Some(f) = state.func.take() {
             state.result = Option::Some(f());
         }
@@ -1212,6 +1249,7 @@ pub mod thread {
         joined: crate::sync::atomic::AtomicBool,
         raw_state: *mut u8,
         drop_fn: fn(*mut u8),
+        thread: Thread,
     }
 
     pub struct JoinHandle<T> {
@@ -1220,6 +1258,7 @@ pub mod thread {
         raw_state: *mut u8,
         take_fn: Option<fn(u64, *mut u8) -> T>,
         detach_fn: Option<fn(u64, *mut u8)>,
+        thread: Thread,
     }
     impl<T> JoinHandle<T> {
         pub fn join(mut self) -> Result<T> {
@@ -1230,7 +1269,7 @@ pub mod thread {
             CoreResult::Ok(self.val.take().unwrap())
         }
         pub fn is_finished(&self) -> bool { self.take_fn.is_none() }
-        pub fn thread(&self) -> Thread { current() }
+        pub fn thread(&self) -> &Thread { &self.thread }
     }
     impl<T> crate::ops::Drop for JoinHandle<T> {
         fn drop(&mut self) {
@@ -1276,9 +1315,11 @@ pub mod thread {
                 unsafe { let _ = pthread_attr_destroy(attr.as_mut_ptr() as *mut u8); }
                 return CoreResult::Err(crate::io::Error::from_raw_os_error(rc_sz));
             }
+            let thread = Thread { id: __next_thread_id(), name: self.name };
             let boxed = crate::boxed::Box::new(__ThreadState::<F, T> {
                 func: Option::Some(f),
                 result: Option::None,
+                thread: thread.clone(),
                 detach_state: crate::sync::atomic::AtomicU8::new(0),
             });
             let raw = crate::boxed::Box::into_raw(boxed) as *mut u8;
@@ -1307,6 +1348,7 @@ pub mod thread {
                 raw_state: raw,
                 take_fn: Option::Some(take),
                 detach_fn: Option::Some(detach),
+                thread,
             })
         }
         pub fn spawn_scoped<F: FnOnce() -> T, T>(
@@ -1336,9 +1378,11 @@ pub mod thread {
                 unsafe { let _ = pthread_attr_destroy(attr.as_mut_ptr() as *mut u8); }
                 return CoreResult::Err(crate::io::Error::from_raw_os_error(rc_sz));
             }
+            let thread = Thread { id: __next_thread_id(), name: self.name };
             let boxed = crate::boxed::Box::new(__ThreadState::<F, T> {
                 func: Option::Some(f),
                 result: Option::None,
+                thread: thread.clone(),
                 detach_state: crate::sync::atomic::AtomicU8::new(0),
             });
             let raw = crate::boxed::Box::into_raw(boxed) as *mut u8;
@@ -1366,6 +1410,7 @@ pub mod thread {
                 joined: crate::sync::atomic::AtomicBool::new(false),
                 raw_state: raw,
                 drop_fn,
+                thread,
             }));
             {
                 let mut g = scope.tasks.lock().unwrap();
@@ -1395,7 +1440,7 @@ pub mod thread {
         pub fn is_finished(&self) -> bool {
             unsafe { (*self.task).joined.load(crate::sync::atomic::Ordering::Acquire) }
         }
-        pub fn thread(&self) -> Thread { current() }
+        pub fn thread(&self) -> &Thread { unsafe { &(*self.task).thread } }
     }
 
     pub struct Scope {
@@ -1444,7 +1489,8 @@ pub mod thread {
     }
 
     pub fn current() -> Thread {
-        Thread { id: ThreadId(1), name: Option::Some(String::from("main")) }
+        let cell = unsafe { &*__tls_get_or_init(&__CURRENT_THREAD, __default_current_thread) };
+        cell.borrow().clone()
     }
     pub fn panicking() -> bool { false }
     pub fn yield_now() {
@@ -1478,6 +1524,7 @@ pub mod panic {
     }
 
     #[derive(Copy, Clone, Default, Debug)]
+    #[repr(transparent)]
     pub struct AssertUnwindSafe<T>(pub T);
 
     impl<T> crate::ops::Deref for AssertUnwindSafe<T> {
@@ -1486,6 +1533,12 @@ pub mod panic {
     }
     impl<T> crate::ops::DerefMut for AssertUnwindSafe<T> {
         fn deref_mut(&mut self) -> &mut T { &mut self.0 }
+    }
+    impl<F: crate::future::Future> crate::future::Future for AssertUnwindSafe<F> {
+        type Output = F::Output;
+        fn poll(self: crate::pin::Pin<&mut Self>, cx: &mut crate::task::Context) -> crate::task::Poll<F::Output> {
+            unsafe { crate::pin::Pin::new_unchecked(&mut self.get_unchecked_mut().0) }.poll(cx)
+        }
     }
 
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]

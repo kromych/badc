@@ -196,6 +196,29 @@ pub struct EnumVariantInfo {
     pub payload_align: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EnumNiche {
+    pub some_idx: usize,
+    pub none_idx: usize,
+    pub payload_ty: TypeId,
+    pub niche_offset: u64,
+    pub niche_ty: TypeId,
+    pub niche_val: i128,
+}
+
+impl EnumNiche {
+    pub fn is_scalar(&self, types: &TypeTable, enum_size: u64) -> bool {
+        enum_size > 0
+            && enum_size <= 8
+            && self.niche_offset == 0
+            && !matches!(
+                types.int_kind(self.niche_ty),
+                Some(IntKind::I128 | IntKind::U128)
+            )
+            && types.size_of(self.niche_ty) == enum_size
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct EnumType {
     pub name: String,
@@ -206,10 +229,10 @@ pub struct EnumType {
     pub variants: Vec<EnumVariantInfo>,
     pub size: u64,
     pub align: u64,
-    /// When `Some((some_idx, none_idx))`, this 2-variant Rust enum uses null-pointer niche
-    /// optimization: `none_idx` is represented as `0u64` and `some_idx` stores its single
-    /// non-null 8-byte pointer field directly at offset 0 (no separate discriminant tag).
-    pub null_ptr_niche: Option<(usize, usize)>,
+    /// When `Some(niche)`, this 2-variant Rust enum uses niche optimization:
+    /// `none_idx` is represented by writing `niche_val` at `niche_offset` (type `niche_ty`),
+    /// and `some_idx` stores its single non-ZST field directly at offset 0 (no separate tag).
+    pub niche: Option<EnumNiche>,
 }
 
 #[derive(Debug, Clone)]
@@ -540,119 +563,29 @@ impl TypeTable {
                     }
                 }
                 TypeKind::Enum(et) if et.has_payload && !et.variants.is_empty() => {
-                    let tag_size = self.size_of(et.tag_ty);
-                    let tag_align = self.align_of(et.tag_ty).max(1);
-                    let compact_rust = !et.repr.is_c
-                        && !et.repr.is_transparent
-                        && et.repr.packed.is_none()
-                        && et.repr.int_tag.is_none();
-                    let mut variants = Vec::with_capacity(et.variants.len());
-                    let mut max_p_size = if compact_rust { tag_size } else { 0u64 };
-                    let mut max_p_align = 1u64;
-                    let mut field_changed = false;
-                    let niche = if compact_rust {
-                        self.detect_null_ptr_niche(&et.variants)
-                    } else {
-                        None
-                    };
-                    if let Some((some_idx, _)) = niche {
-                        for (vi, v) in et.variants.iter().enumerate() {
-                            let fields: Vec<StructFieldInfo> = v
-                                .fields
+                    let (payload_offset, variants, size, align, niche) =
+                        self.layout_enum_variants(et.repr, et.tag_ty, &et.variants);
+                    let field_changed = et.variants.iter().zip(variants.iter()).any(|(a, b)| {
+                        a.payload_size != b.payload_size
+                            || a.payload_align != b.payload_align
+                            || a.fields
                                 .iter()
-                                .map(|f| StructFieldInfo {
-                                    name: f.name.clone(),
-                                    ty: f.ty,
-                                    offset: 0,
-                                })
-                                .collect();
-                            let (psize, palign) = if vi == some_idx { (8, 8) } else { (0, 1) };
-                            if psize != v.payload_size
-                                || palign != v.payload_align
-                                || v.fields
-                                    .iter()
-                                    .zip(fields.iter())
-                                    .any(|(a, b)| a.offset != b.offset)
-                            {
-                                field_changed = true;
-                            }
-                            variants.push(EnumVariantInfo {
-                                name: v.name.clone(),
-                                discriminant: v.discriminant,
-                                is_tuple: v.is_tuple,
-                                fields,
-                                payload_size: psize,
-                                payload_align: palign,
-                            });
-                        }
-                        let al = 8u64.max(u64::from(et.repr.align.unwrap_or(1)));
-                        let size = align_up(8, al);
-                        if let TypeKind::Enum(em) = &mut self.kinds[i]
-                            && (em.size != size
-                                || em.align != al
-                                || em.payload_offset != 0
-                                || em.null_ptr_niche != niche
-                                || field_changed)
-                        {
-                            em.payload_offset = 0;
-                            em.variants = variants;
-                            em.size = size;
-                            em.align = al;
-                            em.null_ptr_niche = niche;
-                            changed = true;
-                        }
-                    } else {
-                        for v in &et.variants {
-                            let flist: Vec<(String, TypeId)> =
-                                v.fields.iter().map(|f| (f.name.clone(), f.ty)).collect();
-                            let (fields, psize, palign) = if compact_rust {
-                                self.layout_fields_after_prefix(&flist, tag_size)
-                            } else {
-                                self.layout_fields(&flist, Repr::default())
-                            };
-                            if psize != v.payload_size
-                                || palign != v.payload_align
-                                || v.fields
-                                    .iter()
-                                    .zip(fields.iter())
-                                    .any(|(a, b)| a.offset != b.offset)
-                            {
-                                field_changed = true;
-                            }
-                            max_p_size = max_p_size.max(psize);
-                            max_p_align = max_p_align.max(palign);
-                            variants.push(EnumVariantInfo {
-                                name: v.name.clone(),
-                                discriminant: v.discriminant,
-                                is_tuple: v.is_tuple,
-                                fields,
-                                payload_size: psize,
-                                payload_align: palign,
-                            });
-                        }
-                        let al = tag_align
-                            .max(max_p_align)
-                            .max(u64::from(et.repr.align.unwrap_or(1)));
-                        let (poff, size) = if compact_rust {
-                            (0, align_up(max_p_size, al))
-                        } else {
-                            let poff = align_up(tag_size, max_p_align);
-                            (poff, align_up(poff.saturating_add(max_p_size), al))
-                        };
-                        if let TypeKind::Enum(em) = &mut self.kinds[i]
-                            && (em.size != size
-                                || em.align != al
-                                || em.payload_offset != poff
-                                || em.null_ptr_niche.is_some()
-                                || field_changed)
-                        {
-                            em.payload_offset = poff;
-                            em.variants = variants;
-                            em.size = size;
-                            em.align = al;
-                            em.null_ptr_niche = None;
-                            changed = true;
-                        }
+                                .zip(b.fields.iter())
+                                .any(|(fa, fb)| fa.offset != fb.offset)
+                    });
+                    if let TypeKind::Enum(em) = &mut self.kinds[i]
+                        && (em.size != size
+                            || em.align != align
+                            || em.payload_offset != payload_offset
+                            || em.niche != niche
+                            || field_changed)
+                    {
+                        em.payload_offset = payload_offset;
+                        em.variants = variants;
+                        em.size = size;
+                        em.align = align;
+                        em.niche = niche;
+                        changed = true;
                     }
                 }
                 _ => {}
@@ -681,6 +614,64 @@ impl TypeTable {
 
     pub fn is_unsized(&self, id: TypeId) -> bool {
         self.is_unsized_depth(id, 0)
+    }
+
+    pub fn unsized_tail_is_dyn(&self, id: TypeId) -> bool {
+        self.unsized_tail_is_dyn_depth(id, 0)
+    }
+
+    fn unsized_tail_is_dyn_depth(&self, id: TypeId, depth: usize) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        match self.get(id) {
+            TypeKind::DynTrait(_) => true,
+            TypeKind::Struct(st) => st
+                .fields
+                .last()
+                .is_some_and(|f| self.unsized_tail_is_dyn_depth(f.ty, depth + 1)),
+            _ => false,
+        }
+    }
+
+    /// Unwrap `#[repr(transparent)]` single-non-ZST-field wrappers (structs and
+    /// 1-variant enums) to their underlying ABI type.
+    pub fn unwrap_transparent_abi(&self, mut id: TypeId) -> TypeId {
+        for _ in 0..16 {
+            match self.get(id) {
+                TypeKind::Struct(st) if st.repr.is_transparent => {
+                    let mut non_zst = st.fields.iter().filter(|f| !self.is_zero_sized(f.ty));
+                    if let Some(f) = non_zst.next()
+                        && non_zst.next().is_none()
+                        && f.offset == 0
+                    {
+                        id = f.ty;
+                        continue;
+                    }
+                    break;
+                }
+                TypeKind::Enum(et)
+                    if et.repr.is_transparent
+                        && et.variants.len() == 1
+                        && et.payload_offset == 0 =>
+                {
+                    let mut non_zst = et.variants[0]
+                        .fields
+                        .iter()
+                        .filter(|f| !self.is_zero_sized(f.ty));
+                    if let Some(f) = non_zst.next()
+                        && non_zst.next().is_none()
+                        && f.offset == 0
+                    {
+                        id = f.ty;
+                        continue;
+                    }
+                    break;
+                }
+                _ => break,
+            }
+        }
+        id
     }
 
     /// Unwrap a chain of single-field offset-0 transparent wrapper structs
@@ -787,7 +778,13 @@ impl TypeTable {
             TypeKind::Int(_) => false,
             TypeKind::Ptr { .. } | TypeKind::Ref { .. } => self.is_fat_ptr(id),
             TypeKind::Enum(e) => {
-                e.has_payload && e.null_ptr_niche.is_none() && !self.is_zero_sized(id)
+                if self.is_zero_sized(id) {
+                    false
+                } else if let Some(niche) = e.niche {
+                    !niche.is_scalar(self, e.size)
+                } else {
+                    e.has_payload
+                }
             }
             TypeKind::Struct(_)
             | TypeKind::Union(_)
@@ -797,28 +794,94 @@ impl TypeTable {
         }
     }
 
-    pub fn is_non_null_thin_ptr(&self, id: TypeId) -> bool {
+    pub fn find_type_niche(&self, id: TypeId) -> Option<(u64, TypeId, i128)> {
+        self.find_type_niche_depth(id, 0)
+    }
+
+    fn find_type_niche_depth(&self, id: TypeId, depth: usize) -> Option<(u64, TypeId, i128)> {
+        if depth > 16 {
+            return None;
+        }
         match self.get(id) {
-            TypeKind::Ref { inner, .. } => !self.is_unsized(*inner),
-            TypeKind::FnPtr(_) => true,
-            TypeKind::Struct(s)
-                if s.size == 8
-                    && s.fields.len() == 1
-                    && (s.name == "NonNull"
-                        || s.name.starts_with("NonNull<")
-                        || s.name.ends_with("::NonNull")) =>
-            {
-                matches!(self.get(s.fields[0].ty), TypeKind::Ptr { inner, .. } if !self.is_unsized(*inner))
+            TypeKind::Ref { .. } | TypeKind::FnPtr(_) => Some((0, TY_U64, 0)),
+            TypeKind::Struct(s) => {
+                let base = struct_base_name(&s.name);
+                if matches!(
+                    base,
+                    "MaybeUninit" | "UnsafeCell" | "SyncUnsafeCell" | "Cell"
+                ) {
+                    return None;
+                }
+                let mut non_zst = s.fields.iter().filter(|f| !self.is_zero_sized(f.ty));
+                let first = non_zst.next()?;
+                if non_zst.next().is_some() || first.offset != 0 {
+                    return None;
+                }
+                match base {
+                    "NonNull" if first.name == "pointer" => {
+                        if matches!(self.get(first.ty), TypeKind::Ptr { .. }) {
+                            return Some((0, TY_U64, 0));
+                        }
+                    }
+                    "Box" if first.name == "__ptr" => {
+                        if matches!(self.get(first.ty), TypeKind::Ptr { .. }) {
+                            return Some((0, TY_U64, 0));
+                        }
+                    }
+                    "Arc" if first.name == "__arc_ptr" => {
+                        if matches!(self.get(first.ty), TypeKind::Ptr { .. }) {
+                            return Some((0, TY_U64, 0));
+                        }
+                    }
+                    "Rc" if first.name == "__rc_ptr" => {
+                        if matches!(self.get(first.ty), TypeKind::Ptr { .. }) {
+                            return Some((0, TY_U64, 0));
+                        }
+                    }
+                    "NonZeroU8" | "NonZeroI8" | "NonZeroU16" | "NonZeroI16" | "NonZeroU32"
+                    | "NonZeroI32" | "NonZeroU64" | "NonZeroI64" | "NonZeroU128"
+                    | "NonZeroI128" | "NonZeroUsize" | "NonZeroIsize" | "NonZero"
+                        if s.repr.is_transparent =>
+                    {
+                        if matches!(self.get(first.ty), TypeKind::Int(_)) {
+                            return Some((0, first.ty, 0));
+                        }
+                    }
+                    "OwnedFd" | "BorrowedFd"
+                        if s.repr.is_transparent && first.name == "fd" && first.ty == TY_I32 =>
+                    {
+                        return Some((0, TY_I32, -1));
+                    }
+                    _ => {}
+                }
+                if s.repr.is_transparent {
+                    self.find_type_niche_depth(first.ty, depth + 1)
+                } else {
+                    None
+                }
             }
-            _ => false,
+            TypeKind::Enum(e)
+                if e.repr.is_transparent && e.variants.len() == 1 && e.payload_offset == 0 =>
+            {
+                let mut non_zst = e.variants[0]
+                    .fields
+                    .iter()
+                    .filter(|f| !self.is_zero_sized(f.ty));
+                let first = non_zst.next()?;
+                if non_zst.next().is_some() || first.offset != 0 {
+                    return None;
+                }
+                self.find_type_niche_depth(first.ty, depth + 1)
+            }
+            _ => None,
         }
     }
 
-    pub fn detect_null_ptr_niche(&self, variants: &[EnumVariantInfo]) -> Option<(usize, usize)> {
+    pub fn detect_enum_niche(&self, variants: &[EnumVariantInfo]) -> Option<EnumNiche> {
         if variants.len() != 2 {
             return None;
         }
-        let check = |some_idx: usize, none_idx: usize| -> Option<(usize, usize)> {
+        let check = |some_idx: usize, none_idx: usize| -> Option<EnumNiche> {
             if !variants[none_idx]
                 .fields
                 .iter()
@@ -834,10 +897,132 @@ impl TypeTable {
             if non_zst.next().is_some() {
                 return None;
             }
-            self.is_non_null_thin_ptr(first.ty)
-                .then_some((some_idx, none_idx))
+            if self.size_of(first.ty) == 0 {
+                return None;
+            }
+            let (niche_offset, niche_ty, niche_val) = self.find_type_niche(first.ty)?;
+            Some(EnumNiche {
+                some_idx,
+                none_idx,
+                payload_ty: first.ty,
+                niche_offset,
+                niche_ty,
+                niche_val,
+            })
         };
         check(0, 1).or_else(|| check(1, 0))
+    }
+
+    /// Compute payload offsets, variant layouts, total size, alignment, and niche
+    /// for a payload-carrying enum (shared by initial resolution and fixed-point recompute).
+    pub fn layout_enum_variants(
+        &self,
+        repr: Repr,
+        tag_ty: TypeId,
+        variants_in: &[EnumVariantInfo],
+    ) -> (u64, Vec<EnumVariantInfo>, u64, u64, Option<EnumNiche>) {
+        if repr.is_transparent && variants_in.len() == 1 {
+            let v = &variants_in[0];
+            let flist: Vec<(String, TypeId)> =
+                v.fields.iter().map(|f| (f.name.clone(), f.ty)).collect();
+            let (fields, psize, palign) = self.layout_fields(&flist, repr);
+            let al = palign.max(u64::from(repr.align.unwrap_or(1)));
+            let size = align_up(psize, al);
+            let variants = vec![EnumVariantInfo {
+                name: v.name.clone(),
+                discriminant: v.discriminant,
+                is_tuple: v.is_tuple,
+                fields,
+                payload_size: psize,
+                payload_align: palign,
+            }];
+            return (0, variants, size, al, None);
+        }
+
+        let tag_size = self.size_of(tag_ty);
+        let tag_align = self.align_of(tag_ty).max(1);
+        let compact_rust =
+            !repr.is_c && !repr.is_transparent && repr.packed.is_none() && repr.int_tag.is_none();
+        let repr_int_only = !repr.is_c && !repr.is_transparent && repr.int_tag.is_some();
+
+        if compact_rust && let Some(niche) = self.detect_enum_niche(variants_in) {
+            let psize_some = self.size_of(niche.payload_ty);
+            let mut max_al = self.align_of(niche.payload_ty).max(1);
+            let mut variants = Vec::with_capacity(variants_in.len());
+            for (vi, v) in variants_in.iter().enumerate() {
+                let mut valign = 1u64;
+                let fields: Vec<StructFieldInfo> = v
+                    .fields
+                    .iter()
+                    .map(|f| {
+                        valign = valign.max(self.align_of(f.ty).max(1));
+                        StructFieldInfo {
+                            name: f.name.clone(),
+                            ty: f.ty,
+                            offset: 0,
+                        }
+                    })
+                    .collect();
+                max_al = max_al.max(valign);
+                let (psize, palign) = if vi == niche.some_idx {
+                    (psize_some, valign)
+                } else {
+                    (0, valign)
+                };
+                variants.push(EnumVariantInfo {
+                    name: v.name.clone(),
+                    discriminant: v.discriminant,
+                    is_tuple: v.is_tuple,
+                    fields,
+                    payload_size: psize,
+                    payload_align: palign,
+                });
+            }
+            let al = max_al.max(u64::from(repr.align.unwrap_or(1)));
+            let size = align_up(psize_some, al);
+            return (0, variants, size, al, Some(niche));
+        }
+
+        let inline_tag = compact_rust || repr_int_only;
+        let mut variants = Vec::with_capacity(variants_in.len());
+        let mut max_p_size = if inline_tag { tag_size } else { 0u64 };
+        let mut max_p_align = 1u64;
+        for v in variants_in {
+            let flist: Vec<(String, TypeId)> =
+                v.fields.iter().map(|f| (f.name.clone(), f.ty)).collect();
+            let (fields, psize, palign) = if compact_rust {
+                self.layout_fields_after_prefix(&flist, tag_size)
+            } else if repr_int_only {
+                self.layout_fields_c_after_prefix(&flist, tag_size, repr.packed)
+            } else {
+                let c_repr = Repr {
+                    is_c: true,
+                    packed: repr.packed,
+                    ..Repr::default()
+                };
+                self.layout_fields(&flist, c_repr)
+            };
+            max_p_size = max_p_size.max(psize);
+            max_p_align = max_p_align.max(palign);
+            variants.push(EnumVariantInfo {
+                name: v.name.clone(),
+                discriminant: v.discriminant,
+                is_tuple: v.is_tuple,
+                fields,
+                payload_size: psize,
+                payload_align: palign,
+            });
+        }
+        let al = tag_align
+            .max(max_p_align)
+            .max(u64::from(repr.align.unwrap_or(1)));
+        let (poff, size) = if inline_tag {
+            (0, align_up(max_p_size, al))
+        } else {
+            let poff = align_up(tag_size, max_p_align);
+            (poff, align_up(poff.saturating_add(max_p_size), al))
+        };
+        (poff, variants, size, al, None)
     }
 
     pub fn int_kind(&self, id: TypeId) -> Option<IntKind> {
@@ -1072,6 +1257,35 @@ impl TypeTable {
         (out, off, max_align)
     }
 
+    /// Lay out a `#[repr(Int)]` (RFC 2195) enum variant's fields in C declaration order
+    /// directly after the tag (`[0..prefix_size)`).
+    pub fn layout_fields_c_after_prefix(
+        &self,
+        fields: &[(String, TypeId)],
+        prefix_size: u64,
+        packed: Option<u32>,
+    ) -> (Vec<StructFieldInfo>, u64, u64) {
+        let mut out = Vec::with_capacity(fields.len());
+        let mut off = prefix_size;
+        let mut max_align = 1u64;
+        for (name, ty) in fields {
+            let mut fa = self.align_of(*ty).max(1);
+            if let Some(p) = packed {
+                fa = fa.min(u64::from(p.max(1)));
+            }
+            let fs = self.size_of(*ty);
+            off = align_up(off, fa);
+            out.push(StructFieldInfo {
+                name: name.clone(),
+                ty: *ty,
+                offset: off,
+            });
+            off = off.saturating_add(fs);
+            max_align = max_align.max(fa);
+        }
+        (out, off, max_align)
+    }
+
     /// Compute layout for a union (all fields at offset 0).
     pub fn layout_union(
         &self,
@@ -1137,6 +1351,11 @@ impl TypeTable {
             _ => false,
         }
     }
+}
+
+pub fn struct_base_name(name: &str) -> &str {
+    let no_gen = name.split('<').next().unwrap_or(name);
+    no_gen.rsplit("::").next().unwrap_or(no_gen)
 }
 
 pub fn align_up(offset: u64, align: u64) -> u64 {

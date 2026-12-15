@@ -1419,6 +1419,9 @@ __impl_neg_prim!(i8, i16, i32, i64, i128, isize, f32, f64);
 
 pub mod ffi {
     pub type c_void = u8;
+    #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+    pub type c_char = u8;
+    #[cfg(not(all(target_arch = "aarch64", target_os = "linux")))]
     pub type c_char = i8;
     pub type c_schar = i8;
     pub type c_uchar = u8;
@@ -1426,7 +1429,13 @@ pub mod ffi {
     pub type c_ushort = u16;
     pub type c_int = i32;
     pub type c_uint = u32;
+    #[cfg(target_os = "windows")]
+    pub type c_long = i32;
+    #[cfg(not(target_os = "windows"))]
     pub type c_long = i64;
+    #[cfg(target_os = "windows")]
+    pub type c_ulong = u32;
+    #[cfg(not(target_os = "windows"))]
     pub type c_ulong = u64;
     pub type c_longlong = i64;
     pub type c_ulonglong = u64;
@@ -2189,13 +2198,13 @@ pub mod os {
         pub mod fs {
             extern "C" {
                 #[link_name = "symlink"]
-                fn c_symlink(target: *const i8, linkpath: *const i8) -> i32;
+                fn c_symlink(target: *const crate::ffi::c_char, linkpath: *const crate::ffi::c_char) -> i32;
                 #[link_name = "chown"]
-                fn c_chown(path: *const i8, owner: u32, group: u32) -> i32;
+                fn c_chown(path: *const crate::ffi::c_char, owner: u32, group: u32) -> i32;
                 #[link_name = "lchown"]
-                fn c_lchown(path: *const i8, owner: u32, group: u32) -> i32;
+                fn c_lchown(path: *const crate::ffi::c_char, owner: u32, group: u32) -> i32;
                 #[link_name = "chroot"]
-                fn c_chroot(path: *const i8) -> i32;
+                fn c_chroot(path: *const crate::ffi::c_char) -> i32;
             }
 
             pub fn symlink<P: crate::convert::AsRef<crate::path::Path>, Q: crate::convert::AsRef<crate::path::Path>>(

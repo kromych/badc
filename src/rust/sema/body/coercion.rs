@@ -1809,11 +1809,58 @@ impl<'a> BodyChecker<'a> {
                 bytes[8..16].copy_from_slice(&(*len).to_le_bytes());
                 Some(ConstVal::Aggregate { bytes, relocs })
             }
+            HirExprKind::SizeOf(tid) => {
+                if !self.sema.async_layouts_finalized && self.sema.type_contains_async_future(*tid)
+                {
+                    return None;
+                }
+                Some(ConstVal::Int(self.sema.types.size_of(*tid) as i128))
+            }
+            HirExprKind::AlignOf(tid) => {
+                if !self.sema.async_layouts_finalized && self.sema.type_contains_async_future(*tid)
+                {
+                    return None;
+                }
+                Some(ConstVal::Int(self.sema.types.align_of(*tid) as i128))
+            }
+            HirExprKind::CallDirect { callee, args } => {
+                if !self.sema.const_fns.contains_key(callee) {
+                    return None;
+                }
+                let mut arg_vals = Vec::with_capacity(args.len());
+                for a in args {
+                    arg_vals.push((self.eval_hir_const(a)?, a.ty));
+                }
+                let prev_touched = self.sema.const_eval_touched_async;
+                self.sema.const_eval_touched_async = false;
+                let res = self
+                    .sema
+                    .eval_const_fn_with_vals(*callee, &arg_vals, e.span);
+                let touched = self.sema.const_eval_touched_async;
+                self.sema.const_eval_touched_async = prev_touched || touched;
+                if touched && !self.sema.async_layouts_finalized {
+                    return None;
+                }
+                res.ok().map(|(cv, _)| cv)
+            }
             HirExprKind::Cast { expr: inner } => {
+                let iv = self.eval_hir_const(inner)?;
                 if self.sema.types.is_int(e.ty)
-                    && let Some(ConstVal::Int(v)) = self.eval_hir_const(inner)
+                    && let ConstVal::Int(v) = iv
                 {
                     return Some(ConstVal::Int(v));
+                }
+                if matches!(
+                    self.sema.types.get(e.ty),
+                    TypeKind::Ptr { .. } | TypeKind::FnPtr(_)
+                ) {
+                    match iv {
+                        ConstVal::FnRef(_)
+                        | ConstVal::ExternFnRef(_)
+                        | ConstVal::GlobalRef(_)
+                        | ConstVal::Int(_) => return Some(iv),
+                        _ => {}
+                    }
                 }
                 None
             }

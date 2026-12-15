@@ -440,6 +440,8 @@ fn prescan_reexported_macros(
                 | "debug_assert"
                 | "debug_assert_eq"
                 | "debug_assert_ne"
+                | "assert_matches"
+                | "debug_assert_matches"
                 | "matches"
                 | "ready"
                 | "vec"

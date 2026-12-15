@@ -21,7 +21,9 @@ use crate::c5::codegen::{CallConv, Target};
 use crate::c5::compiler::types::UNSIGNED_BIT;
 use crate::c5::ir::{AggDesc, ArgWidths, BinOp, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId};
 use crate::c5::preprocessor::{Binding, DylibSpec};
-use crate::c5::program::{CodeReloc, DataReloc, ExportedFunction, Program, VariableInfo};
+use crate::c5::program::{
+    CodeReloc, DataReloc, ExportedFunction, ExternDataReloc, Program, VariableInfo,
+};
 use crate::c5::symbol::{Linkage, Symbol};
 use crate::c5::token::{Token, Ty};
 
@@ -111,6 +113,7 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) data_align_marks: Vec<(i64, i64)>,
     pub(crate) data_align: usize,
     pub(crate) data_relocs: Vec<DataReloc>,
+    pub(crate) extern_data_relocs: Vec<ExternDataReloc>,
     pub(crate) code_relocs: Vec<CodeReloc>,
     pub(crate) tls_data: Vec<u8>,
     pub(crate) tls_data_relocs: Vec<DataReloc>,
@@ -162,6 +165,7 @@ impl<'a> ModuleIrGen<'a> {
             data_align_marks: Vec::new(),
             data_align: 8,
             data_relocs: Vec::new(),
+            extern_data_relocs: Vec::new(),
             code_relocs: Vec::new(),
             tls_data: Vec::new(),
             tls_data_relocs: Vec::new(),
@@ -322,8 +326,8 @@ impl<'a> ModuleIrGen<'a> {
                     target,
                     addend,
                 } => {
+                    let slot_off = base_off + (*offset as i64);
                     if let Some(goff) = self.global_offsets[target.0 as usize] {
-                        let slot_off = base_off + (*offset as i64);
                         let target_off = goff + *addend;
                         let s = slot_off as usize;
                         if s + 8 <= self.data.len() {
@@ -334,6 +338,14 @@ impl<'a> ModuleIrGen<'a> {
                             target_offset: target_off as u64,
                             target_anchor: goff as u64,
                             target_sym: self.global_sym_indices[target.0 as usize],
+                        });
+                    } else if let Some(g) = self.hir.globals.get(target.0 as usize)
+                        && g.is_extern
+                    {
+                        self.extern_data_relocs.push(ExternDataReloc {
+                            data_offset: slot_off as u64,
+                            symbol_name: g.link_name.clone(),
+                            addend: *addend,
                         });
                     }
                 }
@@ -719,24 +731,7 @@ impl<'a> ModuleIrGen<'a> {
             && et.variants[0].name == "Ok"
             && et.variants[1].name == "Err"
         {
-            if let Some((_, none_idx)) = et.null_ptr_niche {
-                if none_idx == 0 {
-                    b.binop_imm(BinOp::Ne, call_v, 0)
-                } else {
-                    b.binop_imm(BinOp::Eq, call_v, 0)
-                }
-            } else {
-                let tag_val = if !et.has_payload {
-                    call_v
-                } else if let Some(slot) = ret_slot {
-                    let addr = b.local_addr(slot);
-                    b.load(addr, load_kind_for(&self.hir.types, et.tag_ty))
-                } else {
-                    call_v
-                };
-                let ok_disc = b.imm(et.variants[0].discriminant as i64);
-                b.binop(BinOp::Ne, tag_val, ok_disc)
-            }
+            self.emit_result_is_err(&mut b, &et, ret_slot, call_v)
         } else {
             b.imm(0)
         };
@@ -744,6 +739,65 @@ impl<'a> ModuleIrGen<'a> {
         b.place_region_members();
         b.set_end_pc(wrapper_pc + 1);
         self.ssa_funcs.push(b.finish());
+    }
+
+    fn emit_result_is_err(
+        &self,
+        b: &mut SsaBuilder,
+        et: &EnumType,
+        ret_slot: Option<i64>,
+        call_v: ValueId,
+    ) -> ValueId {
+        if let Some(niche) = et.niche {
+            let is_none = if let Some(slot) = ret_slot {
+                let addr = b.local_addr(slot);
+                let naddr = if niche.niche_offset == 0 {
+                    addr
+                } else {
+                    b.binop_imm(BinOp::Add, addr, niche.niche_offset as i64)
+                };
+                if matches!(
+                    self.hir.types.int_kind(niche.niche_ty),
+                    Some(IntKind::I128 | IntKind::U128)
+                ) {
+                    let lo = b.load(naddr, LoadKind::I64);
+                    let hi_addr = b.binop_imm(BinOp::Add, naddr, 8);
+                    let hi = b.load(hi_addr, LoadKind::I64);
+                    let both = b.binop(BinOp::Or, lo, hi);
+                    b.binop_imm(BinOp::Eq, both, 0)
+                } else {
+                    let raw = b.load(naddr, load_kind_for(&self.hir.types, niche.niche_ty));
+                    b.binop_imm(BinOp::Eq, raw, niche.niche_val as i64)
+                }
+            } else {
+                let raw = match self.hir.types.int_kind(niche.niche_ty) {
+                    Some(IntKind::I8) => b.extend(call_v, LoadKind::I8),
+                    Some(IntKind::I16) => b.extend(call_v, LoadKind::I16),
+                    Some(IntKind::I32) => b.extend(call_v, LoadKind::I32),
+                    Some(IntKind::U8) => b.binop_imm(BinOp::And, call_v, 0xff),
+                    Some(IntKind::U16) => b.binop_imm(BinOp::And, call_v, 0xffff),
+                    Some(IntKind::U32) => b.binop_imm(BinOp::And, call_v, 0xffff_ffff),
+                    _ => call_v,
+                };
+                b.binop_imm(BinOp::Eq, raw, niche.niche_val as i64)
+            };
+            if niche.none_idx == 0 {
+                b.binop_imm(BinOp::Eq, is_none, 0)
+            } else {
+                is_none
+            }
+        } else {
+            let tag_val = if !et.has_payload {
+                call_v
+            } else if let Some(slot) = ret_slot {
+                let addr = b.local_addr(slot);
+                b.load(addr, load_kind_for(&self.hir.types, et.tag_ty))
+            } else {
+                call_v
+            };
+            let ok_disc = b.imm(et.variants[0].discriminant as i64);
+            b.binop(BinOp::Ne, tag_val, ok_disc)
+        }
     }
 
     fn emit_capture_argc_argv(&self, b: &mut SsaBuilder) {
@@ -885,24 +939,7 @@ impl<'a> ModuleIrGen<'a> {
                     && et.variants[0].name == "Ok"
                     && et.variants[1].name == "Err"
                 {
-                    if let Some((_, none_idx)) = et.null_ptr_niche {
-                        Some(if none_idx == 0 {
-                            b.binop_imm(BinOp::Ne, call_v, 0)
-                        } else {
-                            b.binop_imm(BinOp::Eq, call_v, 0)
-                        })
-                    } else {
-                        let tag_val = if !et.has_payload {
-                            call_v
-                        } else if let Some(slot) = ret_slot {
-                            let addr = b.local_addr(slot);
-                            b.load(addr, load_kind_for(&self.hir.types, et.tag_ty))
-                        } else {
-                            call_v
-                        };
-                        let ok_disc = b.imm(et.variants[0].discriminant as i64);
-                        Some(b.binop(BinOp::Ne, tag_val, ok_disc))
-                    }
+                    Some(self.emit_result_is_err(b, &et, ret_slot, call_v))
                 } else {
                     None
                 }
@@ -1073,7 +1110,7 @@ impl<'a> ModuleIrGen<'a> {
             tls_zero_fill_len: 0,
             tls_align: self.tls_align,
             data_relocs: self.data_relocs,
-            extern_data_relocs: Vec::new(),
+            extern_data_relocs: self.extern_data_relocs,
             code_relocs: self.code_relocs,
             sys_trampolines: Vec::new(),
             bind_trampoline_slots: false,
@@ -1155,7 +1192,8 @@ pub(crate) fn compute_abi_sig(
         param_agg_descs.push(agg_desc);
     };
 
-    let ret_abi = rust_return_abi(types, target, ret_ty);
+    let abi_ret = types.unwrap_transparent_abi(ret_ty);
+    let ret_abi = rust_return_abi(types, target, abi_ret);
     if ret_abi.is_out_ptr() {
         push(false, false, LoadKind::I64, StoreKind::I64, 8, None);
     }
@@ -1163,10 +1201,11 @@ pub(crate) fn compute_abi_sig(
         if types.is_zero_sized(pty) {
             continue;
         }
-        if types.is_aggregate(pty) {
-            let desc = rust_param_agg_desc(types, target, pty);
+        let abi_pty = types.unwrap_transparent_abi(pty);
+        if types.is_aggregate(abi_pty) {
+            let desc = rust_param_agg_desc(types, target, abi_pty);
             push(false, false, LoadKind::I64, StoreKind::I64, 8, desc);
-        } else if let Some(fk) = types.float_kind(pty) {
+        } else if let Some(fk) = types.float_kind(abi_pty) {
             let is_f32 = fk == FloatKind::F32;
             let load = if is_f32 { LoadKind::F32 } else { LoadKind::F64 };
             let store = if is_f32 {
@@ -1176,8 +1215,8 @@ pub(crate) fn compute_abi_sig(
             };
             push(true, is_f32, load, store, fk.bytes() as u32, None);
         } else {
-            let lk = load_kind_for(types, pty);
-            let sk = store_kind_for(types, pty);
+            let lk = load_kind_for(types, abi_pty);
+            let sk = store_kind_for(types, abi_pty);
             push(false, false, lk, sk, lk.bytes() as u32, None);
         }
     }
@@ -1185,14 +1224,14 @@ pub(crate) fn compute_abi_sig(
     let (ret_is_fp, ret_c5_tag) =
         if types.is_zero_sized(ret_ty) || !matches!(ret_abi, RustReturnAbi::Scalar) {
             (false, None)
-        } else if let Some(fk) = types.float_kind(ret_ty) {
+        } else if let Some(fk) = types.float_kind(abi_ret) {
             if fk == FloatKind::F32 {
                 (true, Some(Ty::Float as i64))
             } else {
                 (true, Some(Ty::Double as i64))
             }
         } else {
-            (false, c5_type_tag(types, ret_ty))
+            (false, c5_type_tag(types, abi_ret))
         };
 
     AbiSig {
@@ -1211,8 +1250,8 @@ pub(crate) fn load_kind_for(types: &TypeTable, ty: TypeId) -> LoadKind {
         TypeKind::Bool => LoadKind::U8,
         TypeKind::Char => LoadKind::U32,
         TypeKind::Enum(e) => {
-            if e.null_ptr_niche.is_some() {
-                LoadKind::I64
+            if let Some(niche) = e.niche {
+                load_kind_for(types, niche.niche_ty)
             } else {
                 load_kind_for(types, e.tag_ty)
             }
@@ -1237,8 +1276,8 @@ pub(crate) fn store_kind_for(types: &TypeTable, ty: TypeId) -> StoreKind {
         TypeKind::Bool => StoreKind::I8,
         TypeKind::Char => StoreKind::I32,
         TypeKind::Enum(e) => {
-            if e.null_ptr_niche.is_some() {
-                StoreKind::I64
+            if let Some(niche) = e.niche {
+                store_kind_for(types, niche.niche_ty)
             } else {
                 store_kind_for(types, e.tag_ty)
             }
@@ -1261,8 +1300,8 @@ pub(crate) fn c5_type_tag(types: &TypeTable, ty: TypeId) -> Option<i64> {
         TypeKind::Bool => Some((Ty::Char as i64) | UNSIGNED_BIT),
         TypeKind::Char => Some((Ty::Int as i64) | UNSIGNED_BIT),
         TypeKind::Enum(e) if !e.has_payload => c5_type_tag(types, e.tag_ty),
-        TypeKind::Enum(e) if e.null_ptr_niche.is_some() => {
-            Some((Ty::LongLong as i64) | UNSIGNED_BIT)
+        TypeKind::Enum(e) if e.niche.is_some_and(|n| n.is_scalar(types, e.size)) => {
+            c5_type_tag(types, e.niche.unwrap().niche_ty)
         }
         TypeKind::Int(k) => match k {
             IntKind::I8 => Some(Ty::Char as i64),
@@ -1410,6 +1449,9 @@ fn is_known_libc_fn(target: Target, name: &str) -> bool {
                 | "usleep"
                 | "sched_yield"
                 | "sysconf"
+                | "posix_memalign"
+                | "__error"
+                | "__errno_location"
                 | "pthread_self"
                 | "pthread_key_create"
                 | "pthread_getspecific"
@@ -1617,7 +1659,7 @@ fn compute_reachability(hir: &HirProgram, test_mode: bool) -> (Vec<bool>, Vec<bo
             | HirExprKind::ArrayToSlice {
                 array_ptr: expr, ..
             }
-            | HirExprKind::DropBoxDyn(expr)
+            | HirExprKind::DropBoxDyn { ptr: expr, .. }
             | HirExprKind::SliceLen(expr)
             | HirExprKind::SlicePtr(expr) => visit_expr(expr, rf, re, rg, fq, gq),
             HirExprKind::Binary { lhs, rhs, .. }

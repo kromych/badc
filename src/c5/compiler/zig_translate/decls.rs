@@ -464,8 +464,8 @@ impl<'c> Tr<'c> {
         z.sym_protos.get(&sym).map_or(&[], Vec::as_slice)
     }
 
-    /// A function declaration; a definition's body is not translated, so
-    /// it is declared `extern` with a warning.
+    /// A function declaration or definition (Translator.transFnDecl); a body
+    /// the translation cannot spell is declared `extern` with a warning.
     pub(super) fn trans_fn(&mut self, sym: usize, params: &[ParamSpelling], def: bool, at: &SrcAt) {
         let s = &self.c.symbols[sym];
         let name = s.name.clone();
@@ -566,7 +566,7 @@ impl<'c> Tr<'c> {
         }
         let (kw, cc) = match f {
             Some(f) if f.is_always_inline => ("inline ", String::new()),
-            Some(f) if s.linkage == Linkage::Internal || f.is_inline => {
+            Some(f) if s.linkage == Linkage::Internal || f.is_inline || s.is_weak => {
                 ("", self.callconv(&s.fn_type, true))
             }
             _ => ("export ", self.callconv(&s.fn_type, false)),
@@ -675,6 +675,7 @@ impl<'c> Tr<'c> {
             };
             let export = match s.linkage {
                 crate::c5::symbol::Linkage::Internal => "",
+                _ if s.is_weak => "",
                 _ => "export ",
             };
             let kw = if is_const { "const" } else { "var" };

@@ -487,6 +487,7 @@ impl Compiler {
         &mut self,
         base: i64,
     ) -> Result<(usize, i64, i64, bool), C5Error> {
+        self.pending.declarator_name_at = None;
         let declared = self.parse_declarator(base)?;
         match declared.0 {
             usize::MAX => Err(self.compile_err(
@@ -1144,6 +1145,9 @@ impl Compiler {
             self.pending.member_decl_save =
                 Some((idx, alloc::boxed::Box::new(self.symbols[idx].clone())));
             self.zig_member_name();
+        }
+        if self.pending.declarator_name_at.is_none() {
+            self.pending.declarator_name_at = Some(self.site());
         }
         self.next()?;
 

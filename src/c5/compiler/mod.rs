@@ -1656,6 +1656,10 @@ pub(in crate::c5::compiler) struct Pending {
     /// is parsed; `parse_declarator` scopes it to that declarator and
     /// returns it.
     pub declarator_zero_len_array: bool,
+    /// Where the name of the declarator `parse_named_declarator` last read
+    /// is: its first identifier, which precedes any parameter list in it
+    /// (C17 6.7.6).
+    pub declarator_name_at: Option<Site>,
     /// Set by `sizeof_operand_bytes` to the VLA's runtime-byte-count
     /// slot when the operand is a variable-length array (C99
     /// 6.5.3.4p2); the `sizeof` site then emits a runtime load instead
@@ -2150,6 +2154,7 @@ impl Default for Pending {
             vm_bound_stores: alloc::vec::Vec::new(),
             vm_param_bounds: alloc::vec::Vec::new(),
             declarator_zero_len_array: false,
+            declarator_name_at: None,
             sizeof_vla_size_slot: None,
             sizeof_vla_store: None,
             const_expr_nonconst: false,

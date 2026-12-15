@@ -637,3 +637,24 @@ fn mixed_signedness_equality_compares_in_the_common_type() {
         ],
     );
 }
+
+/// A declaration is located at its name, and a weak definition is not
+/// exported, its linkage reported as Zig cannot spell it.
+#[test]
+fn declarations_are_located_at_their_names_and_weak_ones_not_exported() {
+    let out = translate(
+        "// lead\n\nint v __attribute__((weak));\n\
+         __attribute__((weak)) int wf(int a) { return a; }\n\
+         static inline int\nf(int a, ...) { return a; }\n",
+    );
+    has(
+        &out,
+        &[
+            "// t.h:3:5: warning: TODO weak linkage ignored\npub var v: c_int = 0;\n",
+            "// t.h:4:27: warning: TODO weak linkage ignored\n\
+             pub fn wf(arg_a: c_int) callconv(.c) c_int {\n",
+            "// t.h:6:1: warning: TODO unable to translate variadic function, demoted to extern\n\
+             pub extern fn f(a: c_int, ...) c_int;\n",
+        ],
+    );
+}

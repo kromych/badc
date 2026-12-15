@@ -57,6 +57,8 @@ struct DeclaratorBinding {
     array_size: i64,
     prior_array_size: i64,
     signature_at: Site,
+    /// Where the declarator's name is.
+    name_at: Site,
     declarator_is_bare_void: bool,
     fn_ptr_indirection: i64,
     fn_ptr_ret_indirection: i64,
@@ -653,6 +655,7 @@ impl Compiler {
         let signature_at = self.site();
         let (id_idx, mut ty, mut array_size, mut zero_len_array) =
             self.parse_named_declarator(bt)?;
+        let name_at = self.pending.declarator_name_at.unwrap_or(signature_at);
         // A list the declarator consumed (`T (*f(args))(...)`) may name a
         // parameter like `f`; the rest of the declarator describes `f`.
         if let Some(params) = self.pending.fn_params.take() {
@@ -813,6 +816,7 @@ impl Compiler {
             array_size,
             prior_array_size,
             signature_at,
+            name_at,
             declarator_is_bare_void,
             fn_ptr_indirection,
             fn_ptr_ret_indirection,
@@ -981,7 +985,7 @@ impl Compiler {
             self.symbols[id_idx].fn_ptr_indirection = typedef_fpi;
             self.symbols[id_idx].fn_ptr_ret_indirection = fn_ptr_ret_indirection;
         }
-        self.zig_note_typedef(id_idx);
+        self.zig_note_typedef(id_idx, b.name_at);
         Ok(())
     }
 
@@ -1097,7 +1101,7 @@ impl Compiler {
             ..
         } = prior;
 
-        self.note_declaration_site(id_idx);
+        self.note_declaration_site(id_idx, b.name_at);
         if !was_sys {
             self.record_function_declaration(id_idx, static_seen, extern_seen);
         }
@@ -1228,7 +1232,7 @@ impl Compiler {
         }
 
         let definition = self.lex.tk != ';' && self.lex.tk != ',';
-        self.zig_note_function(id_idx, &params.spelled, definition);
+        self.zig_note_function(id_idx, &params.spelled, definition, b.name_at);
         if !definition {
             return self.finish_function_prototype(id_idx).map(|()| false);
         }
@@ -1273,9 +1277,8 @@ impl Compiler {
     /// Record where the first file-scope declaration of `id_idx` is, an
     /// object's or a function's, library-bound ones included: its line and
     /// file feed DW_AT_decl_file / decl_line and the reports about it.
-    fn note_declaration_site(&mut self, id_idx: usize) {
+    fn note_declaration_site(&mut self, id_idx: usize, at: Site) {
         if self.symbols[id_idx].binding.decl_line == 0 {
-            let at = self.site();
             let file = self.intern_source_file() as u32;
             let in_user = self.in_user_source();
             let b = &mut self.symbols[id_idx].binding;
@@ -2446,7 +2449,8 @@ impl Compiler {
         let extern_seen = extern_seen
             || self.pending.attrs.dllimport
                 && self.target.binary_format() == crate::c5::codegen::BinaryFormat::Pe;
-        self.zig_note_object(b.id_idx, !extern_seen || self.lex.tk == Token::Assign);
+        let definition = !extern_seen || self.lex.tk == Token::Assign;
+        self.zig_note_object(b.id_idx, definition, b.name_at);
         let &DeclaratorBinding {
             id_idx,
             ty,
@@ -2477,7 +2481,8 @@ impl Compiler {
             thread_local,
             claim,
         )?;
-        self.record_object_declaration(id_idx, static_seen, thread_local, was_tentative_glo)?;
+        let site = b.name_at;
+        self.record_object_declaration(id_idx, site, static_seen, thread_local, was_tentative_glo)?;
         let dll = super::dllimport::DllImportDecl {
             definition: self.lex.tk == Token::Assign,
             inline: false,
@@ -2610,12 +2615,13 @@ impl Compiler {
     fn record_object_declaration(
         &mut self,
         id_idx: usize,
+        name_at: Site,
         static_seen: bool,
         thread_local: bool,
         was_tentative_glo: bool,
     ) -> Result<(), C5Error> {
         self.symbols[id_idx].class = Token::Glo as i64;
-        self.note_declaration_site(id_idx);
+        self.note_declaration_site(id_idx, name_at);
         if !was_tentative_glo {
             self.symbols[id_idx].is_thread_local = thread_local;
         }

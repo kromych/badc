@@ -6,8 +6,8 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::Compiler;
 use super::types;
+use super::{Compiler, Site};
 use crate::c5::preprocessor::MacroDef;
 use crate::c5::symbol::{DeclSpelling, FnParams};
 
@@ -80,11 +80,10 @@ impl Compiler {
         Some((self.lex.file.clone(), line, col))
     }
 
-    fn zig_sym_site(&self, sym: usize) -> SrcAt {
-        let b = &self.symbols[sym].binding;
-        let (line, col) = match b.decl_offset {
-            Some(at) => self.lex.position_at(at as usize),
-            None => (b.decl_line as u32, 1),
+    fn zig_src_at(&self, at: Site) -> SrcAt {
+        let (line, col) = match at.offset {
+            Some(offset) => self.lex.position_at(offset as usize),
+            None => (at.line as u32, 1),
         };
         (self.lex.file.clone(), line, col)
     }
@@ -206,16 +205,22 @@ impl Compiler {
         }
     }
 
-    pub(super) fn zig_note_typedef(&mut self, sym: usize) {
+    pub(super) fn zig_note_typedef(&mut self, sym: usize, at: Site) {
         if self.zig.is_some() {
-            let at = self.zig_sym_site(sym);
+            let at = self.zig_src_at(at);
             self.zig_push(ZigItem::Typedef(sym, at));
         }
     }
 
-    pub(super) fn zig_note_function(&mut self, sym: usize, params: &[ParamSpelling], def: bool) {
+    pub(super) fn zig_note_function(
+        &mut self,
+        sym: usize,
+        params: &[ParamSpelling],
+        def: bool,
+        at: Site,
+    ) {
         if self.zig.is_some() {
-            let at = self.zig_sym_site(sym);
+            let at = self.zig_src_at(at);
             self.zig_push(ZigItem::Function {
                 sym,
                 params: params.to_vec(),
@@ -225,9 +230,9 @@ impl Compiler {
         }
     }
 
-    pub(super) fn zig_note_object(&mut self, sym: usize, definition: bool) {
+    pub(super) fn zig_note_object(&mut self, sym: usize, definition: bool, at: Site) {
         if self.zig.is_some() {
-            let at = self.zig_sym_site(sym);
+            let at = self.zig_src_at(at);
             self.zig_push(ZigItem::Object {
                 sym,
                 definition,

@@ -203,6 +203,42 @@ fn hazard(inst: &Inst, reads_too: bool, frame_safe: bool) -> bool {
     }
 }
 
+/// Running counts of the instructions of one block `hazard` holds for, in
+/// each of its four modes, so that a range is checked in constant time.
+#[derive(Default)]
+struct Hazards {
+    lo: u32,
+    hi: u32,
+    /// `counts[i - lo][m]`: the hazards in `lo..i` in mode `m`, whose high
+    /// bit is `reads_too` and whose low bit is `frame_safe`.
+    counts: Vec<[u32; 4]>,
+}
+
+impl Hazards {
+    fn scan(&mut self, func: &FunctionSsa, lo: u32, hi: u32) {
+        let insts = func.insts.get(lo as usize..hi as usize).unwrap_or(&[]);
+        (self.lo, self.hi) = (lo, lo + insts.len() as u32);
+        self.counts.clear();
+        let mut run = [0u32; 4];
+        self.counts.push(run);
+        for inst in insts {
+            for (m, n) in run.iter_mut().enumerate() {
+                *n += u32::from(hazard(inst, m >= 2, m % 2 == 1));
+            }
+            self.counts.push(run);
+        }
+    }
+
+    /// The hazards in `from..to`, both within the block.
+    fn count(&self, from: u32, to: u32, reads_too: bool, frame_safe: bool) -> u32 {
+        if from >= to {
+            return 0;
+        }
+        let m = usize::from(reads_too) * 2 + usize::from(frame_safe);
+        self.counts[(to - self.lo) as usize][m] - self.counts[(from - self.lo) as usize][m]
+    }
+}
+
 /// One byte of a load idiom.
 struct Term {
     load: ValueId,
@@ -371,8 +407,7 @@ fn match_load(
     func: &FunctionSsa,
     root: ValueId,
     uc: &[u32],
-    lo: u32,
-    hi: u32,
+    hz: &Hazards,
     claimed: &[bool],
     target_little_endian: bool,
 ) -> Option<LoadMerge> {
@@ -425,8 +460,8 @@ fn match_load(
     // not already part of another merge.
     for &m in &members {
         if uc.get(m as usize).copied().unwrap_or(0) != 1
-            || m < lo
-            || m >= hi
+            || m < hz.lo
+            || m >= hz.hi
             || claimed.get(m as usize).copied().unwrap_or(true)
         {
             return None;
@@ -437,11 +472,7 @@ fn match_load(
     }
     let first = *members.iter().min()?;
     let frame_safe = base_avoids_frame(func, base);
-    if (first..root).any(|id| {
-        func.insts
-            .get(id as usize)
-            .is_some_and(|i| hazard(i, false, frame_safe))
-    }) {
+    if hz.count(first, root, false, frame_safe) > 0 {
         return None;
     }
 
@@ -518,15 +549,14 @@ struct StoreMerge {
 
 fn match_store_runs(
     func: &FunctionSsa,
-    lo: u32,
-    hi: u32,
+    hz: &Hazards,
     uc: &[u32],
     claimed: &mut [bool],
     target_little_endian: bool,
     out: &mut Vec<StoreMerge>,
 ) {
     let mut cands: Vec<ByteStore> = Vec::new();
-    for id in lo..hi {
+    for id in hz.lo..hz.hi {
         if let Some(Inst::Store {
             addr,
             disp,
@@ -547,6 +577,7 @@ fn match_store_runs(
             });
         }
     }
+    let mut index = RunIndex::new(&cands);
     let mut taken = alloc::vec![false; cands.len()];
     for anchor in 0..cands.len() {
         if taken[anchor] || cands[anchor].shift != 0 {
@@ -555,14 +586,15 @@ fn match_store_runs(
         for n in [8usize, 4, 2] {
             // The byte at shift 0 sits at the lowest address in the
             // target's order and at the highest in the reverse one.
-            let Some((group, big_endian)) = complete_run(&cands, &taken, anchor, n) else {
+            let Some((group, big_endian)) = complete_run(&cands, &taken, &mut index, anchor, n)
+            else {
                 continue;
             };
             if let Some(m) = build_store_merge(
                 func,
+                hz,
                 &cands,
                 &group,
-                n,
                 big_endian,
                 uc,
                 claimed,
@@ -579,33 +611,67 @@ fn match_store_runs(
     }
 }
 
+/// A byte store as a run looks it up: base, source, offset, and shift.
+type RunKey = (ValueId, ValueId, i64, u32);
+
+/// The candidates of a block ordered by key, then by position, so each
+/// key's candidates are found by a binary search.
+struct RunIndex {
+    order: Vec<(RunKey, usize)>,
+    /// At the first position of a key: how many of its candidates, from
+    /// the first, a lookup has found taken.
+    skipped: Vec<u32>,
+}
+
+impl RunIndex {
+    fn new(cands: &[ByteStore]) -> Self {
+        let mut order: Vec<(RunKey, usize)> = (cands.iter().enumerate())
+            .map(|(i, c)| ((c.base, c.src, c.offset, c.shift), i))
+            .collect();
+        order.sort_unstable();
+        let skipped = alloc::vec![0; order.len()];
+        Self { order, skipped }
+    }
+
+    /// The first candidate with key `key` that is not taken.
+    fn first_untaken(&mut self, key: RunKey, taken: &[bool]) -> Option<usize> {
+        let start = self.order.partition_point(|&(k, _)| k < key);
+        let mut at = start + *self.skipped.get(start)? as usize;
+        while let Some(&(k, j)) = self.order.get(at) {
+            if k != key {
+                return None;
+            }
+            if !taken[j] {
+                return Some(j);
+            }
+            self.skipped[start] += 1;
+            at += 1;
+        }
+        None
+    }
+}
+
 /// Collect the `n` stores that complete a run anchored at the byte of
 /// shift 0, in either byte order.
 fn complete_run(
     cands: &[ByteStore],
     taken: &[bool],
+    index: &mut RunIndex,
     anchor: usize,
     n: usize,
 ) -> Option<(Vec<usize>, bool)> {
+    let a = &cands[anchor];
     for big_endian in [false, true] {
         let mut group = Vec::with_capacity(n);
-        for k in 0..n {
+        group.push(anchor);
+        for k in 1..n {
             let step = k as i64;
-            let want_off = if big_endian {
-                cands[anchor].offset - step
+            let offset = if big_endian {
+                a.offset - step
             } else {
-                cands[anchor].offset + step
+                a.offset + step
             };
-            let want_shift = 8 * k as u32;
-            let found = (0..cands.len()).find(|&j| {
-                !taken[j]
-                    && !group.contains(&j)
-                    && cands[j].base == cands[anchor].base
-                    && cands[j].src == cands[anchor].src
-                    && cands[j].offset == want_off
-                    && cands[j].shift == want_shift
-            });
-            match found {
+            match index.first_untaken((a.base, a.src, offset, 8 * k as u32), taken) {
                 Some(j) => group.push(j),
                 None => break,
             }
@@ -620,14 +686,15 @@ fn complete_run(
 #[allow(clippy::too_many_arguments)]
 fn build_store_merge(
     func: &FunctionSsa,
+    hz: &Hazards,
     cands: &[ByteStore],
     group: &[usize],
-    n: usize,
     big_endian: bool,
     uc: &[u32],
     claimed: &[bool],
     target_little_endian: bool,
 ) -> Option<StoreMerge> {
+    let n = group.len();
     let (_, kind) = wide_kinds(n)?;
     let base = cands[group[0]].base;
     let ids: Vec<ValueId> = group.iter().map(|&g| cands[g].id).collect();
@@ -647,13 +714,10 @@ fn build_store_merge(
     // A read between the parts would see the range half-written, and a
     // foreign write could land inside it.
     let frame_safe = base_avoids_frame(func, base);
-    if (first..=last).any(|id| {
-        !ids.contains(&id)
-            && func
-                .insts
-                .get(id as usize)
-                .is_some_and(|i| hazard(i, true, frame_safe))
-    }) {
+    let own = (ids.iter())
+        .filter(|&&id| hazard(&func.insts[id as usize], true, frame_safe))
+        .count();
+    if hz.count(first, last + 1, true, frame_safe) as usize > own {
         return None;
     }
     let swap = big_endian == target_little_endian;
@@ -686,16 +750,18 @@ fn run_one(func: &mut FunctionSsa, target_little_endian: bool) {
     }
     let uc = compute_use_counts(func);
     let mut claimed = alloc::vec![false; func.insts.len()];
+    let mut hz = Hazards::default();
     let mut loads: Vec<LoadMerge> = Vec::new();
     let mut stores: Vec<StoreMerge> = Vec::new();
 
     for block in &func.blocks {
         let lo = block.inst_range.start;
         let hi = block.inst_range.end.min(func.insts.len() as u32);
+        hz.scan(func, lo, hi);
         // Roots high to low, so the widest assembly claims its parts
         // before a nested sub-OR is tried.
         for id in (lo..hi).rev() {
-            if let Some(m) = match_load(func, id, &uc, lo, hi, &claimed, target_little_endian) {
+            if let Some(m) = match_load(func, id, &uc, &hz, &claimed, target_little_endian) {
                 for &mem in &m.members {
                     claimed[mem as usize] = true;
                 }
@@ -705,8 +771,7 @@ fn run_one(func: &mut FunctionSsa, target_little_endian: bool) {
         }
         match_store_runs(
             func,
-            lo,
-            hi,
+            &hz,
             &uc,
             &mut claimed,
             target_little_endian,
@@ -883,6 +948,26 @@ mod tests {
             op: BinOp::Or,
             lhs,
             rhs,
+        }
+    }
+    fn call() -> Inst {
+        Inst::Call {
+            target_pc: 0,
+            call: CallOperands {
+                args: Vec::new(),
+                fixed_args: 0,
+                callee_variadic: false,
+                fp_return: false,
+                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                low_word_args: 0,
+                arg_widths: crate::c5::ir::ArgWidths::default(),
+                callee_conv: crate::c5::codegen::CallConv::Target,
+                arg_aggs: Vec::new(),
+                ret_agg: None,
+                ret_slot_local: 0,
+                parts: Vec::new(),
+            }
+            .into(),
         }
     }
     fn i8_store(addr: ValueId, disp: i32, value: ValueId) -> Inst {
@@ -1161,24 +1246,7 @@ mod tests {
             alloc::vec![
                 param(0),      // v0
                 u8_load(0, 0), // v1
-                Inst::Call {
-                    target_pc: 0,
-                    call: CallOperands {
-                        args: Vec::new(),
-                        fixed_args: 0,
-                        callee_variadic: false,
-                        fp_return: false,
-                        fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                        low_word_args: 0,
-                        arg_widths: crate::c5::ir::ArgWidths::default(),
-                        callee_conv: crate::c5::codegen::CallConv::Target,
-                        arg_aggs: Vec::new(),
-                        ret_agg: None,
-                        ret_slot_local: 0,
-                        parts: Vec::new()
-                    }
-                    .into()
-                }, // v2
+                call(),        // v2
                 u8_load(0, 1), // v3
                 shl(3, 8),     // v4
                 or(1, 4),      // v5
@@ -1463,6 +1531,50 @@ mod tests {
         );
     }
 
+    /// A run starts at its own low byte: an earlier store of that byte,
+    /// cut off from the rest by a call, neither joins the run nor keeps
+    /// it from merging.
+    #[test]
+    fn a_run_starts_at_its_own_low_byte() {
+        let mut f = fresh(
+            alloc::vec![
+                param(0),          // v0
+                param(1),          // v1
+                i8_store(0, 0, 1), // v2
+                call(),            // v3
+                i8_store(0, 0, 1), // v4
+                shru(1, 8),        // v5
+                i8_store(0, 1, 5), // v6
+            ],
+            Terminator::Return(None),
+        );
+        run_one(&mut f, true);
+        assert!(
+            matches!(
+                f.insts[2],
+                Inst::Store {
+                    kind: StoreKind::I8,
+                    ..
+                }
+            ),
+            "{:?}",
+            f.insts[2]
+        );
+        assert!(
+            matches!(
+                f.insts[6],
+                Inst::Store {
+                    disp: 0,
+                    value: 1,
+                    kind: StoreKind::I16,
+                    ..
+                }
+            ),
+            "{:?}",
+            f.insts[6]
+        );
+    }
+
     /// A load between the parts would see the range half written.
     #[test]
     fn intervening_load_blocks_the_store_merge() {
@@ -1513,5 +1625,83 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// The tests that time the pass against a larger input; the test
+    /// runner runs them apart from the rest, one at a time.
+    #[cfg(not(debug_assertions))]
+    mod scaling {
+        use super::*;
+
+        /// A block of byte stores of a value and of its next byte, pair by
+        /// pair, and a block of byte loads whose pairs are assembled after
+        /// all of them. Eight times the bytes take under 24 times the
+        /// pass's thread CPU time, where searching every byte store for each
+        /// part of a run and walking each merge's range took 64.
+        #[test]
+        fn byte_accesses_merge_in_time_linear_in_their_number() {
+            use crate::c5::tests::{cpu_growth, thread_cpu_time};
+            // Each shape with an access the pass merges.
+            let stores = |n: usize| {
+                let mut insts = alloc::vec![param(0), param(1), shru(1, 8)];
+                for d in (0..n as i32).step_by(2) {
+                    insts.extend([i8_store(0, d, 1), i8_store(0, d + 1, 2)]);
+                }
+                let last = insts.len() as ValueId - 1;
+                (fresh(insts, Terminator::Return(None)), last)
+            };
+            let loads = |n: usize| {
+                let mut insts = alloc::vec![param(0)];
+                insts.extend((0..n as i32).map(|d| u8_load(0, d)));
+                let mut sum = None;
+                for b in (1..n as ValueId).step_by(2) {
+                    let high = insts.len() as ValueId;
+                    insts.extend([shl(b + 1, 8), or(b, high)]);
+                    if let Some(s) = sum {
+                        insts.push(Inst::Binop {
+                            op: BinOp::Xor,
+                            lhs: s,
+                            rhs: high + 1,
+                        });
+                    }
+                    sum = Some(insts.len() as ValueId - 1);
+                }
+                (fresh(insts, Terminator::Return(sum)), n as ValueId + 2)
+            };
+            let shapes: [(&str, &dyn Fn(usize) -> (FunctionSsa, ValueId)); 2] =
+                [("stores", &stores), ("loads", &loads)];
+            for (what, shape) in shapes {
+                let (small, large) = (shape(1000), shape(8000));
+                let cost = |(f, merged): &(FunctionSsa, ValueId), reps: u32| {
+                    let mut total = core::time::Duration::ZERO;
+                    for _ in 0..reps {
+                        let mut g = f.clone();
+                        let start = thread_cpu_time();
+                        run_one(&mut g, true);
+                        total += thread_cpu_time() - start;
+                        let wide = &g.insts[*merged as usize];
+                        assert!(
+                            matches!(
+                                wide,
+                                Inst::Store {
+                                    kind: StoreKind::I16,
+                                    ..
+                                } | Inst::Load {
+                                    kind: LoadKind::U16,
+                                    ..
+                                }
+                            ),
+                            "{what}: {wide:?}"
+                        );
+                    }
+                    total
+                };
+                let growth = cpu_growth((8, 8), || cost(&small, 8), || cost(&large, 1));
+                assert!(
+                    growth < 24.0,
+                    "8x the byte {what} took {growth:.1}x the CPU time"
+                );
+            }
+        }
     }
 }

@@ -126,18 +126,18 @@ Disassembly of section .text:
                	movq	%rax, 0x70(%rsp)
                	movl	$0x9, %eax
                	movl	$0xa, %ecx
-               	movl	$0x3, %edx
-               	movq	%rdx, 0x78(%rsp)
-               	movl	$0x6, %esi
-               	movl	$0x7, %edi
+               	movq	$0x3, 0x78(%rsp)
+               	movl	$0x6, %edx
+               	movl	$0x7, %esi
                	movsd	<rip>, %xmm0
                	movl	$0x9, %r9d
-               	movq	%rsi, (%rsp)
-               	movq	%rdi, 0x8(%rsp)
+               	movq	%rdx, (%rsp)
+               	movq	%rsi, 0x8(%rsp)
                	movq	%rax, 0x10(%rsp)
                	movq	%rcx, 0x18(%rsp)
                	movl	$0x1, %edi
                	movl	$0x2, %esi
+               	movl	$0x3, %edx
                	movl	$0x4, %ecx
                	movl	$0x5, %r8d
                	callq	<addr>

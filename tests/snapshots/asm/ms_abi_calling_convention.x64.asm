@@ -62,16 +62,16 @@ Disassembly of section .text:
                	movq	%rax, 0x28(%rsp)
                	movl	$0x6, %edi
                	callq	<addr>
-               	shlq	%rbp
-               	leaq	(%rbx,%rbp), %rcx
-               	leaq	(%r14,%r14,2), %rdx
-               	addq	%rdx, %rcx
-               	shlq	$0x2, %r15
-               	addq	%r15, %rcx
+               	leaq	(%r14,%r14,2), %rcx
                	movq	0x28(%rsp), %rdx
                	leaq	(%rdx,%rdx,4), %rdx
-               	addq	%rdx, %rcx
                	imulq	$0x6, %rax, %rax
+               	shlq	%rbp
+               	leaq	(%rbx,%rbp), %rsi
+               	addq	%rsi, %rcx
+               	shlq	$0x2, %r15
+               	addq	%r15, %rcx
+               	addq	%rdx, %rcx
                	addq	%rcx, %rax
                	cmpq	$0x5b, %rax
                	je	<addr>
@@ -94,8 +94,8 @@ Disassembly of section .text:
                	movl	$0x4, %edi
                	callq	<addr>
                	imulq	$0xa, %rbx, %rcx
-               	addq	%rbp, %rcx
                	imulq	$0xa, %r14, %rdx
+               	addq	%rbp, %rcx
                	addq	%rdx, %rax
                	addq	%rcx, %rax
                	cmpq	$0x2e, %rax
@@ -149,9 +149,9 @@ Disassembly of section .text:
                	callq	<addr>
                	imulq	$0x3e8, %rbx, %rcx      # imm = 0x3E8
                	imulq	$0x64, %rbp, %rdx
+               	imulq	$0xa, %r14, %rsi
                	addq	%rdx, %rcx
-               	imulq	$0xa, %r14, %rdx
-               	addq	%rdx, %rcx
+               	addq	%rsi, %rcx
                	addq	%rcx, %rax
                	cmpq	$0x4d2, %rax            # imm = 0x4D2
                	je	<addr>
@@ -221,9 +221,9 @@ Disassembly of section .text:
                	callq	<addr>
                	imulq	$0x3e8, %rbx, %rcx      # imm = 0x3E8
                	imulq	$0x64, %rbp, %rdx
+               	imulq	$0xa, %r14, %rsi
                	addq	%rdx, %rcx
-               	imulq	$0xa, %r14, %rdx
-               	addq	%rdx, %rcx
+               	addq	%rsi, %rcx
                	addq	%rcx, %rax
                	cmpq	$0x2694, %rax           # imm = 0x2694
                	je	<addr>

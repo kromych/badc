@@ -205,10 +205,10 @@ Disassembly of section .text:
                	movq	%rdx, %rcx
                	subq	%r14, %rcx
                	imulq	$0x3e8, %r8, %r8        # imm = 0x3E8
+               	imulq	$0xa, %rdi, %rdi
                	addq	%r8, %rsi
                	addq	%rsi, %rdx
-               	imulq	$0xa, %rdi, %rsi
-               	addq	%rsi, %rdx
+               	addq	%rdi, %rdx
                	addq	%rcx, %rdx
                	testl	%ebp, %ebp
                	jl	<addr>

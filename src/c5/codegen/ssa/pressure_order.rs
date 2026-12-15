@@ -90,6 +90,17 @@ fn lower_peaks_counting(
                 order[lo..hi].copy_from_slice(&new);
                 changed = true;
             }
+        } else if hi - lo >= 4
+            && before[0] < capacity.total[0].saturating_sub(1)
+            && interleave(func, &mut order[lo..hi], &reads)
+        {
+            at_end(&mut live);
+            let after = cx.peak(&order[lo..hi], &mut live);
+            if (0..2).all(|k| after[k] <= before[k]) {
+                changed = true;
+            } else {
+                order[lo..hi].copy_from_slice(&old);
+            }
         }
         // Preserve full-bank positions for rematerialization in the
         // final order. No second liveness analysis or per-value table.
@@ -109,6 +120,102 @@ fn lower_peaks_counting(
         super::tape::reorder(func, &order);
     }
     (changed, keys, crowded)
+}
+
+/// A bounded list schedule for adjacent integer multiply chains. No
+/// memory operations, flag consumers, division or fixed-register work
+/// may enter the window. Ties keep tape order.
+fn interleave(func: &FunctionSsa, seq: &mut [ValueId], reads: &[bool]) -> bool {
+    fn latency(inst: &Inst) -> u8 {
+        match inst {
+            Inst::Binop { op, .. } | Inst::BinopI { op, .. } => match op {
+                BinOp::Mul => 3,
+                BinOp::Add | BinOp::Sub | BinOp::And | BinOp::Or | BinOp::Xor => 1,
+                BinOp::Ror | BinOp::Ror32 | BinOp::Shl | BinOp::Shru | BinOp::Shr
+                    if matches!(
+                        inst,
+                        Inst::BinopI {
+                            rhs_imm: 1..=31,
+                            ..
+                        }
+                    ) =>
+                {
+                    1
+                }
+                _ => 0,
+            },
+            _ => 0,
+        }
+    }
+    let mut changed = false;
+    let mut i = 0;
+    while i < seq.len() {
+        let start = i;
+        let mut delay = [0u8; 16];
+        let mut long = 0;
+        while i < seq.len() && i - start < 16 {
+            let v = seq[i] as usize;
+            let d = latency(&func.insts[v]);
+            if d == 0 || !reads[v] {
+                break;
+            }
+            long += usize::from(d > 1);
+            delay[i - start] = d;
+            i += 1;
+        }
+        if i == start {
+            i += 1;
+            continue;
+        }
+        if long < 2 || i - start < 4 {
+            continue;
+        }
+        let window = &mut seq[start..i];
+        let base = window[0];
+        let mut deps = [0u16; 16];
+        for (j, &v) in window.iter().enumerate() {
+            func.insts[v as usize].for_each_operand(|src| {
+                if src >= base && src < v {
+                    deps[j] |= 1 << (src - base);
+                }
+            });
+        }
+        let schedule = |pick: bool| {
+            let mut done = 0u16;
+            let mut clock = 0;
+            let mut ready = [0u8; 16];
+            let mut finish = 0;
+            let mut order = [0; 16];
+            for (j, slot) in order.iter_mut().enumerate().take(window.len()) {
+                let k = if pick {
+                    (0..window.len())
+                        .filter(|&k| done & (1 << k) == 0 && deps[k] & !done == 0)
+                        .min_by_key(|&k| (ready[k].max(clock), core::cmp::Reverse(delay[k])))
+                        .expect("a topological window has a ready instruction")
+                } else {
+                    j
+                };
+                done |= 1 << k;
+                *slot = window[k];
+                clock = clock.max(ready[k]);
+                let end = clock + delay[k];
+                finish = finish.max(end);
+                clock += 1;
+                for l in k + 1..window.len() {
+                    if deps[l] & (1 << k) != 0 {
+                        ready[l] = ready[l].max(end);
+                    }
+                }
+            }
+            (finish, order)
+        };
+        let (new, order) = schedule(true);
+        if new < schedule(false).0 {
+            window.copy_from_slice(&order[..window.len()]);
+            changed = true;
+        }
+    }
+    changed
 }
 
 struct Cx<'a> {
@@ -448,6 +555,28 @@ impl Cx<'_> {
 mod tests {
     use super::*;
     use crate::c5::ir::{BinOp, Block, LoadKind, StoreKind};
+
+    #[test]
+    fn two_chains_issue_independent_multiplies_first() {
+        let mul = |lhs| Inst::BinopI {
+            op: BinOp::Mul,
+            lhs,
+            rhs_imm: 17,
+        };
+        let f = FunctionSsa {
+            insts: vec![Inst::Imm(2), Inst::Imm(4), mul(0), mul(2), mul(1), mul(4)].into(),
+            ..Default::default()
+        };
+        let mut order = [2, 3, 4, 5];
+        assert!(interleave(&f, &mut order, &[true; 6]));
+        assert_eq!(order, [2, 4, 3, 5]);
+        let mut order = [2, 3, 4, 5];
+        assert!(!interleave(
+            &f,
+            &mut order,
+            &[true, true, true, false, true, true]
+        ));
+    }
 
     /// A run thousands of instructions wide costs priorities in proportion
     /// to its operand reads: one as an instruction turns ready and one as an

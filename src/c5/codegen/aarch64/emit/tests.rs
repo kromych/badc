@@ -2396,7 +2396,7 @@ fn try_emit_spilled_shift_op(dst: Place) -> Result<Vec<u32>, Unsupported> {
     let scratch = ScratchPool::new();
     let mut code = CodeBuf::default();
     emit_shift_op(
-        &mut code, dst, op, lhs, rhs, shift, amount, &alloc, frame, &scratch,
+        &mut code, v, op, lhs, rhs, shift, amount, &alloc, frame, &scratch,
     )?;
     Ok(code
         .as_chunks::<4>()

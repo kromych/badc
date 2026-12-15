@@ -2300,18 +2300,16 @@ Disassembly of section .text:
                	mul	x2, x2, x3
                	lsr	x2, x2, #32
                	and	x5, x5, #0xffffffffff0007ff
-               	orr	x2, x5, x2, lsl #11
+               	orr	w2, w5, w2, lsl #11
                	and	x5, x8, #0xffffffff00000000
-               	mov	w2, w2
                	orr	x2, x5, x2
                	ubfx	x0, x0, #11, #13
                	ldrsw	x5, [sp, #0x98]
                	sdiv	x0, x0, x5
                	and	x0, x0, #0x1fff
                	and	x5, x7, #0xffffffffff0007ff
-               	orr	x0, x5, x0, lsl #11
+               	orr	w0, w5, w0, lsl #11
                	and	x5, x9, #0xffffffff00000000
-               	mov	w0, w0
                	orr	x5, x5, x0
                	asr	x0, x2, #24
                	smulh	x0, x0, x6
@@ -2393,18 +2391,16 @@ Disassembly of section .text:
                	add	x10, x10, x10, lsl #1
                	sub	x2, x2, x10
                	and	x5, x5, #0xffffffffff0007ff
-               	orr	x2, x5, x2, lsl #11
+               	orr	w2, w5, w2, lsl #11
                	and	x5, x8, #0xffffffff00000000
-               	mov	w2, w2
                	orr	x2, x5, x2
                	ubfx	x0, x0, #11, #13
                	ldrsw	x5, [sp, #0x98]
                	sdiv	x17, x0, x5
                	msub	x0, x17, x5, x0
                	and	x5, x7, #0xffffffffff0007ff
-               	orr	x0, x5, x0, lsl #11
+               	orr	w0, w5, w0, lsl #11
                	and	x5, x9, #0xffffffff00000000
-               	mov	w0, w0
                	orr	x0, x5, x0
                	asr	x5, x2, #24
                	smulh	x7, x5, x6

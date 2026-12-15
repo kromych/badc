@@ -6015,32 +6015,28 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	adrp	x2, <page>
                	add	x2, x2, <lo12>
-               	eor	x1, x1, x1, lsl #13
-               	mov	w1, w1
+               	eor	w1, w1, w1, lsl #13
                	eor	x1, x1, x1, lsr #17
                	eor	x1, x1, x1, lsl #5
                	mov	w3, w1
                	ubfx	x3, x3, #7, #8
                	strb	w3, [x2, x0]
                	add	x3, x0, #0x1
-               	eor	x1, x1, x1, lsl #13
-               	mov	w1, w1
+               	eor	w1, w1, w1, lsl #13
                	eor	x1, x1, x1, lsr #17
                	eor	x1, x1, x1, lsl #5
                	mov	w4, w1
                	ubfx	x4, x4, #7, #8
                	strb	w4, [x2, x3]
                	add	x3, x0, #0x2
-               	eor	x1, x1, x1, lsl #13
-               	mov	w1, w1
+               	eor	w1, w1, w1, lsl #13
                	eor	x1, x1, x1, lsr #17
                	eor	x1, x1, x1, lsl #5
                	mov	w4, w1
                	ubfx	x4, x4, #7, #8
                	strb	w4, [x2, x3]
                	add	x3, x0, #0x3
-               	eor	x1, x1, x1, lsl #13
-               	mov	w1, w1
+               	eor	w1, w1, w1, lsl #13
                	eor	x1, x1, x1, lsr #17
                	eor	x1, x1, x1, lsl #5
                	mov	w4, w1

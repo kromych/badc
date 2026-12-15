@@ -381,7 +381,7 @@ pub(super) fn emit_inst(
             shift,
             amount,
         } => emit_shift_op(
-            code, dst, *op, *lhs, *rhs, *shift, *amount, alloc, frame, scratch,
+            code, v, *op, *lhs, *rhs, *shift, *amount, alloc, frame, scratch,
         ),
         Inst::BitField { .. } if alloc.selection.a64_bit_test.contains_key(&v) => Ok(()),
         Inst::BitField {

@@ -471,8 +471,9 @@ impl Compiler {
             // aggregate-backed form, mirroring `parse_declarator`'s
             // leading-`*` epilogue (this loop consumed the `*`s, so the
             // declarator below never sees them). The array is then the
-            // pointee, so the declarator's own derivations do not apply to it.
-            if leading_ptr_count > 0 && self.pending.typedef_base_array_size > 0 {
+            // pointee, so the declarator's own derivations do not apply to
+            // it. An unspecified bound points to the incomplete array.
+            if leading_ptr_count > 0 && self.pending.typedef_base_array_size != 0 {
                 ty = self.ptr_to_array_typedef_ty(base, ty, leading_ptr_count);
                 self.pending.clear_base_array();
             }
@@ -535,7 +536,7 @@ impl Compiler {
                     continue;
                 }
                 self.require_complete_elements(ty, &dims)?;
-                if self.pending.typedef_base_array_size != 0 && leading_ptr_count == 0 {
+                if self.pending.typedef_base_array_size != 0 {
                     if !dims.is_empty() && self.typedef_base_incomplete() {
                         return Err(self.unknown_size_element_err());
                     }
@@ -597,14 +598,13 @@ impl Compiler {
             // Per C99 6.7.5.3p7, a named array parameter is adjusted to a
             // pointer to its element type, the row of the inner bounds for
             // more than one. The same rule applies when the base type is a
-            // typedef whose alias is an array; its carrier is consulted only
-            // when parse_declarator did not already absorb it into
-            // `array_size` (the declarator carried no brackets). A
-            // pointer-to-array parameter (`Node *p`, leading `*` consumed
-            // above) already has the aggregate-backed tag.
+            // typedef whose alias is an array and no derivation of the
+            // declarator took: bounds absorb it into `array_size`, and a
+            // pointer, leading (`A *p`, consumed above) or grouped
+            // (`A (*p)[2]`), makes the parameter a pointer to it.
             let typedef_array = array_size == 0
                 && self.pending.typedef_base_array_size != 0
-                && leading_ptr_count == 0;
+                && !self.pending.base_array_taken;
             let adjusted = array_size != 0 || typedef_array;
             if adjusted {
                 let dims = if typedef_array {

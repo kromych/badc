@@ -1925,6 +1925,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("generic_function_types.c", 0),
     row("function_returning_pointer_to_array.c", 0),
     row("array_typedef_derivations.c", 0),
+    row("array_typedef_param_declarators.c", 0),
     row("struct_array_member_brace_elision.c", 0),
     row("pointer_constant_arithmetic.c", 0),
     row("static_initializer_address_casts.c", 0),

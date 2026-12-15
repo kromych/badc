@@ -3952,6 +3952,26 @@ fn array_typedef_derivations() {
 }
 
 #[test]
+fn array_typedef_param_declarators() {
+    // C17 6.7.6.3p7 adjusts an array typedef parameter whose declarator has
+    // no derivation or outermost bounds; a pointer, leading or grouped,
+    // declares a pointer to the array, named or abstract.
+    assert_eq!(run_fixture("array_typedef_param_declarators.c"), 0);
+}
+
+#[test]
+fn grouped_pointer_to_array_typedef_param() {
+    // `A (*r)[2]` is a pointer to an array of two `A`, not an array
+    // parameter (C17 6.7.6.3p7): the call matches and `*r` spans both.
+    let src = r#"
+        typedef int row3[3];
+        int f(row3 (*r)[2]) { return (int)sizeof(*r); }
+        int main(void) { row3 a[2]; return f(&a); }
+    "#;
+    assert_eq!(run_str(src), 24);
+}
+
+#[test]
 fn struct_array_member_brace_elision() {
     // C99 6.7.8p20: an aggregate element of an array member takes its
     // members from the enclosing list when its braces are elided.

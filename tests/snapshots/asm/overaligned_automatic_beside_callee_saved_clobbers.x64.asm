@@ -44,7 +44,7 @@ Disassembly of section .text:
                	subq	$0x40, %rsp
                	andq	$-0x40, %rsp
                	movq	%rsp, %rbx
-               	leaq	(%rbx), %rdi
+               	movq	%rbx, %rdi
                	movl	$0x3, %esi
                	movl	$0x40, %edx
                	callq	<addr>
@@ -75,10 +75,10 @@ Disassembly of section .text:
                	xorl	%r14d, %r14d
                	xorl	%r15d, %r15d
                	movq	-0x30(%rbp), %rbx
-               	leaq	(%rbx), %rdi
+               	movq	%rbx, %rdi
                	movl	$0x1, %esi
                	callq	<addr>
-               	leaq	(%rbx), %rax
+               	movq	%rbx, %rax
                	andl	$0x3f, %eax
                	testl	%eax, %eax
                	setne	%al
@@ -117,7 +117,7 @@ Disassembly of section .text:
                	movq	%rsp, %rbx
                	movl	$0xa, %edx
                	movq	$0x5, 0x40(%rbx)
-               	leaq	(%rbx), %rax
+               	movq	%rbx, %rax
                	leaq	<rip>, %rcx
                	movups	(%rcx), %xmm14
                	movups	%xmm14, (%rax)
@@ -151,7 +151,7 @@ Disassembly of section .text:
                	movq	$0x4d, %rax
                	movq	-0x30(%rbp), %rbx
                	movq	%rax, 0x40(%rbx)
-               	leaq	(%rbx), %rax
+               	movq	%rbx, %rax
                	leaq	0x10(%rax), %rcx
                	movq	%rbx, -0x30(%rbp)
                	xorl	%ebx, %ebx
@@ -167,7 +167,7 @@ Disassembly of section .text:
                	testl	%eax, %eax
                	setne	%cl
                	movzbq	%cl, %rcx
-               	leaq	(%rbx), %rax
+               	movq	%rbx, %rax
                	andl	$0x7f, %eax
                	testl	%eax, %eax
                	setne	%al
@@ -212,7 +212,7 @@ Disassembly of section .text:
                	subq	$0x40, %rsp
                	andq	$-0x40, %rsp
                	movq	%rsp, %r12
-               	leaq	(%r12), %rdi
+               	movq	%r12, %rdi
                	movl	$0x3, %esi
                	movl	$0x40, %edx
                	callq	<addr>
@@ -237,10 +237,10 @@ Disassembly of section .text:
                	movl	$0xa, %esi
                	callq	<addr>
                	movb	$0x1, %bh
-               	leaq	(%r12), %rdi
+               	movq	%r12, %rdi
                	movl	$0x3, %esi
                	callq	<addr>
-               	leaq	(%r12), %rax
+               	movq	%r12, %rax
                	andl	$0x3f, %eax
                	testl	%eax, %eax
                	setne	%al
@@ -274,7 +274,7 @@ Disassembly of section .text:
                	subq	$0x40, %rsp
                	andq	$-0x40, %rsp
                	movq	%rsp, %rbx
-               	leaq	(%rbx), %rdi
+               	movq	%rbx, %rdi
                	movl	$0x3, %esi
                	movl	$0x40, %edx
                	callq	<addr>
@@ -305,10 +305,10 @@ Disassembly of section .text:
                	xorl	%r14d, %r14d
                	xorl	%r15d, %r15d
                	movq	-0x30(%rbp), %rbx
-               	leaq	(%rbx), %rdi
+               	movq	%rbx, %rdi
                	movl	$0x3, %esi
                	callq	<addr>
-               	leaq	(%rbx), %rax
+               	movq	%rbx, %rax
                	andl	$0x3f, %eax
                	testl	%eax, %eax
                	setne	%al
@@ -345,7 +345,7 @@ Disassembly of section .text:
                	subq	$0x40, %rsp
                	andq	$-0x40, %rsp
                	movq	%rsp, %r12
-               	leaq	(%r12), %rdi
+               	movq	%r12, %rdi
                	movl	$0x3, %esi
                	movl	$0x40, %edx
                	callq	<addr>
@@ -379,10 +379,10 @@ Disassembly of section .text:
                	xorl	%r14d, %r14d
                	xorl	%r15d, %r15d
                	movq	-0x20(%rbp), %r12
-               	leaq	(%r12), %rdi
+               	movq	%r12, %rdi
                	movl	$0x3, %esi
                	callq	<addr>
-               	leaq	(%r12), %rax
+               	movq	%r12, %rax
                	andl	$0x3f, %eax
                	testl	%eax, %eax
                	setne	%al

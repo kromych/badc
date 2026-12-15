@@ -686,6 +686,9 @@ pub(crate) fn emit_lea_r_mem(code: &mut CodeBuf, dst: Reg, base: Reg, disp: i32)
 
 /// `LEA r32/r64, [base + disp]` at `width` (4 or 8).
 pub(crate) fn emit_lea_r_mem_w(code: &mut CodeBuf, width: u8, dst: Reg, base: Reg, disp: i32) {
+    if disp == 0 && width == 8 && dst != Reg::RSP && base != Reg::RSP {
+        return emit_mov_rr(code, dst, base);
+    }
     super::table::encode_into(
         code,
         Mnem::Lea,

@@ -90,7 +90,7 @@ Disassembly of section .text:
                	testb	$0x3f, %cl
                	movl	$0x1, %eax
                	jne	<addr>
-               	leaq	(%rbx), %rcx
+               	movq	%rbx, %rcx
                	andl	$0xff, %ecx
                	testl	%ecx, %ecx
                	setne	%cl
@@ -181,7 +181,7 @@ Disassembly of section .text:
                	movq	%r14, %rsi
                	nop
                	callq	<addr>
-               	leaq	(%rbx), %rax
+               	movq	%rbx, %rax
                	testb	$0x7f, %al
                	movl	$0x1, %ecx
                	jne	<addr>

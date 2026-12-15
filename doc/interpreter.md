@@ -193,6 +193,9 @@ Among the calls not implemented are `remove`, `rename`, `mktime`,
   loaded.
 * A structured exception handling region (`__try`) is refused with B4001
   `unsupported`.
+* `__builtin_sponentry()` and a read of the stack pointer register give the
+  base of the function's frame in the interpreter's memory, which grows up,
+  and not the address its stack arguments start at.
 
 The `programs` test suite runs its fixtures in the interpreter with pointer
 tracking on. The native backends are checked against exit codes measured

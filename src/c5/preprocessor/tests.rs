@@ -4637,9 +4637,10 @@ fn builtin_calls_take_the_prototype_they_spell() {
 }
 
 /// `__has_builtin` answers 1 for every builtin badc accepts, however it is
-/// supplied: each row of the table, each library alias, and on the x86
-/// targets each vector builtin, which the other targets refuse. No
-/// `__builtin_` name is a predefined macro.
+/// supplied: each row of the table, each library alias, on the x86 targets
+/// each vector builtin, and on the AArch64 targets each AArch64 builtin,
+/// which the other targets refuse. No `__builtin_` name is a predefined
+/// macro.
 #[test]
 fn has_builtin_reports_every_accepted_builtin() {
     use super::builtins;
@@ -4651,9 +4652,19 @@ fn has_builtin_reports_every_accepted_builtin() {
     );
     let mut names: Vec<String> = builtins::BUILTINS
         .iter()
-        .filter(|b| !matches!(b.supply, builtins::Supply::Library(_)))
+        .filter(|b| {
+            !matches!(
+                b.supply,
+                builtins::Supply::Library(_) | builtins::Supply::Aarch64(_)
+            )
+        })
         .map(|b| b.name.to_string())
         .collect();
+    let a64: Vec<&str> = (builtins::BUILTINS.iter())
+        .filter(|b| matches!(b.supply, builtins::Supply::Aarch64(_)))
+        .map(|b| b.name)
+        .collect();
+    assert!(a64.contains(&"__builtin_sponentry"));
     names.extend(
         builtins::LIBRARY_BUILTINS
             .iter()
@@ -4661,7 +4672,10 @@ fn has_builtin_reports_every_accepted_builtin() {
     );
     let simd: Vec<&str> = crate::c5::x86_simd::OPS.iter().map(|o| o.name).collect();
     let mut src = String::new();
-    for n in names.iter().map(String::as_str).chain(simd.iter().copied()) {
+    for n in (names.iter().map(String::as_str))
+        .chain(simd.iter().copied())
+        .chain(a64.iter().copied())
+    {
         src.push_str(&format!(
             "#if __has_builtin({n})\nY {n}\n#else\nN {n}\n#endif\n"
         ));
@@ -4684,6 +4698,13 @@ fn has_builtin_reports_every_accepted_builtin() {
         }
         let want = if target.is_x86_64() { 'Y' } else { 'N' };
         for n in &simd {
+            assert!(
+                out.contains(&format!("{want} {n}\n")),
+                "{target:?}: __has_builtin({n})"
+            );
+        }
+        let want = if target.is_aarch64() { 'Y' } else { 'N' };
+        for n in &a64 {
             assert!(
                 out.contains(&format!("{want} {n}\n")),
                 "{target:?}: __has_builtin({n})"

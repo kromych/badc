@@ -2555,6 +2555,7 @@ impl Compiler {
         // nullary intrinsics; every other one needs at least one argument.
         let nullary = is(Intrinsic::Trap)
             || is(Intrinsic::EstablisherFrame)
+            || is(Intrinsic::SpEntry)
             || is(Intrinsic::VaArgPack)
             || is(Intrinsic::VaArgPackLen);
         if self.lex.tk == ')' && !nullary {
@@ -2684,6 +2685,7 @@ impl Compiler {
             alloc::vec::Vec::new();
         if is(Intrinsic::Trap)
             || is(Intrinsic::EstablisherFrame)
+            || is(Intrinsic::SpEntry)
             || is(Intrinsic::VaArgPack)
             || is(Intrinsic::VaArgPackLen)
         {

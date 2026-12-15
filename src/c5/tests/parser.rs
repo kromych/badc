@@ -7246,6 +7246,51 @@ int f(int n) {{ return sum(n, {builtin}()); }}
     }
 }
 
+/// clang's `__builtin_sponentry()` is an AArch64 builtin: a `void *` with no
+/// operand there, and an unknown function on x86-64.
+#[test]
+fn sponentry_is_an_aarch64_builtin() {
+    use crate::{CompileOptions, Compiler, Target};
+    let compile = |src: &str, target: Target| {
+        let opts = CompileOptions::default().with_no_entry_point(true);
+        Compiler::with_options(src.into(), target, opts)
+            .compile()
+            .map(|_| ())
+    };
+    let ok = "void *f(void) { return __builtin_sponentry(); }\n";
+    for target in [
+        Target::LinuxX64,
+        Target::WindowsX64,
+        Target::LinuxAarch64,
+        Target::WindowsAarch64,
+        Target::MacOSAarch64,
+    ] {
+        let at = alloc::format!("{target:?}");
+        if !target.is_aarch64() {
+            let err = compile(ok, target).expect_err(&at).to_string();
+            assert!(
+                err.contains("unknown function `__builtin_sponentry`"),
+                "{at}: {err}"
+            );
+            continue;
+        }
+        compile(ok, target).expect(&at);
+        for (src, want) in [
+            (
+                "void *f(void) { return __builtin_sponentry(1); }\n",
+                "too many arguments",
+            ),
+            (
+                "int f(void) { int x = __builtin_sponentry(); return x; }\n",
+                "pointer assigned to integer",
+            ),
+        ] {
+            let err = compile(src, target).expect_err(&at).to_string();
+            assert!(err.contains(want), "{at}: {err}");
+        }
+    }
+}
+
 /// Under the interpreter a checking builtin makes its plain function's call
 /// when the write fits the object size, and aborts the program when not.
 #[test]

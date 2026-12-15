@@ -123,9 +123,9 @@ pub(super) fn emit_intrinsic(
         I::FuncletFrame => emit_frame_register(code, dst, frame, Reg(29), "FuncletFrame"),
         // The frame record tops the frame, below a variadic callee's
         // register save area.
-        I::EstablisherFrame => {
+        I::EstablisherFrame | I::SpEntry => {
             let Some(rd) = int_or_spill_scratch(dst, scratch) else {
-                return fail("EstablisherFrame: dst not int reg / spill");
+                return fail("EstablisherFrame / SpEntry: dst not int reg / spill");
             };
             let above = 16 + i64::from(frame.va_save_bytes);
             super::mem::emit_reg_disp(code, rd, Reg(29), above);
@@ -189,7 +189,8 @@ pub(super) fn intrinsic_keeps_frame(intrinsic: crate::c5::op::Intrinsic, abi: su
         | I::ReturnAddress
         | I::StackPointer
         | I::FuncletFrame
-        | I::EstablisherFrame => true,
+        | I::EstablisherFrame
+        | I::SpEntry => true,
         // sp moves for the rest of the function, or to another frame.
         I::Alloca
         | I::AllocaSave

@@ -609,7 +609,8 @@ stream accepts writes past its size and keeps only `size` bytes of them.
   `__builtin_prefetch`, `__builtin_assume_aligned`;
 - frame: `__builtin_frame_address`, `__builtin_return_address` (any constant
   level, by walking the frame-pointer chain, which a caller built with no
-  frame pointer is not in; see `-fomit-frame-pointer`), `__builtin_alloca`;
+  frame pointer is not in; see `-fomit-frame-pointer`), `__builtin_alloca`,
+  and on AArch64 targets `__builtin_sponentry`;
 - variadic: `__builtin_va_list`, `__builtin_va_start`, `va_arg`, `va_end`, and
   `va_copy`;
 - compile-time queries: `__builtin_constant_p`, `__builtin_choose_expr`,

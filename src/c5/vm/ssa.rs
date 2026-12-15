@@ -5616,9 +5616,9 @@ fn run_intrinsic(
             frame.regs[v as usize] = frame.record as i64;
             Ok(())
         }
-        Intrinsic::StackPointer => {
+        Intrinsic::StackPointer | Intrinsic::SpEntry => {
             // No native stack pointer in the interpreter; return this
-            // frame's arena base, the same proxy `FrameAddress` uses. It
+            // frame's arena base, where the caller's frame ended. It
             // is non-zero and stable within a frame, enough for callers
             // that store or compare it.
             frame.regs[v as usize] = frame.stack_base as i64;

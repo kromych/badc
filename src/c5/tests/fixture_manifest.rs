@@ -107,6 +107,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("gcc_nan_builtins_and_type_classes.c", 0),
     row("gcc_object_size_checking_builtins.c", 0),
     row("gcc_va_arg_pack_builtins.c", 0),
+    row("clang_sponentry_builtin.c", 0).skip(X64 | CLI_X64, "an AArch64 builtin"),
     row("cpuid_h_reads_the_processor.c", 0),
     row("x86_system_builtins_read_the_processor.c", 0),
     row("x86_system_wrappers_execute.c", 0),

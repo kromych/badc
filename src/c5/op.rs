@@ -263,6 +263,8 @@ pub enum Intrinsic {
     VaArgPack = 106,
     /// `__builtin_va_arg_pack_len()`: their count, which the inliner resolves.
     VaArgPackLen = 107,
+    /// clang's AArch64 `__builtin_sponentry()`: the stack pointer at entry.
+    SpEntry = 108,
 }
 
 /// The low half of [`Intrinsic::FunctionPrefix`] for a function that
@@ -427,6 +429,7 @@ impl Intrinsic {
             105 => Some(Intrinsic::CoroSwitch),
             106 => Some(Intrinsic::VaArgPack),
             107 => Some(Intrinsic::VaArgPackLen),
+            108 => Some(Intrinsic::SpEntry),
             _ => None,
         }
     }

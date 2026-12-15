@@ -288,7 +288,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         unit: &HirExpr,
         file: Option<&HirExpr>,
         status: Option<&HirExpr>,
-        _form: Option<&HirExpr>,
+        form: Option<&HirExpr>,
         (access, recl): (Option<&HirExpr>, Option<&HirExpr>),
         action: Option<&HirExpr>,
         position: Option<&HirExpr>,
@@ -347,6 +347,69 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let names_g = self.m.ensure_unit_names_table();
         let names_base = self.m.emit_runtime_global(&mut self.b, names_g);
         let name_slot = self.b.binop(BinOp::Add, names_base, off);
+        // Status codes: 0=UNKNOWN, 1=NEW, 2=OLD, 3=REPLACE, 4=SCRATCH, -1=INVALID.
+        let status_code = self.eval_open_spec_code(
+            status,
+            0,
+            &[
+                (b"unknown", 0),
+                (b"new", 1),
+                (b"old", 2),
+                (b"replace", 3),
+                (b"scratch", 4),
+            ],
+        );
+        // Action codes: 0=READWRITE, 1=READ, 2=WRITE, -1=INVALID.
+        let action_code =
+            self.eval_open_spec_code(action, 0, &[(b"readwrite", 0), (b"read", 1), (b"write", 2)]);
+        // Position codes: 0=ASIS, 1=REWIND, 2=APPEND, -1=INVALID.
+        let pos_code =
+            self.eval_open_spec_code(position, 0, &[(b"asis", 0), (b"rewind", 1), (b"append", 2)]);
+        // Access codes: 0=SEQUENTIAL, 1=DIRECT, 2=STREAM, -1=INVALID. A direct-access
+        // connection takes a positive record length (F2018 12.5.6.15).
+        let access_code = self.eval_open_spec_code(
+            access,
+            0,
+            &[(b"sequential", 0), (b"direct", 1), (b"stream", 2)],
+        );
+        let recl_v = match recl {
+            Some(e) => self.eval_scalar_i64(e),
+            None => self.b.imm(0),
+        };
+        // Form codes: 0=FORMATTED, 1=UNFORMATTED, by default per the access (F2018 12.5.6.12).
+        let form_code = match form {
+            Some(_) => self.eval_open_spec_code(form, 0, &[(b"formatted", 0), (b"unformatted", 1)]),
+            None => self.b.binop_imm(BinOp::Ne, access_code, 0),
+        };
+        let fname = file.map(|fe| self.eval_trimmed_cstr(fe));
+        let scratch = match file {
+            Some(_) => self.b.binop_imm(BinOp::Eq, status_code, 4),
+            None => self.b.imm(1),
+        };
+        let spec = self.open_spec_word(
+            [
+                (access.is_some(), access_code),
+                (form.is_some(), form_code),
+                (action.is_some(), action_code),
+                (position.is_some(), pos_code),
+                (status.is_some(), status_code),
+            ],
+            scratch,
+            (recl.is_some(), recl_v),
+        );
+        // A unit connected to the file keeps its connection (F2018 12.5.6.1).
+        let held_fp = self.b.load(slot, LoadKind::I64);
+        let name = fname.unwrap_or_else(|| self.b.imm(0));
+        let args = alloc::vec![held_fp, slot_idx, name, spec];
+        let held = self.fmt_call("__badc_f90_open_held", args, FpMask::EMPTY);
+        let kept = self.b.binop_imm(BinOp::Ge, held, 0);
+        let kept_bb = self.b.new_block();
+        let reconnect_bb = self.b.new_block();
+        self.b.branch_nonzero(kept, kept_bb, reconnect_bb);
+        self.b.switch_to(kept_bb);
+        self.b.store_local(err_s, held, StoreKind::I64);
+        self.b.jmp(after_bb);
+        self.b.switch_to(reconnect_bb);
         let old_name = self.b.load(name_slot, LoadKind::I64);
         let free_name_bb = self.b.new_block();
         let chk_old_fp_bb = self.b.new_block();
@@ -375,35 +438,6 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.b.switch_to(do_open_bb);
         // Open all unit files in C binary mode so Windows avoids CRLF translation that breaks
         // BACKSPACE byte scanning and INQUIRE(SIZE=); readline strips '\r' explicitly.
-        // Status codes: 0=UNKNOWN, 1=NEW, 2=OLD, 3=REPLACE, 4=SCRATCH, -1=INVALID.
-        let status_code = self.eval_open_spec_code(
-            status,
-            0,
-            &[
-                (b"unknown", 0),
-                (b"new", 1),
-                (b"old", 2),
-                (b"replace", 3),
-                (b"scratch", 4),
-            ],
-        );
-        // Action codes: 0=READWRITE, 1=READ, 2=WRITE, -1=INVALID.
-        let action_code =
-            self.eval_open_spec_code(action, 0, &[(b"readwrite", 0), (b"read", 1), (b"write", 2)]);
-        // Position codes: 0=ASIS/REWIND, 1=APPEND, -1=INVALID.
-        let pos_code =
-            self.eval_open_spec_code(position, 0, &[(b"asis", 0), (b"rewind", 0), (b"append", 1)]);
-        // Access codes: 0=SEQUENTIAL, 1=DIRECT, 2=STREAM, -1=INVALID. A direct-access
-        // connection takes a positive record length (F2018 12.5.6.15).
-        let access_code = self.eval_open_spec_code(
-            access,
-            0,
-            &[(b"sequential", 0), (b"direct", 1), (b"stream", 2)],
-        );
-        let recl_v = match recl {
-            Some(e) => self.eval_scalar_i64(e),
-            None => self.b.imm(0),
-        };
         let is_direct = self.b.binop_imm(BinOp::Eq, access_code, 1);
         let direct_recl = self.b.binop(BinOp::Mul, is_direct, recl_v);
         let no_recl = self.b.binop_imm(BinOp::Le, direct_recl, 0);
@@ -418,6 +452,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let s_ok = self.b.binop_imm(BinOp::Ge, status_code, 0);
         let a_ok = self.b.binop_imm(BinOp::Ge, action_code, 0);
         let p_ok = self.b.binop_imm(BinOp::Ge, pos_code, 0);
+        let f_ok = self.b.binop_imm(BinOp::Ge, form_code, 0);
+        let p_ok = self.b.binop(BinOp::And, p_ok, f_ok);
         let sa_ok = self.b.binop(BinOp::And, s_ok, a_ok);
         let specs_ok = self.b.binop(BinOp::And, sa_ok, p_ok);
         let ac_ok = self.b.binop_imm(BinOp::Ge, access_code, 0);
@@ -445,15 +481,14 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.b.jmp(open_done_bb);
 
         self.b.switch_to(file_bb);
-        if let Some(fe) = file {
-            let fname_cstr = self.eval_trimmed_cstr(fe);
+        if let Some(fname_cstr) = fname {
             self.b.store_local(fname_s, fname_cstr, StoreKind::I64);
             let open_mode = |this: &mut Self, access: UnitAccess| -> ValueId {
                 this.emit_unit_open(Some(fname_cstr), access)
             };
             let is_read = self.b.binop_imm(BinOp::Eq, action_code, 1);
             let is_write = self.b.binop_imm(BinOp::Eq, action_code, 2);
-            let not_append = self.b.binop_imm(BinOp::Eq, pos_code, 0);
+            let not_append = self.b.binop_imm(BinOp::Ne, pos_code, 2);
             let write_trunc = self.b.binop(BinOp::And, is_write, not_append);
 
             let is_new = self.b.binop_imm(BinOp::Eq, status_code, 1);
@@ -561,7 +596,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
 
         self.b.switch_to(open_done_bb);
         let fp = self.b.load_local(fp_s, LoadKind::I64);
-        let is_append_v = self.b.binop_imm(BinOp::Eq, pos_code, 1);
+        let is_append_v = self.b.binop_imm(BinOp::Eq, pos_code, 2);
         let fp_ok = self.b.binop_imm(BinOp::Ne, fp, 0);
         let do_seek = self.b.binop(BinOp::And, is_append_v, fp_ok);
         let seek_bb = self.b.new_block();
@@ -632,6 +667,39 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         } else {
             self.emit_exit_on_error(err);
         }
+    }
+
+    /// The OPEN `__badc_f90_open_held` takes (libc/lib/fortran_unit.c): the ACCESS=,
+    /// FORM=, ACTION=, and POSITION= codes in 2 bits each, whether the file is a scratch
+    /// file in bit 8, the STATUS= code in bits 9-11, which of these five and RECL= are
+    /// given in bits 12-17, and RECL= from bit 20. Constant codes give a constant.
+    fn open_spec_word(
+        &mut self,
+        codes: [(bool, ValueId); 5],
+        scratch: ValueId,
+        (recl_given, recl): (bool, ValueId),
+    ) -> ValueId {
+        let mut given = i64::from(recl_given) << 5;
+        let mut fields = alloc::vec![(scratch, 1, 8), (recl, -1, 20)];
+        for (k, (is_given, code)) in codes.into_iter().enumerate() {
+            given |= i64::from(is_given) << k;
+            fields.push(if k < 4 {
+                (code, 3, 2 * k as i64)
+            } else {
+                (code, 7, 9)
+            });
+        }
+        let mut word = self.b.imm(given << 12);
+        for (v, mask, shift) in fields {
+            let v = self.b.binop_imm(BinOp::And, v, mask);
+            let v = self.b.binop_imm(BinOp::Shl, v, shift);
+            word = match (self.b.peek_imm(word), self.b.peek_imm(v)) {
+                (_, Some(k)) => self.b.binop_imm(BinOp::Or, word, k),
+                (Some(k), None) => self.b.binop_imm(BinOp::Or, v, k),
+                (None, None) => self.b.binop(BinOp::Or, word, v),
+            };
+        }
+        word
     }
 
     /// End the program when `failed` is nonzero: an error condition that no IOSTAT= or
@@ -1079,5 +1147,12 @@ mod tests {
         let src = include_str!("../../../../libc/lib/fortran_fmt.c");
         let check = alloc::format!("sizeof(struct fmt) <= {}", super::FMT_STATE_SIZE);
         assert!(src.contains(&check), "fortran_fmt.c lacks `{check}`");
+    }
+
+    #[test]
+    fn the_connection_table_has_a_row_per_unit_slot() {
+        let src = include_str!("../../../../libc/lib/fortran_unit.c");
+        let rows = alloc::format!("conn[{}][2]", super::super::TOTAL_UNIT_SLOTS);
+        assert!(src.contains(&rows), "fortran_unit.c lacks `{rows}`");
     }
 }

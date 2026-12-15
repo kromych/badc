@@ -177,6 +177,102 @@ end program open_status
     assert_eq!(run_all(&src), 94);
 }
 
+/// An OPEN of a connected unit names the same file when FILE= is omitted or names it by
+/// any path or hard link (F2018 12.5.6.1): the connection and position stay; STATUS= other
+/// than OLD, or a differing FORM=, ACTION=, or RECL=, is IOSTAT 5002. As in gfortran 16,
+/// POSITION= 'ASIS' and 'APPEND' leave the position and 'REWIND' rewinds.
+#[test]
+#[cfg(feature = "std")]
+fn open_of_a_connected_unit_keeps_the_connection_to_the_same_file() {
+    let src = r#"
+program reopen
+  integer :: ios
+  character(len=8) :: s
+  open(10, file='@r@', status='old')
+  read(10, '(A)') s
+  if (s /= 'zero') stop 1
+  open(10, iostat=ios)
+  if (ios /= 0) stop 2
+  write(10, '(A)') 'one'
+  open(10, file='@r@', status='old', iostat=ios)
+  if (ios /= 0) stop 3
+  write(10, '(A)') 'two'
+  open(10, file='@dotr@', iostat=ios)
+  if (ios /= 0) stop 4
+  write(10, '(A)') 'three'
+  open(10, file='@link@', iostat=ios)
+  if (ios /= 0) stop 5
+  write(10, '(A)') 'four'
+  open(10, file='@r@', status='replace', iostat=ios)
+  if (ios /= 5002) stop 6
+  open(10, file='@r@', form='unformatted', iostat=ios)
+  if (ios /= 5002) stop 7
+  open(10, file='@r@', action='read', iostat=ios)
+  if (ios /= 5002) stop 8
+  open(10, file='@r@', recl=100, iostat=ios)
+  if (ios /= 5002) stop 9
+  open(10, file='@r@', position='asis', iostat=ios)
+  if (ios /= 0) stop 10
+  write(10, '(A)') 'five'
+  open(10, file='@other@', status='replace', iostat=ios)
+  if (ios /= 0) stop 11
+  write(10, '(A)') 'other'
+  write(10, '(A)') 'more'
+  close(10)
+  open(10, file='@r@', status='old')
+  read(10, '(A)') s
+  if (s /= 'zero') stop 12
+  read(10, '(A)') s
+  if (s /= 'one') stop 13
+  read(10, '(A)') s
+  if (s /= 'two') stop 14
+  read(10, '(A)') s
+  if (s /= 'three') stop 15
+  read(10, '(A)') s
+  if (s /= 'four') stop 16
+  read(10, '(A)') s
+  if (s /= 'five') stop 17
+  read(10, '(A)', iostat=ios) s
+  if (ios >= 0) stop 18
+  close(10)
+  open(10, file='@other@', status='old')
+  read(10, '(A)') s
+  if (s /= 'other') stop 19
+  open(10, file='@other@', position='append', iostat=ios)
+  if (ios /= 0) stop 22
+  write(10, '(A)') 'next'
+  open(10, file='@other@', position='rewind', iostat=ios)
+  if (ios /= 0) stop 23
+  read(10, '(A)') s
+  if (s /= 'other') stop 24
+  open(10, position='append', iostat=ios)
+  if (ios /= 0) stop 25
+  read(10, '(A)') s
+  if (s /= 'next') stop 26
+  read(10, '(A)', iostat=ios) s
+  if (ios >= 0) stop 27
+  close(10)
+  open(11, status='scratch')
+  write(11, '(A)') 'tmp'
+  open(11, status='scratch', iostat=ios)
+  if (ios /= 0) stop 20
+  rewind(11)
+  read(11, '(A)') s
+  if (s /= 'tmp') stop 21
+end program
+"#;
+    let dir = ScratchDir::new("open_of_a_connected_unit_keeps_the_connection");
+    std::fs::write(dir.path("r.txt"), "zero\n").expect("r.txt");
+    std::fs::hard_link(dir.path("r.txt"), dir.path("link.txt")).expect("link.txt");
+    let dot = dir.0.join(".").join("r.txt").to_string_lossy().into_owned();
+    let src = src
+        .replace("@r@", &dir.path("r.txt"))
+        .replace("@dotr@", &dot)
+        .replace("@link@", &dir.path("link.txt"))
+        .replace("@other@", &dir.path("other.txt"));
+    assert_eq!(run_all(&src), 0);
+}
+
 #[test]
 #[cfg(feature = "std")]
 fn internal_file_arrays_tab_edits_backspace_and_inquire_size() {

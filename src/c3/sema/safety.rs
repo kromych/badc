@@ -729,6 +729,7 @@ impl Analyzer {
                 span,
             };
         }
+        let faults = matches!(oe.kind, TypedExprKind::OptionalErr(_));
         let oty = oe.ty;
         let olid = self.alloc_local(String::from("__fu_opt"), oty, false);
         let flid = self.alloc_local(String::from("__fu_fault"), TypeId::FAULT, false);
@@ -761,7 +762,7 @@ impl Analyzer {
             alloc::vec![fref],
             span,
         );
-        let stmts = alloc::vec![
+        let mut stmts = alloc::vec![
             TypedStmt {
                 kind: TypedStmtKind::VarInit {
                     local: olid,
@@ -782,16 +783,29 @@ impl Analyzer {
                 },
                 span,
             },
-            TypedStmt {
-                kind: TypedStmtKind::If {
-                    label_id: None,
-                    cond: is_err,
-                    then_br: Box::new(panic_stmt),
-                    else_br: None,
-                },
-                span,
-            },
         ];
+        // `F~!!` panics unconditionally: it diverges, and coerces to any type.
+        if faults {
+            stmts.push(panic_stmt);
+            stmts.push(TypedStmt {
+                kind: TypedStmtKind::Trap,
+                span,
+            });
+            return TypedExpr {
+                kind: TypedExprKind::BlockExpr { stmts, value: None },
+                ty: TypeId::VOID,
+                span,
+            };
+        }
+        stmts.push(TypedStmt {
+            kind: TypedStmtKind::If {
+                label_id: None,
+                cond: is_err,
+                then_br: Box::new(panic_stmt),
+                else_br: None,
+            },
+            span,
+        });
         let val = if inner == TypeId::VOID {
             None
         } else {

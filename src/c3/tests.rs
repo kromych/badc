@@ -4809,3 +4809,30 @@ fn a_case_condition_that_diverges_ends_the_dispatch() {
     "#;
     assert_eq!(run_all(src), 5);
 }
+
+/// `F~!!` unwraps an optional that holds the fault `F`, so it always panics:
+/// it diverges and takes the type its context expects, also where a safe-mode
+/// panic handler reports the fault.
+#[test]
+#[cfg(feature = "std")]
+fn a_fault_made_an_optional_and_force_unwrapped_takes_the_expected_type() {
+    let src = r#"
+        module std::core::builtin;
+        alias PanicFn = fn void(String msg, String file, String fun, uint line, String fmt, any[] args);
+        fn void on_panic(String msg, String file, String fun, uint line, String fmt, any[] args) {}
+        PanicFn panic = &on_panic;
+        module test;
+        faultdef BAD, WORST;
+        fn int[3] never() { int[3] x = BAD~!!; return x; }
+        fn bool differs(int a) { return a != BAD~!!; }
+        fn int classify(fault f) {
+            switch {
+                case f == BAD: return 1;
+                case WORST~!!: return 2;
+                default: return 3;
+            }
+        }
+        fn int main() { return classify(BAD); }
+    "#;
+    assert_eq!(run_all(src), 1);
+}

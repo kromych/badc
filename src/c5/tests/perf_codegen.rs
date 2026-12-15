@@ -4532,6 +4532,23 @@ d2 dz(double x) { return (d2){x}; }\n";
 }
 
 #[test]
+fn a_signed_word_load_can_supply_its_only_unsigned_cast() {
+    const SRC: &str = "
+        typedef unsigned long long U;
+        U one(volatile int *p) { return (unsigned)*p; }
+        U two(int *p, U *q) { int x = *p; *q = x; return (unsigned)x; }
+    ";
+    // A single volatile load plus the return, with no self-move.
+    assert_eq!(a64(SRC, "one"), [0xB940_0000, 0xD65F_03C0]);
+    let x = x64(SRC, "one");
+    assert_eq!(x.len(), 2, "{x:x?}");
+    assert!(x[0].op == 0x8B && !x[0].rex_w());
+    // The second reader needs a signed load for the wide store.
+    assert_eq!(a64(SRC, "two")[0], 0xB980_0000);
+    assert!(x64(SRC, "two").iter().any(|i| i.op == 0x63 && i.rex_w()));
+}
+
+#[test]
 fn a64_index_add_extends_a_single_use_word() {
     const SRC: &str = "
         typedef unsigned long long U;

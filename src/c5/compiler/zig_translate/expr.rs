@@ -170,16 +170,62 @@ impl E {
     }
 }
 
-/// `s` with `"` and `\` escaped, for a Zig string literal.
+/// `s` in a Zig string literal.
 pub(super) fn escape_str(s: &str) -> String {
+    string_escape(s.as_bytes())
+}
+
+/// `bytes` in a Zig string literal (std.zig.stringEscape): a UTF-8
+/// sequence as is but for the line and byte-order marks, and every other
+/// byte outside printable ASCII as `\xNN`.
+pub(super) fn string_escape(bytes: &[u8]) -> String {
     let mut out = String::new();
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            c => out.push(c),
+    let mut i = 0;
+    while i < bytes.len() {
+        let (n, raw) = match bytes[i] {
+            0x80..=0xff => utf8_run(&bytes[i..]),
+            b => (
+                1,
+                (0x20..=0x7e).contains(&b) || matches!(b, b'\t' | b'\n' | b'\r'),
+            ),
+        };
+        let run = &bytes[i..i + n];
+        match (raw, run[0]) {
+            (true, b'\t') => out.push_str("\\t"),
+            (true, b'\n') => out.push_str("\\n"),
+            (true, b'\r') => out.push_str("\\r"),
+            (true, b'\\' | b'"') => out.extend(['\\', run[0] as char]),
+            (true, _) => out.push_str(core::str::from_utf8(run).unwrap_or_default()),
+            (false, _) => run
+                .iter()
+                .for_each(|b| out.push_str(&format!("\\x{b:02x}"))),
         }
+        i += n;
     }
     out
+}
+
+/// The bytes std.zig.stringEscape takes together at the head of `s`, a
+/// byte of 0x80 or above, and whether it writes them as is: a valid UTF-8
+/// sequence but U+0085, U+2028, U+2029 and U+FEFF, with a code point above
+/// U+10FFFF escaped whole and any other invalid sequence one byte at a time.
+fn utf8_run(s: &[u8]) -> (usize, bool) {
+    let n = match s[0] {
+        0xc0..=0xdf => 2,
+        0xe0..=0xef => 3,
+        0xf0..=0xf7 => 4,
+        _ => return (1, false),
+    };
+    if s.len() < n || s[1..n].iter().any(|&c| c & 0xc0 != 0x80) {
+        return (1, false);
+    }
+    let lead = u32::from(s[0]) & (0x7f >> n);
+    let cp = (s[1..n].iter()).fold(lead, |cp, &c| cp << 6 | u32::from(c & 0x3f));
+    let least = [0, 0, 0x80, 0x800, 0x10000][n];
+    match cp {
+        _ if cp < least || (0xd800..0xe000).contains(&cp) => (1, false),
+        0x11_0000.. => (n, false),
+        0x85 | 0x2028 | 0x2029 | 0xfeff => (n, false),
+        _ => (n, true),
+    }
 }

@@ -2245,6 +2245,8 @@ impl Compiler {
         }
         self.ty = self.ptr_level(elem_ty);
         self.ast_emit_str_lit(start_offset, self.ty);
+        let bytes = self.pending.last_array_decay_bytes as u32;
+        self.zig_spelling(crate::c5::ast::Spelling::String { bytes });
         Ok(())
     }
 

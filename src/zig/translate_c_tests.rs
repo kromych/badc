@@ -856,3 +856,36 @@ fn enumerations_convert_as_aro_types_them() {
     );
     has(&out, &["    return @bitCast(c);\n"]);
 }
+
+/// A narrow string literal is a Zig string, escaped as std.zig.stringEscape
+/// does; it converts as is to a pointer to its `const` element and through
+/// `@constCast` otherwise, and is indexed and tested as written
+/// (Translator.transNarrowStringLiteral, transImplicitCast).
+#[test]
+fn string_literals_are_zig_strings() {
+    let out = translate(
+        "int g(char *);\n\
+         static inline const char *s0(void) { return \"\\xc3\\xa9|\\xc3\\x28|\\xf4\\x90\\x80\\x80|\
+         \\xe2\\x80\\xa8|\\xf0\\x9f\\x98\\x80|\\xc0\\x80|\\xed\\xa0\\x80|\\xe2\\x82\"; }\n\
+         static inline const char *s1(void) { return \"r\\n\\t\\\"\\\\\\x01\\x7f\\xff\"; }\n\
+         static inline char *s2(void) { return \"w\"; }\n\
+         static inline int s3(int k) { char *q = \"x\"; const char *p; p = \"y\"; g(\"z\"); \
+         if (\"t\") k++; unsigned char *u = (unsigned char *)\"u\"; \
+         const void *v = \"v\"; return q[0] + p[0] + k + u[0] + (v != 0) + \"e\"[0] + \"abc\"[k]; }\n",
+    );
+    has(
+        &out,
+        &[
+            "    return \"\u{e9}|\\xc3(|\\xf4\\x90\\x80\\x80|\\xe2\\x80\\xa8|\u{1f600}|\\xc0\\x80|\
+             \\xed\\xa0\\x80|\\xe2\\x82\";\n",
+            "    return \"r\\n\\t\\\"\\\\\\x01\\x7f\\xff\";\n",
+            "    return @constCast(\"w\");\n",
+            "    var q: [*c]u8 = @constCast(\"x\");\n",
+            "    p = \"y\";\n    _ = g(@constCast(\"z\"));\n    \
+             if (@intFromPtr(\"t\") != 0) {\n        k += 1;\n    }\n    \
+             var u: [*c]u8 = @ptrCast(@alignCast(@constCast(\"u\")));\n    _ = &u;\n    \
+             var v: ?*const anyopaque = @ptrCast(@alignCast(@constCast(\"v\")));\n",
+            "@as(c_int, \"e\"[@as(c_int, 0)])) + @as(c_int, \"abc\"[@bitCast(@as(isize, @intCast(k)))]);\n",
+        ],
+    );
+}

@@ -568,6 +568,10 @@ impl<'c> Body<'_, 'c> {
         if let Expr::IntLit { val, .. } = *self.node(e) {
             return Ok(E::atom(if val == 0 { "false" } else { "true" }));
         }
+        if let Some(s) = self.string(e) {
+            let addr = E::Builtin("intFromPtr", alloc::vec![s]);
+            return Ok(E::bin("!=", addr, E::atom("0")));
+        }
         let ty = self.ty(e);
         let x = self.expr(e, As::With)?;
         Ok(to_bool(x, ty))
@@ -592,6 +596,15 @@ impl<'c> Body<'_, 'c> {
         let from = self.ty(e);
         if ct::is_pointer_ty(to) && self.null_const(e) {
             return Ok(E::atom("null"));
+        }
+        // A string literal converts to a pointer to its element type, as
+        // qualified there, as an array converts (Translator.transImplicitCast).
+        if let Some(s) = self.string(e)
+            && ct::is_pointer_ty(to)
+            && same(ct::remove_ptr_level(to), ct::remove_ptr_level(from))
+            && level_qualifiers(to, ct::ptr_depth_of(to) - 1).0
+        {
+            return Ok(s);
         }
         if let Expr::IntLit { val, .. } = *self.node(e)
             && int(to)
@@ -930,7 +943,10 @@ impl<'c> Body<'_, 'c> {
             Expr::Intrinsic { kind, ref args, .. } => self.intrinsic(kind, args)?,
             Expr::Index { array, idx, ty } => {
                 let i = self.unscale(idx, ty).ok_or(())?;
-                let base = self.expr(array, As::With)?;
+                let base = match self.string(array) {
+                    Some(s) => s,
+                    None => self.expr(array, As::With)?,
+                };
                 E::Index(Box::new(base), Box::new(self.index(i)?))
             }
             Expr::PreInc { lvalue, by, ty, .. } => self.inc_dec(lvalue, by, ty, true)?,
@@ -950,8 +966,29 @@ impl<'c> Body<'_, 'c> {
             Expr::StmtExpr {
                 block, value_item, ..
             } => self.stmt_expr(block, value_item)?,
+            // A string literal's elements are `const` in Zig.
+            Expr::StrLit { .. } => E::Builtin("constCast", alloc::vec![self.string(e).ok_or(())?]),
             _ => return Err(()),
         })
+    }
+
+    /// Narrow string literal `e` (Translator.transNarrowStringLiteral).
+    fn string(&self, e: ExprId) -> Option<E> {
+        let (&Expr::StrLit { data_off, ty }, Some(&Spelling::String { bytes })) =
+            (self.node(e), self.f.ast.spellings.get(&e))
+        else {
+            return None;
+        };
+        if self.t.c.size_of_type(ct::remove_ptr_level(ty)) != 1 {
+            return None;
+        }
+        let start = data_off as usize;
+        let text = self
+            .t
+            .c
+            .data
+            .get(start..start + (bytes as usize).checked_sub(1)?)?;
+        Some(E::Atom(format!("\"{}\"", super::expr::string_escape(text))))
     }
 
     fn ident(&mut self, sym: u32, class: i64, val: i64) -> R<E> {

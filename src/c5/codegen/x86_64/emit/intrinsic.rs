@@ -2114,7 +2114,7 @@ fn wide_operands(
     match (b, row.sem) {
         (Some(b), Sem::PermVar32) => ops.extend([reg(a), src(b)]),
         (Some(b), _) => ops.extend([src(b), reg(a)]),
-        (None, _) => ops.push(reg(a)),
+        (None, _) => ops.push(wide_reg(row.arg_bytes(0), a)),
     }
     ops.push(reg(d));
     ops
@@ -2303,7 +2303,8 @@ fn emit_x86_simd_wide(
             encode_wide(code, row.mnem, &ops)?;
         }
         Form::V | Form::VI => {
-            load(code, 1, src_x)?;
+            let a = operand(code, 1, S0)?;
+            emit_wide_load(code, VecWidth::of_bytes(row.arg_bytes(0)), Reg(src_x), a, 0);
             encode_wide(code, row.mnem, &wide_operands(row, imm, src_x, None, dst_x))?;
         }
         Form::Shift => {
@@ -2536,7 +2537,14 @@ fn emit_x86_simd_val_wide(
             return Ok(());
         }
         Form::V | Form::VI => {
-            let a = vector(code, 0, sa)?;
+            let a = if row.arg_bytes(0) == 16 {
+                place(0)
+                    .and_then(|p| materialize_v128(code, p, Reg(sa), frame))
+                    .ok_or_else(|| super::unsupported("x86 simd: narrow operand has no place"))?
+                    .0
+            } else {
+                vector(code, 0, sa)?
+            };
             encode_wide(code, row.mnem, &wide_operands(row, imm, a, None, rd))?;
         }
         Form::Shift => {

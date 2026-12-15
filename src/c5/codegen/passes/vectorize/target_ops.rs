@@ -332,22 +332,7 @@ pub(crate) fn vec_const_cost(target: Target, lane: VecLane, imm: i64) -> i32 {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Int32ToFpPlan {
     SingleRow(u32),
-    X86Widen4I32ToF64 {
-        cvtdq2pd: u32,
-        pshufd: u32,
-        zext256: u32,
-        insert128: u32,
-    },
-    X86Join8I32ToF32 {
-        cvtdq2ps: u32,
-        extract128: u32,
-        zext256: u32,
-        insert128: u32,
-    },
-    A64SshllScvtf {
-        sshll_2s: u32,
-        scvtf_2d: u32,
-    },
+    A64SshllScvtf { sshll_2s: u32, scvtf_2d: u32 },
 }
 
 impl Int32ToFpPlan {
@@ -355,7 +340,6 @@ impl Int32ToFpPlan {
         match self {
             Int32ToFpPlan::SingleRow(_) => 1,
             Int32ToFpPlan::A64SshllScvtf { .. } => 2,
-            Int32ToFpPlan::X86Widen4I32ToF64 { .. } | Int32ToFpPlan::X86Join8I32ToF32 { .. } => 4,
         }
     }
 }
@@ -372,32 +356,18 @@ pub(crate) fn lower_int32_to_fp(
             Some(Int32ToFpPlan::SingleRow(row))
         }
         (VecLane::F32, 32) if target.is_x86_64() => {
-            let cvtdq2ps = simd::find(target, x86, Sem::Convert(Cvt::IntToSingle), Form::V, 16)?;
-            let extract128 = simd::find(target, x86, Sem::Move, Form::Narrow, 32)?;
-            let zext256 = simd::find(target, x86, Sem::Move, Form::Zext, 32)?;
-            let insert128 = simd::find(target, x86, Sem::Move, Form::Widen, 32)?;
-            Some(Int32ToFpPlan::X86Join8I32ToF32 {
-                cvtdq2ps,
-                extract128,
-                zext256,
-                insert128,
-            })
-        }
-        (VecLane::F64, 16) if target.is_x86_64() => {
-            let row = simd::find(target, x86, Sem::Convert(Cvt::IntToDouble), Form::V, 16)?;
+            let row = simd::find(target, x86, Sem::Convert(Cvt::IntToSingle), Form::V, 32)?;
             Some(Int32ToFpPlan::SingleRow(row))
         }
-        (VecLane::F64, 32) if target.is_x86_64() => {
-            let cvtdq2pd = simd::find(target, x86, Sem::Convert(Cvt::IntToDouble), Form::V, 16)?;
-            let pshufd = simd::find(target, x86, Sem::ShufD, Form::VI, 16)?;
-            let zext256 = simd::find(target, x86, Sem::Move, Form::Zext, 32)?;
-            let insert128 = simd::find(target, x86, Sem::Move, Form::Widen, 32)?;
-            Some(Int32ToFpPlan::X86Widen4I32ToF64 {
-                cvtdq2pd,
-                pshufd,
-                zext256,
-                insert128,
-            })
+        (VecLane::F64, 16 | 32) if target.is_x86_64() => {
+            let row = simd::find(
+                target,
+                x86,
+                Sem::Convert(Cvt::IntToDouble),
+                Form::V,
+                dst_bytes,
+            )?;
+            Some(Int32ToFpPlan::SingleRow(row))
         }
         (VecLane::F64, 16) if target.is_aarch64() => {
             let sshll_2s = simd::find(target, x86, Sem::Extend(4, 8, true, false), Form::Shift, 8)?;

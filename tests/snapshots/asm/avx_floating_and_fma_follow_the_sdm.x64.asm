@@ -2884,12 +2884,17 @@ Disassembly of section .text:
                	vmovups	0x20(%rsp), %ymm1
                	vcmpeq_ospd	%ymm1, %ymm0, %ymm0
                	vmovups	%ymm0, 0x40(%rsp)
-               	movq	<rip>, %rdi # <addr>
-               	leaq	0x40(%rsp), %rsi
-               	movl	$0x20, %edx
-               	vzeroupper
-               	callq	<addr>
-               	movq	%rax, <rip> # <addr>
+               	movq	<rip>, %rcx # <addr>
+               	movabsq	$0x100000001b3, %rsi    # imm = 0x100000001B3
+               	xorl	%eax, %eax
+               	movzbq	0x40(%rsp,%rax), %rdi
+               	xorq	%rdi, %rcx
+               	imulq	%rsi, %rcx
+               	incq	%rax
+               	nopl	(%rax)
+               	cmpl	$0x20, %eax
+               	jl	<addr>
+               	movq	%rcx, <rip> # <addr>
                	vmovdqu	-0x150(%rbp), %xmm0
                	vmovdqu	-0x170(%rbp), %xmm1
                	vcmpeq_osss	%xmm1, %xmm0, %xmm0
@@ -4450,13 +4455,8 @@ Disassembly of section .text:
                	vzeroupper
                	callq	<addr>
                	movq	%rax, <rip> # <addr>
-               	vmovups	-0x170(%rbp), %ymm0
-               	vmovdqa	%xmm0, %xmm1
-               	vcvtdq2ps	%xmm1, %xmm1
-               	vextracti128	$0x1, %ymm0, %xmm0
-               	vcvtdq2ps	%xmm0, %xmm0
-               	vmovdqa	%xmm1, %xmm1
-               	vinserti128	$0x1, %xmm0, %ymm1, %ymm0
+               	vmovups	-0x170(%rbp), %ymm14
+               	vcvtdq2ps	%ymm14, %ymm0
                	vmovups	%ymm0, 0x40(%rsp)
                	movq	<rip>, %rdi # <addr>
                	leaq	0x40(%rsp), %rsi
@@ -4542,11 +4542,7 @@ Disassembly of section .text:
                	callq	<addr>
                	movq	%rax, <rip> # <addr>
                	vmovups	0x20(%rsp), %ymm0
-               	vcvtdq2pd	%xmm0, %xmm1
-               	vpshufd	$0xe, %xmm0, %xmm0      # xmm0 = xmm0[2,3,0,0]
-               	vcvtdq2pd	%xmm0, %xmm0
-               	vmovdqa	%xmm1, %xmm1
-               	vinserti128	$0x1, %xmm0, %ymm1, %ymm0
+               	vcvtdq2pd	%xmm0, %ymm0
                	vmovups	%ymm0, 0x40(%rsp)
                	movq	<rip>, %rdi # <addr>
                	leaq	0x40(%rsp), %rsi

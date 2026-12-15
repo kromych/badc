@@ -5257,6 +5257,21 @@ fn run_x86_simd_wide(
             }
             if float { out } else { eval(&a, &b, &c, 0) }
         }
+        Form::V if row.sem == simd::Sem::Convert(simd::Cvt::IntToDouble) => {
+            // The two output halves use consecutive pairs from a single XMM.
+            let mut out = [0u8; 64];
+            let src = mem.read_bytes(operand(1)?, usize::from(row.arg_bytes(0)))?;
+            for (lane, dest) in src
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(out.as_chunks_mut::<8>().0)
+            {
+                let x = i32::from_le_bytes(*lane);
+                dest.copy_from_slice(&f64::from(x).to_le_bytes());
+            }
+            out
+        }
         Form::V | Form::VI => {
             let a = read(mem, operand(1)?)?;
             let mut out = [0u8; 64];

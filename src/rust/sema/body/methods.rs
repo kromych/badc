@@ -1653,6 +1653,20 @@ impl<'a> BodyChecker<'a> {
             {
                 self.try_err_hint = Some(ev.fields[0].ty);
             }
+            let recv_exp = if recv_exp.is_none()
+                && method == "contains"
+                && args.len() == 1
+                && matches!(
+                    receiver.kind,
+                    ExprKind::Array(_) | ExprKind::ArrayRepeat { .. }
+                )
+                && let Some(aty) = self.quick_infer_expr_ty(&args[0])
+                && let Some(inner) = self.sema.types.deref_inner(aty)
+            {
+                Some(self.sema.types.intern_slice(inner))
+            } else {
+                recv_exp
+            };
             let res = self.check_expr(receiver, recv_exp);
             self.try_err_hint = prev_try_err_recv;
             self.arg_future_output = saved_rfo_recv;
@@ -6389,23 +6403,46 @@ impl<'a> BodyChecker<'a> {
     ) -> Result<HirExpr, RustError> {
         let rty = hrecv.ty;
 
-        let skip_inherent_for_type_param = if let HirExprKind::Local(lid) = hrecv.kind {
-            let vname = &self.locals[lid.0 as usize].name;
-            self.type_param_vars.contains(vname)
-                && self
-                    .param_trait_bound_hints
-                    .get(vname)
-                    .is_some_and(|hints| {
-                        hints.iter().any(|(btid, _)| {
-                            self.sema.traits[btid.0 as usize]
-                                .decl
-                                .items
+        let skip_inherent_for_type_param = {
+            let vname_opt: Option<&str> = match &hrecv.kind {
+                HirExprKind::Local(lid) => Some(self.locals[lid.0 as usize].name.as_str()),
+                HirExprKind::Field { field_idx, .. } => self.captured_env.as_ref().and_then(|ce| {
+                    ce.vars
+                        .iter()
+                        .find(|(_, cv)| cv.field_idx == *field_idx)
+                        .map(|(n, _)| n.as_str())
+                }),
+                HirExprKind::Unary {
+                    op: UnaryOp::Deref,
+                    expr: inner,
+                } => match &inner.kind {
+                    HirExprKind::Field { field_idx, .. } => {
+                        self.captured_env.as_ref().and_then(|ce| {
+                            ce.vars
                                 .iter()
-                                .any(|it| matches!(it, TraitItem::Fn(f) if f.name == method))
+                                .find(|(_, cv)| cv.field_idx == *field_idx)
+                                .map(|(n, _)| n.as_str())
                         })
-                    })
-        } else {
-            false
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            vname_opt.is_some_and(|vname| {
+                self.type_param_vars.contains(vname)
+                    && self
+                        .param_trait_bound_hints
+                        .get(vname)
+                        .is_some_and(|hints| {
+                            hints.iter().any(|(btid, _)| {
+                                self.sema.traits[btid.0 as usize]
+                                    .decl
+                                    .items
+                                    .iter()
+                                    .any(|it| matches!(it, TraitItem::Fn(f) if f.name == method))
+                            })
+                        })
+            })
         };
 
         // 1. Built-in methods on slices, `&str`, fixed arrays, and raw pointers.
@@ -7056,8 +7093,8 @@ impl<'a> BodyChecker<'a> {
                         span,
                     );
                 }
-                if let Some(res) =
-                    self.try_emit_dyn_method_call(dyn_recv, dyn_ty, None, method, args, span)?
+                if let Some(res) = self
+                    .try_emit_dyn_method_call(&hrecv, dyn_recv, dyn_ty, None, method, args, span)?
                 {
                     return Ok(res);
                 }
@@ -8509,8 +8546,10 @@ impl<'a> BodyChecker<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn try_emit_dyn_method_call(
         &mut self,
+        raw_recv: &HirExpr,
         dyn_recv: HirExpr,
         dyn_ty: TypeId,
         required_trait: Option<TraitId>,
@@ -8581,23 +8620,55 @@ impl<'a> BodyChecker<'a> {
             let ha = self.check_expr(a, Some(pt))?;
             hargs.push(self.coerce_expr(ha, pt)?);
         }
-        let self_param_ty = if matches!(
-            fdecl.params.first(),
+        #[derive(Clone, Copy)]
+        enum DynSelfKind {
+            Borrow,
+            Box,
+            RcArc,
+            PinBox,
+            PinRcArc,
+            PinRef,
+        }
+        let dyn_self_kind = match fdecl.params.first() {
             Some(FnParam::Typed {
-                pat: Pat {
-                    kind: PatKind::Ident { name, .. },
-                    ..
-                },
+                pat:
+                    Pat {
+                        kind: PatKind::Ident { name, .. },
+                        ..
+                    },
                 ty,
                 ..
-            }) if name == "self"
-                && matches!(
-                    &ty.kind,
-                    TypeExprKind::Path { segs, .. }
-                        if segs.last().map(String::as_str) == Some("Pin")
-                )
-        ) && let Some(pin_gid) = self.sema.core_pin_gid()
-        {
+            }) if name == "self" => match &ty.kind {
+                TypeExprKind::Path { segs, args, .. } => match segs.last().map(String::as_str) {
+                    Some("Box") => DynSelfKind::Box,
+                    Some("Arc" | "Rc") => DynSelfKind::RcArc,
+                    Some("Pin") => {
+                        let inner_owned = args.first().and_then(|ga| match ga {
+                            GenericArg::Type(inner_ty) => match &inner_ty.kind {
+                                TypeExprKind::Path { segs: isegs, .. } => {
+                                    match isegs.last().map(String::as_str) {
+                                        Some("Box") => Some(DynSelfKind::PinBox),
+                                        Some("Arc" | "Rc") => Some(DynSelfKind::PinRcArc),
+                                        _ => None,
+                                    }
+                                }
+                                _ => None,
+                            },
+                            _ => None,
+                        });
+                        inner_owned.unwrap_or(DynSelfKind::PinRef)
+                    }
+                    _ => DynSelfKind::Borrow,
+                },
+                _ => DynSelfKind::Borrow,
+            },
+            _ => DynSelfKind::Borrow,
+        };
+        let is_pin_self = matches!(
+            dyn_self_kind,
+            DynSelfKind::PinRef | DynSelfKind::PinBox | DynSelfKind::PinRcArc
+        );
+        let self_param_ty = if is_pin_self && let Some(pin_gid) = self.sema.core_pin_gid() {
             let unit_mut_ref = self.sema.types.intern_ref(true, TY_UNIT);
             self.sema
                 .instantiate_generic_type_mono(pin_gid, vec![MonoArg::Type(unit_mut_ref)], span)
@@ -8605,9 +8676,30 @@ impl<'a> BodyChecker<'a> {
         } else {
             TY_USIZE
         };
+        let final_recv = match dyn_self_kind {
+            DynSelfKind::Box if self.sema.box_inner_ty(raw_recv.ty).is_some() => raw_recv.clone(),
+            DynSelfKind::RcArc if self.sema.rc_inner_ty(raw_recv.ty).is_some() => raw_recv.clone(),
+            DynSelfKind::PinBox
+                if self
+                    .sema
+                    .pin_inner_ty(raw_recv.ty)
+                    .is_some_and(|i| self.sema.box_inner_ty(i).is_some()) =>
+            {
+                raw_recv.clone()
+            }
+            DynSelfKind::PinRcArc
+                if self
+                    .sema
+                    .pin_inner_ty(raw_recv.ty)
+                    .is_some_and(|i| self.sema.rc_inner_ty(i).is_some()) =>
+            {
+                raw_recv.clone()
+            }
+            _ => dyn_recv,
+        };
         Ok(Some(HirExpr {
             kind: HirExprKind::DynMethodCall {
-                receiver: Box::new(dyn_recv),
+                receiver: Box::new(final_recv),
                 slot: slot_idx,
                 args: hargs,
                 self_param_ty,

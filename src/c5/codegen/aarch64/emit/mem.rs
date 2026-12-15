@@ -1804,13 +1804,19 @@ pub(super) fn page_only_data(
                 folded[*addr as usize] = true;
                 whole[*value as usize] = true;
             }
-            _ => super::ssa::operands::for_each_operand(inst, |op| whole[op as usize] = true),
+            _ => super::ssa::operands::for_each_operand(inst, |op| {
+                if let Some(w) = whole.get_mut(op as usize) {
+                    *w = true;
+                }
+            }),
         }
     }
     for block in &func.blocks {
-        block
-            .terminator
-            .for_each_operand(|op| whole[op as usize] = true);
+        block.terminator.for_each_operand(|op| {
+            if let Some(w) = whole.get_mut(op as usize) {
+                *w = true;
+            }
+        });
     }
     (0..n)
         .map(|v| {

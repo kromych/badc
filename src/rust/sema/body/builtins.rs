@@ -1091,10 +1091,26 @@ impl<'a> BodyChecker<'a> {
                     }));
                 }
                 "is_aligned" if args.is_empty() => {
-                    let align = self.sema.types.align_of(inner).max(1) as i128;
                     let addr = HirExpr {
                         kind: HirExprKind::Cast {
                             expr: Box::new(recv),
+                        },
+                        ty: TY_USIZE,
+                        span,
+                    };
+                    let mask = HirExpr {
+                        kind: HirExprKind::Binary {
+                            op: BinOpKind::Sub,
+                            lhs: Box::new(HirExpr {
+                                kind: HirExprKind::AlignOf(inner),
+                                ty: TY_USIZE,
+                                span,
+                            }),
+                            rhs: Box::new(HirExpr {
+                                kind: HirExprKind::IntLit(1),
+                                ty: TY_USIZE,
+                                span,
+                            }),
                         },
                         ty: TY_USIZE,
                         span,
@@ -1103,11 +1119,7 @@ impl<'a> BodyChecker<'a> {
                         kind: HirExprKind::Binary {
                             op: BinOpKind::BitAnd,
                             lhs: Box::new(addr),
-                            rhs: Box::new(HirExpr {
-                                kind: HirExprKind::IntLit(align - 1),
-                                ty: TY_USIZE,
-                                span,
-                            }),
+                            rhs: Box::new(mask),
                         },
                         ty: TY_USIZE,
                         span,
@@ -1533,10 +1545,24 @@ impl<'a> BodyChecker<'a> {
                     let idx_ty = if is_signed_idx { TY_ISIZE } else { TY_USIZE };
                     let idx = self.check_expr(&args[0], Some(idx_ty))?;
                     let idx = self.coerce_expr(idx, idx_ty)?;
-                    let esz = if is_byte {
-                        1i128
+                    let esz_expr = if is_byte {
+                        HirExpr {
+                            kind: HirExprKind::IntLit(1),
+                            ty: TY_ISIZE,
+                            span,
+                        }
                     } else {
-                        self.sema.types.size_of(inner) as i128
+                        HirExpr {
+                            kind: HirExprKind::Cast {
+                                expr: Box::new(HirExpr {
+                                    kind: HirExprKind::SizeOf(inner),
+                                    ty: TY_USIZE,
+                                    span,
+                                }),
+                            },
+                            ty: TY_ISIZE,
+                            span,
+                        }
                     };
                     let byte_off = HirExpr {
                         kind: HirExprKind::Binary {
@@ -1548,11 +1574,7 @@ impl<'a> BodyChecker<'a> {
                                 ty: TY_ISIZE,
                                 span,
                             }),
-                            rhs: Box::new(HirExpr {
-                                kind: HirExprKind::IntLit(esz),
-                                ty: TY_ISIZE,
-                                span,
-                            }),
+                            rhs: Box::new(esz_expr),
                         },
                         ty: TY_ISIZE,
                         span,
@@ -1632,22 +1654,48 @@ impl<'a> BodyChecker<'a> {
                         ty: TY_ISIZE,
                         span,
                     };
-                    let esz = (self.sema.types.size_of(inner) as i128).max(1);
-                    let scaled = if esz == 1 || is_byte {
+                    let scaled = if is_byte {
                         diff
-                    } else {
+                    } else if !self.sema.async_layouts_finalized
+                        && self.sema.type_contains_async_future(inner)
+                    {
                         HirExpr {
                             kind: HirExprKind::Binary {
                                 op: BinOpKind::Div,
                                 lhs: Box::new(diff),
                                 rhs: Box::new(HirExpr {
-                                    kind: HirExprKind::IntLit(esz),
+                                    kind: HirExprKind::Cast {
+                                        expr: Box::new(HirExpr {
+                                            kind: HirExprKind::SizeOf(inner),
+                                            ty: TY_USIZE,
+                                            span,
+                                        }),
+                                    },
                                     ty: TY_ISIZE,
                                     span,
                                 }),
                             },
                             ty: TY_ISIZE,
                             span,
+                        }
+                    } else {
+                        let esz = (self.sema.types.size_of(inner) as i128).max(1);
+                        if esz == 1 {
+                            diff
+                        } else {
+                            HirExpr {
+                                kind: HirExprKind::Binary {
+                                    op: BinOpKind::Div,
+                                    lhs: Box::new(diff),
+                                    rhs: Box::new(HirExpr {
+                                        kind: HirExprKind::IntLit(esz),
+                                        ty: TY_ISIZE,
+                                        span,
+                                    }),
+                                },
+                                ty: TY_ISIZE,
+                                span,
+                            }
                         }
                     };
                     if matches!(

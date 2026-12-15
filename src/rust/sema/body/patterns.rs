@@ -898,7 +898,7 @@ impl<'a> BodyChecker<'a> {
         }
     }
 
-    fn resolve_pat_const_path(&mut self, segs: &[String]) -> Option<(ConstVal, TypeId)> {
+    pub(super) fn resolve_pat_const_path(&mut self, segs: &[String]) -> Option<(ConstVal, TypeId)> {
         if let Some(c) = self
             .sema
             .resolve_const_path(segs, self.mod_id, self.self_ty)
@@ -925,11 +925,35 @@ impl<'a> BodyChecker<'a> {
 
     fn const_val_to_pat(&self, cv: &ConstVal, ty: TypeId, span: Span) -> Result<HirPat, RustError> {
         match cv {
-            ConstVal::Unit | ConstVal::UntypedNone => Ok(HirPat {
+            ConstVal::Unit => Ok(HirPat {
                 kind: HirPatKind::Wildcard,
                 ty,
                 span,
             }),
+            ConstVal::UntypedNone => {
+                if let TypeKind::Enum(et) = self.sema.types.get(ty)
+                    && let Some((vi, var)) = et
+                        .variants
+                        .iter()
+                        .enumerate()
+                        .find(|(_, v)| v.name == "None" && v.fields.is_empty())
+                {
+                    return Ok(HirPat {
+                        kind: HirPatKind::EnumVariant {
+                            variant_idx: vi,
+                            discriminant: var.discriminant,
+                            fields: Vec::new(),
+                        },
+                        ty,
+                        span,
+                    });
+                }
+                Ok(HirPat {
+                    kind: HirPatKind::Wildcard,
+                    ty,
+                    span,
+                })
+            }
             ConstVal::Int(v) => {
                 if let TypeKind::Enum(et) = self.sema.types.get(ty)
                     && let Some(vi) = et.variants.iter().position(|var| var.discriminant == *v)
@@ -1172,24 +1196,55 @@ fn const_bytes_to_pat(
             })
         }
         TypeKind::Enum(et) => {
-            let tag_sz = types.size_of(et.tag_ty) as usize;
-            let disc = match types.int_kind(et.tag_ty) {
-                Some(k) if off + tag_sz <= bytes.len() => {
-                    decode_int_from_slice(k, &bytes[off..off + tag_sz])
-                }
-                _ => 0,
-            };
-            let Some((vi, var)) = et
-                .variants
-                .iter()
-                .enumerate()
-                .find(|(_, v)| v.discriminant == disc)
-            else {
-                return Err(RustError::new(
-                    Phase::Sema,
-                    span,
-                    "constant value cannot be used as a pattern",
-                ));
+            let (vi, var, disc) = if let Some(niche) = et.niche {
+                let noff = off + niche.niche_offset as usize;
+                let nsz = types.size_of(niche.niche_ty) as usize;
+                let has_reloc = relocs.iter().any(|r| {
+                    let roff = match r {
+                        HirReloc::Global { offset, .. }
+                        | HirReloc::Bytes { offset, .. }
+                        | HirReloc::Fn { offset, .. }
+                        | HirReloc::ExternFn { offset, .. }
+                        | HirReloc::Vtable { offset, .. } => *offset,
+                    };
+                    roff >= noff && roff < noff + nsz
+                });
+                let is_none = !has_reloc
+                    && match types.int_kind(niche.niche_ty) {
+                        Some(k) if noff + nsz <= bytes.len() => {
+                            decode_int_from_slice(k, &bytes[noff..noff + nsz]) == niche.niche_val
+                        }
+                        _ => false,
+                    };
+                let vidx = if is_none {
+                    niche.none_idx
+                } else {
+                    niche.some_idx
+                };
+                (vidx, &et.variants[vidx], et.variants[vidx].discriminant)
+            } else if et.variants.len() == 1 && et.tag_ty == TY_UNIT {
+                (0, &et.variants[0], et.variants[0].discriminant)
+            } else {
+                let tag_sz = types.size_of(et.tag_ty) as usize;
+                let disc = match types.int_kind(et.tag_ty) {
+                    Some(k) if off + tag_sz <= bytes.len() => {
+                        decode_int_from_slice(k, &bytes[off..off + tag_sz])
+                    }
+                    _ => 0,
+                };
+                let Some((vi, var)) = et
+                    .variants
+                    .iter()
+                    .enumerate()
+                    .find(|(_, v)| v.discriminant == disc)
+                else {
+                    return Err(RustError::new(
+                        Phase::Sema,
+                        span,
+                        "constant value cannot be used as a pattern",
+                    ));
+                };
+                (vi, var, disc)
             };
             let mut fields = Vec::with_capacity(var.fields.len());
             for (idx, fi) in var.fields.iter().enumerate() {

@@ -54,6 +54,12 @@ impl Sema {
         self.modules[pmod].generic_types.get("Pin").copied()
     }
 
+    pub(crate) fn core_box_gid(&self) -> Option<super::generics::GenericTypeId> {
+        let cm = self.core_mod_id?;
+        let &bmod = self.modules[cm].submodules.get("boxed")?;
+        self.modules[bmod].generic_types.get("Box").copied()
+    }
+
     pub(crate) fn core_context_ty(&self) -> Option<TypeId> {
         let cm = self.core_mod_id?;
         let &tmod = self.modules[cm].submodules.get("task")?;
@@ -99,6 +105,7 @@ impl Sema {
                 continue;
             }
             let mut flattener = AwaitFlattener {
+                types: &self.types,
                 locals: &mut hfn.locals,
                 await_points: Vec::new(),
             };
@@ -156,9 +163,23 @@ impl Sema {
             .filter_map(|(i, f)| f.async_meta.is_some().then_some(i))
             .collect();
 
+        // Compute once per async fn which body locals must live inside `State`
+        // (captures, locals live across an `.await`, address-taken locals when
+        // the body contains an `.await`, and drop flags for any state local).
+        let state_locals_by_fn: Vec<Vec<bool>> = async_fn_indices
+            .iter()
+            .map(|&fi| {
+                let hfn = &self.completed_hir_fns[fi];
+                let meta = hfn.async_meta.as_ref().unwrap();
+                let cancel_drops = self.async_cancel_drops.get(&hfn.id);
+                compute_async_state_locals(hfn, meta, cancel_drops)
+            })
+            .collect();
+
         for _iter in 0..16 {
             let mut changed = false;
-            for &fi in &async_fn_indices {
+            for (ai_idx, &fi) in async_fn_indices.iter().enumerate() {
+                let keep_in_state = &state_locals_by_fn[ai_idx];
                 let (state_ty, self_lid, cx_lid, cap_locals, locals_snap, await_tys) = {
                     let hfn = &self.completed_hir_fns[fi];
                     let meta = hfn.async_meta.as_ref().unwrap();
@@ -216,6 +237,9 @@ impl Sema {
 
                 for l in &locals_snap {
                     if l.id == self_lid || l.id == cx_lid || cap_set.contains(&l.id) {
+                        continue;
+                    }
+                    if !keep_in_state.get(l.id.0 as usize).copied().unwrap_or(true) {
                         continue;
                     }
                     if self.types.is_zero_sized(l.ty) {
@@ -278,6 +302,32 @@ impl Sema {
             }
             if !changed {
                 break;
+            }
+        }
+
+        // Re-evaluate any `const` items/blocks that queried `size_of`/`align_of`/`offset_of`
+        // on an async future before its State layout converged.
+        self.async_layouts_finalized = true;
+        let deferred_consts = core::mem::take(&mut self.deferred_async_consts);
+        for dc in deferred_consts {
+            let pushed = if let Some(sub) = dc.subst {
+                self.push_subst(sub);
+                true
+            } else {
+                false
+            };
+            if let Ok((cv, _)) = self.eval_const_expr(&dc.expr, Some(dc.ty), dc.mod_id, dc.self_ty)
+            {
+                let sz = self.types.size_of(dc.ty) as usize;
+                let mut bytes = vec![0u8; sz.max(1)];
+                let mut relocs = Vec::new();
+                cv.encode(&self.types, dc.ty, 0, &mut bytes, &mut relocs);
+                if let Some(g) = self.globals.get_mut(dc.gid.0 as usize) {
+                    g.init = HirGlobalInit::Bytes { bytes, relocs };
+                }
+            }
+            if pushed {
+                self.pop_subst();
             }
         }
 
@@ -910,8 +960,21 @@ impl<'a> BodyChecker<'a> {
             }
         }
 
+        let mut whole_uses: BTreeSet<String> = BTreeSet::new();
+        let mut field_uses: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        {
+            let mut fbound: Vec<BTreeSet<String>> = vec![BTreeSet::new()];
+            super::closures::collect_field_capture_uses(
+                &body_expr,
+                &mut fbound,
+                &mut whole_uses,
+                &mut field_uses,
+            );
+        }
+
         struct AsyncCap {
             name: String,
+            src: super::closures::CapSource,
             inner_ty: TypeId,
             field_ty: TypeId,
             by_ref: bool,
@@ -927,13 +990,76 @@ impl<'a> BodyChecker<'a> {
             };
             let is_mut_binding = if let Some((lid, _)) = self.lookup_local(cname) {
                 self.locals[lid.0 as usize].is_mut
+            } else if let Some(&(_, _, is_mut)) = self.async_ref_captures.get(cname) {
+                is_mut
             } else if let Some(ref env) = self.captured_env {
                 env.vars
                     .get(cname)
-                    .is_some_and(|cv| cv.by_ref && cv.ref_mut)
+                    .is_some_and(|cv| cv.is_mut_binding && (!cv.by_ref || cv.ref_mut))
             } else {
                 false
             };
+            let move_local = capture_all_locals && self.lookup_local(cname).is_some();
+            let move_owned_env = capture_all_locals
+                && self
+                    .captured_env
+                    .as_ref()
+                    .is_some_and(|env| env.vars.get(cname).is_some_and(|cv| !cv.by_ref));
+            if !capture_all_locals
+                && !whole_uses.contains(cname)
+                && !self.sema.has_explicit_drop_impl(inner_ty)
+                && let Some(fnames) = field_uses.get(cname)
+                && !fnames.is_empty()
+                && let TypeKind::Struct(st) = self.sema.types.get(inner_ty).clone()
+                && st.repr.packed.is_none()
+            {
+                let mut resolved_fields = Vec::with_capacity(fnames.len());
+                let mut all_ok = true;
+                for fname in fnames {
+                    if let Some((fi_idx, fi)) =
+                        st.fields.iter().enumerate().find(|(_, f)| f.name == *fname)
+                    {
+                        resolved_fields.push((fname.clone(), fi_idx, fi.offset, fi.ty));
+                    } else {
+                        all_ok = false;
+                        break;
+                    }
+                }
+                if all_ok {
+                    for (fname, fi_idx, fi_off, fi_ty) in resolved_fields {
+                        let fmode = field_modes
+                            .get(&(cname.clone(), fname.clone()))
+                            .copied()
+                            .unwrap_or(0);
+                        let f_consumed_drop = fmode == 2
+                            && !matches!(self.sema.types.get(fi_ty), TypeKind::Ref { .. })
+                            && self.sema.type_is_non_copy_for_capture(fi_ty);
+                        let copy_ref = !is_mut_binding
+                            && matches!(self.sema.types.get(fi_ty), TypeKind::Ref { .. });
+                        let copy_closure = fmode == 2
+                            && !is_mut_binding
+                            && self.sema.closures.contains_key(&fi_ty);
+                        let must_move = is_move || f_consumed_drop || copy_ref || copy_closure;
+                        let (by_ref, ref_mut, field_ty) = if must_move {
+                            (false, false, fi_ty)
+                        } else {
+                            let rmut = fmode >= 1 && is_mut_binding;
+                            (true, rmut, self.sema.types.intern_ref(rmut, fi_ty))
+                        };
+                        field_specs.push((format!("__cap_{}", caps.len()), field_ty));
+                        caps.push(AsyncCap {
+                            name: cname.clone(),
+                            src: super::closures::CapSource::VarField(fname, fi_idx, fi_off),
+                            inner_ty: fi_ty,
+                            field_ty,
+                            by_ref,
+                            ref_mut,
+                            is_mut_binding,
+                        });
+                    }
+                    continue;
+                }
+            }
             let consumed_drop = *cap_mode == 2
                 && !matches!(self.sema.types.get(inner_ty), TypeKind::Ref { .. })
                 && self.sema.type_is_non_copy_for_capture(inner_ty);
@@ -941,8 +1067,12 @@ impl<'a> BodyChecker<'a> {
                 !is_mut_binding && matches!(self.sema.types.get(inner_ty), TypeKind::Ref { .. });
             let copy_closure =
                 *cap_mode == 2 && !is_mut_binding && self.sema.closures.contains_key(&inner_ty);
-            let must_move =
-                is_move || capture_all_locals || consumed_drop || copy_ref || copy_closure;
+            let must_move = is_move
+                || move_local
+                || move_owned_env
+                || consumed_drop
+                || copy_ref
+                || copy_closure;
             let (by_ref, ref_mut, field_ty) = if must_move {
                 (false, false, inner_ty)
             } else {
@@ -952,12 +1082,56 @@ impl<'a> BodyChecker<'a> {
             field_specs.push((format!("__cap_{}", caps.len()), field_ty));
             caps.push(AsyncCap {
                 name: cname.clone(),
+                src: super::closures::CapSource::WholeVar,
                 inner_ty,
                 field_ty,
                 by_ref,
                 ref_mut,
                 is_mut_binding,
             });
+        }
+        for (vname, fnames) in &field_uses {
+            if cap_indices.contains_key(vname) || self.lookup_local(vname).is_some() {
+                continue;
+            }
+            for fname in fnames {
+                let Some((fi_ty, outer_by_ref, outer_ref_mut, outer_is_mut)) =
+                    self.capturable_field_info(vname, fname)
+                else {
+                    continue;
+                };
+                let is_mut_binding = outer_is_mut && (!outer_by_ref || outer_ref_mut);
+                let fmode = field_modes
+                    .get(&(vname.clone(), fname.clone()))
+                    .copied()
+                    .unwrap_or(0);
+                let f_consumed_drop = fmode == 2
+                    && !matches!(self.sema.types.get(fi_ty), TypeKind::Ref { .. })
+                    && self.sema.type_is_non_copy_for_capture(fi_ty);
+                let copy_ref =
+                    !is_mut_binding && matches!(self.sema.types.get(fi_ty), TypeKind::Ref { .. });
+                let copy_closure =
+                    fmode == 2 && !is_mut_binding && self.sema.closures.contains_key(&fi_ty);
+                let move_owned_env = capture_all_locals && !outer_by_ref;
+                let must_move =
+                    is_move || move_owned_env || f_consumed_drop || copy_ref || copy_closure;
+                let (by_ref, ref_mut, field_ty) = if must_move {
+                    (false, false, fi_ty)
+                } else {
+                    let rmut = fmode >= 1 && is_mut_binding;
+                    (true, rmut, self.sema.types.intern_ref(rmut, fi_ty))
+                };
+                field_specs.push((format!("__cap_{}", caps.len()), field_ty));
+                caps.push(AsyncCap {
+                    name: vname.clone(),
+                    src: super::closures::CapSource::OuterField(fname.clone()),
+                    inner_ty: fi_ty,
+                    field_ty,
+                    by_ref,
+                    ref_mut,
+                    is_mut_binding,
+                });
+            }
         }
 
         // Reuse an already-lowered identical async block from the same `(file, span)`
@@ -986,11 +1160,13 @@ impl<'a> BodyChecker<'a> {
                 },
             ));
             for (i, cap) in caps.iter().enumerate() {
-                let base_expr = self.emit_var_access(&cap.name, span).unwrap_or(HirExpr {
-                    kind: HirExprKind::Unit,
-                    ty: cap.inner_ty,
-                    span,
-                });
+                let base_expr = self
+                    .emit_cap_source_access(&cap.name, &cap.src, cap.inner_ty, span)
+                    .unwrap_or(HirExpr {
+                        kind: HirExprKind::Unit,
+                        ty: cap.inner_ty,
+                        span,
+                    });
                 let val_expr = if cap.by_ref {
                     HirExpr {
                         kind: HirExprKind::Unary {
@@ -1184,26 +1360,52 @@ impl<'a> BodyChecker<'a> {
         ];
         let mut inner_scope: BTreeMap<String, LocalId> = BTreeMap::new();
         let mut async_ref_caps: BTreeMap<String, (LocalId, TypeId, bool)> = BTreeMap::new();
+        let mut async_field_caps: BTreeMap<(String, String), super::closures::AsyncFieldCap> =
+            BTreeMap::new();
         let mut capture_locals: Vec<(LocalId, TypeId)> = Vec::with_capacity(caps.len());
 
         for cap in &caps {
             let lid = LocalId(inner_locals.len() as u32);
+            let local_name = match &cap.src {
+                super::closures::CapSource::WholeVar => cap.name.clone(),
+                super::closures::CapSource::VarField(fname, _, _)
+                | super::closures::CapSource::OuterField(fname) => {
+                    format!("__fcap_{}_{}", cap.name, fname)
+                }
+            };
             inner_locals.push(HirLocal {
                 id: lid,
-                name: cap.name.clone(),
+                name: local_name,
                 ty: cap.field_ty,
                 is_mut: cap.is_mut_binding,
                 is_param: false,
                 span,
             });
             capture_locals.push((lid, cap.field_ty));
-            if cap.by_ref {
-                async_ref_caps.insert(
-                    cap.name.clone(),
-                    (lid, cap.inner_ty, cap.ref_mut && cap.is_mut_binding),
-                );
-            } else {
-                inner_scope.insert(cap.name.clone(), lid);
+            match &cap.src {
+                super::closures::CapSource::WholeVar => {
+                    if cap.by_ref {
+                        async_ref_caps.insert(
+                            cap.name.clone(),
+                            (lid, cap.inner_ty, cap.ref_mut && cap.is_mut_binding),
+                        );
+                    } else {
+                        inner_scope.insert(cap.name.clone(), lid);
+                    }
+                }
+                super::closures::CapSource::VarField(fname, _, _)
+                | super::closures::CapSource::OuterField(fname) => {
+                    async_field_caps.insert(
+                        (cap.name.clone(), fname.clone()),
+                        super::closures::AsyncFieldCap {
+                            local: lid,
+                            inner_ty: cap.inner_ty,
+                            by_ref: cap.by_ref,
+                            ref_mut: cap.ref_mut,
+                            is_mut_binding: cap.is_mut_binding,
+                        },
+                    );
+                }
             }
         }
 
@@ -1258,6 +1460,7 @@ impl<'a> BodyChecker<'a> {
             loops: Vec::new(),
             captured_env: None,
             async_ref_captures: async_ref_caps,
+            async_field_captures: async_field_caps,
             in_async: true,
             hint_env: Vec::new(),
             hint_target_gid: None,
@@ -1497,11 +1700,13 @@ impl<'a> BodyChecker<'a> {
             },
         ));
         for (i, cap) in caps.iter().enumerate() {
-            let base_expr = self.emit_var_access(&cap.name, span).unwrap_or(HirExpr {
-                kind: HirExprKind::Unit,
-                ty: cap.inner_ty,
-                span,
-            });
+            let base_expr = self
+                .emit_cap_source_access(&cap.name, &cap.src, cap.inner_ty, span)
+                .unwrap_or(HirExpr {
+                    kind: HirExprKind::Unit,
+                    ty: cap.inner_ty,
+                    span,
+                });
             let val_expr = if cap.by_ref {
                 HirExpr {
                     kind: HirExprKind::Unary {
@@ -1749,6 +1954,7 @@ impl<'a> BodyChecker<'a> {
 /// `let __atmp = await_expr;` bindings so no transient SSA value ever crosses a
 /// coroutine suspension point, and assigns sequential `await_idx` numbers.
 struct AwaitFlattener<'a> {
+    types: &'a TypeTable,
     locals: &'a mut Vec<HirLocal>,
     await_points: Vec<HirAwaitPoint>,
 }
@@ -1816,7 +2022,7 @@ impl<'a> AwaitFlattener<'a> {
             self.flatten_stmt(s, &mut stmts);
         }
         let tail = blk.tail.map(|t| {
-            let ft = self.flatten_expr(*t, &mut stmts);
+            let ft = self.flatten_stmt_expr(*t, &mut stmts);
             Box::new(ft)
         });
         HirBlock {
@@ -1861,7 +2067,7 @@ impl<'a> AwaitFlattener<'a> {
                             span: ie.span,
                         };
                     }
-                    self.flatten_expr(ie, out)
+                    self.flatten_stmt_expr(ie, out)
                 });
                 out.push(HirStmt::Let {
                     pat,
@@ -1901,7 +2107,7 @@ impl<'a> AwaitFlattener<'a> {
                         span,
                     });
                 } else {
-                    let fe = self.flatten_expr(e, out);
+                    let fe = self.flatten_stmt_expr(e, out);
                     out.push(HirStmt::Expr { expr: fe, span });
                 }
             }
@@ -1991,6 +2197,15 @@ impl<'a> AwaitFlattener<'a> {
     }
 
     fn flatten_expr(&mut self, expr: HirExpr, out: &mut Vec<HirStmt>) -> HirExpr {
+        let fe = self.flatten_stmt_expr(expr, out);
+        if expr_has_await(&fe) {
+            self.bind_tmp(fe, out)
+        } else {
+            fe
+        }
+    }
+
+    fn flatten_stmt_expr(&mut self, expr: HirExpr, out: &mut Vec<HirStmt>) -> HirExpr {
         // Even without an inner `.await`, hoist non-place `&rvalue` / `&mut rvalue`
         // into a State-backed `HirLocal` so references created before an `.await`
         // never point into a transient poll stack frame.
@@ -2066,7 +2281,7 @@ impl<'a> AwaitFlattener<'a> {
                 let ft = self.flatten_block(then_blk);
                 let fe = else_expr.map(|e| {
                     let mut estmts = Vec::new();
-                    let ev = self.flatten_expr(*e, &mut estmts);
+                    let ev = self.flatten_stmt_expr(*e, &mut estmts);
                     if estmts.is_empty() {
                         Box::new(ev)
                     } else {
@@ -2126,7 +2341,7 @@ impl<'a> AwaitFlattener<'a> {
                             }
                         });
                         let mut bstmts = Vec::new();
-                        let bv = self.flatten_expr(arm.body, &mut bstmts);
+                        let bv = self.flatten_stmt_expr(arm.body, &mut bstmts);
                         let body = if bstmts.is_empty() {
                             bv
                         } else {
@@ -2273,10 +2488,14 @@ impl<'a> AwaitFlattener<'a> {
                 }
             }
             HirExprKind::Unary {
-                op: op @ (UnaryOp::AddrOf | UnaryOp::AddrOfMut),
+                op:
+                    op @ (UnaryOp::AddrOf
+                    | UnaryOp::AddrOfMut
+                    | UnaryOp::RawAddrOfConst
+                    | UnaryOp::RawAddrOfMut),
                 expr,
             } => {
-                let fe = if is_hir_place(&expr) {
+                let fe = if is_hir_place(self.types, &expr) {
                     self.flatten_place(*expr, out)
                 } else {
                     let v = self.flatten_expr(*expr, out);
@@ -2633,10 +2852,16 @@ impl<'a> AwaitFlattener<'a> {
                     span,
                 }
             }
-            HirExprKind::DropBoxDyn(inner) => {
+            HirExprKind::DropBoxDyn {
+                ptr: inner,
+                free_mem,
+            } => {
                 let fi = self.flatten_expr(*inner, out);
                 HirExpr {
-                    kind: HirExprKind::DropBoxDyn(Box::new(fi)),
+                    kind: HirExprKind::DropBoxDyn {
+                        ptr: Box::new(fi),
+                        free_mem,
+                    },
                     ty,
                     span,
                 }
@@ -2763,10 +2988,14 @@ impl<'a> AwaitFlattener<'a> {
         let span = expr.span;
         match expr.kind {
             HirExprKind::Unary {
-                op: op @ (UnaryOp::AddrOf | UnaryOp::AddrOfMut),
+                op:
+                    op @ (UnaryOp::AddrOf
+                    | UnaryOp::AddrOfMut
+                    | UnaryOp::RawAddrOfConst
+                    | UnaryOp::RawAddrOfMut),
                 expr: inner,
             } => {
-                if is_hir_place(&inner) {
+                if is_hir_place(self.types, &inner) {
                     let fe = self.hoist_rvalue_borrows(*inner, out);
                     HirExpr {
                         kind: HirExprKind::Unary {
@@ -2789,6 +3018,48 @@ impl<'a> AwaitFlattener<'a> {
                     }
                 }
             }
+            HirExprKind::Unary {
+                op: UnaryOp::Deref,
+                expr: inner,
+            } => HirExpr {
+                kind: HirExprKind::Unary {
+                    op: UnaryOp::Deref,
+                    expr: Box::new(self.hoist_rvalue_borrows(*inner, out)),
+                },
+                ty,
+                span,
+            },
+            HirExprKind::Field {
+                base,
+                field_idx,
+                offset,
+                is_packed,
+            } => HirExpr {
+                kind: HirExprKind::Field {
+                    base: Box::new(self.hoist_rvalue_borrows(*base, out)),
+                    field_idx,
+                    offset,
+                    is_packed,
+                },
+                ty,
+                span,
+            },
+            HirExprKind::UnionField { base, field_idx } => HirExpr {
+                kind: HirExprKind::UnionField {
+                    base: Box::new(self.hoist_rvalue_borrows(*base, out)),
+                    field_idx,
+                },
+                ty,
+                span,
+            },
+            HirExprKind::Index { base, index } => HirExpr {
+                kind: HirExprKind::Index {
+                    base: Box::new(self.hoist_rvalue_borrows(*base, out)),
+                    index: Box::new(self.hoist_rvalue_borrows(*index, out)),
+                },
+                ty,
+                span,
+            },
             HirExprKind::Block { label_id, block } => HirExpr {
                 kind: HirExprKind::Block {
                     label_id,
@@ -2903,15 +3174,21 @@ impl<'a> AwaitFlattener<'a> {
     }
 }
 
-fn is_hir_place(e: &HirExpr) -> bool {
+fn is_hir_place(types: &TypeTable, e: &HirExpr) -> bool {
     match &e.kind {
         HirExprKind::Local(_) | HirExprKind::Global(_) | HirExprKind::ConstBytes { .. } => true,
         HirExprKind::Unary {
             op: UnaryOp::Deref, ..
         } => true,
-        HirExprKind::Field { base, .. }
-        | HirExprKind::UnionField { base, .. }
-        | HirExprKind::Index { base, .. } => is_hir_place(base),
+        HirExprKind::Field { base, .. } | HirExprKind::UnionField { base, .. } => {
+            is_hir_place(types, base)
+        }
+        HirExprKind::Index { base, .. } => {
+            matches!(
+                types.get(base.ty),
+                TypeKind::Ref { .. } | TypeKind::Ptr { .. }
+            ) || is_hir_place(types, base)
+        }
         _ => false,
     }
 }
@@ -2969,7 +3246,7 @@ pub(super) fn expr_has_await(e: &HirExpr) -> bool {
         }
         | HirExprKind::UnsizeToDyn { expr, .. }
         | HirExprKind::Transmute(expr)
-        | HirExprKind::DropBoxDyn(expr)
+        | HirExprKind::DropBoxDyn { ptr: expr, .. }
         | HirExprKind::SliceLen(expr)
         | HirExprKind::SlicePtr(expr) => expr_has_await(expr),
         HirExprKind::Binary { lhs, rhs, .. }
@@ -3096,7 +3373,7 @@ fn refresh_expr_field_offsets(e: &mut HirExpr, types: &TypeTable) {
         }
         | HirExprKind::UnsizeToDyn { expr, .. }
         | HirExprKind::Transmute(expr)
-        | HirExprKind::DropBoxDyn(expr)
+        | HirExprKind::DropBoxDyn { ptr: expr, .. }
         | HirExprKind::SliceLen(expr)
         | HirExprKind::SlicePtr(expr)
         | HirExprKind::Await { into_fut: expr, .. } => {
@@ -3197,4 +3474,525 @@ fn refresh_expr_field_offsets(e: &mut HirExpr, types: &TypeTable) {
         }
         _ => {}
     }
+}
+
+/// Determine which body locals of a lowered async coroutine must live inside the
+/// heap/pinned `State` struct vs remaining ordinary stack locals of `poll`.
+///
+/// A local stays on `poll`'s stack unless it is:
+/// - a captured variable / async fn parameter,
+/// - referenced in more than one await epoch (including across loop back-edges),
+/// - address-taken (`&x`, `&mut x`, slice, or `by_ref` pattern) in a coroutine
+///   that has at least one `.await`, or
+/// - a drop-flag local belonging to another local kept in `State`.
+fn compute_async_state_locals(
+    hfn: &HirFn,
+    meta: &HirAsyncMeta,
+    cancel_drops: Option<&BTreeMap<LocalId, LocalDropInfo>>,
+) -> Vec<bool> {
+    let n = hfn.locals.len();
+    let mut in_state = vec![false; n];
+    for &(lid, _) in &meta.capture_locals {
+        if let Some(slot) = in_state.get_mut(lid.0 as usize) {
+            *slot = true;
+        }
+    }
+    if !meta.await_points.is_empty() {
+        struct StateScan {
+            epoch: u32,
+            /// `None` = unseen, `Some(Some(e))` = single epoch `e`, `Some(None)` = multiple epochs.
+            seen: Vec<Option<Option<u32>>>,
+            addr_taken: Vec<bool>,
+        }
+        impl StateScan {
+            fn touch(&mut self, lid: LocalId) {
+                let idx = lid.0 as usize;
+                if idx >= self.seen.len() {
+                    return;
+                }
+                match self.seen[idx] {
+                    None => self.seen[idx] = Some(Some(self.epoch)),
+                    Some(Some(e)) if e == self.epoch => {}
+                    _ => self.seen[idx] = Some(None),
+                }
+            }
+
+            fn mark_root_addr_taken(&mut self, expr: &HirExpr) {
+                let mut cur = expr;
+                loop {
+                    match &cur.kind {
+                        HirExprKind::Local(lid) => {
+                            if let Some(slot) = self.addr_taken.get_mut(lid.0 as usize) {
+                                *slot = true;
+                            }
+                            return;
+                        }
+                        HirExprKind::Field { base, .. }
+                        | HirExprKind::UnionField { base, .. }
+                        | HirExprKind::Index { base, .. }
+                        | HirExprKind::Slice { base, .. } => {
+                            cur = base;
+                        }
+                        _ => return,
+                    }
+                }
+            }
+
+            fn pat_has_by_ref(pat: &HirPat) -> bool {
+                match &pat.kind {
+                    HirPatKind::Binding { by_ref, subpat, .. } => {
+                        *by_ref || subpat.as_deref().is_some_and(Self::pat_has_by_ref)
+                    }
+                    HirPatKind::EnumVariant { fields, .. } | HirPatKind::Struct { fields } => {
+                        fields.iter().any(|(_, p)| Self::pat_has_by_ref(p))
+                    }
+                    HirPatKind::Tuple { elems } | HirPatKind::Array { elems } => {
+                        elems.iter().any(|(_, p)| Self::pat_has_by_ref(p))
+                    }
+                    HirPatKind::Slice {
+                        prefix,
+                        rest_binding,
+                        suffix,
+                        ..
+                    } => {
+                        rest_binding.is_some()
+                            || prefix.iter().any(Self::pat_has_by_ref)
+                            || suffix.iter().any(Self::pat_has_by_ref)
+                    }
+                    HirPatKind::Deref(inner) => Self::pat_has_by_ref(inner),
+                    HirPatKind::Or(alts) => alts.iter().any(Self::pat_has_by_ref),
+                    HirPatKind::Wildcard
+                    | HirPatKind::IntLit(_)
+                    | HirPatKind::FloatLit(_)
+                    | HirPatKind::BoolLit(_)
+                    | HirPatKind::StrLit(_)
+                    | HirPatKind::ByteStrLit(_)
+                    | HirPatKind::IntRange { .. }
+                    | HirPatKind::FloatRange { .. } => false,
+                }
+            }
+
+            fn visit_pat(&mut self, pat: &HirPat) {
+                match &pat.kind {
+                    HirPatKind::Binding { local, subpat, .. } => {
+                        self.touch(*local);
+                        if let Some(sp) = subpat {
+                            self.visit_pat(sp);
+                        }
+                    }
+                    HirPatKind::EnumVariant { fields, .. } | HirPatKind::Struct { fields } => {
+                        for (_, p) in fields {
+                            self.visit_pat(p);
+                        }
+                    }
+                    HirPatKind::Tuple { elems } | HirPatKind::Array { elems } => {
+                        for (_, p) in elems {
+                            self.visit_pat(p);
+                        }
+                    }
+                    HirPatKind::Slice {
+                        prefix,
+                        rest_binding,
+                        suffix,
+                        ..
+                    } => {
+                        for p in prefix {
+                            self.visit_pat(p);
+                        }
+                        if let Some(rb) = rest_binding {
+                            self.touch(*rb);
+                        }
+                        for p in suffix {
+                            self.visit_pat(p);
+                        }
+                    }
+                    HirPatKind::Deref(inner) => self.visit_pat(inner),
+                    HirPatKind::Or(alts) => {
+                        for p in alts {
+                            self.visit_pat(p);
+                        }
+                    }
+                    HirPatKind::Wildcard
+                    | HirPatKind::IntLit(_)
+                    | HirPatKind::FloatLit(_)
+                    | HirPatKind::BoolLit(_)
+                    | HirPatKind::StrLit(_)
+                    | HirPatKind::ByteStrLit(_)
+                    | HirPatKind::IntRange { .. }
+                    | HirPatKind::FloatRange { .. } => {}
+                }
+            }
+
+            fn block_has_await(blk: &HirBlock) -> bool {
+                blk.stmts.iter().any(Self::stmt_has_await)
+                    || blk.tail.as_deref().is_some_and(Self::expr_has_await)
+            }
+
+            fn stmt_has_await(st: &HirStmt) -> bool {
+                match st {
+                    HirStmt::Let { init, .. } => init.as_ref().is_some_and(Self::expr_has_await),
+                    HirStmt::Expr { expr, .. } => Self::expr_has_await(expr),
+                    HirStmt::StorageDead { .. } => false,
+                }
+            }
+
+            fn expr_has_await(e: &HirExpr) -> bool {
+                match &e.kind {
+                    HirExprKind::Await { .. } => true,
+                    HirExprKind::Block { block, .. } | HirExprKind::Loop { body: block, .. } => {
+                        Self::block_has_await(block)
+                    }
+                    HirExprKind::If {
+                        cond,
+                        then_blk,
+                        else_expr,
+                    } => {
+                        Self::expr_has_await(cond)
+                            || Self::block_has_await(then_blk)
+                            || else_expr.as_deref().is_some_and(Self::expr_has_await)
+                    }
+                    HirExprKind::Match { scrutinee, arms } => {
+                        Self::expr_has_await(scrutinee)
+                            || arms.iter().any(|a| {
+                                a.guard.as_ref().is_some_and(Self::expr_has_await)
+                                    || Self::expr_has_await(&a.body)
+                            })
+                    }
+                    HirExprKind::Break { value, .. } | HirExprKind::Return { value } => {
+                        value.as_deref().is_some_and(Self::expr_has_await)
+                    }
+                    HirExprKind::Unary { expr, .. }
+                    | HirExprKind::Cast { expr }
+                    | HirExprKind::UnsizeToDyn { expr, .. }
+                    | HirExprKind::Transmute(expr)
+                    | HirExprKind::UnionInit { value: expr, .. }
+                    | HirExprKind::ArrayRepeat { value: expr, .. }
+                    | HirExprKind::Field { base: expr, .. }
+                    | HirExprKind::UnionField { base: expr, .. }
+                    | HirExprKind::ArrayToSlice {
+                        array_ptr: expr, ..
+                    }
+                    | HirExprKind::DropBoxDyn { ptr: expr, .. }
+                    | HirExprKind::SliceLen(expr)
+                    | HirExprKind::SlicePtr(expr) => Self::expr_has_await(expr),
+                    HirExprKind::Binary { lhs, rhs, .. }
+                    | HirExprKind::Assign { lhs, rhs }
+                    | HirExprKind::CompoundAssign { lhs, rhs, .. }
+                    | HirExprKind::Index {
+                        base: lhs,
+                        index: rhs,
+                    }
+                    | HirExprKind::MakeSlice { ptr: lhs, len: rhs }
+                    | HirExprKind::PtrWrite {
+                        dst: lhs, val: rhs, ..
+                    }
+                    | HirExprKind::AssertEq { lhs, rhs, .. } => {
+                        Self::expr_has_await(lhs) || Self::expr_has_await(rhs)
+                    }
+                    HirExprKind::CallDirect { args, .. }
+                    | HirExprKind::CallExtern { args, .. }
+                    | HirExprKind::TupleInit(args)
+                    | HirExprKind::ArrayInit(args)
+                    | HirExprKind::FormatPrint { args, .. }
+                    | HirExprKind::Panic { args, .. } => args.iter().any(Self::expr_has_await),
+                    HirExprKind::CallIndirect { callee, args }
+                    | HirExprKind::DynMethodCall {
+                        receiver: callee,
+                        args,
+                        ..
+                    } => Self::expr_has_await(callee) || args.iter().any(Self::expr_has_await),
+                    HirExprKind::StructInit { fields } | HirExprKind::EnumInit { fields, .. } => {
+                        fields.iter().any(|(_, f)| Self::expr_has_await(f))
+                    }
+                    HirExprKind::Slice {
+                        base, start, end, ..
+                    } => {
+                        Self::expr_has_await(base)
+                            || start.as_deref().is_some_and(Self::expr_has_await)
+                            || end.as_deref().is_some_and(Self::expr_has_await)
+                    }
+                    HirExprKind::AtomicOp { ptr, val, val2, .. } => {
+                        ptr.as_deref().is_some_and(Self::expr_has_await)
+                            || val.as_deref().is_some_and(Self::expr_has_await)
+                            || val2.as_deref().is_some_and(Self::expr_has_await)
+                    }
+                    HirExprKind::BuiltinInt { lhs, rhs, .. }
+                    | HirExprKind::BuiltinFloat { lhs, rhs, .. } => {
+                        Self::expr_has_await(lhs)
+                            || rhs.as_deref().is_some_and(Self::expr_has_await)
+                    }
+                    HirExprKind::InlineAsm {
+                        operands, labels, ..
+                    } => {
+                        operands.iter().any(|op| match op {
+                            HirAsmOperand::In { expr, .. } => Self::expr_has_await(expr),
+                            HirAsmOperand::Out { place, .. } => {
+                                place.as_ref().is_some_and(Self::expr_has_await)
+                            }
+                            HirAsmOperand::InOut {
+                                in_expr, out_place, ..
+                            } => {
+                                Self::expr_has_await(in_expr)
+                                    || out_place.as_ref().is_some_and(Self::expr_has_await)
+                            }
+                        }) || labels.iter().any(Self::block_has_await)
+                    }
+                    HirExprKind::Unit
+                    | HirExprKind::IntLit(_)
+                    | HirExprKind::FloatLit(_)
+                    | HirExprKind::BoolLit(_)
+                    | HirExprKind::CharLit(_)
+                    | HirExprKind::SizeOf(_)
+                    | HirExprKind::AlignOf(_)
+                    | HirExprKind::StrLit(_)
+                    | HirExprKind::ByteStrLit(_)
+                    | HirExprKind::CStrLit(_)
+                    | HirExprKind::Local(_)
+                    | HirExprKind::Global(_)
+                    | HirExprKind::FnRef(_)
+                    | HirExprKind::ExternFnRef(_)
+                    | HirExprKind::ConstBytes { .. }
+                    | HirExprKind::Continue { .. }
+                    | HirExprKind::NakedAsm(_) => false,
+                }
+            }
+
+            fn visit_block(&mut self, blk: &HirBlock) {
+                for st in &blk.stmts {
+                    match st {
+                        HirStmt::Let { pat, init, .. } => {
+                            if let Some(ie) = init {
+                                if Self::pat_has_by_ref(pat) {
+                                    self.mark_root_addr_taken(ie);
+                                }
+                                self.visit_expr(ie);
+                            }
+                            self.visit_pat(pat);
+                        }
+                        HirStmt::Expr { expr, .. } => self.visit_expr(expr),
+                        HirStmt::StorageDead { .. } => {}
+                    }
+                }
+                if let Some(t) = blk.tail.as_deref() {
+                    self.visit_expr(t);
+                }
+            }
+
+            fn visit_expr(&mut self, e: &HirExpr) {
+                match &e.kind {
+                    HirExprKind::Local(lid) => self.touch(*lid),
+                    HirExprKind::Await { into_fut, .. } => {
+                        self.visit_expr(into_fut);
+                        self.epoch = self.epoch.wrapping_add(1);
+                    }
+                    HirExprKind::Block { block, .. } => self.visit_block(block),
+                    HirExprKind::Loop { body, .. } => {
+                        let has_aw = Self::block_has_await(body);
+                        self.visit_block(body);
+                        if has_aw {
+                            self.visit_block(body);
+                        }
+                    }
+                    HirExprKind::If {
+                        cond,
+                        then_blk,
+                        else_expr,
+                    } => {
+                        self.visit_expr(cond);
+                        self.visit_block(then_blk);
+                        if let Some(ee) = else_expr {
+                            self.visit_expr(ee);
+                        }
+                    }
+                    HirExprKind::Match { scrutinee, arms } => {
+                        if arms.iter().any(|a| Self::pat_has_by_ref(&a.pat)) {
+                            self.mark_root_addr_taken(scrutinee);
+                        }
+                        self.visit_expr(scrutinee);
+                        for arm in arms {
+                            self.visit_pat(&arm.pat);
+                            if let Some(g) = &arm.guard {
+                                self.visit_expr(g);
+                            }
+                            self.visit_expr(&arm.body);
+                        }
+                    }
+                    HirExprKind::Break { value, .. } | HirExprKind::Return { value } => {
+                        if let Some(v) = value {
+                            self.visit_expr(v);
+                        }
+                    }
+                    HirExprKind::Unary { op, expr } => {
+                        if matches!(op, UnaryOp::AddrOf | UnaryOp::AddrOfMut) {
+                            self.mark_root_addr_taken(expr);
+                        }
+                        self.visit_expr(expr);
+                    }
+                    HirExprKind::Cast { expr }
+                    | HirExprKind::UnsizeToDyn { expr, .. }
+                    | HirExprKind::Transmute(expr)
+                    | HirExprKind::UnionInit { value: expr, .. }
+                    | HirExprKind::ArrayRepeat { value: expr, .. }
+                    | HirExprKind::Field { base: expr, .. }
+                    | HirExprKind::UnionField { base: expr, .. }
+                    | HirExprKind::DropBoxDyn { ptr: expr, .. }
+                    | HirExprKind::SliceLen(expr)
+                    | HirExprKind::SlicePtr(expr) => self.visit_expr(expr),
+                    HirExprKind::ArrayToSlice { array_ptr, .. } => {
+                        self.mark_root_addr_taken(array_ptr);
+                        self.visit_expr(array_ptr);
+                    }
+                    HirExprKind::Binary { lhs, rhs, .. }
+                    | HirExprKind::Assign { lhs, rhs }
+                    | HirExprKind::CompoundAssign { lhs, rhs, .. }
+                    | HirExprKind::Index {
+                        base: lhs,
+                        index: rhs,
+                    }
+                    | HirExprKind::MakeSlice { ptr: lhs, len: rhs }
+                    | HirExprKind::PtrWrite {
+                        dst: lhs, val: rhs, ..
+                    }
+                    | HirExprKind::AssertEq { lhs, rhs, .. } => {
+                        self.visit_expr(lhs);
+                        self.visit_expr(rhs);
+                    }
+                    HirExprKind::CallDirect { args, .. }
+                    | HirExprKind::CallExtern { args, .. }
+                    | HirExprKind::TupleInit(args)
+                    | HirExprKind::ArrayInit(args)
+                    | HirExprKind::FormatPrint { args, .. }
+                    | HirExprKind::Panic { args, .. } => {
+                        for a in args {
+                            self.visit_expr(a);
+                        }
+                    }
+                    HirExprKind::CallIndirect { callee, args }
+                    | HirExprKind::DynMethodCall {
+                        receiver: callee,
+                        args,
+                        ..
+                    } => {
+                        self.visit_expr(callee);
+                        for a in args {
+                            self.visit_expr(a);
+                        }
+                    }
+                    HirExprKind::StructInit { fields } | HirExprKind::EnumInit { fields, .. } => {
+                        for (_, f) in fields {
+                            self.visit_expr(f);
+                        }
+                    }
+                    HirExprKind::Slice {
+                        base, start, end, ..
+                    } => {
+                        self.mark_root_addr_taken(base);
+                        self.visit_expr(base);
+                        if let Some(s) = start {
+                            self.visit_expr(s);
+                        }
+                        if let Some(en) = end {
+                            self.visit_expr(en);
+                        }
+                    }
+                    HirExprKind::AtomicOp { ptr, val, val2, .. } => {
+                        if let Some(p) = ptr {
+                            self.visit_expr(p);
+                        }
+                        if let Some(v) = val {
+                            self.visit_expr(v);
+                        }
+                        if let Some(v2) = val2 {
+                            self.visit_expr(v2);
+                        }
+                    }
+                    HirExprKind::BuiltinInt { lhs, rhs, .. }
+                    | HirExprKind::BuiltinFloat { lhs, rhs, .. } => {
+                        self.visit_expr(lhs);
+                        if let Some(r) = rhs {
+                            self.visit_expr(r);
+                        }
+                    }
+                    HirExprKind::InlineAsm {
+                        operands, labels, ..
+                    } => {
+                        for op in operands {
+                            match op {
+                                HirAsmOperand::In { expr, .. } => self.visit_expr(expr),
+                                HirAsmOperand::Out { place, .. } => {
+                                    if let Some(p) = place {
+                                        self.visit_expr(p);
+                                    }
+                                }
+                                HirAsmOperand::InOut {
+                                    in_expr, out_place, ..
+                                } => {
+                                    self.visit_expr(in_expr);
+                                    if let Some(p) = out_place {
+                                        self.visit_expr(p);
+                                    }
+                                }
+                            }
+                        }
+                        for blk in labels {
+                            self.visit_block(blk);
+                        }
+                    }
+                    HirExprKind::Unit
+                    | HirExprKind::IntLit(_)
+                    | HirExprKind::FloatLit(_)
+                    | HirExprKind::BoolLit(_)
+                    | HirExprKind::CharLit(_)
+                    | HirExprKind::SizeOf(_)
+                    | HirExprKind::AlignOf(_)
+                    | HirExprKind::StrLit(_)
+                    | HirExprKind::ByteStrLit(_)
+                    | HirExprKind::CStrLit(_)
+                    | HirExprKind::Global(_)
+                    | HirExprKind::FnRef(_)
+                    | HirExprKind::ExternFnRef(_)
+                    | HirExprKind::ConstBytes { .. }
+                    | HirExprKind::Continue { .. }
+                    | HirExprKind::NakedAsm(_) => {}
+                }
+            }
+        }
+
+        let mut scan = StateScan {
+            epoch: 0,
+            seen: vec![None; n],
+            addr_taken: vec![false; n],
+        };
+        scan.visit_block(&hfn.body);
+        for i in 0..n {
+            if matches!(scan.seen[i], Some(None)) || scan.addr_taken[i] {
+                in_state[i] = true;
+            }
+        }
+    }
+
+    if let Some(cd) = cancel_drops {
+        for i in 0..n {
+            if !in_state[i] {
+                continue;
+            }
+            match cd.get(&LocalId(i as u32)) {
+                Some(LocalDropInfo::Whole { flag, .. }) => {
+                    if let Some(slot) = in_state.get_mut(flag.0 as usize) {
+                        *slot = true;
+                    }
+                }
+                Some(LocalDropInfo::Fields { fields, .. }) => {
+                    for fslot in fields {
+                        if let Some(slot) = in_state.get_mut(fslot.flag.0 as usize) {
+                            *slot = true;
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+
+    in_state
 }

@@ -385,4 +385,16 @@ impl Compiler {
             None => String::from(translation),
         }
     }
+
+    /// The relative path a build names the translation `text` of header
+    /// `header` by, as Zig's build names its translate-c output: the
+    /// header's stem with `.zig`, in a directory named by the digest of
+    /// the text.
+    pub fn zig_translation_path(header: &str, text: &str) -> String {
+        let digest = crate::c5::object::sha256::sha256(text.as_bytes());
+        let hex: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
+        let file = header.rsplit(['/', '\\']).next().unwrap_or(header);
+        let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+        format!("badc-translate/{hex}/{stem}.zig")
+    }
 }

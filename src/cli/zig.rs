@@ -119,8 +119,13 @@ fn parse_build_mode(cli: &Cli) -> BuildMode {
 }
 
 /// The file system, and standard input for `-`, which imports nothing; a
-/// C header a module names reads as its translation, by canonical path.
-struct FsLoader<'a>(&'a StdinSource, badc::hash::HashMap<String, String>);
+/// C header a module names reads as its translation, by canonical path,
+/// under the name [`translation_file`] gives it, kept in the third field.
+struct FsLoader<'a>(
+    &'a StdinSource,
+    badc::hash::HashMap<String, String>,
+    badc::hash::HashSet<String>,
+);
 
 impl Loader for FsLoader<'_> {
     fn load(&mut self, from: Option<&str>, path: &str) -> Result<Option<Loaded>, String> {
@@ -141,7 +146,11 @@ impl Loader for FsLoader<'_> {
         let key = canon.to_string_lossy().into_owned();
         let shown = from.map_or_else(|| path.to_string(), |_| p.to_string_lossy().into_owned());
         let (text, shown) = match self.1.get(&key) {
-            Some(t) => (t.clone(), format!("{shown} (translated)")),
+            Some(t) => {
+                let named = translation_file(&shown, t);
+                self.2.insert(named.clone());
+                (t.clone(), named)
+            }
             None => match std::fs::read_to_string(&canon) {
                 Ok(t) => (t, shown),
                 Err(e) => return Err(format!("cannot read `{}`: {e}", p.display())),
@@ -156,6 +165,46 @@ impl Loader for FsLoader<'_> {
 
     fn embed(&mut self, from: &str, path: &str) -> Option<Vec<u8>> {
         embed_beside(from, path)
+    }
+}
+
+/// The file the translation `text` of header `header` is named by, in the
+/// temporary directory; written once a diagnostic points into it.
+fn translation_file(header: &str, text: &str) -> String {
+    let rel = badc::Compiler::zig_translation_path(header, text);
+    std::env::temp_dir()
+        .join(rel)
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Write each translation a diagnostic of `errs` names, so that the file
+/// it names exists. The name is the text's digest, so a file there
+/// already holds the text.
+fn write_named_translations(
+    errs: &[ZigError],
+    files: &[(String, String, LineMap)],
+    named: &badc::hash::HashSet<String>,
+) {
+    let cited = errs.iter().flat_map(|e| {
+        e.file
+            .iter()
+            .chain(e.notes.iter().flat_map(|n| n.file.iter()))
+    });
+    for f in cited.filter(|f| named.contains(*f)) {
+        let path = Path::new(f);
+        let text = files.iter().find(|(p, _, _)| p == f).map(|(_, t, _)| t);
+        let (Some(text), Some(dir)) = (text, path.parent()) else {
+            continue;
+        };
+        if path.is_file() || std::fs::create_dir_all(dir).is_err() {
+            continue;
+        }
+        // Renamed into place, so that a concurrent compile reads it whole.
+        let part = path.with_extension(format!("zig.{}", std::process::id()));
+        if std::fs::write(&part, text).is_err() || std::fs::rename(&part, path).is_err() {
+            let _ = std::fs::remove_file(&part);
+        }
     }
 }
 
@@ -210,7 +259,7 @@ fn translate_headers(cli: &Cli) -> badc::hash::HashMap<String, String> {
 }
 
 fn compile_zig_sources(cli: &Cli, zig_sources: &[String], stdin: &StdinSource) -> badc::Program {
-    let mut loader = FsLoader(stdin, translate_headers(cli));
+    let mut loader = FsLoader(stdin, translate_headers(cli), Default::default());
     let mut builder = GraphBuilder::new();
     let mut add = |builder: &mut GraphBuilder, name: &str, path: &str| {
         (builder.add_module(&mut loader, name, path)).unwrap_or_else(|e| unreadable(e))
@@ -247,10 +296,12 @@ fn compile_zig_sources(cli: &Cli, zig_sources: &[String], stdin: &StdinSource) -
         Ok(loaded) => loaded,
         Err(GraphError::Read(e)) => unreadable(e),
         Err(GraphError::Parse(errs, sources)) => {
+            write_named_translations(&errs, &sources, &loader.2);
             print_zig_errors(&errs, &sources);
             std::process::exit(1);
         }
     };
+    let translations = loader.2;
 
     let opts = CompileOptions::default()
         .with_target(cli.target)
@@ -288,6 +339,7 @@ fn compile_zig_sources(cli: &Cli, zig_sources: &[String], stdin: &StdinSource) -
     match compile_graph(graph, &opts) {
         Ok(prog) => prog,
         Err(errs) => {
+            write_named_translations(&errs, &file_meta, &translations);
             print_zig_errors(&errs, &file_meta);
             std::process::exit(1);
         }

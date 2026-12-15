@@ -1354,7 +1354,8 @@ fn zig_translate_c_prints_a_header_as_zig() {
 /// the C objects linked beside, and its macros and records are usable. It
 /// imports `c_builtins` and `helpers` when its module depends on both, else
 /// the `std` namespaces (the stub `cast` tells them apart); diagnostics in
-/// it name the translation.
+/// it name the translation's file, as Zig's build names its translate-c
+/// output.
 #[test]
 fn zig_module_rooted_at_a_c_header_is_its_translation() {
     let dir = TempDir::new("badc-cli-zig-c-header-module");
@@ -1426,9 +1427,20 @@ fn zig_module_rooted_at_a_c_header_is_its_translation() {
         .output()
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
-    let want = format!("{header} (translated):");
-    assert!(!out.status.success() && err.contains(&want), "{err}");
+    assert!(!out.status.success(), "{err}");
     assert!(err.contains("unable to translate C expr"), "{err}");
+    // The diagnostic names the translation's file, written for it.
+    let dir = std::env::temp_dir().join("badc-translate");
+    let named = err
+        .lines()
+        .find_map(|l| l.split_once(".zig:"))
+        .map(|(p, _)| format!("{p}.zig"));
+    let named = named.unwrap_or_else(|| panic!("{err}"));
+    let named = std::path::Path::new(&named);
+    assert!(named.starts_with(&dir), "{err}");
+    assert_eq!(named.file_name(), Some("add.zig".as_ref()), "{err}");
+    let text = std::fs::read_to_string(named).unwrap();
+    assert!(text.contains("pub const BAD = @compileError("), "{text}");
 }
 
 /// A C function defined in a translated header is a Zig function: a

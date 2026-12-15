@@ -511,6 +511,41 @@ fn is_definite_int(func: &FunctionSsa, v: ValueId, depth: u32) -> bool {
     }
 }
 
+/// A stack allocation and an object in the data image cannot be the
+/// same array. Require a single base and integer subscripts on both
+/// sides. A pointer-sized unknown must not be treated as an index.
+fn frame_or_data(func: &FunctionSsa, form: &Form) -> Option<bool> {
+    let mut frame = None;
+    for &(t, k) in &form.terms {
+        match t {
+            Term::Slot(_) | Term::Object(_) | Term::DataAt(_) if k == 1 && frame.is_none() => {
+                frame = Some(matches!(t, Term::Slot(_)));
+            }
+            Term::Ext(..) => {}
+            Term::Value(v) => {
+                let induction = || {
+                    let Inst::Phi { incoming, .. } = &func.insts[v as usize] else {
+                        return false;
+                    };
+                    let seed = |&(_, x): &(BlockId, ValueId)| {
+                        matches!(func.insts.get(x as usize), Some(Inst::Imm(_)))
+                    };
+                    let step = |&(_, x): &(BlockId, ValueId)| {
+                        matches!(func.insts.get(x as usize),
+                            Some(Inst::BinopI { op: BinOp::Add | BinOp::Sub, lhs, .. }) if *lhs == v)
+                    };
+                    incoming.len() == 2 && incoming.iter().any(seed) && incoming.iter().any(step)
+                };
+                if !induction() && !is_definite_int(func, v, 4) {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    frame
+}
+
 fn sole_object_root(func: &FunctionSsa, form: &Form) -> (Option<i64>, Option<i64>) {
     let mut slot = None;
     let mut obj = None;
@@ -1644,6 +1679,12 @@ impl<'o> Alias<'o> {
         {
             return true;
         }
+        if let (Some(left), Some(right)) =
+            (frame_or_data(func, &a.form), frame_or_data(func, &b.form))
+            && left != right
+        {
+            return true;
+        }
         let diff = a.form.plus(&b.form.clone().scale(-1));
         let lo = 1 - a.width as i128;
         let hi = b.width as i128 - 1;
@@ -2359,6 +2400,24 @@ mod tests {
         let mut q = Alias::new(f, &[]);
         let (x, y) = (q.access(f, a, 0).unwrap(), q.access(f, b, 0).unwrap());
         q.disjoint(f, &x, &y) && q.disjoint(f, &y, &x)
+    }
+
+    #[test]
+    fn a_dynamic_stack_subscript_is_disjoint_from_static_storage() {
+        let f = func(alloc::vec![
+            Inst::LocalAddr(-8),
+            Inst::ImmData(80),
+            param(0),
+            binop_i(BinOp::And, 2, 7),
+            add(0, 3),
+            add(1, 3),
+            add(1, 2),
+            load(4, 0),
+            load(5, 0),
+            load(6, 0),
+        ]);
+        assert!(apart(&f, 7, 8));
+        assert!(!apart(&f, 7, 9));
     }
 
     /// One base compares offsets; two unrelated bases may always meet.

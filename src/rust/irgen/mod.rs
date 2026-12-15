@@ -284,8 +284,8 @@ impl<'a> ModuleIrGen<'a> {
         };
         let (is_var, fix) = match name {
             "printf" => (true, 1),
-            "fprintf" | "sprintf" => (true, 2),
-            "snprintf" => (true, 3),
+            "fprintf" | "sprintf" | "fcntl" | "ioctl" | "open" => (true, 2),
+            "snprintf" | "openat" => (true, 3),
             _ => (is_variadic, fixed_args),
         };
         let idx = self.bindings.len() as i64;
@@ -507,6 +507,10 @@ impl<'a> ModuleIrGen<'a> {
                 sym.defined_here = false;
                 sym.linkage = Linkage::External;
                 sym.type_ = c5_type_tag(&self.hir.types, ef.ret).unwrap_or(Ty::Int as i64);
+                let mut fp = sym.fn_params();
+                fp.prototyped = true;
+                fp.variadic = ef.is_variadic;
+                sym.set_fn_params(fp);
                 self.symbols.push(sym);
                 self.extern_fn_pcs.insert(ef.id, placeholder_pc);
                 self.extern_function_imports

@@ -1759,3 +1759,59 @@ fn main() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn cli_rust_variadic_fcntl_nonblocking_sockets() {
+    let dir = TempDir::new("badc-cli-rust-fcntl-nonblock");
+    let src = dir.join("nb.rs");
+    std::fs::write(
+        &src,
+        r#"
+use std::io::{ErrorKind, Read, Write};
+use std::net::TcpListener;
+use std::os::unix::net::UnixStream;
+
+fn main() {
+    // External variadic `fcntl(fd, F_SETFL, ...)` must pass varargs per host ABI
+    // (on the stack on Apple Silicon macOS arm64) so non-blocking sockets return WouldBlock.
+    let (mut rx, mut tx) = UnixStream::pair().unwrap();
+    rx.set_nonblocking(true).unwrap();
+    let mut tmp = [0u8; 8];
+    assert_eq!(rx.read(&mut tmp).unwrap_err().kind(), ErrorKind::WouldBlock);
+    tx.write_all(b"ping").unwrap();
+    let n = rx.read(&mut tmp).unwrap();
+    assert_eq!(&tmp[..n], b"ping");
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+}
+"#,
+    )
+    .unwrap();
+
+    for (tag, flags) in [("o0", vec!["-O0"]), ("opt", vec!["-O", "--verify-ssa"])] {
+        let bin = exe_path(&dir, &format!("nb_{tag}"));
+        let out = badc()
+            .args(&flags)
+            .arg(&src)
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "build ({tag}) failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let run = Command::new(&bin).output().unwrap();
+        assert!(
+            run.status.success(),
+            "run ({tag}) failed (rc={:?}):\nstdout={}\nstderr={}",
+            run.status.code(),
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+}

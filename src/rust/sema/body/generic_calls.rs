@@ -1289,6 +1289,41 @@ impl<'a> BodyChecker<'a> {
                             {
                                 return Some(hint);
                             }
+                        } else if aname == "IntoIter"
+                            && tpath.last().is_some_and(|s| s == "IntoIterator")
+                            && let TypeExprKind::Path {
+                                segs: rsegs,
+                                args: rargs,
+                            } = &rhs_ty.kind
+                            && rsegs.len() == 1
+                            && rargs.is_empty()
+                        {
+                            let iter_gp = &rsegs[0];
+                            for ogp in generics {
+                                if let GenericParam::Type {
+                                    name: oname,
+                                    assoc_bounds: oab,
+                                    ..
+                                } = ogp
+                                    && oname == iter_gp
+                                {
+                                    for (otpath, oaname, oate) in oab {
+                                        if oaname == "Item"
+                                            && otpath.last().is_some_and(|s| {
+                                                s == "Iterator" || s == "IntoIterator"
+                                            })
+                                            && let Some(item_ty) = self.try_resolve_under(
+                                                oate, tpl_mod, tpl_self, base_subst, inf_types,
+                                                inf_consts,
+                                            )
+                                            && let Some(hint) =
+                                                self.infer_iter_expr_hint(arg, item_ty)
+                                        {
+                                            return Some(hint);
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

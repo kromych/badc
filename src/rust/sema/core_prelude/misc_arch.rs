@@ -972,7 +972,7 @@ pub mod time {
         pub fn now() -> Instant {
             let mut ts = __Timespec { tv_sec: 0, tv_nsec: 0 };
             #[cfg(target_os = "macos")]
-            let clk: i32 = 6;
+            let clk: i32 = 8; // CLOCK_UPTIME_RAW (nanosecond resolution, matches rustc std)
             #[cfg(not(target_os = "macos"))]
             let clk: i32 = 1;
             unsafe { let _ = clock_gettime(clk, &mut ts as *mut __Timespec); }

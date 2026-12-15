@@ -3111,3 +3111,336 @@ fn main() -> i32 {
         42,
     );
 }
+
+#[test]
+fn test_phase21_cloud_hypervisor_vmm_regressions() {
+    run_rust_both(
+        r#"
+use std::collections::HashSet;
+use std::io::{self, Write};
+use std::marker::PhantomData;
+use std::num::IntErrorKind;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static BOX_DROPS: AtomicUsize = AtomicUsize::new(0);
+
+struct Tracked {
+    tag: u32,
+    payload: Vec<u8>,
+}
+
+impl Drop for Tracked {
+    fn drop(&mut self) {
+        BOX_DROPS.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+struct Holder {
+    elem: Box<Tracked>,
+}
+
+fn transform_tracked(mut t: Tracked) -> Tracked {
+    t.tag += 10;
+    t.payload.push(99);
+    t
+}
+
+fn rewrite_holder(mut h: Holder) -> Holder {
+    *h.elem = transform_tracked(*h.elem);
+    h
+}
+
+trait ZstProbe {
+    fn probe_val(&self) -> u32;
+}
+
+struct ZstImpl;
+
+impl ZstProbe for ZstImpl {
+    fn probe_val(&self) -> u32 {
+        77
+    }
+}
+
+fn call_opt_dyn(p: Option<&dyn ZstProbe>) -> u32 {
+    match p {
+        Some(obj) => obj.probe_val(),
+        None => 0,
+    }
+}
+
+trait ReadBytes {
+    fn read_bytes(&mut self) -> usize;
+}
+
+impl ReadBytes for &[u8] {
+    fn read_bytes(&mut self) -> usize {
+        self.len()
+    }
+}
+
+struct MemSink;
+
+impl MemSink {
+    fn read_from<F>(&self, src: &mut F) -> usize
+    where
+        F: ReadBytes,
+    {
+        src.read_bytes()
+    }
+}
+
+trait GetFeat<T> {
+    fn get_feat(&self) -> Option<T>;
+}
+
+struct FeatA(u32);
+struct FeatB(u32);
+struct CpuInfo;
+
+impl GetFeat<FeatA> for CpuInfo {
+    fn get_feat(&self) -> Option<FeatA> {
+        Some(FeatA(11))
+    }
+}
+
+impl GetFeat<FeatB> for CpuInfo {
+    fn get_feat(&self) -> Option<FeatB> {
+        Some(FeatB(22))
+    }
+}
+
+impl<A, B> GetFeat<(A, B)> for CpuInfo
+where
+    CpuInfo: GetFeat<A> + GetFeat<B>,
+{
+    fn get_feat(&self) -> Option<(A, B)> {
+        match (self.get_feat(), self.get_feat()) {
+            (Some(a), Some(b)) => Some((a, b)),
+            _ => None,
+        }
+    }
+}
+
+struct SeqWrap<A, T> {
+    inner: A,
+    _m: PhantomData<T>,
+}
+
+impl<A, T> SeqWrap<A, T> {
+    fn new(inner: A) -> Self {
+        Self {
+            inner,
+            _m: PhantomData,
+        }
+    }
+}
+
+impl<A: Iterator<Item = u32>, T: From<u32>> Iterator for SeqWrap<A, T> {
+    type Item = Result<T, ()>;
+    fn next(&mut self) -> Option<Self::Item> {
+        self.inner.next().map(|v| Ok(T::from(v)))
+    }
+}
+
+struct WrapU32(u32);
+
+impl From<u32> for WrapU32 {
+    fn from(v: u32) -> Self {
+        WrapU32(v)
+    }
+}
+
+impl WrapU32 {
+    fn into_inner(self) -> u32 {
+        self.0
+    }
+}
+
+fn collect_ok_u32<I: Iterator<Item = Result<u32, ()>>>(it: I) -> u32 {
+    let mut sum = 0u32;
+    for item in it {
+        sum += item.unwrap();
+    }
+    sum
+}
+
+struct BitmapSum<I> {
+    it: I,
+}
+
+impl<I: Iterator<Item = u64>> BitmapSum<I> {
+    fn new<In: IntoIterator<IntoIter = I>>(src: In) -> Self {
+        Self {
+            it: src.into_iter(),
+        }
+    }
+
+    fn total(self) -> u64 {
+        let mut s = 0u64;
+        for v in self.it {
+            s += v;
+        }
+        s
+    }
+}
+
+struct RangeAcc {
+    total: u64,
+}
+
+impl RangeAcc {
+    fn from_bitmap(bitmap: impl IntoIterator<Item = u64>, base: u64) -> Self {
+        let mut total = base;
+        for v in bitmap {
+            total += v;
+        }
+        Self { total }
+    }
+
+    fn extend_bitmap(&mut self, bitmap: impl IntoIterator<Item = u64>, base: u64) {
+        self.total += base;
+        for v in bitmap {
+            self.total += v;
+        }
+    }
+}
+
+struct VecEntry {
+    addr: u64,
+}
+
+struct BoxTuple(Box<[u64]>);
+
+fn write_msg(w: &mut dyn Write) -> io::Result<()> {
+    w.write_all(b"ch-vmm")
+}
+
+fn main() -> i32 {
+    // 1. Box<T> deref-move + shallow-init re-initialization (*b = f(*b), *h.elem = f(*h.elem)).
+    {
+        let mut b = Box::new(Tracked {
+            tag: 1,
+            payload: vec![1u8, 2],
+        });
+        *b = transform_tracked(*b);
+        assert_eq!(b.tag, 11);
+        assert_eq!(b.payload.len(), 3);
+
+        let h = Holder {
+            elem: Box::new(Tracked {
+                tag: 5,
+                payload: vec![7u8],
+            }),
+        };
+        let h2 = rewrite_holder(h);
+        assert_eq!(h2.elem.tag, 15);
+        assert_eq!(h2.elem.payload.len(), 2);
+    }
+    assert_eq!(BOX_DROPS.load(Ordering::SeqCst), 2);
+
+    // 2. ZST references are non-null so null-pointer niche Option<&dyn Trait> preserves Some.
+    let z = ZstImpl;
+    assert_ne!(&z as *const ZstImpl as usize, 0);
+    assert_eq!(call_opt_dyn(Some(&z)), 77);
+    assert_eq!(call_opt_dyn(None), 0);
+
+    // 3. ParseIntError::kind() variants.
+    assert_eq!("".parse::<u32>().unwrap_err().kind(), &IntErrorKind::Empty);
+    assert_eq!(
+        "12x".parse::<u32>().unwrap_err().kind(),
+        &IntErrorKind::InvalidDigit
+    );
+    assert_eq!(
+        "999".parse::<u8>().unwrap_err().kind(),
+        &IntErrorKind::PosOverflow
+    );
+    assert_eq!(
+        "-999".parse::<i8>().unwrap_err().kind(),
+        &IntErrorKind::NegOverflow
+    );
+
+    // 5. HashSet set-algebra iterators.
+    let mut s1 = HashSet::new();
+    s1.insert(1u32);
+    s1.insert(2u32);
+    s1.insert(3u32);
+    let mut s2 = HashSet::new();
+    s2.insert(2u32);
+    s2.insert(3u32);
+    s2.insert(4u32);
+    assert_eq!(s1.difference(&s2).copied().sum::<u32>(), 1);
+    assert_eq!(s1.intersection(&s2).copied().sum::<u32>(), 5);
+    assert_eq!(s1.union(&s2).copied().sum::<u32>(), 10);
+    assert_eq!(s1.symmetric_difference(&s2).copied().sum::<u32>(), 5);
+
+    // 6. Wrapper-return GetFeature<(A, B)> dispatch and nested match tuple scrutinee inference.
+    let cpu = CpuInfo;
+    let combined = match cpu.get_feat() {
+        Some((FeatA(a), FeatB(b))) => a + b,
+        None => 0,
+    };
+    assert_eq!(combined, 33);
+
+    // 7. Type-inference regressions across CH workspace & tests.
+    let sink = MemSink;
+    assert_eq!(sink.read_from(&mut vec![0; 12].as_slice()), 12);
+
+    let mapped_sum = collect_ok_u32(
+        SeqWrap::new([3u32, 4, 5].into_iter())
+            .map(|res: Result<WrapU32, ()>| res.map(WrapU32::into_inner)),
+    );
+    assert_eq!(mapped_sum, 12);
+
+    let bt = BoxTuple([10, 20].into());
+    assert_eq!(bt.0.len(), 2);
+    assert_eq!(bt.0[0] + bt.0[1], 30);
+
+    let addrs = vec![0x1000, 0x2000];
+    let mut addr_sum = 0u64;
+    for a in addrs {
+        let e = VecEntry { addr: a };
+        addr_sum += e.addr;
+    }
+    assert_eq!(addr_sum, 0x3000);
+
+    let mut wbuf = Vec::new();
+    write_msg(&mut wbuf).unwrap();
+    assert_eq!(&wbuf[..], b"ch-vmm");
+
+    let bm = BitmapSum::<_>::new([0b10, 0b100, 1]);
+    assert_eq!(bm.total(), 7);
+
+    let raw_in = [3, 4];
+    let mut acc = RangeAcc::from_bitmap(raw_in, 10);
+    assert_eq!(acc.total, 17);
+    let slots = [(100, [5u64]), (200, [6])];
+    for (base, bits) in slots {
+        acc.extend_bitmap(bits, base);
+    }
+    assert_eq!(acc.total, 328);
+
+    // 8. Extended core::arch::x86_64 SIMD and CRC32C intrinsics.
+    unsafe {
+        use core::arch::x86_64::*;
+        let a = _mm_set_epi16(0, 0, 0, 0, 0, 0, 3, 2);
+        let b = _mm_set_epi16(0, 0, 0, 0, 0, 0, 5, 4);
+        let mad = _mm_madd_epi16(a, b);
+        assert_eq!(_mm_extract_epi32::<0>(mad), 23);
+        let sad = _mm_sad_epu8(_mm_set1_epi8(10), _mm_set1_epi8(4));
+        assert_eq!(_mm_extract_epi64(sad, 0), 48);
+        assert_eq!(_mm_extract_epi64(sad, 1), 48);
+        let up = _mm_unpackhi_epi64(_mm_set_epi64x(11, 1), _mm_set_epi64x(22, 2));
+        assert_eq!(_mm_extract_epi64(up, 0), 11);
+        assert_eq!(_mm_extract_epi64(up, 1), 22);
+        let c1 = _mm_crc32_u8(0, 0x31);
+        let c2 = _mm_crc32_u64(0, 0x0102_0304_0506_0708);
+        assert!(c1 != 0 && c2 != 0);
+    }
+
+    42
+}
+"#,
+        42,
+    );
+}

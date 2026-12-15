@@ -397,7 +397,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
         let slot = self.local_slots[lid.0 as usize];
         if slot == 0 {
-            self.b.imm(0)
+            let al = self
+                .types()
+                .align_of(self.f.locals[lid.0 as usize].ty)
+                .max(1) as i64;
+            self.b.imm(al)
         } else {
             self.local_addr_tracked(slot)
         }
@@ -701,7 +705,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     pub(super) fn alloc_temp_addr(&mut self, ty: TypeId) -> ValueId {
         let slot = self.alloc_temp_slot(ty);
         if slot == 0 {
-            self.b.imm(0)
+            self.b.imm(self.types().align_of(ty).max(1) as i64)
         } else {
             self.local_addr_tracked(slot)
         }
@@ -716,13 +720,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.b.store_local(slot, v, sk);
                 self.local_addr_tracked(slot)
             }
-            IrVal::Void => self.b.imm(0),
+            IrVal::Void => self.b.imm(self.types().align_of(ty).max(1) as i64),
         }
     }
 
     pub(super) fn materialize_fresh_temp_addr(&mut self, val: IrVal, ty: TypeId) -> ValueId {
         if self.types().is_zero_sized(ty) {
-            return self.b.imm(0);
+            return self.b.imm(self.types().align_of(ty).max(1) as i64);
         }
         let slot = self.alloc_temp_slot(ty);
         self.store_irval_to_slot(slot, val, ty);

@@ -2514,19 +2514,30 @@ impl<'a> BodyChecker<'a> {
             && ty_args.is_empty()
             && let Some(exp_ty) = expected
             && let ExprKind::Array(es) = &receiver.kind
-            && !es.is_empty()
             && let Some((egid, emargs)) = self.sema.mono_type_origin.get(&exp_ty).cloned()
-            && matches!(
-                self.sema.generic_types[egid.0 as usize].name.as_str(),
-                "HashMap" | "BTreeMap"
-            )
-            && emargs.len() >= 2
-            && let (MonoArg::Type(kty), MonoArg::Type(vty)) = (&emargs[0], &emargs[1])
-            && !self.sema.types.is_unsized(*kty)
-            && !self.sema.types.is_unsized(*vty)
         {
-            let pair_ty = self.sema.types.intern_tuple(vec![*kty, *vty]);
-            recv_exp = Some(self.sema.types.intern_array(pair_ty, es.len() as u64));
+            let gname = self.sema.generic_types[egid.0 as usize].name.as_str();
+            if !es.is_empty()
+                && matches!(gname, "HashMap" | "BTreeMap")
+                && emargs.len() >= 2
+                && let (MonoArg::Type(kty), MonoArg::Type(vty)) = (&emargs[0], &emargs[1])
+                && !self.sema.types.is_unsized(*kty)
+                && !self.sema.types.is_unsized(*vty)
+            {
+                let pair_ty = self.sema.types.intern_tuple(vec![*kty, *vty]);
+                recv_exp = Some(self.sema.types.intern_array(pair_ty, es.len() as u64));
+            } else if matches!(gname, "Vec" | "VecDeque" | "BTreeSet" | "HashSet")
+                && let Some(MonoArg::Type(ety)) = emargs.first()
+                && !self.sema.types.is_unsized(*ety)
+            {
+                recv_exp = Some(self.sema.types.intern_array(*ety, es.len() as u64));
+            } else if matches!(gname, "Box" | "Arc" | "Rc")
+                && let Some(MonoArg::Type(inner)) = emargs.first()
+                && let TypeKind::Slice(ety) = self.sema.types.get(*inner).clone()
+                && !self.sema.types.is_unsized(ety)
+            {
+                recv_exp = Some(self.sema.types.intern_array(ety, es.len() as u64));
+            }
         }
         if recv_exp.is_none()
             && method == "into"

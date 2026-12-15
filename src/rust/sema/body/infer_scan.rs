@@ -67,7 +67,31 @@ impl<'a> BodyChecker<'a> {
                 expr: inner,
             } => {
                 let pointee = self.sema.types.deref_inner(expected)?;
-                if matches!(self.sema.types.get(pointee), TypeKind::DynTrait(_)) {
+                if let TypeKind::DynTrait(dt) = self.sema.types.get(pointee).clone() {
+                    if is_var_path(inner, name)
+                        && self.hint_target_gid == self.sema.core_vec_gid()
+                        && let Some(vgid) = self.sema.core_vec_gid()
+                        && let Ok(cand_u8) = self.sema.instantiate_generic_type_mono(
+                            vgid,
+                            vec![MonoArg::Type(TY_U8)],
+                            expr.span,
+                        )
+                        && let Ok(cand_i32) = self.sema.instantiate_generic_type_mono(
+                            vgid,
+                            vec![MonoArg::Type(TY_I32)],
+                            expr.span,
+                        )
+                        && self.sema.type_implements_trait(
+                            cand_u8,
+                            crate::rust::sema::TraitId(dt.trait_id as u32),
+                        )
+                        && !self.sema.type_implements_trait(
+                            cand_i32,
+                            crate::rust::sema::TraitId(dt.trait_id as u32),
+                        )
+                    {
+                        return Some(cand_u8);
+                    }
                     return None;
                 }
                 self.unwrap_var_use(inner, name, pointee)
@@ -5373,7 +5397,9 @@ impl<'a> BodyChecker<'a> {
                         && psegs.len() == 1
                         && pargs.is_empty()
                         && let Some(GenericParam::Type {
-                            trait_bound_args, ..
+                            trait_bound_args,
+                            assoc_bounds,
+                            ..
                         }) = fdecl.generics.iter().find(|gp| {
                             matches!(gp, GenericParam::Type { name: gn, .. } if gn == &psegs[0])
                         })
@@ -5393,6 +5419,41 @@ impl<'a> BodyChecker<'a> {
                             {
                                 found = Some(t);
                                 break;
+                            }
+                        }
+                        if found.is_none()
+                            && (self.hint_target_gid == self.sema.core_vec_gid()
+                                || (self.hint_target_gid.is_none() && self.hint_prefer_slice))
+                        {
+                            for (tpath, aname, ate) in assoc_bounds {
+                                if tpath.last().map(String::as_str) == Some("IntoIterator")
+                                    && aname == "Item"
+                                    && !type_expr_has_infer(ate)
+                                    && let Ok(item_ty) =
+                                        self.sema.resolve_type(ate, fn_mod, Some(owner_ty))
+                                    && !self.sema.types.is_unsized(item_ty)
+                                {
+                                    let seq_ty = if self.hint_target_gid == self.sema.core_vec_gid()
+                                    {
+                                        self.sema.core_vec_gid().and_then(|vgid| {
+                                            self.sema
+                                                .instantiate_generic_type_mono(
+                                                    vgid,
+                                                    vec![MonoArg::Type(item_ty)],
+                                                    a.span,
+                                                )
+                                                .ok()
+                                        })
+                                    } else {
+                                        Some(self.sema.types.intern_slice(item_ty))
+                                    };
+                                    if let Some(sty) = seq_ty
+                                        && let Some(t) = self.unwrap_var_use(a, name, sty)
+                                    {
+                                        found = Some(t);
+                                        break;
+                                    }
+                                }
                             }
                         }
                         if found.is_some() {
@@ -5666,7 +5727,8 @@ impl<'a> BodyChecker<'a> {
                             break;
                         }
                     }
-                    if self.hint_target_gid == self.sema.core_vec_gid()
+                    if (self.hint_target_gid == self.sema.core_vec_gid()
+                        || (self.hint_target_gid.is_none() && self.hint_prefer_slice))
                         && let TypeExprKind::Path {
                             segs: psegs,
                             args: pargs,
@@ -5684,16 +5746,26 @@ impl<'a> BodyChecker<'a> {
                                 && !type_expr_has_infer(ate)
                                 && let Ok(item_ty) = self.sema.resolve_type(ate, tpl_mod, None)
                                 && !self.sema.types.is_unsized(item_ty)
-                                && let Some(vgid) = self.sema.core_vec_gid()
-                                && let Ok(vty) = self.sema.instantiate_generic_type_mono(
-                                    vgid,
-                                    vec![MonoArg::Type(item_ty)],
-                                    a.span,
-                                )
-                                && let Some(t) = self.unwrap_var_use(a, name, vty)
                             {
-                                hint_found = Some(t);
-                                break;
+                                let seq_ty = if self.hint_target_gid == self.sema.core_vec_gid() {
+                                    self.sema.core_vec_gid().and_then(|vgid| {
+                                        self.sema
+                                            .instantiate_generic_type_mono(
+                                                vgid,
+                                                vec![MonoArg::Type(item_ty)],
+                                                a.span,
+                                            )
+                                            .ok()
+                                    })
+                                } else {
+                                    Some(self.sema.types.intern_slice(item_ty))
+                                };
+                                if let Some(sty) = seq_ty
+                                    && let Some(t) = self.unwrap_var_use(a, name, sty)
+                                {
+                                    hint_found = Some(t);
+                                    break;
+                                }
                             }
                         }
                         if hint_found.is_some() {

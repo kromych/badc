@@ -269,7 +269,7 @@ impl<'c> Body<'_, 'c> {
                 then_s,
                 else_s,
             } => {
-                let c = self.cond(*cond)?;
+                let c = self.promoted_cond(*cond)?;
                 let loop_then = matches!(
                     self.f.ast.stmts[*then_s as usize],
                     Stmt::While { .. } | Stmt::DoWhile { .. } | Stmt::For { .. }
@@ -285,11 +285,11 @@ impl<'c> Body<'_, 'c> {
                 S::If(c, Box::new(then), els)
             }
             Stmt::While { cond, body } => {
-                let c = self.cond(*cond)?;
+                let c = self.promoted_cond(*cond)?;
                 S::While(c, Box::new(self.looped(|b| b.body(*body))?), None)
             }
             Stmt::DoWhile { body, cond } => {
-                let c = self.cond(*cond)?;
+                let c = self.promoted_cond(*cond)?;
                 let mut b = match self.looped(|b| b.block(*body))? {
                     S::Block(b) => b,
                     _ => return Err(()),
@@ -335,7 +335,7 @@ impl<'c> Body<'_, 'c> {
                 self.items(&mut out, i)?;
             }
             let c = match cond {
-                Some(c) => self.cond(c)?,
+                Some(c) => self.promoted_cond(c)?,
                 None => E::atom("true"),
             };
             let cont = match post {
@@ -940,6 +940,18 @@ impl<'c> Body<'_, 'c> {
         Ok(to_bool(x, ty))
     }
 
+    /// Controlling expression or `!`, `&&` or `||` operand `e` as a condition,
+    /// after the integer promotion Aro gives it (Result.usualUnaryConversion).
+    fn promoted_cond(&mut self, e: ExprId) -> R<E> {
+        let ty = self.ty(e);
+        match aro_promote(ty) {
+            Some(p) if !same(p, ty) && !ct::is_bool_ty(ty) && self.literal(e).is_none() => {
+                Ok(to_bool(self.operand(e, p)?, p))
+            }
+            _ => self.cond(e),
+        }
+    }
+
     /// `e` converted to `to` where C coerces it: a return value, the right
     /// operand of an assignment, an argument or an initializer
     /// (Translator.transExprCoercing).
@@ -1279,7 +1291,7 @@ impl<'c> Body<'_, 'c> {
         if let (Some(Spelling::LogicalNot), &Expr::Binary { lhs, .. }) =
             (self.f.ast.spellings.get(&e), self.node(e))
         {
-            return Ok(E::Prefix("!", Box::new(self.cond(lhs)?)));
+            return Ok(E::Prefix("!", Box::new(self.promoted_cond(lhs)?)));
         }
         Ok(match *self.node(e) {
             Expr::IntLit { val, ty } if unsigned(ty) => {
@@ -1324,7 +1336,7 @@ impl<'c> Body<'_, 'c> {
             },
             Expr::Binary { op, lhs, rhs, ty } => self.binary(op, lhs, rhs, ty)?,
             Expr::ShortCircuit { op, lhs, rhs, .. } => {
-                let (l, r) = (self.cond(lhs)?, self.cond(rhs)?);
+                let (l, r) = (self.promoted_cond(lhs)?, self.promoted_cond(rhs)?);
                 let zop = match op {
                     ShortCircuitOp::Lan => "and",
                     ShortCircuitOp::Lor => "or",

@@ -1499,6 +1499,32 @@ fn a_block_ends_at_a_statement_that_does_not_complete() {
 }
 
 #[test]
+fn a_narrow_controlling_expression_is_promoted() {
+    // Aro applies the integer promotions (C17 6.3.1.1p2) to the controlling
+    // expression of a selection or iteration statement and to the operands
+    // of `!`, `&&` and `||`, not to the condition of `?:`, and a `_Bool`
+    // stays itself (Result.usualUnaryConversion, transBoolExpr).
+    let out = translate(
+        "extern void x(void);\n\
+         static inline int h(unsigned char c, short s, _Bool b) {\n    \
+         while (s) x();\n    \
+         if (!c && b) x();\n    \
+         return c ? 1 : 2;\n\
+         }\n",
+    );
+    has(
+        &out,
+        &["    while (@as(c_int, s) != 0) {\n        \
+           x();\n    \
+           }\n    \
+           if (!(@as(c_int, c) != 0) and b) {\n        \
+           x();\n    \
+           }\n    \
+           return if (c != 0) @as(c_int, 1) else @as(c_int, 2);\n"],
+    );
+}
+
+#[test]
 fn a_builtin_named_by_a_keyword_is_quoted() {
     // Zig's `__builtin_unreachable` is the builtins field `@"unreachable"`,
     // as a keyword is not an identifier (Zig grammar, IDENTIFIER).

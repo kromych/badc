@@ -129,7 +129,7 @@ fn lane_kind(kind: LoadKind, bytes: u8) -> bool {
     }
 }
 
-/// Maximum instruction distance between the store or first load and the
+/// Default instruction distance between the store or first load and the
 /// consuming load for forwarding to fire. Forwarding removes a reload
 /// but keeps the value live across this span; past a bound the extended
 /// live range costs more in spills than the reload it removes, so a
@@ -138,6 +138,52 @@ fn lane_kind(kind: LoadKind, bytes: u8) -> bool {
 /// re-reads while leaving the scattered re-reads of an unrolled loop to
 /// reload.
 const MAX_FORWARD_DISTANCE: u32 = 16;
+
+/// In a straight-line leaf, estimate how many extra stored values can
+/// stay live without making an otherwise cheap reload spill something.
+/// Only integer stores (no load kind) qualify. Count all operands against
+/// the GPR bank conservatively. Leave two places for staging operands
+/// and keep the original eight-value ceiling on larger banks.
+/// Charge every long forward against the peak even for disjoint spans.
+fn long_forward_budget(func: &FunctionSsa, gprs: u32) -> usize {
+    let limit = gprs.saturating_sub(2).min(8) as usize;
+    if limit == 0 {
+        return 0;
+    }
+    let [block] = &func.blocks[..] else { return 0 };
+    if !matches!(block.terminator, crate::c5::ir::Terminator::Return(_)) {
+        return 0;
+    }
+    let mut live = Vec::with_capacity(limit);
+    let add = |live: &mut Vec<ValueId>, v| {
+        if live.len() < limit && !live.contains(&v) {
+            live.push(v);
+        }
+    };
+    block.terminator.for_each_operand(|v| add(&mut live, v));
+    let mut peak = live.len();
+    for i in block.inst_range.clone().rev() {
+        let inst = &func.insts[i as usize];
+        if matches!(
+            inst,
+            Inst::Call { .. }
+                | Inst::CallIndirect { .. }
+                | Inst::CallExt { .. }
+                | Inst::InlineAsm { .. }
+        ) {
+            return 0;
+        }
+        if let Some(k) = live.iter().position(|&v| v == i) {
+            live.swap_remove(k);
+        }
+        inst.for_each_operand(|v| add(&mut live, v));
+        peak = peak.max(live.len());
+        if peak == limit {
+            return 0;
+        }
+    }
+    limit - peak
+}
 
 /// Distance between two instruction indices in emitted instructions:
 /// the bound above is about the live range the forward extends, and
@@ -666,19 +712,25 @@ pub(crate) fn run_with_summaries(
     funcs: &mut [FunctionSsa],
     objects: &[(i64, i64)],
     summaries: &CallSummaries,
+    gprs: u32,
 ) {
     // A `__try` region's stores are the handler's to read.
     for func in funcs.iter_mut().filter(|f| !f.has_seh()) {
-        run_one_with(func, objects, summaries);
+        run_one_with(func, objects, summaries, gprs);
     }
 }
 
 #[cfg(test)]
 fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
-    run_one_with(func, objects, &CallSummaries::empty());
+    run_one_with(func, objects, &CallSummaries::empty(), u32::MAX);
 }
 
-fn run_one_with(func: &mut FunctionSsa, objects: &[(i64, i64)], summaries: &CallSummaries) {
+fn run_one_with(
+    func: &mut FunctionSsa,
+    objects: &[(i64, i64)],
+    summaries: &CallSummaries,
+    gprs: u32,
+) {
     let n = func.insts.len();
     if n == 0 {
         return;
@@ -705,6 +757,7 @@ fn run_one_with(func: &mut FunctionSsa, objects: &[(i64, i64)], summaries: &Call
     // ended with: the predecessor dominates it, and no other path enters.
     let preds = crate::c5::codegen::ssa::mem2reg::predecessors(func);
     let span = emitted_span(func, &preds);
+    let mut long_budget = None;
     // Whether `value` read where block `b` reads it already holds what an
     // extension to `kind` would produce: computed on the first narrow
     // forward.
@@ -772,9 +825,25 @@ fn run_one_with(func: &mut FunctionSsa, objects: &[(i64, i64)], summaries: &Call
                     let kind = *kind;
                     let w = kind.bytes();
                     let hit = table.find(addr, disp, w);
-                    // Only forward when the source is within the
-                    // live-range-extension bound; a farther reuse reloads.
-                    let hit = hit.filter(|e| span(e.src_idx, i) <= MAX_FORWARD_DISTANCE);
+                    let hit = hit.filter(|e| {
+                        let distance = span(e.src_idx, i);
+                        if distance <= MAX_FORWARD_DISTANCE {
+                            return true;
+                        }
+                        if e.load_kind.is_some()
+                            || distance > 3 * MAX_FORWARD_DISTANCE
+                            || reuse_for(func, e.load_kind, e.value, kind, i).is_none()
+                        {
+                            return false;
+                        }
+                        let budget =
+                            long_budget.get_or_insert_with(|| long_forward_budget(func, gprs));
+                        if *budget == 0 {
+                            return false;
+                        }
+                        *budget -= 1;
+                        true
+                    });
                     if let Some(e) = hit {
                         let k = fits(func, b, e.value, e.load_kind, kind);
                         any |= take(
@@ -4172,6 +4241,37 @@ mod tests {
                 rhs_imm: 1,
             })
             .collect()
+    }
+
+    #[test]
+    fn a_long_store_forward_needs_register_headroom() {
+        for (params, gprs, forward) in [(2u8, 14, true), (2, 4, false), (10, 14, false)] {
+            let mut insts: Vec<_> = (0..params).map(param).collect();
+            insts.push(store_at(1, StoreKind::I64));
+            insts.extend(live_filler(insts.len() as ValueId));
+            let reload = insts.len() as ValueId;
+            insts.push(load_of(0));
+            insts.push(Inst::Binop {
+                op: BinOp::Xor,
+                lhs: reload - 1,
+                rhs: reload,
+            });
+            // The remaining parameters are live through the entire chain.
+            for rhs in 2..u32::from(params) {
+                insts.push(Inst::Binop {
+                    op: BinOp::Xor,
+                    lhs: insts.len() as ValueId - 1,
+                    rhs,
+                });
+            }
+            let ret = insts.len() as ValueId - 1;
+            let mut f = fresh(insts, Terminator::Return(Some(ret)));
+            super::run_one_with(&mut f, &[], &super::CallSummaries::empty(), gprs);
+            let Inst::Binop { rhs, .. } = f.insts[reload as usize + 1] else {
+                panic!()
+            };
+            assert_eq!(rhs, if forward { 1 } else { reload });
+        }
     }
 
     #[test]

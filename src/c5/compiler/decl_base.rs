@@ -1539,6 +1539,9 @@ impl Compiler {
                     } else if depth == list_depth && self.lex.tk == ',' {
                         listed = false;
                         self.next()?;
+                    } else if depth > list_depth.max(1) {
+                        // An operand of an attribute the item did not read.
+                        self.next()?;
                     } else {
                         if depth == list_depth {
                             if listed {

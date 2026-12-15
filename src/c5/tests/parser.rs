@@ -6637,6 +6637,34 @@ fn enumerators_are_separated_by_commas() {
     );
 }
 
+/// gcc 16 and clang ignore an attribute they do not know, operands and all,
+/// in the GNU and `__declspec` forms: an operand spelled as an attribute
+/// applies nothing, on every target.
+#[test]
+fn an_unmodeled_attributes_operands_name_no_attribute() {
+    use crate::{CompileOptions, Compiler, Target};
+    let src = "struct __attribute__((no_such_attribute(packed))) S { char c; int i; };\n\
+               struct __attribute__((no_such_attribute(aligned))) A { char c; };\n\
+               struct __declspec(no_such_modifier(align(64))) D { char c; };\n\
+               _Static_assert(sizeof(struct S) == 2 * sizeof(int), \"packed\");\n\
+               _Static_assert(_Alignof(struct A) == 1, \"aligned\");\n\
+               _Static_assert(_Alignof(struct D) == 1, \"align\");\n\
+               void f(void) __attribute__((availability(ios, introduced=8.0, deprecated=13.0)));\n\
+               enum { E __attribute__((availability(tvos, deprecated=9.0))) = 1 };\n\
+               int main(void) { f(); return E - 1; }\n\
+               void f(void) {}\n";
+    for target in Target::ALL {
+        let opts = CompileOptions::default();
+        let program = Compiler::with_options(src.to_string(), target, opts).compile();
+        let program = program.unwrap_or_else(|e| panic!("{target:?}: {e}"));
+        assert!(
+            program.warnings.is_empty(),
+            "{target:?}: {:?}",
+            program.warnings
+        );
+    }
+}
+
 #[test]
 fn enumerators_take_attributes_after_their_names() {
     // C23 6.7.2.2p1 and GNU C: an attribute specifier may follow the

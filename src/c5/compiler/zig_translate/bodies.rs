@@ -386,9 +386,17 @@ impl<'c> Body<'_, 'c> {
             dims: &dims,
             protos: &[],
         };
-        let zig_ty = self.t.view_ty(&v).map_err(|_| ())?;
+        let mut zig_ty = self.t.view_ty(&v).map_err(|_| ())?;
         let init = match (init, record) {
             (LocalInit::None, _) => E::atom("undefined"),
+            (LocalInit::Runtime { elements, .. }, _) if !dims.is_empty() => {
+                let (x, typed) = self.array_init((ty, &zig_ty), &dims, elements, 0)?;
+                zig_ty = typed.unwrap_or(zig_ty);
+                x
+            }
+            (LocalInit::Fill { byte: 0, .. }, _) if !dims.is_empty() => {
+                self.array_init((ty, &zig_ty), &dims, &[], 0)?.0
+            }
             _ if !dims.is_empty() => return Err(()),
             (LocalInit::Scalar(e), _) => self.coerced(*e, ty)?,
             (LocalInit::Runtime { elements, .. }, Some(id)) => {
@@ -460,6 +468,10 @@ impl<'c> Body<'_, 'c> {
             let v = match (whole, self.t.record_id(f.ty)) {
                 (Some(e), _) => self.coerced(e, f.ty)?,
                 _ if within.is_empty() => E::Atom(zero),
+                _ if f.array_size > 0 && !f.zero_len => {
+                    let dims = field_dims(f);
+                    self.array_init((f.ty, &member_ty), &dims, &within, at)?.0
+                }
                 (None, Some(inner)) if f.array_size == 0 => {
                     self.record_init(inner, &member_ty, &within, at)?
                 }
@@ -468,6 +480,137 @@ impl<'c> Body<'_, 'c> {
             fields.push((f.name.clone(), v));
         }
         Ok(E::Init(zig_ty.to_string(), fields))
+    }
+
+    /// The initializer of an array of type `zt`, `dims` its bounds and
+    /// `elem` its element type, from the `elements` at offset `base`: the
+    /// string literal that initializes it, or the runs of the elements given
+    /// as `[n]T{ v, ... }` and of those left out as zero fillers,
+    /// concatenated; with the type `[n:0]T` a string of its length gives
+    /// the array (Translator.transArrayInit).
+    fn array_init(
+        &mut self,
+        (elem, zt): (i64, &str),
+        dims: &[i64],
+        elements: &[RuntimeInitElement],
+        base: i64,
+    ) -> R<(E, Option<String>)> {
+        let (len, sub) = (*dims.first().ok_or(())?, &dims[1..]);
+        let item_zt = zt.strip_prefix(&format!("[{len}]")).ok_or(())?;
+        if sub.is_empty()
+            && self.t.record_id(elem).is_none()
+            && let Some(s) = self.string_init(elements, base, len, item_zt)?
+        {
+            return Ok(s);
+        }
+        let span = self.t.c.size_of_type(elem) as i64 * sub.iter().product::<i64>();
+        let zeroes = format!("@import(\"std\").mem.zeroes({item_zt})");
+        let zero = match (sub.is_empty(), ct::ptr_depth_of(elem)) {
+            (true, 0) if ct::enum_id_of(elem).is_some() => zeroes,
+            (true, top) => {
+                let v = View {
+                    ty: elem,
+                    top,
+                    fnp: None,
+                    td: None,
+                    dims: &[],
+                    protos: &[],
+                };
+                self.t.zero_value(&v, item_zt)
+            }
+            (false, _) => zeroes,
+        };
+        let (mut parts, mut items, mut gap) = (Vec::new(), Vec::new(), 0);
+        for at in (0..len).map(|i| base + i * span) {
+            let within: Vec<_> = (elements.iter())
+                .filter(|el| (at..at + span).contains(&el.offset))
+                .copied()
+                .collect();
+            if within.is_empty() {
+                if !items.is_empty() {
+                    parts.push(E::Array(format!("[{}]{item_zt}", items.len()), items));
+                    items = Vec::new();
+                }
+                gap += 1;
+                continue;
+            }
+            if gap > 0 {
+                parts.push(filler(gap, item_zt, &zero));
+                gap = 0;
+            }
+            items.push(
+                match (sub.is_empty(), self.t.record_id(elem), &within[..]) {
+                    (false, ..) => self.array_init((elem, item_zt), sub, &within, at)?.0,
+                    (true, Some(id), _) if ct::ptr_depth_of(elem) == 0 => {
+                        self.record_init(id, item_zt, &within, at)?
+                    }
+                    (true, _, [el]) => match el.value {
+                        RuntimeInitValue::Expr(e)
+                            if el.offset == at && el.bitfield.is_none() && same(el.ty, elem) =>
+                        {
+                            self.coerced(e, elem)?
+                        }
+                        _ => return Err(()),
+                    },
+                    _ => return Err(()),
+                },
+            );
+        }
+        if !items.is_empty() {
+            parts.push(E::Array(format!("[{}]{item_zt}", items.len()), items));
+        }
+        if gap > 0 {
+            parts.push(filler(gap, item_zt, &zero));
+        }
+        let cat = |l, r| E::Cat(Box::new(l), Box::new(r));
+        Ok((
+            parts.into_iter().reduce(cat).unwrap_or(E::atom(".{}")),
+            None,
+        ))
+    }
+
+    /// The string literal that begins the `elements` at `base` and
+    /// initializes the array of `len` elements of type `zt` from there:
+    /// `"s".*`, cut to the array as `"s"[0..n].*`, padded with zeros, and
+    /// the type `[n:0]T` where the array holds the literal and its
+    /// terminator exactly (Translator.transStringLiteralInitializer,
+    /// transTypeInit).
+    fn string_init(
+        &self,
+        elements: &[RuntimeInitElement],
+        base: i64,
+        len: i64,
+        zt: &str,
+    ) -> R<Option<(E, Option<String>)>> {
+        let first = elements.iter().find(|el| el.offset == base);
+        let Some(&Spelling::StringInit(lit)) = first.and_then(|el| match el.value {
+            RuntimeInitValue::Expr(e) => self.f.ast.spellings.get(&e),
+            _ => None,
+        }) else {
+            return Ok(None);
+        };
+        let Some(&Spelling::String { bytes }) = self.f.ast.spellings.get(&lit) else {
+            return Err(());
+        };
+        let s = self.string(lit).ok_or(())?;
+        let chars = i64::from(bytes) - 1;
+        let sentinel = len == chars + 1;
+        let size = if sentinel { chars } else { len };
+        let n = chars.min(size);
+        let x = match n {
+            _ if size == 0 => E::Array(
+                format!("[0{}]{zt}", if sentinel { ":0" } else { "" }),
+                Vec::new(),
+            ),
+            0 => filler(size, zt, "0"),
+            _ if chars == size => E::Deref(Box::new(s)),
+            _ => E::Deref(Box::new(E::Atom(format!("{}[0..{n}]", s.render(0))))),
+        };
+        let x = match n > 0 && n < size {
+            true => E::Cat(Box::new(x), Box::new(filler(size - chars, zt, "0"))),
+            false => x,
+        };
+        Ok(Some((x, sentinel.then(|| format!("[{chars}:0]{zt}")))))
     }
 
     /// `e` as an expression statement (Translator.transExpr, unused).
@@ -1711,6 +1854,13 @@ fn usize_cast(x: E) -> E {
         "as",
         alloc::vec![E::atom("usize"), E::Builtin("bitCast", alloc::vec![isize])],
     )
+}
+
+/// `@as([n]T, @splat(zero))`, `n` elements of type `zt` left out of an
+/// array's initializer.
+fn filler(n: i64, zt: &str, zero: &str) -> E {
+    let splat = E::Builtin("splat", alloc::vec![E::atom(zero)]);
+    E::Builtin("as", alloc::vec![E::Atom(format!("[{n}]{zt}")), splat])
 }
 
 /// `x` as an integer where it is a `bool` (Translator.toNonBool).

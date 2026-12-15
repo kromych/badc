@@ -1268,6 +1268,10 @@ impl Compiler {
         for k in 0..count {
             let v = self.string_init_elem(lit, k);
             let value = self.ast_emit_int_lit(v, elem_ty);
+            if k == 0 {
+                let bytes = (lit.chars + 1) * lit.elem_bytes;
+                self.zig_string_init(value, lit.start, bytes, elem_ty);
+            }
             self.stage_runtime_store(super::super::ast::RuntimeInitElement {
                 offset: base + (k * lit.elem_bytes) as i64,
                 value: super::super::ast::RuntimeInitValue::Expr(value),
@@ -1275,6 +1279,25 @@ impl Compiler {
                 bitfield: None,
             });
         }
+    }
+
+    /// For a translation, a string literal that initializes a
+    /// one-dimensional automatic array of `elem_ty`, braced or not, as the
+    /// stores of its `count` elements, or all the literal holds for `None`:
+    /// the count, or `None` with the cursor in place for another
+    /// initializer.
+    pub(super) fn zig_string_stores(
+        &mut self,
+        elem_ty: i64,
+        count: Option<usize>,
+    ) -> Result<Option<usize>, C5Error> {
+        let Some(lit) = self.take_string_init(elem_ty)? else {
+            return Ok(None);
+        };
+        let n = count.unwrap_or_else(|| lit.elem_count(None));
+        self.warn_string_overrun(&lit, n);
+        self.push_string_init_stores(0, &lit, n, elem_ty);
+        Ok(Some(n))
     }
 
     fn member_excess_err(&self, struct_id: usize, field: &super::StructField) -> C5Error {

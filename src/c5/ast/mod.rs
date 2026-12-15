@@ -1145,6 +1145,9 @@ pub(crate) enum Spelling {
     Typedef(u32),
     /// A string literal of `bytes` bytes, its terminator included.
     String { bytes: u32 },
+    /// The first element of an array a string literal initializes, by the
+    /// literal's node.
+    StringInit(ExprId),
 }
 
 /// A runtime check of a node's value: the check, and what the value is

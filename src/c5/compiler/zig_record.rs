@@ -141,6 +141,37 @@ impl Compiler {
         }
     }
 
+    /// Whether an automatic object's initializer is staged as the stores of
+    /// its elements, which a translation spells as written.
+    pub(super) fn zig_keeps_init(&self) -> bool {
+        self.zig.is_some()
+    }
+
+    /// Element `first` begins the elements of type `elem_ty` that a string
+    /// literal of `bytes` bytes staged at `start` initializes.
+    pub(super) fn zig_string_init(
+        &mut self,
+        first: crate::c5::ast::ExprId,
+        start: usize,
+        bytes: usize,
+        elem_ty: i64,
+    ) {
+        use crate::c5::ast::{Expr, Spelling};
+        if self.zig.is_some() {
+            let (pos, ty) = (self.ast_src_pos(), self.ptr_level(elem_ty));
+            let lit = self.ast.push_expr(
+                Expr::StrLit {
+                    data_off: start as i64,
+                    ty,
+                },
+                pos,
+            );
+            let bytes = bytes as u32;
+            self.ast.spellings.insert(lit, Spelling::String { bytes });
+            self.ast.spellings.insert(first, Spelling::StringInit(lit));
+        }
+    }
+
     /// The function types the parse recorded for the body's nodes stay with
     /// its tree.
     pub(super) fn zig_keep_fn_types(&mut self) {

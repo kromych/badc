@@ -2403,7 +2403,17 @@ impl Compiler {
                 // and the staged on-disk image stays compact.
                 let elem_size = self.size_of_type(ty);
                 let full_bytes = elem_size * declared_array_size as usize;
-                if self.lex.tk == '{' && self.array_init_needs_runtime()? {
+                if self.zig_keeps_init()
+                    && self.inner_dims_of(loc_idx).is_empty()
+                    && self
+                        .zig_string_stores(ty, Some(declared_array_size as usize))?
+                        .is_some()
+                {
+                    return Ok(());
+                }
+                if self.lex.tk == '{'
+                    && (self.zig_keeps_init() || self.array_init_needs_runtime()?)
+                {
                     // C99 6.7.9p21: trailing positions in a
                     // partially-initialized array receive
                     // static-storage zero-init. Seed the slot
@@ -2463,8 +2473,7 @@ impl Compiler {
                 // "omitted fields are zero" rule (6.7.8p19), then
                 // emit per-field runtime stores for each entry.
                 let sid = struct_id_of(ty);
-                // A Zig translation spells each initializer as written.
-                let needs_runtime = self.zig.is_some() || self.struct_init_needs_runtime()?;
+                let needs_runtime = self.zig_keeps_init() || self.struct_init_needs_runtime()?;
                 let elem_size = self.size_of_type(ty);
                 let staged_off = self.stage_template_bytes(elem_size);
                 if needs_runtime {
@@ -2545,7 +2554,7 @@ impl Compiler {
             let bound = self.struct_array_init_rows(ty, &inner_dims)?;
             let total = bound * inner_dim;
             let rows_of = |reached: i64| (reached + inner_dim - 1) / inner_dim;
-            if self.struct_init_needs_runtime()? {
+            if self.zig_keeps_init() || self.struct_init_needs_runtime()? {
                 self.symbols[loc_idx].val = self.reserve_slots(self.local_storage_slots(ty, total));
                 let local_val = self.symbols[loc_idx].val;
                 let var_name = self.symbols[loc_idx].name.clone();
@@ -2602,9 +2611,17 @@ impl Compiler {
         // arrays may carry non-constant initializers, with
         // each element initialized as if by assignment in
         // declaration order.
+        if self.zig_keeps_init()
+            && self.inner_dims_of(loc_idx).is_empty()
+            && let Some(n) = self.zig_string_stores(ty, None)?
+        {
+            self.symbols[loc_idx].array_size = n as i64;
+            self.symbols[loc_idx].val = self.reserve_slots(self.local_storage_slots(ty, n as i64));
+            return Ok(());
+        }
         if self.lex.tk == '{' {
             let (scan_count, needs_runtime) = self.scan_array_init()?;
-            if needs_runtime {
+            if needs_runtime || self.zig_keeps_init() {
                 // C99 6.7.8p22: `[N]` / `[lo ... hi]` designators can
                 // push the size past the positional entry count; a row
                 // of a multi-dimensional array counts once per entry.
@@ -2676,7 +2693,7 @@ impl Compiler {
         // with a depth counter, so a `{ {...}, {...} }`
         // outer brace list works the same way as a
         // single-struct `{ ... }` initializer.
-        let needs_runtime = self.struct_init_needs_runtime()?;
+        let needs_runtime = self.zig_keeps_init() || self.struct_init_needs_runtime()?;
         let staged_off = self.stage_template_bytes(declared_array_size as usize * elem_size);
         if needs_runtime {
             // Zero the entire array slot in one Mcpy

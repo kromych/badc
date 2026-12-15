@@ -889,3 +889,224 @@ fn string_literals_are_zig_strings() {
         ],
     );
 }
+
+/// An array's initializer keeps the elements as given, `[n]T{ v, ... }`, the
+/// runs left out as `@splat` zero fillers, and a string literal as
+/// `"s".*`, cut and padded to the array; an array of a string's length takes
+/// the type `[n:0]T` (Translator.transArrayInit,
+/// transStringLiteralInitializer). Zig 0.17.1 writes a string that fills a
+/// row of a two-dimensional array or a member exactly as the string, here
+/// `"cde".*` of type `[3:0]u8` for a `[4]u8` row, and then rejects it; the
+/// translation writes the same.
+#[test]
+fn array_initializers_keep_their_items_and_fillers() {
+    let out = translate(
+        "typedef unsigned char u8t;\n\
+         enum E { EA, EB };\n\
+         struct P { int x, y; };\n\
+         struct Q { char n[4]; int v[2]; struct P p; };\n\
+         static inline void a1(int k) {\n    \
+         int a[4] = {0};\n    \
+         int b[3] = {1, k, 3};\n    \
+         int d[5] = {[2] = 7, k};\n    \
+         int z[3] = {};\n    \
+         int m[2][3] = {{1}, {4, 5, 6}};\n    \
+         int n[2][2] = {{k}};\n\
+         }\n\
+         static inline void a2(int k, int *ip) {\n    \
+         enum E e[3] = {EB};\n    \
+         _Bool b[2] = {1};\n    \
+         int *pp[3] = {ip};\n    \
+         double f[2] = {1.5};\n    \
+         u8t t[4] = {1, 2};\n    \
+         unsigned char u[3] = {k, 2};\n    \
+         const int c[2] = {k, k};\n\
+         }\n\
+         static inline void a3(int k) {\n    \
+         struct P ps[3] = {{1, 2}, {k}};\n    \
+         struct P pq[2][2] = {{{1, 2}}, {{3}, {k}}};\n    \
+         struct Q q = {\"ab\", {k}, {3, 4}};\n    \
+         struct Q r = {{'x'}, {1, 2}};\n    \
+         struct Q qs[2] = {{\"a\"}, {\"bc\", {k}}};\n\
+         }\n\
+         static inline void a4(void) {\n    \
+         char s[] = \"hi\";\n    \
+         char t[8] = \"ab\";\n    \
+         char e[2] = \"\";\n    \
+         char s1[1] = \"\";\n    \
+         char s2[2] = \"ab\";\n    \
+         char s3[3] = {\"ab\"};\n    \
+         char m[2][4] = {\"ab\", \"cde\"};\n\
+         }\n",
+    );
+    has(
+        &out,
+        &[
+            "pub fn a1(arg_k: c_int) callconv(.c) void {\n    \
+             var k = arg_k;\n    \
+             _ = &k;\n    \
+             var a: [4]c_int = [1]c_int{\n        \
+             0,\n    \
+             } ++ @as([3]c_int, @splat(0));\n    \
+             _ = &a;\n    \
+             var b: [3]c_int = [3]c_int{\n        \
+             1,\n        \
+             k,\n        \
+             3,\n    \
+             };\n    \
+             _ = &b;\n    \
+             var d: [5]c_int = @as([2]c_int, @splat(0)) ++ [2]c_int{\n        \
+             7,\n        \
+             k,\n    \
+             } ++ @as([1]c_int, @splat(0));\n    \
+             _ = &d;\n    \
+             var z: [3]c_int = @as([3]c_int, @splat(0));\n    \
+             _ = &z;\n    \
+             var m: [2][3]c_int = [2][3]c_int{\n        \
+             [1]c_int{\n            \
+             1,\n        \
+             } ++ @as([2]c_int, @splat(0)),\n        \
+             [3]c_int{\n            \
+             4,\n            \
+             5,\n            \
+             6,\n        \
+             },\n    \
+             };\n    \
+             _ = &m;\n    \
+             var n: [2][2]c_int = [1][2]c_int{\n        \
+             [1]c_int{\n            \
+             k,\n        \
+             } ++ @as([1]c_int, @splat(0)),\n    \
+             } ++ @as([1][2]c_int, @splat(@import(\"std\").mem.zeroes([2]c_int)));\n    \
+             _ = &n;\n\
+             }\n",
+            "pub fn a2(arg_k: c_int, arg_ip: [*c]c_int) callconv(.c) void {\n    \
+             var k = arg_k;\n    \
+             _ = &k;\n    \
+             var ip = arg_ip;\n    \
+             _ = &ip;\n    \
+             var e: [3]enum_E = [1]enum_E{\n        \
+             EB,\n    \
+             } ++ @as([2]enum_E, @splat(@import(\"std\").mem.zeroes(enum_E)));\n    \
+             _ = &e;\n    \
+             var b: [2]bool = [1]bool{\n        \
+             @as(c_int, 1) != 0,\n    \
+             } ++ @as([1]bool, @splat(false));\n    \
+             _ = &b;\n    \
+             var pp: [3][*c]c_int = [1][*c]c_int{\n        \
+             ip,\n    \
+             } ++ @as([2][*c]c_int, @splat(null));\n    \
+             _ = &pp;\n    \
+             var f: [2]f64 = [1]f64{\n        \
+             1.5,\n    \
+             } ++ @as([1]f64, @splat(0));\n    \
+             _ = &f;\n    \
+             var t: [4]u8t = [2]u8t{\n        \
+             1,\n        \
+             2,\n    \
+             } ++ @as([2]u8t, @splat(0));\n    \
+             _ = &t;\n    \
+             var u: [3]u8 = [2]u8{\n        \
+             @bitCast(@as(i8, @truncate(k))),\n        \
+             2,\n    \
+             } ++ @as([1]u8, @splat(0));\n    \
+             _ = &u;\n    \
+             const c: [2]c_int = [2]c_int{\n        \
+             k,\n        \
+             k,\n    \
+             };\n    \
+             _ = &c;\n\
+             }\n",
+            "pub fn a3(arg_k: c_int) callconv(.c) void {\n    \
+             var k = arg_k;\n    \
+             _ = &k;\n    \
+             var ps: [3]struct_P = [2]struct_P{\n        \
+             struct_P{\n            \
+             .x = 1,\n            \
+             .y = 2,\n        \
+             },\n        \
+             struct_P{\n            \
+             .x = k,\n            \
+             .y = 0,\n        \
+             },\n    \
+             } ++ @as([1]struct_P, @splat(@import(\"std\").mem.zeroes(struct_P)));\n    \
+             _ = &ps;\n    \
+             var pq: [2][2]struct_P = [2][2]struct_P{\n        \
+             [1]struct_P{\n            \
+             struct_P{\n                \
+             .x = 1,\n                \
+             .y = 2,\n            \
+             },\n        \
+             } ++ @as([1]struct_P, @splat(@import(\"std\").mem.zeroes(struct_P))),\n        \
+             [2]struct_P{\n            \
+             struct_P{\n                \
+             .x = 3,\n                \
+             .y = 0,\n            \
+             },\n            \
+             struct_P{\n                \
+             .x = k,\n                \
+             .y = 0,\n            \
+             },\n        \
+             },\n    \
+             };\n    \
+             _ = &pq;\n    \
+             var q: struct_Q = struct_Q{\n        \
+             .n = \"ab\"[0..2].* ++ @as([2]u8, @splat(0)),\n        \
+             .v = [1]c_int{\n            \
+             k,\n        \
+             } ++ @as([1]c_int, @splat(0)),\n        \
+             .p = struct_P{\n            \
+             .x = 3,\n            \
+             .y = 4,\n        \
+             },\n    \
+             };\n    \
+             _ = &q;\n    \
+             var r: struct_Q = struct_Q{\n        \
+             .n = [1]u8{\n            \
+             'x',\n        \
+             } ++ @as([3]u8, @splat(0)),\n        \
+             .v = [2]c_int{\n            \
+             1,\n            \
+             2,\n        \
+             },\n        \
+             .p = @import(\"std\").mem.zeroes(struct_P),\n    \
+             };\n    \
+             _ = &r;\n    \
+             var qs: [2]struct_Q = [2]struct_Q{\n        \
+             struct_Q{\n            \
+             .n = \"a\"[0..1].* ++ @as([3]u8, @splat(0)),\n            \
+             .v = @import(\"std\").mem.zeroes([2]c_int),\n            \
+             .p = @import(\"std\").mem.zeroes(struct_P),\n        \
+             },\n        \
+             struct_Q{\n            \
+             .n = \"bc\"[0..2].* ++ @as([2]u8, @splat(0)),\n            \
+             .v = [1]c_int{\n                \
+             k,\n            \
+             } ++ @as([1]c_int, @splat(0)),\n            \
+             .p = @import(\"std\").mem.zeroes(struct_P),\n        \
+             },\n    \
+             };\n    \
+             _ = &qs;\n\
+             }\n",
+            "pub fn a4() callconv(.c) void {\n    \
+             var s: [2:0]u8 = \"hi\".*;\n    \
+             _ = &s;\n    \
+             var t: [8]u8 = \"ab\"[0..2].* ++ @as([6]u8, @splat(0));\n    \
+             _ = &t;\n    \
+             var e: [2]u8 = @as([2]u8, @splat(0));\n    \
+             _ = &e;\n    \
+             var s1: [0:0]u8 = [0:0]u8{};\n    \
+             _ = &s1;\n    \
+             var s2: [2]u8 = \"ab\".*;\n    \
+             _ = &s2;\n    \
+             var s3: [2:0]u8 = \"ab\".*;\n    \
+             _ = &s3;\n    \
+             var m: [2][4]u8 = [2][4]u8{\n        \
+             \"ab\"[0..2].* ++ @as([2]u8, @splat(0)),\n        \
+             \"cde\".*,\n    \
+             };\n    \
+             _ = &m;\n\
+             }\n",
+        ],
+    );
+}

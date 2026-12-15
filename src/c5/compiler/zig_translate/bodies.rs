@@ -150,6 +150,9 @@ impl<'c> Body<'_, 'c> {
     /// literal, whose node holds its element type, converts to a pointer to
     /// its first element (C17 6.3.2.1p3).
     fn ty(&self, e: ExprId) -> i64 {
+        if let Some(&Spelling::ArrayAddress { ty }) = self.f.ast.spellings.get(&e) {
+            return ty;
+        }
         let ty = expr_ty(self.node(e));
         let aro = match *self.node(e) {
             Expr::CompoundLiteral { array_size, .. } if array_size > 0 => {
@@ -1020,6 +1023,13 @@ impl<'c> Body<'_, 'c> {
     }
 
     fn expr(&mut self, e: ExprId, a: As) -> R<E> {
+        if let Some(Spelling::ArrayAddress { .. }) = self.f.ast.spellings.get(&e) {
+            return Ok(E::AddrOf(Box::new(self.array_object(e)?.ok_or(())?)));
+        }
+        if let Some(x) = self.array(e)? {
+            let aligned = E::Builtin("alignCast", alloc::vec![E::AddrOf(Box::new(x))]);
+            return self.wrap(E::Builtin("ptrCast", alloc::vec![aligned]), self.ty(e), a);
+        }
         if let Some(name) = self.enumerator(e) {
             return Ok(E::Ident(name));
         }
@@ -1115,7 +1125,10 @@ impl<'c> Body<'_, 'c> {
                     (None, &Expr::CompoundLiteral { array_size, .. }) if array_size > 0 => {
                         self.array_literal(array)?
                     }
-                    _ => self.expr(array, As::With)?,
+                    _ => match self.array(array)? {
+                        Some(x) => x,
+                        None => self.expr(array, As::With)?,
+                    },
                 };
                 E::Index(Box::new(base), Box::new(self.index(i)?))
             }
@@ -1465,9 +1478,10 @@ impl<'c> Body<'_, 'c> {
     }
 
     /// `obj.f`, or `p.*.f` through a pointer, the field found by offset
-    /// and type in a record with no anonymous members; an array member's
-    /// type is its element's pointer.
-    fn member(&mut self, obj: ExprId, off: i64, (ty, len): (i64, i64)) -> R<E> {
+    /// and type in a record with no anonymous members, and whether it is a
+    /// flexible array member. An array member's type is its element's
+    /// pointer, qualified as `obj` is (C17 6.5.2.3p3).
+    fn field(&mut self, obj: ExprId, off: i64, (ty, len): (i64, i64)) -> R<(E, bool)> {
         let ot = self.ty(obj);
         let depth = ct::ptr_depth_of(ot);
         let base_ty = ct::strip_ptr_levels(ot);
@@ -1481,7 +1495,7 @@ impl<'c> Body<'_, 'c> {
         }
         let mut hits = (s.fields.iter().enumerate())
             .filter(|(_, f)| f.offset as i64 == off && f.array_size == len)
-            .filter(|(_, f)| same(f.ty, ty) || len != 0 && same(ct::add_ptr_level(f.ty), ty));
+            .filter(|(_, f)| same(f.ty, ty) || len != 0 && same(f.ty, ct::pointee_ty(ty)));
         let (Some((i, f)), None) = (hits.next(), hits.next()) else {
             return Err(());
         };
@@ -1494,10 +1508,45 @@ impl<'c> Body<'_, 'c> {
         } else {
             base
         };
-        let field = E::Field(Box::new(base), name);
-        Ok(match flexible {
-            true => E::Call(Box::new(field), Vec::new()),
-            false => field,
+        Ok((E::Field(Box::new(base), name), flexible))
+    }
+
+    fn member(&mut self, obj: ExprId, off: i64, ty_len: (i64, i64)) -> R<E> {
+        Ok(match self.field(obj, off, ty_len)? {
+            (field, true) => E::Call(Box::new(field), Vec::new()),
+            (field, false) => field,
+        })
+    }
+
+    /// The declared array or array member `e` designates, which converts to
+    /// a pointer unless indexed or the operand of `&` (C17 6.3.2.1p3).
+    fn array(&mut self, e: ExprId) -> R<Option<E>> {
+        if let Some(Spelling::ArrayAddress { .. }) = self.f.ast.spellings.get(&e) {
+            return Ok(None);
+        }
+        self.array_object(e)
+    }
+
+    fn array_object(&mut self, e: ExprId) -> R<Option<E>> {
+        Ok(match *self.node(e) {
+            Expr::Ident {
+                sym,
+                class,
+                val,
+                array_size,
+                ..
+            } if array_size > 0 => Some(self.ident(sym, class, val)?),
+            Expr::Member {
+                obj,
+                field_off,
+                bitfield: None,
+                ty,
+                array_size,
+            } if array_size != 0 => match self.field(obj, field_off, (ty, array_size))? {
+                (field, false) => Some(field),
+                (_, true) => None,
+            },
+            _ => None,
         })
     }
 

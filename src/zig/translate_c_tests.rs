@@ -1292,3 +1292,65 @@ fn implicit_pointer_conversions_gaining_qualifiers_are_no_casts() {
         ],
     );
 }
+
+#[test]
+fn arrays_convert_to_pointers_where_they_are_not_indexed() {
+    // C17 6.3.2.1p3: a declared array or an array member converts to a
+    // pointer to its first element (Translator's array_to_pointer cast);
+    // `&a` is the array's address, and a member read through a pointer to
+    // a const record is const (C17 6.5.2.3p3), where zig translate-c
+    // writes `[*c]u8`, which Zig rejects as discarding the qualifier.
+    let out = translate(
+        "struct S { int v[4]; char name[8]; };\n\
+         int take(const int *);\n\
+         int g[4];\n\
+         static inline int local(void) {\n    \
+         int a[4] = {0};\n    \
+         int *p = a;\n    \
+         return take(a) + p[0] + *a;\n\
+         }\n\
+         static inline const char *member(const struct S *s, int i) {\n    \
+         return s->name + s->v[i];\n\
+         }\n\
+         static inline int *assign(struct S *s) {\n    \
+         int *q;\n    \
+         q = s->v;\n    \
+         return *s->v ? q : g;\n\
+         }\n\
+         static inline int (*address(void))[4] {\n    \
+         return &g;\n\
+         }\n",
+    );
+    has(
+        &out,
+        &[
+            "pub fn local() callconv(.c) c_int {\n    \
+             var a: [4]c_int = [1]c_int{\n        \
+             0,\n    \
+             } ++ @as([3]c_int, @splat(0));\n    \
+             _ = &a;\n    \
+             var p: [*c]c_int = @ptrCast(@alignCast(&a));\n    \
+             _ = &p;\n    \
+             return (take(@ptrCast(@alignCast(&a))) + p[@as(c_int, 0)]) + @as([*c]c_int, @ptrCast(@alignCast(&a))).*;\n\
+             }\n",
+            "pub fn member(arg_s: [*c]const struct_S, arg_i: c_int) callconv(.c) [*c]const u8 {\n    \
+             var s = arg_s;\n    \
+             _ = &s;\n    \
+             var i = arg_i;\n    \
+             _ = &i;\n    \
+             return @as([*c]const u8, @ptrCast(@alignCast(&s.*.name))) + @as(usize, @bitCast(@as(isize, @intCast(s.*.v[@bitCast(@as(isize, @intCast(i)))]))));\n\
+             }\n",
+            "pub fn assign(arg_s: [*c]struct_S) callconv(.c) [*c]c_int {\n    \
+             var s = arg_s;\n    \
+             _ = &s;\n    \
+             var q: [*c]c_int = undefined;\n    \
+             _ = &q;\n    \
+             q = @ptrCast(@alignCast(&s.*.v));\n    \
+             return if (@as([*c]c_int, @ptrCast(@alignCast(&s.*.v))).* != 0) q else @as([*c]c_int, @ptrCast(@alignCast(&g)));\n\
+             }\n",
+            "pub fn address() callconv(.c) [*c][4]c_int {\n    \
+             return &g;\n\
+             }\n",
+        ],
+    );
+}

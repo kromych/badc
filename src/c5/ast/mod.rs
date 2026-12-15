@@ -1140,6 +1140,8 @@ pub(crate) enum Spelling {
     LogicalNot,
     /// `&f` of a function designator, whose node is the designator's.
     FunctionAddress,
+    /// `&a` of an array, whose node is the array's, of type `ty`.
+    ArrayAddress { ty: i64 },
     /// A cast whose type name spells its base type with a typedef name,
     /// by its symbol.
     Typedef(u32),

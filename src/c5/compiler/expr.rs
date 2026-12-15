@@ -4307,6 +4307,7 @@ impl Compiler {
             // `p + 1`, `sizeof(&arr)` and `typeof(&arr)` see it.
             let agg = self.array_agg_type(elem_ty, &dims);
             self.ty = self.ptr_level(agg);
+            self.zig_spelling(crate::c5::ast::Spelling::ArrayAddress { ty: self.ty });
             self.drop_operand_array_decay();
             self.retag_expr_fn_depth(|d| d + 1);
         } else if self.pop_trailing_scalar_load() {

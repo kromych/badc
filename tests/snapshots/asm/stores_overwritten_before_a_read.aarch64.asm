@@ -117,8 +117,7 @@ Disassembly of section .text:
                	add	x0, sp, #0x8
                	bl	<addr>
                	ldr	w0, [sp, #0x8]
-               	mov	x17, #0xffffffff        // =4294967295
-               	cmp	w0, w17
+               	cmn	w0, #0x1
                	b.ne	<addr>
                	ldr	w0, [sp, #0xc]
                	cbz	w0, <addr>

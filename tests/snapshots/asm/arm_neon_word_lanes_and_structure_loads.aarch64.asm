@@ -235,8 +235,7 @@ Disassembly of section .text:
                	mov	w5, v0.s[1]
                	mov	w6, v0.s[2]
                	mov	w7, v0.s[3]
-               	mov	x17, #0xffffffff        // =4294967295
-               	cmp	w0, w17
+               	cmn	w0, #0x1
                	b.ne	<addr>
                	mov	x17, #0x10000           // =65536
                	cmp	w1, w17

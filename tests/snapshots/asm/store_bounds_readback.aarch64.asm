@@ -86,8 +86,7 @@ Disassembly of section .text:
                	mov	x17, #0x7fffffff        // =2147483647
                	cmp	w2, w17
                	cset	x3, hi
-               	mov	x17, #0xffffffff        // =4294967295
-               	cmp	w2, w17
+               	cmn	w2, #0x1
                	cset	x2, eq
                	add	x2, x3, x2, lsl #1
                	orr	x3, x1, #0x10

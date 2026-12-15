@@ -20,8 +20,7 @@ Disassembly of section .text:
                	mov	x0, #0x7                // =7
                	str	w0, [sp, #0x8]
                	ldr	w1, [sp, #0x8]
-               	mov	x17, #0xffffffff        // =4294967295
-               	cmp	w1, w17
+               	cmn	w1, #0x1
                	cset	x1, ne
                	cmp	w1, #0x1
                	b.eq	<addr>
@@ -30,16 +29,14 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	ldr	w1, [sp, #0x8]
-               	mov	x17, #0xffffffff        // =4294967295
-               	cmp	w1, w17
+               	cmn	w1, #0x1
                	b.ne	<addr>
                	mov	x0, #0x4                // =4
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
                	ldr	w1, [sp, #0x8]
-               	mov	x17, #0xffffffff        // =4294967295
-               	cmp	w1, w17
+               	cmn	w1, #0x1
                	cset	x1, lo
                	cmp	w1, #0x1
                	b.eq	<addr>
@@ -48,8 +45,7 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	ldr	w1, [sp, #0x8]
-               	mov	x17, #0xfffffffe        // =4294967294
-               	cmp	w1, w17
+               	cmn	w1, #0x2
                	cset	x1, ne
                	cmp	w1, #0x1
                	b.eq	<addr>
@@ -69,16 +65,14 @@ Disassembly of section .text:
                	mov	x0, #0xffffffff         // =4294967295
                	str	w0, [sp, #0x10]
                	ldr	w0, [sp, #0x10]
-               	mov	x17, #0xffffffff        // =4294967295
-               	cmp	w0, w17
+               	cmn	w0, #0x1
                	b.eq	<addr>
                	mov	x0, #0x8                // =8
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
                	ldr	w0, [sp, #0x10]
-               	mov	x17, #0xffffffff        // =4294967295
-               	cmp	w0, w17
+               	cmn	w0, #0x1
                	b.eq	<addr>
                	mov	x0, #0x9                // =9
                	add	sp, sp, #0x20

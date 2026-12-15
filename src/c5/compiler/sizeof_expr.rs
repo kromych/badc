@@ -258,7 +258,7 @@ impl Compiler {
         }
     }
 
-    pub(super) fn parse_object_size_builtin(&mut self) -> Result<(), C5Error> {
+    pub(super) fn parse_object_size_builtin(&mut self, name: &str) -> Result<(), C5Error> {
         // The call dispatch consumed `__builtin_object_size (`.
         self.drop_operand_array_decay();
         self.pending.object_size_operands += 1;
@@ -271,20 +271,20 @@ impl Compiler {
         let (designated, operand) = parsed?;
         self.drop_operand_array_decay();
         if self.lex.tk != ',' {
-            return Err(self.compile_err(Code::SYNTAX, "`,` expected in `__builtin_object_size`"));
+            return Err(self.compile_err(Code::SYNTAX, alloc::format!("`,` expected in `{name}`")));
         }
         self.next()?;
         let kind = self.parse_constant_int()?;
         if !(0..=3).contains(&kind) {
             return Err(self.compile_err(
                 Code::INVALID_ARGUMENTS,
-                "`__builtin_object_size` type must be 0..=3",
+                alloc::format!("`{name}` type must be 0..=3"),
             ));
         }
         if self.lex.tk != ')' {
             return Err(self.compile_err(
                 Code::SYNTAX,
-                "`)` expected to close `__builtin_object_size`",
+                alloc::format!("`)` expected to close `{name}`"),
             ));
         }
         self.next()?;

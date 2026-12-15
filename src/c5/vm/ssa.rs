@@ -21,6 +21,7 @@ use super::fenv::{BINARY32, BINARY64, Format, FpEnv, Round};
 mod asm_a64;
 pub(super) mod engine;
 mod fd;
+mod fortify;
 mod locale;
 mod math;
 mod printf;
@@ -3047,6 +3048,9 @@ fn dispatch_callext<H: Host>(
         return r;
     }
     if let Some(r) = printf::call(name, args, mem, host) {
+        return r;
+    }
+    if let Some(r) = fortify::call(name, args, mem, host) {
         return r;
     }
     match name {

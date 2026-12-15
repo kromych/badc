@@ -65,6 +65,32 @@
 #pragma binding(libc::strerror_r, "_strerror_r")
 #pragma binding(libc::strcasestr, "_strcasestr")
 #pragma binding(libc::memmem,   "_memmem")
+// libSystem's checking entry points, which an object built with
+// _FORTIFY_SOURCE calls in place of the functions.
+#pragma binding(libc::__memccpy_chk, "___memccpy_chk")
+#pragma binding(libc::__memcpy_chk,  "___memcpy_chk")
+#pragma binding(libc::__memmove_chk, "___memmove_chk")
+#pragma binding(libc::__memset_chk,  "___memset_chk")
+#pragma binding(libc::__stpcpy_chk,  "___stpcpy_chk")
+#pragma binding(libc::__stpncpy_chk, "___stpncpy_chk")
+#pragma binding(libc::__strcat_chk,  "___strcat_chk")
+#pragma binding(libc::__strcpy_chk,  "___strcpy_chk")
+#pragma binding(libc::__strlcat_chk, "___strlcat_chk")
+#pragma binding(libc::__strlcpy_chk, "___strlcpy_chk")
+#pragma binding(libc::__strncat_chk, "___strncat_chk")
+#pragma binding(libc::__strncpy_chk, "___strncpy_chk")
+void *__memccpy_chk(void *, const void *, int, size_t, size_t);
+void *__memcpy_chk(void *, const void *, size_t, size_t);
+void *__memmove_chk(void *, const void *, size_t, size_t);
+void *__memset_chk(void *, int, size_t, size_t);
+char *__stpcpy_chk(char *, const char *, size_t);
+char *__stpncpy_chk(char *, const char *, size_t, size_t);
+char *__strcat_chk(char *, const char *, size_t);
+char *__strcpy_chk(char *, const char *, size_t);
+size_t __strlcat_chk(char *, const char *, size_t, size_t);
+size_t __strlcpy_chk(char *, const char *, size_t, size_t);
+char *__strncat_chk(char *, const char *, size_t, size_t);
+char *__strncpy_chk(char *, const char *, size_t, size_t);
 #endif
 
 #ifdef __linux__

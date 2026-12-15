@@ -2389,7 +2389,10 @@ impl Compiler {
             Some(BuiltinCall::ShuffleVector) => self.parse_shufflevector_builtin(),
             Some(BuiltinCall::ConstantP) => self.parse_constant_p_builtin(),
             Some(BuiltinCall::HasAttribute) => self.parse_has_attribute_builtin(),
-            Some(BuiltinCall::ObjectSize) => self.parse_object_size_builtin(),
+            Some(BuiltinCall::ObjectSize) => {
+                let name = self.symbols[id_idx].name.clone();
+                self.parse_object_size_builtin(&name)
+            }
             Some(BuiltinCall::Overflow) => {
                 let name = self.symbols[id_idx].name.clone();
                 self.parse_overflow_builtin(&name)
@@ -2517,7 +2520,11 @@ impl Compiler {
                 "__builtin_shufflevector" => return Some(BuiltinCall::ShuffleVector),
                 "__builtin_constant_p" => return Some(BuiltinCall::ConstantP),
                 "__builtin_has_attribute" => return Some(BuiltinCall::HasAttribute),
-                "__builtin_object_size" => return Some(BuiltinCall::ObjectSize),
+                // GCC lets the dynamic form's value vary at run time; the
+                // translation-time answer is one such value.
+                "__builtin_object_size" | "__builtin_dynamic_object_size" => {
+                    return Some(BuiltinCall::ObjectSize);
+                }
                 "__builtin_add_overflow" | "__builtin_sub_overflow" | "__builtin_mul_overflow" => {
                     return Some(BuiltinCall::Overflow);
                 }

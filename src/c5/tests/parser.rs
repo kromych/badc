@@ -7198,6 +7198,48 @@ fn type_class_and_assume_builtins_check_their_operands() {
     }
 }
 
+/// `__builtin_dynamic_object_size` answers as `__builtin_object_size` does,
+/// and a diagnostic about either names the spelling the call used.
+#[test]
+fn dynamic_object_size_answers_the_object_size() {
+    let src = "int main(void) {\n\
+                   char buf[16];\n\
+                   return __builtin_dynamic_object_size(buf + 4, 1) == 12\n\
+                       && __builtin_dynamic_object_size(buf, 2) == 16 ? 0 : 1;\n\
+               }\n";
+    assert_eq!(super::run_str(src), 0);
+    expect_compile_error(
+        "int f(char *p) { return __builtin_dynamic_object_size(p, 4); }",
+        "`__builtin_dynamic_object_size` type must be 0..=3",
+    );
+}
+
+/// Under the interpreter a checking builtin makes its plain function's call
+/// when the write fits the object size, and aborts the program when not.
+#[test]
+fn checking_builtins_check_the_object_size_under_the_interpreter() {
+    let src = "#include <stdio.h>\n\
+               #include <string.h>\n\
+               int main(int argc, char **argv) {\n\
+                   char b[8];\n\
+                   size_t n = (size_t)argc + 3;\n\
+                   if (__builtin___memcpy_chk(b, \"abcd\", n, sizeof b) != b) return 1;\n\
+                   if (__builtin___strcpy_chk(b, \"xy\", sizeof b) != b || strcmp(b, \"xy\")) return 2;\n\
+                   if (__builtin___strncat_chk(b, \"zzzz\", 2, sizeof b) != b || strcmp(b, \"xyzz\")) return 3;\n\
+                   if (__builtin___sprintf_chk(b, 1, sizeof b, \"%d\", 1234567) != 7) return 4;\n\
+                   if (__builtin___snprintf_chk(b, 3, 1, sizeof b, \"%d\", 99999) != 5 || strcmp(b, \"99\")) return 5;\n\
+                   return argc > 1 ? __builtin___memcpy_chk(b, argv[0], n + 8, sizeof b) == b : 0;\n\
+               }\n";
+    assert_eq!(super::run_str(src), 0);
+    let overflow = "#include <stdio.h>\n\
+                    int main(void) {\n\
+                        char b[4];\n\
+                        return __builtin___sprintf_chk(b, 1, sizeof b, \"%d\", 12345);\n\
+                    }\n";
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    assert_eq!(super::run_str(overflow), aborted);
+}
+
 /// A diagnostic about a `__builtin_` call names the spelling the call used:
 /// a library builtin (`__builtin_strlen` binds `strlen`, whether a header
 /// declares it or not) and an intrinsic one, for the argument count and an

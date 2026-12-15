@@ -188,6 +188,16 @@ typedef struct __c5_FILE FILE;
 #pragma binding(libc::getdelim,  "_getdelim")
 #pragma binding(libc::dprintf,   "_dprintf")
 #pragma binding(libc::vdprintf,  "_vdprintf")
+// libSystem's checking entry points, which an object built with
+// _FORTIFY_SOURCE calls in place of the functions.
+#pragma binding(libc::__sprintf_chk,   "___sprintf_chk")
+#pragma binding(libc::__snprintf_chk,  "___snprintf_chk")
+#pragma binding(libc::__vsprintf_chk,  "___vsprintf_chk")
+#pragma binding(libc::__vsnprintf_chk, "___vsnprintf_chk")
+int __sprintf_chk(char *, int, size_t, const char *, ...);
+int __snprintf_chk(char *, size_t, int, size_t, const char *, ...);
+int __vsprintf_chk(char *, int, size_t, const char *, __builtin_va_list);
+int __vsnprintf_chk(char *, size_t, int, size_t, const char *, __builtin_va_list);
 #endif
 
 #ifdef __linux__

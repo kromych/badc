@@ -4454,6 +4454,8 @@ fn builtin_table_answers_all_three_roles() {
         ("__builtin_wcslen", "wcslen"),
         ("__builtin__exit", "_exit"),
         ("__builtin___clear_cache", "__clear_cache"),
+        ("__builtin___memcpy_chk", "__memcpy_chk"),
+        ("__builtin___vsnprintf_chk", "__vsnprintf_chk"),
     ] {
         assert!(
             builtins::has_builtin(name, Target::MacOSAarch64),

@@ -277,6 +277,17 @@ impl Linked {
     }
 }
 
+/// The name the interpreter runs a call through the binding `b` by: the export it binds, in
+/// its C spelling, as a call naming that export runs.
+fn bound_name(b: &super::preprocessor::Binding, format: super::codegen::BinaryFormat) -> String {
+    match format {
+        super::codegen::BinaryFormat::MachO => {
+            super::mach_o_name::name(&b.real_symbol).into_owned()
+        }
+        _ => b.real_symbol.clone(),
+    }
+}
+
 /// The link step for the interpreter's own C library and host-supplied
 /// extensions: calls to unresolved names supplied by `ssa::interp_supplies` or
 /// `host_supplies` become `Inst::CallExt`. For `host_supplies` names, address

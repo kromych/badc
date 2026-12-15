@@ -2817,10 +2817,45 @@ fn cstring_arg(name: &str, args: &[i64], idx: usize, mem: &Memory) -> Result<Vec
     }
 }
 
+/// The exports of a platform's C library that [`dispatch_callext`] runs as
+/// the function of another name, which the bundled headers bind to them.
+const ALIASES: &[(&str, &str)] = &[
+    ("__error", "errno_location"),
+    ("__errno_location", "errno_location"),
+    ("_errno", "errno_location"),
+    ("__isoc99_scanf", "scanf"),
+    ("__isoc99_fscanf", "fscanf"),
+    ("__isoc99_sscanf", "sscanf"),
+    ("__isoc99_vscanf", "vscanf"),
+    ("__isoc99_vfscanf", "vfscanf"),
+    ("__isoc99_vsscanf", "vsscanf"),
+    ("__isascii", "isascii"),
+    ("__toascii", "toascii"),
+    ("_hypot", "hypot"),
+    ("_hypotf", "hypotf"),
+    ("_nextafter", "nextafter"),
+    ("strtok_s", "strtok_r"),
+    ("_stat", "_stat64i32"),
+    ("_fstat", "_fstat64i32"),
+    ("_fdopen", "fdopen"),
+    ("_open", "open"),
+    ("_close", "close"),
+    ("_unlink", "unlink"),
+];
+
+/// The name [`dispatch_callext`] runs the export `name` by.
+fn library_name(name: &str) -> &str {
+    ALIASES
+        .iter()
+        .find(|(a, _)| *a == name)
+        .map_or(name, |(_, f)| f)
+}
+
 /// Whether [`dispatch_callext`] defines `name`: a call to a function the
 /// unit declares but neither defines nor binds runs that definition, as a
 /// native link takes the one its C library offers.
 pub(super) fn interp_supplies(name: &str) -> bool {
+    let name = library_name(name);
     strtox::NAMES.contains(&name)
         || math::NAMES.contains(&name)
         || string::NAMES.contains(&name)
@@ -2988,6 +3023,7 @@ fn dispatch_callext<H: Host>(
     mem: &mut Memory,
     host: &mut H,
 ) -> Result<i64, C5Error> {
+    let name = library_name(name);
     if let Some(r) = fenv_call(name, args, mem) {
         return r;
     }
@@ -6584,6 +6620,37 @@ mod tests {
             .expect("fits");
         assert_eq!(out, b"abcd".to_vec());
         assert_eq!(load_from_memory(&mem, 8, LoadKind::I32).unwrap(), 3);
+    }
+
+    /// A function of the bundled headers the interpreter runs by its local name it runs by the
+    /// export a binding of it names too, as it dispatches a bound call by the export.
+    #[test]
+    fn the_exports_bound_to_supplied_functions_are_supplied() {
+        use super::super::super::Target;
+        let src = "#include <ctype.h>\n#include <dlfcn.h>\n#include <errno.h>\n#include <fenv.h>\n\
+                   #include <locale.h>\n#include <math.h>\n#include <stdio.h>\n#include <stdlib.h>\n\
+                   #include <string.h>\n#include <strings.h>\n#include <sys/stat.h>\n\
+                   #include <time.h>\n#include <unistd.h>\n#ifdef _WIN32\n#include <io.h>\n#endif\n\
+                   int main(void) { return 0; }\n";
+        for target in [
+            Target::LinuxX64,
+            Target::LinuxAarch64,
+            Target::MacOSAarch64,
+            Target::WindowsX64,
+            Target::WindowsAarch64,
+        ] {
+            let opts = crate::CompileOptions::default();
+            let program =
+                (Compiler::with_options(src.to_string(), target, opts).compile()).expect("compile");
+            let format = target.binary_format();
+            let missing: Vec<String> = (program.dylibs.iter().flat_map(|d| &d.bindings))
+                .filter(|b| !b.is_data && interp_supplies(&b.local_name))
+                .map(|b| (b, super::super::bound_name(b, format)))
+                .filter(|(_, export)| !interp_supplies(export))
+                .map(|(b, export)| format!("{} {export}", b.local_name))
+                .collect();
+            assert!(missing.is_empty(), "{target:?}: {missing:?}");
+        }
     }
 
     fn ssa_main_of(src: &str) -> FunctionSsa {

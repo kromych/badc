@@ -87,8 +87,10 @@ impl VmUnit {
         let mut tls_code_relocs = core::mem::take(&mut program.tls_code_relocs);
         crate::c5::codegen::bind_code_reloc_aliases(&program, &mut tls_code_relocs);
         program.tls_code_relocs = tls_code_relocs;
+        let format = program.target.binary_format();
         let mut binding_names: Vec<String> = (program.dylibs.iter())
-            .flat_map(|d| d.bindings.iter().map(|b| b.local_name.clone()))
+            .flat_map(|d| d.bindings.iter())
+            .map(|b| super::bound_name(b, format))
             .collect();
         let host_bindings = super::bind_interpreter_library(
             &program,

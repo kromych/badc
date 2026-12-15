@@ -367,3 +367,32 @@ int main(void) {
         "{done:?}"
     );
 }
+
+/// A call through a `#pragma binding` runs the export the binding names, as a call naming
+/// that export does: one the interpreter supplies, glibc's `__isoc99_sscanf`, the host's, and
+/// on Mach-O the C spelling of the underscored symbol.
+#[test]
+fn a_bound_call_runs_the_export_it_binds() {
+    for (target, sym) in [
+        (Target::LinuxX64, ""),
+        (Target::WindowsX64, ""),
+        (Target::MacOSAarch64, "_"),
+    ] {
+        let src = format!(
+            "#pragma dylib(lib, \"lib\")\n#pragma binding(lib::my_strlen, \"{sym}strlen\")\n\
+             #pragma binding(lib::my_inc, \"{sym}ext_inc\")\n\
+             unsigned long my_strlen(const char *s);\nint my_inc(int x);\n\
+             #ifdef __linux__\n#pragma binding(lib::my_sscanf, \"__isoc99_sscanf\")\n\
+             int my_sscanf(const char *s, const char *f, ...);\n#else\n\
+             #define my_sscanf(s, f, p) (*(p) = 7, 1)\n#endif\n\
+             int main(void) {{ int n = 0; return my_strlen(\"abcd\") == 4 && my_inc(41) == 42 \
+             && my_sscanf(\"7\", \"%d\", &n) == 1 && n == 7 ? 0 : 1; }}\n"
+        );
+        let opts = CompileOptions::default().with_source_label("main.c");
+        let program = Compiler::with_options(src, target, opts)
+            .compile()
+            .expect("compile");
+        let code = Vm::with_host(program, TestHost::default()).run();
+        assert_eq!(code.expect("run"), 0, "{target:?}");
+    }
+}

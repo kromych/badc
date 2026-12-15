@@ -15,12 +15,190 @@ use crate::rust::span::Span;
 use crate::rust::types::*;
 
 impl Sema {
+    #[allow(clippy::too_many_arguments)]
+    fn emit_slice_elem_drop_loop(
+        &mut self,
+        locals: &mut Vec<HirLocal>,
+        stmts: &mut Vec<HirStmt>,
+        fat_lid: LocalId,
+        fat_ptr_ty: TypeId,
+        len_lid: LocalId,
+        elem: TypeId,
+        span: Span,
+    ) -> Result<(), RustError> {
+        let Some(df) = self.get_or_create_drop_glue(elem, span)? else {
+            return Ok(());
+        };
+        let loop_lbl = self.fresh_label_id();
+        let idx_lid = LocalId(locals.len() as u32);
+        locals.push(HirLocal {
+            id: idx_lid,
+            name: String::from("__bs_i"),
+            ty: TY_USIZE,
+            is_mut: true,
+            is_param: false,
+            span,
+        });
+        let eptr_ty = self.types.intern_ptr(true, elem);
+        let eref_ty = self.types.intern_ref(true, elem);
+        let elem_place = HirExpr {
+            kind: HirExprKind::Index {
+                base: Box::new(HirExpr {
+                    kind: HirExprKind::Local(fat_lid),
+                    ty: fat_ptr_ty,
+                    span,
+                }),
+                index: Box::new(HirExpr {
+                    kind: HirExprKind::Local(idx_lid),
+                    ty: TY_USIZE,
+                    span,
+                }),
+            },
+            ty: elem,
+            span,
+        };
+        let eptr = HirExpr {
+            kind: HirExprKind::Cast {
+                expr: Box::new(HirExpr {
+                    kind: HirExprKind::Unary {
+                        op: UnaryOp::AddrOfMut,
+                        expr: Box::new(elem_place),
+                    },
+                    ty: eref_ty,
+                    span,
+                }),
+            },
+            ty: eptr_ty,
+            span,
+        };
+        stmts.push(HirStmt::Let {
+            pat: HirPat {
+                kind: HirPatKind::Binding {
+                    local: idx_lid,
+                    by_ref: false,
+                    subpat: None,
+                },
+                ty: TY_USIZE,
+                span,
+            },
+            init: Some(HirExpr {
+                kind: HirExprKind::IntLit(0),
+                ty: TY_USIZE,
+                span,
+            }),
+            span,
+        });
+        stmts.push(HirStmt::Expr {
+            expr: HirExpr {
+                kind: HirExprKind::Loop {
+                    label_id: loop_lbl,
+                    body: HirBlock {
+                        stmts: vec![
+                            HirStmt::Expr {
+                                expr: HirExpr {
+                                    kind: HirExprKind::If {
+                                        cond: Box::new(HirExpr {
+                                            kind: HirExprKind::Binary {
+                                                op: BinOpKind::Ge,
+                                                lhs: Box::new(HirExpr {
+                                                    kind: HirExprKind::Local(idx_lid),
+                                                    ty: TY_USIZE,
+                                                    span,
+                                                }),
+                                                rhs: Box::new(HirExpr {
+                                                    kind: HirExprKind::Local(len_lid),
+                                                    ty: TY_USIZE,
+                                                    span,
+                                                }),
+                                            },
+                                            ty: TY_BOOL,
+                                            span,
+                                        }),
+                                        then_blk: HirBlock {
+                                            stmts: vec![HirStmt::Expr {
+                                                expr: HirExpr {
+                                                    kind: HirExprKind::Break {
+                                                        label_id: loop_lbl,
+                                                        value: None,
+                                                    },
+                                                    ty: TY_NEVER,
+                                                    span,
+                                                },
+                                                span,
+                                            }],
+                                            tail: None,
+                                            ty: TY_NEVER,
+                                            span,
+                                        },
+                                        else_expr: None,
+                                    },
+                                    ty: TY_UNIT,
+                                    span,
+                                },
+                                span,
+                            },
+                            HirStmt::Expr {
+                                expr: HirExpr {
+                                    kind: HirExprKind::CallDirect {
+                                        callee: df,
+                                        args: vec![eptr],
+                                    },
+                                    ty: TY_UNIT,
+                                    span,
+                                },
+                                span,
+                            },
+                            HirStmt::Expr {
+                                expr: HirExpr {
+                                    kind: HirExprKind::Assign {
+                                        lhs: Box::new(HirExpr {
+                                            kind: HirExprKind::Local(idx_lid),
+                                            ty: TY_USIZE,
+                                            span,
+                                        }),
+                                        rhs: Box::new(HirExpr {
+                                            kind: HirExprKind::Binary {
+                                                op: BinOpKind::Add,
+                                                lhs: Box::new(HirExpr {
+                                                    kind: HirExprKind::Local(idx_lid),
+                                                    ty: TY_USIZE,
+                                                    span,
+                                                }),
+                                                rhs: Box::new(HirExpr {
+                                                    kind: HirExprKind::IntLit(1),
+                                                    ty: TY_USIZE,
+                                                    span,
+                                                }),
+                                            },
+                                            ty: TY_USIZE,
+                                            span,
+                                        }),
+                                    },
+                                    ty: TY_UNIT,
+                                    span,
+                                },
+                                span,
+                            },
+                        ],
+                        tail: None,
+                        ty: TY_UNIT,
+                        span,
+                    },
+                },
+                ty: TY_UNIT,
+                span,
+            },
+            span,
+        });
+        Ok(())
+    }
+
     pub(crate) fn get_or_create_drop_glue(
         &mut self,
         ty: TypeId,
         span: Span,
     ) -> Result<Option<FnId>, RustError> {
-        if !self.type_needs_drop(ty) || self.types.is_unsized(ty) {
+        if !self.type_needs_drop(ty) {
             return Ok(None);
         }
         if let Some(&fid) = self.drop_glue_cache.get(&ty) {
@@ -90,7 +268,10 @@ impl Sema {
                 TypeKind::DynTrait(_) => {
                     stmts.push(HirStmt::Expr {
                         expr: HirExpr {
-                            kind: HirExprKind::DropBoxDyn(Box::new(fat_field)),
+                            kind: HirExprKind::DropBoxDyn {
+                                ptr: Box::new(fat_field),
+                                free_mem: true,
+                            },
                             ty: TY_UNIT,
                             span,
                         },
@@ -150,175 +331,15 @@ impl Sema {
                         }),
                         span,
                     });
-                    if let Some(df) = self.get_or_create_drop_glue(elem, span)? {
-                        let loop_lbl = self.fresh_label_id();
-                        let idx_lid = LocalId(locals.len() as u32);
-                        locals.push(HirLocal {
-                            id: idx_lid,
-                            name: String::from("__bs_i"),
-                            ty: TY_USIZE,
-                            is_mut: true,
-                            is_param: false,
-                            span,
-                        });
-                        let eptr_ty = self.types.intern_ptr(true, elem);
-                        let eref_ty = self.types.intern_ref(true, elem);
-                        let elem_place = HirExpr {
-                            kind: HirExprKind::Index {
-                                base: Box::new(HirExpr {
-                                    kind: HirExprKind::Local(fat_lid),
-                                    ty: fat_ptr_ty,
-                                    span,
-                                }),
-                                index: Box::new(HirExpr {
-                                    kind: HirExprKind::Local(idx_lid),
-                                    ty: TY_USIZE,
-                                    span,
-                                }),
-                            },
-                            ty: elem,
-                            span,
-                        };
-                        let eptr = HirExpr {
-                            kind: HirExprKind::Cast {
-                                expr: Box::new(HirExpr {
-                                    kind: HirExprKind::Unary {
-                                        op: UnaryOp::AddrOfMut,
-                                        expr: Box::new(elem_place),
-                                    },
-                                    ty: eref_ty,
-                                    span,
-                                }),
-                            },
-                            ty: eptr_ty,
-                            span,
-                        };
-                        stmts.push(HirStmt::Let {
-                            pat: HirPat {
-                                kind: HirPatKind::Binding {
-                                    local: idx_lid,
-                                    by_ref: false,
-                                    subpat: None,
-                                },
-                                ty: TY_USIZE,
-                                span,
-                            },
-                            init: Some(HirExpr {
-                                kind: HirExprKind::IntLit(0),
-                                ty: TY_USIZE,
-                                span,
-                            }),
-                            span,
-                        });
-                        stmts.push(HirStmt::Expr {
-                            expr: HirExpr {
-                                kind: HirExprKind::Loop {
-                                    label_id: loop_lbl,
-                                    body: HirBlock {
-                                        stmts: vec![
-                                            HirStmt::Expr {
-                                                expr: HirExpr {
-                                                    kind: HirExprKind::If {
-                                                        cond: Box::new(HirExpr {
-                                                            kind: HirExprKind::Binary {
-                                                                op: BinOpKind::Ge,
-                                                                lhs: Box::new(HirExpr {
-                                                                    kind: HirExprKind::Local(
-                                                                        idx_lid,
-                                                                    ),
-                                                                    ty: TY_USIZE,
-                                                                    span,
-                                                                }),
-                                                                rhs: Box::new(HirExpr {
-                                                                    kind: HirExprKind::Local(
-                                                                        len_lid,
-                                                                    ),
-                                                                    ty: TY_USIZE,
-                                                                    span,
-                                                                }),
-                                                            },
-                                                            ty: TY_BOOL,
-                                                            span,
-                                                        }),
-                                                        then_blk: HirBlock {
-                                                            stmts: vec![HirStmt::Expr {
-                                                                expr: HirExpr {
-                                                                    kind: HirExprKind::Break {
-                                                                        label_id: loop_lbl,
-                                                                        value: None,
-                                                                    },
-                                                                    ty: TY_NEVER,
-                                                                    span,
-                                                                },
-                                                                span,
-                                                            }],
-                                                            tail: None,
-                                                            ty: TY_NEVER,
-                                                            span,
-                                                        },
-                                                        else_expr: None,
-                                                    },
-                                                    ty: TY_UNIT,
-                                                    span,
-                                                },
-                                                span,
-                                            },
-                                            HirStmt::Expr {
-                                                expr: HirExpr {
-                                                    kind: HirExprKind::CallDirect {
-                                                        callee: df,
-                                                        args: vec![eptr],
-                                                    },
-                                                    ty: TY_UNIT,
-                                                    span,
-                                                },
-                                                span,
-                                            },
-                                            HirStmt::Expr {
-                                                expr: HirExpr {
-                                                    kind: HirExprKind::Assign {
-                                                        lhs: Box::new(HirExpr {
-                                                            kind: HirExprKind::Local(idx_lid),
-                                                            ty: TY_USIZE,
-                                                            span,
-                                                        }),
-                                                        rhs: Box::new(HirExpr {
-                                                            kind: HirExprKind::Binary {
-                                                                op: BinOpKind::Add,
-                                                                lhs: Box::new(HirExpr {
-                                                                    kind: HirExprKind::Local(
-                                                                        idx_lid,
-                                                                    ),
-                                                                    ty: TY_USIZE,
-                                                                    span,
-                                                                }),
-                                                                rhs: Box::new(HirExpr {
-                                                                    kind: HirExprKind::IntLit(1),
-                                                                    ty: TY_USIZE,
-                                                                    span,
-                                                                }),
-                                                            },
-                                                            ty: TY_USIZE,
-                                                            span,
-                                                        }),
-                                                    },
-                                                    ty: TY_UNIT,
-                                                    span,
-                                                },
-                                                span,
-                                            },
-                                        ],
-                                        tail: None,
-                                        ty: TY_UNIT,
-                                        span,
-                                    },
-                                },
-                                ty: TY_UNIT,
-                                span,
-                            },
-                            span,
-                        });
-                    }
+                    self.emit_slice_elem_drop_loop(
+                        &mut locals,
+                        &mut stmts,
+                        fat_lid,
+                        fat_ptr_ty,
+                        len_lid,
+                        elem,
+                        span,
+                    )?;
                     if self.types.size_of(elem) > 0
                         && let Some(free_eid) = self.resolve_core_alloc_free()
                     {
@@ -414,6 +435,118 @@ impl Sema {
             return Ok(Some(fid));
         }
 
+        // Unsized `dyn Trait` and `[T]` in-place drop glue (used by `core::ptr::drop_in_place`,
+        // `Arc<dyn Trait>`, `Rc<dyn Trait>`, `Arc<[T]>`, and unsized struct tails).
+        match self.types.get(ty).clone() {
+            TypeKind::DynTrait(_) => {
+                stmts.push(HirStmt::Expr {
+                    expr: HirExpr {
+                        kind: HirExprKind::DropBoxDyn {
+                            ptr: Box::new(HirExpr {
+                                kind: HirExprKind::Local(ptr_lid),
+                                ty: ptr_ty,
+                                span,
+                            }),
+                            free_mem: false,
+                        },
+                        ty: TY_UNIT,
+                        span,
+                    },
+                    span,
+                });
+                self.completed_hir_fns.push(HirFn {
+                    id: fid,
+                    name: name.clone(),
+                    link_name: name,
+                    is_exported: false,
+                    is_c_abi: false,
+                    is_inline: false,
+                    is_always_inline: false,
+                    is_noinline: false,
+                    is_cold: false,
+                    params: vec![(ptr_lid, ptr_ty)],
+                    ret: TY_UNIT,
+                    locals,
+                    body: HirBlock {
+                        stmts,
+                        tail: None,
+                        ty: TY_UNIT,
+                        span,
+                    },
+                    async_meta: None,
+                    file: FileId(0),
+                    span,
+                });
+                return Ok(Some(fid));
+            }
+            TypeKind::Slice(elem) => {
+                let len_lid = LocalId(locals.len() as u32);
+                locals.push(HirLocal {
+                    id: len_lid,
+                    name: String::from("__sl_len"),
+                    ty: TY_USIZE,
+                    is_mut: false,
+                    is_param: false,
+                    span,
+                });
+                stmts.push(HirStmt::Let {
+                    pat: HirPat {
+                        kind: HirPatKind::Binding {
+                            local: len_lid,
+                            by_ref: false,
+                            subpat: None,
+                        },
+                        ty: TY_USIZE,
+                        span,
+                    },
+                    init: Some(HirExpr {
+                        kind: HirExprKind::SliceLen(Box::new(HirExpr {
+                            kind: HirExprKind::Local(ptr_lid),
+                            ty: ptr_ty,
+                            span,
+                        })),
+                        ty: TY_USIZE,
+                        span,
+                    }),
+                    span,
+                });
+                self.emit_slice_elem_drop_loop(
+                    &mut locals,
+                    &mut stmts,
+                    ptr_lid,
+                    ptr_ty,
+                    len_lid,
+                    elem,
+                    span,
+                )?;
+                self.completed_hir_fns.push(HirFn {
+                    id: fid,
+                    name: name.clone(),
+                    link_name: name,
+                    is_exported: false,
+                    is_c_abi: false,
+                    is_inline: false,
+                    is_always_inline: false,
+                    is_noinline: false,
+                    is_cold: false,
+                    params: vec![(ptr_lid, ptr_ty)],
+                    ret: TY_UNIT,
+                    locals,
+                    body: HirBlock {
+                        stmts,
+                        tail: None,
+                        ty: TY_UNIT,
+                        span,
+                    },
+                    async_meta: None,
+                    file: FileId(0),
+                    span,
+                });
+                return Ok(Some(fid));
+            }
+            _ => {}
+        }
+
         // Step 1: call `<ty as Drop>::drop(&mut *ptr)` if `ty` implements `Drop`.
         if let Some(drop_fn) = self.resolve_drop_impl_fn(ty, span)? {
             let ref_ty = self.types.intern_ref(true, ty);
@@ -471,7 +604,10 @@ impl Sema {
                                 ty: fi.ty,
                                 span,
                             };
-                            let fptr = if packed && self.types.align_of(fi.ty) > 1 {
+                            let fptr = if packed
+                                && !self.types.is_unsized(fi.ty)
+                                && self.types.align_of(fi.ty) > 1
+                            {
                                 // Copy packed field into an aligned stack local before dropping.
                                 let alid = LocalId(locals.len() as u32);
                                 locals.push(HirLocal {

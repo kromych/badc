@@ -210,6 +210,15 @@ pub(crate) type TraitMethodCache = (
 );
 pub(crate) type TypeImplsTraitCache = (usize, HashMap<(TypeId, TraitId, Vec<TypeId>), bool>);
 
+pub(crate) struct DeferredAsyncConst {
+    pub(crate) gid: GlobalId,
+    pub(crate) expr: Expr,
+    pub(crate) ty: TypeId,
+    pub(crate) mod_id: usize,
+    pub(crate) self_ty: Option<TypeId>,
+    pub(crate) subst: Option<SubstEnv>,
+}
+
 pub(crate) struct Sema {
     pub(crate) files: Vec<SourceFile>,
     pub(crate) config: SemaConfig,
@@ -251,9 +260,15 @@ pub(crate) struct Sema {
     pub(crate) assoc_const_active: Vec<(TypeId, usize, String, Vec<TypeId>)>,
     pub(crate) assoc_const_cache: AssocConstCache,
     pub(crate) const_fns: BTreeMap<FnId, (usize, Option<TypeId>, Rc<FnDecl>)>,
+    pub(crate) const_fn_substs: BTreeMap<FnId, SubstEnv>,
     pub(crate) const_env: Vec<BTreeMap<String, (ConstVal, TypeId)>>,
     pub(crate) const_untyped_arrays: BTreeSet<(usize, String)>,
     pub(crate) const_fn_ret_ty: Vec<TypeId>,
+    pub(crate) const_eval_depth: u32,
+    pub(crate) const_eval_touched_async: bool,
+    pub(crate) async_layouts_finalized: bool,
+    pub(crate) deferred_async_consts: Vec<DeferredAsyncConst>,
+    pub(crate) deferred_async_const_cache: BTreeMap<(TypeId, String), GlobalId>,
     pub(crate) static_vals: BTreeMap<GlobalId, ConstVal>,
     pub(crate) local_item_types: BTreeMap<(FileId, Option<TypeId>, Span, String), TypeId>,
     pub(crate) local_generic_types: BTreeMap<(FileId, Span, String), GenericTypeId>,
@@ -285,7 +300,7 @@ pub(crate) struct Sema {
     pub(crate) vtables: Vec<HirVtable>,
     pub(crate) vtable_concrete_tys: Vec<TypeId>,
     pub(crate) vtable_cache: BTreeMap<(TypeId, TypeId), VtableId>,
-    pub(crate) fn_ptr_vtable_shims: BTreeMap<TypeId, FnId>,
+    pub(crate) fn_ptr_vtable_shims: BTreeMap<(TypeId, bool), FnId>,
     pub(crate) ctor_fn_cache: BTreeMap<(TypeId, Option<usize>), FnId>,
     pub(crate) drop_trait_id: Option<TraitId>,
     pub(crate) local_trait_impl_methods: BTreeMap<(TypeId, TraitId, String), FnId>,
@@ -359,9 +374,15 @@ impl Sema {
             assoc_const_active: Vec::new(),
             assoc_const_cache: BTreeMap::new(),
             const_fns: BTreeMap::new(),
+            const_fn_substs: BTreeMap::new(),
             const_env: Vec::new(),
             const_untyped_arrays: BTreeSet::new(),
             const_fn_ret_ty: Vec::new(),
+            const_eval_depth: 0,
+            const_eval_touched_async: false,
+            async_layouts_finalized: false,
+            deferred_async_consts: Vec::new(),
+            deferred_async_const_cache: BTreeMap::new(),
             static_vals: BTreeMap::new(),
             local_item_types: BTreeMap::new(),
             local_generic_types: BTreeMap::new(),
@@ -749,6 +770,84 @@ impl Sema {
             debug_sources,
             native_links: core::mem::take(&mut self.native_links),
         })
+    }
+
+    pub(crate) fn type_contains_async_future(&self, ty: TypeId) -> bool {
+        fn walk(sema: &Sema, ty: TypeId, depth: u32) -> bool {
+            if depth > 32 {
+                return false;
+            }
+            if sema.async_futures.contains_key(&ty) {
+                return true;
+            }
+            match sema.types.get(ty) {
+                TypeKind::Struct(st) => st.fields.iter().any(|f| walk(sema, f.ty, depth + 1)),
+                TypeKind::Union(un) => un.fields.iter().any(|f| walk(sema, f.ty, depth + 1)),
+                TypeKind::Enum(en) => en
+                    .variants
+                    .iter()
+                    .any(|v| v.fields.iter().any(|f| walk(sema, f.ty, depth + 1))),
+                TypeKind::Tuple(tt) => tt.elems.iter().any(|&e| walk(sema, e, depth + 1)),
+                TypeKind::Array { elem, .. } => walk(sema, *elem, depth + 1),
+                _ => false,
+            }
+        }
+        if self.async_futures.is_empty() {
+            return false;
+        }
+        walk(self, ty, 0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn register_deferred_async_const(
+        &mut self,
+        cache_key: Option<(TypeId, String)>,
+        provisional: &ConstVal,
+        ty: TypeId,
+        expr: Expr,
+        mod_id: usize,
+        self_ty: Option<TypeId>,
+        subst: Option<SubstEnv>,
+        span: Span,
+    ) -> GlobalId {
+        if let Some(ref key) = cache_key
+            && let Some(&gid) = self.deferred_async_const_cache.get(key)
+        {
+            return gid;
+        }
+        let sz = self.types.size_of(ty) as usize;
+        let mut bytes = vec![0u8; sz.max(1)];
+        let mut relocs = Vec::new();
+        provisional.encode(&self.types, ty, 0, &mut bytes, &mut relocs);
+        let gid = GlobalId(self.globals.len() as u32);
+        let name = format!("__rs_async_const_{}", gid.0);
+        self.globals.push(HirGlobal {
+            id: gid,
+            name: name.clone(),
+            link_name: name,
+            ty,
+            is_mut: false,
+            is_extern: false,
+            is_exported: false,
+            is_thread_local: false,
+            is_used: false,
+            link_section: None,
+            init: HirGlobalInit::Bytes { bytes, relocs },
+            file: FileId(0),
+            span,
+        });
+        if let Some(key) = cache_key {
+            self.deferred_async_const_cache.insert(key, gid);
+        }
+        self.deferred_async_consts.push(DeferredAsyncConst {
+            gid,
+            expr,
+            ty,
+            mod_id,
+            self_ty,
+            subst,
+        });
+        gid
     }
 
     pub(crate) fn discard_mono_worklist_from(&mut self, wl_snap: usize) {

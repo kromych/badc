@@ -29,6 +29,22 @@ pub(super) struct CapturedVar {
 }
 
 #[derive(Debug, Clone)]
+pub(super) struct AsyncFieldCap {
+    pub local: LocalId,
+    pub inner_ty: TypeId,
+    pub by_ref: bool,
+    pub ref_mut: bool,
+    pub is_mut_binding: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(super) enum CapSource {
+    WholeVar,
+    VarField(String, usize, u64),
+    OuterField(String),
+}
+
+#[derive(Debug, Clone)]
 pub(super) struct CapturedEnv {
     pub env_local: LocalId,
     pub env_ty: TypeId,
@@ -73,6 +89,60 @@ impl<'a> BodyChecker<'a> {
             .as_ref()
             .and_then(|ce| ce.vars.get(name))
             .map(|cv| cv.inner_ty)
+    }
+
+    pub(super) fn capturable_field_info(
+        &self,
+        var: &str,
+        field: &str,
+    ) -> Option<(TypeId, bool, bool, bool)> {
+        let key = (String::from(var), String::from(field));
+        if let Some(fc) = self.async_field_captures.get(&key) {
+            return Some((fc.inner_ty, fc.by_ref, fc.ref_mut, fc.is_mut_binding));
+        }
+        self.captured_env
+            .as_ref()
+            .and_then(|ce| ce.field_vars.get(&key))
+            .map(|cv| (cv.inner_ty, cv.by_ref, cv.ref_mut, cv.is_mut_binding))
+    }
+
+    pub(super) fn capturable_field_ty(&self, var: &str, field: &str) -> Option<TypeId> {
+        self.capturable_field_info(var, field).map(|(ty, ..)| ty)
+    }
+
+    pub(super) fn has_capturable_field(&self, var: &str, field: &str) -> bool {
+        self.capturable_field_info(var, field).is_some()
+    }
+
+    pub(super) fn is_capturable_field_mut(&self, var: &str, field: &str) -> bool {
+        self.capturable_field_info(var, field)
+            .is_some_and(|(_, by_ref, ref_mut, is_mut)| is_mut && (!by_ref || ref_mut))
+    }
+
+    pub(super) fn emit_cap_source_access(
+        &mut self,
+        var_name: &str,
+        src: &CapSource,
+        inner_ty: TypeId,
+        span: Span,
+    ) -> Option<HirExpr> {
+        match src {
+            CapSource::WholeVar => self.emit_var_access(var_name, span),
+            CapSource::VarField(_, fi_idx, fi_off) => {
+                let base_access = self.emit_var_access(var_name, span)?;
+                Some(HirExpr {
+                    kind: HirExprKind::Field {
+                        base: Box::new(base_access),
+                        field_idx: *fi_idx,
+                        offset: *fi_off,
+                        is_packed: false,
+                    },
+                    ty: inner_ty,
+                    span,
+                })
+            }
+            CapSource::OuterField(fname) => self.emit_captured_field_access(var_name, fname, span),
+        }
     }
 
     /// Lower a reference to an outer local or captured environment variable as an HIR lvalue.
@@ -160,12 +230,35 @@ impl<'a> BodyChecker<'a> {
         field_name: &str,
         span: Span,
     ) -> Option<HirExpr> {
+        let key = (String::from(var), String::from(field_name));
+        if let Some(fc) = self.async_field_captures.get(&key).cloned() {
+            if fc.by_ref {
+                let ref_ty = self
+                    .sema
+                    .types
+                    .intern_ref(fc.ref_mut && fc.is_mut_binding, fc.inner_ty);
+                return Some(HirExpr {
+                    kind: HirExprKind::Unary {
+                        op: UnaryOp::Deref,
+                        expr: Box::new(HirExpr {
+                            kind: HirExprKind::Local(fc.local),
+                            ty: ref_ty,
+                            span,
+                        }),
+                    },
+                    ty: fc.inner_ty,
+                    span,
+                });
+            }
+            return Some(HirExpr {
+                kind: HirExprKind::Local(fc.local),
+                ty: fc.inner_ty,
+                span,
+            });
+        }
         let (env_local, env_ty, env_by_val, cv) = {
             let ce = self.captured_env.as_ref()?;
-            let cv = ce
-                .field_vars
-                .get(&(String::from(var), String::from(field_name)))?
-                .clone();
+            let cv = ce.field_vars.get(&key)?.clone();
             (ce.env_local, ce.env_ty, ce.env_by_val, cv)
         };
         let env_base = if env_by_val {
@@ -467,7 +560,7 @@ impl<'a> BodyChecker<'a> {
         struct CapEntry {
             env_field: String,
             var_name: String,
-            src_field: Option<(String, usize, u64)>,
+            src: CapSource,
             inner_ty: TypeId,
             by_ref: bool,
             ref_mut: bool,
@@ -487,7 +580,6 @@ impl<'a> BodyChecker<'a> {
                 && !self.sema.has_explicit_drop_impl(inner_ty)
                 && let Some(fnames) = field_uses.get(cname)
                 && !fnames.is_empty()
-                && (!is_move || !self.sema.type_needs_drop(inner_ty))
                 && let TypeKind::Struct(st) = self.sema.types.get(inner_ty).clone()
                 && st.repr.packed.is_none()
             {
@@ -536,6 +628,8 @@ impl<'a> BodyChecker<'a> {
                         };
                         let outer_is_mut = if let Some((lid, _)) = self.lookup_local(cname) {
                             self.locals[lid.0 as usize].is_mut
+                        } else if let Some(&(_, _, is_mut)) = self.async_ref_captures.get(cname) {
+                            is_mut
                         } else if let Some(ref env) = self.captured_env {
                             env.vars.get(cname).is_some_and(|cv| cv.is_mut_binding)
                         } else {
@@ -545,7 +639,7 @@ impl<'a> BodyChecker<'a> {
                         capture_entries.push(CapEntry {
                             env_field,
                             var_name: cname.clone(),
-                            src_field: Some((fname, fi_idx, fi_off)),
+                            src: CapSource::VarField(fname, fi_idx, fi_off),
                             inner_ty: fi_ty,
                             by_ref,
                             ref_mut,
@@ -563,6 +657,8 @@ impl<'a> BodyChecker<'a> {
             }
             let is_mut_binding = if let Some((lid, _)) = self.lookup_local(cname) {
                 self.locals[lid.0 as usize].is_mut
+            } else if let Some(&(_, _, is_mut)) = self.async_ref_captures.get(cname) {
+                is_mut
             } else if let Some(ref env) = self.captured_env {
                 env.vars.get(cname).is_some_and(|cv| cv.is_mut_binding)
             } else {
@@ -587,12 +683,64 @@ impl<'a> BodyChecker<'a> {
             capture_entries.push(CapEntry {
                 env_field: cname.clone(),
                 var_name: cname.clone(),
-                src_field: None,
+                src: CapSource::WholeVar,
                 inner_ty,
                 by_ref,
                 ref_mut,
                 is_mut_binding,
             });
+        }
+        for (cname, fnames) in &field_uses {
+            if cap_indices.contains_key(cname) || self.lookup_local(cname).is_some() {
+                continue;
+            }
+            for fname in fnames {
+                let Some((fi_ty, _, _, outer_is_mut)) = self.capturable_field_info(cname, fname)
+                else {
+                    continue;
+                };
+                let env_field = format!("__fcap_{}_{}", field_specs.len(), fname);
+                let fmode = field_modes
+                    .get(&(cname.clone(), fname.clone()))
+                    .copied()
+                    .unwrap_or(0);
+                let f_consumed_drop = fmode == 2
+                    && !matches!(self.sema.types.get(fi_ty), TypeKind::Ref { .. })
+                    && self.sema.type_is_non_copy_for_capture(fi_ty);
+                if f_consumed_drop {
+                    consumes_env = true;
+                }
+                let copy_ref = matches!(
+                    self.sema.types.get(fi_ty),
+                    TypeKind::Ref { mutable: false, .. }
+                ) || (fmode == 2
+                    && matches!(
+                        self.sema.types.get(fi_ty),
+                        TypeKind::Ref { mutable: true, .. }
+                    ));
+                let copy_closure =
+                    fmode == 2 && !outer_is_mut && self.sema.closures.contains_key(&fi_ty);
+                let (by_ref, ref_mut, field_ty) =
+                    if is_move || f_consumed_drop || copy_ref || copy_closure {
+                        (false, false, fi_ty)
+                    } else if fmode >= 1 {
+                        let rty = self.sema.types.intern_ref(true, fi_ty);
+                        (true, true, rty)
+                    } else {
+                        let rty = self.sema.types.intern_ref(false, fi_ty);
+                        (true, false, rty)
+                    };
+                field_specs.push((env_field.clone(), field_ty));
+                capture_entries.push(CapEntry {
+                    env_field,
+                    var_name: cname.clone(),
+                    src: CapSource::OuterField(fname.clone()),
+                    inner_ty: fi_ty,
+                    by_ref,
+                    ref_mut,
+                    is_mut_binding: outer_is_mut,
+                });
+            }
         }
 
         let recheck_key = (self.file, span, param_tys.clone(), field_specs.clone());
@@ -601,23 +749,9 @@ impl<'a> BodyChecker<'a> {
         {
             let mut init_fields = Vec::with_capacity(capture_entries.len());
             for (idx, cap) in capture_entries.iter().enumerate() {
-                let base_access = self
-                    .emit_var_access(&cap.var_name, span)
+                let access = self
+                    .emit_cap_source_access(&cap.var_name, &cap.src, cap.inner_ty, span)
                     .expect("captured variable must exist");
-                let access = if let Some((_, fi_idx, fi_off)) = cap.src_field {
-                    HirExpr {
-                        kind: HirExprKind::Field {
-                            base: Box::new(base_access),
-                            field_idx: fi_idx,
-                            offset: fi_off,
-                            is_packed: false,
-                        },
-                        ty: cap.inner_ty,
-                        span,
-                    }
-                } else {
-                    base_access
-                };
                 let val = if cap.by_ref {
                     let rty = self.sema.types.intern_ref(cap.ref_mut, access.ty);
                     HirExpr {
@@ -670,10 +804,13 @@ impl<'a> BodyChecker<'a> {
                 ref_mut: cap.ref_mut,
                 is_mut_binding: cap.is_mut_binding,
             };
-            if let Some((ref fname, _, _)) = cap.src_field {
-                field_cap_map.insert((cap.var_name.clone(), fname.clone()), cv);
-            } else {
-                cap_map.insert(cap.var_name.clone(), cv);
+            match &cap.src {
+                CapSource::VarField(fname, _, _) | CapSource::OuterField(fname) => {
+                    field_cap_map.insert((cap.var_name.clone(), fname.clone()), cv);
+                }
+                CapSource::WholeVar => {
+                    cap_map.insert(cap.var_name.clone(), cv);
+                }
             }
         }
 
@@ -766,6 +903,7 @@ impl<'a> BodyChecker<'a> {
             loops: Vec::new(),
             captured_env: None,
             async_ref_captures: BTreeMap::new(),
+            async_field_captures: BTreeMap::new(),
             in_async: false,
             hint_env: Vec::new(),
             hint_target_gid: None,
@@ -1618,23 +1756,9 @@ impl<'a> BodyChecker<'a> {
         // 7. Construct the capture environment struct at the closure literal site.
         let mut init_fields = Vec::with_capacity(capture_entries.len());
         for (idx, cap) in capture_entries.iter().enumerate() {
-            let base_access = self
-                .emit_var_access(&cap.var_name, span)
+            let access = self
+                .emit_cap_source_access(&cap.var_name, &cap.src, cap.inner_ty, span)
                 .expect("captured variable must exist");
-            let access = if let Some((_, fi_idx, fi_off)) = cap.src_field {
-                HirExpr {
-                    kind: HirExprKind::Field {
-                        base: Box::new(base_access),
-                        field_idx: fi_idx,
-                        offset: fi_off,
-                        is_packed: false,
-                    },
-                    ty: cap.inner_ty,
-                    span,
-                }
-            } else {
-                base_access
-            };
             let val = if cap.by_ref {
                 let rty = self.sema.types.intern_ref(cap.ref_mut, access.ty);
                 HirExpr {
@@ -1882,8 +2006,17 @@ impl<'a> BodyChecker<'a> {
     }
 
     fn field_chain_ty(&self, var: &str, fields: &[&str]) -> Option<TypeId> {
-        let mut ty = self.capturable_var_ty(var)?;
-        for &fname in fields {
+        let (mut ty, rest) = if let Some(vty) = self.capturable_var_ty(var) {
+            (vty, fields)
+        } else if let Some((&first, tail)) = fields.split_first()
+            && self.lookup_local(var).is_none()
+            && let Some(fty) = self.capturable_field_ty(var, first)
+        {
+            (fty, tail)
+        } else {
+            return None;
+        };
+        for &fname in rest {
             match self.sema.types.get(ty) {
                 TypeKind::Struct(st) => {
                     let fi = st.fields.iter().find(|f| f.name == fname)?;
@@ -2338,9 +2471,25 @@ impl<'a> BodyChecker<'a> {
                 self.scan_expr_captures(lhs, bound, out, indices, field_modes);
                 self.scan_expr_captures(rhs, bound, out, indices, field_modes);
             }
-            ExprKind::Cast { expr: inner, .. }
-            | ExprKind::Field { base: inner, .. }
-            | ExprKind::Try(inner) => {
+            ExprKind::Cast { expr: inner, .. } => {
+                self.scan_expr_captures(inner, bound, out, indices, field_modes);
+            }
+            ExprKind::Field { base: inner, field } => {
+                if matches!(field, FieldName::Named(n) if n == "await") {
+                    self.record_move_expr_capture(inner, bound, out, indices, field_modes);
+                } else if let FieldName::Named(fname) = field
+                    && let Some(vname) = bare_ident_expr(inner)
+                    && !bound.iter().any(|s| s.contains(vname))
+                    && (self.has_capturable_var(vname)
+                        || (self.lookup_local(vname).is_none()
+                            && self.has_capturable_field(vname, fname)))
+                {
+                    Self::record_field_mode(bound, vname, fname, 0, field_modes);
+                }
+                self.scan_expr_captures(inner, bound, out, indices, field_modes);
+            }
+            ExprKind::Try(inner) => {
+                self.record_move_expr_capture(inner, bound, out, indices, field_modes);
                 self.scan_expr_captures(inner, bound, out, indices, field_modes);
             }
             ExprKind::Call { callee, args } => {
@@ -2350,6 +2499,14 @@ impl<'a> BodyChecker<'a> {
                 {
                     let mode = if ci.consumes_env { 2 } else { 1 };
                     self.record_capture(root, mode, bound, out, indices);
+                } else if let Some((vname, chain)) = field_chain_expr(callee)
+                    && !bound.iter().any(|s| s.contains(vname))
+                    && let Some(cty) = self.field_chain_ty(vname, &chain)
+                    && let Some(ci) = self.sema.closures.get(&cty)
+                {
+                    let mode = if ci.consumes_env { 2 } else { 1 };
+                    self.record_capture(vname, mode, bound, out, indices);
+                    Self::record_field_mode(bound, vname, chain[0], mode, field_modes);
                 }
                 self.scan_expr_captures(callee, bound, out, indices, field_modes);
                 for a in args {
@@ -2380,6 +2537,11 @@ impl<'a> BodyChecker<'a> {
                     && self.is_capturable_var_mut(root)
                 {
                     self.record_mut_place_capture(receiver, bound, out, indices, field_modes);
+                } else if let Some((vname, first_field)) = root_var_and_first_field(receiver)
+                    && self.lookup_local(vname).is_none()
+                    && self.is_capturable_field_mut(vname, first_field)
+                {
+                    Self::record_field_mode(bound, vname, first_field, 1, field_modes);
                 }
                 self.scan_expr_captures(receiver, bound, out, indices, field_modes);
                 for a in args {
@@ -2428,6 +2590,11 @@ impl<'a> BodyChecker<'a> {
                     && self.is_capturable_var_mut(root)
                 {
                     self.record_mut_place_capture(target, bound, out, indices, field_modes);
+                } else if let Some((vname, first_field)) = root_var_and_first_field(target)
+                    && self.lookup_local(vname).is_none()
+                    && self.is_capturable_field_mut(vname, first_field)
+                {
+                    Self::record_field_mode(bound, vname, first_field, 1, field_modes);
                 }
                 self.scan_expr_captures(target, bound, out, indices, field_modes);
                 for a in args {
@@ -2462,6 +2629,9 @@ impl<'a> BodyChecker<'a> {
                     for (vname, _) in inner_out {
                         self.record_capture(&vname, 2, bound, out, indices);
                     }
+                    for ((vname, fname), _) in inner_fmodes {
+                        Self::record_field_mode(bound, &vname, &fname, 2, field_modes);
+                    }
                 } else {
                     self.scan_value_expr_captures(cbody, bound, out, indices, field_modes);
                 }
@@ -2493,6 +2663,9 @@ impl<'a> BodyChecker<'a> {
                     );
                     for (vname, _) in inner_out {
                         self.record_capture(&vname, 2, bound, out, indices);
+                    }
+                    for ((vname, fname), _) in inner_fmodes {
+                        Self::record_field_mode(bound, &vname, &fname, 2, field_modes);
                     }
                 } else {
                     self.scan_value_expr_captures(&ablk_expr, bound, out, indices, field_modes);
@@ -2825,7 +2998,7 @@ pub(super) fn patch_provisional_try_returns(expr: &mut HirExpr, ret_ty: TypeId, 
         | HirExprKind::Field { base: e, .. }
         | HirExprKind::UnionField { base: e, .. }
         | HirExprKind::ArrayToSlice { array_ptr: e, .. }
-        | HirExprKind::DropBoxDyn(e)
+        | HirExprKind::DropBoxDyn { ptr: e, .. }
         | HirExprKind::SliceLen(e)
         | HirExprKind::SlicePtr(e)
         | HirExprKind::Await { into_fut: e, .. } => {
@@ -2931,7 +3104,7 @@ pub(super) fn patch_provisional_try_returns(expr: &mut HirExpr, ret_ty: TypeId, 
     }
 }
 
-fn collect_field_capture_uses(
+pub(super) fn collect_field_capture_uses(
     expr: &Expr,
     bound: &mut Vec<BTreeSet<String>>,
     whole: &mut BTreeSet<String>,
@@ -2954,6 +3127,7 @@ fn collect_field_capture_uses(
         }
         ExprKind::Field { base, field } => {
             if let FieldName::Named(fname) = field
+                && fname != "await"
                 && let ExprKind::Path {
                     segs,
                     parent_ty_args,
@@ -3106,24 +3280,15 @@ fn collect_field_capture_uses(
         ExprKind::Closure {
             params, body: sub, ..
         } => {
-            // Nested closures capture whole vars so outer field-capture doesn't shadow them.
-            let mut sub_fields: BTreeMap<String, Vec<String>> = BTreeMap::new();
             bound.push(BTreeSet::new());
             for cp in params {
                 collect_pat_bindings(&cp.pat, bound.last_mut().unwrap());
             }
-            collect_field_capture_uses(sub, bound, whole, &mut sub_fields);
+            collect_field_capture_uses(sub, bound, whole, fields);
             bound.pop();
-            for k in sub_fields.into_keys() {
-                whole.insert(k);
-            }
         }
         ExprKind::Async { body, .. } => {
-            let mut sub_fields: BTreeMap<String, Vec<String>> = BTreeMap::new();
-            collect_block_field_capture_uses(body, bound, whole, &mut sub_fields);
-            for k in sub_fields.into_keys() {
-                whole.insert(k);
-            }
+            collect_block_field_capture_uses(body, bound, whole, fields);
         }
         ExprKind::FormatPrint { args, .. } | ExprKind::Panic { args, .. } => {
             for a in args {

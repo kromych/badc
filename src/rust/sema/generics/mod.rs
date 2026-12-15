@@ -612,7 +612,7 @@ impl Sema {
                     variants: Vec::new(),
                     size: 4,
                     align: 4,
-                    null_ptr_niche: None,
+                    niche: None,
                 }));
                 self.mono_types.insert(cache_key.clone(), ty_id);
                 self.mono_type_origin.insert(ty_id, (gid, mono_args));
@@ -670,7 +670,7 @@ impl Sema {
                     et.variants = lay.variants;
                     et.size = lay.size;
                     et.align = lay.align;
-                    et.null_ptr_niche = lay.null_ptr_niche;
+                    et.niche = lay.niche;
                 }
                 Ok(ty_id)
             }
@@ -1457,14 +1457,31 @@ impl Sema {
                 self.match_impl_target(&block.generics, &block.target, target_ty, imp_mod)
                 && let ItemKind::Const(cdecl) = &block.items[item_idx].kind
             {
-                self.push_subst(subst);
+                let prev_touched = self.const_eval_touched_async;
+                self.const_eval_touched_async = false;
+                self.push_subst(subst.clone());
                 let res = (|| -> Result<(ConstVal, TypeId), RustError> {
                     let cty = self.resolve_type(&cdecl.ty, imp_mod, Some(target_ty))?;
                     self.eval_const_expr(&cdecl.init, Some(cty), imp_mod, Some(target_ty))
                 })();
                 self.pop_subst();
-                if let Ok(val) = res {
-                    return Some(val);
+                let touched = self.const_eval_touched_async;
+                self.const_eval_touched_async = prev_touched || touched;
+                if let Ok((cv, cty)) = res {
+                    if touched && !self.async_layouts_finalized && self.const_eval_depth == 0 {
+                        let gid = self.register_deferred_async_const(
+                            Some((target_ty, String::from(const_name))),
+                            &cv,
+                            cty,
+                            cdecl.init.clone(),
+                            imp_mod,
+                            Some(target_ty),
+                            Some(subst),
+                            cdecl.span,
+                        );
+                        return Some((ConstVal::DeferredGlobal(gid), cty));
+                    }
+                    return Some((cv, cty));
                 }
             }
         }
@@ -2545,6 +2562,11 @@ impl Sema {
                 .unwrap_or_default(),
             MonoFnKey::Free(_) => Vec::new(),
         };
+        if decl.is_const {
+            self.const_fns
+                .insert(fid, (mod_id, self_ty, Rc::new(decl.clone())));
+            self.const_fn_substs.insert(fid, subst.clone());
+        }
         let pf = PendingFn {
             mod_id,
             file,

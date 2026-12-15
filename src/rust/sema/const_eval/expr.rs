@@ -6,7 +6,10 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::{ConstControl, ConstVal, coerce_const_val, decode_const_val, eval_int_binop, mask_int};
+use super::{
+    ConstControl, ConstVal, coerce_const_val, decode_const_val, encode_enum_tag_or_niche,
+    eval_int_binop, mask_int,
+};
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::HirReloc;
@@ -15,26 +18,39 @@ use crate::rust::types::*;
 
 impl Sema {
     fn is_const_layout_known(&self, tid: TypeId) -> bool {
-        if self.layouts_resolved {
+        self.is_const_layout_known_depth(tid, 0)
+    }
+
+    fn is_const_layout_known_depth(&self, tid: TypeId, depth: usize) -> bool {
+        if self.layouts_resolved || depth > 16 {
             return true;
         }
         match self.types.get(tid) {
             TypeKind::Struct(s) => {
                 (self.resolved_layouts.contains(&tid) || self.mono_type_origin.contains_key(&tid))
-                    && s.fields.iter().all(|f| self.is_const_layout_known(f.ty))
+                    && s.fields
+                        .iter()
+                        .all(|f| self.is_const_layout_known_depth(f.ty, depth + 1))
             }
             TypeKind::Union(u) => {
                 (self.resolved_layouts.contains(&tid) || self.mono_type_origin.contains_key(&tid))
-                    && u.fields.iter().all(|f| self.is_const_layout_known(f.ty))
+                    && u.fields
+                        .iter()
+                        .all(|f| self.is_const_layout_known_depth(f.ty, depth + 1))
             }
             TypeKind::Enum(e) => {
                 (self.resolved_layouts.contains(&tid) || self.mono_type_origin.contains_key(&tid))
-                    && e.variants
-                        .iter()
-                        .all(|v| v.fields.iter().all(|f| self.is_const_layout_known(f.ty)))
+                    && e.variants.iter().all(|v| {
+                        v.fields
+                            .iter()
+                            .all(|f| self.is_const_layout_known_depth(f.ty, depth + 1))
+                    })
             }
-            TypeKind::Array { elem, .. } => self.is_const_layout_known(*elem),
-            TypeKind::Tuple(t) => t.elems.iter().all(|&e| self.is_const_layout_known(e)),
+            TypeKind::Array { elem, .. } => self.is_const_layout_known_depth(*elem, depth + 1),
+            TypeKind::Tuple(t) => t
+                .elems
+                .iter()
+                .all(|&e| self.is_const_layout_known_depth(e, depth + 1)),
             _ => true,
         }
     }
@@ -62,6 +78,19 @@ impl Sema {
     }
 
     pub(crate) fn eval_const_expr(
+        &mut self,
+        expr: &Expr,
+        expected_ty: Option<TypeId>,
+        mod_id: usize,
+        self_ty: Option<TypeId>,
+    ) -> Result<(ConstVal, TypeId), RustError> {
+        self.const_eval_depth += 1;
+        let res = self.eval_const_expr_inner(expr, expected_ty, mod_id, self_ty);
+        self.const_eval_depth -= 1;
+        res
+    }
+
+    fn eval_const_expr_inner(
         &mut self,
         expr: &Expr,
         expected_ty: Option<TypeId>,
@@ -149,17 +178,23 @@ impl Sema {
                             if !e.has_payload {
                                 return Ok((ConstVal::Int(v.discriminant), tid));
                             }
+                            if !self.is_const_layout_known(tid) {
+                                return Err(RustError::new(
+                                    Phase::Sema,
+                                    expr.span,
+                                    "type layout not yet resolved",
+                                ));
+                            }
                             let mut bytes = vec![0u8; e.size as usize];
                             let mut relocs = Vec::new();
-                            if e.null_ptr_niche.is_none() {
-                                ConstVal::Int(v.discriminant).encode(
-                                    &self.types,
-                                    e.tag_ty,
-                                    0,
-                                    &mut bytes,
-                                    &mut relocs,
-                                );
-                            }
+                            encode_enum_tag_or_niche(
+                                &self.types,
+                                &e,
+                                v_idx,
+                                0,
+                                &mut bytes,
+                                &mut relocs,
+                            );
                             return Ok((ConstVal::Aggregate { bytes, relocs }, tid));
                         }
                     }
@@ -173,25 +208,31 @@ impl Sema {
                     if matches!(lv, ConstVal::UntypedNone)
                         && let Some(exp) = expected_ty
                         && let TypeKind::Enum(e) = self.types.get(exp).clone()
-                        && let Some(v) = e
+                        && let Some(v_idx) = e
                             .variants
                             .iter()
-                            .find(|v| v.name == "None" && v.fields.is_empty())
+                            .position(|v| v.name == "None" && v.fields.is_empty())
                     {
                         if !e.has_payload {
-                            return Ok((ConstVal::Int(v.discriminant), exp));
+                            return Ok((ConstVal::Int(e.variants[v_idx].discriminant), exp));
+                        }
+                        if !self.is_const_layout_known(exp) {
+                            return Err(RustError::new(
+                                Phase::Sema,
+                                expr.span,
+                                "type layout not yet resolved",
+                            ));
                         }
                         let mut bytes = vec![0u8; e.size as usize];
                         let mut relocs = Vec::new();
-                        if e.null_ptr_niche.is_none() {
-                            ConstVal::Int(v.discriminant).encode(
-                                &self.types,
-                                e.tag_ty,
-                                0,
-                                &mut bytes,
-                                &mut relocs,
-                            );
-                        }
+                        encode_enum_tag_or_niche(
+                            &self.types,
+                            &e,
+                            v_idx,
+                            0,
+                            &mut bytes,
+                            &mut relocs,
+                        );
                         return Ok((ConstVal::Aggregate { bytes, relocs }, exp));
                     }
                     if let Some(exp) = expected_ty {
@@ -367,40 +408,31 @@ impl Sema {
                 if let Some((enum_ty, v_idx)) =
                     self.resolve_enum_variant_path(segs, mod_id, self_ty)
                 {
-                    let (disc, has_payload, size, align, tag_ty, is_niche) =
-                        match self.types.get(enum_ty) {
-                            TypeKind::Enum(e) => {
-                                let v = &e.variants[v_idx];
-                                if !v.fields.is_empty() {
-                                    return Err(RustError::new(
-                                        Phase::Sema,
-                                        expr.span,
-                                        format!(
-                                            "enum variant `{}::{}` requires fields",
-                                            e.name, v.name
-                                        ),
-                                    ));
-                                }
-                                (
-                                    v.discriminant,
-                                    e.has_payload,
-                                    e.size,
-                                    e.align,
-                                    e.tag_ty,
-                                    e.null_ptr_niche.is_some(),
-                                )
-                            }
-                            _ => unreachable!(),
-                        };
-                    if !has_payload {
-                        return Ok((ConstVal::Int(disc), enum_ty));
+                    let e = match self.types.get(enum_ty).clone() {
+                        TypeKind::Enum(e) => e,
+                        _ => unreachable!(),
+                    };
+                    let v = &e.variants[v_idx];
+                    if !v.fields.is_empty() {
+                        return Err(RustError::new(
+                            Phase::Sema,
+                            expr.span,
+                            format!("enum variant `{}::{}` requires fields", e.name, v.name),
+                        ));
                     }
-                    let mut bytes = vec![0u8; size as usize];
+                    if !e.has_payload {
+                        return Ok((ConstVal::Int(v.discriminant), enum_ty));
+                    }
+                    if !self.is_const_layout_known(enum_ty) {
+                        return Err(RustError::new(
+                            Phase::Sema,
+                            expr.span,
+                            "type layout not yet resolved",
+                        ));
+                    }
+                    let mut bytes = vec![0u8; e.size as usize];
                     let mut relocs = Vec::new();
-                    if !is_niche {
-                        ConstVal::Int(disc).encode(&self.types, tag_ty, 0, &mut bytes, &mut relocs);
-                    }
-                    let _ = align;
+                    encode_enum_tag_or_niche(&self.types, &e, v_idx, 0, &mut bytes, &mut relocs);
                     return Ok((ConstVal::Aggregate { bytes, relocs }, enum_ty));
                 }
                 if let Some((gid, gty)) = self.resolve_static_path(segs, mod_id) {
@@ -460,25 +492,34 @@ impl Sema {
                                     self.generic_types[gid.0 as usize].name == segs[segs.len() - 2]
                                 });
                             if enum_matches
-                                && let Some(v) = e
+                                && let Some(v_idx) = e
                                     .variants
                                     .iter()
-                                    .find(|v| v.name == *last && v.fields.is_empty())
+                                    .position(|v| v.name == *last && v.fields.is_empty())
                             {
                                 if !e.has_payload {
-                                    return Ok((ConstVal::Int(v.discriminant), exp));
+                                    return Ok((
+                                        ConstVal::Int(e.variants[v_idx].discriminant),
+                                        exp,
+                                    ));
+                                }
+                                if !self.is_const_layout_known(exp) {
+                                    return Err(RustError::new(
+                                        Phase::Sema,
+                                        expr.span,
+                                        "type layout not yet resolved",
+                                    ));
                                 }
                                 let mut bytes = vec![0u8; e.size as usize];
                                 let mut relocs = Vec::new();
-                                if e.null_ptr_niche.is_none() {
-                                    ConstVal::Int(v.discriminant).encode(
-                                        &self.types,
-                                        e.tag_ty,
-                                        0,
-                                        &mut bytes,
-                                        &mut relocs,
-                                    );
-                                }
+                                encode_enum_tag_or_niche(
+                                    &self.types,
+                                    &e,
+                                    v_idx,
+                                    0,
+                                    &mut bytes,
+                                    &mut relocs,
+                                );
                                 return Ok((ConstVal::Aggregate { bytes, relocs }, exp));
                             }
                         }
@@ -926,6 +967,12 @@ impl Sema {
                 ))
             }
             ExprKind::OffsetOf { ty, fields } => {
+                if !self.async_layouts_finalized
+                    && let Ok(tid) = self.resolve_type(ty, mod_id, self_ty)
+                    && self.type_contains_async_future(tid)
+                {
+                    self.const_eval_touched_async = true;
+                }
                 let off = self.compute_offset_of(ty, fields, mod_id, self_ty, expr.span)?;
                 Ok((ConstVal::Int(off as i128), TY_USIZE))
             }
@@ -1031,6 +1078,9 @@ impl Sema {
                     }
                     if last == "needs_drop" {
                         return Ok((ConstVal::Bool(self.type_needs_drop(tid)), TY_BOOL));
+                    }
+                    if !self.async_layouts_finalized && self.type_contains_async_future(tid) {
+                        self.const_eval_touched_async = true;
                     }
                     let val = if last == "size_of" {
                         self.types.size_of(tid)
@@ -1319,21 +1369,19 @@ impl Sema {
                             None
                         });
                     if let Some((enum_ty, v_idx)) = resolved_enum_var {
-                        let (disc, fields, payload_off, size, tag_ty, is_niche) =
-                            match self.types.get(enum_ty) {
-                                TypeKind::Enum(e) => {
-                                    let v = &e.variants[v_idx];
-                                    (
-                                        v.discriminant,
-                                        v.fields.clone(),
-                                        e.payload_offset,
-                                        e.size,
-                                        e.tag_ty,
-                                        e.null_ptr_niche.is_some(),
-                                    )
-                                }
-                                _ => unreachable!(),
-                            };
+                        if !self.is_const_layout_known(enum_ty) {
+                            return Err(RustError::new(
+                                Phase::Sema,
+                                expr.span,
+                                "type layout not yet resolved",
+                            ));
+                        }
+                        let e = match self.types.get(enum_ty).clone() {
+                            TypeKind::Enum(e) => e,
+                            _ => unreachable!(),
+                        };
+                        let fields = e.variants[v_idx].fields.clone();
+                        let payload_off = e.payload_offset;
                         if args.len() != fields.len() {
                             return Err(RustError::new(
                                 Phase::Sema,
@@ -1345,17 +1393,16 @@ impl Sema {
                                 ),
                             ));
                         }
-                        let mut bytes = vec![0u8; size as usize];
+                        let mut bytes = vec![0u8; e.size as usize];
                         let mut relocs = Vec::new();
-                        if !is_niche {
-                            ConstVal::Int(disc).encode(
-                                &self.types,
-                                tag_ty,
-                                0,
-                                &mut bytes,
-                                &mut relocs,
-                            );
-                        }
+                        encode_enum_tag_or_niche(
+                            &self.types,
+                            &e,
+                            v_idx,
+                            0,
+                            &mut bytes,
+                            &mut relocs,
+                        );
                         for (arg, fi) in args.iter().zip(fields.iter()) {
                             let (av, av_ty) =
                                 self.eval_const_expr(arg, Some(fi.ty), mod_id, self_ty)?;
@@ -1395,23 +1442,29 @@ impl Sema {
                             vec![crate::rust::sema::generics::MonoArg::Type(aty)],
                             expr.span,
                         ) && let TypeKind::Enum(e) = self.types.get(opt_ty).clone()
-                            && let Some(v) = e
+                            && let Some(v_idx) = e
                                 .variants
                                 .iter()
-                                .find(|v| v.name == "Some" && v.fields.len() == 1)
+                                .position(|v| v.name == "Some" && v.fields.len() == 1)
                         {
+                            if !self.is_const_layout_known(opt_ty) {
+                                return Err(RustError::new(
+                                    Phase::Sema,
+                                    expr.span,
+                                    "type layout not yet resolved",
+                                ));
+                            }
                             let mut bytes = vec![0u8; e.size as usize];
                             let mut relocs = Vec::new();
-                            if e.null_ptr_niche.is_none() {
-                                ConstVal::Int(v.discriminant).encode(
-                                    &self.types,
-                                    e.tag_ty,
-                                    0,
-                                    &mut bytes,
-                                    &mut relocs,
-                                );
-                            }
-                            let fi = &v.fields[0];
+                            encode_enum_tag_or_niche(
+                                &self.types,
+                                &e,
+                                v_idx,
+                                0,
+                                &mut bytes,
+                                &mut relocs,
+                            );
+                            let fi = &e.variants[v_idx].fields[0];
                             let off = (e.payload_offset + fi.offset) as usize;
                             let fsz = self.types.size_of(fi.ty) as usize;
                             av.encode(
@@ -2262,20 +2315,112 @@ impl Sema {
                     TypeKind::Ref { inner, .. } => *inner,
                     _ => rty,
                 };
+                let prepare_recv = |sema: &mut Self,
+                                    self_param: Option<&FnParam>,
+                                    rv: ConstVal,
+                                    rty: TypeId|
+                 -> (ConstVal, TypeId, Option<(usize, String)>) {
+                    match self_param {
+                        Some(FnParam::SelfParam {
+                            is_ref: true,
+                            is_mut: true,
+                            ..
+                        }) => {
+                            if matches!(rv, ConstVal::LocalRef { .. }) {
+                                (rv, rty, None)
+                            } else {
+                                let recv_e = receiver.as_ref();
+                                if let ExprKind::Path { segs, .. } = &recv_e.kind
+                                    && segs.len() == 1
+                                    && let Some((fidx, ety)) =
+                                        sema.const_env.iter().enumerate().rev().find_map(
+                                            |(fi, f)| f.get(&segs[0]).map(|(_, t)| (fi, *t)),
+                                        )
+                                    && !matches!(sema.types.get(ety), TypeKind::Ref { .. })
+                                {
+                                    let ref_ty = sema.types.intern_ref(true, ety);
+                                    (
+                                        ConstVal::LocalRef {
+                                            frame: fidx,
+                                            name: segs[0].clone(),
+                                            mutable: true,
+                                        },
+                                        ref_ty,
+                                        None,
+                                    )
+                                } else if !sema.const_env.is_empty() {
+                                    let top_idx = sema.const_env.len() - 1;
+                                    let scratch = format!("__const_mut_recv_{top_idx}");
+                                    let val = if matches!(sema.types.get(rty), TypeKind::Ref { .. })
+                                    {
+                                        sema.deref_const_val(&rv, rty)
+                                    } else {
+                                        rv
+                                    };
+                                    sema.const_env[top_idx].insert(scratch.clone(), (val, base_ty));
+                                    let ref_ty = sema.types.intern_ref(true, base_ty);
+                                    (
+                                        ConstVal::LocalRef {
+                                            frame: top_idx,
+                                            name: scratch.clone(),
+                                            mutable: true,
+                                        },
+                                        ref_ty,
+                                        Some((top_idx, scratch)),
+                                    )
+                                } else {
+                                    (rv, rty, None)
+                                }
+                            }
+                        }
+                        Some(FnParam::SelfParam { is_ref: false, .. }) => {
+                            if matches!(rv, ConstVal::LocalRef { .. })
+                                || matches!(sema.types.get(rty), TypeKind::Ref { .. })
+                            {
+                                (sema.deref_const_val(&rv, rty), base_ty, None)
+                            } else {
+                                (rv, rty, None)
+                            }
+                        }
+                        _ => (rv, rty, None),
+                    }
+                };
+                let finish_recv = |sema: &mut Self,
+                                   wb: Option<(usize, String)>,
+                                   res: Result<(ConstVal, TypeId), RustError>|
+                 -> Result<(ConstVal, TypeId), RustError> {
+                    if let Some((fidx, scratch)) = wb
+                        && let Some((updated_v, updated_ty)) = sema
+                            .const_env
+                            .get_mut(fidx)
+                            .and_then(|f| f.remove(&scratch))
+                        && res.is_ok()
+                    {
+                        sema.write_const_place(receiver, updated_v, updated_ty, mod_id, self_ty)?;
+                    }
+                    res
+                };
                 if let Some(&fid) = self
                     .inherent_methods
                     .get(&(rty, method.clone()))
                     .or_else(|| self.inherent_methods.get(&(base_ty, method.clone())))
                     && self.const_fns.contains_key(&fid)
                 {
-                    return self.eval_const_fn_call(
+                    let sp = self
+                        .const_fns
+                        .get(&fid)
+                        .and_then(|(_, _, d)| d.params.first())
+                        .cloned();
+                    let (pr, prty, wb) = prepare_recv(self, sp.as_ref(), rv, rty);
+                    let res = self.eval_const_fn_call(
                         fid,
-                        Some((rv, rty)),
+                        Some((pr, prty)),
                         args,
                         mod_id,
                         self_ty,
                         expr.span,
                     );
+                    return finish_recv(self, wb, res);
                 }
                 if let Some((_, mut subst, fdecl, _, imp_mod, _)) =
                     self.find_generic_impl_method(base_ty, method)
@@ -2319,17 +2464,20 @@ impl Sema {
                             subst.consts = inf_c;
                         }
                     }
-                    return self.eval_const_fn_decl(
+                    let sp = fdecl.params.first().cloned();
+                    let (pr, prty, wb) = prepare_recv(self, sp.as_ref(), rv, rty);
+                    let res = self.eval_const_fn_decl(
                         imp_mod,
                         Some(base_ty),
                         &fdecl,
                         Some(subst),
-                        Some((rv, rty)),
+                        Some((pr, prty)),
                         args,
                         mod_id,
                         self_ty,
                         expr.span,
                     );
+                    return finish_recv(self, wb, res);
                 }
                 // Before Pass 4 (`resolve_impl_headers`), concrete inherent `const fn`
                 // methods still reside in `self.pending_impls` (e.g. `jiff`'s `Constant::bound()`).
@@ -2364,17 +2512,20 @@ impl Sema {
                     }
                 }
                 if let Some((imp_mod, fdecl)) = pending_match {
-                    return self.eval_const_fn_decl(
+                    let sp = fdecl.params.first().cloned();
+                    let (pr, prty, wb) = prepare_recv(self, sp.as_ref(), rv, rty);
+                    let res = self.eval_const_fn_decl(
                         imp_mod,
                         Some(base_ty),
                         &fdecl,
                         None,
-                        Some((rv, rty)),
+                        Some((pr, prty)),
                         args,
                         mod_id,
                         self_ty,
                         expr.span,
                     );
+                    return finish_recv(self, wb, res);
                 }
                 Err(RustError::new(
                     Phase::Sema,
@@ -3321,26 +3472,22 @@ impl Sema {
                             && self.modules[mod_id].enum_variants.contains_key(&path[0])
                             && !self.modules[mod_id].types.contains_key(&path[0])))
                 {
-                    let (disc, vfields, payload_off, size, tag_ty, is_niche) =
-                        match self.types.get(enum_ty) {
-                            TypeKind::Enum(e) => {
-                                let v = &e.variants[v_idx];
-                                (
-                                    v.discriminant,
-                                    v.fields.clone(),
-                                    e.payload_offset,
-                                    e.size,
-                                    e.tag_ty,
-                                    e.null_ptr_niche.is_some(),
-                                )
-                            }
-                            _ => unreachable!(),
-                        };
-                    let mut bytes = vec![0u8; size as usize];
-                    let mut relocs = Vec::new();
-                    if !is_niche {
-                        ConstVal::Int(disc).encode(&self.types, tag_ty, 0, &mut bytes, &mut relocs);
+                    if !self.is_const_layout_known(enum_ty) {
+                        return Err(RustError::new(
+                            Phase::Sema,
+                            expr.span,
+                            "type layout not yet resolved",
+                        ));
                     }
+                    let e = match self.types.get(enum_ty).clone() {
+                        TypeKind::Enum(e) => e,
+                        _ => unreachable!(),
+                    };
+                    let vfields = e.variants[v_idx].fields.clone();
+                    let payload_off = e.payload_offset;
+                    let mut bytes = vec![0u8; e.size as usize];
+                    let mut relocs = Vec::new();
+                    encode_enum_tag_or_niche(&self.types, &e, v_idx, 0, &mut bytes, &mut relocs);
                     for (fname, fexpr) in fields {
                         let Some(fi) = vfields.iter().find(|f| f.name == *fname) else {
                             return Err(RustError::new(
@@ -3569,26 +3716,22 @@ impl Sema {
                         Some((ety, v_idx))
                     });
                 if let Some((enum_ty, v_idx)) = enum_variant_match {
-                    let (disc, vfields, payload_off, size, tag_ty, is_niche) =
-                        match self.types.get(enum_ty) {
-                            TypeKind::Enum(e) => {
-                                let v = &e.variants[v_idx];
-                                (
-                                    v.discriminant,
-                                    v.fields.clone(),
-                                    e.payload_offset,
-                                    e.size,
-                                    e.tag_ty,
-                                    e.null_ptr_niche.is_some(),
-                                )
-                            }
-                            _ => unreachable!(),
-                        };
-                    let mut bytes = vec![0u8; size as usize];
-                    let mut relocs = Vec::new();
-                    if !is_niche {
-                        ConstVal::Int(disc).encode(&self.types, tag_ty, 0, &mut bytes, &mut relocs);
+                    if !self.is_const_layout_known(enum_ty) {
+                        return Err(RustError::new(
+                            Phase::Sema,
+                            expr.span,
+                            "type layout not yet resolved",
+                        ));
                     }
+                    let e = match self.types.get(enum_ty).clone() {
+                        TypeKind::Enum(e) => e,
+                        _ => unreachable!(),
+                    };
+                    let vfields = e.variants[v_idx].fields.clone();
+                    let payload_off = e.payload_offset;
+                    let mut bytes = vec![0u8; e.size as usize];
+                    let mut relocs = Vec::new();
+                    encode_enum_tag_or_niche(&self.types, &e, v_idx, 0, &mut bytes, &mut relocs);
                     for (fname, fexpr) in fields {
                         let Some(fi) = vfields.iter().find(|f| f.name == *fname) else {
                             return Err(RustError::new(

@@ -998,99 +998,80 @@ pub(super) struct EnumLayout {
     pub variants: Vec<EnumVariantInfo>,
     pub size: u64,
     pub align: u64,
-    pub null_ptr_niche: Option<(usize, usize)>,
+    pub niche: Option<EnumNiche>,
 }
 
 impl Sema {
     pub(super) fn layout_enum(&self, repr: Repr, vlist: &[VariantSpec]) -> EnumLayout {
         let has_payload = vlist.iter().any(|(_, _, _, fs)| !fs.is_empty());
-        let tag_kind = choose_enum_tag_kind(repr, vlist, has_payload);
-        let tag_ty = self.types.int_type(tag_kind);
+        let tag_ty = if repr.is_transparent && vlist.len() == 1 && has_payload {
+            TY_UNIT
+        } else {
+            let tag_kind =
+                choose_enum_tag_kind(repr, vlist, has_payload, self.config.target.is_windows());
+            self.types.int_type(tag_kind)
+        };
         let tag_size = self.types.size_of(tag_ty);
         let tag_align = self.types.align_of(tag_ty);
 
-        let compact_rust = has_payload
-            && !repr.is_c
-            && !repr.is_transparent
-            && repr.packed.is_none()
-            && repr.int_tag.is_none();
-        let mut variants = Vec::with_capacity(vlist.len());
-        let mut max_p_size = if compact_rust { tag_size } else { 0u64 };
-        let mut max_p_align = 1u64;
-        for (vname, disc, is_tuple, flist) in vlist {
-            let (fields, psize, palign) = if compact_rust {
-                self.types.layout_fields_after_prefix(flist, tag_size)
-            } else {
-                self.types.layout_fields(flist, Repr::default())
+        if vlist.is_empty() {
+            return EnumLayout {
+                tag_ty,
+                has_payload: false,
+                payload_offset: 0,
+                variants: Vec::new(),
+                size: 0,
+                align: 1,
+                niche: None,
             };
-            max_p_size = max_p_size.max(psize);
-            max_p_align = max_p_align.max(palign);
-            variants.push(EnumVariantInfo {
+        }
+
+        let seed_variants: Vec<EnumVariantInfo> = vlist
+            .iter()
+            .map(|(vname, disc, is_tuple, flist)| EnumVariantInfo {
                 name: vname.clone(),
                 discriminant: *disc,
                 is_tuple: *is_tuple,
-                fields,
-                payload_size: psize,
-                payload_align: palign,
-            });
-        }
+                fields: flist
+                    .iter()
+                    .map(|(fname, fty)| StructFieldInfo {
+                        name: fname.clone(),
+                        ty: *fty,
+                        offset: 0,
+                    })
+                    .collect(),
+                payload_size: 0,
+                payload_align: 1,
+            })
+            .collect();
 
-        if compact_rust
-            && let Some((some_idx, none_idx)) = self.types.detect_null_ptr_niche(&variants)
-        {
-            for (vi, v) in variants.iter_mut().enumerate() {
-                for f in &mut v.fields {
-                    f.offset = 0;
-                }
-                if vi == some_idx {
-                    v.payload_size = 8;
-                    v.payload_align = 8;
-                } else {
-                    v.payload_size = 0;
-                    v.payload_align = 1;
-                }
-            }
-            let al = 8u64.max(u64::from(repr.align.unwrap_or(1)));
-            return EnumLayout {
-                tag_ty,
-                has_payload: true,
-                payload_offset: 0,
-                variants,
-                size: align_up(8, al),
-                align: al,
-                null_ptr_niche: Some((some_idx, none_idx)),
-            };
-        }
-
-        let (payload_offset, size, align) = if vlist.is_empty() {
-            (0, 0, 1)
-        } else if !has_payload {
+        if !has_payload {
             let al = repr
                 .align
                 .map_or(tag_align, |a| tag_align.max(u64::from(a)));
-            (0, align_up(tag_size, al), al)
-        } else if compact_rust {
-            let al = tag_align
-                .max(max_p_align)
-                .max(u64::from(repr.align.unwrap_or(1)));
-            (0, align_up(max_p_size, al), al)
-        } else {
-            let al = tag_align
-                .max(max_p_align)
-                .max(u64::from(repr.align.unwrap_or(1)));
-            let poff = align_up(tag_size, max_p_align);
-            let total = align_up(poff.saturating_add(max_p_size), al);
-            (poff, total, al)
-        };
+            return EnumLayout {
+                tag_ty,
+                has_payload: false,
+                payload_offset: 0,
+                variants: seed_variants,
+                size: align_up(tag_size, al),
+                align: al,
+                niche: None,
+            };
+        }
+
+        let (payload_offset, variants, size, align, niche) =
+            self.types
+                .layout_enum_variants(repr, tag_ty, &seed_variants);
 
         EnumLayout {
             tag_ty,
-            has_payload,
+            has_payload: true,
             payload_offset,
             variants,
             size,
             align,
-            null_ptr_niche: None,
+            niche,
         }
     }
 }
@@ -1099,15 +1080,25 @@ pub(super) fn choose_enum_tag_kind(
     repr: Repr,
     variants: &[VariantSpec],
     has_payload: bool,
+    is_windows: bool,
 ) -> IntKind {
     if let Some(k) = repr.int_tag {
         return k;
     }
-    if repr.is_c {
-        return IntKind::I32;
-    }
     let min_d = variants.iter().map(|v| v.1).min().unwrap_or(0);
     let max_d = variants.iter().map(|v| v.1).max().unwrap_or(0);
+    if repr.is_c {
+        if is_windows || (min_d >= i128::from(i32::MIN) && max_d <= i128::from(i32::MAX)) {
+            return IntKind::I32;
+        }
+        if min_d >= 0 && max_d <= i128::from(u32::MAX) {
+            return IntKind::U32;
+        }
+        if min_d < 0 {
+            return IntKind::I64;
+        }
+        return IntKind::U64;
+    }
     if min_d < 0 {
         if min_d >= i128::from(i8::MIN) && max_d <= i128::from(i8::MAX) {
             IntKind::I8

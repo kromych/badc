@@ -1324,6 +1324,7 @@ impl Sema {
         };
         let mut methods: Vec<Option<FnId>> = Vec::new();
         if let Some((ref fparams, fret)) = dt.fn_sig {
+            let is_fn_once = dt.name.rsplit("::").next() == Some("FnOnce");
             if let Some(cinfo) = self.closures.get(&concrete_ty).cloned() {
                 if cinfo.params != *fparams || cinfo.ret != fret {
                     return Err(RustError::new(
@@ -1335,8 +1336,9 @@ impl Sema {
                         ),
                     ));
                 }
-                if cinfo.consumes_env {
-                    let shim = self.get_or_create_byval_closure_vtable_shim(&cinfo, span);
+                if is_fn_once || cinfo.consumes_env {
+                    let shim =
+                        self.get_or_create_byval_closure_vtable_shim(&cinfo, is_fn_once, span);
                     methods.push(Some(shim));
                 } else {
                     methods.push(Some(cinfo.call_fn));
@@ -1352,7 +1354,7 @@ impl Sema {
                         ),
                     ));
                 }
-                let shim = self.get_or_create_fnptr_vtable_shim(concrete_ty, &fp, span);
+                let shim = self.get_or_create_fnptr_vtable_shim(concrete_ty, &fp, is_fn_once, span);
                 methods.push(Some(shim));
             } else {
                 return Err(RustError::new(
@@ -1457,16 +1459,32 @@ impl Sema {
         Ok(vid)
     }
 
-    fn get_or_create_byval_closure_vtable_shim(&mut self, cinfo: &ClosureInfo, span: Span) -> FnId {
-        if let Some(&fid) = self.fn_ptr_vtable_shims.get(&cinfo.env_ty) {
+    fn get_or_create_byval_closure_vtable_shim(
+        &mut self,
+        cinfo: &ClosureInfo,
+        is_fn_once: bool,
+        span: Span,
+    ) -> FnId {
+        if let Some(&fid) = self.fn_ptr_vtable_shims.get(&(cinfo.env_ty, is_fn_once)) {
             return fid;
         }
-        let fid = FnId(self.fn_sigs.len() as u32);
         let env_ptr_ty = self.types.intern_ptr(true, cinfo.env_ty);
+        let box_ty = if is_fn_once && let Some(box_gid) = self.core_box_gid() {
+            self.instantiate_generic_type_mono(box_gid, vec![MonoArg::Type(cinfo.env_ty)], span)
+                .ok()
+        } else {
+            None
+        };
+        let fid = FnId(self.fn_sigs.len() as u32);
+        let recv_ty = box_ty.unwrap_or(env_ptr_ty);
         let mut sig_params = Vec::with_capacity(1 + cinfo.params.len());
-        sig_params.push(env_ptr_ty);
+        sig_params.push(recv_ty);
         sig_params.extend_from_slice(&cinfo.params);
-        let name = format!("__dyn_closure_shim_{}", fid.0);
+        let name = if is_fn_once {
+            format!("__dyn_fnonce_shim_{}", fid.0)
+        } else {
+            format!("__dyn_closure_shim_{}", fid.0)
+        };
         self.fn_sigs.push(super::FnSig {
             name: name.clone(),
             link_name: name.clone(),
@@ -1486,18 +1504,51 @@ impl Sema {
         let mut locals = Vec::with_capacity(sig_params.len());
         let mut fn_params = Vec::with_capacity(sig_params.len());
         let mut call_args = Vec::with_capacity(1 + cinfo.params.len());
-        call_args.push(HirExpr {
-            kind: HirExprKind::Unary {
-                op: UnaryOp::Deref,
-                expr: Box::new(HirExpr {
-                    kind: HirExprKind::Local(LocalId(0)),
-                    ty: env_ptr_ty,
-                    span,
-                }),
-            },
-            ty: cinfo.env_ty,
-            span,
-        });
+        let ptr_expr = if box_ty.is_some() {
+            HirExpr {
+                kind: HirExprKind::Field {
+                    base: Box::new(HirExpr {
+                        kind: HirExprKind::Local(LocalId(0)),
+                        ty: recv_ty,
+                        span,
+                    }),
+                    field_idx: 0,
+                    offset: 0,
+                    is_packed: false,
+                },
+                ty: env_ptr_ty,
+                span,
+            }
+        } else {
+            HirExpr {
+                kind: HirExprKind::Local(LocalId(0)),
+                ty: env_ptr_ty,
+                span,
+            }
+        };
+        if cinfo.consumes_env {
+            call_args.push(HirExpr {
+                kind: HirExprKind::Unary {
+                    op: UnaryOp::Deref,
+                    expr: Box::new(ptr_expr),
+                },
+                ty: cinfo.env_ty,
+                span,
+            });
+        } else {
+            let call_recv_ty = self.fn_sigs[cinfo.call_fn.0 as usize]
+                .params
+                .first()
+                .copied()
+                .unwrap_or(env_ptr_ty);
+            call_args.push(HirExpr {
+                kind: HirExprKind::Cast {
+                    expr: Box::new(ptr_expr),
+                },
+                ty: call_recv_ty,
+                span,
+            });
+        }
         for (i, &pty) in sig_params.iter().enumerate() {
             let lid = LocalId(i as u32);
             locals.push(HirLocal {
@@ -1548,7 +1599,8 @@ impl Sema {
             file: FileId(0),
             span,
         });
-        self.fn_ptr_vtable_shims.insert(cinfo.env_ty, fid);
+        self.fn_ptr_vtable_shims
+            .insert((cinfo.env_ty, is_fn_once), fid);
         fid
     }
 
@@ -1556,17 +1608,29 @@ impl Sema {
         &mut self,
         fnptr_ty: TypeId,
         fp: &FnPtrType,
+        is_fn_once: bool,
         span: Span,
     ) -> FnId {
-        if let Some(&fid) = self.fn_ptr_vtable_shims.get(&fnptr_ty) {
+        if let Some(&fid) = self.fn_ptr_vtable_shims.get(&(fnptr_ty, is_fn_once)) {
             return fid;
         }
-        let fid = FnId(self.fn_sigs.len() as u32);
         let env_ptr_ty = self.types.intern_ptr(false, fnptr_ty);
+        let box_ty = if is_fn_once && let Some(box_gid) = self.core_box_gid() {
+            self.instantiate_generic_type_mono(box_gid, vec![MonoArg::Type(fnptr_ty)], span)
+                .ok()
+        } else {
+            None
+        };
+        let fid = FnId(self.fn_sigs.len() as u32);
+        let recv_ty = box_ty.unwrap_or(env_ptr_ty);
         let mut sig_params = Vec::with_capacity(1 + fp.params.len());
-        sig_params.push(env_ptr_ty);
+        sig_params.push(recv_ty);
         sig_params.extend_from_slice(&fp.params);
-        let name = format!("__dyn_fnptr_shim_{}", fid.0);
+        let name = if is_fn_once {
+            format!("__dyn_fnptr_once_shim_{}", fid.0)
+        } else {
+            format!("__dyn_fnptr_shim_{}", fid.0)
+        };
         self.fn_sigs.push(super::FnSig {
             name: name.clone(),
             link_name: name.clone(),
@@ -1605,14 +1669,33 @@ impl Sema {
                 });
             }
         }
+        let ptr_expr = if box_ty.is_some() {
+            let mut_ptr_ty = self.types.intern_ptr(true, fnptr_ty);
+            HirExpr {
+                kind: HirExprKind::Field {
+                    base: Box::new(HirExpr {
+                        kind: HirExprKind::Local(LocalId(0)),
+                        ty: recv_ty,
+                        span,
+                    }),
+                    field_idx: 0,
+                    offset: 0,
+                    is_packed: false,
+                },
+                ty: mut_ptr_ty,
+                span,
+            }
+        } else {
+            HirExpr {
+                kind: HirExprKind::Local(LocalId(0)),
+                ty: env_ptr_ty,
+                span,
+            }
+        };
         let deref_fn = HirExpr {
             kind: HirExprKind::Unary {
                 op: UnaryOp::Deref,
-                expr: Box::new(HirExpr {
-                    kind: HirExprKind::Local(LocalId(0)),
-                    ty: env_ptr_ty,
-                    span,
-                }),
+                expr: Box::new(ptr_expr),
             },
             ty: fnptr_ty,
             span,
@@ -1648,7 +1731,7 @@ impl Sema {
             file: FileId(0),
             span,
         });
-        self.fn_ptr_vtable_shims.insert(fnptr_ty, fid);
+        self.fn_ptr_vtable_shims.insert((fnptr_ty, is_fn_once), fid);
         fid
     }
 
@@ -2534,7 +2617,9 @@ impl Sema {
                     continue;
                 }
                 self.assoc_const_active.push(cache_key.clone());
-                self.push_subst(subst);
+                let prev_touched = self.const_eval_touched_async;
+                self.const_eval_touched_async = false;
+                self.push_subst(subst.clone());
                 let eval_res = (|| -> Option<(ConstVal, TypeId)> {
                     let cty = self
                         .resolve_type(&cty_expr, eval_mod, Some(concrete_ty))
@@ -2545,9 +2630,31 @@ impl Sema {
                     Some((cv, cty))
                 })();
                 self.pop_subst();
+                let touched = self.const_eval_touched_async;
+                self.const_eval_touched_async = prev_touched || touched;
                 self.assoc_const_active.pop();
-                if let Some(val) = eval_res {
-                    self.assoc_const_cache.insert(cache_key, val.clone());
+                if let Some((cv, cty)) = eval_res {
+                    let val = if touched && !self.async_layouts_finalized {
+                        if self.const_eval_depth == 0 {
+                            let gid = self.register_deferred_async_const(
+                                Some((concrete_ty, format!("trait#{idx}::{const_name}"))),
+                                &cv,
+                                cty,
+                                init_expr.clone(),
+                                eval_mod,
+                                Some(concrete_ty),
+                                Some(subst),
+                                block.span,
+                            );
+                            (ConstVal::DeferredGlobal(gid), cty)
+                        } else {
+                            (cv, cty)
+                        }
+                    } else {
+                        let pair = (cv, cty);
+                        self.assoc_const_cache.insert(cache_key, pair.clone());
+                        pair
+                    };
                     if expected.is_none_or(|e| val.1 == e) {
                         return Some(val);
                     }

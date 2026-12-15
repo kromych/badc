@@ -999,11 +999,12 @@ pub mod string {
 pub mod rc {
     #[repr(C)]
     pub struct RcInner<T: ?Sized> {
-        pub strong: u32,
-        pub weak: u32,
+        pub strong: usize,
+        pub weak: usize,
         pub value: T,
     }
 
+    #[repr(transparent)]
     pub struct Rc<T: ?Sized> {
         pub __rc_ptr: *mut RcInner<T>,
     }
@@ -1011,7 +1012,13 @@ pub mod rc {
     impl<T> Rc<T> {
         pub fn new(value: T) -> Rc<T> {
             let sz = crate::mem::size_of::<RcInner<T>>();
-            let raw = unsafe { crate::alloc::malloc(if sz == 0 { 1 } else { sz }) } as *mut RcInner<T>;
+            let raw = unsafe {
+                if sz == 0 {
+                    crate::alloc::malloc(1)
+                } else {
+                    crate::alloc::alloc(crate::alloc::Layout::new::<RcInner<T>>())
+                }
+            } as *mut RcInner<T>;
             unsafe {
                 crate::ptr::write(raw, RcInner { strong: 1, weak: 1, value });
             }
@@ -1027,13 +1034,15 @@ pub mod rc {
         }
         pub unsafe fn from_raw(ptr: *const T) -> Rc<T> {
             let a = crate::mem::align_of::<T>();
-            let off = if a > 8 { a } else { 8 };
+            let hdr = 2 * crate::mem::size_of::<usize>();
+            let off = if a > hdr { a } else { hdr };
             let raw = ((ptr as usize) - off) as *mut RcInner<T>;
             Rc { __rc_ptr: raw }
         }
         pub unsafe fn increment_strong_count(ptr: *const T) {
             let a = crate::mem::align_of::<T>();
-            let off = if a > 8 { a } else { 8 };
+            let hdr = 2 * crate::mem::size_of::<usize>();
+            let off = if a > hdr { a } else { hdr };
             let raw = ((ptr as usize) - off) as *mut RcInner<T>;
             unsafe { (*raw).strong += 1; }
         }
@@ -1152,11 +1161,13 @@ pub mod rc {
         fn from(s: &str) -> Rc<str> {
             let bs = s.as_bytes();
             let len = bs.len();
-            let raw = unsafe { crate::alloc::malloc(8 + len) };
+            let hdr = 2 * crate::mem::size_of::<usize>();
+            let raw = unsafe { crate::alloc::malloc(hdr + len) };
             unsafe {
-                *(raw as *mut u64) = (1u64 << 32) | 1u64;
+                *(raw as *mut usize) = 1;
+                *((raw as usize + crate::mem::size_of::<usize>()) as *mut usize) = 1;
                 if len > 0 {
-                    crate::alloc::memcpy(((raw as usize) + 8) as *mut u8, bs.as_ptr(), len);
+                    crate::alloc::memcpy(((raw as usize) + hdr) as *mut u8, bs.as_ptr(), len);
                 }
                 let fat = crate::ptr::slice_from_raw_parts(raw as *const u8, len);
                 Rc { __rc_ptr: crate::mem::transmute::<*const [u8], *mut RcInner<str>>(fat) }
@@ -1175,10 +1186,17 @@ pub mod rc {
             let len = s.len();
             let elem_size = crate::mem::size_of::<T>();
             let elem_align = crate::mem::align_of::<T>();
-            let header = if elem_align > 8 { elem_align } else { 8 };
-            let raw = unsafe { crate::alloc::malloc(header + len * elem_size) };
+            let min_hdr = 2 * crate::mem::size_of::<usize>();
+            let header = if elem_align > min_hdr { elem_align } else { min_hdr };
+            let raw = unsafe {
+                crate::alloc::alloc(crate::alloc::Layout::from_size_align_unchecked(
+                    header + len * elem_size,
+                    header,
+                ))
+            };
             unsafe {
-                *(raw as *mut u64) = (1u64 << 32) | 1u64;
+                *(raw as *mut usize) = 1;
+                *((raw as usize + crate::mem::size_of::<usize>()) as *mut usize) = 1;
                 let dst = ((raw as usize) + header) as *mut T;
                 let mut i: usize = 0;
                 while i < len {

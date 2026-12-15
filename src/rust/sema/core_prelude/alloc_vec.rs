@@ -7,7 +7,10 @@ pub mod alloc {
         pub fn free(ptr: *mut u8);
         pub fn memcpy(dst: *mut u8, src: *const u8, n: usize) -> *mut u8;
         pub fn memmove(dst: *mut u8, src: *const u8, n: usize) -> *mut u8;
+        pub fn memset(dst: *mut u8, c: i32, n: usize) -> *mut u8;
         pub fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32;
+        #[cfg(not(target_os = "windows"))]
+        pub fn posix_memalign(memptr: *mut *mut u8, alignment: usize, size: usize) -> i32;
     }
 
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -108,16 +111,52 @@ pub mod alloc {
 
     pub unsafe fn alloc(layout: Layout) -> *mut u8 {
         let sz = if layout.size() == 0 { 1 } else { layout.size() };
+        #[cfg(not(target_os = "windows"))]
+        if layout.align() > 16 {
+            let mut p: *mut u8 = 0 as *mut u8;
+            let rc = unsafe { posix_memalign(&mut p as *mut *mut u8, layout.align(), sz) };
+            return if rc == 0 { p } else { 0 as *mut u8 };
+        }
         unsafe { malloc(sz) }
     }
     pub unsafe fn alloc_zeroed(layout: Layout) -> *mut u8 {
         let sz = if layout.size() == 0 { 1 } else { layout.size() };
+        #[cfg(not(target_os = "windows"))]
+        if layout.align() > 16 {
+            let p = unsafe { alloc(layout) };
+            if !p.is_null() {
+                unsafe { memset(p, 0, sz) };
+            }
+            return p;
+        }
         unsafe { calloc(1, sz) }
     }
     pub unsafe fn dealloc(ptr: *mut u8, _layout: Layout) {
         unsafe { free(ptr) }
     }
-    pub unsafe fn realloc(ptr: *mut u8, _layout: Layout, new_size: usize) -> *mut u8 {
+    pub unsafe fn realloc(ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        #[cfg(not(target_os = "windows"))]
+        if layout.align() > 16 {
+            let new_layout = Layout {
+                size_: new_size,
+                align_: layout.align(),
+            };
+            let new_ptr = unsafe { alloc(new_layout) };
+            if !new_ptr.is_null() {
+                let copy_n = if layout.size() < new_size {
+                    layout.size()
+                } else {
+                    new_size
+                };
+                if copy_n > 0 && !ptr.is_null() {
+                    unsafe { memcpy(new_ptr, ptr as *const u8, copy_n) };
+                }
+                if !ptr.is_null() {
+                    unsafe { free(ptr) };
+                }
+            }
+            return new_ptr;
+        }
         unsafe { __c_realloc(ptr, new_size) }
     }
     pub fn handle_alloc_error(_layout: Layout) -> ! {
@@ -130,8 +169,8 @@ pub mod alloc {
         unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
             unsafe { alloc_zeroed(layout) }
         }
-        unsafe fn realloc(&self, ptr: *mut u8, _layout: Layout, new_size: usize) -> *mut u8 {
-            unsafe { __c_realloc(ptr, new_size) }
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            unsafe { realloc(ptr, layout, new_size) }
         }
     }
 
@@ -149,6 +188,7 @@ pub mod alloc {
 }
 
 pub mod boxed {
+    #[repr(transparent)]
     pub struct Box<T: ?Sized> {
         pub __ptr: *mut T,
     }
@@ -161,7 +201,9 @@ pub mod boxed {
                 unsafe { crate::ptr::write(p, x); }
                 Box { __ptr: p }
             } else {
-                let p = unsafe { crate::alloc::malloc(sz) } as *mut T;
+                let p = unsafe {
+                    crate::alloc::alloc(crate::alloc::Layout::new::<T>())
+                } as *mut T;
                 unsafe { crate::ptr::write(p, x); }
                 Box { __ptr: p }
             }

@@ -178,6 +178,8 @@ pub(crate) struct ProcAnalyzer<'a, 'h, 'hv> {
     pub(super) assigned_vars: BTreeSet<String>,
 
     pub(super) formats: BTreeMap<u32, String>,
+    /// The labels the unit's statements refer to, checked once its body is lowered.
+    label_refs: Vec<(u32, Span, stmt::LabelUse)>,
     pub(super) namelists: BTreeMap<String, Vec<String>>,
     pub(super) equiv_groups: Vec<HirEquivGroup>,
     pub(super) loop_stack: Vec<ActiveLoop>,
@@ -370,6 +372,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             stmt_fn_node_budget: 65_536,
             assigned_vars: BTreeSet::new(),
             formats: BTreeMap::new(),
+            label_refs: Vec::new(),
             namelists: BTreeMap::new(),
             equiv_groups: Vec::new(),
             loop_stack: Vec::new(),

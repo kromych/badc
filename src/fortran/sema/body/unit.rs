@@ -227,6 +227,8 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
         // 13. Lower executable body statements.
         let mut hir_body = once_init_stmts;
         hir_body.extend(self.lower_stmts(&raw_body[exec_start..]));
+        let end_label = self.ctx.procs[self.proc_id.0 as usize].end_label;
+        self.check_label_refs(raw_body, end_label);
 
         // 14. The internal subprograms, with the host's capture table.
         self.analyze_internal_procs(internal_jobs);

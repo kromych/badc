@@ -17,6 +17,7 @@ use super::expr::{
     expr_has_paren_in_designator, hir_expr_has_vector_subscript, hir_expr_is_lvalue_designator,
     is_null_intrinsic,
 };
+use super::stmt::LabelUse;
 
 /// The type a variable an I/O specifier defines has to have.
 #[derive(Clone, Copy)]
@@ -195,6 +196,8 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             && *value >= 0
             && *value <= u32::MAX as i128
         {
+            self.label_refs
+                .push((*value as u32, expr.span, LabelUse::Format));
             return HirIoFmt::Label(*value as u32);
         }
         let he = self.lower_expr(expr);
@@ -590,8 +593,9 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                     ExprKind::IntLit { value, .. } => u32::try_from(value).ok(),
                     _ => None,
                 };
-                if label.is_none() {
-                    self.io_error(e.span, &format!("{name}= must be a statement label"));
+                match label {
+                    Some(l) => self.label_refs.push((l, e.span, LabelUse::Branch)),
+                    None => self.io_error(e.span, &format!("{name}= must be a statement label")),
                 }
                 *if key == "err" {
                     &mut cond.err

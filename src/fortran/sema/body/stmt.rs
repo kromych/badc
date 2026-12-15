@@ -38,6 +38,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
     pub(super) fn lower_stmt(&mut self, stmt: &Stmt) -> Option<HirStmt> {
         let span = stmt.span;
         let label = stmt.label;
+        self.note_branch_labels(stmt);
         let kind = match &stmt.kind {
             StmtKind::Continue => HirStmtKind::Continue,
             StmtKind::Format { .. } | StmtKind::Data(_) | StmtKind::Entry { .. } => {
@@ -2048,6 +2049,86 @@ pub(super) fn collect_io_item_vars(item: &IoItem, out: &mut BTreeSet<String>) {
             for it in items {
                 collect_io_item_vars(it, out);
             }
+        }
+    }
+}
+
+/// How a statement refers to a label: as a branch target, as a FORMAT statement, or in
+/// ASSIGN, which takes either.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LabelUse {
+    Branch,
+    Format,
+    Assign,
+}
+
+impl ProcAnalyzer<'_, '_, '_> {
+    /// Keep the labels the branch statement `stmt` refers to for `check_label_refs`.
+    fn note_branch_labels(&mut self, stmt: &Stmt) {
+        let span = stmt.span;
+        let branch = |l: &u32| (*l, span, LabelUse::Branch);
+        match &stmt.kind {
+            StmtKind::Goto(l) => self.label_refs.push(branch(l)),
+            StmtKind::ComputedGoto { labels, .. } | StmtKind::AssignedGoto { labels, .. } => {
+                self.label_refs.extend(labels.iter().map(branch));
+            }
+            StmtKind::ArithmeticIf {
+                neg_label,
+                zero_label,
+                pos_label,
+                ..
+            } => {
+                let labels = [neg_label, zero_label, pos_label];
+                self.label_refs.extend(labels.into_iter().map(branch));
+            }
+            StmtKind::AssignLabel { label, .. } => {
+                self.label_refs.push((*label, span, LabelUse::Assign));
+            }
+            StmtKind::Call { args, .. } => {
+                for a in args {
+                    if let CallArg::AltReturn(l) = a {
+                        self.label_refs.push(branch(l));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Report each label a statement refers to that names no statement of the unit `body`
+    /// of the kind it needs: a branch target (F2018 C1169, C1170, C1214, C1536) or a FORMAT
+    /// statement (C1230). `end_label` labels the unit's END statement.
+    pub(super) fn check_label_refs(&mut self, body: &[Stmt], end_label: Option<u32>) {
+        let mut targets: BTreeSet<u32> = end_label.into_iter().collect();
+        walk_stmts(body, true, &mut |s| {
+            if !matches!(s.kind, StmtKind::Format { .. }) {
+                targets.extend(s.label);
+            }
+            if let StmtKind::If { end_label, .. }
+            | StmtKind::SelectCase { end_label, .. }
+            | StmtKind::Do { end_label, .. }
+            | StmtKind::Block { end_label, .. }
+            | StmtKind::Associate { end_label, .. } = &s.kind
+            {
+                targets.extend(*end_label);
+            }
+        });
+        for (label, span, used) in core::mem::take(&mut self.label_refs) {
+            let (target, format) = (targets.contains(&label), self.formats.contains_key(&label));
+            let msg = match used {
+                LabelUse::Branch if target => continue,
+                LabelUse::Format if format => continue,
+                LabelUse::Assign if target || format => continue,
+                LabelUse::Branch if format => {
+                    format!("label {label} is a FORMAT statement, not a branch target")
+                }
+                LabelUse::Format if target => format!("label {label} is not a FORMAT statement"),
+                LabelUse::Format => format!("FORMAT label {label} is not defined"),
+                _ => format!("label {label} is not defined"),
+            };
+            self.ctx
+                .errors
+                .push(FortranError::new(Phase::Sema, span, msg));
         }
     }
 }

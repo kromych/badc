@@ -419,3 +419,36 @@ fn an_internal_file_is_a_character_variable() {
                read(c, '(I2)') n\n  write(c(1:2), '(I2)') n\nend program\n";
     analyze(src).unwrap_or_else(|e| panic!("{e:?}"));
 }
+
+/// A label a statement refers to names a statement of the same scoping unit: a branch
+/// target for a branch, END=, ERR=, and an alternate return (F2018 C1169, C1170, C1214,
+/// C1536), a FORMAT statement for a format (C1230), and either in ASSIGN.
+#[test]
+fn a_referenced_label_names_a_statement_of_its_kind() {
+    for (stmt, want) in [
+        ("goto 77", "label 77 is not defined"),
+        ("if (n) 7, 77, 7", "label 77 is not defined"),
+        ("goto (7, 77) n", "label 77 is not defined"),
+        ("assign 77 to n", "label 77 is not defined"),
+        ("read(*, *, end=77) n", "label 77 is not defined"),
+        ("open(10, file='f', err=77)", "label 77 is not defined"),
+        ("call s(*77)", "label 77 is not defined"),
+        (
+            "goto 8",
+            "label 8 is a FORMAT statement, not a branch target",
+        ),
+        ("write(*, 77) n", "FORMAT label 77 is not defined"),
+        ("print 7", "label 7 is not a FORMAT statement"),
+    ] {
+        let src = alloc::format!(
+            "program p\n  integer :: n\n  n = 1\n  {stmt}\n7 continue\n8 format(I3)\nend program\n"
+        );
+        let errs = analyze(&src).expect_err(stmt);
+        assert!(errs.iter().any(|e| e.message == want), "{stmt}: {errs:?}");
+    }
+    let src = "program p\n  integer :: n, k\n  n = 1\n  if (n > 0) goto 9\n  \
+               do 5 k = 1, 2\n    if (k == 2) goto 5\n5 end do\n  block\n    goto 6\n6   n = 2\n  end block\n  \
+               goto (9, 9) n\n  assign 8 to k\n  write(*, 8, err=9) n\n\
+               8 format(I3)\n9 end program\n";
+    analyze(src).unwrap_or_else(|e| panic!("{e:?}"));
+}

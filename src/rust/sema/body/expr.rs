@@ -1061,23 +1061,36 @@ impl<'a> BodyChecker<'a> {
                     && (self.expr_has_unbound_generic_ret(scrutinee)
                         || (scrut_needs_hint && !scrut_is_opt_combinator))
                 {
+                    fn infer_pat_concrete_ty(
+                        this: &mut BodyChecker<'_>,
+                        p: &Pat,
+                    ) -> Option<TypeId> {
+                        match &p.kind {
+                            PatKind::TupleStruct { path: ip, .. }
+                            | PatKind::Struct { path: ip, .. }
+                            | PatKind::Path(ip) => this
+                                .sema
+                                .resolve_enum_variant_path(ip, this.mod_id, this.self_ty)
+                                .map(|(et, _)| et)
+                                .or_else(|| {
+                                    this.sema.resolve_type_path(ip, this.mod_id, this.self_ty)
+                                }),
+                            PatKind::Tuple { elems, .. } if !elems.is_empty() => {
+                                let mut tys = Vec::with_capacity(elems.len());
+                                for el in elems {
+                                    tys.push(infer_pat_concrete_ty(this, el)?);
+                                }
+                                Some(this.sema.types.intern_tuple(tys))
+                            }
+                            _ => None,
+                        }
+                    }
                     for a in arms {
                         if let PatKind::TupleStruct { path, elems, .. } = &a.pat.kind
                             && elems.len() == 1
                         {
                             let outer = path.last().map(String::as_str);
-                            let inner_ty = match &elems[0].kind {
-                                PatKind::TupleStruct { path: ip, .. }
-                                | PatKind::Struct { path: ip, .. }
-                                | PatKind::Path(ip) => self
-                                    .sema
-                                    .resolve_enum_variant_path(ip, self.mod_id, self.self_ty)
-                                    .map(|(et, _)| et)
-                                    .or_else(|| {
-                                        self.sema.resolve_type_path(ip, self.mod_id, self.self_ty)
-                                    }),
-                                _ => None,
-                            };
+                            let inner_ty = infer_pat_concrete_ty(self, &elems[0]);
                             if let Some(ity) = inner_ty {
                                 if outer == Some("Ok")
                                     && let Some(res_gid) = self.sema.core_result_gid()
@@ -1112,6 +1125,59 @@ impl<'a> BodyChecker<'a> {
                                     scrut_exp = Some(ot);
                                     break;
                                 }
+                            }
+                        }
+                    }
+                }
+                if scrut_exp.is_none()
+                    && let ExprKind::Tuple(scrut_es) = &scrutinee.kind
+                    && scrut_es.len() >= 2
+                    && let Some(exp_ty) = expected
+                    && let TypeKind::Enum(exp_et) = self.sema.types.get(exp_ty).clone()
+                    && let Some(some_v) = exp_et
+                        .variants
+                        .iter()
+                        .find(|v| matches!(v.name.as_str(), "Some" | "Ok") && v.fields.len() == 1)
+                    && let TypeKind::Tuple(exp_tup) =
+                        self.sema.types.get(some_v.fields[0].ty).clone()
+                    && exp_tup.elems.len() == scrut_es.len()
+                    && let Some(opt_gid) = self.sema.core_option_gid()
+                {
+                    for a in arms {
+                        if let PatKind::Tuple { elems: pat_es, .. } = &a.pat.kind
+                            && pat_es.len() == scrut_es.len()
+                            && let ExprKind::Call { callee, args } = &a.body.kind
+                            && args.len() == 1
+                            && let ExprKind::Path { segs, .. } = &callee.kind
+                            && segs.last().map(String::as_str) == Some(some_v.name.as_str())
+                            && let ExprKind::Tuple(body_es) = &args[0].kind
+                            && body_es.len() == scrut_es.len()
+                        {
+                            let mut elem_opts = Vec::with_capacity(scrut_es.len());
+                            let mut ok = true;
+                            for (pi, (pe, be)) in pat_es.iter().zip(body_es.iter()).enumerate() {
+                                if let PatKind::TupleStruct { path, elems, .. } = &pe.kind
+                                    && path.last().map(String::as_str) == Some("Some")
+                                    && elems.len() == 1
+                                    && let PatKind::Ident {
+                                        name, subpat: None, ..
+                                    } = &elems[0].kind
+                                    && super::ast_util::is_var_path(be, name)
+                                    && let Ok(ot) = self.sema.instantiate_generic_type_mono(
+                                        opt_gid,
+                                        vec![MonoArg::Type(exp_tup.elems[pi])],
+                                        span,
+                                    )
+                                {
+                                    elem_opts.push(ot);
+                                } else {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                            if ok {
+                                scrut_exp = Some(self.sema.types.intern_tuple(elem_opts));
+                                break;
                             }
                         }
                     }

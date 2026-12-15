@@ -1366,6 +1366,14 @@ impl<'a> DropElaborator<'a> {
                     HirExprKind::Local(l) => (l, Vec::new()),
                     _ => extract_local_place_path(self.sema, base).unwrap(),
                 };
+                let has_box_free_slot = matches!(
+                    self.drop_info.get(&blid),
+                    Some(LocalDropInfo::Fields { box_frees, .. })
+                        if box_frees.iter().any(|bf| {
+                            bf.path.len() == bpath.len()
+                                && bf.path.iter().zip(bpath.iter()).all(|(s, k)| s.key() == *k)
+                        })
+                );
                 let mv = self.alloc_local(String::from("__box_mv"), ty, false, span);
                 let mut stmts = vec![HirStmt::Let {
                     pat: HirPat {
@@ -1387,33 +1395,43 @@ impl<'a> DropElaborator<'a> {
                     }),
                     span,
                 }];
-                if self.sema.types.size_of(ty) > 0
-                    && let Some(free_eid) = self.sema.resolve_core_alloc_free()
-                {
-                    let u8_ptr = self.sema.types.intern_ptr(true, crate::rust::types::TY_U8);
-                    stmts.push(HirStmt::Expr {
-                        expr: HirExpr {
-                            kind: HirExprKind::CallExtern {
-                                callee: free_eid,
-                                args: vec![HirExpr {
-                                    kind: HirExprKind::Cast { expr: inner },
-                                    ty: u8_ptr,
-                                    span,
-                                }],
-                            },
-                            ty: TY_UNIT,
-                            span,
-                        },
-                        span,
-                    });
-                }
-                if bpath.is_empty() {
-                    stmts.extend(self.set_local_live_stmts(blid, false, span));
-                    if !self.hfn.locals[blid.0 as usize].is_param && self.hfn.async_meta.is_none() {
-                        stmts.push(HirStmt::StorageDead { local: blid, span });
-                    }
+                if has_box_free_slot {
+                    // Shallowly-initialized `Box`: keep the allocation alive so a subsequent
+                    // `*b = new_val` reuses it; `BoxFreeSlot` frees it at scope exit otherwise.
+                    let mut deref_path = bpath;
+                    deref_path.push(PathKey::DerefBox);
+                    stmts.extend(self.set_field_path_live_stmts(blid, &deref_path, false, span));
                 } else {
-                    stmts.extend(self.set_field_path_live_stmts(blid, &bpath, false, span));
+                    if self.sema.types.size_of(ty) > 0
+                        && let Some(free_eid) = self.sema.resolve_core_alloc_free()
+                    {
+                        let u8_ptr = self.sema.types.intern_ptr(true, crate::rust::types::TY_U8);
+                        stmts.push(HirStmt::Expr {
+                            expr: HirExpr {
+                                kind: HirExprKind::CallExtern {
+                                    callee: free_eid,
+                                    args: vec![HirExpr {
+                                        kind: HirExprKind::Cast { expr: inner },
+                                        ty: u8_ptr,
+                                        span,
+                                    }],
+                                },
+                                ty: TY_UNIT,
+                                span,
+                            },
+                            span,
+                        });
+                    }
+                    if bpath.is_empty() {
+                        stmts.extend(self.set_local_live_stmts(blid, false, span));
+                        if !self.hfn.locals[blid.0 as usize].is_param
+                            && self.hfn.async_meta.is_none()
+                        {
+                            stmts.push(HirStmt::StorageDead { local: blid, span });
+                        }
+                    } else {
+                        stmts.extend(self.set_field_path_live_stmts(blid, &bpath, false, span));
+                    }
                 }
                 Ok(HirExpr {
                     kind: HirExprKind::Block {

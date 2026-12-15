@@ -6,11 +6,13 @@ use super::reg_alloc::{
     LoopSaveCode, Place, X86_SCRATCH_PAIR, is_call_site, produces_value, tls_addr_is_call,
     x86_implicit_writes,
 };
-use crate::c5::ir::{BinOp, FpCastKind, FunctionSsa, Inst, LoadKind, NO_VALUE, ValueId};
+use crate::c5::ir::{
+    BinOp, FpCastKind, FunctionSsa, Inst, LoadKind, NO_VALUE, Terminator, ValueId,
+};
 use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
-pub(crate) use x86_64::x86_mask_takes_bt;
+pub(crate) use x86_64::{asm_flag_output_nibble, x86_mask_takes_bt};
 
 /// All speculative allocations must use the final target options.
 #[derive(Clone, Copy)]
@@ -354,7 +356,8 @@ pub(super) fn plan_selection(
     }
     // Recognize comparison-feeding-branch sites. The terminator's cond
     // must be a Binop / BinopI comparison defined in the same block
-    // with the terminator as its single consumer, and every following
+    // with the terminator as its single consumer (except for selects
+    // sharing x86 asm flags, below), and every following
     // instruction the emit produces code for must leave the host flags
     // untouched, so the branch reads the flags the comparison set. The
     // emit drops the `cset` / `setcc` materialization and the
@@ -394,6 +397,7 @@ pub(super) fn plan_selection(
         };
     let mut branch_fused: Vec<bool> = vec![false; func.insts.len()];
     let mut a64_bit_test: BTreeMap<ValueId, (ValueId, u8, bool)> = BTreeMap::new();
+    let mut preds = None;
     for (bidx, block) in func.blocks.iter().enumerate() {
         let (cond, target_blk, fall_through) = match block.terminator {
             super::super::ir::Terminator::Bz {
@@ -408,11 +412,38 @@ pub(super) fn plan_selection(
             } => (cond, target, fall_through),
             _ => continue,
         };
-        if cond == NO_VALUE || !block.inst_range.contains(&cond) {
+        let Some(&readers) = use_counts.get(cond as usize) else {
             continue;
+        };
+        let local = block.inst_range.contains(&cond);
+        // An x86 asm flag output read by a cmov and a jcc may cross one jump
+        // into a block with a single predecessor and no phi moves.
+        let mut before = 0..0;
+        let mut after = block.inst_range.clone();
+        if !local || readers != 1 {
+            if !is_x86 || asm_flag_output_nibble(func, cond).is_none() {
+                continue;
+            }
+            if !local {
+                let preds = preds.get_or_insert_with(|| super::mem2reg::predecessors(func));
+                let Some(&[pred]) = preds.get(bidx) else {
+                    continue;
+                };
+                let parent = &func.blocks[pred as usize];
+                if bidx == 0
+                    || !matches!(parent.terminator, Terminator::Jmp(to) if to as usize == bidx)
+                    || !parent.inst_range.contains(&cond)
+                    || after
+                        .clone()
+                        .any(|p| matches!(func.insts[p as usize], Inst::Phi { .. }))
+                {
+                    continue;
+                }
+                before = cond + 1..parent.inst_range.end;
+            }
         }
-        if use_counts.get(cond as usize).copied().unwrap_or(0) != 1 {
-            continue;
+        if local {
+            after.start = cond + 1;
         }
         let low_word = func.low_word_tests.get(bidx).copied().unwrap_or(false);
         // AArch64: test a single bit with `tbz` / `tbnz` without clobbering
@@ -537,14 +568,21 @@ pub(super) fn plan_selection(
         if !sets_flags {
             continue;
         }
-        let window_ok = ((cond + 1)..block.inst_range.end).all(|p| {
+        let mut accounted = 1; // the terminator
+        let window_ok = before.chain(after).all(|p| {
             let inst = &func.insts[p as usize];
+            if matches!(*inst, Inst::Select { cond: c, .. } if c == cond)
+                && use_counts[p as usize] != 0
+            {
+                accounted += 1;
+                return true;
+            }
             // A dead pure inst and a lifetime marker emit no code.
             inst.is_lifetime_marker()
                 || (func.is_pure(inst) && use_counts[p as usize] == 0)
                 || flags_survive(inst)
         });
-        if !window_ok {
+        if !window_ok || accounted != readers {
             continue;
         }
         if is_x86

@@ -13014,7 +13014,7 @@ unsigned aligned(unsigned *p, unsigned a, unsigned b, unsigned v) {
         ..opts
     };
     let obj = emit_native_with_options(&program, target, relaxed).expect("relaxed emit");
-    for name in ["store", "load"] {
+    for name in ["store", "load", "pick"] {
         let insns = x64_insns(&function_bytes(&obj, name));
         assert!(!insns.iter().any(setcc), "{name}: {insns:x?}");
         // Check the actual instructions between the setting and reading
@@ -13234,6 +13234,44 @@ fn a_select_on_the_low_word_fuses_only_a_low_word_mask() {
         });
     }
     m.finish();
+}
+
+#[test]
+fn x64_asm_flags_feed_select_and_branch_across_the_select_join() {
+    const SRC: &str = r#"
+typedef unsigned long long U;
+U pick(U x, U y, U *p) {
+    int ok;
+    __asm__ volatile("testq %1, %1" : "=@ccs"(ok) : "r"(x) : "cc");
+    *p = ok ? y : x;
+    if (ok) return y + 1;
+    return x ^ y;
+}
+U use(U x, U y, U *p) {
+    int ok;
+    __asm__ volatile("testq %1, %1" : "=@ccs"(ok) : "r"(x) : "cc");
+    *p = ok ? y : x;
+    if (ok) return y + ok;
+    return x ^ y;
+}
+U overwrite(U x, U y, U *p) {
+    int ok;
+    __asm__ volatile("testq %1, %1" : "=@ccs"(ok) : "r"(x) : "cc");
+    *p = (ok ? y : x) ^ y;
+    if (ok) return y + 1;
+    return x ^ y;
+}
+"#;
+    let setcc = |i: &X64Insn| matches!(i.op, 0x0F90..=0x0F9F);
+    let pick = x64(SRC, "pick");
+    assert!(pick.iter().any(|i| i.op == 0x0F48)); // cmovs
+    assert!(pick.iter().any(|i| matches!(i.op, 0x79 | 0x0F89))); // jns
+    assert!(!pick.iter().any(setcc), "{pick:x?}");
+    // A non-condition use or a flag-writing XOR requires the boolean.
+    for name in ["use", "overwrite"] {
+        let insns = x64(SRC, name);
+        assert!(insns.iter().any(setcc), "{name}: {insns:x?}");
+    }
 }
 
 #[test]

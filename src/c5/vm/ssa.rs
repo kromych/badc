@@ -1004,9 +1004,19 @@ pub(super) struct Frame<'a> {
     pub(super) sregs: alloc::collections::BTreeMap<ValueId, Vec<u8>>,
     /// The SVE arguments the frame was entered with, by position.
     pub(super) sve_args: Vec<Option<Vec<u8>>>,
+    /// The count of arguments past the named parameters (`__builtin_va_arg_pack_len`).
+    pub(super) pack_len: usize,
 }
 
 impl Frame<'_> {
+    /// The cells of the frame's arguments past its named parameters.
+    pub(super) fn pack_cells(&self, mem: &Memory) -> Result<Vec<i64>, C5Error> {
+        let from = self.locals + self.func.n_params;
+        (from..self.frame_bytes / 8)
+            .map(|cell| load_from_memory(mem, self.stack_base + cell * 8, LoadKind::I64))
+            .collect()
+    }
+
     fn vbytes(&self, v: ValueId) -> Result<[u8; 64], C5Error> {
         self.vregs
             .get(&v)
@@ -1761,6 +1771,7 @@ pub(super) fn enter_frame<'a>(
         vregs: alloc::collections::BTreeMap::new(),
         sregs: alloc::collections::BTreeMap::new(),
         sve_args: core::mem::take(&mut mem.sve_args),
+        pack_len: 0,
     };
     for (i, &v) in args.iter().enumerate() {
         // Host-ABI register-passed aggregate parameter. The callee body
@@ -1956,6 +1967,8 @@ struct LibraryCall<'a> {
     name: &'a str,
     ret_agg: Option<u32>,
     ret_slot_local: i64,
+    /// The call ends in `__builtin_va_arg_pack()`.
+    pack: bool,
 }
 
 /// Run `call` with the values of `args` of `frame`. A function that calls
@@ -1967,7 +1980,10 @@ fn call_library<H: Host>(
     call: LibraryCall<'_>,
     args: &[ValueId],
 ) -> Result<i64, C5Error> {
-    let arg_vals: Vec<i64> = args.iter().map(|&a| frame.regs[a as usize]).collect();
+    let mut arg_vals: Vec<i64> = args.iter().map(|&a| frame.regs[a as usize]).collect();
+    if call.pack {
+        arg_vals.extend(frame.pack_cells(mem)?);
+    }
     let ret = dispatch_callext(call.name, &arg_vals, mem, host)?;
     finish_agg_return(frame, mem, call.ret_agg, call.ret_slot_local, ret)
 }
@@ -2602,12 +2618,14 @@ pub(super) fn run_inst<H: Host>(
                 args,
                 ret_agg,
                 ret_slot_local,
+                pack,
                 ..
             } = &**call;
             let call = LibraryCall {
                 name: prog.binding_name(*binding_idx)?,
                 ret_agg: *ret_agg,
                 ret_slot_local: *ret_slot_local,
+                pack: *pack,
             };
             frame.regs[v as usize] = call_library(mem, host, frame, call, args)?;
             return Ok(());
@@ -5567,6 +5585,13 @@ fn run_intrinsic(
         // A trap instruction raises an exception on the native targets;
         // the interpreter cannot continue past it.
         Intrinsic::Trap => Err(C5Error::Runtime(TRAPPED.to_string())),
+        Intrinsic::VaArgPackLen => {
+            frame.regs[v as usize] = frame.pack_len as i64;
+            Ok(())
+        }
+        Intrinsic::VaArgPack => Err(C5Error::Runtime(
+            "vm_ssa: `__builtin_va_arg_pack` outside a call's arguments".to_string(),
+        )),
         // A spin-loop hint with no architectural effect; the
         // interpreter need do nothing.
         Intrinsic::CpuRelax => {

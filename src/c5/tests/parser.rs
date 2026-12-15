@@ -7214,6 +7214,38 @@ fn dynamic_object_size_answers_the_object_size() {
     );
 }
 
+/// `__builtin_va_arg_pack()` is the last argument of a call, past the named
+/// parameters of a variadic prototype, in a variadic function; the count
+/// needs a variadic function as well.
+#[test]
+fn va_arg_pack_is_a_variadic_call_s_last_argument() {
+    let bad = "is valid only as the last argument of a call";
+    for body in [
+        "return sum(__builtin_va_arg_pack(), 1);",
+        "return sum(n, 1 + __builtin_va_arg_pack());",
+        "return two(n, __builtin_va_arg_pack());",
+        "int x = __builtin_va_arg_pack(); return x;",
+    ] {
+        let src = alloc::format!(
+            "int sum(int n, ...);
+int two(int a, int b);
+int f(int n, ...) {{ {body} }}
+"
+        );
+        expect_compile_error(&src, bad);
+    }
+    for builtin in ["__builtin_va_arg_pack", "__builtin_va_arg_pack_len"] {
+        expect_compile_error(
+            &alloc::format!(
+                "int sum(int n, ...);
+int f(int n) {{ return sum(n, {builtin}()); }}
+"
+            ),
+            &alloc::format!("`{builtin}` used in function with fixed arguments"),
+        );
+    }
+}
+
 /// Under the interpreter a checking builtin makes its plain function's call
 /// when the write fits the object size, and aborts the program when not.
 #[test]

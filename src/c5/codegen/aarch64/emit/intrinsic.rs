@@ -23,6 +23,7 @@ pub(super) fn emit_intrinsic(
         I::ConstantP | I::ObjectSize | I::SubobjectBound | I::BuiltinArg => {
             fail("a deferred builtin must be resolved before lowering")
         }
+        I::VaArgPack | I::VaArgPackLen => fail("an argument pack must be resolved by inlining"),
         I::VaStart if aarch64_host_variadic_callee(func, abi) => {
             emit_va_start_aapcs64(code, func, abi, args, alloc, frame, scratch)
         }
@@ -234,7 +235,9 @@ pub(super) fn intrinsic_keeps_frame(intrinsic: crate::c5::op::Intrinsic, abi: su
         | I::Trunc
         | I::Truncf => false,
         // No lowering on this target; `emit_intrinsic` refuses them.
-        I::ConstantP
+        I::VaArgPack
+        | I::VaArgPackLen
+        | I::ConstantP
         | I::ObjectSize
         | I::SubobjectBound
         | I::BuiltinArg

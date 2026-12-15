@@ -2553,7 +2553,10 @@ impl Compiler {
         let call_at = self.lvalue_at;
         // `__builtin_trap()` and `__c5_establisher_frame()` are the
         // nullary intrinsics; every other one needs at least one argument.
-        let nullary = is(Intrinsic::Trap) || is(Intrinsic::EstablisherFrame);
+        let nullary = is(Intrinsic::Trap)
+            || is(Intrinsic::EstablisherFrame)
+            || is(Intrinsic::VaArgPack)
+            || is(Intrinsic::VaArgPackLen);
         if self.lex.tk == ')' && !nullary {
             return Err(self.compile_err(
                 Code::INVALID_ARGUMENTS,
@@ -2597,6 +2600,12 @@ impl Compiler {
             pos,
         );
         self.ast_acc = Some(id);
+        if is(Intrinsic::VaArgPack) || is(Intrinsic::VaArgPackLen) {
+            self.require_variadic_function(&fn_name)?;
+        }
+        if is(Intrinsic::VaArgPack) {
+            self.pending_arg_pack = Some((id, self.lex.line));
+        }
         if is(Intrinsic::Trap) && fn_name == "__builtin_unreachable" {
             self.sanitize_unreachable(id, call_at);
         }
@@ -2673,7 +2682,11 @@ impl Compiler {
         let mut walked_return_slot = false;
         let mut ast_intrinsic_args: alloc::vec::Vec<super::super::ast::ExprId> =
             alloc::vec::Vec::new();
-        if is(Intrinsic::Trap) || is(Intrinsic::EstablisherFrame) {
+        if is(Intrinsic::Trap)
+            || is(Intrinsic::EstablisherFrame)
+            || is(Intrinsic::VaArgPack)
+            || is(Intrinsic::VaArgPackLen)
+        {
             // No arguments.
         } else if is(Intrinsic::Fma) || is(Intrinsic::Fmaf) {
             // C99 7.12.13.1 `fma` / `fmaf`: three operands in the result
@@ -2764,7 +2777,7 @@ impl Compiler {
             va_arg_result_ty = Some(self.parse_va_arg_operands(fn_name, &mut ast_intrinsic_args)?);
         } else if is(Intrinsic::VaStart) || is(Intrinsic::VaCopy) {
             if is(Intrinsic::VaStart) {
-                self.require_variadic_function()?;
+                self.require_variadic_function("va_start")?;
             }
             // The `va_list`, then the rightmost fixed parameter (`va_start`, C99
             // 7.15.1.4) or the source `va_list` (`va_copy`), both as addresses.
@@ -2970,13 +2983,30 @@ impl Compiler {
     /// C99 7.15.1.4p1: `va_start` reaches the variable arguments of the
     /// function it appears in, so that function's parameter list ends in
     /// `...`. It is rejected anywhere else, in every spelling.
-    pub(super) fn require_variadic_function(&self) -> Result<(), C5Error> {
+    pub(super) fn require_variadic_function(&self, what: &str) -> Result<(), C5Error> {
         if self.current_func_variadic {
             return Ok(());
         }
         Err(self.compile_err(
             Code::INVALID_ARGUMENTS,
-            "`va_start` used in function with fixed arguments",
+            format!("`{what}` used in function with fixed arguments"),
+        ))
+    }
+
+    /// GCC: `__builtin_va_arg_pack()` is the last argument of a call, past a
+    /// variadic prototype's named parameters (`tail`), and is not converted.
+    fn take_arg_pack(&mut self, tail: bool) -> Result<bool, C5Error> {
+        let Some((pack, line)) = self.pending_arg_pack.take() else {
+            return Ok(false);
+        };
+        if self.ast_acc == Some(pack) && self.lex.tk == ')' && tail {
+            return Ok(true);
+        }
+        Err(self.compile_err_at(
+            Code::INVALID_ARGUMENTS,
+            line,
+            "`__builtin_va_arg_pack()` is valid only as the last argument of a call, \
+             past the named parameters of a variadic prototype",
         ))
     }
 
@@ -3202,6 +3232,8 @@ impl Compiler {
             || is(Intrinsic::VaStart)
             || is(Intrinsic::VaEnd)
             || is(Intrinsic::VaCopy)
+            || is(Intrinsic::VaArgPack)
+            || is(Intrinsic::VaArgPackLen)
         {
             Ty::Int as i64
         } else if is(Intrinsic::VaArg) {
@@ -3419,6 +3451,11 @@ impl Compiler {
             self.pending.object_size_operands -= 1;
         }
         parsed?;
+        if self.take_arg_pack(callee.is_variadic && nargs as usize >= callee.params.len())? {
+            let arg_ast = self.ast_acc;
+            self.ast_assign();
+            return Ok((temp_off, arg_ast));
+        }
         self.reject_unnamed_sve_argument(sve_param)?;
         let bound = (measured.then(|| self.pending.object_ref.take()).flatten())
             .filter(|r| r.addr)
@@ -4827,9 +4864,15 @@ impl Compiler {
                     }
                     None => self.expr(Token::Assign as i64)?,
                 }
-                self.reject_unnamed_sve_argument(sve_param)?;
+                let tail = callee
+                    .as_ref()
+                    .is_some_and(|c| c.is_variadic && arg_idx >= c.params.len());
+                let pack = self.take_arg_pack(tail)?;
+                if !pack {
+                    self.reject_unnamed_sve_argument(sve_param)?;
+                }
                 match &callee {
-                    _ if sve_param.is_some() => {}
+                    _ if sve_param.is_some() || pack => {}
                     Some(c) if arg_idx < c.params.len() => {
                         self.convert_declared_argument(c, arg_idx as i64, arg_at)?;
                     }

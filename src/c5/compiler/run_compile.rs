@@ -2228,6 +2228,13 @@ impl Compiler {
         self.current_func_returns_void = false;
         self.current_func_variadic = false;
         self.current_func_last_param = None;
+        if let Some((_, line)) = self.pending_arg_pack.take() {
+            return Err(self.compile_err_at(
+                Code::INVALID_ARGUMENTS,
+                line,
+                "`__builtin_va_arg_pack()` is valid only as the last argument of a call",
+            ));
+        }
 
         for name in &self.unresolved_gotos {
             if !self.label_is_defined(name) {

@@ -770,6 +770,7 @@ pub(super) fn emit_intrinsic(
         I::ConstantP | I::ObjectSize | I::SubobjectBound | I::BuiltinArg => {
             fail("a deferred builtin must be resolved before lowering")
         }
+        I::VaArgPack | I::VaArgPackLen => fail("an argument pack must be resolved by inlining"),
         // The SVE types exist on AArch64 alone.
         I::SveVlBytes
         | I::SvePlBytes
@@ -950,7 +951,9 @@ pub(super) fn intrinsic_keeps_frame(intrinsic: crate::c5::op::Intrinsic, abi: su
         | I::Trunc
         | I::Truncf => false,
         // No lowering on this target; `emit_intrinsic` refuses them.
-        I::ConstantP
+        I::VaArgPack
+        | I::VaArgPackLen
+        | I::ConstantP
         | I::ObjectSize
         | I::SubobjectBound
         | I::BuiltinArg

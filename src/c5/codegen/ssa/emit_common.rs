@@ -3008,6 +3008,49 @@ fn report_call_diagnostics(
     }
 }
 
+/// An argument pack in a body lowered out of line, which GCC requires
+/// inlined: an error. True when one is reported.
+fn report_arg_packs(
+    sink: &mut Sink,
+    program: &super::super::program::Program,
+    funcs: &[crate::c5::ir::FunctionSsa],
+) -> bool {
+    use crate::c5::ir::Inst;
+    use crate::c5::op::Intrinsic;
+    let mut found = false;
+    for func in funcs {
+        let held = func
+            .insts
+            .iter()
+            .enumerate()
+            .find_map(|(at, inst)| match inst {
+                Inst::Call { call, .. }
+                | Inst::CallIndirect { call, .. }
+                | Inst::CallExt { call, .. }
+                    if call.pack =>
+                {
+                    Some((at, "__builtin_va_arg_pack"))
+                }
+                Inst::Intrinsic { kind, .. } if *kind == Intrinsic::VaArgPackLen as i64 => {
+                    Some((at, "__builtin_va_arg_pack_len"))
+                }
+                _ => None,
+            });
+        let Some((at, builtin)) = held else { continue };
+        found = true;
+        sink.emit(
+            Code::INVALID_ARGUMENTS,
+            inst_loc(program, func, at).or_else(|| function_loc(program, func.ent_pc)),
+            alloc::format!(
+                "`{builtin}()` in `{}`, which is not inlined at every call: it stands \
+                 for the arguments of the call the function is inlined at",
+                func.name
+            ),
+        );
+    }
+    found
+}
+
 /// The source position of `func`'s instruction `at`, when it has one.
 fn inst_loc(
     program: &super::super::program::Program,
@@ -3626,6 +3669,9 @@ pub(crate) fn lower_unit<B: LowerTarget>(
             stopped_at_data_liveness: true,
             ..Default::default()
         });
+    }
+    if report_arg_packs(&mut sink, program, &ssa_funcs) {
+        return Err(crate::c5::error::C5Error::Compile(sink.take()));
     }
     // Upper bound on ent_pcs the lowering will reference. The walker stamps
     // `ent_pc` / `end_pc` against the ent_pc space, and the dense

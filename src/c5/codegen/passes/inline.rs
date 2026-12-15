@@ -39,6 +39,7 @@ use crate::c5::ir::CallOperands;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
+use arg_pack::ArgPack;
 
 use crate::c5::codegen::Abi;
 use crate::c5::codegen::abi_classify::{AggClass, classify_aggregate};
@@ -51,6 +52,13 @@ use crate::c5::ir::{
     Terminator, ValueId,
 };
 use crate::c5::simd;
+
+mod arg_pack;
+
+/// Whether `func` holds an argument pack, which only an inlined copy resolves.
+pub(crate) fn holds_arg_pack(func: &FunctionSsa) -> bool {
+    arg_pack::reads(func).is_some()
+}
 
 /// Outer candidacy fixpoint cap: re-evaluating candidacy after each
 /// substitution pass lets a helper that became a leaf inline on the
@@ -1742,6 +1750,7 @@ struct CalleeFacts {
     live: Vec<bool>,
     /// [`emitted_inst_count`] of the body.
     emitted: usize,
+    pack: Option<bool>,
 }
 
 /// Facts keyed by callee entry pc.
@@ -1872,6 +1881,7 @@ fn callee_facts(callee: &FunctionSsa) -> CalleeFacts {
         needs_reloc,
         emitted: emitted_over(callee, &live),
         live,
+        pack: arg_pack::reads(callee),
     }
 }
 
@@ -2203,6 +2213,7 @@ fn rewrite_callee_inst(
     args: &[ValueId],
     callee_remap: &[ValueId],
     agg_map: &[u32],
+    pack: &ArgPack,
 ) -> Option<Inst> {
     match inst {
         Inst::ParamRef { idx, .. } => {
@@ -2229,6 +2240,7 @@ fn rewrite_callee_inst(
             let mut copy = inst.clone();
             remap_inst_operands(&mut copy, callee_remap);
             remap_inst_agg_descs(&mut copy, agg_map);
+            pack.expand(&mut copy, args);
             Some(copy)
         }
     }
@@ -2659,6 +2671,7 @@ struct Site<'a> {
     call_pc: u32,
     callee: Callee<'a>,
     args: Vec<ValueId>,
+    pack: ArgPack,
     ret_slot: i64,
     region_base: i64,
 }
@@ -2670,6 +2683,7 @@ struct SitePlan<'a> {
     facts: &'a CalleeFacts,
     call_pc: u32,
     args: &'a [ValueId],
+    pack: &'a ArgPack,
     ret_slot: i64,
     region_base: i64,
     needed: i64,
@@ -2815,6 +2829,7 @@ impl<'a> SitePlan<'a> {
             facts,
             call_pc: site.call_pc,
             args: &site.args,
+            pack: &site.pack,
             ret_slot: site.ret_slot,
             region_base,
             needed: callee.locals + facts.relocated.len() as i64,
@@ -3144,7 +3159,13 @@ fn emit_callee_body(
                 | Inst::AllocaInit(_)
                 | Inst::LifetimeEnd(_) => NO_VALUE,
                 _ => {
-                    match rewrite_callee_inst(cinst, &remapped_args, &p.callee_remap, &p.agg_map) {
+                    match rewrite_callee_inst(
+                        cinst,
+                        &remapped_args,
+                        &p.callee_remap,
+                        &p.agg_map,
+                        p.pack,
+                    ) {
                         // A nested call's aggregate-return slot is a callee
                         // own local; it takes the region shift its `LocalAddr`
                         // readers take just above.
@@ -4074,6 +4095,7 @@ fn inline_caller(
         } = &**call;
         callees
             .get(target_pc)
+            .filter(|c| ArgPack::admits(facts[&c.ent_pc].pack, call))
             // A call passing fewer arguments than the callee has
             // parameters (an argument-count mismatch, e.g. via a
             // macro) would leave a callee `ParamRef` with no
@@ -4130,6 +4152,10 @@ fn inline_caller(
                         any_change = true;
                         let remapped_args: Vec<ValueId> =
                             call_args.iter().map(|&a| map_v(a, &remap)).collect();
+                        let Inst::Call { call, .. } = inst else {
+                            unreachable!("a flat site is a direct call")
+                        };
+                        let pack = ArgPack::at(call);
                         let callee_block = &callee.blocks[0];
                         let mut callee_remap: Vec<ValueId> = vec![NO_VALUE; callee.insts.len()];
                         // The result slot of an aggregate-return callee (the
@@ -4257,9 +4283,13 @@ fn inline_caller(
                                 }
                                 _ => {}
                             }
-                            if let Some(translated) =
-                                rewrite_callee_inst(cinst, &remapped_args, &callee_remap, agg_map)
-                            {
+                            if let Some(translated) = rewrite_callee_inst(
+                                cinst,
+                                &remapped_args,
+                                &callee_remap,
+                                agg_map,
+                                &pack,
+                            ) {
                                 let f32 = callee.f32_values.get(ce_pc as usize).copied();
                                 callee_remap[ce_pc as usize] =
                                     tape.add(translated, src_pos, f32.unwrap_or(false));
@@ -4438,6 +4468,7 @@ fn splice_multi_block(
                     && call.args.len() >= c.n_params
                     && !result_read_without_value(&reads, pc, c)
                     && (c.ret_agg.is_none() || call.ret_slot_local != 0)
+                    && ArgPack::admits(facts[target_pc].pack, call)
                 {
                     let CallOperands {
                         arg_aggs,
@@ -4525,6 +4556,7 @@ fn splice_multi_block(
                         call_pc: pc,
                         callee: Callee { body: c, facts: f },
                         args: bound,
+                        pack: ArgPack::at(call),
                         ret_slot: *ret_slot_local,
                         region_base,
                     });
@@ -5245,6 +5277,7 @@ mod tests {
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
+                pack: false,
             }
             .into(),
         }
@@ -5574,7 +5607,8 @@ mod tests {
                     arg_aggs: alloc::vec![],
                     ret_agg: None,
                     ret_slot_local: 0,
-                    parts: Vec::new()
+                    parts: Vec::new(),
+                    pack: false,
                 }
                 .into()
             },
@@ -6147,6 +6181,7 @@ mod tests {
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
+                pack: false,
             }
             .into(),
         };
@@ -7203,6 +7238,7 @@ mod tests {
                     ret_agg: None,
                     ret_slot_local: 0,
                     parts: Vec::new(),
+                    pack: false,
                 }
                 .into(),
             }]
@@ -7299,6 +7335,7 @@ mod tests {
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
+                pack: false,
             }
             .into(),
         };
@@ -7597,6 +7634,7 @@ mod tests {
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
+                pack: false,
             }
             .into(),
         };
@@ -7836,7 +7874,8 @@ mod tests {
                     arg_aggs: alloc::vec![],
                     ret_agg: None,
                     ret_slot_local: 0,
-                    parts: Vec::new()
+                    parts: Vec::new(),
+                    pack: false,
                 }
                 .into()
             },

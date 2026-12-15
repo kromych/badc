@@ -206,6 +206,8 @@ pub(crate) struct SsaBuilder {
     /// SSA. `(0, 0)` means "no source information"; the DWARF
     /// builder skips those rows.
     cur_src: crate::c5::ir::InstSrc,
+    /// The next call pushed ends in `__builtin_va_arg_pack()`.
+    pack_next_call: bool,
 }
 
 impl SsaBuilder {
@@ -299,6 +301,7 @@ impl SsaBuilder {
             cur_src: Default::default(),
             split_modulo: false,
             defer_divmod: false,
+            pack_next_call: false,
         };
         let entry = b.new_block();
         b.switch_to(entry);
@@ -841,6 +844,15 @@ impl SsaBuilder {
             }
             _ => {}
         }
+    }
+
+    /// The next call pushed ends in `__builtin_va_arg_pack()`.
+    pub(crate) fn pack_next_call(&mut self) {
+        self.pack_next_call = true;
+    }
+
+    pub(crate) fn pack_pending(&self) -> bool {
+        self.pack_next_call
     }
 
     /// True when value `v` was previously marked single-precision.
@@ -1798,6 +1810,7 @@ impl SsaBuilder {
         callee_conv: crate::c5::codegen::CallConv,
     ) -> ValueId {
         self.cross_call();
+        let pack = core::mem::take(&mut self.pack_next_call);
         self.push(Inst::Call {
             target_pc,
             call: CallOperands {
@@ -1813,6 +1826,7 @@ impl SsaBuilder {
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
+                pack,
             }
             .into(),
         })
@@ -1832,6 +1846,7 @@ impl SsaBuilder {
         callee_conv: crate::c5::codegen::CallConv,
     ) -> ValueId {
         self.cross_call();
+        let pack = core::mem::take(&mut self.pack_next_call);
         let v = self.push(Inst::Call {
             target_pc: 0,
             call: CallOperands {
@@ -1847,6 +1862,7 @@ impl SsaBuilder {
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
+                pack,
             }
             .into(),
         });
@@ -1867,6 +1883,7 @@ impl SsaBuilder {
         callee_conv: crate::c5::codegen::CallConv,
     ) -> ValueId {
         self.cross_call();
+        let pack = core::mem::take(&mut self.pack_next_call);
         self.push(Inst::CallIndirect {
             target,
             callee_variadic,
@@ -1883,6 +1900,7 @@ impl SsaBuilder {
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
+                pack,
             }
             .into(),
         })
@@ -2139,6 +2157,7 @@ impl SsaBuilder {
         fp_return: bool,
     ) -> ValueId {
         self.cross_call();
+        let pack = core::mem::take(&mut self.pack_next_call);
         self.push(Inst::CallExt {
             binding_idx,
             call: CallOperands {
@@ -2150,6 +2169,7 @@ impl SsaBuilder {
                 arg_aggs: alloc::vec::Vec::new(),
                 ret_agg: None,
                 ret_slot_local: 0,
+                pack,
                 ..Default::default()
             }
             .into(),

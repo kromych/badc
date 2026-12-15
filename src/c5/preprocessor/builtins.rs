@@ -91,6 +91,9 @@ pub(super) const BUILTINS: &[Builtin] = &[
     registry("__builtin_va_arg", Intrinsic::VaArg),
     registry("__builtin_va_end", Intrinsic::VaEnd),
     registry("__builtin_va_copy", Intrinsic::VaCopy),
+    // Resolved where an `always_inline` variadic function is inlined.
+    registry("__builtin_va_arg_pack", Intrinsic::VaArgPack),
+    registry("__builtin_va_arg_pack_len", Intrinsic::VaArgPackLen),
     // `unsigned long` is 8 bytes on LP64 (matching the `ll` forms) and 4
     // on LLP64 (matching the plain forms).
     by_long("__builtin_clzl", Intrinsic::Clzll, Intrinsic::Clz),

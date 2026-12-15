@@ -19,6 +19,7 @@ fn call(target_pc: usize) -> Inst {
             ret_agg: None,
             ret_slot_local: 0,
             parts: Vec::new(),
+            pack: false,
         }
         .into(),
     }

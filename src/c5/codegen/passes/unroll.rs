@@ -2266,6 +2266,7 @@ mod tests {
                         ret_agg: None,
                         ret_slot_local: 0,
                         parts: Vec::new(),
+                        pack: false,
                     }
                     .into(),
                 },

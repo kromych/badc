@@ -67,6 +67,26 @@ impl<'a> Walker<'a> {
         args: &'a [ExprId],
         ty: i64,
     ) -> Result<ValueId, WalkError> {
+        // `__builtin_va_arg_pack()` is no value; the inliner supplies it.
+        let pack = args.last().is_some_and(|&a| {
+            matches!(self.ast.expr(a), Expr::Intrinsic { kind, .. }
+                if *kind == crate::c5::op::Intrinsic::VaArgPack as i64)
+        });
+        let args = if pack { &args[..args.len() - 1] } else { args };
+        let result = self.walk_call_args(b, callee, args, ty, pack);
+        debug_assert!(!b.pack_pending(), "a packed call built no call");
+        result
+    }
+
+    /// [`Self::walk_call`] less the argument pack, when `pack`.
+    fn walk_call_args(
+        &mut self,
+        b: &mut SsaBuilder,
+        callee: ExprId,
+        args: &'a [ExprId],
+        ty: i64,
+        pack: bool,
+    ) -> Result<ValueId, WalkError> {
         let callee_conv = self.callee_conv(callee);
         // A dllimport function is called through the address its import
         // slot holds, and under `-fno-plt` one the link resolves through
@@ -84,6 +104,12 @@ impl<'a> Walker<'a> {
             && (*class == Token::Fun as i64 || binding_defined_here(self.symbols, *sym, *class))
             && bound_later(self.symbols, *sym, *class).is_none()
         {
+            // TODO: a packed call to a function returning through the out-pointer.
+            if pack {
+                return Err(WalkError::Unsupported(
+                    "`__builtin_va_arg_pack` passed to a function returning a structure in memory",
+                ));
+            }
             return self.call_direct_out_ptr(b, *sym, *val, args, callee_conv, ty);
         }
         // The callee's evaluation order relative to the arguments
@@ -120,6 +146,9 @@ impl<'a> Walker<'a> {
             conv: callee_conv,
             ty,
         };
+        if pack {
+            b.pack_next_call();
+        }
         if let Expr::Ident {
             sym, class, val, ..
         } = self.ast.expr(callee)

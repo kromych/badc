@@ -258,6 +258,11 @@ pub enum Intrinsic {
     /// resume PC into `from_ctx`, restore them from `to_ctx`, and transfer
     /// control. Returns when another coroutine switches back to `from_ctx`.
     CoroSwitch = 105,
+    /// GCC's `__builtin_va_arg_pack()`: a variadic function's variadic
+    /// arguments, as a call's last argument ([`crate::c5::ir::CallOperands::pack`]).
+    VaArgPack = 106,
+    /// `__builtin_va_arg_pack_len()`: their count, which the inliner resolves.
+    VaArgPackLen = 107,
 }
 
 /// The low half of [`Intrinsic::FunctionPrefix`] for a function that
@@ -420,6 +425,8 @@ impl Intrinsic {
             103 => Some(Intrinsic::FunctionPrefix),
             104 => Some(Intrinsic::CoroInit),
             105 => Some(Intrinsic::CoroSwitch),
+            106 => Some(Intrinsic::VaArgPack),
+            107 => Some(Intrinsic::VaArgPackLen),
             _ => None,
         }
     }

@@ -256,7 +256,7 @@ impl Compiler {
     /// form's parameter takes `va_start`'s `-Wvarargs` checks; the arm64
     /// form takes none.
     fn parse_ms_va_start(&mut self, name: &str) -> Result<(), C5Error> {
-        self.require_variadic_function()?;
+        self.require_variadic_function("va_start")?;
         let list_ty = self.ptr_level(self.ptr_level(plain_char_ty(self.lex.char_signed)));
         let list = self.parse_builtin_value(name, 0, list_ty)?;
         let mut rest = alloc::vec::Vec::new();

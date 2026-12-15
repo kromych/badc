@@ -21020,6 +21020,79 @@ fn win_arm64_hardened_entries_take_their_own_unwind_records() {
     }
 }
 
+/// A function holding `__builtin_va_arg_pack` or `__builtin_va_arg_pack_len`
+/// lowered out of line is an error: one whose address is taken, and one not
+/// `always_inline` at -O0. Inlined at every call, it is none.
+#[test]
+fn an_argument_pack_left_out_of_line_is_an_error() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+    let decls = "int sum(int n, ...);
+\
+                 static inline __attribute__((always_inline)) int f(int n, ...) {
+\
+                     return sum(n, __builtin_va_arg_pack()) + __builtin_va_arg_pack_len();
+\
+                 }
+\
+                 int g(void) { return f(2, 3, 4); }
+";
+    let lower = |src: &str, target: Target, optimize: bool| {
+        let program = Compiler::with_options(
+            alloc::format!("{decls}{src}"),
+            target,
+            CompileOptions::default()
+                .with_no_entry_point(true)
+                .with_optimize(optimize),
+        )
+        .compile()
+        .expect("compile");
+        let mut opts = NativeOptions::new();
+        opts.output_kind = OutputKind::Relocatable;
+        if optimize {
+            opts = opts.with_optimize();
+        }
+        crate::c5::codegen::lower_for(&program, target, opts)
+    };
+    for target in [
+        Target::LinuxX64,
+        Target::LinuxAarch64,
+        Target::WindowsX64,
+        Target::WindowsAarch64,
+        Target::MacOSAarch64,
+    ] {
+        for optimize in [false, true] {
+            let at = alloc::format!("{target:?} optimize={optimize}");
+            lower("", target, optimize).expect(&at);
+            let err = lower(
+                "int (*p)(int, ...) = f;
+",
+                target,
+                optimize,
+            )
+            .expect_err(&at)
+            .to_string();
+            assert!(
+                err.contains("`__builtin_va_arg_pack()` in `f`, which is not inlined"),
+                "{at}: {err}"
+            );
+        }
+        let err = lower(
+            "int h(int n, ...) { return __builtin_va_arg_pack_len(); }
+\
+                         int k(void) { return h(1, 2); }
+",
+            target,
+            false,
+        )
+        .expect_err("a plain function stays out of line at -O0")
+        .to_string();
+        assert!(
+            err.contains("`__builtin_va_arg_pack_len()` in `h`"),
+            "{target:?}: {err}"
+        );
+    }
+}
+
 /// gcc's `error` and `warning` function attributes diagnose a call left in
 /// the emitted code: one the optimizer folds away is not, one it keeps is,
 /// and an error fails the lowering.

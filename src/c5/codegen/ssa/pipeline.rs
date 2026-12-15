@@ -363,8 +363,9 @@ pub(crate) static O0: &[Pass] = &[
             }
         },
     },
+    // A body holding an argument pack, out of line, is an error.
     Pass {
-        when: |cx, _| cx.probe(),
+        when: |cx, funcs| cx.probe() || funcs.iter().any(inline::holds_arg_pack),
         ..DROP_UNREACHABLE_STATICS
     },
 ];

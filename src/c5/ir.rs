@@ -98,6 +98,9 @@ pub(crate) struct CallOperands {
     /// here: the marshalling moves them from their places, so they live
     /// up to the call whatever comes between it and the `AggParts`.
     pub parts: Vec<ValueId>,
+    /// The call ends in `__builtin_va_arg_pack()`, the variadic arguments of
+    /// the call the inliner splices the enclosing function at.
+    pub pack: bool,
 }
 
 /// A single SSA instruction. Each variant carries enough operand

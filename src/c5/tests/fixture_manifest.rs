@@ -106,6 +106,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("gcc_classification_builtins_read_the_encoding.c", 0),
     row("gcc_nan_builtins_and_type_classes.c", 0),
     row("gcc_object_size_checking_builtins.c", 0),
+    row("gcc_va_arg_pack_builtins.c", 0),
     row("cpuid_h_reads_the_processor.c", 0),
     row("x86_system_builtins_read_the_processor.c", 0),
     row("x86_system_wrappers_execute.c", 0),

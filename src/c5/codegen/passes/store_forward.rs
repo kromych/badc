@@ -3428,7 +3428,8 @@ mod tests {
                         arg_aggs: Vec::new(),
                         ret_agg: None,
                         ret_slot_local: 0,
-                        parts: Vec::new()
+                        parts: Vec::new(),
+                        pack: false,
                     }
                     .into()
                 },
@@ -3646,7 +3647,8 @@ mod tests {
                         arg_aggs: Vec::new(),
                         ret_agg: Some(0),
                         ret_slot_local: -2,
-                        parts: Vec::new()
+                        parts: Vec::new(),
+                        pack: false,
                     }
                     .into()
                 },

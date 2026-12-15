@@ -11467,6 +11467,7 @@ long f(long a, long b, long c, long d, int n) {
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
+                pack: false,
             }
             .into(),
         };
@@ -11982,6 +11983,7 @@ long f(long a, long b, long c, long d, int n) {
                         ret_agg: None,
                         ret_slot_local: 0,
                         parts: Vec::new(),
+                        pack: false,
                     }
                     .into(),
                 },
@@ -12163,6 +12165,7 @@ long f(long a, long b, long c, long d, int n) {
                     ret_agg: None,
                     ret_slot_local: 0,
                     parts: Vec::new(),
+                    pack: false,
                 }
                 .into(),
             };
@@ -12239,6 +12242,7 @@ long f(long a, long b, long c, long d, int n) {
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
+                pack: false,
             }
             .into(),
         };

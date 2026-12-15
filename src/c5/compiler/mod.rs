@@ -2983,6 +2983,9 @@ pub struct Compiler {
     /// 7.15.1.4p1). Set at function-body entry, cleared at exit.
     @[keep Completion]
     current_func_variadic: bool,
+    /// A `__builtin_va_arg_pack()` no call has taken yet, and its line.
+    @[copy]
+    pending_arg_pack: Option<(super::ast::ExprId, usize)>,
     /// The last named parameter of the function being defined, which
     /// `va_start` names (C99 7.15.1.4p4): its symbol, its slot, and whether
     /// it was declared `register`.
@@ -4109,6 +4112,7 @@ impl Compiler {
             object_size_scope: None,
             current_func_returns_void: false,
             current_func_variadic: false,
+            pending_arg_pack: None,
             current_func_last_param: None,
             register_decays: Vec::new(),
             current_func_conv: crate::c5::codegen::CallConv::Target,

@@ -107,6 +107,7 @@ pub(in crate::c5::vm) struct StackFrame<D> {
     vregs: BTreeMap<ValueId, [u8; 64]>,
     sregs: BTreeMap<ValueId, Vec<u8>>,
     sve_args: Vec<Option<Vec<u8>>>,
+    pack_len: usize,
     pub(in crate::c5::vm) cursor: Cursor,
     wait: Wait,
     pub(in crate::c5::vm) data: D,
@@ -134,6 +135,7 @@ impl<D> StackFrame<D> {
             vregs: frame.vregs,
             sregs: frame.sregs,
             sve_args: frame.sve_args,
+            pack_len: frame.pack_len,
             cursor,
             wait,
             data,
@@ -156,6 +158,7 @@ impl<D> StackFrame<D> {
             vregs: self.vregs,
             sregs: self.sregs,
             sve_args: self.sve_args,
+            pack_len: self.pack_len,
         };
         Live {
             frame,
@@ -872,6 +875,11 @@ fn enter<'a, H: Host, M: Monitor>(
     let top = active.frames.last_mut().expect("the calling frame");
     let frame = &mut top.frame;
     let mut arg_vals = collect_call_args(frame, cx.mem, args, arg_aggs, *fixed_args)?;
+    let mut pack_len = args.len().saturating_sub(*fixed_args);
+    if call.pack {
+        arg_vals.extend(frame.pack_cells(cx.mem)?);
+        pack_len += frame.pack_len;
+    }
     let copies = pass_sve_args(frame, cx.mem, args, &mut arg_vals)?;
     let arg_is_addr: Vec<bool> = if cx.mem.ctfe_readonly_data {
         (args.iter())
@@ -914,7 +922,7 @@ fn enter<'a, H: Host, M: Monitor>(
         arg_is_addr,
         regs,
     ) {
-        Ok(frame) => frame,
+        Ok(frame) => Frame { pack_len, ..frame },
         Err(e) => {
             cx.mem.release_frame(copies);
             return Err(e);
@@ -948,9 +956,12 @@ fn library<'a, H: Host, M: Monitor>(
 ) -> Result<Option<u64>, C5Error> {
     let top = active.frames.last_mut().expect("the calling frame");
     let frame = &mut top.frame;
-    let args: Vec<i64> = (call.args.iter())
+    let mut args: Vec<i64> = (call.args.iter())
         .map(|&a| frame.regs[a as usize])
         .collect();
+    if call.pack {
+        args.extend(frame.pack_cells(cx.mem)?);
+    }
     let (ret_agg, ret_slot) = (call.ret_agg, call.ret_slot_local);
     let Some(sort) = Sort::start(name, &args, cx.mem) else {
         return match dispatch_host_or_lib(name, &args, cx.mem, cx.host)? {

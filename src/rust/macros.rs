@@ -884,6 +884,7 @@ fn find_frag_close(tokens: &[Token], open_pos: usize) -> Option<usize> {
     None
 }
 
+#[derive(Default)]
 struct HygieneRenames {
     exp_id: u64,
     labels: alloc::collections::BTreeSet<String>,
@@ -1629,6 +1630,22 @@ fn transcribe_seq(
                         &template[ti - 2],
                         TemplateItem::Token(t) if t.kind == TokenKind::Bang
                     );
+                let is_attr_bracket = *delim == Delim::Bracket
+                    && (ti >= 1
+                        && matches!(
+                            &template[ti - 1],
+                            TemplateItem::Token(t) if t.kind == TokenKind::Pound
+                        )
+                        || (ti >= 2
+                            && matches!(
+                                &template[ti - 2],
+                                TemplateItem::Token(t) if t.kind == TokenKind::Pound
+                            )
+                            && matches!(
+                                &template[ti - 1],
+                                TemplateItem::Token(t) if t.kind == TokenKind::Bang
+                            )));
+                let no_hygiene = HygieneRenames::default();
                 let (open, close) = match delim {
                     Delim::Paren => (TokenKind::LParen, TokenKind::RParen),
                     Delim::Bracket => (TokenKind::LBracket, TokenKind::RBracket),
@@ -1643,7 +1660,11 @@ fn transcribe_seq(
                     in_nested_macro_rules || is_macro_rules_body,
                     is_fn_params,
                     call_span,
-                    hygiene,
+                    if is_attr_bracket {
+                        &no_hygiene
+                    } else {
+                        hygiene
+                    },
                     out,
                 )?;
                 out.push(Token::new(close, call_span));

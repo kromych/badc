@@ -1138,6 +1138,18 @@ pub mod sync {
         }
     }
 
+    impl<T> crate::convert::From<crate::boxed::Box<[T]>> for Arc<[T]> {
+        fn from(b: crate::boxed::Box<[T]>) -> Arc<[T]> {
+            <Arc<[T]> as crate::convert::From<crate::vec::Vec<T>>>::from(b.into_vec())
+        }
+    }
+
+    impl crate::convert::From<crate::boxed::Box<str>> for Arc<str> {
+        fn from(b: crate::boxed::Box<str>) -> Arc<str> {
+            <Arc<str> as crate::convert::From<&str>>::from(&*b)
+        }
+    }
+
     impl<T: crate::default::Default> crate::default::Default for Arc<T> {
         fn default() -> Arc<T> {
             Arc::new(T::default())
@@ -1716,6 +1728,16 @@ pub mod sync {
             }
         }
         #[inline]
+        pub fn wait(&self) -> &T {
+            while self.state.load(atomic::Ordering::Acquire) != 2 {}
+            unsafe {
+                match &*self.val.get() {
+                    crate::option::Option::Some(v) => v,
+                    crate::option::Option::None => unreachable!(),
+                }
+            }
+        }
+        #[inline]
         pub fn get_or_init<F: FnOnce() -> T>(&self, f: F) -> &T {
             if self.state.load(atomic::Ordering::Acquire) == 2 {
                 unsafe {
@@ -1920,6 +1942,9 @@ pub mod sync {
     pub struct Condvar {
         seq: atomic::AtomicU32,
     }
+    impl crate::default::Default for Condvar {
+        fn default() -> Condvar { Condvar::new() }
+    }
     impl Condvar {
         pub const fn new() -> Condvar {
             Condvar { seq: atomic::AtomicU32::new(0) }
@@ -1984,6 +2009,30 @@ pub mod sync {
                 WaitTimeoutResult(timed_out),
             ))
         }
+        pub fn wait_timeout_while<T, F: FnMut(&mut T) -> bool>(
+            &self,
+            mut guard: MutexGuard<T>,
+            dur: crate::time::Duration,
+            mut condition: F,
+        ) -> LockResult<(MutexGuard<T>, WaitTimeoutResult)> {
+            let start = crate::time::Instant::now();
+            while condition(&mut *guard) {
+                let elapsed = start.elapsed();
+                if elapsed >= dur {
+                    return crate::result::Result::Ok((guard, WaitTimeoutResult(true)));
+                }
+                let rem = dur - elapsed;
+                let (g, res) = match self.wait_timeout(guard, rem) {
+                    crate::result::Result::Ok(pair) => pair,
+                    crate::result::Result::Err(e) => return crate::result::Result::Err(e),
+                };
+                guard = g;
+                if res.timed_out() {
+                    return crate::result::Result::Ok((guard, res));
+                }
+            }
+            crate::result::Result::Ok((guard, WaitTimeoutResult(false)))
+        }
     }
 
     pub mod mpsc {
@@ -1998,6 +2047,12 @@ pub mod sync {
                 f.write_str("SendError(..)")
             }
         }
+        impl<T> crate::fmt::Display for SendError<T> {
+            fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+                crate::fmt::Write::write_str(f, "sending on a closed channel")
+            }
+        }
+        impl<T> crate::error::Error for SendError<T> {}
 
         #[derive(Copy, Clone, PartialEq, Eq)]
         pub enum TrySendError<T> {
@@ -2013,15 +2068,39 @@ pub mod sync {
                 }
             }
         }
+        impl<T> crate::fmt::Display for TrySendError<T> {
+            fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+                match self {
+                    TrySendError::Full(_) => crate::fmt::Write::write_str(f, "sending on a full channel"),
+                    TrySendError::Disconnected(_) => crate::fmt::Write::write_str(f, "sending on a closed channel"),
+                }
+            }
+        }
+        impl<T> crate::error::Error for TrySendError<T> {}
 
         #[derive(Copy, Clone, PartialEq, Eq, Debug)]
         pub struct RecvError;
+        impl crate::fmt::Display for RecvError {
+            fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+                crate::fmt::Write::write_str(f, "receiving on a closed channel")
+            }
+        }
+        impl crate::error::Error for RecvError {}
 
         #[derive(Copy, Clone, PartialEq, Eq, Debug)]
         pub enum TryRecvError {
             Empty,
             Disconnected,
         }
+        impl crate::fmt::Display for TryRecvError {
+            fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+                match self {
+                    TryRecvError::Empty => crate::fmt::Write::write_str(f, "receiving on an empty channel"),
+                    TryRecvError::Disconnected => crate::fmt::Write::write_str(f, "receiving on a closed channel"),
+                }
+            }
+        }
+        impl crate::error::Error for TryRecvError {}
 
         #[derive(Copy, Clone, PartialEq, Eq, Debug)]
         pub enum RecvTimeoutError {

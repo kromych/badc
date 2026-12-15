@@ -225,26 +225,107 @@ impl Sema {
                 let req_trait = trait_path
                     .as_ref()
                     .and_then(|tp| self.resolve_trait_path(tp, mod_id));
+                let tr_gens =
+                    req_trait.map(|btid| self.traits[btid.0 as usize].decl.generics.clone());
                 let mut trait_arg_tys = Vec::new();
-                for ga in trait_args {
+                let mut trait_const_args: Vec<(usize, i128)> = Vec::new();
+                for (gidx, ga) in trait_args.iter().enumerate() {
+                    if let Some(GenericParam::Const { ty: cty_te, .. }) =
+                        tr_gens.as_ref().and_then(|gs| gs.get(gidx))
+                    {
+                        let tr_mod =
+                            req_trait.map_or(mod_id, |btid| self.traits[btid.0 as usize].mod_id);
+                        if let Ok(cty) = self.resolve_type(cty_te, tr_mod, None)
+                            && let Ok(cv) =
+                                self.eval_generic_const_arg(ga, cty, mod_id, self_ty, ty.span)
+                        {
+                            trait_const_args.push((gidx, cv));
+                        }
+                        continue;
+                    }
                     if let GenericArg::Type(te) = ga {
                         trait_arg_tys.push(self.resolve_type(te, mod_id, self_ty)?);
                     }
                 }
-                let resolved = if args.is_empty() && trait_arg_tys.is_empty() {
-                    self.resolve_assoc_type(concrete, req_trait, assoc)
-                } else {
-                    self.resolve_assoc_type_with_args(
-                        concrete,
-                        req_trait,
-                        &trait_arg_tys,
-                        assoc,
-                        args,
-                        mod_id,
-                        self_ty,
-                        ty.span,
-                    )
-                };
+                let mut resolved = None;
+                if !trait_const_args.is_empty()
+                    && args.is_empty()
+                    && let Some(btid) = req_trait
+                {
+                    self.sync_trait_impl_index();
+                    let tr_mod = self.traits[btid.0 as usize].mod_id;
+                    let cands = self.collect_trait_impl_candidates(btid, concrete);
+                    for imp_idx in cands {
+                        let imp_mod = self.trait_impls[imp_idx].mod_id;
+                        let block = alloc::rc::Rc::clone(&self.trait_impls[imp_idx].block);
+                        let Some((_, ref imp_targs)) = block.trait_path else {
+                            continue;
+                        };
+                        let Some(subst) = self.match_impl_target_with_trait_args(
+                            &block.generics,
+                            &block.target,
+                            concrete,
+                            Some(btid),
+                            imp_targs,
+                            &trait_arg_tys,
+                            imp_mod,
+                        ) else {
+                            continue;
+                        };
+                        self.push_subst(subst.clone());
+                        let consts_ok = trait_const_args.iter().all(|&(gidx, want_v)| {
+                            let Some(imp_ga) = imp_targs.get(gidx) else {
+                                return false;
+                            };
+                            let Some(GenericParam::Const { ty: cty_te, .. }) =
+                                tr_gens.as_ref().and_then(|gs| gs.get(gidx))
+                            else {
+                                return false;
+                            };
+                            let Ok(cty) = self.resolve_type(cty_te, tr_mod, None) else {
+                                return false;
+                            };
+                            self.eval_generic_const_arg(
+                                imp_ga,
+                                cty,
+                                imp_mod,
+                                Some(concrete),
+                                ty.span,
+                            )
+                            .ok()
+                                == Some(want_v)
+                        });
+                        if consts_ok
+                            && let Some((ate, _, eval_mod)) = self
+                                .lookup_trait_impl_or_default_type(
+                                    &self.trait_impls[imp_idx],
+                                    assoc,
+                                )
+                            && let Ok(res_ty) = self.resolve_type(&ate, eval_mod, Some(concrete))
+                        {
+                            self.pop_subst();
+                            resolved = Some(res_ty);
+                            break;
+                        }
+                        self.pop_subst();
+                    }
+                }
+                if resolved.is_none() {
+                    resolved = if args.is_empty() && trait_arg_tys.is_empty() {
+                        self.resolve_assoc_type(concrete, req_trait, assoc)
+                    } else {
+                        self.resolve_assoc_type_with_args(
+                            concrete,
+                            req_trait,
+                            &trait_arg_tys,
+                            assoc,
+                            args,
+                            mod_id,
+                            self_ty,
+                            ty.span,
+                        )
+                    };
+                }
                 if let Some(tid) = resolved {
                     return Ok(tid);
                 }
@@ -342,16 +423,30 @@ impl Sema {
                             .cloned();
                         if let Some(hints) = bound_hints {
                             for (btid, btargs) in hints {
-                                if let Some(t) = self.resolve_assoc_type_with_args(
-                                    cur_ty,
-                                    Some(btid),
-                                    &btargs,
-                                    assoc,
-                                    &[],
-                                    mod_id,
-                                    self_ty,
-                                    Span::DUMMY,
-                                ) {
+                                if let Some(t) = self
+                                    .resolve_assoc_type_with_args(
+                                        cur_ty,
+                                        Some(btid),
+                                        &btargs,
+                                        assoc,
+                                        &[],
+                                        mod_id,
+                                        self_ty,
+                                        Span::DUMMY,
+                                    )
+                                    .or_else(|| {
+                                        self.resolve_assoc_type_with_args(
+                                            cur_ty,
+                                            None,
+                                            &btargs,
+                                            assoc,
+                                            &[],
+                                            mod_id,
+                                            self_ty,
+                                            Span::DUMMY,
+                                        )
+                                    })
+                                {
                                     next_ty = Some(t);
                                     break;
                                 }

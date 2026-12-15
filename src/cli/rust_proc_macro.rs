@@ -337,7 +337,7 @@ struct PendingCall {
     attr_idx: Option<usize>,
     attr_src: String,
     item_src: String,
-    imported: BTreeMap<String, String>,
+    imported: BTreeMap<String, (String, String)>,
 }
 
 const BUILTIN_ATTRS: &[&str] = &[
@@ -423,14 +423,10 @@ pub(crate) fn expand_proc_macros(
         build_lookup_tables(&entries, files, file_crates, extern_crates, dep_map);
 
     // Pass 1: expand `#[proc_macro_attribute]` invocations (replaces item).
+    // Allow proc-macro crates to expand attributes defined in OTHER proc-macro
+    // crates (nested proc-macros), filtering out only self-crate invocations.
     let mut attr_calls = Vec::new();
     for fid in 0..files.len() {
-        if file_crates[fid]
-            .as_ref()
-            .is_some_and(|c| pm_crates.contains(c))
-        {
-            continue;
-        }
         let owner = file_crates[fid].as_deref();
         let imported = collect_imported_names(&files[fid].ast.items);
         let mut ast_path = Vec::new();
@@ -447,6 +443,8 @@ pub(crate) fn expand_proc_macros(
             &mut attr_calls,
         );
     }
+    attr_calls
+        .retain(|c| file_crates[c.fid].as_deref() != Some(entries[c.entry_idx].pm_crate.as_str()));
     let mut pass1_slices: BTreeMap<(usize, Vec<AstStep>, String), String> = BTreeMap::new();
     let mut pass1_extern_macros: Option<BTreeMap<String, BTreeMap<String, MacroDef>>> = None;
     if !attr_calls.is_empty() {
@@ -481,14 +479,10 @@ pub(crate) fn expand_proc_macros(
     }
 
     // Pass 2: expand `#[proc_macro_derive]` invocations (appends items).
+    // Include proc-macro crates invoking derives from OTHER proc-macro crates
+    // (e.g. `serde_with_macros` deriving `darling::FromMeta`).
     let mut derive_calls = Vec::new();
     for fid in 0..files.len() {
-        if file_crates[fid]
-            .as_ref()
-            .is_some_and(|c| pm_crates.contains(c))
-        {
-            continue;
-        }
         let owner = file_crates[fid].as_deref();
         let imported = collect_imported_names(&files[fid].ast.items);
         let mut ast_path = Vec::new();
@@ -506,6 +500,8 @@ pub(crate) fn expand_proc_macros(
             &mut derive_calls,
         );
     }
+    derive_calls
+        .retain(|c| file_crates[c.fid].as_deref() != Some(entries[c.entry_idx].pm_crate.as_str()));
     if !derive_calls.is_empty() {
         let mut unused_slices = BTreeMap::new();
         let pass2_ext = pass1_extern_macros.as_ref().unwrap_or(extern_macros);
@@ -820,7 +816,7 @@ fn collect_use_reexports(
     }
 }
 
-fn collect_imported_names(items: &[Item]) -> BTreeMap<String, String> {
+fn collect_imported_names(items: &[Item]) -> BTreeMap<String, (String, String)> {
     let mut map = BTreeMap::new();
     let mut raw = Vec::new();
     for item in items {
@@ -830,14 +826,14 @@ fn collect_imported_names(items: &[Item]) -> BTreeMap<String, String> {
     }
     for (src_crate, src_item, alias) in raw {
         if src_item != "*" {
-            let local = alias.unwrap_or(src_item);
-            map.insert(local, src_crate);
+            let local = alias.unwrap_or_else(|| src_item.clone());
+            map.insert(local, (src_crate, src_item));
         }
     }
     map
 }
 
-fn collect_imported_names_in_stmts(stmts: &[Stmt]) -> BTreeMap<String, String> {
+fn collect_imported_names_in_stmts(stmts: &[Stmt]) -> BTreeMap<String, (String, String)> {
     let mut map = BTreeMap::new();
     let mut raw = Vec::new();
     for st in stmts {
@@ -849,8 +845,8 @@ fn collect_imported_names_in_stmts(stmts: &[Stmt]) -> BTreeMap<String, String> {
     }
     for (src_crate, src_item, alias) in raw {
         if src_item != "*" {
-            let local = alias.unwrap_or(src_item);
-            map.insert(local, src_crate);
+            let local = alias.unwrap_or_else(|| src_item.clone());
+            map.insert(local, (src_crate, src_item));
         }
     }
     map
@@ -977,7 +973,7 @@ fn try_collect_attr_item(
     idx: usize,
     item: &Item,
     src: &str,
-    imported: &BTreeMap<String, String>,
+    imported: &BTreeMap<String, (String, String)>,
     dep_map: &DepMap,
     attr_qual: &BTreeMap<(String, String), usize>,
     attr_short: &BTreeMap<String, usize>,
@@ -1013,11 +1009,12 @@ fn try_collect_attr_item(
             if !BUILTIN_ATTRS.contains(&name.as_str()) {
                 let eidx = imported
                     .get(name)
-                    .and_then(|src_crate| {
+                    .and_then(|(src_crate, src_item)| {
                         let resolved = resolve_dep_alias(owner, src_crate, dep_map);
                         attr_qual
-                            .get(&(String::from(resolved), name.clone()))
+                            .get(&(String::from(resolved), src_item.clone()))
                             .copied()
+                            .or_else(|| attr_short.get(src_item).copied())
                     })
                     .or_else(|| attr_short.get(name).copied());
                 if let Some(eidx) = eidx {
@@ -1077,7 +1074,7 @@ fn collect_attr_calls_in_item_children(
     owner: Option<&str>,
     item: &Item,
     src: &str,
-    imported: &BTreeMap<String, String>,
+    imported: &BTreeMap<String, (String, String)>,
     dep_map: &DepMap,
     attr_qual: &BTreeMap<(String, String), usize>,
     attr_short: &BTreeMap<String, usize>,
@@ -1162,7 +1159,7 @@ fn collect_attr_calls_in_block(
     owner: Option<&str>,
     block: &Block,
     src: &str,
-    imported: &BTreeMap<String, String>,
+    imported: &BTreeMap<String, (String, String)>,
     dep_map: &DepMap,
     attr_qual: &BTreeMap<(String, String), usize>,
     attr_short: &BTreeMap<String, usize>,
@@ -1233,7 +1230,7 @@ fn collect_attr_calls_in_expr(
     owner: Option<&str>,
     expr: &Expr,
     src: &str,
-    imported: &BTreeMap<String, String>,
+    imported: &BTreeMap<String, (String, String)>,
     dep_map: &DepMap,
     attr_qual: &BTreeMap<(String, String), usize>,
     attr_short: &BTreeMap<String, usize>,
@@ -1354,7 +1351,7 @@ fn collect_attr_calls(
     owner: Option<&str>,
     items: &[Item],
     src: &str,
-    imported: &BTreeMap<String, String>,
+    imported: &BTreeMap<String, (String, String)>,
     dep_map: &DepMap,
     attr_qual: &BTreeMap<(String, String), usize>,
     attr_short: &BTreeMap<String, usize>,
@@ -1382,7 +1379,7 @@ fn try_collect_derive_item(
     item: &Item,
     src: &str,
     pass1_slices: &BTreeMap<(usize, Vec<AstStep>, String), String>,
-    imported: &BTreeMap<String, String>,
+    imported: &BTreeMap<String, (String, String)>,
     dep_map: &DepMap,
     derive_qual: &BTreeMap<(String, String), usize>,
     derive_short: &BTreeMap<String, usize>,
@@ -1431,11 +1428,12 @@ fn try_collect_derive_item(
                         derive_qual
                             .get(&(String::from(first), String::from(last)))
                             .copied()
-                    } else if let Some(src_crate) = imported.get(last) {
+                    } else if let Some((src_crate, src_item)) = imported.get(last) {
                         let resolved = resolve_dep_alias(owner, src_crate, dep_map);
                         derive_qual
-                            .get(&(String::from(resolved), String::from(last)))
+                            .get(&(String::from(resolved), src_item.clone()))
                             .copied()
+                            .or_else(|| derive_short.get(src_item).copied())
                             .or_else(|| derive_short.get(last).copied())
                     } else {
                         derive_short.get(last).copied()
@@ -1485,7 +1483,7 @@ fn collect_derive_calls_in_item_children(
     item: &Item,
     src: &str,
     pass1_slices: &BTreeMap<(usize, Vec<AstStep>, String), String>,
-    imported: &BTreeMap<String, String>,
+    imported: &BTreeMap<String, (String, String)>,
     dep_map: &DepMap,
     derive_qual: &BTreeMap<(String, String), usize>,
     derive_short: &BTreeMap<String, usize>,
@@ -1619,7 +1617,7 @@ fn collect_derive_calls_in_block(
     block: &Block,
     src: &str,
     pass1_slices: &BTreeMap<(usize, Vec<AstStep>, String), String>,
-    imported: &BTreeMap<String, String>,
+    imported: &BTreeMap<String, (String, String)>,
     dep_map: &DepMap,
     derive_qual: &BTreeMap<(String, String), usize>,
     derive_short: &BTreeMap<String, usize>,
@@ -1750,7 +1748,7 @@ fn collect_derive_calls_in_expr(
     expr: &Expr,
     src: &str,
     pass1_slices: &BTreeMap<(usize, Vec<AstStep>, String), String>,
-    imported: &BTreeMap<String, String>,
+    imported: &BTreeMap<String, (String, String)>,
     dep_map: &DepMap,
     derive_qual: &BTreeMap<(String, String), usize>,
     derive_short: &BTreeMap<String, usize>,
@@ -1991,7 +1989,7 @@ fn collect_derive_calls(
     items: &[Item],
     src: &str,
     pass1_slices: &BTreeMap<(usize, Vec<AstStep>, String), String>,
-    imported: &BTreeMap<String, String>,
+    imported: &BTreeMap<String, (String, String)>,
     dep_map: &DepMap,
     derive_qual: &BTreeMap<(String, String), usize>,
     derive_short: &BTreeMap<String, usize>,
@@ -2773,8 +2771,14 @@ fn compute_transitive_externs(
 }
 
 fn record_path_root(segs: &[String], all_names: &BTreeSet<String>, out: &mut BTreeSet<String>) {
-    if segs.len() >= 2
-        && let Some(first) = segs.first()
+    let first = if segs.first().is_some_and(String::is_empty) {
+        segs.get(1)
+    } else if segs.len() >= 2 {
+        segs.first()
+    } else {
+        None
+    };
+    if let Some(first) = first
         && all_names.contains(first)
     {
         out.insert(first.clone());
@@ -3611,13 +3615,16 @@ fn run_and_splice(
             if !call.imported.is_empty() && out_src.contains('!') {
                 let mut import_locals: Vec<(String, MacroDef)> = Vec::new();
                 let mut import_ext_aliases: Vec<(String, BTreeMap<String, MacroDef>)> = Vec::new();
-                for (local_name, src_crate) in &call.imported {
+                for (local_name, (src_crate, src_item)) in &call.imported {
                     if !out_src.contains(local_name.as_str()) {
                         continue;
                     }
                     let resolved_src = resolve_dep_alias(crate_name, src_crate, dep_map);
                     if let Some(src_macros) = base_scoped_ext.get(resolved_src) {
-                        if let Some(def) = src_macros.get(local_name) {
+                        if let Some(def) = src_macros
+                            .get(src_item)
+                            .or_else(|| src_macros.get(local_name))
+                        {
                             import_locals.push((local_name.clone(), def.clone()));
                         } else if !base_scoped_ext.contains_key(local_name)
                             && !src_macros.is_empty()

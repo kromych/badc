@@ -1842,18 +1842,23 @@ impl Sema {
                         _ => None,
                     };
                     if let Some(ie) = init {
-                        let inferred_hint =
-                            if ann.is_none() && matches!(&ie.kind, ExprKind::Call { .. }) {
-                                self.infer_const_let_hint_from_usage(
-                                    pat,
-                                    &block.stmts[stmt_idx + 1..],
-                                    block.tail.as_deref(),
-                                    active_mod,
-                                    self_ty,
-                                )
-                            } else {
-                                None
-                            };
+                        let inferred_hint = if ann.is_none()
+                            && (matches!(&ie.kind, ExprKind::Call { .. })
+                                || matches!(
+                                    &ie.kind,
+                                    ExprKind::MethodCall { method, .. }
+                                        if matches!(method.as_str(), "unwrap" | "expect")
+                                )) {
+                            self.infer_const_let_hint_from_usage(
+                                pat,
+                                &block.stmts[stmt_idx + 1..],
+                                block.tail.as_deref(),
+                                active_mod,
+                                self_ty,
+                            )
+                        } else {
+                            None
+                        };
                         let (v, t) = match self.eval_const_stmt_expr(
                             ie,
                             ann.or(inferred_hint),
@@ -2229,6 +2234,19 @@ impl Sema {
         mod_id: usize,
         self_ty: Option<TypeId>,
     ) -> Option<TypeId> {
+        let is_var = |e: &Expr| {
+            matches!(
+                &e.kind,
+                ExprKind::Path {
+                    segs,
+                    parent_ty_args,
+                    ty_args,
+                } if segs.len() == 1
+                    && segs[0] == var_name
+                    && parent_ty_args.is_empty()
+                    && ty_args.is_empty()
+            )
+        };
         match &expr.kind {
             ExprKind::StructLit {
                 path,
@@ -2315,7 +2333,48 @@ impl Sema {
             ExprKind::Tuple(es) | ExprKind::Array(es) => es
                 .iter()
                 .find_map(|e| self.infer_const_var_ty_in_expr(var_name, e, mod_id, self_ty)),
-            ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } => args
+            ExprKind::Call { callee, args } => {
+                if let ExprKind::Path { segs, .. } = &callee.kind {
+                    if let Some((ety, vidx)) = self.resolve_enum_variant_path(segs, mod_id, self_ty)
+                        && let TypeKind::Enum(et) = self.types.get(ety).clone()
+                        && let Some(v) = et.variants.get(vidx)
+                    {
+                        for (a, fi) in args.iter().zip(v.fields.iter()) {
+                            if is_var(a) {
+                                return Some(fi.ty);
+                            }
+                        }
+                    } else if segs.len() >= 2
+                        && let Some(egid) =
+                            self.resolve_generic_type_path(&segs[..segs.len() - 1], mod_id)
+                        && let Some(vname) = segs.last()
+                    {
+                        let eff_gid = self.unwrap_generic_type_alias(egid);
+                        if let Some(st) = self_ty
+                            && let TypeKind::Struct(st_info) = self.types.get(st).clone()
+                        {
+                            for sf in &st_info.fields {
+                                if self
+                                    .mono_type_origin
+                                    .get(&sf.ty)
+                                    .is_some_and(|(og, _)| *og == eff_gid)
+                                    && let TypeKind::Enum(et) = self.types.get(sf.ty).clone()
+                                    && let Some(v) = et.variants.iter().find(|v| v.name == *vname)
+                                {
+                                    for (a, fi) in args.iter().zip(v.fields.iter()) {
+                                        if is_var(a) {
+                                            return Some(fi.ty);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                args.iter()
+                    .find_map(|e| self.infer_const_var_ty_in_expr(var_name, e, mod_id, self_ty))
+            }
+            ExprKind::MethodCall { args, .. } => args
                 .iter()
                 .find_map(|e| self.infer_const_var_ty_in_expr(var_name, e, mod_id, self_ty)),
             _ => None,
@@ -2387,6 +2446,26 @@ impl Sema {
                 }
                 if any {
                     Some(self.types.intern_tuple(elem_tys))
+                } else {
+                    None
+                }
+            }
+            PatKind::TupleStruct { path, elems, .. }
+                if elems.len() == 1 && path.last().map(String::as_str) == Some("Some") =>
+            {
+                if let PatKind::Ident {
+                    name, subpat: None, ..
+                } = &elems[0].kind
+                    && let Some(inner) =
+                        self.infer_const_var_ty_in_stmts(name, rest_stmts, tail, mod_id, self_ty)
+                    && let Some(opt_gid) = self.core_option_gid()
+                {
+                    self.instantiate_generic_type_mono(
+                        opt_gid,
+                        vec![crate::rust::sema::generics::MonoArg::Type(inner)],
+                        pat.span,
+                    )
+                    .ok()
                 } else {
                     None
                 }
@@ -3314,10 +3393,167 @@ impl Sema {
         let (sv, sty) = match self.eval_const_expr(scrutinee, None, mod_id, self_ty) {
             Ok(pair) => pair,
             Err(orig_err) => {
-                // Retry with inferred scrutinee type when a `match` wraps a generic constructor
-                // like `match TinyAsciiStr::try_from_utf8(bytes) { Ok(s) => Ok(Self(s)), ... }`.
+                // Retry with inferred scrutinee type when a `match` wraps a generic `const fn`
+                // like `match self::const_check::i16(n) { Ok(n) => Ok(n), Err(err) => Err(BoundsError { kind: BoundsErrorKind::Year(err) }) }`
+                // or `match TinyAsciiStr::try_from_utf8(bytes) { Ok(s) => Ok(Self(s)), ... }`.
                 let mut retry_exp: Option<TypeId> = None;
-                if let Some(st) = self_ty
+                // First try extracting `Err(err)` payload type from a concrete enum-variant call
+                // nested in the `Err` arm body (and `Ok` type from `expected_ty`).
+                if let Some(res_gid) = self.core_result_gid() {
+                    fn find_var_enum_variant_arg_ty(
+                        sema: &mut crate::rust::sema::Sema,
+                        mod_id: usize,
+                        self_ty: Option<TypeId>,
+                        var: &str,
+                        e: &Expr,
+                    ) -> Option<TypeId> {
+                        match &e.kind {
+                            ExprKind::Call { callee, args } => {
+                                if let ExprKind::Path { segs, .. } = &callee.kind
+                                    && let Some((ety, vidx)) =
+                                        sema.resolve_enum_variant_path(segs, mod_id, self_ty)
+                                    && let TypeKind::Enum(et) = sema.types.get(ety).clone()
+                                    && let Some(v) = et.variants.get(vidx)
+                                {
+                                    for (a, fi) in args.iter().zip(v.fields.iter()) {
+                                        if matches!(&a.kind, ExprKind::Path { segs, parent_ty_args, ty_args }
+                                            if segs.len() == 1 && segs[0] == var && parent_ty_args.is_empty() && ty_args.is_empty())
+                                        {
+                                            return Some(fi.ty);
+                                        }
+                                    }
+                                }
+                                for a in args {
+                                    if let Some(t) =
+                                        find_var_enum_variant_arg_ty(sema, mod_id, self_ty, var, a)
+                                    {
+                                        return Some(t);
+                                    }
+                                }
+                                None
+                            }
+                            ExprKind::StructLit { fields, .. } => {
+                                fields.iter().find_map(|(_, fv)| {
+                                    find_var_enum_variant_arg_ty(sema, mod_id, self_ty, var, fv)
+                                })
+                            }
+                            ExprKind::Block { block, .. } => block.tail.as_deref().and_then(|t| {
+                                find_var_enum_variant_arg_ty(sema, mod_id, self_ty, var, t)
+                            }),
+                            ExprKind::Return { value: Some(v) } => {
+                                find_var_enum_variant_arg_ty(sema, mod_id, self_ty, var, v)
+                            }
+                            _ => None,
+                        }
+                    }
+                    let inferred_err = arms.iter().find_map(|arm| {
+                        if let PatKind::TupleStruct { path, elems, .. } = &arm.pat.kind
+                            && path.last().map(String::as_str) == Some("Err")
+                            && elems.len() == 1
+                            && let PatKind::Ident {
+                                name, subpat: None, ..
+                            } = &elems[0].kind
+                        {
+                            find_var_enum_variant_arg_ty(self, mod_id, self_ty, name, &arm.body)
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(err_ty) = inferred_err {
+                        let ok_ty = expected_ty
+                            .and_then(|et| match self.types.get(et) {
+                                TypeKind::Enum(e) => e
+                                    .variants
+                                    .iter()
+                                    .find(|v| v.name == "Ok" && v.fields.len() == 1)
+                                    .map(|v| v.fields[0].ty),
+                                _ => None,
+                            })
+                            .unwrap_or(TY_UNIT);
+                        retry_exp = self
+                            .instantiate_generic_type_mono(
+                                res_gid,
+                                vec![
+                                    crate::rust::sema::generics::MonoArg::Type(ok_ty),
+                                    crate::rust::sema::generics::MonoArg::Type(err_ty),
+                                ],
+                                span,
+                            )
+                            .ok();
+                    }
+                }
+                if retry_exp.is_none()
+                    && let Some(exp_ty) = expected_ty
+                {
+                    fn arm_returns_ident(e: &Expr, ident: &str) -> bool {
+                        match &e.kind {
+                            ExprKind::Path {
+                                segs,
+                                parent_ty_args,
+                                ty_args,
+                            } => {
+                                segs.len() == 1
+                                    && segs[0] == ident
+                                    && parent_ty_args.is_empty()
+                                    && ty_args.is_empty()
+                            }
+                            ExprKind::Block { block, .. } => block
+                                .tail
+                                .as_deref()
+                                .is_some_and(|t| arm_returns_ident(t, ident)),
+                            ExprKind::Return { value: Some(v) } => arm_returns_ident(v, ident),
+                            _ => false,
+                        }
+                    }
+                    for arm in arms {
+                        if let PatKind::TupleStruct { path, elems, .. } = &arm.pat.kind
+                            && elems.len() == 1
+                            && let PatKind::Ident {
+                                name, subpat: None, ..
+                            } = &elems[0].kind
+                            && arm_returns_ident(&arm.body, name)
+                        {
+                            match path.last().map(String::as_str) {
+                                Some("Some") => {
+                                    if let Some(opt_gid) = self.core_option_gid() {
+                                        retry_exp = self
+                                            .instantiate_generic_type_mono(
+                                                opt_gid,
+                                                vec![crate::rust::sema::generics::MonoArg::Type(
+                                                    exp_ty,
+                                                )],
+                                                span,
+                                            )
+                                            .ok();
+                                        break;
+                                    }
+                                }
+                                Some("Ok") => {
+                                    if let Some(res_gid) = self.core_result_gid() {
+                                        retry_exp = self
+                                            .instantiate_generic_type_mono(
+                                                res_gid,
+                                                vec![
+                                                    crate::rust::sema::generics::MonoArg::Type(
+                                                        exp_ty,
+                                                    ),
+                                                    crate::rust::sema::generics::MonoArg::Type(
+                                                        TY_UNIT,
+                                                    ),
+                                                ],
+                                                span,
+                                            )
+                                            .ok();
+                                        break;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                if retry_exp.is_none()
+                    && let Some(st) = self_ty
                     && let TypeKind::Struct(st_info) = self.types.get(st).clone()
                     && st_info.is_tuple
                     && st_info.fields.len() == 1

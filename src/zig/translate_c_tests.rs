@@ -1598,6 +1598,36 @@ fn a_compound_literal_is_spelled_with_its_type_name() {
 }
 
 #[test]
+fn a_pointer_to_an_array_typedef_is_spelled_through_it() {
+    // Aro keeps the typedef a declaration names for an array under the
+    // pointers that derive from it, and in the type of a value that
+    // designates the object.
+    let out = translate(
+        "typedef int row3[3];\n\
+         typedef row3 grid[2];\n\
+         grid *gp;\n\
+         row3 (*pp)[2];\n\
+         row3 **qq;\n\
+         void e(row3 *p, row3 *q[2]);\n\
+         static inline int k(row3 *p, row3 (*pq)[2]) { return (p != 0) + (pq != 0); }\n",
+    );
+    has(
+        &out,
+        &[
+            "pub export var gp: [*c]grid = null;\n\
+             pub export var pp: [*c][2]row3 = null;\n\
+             pub export var qq: [*c][*c]row3 = null;\n\
+             pub extern fn e(p: [*c]row3, q: [*c][*c]row3) void;\n\
+             pub fn k(arg_p: [*c]row3, arg_pq: [*c][2]row3) callconv(.c) c_int {\n",
+            "    return @intFromBool(p != @as([*c]row3, \
+             @ptrFromInt(@as(usize, @intCast(@as(c_int, 0)))))) + \
+             @intFromBool(pq != @as([*c][2]row3, \
+             @ptrFromInt(@as(usize, @intCast(@as(c_int, 0))))));\n",
+        ],
+    );
+}
+
+#[test]
 fn a_union_initializes_the_member_its_list_names() {
     // C17 6.7.9p17, p18: a union's list initializes its first member or the
     // one a designator names, also through a designator list; the member

@@ -68,7 +68,8 @@ impl<'c> Tr<'c> {
     }
 
     /// The bounds `v` adds to its typedef's, and the typedef when it
-    /// still applies.
+    /// still applies: to the array a pointer of `v` points to, whose
+    /// bounds the array tag at its base holds, where not to `v`'s own.
     fn own_dims<'v>(&self, v: &View<'v>) -> (&'v [i64], Option<u32>) {
         let Some(td) = v.td else {
             return (v.dims, None);
@@ -77,8 +78,10 @@ impl<'c> Tr<'c> {
         if tdims.is_empty() {
             return (v.dims, Some(td));
         }
+        let pointee = |f: &super::super::StructField| field_dims(f).ends_with(&tdims);
         match v.dims.len().checked_sub(tdims.len()) {
             Some(k) if v.dims[k..] == tdims[..] => (&v.dims[..k], Some(td)),
+            _ if self.array_field(v.ty).is_some_and(pointee) => (v.dims, Some(td)),
             _ => (v.dims, None),
         }
     }

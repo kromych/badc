@@ -1399,13 +1399,15 @@ impl<'c> Body<'_, 'c> {
         })
     }
 
-    /// Type `ty` of value `e`, spelled with the function type it leads to.
+    /// Type `ty` of value `e`, spelled with the function type it leads to
+    /// and through the typedef its declaration names, which Aro's type of
+    /// `e` keeps.
     fn value_ty(&mut self, e: ExprId, ty: i64) -> R<String> {
         let v = View {
             ty,
             top: ct::ptr_depth_of(ty),
             fnp: self.value_fn(e),
-            td: None,
+            td: self.base_name(e),
             dims: &[],
             protos: &[],
         };

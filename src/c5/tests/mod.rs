@@ -1861,6 +1861,9 @@ pub fn link_executable_with_runtime_as(
     };
     let mut reloc = opts;
     reloc.output_kind = OutputKind::Relocatable;
+    // As the driver compiles them, the objects of an image the loader
+    // relocates carry no link-time absolute address.
+    reloc.pic_link |= !form.placed();
 
     let mut objs = Vec::new();
     let prog_bytes = emit_native_with_options(program, target, reloc.clone())

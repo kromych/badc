@@ -245,29 +245,32 @@ pub(super) fn plan_selection(
 ) -> SelectionPlan {
     let (sxtw_source, sxtw_k) = plan_sign_narrow(func, target, use_counts, places);
     // Likewise the increment an aarch64 select alone reads, of its other arm.
-    let mut select_inc: Vec<bool> = vec![false; func.insts.len()];
-    for (s, inst) in func.insts.iter().enumerate() {
-        let Inst::Select {
-            a,
-            b,
-            kind: LoadKind::I64,
-            ..
-        } = *inst
-        else {
-            continue;
-        };
-        if !target.is_aarch64() || use_counts[s] == 0 {
-            continue;
-        }
-        for (inc, x) in [(a, b), (b, a)] {
-            if use_counts[inc as usize] == 1
-                && matches!(func.insts[inc as usize],
+    let mut select_inc = Vec::new();
+    if target.is_aarch64() {
+        select_inc.resize(func.insts.len(), false);
+        for (s, inst) in func.insts.iter().enumerate() {
+            let Inst::Select {
+                a,
+                b,
+                kind: LoadKind::I64,
+                ..
+            } = *inst
+            else {
+                continue;
+            };
+            if use_counts[s] == 0 {
+                continue;
+            }
+            for (inc, x) in [(a, b), (b, a)] {
+                if use_counts[inc as usize] == 1
+                    && matches!(func.insts[inc as usize],
                 Inst::BinopI { op: BinOp::Add, lhs, rhs_imm: 1 } if lhs == x)
-            {
-                use_counts[inc as usize] = 0;
-                use_counts[x as usize] -= 1;
-                select_inc[s] = true;
-                break;
+                {
+                    use_counts[inc as usize] = 0;
+                    use_counts[x as usize] -= 1;
+                    select_inc[s] = true;
+                    break;
+                }
             }
         }
     }

@@ -677,6 +677,104 @@ pub(crate) fn reorder(func: &mut FunctionSsa, order: &[ValueId]) {
     }
 }
 
+/// Erase only unused arithmetic and phis. Keep even a dead constant or
+/// address that the emitter might look up as part of another encoding.
+pub(crate) fn compact_dead(func: &mut FunctionSsa, force: bool) -> usize {
+    // Rebuilding the parallel arrays only pays on substantial tapes.
+    let n = func.insts.len();
+    if !force && n < 128 {
+        return 0;
+    }
+    let minimum = if force { 1 } else { n.div_ceil(8) };
+    let counts = super::operands::compute_use_counts(func);
+    let mut keep = super::operands::operands_read(func, &counts);
+    for (i, inst) in func.insts.iter().enumerate() {
+        keep[i] |= !matches!(
+            inst,
+            Inst::Binop { .. } | Inst::BinopI { .. } | Inst::Neg(_) | Inst::Phi { .. }
+        );
+    }
+    if keep.iter().filter(|&&k| !k).take(minimum).count() < minimum {
+        return 0;
+    }
+    // On smaller tapes an isolated deletion can shift the live-extent
+    // density order enough to cost a spill. On very large tapes even
+    // small blocks together account for much of the allocator's work.
+    // Retain rows before closure so their inputs survive too.
+    if !force && n < 4096 {
+        const MIN_DEAD_PER_BLOCK: usize = 4;
+        for block in func.blocks.iter() {
+            let r = &block.inst_range;
+            let rows = &mut keep[r.start as usize..r.end as usize];
+            if rows
+                .iter()
+                .filter(|&&k| !k)
+                .take(MIN_DEAD_PER_BLOCK)
+                .count()
+                < MIN_DEAD_PER_BLOCK
+            {
+                rows.fill(true);
+            }
+        }
+    }
+    // The IR visitor includes metadata operands absent from the runtime
+    // read counts. Close the retained set over those edges as well.
+    let mut work: Vec<_> = keep
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &k)| k.then_some(i))
+        .collect();
+    while let Some(i) = work.pop() {
+        let require = |v: ValueId| {
+            if let Some(k) = keep.get_mut(v as usize)
+                && !*k
+            {
+                *k = true;
+                work.push(v as usize);
+            }
+        };
+        // Static assembly arguments leave the runtime operand walk but
+        // their address expressions are read again during encoding.
+        match &func.insts[i] {
+            Inst::InlineAsm { args, .. } => args.iter().copied().for_each(require),
+            inst => inst.for_each_operand(require),
+        }
+    }
+    let mut order = Vec::new();
+    let mut remap = Vec::with_capacity(keep.len() + 1);
+    for (i, &k) in keep.iter().enumerate() {
+        remap.push(order.len() as ValueId);
+        if k {
+            order.push(i as ValueId);
+        }
+    }
+    let removed = keep.len() - order.len();
+    if removed < minimum {
+        return 0;
+    }
+    remap.push(order.len() as ValueId);
+    let mut k = keyed(func);
+    for block in k.blocks.iter_mut() {
+        let r = &mut block.inst_range;
+        *r = remap[r.start as usize]..remap[r.end as usize];
+    }
+    let mut i = 0;
+    k.insts.retain(|_| {
+        let stays = keep[i];
+        if !stays {
+            remap[i] = NO_VALUE;
+        }
+        i += 1;
+        stays
+    });
+    permute(k.inst_src, &order);
+    permute(k.f32_values, &order);
+    permute(k.cmp32, &order);
+    permute(k.div32, &order);
+    renumber(&mut k, &remap[..keep.len()]);
+    removed
+}
+
 /// Reorder a table parallel to the tape; an empty one stays empty.
 fn permute<T: Copy + Default>(table: &mut Vec<T>, order: &[ValueId]) {
     if !table.is_empty() {
@@ -725,6 +823,96 @@ mod tests {
             inst_range: range,
             terminator,
         }
+    }
+
+    #[test]
+    fn preserve_isolated_holes_unless_compaction_is_forced() {
+        // A long chain in the entry and a single dead instruction in
+        // the successor. The latter keeps its input in the first block.
+        let mut insts = vec![Inst::Imm(1)];
+        insts.extend((0..126).map(Inst::Neg));
+        insts.push(Inst::Neg(2));
+        let mut f = func_with(
+            insts,
+            vec![
+                block(0..127, Terminator::Jmp(1)),
+                block(127..128, Terminator::Return(Some(0))),
+            ],
+        );
+        assert_eq!(compact_dead(&mut f, false), 124);
+        assert!(matches!(f.insts[3], Inst::Neg(2)));
+        assert_eq!(compact_dead(&mut f, true), 3);
+
+        let mut insts = vec![Inst::Imm(0); 128];
+        for inst in &mut insts[1..16] {
+            *inst = Inst::Neg(0);
+        }
+        let mut f = func_with(insts, vec![block(0..128, Terminator::Return(Some(0)))]);
+        assert_eq!(compact_dead(&mut f, false), 0);
+        assert_eq!(compact_dead(&mut f, true), 15);
+    }
+
+    #[test]
+    fn many_small_blocks_together_warrant_compaction() {
+        // One unused result in each four-instruction block.
+        let mut insts = Vec::new();
+        let mut blocks = Vec::new();
+        for i in 0..1024 {
+            let start = i * 4;
+            insts.extend([Inst::Imm(0), Inst::Imm(1), Inst::Imm(2), Inst::Neg(start)]);
+            let term = if i == 1023 {
+                Terminator::Return(Some(start))
+            } else {
+                Terminator::Jmp(i + 1)
+            };
+            blocks.push(block(start..start + 4, term));
+        }
+        let mut f = func_with(insts, blocks);
+        assert_eq!(compact_dead(&mut f, false), 1024);
+        assert_eq!(f.blocks[1023].inst_range, 3069..3072);
+        assert!(matches!(
+            f.blocks[1023].terminator,
+            Terminator::Return(Some(3069))
+        ));
+    }
+
+    #[test]
+    fn compact_dead_rekeys_a_long_chain_and_a_pc_relative_load() {
+        let mut insts = vec![Inst::Imm(5)];
+        insts.extend((0..4096).map(Inst::Neg));
+        insts.push(Inst::ImmData(16));
+        insts.push(Inst::Load {
+            addr: 4097,
+            disp: 0,
+            kind: LoadKind::I64,
+            volatile: false,
+            align: 8,
+            pc_rel: true,
+        });
+        insts.push(add(4098, 0));
+        let mut f = func_with(
+            insts,
+            vec![
+                block(0..4097, Terminator::Jmp(1)),
+                block(4097..4100, Terminator::Return(Some(4099))),
+            ],
+        );
+        f.extern_imm_data_refs = vec![(4097, 7)];
+        f.cmp32 = vec![false; 4100].into();
+        f.cmp32[4099] = true;
+        assert_eq!(compact_dead(&mut f, false), 4096);
+        assert_eq!(f.blocks[0].inst_range, 0..1);
+        assert_eq!(f.blocks[1].inst_range, 1..4);
+        assert!(matches!(
+            f.blocks[1].terminator,
+            Terminator::Return(Some(3))
+        ));
+        assert_eq!(f.extern_imm_data_refs, vec![(1, 7)]);
+        assert_eq!(f.inst_src.len(), 4);
+        assert_eq!(*f.cmp32, vec![false, false, false, true]);
+        assert!(matches!(f.insts[2], Inst::Load { addr: 1, .. }));
+        assert!(matches!(f.insts[3], Inst::Binop { lhs: 2, rhs: 0, .. }));
+        assert_eq!(compact_dead(&mut f, true), 0);
     }
 
     /// One insertion renumbers the tape, the block ranges, the operands

@@ -268,18 +268,18 @@ Disassembly of section .text:
                	movl	0x35c(%rsp), %eax
                	shll	$0x3, %eax
                	movl	%eax, 0x35c(%rsp)
-               	movl	0x36c(%rsp), %ecx
-               	movl	0x368(%rsp), %edx
+               	movl	0x36c(%rsp), %edx
+               	movl	0x368(%rsp), %ecx
                	movl	0x364(%rsp), %edi
                	movl	0x360(%rsp), %esi
-               	movl	%ecx, 0x360(%rsp)
-               	movl	%edx, 0x364(%rsp)
+               	movl	%edx, 0x360(%rsp)
+               	movl	%ecx, 0x364(%rsp)
                	movl	%edi, 0x368(%rsp)
                	movl	%esi, 0x36c(%rsp)
-               	movl	%ecx, %eax
+               	movl	%edx, %eax
                	imull	0x370(%rsp), %eax
                	movl	%eax, 0x370(%rsp)
-               	movl	%edx, %eax
+               	movl	%ecx, %eax
                	imull	0x374(%rsp), %eax
                	movl	%eax, 0x374(%rsp)
                	movl	0x378(%rsp), %edx
@@ -289,16 +289,16 @@ Disassembly of section .text:
                	imull	0x36c(%rsp), %ecx
                	movl	%ecx, 0x37c(%rsp)
                	movl	%edx, 0x384(%rsp)
-               	xorl	%edx, %edx
+               	xorl	%ecx, %ecx
                	jmp	<addr>
-               	movl	%ecx, 0x390(%rsp,%rdx,4)
-               	incq	%rdx
-               	cmpl	$0x4, %edx
+               	movl	%edx, 0x390(%rsp,%rcx,4)
+               	incq	%rcx
+               	cmpl	$0x4, %ecx
                	jge	<addr>
-               	movl	0x390(%rsp,%rdx,4), %ecx
-               	cmpl	0x380(%rsp,%rdx,4), %ecx
+               	movl	0x390(%rsp,%rcx,4), %edx
+               	cmpl	0x380(%rsp,%rcx,4), %edx
                	ja	<addr>
-               	movl	0x380(%rsp,%rdx,4), %ecx
+               	movl	0x380(%rsp,%rcx,4), %edx
                	jmp	<addr>
                	xorl	%ecx, %ecx
                	movl	0x3a0(%rsp,%rcx,4), %esi
@@ -341,35 +341,35 @@ Disassembly of section .text:
                	movl	%ecx, 0x3dc(%rsp)
                	movq	$-0x1, 0x3e0(%rsp)
                	movq	$-0x1, 0x3e8(%rsp)
-               	xorl	%ecx, %ecx
-               	movl	0x3f0(%rsp,%rcx,4), %edx
-               	subl	0x3d0(%rsp,%rcx,4), %edx
-               	movl	%edx, 0x3f0(%rsp,%rcx,4)
-               	incq	%rcx
-               	cmpl	$0x4, %ecx
+               	xorl	%eax, %eax
+               	movl	0x3f0(%rsp,%rax,4), %edx
+               	subl	0x3d0(%rsp,%rax,4), %edx
+               	movl	%edx, 0x3f0(%rsp,%rax,4)
+               	incq	%rax
+               	cmpl	$0x4, %eax
                	jl	<addr>
-               	xorl	%ecx, %ecx
-               	movl	0x400(%rsp,%rcx,4), %esi
-               	movl	%esi, %eax
-               	addl	0x3f0(%rsp,%rcx,4), %eax
-               	movl	%eax, 0x400(%rsp,%rcx,4)
-               	incq	%rcx
-               	cmpl	$0x4, %ecx
+               	xorl	%eax, %eax
+               	movl	0x400(%rsp,%rax,4), %esi
+               	movl	%esi, %ecx
+               	addl	0x3f0(%rsp,%rax,4), %ecx
+               	movl	%ecx, 0x400(%rsp,%rax,4)
+               	incq	%rax
+               	cmpl	$0x4, %eax
                	jl	<addr>
-               	xorl	%ecx, %ecx
-               	movl	0x410(%rsp,%rcx,4), %edx
-               	xorl	0x400(%rsp,%rcx,4), %edx
-               	movl	%edx, 0x410(%rsp,%rcx,4)
-               	incq	%rcx
-               	cmpl	$0x4, %ecx
+               	xorl	%eax, %eax
+               	movl	0x410(%rsp,%rax,4), %edx
+               	xorl	0x400(%rsp,%rax,4), %edx
+               	movl	%edx, 0x410(%rsp,%rax,4)
+               	incq	%rax
+               	cmpl	$0x4, %eax
                	jl	<addr>
-               	xorl	%ecx, %ecx
-               	movl	0x420(%rsp,%rcx,4), %esi
-               	movl	%esi, %eax
-               	addl	0x410(%rsp,%rcx,4), %eax
-               	movl	%eax, 0x420(%rsp,%rcx,4)
-               	incq	%rcx
-               	cmpl	$0x4, %ecx
+               	xorl	%eax, %eax
+               	movl	0x420(%rsp,%rax,4), %esi
+               	movl	%esi, %ecx
+               	addl	0x410(%rsp,%rax,4), %ecx
+               	movl	%ecx, 0x420(%rsp,%rax,4)
+               	incq	%rax
+               	cmpl	$0x4, %eax
                	jl	<addr>
                	incl	%r8d
                	nop

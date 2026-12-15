@@ -20,29 +20,21 @@ Disassembly of section .text:
                	mov	x2, #0x0                // =0
                	str	x2, [sp, #0x18]
                	mov	x0, #0x1                // =1
-               	str	x0, [sp, #0x20]
-               	str	x2, [sp, #0x28]
+               	stp	x0, x2, [sp, #0x20]
                	mov	x1, #0x2                // =2
-               	str	x1, [sp, #0x30]
-               	str	x0, [sp, #0x38]
+               	stp	x1, x0, [sp, #0x30]
                	mov	x3, #0x3                // =3
-               	str	x3, [sp, #0x40]
-               	str	x1, [sp, #0x48]
+               	stp	x3, x1, [sp, #0x40]
                	mov	x0, #0x4                // =4
-               	str	x0, [sp, #0x50]
-               	str	x3, [sp, #0x58]
+               	stp	x0, x3, [sp, #0x50]
                	mov	x3, #0x5                // =5
-               	str	x3, [sp, #0x60]
-               	str	x0, [sp, #0x68]
+               	stp	x3, x0, [sp, #0x60]
                	mov	x1, #0x6                // =6
-               	str	x1, [sp, #0x70]
-               	str	x3, [sp, #0x78]
+               	stp	x1, x3, [sp, #0x70]
                	mov	x4, #0x7                // =7
-               	str	x4, [sp, #0x80]
-               	str	x1, [sp, #0x88]
+               	stp	x4, x1, [sp, #0x80]
                	mov	x1, #0x8                // =8
-               	str	x1, [sp, #0x90]
-               	str	x4, [sp, #0x98]
+               	stp	x1, x4, [sp, #0x90]
                	add	x4, sp, #0x8
                	adrp	x1, <page>
                	add	x1, x1, <lo12>

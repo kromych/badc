@@ -2159,11 +2159,10 @@ Disassembly of section .text:
                	shrq	$0x2, %rdi
                	imull	%r8d, %edi
                	subl	%edi, %esi
-               	movl	%r9d, %edi
-               	movq	0x88(%rsp), %r8
-               	movq	%rdi, %rax
+               	movl	%r9d, %eax
+               	movq	0x88(%rsp), %rdi
                	cqto
-               	idivq	%r8
+               	idivq	%rdi
                	cmpl	%edx, %esi
                	jne	<addr>
                	incq	%rcx
@@ -2201,12 +2200,10 @@ Disassembly of section .text:
                	negl	%eax
                	imull	%r8d, %eax
                	subl	%eax, %edi
-               	movl	%r9d, %esi
-               	movq	0x90(%rsp), %r8
-               	movq	%rsi, %rax
+               	movl	%r9d, %eax
+               	movq	0x90(%rsp), %rsi
                	cqto
-               	idivq	%r8
-               	nopl	(%rax,%rax)
+               	idivq	%rsi
                	cmpl	%edx, %edi
                	jne	<addr>
                	incq	%rcx

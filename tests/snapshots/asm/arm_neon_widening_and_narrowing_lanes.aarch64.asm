@@ -590,9 +590,8 @@ Disassembly of section .text:
                	sub	x14, x0, x8
                	str	w14, [sp, #0x198]
                	sub	x14, x9, x6
-               	str	w14, [sp, #0x19c]
                	mul	x8, x0, x8
-               	str	w8, [sp, #0x1a0]
+               	stp	w14, w8, [x29, #-0x44]
                	mul	x9, x9, x6
                	str	w9, [sp, #0x1a4]
                	ldrsh	x10, [x10, x1, lsl #1]
@@ -614,9 +613,8 @@ Disassembly of section .text:
                	add	x10, x7, x6
                	str	w10, [sp, #0x1b4]
                	sub	x10, x7, x0
-               	str	w10, [sp, #0x1b8]
                	sub	x6, x7, x6
-               	str	w6, [sp, #0x1bc]
+               	stp	w10, w6, [x29, #-0x28]
                	add	x6, x5, x8
                	str	w6, [sp, #0x1c0]
                	add	x6, x5, x9
@@ -829,9 +827,8 @@ Disassembly of section .text:
                	sub	x14, x0, x8
                	str	w14, [sp, #0x198]
                	sub	x14, x9, x6
-               	str	w14, [sp, #0x19c]
                	mul	x8, x0, x8
-               	str	w8, [sp, #0x1a0]
+               	stp	w14, w8, [x29, #-0x44]
                	mul	x9, x9, x6
                	str	w9, [sp, #0x1a4]
                	ldrh	w10, [x10, x1, lsl #1]
@@ -853,9 +850,8 @@ Disassembly of section .text:
                	add	x10, x7, x6
                	str	w10, [sp, #0x1b4]
                	sub	x10, x7, x0
-               	str	w10, [sp, #0x1b8]
                	sub	x6, x7, x6
-               	str	w6, [sp, #0x1bc]
+               	stp	w10, w6, [x29, #-0x28]
                	add	x6, x5, x8
                	str	w6, [sp, #0x1c0]
                	add	x6, x5, x9

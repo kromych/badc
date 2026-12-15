@@ -10,892 +10,748 @@ fn ent_pc=0 n_params=1 variadic=false locals=0
     v4   Imm(0)                                           -> -
     v5   Imm(0)                                           -> -
     v6   Imm(8)                                           -> -
-    v7   BinopI { op=add, lhs=v1, rhs_imm=8 }             -> -
-    v8   Imm(0)                                           -> -
-    v9   Imm(16)                                          -> -
-    v10  BinopI { op=add, lhs=v1, rhs_imm=16 }            -> -
+    v7   Imm(0)                                           -> -
+    v8   Imm(16)                                          -> -
+    v9   Imm(0)                                           -> -
+    v10  Imm(24)                                          -> -
     v11  Imm(0)                                           -> -
-    v12  Imm(24)                                          -> -
-    v13  BinopI { op=add, lhs=v1, rhs_imm=24 }            -> -
-    v14  Imm(0)                                           -> -
-    v15  Imm(32)                                          -> -
-    v16  BinopI { op=add, lhs=v1, rhs_imm=32 }            -> -
+    v12  Imm(32)                                          -> -
+    v13  Imm(0)                                           -> -
+    v14  Imm(40)                                          -> -
+    v15  Imm(0)                                           -> -
+    v16  Imm(48)                                          -> -
     v17  Imm(0)                                           -> -
-    v18  Imm(40)                                          -> -
-    v19  BinopI { op=add, lhs=v1, rhs_imm=40 }            -> -
-    v20  Imm(0)                                           -> -
-    v21  Imm(48)                                          -> -
-    v22  BinopI { op=add, lhs=v1, rhs_imm=48 }            -> -
+    v18  Imm(56)                                          -> -
+    v19  Imm(0)                                           -> -
+    v20  Imm(64)                                          -> -
+    v21  Imm(0)                                           -> -
+    v22  Imm(72)                                          -> -
     v23  Imm(0)                                           -> -
-    v24  Imm(56)                                          -> -
-    v25  BinopI { op=add, lhs=v1, rhs_imm=56 }            -> -
-    v26  Imm(0)                                           -> -
-    v27  Imm(64)                                          -> -
-    v28  BinopI { op=add, lhs=v1, rhs_imm=64 }            -> -
+    v24  Imm(80)                                          -> -
+    v25  Imm(0)                                           -> -
+    v26  Imm(88)                                          -> -
+    v27  Imm(0)                                           -> -
+    v28  Imm(96)                                          -> -
     v29  Imm(0)                                           -> -
-    v30  Imm(72)                                          -> -
-    v31  BinopI { op=add, lhs=v1, rhs_imm=72 }            -> -
-    v32  Imm(0)                                           -> -
-    v33  Imm(80)                                          -> -
-    v34  BinopI { op=add, lhs=v1, rhs_imm=80 }            -> -
+    v30  Imm(104)                                         -> -
+    v31  Imm(0)                                           -> -
+    v32  Imm(112)                                         -> -
+    v33  Imm(0)                                           -> -
+    v34  Imm(120)                                         -> -
     v35  Imm(0)                                           -> -
-    v36  Imm(88)                                          -> -
-    v37  BinopI { op=add, lhs=v1, rhs_imm=88 }            -> -
-    v38  Imm(0)                                           -> -
-    v39  Imm(96)                                          -> -
-    v40  BinopI { op=add, lhs=v1, rhs_imm=96 }            -> -
+    v36  Imm(128)                                         -> -
+    v37  Imm(0)                                           -> -
+    v38  Imm(136)                                         -> -
+    v39  Imm(0)                                           -> -
+    v40  Imm(144)                                         -> -
     v41  Imm(0)                                           -> -
-    v42  Imm(104)                                         -> -
-    v43  BinopI { op=add, lhs=v1, rhs_imm=104 }           -> -
-    v44  Imm(0)                                           -> -
-    v45  Imm(112)                                         -> -
-    v46  BinopI { op=add, lhs=v1, rhs_imm=112 }           -> -
+    v42  Imm(152)                                         -> -
+    v43  Imm(0)                                           -> -
+    v44  Imm(160)                                         -> -
+    v45  Imm(0)                                           -> -
+    v46  Imm(168)                                         -> -
     v47  Imm(0)                                           -> -
-    v48  Imm(120)                                         -> -
-    v49  BinopI { op=add, lhs=v1, rhs_imm=120 }           -> -
-    v50  Imm(0)                                           -> -
-    v51  Imm(128)                                         -> -
-    v52  BinopI { op=add, lhs=v1, rhs_imm=128 }           -> -
+    v48  Imm(176)                                         -> -
+    v49  Imm(0)                                           -> -
+    v50  Imm(184)                                         -> -
+    v51  Imm(0)                                           -> -
+    v52  Imm(192)                                         -> -
     v53  Imm(0)                                           -> -
-    v54  Imm(136)                                         -> -
-    v55  BinopI { op=add, lhs=v1, rhs_imm=136 }           -> -
-    v56  Imm(0)                                           -> -
-    v57  Imm(144)                                         -> -
-    v58  BinopI { op=add, lhs=v1, rhs_imm=144 }           -> -
+    v54  Imm(200)                                         -> -
+    v55  Imm(0)                                           -> -
+    v56  Imm(208)                                         -> -
+    v57  Imm(0)                                           -> -
+    v58  Imm(216)                                         -> -
     v59  Imm(0)                                           -> -
-    v60  Imm(152)                                         -> -
-    v61  BinopI { op=add, lhs=v1, rhs_imm=152 }           -> -
-    v62  Imm(0)                                           -> -
-    v63  Imm(160)                                         -> -
-    v64  BinopI { op=add, lhs=v1, rhs_imm=160 }           -> -
+    v60  Imm(224)                                         -> -
+    v61  Imm(0)                                           -> -
+    v62  Imm(232)                                         -> -
+    v63  Imm(0)                                           -> -
+    v64  Imm(240)                                         -> -
     v65  Imm(0)                                           -> -
-    v66  Imm(168)                                         -> -
-    v67  BinopI { op=add, lhs=v1, rhs_imm=168 }           -> -
-    v68  Imm(0)                                           -> -
-    v69  Imm(176)                                         -> -
-    v70  BinopI { op=add, lhs=v1, rhs_imm=176 }           -> -
+    v66  Imm(248)                                         -> -
+    v67  Imm(0)                                           -> -
+    v68  Imm(256)                                         -> -
+    v69  Imm(0)                                           -> -
+    v70  Imm(264)                                         -> -
     v71  Imm(0)                                           -> -
-    v72  Imm(184)                                         -> -
-    v73  BinopI { op=add, lhs=v1, rhs_imm=184 }           -> -
-    v74  Imm(0)                                           -> -
-    v75  Imm(192)                                         -> -
-    v76  BinopI { op=add, lhs=v1, rhs_imm=192 }           -> -
+    v72  Imm(272)                                         -> -
+    v73  Imm(0)                                           -> -
+    v74  Imm(280)                                         -> -
+    v75  Imm(0)                                           -> -
+    v76  Imm(288)                                         -> -
     v77  Imm(0)                                           -> -
-    v78  Imm(200)                                         -> -
-    v79  BinopI { op=add, lhs=v1, rhs_imm=200 }           -> -
-    v80  Imm(0)                                           -> -
-    v81  Imm(208)                                         -> -
-    v82  BinopI { op=add, lhs=v1, rhs_imm=208 }           -> -
+    v78  Imm(296)                                         -> -
+    v79  Imm(0)                                           -> -
+    v80  Imm(304)                                         -> -
+    v81  Imm(0)                                           -> -
+    v82  Imm(312)                                         -> -
     v83  Imm(0)                                           -> -
-    v84  Imm(216)                                         -> -
-    v85  BinopI { op=add, lhs=v1, rhs_imm=216 }           -> -
-    v86  Imm(0)                                           -> -
-    v87  Imm(224)                                         -> -
-    v88  BinopI { op=add, lhs=v1, rhs_imm=224 }           -> -
+    v84  Imm(320)                                         -> -
+    v85  Imm(0)                                           -> -
+    v86  Imm(328)                                         -> -
+    v87  Imm(0)                                           -> -
+    v88  Imm(336)                                         -> -
     v89  Imm(0)                                           -> -
-    v90  Imm(232)                                         -> -
-    v91  BinopI { op=add, lhs=v1, rhs_imm=232 }           -> -
-    v92  Imm(0)                                           -> -
-    v93  Imm(240)                                         -> -
-    v94  BinopI { op=add, lhs=v1, rhs_imm=240 }           -> -
+    v90  Imm(344)                                         -> -
+    v91  Imm(0)                                           -> -
+    v92  Imm(352)                                         -> -
+    v93  Imm(0)                                           -> -
+    v94  Imm(360)                                         -> -
     v95  Imm(0)                                           -> -
-    v96  Imm(248)                                         -> -
-    v97  BinopI { op=add, lhs=v1, rhs_imm=248 }           -> -
-    v98  Imm(0)                                           -> -
-    v99  Imm(256)                                         -> -
-    v100 BinopI { op=add, lhs=v1, rhs_imm=256 }           -> -
+    v96  Imm(368)                                         -> -
+    v97  Imm(0)                                           -> -
+    v98  Imm(376)                                         -> -
+    v99  Imm(0)                                           -> -
+    v100 Imm(384)                                         -> -
     v101 Imm(0)                                           -> -
-    v102 Imm(264)                                         -> -
-    v103 BinopI { op=add, lhs=v1, rhs_imm=264 }           -> -
-    v104 Imm(0)                                           -> -
-    v105 Imm(272)                                         -> -
-    v106 BinopI { op=add, lhs=v1, rhs_imm=272 }           -> -
+    v102 Imm(392)                                         -> -
+    v103 Imm(0)                                           -> -
+    v104 Imm(400)                                         -> -
+    v105 Imm(0)                                           -> -
+    v106 Imm(408)                                         -> -
     v107 Imm(0)                                           -> -
-    v108 Imm(280)                                         -> -
-    v109 BinopI { op=add, lhs=v1, rhs_imm=280 }           -> -
-    v110 Imm(0)                                           -> -
-    v111 Imm(288)                                         -> -
-    v112 BinopI { op=add, lhs=v1, rhs_imm=288 }           -> -
+    v108 Imm(416)                                         -> -
+    v109 Imm(0)                                           -> -
+    v110 Imm(424)                                         -> -
+    v111 Imm(0)                                           -> -
+    v112 Imm(432)                                         -> -
     v113 Imm(0)                                           -> -
-    v114 Imm(296)                                         -> -
-    v115 BinopI { op=add, lhs=v1, rhs_imm=296 }           -> -
-    v116 Imm(0)                                           -> -
-    v117 Imm(304)                                         -> -
-    v118 BinopI { op=add, lhs=v1, rhs_imm=304 }           -> -
+    v114 Imm(440)                                         -> -
+    v115 Imm(0)                                           -> -
+    v116 Imm(448)                                         -> -
+    v117 Imm(0)                                           -> -
+    v118 Imm(456)                                         -> -
     v119 Imm(0)                                           -> -
-    v120 Imm(312)                                         -> -
-    v121 BinopI { op=add, lhs=v1, rhs_imm=312 }           -> -
-    v122 Imm(0)                                           -> -
-    v123 Imm(320)                                         -> -
-    v124 BinopI { op=add, lhs=v1, rhs_imm=320 }           -> -
+    v120 Imm(464)                                         -> -
+    v121 Imm(0)                                           -> -
+    v122 Imm(472)                                         -> -
+    v123 Imm(0)                                           -> -
+    v124 Imm(480)                                         -> -
     v125 Imm(0)                                           -> -
-    v126 Imm(328)                                         -> -
-    v127 BinopI { op=add, lhs=v1, rhs_imm=328 }           -> -
-    v128 Imm(0)                                           -> -
-    v129 Imm(336)                                         -> -
-    v130 BinopI { op=add, lhs=v1, rhs_imm=336 }           -> -
+    v126 Imm(488)                                         -> -
+    v127 Imm(0)                                           -> -
+    v128 Imm(496)                                         -> -
+    v129 Imm(0)                                           -> -
+    v130 Imm(504)                                         -> -
     v131 Imm(0)                                           -> -
-    v132 Imm(344)                                         -> -
-    v133 BinopI { op=add, lhs=v1, rhs_imm=344 }           -> -
-    v134 Imm(0)                                           -> -
-    v135 Imm(352)                                         -> -
-    v136 BinopI { op=add, lhs=v1, rhs_imm=352 }           -> -
+    v132 Imm(512)                                         -> -
+    v133 Imm(0)                                           -> -
+    v134 Imm(520)                                         -> -
+    v135 Imm(0)                                           -> -
+    v136 Imm(528)                                         -> -
     v137 Imm(0)                                           -> -
-    v138 Imm(360)                                         -> -
-    v139 BinopI { op=add, lhs=v1, rhs_imm=360 }           -> -
-    v140 Imm(0)                                           -> -
-    v141 Imm(368)                                         -> -
-    v142 BinopI { op=add, lhs=v1, rhs_imm=368 }           -> -
+    v138 Imm(536)                                         -> -
+    v139 Imm(0)                                           -> -
+    v140 Imm(544)                                         -> -
+    v141 Imm(0)                                           -> -
+    v142 Imm(552)                                         -> -
     v143 Imm(0)                                           -> -
-    v144 Imm(376)                                         -> -
-    v145 BinopI { op=add, lhs=v1, rhs_imm=376 }           -> -
-    v146 Imm(0)                                           -> -
-    v147 Imm(384)                                         -> -
-    v148 BinopI { op=add, lhs=v1, rhs_imm=384 }           -> -
+    v144 Imm(560)                                         -> -
+    v145 Imm(0)                                           -> -
+    v146 Imm(568)                                         -> -
+    v147 Imm(0)                                           -> -
+    v148 Imm(576)                                         -> -
     v149 Imm(0)                                           -> -
-    v150 Imm(392)                                         -> -
-    v151 BinopI { op=add, lhs=v1, rhs_imm=392 }           -> -
-    v152 Imm(0)                                           -> -
-    v153 Imm(400)                                         -> -
-    v154 BinopI { op=add, lhs=v1, rhs_imm=400 }           -> -
+    v150 Imm(584)                                         -> -
+    v151 Imm(0)                                           -> -
+    v152 Imm(592)                                         -> -
+    v153 Imm(0)                                           -> -
+    v154 Imm(600)                                         -> -
     v155 Imm(0)                                           -> -
-    v156 Imm(408)                                         -> -
-    v157 BinopI { op=add, lhs=v1, rhs_imm=408 }           -> -
-    v158 Imm(0)                                           -> -
-    v159 Imm(416)                                         -> -
-    v160 BinopI { op=add, lhs=v1, rhs_imm=416 }           -> -
+    v156 Imm(608)                                         -> -
+    v157 Imm(0)                                           -> -
+    v158 Imm(616)                                         -> -
+    v159 Imm(0)                                           -> -
+    v160 Imm(624)                                         -> -
     v161 Imm(0)                                           -> -
-    v162 Imm(424)                                         -> -
-    v163 BinopI { op=add, lhs=v1, rhs_imm=424 }           -> -
-    v164 Imm(0)                                           -> -
-    v165 Imm(432)                                         -> -
-    v166 BinopI { op=add, lhs=v1, rhs_imm=432 }           -> -
+    v162 Imm(632)                                         -> -
+    v163 Imm(0)                                           -> -
+    v164 Imm(640)                                         -> -
+    v165 Imm(0)                                           -> -
+    v166 Imm(648)                                         -> -
     v167 Imm(0)                                           -> -
-    v168 Imm(440)                                         -> -
-    v169 BinopI { op=add, lhs=v1, rhs_imm=440 }           -> -
-    v170 Imm(0)                                           -> -
-    v171 Imm(448)                                         -> -
-    v172 BinopI { op=add, lhs=v1, rhs_imm=448 }           -> -
+    v168 Imm(656)                                         -> -
+    v169 Imm(0)                                           -> -
+    v170 Imm(664)                                         -> -
+    v171 Imm(0)                                           -> -
+    v172 Imm(672)                                         -> -
     v173 Imm(0)                                           -> -
-    v174 Imm(456)                                         -> -
-    v175 BinopI { op=add, lhs=v1, rhs_imm=456 }           -> -
-    v176 Imm(0)                                           -> -
-    v177 Imm(464)                                         -> -
-    v178 BinopI { op=add, lhs=v1, rhs_imm=464 }           -> -
+    v174 Imm(680)                                         -> -
+    v175 Imm(0)                                           -> -
+    v176 Imm(688)                                         -> -
+    v177 Imm(0)                                           -> -
+    v178 Imm(696)                                         -> -
     v179 Imm(0)                                           -> -
-    v180 Imm(472)                                         -> -
-    v181 BinopI { op=add, lhs=v1, rhs_imm=472 }           -> -
-    v182 Imm(0)                                           -> -
-    v183 Imm(480)                                         -> -
-    v184 BinopI { op=add, lhs=v1, rhs_imm=480 }           -> -
+    v180 Imm(704)                                         -> -
+    v181 Imm(0)                                           -> -
+    v182 Imm(712)                                         -> -
+    v183 Imm(0)                                           -> -
+    v184 Imm(720)                                         -> -
     v185 Imm(0)                                           -> -
-    v186 Imm(488)                                         -> -
-    v187 BinopI { op=add, lhs=v1, rhs_imm=488 }           -> -
-    v188 Imm(0)                                           -> -
-    v189 Imm(496)                                         -> -
-    v190 BinopI { op=add, lhs=v1, rhs_imm=496 }           -> -
+    v186 Imm(728)                                         -> -
+    v187 Imm(0)                                           -> -
+    v188 Imm(736)                                         -> -
+    v189 Imm(0)                                           -> -
+    v190 Imm(744)                                         -> -
     v191 Imm(0)                                           -> -
-    v192 Imm(504)                                         -> -
-    v193 BinopI { op=add, lhs=v1, rhs_imm=504 }           -> -
-    v194 Imm(0)                                           -> -
-    v195 Imm(512)                                         -> -
-    v196 BinopI { op=add, lhs=v1, rhs_imm=512 }           -> -
+    v192 Imm(752)                                         -> -
+    v193 Imm(0)                                           -> -
+    v194 Imm(760)                                         -> -
+    v195 Imm(0)                                           -> -
+    v196 Imm(768)                                         -> -
     v197 Imm(0)                                           -> -
-    v198 Imm(520)                                         -> -
-    v199 BinopI { op=add, lhs=v1, rhs_imm=520 }           -> -
-    v200 Imm(0)                                           -> -
-    v201 Imm(528)                                         -> -
-    v202 BinopI { op=add, lhs=v1, rhs_imm=528 }           -> -
+    v198 Imm(776)                                         -> -
+    v199 Imm(0)                                           -> -
+    v200 Imm(784)                                         -> -
+    v201 Imm(0)                                           -> -
+    v202 Imm(792)                                         -> -
     v203 Imm(0)                                           -> -
-    v204 Imm(536)                                         -> -
-    v205 BinopI { op=add, lhs=v1, rhs_imm=536 }           -> -
-    v206 Imm(0)                                           -> -
-    v207 Imm(544)                                         -> -
-    v208 BinopI { op=add, lhs=v1, rhs_imm=544 }           -> -
+    v204 Imm(800)                                         -> -
+    v205 Imm(0)                                           -> -
+    v206 Imm(808)                                         -> -
+    v207 Imm(0)                                           -> -
+    v208 Imm(816)                                         -> -
     v209 Imm(0)                                           -> -
-    v210 Imm(552)                                         -> -
-    v211 BinopI { op=add, lhs=v1, rhs_imm=552 }           -> -
-    v212 Imm(0)                                           -> -
-    v213 Imm(560)                                         -> -
-    v214 BinopI { op=add, lhs=v1, rhs_imm=560 }           -> -
+    v210 Imm(824)                                         -> -
+    v211 Imm(0)                                           -> -
+    v212 Imm(832)                                         -> -
+    v213 Imm(0)                                           -> -
+    v214 Imm(840)                                         -> -
     v215 Imm(0)                                           -> -
-    v216 Imm(568)                                         -> -
-    v217 BinopI { op=add, lhs=v1, rhs_imm=568 }           -> -
-    v218 Imm(0)                                           -> -
-    v219 Imm(576)                                         -> -
-    v220 BinopI { op=add, lhs=v1, rhs_imm=576 }           -> -
+    v216 Imm(848)                                         -> -
+    v217 Imm(0)                                           -> -
+    v218 Imm(856)                                         -> -
+    v219 Imm(0)                                           -> -
+    v220 Imm(864)                                         -> -
     v221 Imm(0)                                           -> -
-    v222 Imm(584)                                         -> -
-    v223 BinopI { op=add, lhs=v1, rhs_imm=584 }           -> -
-    v224 Imm(0)                                           -> -
-    v225 Imm(592)                                         -> -
-    v226 BinopI { op=add, lhs=v1, rhs_imm=592 }           -> -
+    v222 Imm(872)                                         -> -
+    v223 Imm(0)                                           -> -
+    v224 Imm(880)                                         -> -
+    v225 Imm(0)                                           -> -
+    v226 Imm(888)                                         -> -
     v227 Imm(0)                                           -> -
-    v228 Imm(600)                                         -> -
-    v229 BinopI { op=add, lhs=v1, rhs_imm=600 }           -> -
-    v230 Imm(0)                                           -> -
-    v231 Imm(608)                                         -> -
-    v232 BinopI { op=add, lhs=v1, rhs_imm=608 }           -> -
+    v228 Imm(896)                                         -> -
+    v229 Imm(0)                                           -> -
+    v230 Imm(904)                                         -> -
+    v231 Imm(0)                                           -> -
+    v232 Imm(912)                                         -> -
     v233 Imm(0)                                           -> -
-    v234 Imm(616)                                         -> -
-    v235 BinopI { op=add, lhs=v1, rhs_imm=616 }           -> -
-    v236 Imm(0)                                           -> -
-    v237 Imm(624)                                         -> -
-    v238 BinopI { op=add, lhs=v1, rhs_imm=624 }           -> -
+    v234 Imm(920)                                         -> -
+    v235 Imm(0)                                           -> -
+    v236 Imm(928)                                         -> -
+    v237 Imm(0)                                           -> -
+    v238 Imm(936)                                         -> -
     v239 Imm(0)                                           -> -
-    v240 Imm(632)                                         -> -
-    v241 BinopI { op=add, lhs=v1, rhs_imm=632 }           -> -
-    v242 Imm(0)                                           -> -
-    v243 Imm(640)                                         -> -
-    v244 BinopI { op=add, lhs=v1, rhs_imm=640 }           -> -
+    v240 Imm(944)                                         -> -
+    v241 Imm(0)                                           -> -
+    v242 Imm(952)                                         -> -
+    v243 Imm(0)                                           -> -
+    v244 Imm(960)                                         -> -
     v245 Imm(0)                                           -> -
-    v246 Imm(648)                                         -> -
-    v247 BinopI { op=add, lhs=v1, rhs_imm=648 }           -> -
-    v248 Imm(0)                                           -> -
-    v249 Imm(656)                                         -> -
-    v250 BinopI { op=add, lhs=v1, rhs_imm=656 }           -> -
+    v246 Imm(968)                                         -> -
+    v247 Imm(0)                                           -> -
+    v248 Imm(976)                                         -> -
+    v249 Imm(0)                                           -> -
+    v250 Imm(984)                                         -> -
     v251 Imm(0)                                           -> -
-    v252 Imm(664)                                         -> -
-    v253 BinopI { op=add, lhs=v1, rhs_imm=664 }           -> -
-    v254 Imm(0)                                           -> -
-    v255 Imm(672)                                         -> -
-    v256 BinopI { op=add, lhs=v1, rhs_imm=672 }           -> -
+    v252 Imm(992)                                         -> -
+    v253 Imm(0)                                           -> -
+    v254 Imm(1000)                                        -> -
+    v255 Imm(0)                                           -> -
+    v256 Imm(1008)                                        -> -
     v257 Imm(0)                                           -> -
-    v258 Imm(680)                                         -> -
-    v259 BinopI { op=add, lhs=v1, rhs_imm=680 }           -> -
-    v260 Imm(0)                                           -> -
-    v261 Imm(688)                                         -> -
-    v262 BinopI { op=add, lhs=v1, rhs_imm=688 }           -> -
+    v258 Imm(1016)                                        -> -
+    v259 Imm(0)                                           -> -
+    v260 Imm(1024)                                        -> -
+    v261 Imm(0)                                           -> -
+    v262 Imm(1032)                                        -> -
     v263 Imm(0)                                           -> -
-    v264 Imm(696)                                         -> -
-    v265 BinopI { op=add, lhs=v1, rhs_imm=696 }           -> -
-    v266 Imm(0)                                           -> -
-    v267 Imm(704)                                         -> -
-    v268 BinopI { op=add, lhs=v1, rhs_imm=704 }           -> -
+    v264 Imm(1040)                                        -> -
+    v265 Imm(0)                                           -> -
+    v266 Imm(1048)                                        -> -
+    v267 Imm(0)                                           -> -
+    v268 Imm(1056)                                        -> -
     v269 Imm(0)                                           -> -
-    v270 Imm(712)                                         -> -
-    v271 BinopI { op=add, lhs=v1, rhs_imm=712 }           -> -
-    v272 Imm(0)                                           -> -
-    v273 Imm(720)                                         -> -
-    v274 BinopI { op=add, lhs=v1, rhs_imm=720 }           -> -
+    v270 Imm(1064)                                        -> -
+    v271 Imm(0)                                           -> -
+    v272 Imm(1072)                                        -> -
+    v273 Imm(0)                                           -> -
+    v274 Imm(1080)                                        -> -
     v275 Imm(0)                                           -> -
-    v276 Imm(728)                                         -> -
-    v277 BinopI { op=add, lhs=v1, rhs_imm=728 }           -> -
-    v278 Imm(0)                                           -> -
-    v279 Imm(736)                                         -> -
-    v280 BinopI { op=add, lhs=v1, rhs_imm=736 }           -> -
+    v276 Imm(1088)                                        -> -
+    v277 Imm(0)                                           -> -
+    v278 Imm(1096)                                        -> -
+    v279 Imm(0)                                           -> -
+    v280 Imm(1104)                                        -> -
     v281 Imm(0)                                           -> -
-    v282 Imm(744)                                         -> -
-    v283 BinopI { op=add, lhs=v1, rhs_imm=744 }           -> -
-    v284 Imm(0)                                           -> -
-    v285 Imm(752)                                         -> -
-    v286 BinopI { op=add, lhs=v1, rhs_imm=752 }           -> -
+    v282 Imm(1112)                                        -> -
+    v283 Imm(0)                                           -> -
+    v284 Imm(1120)                                        -> -
+    v285 Imm(0)                                           -> -
+    v286 LocalAddr(-152)                                  -> -
     v287 Imm(0)                                           -> -
-    v288 Imm(760)                                         -> -
-    v289 BinopI { op=add, lhs=v1, rhs_imm=760 }           -> -
+    v288 Imm(0)                                           -> -
+    v289 Imm(0)                                           -> -
     v290 Imm(0)                                           -> -
-    v291 Imm(768)                                         -> -
-    v292 BinopI { op=add, lhs=v1, rhs_imm=768 }           -> -
+    v291 Imm(0)                                           -> -
+    v292 Imm(0)                                           -> -
     v293 Imm(0)                                           -> -
-    v294 Imm(776)                                         -> -
-    v295 BinopI { op=add, lhs=v1, rhs_imm=776 }           -> -
-    v296 Imm(0)                                           -> -
-    v297 Imm(784)                                         -> -
-    v298 BinopI { op=add, lhs=v1, rhs_imm=784 }           -> -
-    v299 Imm(0)                                           -> -
-    v300 Imm(792)                                         -> -
-    v301 BinopI { op=add, lhs=v1, rhs_imm=792 }           -> -
-    v302 Imm(0)                                           -> -
-    v303 Imm(800)                                         -> -
-    v304 BinopI { op=add, lhs=v1, rhs_imm=800 }           -> -
-    v305 Imm(0)                                           -> -
-    v306 Imm(808)                                         -> -
-    v307 BinopI { op=add, lhs=v1, rhs_imm=808 }           -> -
-    v308 Imm(0)                                           -> -
-    v309 Imm(816)                                         -> -
-    v310 BinopI { op=add, lhs=v1, rhs_imm=816 }           -> -
-    v311 Imm(0)                                           -> -
-    v312 Imm(824)                                         -> -
-    v313 BinopI { op=add, lhs=v1, rhs_imm=824 }           -> -
-    v314 Imm(0)                                           -> -
-    v315 Imm(832)                                         -> -
-    v316 BinopI { op=add, lhs=v1, rhs_imm=832 }           -> -
-    v317 Imm(0)                                           -> -
-    v318 Imm(840)                                         -> -
-    v319 BinopI { op=add, lhs=v1, rhs_imm=840 }           -> -
-    v320 Imm(0)                                           -> -
-    v321 Imm(848)                                         -> -
-    v322 BinopI { op=add, lhs=v1, rhs_imm=848 }           -> -
-    v323 Imm(0)                                           -> -
-    v324 Imm(856)                                         -> -
-    v325 BinopI { op=add, lhs=v1, rhs_imm=856 }           -> -
-    v326 Imm(0)                                           -> -
-    v327 Imm(864)                                         -> -
-    v328 BinopI { op=add, lhs=v1, rhs_imm=864 }           -> -
-    v329 Imm(0)                                           -> -
-    v330 Imm(872)                                         -> -
-    v331 BinopI { op=add, lhs=v1, rhs_imm=872 }           -> -
-    v332 Imm(0)                                           -> -
-    v333 Imm(880)                                         -> -
-    v334 BinopI { op=add, lhs=v1, rhs_imm=880 }           -> -
-    v335 Imm(0)                                           -> -
-    v336 Imm(888)                                         -> -
-    v337 BinopI { op=add, lhs=v1, rhs_imm=888 }           -> -
-    v338 Imm(0)                                           -> -
-    v339 Imm(896)                                         -> -
-    v340 BinopI { op=add, lhs=v1, rhs_imm=896 }           -> -
-    v341 Imm(0)                                           -> -
-    v342 Imm(904)                                         -> -
-    v343 BinopI { op=add, lhs=v1, rhs_imm=904 }           -> -
-    v344 Imm(0)                                           -> -
-    v345 Imm(912)                                         -> -
-    v346 BinopI { op=add, lhs=v1, rhs_imm=912 }           -> -
-    v347 Imm(0)                                           -> -
-    v348 Imm(920)                                         -> -
-    v349 BinopI { op=add, lhs=v1, rhs_imm=920 }           -> -
-    v350 Imm(0)                                           -> -
-    v351 Imm(928)                                         -> -
-    v352 BinopI { op=add, lhs=v1, rhs_imm=928 }           -> -
-    v353 Imm(0)                                           -> -
-    v354 Imm(936)                                         -> -
-    v355 BinopI { op=add, lhs=v1, rhs_imm=936 }           -> -
-    v356 Imm(0)                                           -> -
-    v357 Imm(944)                                         -> -
-    v358 BinopI { op=add, lhs=v1, rhs_imm=944 }           -> -
-    v359 Imm(0)                                           -> -
-    v360 Imm(952)                                         -> -
-    v361 BinopI { op=add, lhs=v1, rhs_imm=952 }           -> -
-    v362 Imm(0)                                           -> -
-    v363 Imm(960)                                         -> -
-    v364 BinopI { op=add, lhs=v1, rhs_imm=960 }           -> -
-    v365 Imm(0)                                           -> -
-    v366 Imm(968)                                         -> -
-    v367 BinopI { op=add, lhs=v1, rhs_imm=968 }           -> -
-    v368 Imm(0)                                           -> -
-    v369 Imm(976)                                         -> -
-    v370 BinopI { op=add, lhs=v1, rhs_imm=976 }           -> -
-    v371 Imm(0)                                           -> -
-    v372 Imm(984)                                         -> -
-    v373 BinopI { op=add, lhs=v1, rhs_imm=984 }           -> -
-    v374 Imm(0)                                           -> -
-    v375 Imm(992)                                         -> -
-    v376 BinopI { op=add, lhs=v1, rhs_imm=992 }           -> -
-    v377 Imm(0)                                           -> -
-    v378 Imm(1000)                                        -> -
-    v379 BinopI { op=add, lhs=v1, rhs_imm=1000 }          -> -
-    v380 Imm(0)                                           -> -
-    v381 Imm(1008)                                        -> -
-    v382 BinopI { op=add, lhs=v1, rhs_imm=1008 }          -> -
-    v383 Imm(0)                                           -> -
-    v384 Imm(1016)                                        -> -
-    v385 BinopI { op=add, lhs=v1, rhs_imm=1016 }          -> -
-    v386 Imm(0)                                           -> -
-    v387 Imm(1024)                                        -> -
-    v388 BinopI { op=add, lhs=v1, rhs_imm=1024 }          -> -
-    v389 Imm(0)                                           -> -
-    v390 Imm(1032)                                        -> -
-    v391 BinopI { op=add, lhs=v1, rhs_imm=1032 }          -> -
-    v392 Imm(0)                                           -> -
-    v393 Imm(1040)                                        -> -
-    v394 BinopI { op=add, lhs=v1, rhs_imm=1040 }          -> -
-    v395 Imm(0)                                           -> -
-    v396 Imm(1048)                                        -> -
-    v397 BinopI { op=add, lhs=v1, rhs_imm=1048 }          -> -
-    v398 Imm(0)                                           -> -
-    v399 Imm(1056)                                        -> -
-    v400 BinopI { op=add, lhs=v1, rhs_imm=1056 }          -> -
-    v401 Imm(0)                                           -> -
-    v402 Imm(1064)                                        -> -
-    v403 BinopI { op=add, lhs=v1, rhs_imm=1064 }          -> -
-    v404 Imm(0)                                           -> -
-    v405 Imm(1072)                                        -> -
-    v406 BinopI { op=add, lhs=v1, rhs_imm=1072 }          -> -
-    v407 Imm(0)                                           -> -
-    v408 Imm(1080)                                        -> -
-    v409 BinopI { op=add, lhs=v1, rhs_imm=1080 }          -> -
-    v410 Imm(0)                                           -> -
-    v411 Imm(1088)                                        -> -
-    v412 BinopI { op=add, lhs=v1, rhs_imm=1088 }          -> -
-    v413 Imm(0)                                           -> -
-    v414 Imm(1096)                                        -> -
-    v415 BinopI { op=add, lhs=v1, rhs_imm=1096 }          -> -
-    v416 Imm(0)                                           -> -
-    v417 Imm(1104)                                        -> -
-    v418 BinopI { op=add, lhs=v1, rhs_imm=1104 }          -> -
-    v419 Imm(0)                                           -> -
-    v420 Imm(1112)                                        -> -
-    v421 BinopI { op=add, lhs=v1, rhs_imm=1112 }          -> -
-    v422 Imm(0)                                           -> -
-    v423 Imm(1120)                                        -> -
-    v424 BinopI { op=add, lhs=v1, rhs_imm=1120 }          -> -
-    v425 Imm(0)                                           -> -
-    v426 Imm(0)                                           -> -
-    v427 Imm(0)                                           -> -
-    v428 Imm(0)                                           -> -
-    v429 Imm(0)                                           -> -
-    v430 Imm(0)                                           -> -
-    v431 LocalAddr(-152)                                  -> -
-    v432 BinopI { op=add, lhs=v431, rhs_imm=8 }           -> -
-    v433 Imm(0)                                           -> -
-    v434 Imm(0)                                           -> -
-    v435 Imm(0)                                           -> -
-    v436 BinopI { op=add, lhs=v431, rhs_imm=16 }          -> -
-    v437 Imm(4607182418800017408)                         -> d0
-    v438 Load { addr=v1, disp=0, kind=F64 }               -> [spill 114]
-    v439 Load { addr=v1, disp=8, kind=F64 }               -> [spill 115]
-    v440 Load { addr=v1, disp=16, kind=F64 }              -> d1
-    v441 Load { addr=v1, disp=24, kind=F64 }              -> [spill 116]
-    v442 Load { addr=v1, disp=32, kind=F64 }              -> [spill 117]
-    v443 Load { addr=v1, disp=40, kind=F64 }              -> [spill 118]
-    v444 Load { addr=v1, disp=48, kind=F64 }              -> [spill 119]
-    v445 Load { addr=v1, disp=56, kind=F64 }              -> [spill 120]
-    v446 Load { addr=v1, disp=64, kind=F64 }              -> [spill 121]
-    v447 Load { addr=v1, disp=72, kind=F64 }              -> [spill 122]
-    v448 Load { addr=v1, disp=80, kind=F64 }              -> [spill 123]
-    v449 Load { addr=v1, disp=88, kind=F64 }              -> [spill 124]
-    v450 Load { addr=v1, disp=96, kind=F64 }              -> [spill 125]
-    v451 Load { addr=v1, disp=104, kind=F64 }             -> [spill 126]
-    v452 Load { addr=v1, disp=112, kind=F64 }             -> [spill 127]
-    v453 Load { addr=v1, disp=120, kind=F64 }             -> d2
-    v454 Load { addr=v1, disp=128, kind=F64 }             -> d3
-    v455 Load { addr=v1, disp=136, kind=F64 }             -> d4
-    v456 Load { addr=v1, disp=144, kind=F64 }             -> d5
-    v457 Load { addr=v1, disp=152, kind=F64 }             -> d6
-    v458 Load { addr=v1, disp=160, kind=F64 }             -> d7
-    v459 Load { addr=v1, disp=168, kind=F64 }             -> d8
-    v460 Load { addr=v1, disp=176, kind=F64 }             -> d9
-    v461 Load { addr=v1, disp=184, kind=F64 }             -> d10
-    v462 Load { addr=v1, disp=192, kind=F64 }             -> d11
-    v463 Load { addr=v1, disp=200, kind=F64 }             -> d12
-    v464 Load { addr=v1, disp=208, kind=F64 }             -> d13
-    v465 Load { addr=v1, disp=216, kind=F64 }             -> [spill 0]
-    v466 Load { addr=v1, disp=224, kind=F64 }             -> [spill 1]
-    v467 Load { addr=v1, disp=232, kind=F64 }             -> [spill 2]
-    v468 Load { addr=v1, disp=240, kind=F64 }             -> [spill 3]
-    v469 Load { addr=v1, disp=248, kind=F64 }             -> [spill 4]
-    v470 Load { addr=v1, disp=256, kind=F64 }             -> [spill 5]
-    v471 Load { addr=v1, disp=264, kind=F64 }             -> [spill 6]
-    v472 Load { addr=v1, disp=272, kind=F64 }             -> [spill 7]
-    v473 Load { addr=v1, disp=280, kind=F64 }             -> [spill 8]
-    v474 Load { addr=v1, disp=288, kind=F64 }             -> [spill 9]
-    v475 Load { addr=v1, disp=296, kind=F64 }             -> [spill 10]
-    v476 Load { addr=v1, disp=304, kind=F64 }             -> [spill 11]
-    v477 Load { addr=v1, disp=312, kind=F64 }             -> [spill 12]
-    v478 Load { addr=v1, disp=320, kind=F64 }             -> [spill 13]
-    v479 Load { addr=v1, disp=328, kind=F64 }             -> [spill 14]
-    v480 Load { addr=v1, disp=336, kind=F64 }             -> [spill 15]
-    v481 Load { addr=v1, disp=344, kind=F64 }             -> [spill 16]
-    v482 Load { addr=v1, disp=352, kind=F64 }             -> [spill 17]
-    v483 Load { addr=v1, disp=360, kind=F64 }             -> [spill 18]
-    v484 Load { addr=v1, disp=368, kind=F64 }             -> [spill 19]
-    v485 Load { addr=v1, disp=376, kind=F64 }             -> [spill 20]
-    v486 Load { addr=v1, disp=384, kind=F64 }             -> [spill 21]
-    v487 Load { addr=v1, disp=392, kind=F64 }             -> [spill 22]
-    v488 Load { addr=v1, disp=400, kind=F64 }             -> [spill 23]
-    v489 Load { addr=v1, disp=408, kind=F64 }             -> [spill 24]
-    v490 Load { addr=v1, disp=416, kind=F64 }             -> [spill 25]
-    v491 Load { addr=v1, disp=424, kind=F64 }             -> [spill 26]
-    v492 Load { addr=v1, disp=432, kind=F64 }             -> [spill 27]
-    v493 Load { addr=v1, disp=440, kind=F64 }             -> [spill 28]
-    v494 Load { addr=v1, disp=448, kind=F64 }             -> [spill 29]
-    v495 Load { addr=v1, disp=456, kind=F64 }             -> [spill 30]
-    v496 Load { addr=v1, disp=464, kind=F64 }             -> [spill 31]
-    v497 Load { addr=v1, disp=472, kind=F64 }             -> [spill 32]
-    v498 Load { addr=v1, disp=480, kind=F64 }             -> [spill 33]
-    v499 Load { addr=v1, disp=488, kind=F64 }             -> [spill 34]
-    v500 Load { addr=v1, disp=496, kind=F64 }             -> [spill 35]
-    v501 Load { addr=v1, disp=504, kind=F64 }             -> [spill 36]
-    v502 Load { addr=v1, disp=512, kind=F64 }             -> [spill 37]
-    v503 Load { addr=v1, disp=520, kind=F64 }             -> [spill 38]
-    v504 Load { addr=v1, disp=528, kind=F64 }             -> [spill 39]
-    v505 Load { addr=v1, disp=536, kind=F64 }             -> [spill 40]
-    v506 Load { addr=v1, disp=544, kind=F64 }             -> [spill 41]
-    v507 Load { addr=v1, disp=552, kind=F64 }             -> [spill 42]
-    v508 Load { addr=v1, disp=560, kind=F64 }             -> [spill 43]
-    v509 Load { addr=v1, disp=568, kind=F64 }             -> [spill 44]
-    v510 Load { addr=v1, disp=576, kind=F64 }             -> [spill 45]
-    v511 Load { addr=v1, disp=584, kind=F64 }             -> [spill 46]
-    v512 Load { addr=v1, disp=592, kind=F64 }             -> [spill 47]
-    v513 Load { addr=v1, disp=600, kind=F64 }             -> [spill 48]
-    v514 Load { addr=v1, disp=608, kind=F64 }             -> [spill 49]
-    v515 Load { addr=v1, disp=616, kind=F64 }             -> [spill 50]
-    v516 Load { addr=v1, disp=624, kind=F64 }             -> [spill 51]
-    v517 Load { addr=v1, disp=632, kind=F64 }             -> [spill 52]
-    v518 Load { addr=v1, disp=640, kind=F64 }             -> [spill 53]
-    v519 Load { addr=v1, disp=648, kind=F64 }             -> [spill 54]
-    v520 Load { addr=v1, disp=656, kind=F64 }             -> [spill 55]
-    v521 Load { addr=v1, disp=664, kind=F64 }             -> [spill 56]
-    v522 Load { addr=v1, disp=672, kind=F64 }             -> [spill 57]
-    v523 Load { addr=v1, disp=680, kind=F64 }             -> [spill 58]
-    v524 Load { addr=v1, disp=688, kind=F64 }             -> [spill 59]
-    v525 Load { addr=v1, disp=696, kind=F64 }             -> [spill 60]
-    v526 Load { addr=v1, disp=704, kind=F64 }             -> [spill 61]
-    v527 Load { addr=v1, disp=712, kind=F64 }             -> [spill 62]
-    v528 Load { addr=v1, disp=720, kind=F64 }             -> [spill 63]
-    v529 Load { addr=v1, disp=728, kind=F64 }             -> [spill 64]
-    v530 Load { addr=v1, disp=736, kind=F64 }             -> [spill 65]
-    v531 Load { addr=v1, disp=744, kind=F64 }             -> [spill 66]
-    v532 Load { addr=v1, disp=752, kind=F64 }             -> [spill 67]
-    v533 Load { addr=v1, disp=760, kind=F64 }             -> [spill 68]
-    v534 Load { addr=v1, disp=768, kind=F64 }             -> [spill 69]
-    v535 Load { addr=v1, disp=776, kind=F64 }             -> [spill 70]
-    v536 Load { addr=v1, disp=784, kind=F64 }             -> [spill 71]
-    v537 Load { addr=v1, disp=792, kind=F64 }             -> [spill 72]
-    v538 Load { addr=v1, disp=800, kind=F64 }             -> [spill 73]
-    v539 Load { addr=v1, disp=808, kind=F64 }             -> [spill 74]
-    v540 Load { addr=v1, disp=816, kind=F64 }             -> [spill 75]
-    v541 Load { addr=v1, disp=824, kind=F64 }             -> [spill 76]
-    v542 Load { addr=v1, disp=832, kind=F64 }             -> [spill 77]
-    v543 Load { addr=v1, disp=840, kind=F64 }             -> [spill 78]
-    v544 Load { addr=v1, disp=848, kind=F64 }             -> [spill 79]
-    v545 Load { addr=v1, disp=856, kind=F64 }             -> [spill 80]
-    v546 Load { addr=v1, disp=864, kind=F64 }             -> [spill 81]
-    v547 Load { addr=v1, disp=872, kind=F64 }             -> [spill 82]
-    v548 Load { addr=v1, disp=880, kind=F64 }             -> [spill 83]
-    v549 Load { addr=v1, disp=888, kind=F64 }             -> [spill 84]
-    v550 Load { addr=v1, disp=896, kind=F64 }             -> [spill 85]
-    v551 Load { addr=v1, disp=904, kind=F64 }             -> [spill 86]
-    v552 Load { addr=v1, disp=912, kind=F64 }             -> [spill 87]
-    v553 Load { addr=v1, disp=920, kind=F64 }             -> [spill 88]
-    v554 Load { addr=v1, disp=928, kind=F64 }             -> [spill 89]
-    v555 Load { addr=v1, disp=936, kind=F64 }             -> [spill 90]
-    v556 Load { addr=v1, disp=944, kind=F64 }             -> [spill 91]
-    v557 Load { addr=v1, disp=952, kind=F64 }             -> [spill 92]
-    v558 Load { addr=v1, disp=960, kind=F64 }             -> [spill 93]
-    v559 Load { addr=v1, disp=968, kind=F64 }             -> [spill 94]
-    v560 Load { addr=v1, disp=976, kind=F64 }             -> [spill 95]
-    v561 Load { addr=v1, disp=984, kind=F64 }             -> [spill 96]
-    v562 Load { addr=v1, disp=992, kind=F64 }             -> [spill 97]
-    v563 Load { addr=v1, disp=1000, kind=F64 }            -> [spill 98]
-    v564 Load { addr=v1, disp=1008, kind=F64 }            -> [spill 99]
-    v565 Load { addr=v1, disp=1016, kind=F64 }            -> [spill 100]
-    v566 Load { addr=v1, disp=1024, kind=F64 }            -> [spill 101]
-    v567 Load { addr=v1, disp=1032, kind=F64 }            -> [spill 102]
-    v568 Load { addr=v1, disp=1040, kind=F64 }            -> [spill 103]
-    v569 Load { addr=v1, disp=1048, kind=F64 }            -> [spill 104]
-    v570 Load { addr=v1, disp=1056, kind=F64 }            -> [spill 105]
-    v571 Load { addr=v1, disp=1064, kind=F64 }            -> [spill 106]
-    v572 Load { addr=v1, disp=1072, kind=F64 }            -> [spill 107]
-    v573 Load { addr=v1, disp=1080, kind=F64 }            -> [spill 108]
-    v574 Load { addr=v1, disp=1088, kind=F64 }            -> [spill 109]
-    v575 Load { addr=v1, disp=1096, kind=F64 }            -> [spill 110]
-    v576 Load { addr=v1, disp=1104, kind=F64 }            -> [spill 111]
-    v577 Load { addr=v1, disp=1112, kind=F64 }            -> [spill 112]
-    v578 Load { addr=v1, disp=1120, kind=F64 }            -> [spill 113]
-    v579 StoreLocal { off=-152, disp=16, value=v437, kind=F64 } -> -
-    v580 Imm(0)                                           -> -
-    v581 BinopI { op=add, lhs=v431, rhs_imm=24 }          -> -
-    v582 Imm(4611686018427387904)                         -> d0
-    v583 StoreLocal { off=-152, disp=24, value=v582, kind=F64 } -> -
-    v584 Copy { value=v439, fp=true }                     -> d0
-    v585 Binop { op=fadd, lhs=v584, rhs=v440 }            -> d1
-    v586 Binop { op=fadd, lhs=v585, rhs=v441 }            -> d1
-    v587 Binop { op=fadd, lhs=v586, rhs=v442 }            -> d1
-    v588 Binop { op=fadd, lhs=v587, rhs=v443 }            -> d1
-    v589 Binop { op=fadd, lhs=v588, rhs=v444 }            -> d1
-    v590 Binop { op=fadd, lhs=v589, rhs=v445 }            -> d1
-    v591 Binop { op=fadd, lhs=v590, rhs=v446 }            -> d1
-    v592 Binop { op=fadd, lhs=v591, rhs=v447 }            -> d1
-    v593 Binop { op=fadd, lhs=v592, rhs=v448 }            -> d1
-    v594 Binop { op=fadd, lhs=v593, rhs=v449 }            -> d1
-    v595 Binop { op=fadd, lhs=v594, rhs=v450 }            -> d1
-    v596 Binop { op=fadd, lhs=v595, rhs=v451 }            -> d1
-    v597 Binop { op=fadd, lhs=v596, rhs=v452 }            -> d1
-    v598 Binop { op=fadd, lhs=v597, rhs=v453 }            -> d1
-    v599 Binop { op=fadd, lhs=v598, rhs=v454 }            -> d1
-    v600 Binop { op=fadd, lhs=v599, rhs=v455 }            -> d1
-    v601 Binop { op=fadd, lhs=v600, rhs=v456 }            -> d1
-    v602 Binop { op=fadd, lhs=v601, rhs=v457 }            -> d1
-    v603 Binop { op=fadd, lhs=v602, rhs=v458 }            -> d1
-    v604 Binop { op=fadd, lhs=v603, rhs=v459 }            -> d1
-    v605 Binop { op=fadd, lhs=v604, rhs=v460 }            -> d1
-    v606 Binop { op=fadd, lhs=v605, rhs=v461 }            -> d1
-    v607 Binop { op=fadd, lhs=v606, rhs=v462 }            -> d1
-    v608 Binop { op=fadd, lhs=v607, rhs=v463 }            -> d1
-    v609 Binop { op=fadd, lhs=v608, rhs=v464 }            -> d1
-    v610 Binop { op=fadd, lhs=v609, rhs=v465 }            -> d1
-    v611 Binop { op=fadd, lhs=v610, rhs=v466 }            -> d1
-    v612 Binop { op=fadd, lhs=v611, rhs=v467 }            -> d1
-    v613 Binop { op=fadd, lhs=v612, rhs=v468 }            -> d1
-    v614 Binop { op=fadd, lhs=v613, rhs=v469 }            -> d1
-    v615 Binop { op=fadd, lhs=v614, rhs=v470 }            -> d1
-    v616 Binop { op=fadd, lhs=v615, rhs=v471 }            -> d1
-    v617 Binop { op=fadd, lhs=v616, rhs=v472 }            -> d1
-    v618 Binop { op=fadd, lhs=v617, rhs=v473 }            -> d1
-    v619 Binop { op=fadd, lhs=v618, rhs=v474 }            -> d1
-    v620 Binop { op=fadd, lhs=v619, rhs=v475 }            -> d1
-    v621 Binop { op=fadd, lhs=v620, rhs=v476 }            -> d1
-    v622 Binop { op=fadd, lhs=v621, rhs=v477 }            -> d1
-    v623 Binop { op=fadd, lhs=v622, rhs=v478 }            -> d1
-    v624 Binop { op=fadd, lhs=v623, rhs=v479 }            -> d1
-    v625 Binop { op=fadd, lhs=v624, rhs=v480 }            -> d1
-    v626 Binop { op=fadd, lhs=v625, rhs=v481 }            -> d1
-    v627 Binop { op=fadd, lhs=v626, rhs=v482 }            -> d1
-    v628 Binop { op=fadd, lhs=v627, rhs=v483 }            -> d1
-    v629 Binop { op=fadd, lhs=v628, rhs=v484 }            -> d1
-    v630 Binop { op=fadd, lhs=v629, rhs=v485 }            -> d1
-    v631 Binop { op=fadd, lhs=v630, rhs=v486 }            -> d1
-    v632 Binop { op=fadd, lhs=v631, rhs=v487 }            -> d1
-    v633 Binop { op=fadd, lhs=v632, rhs=v488 }            -> d1
-    v634 Binop { op=fadd, lhs=v633, rhs=v489 }            -> d1
-    v635 Binop { op=fadd, lhs=v634, rhs=v490 }            -> d1
-    v636 Binop { op=fadd, lhs=v635, rhs=v491 }            -> d1
-    v637 Binop { op=fadd, lhs=v636, rhs=v492 }            -> d1
-    v638 Binop { op=fadd, lhs=v637, rhs=v493 }            -> d1
-    v639 Binop { op=fadd, lhs=v638, rhs=v494 }            -> d1
-    v640 Binop { op=fadd, lhs=v639, rhs=v495 }            -> d1
-    v641 Binop { op=fadd, lhs=v640, rhs=v496 }            -> d1
-    v642 Binop { op=fadd, lhs=v641, rhs=v497 }            -> d1
-    v643 Binop { op=fadd, lhs=v642, rhs=v498 }            -> d1
-    v644 Binop { op=fadd, lhs=v643, rhs=v499 }            -> d1
-    v645 Binop { op=fadd, lhs=v644, rhs=v500 }            -> d1
-    v646 Binop { op=fadd, lhs=v645, rhs=v501 }            -> d1
-    v647 Binop { op=fadd, lhs=v646, rhs=v502 }            -> d1
-    v648 Binop { op=fadd, lhs=v647, rhs=v503 }            -> d1
-    v649 Binop { op=fadd, lhs=v648, rhs=v504 }            -> d1
-    v650 Binop { op=fadd, lhs=v649, rhs=v505 }            -> d1
-    v651 Binop { op=fadd, lhs=v650, rhs=v506 }            -> d1
-    v652 Binop { op=fadd, lhs=v651, rhs=v507 }            -> d1
-    v653 Binop { op=fadd, lhs=v652, rhs=v508 }            -> d1
-    v654 Binop { op=fadd, lhs=v653, rhs=v509 }            -> d1
-    v655 Binop { op=fadd, lhs=v654, rhs=v510 }            -> d1
-    v656 Binop { op=fadd, lhs=v655, rhs=v511 }            -> d1
-    v657 Binop { op=fadd, lhs=v656, rhs=v512 }            -> d1
-    v658 Binop { op=fadd, lhs=v657, rhs=v513 }            -> d1
-    v659 Binop { op=fadd, lhs=v658, rhs=v514 }            -> d1
-    v660 Binop { op=fadd, lhs=v659, rhs=v515 }            -> d1
-    v661 Binop { op=fadd, lhs=v660, rhs=v516 }            -> d1
-    v662 Binop { op=fadd, lhs=v661, rhs=v517 }            -> d1
-    v663 Binop { op=fadd, lhs=v662, rhs=v518 }            -> d1
-    v664 Binop { op=fadd, lhs=v663, rhs=v519 }            -> d1
-    v665 Binop { op=fadd, lhs=v664, rhs=v520 }            -> d1
-    v666 Binop { op=fadd, lhs=v665, rhs=v521 }            -> d1
-    v667 Binop { op=fadd, lhs=v666, rhs=v522 }            -> d1
-    v668 Binop { op=fadd, lhs=v667, rhs=v523 }            -> d1
-    v669 Binop { op=fadd, lhs=v668, rhs=v524 }            -> d1
-    v670 Binop { op=fadd, lhs=v669, rhs=v525 }            -> d1
-    v671 Binop { op=fadd, lhs=v670, rhs=v526 }            -> d1
-    v672 Binop { op=fadd, lhs=v671, rhs=v527 }            -> d1
-    v673 Binop { op=fadd, lhs=v672, rhs=v528 }            -> d1
-    v674 Binop { op=fadd, lhs=v673, rhs=v529 }            -> d1
-    v675 Binop { op=fadd, lhs=v674, rhs=v530 }            -> d1
-    v676 Binop { op=fadd, lhs=v675, rhs=v531 }            -> d1
-    v677 Binop { op=fadd, lhs=v676, rhs=v532 }            -> d1
-    v678 Binop { op=fadd, lhs=v677, rhs=v533 }            -> d1
-    v679 Binop { op=fadd, lhs=v678, rhs=v534 }            -> d1
-    v680 Binop { op=fadd, lhs=v679, rhs=v535 }            -> d1
-    v681 Binop { op=fadd, lhs=v680, rhs=v536 }            -> d1
-    v682 Binop { op=fadd, lhs=v681, rhs=v537 }            -> d1
-    v683 Binop { op=fadd, lhs=v682, rhs=v538 }            -> d1
-    v684 Binop { op=fadd, lhs=v683, rhs=v539 }            -> d1
-    v685 Binop { op=fadd, lhs=v684, rhs=v540 }            -> d1
-    v686 Binop { op=fadd, lhs=v685, rhs=v541 }            -> d1
-    v687 Binop { op=fadd, lhs=v686, rhs=v542 }            -> d1
-    v688 Binop { op=fadd, lhs=v687, rhs=v543 }            -> d1
-    v689 Binop { op=fadd, lhs=v688, rhs=v544 }            -> d1
-    v690 Binop { op=fadd, lhs=v689, rhs=v545 }            -> d1
-    v691 Binop { op=fadd, lhs=v690, rhs=v546 }            -> d1
-    v692 Binop { op=fadd, lhs=v691, rhs=v547 }            -> d1
-    v693 Binop { op=fadd, lhs=v692, rhs=v548 }            -> d1
-    v694 Binop { op=fadd, lhs=v693, rhs=v549 }            -> d1
-    v695 Binop { op=fadd, lhs=v694, rhs=v550 }            -> d1
-    v696 Binop { op=fadd, lhs=v695, rhs=v551 }            -> d1
-    v697 Binop { op=fadd, lhs=v696, rhs=v552 }            -> d1
-    v698 Binop { op=fadd, lhs=v697, rhs=v553 }            -> d1
-    v699 Binop { op=fadd, lhs=v698, rhs=v554 }            -> d1
-    v700 Binop { op=fadd, lhs=v699, rhs=v555 }            -> d1
-    v701 Binop { op=fadd, lhs=v700, rhs=v556 }            -> d1
-    v702 Binop { op=fadd, lhs=v701, rhs=v557 }            -> d1
-    v703 Binop { op=fadd, lhs=v702, rhs=v558 }            -> d1
-    v704 Binop { op=fadd, lhs=v703, rhs=v559 }            -> d1
-    v705 Binop { op=fadd, lhs=v704, rhs=v560 }            -> d1
-    v706 Binop { op=fadd, lhs=v705, rhs=v561 }            -> d1
-    v707 Binop { op=fadd, lhs=v706, rhs=v562 }            -> d1
-    v708 Binop { op=fadd, lhs=v707, rhs=v563 }            -> d1
-    v709 Binop { op=fadd, lhs=v708, rhs=v564 }            -> d1
-    v710 Binop { op=fadd, lhs=v709, rhs=v565 }            -> d1
-    v711 Binop { op=fadd, lhs=v710, rhs=v566 }            -> d1
-    v712 Binop { op=fadd, lhs=v711, rhs=v567 }            -> d1
-    v713 Binop { op=fadd, lhs=v712, rhs=v568 }            -> d1
-    v714 Binop { op=fadd, lhs=v713, rhs=v569 }            -> d1
-    v715 Binop { op=fadd, lhs=v714, rhs=v570 }            -> d1
-    v716 Binop { op=fadd, lhs=v715, rhs=v571 }            -> d1
-    v717 Binop { op=fadd, lhs=v716, rhs=v572 }            -> d1
-    v718 Binop { op=fadd, lhs=v717, rhs=v573 }            -> d1
-    v719 Binop { op=fadd, lhs=v718, rhs=v574 }            -> d1
-    v720 Binop { op=fadd, lhs=v719, rhs=v575 }            -> d1
-    v721 Binop { op=fadd, lhs=v720, rhs=v576 }            -> d1
-    v722 Binop { op=fadd, lhs=v721, rhs=v577 }            -> d1
-    v723 Binop { op=fadd, lhs=v722, rhs=v578 }            -> d1
-    v724 VecInsert { vec=v438, value=v584, off=8, kind=F64, bytes=16 } -> d0
-    v725 LoadLocal { off=-152, disp=16, kind=V128 }       -> d2
-    v726 VecBinop { op=Fadd, lane=F64, bytes=16, lhs=v724, rhs=v725 } -> d0
-    v727 VecExtract { vec=v726, off=8, kind=F64, bytes=16 } -> d2
-    v728 Binop { op=fadd, lhs=v727, rhs=v723 }            -> d1
-    v729 VecInsert { vec=v726, value=v728, off=8, kind=F64, bytes=16 } -> d0
-    v730 LocalAddr(-152)                                  -> -
-    v731 LocalAddr(-152)                                  -> -
-    v732 BinopI { op=add, lhs=v431, rhs_imm=16 }          -> -
+    v294 Imm(0)                                           -> -
+    v295 Imm(4607182418800017408)                         -> d0
+    v296 Load { addr=v1, disp=0, kind=F64 }               -> [spill 114]
+    v297 Load { addr=v1, disp=8, kind=F64 }               -> [spill 115]
+    v298 Load { addr=v1, disp=16, kind=F64 }              -> d1
+    v299 Load { addr=v1, disp=24, kind=F64 }              -> [spill 116]
+    v300 Load { addr=v1, disp=32, kind=F64 }              -> [spill 117]
+    v301 Load { addr=v1, disp=40, kind=F64 }              -> [spill 118]
+    v302 Load { addr=v1, disp=48, kind=F64 }              -> [spill 119]
+    v303 Load { addr=v1, disp=56, kind=F64 }              -> [spill 120]
+    v304 Load { addr=v1, disp=64, kind=F64 }              -> [spill 121]
+    v305 Load { addr=v1, disp=72, kind=F64 }              -> [spill 122]
+    v306 Load { addr=v1, disp=80, kind=F64 }              -> [spill 123]
+    v307 Load { addr=v1, disp=88, kind=F64 }              -> [spill 124]
+    v308 Load { addr=v1, disp=96, kind=F64 }              -> [spill 125]
+    v309 Load { addr=v1, disp=104, kind=F64 }             -> [spill 126]
+    v310 Load { addr=v1, disp=112, kind=F64 }             -> [spill 127]
+    v311 Load { addr=v1, disp=120, kind=F64 }             -> d2
+    v312 Load { addr=v1, disp=128, kind=F64 }             -> d3
+    v313 Load { addr=v1, disp=136, kind=F64 }             -> d4
+    v314 Load { addr=v1, disp=144, kind=F64 }             -> d5
+    v315 Load { addr=v1, disp=152, kind=F64 }             -> d6
+    v316 Load { addr=v1, disp=160, kind=F64 }             -> d7
+    v317 Load { addr=v1, disp=168, kind=F64 }             -> d8
+    v318 Load { addr=v1, disp=176, kind=F64 }             -> d9
+    v319 Load { addr=v1, disp=184, kind=F64 }             -> d10
+    v320 Load { addr=v1, disp=192, kind=F64 }             -> d11
+    v321 Load { addr=v1, disp=200, kind=F64 }             -> d12
+    v322 Load { addr=v1, disp=208, kind=F64 }             -> d13
+    v323 Load { addr=v1, disp=216, kind=F64 }             -> [spill 0]
+    v324 Load { addr=v1, disp=224, kind=F64 }             -> [spill 1]
+    v325 Load { addr=v1, disp=232, kind=F64 }             -> [spill 2]
+    v326 Load { addr=v1, disp=240, kind=F64 }             -> [spill 3]
+    v327 Load { addr=v1, disp=248, kind=F64 }             -> [spill 4]
+    v328 Load { addr=v1, disp=256, kind=F64 }             -> [spill 5]
+    v329 Load { addr=v1, disp=264, kind=F64 }             -> [spill 6]
+    v330 Load { addr=v1, disp=272, kind=F64 }             -> [spill 7]
+    v331 Load { addr=v1, disp=280, kind=F64 }             -> [spill 8]
+    v332 Load { addr=v1, disp=288, kind=F64 }             -> [spill 9]
+    v333 Load { addr=v1, disp=296, kind=F64 }             -> [spill 10]
+    v334 Load { addr=v1, disp=304, kind=F64 }             -> [spill 11]
+    v335 Load { addr=v1, disp=312, kind=F64 }             -> [spill 12]
+    v336 Load { addr=v1, disp=320, kind=F64 }             -> [spill 13]
+    v337 Load { addr=v1, disp=328, kind=F64 }             -> [spill 14]
+    v338 Load { addr=v1, disp=336, kind=F64 }             -> [spill 15]
+    v339 Load { addr=v1, disp=344, kind=F64 }             -> [spill 16]
+    v340 Load { addr=v1, disp=352, kind=F64 }             -> [spill 17]
+    v341 Load { addr=v1, disp=360, kind=F64 }             -> [spill 18]
+    v342 Load { addr=v1, disp=368, kind=F64 }             -> [spill 19]
+    v343 Load { addr=v1, disp=376, kind=F64 }             -> [spill 20]
+    v344 Load { addr=v1, disp=384, kind=F64 }             -> [spill 21]
+    v345 Load { addr=v1, disp=392, kind=F64 }             -> [spill 22]
+    v346 Load { addr=v1, disp=400, kind=F64 }             -> [spill 23]
+    v347 Load { addr=v1, disp=408, kind=F64 }             -> [spill 24]
+    v348 Load { addr=v1, disp=416, kind=F64 }             -> [spill 25]
+    v349 Load { addr=v1, disp=424, kind=F64 }             -> [spill 26]
+    v350 Load { addr=v1, disp=432, kind=F64 }             -> [spill 27]
+    v351 Load { addr=v1, disp=440, kind=F64 }             -> [spill 28]
+    v352 Load { addr=v1, disp=448, kind=F64 }             -> [spill 29]
+    v353 Load { addr=v1, disp=456, kind=F64 }             -> [spill 30]
+    v354 Load { addr=v1, disp=464, kind=F64 }             -> [spill 31]
+    v355 Load { addr=v1, disp=472, kind=F64 }             -> [spill 32]
+    v356 Load { addr=v1, disp=480, kind=F64 }             -> [spill 33]
+    v357 Load { addr=v1, disp=488, kind=F64 }             -> [spill 34]
+    v358 Load { addr=v1, disp=496, kind=F64 }             -> [spill 35]
+    v359 Load { addr=v1, disp=504, kind=F64 }             -> [spill 36]
+    v360 Load { addr=v1, disp=512, kind=F64 }             -> [spill 37]
+    v361 Load { addr=v1, disp=520, kind=F64 }             -> [spill 38]
+    v362 Load { addr=v1, disp=528, kind=F64 }             -> [spill 39]
+    v363 Load { addr=v1, disp=536, kind=F64 }             -> [spill 40]
+    v364 Load { addr=v1, disp=544, kind=F64 }             -> [spill 41]
+    v365 Load { addr=v1, disp=552, kind=F64 }             -> [spill 42]
+    v366 Load { addr=v1, disp=560, kind=F64 }             -> [spill 43]
+    v367 Load { addr=v1, disp=568, kind=F64 }             -> [spill 44]
+    v368 Load { addr=v1, disp=576, kind=F64 }             -> [spill 45]
+    v369 Load { addr=v1, disp=584, kind=F64 }             -> [spill 46]
+    v370 Load { addr=v1, disp=592, kind=F64 }             -> [spill 47]
+    v371 Load { addr=v1, disp=600, kind=F64 }             -> [spill 48]
+    v372 Load { addr=v1, disp=608, kind=F64 }             -> [spill 49]
+    v373 Load { addr=v1, disp=616, kind=F64 }             -> [spill 50]
+    v374 Load { addr=v1, disp=624, kind=F64 }             -> [spill 51]
+    v375 Load { addr=v1, disp=632, kind=F64 }             -> [spill 52]
+    v376 Load { addr=v1, disp=640, kind=F64 }             -> [spill 53]
+    v377 Load { addr=v1, disp=648, kind=F64 }             -> [spill 54]
+    v378 Load { addr=v1, disp=656, kind=F64 }             -> [spill 55]
+    v379 Load { addr=v1, disp=664, kind=F64 }             -> [spill 56]
+    v380 Load { addr=v1, disp=672, kind=F64 }             -> [spill 57]
+    v381 Load { addr=v1, disp=680, kind=F64 }             -> [spill 58]
+    v382 Load { addr=v1, disp=688, kind=F64 }             -> [spill 59]
+    v383 Load { addr=v1, disp=696, kind=F64 }             -> [spill 60]
+    v384 Load { addr=v1, disp=704, kind=F64 }             -> [spill 61]
+    v385 Load { addr=v1, disp=712, kind=F64 }             -> [spill 62]
+    v386 Load { addr=v1, disp=720, kind=F64 }             -> [spill 63]
+    v387 Load { addr=v1, disp=728, kind=F64 }             -> [spill 64]
+    v388 Load { addr=v1, disp=736, kind=F64 }             -> [spill 65]
+    v389 Load { addr=v1, disp=744, kind=F64 }             -> [spill 66]
+    v390 Load { addr=v1, disp=752, kind=F64 }             -> [spill 67]
+    v391 Load { addr=v1, disp=760, kind=F64 }             -> [spill 68]
+    v392 Load { addr=v1, disp=768, kind=F64 }             -> [spill 69]
+    v393 Load { addr=v1, disp=776, kind=F64 }             -> [spill 70]
+    v394 Load { addr=v1, disp=784, kind=F64 }             -> [spill 71]
+    v395 Load { addr=v1, disp=792, kind=F64 }             -> [spill 72]
+    v396 Load { addr=v1, disp=800, kind=F64 }             -> [spill 73]
+    v397 Load { addr=v1, disp=808, kind=F64 }             -> [spill 74]
+    v398 Load { addr=v1, disp=816, kind=F64 }             -> [spill 75]
+    v399 Load { addr=v1, disp=824, kind=F64 }             -> [spill 76]
+    v400 Load { addr=v1, disp=832, kind=F64 }             -> [spill 77]
+    v401 Load { addr=v1, disp=840, kind=F64 }             -> [spill 78]
+    v402 Load { addr=v1, disp=848, kind=F64 }             -> [spill 79]
+    v403 Load { addr=v1, disp=856, kind=F64 }             -> [spill 80]
+    v404 Load { addr=v1, disp=864, kind=F64 }             -> [spill 81]
+    v405 Load { addr=v1, disp=872, kind=F64 }             -> [spill 82]
+    v406 Load { addr=v1, disp=880, kind=F64 }             -> [spill 83]
+    v407 Load { addr=v1, disp=888, kind=F64 }             -> [spill 84]
+    v408 Load { addr=v1, disp=896, kind=F64 }             -> [spill 85]
+    v409 Load { addr=v1, disp=904, kind=F64 }             -> [spill 86]
+    v410 Load { addr=v1, disp=912, kind=F64 }             -> [spill 87]
+    v411 Load { addr=v1, disp=920, kind=F64 }             -> [spill 88]
+    v412 Load { addr=v1, disp=928, kind=F64 }             -> [spill 89]
+    v413 Load { addr=v1, disp=936, kind=F64 }             -> [spill 90]
+    v414 Load { addr=v1, disp=944, kind=F64 }             -> [spill 91]
+    v415 Load { addr=v1, disp=952, kind=F64 }             -> [spill 92]
+    v416 Load { addr=v1, disp=960, kind=F64 }             -> [spill 93]
+    v417 Load { addr=v1, disp=968, kind=F64 }             -> [spill 94]
+    v418 Load { addr=v1, disp=976, kind=F64 }             -> [spill 95]
+    v419 Load { addr=v1, disp=984, kind=F64 }             -> [spill 96]
+    v420 Load { addr=v1, disp=992, kind=F64 }             -> [spill 97]
+    v421 Load { addr=v1, disp=1000, kind=F64 }            -> [spill 98]
+    v422 Load { addr=v1, disp=1008, kind=F64 }            -> [spill 99]
+    v423 Load { addr=v1, disp=1016, kind=F64 }            -> [spill 100]
+    v424 Load { addr=v1, disp=1024, kind=F64 }            -> [spill 101]
+    v425 Load { addr=v1, disp=1032, kind=F64 }            -> [spill 102]
+    v426 Load { addr=v1, disp=1040, kind=F64 }            -> [spill 103]
+    v427 Load { addr=v1, disp=1048, kind=F64 }            -> [spill 104]
+    v428 Load { addr=v1, disp=1056, kind=F64 }            -> [spill 105]
+    v429 Load { addr=v1, disp=1064, kind=F64 }            -> [spill 106]
+    v430 Load { addr=v1, disp=1072, kind=F64 }            -> [spill 107]
+    v431 Load { addr=v1, disp=1080, kind=F64 }            -> [spill 108]
+    v432 Load { addr=v1, disp=1088, kind=F64 }            -> [spill 109]
+    v433 Load { addr=v1, disp=1096, kind=F64 }            -> [spill 110]
+    v434 Load { addr=v1, disp=1104, kind=F64 }            -> [spill 111]
+    v435 Load { addr=v1, disp=1112, kind=F64 }            -> [spill 112]
+    v436 Load { addr=v1, disp=1120, kind=F64 }            -> [spill 113]
+    v437 StoreLocal { off=-152, disp=16, value=v295, kind=F64 } -> -
+    v438 Imm(0)                                           -> -
+    v439 Imm(4611686018427387904)                         -> d0
+    v440 StoreLocal { off=-152, disp=24, value=v439, kind=F64 } -> -
+    v441 Copy { value=v297, fp=true }                     -> d0
+    v442 Binop { op=fadd, lhs=v441, rhs=v298 }            -> d1
+    v443 Binop { op=fadd, lhs=v442, rhs=v299 }            -> d1
+    v444 Binop { op=fadd, lhs=v443, rhs=v300 }            -> d1
+    v445 Binop { op=fadd, lhs=v444, rhs=v301 }            -> d1
+    v446 Binop { op=fadd, lhs=v445, rhs=v302 }            -> d1
+    v447 Binop { op=fadd, lhs=v446, rhs=v303 }            -> d1
+    v448 Binop { op=fadd, lhs=v447, rhs=v304 }            -> d1
+    v449 Binop { op=fadd, lhs=v448, rhs=v305 }            -> d1
+    v450 Binop { op=fadd, lhs=v449, rhs=v306 }            -> d1
+    v451 Binop { op=fadd, lhs=v450, rhs=v307 }            -> d1
+    v452 Binop { op=fadd, lhs=v451, rhs=v308 }            -> d1
+    v453 Binop { op=fadd, lhs=v452, rhs=v309 }            -> d1
+    v454 Binop { op=fadd, lhs=v453, rhs=v310 }            -> d1
+    v455 Binop { op=fadd, lhs=v454, rhs=v311 }            -> d1
+    v456 Binop { op=fadd, lhs=v455, rhs=v312 }            -> d1
+    v457 Binop { op=fadd, lhs=v456, rhs=v313 }            -> d1
+    v458 Binop { op=fadd, lhs=v457, rhs=v314 }            -> d1
+    v459 Binop { op=fadd, lhs=v458, rhs=v315 }            -> d1
+    v460 Binop { op=fadd, lhs=v459, rhs=v316 }            -> d1
+    v461 Binop { op=fadd, lhs=v460, rhs=v317 }            -> d1
+    v462 Binop { op=fadd, lhs=v461, rhs=v318 }            -> d1
+    v463 Binop { op=fadd, lhs=v462, rhs=v319 }            -> d1
+    v464 Binop { op=fadd, lhs=v463, rhs=v320 }            -> d1
+    v465 Binop { op=fadd, lhs=v464, rhs=v321 }            -> d1
+    v466 Binop { op=fadd, lhs=v465, rhs=v322 }            -> d1
+    v467 Binop { op=fadd, lhs=v466, rhs=v323 }            -> d1
+    v468 Binop { op=fadd, lhs=v467, rhs=v324 }            -> d1
+    v469 Binop { op=fadd, lhs=v468, rhs=v325 }            -> d1
+    v470 Binop { op=fadd, lhs=v469, rhs=v326 }            -> d1
+    v471 Binop { op=fadd, lhs=v470, rhs=v327 }            -> d1
+    v472 Binop { op=fadd, lhs=v471, rhs=v328 }            -> d1
+    v473 Binop { op=fadd, lhs=v472, rhs=v329 }            -> d1
+    v474 Binop { op=fadd, lhs=v473, rhs=v330 }            -> d1
+    v475 Binop { op=fadd, lhs=v474, rhs=v331 }            -> d1
+    v476 Binop { op=fadd, lhs=v475, rhs=v332 }            -> d1
+    v477 Binop { op=fadd, lhs=v476, rhs=v333 }            -> d1
+    v478 Binop { op=fadd, lhs=v477, rhs=v334 }            -> d1
+    v479 Binop { op=fadd, lhs=v478, rhs=v335 }            -> d1
+    v480 Binop { op=fadd, lhs=v479, rhs=v336 }            -> d1
+    v481 Binop { op=fadd, lhs=v480, rhs=v337 }            -> d1
+    v482 Binop { op=fadd, lhs=v481, rhs=v338 }            -> d1
+    v483 Binop { op=fadd, lhs=v482, rhs=v339 }            -> d1
+    v484 Binop { op=fadd, lhs=v483, rhs=v340 }            -> d1
+    v485 Binop { op=fadd, lhs=v484, rhs=v341 }            -> d1
+    v486 Binop { op=fadd, lhs=v485, rhs=v342 }            -> d1
+    v487 Binop { op=fadd, lhs=v486, rhs=v343 }            -> d1
+    v488 Binop { op=fadd, lhs=v487, rhs=v344 }            -> d1
+    v489 Binop { op=fadd, lhs=v488, rhs=v345 }            -> d1
+    v490 Binop { op=fadd, lhs=v489, rhs=v346 }            -> d1
+    v491 Binop { op=fadd, lhs=v490, rhs=v347 }            -> d1
+    v492 Binop { op=fadd, lhs=v491, rhs=v348 }            -> d1
+    v493 Binop { op=fadd, lhs=v492, rhs=v349 }            -> d1
+    v494 Binop { op=fadd, lhs=v493, rhs=v350 }            -> d1
+    v495 Binop { op=fadd, lhs=v494, rhs=v351 }            -> d1
+    v496 Binop { op=fadd, lhs=v495, rhs=v352 }            -> d1
+    v497 Binop { op=fadd, lhs=v496, rhs=v353 }            -> d1
+    v498 Binop { op=fadd, lhs=v497, rhs=v354 }            -> d1
+    v499 Binop { op=fadd, lhs=v498, rhs=v355 }            -> d1
+    v500 Binop { op=fadd, lhs=v499, rhs=v356 }            -> d1
+    v501 Binop { op=fadd, lhs=v500, rhs=v357 }            -> d1
+    v502 Binop { op=fadd, lhs=v501, rhs=v358 }            -> d1
+    v503 Binop { op=fadd, lhs=v502, rhs=v359 }            -> d1
+    v504 Binop { op=fadd, lhs=v503, rhs=v360 }            -> d1
+    v505 Binop { op=fadd, lhs=v504, rhs=v361 }            -> d1
+    v506 Binop { op=fadd, lhs=v505, rhs=v362 }            -> d1
+    v507 Binop { op=fadd, lhs=v506, rhs=v363 }            -> d1
+    v508 Binop { op=fadd, lhs=v507, rhs=v364 }            -> d1
+    v509 Binop { op=fadd, lhs=v508, rhs=v365 }            -> d1
+    v510 Binop { op=fadd, lhs=v509, rhs=v366 }            -> d1
+    v511 Binop { op=fadd, lhs=v510, rhs=v367 }            -> d1
+    v512 Binop { op=fadd, lhs=v511, rhs=v368 }            -> d1
+    v513 Binop { op=fadd, lhs=v512, rhs=v369 }            -> d1
+    v514 Binop { op=fadd, lhs=v513, rhs=v370 }            -> d1
+    v515 Binop { op=fadd, lhs=v514, rhs=v371 }            -> d1
+    v516 Binop { op=fadd, lhs=v515, rhs=v372 }            -> d1
+    v517 Binop { op=fadd, lhs=v516, rhs=v373 }            -> d1
+    v518 Binop { op=fadd, lhs=v517, rhs=v374 }            -> d1
+    v519 Binop { op=fadd, lhs=v518, rhs=v375 }            -> d1
+    v520 Binop { op=fadd, lhs=v519, rhs=v376 }            -> d1
+    v521 Binop { op=fadd, lhs=v520, rhs=v377 }            -> d1
+    v522 Binop { op=fadd, lhs=v521, rhs=v378 }            -> d1
+    v523 Binop { op=fadd, lhs=v522, rhs=v379 }            -> d1
+    v524 Binop { op=fadd, lhs=v523, rhs=v380 }            -> d1
+    v525 Binop { op=fadd, lhs=v524, rhs=v381 }            -> d1
+    v526 Binop { op=fadd, lhs=v525, rhs=v382 }            -> d1
+    v527 Binop { op=fadd, lhs=v526, rhs=v383 }            -> d1
+    v528 Binop { op=fadd, lhs=v527, rhs=v384 }            -> d1
+    v529 Binop { op=fadd, lhs=v528, rhs=v385 }            -> d1
+    v530 Binop { op=fadd, lhs=v529, rhs=v386 }            -> d1
+    v531 Binop { op=fadd, lhs=v530, rhs=v387 }            -> d1
+    v532 Binop { op=fadd, lhs=v531, rhs=v388 }            -> d1
+    v533 Binop { op=fadd, lhs=v532, rhs=v389 }            -> d1
+    v534 Binop { op=fadd, lhs=v533, rhs=v390 }            -> d1
+    v535 Binop { op=fadd, lhs=v534, rhs=v391 }            -> d1
+    v536 Binop { op=fadd, lhs=v535, rhs=v392 }            -> d1
+    v537 Binop { op=fadd, lhs=v536, rhs=v393 }            -> d1
+    v538 Binop { op=fadd, lhs=v537, rhs=v394 }            -> d1
+    v539 Binop { op=fadd, lhs=v538, rhs=v395 }            -> d1
+    v540 Binop { op=fadd, lhs=v539, rhs=v396 }            -> d1
+    v541 Binop { op=fadd, lhs=v540, rhs=v397 }            -> d1
+    v542 Binop { op=fadd, lhs=v541, rhs=v398 }            -> d1
+    v543 Binop { op=fadd, lhs=v542, rhs=v399 }            -> d1
+    v544 Binop { op=fadd, lhs=v543, rhs=v400 }            -> d1
+    v545 Binop { op=fadd, lhs=v544, rhs=v401 }            -> d1
+    v546 Binop { op=fadd, lhs=v545, rhs=v402 }            -> d1
+    v547 Binop { op=fadd, lhs=v546, rhs=v403 }            -> d1
+    v548 Binop { op=fadd, lhs=v547, rhs=v404 }            -> d1
+    v549 Binop { op=fadd, lhs=v548, rhs=v405 }            -> d1
+    v550 Binop { op=fadd, lhs=v549, rhs=v406 }            -> d1
+    v551 Binop { op=fadd, lhs=v550, rhs=v407 }            -> d1
+    v552 Binop { op=fadd, lhs=v551, rhs=v408 }            -> d1
+    v553 Binop { op=fadd, lhs=v552, rhs=v409 }            -> d1
+    v554 Binop { op=fadd, lhs=v553, rhs=v410 }            -> d1
+    v555 Binop { op=fadd, lhs=v554, rhs=v411 }            -> d1
+    v556 Binop { op=fadd, lhs=v555, rhs=v412 }            -> d1
+    v557 Binop { op=fadd, lhs=v556, rhs=v413 }            -> d1
+    v558 Binop { op=fadd, lhs=v557, rhs=v414 }            -> d1
+    v559 Binop { op=fadd, lhs=v558, rhs=v415 }            -> d1
+    v560 Binop { op=fadd, lhs=v559, rhs=v416 }            -> d1
+    v561 Binop { op=fadd, lhs=v560, rhs=v417 }            -> d1
+    v562 Binop { op=fadd, lhs=v561, rhs=v418 }            -> d1
+    v563 Binop { op=fadd, lhs=v562, rhs=v419 }            -> d1
+    v564 Binop { op=fadd, lhs=v563, rhs=v420 }            -> d1
+    v565 Binop { op=fadd, lhs=v564, rhs=v421 }            -> d1
+    v566 Binop { op=fadd, lhs=v565, rhs=v422 }            -> d1
+    v567 Binop { op=fadd, lhs=v566, rhs=v423 }            -> d1
+    v568 Binop { op=fadd, lhs=v567, rhs=v424 }            -> d1
+    v569 Binop { op=fadd, lhs=v568, rhs=v425 }            -> d1
+    v570 Binop { op=fadd, lhs=v569, rhs=v426 }            -> d1
+    v571 Binop { op=fadd, lhs=v570, rhs=v427 }            -> d1
+    v572 Binop { op=fadd, lhs=v571, rhs=v428 }            -> d1
+    v573 Binop { op=fadd, lhs=v572, rhs=v429 }            -> d1
+    v574 Binop { op=fadd, lhs=v573, rhs=v430 }            -> d1
+    v575 Binop { op=fadd, lhs=v574, rhs=v431 }            -> d1
+    v576 Binop { op=fadd, lhs=v575, rhs=v432 }            -> d1
+    v577 Binop { op=fadd, lhs=v576, rhs=v433 }            -> d1
+    v578 Binop { op=fadd, lhs=v577, rhs=v434 }            -> d1
+    v579 Binop { op=fadd, lhs=v578, rhs=v435 }            -> d1
+    v580 Binop { op=fadd, lhs=v579, rhs=v436 }            -> d1
+    v581 VecInsert { vec=v296, value=v441, off=8, kind=F64, bytes=16 } -> d0
+    v582 LoadLocal { off=-152, disp=16, kind=V128 }       -> d2
+    v583 VecBinop { op=Fadd, lane=F64, bytes=16, lhs=v581, rhs=v582 } -> d0
+    v584 VecExtract { vec=v583, off=8, kind=F64, bytes=16 } -> d2
+    v585 Binop { op=fadd, lhs=v584, rhs=v580 }            -> d1
+    v586 VecInsert { vec=v583, value=v585, off=8, kind=F64, bytes=16 } -> d0
+    v587 LocalAddr(-152)                                  -> -
+    v588 LocalAddr(-152)                                  -> -
+    v589 Imm(0)                                           -> -
+    v590 Imm(0)                                           -> -
+    v591 Imm(0)                                           -> -
+    v592 Imm(0)                                           -> -
+    v593 Imm(0)                                           -> -
+    v594 Imm(0)                                           -> -
+    v595 Imm(0)                                           -> -
+    v596 Imm(0)                                           -> -
+    v597 Imm(0)                                           -> -
+    v598 Imm(0)                                           -> -
+    v599 Imm(0)                                           -> -
+    v600 Imm(0)                                           -> -
+    v601 Imm(0)                                           -> -
+    v602 Imm(0)                                           -> -
+    v603 Imm(0)                                           -> -
+    v604 Imm(0)                                           -> -
+    v605 Imm(0)                                           -> -
+    v606 Imm(0)                                           -> -
+    v607 Imm(0)                                           -> -
+    v608 Imm(0)                                           -> -
+    v609 Imm(0)                                           -> -
+    v610 Imm(0)                                           -> -
+    v611 Imm(0)                                           -> -
+    v612 Imm(0)                                           -> -
+    v613 Imm(0)                                           -> -
+    v614 Imm(0)                                           -> -
+    v615 Imm(0)                                           -> -
+    v616 Imm(0)                                           -> -
+    v617 Imm(0)                                           -> -
+    v618 Imm(0)                                           -> -
+    v619 Imm(0)                                           -> -
+    v620 Imm(0)                                           -> -
+    v621 Imm(0)                                           -> -
+    v622 Imm(0)                                           -> -
+    v623 Imm(0)                                           -> -
+    v624 Imm(0)                                           -> -
+    v625 Imm(0)                                           -> -
+    v626 Imm(0)                                           -> -
+    v627 Imm(0)                                           -> -
+    v628 Imm(0)                                           -> -
+    v629 Imm(0)                                           -> -
+    v630 Imm(0)                                           -> -
+    v631 Imm(0)                                           -> -
+    v632 Imm(0)                                           -> -
+    v633 Imm(0)                                           -> -
+    v634 Imm(0)                                           -> -
+    v635 Imm(0)                                           -> -
+    v636 Imm(0)                                           -> -
+    v637 Imm(0)                                           -> -
+    v638 Imm(0)                                           -> -
+    v639 Imm(0)                                           -> -
+    v640 Imm(0)                                           -> -
+    v641 Imm(0)                                           -> -
+    v642 Imm(0)                                           -> -
+    v643 Imm(0)                                           -> -
+    v644 Imm(0)                                           -> -
+    v645 Imm(0)                                           -> -
+    v646 Imm(0)                                           -> -
+    v647 Imm(0)                                           -> -
+    v648 Imm(0)                                           -> -
+    v649 Imm(0)                                           -> -
+    v650 Imm(0)                                           -> -
+    v651 Imm(0)                                           -> -
+    v652 Imm(0)                                           -> -
+    v653 Imm(0)                                           -> -
+    v654 Imm(0)                                           -> -
+    v655 Imm(0)                                           -> -
+    v656 Imm(0)                                           -> -
+    v657 Imm(0)                                           -> -
+    v658 Imm(0)                                           -> -
+    v659 Imm(0)                                           -> -
+    v660 Imm(0)                                           -> -
+    v661 Imm(0)                                           -> -
+    v662 Imm(0)                                           -> -
+    v663 Imm(0)                                           -> -
+    v664 Imm(0)                                           -> -
+    v665 Imm(0)                                           -> -
+    v666 Imm(0)                                           -> -
+    v667 Imm(0)                                           -> -
+    v668 Imm(0)                                           -> -
+    v669 Imm(0)                                           -> -
+    v670 Imm(0)                                           -> -
+    v671 Imm(0)                                           -> -
+    v672 Imm(0)                                           -> -
+    v673 Imm(0)                                           -> -
+    v674 Imm(0)                                           -> -
+    v675 Imm(0)                                           -> -
+    v676 Imm(0)                                           -> -
+    v677 Imm(0)                                           -> -
+    v678 Imm(0)                                           -> -
+    v679 Imm(0)                                           -> -
+    v680 Imm(0)                                           -> -
+    v681 Imm(0)                                           -> -
+    v682 Imm(0)                                           -> -
+    v683 Imm(0)                                           -> -
+    v684 Imm(0)                                           -> -
+    v685 Imm(0)                                           -> -
+    v686 Imm(0)                                           -> -
+    v687 Imm(0)                                           -> -
+    v688 Imm(0)                                           -> -
+    v689 Imm(0)                                           -> -
+    v690 Imm(0)                                           -> -
+    v691 Imm(0)                                           -> -
+    v692 Imm(0)                                           -> -
+    v693 Imm(0)                                           -> -
+    v694 Imm(0)                                           -> -
+    v695 Imm(0)                                           -> -
+    v696 Imm(0)                                           -> -
+    v697 Imm(0)                                           -> -
+    v698 Imm(0)                                           -> -
+    v699 Imm(0)                                           -> -
+    v700 Imm(0)                                           -> -
+    v701 Imm(0)                                           -> -
+    v702 Imm(0)                                           -> -
+    v703 Imm(0)                                           -> -
+    v704 Imm(0)                                           -> -
+    v705 Imm(0)                                           -> -
+    v706 Imm(0)                                           -> -
+    v707 Imm(0)                                           -> -
+    v708 Imm(0)                                           -> -
+    v709 Imm(0)                                           -> -
+    v710 Imm(0)                                           -> -
+    v711 Imm(0)                                           -> -
+    v712 Imm(0)                                           -> -
+    v713 Imm(0)                                           -> -
+    v714 Imm(0)                                           -> -
+    v715 Imm(0)                                           -> -
+    v716 Imm(0)                                           -> -
+    v717 Imm(0)                                           -> -
+    v718 Imm(0)                                           -> -
+    v719 Imm(0)                                           -> -
+    v720 Imm(0)                                           -> -
+    v721 Imm(0)                                           -> -
+    v722 Imm(0)                                           -> -
+    v723 Imm(0)                                           -> -
+    v724 Imm(0)                                           -> -
+    v725 Imm(0)                                           -> -
+    v726 Imm(0)                                           -> -
+    v727 Imm(0)                                           -> -
+    v728 Imm(0)                                           -> -
+    v729 Imm(0)                                           -> -
+    v730 Imm(0)                                           -> -
+    v731 Imm(0)                                           -> -
+    v732 Imm(0)                                           -> -
     v733 Imm(0)                                           -> -
     v734 Imm(0)                                           -> -
     v735 Imm(0)                                           -> -
-    v736 Imm(0)                                           -> -
+    v736 Imm(8)                                           -> -
     v737 Imm(0)                                           -> -
     v738 Imm(0)                                           -> -
     v739 Imm(0)                                           -> -
     v740 Imm(0)                                           -> -
     v741 Imm(0)                                           -> -
-    v742 Imm(0)                                           -> -
+    v742 Copy { value=v585, fp=true }                     -> -
     v743 Imm(0)                                           -> -
     v744 Imm(0)                                           -> -
-    v745 Imm(0)                                           -> -
-    v746 Imm(0)                                           -> -
-    v747 Imm(0)                                           -> -
-    v748 Imm(0)                                           -> -
-    v749 Imm(0)                                           -> -
-    v750 Imm(0)                                           -> -
-    v751 Imm(0)                                           -> -
-    v752 Imm(0)                                           -> -
-    v753 Imm(0)                                           -> -
-    v754 Imm(0)                                           -> -
-    v755 Imm(0)                                           -> -
-    v756 Imm(0)                                           -> -
-    v757 Imm(0)                                           -> -
-    v758 Imm(0)                                           -> -
-    v759 Imm(0)                                           -> -
-    v760 Imm(0)                                           -> -
-    v761 Imm(0)                                           -> -
-    v762 Imm(0)                                           -> -
-    v763 Imm(0)                                           -> -
-    v764 Imm(0)                                           -> -
-    v765 Imm(0)                                           -> -
-    v766 Imm(0)                                           -> -
-    v767 Imm(0)                                           -> -
-    v768 Imm(0)                                           -> -
-    v769 Imm(0)                                           -> -
-    v770 Imm(0)                                           -> -
-    v771 Imm(0)                                           -> -
-    v772 Imm(0)                                           -> -
-    v773 Imm(0)                                           -> -
-    v774 Imm(0)                                           -> -
-    v775 Imm(0)                                           -> -
-    v776 Imm(0)                                           -> -
-    v777 Imm(0)                                           -> -
-    v778 Imm(0)                                           -> -
-    v779 Imm(0)                                           -> -
-    v780 Imm(0)                                           -> -
-    v781 Imm(0)                                           -> -
-    v782 Imm(0)                                           -> -
-    v783 Imm(0)                                           -> -
-    v784 Imm(0)                                           -> -
-    v785 Imm(0)                                           -> -
-    v786 Imm(0)                                           -> -
-    v787 Imm(0)                                           -> -
-    v788 Imm(0)                                           -> -
-    v789 Imm(0)                                           -> -
-    v790 Imm(0)                                           -> -
-    v791 Imm(0)                                           -> -
-    v792 Imm(0)                                           -> -
-    v793 Imm(0)                                           -> -
-    v794 Imm(0)                                           -> -
-    v795 Imm(0)                                           -> -
-    v796 Imm(0)                                           -> -
-    v797 Imm(0)                                           -> -
-    v798 Imm(0)                                           -> -
-    v799 Imm(0)                                           -> -
-    v800 Imm(0)                                           -> -
-    v801 Imm(0)                                           -> -
-    v802 Imm(0)                                           -> -
-    v803 Imm(0)                                           -> -
-    v804 Imm(0)                                           -> -
-    v805 Imm(0)                                           -> -
-    v806 Imm(0)                                           -> -
-    v807 Imm(0)                                           -> -
-    v808 Imm(0)                                           -> -
-    v809 Imm(0)                                           -> -
-    v810 Imm(0)                                           -> -
-    v811 Imm(0)                                           -> -
-    v812 Imm(0)                                           -> -
-    v813 Imm(0)                                           -> -
-    v814 Imm(0)                                           -> -
-    v815 Imm(0)                                           -> -
-    v816 Imm(0)                                           -> -
-    v817 Imm(0)                                           -> -
-    v818 Imm(0)                                           -> -
-    v819 Imm(0)                                           -> -
-    v820 Imm(0)                                           -> -
-    v821 Imm(0)                                           -> -
-    v822 Imm(0)                                           -> -
-    v823 Imm(0)                                           -> -
-    v824 Imm(0)                                           -> -
-    v825 Imm(0)                                           -> -
-    v826 Imm(0)                                           -> -
-    v827 Imm(0)                                           -> -
-    v828 Imm(0)                                           -> -
-    v829 Imm(0)                                           -> -
-    v830 Imm(0)                                           -> -
-    v831 Imm(0)                                           -> -
-    v832 Imm(0)                                           -> -
-    v833 Imm(0)                                           -> -
-    v834 Imm(0)                                           -> -
-    v835 Imm(0)                                           -> -
-    v836 Imm(0)                                           -> -
-    v837 Imm(0)                                           -> -
-    v838 Imm(0)                                           -> -
-    v839 Imm(0)                                           -> -
-    v840 Imm(0)                                           -> -
-    v841 Imm(0)                                           -> -
-    v842 Imm(0)                                           -> -
-    v843 Imm(0)                                           -> -
-    v844 Imm(0)                                           -> -
-    v845 Imm(0)                                           -> -
-    v846 Imm(0)                                           -> -
-    v847 Imm(0)                                           -> -
-    v848 Imm(0)                                           -> -
-    v849 Imm(0)                                           -> -
-    v850 Imm(0)                                           -> -
-    v851 Imm(0)                                           -> -
-    v852 Imm(0)                                           -> -
-    v853 Imm(0)                                           -> -
-    v854 Imm(0)                                           -> -
-    v855 Imm(0)                                           -> -
-    v856 Imm(0)                                           -> -
-    v857 Imm(0)                                           -> -
-    v858 Imm(0)                                           -> -
-    v859 Imm(0)                                           -> -
-    v860 Imm(0)                                           -> -
-    v861 Imm(0)                                           -> -
-    v862 Imm(0)                                           -> -
-    v863 Imm(0)                                           -> -
-    v864 Imm(0)                                           -> -
-    v865 Imm(0)                                           -> -
-    v866 Imm(0)                                           -> -
-    v867 Imm(0)                                           -> -
-    v868 Imm(0)                                           -> -
-    v869 Imm(0)                                           -> -
-    v870 Imm(0)                                           -> -
-    v871 Imm(0)                                           -> -
-    v872 Imm(0)                                           -> -
-    v873 Imm(0)                                           -> -
-    v874 Imm(0)                                           -> -
-    v875 Imm(0)                                           -> -
-    v876 Imm(0)                                           -> -
-    v877 Imm(0)                                           -> -
-    v878 Imm(0)                                           -> -
-    v879 Imm(0)                                           -> -
-    v880 Imm(8)                                           -> -
-    v881 Imm(0)                                           -> -
-    v882 Imm(0)                                           -> -
-    v883 Imm(0)                                           -> -
-    v884 Imm(0)                                           -> -
-    v885 Imm(0)                                           -> -
-    v886 Copy { value=v728, fp=true }                     -> -
-    v887 Imm(0)                                           -> -
-    v888 Imm(0)                                           -> -
-    v889 LifetimeEnd(0)                                   -> -
-    v890 LifetimeEnd(-152)                                -> -
-    v891 AggParts { desc=0, parts=[v729], fp_mask=0x1 }   -> -
-    terminator Return(v891)
+    v745 LifetimeEnd(0)                                   -> -
+    v746 LifetimeEnd(-152)                                -> -
+    v747 AggParts { desc=0, parts=[v586], fp_mask=0x1 }   -> -
+    terminator Return(v747)
 ; --- SSA dump (ok=true) ent_pc=1 ---
 ; name=main
 fn ent_pc=1 n_params=0 variadic=false locals=141

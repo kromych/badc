@@ -29,12 +29,11 @@ Disassembly of section .text:
                	pushq	%rbx
                	movl	$0xffffffff, <rip> # imm = 0xFFFFFFFF
                                                 # <addr>
-               	movq	$-0x1, %rcx
-               	movl	%ecx, <rip> # <addr>
-               	movl	<rip>, %esi # <addr>
-               	movl	%ecx, %eax
+               	movq	$-0x1, %rax
+               	movl	%eax, <rip> # <addr>
+               	movl	<rip>, %ecx # <addr>
                	xorl	%edx, %edx
-               	divl	%esi
+               	divl	%ecx
                	movq	%rdx, %rbx
                	leaq	<rip>, %rax # <addr>
                	movl	<rip>, %ecx # <addr>

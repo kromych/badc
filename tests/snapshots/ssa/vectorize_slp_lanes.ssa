@@ -239,57 +239,57 @@ fn ent_pc=3 n_params=3 variadic=false locals=0
     v22  Undef                                            -> -
     v23  Imm(0)                                           -> -
     v24  Imm(2)                                           -> -
-    v25  BinopI { op=add, lhs=v1, rhs_imm=2 }             -> -
-    v26  Imm(0)                                           -> -
-    v27  BinopI { op=add, lhs=v3, rhs_imm=2 }             -> -
+    v25  Imm(0)                                           -> -
+    v26  Undef                                            -> -
+    v27  Imm(0)                                           -> -
     v28  Undef                                            -> -
-    v29  Imm(0)                                           -> -
-    v30  BinopI { op=add, lhs=v5, rhs_imm=2 }             -> -
+    v29  Undef                                            -> -
+    v30  Extend { value=v29, kind=I32, nsw }              -> -
     v31  Undef                                            -> -
-    v32  Undef                                            -> -
-    v33  Extend { value=v32, kind=I32, nsw }              -> -
+    v32  Extend { value=v31, kind=I32 }                   -> -
+    v33  Extend { value=v31, kind=I16 }                   -> -
     v34  Undef                                            -> -
-    v35  Extend { value=v34, kind=I32 }                   -> -
-    v36  Extend { value=v34, kind=I16 }                   -> -
-    v37  Undef                                            -> -
-    v38  Imm(0)                                           -> -
-    v39  Imm(4)                                           -> -
-    v40  BinopI { op=add, lhs=v1, rhs_imm=4 }             -> -
-    v41  Imm(0)                                           -> -
-    v42  BinopI { op=add, lhs=v3, rhs_imm=4 }             -> -
+    v35  Imm(0)                                           -> -
+    v36  Imm(4)                                           -> -
+    v37  Imm(0)                                           -> -
+    v38  Undef                                            -> -
+    v39  Imm(0)                                           -> -
+    v40  Undef                                            -> -
+    v41  Undef                                            -> -
+    v42  Extend { value=v41, kind=I32, nsw }              -> -
     v43  Undef                                            -> -
-    v44  Imm(0)                                           -> -
-    v45  BinopI { op=add, lhs=v5, rhs_imm=4 }             -> -
+    v44  Extend { value=v43, kind=I32 }                   -> -
+    v45  Extend { value=v43, kind=I16 }                   -> -
     v46  Undef                                            -> -
-    v47  Undef                                            -> -
-    v48  Extend { value=v47, kind=I32, nsw }              -> -
-    v49  Undef                                            -> -
-    v50  Extend { value=v49, kind=I32 }                   -> -
-    v51  Extend { value=v49, kind=I16 }                   -> -
+    v47  Imm(0)                                           -> -
+    v48  Imm(6)                                           -> -
+    v49  Imm(0)                                           -> -
+    v50  Undef                                            -> -
+    v51  Imm(0)                                           -> -
     v52  Undef                                            -> -
-    v53  Imm(0)                                           -> -
-    v54  Imm(6)                                           -> -
-    v55  BinopI { op=add, lhs=v1, rhs_imm=6 }             -> -
-    v56  Imm(0)                                           -> -
-    v57  BinopI { op=add, lhs=v3, rhs_imm=6 }             -> -
+    v53  Undef                                            -> -
+    v54  Extend { value=v53, kind=I32, nsw }              -> -
+    v55  Undef                                            -> -
+    v56  Extend { value=v55, kind=I32 }                   -> -
+    v57  Extend { value=v55, kind=I16 }                   -> -
     v58  Undef                                            -> -
     v59  Imm(0)                                           -> -
-    v60  BinopI { op=add, lhs=v5, rhs_imm=6 }             -> -
-    v61  Undef                                            -> -
+    v60  Imm(8)                                           -> -
+    v61  Imm(0)                                           -> -
     v62  Undef                                            -> -
-    v63  Extend { value=v62, kind=I32, nsw }              -> -
+    v63  Imm(0)                                           -> -
     v64  Undef                                            -> -
-    v65  Extend { value=v64, kind=I32 }                   -> -
-    v66  Extend { value=v64, kind=I16 }                   -> -
+    v65  Undef                                            -> -
+    v66  Extend { value=v65, kind=I32, nsw }              -> -
     v67  Undef                                            -> -
-    v68  Imm(0)                                           -> -
-    v69  Imm(8)                                           -> -
-    v70  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> -
+    v68  Extend { value=v67, kind=I32 }                   -> -
+    v69  Extend { value=v67, kind=I16 }                   -> -
+    v70  Undef                                            -> -
     v71  Imm(0)                                           -> -
-    v72  BinopI { op=add, lhs=v3, rhs_imm=8 }             -> -
-    v73  Undef                                            -> -
-    v74  Imm(0)                                           -> -
-    v75  BinopI { op=add, lhs=v5, rhs_imm=8 }             -> -
+    v72  Imm(10)                                          -> -
+    v73  Imm(0)                                           -> -
+    v74  Undef                                            -> -
+    v75  Imm(0)                                           -> -
     v76  Undef                                            -> -
     v77  Undef                                            -> -
     v78  Extend { value=v77, kind=I32, nsw }              -> -
@@ -298,50 +298,29 @@ fn ent_pc=3 n_params=3 variadic=false locals=0
     v81  Extend { value=v79, kind=I16 }                   -> -
     v82  Undef                                            -> -
     v83  Imm(0)                                           -> -
-    v84  Imm(10)                                          -> -
-    v85  BinopI { op=add, lhs=v1, rhs_imm=10 }            -> -
-    v86  Imm(0)                                           -> -
-    v87  BinopI { op=add, lhs=v3, rhs_imm=10 }            -> -
+    v84  Imm(12)                                          -> -
+    v85  Imm(0)                                           -> -
+    v86  Undef                                            -> -
+    v87  Imm(0)                                           -> -
     v88  Undef                                            -> -
-    v89  Imm(0)                                           -> -
-    v90  BinopI { op=add, lhs=v5, rhs_imm=10 }            -> -
+    v89  Undef                                            -> -
+    v90  Extend { value=v89, kind=I32, nsw }              -> -
     v91  Undef                                            -> -
-    v92  Undef                                            -> -
-    v93  Extend { value=v92, kind=I32, nsw }              -> -
+    v92  Extend { value=v91, kind=I32 }                   -> -
+    v93  Extend { value=v91, kind=I16 }                   -> -
     v94  Undef                                            -> -
-    v95  Extend { value=v94, kind=I32 }                   -> -
-    v96  Extend { value=v94, kind=I16 }                   -> -
-    v97  Undef                                            -> -
-    v98  Imm(0)                                           -> -
-    v99  Imm(12)                                          -> -
-    v100 BinopI { op=add, lhs=v1, rhs_imm=12 }            -> -
-    v101 Imm(0)                                           -> -
-    v102 BinopI { op=add, lhs=v3, rhs_imm=12 }            -> -
+    v95  Imm(0)                                           -> -
+    v96  Imm(14)                                          -> -
+    v97  Imm(0)                                           -> -
+    v98  Undef                                            -> -
+    v99  Imm(0)                                           -> -
+    v100 Undef                                            -> -
+    v101 Undef                                            -> -
+    v102 Extend { value=v101, kind=I32, nsw }             -> -
     v103 Undef                                            -> -
-    v104 Imm(0)                                           -> -
-    v105 BinopI { op=add, lhs=v5, rhs_imm=12 }            -> -
-    v106 Undef                                            -> -
-    v107 Undef                                            -> -
-    v108 Extend { value=v107, kind=I32, nsw }             -> -
-    v109 Undef                                            -> -
-    v110 Extend { value=v109, kind=I32 }                  -> -
-    v111 Extend { value=v109, kind=I16 }                  -> -
-    v112 Undef                                            -> -
-    v113 Imm(0)                                           -> -
-    v114 Imm(14)                                          -> -
-    v115 BinopI { op=add, lhs=v1, rhs_imm=14 }            -> -
-    v116 Imm(0)                                           -> -
-    v117 BinopI { op=add, lhs=v3, rhs_imm=14 }            -> -
-    v118 Undef                                            -> -
-    v119 Imm(0)                                           -> -
-    v120 BinopI { op=add, lhs=v5, rhs_imm=14 }            -> -
-    v121 Undef                                            -> -
-    v122 Undef                                            -> -
-    v123 Extend { value=v122, kind=I32, nsw }             -> -
-    v124 Undef                                            -> -
-    v125 Extend { value=v124, kind=I32 }                  -> -
-    v126 Extend { value=v124, kind=I16 }                  -> -
-    v127 Store { addr=v1, disp=0, value=v15, kind=V128, align=2 } -> -
+    v104 Extend { value=v103, kind=I32 }                  -> -
+    v105 Extend { value=v103, kind=I16 }                  -> -
+    v106 Store { addr=v1, disp=0, value=v15, kind=V128, align=2 } -> -
     terminator Return
 ; --- SSA dump (ok=true) ent_pc=4 ---
 ; name=oct_shr_promo_i16

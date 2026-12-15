@@ -3141,8 +3141,13 @@ fn vector_loop_pays(
         return false;
     }
 
-    let fp_cap = super::super::super::ssa::reg_alloc::bank_capacity(opts.target, opts.fixed_regs)
-        .total[1] as usize;
+    let fixed = super::super::super::ssa::emit_common::fixed_for_function(
+        func,
+        opts.target,
+        opts.fixed_regs,
+    );
+    let fp_cap =
+        super::super::super::ssa::reg_alloc::bank_capacity(opts.target, fixed).total[1] as usize;
     let fp_loop_live = pre_splats.len()
         + pre_consts.len()
         + pre_fp_scalars.len()

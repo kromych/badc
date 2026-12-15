@@ -3498,6 +3498,9 @@ fn allocate_unit(
         super::alias::CallSummaries::empty()
     };
     let cx = super::selection::Context::new(target, native);
+    let limits = native
+        .optimizes()
+        .then(|| super::pressure::Limits::new(target, native.fixed_regs));
     pipeline.run("ssa::reg_alloc::allocate", ssa_funcs, |funcs| {
         funcs
             .iter_mut()
@@ -3510,8 +3513,10 @@ fn allocate_unit(
                         super::super::aarch64::emit::frame_pointer_free(f, target, native);
                 }
                 super::mem2reg::zero_read_undefs(f);
-                let allocation = if native.optimizes() && !f.has_seh() {
-                    let capacity = super::reg_alloc::bank_capacity(target, native.fixed_regs);
+                let allocation = if let Some(limits) = &limits
+                    && !f.has_seh()
+                {
+                    let capacity = limits.of(f);
                     super::pressure_order::lower_peaks(f, capacity);
                     super::remat::split_across_calls(f, target);
                     super::licm::allocate_hoisted_with_summaries(

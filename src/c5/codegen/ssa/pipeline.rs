@@ -808,7 +808,7 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::cse::run",
         when: always,
         run: |cx, funcs| {
-            let caps = super::reg_alloc::bank_capacity(cx.target, cx.native.fixed_regs);
+            let caps = super::pressure::Limits::new(cx.target, cx.native.fixed_regs);
             passes::cse::run(funcs, caps);
         },
     },
@@ -840,8 +840,8 @@ pub(crate) static O: &[Pass] = &[
         when: always,
         run: |cx, funcs| {
             let summaries = super::alias::CallSummaries::compute(funcs, cx.program, cx.objects);
-            let caps = super::reg_alloc::bank_capacity(cx.target, cx.native.fixed_regs);
-            passes::store_forward::run_with_summaries(funcs, cx.objects, &summaries, caps.total[0]);
+            let caps = super::pressure::Limits::new(cx.target, cx.native.fixed_regs);
+            passes::store_forward::run_with_summaries(funcs, cx.objects, &summaries, caps);
             for f in funcs.iter_mut() {
                 passes::store_forward::drop_overwritten_stores(f, false);
             }

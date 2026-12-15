@@ -286,3 +286,51 @@ impl<'a> Regions<'a> {
         }
     }
 }
+
+/// Functions with a reserved frame base or a naked ABI have smaller banks.
+pub(crate) struct Limits {
+    target: super::Target,
+    fixed: super::FixedRegs,
+    usual: super::reg_alloc::BankCapacity,
+}
+
+impl Limits {
+    pub(crate) fn new(target: super::Target, fixed: super::FixedRegs) -> Self {
+        Self {
+            target,
+            fixed,
+            usual: super::reg_alloc::bank_capacity(target, fixed),
+        }
+    }
+
+    pub(crate) fn of(&self, func: &FunctionSsa) -> super::reg_alloc::BankCapacity {
+        let reserved = super::emit_common::fixed_for_function(func, self.target, self.fixed);
+        if reserved == self.fixed {
+            self.usual
+        } else {
+            super::reg_alloc::bank_capacity(self.target, reserved)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn naked_functions_reserve_preserved_registers_before_scoring() {
+        use crate::c5::codegen::{FixedRegs, Target};
+        super::super::reg_alloc::with_default_registers(|| {
+            let f = FunctionSsa {
+                is_naked: true,
+                ..Default::default()
+            };
+            for target in [Target::LinuxX64, Target::WindowsX64, Target::LinuxAarch64] {
+                let l = Limits::new(target, FixedRegs::NONE);
+                let naked = l.of(&f);
+                assert!(naked.total[GPR] < l.usual.total[GPR]);
+                assert_eq!(naked.callee, [0, 0]);
+            }
+        });
+    }
+}

@@ -174,11 +174,11 @@ impl KeyInputs {
     }
 }
 
-pub(crate) fn run(funcs: &mut [FunctionSsa], caps: BankCapacity) {
+pub(crate) fn run(funcs: &mut [FunctionSsa], limits: crate::c5::codegen::ssa::pressure::Limits) {
     // A value extended across a `__try` region boundary would be read where
     // an exception left it unset.
     for func in funcs.iter_mut().filter(|f| !f.has_seh()) {
-        run_one(func, caps);
+        run_one(func, limits.of(func));
     }
 }
 

@@ -1216,6 +1216,23 @@ pub fn link_resolves_symbol(name: &str) -> bool {
         || crate::c5::mach_o_name::section_bound(name).is_some()
 }
 
+/// The names a link defines at the image's header: a PE image's base, and
+/// on Mach-O, as ld64 names them, `___dso_handle`, the address
+/// `__cxa_atexit` registers a destructor of the image under, and
+/// `__mh_execute_header` or `__mh_dylib_header` by the image's type.
+pub(crate) fn image_header_symbols(
+    pe: bool,
+    mach_o: bool,
+    shared: bool,
+) -> &'static [&'static str] {
+    match (pe, mach_o, shared) {
+        (true, ..) => &[IMAGE_BASE_SYMBOL],
+        (_, true, false) => &["__dso_handle", "_mh_execute_header"],
+        (_, true, true) => &["__dso_handle", "_mh_dylib_header"],
+        _ => &[],
+    }
+}
+
 /// The PE image's TLS support the link supplies itself: the index slot and
 /// the directory. A runtime library's object defining them (the MSVC
 /// runtime's `tlssup.obj`) supplies the same, so it is not pulled for them.
@@ -3482,19 +3499,7 @@ impl<'a> Link<'a> {
                 size: 4,
             });
         }
-        // ld64 names the image's Mach-O header `___dso_handle`, the address
-        // `__cxa_atexit` registers a destructor of the image under, and
-        // `__mh_execute_header` or `__mh_dylib_header` by the image's type.
-        let header = match self.shared {
-            true => "_mh_dylib_header",
-            false => "_mh_execute_header",
-        };
-        let bases: &[&'static str] = match (self.pe_image, self.mach_o) {
-            (true, _) => &[IMAGE_BASE_SYMBOL],
-            (_, true) => &["__dso_handle", header],
-            _ => &[],
-        };
-        for &name in bases {
+        for &name in image_header_symbols(self.pe_image, self.mach_o, self.shared) {
             if self.defined.contains_key(name) {
                 continue;
             }

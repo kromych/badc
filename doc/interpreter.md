@@ -23,7 +23,9 @@ Library calls go to the host's C library, as from a native image. `-O`
 applies as it does to an image. `__dso_handle`, the Itanium C++ ABI's image
 handle, is the host executable's Mach-O header on macOS and the runtime's
 object on Linux, as a native link defines it; the interpreter takes the
-runtime's object on both.
+runtime's object on both. A unified-log call (`<os/log.h>`) under the JIT
+is logged, but its format is in no image file, so `log show` prints
+`<compose failure>` for it.
 
 The JIT refuses four constructs, each with B4001 `unsupported`:
 

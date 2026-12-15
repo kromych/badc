@@ -1984,9 +1984,16 @@ member fenv_t.__fpsr	unsigned long long*
 typedef fexcept_t	unsigned short*
 
 os/log.h y
+__dso_handle	struct mach_header*
+_os_log_debug_impl	void (*)(void*, struct os_log_s*, unsigned char, const char*, unsigned char*, unsigned int)
 _os_log_default	struct os_log_s*
+_os_log_disabled	struct os_log_s*
+_os_log_error_impl	void (*)(void*, struct os_log_s*, unsigned char, const char*, unsigned char*, unsigned int)
+_os_log_fault_impl	void (*)(void*, struct os_log_s*, unsigned char, const char*, unsigned char*, unsigned int)
+_os_log_impl	void (*)(void*, struct os_log_s*, unsigned char, const char*, unsigned char*, unsigned int)
 _os_log_internal	void (*)(void*, struct os_log_s*, unsigned char, const char*, ...)
 os_log_create	struct os_log_s* (*)(const char*, const char*)
+os_log_type_enabled	_Bool (*)(struct os_log_s*, unsigned char)
 typedef os_log_t	struct os_log_s**
 typedef os_log_type_t	unsigned char*
 

@@ -250,6 +250,15 @@ fn return_address_reads_a_bare_pointer_and_keeps_the_return_path() {
 /// enters `__c5_entry` via `LC_MAIN`, which walks the linker's
 /// `.init_array`. Returns (exit code, stdout).
 fn link_run_capture(src: &str, stem: &str) -> (i32, String) {
+    let path = link_image(src, stem);
+    let output = super::output_when_not_busy(|| super::image_command(&path));
+    let _ = std::fs::remove_file(&path);
+    let code = output.status.code().unwrap_or(-1);
+    (code, String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// The executable [`link_run_capture`] runs, written to a temporary file.
+fn link_image(src: &str, stem: &str) -> std::path::PathBuf {
     use crate::{Compiler, NativeOptions, Target};
     let program = Compiler::new(super::with_prelude(src))
         .compile()
@@ -266,10 +275,7 @@ fn link_run_capture(src: &str, stem: &str) -> (i32, String) {
         f.write_all(&bytes).expect("write temp file");
     }
     set_executable(&path);
-    let output = super::output_when_not_busy(|| super::image_command(&path));
-    let _ = std::fs::remove_file(&path);
-    let code = output.status.code().unwrap_or(-1);
-    (code, String::from_utf8_lossy(&output.stdout).into_owned())
+    path
 }
 
 #[test]
@@ -1228,6 +1234,100 @@ int main(void) {
 }
 "#;
     assert_eq!(link_run_capture(src, "mach-o-section-specifier").0, 0);
+}
+
+/// `<os/log.h>` calls its entry point as the SDK's macros do: the format in
+/// `__TEXT,__oslogstring`, a `cstring_literals` section the log reader
+/// finds it in, the arguments laid out, and `__dso_handle`, the image's
+/// header, naming the caller.
+#[test]
+fn os_log_passes_the_image_header_and_an_oslogstring_format() {
+    let src = r#"#include <os/log.h>
+#include <mach-o/getsect.h>
+#include <string.h>
+extern const struct mach_header_64 _mh_execute_header;
+static int calls, fail;
+static void capture(void *dso, os_log_t log, os_log_type_t type, const char *fmt,
+                    uint8_t *buf, uint32_t size) {
+    static const os_log_type_t types[] = {OS_LOG_TYPE_DEFAULT, OS_LOG_TYPE_ERROR};
+    static const uint8_t args[] = {0x00, 0x01, 0x00, 0x04, 42, 0, 0, 0};
+    unsigned long n = 0;
+    const char *strs = (const char *)getsectiondata(&_mh_execute_header, "__TEXT",
+                                                    "__oslogstring", &n);
+    if (dso != (void *)&_mh_execute_header || log != OS_LOG_DEFAULT || calls > 1 ||
+        type != types[calls])
+        fail |= 1;
+    if (!strs || fmt < strs || fmt >= strs + n || strcmp(fmt, "value %d"))
+        fail |= 2;
+    if (size != sizeof args || memcmp(buf, args, size))
+        fail |= 4;
+    calls++;
+}
+#define _os_log_impl capture
+#define _os_log_error_impl capture
+int main(void) {
+    os_log(OS_LOG_DEFAULT, "value %d", 42);
+    os_log_error(OS_LOG_DEFAULT, "value %d", 42);
+    const struct section_64 *s = getsectbyname("__TEXT", "__oslogstring");
+    if (!s || (s->flags & 0xff) != 2)
+        fail |= 8;
+    return calls == 2 ? fail : 16;
+}
+"#;
+    assert_eq!(link_run_capture(src, "os-log-image").0, 0);
+}
+
+/// A message logged through `<os/log.h>` reaches the unified log composed.
+/// The image stays until the log is read: the reader takes the formats
+/// from it.
+#[test]
+#[ignore = "reads the unified log with `log show`, which needs the admin group, \
+            and waits on logd"]
+fn os_log_messages_reach_the_unified_log_composed() {
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let subsystem = format!("org.badc.test.os-log.{}.{nanos}", std::process::id());
+    let src = format!(
+        r#"#include <os/log.h>
+int main(void) {{
+    os_log_t log = os_log_create("{subsystem}", "test");
+    os_log(log, "plain");
+    os_log(log, "default %d %s", 42, "str");
+    os_log_with_type(log, OS_LOG_TYPE_DEFAULT, "public %{{public}}s", "pub");
+    os_log_info(log, "info %ld", 5L);
+    os_log_error(log, "error %c", 'x');
+    return 0;
+}}
+"#
+    );
+    let path = link_image(&src, "os-log");
+    let ran = super::output_when_not_busy(|| super::image_command(&path));
+    let want = ["plain", "default 42 str", "public pub", "info 5", "error x"];
+    let predicate = format!("subsystem == \"{subsystem}\"");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let logged = loop {
+        let out = std::process::Command::new("/usr/bin/log")
+            .args(["show", "--last", "5m", "--style", "compact", "--info"])
+            .args(["--predicate", &predicate])
+            .output()
+            .expect("run log show");
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let seen = |m: &str| {
+            text.lines()
+                .any(|l| l.ends_with(&format!("[{subsystem}:test] {m}")))
+        };
+        if want.iter().all(|m| seen(m)) || !out.status.success() || Instant::now() >= deadline {
+            break (want.iter().all(|m| seen(m)), out.status, text);
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    };
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(ran.status.code(), Some(0));
+    let (all, status, text) = logged;
+    assert!(all, "log show ({status}) lacks some of {want:?}:\n{text}");
 }
 
 /// A `#pragma binding(data ...)` object the unit does not define is the C

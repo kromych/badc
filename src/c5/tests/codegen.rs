@@ -2870,7 +2870,8 @@ fn windows_scanners_import_no_crt_scanner() {
 
 /// The external functions and objects the startup runtime, the compiler
 /// runtime and the C-library sources the link offers define for `target`,
-/// in C or as `.globl` labels of file-scope asm.
+/// in C or as `.globl` labels of file-scope asm, and those an executable's
+/// link defines at its header.
 fn link_definitions(target: crate::Target) -> alloc::collections::BTreeSet<String> {
     use crate::c5::symbol::Linkage;
     use crate::c5::token::Token;
@@ -2897,6 +2898,11 @@ fn link_definitions(target: crate::Target) -> alloc::collections::BTreeSet<Strin
         }
         defined.extend(program.asm_global_names.iter().cloned());
     }
+    let format = target.binary_format();
+    use crate::c5::codegen::BinaryFormat;
+    let (pe, mach_o) = (format == BinaryFormat::Pe, format == BinaryFormat::MachO);
+    let header = crate::c5::linker::link::image_header_symbols(pe, mach_o, false);
+    defined.extend(header.iter().map(|name| name.to_string()));
     defined
 }
 

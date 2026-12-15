@@ -155,8 +155,11 @@ impl<'c> Body<'_, 'c> {
             Stmt::Compound(items) => {
                 for &i in items {
                     self.stmt(out, i)?;
-                    if matches!(out.last(), Some(S::Return(_) | S::Break | S::Continue)) {
-                        break;
+                    match out.last() {
+                        // An empty block adds nothing (transCompoundStmtInline).
+                        Some(S::Block(b)) if b.is_empty() => _ = out.pop(),
+                        Some(S::Return(_) | S::Break | S::Continue) => break,
+                        _ => {}
                     }
                 }
                 Ok(())
@@ -1250,6 +1253,7 @@ fn inline(s: &S, ind: usize) -> (String, bool) {
             let pad = alloc::format!("\n{}", " ".repeat(ind));
             (t.trim_end().replace('\n', &pad), true)
         }
+        S::Block(items) if items.is_empty() => ("{}".to_string(), true),
         S::Block(items) => {
             let mut t = "{\n".to_string();
             for i in items {

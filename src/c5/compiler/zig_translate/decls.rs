@@ -588,10 +588,11 @@ impl<'c> Tr<'c> {
             }
         };
         let heads = heads.join(", ");
-        Some((
-            format!("pub {kw}fn {id}({heads}){cc} {ret} {{\n{stmts}}}\n"),
-            true,
-        ))
+        let body = match stmts.is_empty() {
+            true => String::from("{}"),
+            false => format!("{{\n{stmts}}}"),
+        };
+        Some((format!("pub {kw}fn {id}({heads}){cc} {ret} {body}\n"), true))
     }
 
     /// Note function `name` as a member of the record its first parameter

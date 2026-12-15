@@ -711,3 +711,26 @@ fn casts_keep_their_typedef_and_logical_not_its_operator() {
         ],
     );
 }
+
+/// An empty compound or null statement is `{}` where it is a body, and no
+/// statement where it is a block item (C17 6.8.2, 6.8.3).
+#[test]
+fn empty_blocks_are_written_empty_and_dropped_as_items() {
+    let out = translate(
+        "static inline void e(void) {}\n\
+         static inline void e2(int x) { if (x) {} else { ; } { } while (x) {} }\n\
+         static inline void e4(int x) { do {} while (x); for (;;) { {} break; } \
+         if (x) ; else x++; do { {} } while (x); }\n",
+    );
+    has(
+        &out,
+        &[
+            "pub fn e() callconv(.c) void {}\n",
+            "    if (x != 0) {} else {}\n    while (x != 0) {}\n}\n",
+            "    while (true) {\n        if (!(x != 0)) break;\n    }\n    \
+             while (true) {\n        break;\n    }\n    \
+             if (x != 0) {} else {\n        x += 1;\n    }\n    \
+             while (true) {\n        if (!(x != 0)) break;\n    }\n}\n",
+        ],
+    );
+}

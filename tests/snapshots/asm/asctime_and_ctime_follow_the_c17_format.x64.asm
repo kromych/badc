@@ -63,9 +63,8 @@ Disassembly of section .text:
                	movslq	%eax, %rax
                	testq	%rax, %rax
                	jne	<addr>
-               	leaq	0x58(%rsp), %rdi
+               	leaq	%cs:0x58(%rsp), %rdi
                	leaq	0x38(%rsp), %rsi
-               	nop
                	callq	<addr>
                	leaq	0x38(%rsp), %rdi
                	cmpq	%rdi, %rax

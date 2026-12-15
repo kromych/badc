@@ -74,15 +74,14 @@ Disassembly of section .text:
                	addq	0x10(%r11), %r10
                	addl	$0x8, (%r11)
                	jmp	<addr>
-               	movq	0x8(%r11), %r10
-               	addq	$0x8, 0x8(%r11)
+               	movq	%cs:0x8(%r11), %r10
+               	addq	$0x8, %cs:0x8(%r11)
                	movq	%r10, %rdx
                	movzbq	(%rdx), %rsi
                	movzbq	0x2(%rdx), %rdx
                	leaq	-0x18(%rbp), %rdi
                	movq	%rdi, %r11
                	movl	(%r11), %r10d
-               	nopl	(%rax,%rax)
                	cmpq	$0x28, %r10
                	jae	<addr>
                	addq	0x10(%r11), %r10

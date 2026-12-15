@@ -486,7 +486,6 @@ Disassembly of section .text:
                	cmovaeq	%r9, %rdx
                	shlq	%rdx
                	incl	%esi
-               	nopl	(%rax)
                	cmpl	$0x40, %esi
                	jl	<addr>
                	cmpl	$0x3, %edx

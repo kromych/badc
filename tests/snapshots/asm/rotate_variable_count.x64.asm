@@ -63,11 +63,10 @@ Disassembly of section .text:
                	nop
                	cmpq	%rcx, %r10
                	jne	<addr>
-               	movl	0x30(%rsp), %eax
+               	movl	%cs:0x30(%rsp), %eax
                	incl	%eax
                	movl	%eax, 0x30(%rsp)
                	movl	0x30(%rsp), %eax
-               	nopw	(%rax,%rax)
                	cmpl	$0x40, %eax
                	jl	<addr>
                	incq	%r9

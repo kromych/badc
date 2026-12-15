@@ -328,7 +328,6 @@ Disassembly of section .text:
                	xorl	%ebx, %ebx
                	movq	0x20(%rsp,%rbx,8), %rdi
                	leaq	0x18(%rsp), %rsi
-               	nopl	(%rax)
                	callq	<addr>
                	movslq	%eax, %rax
                	testq	%rax, %rax

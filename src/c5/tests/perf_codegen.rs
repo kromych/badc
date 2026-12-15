@@ -12,6 +12,7 @@ use super::codegen::{
     elf_func_value, function_bytes, function_words, optimized_function_full_pool,
 };
 use crate::Target;
+use std::collections::BTreeSet;
 
 /// The relocatable object of `src` at `-O` or `-O0`, over the full register
 /// pool so the pressure caps do not move registers.
@@ -10591,19 +10592,21 @@ fn x64_a_left_branch_group_pads_nothing() {
     object_at(src, Target::LinuxX64, true);
 }
 
+/// cmp, test, add, sub, and, inc and dec, which a `jcc` fuses with.
+fn x64_fuses(i: &X64Insn) -> bool {
+    let r = i.modrm.map_or(8, |m| (m >> 3) & 7);
+    matches!(i.op, 0x00..=0x05 | 0x20..=0x25 | 0x28..=0x2D | 0x38..=0x3D | 0x84 | 0x85)
+        || (matches!(i.op, 0x80 | 0x81 | 0x83) && matches!(r, 0 | 4 | 5 | 7))
+        || (matches!(i.op, 0xF6 | 0xF7) && r == 0)
+        || (matches!(i.op, 0xFE | 0xFF) && r <= 1)
+}
+
 /// The direct jumps of a function laid out from `start` that cross or end
 /// on a 32-byte boundary, a conditional one with the flag-setting
 /// instruction it fuses with ahead of it; each as whether it jumps back.
 fn x64_jumps_off_windows(code: &[u8], start: usize) -> Vec<bool> {
     let insns = x64_insns(code);
-    // cmp, test, add, sub, and, inc and dec in the forms the backend emits.
-    let fuses = |i: &X64Insn| {
-        let r = i.modrm.map_or(8, |m| (m >> 3) & 7);
-        matches!(i.op, 0x00..=0x05 | 0x20..=0x25 | 0x28..=0x2D | 0x38..=0x3D | 0x84 | 0x85)
-            || (matches!(i.op, 0x80 | 0x81 | 0x83) && matches!(r, 0 | 4 | 5 | 7))
-            || (matches!(i.op, 0xF6 | 0xF7) && r == 0)
-            || (matches!(i.op, 0xFE | 0xFF) && r <= 1)
-    };
+    let fuses = x64_fuses;
     (insns.iter().enumerate())
         .filter(|(_, i)| i.is_jcc() || i.is_jmp())
         .filter(|&(k, i)| {
@@ -10764,8 +10767,8 @@ unsigned long mix(struct big *d, const struct big *s, unsigned long *w, double x
 /// A group pads only where it would cross or end on a 32-byte boundary at
 /// the length it has in the final layout: a loop's bottom test, a short
 /// `cmp` and `jl`, took the padding its 8-byte rel32 form of the first pass
-/// needed. At every entry shift each run of NOPs ahead of a jump, or of a
-/// flag-setting instruction and its jump, is one the group needs.
+/// needed. At every entry shift the NOPs and `cs` prefixes since the last
+/// transfer are padding the group needs, and the loop's are prefixes alone.
 #[test]
 fn x64_branch_groups_pad_at_their_final_length() {
     use crate::{
@@ -10785,7 +10788,7 @@ fn x64_branch_groups_pad_at_their_final_length() {
     )
     .compile()
     .expect("compile");
-    let mut padded = 0;
+    let mut by_prefixes = 0;
     for shift in 0..32 {
         let opts = NativeOptions {
             output_kind: OutputKind::Relocatable,
@@ -10797,29 +10800,263 @@ fn x64_branch_groups_pad_at_their_final_length() {
         };
         let obj = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
         let start = elf_func_value(&obj, "f").expect("f") as usize;
-        let insns = x64_insns(&function_bytes(&obj, "f"));
+        let code = function_bytes(&obj, "f");
+        let insns = x64_insns(&code);
         let nop = |i: &X64Insn| matches!(i.op, 0x90 | 0x0F1F);
         let first = insns.iter().position(|i| !nop(i)).unwrap_or(0);
-        for k in first + 1..insns.len() {
-            if !nop(&insns[k - 1]) || nop(&insns[k]) {
+        let mut prefixes = 0;
+        for k in first..insns.len() {
+            let i = &insns[k];
+            if !(i.is_jcc() || i.is_jmp()) {
+                if matches!(i.op, 0xE8 | 0xC3) {
+                    prefixes = 0;
+                } else if !nop(i) {
+                    prefixes += code[i.at..].iter().take_while(|&&b| b == 0x2E).count();
+                }
                 continue;
             }
-            let run = (insns[..k].iter().rev().take_while(|i| nop(i)).last()).map_or(0, |i| i.at);
-            let Some(end) =
-                (k..insns.len().min(k + 2)).find(|&j| insns[j].is_jcc() || insns[j].is_jmp())
-            else {
-                continue;
+            let g = match k.checked_sub(1) {
+                Some(p) if i.is_jcc() && x64_fuses(&insns[p]) => p,
+                _ => k,
             };
-            padded += 1;
-            let len = insns[end].at + insns[end].len - insns[k].at;
+            let ahead = &insns[first..g];
+            let nops: usize = ahead
+                .iter()
+                .rev()
+                .take_while(|i| nop(i))
+                .map(|i| i.len)
+                .sum();
+            let own = code[insns[g].at..]
+                .iter()
+                .take_while(|&&b| b == 0x2E)
+                .count();
+            let pad = nops + prefixes - if g < k { own } else { 0 };
+            prefixes = 0;
+            if pad == 0 {
+                continue;
+            }
+            let len = i.at + i.len - insns[g].at;
+            let back = i.target() <= i.at;
             assert!(
-                (start + run) % 32 + len >= 32,
-                "shift {shift}: {} bytes of padding at {run:#x} ahead of a {len}-byte group",
-                insns[k].at - run
+                (start + insns[g].at - pad) % 32 + len >= 32,
+                "shift {shift}: {pad} bytes of padding ahead of a {len}-byte group at {:#x}",
+                insns[g].at
             );
+            assert!(
+                !back || nops == 0,
+                "shift {shift}: the loop's group takes {nops} NOP bytes"
+            );
+            by_prefixes += usize::from(nops < pad);
         }
     }
-    assert!(padded > 0, "no group pads at any shift");
+    assert!(by_prefixes > 0, "no group pads with prefixes at any shift");
+}
+
+/// A loop whose latch, `n5` multiply-add steps and `n2` of them followed by
+/// an `xor`, falls into the loop test and is entered by a jump over it and
+/// by its `continue`; `main` exits 0 when the sum over its array is right.
+fn x64_latch_loop(n5: u32, n2: u32) -> String {
+    let mut steps = String::new();
+    for j in 0..n5 {
+        steps += &format!(", s = s * {}u + (unsigned)i", 2 * j + 3);
+        if j < n2 {
+            steps += ", s ^= (unsigned)i";
+        }
+    }
+    let mut s = 0u32;
+    for i in 0..40i32 {
+        let v = if i % 3 == 0 { -i } else { i * 7 };
+        if v >= 0 {
+            s = s.wrapping_mul(31).wrapping_add(v as u32);
+            s ^= s >> 7;
+        }
+        for j in 0..n5 {
+            s = s.wrapping_mul(2 * j + 3).wrapping_add(i as u32 + 1);
+            if j < n2 {
+                s ^= i as u32 + 1;
+            }
+        }
+    }
+    format!(
+        "__attribute__((noinline)) unsigned f(const int *p, int n) {{\n\
+         unsigned s = 0;\n\
+         for (int i = 0; i < n; i++{steps}) {{\n\
+         int v = p[i];\n\
+         if (v < 0) continue;\n\
+         s = s * 31u + (unsigned)v;\n\
+         s ^= s >> 7;\n\
+         }}\n\
+         return s;\n}}\n\
+         int main(void) {{\n\
+         int p[40];\n\
+         for (int i = 0; i < 40; i++) p[i] = i % 3 == 0 ? -i : i * 7;\n\
+         return f(p, 40) != {s}u;\n}}\n"
+    )
+}
+
+/// An LLVM disassembler on `PATH`, or none.
+fn llvm_objdump() -> Option<&'static str> {
+    ["llvm-objdump", "objdump"].into_iter().find(|tool| {
+        std::process::Command::new(tool)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("LLVM"))
+    })
+}
+
+/// Instruction starts and `(jump, target)` pairs.
+type Decoded = (BTreeSet<usize>, Vec<(usize, usize)>);
+
+/// [`Decoded`] of `f`, the alignment fill after it included, in each of
+/// `objs` as `tool` decodes them.
+fn objdump_jumps(tool: &str, objs: &[std::path::PathBuf]) -> Vec<Decoded> {
+    let out = std::process::Command::new(tool)
+        .args(["-d", "--no-show-raw-insn", "--disassemble-symbols=f"])
+        .args(objs)
+        .output()
+        .expect("llvm-objdump");
+    let text = String::from_utf8_lossy(&out.stdout);
+    let hex = |s: &str| usize::from_str_radix(s.trim_start_matches("0x"), 16).ok();
+    let mut per = Vec::new();
+    for section in text.split("file format").skip(1) {
+        let (mut starts, mut jumps) = (BTreeSet::new(), Vec::new());
+        for line in section.lines() {
+            let Some((at, insn)) = line.trim().split_once(':') else {
+                continue;
+            };
+            let Some(at) = hex(at) else { continue };
+            let mut words = insn.split_whitespace();
+            starts.insert(at);
+            if let (Some(m), Some(Some(to))) = (words.next(), words.next().map(hex))
+                && m.starts_with('j')
+            {
+                jumps.push((at, to));
+            }
+        }
+        per.push((starts, jumps));
+    }
+    assert_eq!(per.len(), objs.len(), "{text}");
+    per
+}
+
+/// Padding prefixes for a group can sit in the block that falls into the
+/// group's block, inside the span of jumps to and across that block. At
+/// every entry shift, and latch lengths of 113 to 131 bytes around the rel8
+/// limit, each jump of `f` lands on an instruction start, the same in
+/// llvm-objdump's decoding, prefixes lie in the span of rel8 and rel32 jumps
+/// both ways, and on Linux x86-64 the program computes its sum. The latch
+/// lengths reach all four span kinds under the default register allocation.
+#[test]
+fn x64_jumps_across_padding_prefixes_land_on_their_targets() {
+    crate::c5::codegen::ssa::reg_alloc::with_default_registers(jumps_across_padding_prefixes);
+}
+
+fn jumps_across_padding_prefixes() {
+    use crate::{
+        CompileOptions, Compiler, NativeOptions, OutputKind, PatchableEntry,
+        emit_native_with_options,
+    };
+    let tool = llvm_objdump();
+    let mut spans = BTreeSet::new();
+    let latches = (22..25).flat_map(|n5| (0..5).map(move |n2| (n5, n2)));
+    for (n5, n2) in [(16, 0)].into_iter().chain(latches) {
+        let program = Compiler::with_options(
+            x64_latch_loop(n5, n2),
+            Target::LinuxX64,
+            CompileOptions::default().with_optimize(true),
+        )
+        .compile()
+        .expect("compile");
+        let mut objs = Vec::new();
+        let mut ours = Vec::new();
+        for shift in 0..32 {
+            let opts = |output_kind| NativeOptions {
+                output_kind,
+                patchable_function_entry: PatchableEntry {
+                    nops: shift,
+                    before: 0,
+                },
+                ..NativeOptions::new().with_optimize()
+            };
+            let obj =
+                emit_native_with_options(&program, Target::LinuxX64, opts(OutputKind::Relocatable))
+                    .expect("emit");
+            let start = elf_func_value(&obj, "f").expect("f") as usize;
+            let code = function_bytes(&obj, "f");
+            let insns = x64_insns(&code);
+            let starts: BTreeSet<usize> = insns.iter().map(|i| start + i.at).collect();
+            let mut jumps = Vec::new();
+            for j in insns.iter().filter(|i| i.is_jmp() || i.is_jcc()) {
+                let to = j.target();
+                assert!(
+                    starts.contains(&(start + to)),
+                    "{n5}/{n2}, shift {shift}: {:#x} -> {to:#x}",
+                    j.at
+                );
+                let span = if to > j.at {
+                    j.at + j.len..to
+                } else {
+                    to..j.at
+                };
+                if insns.iter().any(|i| {
+                    span.contains(&i.at) && code[i.at] == 0x2E && !matches!(i.op, 0x90 | 0x0F1F)
+                }) {
+                    spans.insert((j.len == 2, to > j.at));
+                }
+                jumps.push((start + j.at, start + to));
+            }
+            if tool.is_some() {
+                let path = super::unique_temp_path(
+                    "badc-prefix-span",
+                    &format!("{n5}-{n2}-{shift}"),
+                    ".o",
+                );
+                std::fs::write(&path, &obj).expect("write object");
+                objs.push(path);
+                ours.push((starts, jumps, start + code.len()));
+            }
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            {
+                let exe = super::single_image_or_linked(
+                    &program,
+                    Target::LinuxX64,
+                    opts(OutputKind::Executable),
+                )
+                .expect("link");
+                let path = super::unique_temp_path(
+                    "badc-prefix-span",
+                    &format!("{n5}-{n2}-{shift}"),
+                    ".bin",
+                );
+                std::fs::write(&path, &exe).expect("write executable");
+                super::native_elf_x64::set_executable(&path);
+                let out = super::native_elf_x64::exec_with_retry(&path).expect("run");
+                let _ = std::fs::remove_file(&path);
+                assert_eq!(out.status.code(), Some(0), "{n5}/{n2}, shift {shift}");
+            }
+        }
+        if let Some(tool) = tool {
+            let theirs = objdump_jumps(tool, &objs);
+            for p in &objs {
+                let _ = std::fs::remove_file(p);
+            }
+            for (shift, ((starts, jumps, end), (all, theirs))) in
+                ours.iter().zip(&theirs).enumerate()
+            {
+                let decoded: BTreeSet<usize> = all.range(..end).copied().collect();
+                assert_eq!(
+                    (starts, jumps),
+                    (&decoded, theirs),
+                    "{n5}/{n2}, shift {shift}"
+                );
+            }
+        }
+    }
+    let all = [(true, true), (true, false), (false, true), (false, false)];
+    assert!(
+        all.iter().all(|s| spans.contains(s)),
+        "(rel8, forward) spanning prefixes: {spans:?}"
+    );
 }
 
 /// A group pads only where the first pass measured it under 32 bytes:

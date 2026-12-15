@@ -215,7 +215,6 @@ Disassembly of section .text:
                	vaesenc	%xmm1, %xmm0, %xmm0
                	movups	%xmm0, 0xb0(%rsp)
                	incq	%rax
-               	nopl	(%rax)
                	cmpl	$0xa, %eax
                	jl	<addr>
                	leaq	0xb0(%rsp), %r9
@@ -248,7 +247,6 @@ Disassembly of section .text:
                	vaesdec	%xmm0, %xmm1, %xmm0
                	movups	%xmm0, 0xb0(%rsp)
                	decq	%rax
-               	nopl	(%rax)
                	testl	%eax, %eax
                	jg	<addr>
                	leaq	0xb0(%rsp), %r9

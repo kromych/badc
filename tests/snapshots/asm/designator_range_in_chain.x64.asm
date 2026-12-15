@@ -48,7 +48,6 @@ Disassembly of section .text:
                	movq	%rax, %rcx
                	shlq	$0x3, %rcx
                	addq	%rdx, %rcx
-               	nop
                	cmpl	$0x7, (%rcx)
                	jne	<addr>
                	cmpl	$0x8, 0x4(%rcx)

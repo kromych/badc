@@ -97,11 +97,10 @@ Disassembly of section .text:
                	jmp	<addr>
                	movl	$0xb, %eax
                	jmp	<addr>
-               	leaq	0x10(%rsp), %rcx
+               	leaq	%cs:0x10(%rsp), %rcx
                	movq	%rax, %rdx
                	shlq	$0x4, %rdx
                	addq	%rdx, %rcx
-               	nopl	(%rax)
                	cmpl	$0xd, (%rcx)
                	jne	<addr>
                	cmpq	$0x9, 0x8(%rcx)
@@ -149,7 +148,6 @@ Disassembly of section .text:
                	movq	%rax, %rcx
                	shlq	$0x4, %rcx
                	addq	%rdx, %rcx
-               	nopl	(%rax,%rax)
                	cmpl	$0xd, (%rcx)
                	jne	<addr>
                	cmpq	$0x9, 0x8(%rcx)

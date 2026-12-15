@@ -50,8 +50,7 @@ Disassembly of section .text:
                	subl	$0x1, %eax
                	movb	%al, 0xc0(%rsp)
                	je	<addr>
-               	leal	-0x1(%rax), %edi
-               	nop
+               	leal	%cs:-0x1(%rax), %edi
                	callq	<addr>
                	movsbq	0xc0(%rsp), %rcx
                	addl	%ecx, %eax
@@ -73,7 +72,6 @@ Disassembly of section .text:
                	callq	<addr>
                	ud2
                	movl	$0x2, %edi
-               	nopl	(%rax,%rax)
                	callq	<addr>
                	ud2
 

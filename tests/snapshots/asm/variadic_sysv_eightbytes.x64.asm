@@ -63,8 +63,7 @@ Disassembly of section .text:
                	movl	(%r11), %r10d
                	cmpq	$0x28, %r10
                	ja	<addr>
-               	movl	0x4(%r11), %r10d
-               	nopl	(%rax)
+               	movl	%cs:0x4(%r11), %r10d
                	cmpq	$0xa0, %r10
                	ja	<addr>
                	pushq	%rax
@@ -352,9 +351,8 @@ Disassembly of section .text:
                	movl	0x4(%r11), %r10d
                	cmpq	$0xb0, %r10
                	jae	<addr>
-               	addq	0x10(%r11), %r10
+               	addq	%cs:0x10(%r11), %r10
                	addl	$0x10, 0x4(%r11)
-               	nop
                	jmp	<addr>
                	movq	0x8(%r11), %r10
                	addq	$0x8, 0x8(%r11)

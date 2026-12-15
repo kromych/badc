@@ -172,7 +172,6 @@ Disassembly of section .text:
                	jne	<addr>
                	movq	%r14, %rsi
                	leaq	0x60(%rsp), %rdi
-               	nop
                	callq	<addr>
                	testq	%r14, %r14
                	je	<addr>
@@ -237,10 +236,9 @@ Disassembly of section .text:
                	xorl	%ecx, %ecx
                	testq	%rdx, %rdx
                	je	<addr>
-               	cmpb	$0x0, 0x50(%rsp,%rsi)
+               	cmpb	$0x0, %cs:0x50(%rsp,%rsi)
                	sete	%cl
                	movzbq	%cl, %rcx
-               	nopl	(%rax)
                	cmpl	0x10(%r15), %ebp
                	jne	<addr>
                	testl	%eax, %eax
@@ -266,7 +264,6 @@ Disassembly of section .text:
                	testq	%rax, %rax
                	sete	%al
                	movzbq	%al, %rax
-               	nop
                	jmp	<addr>
                	leaq	0x60(%rsp), %rdi
                	leaq	0xe0(%rsp), %rsi
@@ -277,19 +274,17 @@ Disassembly of section .text:
                	jmp	<addr>
                	cmpl	$0x4, %ebx
                	jl	<addr>
-               	leaq	0x60(%rsp), %rdi
+               	leaq	%cs:0x60(%rsp), %rdi
                	leaq	0xe0(%rsp), %rsi
                	leaq	0x50(%rsp), %rdx
                	movb	$0x0, %al
-               	nop
                	callq	<addr>
                	movq	%rax, %rbp
                	jmp	<addr>
-               	movq	0x8(%r15), %rsi
+               	movq	%cs:0x8(%r15), %rsi
                	movq	%r14, %rdi
                	leaq	0x50(%rsp), %rdx
                	movb	$0x0, %al
-               	nopl	(%rax,%rax)
                	callq	<addr>
                	movq	%rax, %rbp
                	jmp	<addr>
@@ -311,19 +306,17 @@ Disassembly of section .text:
                	callq	<addr>
                	movq	%rax, %rbp
                	jmp	<addr>
-               	movq	(%r15), %rdi
-               	movq	0x8(%r15), %rsi
+               	movq	%cs:(%r15), %rdi
+               	movq	%cs:0x8(%r15), %rsi
                	leaq	0x50(%rsp), %rdx
                	movb	$0x0, %al
-               	nopl	(%rax,%rax)
                	callq	<addr>
                	movq	%rax, %rbp
                	jmp	<addr>
                	testq	%r14, %r14
                	je	<addr>
-               	movq	(%r15), %rdi
+               	movq	%cs:(%r15), %rdi
                	movq	%r14, %rsi
-               	nopl	(%rax)
                	callq	<addr>
                	jmp	<addr>
                	xorl	%r14d, %r14d

@@ -34,7 +34,6 @@ Disassembly of section .text:
                	addq	%rdx, %rsi
                	addl	0xc(%rsi), %ecx
                	incq	%rax
-               	nopl	(%rax)
                	cmpl	$0x3, %eax
                	jl	<addr>
                	cmpl	$0x18, %ecx

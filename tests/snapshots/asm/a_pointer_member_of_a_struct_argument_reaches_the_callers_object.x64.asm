@@ -66,7 +66,6 @@ Disassembly of section .text:
                	vmovups	%ymm3, (%r8)
                	vpaddq	%ymm1, %ymm0, %ymm0
                	addq	$0x20, %rcx
-               	nopl	(%rax)
                	cmpq	%rdx, %rcx
                	jne	<addr>
                	vzeroupper

@@ -225,7 +225,7 @@ Disassembly of section .text:
                	movl	$0x1b, %eax
                	addq	$0x58, %rsp
                	retq
-               	leaq	0x18(%rsp), %rax
+               	leaq	%cs:0x18(%rsp), %rax
                	leaq	<rip>, %rcx # <addr>
                	movq	(%rcx), %r10
                	movq	%r10, (%rax)
@@ -288,7 +288,6 @@ Disassembly of section .text:
                	addl	%edi, %edx
                	addl	%edx, %ecx
                	incq	%rax
-               	nop
                	cmpl	$0x2, %eax
                	jl	<addr>
                	cmpl	$0x5a, %ecx

@@ -33,8 +33,7 @@ Disassembly of section .text:
                	jmp	<addr>
                	cmpl	$0x186a0, %ebx          # imm = 0x186A0
                	jge	<addr>
-               	movswq	(%rax), %rax
-               	nopl	(%rax)
+               	movswq	%cs:(%rax), %rax
                	testl	%eax, %eax
                	jl	<addr>
                	cmpl	$0x9, %eax

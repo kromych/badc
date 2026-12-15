@@ -2507,7 +2507,7 @@ Disassembly of section .text:
                	leaq	<rip>, %r9 # <addr>
                	cmpl	(%r9,%rax,4), %ecx
                	jne	<addr>
-               	movq	0x10(%rsp), %rdx
+               	movq	%cs:0x10(%rsp), %rdx
                	movq	%rdx, 0x70(%rsp)
                	movq	0x18(%rsp), %rcx
                	movq	%rcx, 0x78(%rsp)
@@ -2546,7 +2546,6 @@ Disassembly of section .text:
                	cmpl	$0xa, (%r9,%rax,4)
                	sete	%dl
                	movzbq	%dl, %rdx
-               	nop
                	cmpl	%edx, %ecx
                	je	<addr>
                	jmp	<addr>

@@ -101,7 +101,6 @@ Disassembly of section .text:
                	cmpl	$0x4, (%rax)
                	jne	<addr>
                	movq	%rbx, %rdi
-               	nopl	(%rax)
                	callq	<addr>
                	movslq	%eax, %rax
                	cmpq	$0x73, %rax

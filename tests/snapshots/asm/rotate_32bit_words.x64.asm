@@ -110,7 +110,6 @@ Disassembly of section .text:
                	callq	<addr>
                	xorl	%ecx, %ecx
                	movq	%rcx, %rdx
-               	nop
                	jmp	<addr>
                	incq	%rcx
                	cmpl	$0x20, %ecx
@@ -130,7 +129,6 @@ Disassembly of section .text:
                	callq	<addr>
                	xorl	%ecx, %ecx
                	movq	%rcx, %rdx
-               	nop
                	jmp	<addr>
                	incq	%rcx
                	cmpl	$0x20, %ecx
@@ -150,7 +148,6 @@ Disassembly of section .text:
                	callq	<addr>
                	xorl	%ecx, %ecx
                	movq	%rcx, %rdx
-               	nop
                	jmp	<addr>
                	incq	%rcx
                	cmpl	$0x20, %ecx
@@ -187,7 +184,6 @@ Disassembly of section .text:
                	andq	$0x1f, %rsi
                	shlxq	%rsi, %r8, %rsi
                	orl	%esi, %edx
-               	nop
                	jmp	<addr>
                	cmpl	%edx, %eax
                	jne	<addr>
@@ -225,7 +221,6 @@ Disassembly of section .text:
                	callq	<addr>
                	xorl	%ecx, %ecx
                	movq	%rcx, %rdx
-               	nop
                	jmp	<addr>
                	incq	%rcx
                	cmpl	$0x20, %ecx
@@ -254,7 +249,6 @@ Disassembly of section .text:
                	cmpl	%ecx, %eax
                	jne	<addr>
                	movq	%rbx, %rdi
-               	nop
                	callq	<addr>
                	movslq	%ebx, %rcx
                	sarq	$0x2, %rcx
@@ -264,7 +258,6 @@ Disassembly of section .text:
                	cmpl	%ecx, %eax
                	jne	<addr>
                	incq	%rbp
-               	nop
                	cmpl	$0x7, %ebp
                	jb	<addr>
                	leaq	0x20(%rsp), %rax

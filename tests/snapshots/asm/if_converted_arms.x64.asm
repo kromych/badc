@@ -380,11 +380,10 @@ Disassembly of section .text:
                	cmoveq	%rsi, %rdx
                	cmpq	%rdx, %rax
                	jne	<addr>
-               	movq	%rcx, (%rsp)
+               	movq	%rcx, %cs:(%rsp)
                	movq	%rcx, %rdi
                	movl	$0x5, %esi
                	movl	$0x7, %edx
-               	nop
                	callq	<addr>
                	movq	(%rsp), %rcx
                	movl	$0x7, %edx

@@ -143,7 +143,6 @@ Disassembly of section .text:
                	movq	0x88(%rsp), %rax
                	movq	%rax, 0x38(%rsp)
                	incl	%ebx
-               	nop
                	cmpl	$0x40, %ebx
                	jl	<addr>
                	leaq	0x30(%rsp), %r9

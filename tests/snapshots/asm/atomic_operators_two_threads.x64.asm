@@ -74,7 +74,6 @@ Disassembly of section .text:
                	movq	%rcx, %rax
                	lock
                	cmpxchgq	%rsi, (%rdx)
-               	nop
                	cmpq	%rcx, %rax
                	jne	<addr>
                	leaq	<rip>, %r14 # <addr>
@@ -131,7 +130,6 @@ Disassembly of section .text:
                	movzbq	%cl, %r10
                	movq	-0x48(%rsp), %rbx
                	movq	%r10, %rax
-               	nopl	(%rax)
                	testq	%rax, %rax
                	je	<addr>
                	leaq	<rip>, %rdi # <addr>

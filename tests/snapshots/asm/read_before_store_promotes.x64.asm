@@ -54,7 +54,6 @@ Disassembly of section .text:
                	movl	$0x14, %eax
                	subl	%ecx, %eax
                	andl	$0xffff, %eax           # imm = 0xFFFF
-               	nop
                	cmpl	%esi, %eax
                	ja	<addr>
                	andq	$0xf, %rcx

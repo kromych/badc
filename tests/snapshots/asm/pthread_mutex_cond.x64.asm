@@ -521,8 +521,7 @@ Disassembly of section .text:
                	xorl	%ecx, %ecx
                	callq	<addr>
                	movslq	%eax, %rax
-               	movq	(%rsp), %rcx
-               	nopw	(%rax,%rax)
+               	movq	%cs:(%rsp), %rcx
                	testq	%rax, %rax
                	jne	<addr>
                	incq	%rcx
@@ -541,8 +540,7 @@ Disassembly of section .text:
                	xorl	%esi, %esi
                	callq	<addr>
                	movslq	%eax, %rax
-               	movq	(%rsp), %rcx
-               	nopl	(%rax,%rax)
+               	movq	%cs:(%rsp), %rcx
                	testq	%rax, %rax
                	jne	<addr>
                	incq	%rcx

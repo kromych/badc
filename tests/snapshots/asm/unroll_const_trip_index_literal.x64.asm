@@ -115,8 +115,7 @@ Disassembly of section .text:
                	leal	0x20(%rax), %r10d
                	cmpl	%r10d, %esi
                	jne	<addr>
-               	leaq	(%rdx,%rdi), %rsi
-               	nop
+               	leaq	%cs:(%rdx,%rdi), %rsi
                	cmpq	$0x0, 0x28(%rsi)
                	jne	<addr>
                	imulq	$0x30, %rax, %rsi
@@ -124,7 +123,6 @@ Disassembly of section .text:
                	movq	0x10(%rsi), %rsi
                	movslq	(%r8,%rax,4), %rdi
                	shlq	$0x8, %rdi
-               	nop
                	cmpq	%rdi, %rsi
                	jne	<addr>
                	addq	%rsi, %rcx

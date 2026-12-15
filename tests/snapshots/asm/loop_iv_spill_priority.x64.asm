@@ -93,7 +93,6 @@ Disassembly of section .text:
                	xorl	%esi, %eax
                	addl	%edx, %eax
                	addl	$0x4, %ecx
-               	nop
                	cmpl	$0x3e8, %ecx            # imm = 0x3E8
                	jb	<addr>
                	xorl	%r9d, %eax

@@ -85,7 +85,6 @@ Disassembly of section .text:
                	testq	%rdx, %rdx
                	jne	<addr>
                	incq	%rax
-               	nop
                	cmpl	$0x4, %eax
                	jl	<addr>
                	xorl	%eax, %eax

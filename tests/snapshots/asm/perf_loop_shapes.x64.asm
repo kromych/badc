@@ -78,7 +78,6 @@ Disassembly of section .text:
                	jge	<addr>
                	incl	%eax
                	movslq	%eax, %rdx
-               	nopl	(%rax)
                	cmpl	$0x4, (%rdi,%rdx,4)
                	jl	<addr>
                	movslq	%ecx, %rsi
@@ -88,7 +87,6 @@ Disassembly of section .text:
                	decl	%ecx
                	movslq	%ecx, %rsi
                	movl	(%rdi,%rsi,4), %r8d
-               	nopl	(%rax)
                	cmpl	$0x4, %r8d
                	jg	<addr>
                	cmpl	%ecx, %eax
@@ -112,7 +110,6 @@ Disassembly of section .text:
                	jge	<addr>
                	xorl	%ecx, %ecx
                	movq	%rdi, %rax
-               	nop
                	testl	%eax, %eax
                	jle	<addr>
                	imulq	$0x1999999a, %rax, %rdx # imm = 0x1999999A

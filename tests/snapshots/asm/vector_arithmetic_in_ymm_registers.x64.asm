@@ -302,7 +302,6 @@ Disassembly of section .text:
                	movl	%edx, %esi
                	orl	0xc0(%rsp,%rax,4), %esi
                	xorl	%esi, %ecx
-               	nopl	(%rax)
                	cmpl	%ecx, %r8d
                	jne	<addr>
                	incq	%rax
@@ -381,7 +380,6 @@ Disassembly of section .text:
                	jp	<addr>
                	jne	<addr>
                	incq	%rax
-               	nop
                	cmpl	$0x8, %eax
                	jl	<addr>
                	leaq	0x180(%rsp), %r9
@@ -564,7 +562,6 @@ Disassembly of section .text:
                	vpxor	%ymm0, %ymm14, %ymm14
                	vmovups	%ymm14, -0x2c0(%rbp)
                	incl	%ebx
-               	nop
                	cmpl	$0xa, %ebx
                	jl	<addr>
                	xorl	%eax, %eax
@@ -603,7 +600,6 @@ Disassembly of section .text:
                	addl	$0x7, %edx
                	movl	%edx, 0x1c(%rcx)
                	incq	%rax
-               	nop
                	cmpl	$0x12, %eax
                	jl	<addr>
                	xorl	%r11d, %r11d
@@ -639,7 +635,6 @@ Disassembly of section .text:
                	xorl	%esi, %ecx
                	jmp	<addr>
                	incq	%rdx
-               	nopl	(%rax)
                	cmpl	$0x8, %edx
                	jl	<addr>
                	incl	%r11d
@@ -658,7 +653,7 @@ Disassembly of section .text:
                	vmovups	%ymm9, 0x2a0(%rsp)
                	vmovups	%ymm8, 0x2c0(%rsp)
                	vmovups	%ymm7, 0x2e0(%rsp)
-               	leaq	0x1c0(%rsp), %rdi
+               	leaq	%cs:0x1c0(%rsp), %rdi
                	vmovups	%ymm6, 0x300(%rsp)
                	vmovups	%ymm5, 0x320(%rsp)
                	vmovups	%ymm4, 0x340(%rsp)
@@ -676,7 +671,6 @@ Disassembly of section .text:
                	movl	(%rdx), %r8d
                	leaq	-0x240(%rbp), %rsi
                	addq	%rcx, %rsi
-               	nopl	(%rax)
                	cmpl	(%rsi), %r8d
                	jne	<addr>
                	movl	0x4(%rdx), %edx
@@ -706,7 +700,6 @@ Disassembly of section .text:
                	jne	<addr>
                	addq	%rcx, %rdx
                	movl	0x14(%rdx), %edx
-               	nop
                	cmpl	0x14(%rsi), %edx
                	jne	<addr>
                	leaq	0x1c0(%rsp), %rdx

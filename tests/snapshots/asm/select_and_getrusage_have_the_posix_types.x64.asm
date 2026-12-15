@@ -48,14 +48,13 @@ Disassembly of section .text:
                	movl	$0x1, %eax
                	addq	$0x1c8, %rsp            # imm = 0x1C8
                	retq
-               	leaq	0xb0(%rsp), %rcx
+               	leaq	%cs:0xb0(%rsp), %rcx
                	movl	$0x80, %edx
                	xorl	%eax, %eax
                	vpxor	%xmm0, %xmm0, %xmm0
                	leaq	(%rcx,%rax), %rsi
                	vmovups	%ymm0, (%rsi)
                	addq	$0x20, %rax
-               	nop
                	cmpq	%rdx, %rax
                	jne	<addr>
                	vzeroupper

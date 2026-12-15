@@ -181,7 +181,7 @@ Disassembly of section .text:
                	movq	%rcx, %rdx
                	jmp	<addr>
                	movl	%ecx, %edx
-               	leaq	0x4(%rdx), %r8
+               	leaq	%cs:0x4(%rdx), %r8
                	xorq	%rdi, %r8
                	leaq	0xc(%r8), %rdi
                	movq	%rdi, %r8
@@ -239,7 +239,6 @@ Disassembly of section .text:
                	xorq	$0x1f, %rdx
                	subq	%rdx, %rdi
                	incl	%ecx
-               	nopl	(%rax)
                	subl	$0x1, %esi
                	jne	<addr>
                	xorl	$0x2c, %edi

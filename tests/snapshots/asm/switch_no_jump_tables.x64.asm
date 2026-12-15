@@ -54,7 +54,6 @@ Disassembly of section .text:
                	cmpl	$0x11, %ecx
                	jl	<addr>
                	movl	$0xe, %eax
-               	nop
                	jmp	<addr>
                	movl	$0xd, %eax
                	jmp	<addr>
@@ -65,7 +64,6 @@ Disassembly of section .text:
                	cmpl	$0xe, %ecx
                	je	<addr>
                	movq	$-0x1, %rax
-               	nop
                	jmp	<addr>
                	movl	$0xc, %eax
                	jmp	<addr>
@@ -90,7 +88,6 @@ Disassembly of section .text:
                	cmpl	$0x8, %ecx
                	jl	<addr>
                	movl	$0x6, %eax
-               	nopl	(%rax)
                	jmp	<addr>
                	movl	$0x5, %eax
                	jmp	<addr>
@@ -99,7 +96,6 @@ Disassembly of section .text:
                	cmpl	$0x6, %ecx
                	jl	<addr>
                	movl	$0x4, %eax
-               	nop
                	jmp	<addr>
                	movl	$0x3, %eax
                	jmp	<addr>

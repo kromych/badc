@@ -143,7 +143,6 @@ Disassembly of section .text:
                	imulq	%rcx, %rsi
                	addq	%rsi, %rdx
                	incq	%rcx
-               	nopl	(%rax,%rax)
                	cmpl	$0x14, %ecx
                	jl	<addr>
                	leaq	0x521c(%rdx), %rcx

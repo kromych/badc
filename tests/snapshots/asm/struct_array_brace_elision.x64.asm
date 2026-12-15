@@ -27,7 +27,7 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x38, %rsp
-               	leaq	(%rsp), %rax
+               	leaq	%cs:(%rsp), %rax
                	xorps	%xmm14, %xmm14
                	movups	%xmm14, (%rax)
                	movups	%xmm14, 0x10(%rax)
@@ -41,7 +41,6 @@ Disassembly of section .text:
                	movq	%rax, %rcx
                	shlq	$0x3, %rcx
                	addq	%rdx, %rcx
-               	nopw	(%rax,%rax)
                	cmpl	$0x0, (%rcx)
                	jne	<addr>
                	cmpl	$0x0, 0x4(%rcx)
@@ -50,7 +49,6 @@ Disassembly of section .text:
                	cmpl	$0x2, %eax
                	jl	<addr>
                	incq	%rdi
-               	nop
                	cmpl	$0x3, %edi
                	jl	<addr>
                	leaq	(%rsp), %r8

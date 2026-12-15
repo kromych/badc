@@ -1172,7 +1172,6 @@ Disassembly of section .text:
                	testl	%eax, %eax
                	je	<addr>
                	incq	%rbx
-               	nopl	(%rax)
                	cmpl	$0x14, %ebx
                	jb	<addr>
                	xorl	%eax, %eax

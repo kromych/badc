@@ -59,7 +59,6 @@ Disassembly of section .text:
                	vfmadd213sd	0x28(%rax), %xmm3, %xmm4 # xmm4 = (xmm3 * xmm4) + mem
                	movsd	%xmm4, 0x28(%rax)
                	incq	%rcx
-               	nopl	(%rax)
                	cmpl	$0x5, %ecx
                	jl	<addr>
                	movsd	%xmm0, 0x18(%rdx)
@@ -115,7 +114,6 @@ Disassembly of section .text:
                	movslq	%r8d, %r8
                	movq	%rax, (%rdx,%r8,8)
                	incq	%rax
-               	nop
                	cmpl	%esi, %eax
                	jl	<addr>
                	movq	%rcx, %rax
@@ -226,8 +224,6 @@ Disassembly of section .text:
                	imulq	$0x18, %rax, %rsi
                	leaq	(%rdx,%rsi), %rdi
                	movsd	(%rdi), %xmm1
-               	nopw	%cs:(%rax,%rax)
-               	nopl	(%rax)
                	ucomisd	%xmm1, %xmm0
                	jp	<addr>
                	jne	<addr>
@@ -238,9 +234,8 @@ Disassembly of section .text:
                	jp	<addr>
                	jne	<addr>
                	movsd	0x28(%rcx), %xmm0
-               	leaq	(%rdx,%rsi), %rcx
+               	leaq	%cs:(%rdx,%rsi), %rcx
                	movsd	0x10(%rcx), %xmm1
-               	nop
                	ucomisd	%xmm1, %xmm0
                	jp	<addr>
                	jne	<addr>

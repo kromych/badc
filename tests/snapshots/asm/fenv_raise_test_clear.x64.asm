@@ -34,21 +34,18 @@ Disassembly of section .text:
                	testq	%rax, %rax
                	jne	<addr>
                	movl	$0x3d, %edi
-               	nop
                	callq	<addr>
                	movslq	%eax, %rax
                	testq	%rax, %rax
                	jne	<addr>
                	leaq	<rip>, %rax # <addr>
-               	movl	(%rax,%rbx,4), %edi
-               	nopl	(%rax,%rax)
+               	movl	%cs:(%rax,%rbx,4), %edi
                	callq	<addr>
                	movslq	%eax, %rax
                	testq	%rax, %rax
                	jne	<addr>
                	leaq	<rip>, %rax # <addr>
-               	movl	(%rax,%rbx,4), %edi
-               	nopl	(%rax,%rax)
+               	movl	%cs:(%rax,%rbx,4), %edi
                	callq	<addr>
                	movslq	%eax, %rax
                	leaq	<rip>, %rcx # <addr>

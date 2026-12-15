@@ -286,7 +286,6 @@ Disassembly of section .text:
                	movss	%xmm0, (%rcx)
                	movl	%edx, 0x4(%rcx)
                	incq	%rax
-               	nop
                	cmpq	%r14, %rax
                	jl	<addr>
                	movq	%rbx, %rdi
@@ -389,7 +388,7 @@ Disassembly of section .text:
                	cmpq	%r15, %rax
                	jge	<addr>
                	imulq	$0xc, %rax, %rdx
-               	leal	(%rax,%r14), %ecx
+               	leal	%cs:(%rax,%r14), %ecx
                	movb	%cl, (%rbx,%rdx)
                	leaq	(%rbx,%rdx), %rsi
                	leal	0x1(%rcx), %edi
@@ -424,7 +423,6 @@ Disassembly of section .text:
                	addl	$0xb, %ecx
                	movb	%cl, 0xb(%rdx)
                	incq	%rax
-               	nopw	(%rax,%rax)
                	cmpq	%r15, %rax
                	jl	<addr>
                	movq	%rbx, %rdi

@@ -95,7 +95,6 @@ Disassembly of section .text:
                	movzbq	0x30(%rsp,%rax), %rcx
                	movb	%cl, (%rbx,%rax)
                	incq	%rax
-               	nopl	(%rax)
                	cmpl	$0x40, %eax
                	jb	<addr>
                	xorl	%eax, %eax

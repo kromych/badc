@@ -283,7 +283,7 @@ Disassembly of section .text:
                	testl	%edx, %edx
                	jle	<addr>
                	pushq	%rbx
-               	leaq	(%rcx,%r8), %rax
+               	leaq	%cs:(%rcx,%r8), %rax
                	addq	%r9, %rax
                	xorl	%r10d, %r10d
                	leal	-0x1(%rdx), %ebx
@@ -313,7 +313,6 @@ Disassembly of section .text:
                	addq	%r8, %r9
                	addq	%r9, %rax
                	incq	%r10
-               	nopl	(%rax,%rax)
                	cmpl	%edx, %r10d
                	jl	<addr>
                	popq	%rbx

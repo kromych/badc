@@ -32,7 +32,6 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	movsbq	(%rcx,%rax), %rsi
                	movsbq	(%rdx,%rax), %rdi
-               	nop
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
@@ -51,7 +50,6 @@ Disassembly of section .text:
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
-               	nop
                	cmpl	$0xc, %eax
                	jl	<addr>
                	xorl	%eax, %eax

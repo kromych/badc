@@ -27,7 +27,7 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x68, %rsp
-               	leaq	(%rsp), %rsi
+               	leaq	%cs:(%rsp), %rsi
                	movq	$0x1, (%rsp)
                	movq	$0x2, 0x18(%rsp)
                	movq	$0xb, 0x20(%rsp)
@@ -44,7 +44,6 @@ Disassembly of section .text:
                	addq	%rdi, %rdx
                	addq	%rdx, %rcx
                	incq	%rax
-               	nopl	(%rax)
                	cmpl	$0x3, %eax
                	jb	<addr>
                	cmpq	$0x45, %rcx

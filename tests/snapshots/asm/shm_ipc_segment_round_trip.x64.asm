@@ -92,7 +92,6 @@ Disassembly of section .text:
                	testq	%rax, %rax
                	jne	<addr>
                	incl	%ecx
-               	nopl	(%rax,%rax)
                	cmpq	$0x1, 0x78(%rsp)
                	jne	<addr>
                	cmpq	$0x1000, 0x50(%rsp)     # imm = 0x1000

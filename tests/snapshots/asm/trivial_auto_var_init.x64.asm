@@ -55,13 +55,12 @@ Disassembly of section .text:
                	movq	%rax, %rcx
                	cmpq	%rsi, %rcx
                	jae	<addr>
-               	leaq	(%rdi,%rcx), %rdx
+               	leaq	%cs:(%rdi,%rcx), %rdx
                	movzbq	(%rdx), %rdx
                	leaq	0x1(%rax), %r8
                	testl	%edx, %edx
                	cmovneq	%r8, %rax
                	incq	%rcx
-               	nop
                	cmpq	%rsi, %rcx
                	jb	<addr>
                	retq
@@ -199,9 +198,8 @@ Disassembly of section .text:
                	movq	%rdi, %rax
                	cmpq	%rcx, %rax
                	jae	<addr>
-               	movq	$0x0, (%rax)
+               	movq	$0x0, %cs:(%rax)
                	addq	$0x8, %rax
-               	nop
                	cmpq	%rcx, %rax
                	jb	<addr>
                	callq	<addr>

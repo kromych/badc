@@ -45,9 +45,9 @@ Disassembly of section .text:
                	movups	%xmm5, -0x50(%rbp)
                	movups	%xmm6, -0x40(%rbp)
                	movups	%xmm7, -0x30(%rbp)
-               	leaq	-0x18(%rbp), %rax
-               	leaq	-0xd0(%rbp), %rcx
-               	movl	$0x8, (%rax)
+               	leaq	%cs:-0x18(%rbp), %rax
+               	leaq	%cs:-0xd0(%rbp), %rcx
+               	movl	$0x8, %cs:(%rax)
                	movl	$0x30, 0x4(%rax)
                	leaq	0x10(%rbp), %r10
                	movq	%r10, 0x8(%rax)
@@ -57,7 +57,6 @@ Disassembly of section .text:
                	leaq	-0x18(%rbp), %rcx
                	movq	%rcx, %r11
                	movl	(%r11), %r10d
-               	nopw	%cs:(%rax,%rax)
                	cmpq	$0x30, %r10
                	jae	<addr>
                	addq	0x10(%r11), %r10

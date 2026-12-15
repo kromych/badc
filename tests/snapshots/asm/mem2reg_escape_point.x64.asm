@@ -36,9 +36,8 @@ Disassembly of section .text:
                	movq	%rax, %rdx
                	movq	%rax, %rcx
                	jmp	<addr>
-               	addl	$0x1, (%rcx)
+               	addl	$0x1, %cs:(%rcx)
                	incl	%eax
-               	nopl	(%rax,%rax)
                	cmpl	$0x3, %eax
                	jge	<addr>
                	addl	0x8(%rsp), %edx

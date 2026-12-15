@@ -177,7 +177,6 @@ Disassembly of section .text:
                	incl	%ecx
                	movl	%ecx, <rip> # <addr>
                	incl	%eax
-               	nopl	(%rax)
                	cmpl	$0x3e8, %eax            # imm = 0x3E8
                	jl	<addr>
                	movl	<rip>, %eax # <addr>
@@ -308,7 +307,6 @@ Disassembly of section .text:
                	movq	%rax, %rdx
                	addl	(%rcx), %edx
                	incl	%eax
-               	nop
                	cmpl	$0x3, %eax
                	jl	<addr>
                	leaq	<rip>, %rdi

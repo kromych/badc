@@ -188,7 +188,6 @@ Disassembly of section .text:
                	andq	%r11, %rdx
                	xorq	%rdx, %r8
                	incq	%rcx
-               	nop
                	cmpl	$0x8, %ecx
                	jl	<addr>
                	cmpq	%r8, %rbx
@@ -413,7 +412,6 @@ Disassembly of section .text:
                	movq	%rsi, %rax
                	shrq	$0x20, %rax
                	incl	%r9d
-               	nopl	(%rax)
                	cmpl	$0xc8, %r9d
                	jl	<addr>
                	xorl	%eax, %eax

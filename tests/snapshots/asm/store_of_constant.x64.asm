@@ -153,7 +153,6 @@ Disassembly of section .text:
                	cmpl	$0x3, %eax
                	jl	<addr>
                	xorl	%eax, %eax
-               	nopl	(%rax)
                	cmpb	$-0x56, 0xc(%rsp,%rax)
                	jne	<addr>
                	incq	%rax

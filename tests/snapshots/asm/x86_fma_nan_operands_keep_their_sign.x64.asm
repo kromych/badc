@@ -223,10 +223,9 @@ Disassembly of section .text:
                	callq	<addr>
                	cmpl	$0x7fc00001, %eax       # imm = 0x7FC00001
                	jne	<addr>
-               	leaq	(%rsp), %rax
+               	leaq	%cs:(%rsp), %rax
                	addq	%r14, %rax
                	movss	0x14(%rax), %xmm0
-               	nop
                	callq	<addr>
                	cmpl	$0xffc00002, %eax       # imm = 0xFFC00002
                	jne	<addr>
@@ -238,10 +237,9 @@ Disassembly of section .text:
                	callq	<addr>
                	cmpl	$0x7fc00003, %eax       # imm = 0x7FC00003
                	jne	<addr>
-               	leaq	(%rsp), %rax
+               	leaq	%cs:(%rsp), %rax
                	addq	%r14, %rax
                	movss	0x1c(%rax), %xmm0
-               	nop
                	callq	<addr>
                	cmpl	$0x7fc00001, %eax       # imm = 0x7FC00001
                	jne	<addr>
@@ -330,7 +328,6 @@ Disassembly of section .text:
                	cmpq	%rcx, %rdx
                	jne	<addr>
                	incq	%rax
-               	nopl	(%rax)
                	cmpl	$0x4, %eax
                	jl	<addr>
                	vmovdqa	%xmm3, %xmm0

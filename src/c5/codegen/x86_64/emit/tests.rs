@@ -1710,9 +1710,26 @@ mod relax_branches_tests {
             vec![true]
         );
         assert_eq!(
-            relax_branches(&[(120, 5, 0, false)], &[0, 200], &[(120, 10)]),
+            relax_branches(&[(120, 5, 0, false)], &[0, 200], &[(120, 120, 10)]),
             vec![false]
         );
+    }
+
+    #[test]
+    fn a_group_s_padding_counts_once_over_its_run() {
+        // A group at 110 whose run starts at 40 takes up to 20 bytes
+        // somewhere in 40..=110. A jump from 0 to 120 meets both ends and
+        // takes it once: 118 + 20 = 138 is too far, though 118 + 10 fits.
+        let short = |target, pads: &[(usize, usize, usize)]| {
+            relax_branches(&[(0, 5, 1, false)], &[0, target], pads)[0]
+        };
+        assert!(!short(120, &[(40, 110, 20)]));
+        assert!(short(120, &[(40, 110, 9)]));
+        assert!(short(100, &[(40, 110, 20)]));
+        // A span that starts past the group, or ends at the run's start,
+        // takes none of it.
+        assert!(relax_branches(&[(111, 5, 1, false)], &[0, 240], &[(40, 110, 20)])[0]);
+        assert!(short(129, &[(129, 200, 30)]));
     }
 
     #[test]

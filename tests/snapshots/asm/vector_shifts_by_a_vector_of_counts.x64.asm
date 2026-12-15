@@ -998,7 +998,6 @@ Disassembly of section .text:
                	cmpl	$0x10, %eax
                	jl	<addr>
                	incl	%ebx
-               	nopl	(%rax)
                	cmpl	$0x14, %ebx
                	jl	<addr>
                	xorl	%eax, %eax
@@ -1972,7 +1971,6 @@ Disassembly of section .text:
                	cmpl	$0x8, %eax
                	jl	<addr>
                	incl	%ebx
-               	nopl	(%rax,%rax)
                	cmpl	$0x14, %ebx
                	jl	<addr>
                	xorl	%eax, %eax
@@ -2087,7 +2085,6 @@ Disassembly of section .text:
                	leaq	0x50(%rsp), %rdi
                	leaq	0x30(%rsp), %rsi
                	leaq	0x40(%rsp), %rdx
-               	nopl	(%rax)
                	callq	<addr>
                	movq	0x88(%rsp), %rcx
                	movq	0x80(%rsp), %rdx

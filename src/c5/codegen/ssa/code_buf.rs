@@ -190,9 +190,9 @@ pub(crate) struct BranchWindows {
     /// This pass's lengths, and how many local branches each group holds.
     pub(crate) now: Vec<u8>,
     pub(crate) branches: Vec<u8>,
-    /// Each group's start and the padding it can take ahead of it, in this
-    /// pass's layout, in order.
-    pub(crate) starts: Vec<(usize, usize)>,
+    /// Each group's run start, its start, and the padding it can take
+    /// between the two, in this pass's layout, in order.
+    pub(crate) starts: Vec<(usize, usize, usize)>,
     /// Where the open group starts, and its index among this pass's opens.
     pub(crate) open: Option<usize>,
     pub(crate) open_index: usize,
@@ -215,12 +215,16 @@ pub(crate) struct BranchWindows {
     pub(crate) here_calls: bool,
     /// An epilogue is being emitted, which takes no padding.
     pub(crate) quiet: bool,
+    /// Where the open group's prefixes may start, in an earlier block.
+    pub(crate) open_from: Option<usize>,
+    pub(crate) prefixes: super::super::x86_64::prefix_pad::PrefixPads,
 }
 
 impl BranchWindows {
     /// Block `b` begins: no group is open, and its own flags decide.
     pub(crate) fn enter_block(&mut self, b: usize) {
         self.open = None;
+        self.open_from = None;
         self.here = self.pad.get(b).copied().unwrap_or(true);
         self.here_calls = self.pad_calls.get(b).copied().unwrap_or(true);
     }
@@ -277,6 +281,9 @@ impl CodeBuf {
     /// The instruction whose bytes run from `at` to the end reads `text`.
     #[inline(always)]
     pub(crate) fn describe<T: Into<Text>>(&mut self, at: usize, text: impl FnOnce() -> T) {
+        if self.windows.prefixes.tracking() {
+            self.windows.prefixes.described(&self.bytes, at);
+        }
         #[cfg(feature = "listing")]
         if let Some(l) = self.listing.as_deref_mut() {
             l.push(at, self.bytes.len(), text().into());
@@ -691,6 +698,19 @@ impl CodeBuf {
         None
     }
 
+    /// The prefixes branch-group padding puts ahead of `insn`.
+    pub(crate) fn prefixed(&mut self, insn: &[u8]) {
+        let at = self.bytes.len();
+        let (n, byte) = self.windows.prefixes.begin_insn(at, insn);
+        if n > 0 {
+            self.pad(|code| {
+                code.bytes
+                    .extend(core::iter::repeat_n(byte, usize::from(n)))
+            });
+            self.prefix_next(at, super::super::x86_64::text::pad_prefix, byte);
+        }
+    }
+
     /// Emit padding that executes as no-ops, which leaves a register's
     /// content as it was.
     pub(crate) fn pad(&mut self, emit: impl FnOnce(&mut CodeBuf)) {
@@ -707,6 +727,7 @@ impl CodeBuf {
 
     /// Drop the bytes from `len` on, and the text of each instruction in them.
     pub(crate) fn truncate(&mut self, len: usize) {
+        self.windows.prefixes.truncated(len);
         self.stored_len = 0;
         self.copies_len = 0;
         self.bytes.truncate(len);

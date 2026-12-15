@@ -87,7 +87,6 @@ Disassembly of section .text:
                	addq	%rax, %r8
                	movq	%r11, %rsp
                	incl	%edi
-               	nopw	(%rax,%rax)
                	cmpl	$0x186a0, %edi          # imm = 0x186A0
                	jl	<addr>
                	vzeroupper

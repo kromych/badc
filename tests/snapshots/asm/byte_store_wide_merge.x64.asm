@@ -101,7 +101,6 @@ Disassembly of section .text:
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
-               	nop
                	cmpl	$0x8, %eax
                	jb	<addr>
                	movw	$0xfeed, 0xb(%rsp)      # imm = 0xFEED

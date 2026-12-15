@@ -42,7 +42,7 @@ Disassembly of section .text:
                	incl	%eax
                	cmpl	$0x40, %eax
                	jge	<addr>
-               	movslq	-0x10(%rbp), %rdx
+               	movslq	%cs:-0x10(%rbp), %rdx
                	shlq	$0x12, %rdx
                	movq	%rsp, %r9
                	movq	%rdx, %r11
@@ -51,12 +51,10 @@ Disassembly of section .text:
                	movq	%rsp, %rcx
                	subq	%r11, %rcx
                	shrq	$0xc, %r11
-               	nopw	(%rax,%rax)
                	testq	%r11, %r11
                	je	<addr>
                	subq	$0x1000, %rsp           # imm = 0x1000
-               	movq	$0x0, (%rsp)
-               	nopl	(%rax,%rax)
+               	movq	$0x0, %cs:(%rsp)
                	subq	$0x1, %r11
                	jne	<addr>
                	movq	%rcx, %rsp
@@ -66,7 +64,6 @@ Disassembly of section .text:
                	testl	%eax, %eax
                	jne	<addr>
                	movq	%rcx, %rsi
-               	nop
                	jmp	<addr>
                	cmpq	%rsi, %rcx
                	je	<addr>

@@ -65,10 +65,9 @@ Disassembly of section .text:
                	pushq	%rbx
                	movslq	%esi, %rcx
                	movslq	%edx, %rdx
-               	movl	(%rdi,%rdx,4), %r9d
+               	movl	%cs:(%rdi,%rdx,4), %r9d
                	leaq	-0x1(%rcx), %rax
                	movq	%rcx, %rsi
-               	nop
                	jmp	<addr>
                	incq	%rsi
                	cmpl	%edx, %esi

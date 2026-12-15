@@ -43,7 +43,6 @@ Disassembly of section .text:
                	movzbq	%al, %rax
                	leaq	<rip>, %rcx # <addr>
                	addq	%rbp, %rcx
-               	nopl	(%rax)
                	cmpl	0x14(%rcx), %eax
                	jne	<addr>
                	incq	%rbx
@@ -89,17 +88,15 @@ Disassembly of section .text:
                	jne	<addr>
                	testl	%ecx, %ecx
                	jne	<addr>
-               	movl	0x10(%rsp), %ecx
-               	nop
+               	movl	%cs:0x10(%rsp), %ecx
                	cmpl	0x20(%rax), %ecx
                	jne	<addr>
                	movl	0x14(%rsp), %ecx
                	cmpl	0x24(%rax), %ecx
                	jne	<addr>
-               	movl	0x18(%rsp), %ecx
+               	movl	%cs:0x18(%rsp), %ecx
                	leaq	<rip>, %rax # <addr>
                	addq	%rdx, %rax
-               	nopl	(%rax)
                	cmpl	0x28(%rax), %ecx
                	jne	<addr>
                	movl	0x1c(%rsp), %ecx

@@ -136,7 +136,6 @@ Disassembly of section .text:
                	divq	%r9
                	addq	%rax, %r8
                	addq	$0x4, %rsi
-               	nopl	(%rax)
                	cmpl	$0x40, %esi
                	jl	<addr>
                	movq	%r8, %rax
@@ -146,7 +145,7 @@ Disassembly of section .text:
                	subq	$0x318, %rsp            # imm = 0x318
                	pushq	%rbp
                	pushq	%rbx
-               	movl	$0x7, 0x310(%rsp)
+               	movl	$0x7, %cs:0x310(%rsp)
                	movq	$0xd, 0x318(%rsp)
                	xorl	%ebx, %ebx
                	movl	$0x1, %ebp
@@ -181,7 +180,6 @@ Disassembly of section .text:
                	addq	$0x5, %rsi
                	movq	%rsi, 0x128(%rsp,%rax,8)
                	addq	$0x4, %rax
-               	nopl	(%rax)
                	cmpl	$0x40, %eax
                	jl	<addr>
                	xorl	%ecx, %ecx

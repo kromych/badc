@@ -353,7 +353,6 @@ Disassembly of section .text:
                	ja	<addr>
                	incl	%eax
                	movapd	%xmm3, %xmm2
-               	nop
                	cmpl	$0x40, %eax
                	jl	<addr>
                	movq	$-0x1, %rax
@@ -504,7 +503,6 @@ Disassembly of section .text:
                	shlq	$0x2, %rax
                	orq	%rax, %rbx
                	movsd	0x28(%rsp), %xmm0
-               	nopl	(%rax)
                	callq	<addr>
                	shlq	$0x3, %rax
                	orq	%rax, %rbx
@@ -533,7 +531,6 @@ Disassembly of section .text:
                	shlq	$0x9, %rax
                	orq	%rax, %rbx
                	movsd	0x28(%rsp), %xmm0
-               	nop
                	callq	<addr>
                	movq	%rax, %rbp
                	movsd	0x28(%rsp), %xmm0
@@ -541,7 +538,6 @@ Disassembly of section .text:
                	shll	%eax
                	orl	%eax, %ebp
                	movsd	0x28(%rsp), %xmm0
-               	nopl	(%rax)
                	callq	<addr>
                	shll	$0x2, %eax
                	orl	%eax, %ebp
@@ -615,7 +611,6 @@ Disassembly of section .text:
                	shlq	$0x6, %rax
                	orq	%rax, %rbx
                	movsd	0x28(%rsp), %xmm0
-               	nopl	(%rax,%rax)
                	callq	<addr>
                	shlq	$0x7, %rax
                	orq	%rax, %rbx
@@ -669,7 +664,6 @@ Disassembly of section .text:
                	movq	$-0x1, %rcx
                	cmpl	%eax, %ebx
                	cmoveq	%rbx, %rcx
-               	nopw	(%rax,%rax)
                	cmpl	%r15d, %ecx
                	je	<addr>
                	jmp	<addr>

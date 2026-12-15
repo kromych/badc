@@ -65,7 +65,6 @@ Disassembly of section .text:
                	cmpb	$0x7e, 0x40(%rsp,%rsi)
                	jg	<addr>
                	incq	%rsi
-               	nopl	(%rax)
                	cmpl	$0xc, %esi
                	jl	<addr>
                	movq	%rdi, 0x28(%rsp)

@@ -453,13 +453,17 @@ pub(crate) fn emit_function(
             super::super::BranchPadding::Off => BranchWindows::default(),
             all_jumps => {
                 let repeated = repeated_blocks(func);
+                let all = matches!(all_jumps, super::super::BranchPadding::All);
+                let pads = all || repeated.is_empty() || repeated.contains(&true);
                 BranchWindows {
                     on: true,
-                    pad: match all_jumps {
-                        super::super::BranchPadding::All => Vec::new(),
-                        _ => repeated.clone(),
-                    },
+                    pad: if all { Vec::new() } else { repeated.clone() },
                     pad_calls: repeated,
+                    prefixes: if pads {
+                        crate::c5::codegen::x86_64::prefix_pad::PrefixPads::recording()
+                    } else {
+                        Default::default()
+                    },
                     ..BranchWindows::default()
                 }
             }
@@ -1002,6 +1006,7 @@ impl FnEmit<'_, '_> {
             self.jump_table_fixups.clear();
             self.seh_placed.clear();
             self.exits.clear();
+            self.out.cx.code.windows.prefixes.begin_pass();
             for block_idx in 0..self.fcx.func.blocks.len() {
                 if self.plan.is_skipped(block_idx) {
                     #[cfg(debug_assertions)]
@@ -1013,6 +1018,7 @@ impl FnEmit<'_, '_> {
                     self.emit_block(block_idx)?;
                 }
             }
+            self.out.cx.code.windows.prefixes.hold();
             // A block left out stands where its edges land, for every
             // reader of the offsets.
             for b in 0..self.fcx.func.blocks.len() {
@@ -1060,6 +1066,7 @@ impl FnEmit<'_, '_> {
             }
             w.prev = core::mem::take(&mut w.now);
             w.closed_prev = core::mem::take(&mut w.closed_now);
+            w.prefixes.plan(&w.prev, &w.closed_prev);
             w.opens = 0;
             w.starts.clear();
             w.open = None;
@@ -1132,6 +1139,8 @@ impl FnEmit<'_, '_> {
         }
         self.out.cx.code.label_block(block_idx as u32);
         self.out.cx.code.windows.enter_block(block_idx);
+        let at = self.out.cx.code.len();
+        self.out.cx.code.windows.prefixes.enter_block(at);
         // A `__try` handler is entered with rsp where the exception left it:
         // the prologue's rsp, realigned as the prologue realigns it.
         if func.is_seh_target(block_idx as super::super::ir::BlockId) {
@@ -1220,9 +1229,17 @@ impl FnEmit<'_, '_> {
         let plan = plan_inst(alloc, frame, v, call, pending_regs(self.out.cx.code));
         let inst = &func.insts[v as usize];
         if call || matches!(inst, super::super::ir::Inst::InlineAsm { .. }) {
+            let asm = !call;
+            if asm {
+                self.out.cx.code.windows.prefixes.hold();
+            }
             begin_site(self.out.cx.code, plan);
             let lowered = self.lower_block_inst(block, v, tail_call);
             lowered.and(end_scratch(self.out.cx.code))?;
+            if asm {
+                let at = self.out.cx.code.len();
+                self.out.cx.code.windows.prefixes.resume(at);
+            }
             self.clear_after(v);
             return Ok(());
         }
@@ -1716,8 +1733,19 @@ impl FnEmit<'_, '_> {
             return first;
         }
         let len = usize::from(w.prev.get(first).copied().unwrap_or(0));
-        let at = code.len() % 32;
+        let point = code.len();
+        let at = point % 32;
         let closes = w.closed_prev.get(w.opens).copied().unwrap_or(false);
+        let (here, opens) = (w.here, w.opens);
+        let w = &mut code.windows;
+        w.open_from = match here {
+            true => w.prefixes.group(point, 0, 0, Some((first, opens))),
+            false => {
+                w.prefixes.cut();
+                None
+            }
+        };
+        let w = &code.windows;
         if w.here && closes && len > 0 && len < 32 && at + len >= 32 {
             code.pad(|code| push_x86_nops(code, 32 - at));
         }
@@ -1748,8 +1776,9 @@ impl FnEmit<'_, '_> {
         w.branches[first] = (self.branch_fixups.len() - first) as u8;
         // Room for the padding the group takes in the next pass, which only
         // a block that pads its jumps gives it.
+        let from = w.open_from.take();
         if w.here && len < 32 {
-            w.starts.push((start, len));
+            w.starts.push((from.unwrap_or(start), start, len));
         }
     }
 
@@ -1951,19 +1980,26 @@ fn push_x86_nops(code: &mut CodeBuf, mut n: usize) {
 pub(super) fn relax_branches(
     branches: &[(usize, usize, usize, bool)],
     block_offsets: &[usize],
-    pads: &[(usize, usize)],
+    pads: &[(usize, usize, usize)],
 ) -> alloc::vec::Vec<bool> {
     let n = branches.len();
     let mut short = alloc::vec![false; n];
-    // pad_prefix[k] = padding pads[0..k] may take; a group's padding lies
-    // after a block start at its offset.
+    // pad_prefix[k] = padding pads[0..k] may take. A group's padding lies
+    // in its run, from the run's start to the group's, so a span takes it
+    // once when it meets that range: the groups whose run starts before
+    // `hi` less those that start before `lo`.
     let mut pad_prefix = alloc::vec![0usize; pads.len() + 1];
-    for (i, &(_, p)) in pads.iter().enumerate() {
+    for (i, &(_, _, p)) in pads.iter().enumerate() {
         pad_prefix[i + 1] = pad_prefix[i] + p;
     }
+    debug_assert!(
+        pads.windows(2)
+            .all(|w| w[0].0 <= w[1].0 && w[0].1 <= w[1].1)
+    );
     let padding_in = |lo: usize, hi: usize| -> i64 {
-        let at = |off: usize| pad_prefix[pads.partition_point(|p| p.0 < off)];
-        (at(hi) - at(lo)) as i64
+        let runs = pad_prefix[pads.partition_point(|p| p.0 < hi)];
+        let before = pad_prefix[pads.partition_point(|p| p.1 < lo)];
+        runs as i64 - before as i64
     };
     loop {
         // prefix[k] = bytes removed by short branches among branches[0..k].
@@ -3051,14 +3087,16 @@ pub(super) fn pad_group(code: &mut CodeBuf, lead: usize, len: usize, ends: Ends)
     if !w.on || w.quiet || !here || lead + len >= 32 {
         return;
     }
-    let at = (code.len() + lead) % 32;
+    let point = code.len();
+    let from = code.windows.prefixes.group(point, lead, len, None);
+    let at = (point + lead) % 32;
     if at + len >= 32 {
         code.pad(|code| push_x86_nops(code, 32 - at));
     }
     let start = code.len();
     let w = &mut code.windows;
     w.open = None;
-    w.starts.push((start, len));
+    w.starts.push((from.unwrap_or(start), start, len));
 }
 
 /// Emit a group of fixed length that ends in a jump whose displacement
@@ -3078,6 +3116,9 @@ pub(super) fn jump_group(code: &mut CodeBuf, mut emit: impl FnMut(&mut CodeBuf))
 /// `target`.
 pub(super) fn patch_jump(code: &mut CodeBuf, end: usize, width: usize, target: usize) {
     let rel = target as i64 - end as i64;
+    if width == 1 && target > end {
+        code.windows.prefixes.landed(target);
+    }
     if width == 1 {
         debug_assert!(i8::try_from(rel).is_ok(), "rel8 jump of {rel} bytes");
         code[end - 1] = rel as u8;

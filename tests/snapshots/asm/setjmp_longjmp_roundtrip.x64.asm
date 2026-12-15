@@ -60,7 +60,6 @@ Disassembly of section .text:
                	ud2
                	leaq	<rip>, %rdi # <addr>
                	movl	$0x2a, %esi
-               	nop
                	callq	<addr>
                	ud2
                	leaq	<rip>, %rdi # <addr>

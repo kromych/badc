@@ -669,11 +669,10 @@ Disassembly of section .text:
                	xorl	%ebx, %ebx
                	cmpl	-0xd0(%rbp), %ebx
                	jge	<addr>
-               	leaq	-0x130(%rbp), %r14
+               	leaq	%cs:-0x130(%rbp), %r14
                	leaq	-0x18(%rbp), %rax
                	movq	%rax, %r11
                	movl	(%r11), %r10d
-               	nop
                	cmpq	$0x30, %r10
                	jae	<addr>
                	addq	0x10(%r11), %r10
@@ -896,7 +895,7 @@ Disassembly of section .text:
                	movups	%xmm14, (%r9)
                	testq	%rcx, %rcx
                	je	<addr>
-               	leal	-0x1(%rcx), %eax
+               	leal	%cs:-0x1(%rcx), %eax
                	movslq	%eax, %rcx
                	leaq	0x30(%rsp), %rax
                	movabsq	$-0x8000000000000000, %rdx # imm = 0x8000000000000000
@@ -922,7 +921,6 @@ Disassembly of section .text:
                	leaq	0x60(%rsp), %r9
                	movups	(%rax), %xmm14
                	movups	%xmm14, (%r9)
-               	nop
                	testq	%rcx, %rcx
                	je	<addr>
                	leal	-0x1(%rcx), %r10d

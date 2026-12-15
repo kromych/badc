@@ -256,7 +256,6 @@ Disassembly of section .text:
                	incl	%ecx
                	movl	%ecx, 0xc8(%rsp)
                	incl	%eax
-               	nop
                	cmpl	$0x186a0, %eax          # imm = 0x186A0
                	jl	<addr>
                	movl	$0x2, %edi

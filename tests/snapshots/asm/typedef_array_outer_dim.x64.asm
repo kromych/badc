@@ -58,7 +58,7 @@ Disassembly of section .text:
                	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vmovq	%xmm0, %r10
-               	leaq	(%rsp), %rcx
+               	leaq	%cs:(%rsp), %rcx
                	xorl	%edx, %edx
                	movq	%rdx, %rax
                	movq	%rax, %rdi
@@ -165,7 +165,6 @@ Disassembly of section .text:
                	movq	0x78(%rdx), %rdx
                	addq	%r8, %rdx
                	incq	%rax
-               	nopw	(%rax,%rax)
                	cmpl	$0x4, %eax
                	jl	<addr>
                	cmpq	%r10, %rdx

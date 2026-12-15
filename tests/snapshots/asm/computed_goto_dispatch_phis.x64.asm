@@ -89,7 +89,7 @@ Disassembly of section .text:
                	movq	(%rbx,%rax,8), %r9
                	movq	%r10, %rax
                	jmpq	*%r9
-               	movq	-0x8(%rsi), %r9
+               	movq	%cs:-0x8(%rsi), %r9
                	movq	-0x10(%rsi), %r10
                	movq	%r10, -0x8(%rsi)
                	movq	%r9, -0x10(%rsi)
@@ -99,7 +99,6 @@ Disassembly of section .text:
                	incq	%rcx
                	movq	(%rbx,%rax,8), %r9
                	movq	%r10, %rax
-               	nop
                	jmpq	*%r9
                	leaq	0x1(%rax), %r9
                	movq	(%rdi,%rax,8), %rax
@@ -195,14 +194,13 @@ Disassembly of section .text:
                	jb	<addr>
                	jmp	<addr>
                	addq	$-0x8, %rsi
-               	movq	-0x8(%rsi), %rdx
-               	subq	(%rsi), %rdx
+               	movq	%cs:-0x8(%rsi), %rdx
+               	subq	%cs:(%rsi), %rdx
                	movq	%rdx, -0x8(%rsi)
                	movq	%rcx, %rdx
                	leaq	0x1(%rdx), %rcx
                	movq	(%rdi,%rdx,8), %r9
                	incq	%r8
-               	nopw	(%rax,%rax)
                	cmpq	$0xd, %r9
                	jb	<addr>
                	jmp	<addr>
@@ -268,10 +266,9 @@ Disassembly of section .text:
                	jmp	<addr>
                	incq	%rax
                	movq	%rcx, %rdx
-               	leaq	0x1(%rdx), %rcx
+               	leaq	%cs:0x1(%rdx), %rcx
                	movq	(%rdi,%rdx,8), %r9
                	incq	%r8
-               	nopw	%cs:(%rax,%rax)
                	cmpq	$0xd, %r9
                	jb	<addr>
                	jmp	<addr>
@@ -333,7 +330,6 @@ Disassembly of section .text:
                	leaq	<rip>, %rsi # <addr>
                	incq	%rax
                	movzbq	-0x1(%rax), %r9
-               	nop
                	jmpq	*(%rsi,%r9,8)
                	leaq	<rip>, %rsi # <addr>
                	incq	%rax

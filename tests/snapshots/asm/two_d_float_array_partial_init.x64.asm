@@ -47,11 +47,10 @@ Disassembly of section .text:
                	jp	<addr>
                	jne	<addr>
                	movl	$0x2, %r10d
-               	leaq	(%rdi,%rdx), %r8
+               	leaq	%cs:(%rdi,%rdx), %r8
                	movss	0x8(%r8), %xmm0
                	addq	%rsi, %rdx
                	movss	0x8(%rdx), %xmm1
-               	nopw	%cs:(%rax,%rax)
                	ucomiss	%xmm1, %xmm0
                	jp	<addr>
                	jne	<addr>

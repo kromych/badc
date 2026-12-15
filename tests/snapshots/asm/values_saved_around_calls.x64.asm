@@ -81,7 +81,6 @@ Disassembly of section .text:
                	movq	%r11, 0x70(%rsp)
                	jmp	<addr>
                	incq	%rbx
-               	nop
                	cmpl	0x68(%rsp), %ebx
                	jge	<addr>
                	addq	%rbx, %rax
@@ -179,9 +178,8 @@ Disassembly of section .text:
                	incq	%rbx
                	cmpl	%ebp, %ebx
                	jge	<addr>
-               	addq	%rbx, 0x10(%rsp)
+               	addq	%rbx, %cs:0x10(%rsp)
                	movl	$0x1, %eax
-               	nop
                	jmp	<addr>
                	movq	%rcx, 0x10(%rsp,%rax,8)
                	incq	%rax
@@ -386,7 +384,7 @@ Disassembly of section .text:
                	incl	%ebx
                	cmpl	%ebp, %ebx
                	jge	<addr>
-               	leaq	0x10(%rsp), %r9
+               	leaq	%cs:0x10(%rsp), %r9
                	vmovd	%ebx, %xmm0
                	movl	$0x1, %eax
                	vpinsrd	$0x1, %eax, %xmm0, %xmm0
@@ -399,7 +397,6 @@ Disassembly of section .text:
                	movups	%xmm0, 0x10(%rsp)
                	vpxor	%xmm0, %xmm1, %xmm1
                	vpaddd	%xmm1, %xmm2, %xmm2
-               	nopl	(%rax)
                	testb	$0x1, %bl
                	jne	<addr>
                	movups	%xmm1, 0x20(%rsp)

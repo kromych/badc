@@ -102,7 +102,6 @@ Disassembly of section .text:
                	movl	$0x2, %r8d
                	movl	0x8(%rdx), %edx
                	addl	$0x2, %esi
-               	nopl	(%rax)
                	cmpl	%esi, %edx
                	jne	<addr>
                	movl	$0x3, %r11d
@@ -164,14 +163,12 @@ Disassembly of section .text:
                	shlq	$0x2, %rdx
                	movsbq	(%rcx,%rdx), %r9
                	leal	(%rsi,%rdx), %edi
-               	nopl	(%rax,%rax)
                	cmpl	%edi, %r9d
                	jne	<addr>
                	movl	$0x1, %r9d
                	addq	%rcx, %rdx
                	movsbq	0x1(%rdx), %rdx
                	incl	%edi
-               	nopl	(%rax)
                	cmpl	%edi, %edx
                	jne	<addr>
                	movl	$0x2, %ebx

@@ -118,10 +118,9 @@ Disassembly of section .text:
                	jne	<addr>
                	orl	$0x1, %ebx
                	jmp	<addr>
-               	leaq	0x58(%rsp), %rdx
+               	leaq	%cs:0x58(%rsp), %rdx
                	addq	%rdx, %rcx
                	movq	0x4(%rcx), %rcx
-               	nopw	(%rax,%rax)
                	cmpq	0x20(%rsp), %rcx
                	jne	<addr>
                	orl	$0x2, %ebx

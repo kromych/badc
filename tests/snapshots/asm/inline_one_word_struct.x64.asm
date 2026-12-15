@@ -27,7 +27,7 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x38, %rsp
-               	movq	$0x64, 0x8(%rsp)
+               	movq	$0x64, %cs:0x8(%rsp)
                	movq	$0xc8, 0x10(%rsp)
                	movq	$0x12c, 0x18(%rsp)      # imm = 0x12C
                	movq	$0x190, 0x20(%rsp)      # imm = 0x190
@@ -36,7 +36,6 @@ Disassembly of section .text:
                	movq	%rax, %rcx
                	addq	0x8(%rsp,%rax,8), %rcx
                	incq	%rax
-               	nop
                	cmpl	$0x5, %eax
                	jl	<addr>
                	xorl	%eax, %eax

@@ -80,13 +80,12 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	movl	$0x5, 0x18(%rsp)
                	jmp	<addr>
-               	movl	0x18(%rsp), %ecx
+               	movl	%cs:0x18(%rsp), %ecx
                	addl	%ecx, %eax
                	movl	0x18(%rsp), %ecx
                	decl	%ecx
                	movl	%ecx, 0x18(%rsp)
                	movl	0x18(%rsp), %ecx
-               	nop
                	testl	%ecx, %ecx
                	jg	<addr>
                	cmpl	$0xf, %eax

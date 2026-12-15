@@ -56,10 +56,9 @@ Disassembly of section .text:
                	andq	%rsi, %rax
                	testq	%rax, %rax
                	jne	<addr>
-               	leaq	0x1(%rcx), %rsi
+               	leaq	%cs:0x1(%rcx), %rsi
                	movq	%rsi, %rax
                	shlq	$0x6, %rax
-               	nop
                	cmpq	$0x64, %rax
                	jae	<addr>
                	movq	0x8(%rsp,%rcx,8), %rax

@@ -136,10 +136,9 @@ Disassembly of section .text:
                	jne	<addr>
                	cmpl	$0x27, %eax
                	jge	<addr>
-               	movb	%al, 0x10(%rsp,%rax)
+               	movb	%al, %cs:0x10(%rsp,%rax)
                	movb	%dl, 0x38(%rsp,%rax)
                	incq	%rax
-               	nop
                	cmpl	$0x27, %eax
                	jl	<addr>
                	leaq	0x38(%rsp), %rbx

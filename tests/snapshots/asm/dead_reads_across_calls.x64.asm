@@ -52,7 +52,6 @@ Disassembly of section .text:
                	xorl	%ebx, %ebx
                	movq	%rbx, %rbp
                	leaq	(%r14,%rbx), %rdi
-               	nop
                	callq	<addr>
                	addq	%rax, %rbp
                	incq	%rbx
@@ -114,9 +113,8 @@ Disassembly of section .text:
                	subq	%rax, %rdi
                	imulq	$0x7, %rcx, %rbp
                	callq	<addr>
-               	leaq	(%rbp,%rax), %rcx
+               	leaq	%cs:(%rbp,%rax), %rcx
                	movq	%rbx, %rdi
-               	nopl	(%rax)
                	testq	%rdi, %rdi
                	jg	<addr>
                	movq	%rcx, %rax

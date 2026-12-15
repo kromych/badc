@@ -187,7 +187,6 @@ Disassembly of section .text:
                	movq	%rax, %rsi
                	leaq	<rip>, %rdi
                	movb	$0x0, %al
-               	nopl	(%rax)
                	callq	<addr>
                	xorl	%edi, %edi
                	leaq	<rip>, %rsi

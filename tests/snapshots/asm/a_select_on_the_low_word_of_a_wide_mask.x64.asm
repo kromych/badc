@@ -99,7 +99,6 @@ Disassembly of section .text:
                	cmpl	(%rcx,%rbx,4), %eax
                	jne	<addr>
                	incq	%rbx
-               	nopl	(%rax)
                	cmpl	$0x6, %ebx
                	jl	<addr>
                	xorl	%eax, %eax

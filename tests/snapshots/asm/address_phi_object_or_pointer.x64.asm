@@ -63,8 +63,7 @@ Disassembly of section .text:
                	movslq	%ecx, %rcx
                	testb	$0x1, %al
                	jne	<addr>
-               	movq	(%rdi,%rax,8), %rcx
-               	nop
+               	movq	%cs:(%rdi,%rax,8), %rcx
                	jmp	<addr>
                	movq	%rdx, %rax
                	retq

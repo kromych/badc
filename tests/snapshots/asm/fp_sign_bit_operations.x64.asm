@@ -107,9 +107,8 @@ Disassembly of section .text:
                	callq	<addr>
                	movq	%xmm0, %rcx
                	leaq	<rip>, %rax # <addr>
-               	movq	(%rax,%rbx,8), %rax
+               	movq	%cs:(%rax,%rbx,8), %rax
                	orq	%rbp, %rax
-               	nopl	(%rax,%rax)
                	cmpq	%rax, %rcx
                	jne	<addr>
                	incq	%rbx
@@ -121,10 +120,9 @@ Disassembly of section .text:
                	callq	<addr>
                	callq	<addr>
                	callq	<addr>
-               	movl	(%rbp,%rbx,4), %edi
+               	movl	%cs:(%rbp,%rbx,4), %edi
                	movl	%edi, %ecx
                	andl	$0x7fffffff, %ecx       # imm = 0x7FFFFFFF
-               	nopl	(%rax)
                	cmpl	%ecx, %eax
                	jne	<addr>
                	callq	<addr>
@@ -179,7 +177,6 @@ Disassembly of section .text:
                	jmp	<addr>
                	movabsq	$0x3fd0000000000000, %r11 # imm = 0x3FD0000000000000
                	movq	%r11, %xmm2
-               	nop
                	jmp	<addr>
                	xorps	%xmm0, %xmm0
                	cvtsi2sd	%rax, %xmm0

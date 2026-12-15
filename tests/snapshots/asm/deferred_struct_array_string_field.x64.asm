@@ -56,16 +56,14 @@ Disassembly of section .text:
                	movl	$0x1, %eax
                	retq
                	xorl	%eax, %eax
-               	nopl	(%rax,%rax)
                	cmpb	$0x0, (%rdx,%rax)
                	jne	<addr>
                	movq	0x10(%rdi), %rcx
                	cmpb	$0x0, (%rcx,%rax)
                	je	<addr>
-               	movq	0x10(%rdi), %rcx
+               	movq	%cs:0x10(%rdi), %rcx
                	movsbq	(%rcx,%rax), %rcx
                	movsbq	(%rdx,%rax), %rsi
-               	nop
                	cmpl	%esi, %ecx
                	jne	<addr>
                	incq	%rax

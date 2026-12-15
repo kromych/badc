@@ -44,7 +44,6 @@ Disassembly of section .text:
                	movq	%r9, %rdx
                	imulq	%r10, %rdx
                	addq	%rsi, %rdx
-               	nopl	(%rax)
                	cmpl	%edi, %eax
                	jge	<addr>
                	addl	(%rdx,%rax,4), %ecx

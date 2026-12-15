@@ -363,15 +363,13 @@ Disassembly of section .text:
                	leaq	0x20(%rsp), %r14
                	testq	%rbx, %rbx
                	je	<addr>
-               	leaq	0x40(%rsp), %rdi
-               	nopl	(%rax)
+               	leaq	%cs:0x40(%rsp), %rdi
                	callq	<addr>
-               	leaq	0x40(%rsp), %rax
+               	leaq	%cs:0x40(%rsp), %rax
                	movups	(%rax), %xmm14
                	movups	%xmm14, (%r14)
                	movups	0x10(%rax), %xmm14
                	movups	%xmm14, 0x10(%r14)
-               	nopl	(%rax)
                	testl	%ebx, %ebx
                	jne	<addr>
                	cmpq	$0x1, 0x20(%rsp)
@@ -385,10 +383,9 @@ Disassembly of section .text:
                	movzbq	%cl, %rcx
                	testq	%rcx, %rcx
                	je	<addr>
-               	cmpq	$0x3, 0x30(%rsp)
+               	cmpq	$0x3, %cs:0x30(%rsp)
                	sete	%cl
                	movzbq	%cl, %rcx
-               	nopl	(%rax,%rax)
                	testq	%rcx, %rcx
                	je	<addr>
                	cmpq	$0x4, 0x38(%rsp)
@@ -396,17 +393,15 @@ Disassembly of section .text:
                	movzbq	%al, %rax
                	jmp	<addr>
                	movq	%rax, %rcx
-               	nop
                	jmp	<addr>
                	movq	%rax, %rcx
                	jmp	<addr>
                	cmpl	$0x1, %ebx
                	jne	<addr>
-               	cmpq	$0x4, 0x20(%rsp)
+               	cmpq	$0x4, %cs:0x20(%rsp)
                	sete	%cl
                	movzbq	%cl, %rcx
                	xorl	%eax, %eax
-               	nop
                	testq	%rcx, %rcx
                	je	<addr>
                	cmpq	$0x1, 0x28(%rsp)
@@ -438,10 +433,9 @@ Disassembly of section .text:
                	movzbq	%cl, %rcx
                	testq	%rcx, %rcx
                	je	<addr>
-               	cmpq	$0x1, 0x30(%rsp)
+               	cmpq	$0x1, %cs:0x30(%rsp)
                	sete	%cl
                	movzbq	%cl, %rcx
-               	nopl	(%rax)
                	testq	%rcx, %rcx
                	je	<addr>
                	cmpq	$0x2, 0x38(%rsp)
@@ -449,7 +443,6 @@ Disassembly of section .text:
                	movzbq	%al, %rax
                	jmp	<addr>
                	movq	%rax, %rcx
-               	nop
                	jmp	<addr>
                	movq	%rax, %rcx
                	jmp	<addr>

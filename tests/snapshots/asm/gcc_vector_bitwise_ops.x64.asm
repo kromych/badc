@@ -243,7 +243,7 @@ Disassembly of section .text:
                	movl	$0x8, %eax
                	addq	$0x78, %rsp
                	retq
-               	movw	$0x801, 0x30(%rsp)      # imm = 0x801
+               	movw	$0x801, %cs:0x30(%rsp)  # imm = 0x801
                	movw	$0xc7c8, 0x10(%rsp)     # imm = 0xC7C8
                	movw	$0x160f, 0x32(%rsp)     # imm = 0x160F
                	movw	$0xc5c6, 0x12(%rsp)     # imm = 0xC5C6
@@ -268,7 +268,6 @@ Disassembly of section .text:
                	movzbq	0x30(%rsp,%rax), %rcx
                	movzbq	0x10(%rsp,%rax), %r9
                	xorl	%r9d, %ecx
-               	nop
                	cmpl	%ecx, %r8d
                	jne	<addr>
                	incq	%rax

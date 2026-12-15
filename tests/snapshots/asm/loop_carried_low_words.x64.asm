@@ -189,7 +189,6 @@ Disassembly of section .text:
                	movq	%r8, %rax
                	cmovneq	%rdx, %rax
                	incl	%ecx
-               	nopl	(%rax)
                	cmpl	$0x8, %ecx
                	jl	<addr>
                	movl	%eax, (%r9,%rsi,4)
@@ -256,10 +255,9 @@ Disassembly of section .text:
                	movl	$0x12c, %edx            # imm = 0x12C
                	callq	<addr>
                	movq	%rax, %rbp
-               	movq	0x18(%rsp,%rbx,8), %rdi
+               	movq	%cs:0x18(%rsp,%rbx,8), %rdi
                	leaq	0x30(%rsp), %rsi
                	movl	$0x12c, %edx            # imm = 0x12C
-               	nopl	(%rax,%rax)
                	callq	<addr>
                	cmpl	%eax, %ebp
                	jne	<addr>
@@ -282,7 +280,6 @@ Disassembly of section .text:
                	movq	0x18(%rsp,%rbx,8), %rdi
                	leaq	0x30(%rsp), %rsi
                	movl	$0x12c, %edx            # imm = 0x12C
-               	nopl	(%rax)
                	callq	<addr>
                	cmpl	%eax, %ebp
                	jne	<addr>

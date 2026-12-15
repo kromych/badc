@@ -211,7 +211,7 @@ Disassembly of section .text:
                	callq	<addr>
                	movups	%xmm0, 0xf0(%rsp)
                	xorl	%eax, %eax
-               	movsbq	0x10(%rsp,%rax), %rdx
+               	movsbq	%cs:0x10(%rsp,%rax), %rdx
                	movsbq	0x20(%rsp,%rax), %rcx
                	addl	%ecx, %edx
                	movsbq	%dl, %rdx
@@ -224,7 +224,6 @@ Disassembly of section .text:
                	orl	%esi, %edx
                	movsbq	0xf0(%rsp,%rax), %rcx
                	movsbq	%dl, %rdx
-               	nopl	(%rax)
                	cmpl	%edx, %ecx
                	jne	<addr>
                	incq	%rax

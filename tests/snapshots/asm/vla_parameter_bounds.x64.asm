@@ -49,7 +49,6 @@ Disassembly of section .text:
                	cmpl	%esi, %ecx
                	jl	<addr>
                	incq	%rdx
-               	nop
                	cmpl	%edi, %edx
                	jl	<addr>
                	movl	%edi, %ecx

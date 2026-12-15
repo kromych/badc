@@ -44,10 +44,9 @@ Disassembly of section .text:
                	leaq	<rip>, %rdi
                	cmpb	$0x0, (%rsi,%rax)
                	je	<addr>
-               	movzbq	0x8(%rdx,%rax), %r8
+               	movzbq	%cs:0x8(%rdx,%rax), %r8
                	movsbq	(%rdi,%rax), %rcx
                	andl	$0xff, %ecx
-               	nop
                	cmpl	%ecx, %r8d
                	jne	<addr>
                	incq	%rax

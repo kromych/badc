@@ -224,7 +224,6 @@ Disassembly of section .text:
                	testq	%rax, %rax
                	cmoveq	%rcx, %rbx
                	movq	%r14, %rdi
-               	nopl	(%rax)
                	callq	<addr>
                	movq	%rax, %rbp
                	testq	%rbp, %rbp

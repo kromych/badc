@@ -36,7 +36,6 @@ Disassembly of section .text:
                	testl	%edx, %edx
                	cmovneq	%rsi, %rcx
                	incq	%rax
-               	nopl	(%rax)
                	cmpl	$0xa, %eax
                	jl	<addr>
                	movq	%rcx, %rax

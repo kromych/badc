@@ -225,7 +225,6 @@ Disassembly of section .text:
                	movb	$0x0, %al
                	callq	<addr>
                	incq	%rbx
-               	nopl	(%rax)
                	cmpl	$0x28, %ebx
                	jl	<addr>
                	leaq	<rip>, %rdi

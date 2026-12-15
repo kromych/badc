@@ -213,10 +213,9 @@ Disassembly of section .text:
                	movq	0xa8(%rsp), %rcx
                	xorl	%edx, %edx
                	jmp	<addr>
-               	movq	%rdx, 0x8(%rsp)
+               	movq	%rdx, %cs:0x8(%rsp)
                	movq	%rcx, %rsi
                	leaq	0x88(%rsp), %rdi
-               	nopl	(%rax)
                	callq	<addr>
                	movq	%rax, %rcx
                	movq	0x8(%rsp), %rdx

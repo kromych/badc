@@ -271,7 +271,6 @@ Disassembly of section .text:
                	cmpq	%rax, %r14
                	jne	<addr>
                	movq	%rbx, %rdi
-               	nop
                	callq	<addr>
                	movq	%rax, %r14
                	movq	%rbx, %rdi
@@ -285,7 +284,6 @@ Disassembly of section .text:
                	movq	%rax, %r14
                	movq	%rbx, %rdi
                	movq	$-0x10, %rsi
-               	nop
                	callq	<addr>
                	cmpq	%rax, %r14
                	jne	<addr>
@@ -306,7 +304,6 @@ Disassembly of section .text:
                	cmpq	%rax, %r14
                	jne	<addr>
                	movq	%rbx, %rdi
-               	nopl	(%rax)
                	callq	<addr>
                	movq	%rax, %r14
                	movq	%rbx, %rdi
@@ -340,7 +337,6 @@ Disassembly of section .text:
                	cmpq	%rax, %r14
                	jne	<addr>
                	movq	%rbx, %rdi
-               	nop
                	callq	<addr>
                	movq	%rax, %r14
                	movq	%rbx, %rdi
@@ -370,7 +366,6 @@ Disassembly of section .text:
                	movq	%rax, %r14
                	movq	%rbx, %rdi
                	movl	$0xffffff00, %esi       # imm = 0xFFFFFF00
-               	nopl	(%rax)
                	callq	<addr>
                	cmpl	%eax, %r14d
                	jne	<addr>
@@ -473,7 +468,6 @@ Disassembly of section .text:
                	andq	%rdi, %rsi
                	xorq	%rsi, %rcx
                	incq	%rdx
-               	nop
                	cmpl	$0x8, %edx
                	jl	<addr>
                	cmpq	%rcx, %rax

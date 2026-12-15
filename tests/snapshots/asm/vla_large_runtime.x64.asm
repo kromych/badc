@@ -74,10 +74,9 @@ Disassembly of section .text:
                	movq	%rax, %rdx
                	cmpq	%rcx, %rax
                	jge	<addr>
-               	movslq	(%rsi,%rax,4), %rdi
+               	movslq	%cs:(%rsi,%rax,4), %rdi
                	addq	%rdi, %rdx
                	incq	%rax
-               	nopl	(%rax)
                	cmpq	%rcx, %rax
                	jl	<addr>
                	movl	$0x2a, %eax

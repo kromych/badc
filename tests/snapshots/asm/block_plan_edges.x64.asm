@@ -161,7 +161,6 @@ Disassembly of section .text:
                	jne	<addr>
                	xchgq	%rcx, %rsi
                	xchgq	%rdx, %rcx
-               	nop
                	jmp	<addr>
                	imull	$0x64, %esi, %eax
                	imull	$0xa, %ecx, %ecx
@@ -178,7 +177,6 @@ Disassembly of section .text:
                	movabsq	$0x4000000000000000, %r11 # imm = 0x4000000000000000
                	movq	%r11, %xmm1
                	movq	%r8, %rax
-               	nopl	(%rax)
                	cmpl	$0x1, %eax
                	jl	<addr>
                	vfmadd132sd	<rip>, %xmm1, %xmm0 # xmm0 = (xmm0 * mem) + xmm1
@@ -286,7 +284,6 @@ Disassembly of section .text:
                	testl	%edx, %edx
                	cmovneq	%rdi, %rcx
                	incq	%rax
-               	nopl	(%rax)
                	cmpl	$0x8, %eax
                	jl	<addr>
                	cmpl	$0x5, %ecx

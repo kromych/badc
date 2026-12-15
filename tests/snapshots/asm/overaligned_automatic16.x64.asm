@@ -139,7 +139,6 @@ Disassembly of section .text:
                	movq	%rbx, %rdi
                	callq	<addr>
                	movq	%rbx, %rdi
-               	nopl	(%rax)
                	callq	<addr>
                	testl	%ebx, %ebx
                	jle	<addr>
@@ -175,7 +174,7 @@ Disassembly of section .text:
                	callq	<addr>
                	testl	%r14d, %r14d
                	jle	<addr>
-               	leaq	-0x1(%r14), %rcx
+               	leaq	%cs:-0x1(%r14), %rcx
                	leaq	0x78(%rsp), %rdx
                	imulq	$0x55555556, %rcx, %rax # imm = 0x55555556
                	shrq	$0x20, %rax
@@ -187,14 +186,12 @@ Disassembly of section .text:
                	movq	%rcx, (%rax)
                	movq	%rcx, 0x28(%rsp)
                	movq	%rcx, %rdi
-               	nop
                	callq	<addr>
                	movq	0x28(%rsp), %rcx
                	movq	%rcx, 0x28(%rsp)
                	movq	%rcx, %rdi
                	callq	<addr>
-               	movq	0x28(%rsp), %rcx
-               	nopl	(%rax)
+               	movq	%cs:0x28(%rsp), %rcx
                	testl	%ecx, %ecx
                	jle	<addr>
                	leal	-0x1(%rcx), %edi

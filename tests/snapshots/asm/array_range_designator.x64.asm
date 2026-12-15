@@ -62,7 +62,6 @@ Disassembly of section .text:
                	jne	<addr>
                	leaq	<rip>, %rax # <addr>
                	addq	%rbp, %rax
-               	nop
                	cmpl	$0x7, 0x10(%rax)
                	jne	<addr>
                	incq	%rbx

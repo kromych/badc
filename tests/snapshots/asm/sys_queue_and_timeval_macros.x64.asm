@@ -126,12 +126,11 @@ Disassembly of section .text:
                	addq	%rsi, %rdx
                	movq	%rdx, 0x18(%rsp)
                	jmp	<addr>
-               	movq	0x20(%rsp), %rdx
+               	movq	%cs:0x20(%rsp), %rdx
                	leaq	0x28(%rsp), %rsi
                	imulq	$0x48, %rax, %rdi
                	addq	%rdi, %rsi
                	movq	%rsi, 0x38(%rdx)
-               	nop
                	jmp	<addr>
                	xorl	%edx, %edx
                	movq	%rcx, %rax
@@ -141,7 +140,6 @@ Disassembly of section .text:
                	movslq	(%rax), %rsi
                	addq	%rsi, %rdx
                	movq	0x8(%rax), %rax
-               	nopl	(%rax)
                	testq	%rax, %rax
                	jne	<addr>
                	cmpq	$0x141, %rdx            # imm = 0x141
@@ -276,10 +274,9 @@ Disassembly of section .text:
                	testq	%rcx, %rcx
                	je	<addr>
                	imulq	$0xa, %rax, %rax
-               	movslq	(%rcx), %rdx
+               	movslq	%cs:(%rcx), %rdx
                	addq	%rdx, %rax
                	movq	0x8(%rcx), %rcx
-               	nopl	(%rax,%rax)
                	testq	%rcx, %rcx
                	jne	<addr>
                	movq	(%rsp), %rcx
@@ -289,7 +286,6 @@ Disassembly of section .text:
                	movslq	(%rcx), %rdx
                	addq	%rdx, %rax
                	movq	0x10(%rcx), %rcx
-               	nopl	(%rax)
                	testq	%rcx, %rcx
                	jne	<addr>
                	movq	<rip>, %rcx # <addr>
@@ -299,7 +295,6 @@ Disassembly of section .text:
                	movslq	(%rcx), %rdx
                	addq	%rdx, %rax
                	movq	0x20(%rcx), %rcx
-               	nop
                	testq	%rcx, %rcx
                	jne	<addr>
                	movq	0x8(%rsp), %rcx
@@ -309,7 +304,6 @@ Disassembly of section .text:
                	movslq	(%rcx), %rdx
                	addq	%rdx, %rax
                	movq	0x28(%rcx), %rcx
-               	nopl	(%rax)
                	testq	%rcx, %rcx
                	jne	<addr>
                	leaq	0x18(%rsp), %rdx

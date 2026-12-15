@@ -38,7 +38,6 @@ Disassembly of section .text:
                	je	<addr>
                	addq	%rax, <rip> # <addr>
                	incq	%rsi
-               	nop
                	cmpl	$0x2, %ecx
                	jb	<addr>
                	cmpl	$0x3, %ecx

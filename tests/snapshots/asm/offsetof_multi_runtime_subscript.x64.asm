@@ -41,12 +41,11 @@ Disassembly of section .text:
                	addl	$0x2, %esi
                	cmpl	%edi, %esi
                	jne	<addr>
-               	leal	0x2(%rcx), %esi
+               	leal	%cs:0x2(%rcx), %esi
                	shll	%esi
                	addl	$0x2, %esi
                	leal	0x4(%rdx), %edi
                	addl	$0x2, %edi
-               	nopl	(%rax,%rax)
                	cmpl	%esi, %edi
                	jne	<addr>
                	leal	0x3(%rcx), %esi
@@ -77,7 +76,6 @@ Disassembly of section .text:
                	addl	$0x2, %edx
                	addl	$0xc, %ecx
                	addl	$0x2, %ecx
-               	nop
                	cmpl	%edx, %ecx
                	jne	<addr>
                	incl	%eax
@@ -96,7 +94,6 @@ Disassembly of section .text:
                	shll	$0x3, %edx
                	addl	%edi, %edx
                	leal	0x48(%rdx), %r9d
-               	nopl	(%rax)
                	cmpl	%r8d, %r9d
                	jne	<addr>
                	incl	%ecx
@@ -122,11 +119,10 @@ Disassembly of section .text:
                	cmpl	%edi, %esi
                	jne	<addr>
                	addl	$0x4, %ecx
-               	leal	0x50(%rcx), %esi
+               	leal	%cs:0x50(%rcx), %esi
                	leal	0x1(%rdx), %ecx
                	shll	$0x2, %ecx
                	addl	$0x50, %ecx
-               	nopl	(%rax)
                	cmpl	%ecx, %esi
                	jne	<addr>
                	incl	%eax

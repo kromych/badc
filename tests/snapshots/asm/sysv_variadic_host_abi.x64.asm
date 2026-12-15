@@ -59,15 +59,13 @@ Disassembly of section .text:
                	xorl	%ecx, %ecx
                	jmp	<addr>
                	incl	%ecx
-               	nop
                	cmpl	$0xa, %ecx
                	jge	<addr>
                	testb	$0x1, %cl
                	jne	<addr>
-               	leaq	-0x18(%rbp), %rdx
+               	leaq	%cs:-0x18(%rbp), %rdx
                	movq	%rdx, %r11
                	movl	(%r11), %r10d
-               	nopl	(%rax,%rax)
                	cmpq	$0x30, %r10
                	jae	<addr>
                	addq	0x10(%r11), %r10

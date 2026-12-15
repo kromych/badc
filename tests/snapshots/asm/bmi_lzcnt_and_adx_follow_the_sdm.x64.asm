@@ -201,7 +201,6 @@ Disassembly of section .text:
                	shll	%esi
                	leaq	-0x1(%rcx), %r9
                	andq	%r9, %rcx
-               	nopl	(%rax)
                	testq	%rcx, %rcx
                	je	<addr>
                	movl	%esi, %r9d
@@ -251,7 +250,6 @@ Disassembly of section .text:
                	shlq	%rsi
                	leaq	-0x1(%rcx), %r9
                	andq	%r9, %rcx
-               	nopl	(%rax,%rax)
                	testq	%rcx, %rcx
                	jne	<addr>
                	cmpl	$0x3, %edx
@@ -295,7 +293,6 @@ Disassembly of section .text:
                	shlq	%rsi
                	leaq	-0x1(%rcx), %r9
                	andq	%r9, %rcx
-               	nopl	(%rax)
                	testq	%rcx, %rcx
                	jne	<addr>
                	cmpq	$0xe, %rdx

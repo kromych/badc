@@ -27,7 +27,7 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x28, %rsp
-               	leaq	(%rsp), %rsi
+               	leaq	%cs:(%rsp), %rsi
                	leaq	<rip>, %rax
                	movups	(%rax), %xmm14
                	movups	%xmm14, (%rsi)
@@ -41,7 +41,6 @@ Disassembly of section .text:
                	imull	0x10(%rsp,%rax,4), %edx
                	addl	%edx, %ecx
                	incq	%rax
-               	nopl	(%rax)
                	cmpl	$0x4, %eax
                	jl	<addr>
                	xorl	%eax, %eax

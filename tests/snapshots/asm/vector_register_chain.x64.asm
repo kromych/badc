@@ -252,9 +252,8 @@ Disassembly of section .text:
                	movzbq	0x30(%rsp,%rcx), %r8
                	cmpl	%r8d, %edi
                	jne	<addr>
-               	movzbq	(%rsi,%rcx), %rdi
-               	movzbq	0x60(%rsp,%rcx), %r8
-               	nopl	(%rax)
+               	movzbq	%cs:(%rsi,%rcx), %rdi
+               	movzbq	%cs:0x60(%rsp,%rcx), %r8
                	cmpl	%r8d, %edi
                	jne	<addr>
                	incq	%rcx

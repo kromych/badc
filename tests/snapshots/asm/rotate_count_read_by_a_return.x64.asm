@@ -45,7 +45,6 @@ Disassembly of section .text:
                	movq	%rdi, %rbp
                	rorl	%cl, %ebp
                	movq	%rbx, %rsi
-               	nopl	(%rax,%rax)
                	callq	<addr>
                	movl	$0x20, %ecx
                	subq	%rbx, %rcx
@@ -54,7 +53,6 @@ Disassembly of section .text:
                	cmpl	%ebp, <rip> # <addr>
                	jne	<addr>
                	incq	%rbx
-               	nopl	(%rax)
                	cmpl	$0x20, %ebx
                	jb	<addr>
                	xorl	%eax, %eax

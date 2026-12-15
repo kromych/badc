@@ -249,7 +249,7 @@ Disassembly of section .text:
                	xorps	%xmm1, %xmm1
                	cmpl	-0xe0(%rbp), %ebx
                	jge	<addr>
-               	leaq	-0x18(%rbp), %rax
+               	leaq	%cs:-0x18(%rbp), %rax
                	movq	%rax, %r11
                	movq	0x8(%r11), %r10
                	addq	$0xf, %r10
@@ -271,7 +271,6 @@ Disassembly of section .text:
                	movsd	0xc8(%rsp), %xmm1
                	addsd	%xmm0, %xmm1
                	incl	%ebx
-               	nopl	(%rax,%rax)
                	cmpl	-0xe0(%rbp), %ebx
                	jl	<addr>
                	leaq	-0x18(%rbp), %rax

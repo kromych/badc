@@ -56,7 +56,6 @@ Disassembly of section .text:
                	xchgq	%r8, %rcx
                	xchgq	%rsi, %rdx
                	xchgq	%r8, %r10
-               	nopl	(%rax)
                	cmpq	%rdi, %rax
                	jl	<addr>
                	imulq	$0xf4240, %rsi, %rax    # imm = 0xF4240
@@ -121,7 +120,6 @@ Disassembly of section .text:
                	movq	%xmm0, %rdx
                	incq	%rax
                	xchgq	%rdx, %rcx
-               	nopl	(%rax)
                	cmpq	%rdi, %rax
                	jl	<addr>
                	movq	%rdx, %xmm0

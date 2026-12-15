@@ -85,7 +85,6 @@ Disassembly of section .text:
                	movq	$0x0, 0x8(%rcx)
                	movq	$0x0, 0x10(%rcx)
                	movq	%rcx, 0x10(%rbx)
-               	nop
                	jmp	<addr>
                	cmpq	(%rcx), %rbp
                	jge	<addr>
@@ -136,8 +135,7 @@ Disassembly of section .text:
                	movq	0x10(%rax), %rdi
                	callq	<addr>
                	jmp	<addr>
-               	movq	0x10(%rdi), %rax
-               	nop
+               	movq	%cs:0x10(%rdi), %rax
                	testq	%rax, %rax
                	jne	<addr>
                	xorl	%eax, %eax

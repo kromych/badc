@@ -85,12 +85,11 @@ Disassembly of section .text:
                	incq	%rax
                	cmpl	$0x3, %eax
                	jge	<addr>
-               	leaq	(%rsi,%rax), %r8
+               	leaq	%cs:(%rsi,%rax), %r8
                	incq	%r8
                	xorps	%xmm0, %xmm0
                	cvtsi2sd	%r8, %xmm0
                	movsd	%xmm0, (%rdx,%rax,8)
-               	nopl	(%rax)
                	cmpl	%eax, %ecx
                	jne	<addr>
                	movabsq	$0x3ff0000000000000, %r11 # imm = 0x3FF0000000000000
@@ -99,7 +98,6 @@ Disassembly of section .text:
                	xorps	%xmm0, %xmm0
                	jmp	<addr>
                	incq	%rcx
-               	nopl	(%rax)
                	cmpl	$0x3, %ecx
                	jl	<addr>
                	xorl	%esi, %esi

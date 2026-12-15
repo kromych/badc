@@ -52,7 +52,6 @@ Disassembly of section .text:
                	movl	$0x4, %eax
                	jmp	<addr>
                	movl	$0x5, %eax
-               	nop
                	jmp	<addr>
                	movl	$0x6, %eax
                	jmp	<addr>

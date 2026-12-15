@@ -64,7 +64,6 @@ Disassembly of section .text:
                	andl	$0xff, %ecx
                	movb	%cl, 0x43(%rsp,%rax)
                	addq	$0x4, %rax
-               	nopw	(%rax,%rax)
                	cmpl	$0x40, %eax
                	jb	<addr>
                	movq	0x40(%rsp), %rax
@@ -230,7 +229,6 @@ Disassembly of section .text:
                	bswapq	%rcx
                	addq	%rdi, %rsi
                	xorq	%rsi, %rax
-               	nopl	(%rax,%rax)
                	cmpq	%rax, %rcx
                	jne	<addr>
                	incq	%rdx

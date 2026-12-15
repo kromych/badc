@@ -43,9 +43,8 @@ Disassembly of section .text:
                	movq	(%rbx), %rax
                	testq	%rax, %rax
                	je	<addr>
-               	leaq	0x1(%rax), %rdi
+               	leaq	%cs:0x1(%rax), %rdi
                	movl	$0x3d, %esi
-               	nop
                	callq	<addr>
                	movq	%rax, %rbp
                	testq	%rbp, %rbp
@@ -55,7 +54,6 @@ Disassembly of section .text:
                	je	<addr>
                	movq	%rbp, %rcx
                	subq	%rsi, %rcx
-               	nop
                	cmpq	$0x100, %rcx            # imm = 0x100
                	jae	<addr>
                	movq	%rcx, 0x18(%rsp)

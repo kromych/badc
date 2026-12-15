@@ -62,11 +62,10 @@ Disassembly of section .text:
                	movl	0x4(%r11), %r10d
                	cmpq	$0xb0, %r10
                	jae	<addr>
-               	addq	0x10(%r11), %r10
+               	addq	%cs:0x10(%r11), %r10
                	addl	$0x10, 0x4(%r11)
-               	nopl	(%rax)
                	jmp	<addr>
-               	movq	0x8(%r11), %r10
+               	movq	%cs:0x8(%r11), %r10
                	addq	$0xf, %r10
                	andq	$-0x10, %r10
                	movq	%r10, 0x8(%r11)
@@ -83,8 +82,6 @@ Disassembly of section .text:
                	cvtss2sd	%xmm0, %xmm0
                	vaddsd	%xmm0, %xmm1, %xmm0
                	incl	%eax
-               	nopw	%cs:(%rax,%rax)
-               	nop
                	cmpl	-0xd0(%rbp), %eax
                	jl	<addr>
                	leaq	-0x18(%rbp), %rax
@@ -187,7 +184,7 @@ Disassembly of section .text:
                	xorps	%xmm0, %xmm0
                	cmpl	-0xe0(%rbp), %eax
                	jge	<addr>
-               	leaq	-0x30(%rbp), %rcx
+               	leaq	%cs:-0x30(%rbp), %rcx
                	movq	%rcx, %r11
                	movq	0x8(%r11), %r10
                	addq	$0x18, 0x8(%r11)
@@ -209,7 +206,6 @@ Disassembly of section .text:
                	cvtss2sd	%xmm1, %xmm1
                	addsd	%xmm1, %xmm0
                	incl	%eax
-               	nop
                	cmpl	-0xe0(%rbp), %eax
                	jl	<addr>
                	leaq	-0x30(%rbp), %rax

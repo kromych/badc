@@ -82,7 +82,7 @@ fn build_and_run_outcome_with_options(src: &str, stem: &str, opts: NativeOptions
     }
 }
 
-fn exec_with_retry(path: &Path) -> std::io::Result<std::process::Output> {
+pub(super) fn exec_with_retry(path: &Path) -> std::io::Result<std::process::Output> {
     exec_with_retry_args(path, &[])
 }
 
@@ -118,7 +118,7 @@ fn exec_with_retry_args(path: &Path, args: &[&str]) -> std::io::Result<std::proc
     super::image_command(path).args(args).output()
 }
 
-fn set_executable(path: &Path) {
+pub(super) fn set_executable(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let meta = std::fs::metadata(path).unwrap();
     let mut perms = meta.permissions();

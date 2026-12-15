@@ -59,7 +59,6 @@ Disassembly of section .text:
                	movups	(%rsi), %xmm0
                	movups	%xmm0, (%rax)
                	incq	%rdx
-               	nopl	(%rax)
                	cmpl	$0x14, %edx
                	jl	<addr>
                	xorl	%esi, %esi
@@ -372,7 +371,6 @@ Disassembly of section .text:
                	cmpl	$0x4, %eax
                	jl	<addr>
                	incl	%r8d
-               	nop
                	cmpl	$0x4, %r8d
                	jl	<addr>
                	movups	0x170(%rsp), %xmm14

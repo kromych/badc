@@ -214,7 +214,6 @@ Disassembly of section .text:
                	addl	$0x2, %ecx
                	movl	%ecx, 0x8(%r9)
                	incq	%rax
-               	nopl	(%rax)
                	cmpl	%edi, %eax
                	jl	<addr>
                	leal	(%rdi,%rdi,2), %eax

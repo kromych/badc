@@ -322,7 +322,6 @@ Disassembly of section .text:
                	vmovups	%ymm4, (%r9)
                	vpaddd	%ymm1, %ymm0, %ymm0
                	addq	$0x20, %rax
-               	nopl	(%rax)
                	cmpq	%r8, %rax
                	jne	<addr>
                	vzeroupper
@@ -551,14 +550,12 @@ Disassembly of section .text:
                	movq	%r14, %rsi
                	leaq	0x7a8(%rsp), %rdi
                	movl	$0x11, %edx
-               	nopl	(%rax)
                	callq	<addr>
                	cmpl	%ebp, %eax
                	jne	<addr>
                	movq	%r14, %rsi
                	leaq	0x8b8(%rsp), %rdi
                	movl	$0xcafebabe, %edx       # imm = 0xCAFEBABE
-               	nopl	(%rax)
                	callq	<addr>
                	cmpl	%ebx, %eax
                	jne	<addr>
@@ -656,19 +653,17 @@ Disassembly of section .text:
                	callq	<addr>
                	movl	$0x0, 0xb00(%rsp)
                	jmp	<addr>
-               	movslq	0xb00(%rsp), %rax
+               	movslq	%cs:0xb00(%rsp), %rax
                	movl	0x1e8(%rsp,%rax,4), %ecx
                	movslq	0xb00(%rsp), %rdx
                	movl	0x7a8(%rsp,%rdx,4), %edx
                	movl	0xb00(%rsp), %esi
                	addl	$0x3, %esi
                	movslq	%esi, %rsi
-               	nop
                	cmpl	0x7a8(%rsp,%rsi,4), %edx
                	jle	<addr>
-               	movslq	0xb00(%rsp), %rdx
+               	movslq	%cs:0xb00(%rsp), %rdx
                	movl	0x280(%rsp,%rdx,4), %eax
-               	nopl	(%rax)
                	cmpl	%eax, %ecx
                	jne	<addr>
                	movslq	0xb00(%rsp), %rcx
@@ -683,9 +678,8 @@ Disassembly of section .text:
                	cmpl	%eax, %ecx
                	je	<addr>
                	jmp	<addr>
-               	movslq	0xb00(%rsp), %rdx
+               	movslq	%cs:0xb00(%rsp), %rdx
                	movl	0x610(%rsp,%rdx,4), %eax
-               	nop
                	jmp	<addr>
                	movslq	0xb00(%rsp), %rdx
                	movl	0x318(%rsp,%rdx,4), %eax
@@ -740,7 +734,6 @@ Disassembly of section .text:
                	leal	(%rdx,%rdx,2), %edx
                	movl	%eax, %edi
                	subl	%edx, %edi
-               	nop
                	testl	%edi, %edi
                	je	<addr>
                	imulq	$0x24924925, %rax, %rdx # imm = 0x24924925

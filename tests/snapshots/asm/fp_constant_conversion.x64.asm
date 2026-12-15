@@ -66,8 +66,8 @@ Disassembly of section .text:
                	addq	0x10(%r11), %r10
                	addl	$0x10, 0x4(%r11)
                	jmp	<addr>
-               	movq	0x8(%r11), %r10
-               	addq	$0x8, 0x8(%r11)
+               	movq	%cs:0x8(%r11), %r10
+               	addq	$0x8, %cs:0x8(%r11)
                	movq	%r10, %rsi
                	movsd	(%rsi), %xmm0
                	vmovq	(%rdx,%rax,8), %xmm1
@@ -79,7 +79,6 @@ Disassembly of section .text:
                	orq	%r10, %rsi
                	addl	%esi, %ecx
                	incq	%rax
-               	nopl	(%rax)
                	cmpl	-0xd0(%rbp), %eax
                	jl	<addr>
                	leaq	-0x18(%rbp), %rax

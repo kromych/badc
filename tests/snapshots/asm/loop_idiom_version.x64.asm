@@ -259,8 +259,7 @@ Disassembly of section .text:
                	addq	0x30(%rsp), %rsi
                	movq	%rbx, %rdx
                	callq	<addr>
-               	movl	$0x0, 0x60(%rsp)
-               	nop
+               	movl	$0x0, %cs:0x60(%rsp)
                	jmp	<addr>
                	movslq	0x60(%rsp), %rax
                	movslq	0x60(%rsp), %rcx
@@ -425,8 +424,7 @@ Disassembly of section .text:
                	jne	<addr>
                	vzeroupper
                	leaq	<rip>, %rax # <addr>
-               	addq	0x38(%rsp), %rax
-               	nopl	(%rax)
+               	addq	%cs:0x38(%rsp), %rax
                	testl	%ebx, %ebx
                	jbe	<addr>
                	movq	%rax, %rcx
@@ -436,7 +434,6 @@ Disassembly of section .text:
                	movq	%rax, %rdi
                	movq	%rbx, %rdx
                	movq	%r12, %rsi
-               	nopl	(%rax)
                	callq	<addr>
                	movl	$0x0, 0x68(%rsp)
                	jmp	<addr>
@@ -474,9 +471,8 @@ Disassembly of section .text:
                	incq	%rbx
                	cmpl	$0x14, %ebx
                	jbe	<addr>
-               	addq	$0x1, 0x30(%rsp)
+               	addq	$0x1, %cs:0x30(%rsp)
                	movq	0x30(%rsp), %rax
-               	nopl	(%rax)
                	cmpl	$0x8, %eax
                	jl	<addr>
                	addq	$0x1, 0x38(%rsp)
@@ -1032,7 +1028,6 @@ Disassembly of section .text:
                	movq	%rbp, %rdi
                	leaq	<rip>, %rsi # <addr>
                	movl	$0x40, %edx
-               	nopl	(%rax,%rax)
                	callq	<addr>
                	movslq	%eax, %rax
                	testq	%rax, %rax
@@ -1186,7 +1181,6 @@ Disassembly of section .text:
                	jle	<addr>
                	movq	%r13, %rcx
                	subq	%rbp, %rcx
-               	nopl	(%rax)
                	cmpq	%rbx, %rcx
                	jb	<addr>
                	movq	%r13, %rdi
@@ -1209,7 +1203,6 @@ Disassembly of section .text:
                	movq	%rbp, %rdi
                	leaq	<rip>, %rsi # <addr>
                	movl	$0x40, %edx
-               	nopl	(%rax)
                	callq	<addr>
                	movslq	%eax, %rax
                	testq	%rax, %rax

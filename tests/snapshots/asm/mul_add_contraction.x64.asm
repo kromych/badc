@@ -58,7 +58,6 @@ Disassembly of section .text:
                	xorl	%ecx, %r8d
                	movl	0x10(%rdi), %edi
                	xorl	%ecx, %edi
-               	nopl	(%rax)
                	cmpl	%edi, %r8d
                	jne	<addr>
                	imulq	$0x18, %rax, %rcx
@@ -66,7 +65,6 @@ Disassembly of section .text:
                	cmpl	0x10(%rcx), %edx
                	jne	<addr>
                	incq	%rax
-               	nopl	(%rax)
                	cmpl	$0x7, %eax
                	jb	<addr>
                	leaq	<rip>, %rdx # <addr>

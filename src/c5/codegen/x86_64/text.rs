@@ -228,29 +228,44 @@ pub(crate) fn segment(text: &mut Text, prefix: u8) {
         0x64 => "%fs:",
         _ => "%gs:",
     };
-    let Some(ops) = text.text.find(' ').map(|i| i + 1) else {
-        return text.insert(0, &format!("{} ", prefix_name(prefix)));
-    };
+    match memory_operand(&text.text) {
+        Some(at) => text.insert(at, seg),
+        None => text.insert(0, &format!("{} ", prefix_name(prefix))),
+    }
+}
+
+/// Padding's redundant overrides `prefix` as llvm-objdump reads them: `%cs:`
+/// on a memory operand, else nothing.
+pub(crate) fn pad_prefix(text: &mut Text, prefix: u8) {
+    if prefix == 0x2E
+        && let Some(at) = memory_operand(&text.text)
+    {
+        text.insert(at, "%cs:");
+    }
+}
+
+/// Where the first memory operand of `text` starts, past a `*`.
+fn memory_operand(text: &str) -> Option<usize> {
+    let ops = text.find(' ')? + 1;
     let mut at = ops;
     let mut depth = 0;
-    let bytes = text.text.as_bytes();
+    let bytes = text.as_bytes();
     for i in ops..=bytes.len() {
         match bytes.get(i) {
             Some(b'(') => depth += 1,
             Some(b')') => depth -= 1,
             Some(b',') | None if depth == 0 => {
-                let op = text.text[at..i].trim_start();
+                let op = text[at..i].trim_start();
                 let start = i - op.len();
                 if op.contains('(') || !(op.starts_with('$') || op.starts_with('%')) {
-                    text.insert(start + usize::from(op.starts_with('*')), seg);
-                    return;
+                    return Some(start + usize::from(op.starts_with('*')));
                 }
                 at = i + 1;
             }
             _ => {}
         }
     }
-    text.insert(0, &format!("{} ", prefix_name(prefix)));
+    None
 }
 
 /// `disp(%base,%index,scale)`; a zero displacement and a unit scale are

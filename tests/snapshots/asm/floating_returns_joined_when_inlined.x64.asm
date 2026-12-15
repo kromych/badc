@@ -52,7 +52,6 @@ Disassembly of section .text:
                	shlq	$0x5, %rax
                	leaq	(%rbp,%rax), %rdi
                	movl	(%rdi), %eax
-               	nopl	(%rax,%rax)
                	cmpl	$0x1, %eax
                	jne	<addr>
                	movsd	0x10(%rdi), %xmm0
@@ -99,7 +98,6 @@ Disassembly of section .text:
                	shlq	$0x5, %rcx
                	leaq	(%rdi,%rcx), %rdx
                	movl	(%rdx), %ecx
-               	nop
                	cmpl	$0x5, %ecx
                	je	<addr>
                	cmpl	$0x1, %ecx

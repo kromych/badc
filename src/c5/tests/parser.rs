@@ -7108,6 +7108,51 @@ fn value_builtins_check_their_operands() {
     );
 }
 
+/// The classification builtins take one real floating operand, which
+/// `signbitf` and `signbitl` convert as a parameter would; `fpclassify`
+/// takes its five classes as integer constants first.
+#[test]
+fn classification_builtins_check_their_operands() {
+    let with_main = |body: &str| alloc::format!("{body}\nint main(void) {{ return 0; }}\n");
+    for (body, needle) in [
+        (
+            "int f(int i) { return __builtin_isnan(i); }",
+            "non-floating-point argument in call to `__builtin_isnan`",
+        ),
+        (
+            "int f(double *p) { return __builtin_signbit(p); }",
+            "non-floating-point argument in call to `__builtin_signbit`",
+        ),
+        (
+            "int f(void) { return __builtin_fpclassify(0, 1, 2, 3, 4, 5); }",
+            "non-floating-point argument in call to `__builtin_fpclassify`",
+        ),
+        (
+            "static int s = __builtin_isinf_sign(1);",
+            "non-floating-point argument in call to `__builtin_isinf_sign`",
+        ),
+        (
+            "int f(double x, int k) { return __builtin_fpclassify(k, 1, 2, 3, 4, x); }",
+            "argument 1 of `__builtin_fpclassify` is not an integer constant expression",
+        ),
+        (
+            "int f(double x) { return __builtin_isinf(x, x); }",
+            "too many arguments to `__builtin_isinf` (expected 1)",
+        ),
+        (
+            "int f(void) { return __builtin_fpclassify(0, 1, 2, 3, 4); }",
+            "too few arguments to `__builtin_fpclassify` (expected 6, got 5)",
+        ),
+    ] {
+        expect_compile_error(&with_main(body), needle);
+    }
+    let converted = "static int s = __builtin_signbitf(-1) + __builtin_signbitl(-1);\n\
+                     int f(int i) { return __builtin_signbitf(i) + __builtin_signbitl(i); }";
+    Compiler::new(with_main(converted))
+        .compile()
+        .expect("compile");
+}
+
 /// A diagnostic about a `__builtin_` call names the spelling the call used:
 /// a library builtin (`__builtin_strlen` binds `strlen`, whether a header
 /// declares it or not) and an intrinsic one, for the argument count and an

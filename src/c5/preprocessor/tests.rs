@@ -4488,6 +4488,10 @@ fn builtin_table_answers_all_three_roles() {
     // The classifications that fold from the operand and the absolute
     // values are no calls, so a freestanding unit can take them.
     for name in [
+        "__builtin_isnan",
+        "__builtin_isinf_sign",
+        "__builtin_fpclassify",
+        "__builtin_signbitl",
         "__builtin_isdigit",
         "__builtin_isascii",
         "__builtin_toascii",

@@ -102,6 +102,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("mm_malloc_name_macros.c", 42),
     row("builtin_library_functions_need_no_declaration.c", 0),
     row("c99_comparison_macros_raise_no_invalid.c", 0),
+    row("gcc_classification_builtins_read_the_encoding.c", 0),
     row("cpuid_h_reads_the_processor.c", 0),
     row("x86_system_builtins_read_the_processor.c", 0),
     row("x86_system_wrappers_execute.c", 0),
@@ -2294,6 +2295,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("case_range_wide.c", 0),
     row("cast_fn_ptr_named_param_scope.c", 0),
     row("char_constant_int_type.c", 0),
+    no_status("classification_builtins_raise_no_exception.c", BADC_DEFINED),
     no_status("code_as_data.c", NO_ONE_STATUS),
     row("compound_literal_addr_init.c", 0),
     row("compound_literal_array_element.c", 0),
@@ -2583,11 +2585,13 @@ pub(crate) const FIXTURES: &[Fixture] = &[
 /// leave sp as it found it; badc's frames follow one that leaves it moved
 /// (`Frame::dynamic_sp`), a stack switch spanning statements or a statement
 /// that lists sp as clobbered. badc's `math_errhandling` is `MATH_ERREXCEPT`
-/// on every target, where glibc's adds `MATH_ERRNO`. Every backend runs
-/// these at -O0 and -O.
+/// on every target, where glibc's adds `MATH_ERRNO`. Its classification
+/// builtins raise no exception for a signaling NaN, where gcc's and clang's
+/// may. Every backend runs these at -O0 and -O.
 pub(crate) const BADC_FIXTURES: &[(&str, i32)] = &[
     ("inline_asm_stack_switch_spill.c", 0),
     ("inline_asm_declared_sp_clobber.c", 0),
     ("inline_asm_leaf_sp_clobber.c", 0),
     ("math_errhandling_is_floating_exceptions.c", 0),
+    ("classification_builtins_raise_no_exception.c", 0),
 ];

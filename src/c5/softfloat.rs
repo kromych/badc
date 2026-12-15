@@ -344,6 +344,13 @@ impl F128 {
         self.0 & SIGN != 0
     }
 
+    /// Whether the value is finite, non-zero, and below the least normal
+    /// magnitude of `fmt`.
+    pub fn is_subnormal_in(self, fmt: Format) -> bool {
+        let e = ((self.0 & EXP_ALL) >> FRAC) as i64;
+        self.is_finite() && !self.is_zero() && e - BIAS < fmt.emin()
+    }
+
     pub fn abs(self) -> Self {
         Self(self.0 & !SIGN)
     }

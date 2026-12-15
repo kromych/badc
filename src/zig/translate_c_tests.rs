@@ -1549,6 +1549,83 @@ fn a_function_whose_end_is_reachable_returns_undefined() {
 }
 
 #[test]
+fn a_union_initializes_the_member_its_list_names() {
+    // C17 6.7.9p17, p18: a union's list initializes its first member or the
+    // one a designator names, also through a designator list; the member
+    // it names is the one Translator.transInitListExprRecord spells.
+    let out = translate(
+        "union U { int i; float f; char c[4]; };\n\
+         union V { int i; int j; struct { short lo, hi; } h; };\n\
+         union W { union V v; long l; };\n\
+         struct S { int a; union U u; };\n\
+         union U ga[2] = { { .f = 1.5f }, { .c = \"x\" } };\n\
+         union V gv = { .j = 3 };\n\
+         struct S gs = { .u.c = { 9 } };\n\
+         static inline int k(int x) {\n    \
+         union V b = { .h = { 1, 2 } };\n    \
+         union W w = { .v.j = 4 };\n    \
+         union U arr[2] = { [1].f = 2.5f, [0] = { .c = { 1 } } };\n    \
+         union V e = { .h.hi = x };\n    \
+         return b.h.lo + (int)w.l + arr[0].c[0] + e.h.hi;\n\
+         }\n",
+    );
+    has(
+        &out,
+        &[
+            "pub export var ga: [2]union_U = [2]union_U{\n    \
+             union_U{\n        \
+             .f = 1.5,\n    \
+             },\n    \
+             union_U{\n        \
+             .c = \"x\"[0..1].* ++ @as([3]u8, @splat(0)),\n    \
+             },\n\
+             };\n\
+             pub export var gv: union_V = union_V{\n    \
+             .j = 3,\n\
+             };\n\
+             pub export var gs: struct_S = struct_S{\n    \
+             .a = 0,\n    \
+             .u = union_U{\n        \
+             .c = [1]u8{\n            \
+             9,\n        \
+             } ++ @as([3]u8, @splat(0)),\n    \
+             },\n\
+             };\n",
+            "    var b: union_V = union_V{\n        \
+             .h = struct_unnamed_1{\n            \
+             .lo = 1,\n            \
+             .hi = 2,\n        \
+             },\n    \
+             };\n    \
+             _ = &b;\n    \
+             var w: union_W = union_W{\n        \
+             .v = union_V{\n            \
+             .j = 4,\n        \
+             },\n    \
+             };\n    \
+             _ = &w;\n    \
+             var arr: [2]union_U = [2]union_U{\n        \
+             union_U{\n            \
+             .c = [1]u8{\n                \
+             1,\n            \
+             } ++ @as([3]u8, @splat(0)),\n        \
+             },\n        \
+             union_U{\n            \
+             .f = 2.5,\n        \
+             },\n    \
+             };\n    \
+             _ = &arr;\n    \
+             var e: union_V = union_V{\n        \
+             .h = struct_unnamed_1{\n            \
+             .lo = 0,\n            \
+             .hi = @truncate(x),\n        \
+             },\n    \
+             };\n",
+        ],
+    );
+}
+
+#[test]
 fn a_block_scope_static_object_is_declared_in_a_struct() {
     // Translator.transVarDecl wraps the object in a struct, which keeps it
     // across calls; one without an initializer holds zero (C17 6.7.9p10).

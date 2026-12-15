@@ -695,6 +695,7 @@ fn zero_literal_bytes(e: &crate::c5::ast::Expr) -> Option<i64> {
                     size_bytes,
                 }),
             elements,
+            ..
         } if elements.is_empty() => Some(*size_bytes),
         _ => None,
     }

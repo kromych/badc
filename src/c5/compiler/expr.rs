@@ -3636,6 +3636,7 @@ impl Compiler {
                         ty: member_ty,
                         bitfield: None,
                     }],
+                    unions: Default::default(),
                 };
                 self.ast_emit_compound_literal(off, want, 0, init);
             }

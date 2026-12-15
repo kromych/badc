@@ -806,8 +806,16 @@ pub(crate) enum LocalInit {
     Runtime {
         zero_init: Option<LocalInitPrelude>,
         elements: Vec<RuntimeInitElement>,
+        /// The members a translation spells of the unions it initializes.
+        #[cfg_attr(not(feature = "zig"), allow(dead_code))]
+        unions: UnionMembers,
     },
 }
+
+/// The member a brace list initializes of each union it reaches, by the
+/// union's offset in the object and its struct id: the first member or
+/// the one a designator names (C17 6.7.9p17, p18).
+pub(crate) type UnionMembers = alloc::collections::BTreeMap<(i64, u32), u32>;
 
 /// The zero prelude of a `Runtime` initializer: either a copy from a
 /// staged template or the inline stores that replace it.

@@ -642,6 +642,7 @@ mod tests {
             let init = LocalInit::Runtime {
                 zero_init: None,
                 elements,
+                unions: Default::default(),
             };
             c.zig_init_agrees(&init, int, (0, false), 8)
         };

@@ -14,7 +14,7 @@ use super::types::{self, View, bounds, field_dims};
 use super::{Tr, names};
 use crate::c5::ast::{
     CaseLabel, Decl, Expr, ExprId, FinishedFunction, LocalInit, RuntimeInitElement,
-    RuntimeInitValue, ShortCircuitOp, Spelling, Stmt, StmtId, UnOp,
+    RuntimeInitValue, ShortCircuitOp, Spelling, Stmt, StmtId, UnOp, UnionMembers,
 };
 use crate::c5::ir::BinOp;
 use crate::c5::op::Intrinsic;
@@ -54,6 +54,23 @@ enum S {
 }
 
 type Prong = (Option<Vec<E>>, Vec<S>);
+
+/// The elements of an initializer and the members it names of its unions.
+type Inits<'a> = (&'a [RuntimeInitElement], &'a UnionMembers);
+
+/// An initializer with no elements.
+const NONE: Inits<'static> = (&[], &UnionMembers::new());
+
+/// Whether element `el` initializes member `f` of the record at `base` as a
+/// whole.
+fn whole(el: &RuntimeInitElement, f: &super::super::StructField, base: i64) -> bool {
+    let at = base + f.offset as i64;
+    matches!(el.value, RuntimeInitValue::Expr(_))
+        && el.bitfield.is_none()
+        && f.array_size == 0
+        && el.offset == at
+        && same(f.ty, el.ty)
+}
 
 /// A block scope: the names it declares with their aliases, and its count
 /// of renames (Scope.Block).
@@ -748,22 +765,30 @@ impl<'c> Body<'_, 'c> {
     ) -> R<E> {
         Ok(match (init, self.t.record_id(ty)) {
             (LocalInit::None, _) => E::atom("undefined"),
-            (LocalInit::Runtime { elements, .. }, _) if !dims.is_empty() => {
-                let (x, typed) = self.array_init((ty, zig_ty, td), dims, elements, 0)?;
+            (
+                LocalInit::Runtime {
+                    elements, unions, ..
+                },
+                _,
+            ) if !dims.is_empty() => {
+                let (x, typed) = self.array_init((ty, zig_ty, td), dims, (elements, unions), 0)?;
                 if let Some(t) = typed {
                     *zig_ty = t;
                 }
                 x
             }
             (LocalInit::Fill { byte: 0, .. }, _) if !dims.is_empty() => {
-                self.array_init((ty, zig_ty, td), dims, &[], 0)?.0
+                self.array_init((ty, zig_ty, td), dims, NONE, 0)?.0
             }
             _ if !dims.is_empty() => return Err(()),
             (LocalInit::Scalar(e), _) => self.coerced(*e, ty)?,
-            (LocalInit::Runtime { elements, .. }, Some(id)) => {
-                self.record_init(id, zig_ty, elements, 0)?
-            }
-            (LocalInit::Fill { byte: 0, .. }, Some(id)) => self.record_init(id, zig_ty, &[], 0)?,
+            (
+                LocalInit::Runtime {
+                    elements, unions, ..
+                },
+                Some(id),
+            ) => self.record_init(id, zig_ty, (elements, unions), 0)?,
+            (LocalInit::Fill { byte: 0, .. }, Some(id)) => self.record_init(id, zig_ty, NONE, 0)?,
             _ => return Err(()),
         })
     }
@@ -773,69 +798,67 @@ impl<'c> Body<'_, 'c> {
     /// member record from the elements within it, the zero value for one
     /// not given (C17 6.7.9p21), and the one member given of a union
     /// (Translator.transInitListExprRecord).
-    fn record_init(
-        &mut self,
-        id: usize,
-        zig_ty: &str,
-        elements: &[RuntimeInitElement],
-        base: i64,
-    ) -> R<E> {
+    fn record_init(&mut self, id: usize, zig_ty: &str, inits: Inits, base: i64) -> R<E> {
         let c = self.t.c;
         let s = &c.structs[id];
-        let value = |el: &RuntimeInitElement, f: &super::super::StructField| match el.value {
-            RuntimeInitValue::Expr(e) if el.bitfield.is_none() && f.array_size == 0 => {
-                (el.offset == base + f.offset as i64 && same(f.ty, el.ty)).then_some(e)
-            }
-            _ => None,
-        };
         if s.is_union {
-            let [el] = elements else {
-                return Err(());
-            };
-            let mut hits = (s.fields.iter()).filter_map(|f| Some((f, value(el, f)?)));
-            let (Some((f, e)), None) = (hits.next(), hits.next()) else {
-                return Err(());
-            };
-            let v = self.coerced(e, f.ty)?;
-            return Ok(E::Init(
-                zig_ty.to_string(),
-                alloc::vec![(f.name.clone(), v)],
-            ));
-        }
-        let mut fields = Vec::new();
-        for (i, f) in s.fields.iter().enumerate() {
-            let at = base + f.offset as i64;
-            let end = at + c.size_of_type(f.ty) as i64 * f.array_size.max(1);
-            let within: Vec<_> = (elements.iter())
-                .filter(|el| (at..end).contains(&el.offset))
-                .copied()
-                .collect();
-            let (member_ty, zero) = self.t.member_spelling(id, i).ok_or(())?;
-            let whole = match &within[..] {
-                [el] => value(el, f),
-                _ => None,
-            };
-            let v = match (whole, self.t.record_id(f.ty)) {
-                (Some(e), _) => self.coerced(e, f.ty)?,
-                _ if within.is_empty() => E::Atom(zero),
-                _ if f.array_size > 0 && !f.zero_len => {
-                    let dims = field_dims(f);
-                    self.array_init(
-                        (f.ty, &member_ty, f.decl_spelling.typedef),
-                        &dims,
-                        &within,
-                        at,
-                    )?
-                    .0
-                }
-                (None, Some(inner)) if f.array_size == 0 => {
-                    self.record_init(inner, &member_ty, &within, at)?
+            // The member the list names, else the one its only element
+            // initializes as a whole.
+            let i = match (inits.1.get(&(base, id as u32)), inits.0) {
+                (Some(&i), _) => i as usize,
+                (None, [el]) => {
+                    let mut hits = (0..s.fields.len()).filter(|&i| whole(el, &s.fields[i], base));
+                    let (Some(i), None) = (hits.next(), hits.next()) else {
+                        return Err(());
+                    };
+                    i
                 }
                 _ => return Err(()),
             };
-            fields.push((f.name.clone(), v));
+            let v = self.member_init(id, i, inits, base)?;
+            let name = s.fields.get(i).ok_or(())?.name.clone();
+            return Ok(E::Init(zig_ty.to_string(), alloc::vec![(name, v)]));
+        }
+        let mut fields = Vec::new();
+        for (i, f) in s.fields.iter().enumerate() {
+            fields.push((f.name.clone(), self.member_init(id, i, inits, base)?));
         }
         Ok(E::Init(zig_ty.to_string(), fields))
+    }
+
+    /// The value of member `i` of record `id` at offset `base` from the
+    /// elements within it, its zero value where none is.
+    fn member_init(&mut self, id: usize, i: usize, inits: Inits, base: i64) -> R<E> {
+        let c = self.t.c;
+        let f = c.structs[id].fields.get(i).ok_or(())?;
+        let at = base + f.offset as i64;
+        let end = at + c.size_of_type(f.ty) as i64 * f.array_size.max(1);
+        let within: Vec<_> = (inits.0.iter())
+            .filter(|el| (at..end).contains(&el.offset))
+            .copied()
+            .collect();
+        let inner = (&within[..], inits.1);
+        let (member_ty, zero) = self.t.member_spelling(id, i).ok_or(())?;
+        let value = match &within[..] {
+            [el] if whole(el, f, base) => match el.value {
+                RuntimeInitValue::Expr(e) => Some(e),
+                _ => None,
+            },
+            _ => None,
+        };
+        Ok(match (value, self.t.record_id(f.ty)) {
+            (Some(e), _) => self.coerced(e, f.ty)?,
+            _ if within.is_empty() => E::Atom(zero),
+            _ if f.array_size > 0 && !f.zero_len => {
+                let dims = field_dims(f);
+                let elem = (f.ty, &member_ty[..], f.decl_spelling.typedef);
+                self.array_init(elem, &dims, inner, at)?.0
+            }
+            (None, Some(record)) if f.array_size == 0 => {
+                self.record_init(record, &member_ty, inner, at)?
+            }
+            _ => return Err(()),
+        })
     }
 
     /// The initializer of an array of type `zt`, spelled through typedef
@@ -849,7 +872,7 @@ impl<'c> Body<'_, 'c> {
         &mut self,
         (elem, zt, td): (i64, &str, Option<u32>),
         dims: &[i64],
-        elements: &[RuntimeInitElement],
+        (elements, unions): Inits,
         base: i64,
     ) -> R<(E, Option<String>)> {
         let (len, sub) = (*dims.first().ok_or(())?, &dims[1..]);
@@ -904,9 +927,12 @@ impl<'c> Body<'_, 'c> {
             }
             items.push(
                 match (sub.is_empty(), self.t.record_id(elem), &within[..]) {
-                    (false, ..) => self.array_init((elem, item_zt, td), sub, &within, at)?.0,
+                    (false, ..) => {
+                        self.array_init((elem, item_zt, td), sub, (&within, unions), at)?
+                            .0
+                    }
                     (true, Some(id), _) if ct::ptr_depth_of(elem) == 0 => {
-                        self.record_init(id, item_zt, &within, at)?
+                        self.record_init(id, item_zt, (&within, unions), at)?
                     }
                     (true, _, [el]) => match el.value {
                         RuntimeInitValue::Expr(e)
@@ -1698,10 +1724,13 @@ impl<'c> Body<'_, 'c> {
         let zt = self.zig_ty(ty)?;
         let x = match (init, self.t.record_id(ty)) {
             (LocalInit::Scalar(v), _) => self.coerced(*v, ty)?,
-            (LocalInit::Runtime { elements, .. }, Some(id)) => {
-                self.record_init(id, &zt, elements, 0)?
-            }
-            (LocalInit::Fill { byte: 0, .. }, Some(id)) => self.record_init(id, &zt, &[], 0)?,
+            (
+                LocalInit::Runtime {
+                    elements, unions, ..
+                },
+                Some(id),
+            ) => self.record_init(id, &zt, (elements, unions), 0)?,
+            (LocalInit::Fill { byte: 0, .. }, Some(id)) => self.record_init(id, &zt, NONE, 0)?,
             _ => return Err(()),
         };
         Ok(match a {
@@ -1727,9 +1756,11 @@ impl<'c> Body<'_, 'c> {
             return Err(());
         };
         let zt = format!("[{array_size}]{}", self.zig_ty(ty)?);
-        let elements = match init {
-            LocalInit::Runtime { elements, .. } => &elements[..],
-            LocalInit::Fill { byte: 0, .. } => &[],
+        let (elements, unions) = match init {
+            LocalInit::Runtime {
+                elements, unions, ..
+            } => (&elements[..], unions),
+            LocalInit::Fill { byte: 0, .. } => NONE,
             _ => return Err(()),
         };
         let lit = self
@@ -1740,7 +1771,7 @@ impl<'c> Body<'_, 'c> {
         let x = match lit.flatten() {
             Some(lit) => self.string(lit).ok_or(())?,
             None => {
-                self.array_init((ty, &zt, None), &[array_size], elements, 0)?
+                self.array_init((ty, &zt, None), &[array_size], (elements, unions), 0)?
                     .0
             }
         };

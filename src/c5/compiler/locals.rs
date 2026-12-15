@@ -102,13 +102,14 @@ impl Compiler {
     pub(super) fn drain_pending_local_init(&mut self) -> super::super::ast::LocalInit {
         let scalar = self.pending_local_init_ast.take();
         let aggregate = self.pending_local_aggregate_ast.take();
-        let runtime_elements = self.pending_local_runtime_elements.take();
+        let (runtime_elements, unions) = self.pending_local_runtime_elements.take();
         if let Some(e) = scalar {
             super::super::ast::LocalInit::Scalar(e)
         } else if !runtime_elements.is_empty() {
             super::super::ast::LocalInit::Runtime {
                 zero_init: aggregate,
                 elements: runtime_elements,
+                unions,
             }
         } else {
             match aggregate {
@@ -3091,6 +3092,7 @@ impl Compiler {
                 size_bytes,
             }),
             elements: alloc::vec![element],
+            unions: Default::default(),
         };
         self.commit_block_slot(slot);
         self.ast_emit_compound_literal(slot, t, 0, init);

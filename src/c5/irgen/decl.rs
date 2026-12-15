@@ -348,6 +348,7 @@ impl<'a> Walker<'a> {
             LocalInit::Runtime {
                 zero_init,
                 elements,
+                ..
             } => {
                 // C99 6.7.8p19 zero prelude (if the parser emitted one),
                 // ahead of the per-element stores; elements storing every

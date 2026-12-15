@@ -1497,6 +1497,55 @@ const packed_hi = c.PACKED_HI;
     assert_eq!(Command::new(&bin).output().unwrap().status.code(), Some(42));
 }
 
+/// A translated union initializer stores the member its list names, the
+/// first one or the one a designator names (C17 6.7.9p17, p18).
+#[test]
+fn zig_runs_translated_union_initializers() {
+    let dir = TempDir::new("badc-cli-zig-c-union-init");
+    let files = [
+        (
+            "union.h",
+            "union U { int i; float f; char c[4]; };
+             union V { int i; int j; struct { short lo, hi; } h; };
+             static inline int u(int x) {
+                 union V b = { .h = { 1, 2 } };
+                 union U arr[2] = { [1].f = 2.5f, [0] = { .c = { 3 } } };
+                 union V e = { .h.hi = x };
+                 union U s = { .c = \"ab\" };
+                 return b.h.lo + b.h.hi + (int)arr[1].f + arr[0].c[0] + e.h.hi + e.h.lo
+                     + s.c[1];
+             }
+",
+        ),
+        (
+            "main.zig",
+            "const c = @import(\"c\");
+             pub fn main() u8 {
+                 if (c.u(0) != 106) return 1;
+                 return @intCast(c.u(5) - 69);
+             }
+",
+        ),
+    ];
+    for (name, text) in files {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let bin = exe_path(&dir, "union_init");
+    let out = badc()
+        .arg(format!("--zig-dep=c={}", dir.join("union.h").display()))
+        .arg(dir.join("main.zig"))
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(Command::new(&bin).output().unwrap().status.code(), Some(42));
+}
+
 /// A translated block-scope static object keeps its value across calls and
 /// starts from its initializer, or from zero without one (C17 6.2.4p3,
 /// 6.7.9p10).

@@ -229,6 +229,7 @@ pub(super) enum InitTarget {
 pub(super) struct RuntimeInitStores {
     list: Vec<super::super::ast::RuntimeInitElement>,
     written: alloc::collections::BTreeMap<i64, i64>,
+    unions: super::super::ast::UnionMembers,
 }
 
 impl RuntimeInitStores {
@@ -260,14 +261,23 @@ impl RuntimeInitStores {
         below.is_some_and(|(_, &end)| end > lo)
     }
 
-    pub(super) fn take(&mut self) -> Vec<super::super::ast::RuntimeInitElement> {
+    pub(super) fn take(
+        &mut self,
+    ) -> (
+        Vec<super::super::ast::RuntimeInitElement>,
+        super::super::ast::UnionMembers,
+    ) {
         self.written.clear();
-        core::mem::take(&mut self.list)
+        (
+            core::mem::take(&mut self.list),
+            core::mem::take(&mut self.unions),
+        )
     }
 
     pub(super) fn clear(&mut self) {
         self.list.clear();
         self.written.clear();
+        self.unions.clear();
     }
 }
 
@@ -3349,6 +3359,7 @@ impl Compiler {
     ) -> Result<(), C5Error> {
         let d =
             self.resolve_nested_designator_chain(entry_base as i64, entry.ty, Some(entry.clone()))?;
+        self.zig_union_steps(&d, target);
         if self.lex.tk != Token::Assign {
             return Err(
                 self.compile_err(Code::SYNTAX, "`=` expected after nested-designator chain")
@@ -3420,6 +3431,7 @@ impl Compiler {
         resume: bool,
     ) -> Result<(), C5Error> {
         let d = self.resolve_nested_designator_chain(elem_base, elem_ty, None)?;
+        self.zig_union_steps(&d, target);
         if self.lex.tk != Token::Assign {
             return Err(self.compile_err(Code::SYNTAX, "`=` expected after `[N].field` designator"));
         }
@@ -3737,6 +3749,30 @@ impl Compiler {
     }
 
     /// Stage a store of the local being initialized.
+    /// Member `idx` of `struct_id` at `target` is the one its initializer
+    /// initializes, which a translation spells where `struct_id` is a union.
+    fn zig_union_member(&mut self, target: InitTarget, struct_id: usize, idx: usize) {
+        if let InitTarget::Runtime { base, .. } = target
+            && self.zig.is_some()
+            && self.structs[struct_id].is_union
+        {
+            let key = (base, struct_id as u32);
+            self.pending_local_runtime_elements
+                .unions
+                .insert(key, idx as u32);
+        }
+    }
+
+    /// [`Self::zig_union_member`] for each member step of designator list
+    /// `d`, which names a member of the object at `target`.
+    fn zig_union_steps(&mut self, d: &DesignatedSubobject, target: InitTarget) {
+        for step in &d.steps {
+            if let &DesignatorStep::Member { sid, idx, base } = step {
+                self.zig_union_member(target.rebased(base), sid, idx);
+            }
+        }
+    }
+
     pub(super) fn stage_runtime_store(&mut self, e: super::super::ast::RuntimeInitElement) {
         use super::super::ast::RuntimeInitValue;
         let bytes = match e.value {
@@ -4493,6 +4529,7 @@ impl Compiler {
                 // member is named directly. Falls through to the
                 // single-level path when no extra steps follow.
                 if self.lex.tk == Token::Dot || self.lex.tk == Token::Brak {
+                    self.zig_union_member(target, struct_id, outer_idx);
                     let outer = self.structs[struct_id].fields[outer_idx].clone();
                     let chain_base = (var_offset as usize) + outer.offset;
                     self.fill_member_designator_chain_t(struct_id, &outer, chain_base, target)?;
@@ -4524,6 +4561,7 @@ impl Compiler {
                 }
                 break;
             }
+            self.zig_union_member(target, struct_id, field_idx);
             let field = self.structs[struct_id].fields[field_idx].clone();
             let field_base = (var_offset as usize) + field.offset;
             // A member value written as a compound literal `(Type){ ... }`

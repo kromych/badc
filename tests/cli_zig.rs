@@ -1497,6 +1497,53 @@ const packed_hi = c.PACKED_HI;
     assert_eq!(Command::new(&bin).output().unwrap().status.code(), Some(42));
 }
 
+/// A translated block-scope static object keeps its value across calls and
+/// starts from its initializer, or from zero without one (C17 6.2.4p3,
+/// 6.7.9p10).
+#[test]
+fn zig_runs_translated_block_scope_statics() {
+    let dir = TempDir::new("badc-cli-zig-c-block-static");
+    let files = [
+        (
+            "count.h",
+            "static inline int next(void) {
+                 static int n = 40;
+                 static int calls;
+                 calls++;
+                 return n++ + calls;
+             }
+",
+        ),
+        (
+            "main.zig",
+            "const c = @import(\"c\");
+             pub fn main() u8 {
+                 if (c.next() != 41) return 1;
+                 if (c.next() != 43) return 2;
+                 return @intCast(c.next() - 3);
+             }
+",
+        ),
+    ];
+    for (name, text) in files {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let bin = exe_path(&dir, "block_static");
+    let out = badc()
+        .arg(format!("--zig-dep=c={}", dir.join("count.h").display()))
+        .arg(dir.join("main.zig"))
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(Command::new(&bin).output().unwrap().status.code(), Some(42));
+}
+
 /// Translated pointer comparisons and casts of a null pointer constant
 /// compile and keep their values: an integer and a `void *` operand convert
 /// to the other operand's type (C17 6.5.8, 6.5.9).

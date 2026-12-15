@@ -851,6 +851,7 @@ impl Compiler {
             if d.is_constexpr {
                 self.constexpr_init += 1;
             }
+            let zig_from = self.zig_block_init_from();
             let r = self.allocate_static_local(d.loc_idx, d.ty, d.array_size);
             if d.is_constexpr {
                 self.constexpr_init -= 1;
@@ -863,7 +864,8 @@ impl Compiler {
             {
                 self.place_by_segment_pragma(record as usize, kind);
             }
-            self.ast_emit_static_local_decl(d.loc_idx as u32);
+            let init = self.zig_block_static_init(d.loc_idx, d.ty, zig_from);
+            self.ast_emit_static_local_decl(d.loc_idx as u32, init);
         } else {
             // TR 18037 5.1.2 (GNU C named address spaces): an object
             // in `__seg_gs` / `__seg_fs` needs static storage; a

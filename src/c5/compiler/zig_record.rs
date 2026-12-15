@@ -261,18 +261,59 @@ impl Compiler {
         (self.zig.is_some() && !self.in_function_body()).then(|| self.lex.snapshot())
     }
 
-    /// Parse file-scope object `idx`'s initializer again from its `=` at
-    /// `from`, as an automatic object's and unevaluated, for its elements as
-    /// written. It ends where the parse that wrote the object's bytes at
-    /// `base`, of the thread-local image where `tls`, did, and they agree;
-    /// its reports go.
+    /// File-scope object `idx`'s initializer as written, parsed again from
+    /// its `=` at `from` ([`Self::zig_init_again`]) into a tree of its own.
     pub(super) fn zig_static_init(
         &mut self,
         idx: usize,
         ty: i64,
         from: LexerSnapshot,
-        (base, tls): (i64, bool),
+        at: (i64, bool),
     ) {
+        let init = self.zig_init_again(idx, ty, from, at);
+        let mut ast = core::mem::take(&mut self.ast);
+        ast.fn_types = core::mem::take(&mut self.expr_fns);
+        if let Some(init) = init
+            && let Some(z) = self.zig.as_mut()
+        {
+            let f = FinishedFunction {
+                ast,
+                ..FinishedFunction::default()
+            };
+            z.inits.insert(idx, (f, init));
+        }
+    }
+
+    /// The parse at a block-scope static object's `=`, when a translation
+    /// spells its initializer as written.
+    pub(super) fn zig_block_init_from(&self) -> Option<LexerSnapshot> {
+        let assign = self.lex.tk == crate::c5::token::Token::Assign;
+        (self.zig.is_some() && assign).then(|| self.lex.snapshot())
+    }
+
+    /// Block-scope static object `idx`'s initializer as written, parsed
+    /// again from its `=` at `from` into the function's tree.
+    pub(super) fn zig_block_static_init(
+        &mut self,
+        idx: usize,
+        ty: i64,
+        from: Option<LexerSnapshot>,
+    ) -> LocalInit {
+        let at = (self.symbols[idx].val, self.symbols[idx].is_thread_local);
+        (from.and_then(|from| self.zig_init_again(idx, ty, from, at))).unwrap_or(LocalInit::None)
+    }
+
+    /// Object `idx`'s initializer parsed again from its `=` at `from`, as an
+    /// automatic object's and unevaluated, for its elements as written. It
+    /// ends where the parse that wrote the object's bytes at `base`, of the
+    /// thread-local image where `tls`, did, and they agree; its reports go.
+    fn zig_init_again(
+        &mut self,
+        idx: usize,
+        ty: i64,
+        from: LexerSnapshot,
+        (base, tls): (i64, bool),
+    ) -> Option<LocalInit> {
         let (end, reported, at) = (self.lex.snapshot(), self.sink.mark(), self.lex.tok_start());
         self.restore_lex(from);
         let carriers = self.take_pending_local_carriers();
@@ -291,15 +332,7 @@ impl Compiler {
             && self.zig_init_agrees(&init, ty, (base as usize, tls), bytes);
         self.sink.rollback(reported);
         self.restore_lex(end);
-        let mut ast = core::mem::take(&mut self.ast);
-        ast.fn_types = core::mem::take(&mut self.expr_fns);
-        if whole && let Some(z) = self.zig.as_mut() {
-            let f = FinishedFunction {
-                ast,
-                ..FinishedFunction::default()
-            };
-            z.inits.insert(idx, (f, init));
-        }
+        whole.then_some(init)
     }
 
     /// Whether elements `init` give the `bytes` bytes at `base`, in order:

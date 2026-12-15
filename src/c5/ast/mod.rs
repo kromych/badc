@@ -858,14 +858,17 @@ pub(crate) enum Decl {
     /// 6.2.4p3 (lifetime is whole program) + 6.7.8p4 (init must
     /// be constant). The parser promotes the symbol to the `Glo`
     /// class with persistent storage in `.data`; the initializer
-    /// is staged at TU load time, not at the declaration site.
-    /// The AST records the binding for completeness; the walker
-    /// emits nothing because the storage + init live outside the
-    /// function body.
+    /// is staged at TU load time, not at the declaration site, so
+    /// the walker emits nothing.
     StaticLocal {
-        /// The object declared, which the `Debug` form shows.
-        #[allow(dead_code)]
+        /// The binding, which names the object.
+        #[cfg_attr(not(feature = "zig"), allow(dead_code))]
         sym: u32,
+        /// The object, which a reference resolves to.
+        #[cfg_attr(not(feature = "zig"), allow(dead_code))]
+        record: u32,
+        /// The initializer as written, for a Zig translation.
+        init: LocalInit,
     },
     /// A struct, union or enumeration defined at block scope (C17 6.7.2.3), recorded
     /// for a Zig translation, which declares the type at this point. The
@@ -1312,8 +1315,10 @@ macro_rules! visit_data_offsets {
         }
         for decl in $decls {
             match decl {
-                Decl::Local { init, .. } => visit_data_offsets!(@init init, $f),
-                Decl::Vla { .. } | Decl::StaticLocal { .. } | Decl::Tag { .. } => {}
+                Decl::Local { init, .. } | Decl::StaticLocal { init, .. } => {
+                    visit_data_offsets!(@init init, $f)
+                }
+                Decl::Vla { .. } | Decl::Tag { .. } => {}
             }
         }
     };
@@ -1666,9 +1671,11 @@ impl Ast {
                     | Stmt::Labeled { body, .. } => s(*body),
                     Stmt::AsmGoto(idx) => self.asm_children(*idx, &mut f),
                     Stmt::Decl(d) => match self.decl(*d) {
-                        Decl::Local { init, .. } => init_children(init, |x| f(Node::Expr(x))),
+                        Decl::Local { init, .. } | Decl::StaticLocal { init, .. } => {
+                            init_children(init, |x| f(Node::Expr(x)))
+                        }
                         Decl::Vla { dim, .. } => f(Node::Expr(*dim)),
-                        Decl::StaticLocal { .. } | Decl::Tag { .. } => {}
+                        Decl::Tag { .. } => {}
                     },
                     Stmt::CleanupJump { cleanups, jump } => {
                         cleanups.iter().copied().for_each(&mut s);

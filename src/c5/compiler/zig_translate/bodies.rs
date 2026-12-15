@@ -77,7 +77,8 @@ struct Body<'b, 'c> {
     vars: Vec<&'c VariableInfo>,
     blocks: Vec<Block>,
     /// The objects in scope by symbol and frame offset (any offset for a
-    /// parameter), with their Zig names and the typedefs their base types
+    /// parameter, the storage offset for a static one), with their Zig names
+    /// (a static one's as its reference) and the typedefs their base types
     /// were named through.
     objects: Vec<(u32, Option<i64>, String, Option<u32>)>,
     /// What a `break` leaves, innermost last: a loop, or a `switch` with its
@@ -169,16 +170,22 @@ impl<'c> Body<'_, 'c> {
     /// innermost block; a reservation keeps `base` as the alias
     /// (Scope.Block.createMangledName).
     fn declare(&mut self, base: &str, reservation: bool) -> String {
-        let mut name = base.to_string();
-        while self.contains(&name) {
+        self.declare_as(base, base, reservation)
+    }
+
+    /// [`Self::declare`] of `name` as `alias_base`, which a prefix makes
+    /// distinct from `name`.
+    fn declare_as(&mut self, name: &str, alias_base: &str, reservation: bool) -> String {
+        let mut proposed = alias_base.to_string();
+        while self.contains(&proposed) {
             let b = self.blocks.last_mut().expect("a block");
             b.count += 1;
-            name = format!("{base}_{}", b.count);
+            proposed = format!("{alias_base}_{}", b.count);
         }
-        let alias = if reservation { base } else { &name };
-        let entry = (base.to_string(), alias.to_string());
+        let alias = if reservation { name } else { &proposed };
+        let entry = (name.to_string(), alias.to_string());
         self.blocks.last_mut().expect("a block").vars.push(entry);
-        name
+        proposed
     }
 
     fn contains(&self, name: &str) -> bool {
@@ -336,6 +343,7 @@ impl<'c> Body<'_, 'c> {
             Stmt::Switch { disc, body } => self.switch(*disc, *body)?,
             Stmt::Decl(d) => match self.f.ast.decls[*d as usize] {
                 Decl::Tag { id } => return self.tag(out, id),
+                Decl::StaticLocal { .. } => return self.static_local(out, *d),
                 _ => return self.local(out, *d),
             },
             _ => return Err(()),
@@ -648,6 +656,84 @@ impl<'c> Body<'_, 'c> {
         let id = names::id(&n);
         out.push(S::Var(format!("{kw} {id}: {zig_ty} = "), init));
         out.push(S::Expr(E::Atom(format!("_ = &{id}"))));
+        Ok(())
+    }
+
+    /// A block-scope object of static storage, declared in a struct of its
+    /// own: `const static_local_name = struct { var name: T = init; };` and
+    /// its discard, its references `static_local_name.name`
+    /// (Translator.transVarDecl). One without an initializer holds zero
+    /// (C17 6.7.9p10).
+    fn static_local(&mut self, out: &mut Vec<S>, d: u32) -> R<()> {
+        let Decl::StaticLocal {
+            sym,
+            record,
+            ref init,
+        } = self.f.ast.decls[d as usize]
+        else {
+            return Err(());
+        };
+        let c = self.t.c;
+        let s = &c.symbols[record as usize];
+        let fnp = match s.fn_ptr_indirection {
+            0 => None,
+            _ => Some(
+                self.f
+                    .ast
+                    .decl_fn_types
+                    .get(&d)
+                    .map(|(f, n)| (f, *n))
+                    .ok_or(())?,
+            ),
+        };
+        let dims = bounds(s.array_size, &s.array_dims, s.is_zero_len_array);
+        let td = s.binding.decl_spelling.typedef;
+        let td = td.filter(|&t| c.symbols[t as usize].class == Token::Typedef as i64);
+        let v = View {
+            ty: s.type_,
+            top: ct::ptr_depth_of(s.type_),
+            fnp,
+            td,
+            dims: &dims,
+            protos: &[],
+        };
+        let mut zig_ty = self.t.view_ty(&v).map_err(|_| ())?;
+        // An initializer that refers to its object has no translation: the
+        // reference names no object yet.
+        let at = self.objects.len();
+        self.objects.push((record, Some(s.val), String::new(), td));
+        let value = match init {
+            LocalInit::None if s.implicit_zero => E::Atom(self.t.zero_value(&v, &zig_ty)),
+            LocalInit::None => return Err(()),
+            _ => self.initializer(init, (s.type_, td), &dims, &mut zig_ty)?,
+        };
+        let name = &c.symbols[sym as usize].name;
+        let wrapper = names::id(&self.declare_as(name, &format!("static_local_{name}"), false));
+        // A container's declaration may not shadow a local variable.
+        let field = match self
+            .blocks
+            .iter()
+            .any(|b| b.vars.iter().any(|v| v.1 == *name))
+        {
+            true => names::id(&self.declare(name, false)),
+            false => names::id(name),
+        };
+        self.objects[at].2 = format!("{wrapper}.{field}");
+        let tls = if s.is_thread_local {
+            "threadlocal "
+        } else {
+            ""
+        };
+        let kw = if ct::is_const_object_ty(s.type_) {
+            "const"
+        } else {
+            "var"
+        };
+        let decl = format!("{tls}{kw} {field}: {zig_ty} = {};", value.render(4));
+        out.push(S::Text(format!(
+            "const {wrapper} = struct {{\n    {decl}\n}};"
+        )));
+        out.push(S::Expr(E::Atom(format!("_ = &{wrapper}"))));
         Ok(())
     }
 
@@ -1683,6 +1769,9 @@ impl<'c> Body<'_, 'c> {
     fn ident(&mut self, sym: u32, class: i64, val: i64) -> R<E> {
         if class == Token::Loc as i64 {
             return Ok(E::Ident(names::id(&self.object(sym, val).ok_or(())?.2)));
+        }
+        if let Some(o) = self.object(sym, val).filter(|_| class == Token::Glo as i64) {
+            return (!o.2.is_empty()).then(|| E::Ident(o.2.clone())).ok_or(());
         }
         let global = [Token::Glo, Token::Fun, Token::Sys].map(|t| t as i64);
         if !global.contains(&class) {

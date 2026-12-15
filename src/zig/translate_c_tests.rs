@@ -1549,6 +1549,79 @@ fn a_function_whose_end_is_reachable_returns_undefined() {
 }
 
 #[test]
+fn a_block_scope_static_object_is_declared_in_a_struct() {
+    // Translator.transVarDecl wraps the object in a struct, which keeps it
+    // across calls; one without an initializer holds zero (C17 6.7.9p10).
+    // A local's name is not the field's, which may not shadow it.
+    let out = translate(
+        "struct P { int a; const char *s; };\n\
+         typedef unsigned long ul;\n\
+         static inline int k(int i) {\n    \
+         static int n = 7, a[3];\n    \
+         static struct P p = { 3, \"x\" };\n    \
+         static ul big;\n    \
+         static char buf[] = \"abc\";\n    \
+         static _Thread_local int t;\n    \
+         static const int c = 4;\n    \
+         a[i] += n++;\n    \
+         { static int i = 2; i++; }\n    \
+         return a[1] + p.a + (int)big + buf[0] + t + c;\n\
+         }\n\
+         static inline void *self(void) { static void *p = &p; return p; }\n",
+    );
+    has(
+        &out,
+        &[
+            "    const static_local_n = struct {\n        \
+             var n: c_int = 7;\n    \
+             };\n    \
+             _ = &static_local_n;\n    \
+             const static_local_a = struct {\n        \
+             var a: [3]c_int = @import(\"std\").mem.zeroes([3]c_int);\n    \
+             };\n    \
+             _ = &static_local_a;\n    \
+             const static_local_p = struct {\n        \
+             var p: struct_P = struct_P{\n            \
+             .a = 3,\n            \
+             .s = \"x\",\n        \
+             };\n    \
+             };\n    \
+             _ = &static_local_p;\n    \
+             const static_local_big = struct {\n        \
+             var big: ul = 0;\n    \
+             };\n    \
+             _ = &static_local_big;\n    \
+             const static_local_buf = struct {\n        \
+             var buf: [3:0]u8 = \"abc\".*;\n    \
+             };\n    \
+             _ = &static_local_buf;\n    \
+             const static_local_t = struct {\n        \
+             threadlocal var t: c_int = 0;\n    \
+             };\n    \
+             _ = &static_local_t;\n    \
+             const static_local_c = struct {\n        \
+             const c: c_int = 4;\n    \
+             };\n    \
+             _ = &static_local_c;\n    \
+             static_local_a.a[@bitCast(@as(isize, @intCast(i)))] += blk: {\n        \
+             const ref = &static_local_n.n;\n",
+            "    {\n        \
+             const static_local_i = struct {\n            \
+             var i_1: c_int = 2;\n        \
+             };\n        \
+             _ = &static_local_i;\n        \
+             static_local_i.i_1 += 1;\n    \
+             }\n    \
+             return ((((static_local_a.a[@as(c_int, 1)] + static_local_p.p.a) + \
+             @as(c_int, @bitCast(@as(c_uint, @truncate(static_local_big.big))))) + \
+             @as(c_int, static_local_buf.buf[@as(c_int, 0)])) + static_local_t.t) + \
+             static_local_c.c;\n",
+            "pub extern fn self() callconv(.c) ?*anyopaque;\n",
+        ],
+    );
+}
+
+#[test]
 fn a_compared_pointer_converts_as_aro_converts_it() {
     // Parser.adjustTypes: an integer converts to the pointer's type by its
     // value, a pointer to the other one's where that is `void *` or points

@@ -1583,17 +1583,21 @@ impl Compiler {
         self.ast_acc = Some(id);
     }
 
-    /// Push `Decl::StaticLocal { sym }` + `Stmt::Decl` wrapper.
-    /// Used at the block-scope `static T name = ...;` site; the
-    /// storage + init reach the data segment through the c5
-    /// global path, not the function body, so the walker has no
-    /// per-decl work. Pushing the AST node keeps the dual-emit
-    /// surface complete for the eventual flip.
-    pub(super) fn ast_emit_static_local_decl(&mut self, sym: u32) -> super::super::ast::StmtId {
+    /// Push `Decl::StaticLocal` + `Stmt::Decl` wrapper at the
+    /// block-scope `static T name = ...;` site of binding `sym`, with
+    /// initializer `init` as written. The storage and its initializer
+    /// reach the data segment through the global path, not the function
+    /// body, so the walker has no per-decl work.
+    pub(super) fn ast_emit_static_local_decl(
+        &mut self,
+        sym: u32,
+        init: super::super::ast::LocalInit,
+    ) -> super::super::ast::StmtId {
         let pos = self.ast_src_pos();
-        let decl_id = self
-            .ast
-            .push_decl(super::super::ast::Decl::StaticLocal { sym }, pos);
+        let record = self.symbols[sym as usize].entity_record.unwrap_or(sym);
+        let decl = super::super::ast::Decl::StaticLocal { sym, record, init };
+        let decl_id = self.ast.push_decl(decl, pos);
+        self.zig_local_fn_type(decl_id, sym as usize);
         self.ast
             .push_stmt(super::super::ast::Stmt::Decl(decl_id), pos)
     }

@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <io.h>
 #include <locale.h>
+#include <process.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -154,7 +155,11 @@ static int sets(void) {
     CHECK(_wgetcwd(dir, 260) && wcslen(dir) > 0);
     wchar_t tmp[260];
     CHECK(_wfullpath(tmp, L".", 260) && same(tmp, dir));
-    CHECK(_wmkdir(L"badc_w_sets_dir") == 0 && _wchdir(L"badc_w_sets_dir") == 0);
+    // Named per process: the parity runs execute this fixture concurrently
+    // in one directory.
+    wchar_t sub[32];
+    CHECK(_snwprintf(sub, 32, L"badc_w_sets_%d", _getpid()) > 0);
+    CHECK(_wmkdir(sub) == 0 && _wchdir(sub) == 0);
     FILE *fp = _wfopen(L"a.txt", L"w");
     CHECK(fp != 0 && fputws(L"hi\n", fp) >= 0);
     fclose(fp);
@@ -164,7 +169,7 @@ static int sets(void) {
     CHECK(h != -1 && same(fd.name, L"b.txt") && fd.size == 4);
     _findclose(h);
     CHECK(_wremove(L"b.txt") == 0 && _waccess(L"b.txt", 0) != 0);
-    CHECK(_wchdir(L"..") == 0 && _wrmdir(L"badc_w_sets_dir") == 0);
+    CHECK(_wchdir(L"..") == 0 && _wrmdir(sub) == 0);
     CHECK(_wstrdate(b) && wcslen(b) == 8 && _wstrtime(b) && wcslen(b) == 8);
     __time64_t t = 31536000;
     CHECK(_wctime64(&t) && wcslen(_wctime64(&t)) == 25);

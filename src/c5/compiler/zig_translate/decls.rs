@@ -568,6 +568,7 @@ impl<'c> Tr<'c> {
                 ty: declared.unwrap_or(s.fn_type.params.types[i]),
                 zig_ty: zig_ty.clone(),
                 noalias: *noalias,
+                td: spelled.get(i).and_then(|p| p.spelling.typedef),
             });
         }
         let (kw, cc) = match f {

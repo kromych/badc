@@ -1549,6 +1549,39 @@ fn a_function_whose_end_is_reachable_returns_undefined() {
 }
 
 #[test]
+fn a_converted_operand_is_spelled_through_the_typedef_its_type_keeps() {
+    // Parser.usualArithmeticConversion: the common type is the operand's
+    // as declared; an integer operand is promoted before it converts.
+    let out = translate(
+        "typedef unsigned long long u64t;\ntypedef unsigned int u32t;\n\
+         typedef double dbl;\ntypedef int i32t;\n\
+         static inline u64t k(u64t a, u32t b, i32t c, dbl x, unsigned char h) {\n    \
+         u64t r = a & 4294967295;\n    \
+         r = b << 3;\n    \
+         r = a + c;\n    \
+         r = c + 1;\n    \
+         r = x * 2;\n    \
+         r = b + h;\n    \
+         r = c ? a : 5;\n    \
+         r = -a;\n    \
+         return r;\n\
+         }\n",
+    );
+    has(
+        &out,
+        &["    var r: u64t = a & @as(u64t, 4294967295);\n    \
+             _ = &r;\n    \
+             r = b << @intCast(@as(u32t, 3));\n    \
+             r = a +% @as(u64t, @bitCast(@as(c_longlong, c)));\n    \
+             r = @bitCast(@as(c_longlong, c + @as(c_int, 1)));\n    \
+             r = @intFromFloat(x * @as(dbl, @floatFromInt(@as(c_int, 2))));\n    \
+             r = b +% @as(u32t, @bitCast(@as(c_int, @as(c_int, h))));\n    \
+             r = if (c != 0) a else @as(u64t, 5);\n    \
+             r = -%a;\n"],
+    );
+}
+
+#[test]
 fn a_constant_an_object_like_macro_gives_is_written_as_its_name() {
     // Translator.checkLiteralMacro: the innermost macro, defined at the end
     // of the unit with one token; a folded negation keeps its operand.

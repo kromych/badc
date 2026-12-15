@@ -1163,6 +1163,8 @@ pub(crate) enum Spelling {
     /// A cast whose type name spells its base type with a typedef name,
     /// by its symbol.
     Typedef(u32),
+    /// A cast the source wrote whose type name names no typedef.
+    Cast,
     /// A string literal of `bytes` bytes, its terminator included.
     String { bytes: u32 },
     /// The first element of an array a string literal initializes, by the

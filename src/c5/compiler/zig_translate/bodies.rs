@@ -30,6 +30,8 @@ pub(super) struct Param {
     pub ty: i64,
     pub zig_ty: String,
     pub noalias: bool,
+    /// The typedef its base type was named through.
+    pub td: Option<u32>,
 }
 
 /// A statement of a translated body.
@@ -75,8 +77,9 @@ struct Body<'b, 'c> {
     vars: Vec<&'c VariableInfo>,
     blocks: Vec<Block>,
     /// The objects in scope by symbol and frame offset (any offset for a
-    /// parameter), with their Zig names.
-    objects: Vec<(u32, Option<i64>, String)>,
+    /// parameter), with their Zig names and the typedefs their base types
+    /// were named through.
+    objects: Vec<(u32, Option<i64>, String, Option<u32>)>,
     /// What a `break` leaves, innermost last: a loop, or a `switch` with its
     /// label and whether a `break` names it (Scope.Switch).
     breaks: Vec<Option<(String, bool)>>,
@@ -119,7 +122,7 @@ pub(super) fn translate<'c>(
             stmts.push(S::Expr(E::Atom(format!("var {id} = {arg}"))));
         }
         stmts.push(S::Expr(E::Atom(format!("_ = &{id}"))));
-        b.objects.push((p.sym.ok_or(None)?, None, n));
+        b.objects.push((p.sym.ok_or(None)?, None, n, p.td));
     }
     if b.items(&mut stmts, body).is_err() {
         return Err(Some(heads));
@@ -636,7 +639,7 @@ impl<'c> Body<'_, 'c> {
         let mut zig_ty = self.t.view_ty(&v).map_err(|_| ())?;
         let init = self.initializer(init, (ty, td), &dims, &mut zig_ty)?;
         let n = self.declare(name, false);
-        self.objects.push((sym, Some(slot_off), n.clone()));
+        self.objects.push((sym, Some(slot_off), n.clone(), td));
         let kw = if ct::is_const_object_ty(ty) {
             "const"
         } else {
@@ -952,8 +955,8 @@ impl<'c> Body<'_, 'c> {
             .flatten();
         let shift = matches!(op, BinOp::Shl | BinOp::Shr | BinOp::Shru);
         let rhs_value = |b: &mut Self| match shift {
-            true => Ok(E::Builtin("intCast", alloc::vec![b.expr(rhs, As::With)?])),
-            false => b.coerced(rhs, op_ty),
+            true => Ok(E::Builtin("intCast", alloc::vec![b.count(lhs, rhs)?])),
+            false => b.arith_coerced(rhs, op_ty),
         };
         if let (false, Some(zop)) = (used, simple) {
             let l = self.expr(lhs, As::With)?;
@@ -973,10 +976,13 @@ impl<'c> Body<'_, 'c> {
             let effect = match simple {
                 Some(zop) => E::Assign(zop, Box::new(deref), Box::new(rhs_value(self)?)),
                 None => {
-                    let l = self.conversion(deref.clone(), ty, op_ty, As::With)?;
+                    let l = match aro_eql(ty, op_ty) {
+                        true => deref.clone(),
+                        false => self.conversion(deref.clone(), ty, op_ty, As::With)?,
+                    };
                     let r = match shift {
                         true => rhs_value(self)?,
-                        false => self.operand(rhs, op_ty)?,
+                        false => self.arith_operand(rhs, (op_ty, None))?,
                     };
                     let v = self.arith(op, l, r, op_ty)?;
                     let v = from_bool(self.conversion(v, op_ty, ty, As::No)?);
@@ -1041,7 +1047,15 @@ impl<'c> Body<'_, 'c> {
 
     /// `e` converted to `to` as C converts it implicitly.
     fn convert(&mut self, e: ExprId, to: i64, a: As) -> R<E> {
+        self.convert_named(e, (to, None), a)
+    }
+
+    /// [`Self::convert`] to type `to` spelled through typedef `td`.
+    fn convert_named(&mut self, e: ExprId, (to, td): (i64, Option<u32>), a: As) -> R<E> {
         let from = self.ty(e);
+        // An operand of the type it converts to is not converted, and is
+        // spelled as its own type.
+        let td = td.filter(|_| !aro_eql(from, to));
         if ct::is_pointer_ty(to) && self.null_const(e) {
             return Ok(E::atom("null"));
         }
@@ -1072,15 +1086,15 @@ impl<'c> Body<'_, 'c> {
         {
             return match self.named(e) {
                 Some(name) if aro_eql(from, to) => Ok(E::Ident(name)),
-                Some(name) => self.wrap(E::Ident(name), to, a),
-                None => self.wrap(E::Atom(self.literal_text(e, val as u64)), to, a),
+                Some(name) => self.wrap_named(E::Ident(name), (to, td), a),
+                None => self.wrap_named(E::Atom(self.literal_text(e, val as u64)), (to, td), a),
             };
         }
         if aro_eql(from, to) {
             return self.expr(e, a);
         }
         let x = self.expr(e, As::With)?;
-        self.conversion(x, from, to, a)
+        self.conversion_named(x, from, (to, td), a)
     }
 
     /// Integer literal `e`'s value; a `sizeof` is a value (Translator.transTypeInfo).
@@ -1112,14 +1126,27 @@ impl<'c> Body<'_, 'c> {
 
     /// `@as(T, x)` unless `a` leaves the type out.
     fn wrap(&mut self, x: E, ty: i64, a: As) -> R<E> {
-        Ok(match a {
-            As::With => E::Builtin("as", alloc::vec![E::Atom(self.zig_ty(ty)?), x]),
-            As::No => x,
+        self.wrap_named(x, (ty, None), a)
+    }
+
+    /// [`Self::wrap`] in type `ty` spelled through typedef `td`.
+    fn wrap_named(&mut self, x: E, (ty, td): (i64, Option<u32>), a: As) -> R<E> {
+        Ok(match (a, td) {
+            (As::With, Some(td)) => {
+                E::Builtin("as", alloc::vec![E::Atom(self.typedef_ty(td, ty, &[])?), x])
+            }
+            (As::With, None) => E::Builtin("as", alloc::vec![E::Atom(self.zig_ty(ty)?), x]),
+            (As::No, _) => x,
         })
     }
 
     /// Value `x` of type `from` converted to `to` (Translator.transCastExpr).
     fn conversion(&mut self, x: E, from: i64, to: i64, a: As) -> R<E> {
+        self.conversion_named(x, from, (to, None), a)
+    }
+
+    /// [`Self::conversion`] to type `to` spelled through typedef `td`.
+    fn conversion_named(&mut self, x: E, from: i64, (to, td): (i64, Option<u32>), a: As) -> R<E> {
         let v = if ct::is_bool_ty(to) {
             return Ok(to_bool(x, from));
         } else if ct::is_bool_ty(from) && int(to) {
@@ -1148,7 +1175,7 @@ impl<'c> Body<'_, 'c> {
         } else {
             return Err(());
         };
-        self.wrap(v, to, a)
+        self.wrap_named(v, (to, td), a)
     }
 
     /// Translator.transIntCast: a narrowing truncates, a change of sign
@@ -1299,7 +1326,40 @@ impl<'c> Body<'_, 'c> {
 
     /// `e` as an operand of an operator computed in type `to`.
     fn operand(&mut self, e: ExprId, to: i64) -> R<E> {
-        Ok(from_bool(self.convert(e, to, As::With)?))
+        self.operand_named(e, (to, None))
+    }
+
+    /// [`Self::operand`] in type `to` spelled through typedef `td`.
+    fn operand_named(&mut self, e: ExprId, to: (i64, Option<u32>)) -> R<E> {
+        Ok(from_bool(self.convert_named(e, to, As::With)?))
+    }
+
+    /// The promoted type of operand `e` of the usual arithmetic conversions
+    /// to `to`, where it is a further type (Parser.usualArithmeticConversion).
+    fn promotion(&self, e: ExprId, to: i64) -> Option<i64> {
+        let from = self.ty(e);
+        let p = aro_promote(from).filter(|&p| !same(p, from))?;
+        (!aro_eql(p, to)).then_some(p)
+    }
+
+    /// Operand `e` of the usual arithmetic conversions to `to`, promoted
+    /// first.
+    fn arith_operand(&mut self, e: ExprId, to: (i64, Option<u32>)) -> R<E> {
+        let Some(p) = self.promotion(e, to.0) else {
+            return self.operand_named(e, to);
+        };
+        let x = self.convert(e, p, As::With)?;
+        Ok(from_bool(self.conversion_named(x, p, to, As::With)?))
+    }
+
+    /// The right operand of a compound assignment converted to the
+    /// operation's type `to`, promoted first (Translator.transCompoundAssign).
+    fn arith_coerced(&mut self, e: ExprId, to: i64) -> R<E> {
+        let Some(p) = self.promotion(e, to) else {
+            return self.coerced(e, to);
+        };
+        let x = self.convert(e, p, As::With)?;
+        Ok(from_bool(self.conversion(x, p, to, As::No)?))
     }
 
     /// The name of the enumeration constant literal `e` spells, as this
@@ -1432,7 +1492,14 @@ impl<'c> Body<'_, 'c> {
                 elvis: false,
             } => {
                 let c = self.cond(cond)?;
-                let (x, y) = (self.operand(then_e, ty)?, self.operand(else_e, ty)?);
+                let (x, y) = match int(ty) || fp(ty) {
+                    true => {
+                        let (t, f) = (self.written(then_e, ty), self.written(else_e, ty));
+                        let to = (ty, self.common_name(t, f, ty));
+                        (self.arith_operand(t, to)?, self.arith_operand(f, to)?)
+                    }
+                    false => (self.operand(then_e, ty)?, self.operand(else_e, ty)?),
+                };
                 E::If(Box::new(c), Box::new(x), Box::new(y))
             }
             Expr::Cast { child, to_ty } => match self.f.ast.spellings.get(&e) {
@@ -1587,16 +1654,140 @@ impl<'c> Body<'_, 'c> {
 
     fn ident(&mut self, sym: u32, class: i64, val: i64) -> R<E> {
         if class == Token::Loc as i64 {
-            let hit = (self.objects.iter().rev())
-                .find(|(s, slot, _)| *s == sym && slot.is_none_or(|v| v == val))
-                .ok_or(())?;
-            return Ok(E::Ident(names::id(&hit.2)));
+            return Ok(E::Ident(names::id(&self.object(sym, val).ok_or(())?.2)));
         }
         let global = [Token::Glo, Token::Fun, Token::Sys].map(|t| t as i64);
         if !global.contains(&class) {
             return Err(());
         }
         Ok(E::Ident(names::id(&self.t.c.symbols[sym as usize].name)))
+    }
+
+    /// The local object `sym` at frame offset `val` names.
+    fn object(&self, sym: u32, val: i64) -> Option<&(u32, Option<i64>, String, Option<u32>)> {
+        (self.objects.iter().rev()).find(|(s, slot, ..)| *s == sym && slot.is_none_or(|v| v == val))
+    }
+
+    /// The typedef Aro's type of `e` carries: the one the declaration of
+    /// what `e` designates or calls named its base type through, where that
+    /// is `e`'s type, or the one a conversion of its operands keeps
+    /// (Parser.usualArithmeticConversion).
+    fn type_name(&self, e: ExprId) -> Option<u32> {
+        let ty = self.ty(e);
+        let td = match *self.node(e) {
+            Expr::Cast { .. } => match self.f.ast.spellings.get(&e) {
+                Some(&Spelling::Typedef(td)) => return Some(td),
+                _ => None,
+            },
+            Expr::Binary { op, lhs, rhs, .. } if !crate::c5::ir::is_comparison_op(op) => {
+                let (lt, rt) = (self.ty(lhs), self.ty(rhs));
+                return match matches!(op, BinOp::Shl | BinOp::Shr | BinOp::Shru) {
+                    true => {
+                        (self.shift_count_ty(lt, rt)).and_then(|c| self.common_name(lhs, rhs, c))
+                    }
+                    false => {
+                        let c = self.common(lt, rt);
+                        self.common_name(self.written(lhs, c), self.written(rhs, c), c)
+                    }
+                };
+            }
+            Expr::Unary {
+                op: UnOp::Neg | UnOp::BitNot,
+                child,
+                ..
+            } => {
+                return self.type_name(child).filter(|_| !promotes(self.ty(child)));
+            }
+            Expr::Assign { lhs, .. } | Expr::CompoundAssign { lhs, .. } => {
+                return self.type_name(lhs);
+            }
+            Expr::Ternary {
+                then_e, else_e, ty, ..
+            } if int(ty) || fp(ty) => {
+                let (t, f) = (self.written(then_e, ty), self.written(else_e, ty));
+                return self.common_name(t, f, ty);
+            }
+            Expr::Comma { rhs, .. } => return self.type_name(rhs),
+            _ => self.base_name(e),
+        };
+        let c = self.t.c;
+        td.filter(|&t| c.symbols[t as usize].class == Token::Typedef as i64)
+            .filter(|&t| same(c.symbols[t as usize].type_, ty))
+    }
+
+    /// Operand `e` as the source wrote it: without the cast to `to` the
+    /// parse adds for the usual arithmetic conversions, which the caller
+    /// spells (Parser.usualArithmeticConversion).
+    fn written(&self, e: ExprId, to: i64) -> ExprId {
+        let explicit = matches!(
+            self.f.ast.spellings.get(&e),
+            Some(Spelling::Cast | Spelling::Typedef(_))
+        );
+        match *self.node(e) {
+            Expr::Cast { child, to_ty } if !explicit && aro_eql(to_ty, to) => child,
+            _ => e,
+        }
+    }
+
+    /// The typedef the declaration of what `e` designates or calls named
+    /// its base type through.
+    fn base_name(&self, e: ExprId) -> Option<u32> {
+        let c = self.t.c;
+        match *self.node(e) {
+            Expr::Ident {
+                sym, class, val, ..
+            } if class == Token::Loc as i64 => self.object(sym, val)?.3,
+            Expr::Ident { sym, .. } => c.symbols[sym as usize].binding.decl_spelling.typedef,
+            Expr::Unary {
+                op: UnOp::Deref,
+                child,
+                ..
+            } => self.base_name(child),
+            Expr::Index { array, .. } => self.base_name(array),
+            Expr::Call { callee, .. } => self.base_name(callee),
+            Expr::Member {
+                obj,
+                field_off,
+                bitfield: None,
+                ty,
+                array_size,
+            } => {
+                let (f, _) = self.field_of(obj, field_off, (ty, array_size))?;
+                f.decl_spelling.typedef
+            }
+            _ => None,
+        }
+    }
+
+    /// Aro converts both operands of a shift to their common type
+    /// (Parser.adjustTypes `.integer`), C17 6.5.7p3 each to its promoted
+    /// type: the common type where it is the promoted left one, which
+    /// gives the shift's type in both.
+    fn shift_count_ty(&self, lt: i64, rt: i64) -> Option<i64> {
+        let common = self.common(lt, rt);
+        aro_eql(common, integer_promote(lt)).then_some(common)
+    }
+
+    /// Shift count `rhs` of left operand `lhs`, in the type
+    /// [`Self::shift_count_ty`] gives, else in its promoted type.
+    fn count(&mut self, lhs: ExprId, rhs: ExprId) -> R<E> {
+        let (lt, rt) = (self.ty(lhs), self.ty(rhs));
+        match self.shift_count_ty(lt, rt) {
+            Some(c) => self.arith_operand(rhs, (c, self.common_name(lhs, rhs, c))),
+            None => self.operand(rhs, integer_promote(rt)),
+        }
+    }
+
+    /// The typedef of `common`, the type operands `lhs` and `rhs` convert
+    /// to: that of the operand that keeps its type, as Aro converts the
+    /// other one to it.
+    fn common_name(&self, lhs: ExprId, rhs: ExprId, common: i64) -> Option<u32> {
+        let kept = |e: ExprId| !promotes(self.ty(e)) && aro_eql(self.ty(e), common);
+        match (kept(lhs), kept(rhs)) {
+            (true, _) => self.type_name(lhs),
+            (false, true) => self.type_name(rhs),
+            _ => None,
+        }
     }
 
     fn binary(&mut self, op: BinOp, lhs: ExprId, rhs: ExprId, ty: i64) -> R<E> {
@@ -1660,11 +1851,13 @@ impl<'c> Body<'_, 'c> {
         }
         if matches!(op, BinOp::Shl | BinOp::Shr | BinOp::Shru) {
             let l = self.operand(lhs, integer_promote(lt))?;
-            let r = self.operand(rhs, integer_promote(rt))?;
+            let r = self.count(lhs, rhs)?;
             return self.arith(op, l, E::Builtin("intCast", alloc::vec![r]), ty);
         }
         let common = self.common(lt, rt);
-        let (l, r) = (self.operand(lhs, common)?, self.operand(rhs, common)?);
+        let (lhs, rhs) = (self.written(lhs, common), self.written(rhs, common));
+        let to = (common, self.common_name(lhs, rhs, common));
+        let (l, r) = (self.arith_operand(lhs, to)?, self.arith_operand(rhs, to)?);
         self.arith(op, l, r, common)
     }
 
@@ -1821,19 +2014,37 @@ impl<'c> Body<'_, 'c> {
     /// and type in a record with no anonymous members, and whether it is a
     /// flexible array member. An array member's type is the pointer its
     /// first element decays to, qualified as `obj` is (C17 6.5.2.3p3).
-    fn field(&mut self, obj: ExprId, off: i64, (ty, len): (i64, i64)) -> R<(E, bool)> {
+    fn field(&mut self, obj: ExprId, off: i64, ty_len: (i64, i64)) -> R<(E, bool)> {
+        let (f, flexible) = self.field_of(obj, off, ty_len).ok_or(())?;
+        let name = f.name.clone();
+        let base = self.expr(obj, As::With)?;
+        let base = match ct::ptr_depth_of(self.ty(obj)) {
+            1 => E::Deref(Box::new(base)),
+            _ => base,
+        };
+        Ok((E::Field(Box::new(base), name), flexible))
+    }
+
+    /// The member [`Self::field`] accesses, and whether it is a flexible
+    /// array member.
+    fn field_of(
+        &self,
+        obj: ExprId,
+        off: i64,
+        (ty, len): (i64, i64),
+    ) -> Option<(&'c super::super::StructField, bool)> {
         let ot = self.ty(obj);
         let depth = ct::ptr_depth_of(ot);
         let base_ty = ct::strip_ptr_levels(ot);
         if !ct::is_struct_ty(base_ty) || depth > 1 {
-            return Err(());
+            return None;
         }
         let id = ct::struct_id_of(base_ty);
-        let s = &self.t.c.structs[id];
-        if !s.anon_members.is_empty() || self.t.opaque_demotes.contains(&id) {
-            return Err(());
-        }
         let c = self.t.c;
+        let s = &c.structs[id];
+        if !s.anon_members.is_empty() || self.t.opaque_demotes.contains(&id) {
+            return None;
+        }
         let row = c.ptr_array_id_depth1(ty).map(|id| &c.structs[id].fields[0]);
         let decays_to = |f: &super::super::StructField| {
             same(f.ty, ct::pointee_ty(ty))
@@ -1844,18 +2055,11 @@ impl<'c> Body<'_, 'c> {
             .filter(|(_, f)| f.offset as i64 == off && f.array_size == len)
             .filter(|(_, f)| same(f.ty, ty) || len != 0 && decays_to(f));
         let (Some((i, f)), None) = (hits.next(), hits.next()) else {
-            return Err(());
+            return None;
         };
         let flexible = (i + 1 == s.fields.len() || self.t.tag_keyword(id) == "union")
             && field_dims(f).first().is_some_and(|&d| d <= 0);
-        let name = f.name.clone();
-        let base = self.expr(obj, As::With)?;
-        let base = if depth == 1 {
-            E::Deref(Box::new(base))
-        } else {
-            base
-        };
-        Ok((E::Field(Box::new(base), name), flexible))
+        Some((f, flexible))
     }
 
     fn member(&mut self, obj: ExprId, off: i64, ty_len: (i64, i64)) -> R<E> {
@@ -2306,6 +2510,11 @@ fn aro_eql(a: i64, b: i64) -> bool {
         (None, Some(_)) => same(a, ct::without_enum(b)),
         _ => same(a, b),
     }
+}
+
+/// Whether integer promotion changes type `ty`.
+fn promotes(ty: i64) -> bool {
+    aro_promote(ty).is_some_and(|p| !same(p, ty))
 }
 
 /// The promoted type of integer type `ty`, an enumerated type of `int`'s

@@ -4147,9 +4147,10 @@ impl Compiler {
         if let Some(child) = cast_child_ast {
             self.sanitize_cast(child, from_ty, t, open_at);
             self.ast_emit_cast(child, t);
-            if let Some(td) = type_name.typedef {
-                self.zig_spelling(crate::c5::ast::Spelling::Typedef(td));
-            }
+            self.zig_spelling(match type_name.typedef {
+                Some(td) => crate::c5::ast::Spelling::Typedef(td),
+                None => crate::c5::ast::Spelling::Cast,
+            });
         }
         // C99 6.7.5.2p5: the variable-length array the cast type derives
         // from takes its size when the cast is evaluated.

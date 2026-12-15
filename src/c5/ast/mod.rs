@@ -1140,8 +1140,9 @@ pub(crate) enum Spelling {
     LogicalNot,
     /// `&f` of a function designator, whose node is the designator's.
     FunctionAddress,
-    /// `&a` of an array, whose node is the array's, of type `ty`.
-    ArrayAddress { ty: i64 },
+    /// `&a` of an array, whose node is the array's, of type `ty`; `row` where
+    /// the array is a row of an array of arrays.
+    ArrayAddress { ty: i64, row: bool },
     /// `sizeof` of type name `ty`, of base or, where `alone`, name `typedef`.
     SizeofType {
         ty: i64,
@@ -1161,6 +1162,9 @@ pub(crate) enum Spelling {
     /// A compound literal of an array of arrays, whose node holds its
     /// element type and their count.
     NestedArray,
+    /// `a[i]` selecting a row of an array of arrays, whose node is the step
+    /// to the row; the row decays to a pointer of type `ty`.
+    Row { ty: i64 },
 }
 
 /// A runtime check of a node's value: the check, and what the value is

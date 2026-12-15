@@ -145,6 +145,14 @@ impl Compiler {
         }
     }
 
+    /// `&a` of array `a`, the node just parsed, of type `ty`.
+    pub(super) fn zig_array_address(&mut self, ty: i64) {
+        use crate::c5::ast::Spelling;
+        let at = self.ast_acc.and_then(|id| self.ast.spellings.get(&id));
+        let row = matches!(at, Some(Spelling::Row { .. }));
+        self.zig_spelling(Spelling::ArrayAddress { ty, row });
+    }
+
     /// A node for the object `idx` a `sizeof` names; the parse builds none.
     pub(super) fn zig_sizeof_object(&mut self, idx: usize) -> Option<crate::c5::ast::ExprId> {
         self.zig.as_ref()?;
@@ -170,7 +178,7 @@ impl Compiler {
     }
 
     /// The `sizeof` operand just parsed unless a function, or an array other
-    /// than a declared one, a one-dimensional member, or a narrow string.
+    /// than a declared one, a member, a row of one, or a narrow string.
     pub(super) fn zig_sizeof_operand(
         &self,
         count: i64,
@@ -182,8 +190,12 @@ impl Compiler {
         let shaped = count != 0 || bytes > 0;
         let array = match *self.ast.expr(id) {
             Expr::Ident { array_size, .. } => array_size > 0,
-            Expr::Member { array_size, .. } => {
-                array_size > 0 && self.pending.last_array_decay_dims.len() < 2
+            Expr::Member { array_size, .. } => array_size > 0,
+            Expr::Binary { .. } => {
+                matches!(
+                    self.ast.spellings.get(&id),
+                    Some(crate::c5::ast::Spelling::Row { .. })
+                )
             }
             Expr::StrLit { ty, .. } => self.size_of_type(types::remove_ptr_level(ty)) == 1,
             _ => false,

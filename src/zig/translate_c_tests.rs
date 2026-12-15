@@ -1294,6 +1294,38 @@ fn implicit_pointer_conversions_gaining_qualifiers_are_no_casts() {
 }
 
 #[test]
+fn a_row_of_an_array_of_arrays_is_indexed() {
+    // C17 6.5.2.1p3: `a[i]` of an array of arrays designates row `i`, an
+    // array, which Zig indexes, decays, and takes the address of as written
+    // (Translator.transArrayAccess).
+    let out = translate(
+        "struct S { int m[2][3]; };\n\
+         static int g2[2][3];\n\
+         static inline unsigned long rows(struct S *p, int i) {\n    \
+         int q[2][2] = {{1, 2}, {3, 4}};\n    \
+         int *r = q[1];\n    \
+         int (*pr)[3] = g2;\n    \
+         int (*pq)[2] = &q[1];\n    \
+         q[i][1] = r[0] + *q[0] + pr[1][2] + pq[0][1];\n    \
+         return p->m[1][2] + g2[i][i] + sizeof q[1] + sizeof p->m;\n\
+         }\n",
+    );
+    has(
+        &out,
+        &[
+            "    var r: [*c]c_int = @ptrCast(@alignCast(&q[@as(c_int, 1)]));\n",
+            "    var pq: [*c][2]c_int = &q[@as(c_int, 1)];\n",
+            "    q[@bitCast(@as(isize, @intCast(i)))][@as(c_int, 1)] = ((r[@as(c_int, 0)] + \
+             @as([*c]c_int, @ptrCast(@alignCast(&q[@as(c_int, 0)]))).*) + \
+             pr[@as(c_int, 1)][@as(c_int, 2)]) + pq[@as(c_int, 0)][@as(c_int, 1)];\n",
+            "    return (@as(c_ulong, @bitCast(@as(c_long, p.*.m[@as(c_int, 1)][@as(c_int, 2)] + \
+             g2[@bitCast(@as(isize, @intCast(i)))][@bitCast(@as(isize, @intCast(i)))]))) +% \
+             @sizeOf(@TypeOf(q[@as(c_int, 1)]))) +% @sizeOf(@TypeOf(p.*.m));\n",
+        ],
+    );
+}
+
+#[test]
 fn file_scope_initializers_are_spelled_as_written() {
     // C17 6.7.9: an object of static storage duration is initialized as its
     // initializer is written, which Zig writes as it writes an automatic

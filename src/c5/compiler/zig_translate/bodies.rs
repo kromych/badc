@@ -174,7 +174,9 @@ impl<'c> Body<'_, 'c> {
     /// literal, whose node holds its element type, converts to a pointer to
     /// its first element (C17 6.3.2.1p3).
     fn ty(&self, e: ExprId) -> i64 {
-        if let Some(&Spelling::ArrayAddress { ty }) = self.f.ast.spellings.get(&e) {
+        if let Some(&(Spelling::ArrayAddress { ty, .. } | Spelling::Row { ty })) =
+            self.f.ast.spellings.get(&e)
+        {
             return ty;
         }
         let ty = expr_ty(self.node(e));
@@ -1574,8 +1576,8 @@ impl<'c> Body<'_, 'c> {
 
     /// `obj.f`, or `p.*.f` through a pointer, the field found by offset
     /// and type in a record with no anonymous members, and whether it is a
-    /// flexible array member. An array member's type is its element's
-    /// pointer, qualified as `obj` is (C17 6.5.2.3p3).
+    /// flexible array member. An array member's type is the pointer its
+    /// first element decays to, qualified as `obj` is (C17 6.5.2.3p3).
     fn field(&mut self, obj: ExprId, off: i64, (ty, len): (i64, i64)) -> R<(E, bool)> {
         let ot = self.ty(obj);
         let depth = ct::ptr_depth_of(ot);
@@ -1588,9 +1590,16 @@ impl<'c> Body<'_, 'c> {
         if !s.anon_members.is_empty() || self.t.opaque_demotes.contains(&id) {
             return Err(());
         }
+        let c = self.t.c;
+        let row = c.ptr_array_id_depth1(ty).map(|id| &c.structs[id].fields[0]);
+        let decays_to = |f: &super::super::StructField| {
+            same(f.ty, ct::pointee_ty(ty))
+                || matches!((row, &f.array_dims[..]), (Some(r), [_, inner @ ..])
+                    if same(r.ty, f.ty) && field_dims(r) == inner)
+        };
         let mut hits = (s.fields.iter().enumerate())
             .filter(|(_, f)| f.offset as i64 == off && f.array_size == len)
-            .filter(|(_, f)| same(f.ty, ty) || len != 0 && same(f.ty, ct::pointee_ty(ty)));
+            .filter(|(_, f)| same(f.ty, ty) || len != 0 && decays_to(f));
         let (Some((i, f)), None) = (hits.next(), hits.next()) else {
             return Err(());
         };
@@ -1622,6 +1631,8 @@ impl<'c> Body<'_, 'c> {
         self.array_object(e)
     }
 
+    /// The array `e` designates: an object, a member, or a row of an array
+    /// of arrays (Translator.transArrayAccess).
     fn array_object(&mut self, e: ExprId) -> R<Option<E>> {
         Ok(match *self.node(e) {
             Expr::Ident {
@@ -1641,6 +1652,23 @@ impl<'c> Body<'_, 'c> {
                 (field, false) => Some(field),
                 (_, true) => None,
             },
+            Expr::Binary { lhs, rhs, ty, .. }
+                if matches!(
+                    self.f.ast.spellings.get(&e),
+                    Some(Spelling::Row { .. } | Spelling::ArrayAddress { row: true, .. })
+                ) =>
+            {
+                let (a, i) = match ct::is_pointer_ty(self.ty(lhs)) {
+                    true => (lhs, rhs),
+                    false => (rhs, lhs),
+                };
+                let i = self.unscale(i, ct::remove_ptr_level(ty)).ok_or(())?;
+                let base = match self.array(a)? {
+                    Some(x) => x,
+                    None => self.expr(a, As::With)?,
+                };
+                Some(E::Index(Box::new(base), Box::new(self.index(i)?)))
+            }
             _ => None,
         })
     }

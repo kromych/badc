@@ -4311,7 +4311,7 @@ impl Compiler {
             // `p + 1`, `sizeof(&arr)` and `typeof(&arr)` see it.
             let agg = self.array_agg_type(elem_ty, &dims);
             self.ty = self.ptr_level(agg);
-            self.zig_spelling(crate::c5::ast::Spelling::ArrayAddress { ty: self.ty });
+            self.zig_array_address(self.ty);
             self.drop_operand_array_decay();
             self.retag_expr_fn_depth(|d| d + 1);
         } else if self.pop_trailing_scalar_load() {
@@ -6267,6 +6267,7 @@ impl Compiler {
             self.sanitize_pointer_binary(begin);
             self.record_row_fn(array_ast);
             self.decay_ptr_array_value(id);
+            self.zig_spelling(crate::c5::ast::Spelling::Row { ty: self.ty });
             // The row's address is the value: no indirection level is
             // consumed, so the operand's decay depth stands.
             self.pending.fn_ptr_chain_depth = saved_fn_ptr_chain;

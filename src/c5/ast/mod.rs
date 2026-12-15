@@ -1117,6 +1117,18 @@ pub(crate) struct Ast {
     /// The expression the source wrote where the parse built a lowering of
     /// it, keyed by the lowering's node; recorded for a Zig translation.
     pub source_forms: alloc::collections::BTreeMap<ExprId, Expr>,
+    /// How the source spelled a node, where the node does not show it,
+    /// keyed by the node; recorded for a Zig translation.
+    pub spellings: alloc::collections::BTreeMap<ExprId, Spelling>,
+}
+
+/// How the source spelled a node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Spelling {
+    /// An enumeration constant, by its symbol.
+    Enumerator(u32),
+    /// A character constant: `wide` for an `L`, `u` or `U` prefix.
+    Char { wide: bool },
 }
 
 /// A runtime check of a node's value: the check, and what the value is

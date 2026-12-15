@@ -658,3 +658,31 @@ fn declarations_are_located_at_their_names_and_weak_ones_not_exported() {
         ],
     );
 }
+
+/// An enumeration constant is written by its name, and a character
+/// constant as a character literal (C17 6.4.4.3, 6.4.4.4).
+#[test]
+fn enumeration_and_character_constants_keep_their_spelling() {
+    let out = translate(
+        "enum E { EA, EB = 5 };\n\
+         static inline int f(int c) { enum L { LA, LB } l = LB; if (c == '\\n') return EA; \
+         if (c == 'a') return LB; return c > 0 ? 'x' : EB; }\n\
+         static inline char g(void) { return 'q'; }\n\
+         static inline unsigned w(void) { return L'w'; }\n\
+         static inline int m(void) { return 'ab' + '\\''; }\n\
+         static inline enum E k(void) { return EB; }\n",
+    );
+    has(
+        &out,
+        &[
+            "    var l: enum_L = LB;\n    _ = &l;\n    \
+             if (c == @as(c_int, '\\n')) return EA;\n    \
+             if (c == @as(c_int, 'a')) return LB;\n    \
+             return if (c > @as(c_int, 0)) @as(c_int, 'x') else EB;\n}\n",
+            "pub fn g() callconv(.c) u8 {\n    return 'q';\n}\n",
+            "pub fn w() callconv(.c) c_uint {\n    return '\\u{77}';\n}\n",
+            "    return @as(c_int, 24930) + @as(c_int, '\\'');\n",
+            "pub fn k() callconv(.c) enum_E {\n    return EB;\n}\n",
+        ],
+    );
+}

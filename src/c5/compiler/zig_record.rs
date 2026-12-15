@@ -134,6 +134,13 @@ impl Compiler {
         self.pending.spell_base_typedef = Some(idx as u32);
     }
 
+    /// The node just built was spelled as `spelling`.
+    pub(super) fn zig_spelling(&mut self, spelling: crate::c5::ast::Spelling) {
+        if let (Some(_), Some(id)) = (&self.zig, self.ast_acc) {
+            self.ast.spellings.insert(id, spelling);
+        }
+    }
+
     /// Tag `id` was defined here: in a function body, a translation
     /// declares it at this point of the body.
     pub(super) fn zig_block_tag(&mut self, id: usize) {

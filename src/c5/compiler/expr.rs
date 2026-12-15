@@ -2185,6 +2185,11 @@ impl Compiler {
         let val = self.lex.ival;
         let ty = self.num_token_type(val);
         self.emit_int_constant(val, ty);
+        if self.lex.num_is_char {
+            use crate::c5::lexer::StrPrefix::{None as Plain, Utf8};
+            let wide = !matches!(self.lex.char_prefix, Plain | Utf8);
+            self.zig_spelling(crate::c5::ast::Spelling::Char { wide });
+        }
         self.next()
     }
 
@@ -3642,6 +3647,7 @@ impl Compiler {
         // of an enumeration with a value outside `int` (C23 6.7.2.2).
         let ty = self.symbols[id_idx].type_;
         self.emit_int_constant(val, ty);
+        self.zig_spelling(crate::c5::ast::Spelling::Enumerator(id_idx as u32));
         if let Some(e) = self.enumeration_of_constant(id_idx) {
             self.set_expr_enum(self.ast_acc, Some(e));
         }

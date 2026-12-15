@@ -13,7 +13,7 @@ use super::types::{View, bounds, field_dims};
 use super::{Tr, names};
 use crate::c5::ast::{
     Decl, Expr, ExprId, FinishedFunction, LocalInit, RuntimeInitElement, RuntimeInitValue,
-    ShortCircuitOp, Stmt, StmtId, UnOp,
+    ShortCircuitOp, Spelling, Stmt, StmtId, UnOp,
 };
 use crate::c5::ir::BinOp;
 use crate::c5::op::Intrinsic;
@@ -573,7 +573,11 @@ impl<'c> Body<'_, 'c> {
             && (same(from, to) || self.fits(val, to))
             && val >= 0
         {
-            return self.wrap(E::Atom(val.to_string()), to, a);
+            return match self.enumerator(e) {
+                Some(name) if same(from, to) => Ok(E::Ident(name)),
+                Some(name) => self.wrap(E::Ident(name), to, a),
+                None => self.wrap(E::Atom(self.literal_text(e, val as u64)), to, a),
+            };
         }
         if same(from, to) {
             return self.expr(e, a);
@@ -716,18 +720,47 @@ impl<'c> Body<'_, 'c> {
         Ok(from_bool(self.convert(e, to, As::With)?))
     }
 
+    /// The name of the enumeration constant literal `e` spells, as this
+    /// body declares it or as the file scope does.
+    fn enumerator(&self, e: ExprId) -> Option<String> {
+        let Some(&Spelling::Enumerator(sym)) = self.f.ast.spellings.get(&e) else {
+            return None;
+        };
+        let name = &self.t.c.symbols[sym as usize].name;
+        let mut declared = self.blocks.iter().rev().flat_map(|b| b.vars.iter().rev());
+        let alias = declared.find(|(base, _)| base == name).map(|v| &v.1);
+        Some(names::id(alias.unwrap_or(name)))
+    }
+
+    /// Literal `e` of value `val`: a character constant as Zig writes one
+    /// (Translator.transCharLiteral), else the number.
+    fn literal_text(&self, e: ExprId, val: u64) -> String {
+        let Some(&Spelling::Char { wide }) = self.f.ast.spellings.get(&e) else {
+            return val.to_string();
+        };
+        match u8::try_from(val) {
+            Ok(c) if !wide => format!("'{}'", char_escape(c)),
+            _ if !wide => val.to_string(),
+            _ => format!("'\\u{{{val:x}}}'"),
+        }
+    }
+
     fn expr(&mut self, e: ExprId, a: As) -> R<E> {
+        if let Some(name) = self.enumerator(e) {
+            return Ok(E::Ident(name));
+        }
         Ok(match *self.node(e) {
             Expr::IntLit { val, ty } if unsigned(ty) => {
                 let mask = u64::MAX >> 64u32.saturating_sub(self.bits(ty));
-                self.wrap(E::Atom((val as u64 & mask).to_string()), ty, a)?
+                let text = self.literal_text(e, val as u64 & mask);
+                self.wrap(E::Atom(text), ty, a)?
             }
             Expr::IntLit { val, ty } => match val < 0 {
                 true => {
                     let magnitude = E::Atom(val.unsigned_abs().to_string());
                     E::Prefix("-", Box::new(self.wrap(magnitude, ty, As::With)?))
                 }
-                false => self.wrap(E::Atom(val.to_string()), ty, a)?,
+                false => self.wrap(E::Atom(self.literal_text(e, val as u64)), ty, a)?,
             },
             Expr::FloatLit { bits, ty } => {
                 let (text, negative) = float_text(bits, ty).ok_or(())?;
@@ -1405,4 +1438,17 @@ fn to_bool(x: E, ty: i64) -> E {
     }
     let zero = if ct::is_pointer_ty(ty) { "null" } else { "0" };
     E::bin("!=", x, E::atom(zero))
+}
+
+/// Byte `c` in a Zig character literal (std.zig.charEscape).
+fn char_escape(c: u8) -> String {
+    match c {
+        b'\n' => "\\n".to_string(),
+        b'\r' => "\\r".to_string(),
+        b'\t' => "\\t".to_string(),
+        b'\\' => "\\\\".to_string(),
+        b'\'' => "\\'".to_string(),
+        b' '..=b'~' => (c as char).to_string(),
+        _ => format!("\\x{c:02x}"),
+    }
 }

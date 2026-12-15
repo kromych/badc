@@ -34,6 +34,10 @@ const FORMAT_CORPUS: &[(&str, bool)] = &[
     ("(I3:,I3$,I3\\)", true),
     ("( 1x, i 1 2 , s p, e n 9 . 2 , r u )", true),
     ("(I3) trailing text", true),
+    ("(A,*(I3))", true),
+    ("( * ( 5X, 2I3 / ) )", true),
+    ("(*(I3,*(I2)))", true),
+    ("(*(I3),A)", true),
     ("I5", false),
     ("(I5", false),
     ("(I)", false),
@@ -58,6 +62,10 @@ const FORMAT_CORPUS: &[(&str, bool)] = &[
     ("(I3,(I2)", false),
     ("(F8.)", false),
     ("(999999999I3)", false),
+    ("(*I3)", false),
+    ("(2*(I3))", false),
+    ("(*)", false),
+    ("(*(5X,:))", false),
 ];
 
 #[cfg(all(feature = "std", feature = "optimizer"))]

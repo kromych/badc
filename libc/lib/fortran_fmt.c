@@ -25,7 +25,7 @@ enum { R_N, R_U, R_D, R_Z, R_C };
 enum { E_END = -1, E_EOR = -2, E_FORMAT = 5006, E_VALUE = 5010, E_OVERFLOW = 5011, E_MEMORY = 5014 };
 
 struct item {
-    int kind, rep, w, d, e;
+    int kind, rep, w, d, e; // rep: -1 for an unlimited format item
     int lit, len; // K_LIT: literal in the pool
     int match;    // K_OPEN / K_CLOSE: the other parenthesis
     int left;     // K_OPEN: repetitions left
@@ -174,8 +174,10 @@ static int parse(struct parser *p) {
         }
         if (c == ')') {
             p->i++;
-            int open = stack[--depth];
-            if (!(it = add(p, depth ? K_CLOSE : K_END)))
+            int open = stack[--depth], k = open;
+            // An unlimited format item holds a data edit descriptor, as gfortran requires.
+            while (p->items[open].rep < 0 && ++k < p->count && p->items[k].kind < K_I) {}
+            if (k == p->count || !(it = add(p, depth ? K_CLOSE : K_END)))
                 return 0;
             it->match = open;
             p->items[open].match = p->count - 1;
@@ -219,6 +221,13 @@ static int parse(struct parser *p) {
         if (sign || (has && num == 0))
             return 0;
         int rep = has ? num : 1;
+        if (kind == '*') { // an unlimited format item, F2018 R1305 and 13.4
+            if (has || peek(p) != '(')
+                return 0;
+            p->i++;
+            kind = '(';
+            rep = -1;
+        }
         if (kind == 'H' && has) {
             if (p->i + num > p->n || !(it = add(p, K_LIT)))
                 return 0;
@@ -795,7 +804,7 @@ static int advance(struct fmt *s, int stop) {
                 it->left = it->rep;
             break;
         case K_CLOSE:
-            if (--s->items[it->match].left > 0)
+            if (s->items[it->match].rep < 0 || --s->items[it->match].left > 0)
                 s->pc = it->match;
             break;
         case K_LIT:

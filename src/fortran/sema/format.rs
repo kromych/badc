@@ -3,6 +3,7 @@
 //! FORMAT statement and a constant format.
 
 use alloc::format;
+use alloc::vec::Vec;
 
 use crate::fortran::diag::{FortranError, Phase};
 use crate::fortran::span::Span;
@@ -18,6 +19,8 @@ pub(crate) fn format_error(spec: &str) -> Option<&'static str> {
     Scan {
         s: spec.as_bytes(),
         i: 0,
+        data_seen: 0,
+        groups: Vec::new(),
     }
     .format()
     .err()
@@ -28,6 +31,10 @@ type Check = Result<(), &'static str>;
 struct Scan<'a> {
     s: &'a [u8],
     i: usize,
+    /// Data edit descriptors seen so far.
+    data_seen: usize,
+    /// For each open group, `data_seen` at its start if it is an unlimited format item.
+    groups: Vec<Option<usize>>,
 }
 
 impl Scan<'_> {
@@ -70,6 +77,9 @@ impl Scan<'_> {
                 b')' => {
                     self.i += 1;
                     depth -= 1;
+                    if depth > 0 && self.groups.pop().flatten() == Some(self.data_seen) {
+                        return Err("an unlimited format item has no data edit descriptor");
+                    }
                 }
                 q @ (b'\'' | b'"') => self.literal(q)?,
                 _ => self.item(&mut depth)?,
@@ -112,6 +122,10 @@ impl Scan<'_> {
         if sign || n == Some(0) {
             return Err("a repeat count is not positive");
         }
+        let unlimited = kind == b'*';
+        if unlimited && (n.is_some() || !self.eat(b'(')) {
+            return Err("'*' does not begin an unlimited format item");
+        }
         if kind == b'H'
             && let Some(n) = n
         {
@@ -122,8 +136,11 @@ impl Scan<'_> {
         }
         let c2 = self.peek();
         match kind {
-            b'(' if *depth == 64 => return Err("groups are nested too deeply"),
-            b'(' => *depth += 1,
+            b'(' | b'*' if *depth == 64 => return Err("groups are nested too deeply"),
+            b'(' | b'*' => {
+                *depth += 1;
+                self.groups.push(unlimited.then_some(self.data_seen));
+            }
             b'/' | b'X' => {}
             _ if n.is_some() => return self.data(kind, c2),
             b':' | b'$' | b'\\' => {}
@@ -147,6 +164,7 @@ impl Scan<'_> {
 
     /// The data edit descriptor `c`, consumed, with `c2` after it.
     fn data(&mut self, c: u8, c2: u8) -> Check {
+        self.data_seen += 1;
         let exp = c == b'E' && matches!(c2, b'N' | b'S' | b'X');
         self.i += usize::from(exp);
         match c {

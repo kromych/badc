@@ -1312,6 +1312,61 @@ fn a_format_given_at_run_time_follows_the_constant_format_grammar() {
     assert_eq!(rc, 0, "{:?}", FORMAT_CORPUS.get(rc.max(1) as usize - 1));
 }
 
+/// An unlimited format item `*( ... )` (F2018 R1305, 13.4) repeats for as long as items are
+/// left, under a constant and a run-time format, for output and input; it starts a record
+/// only where a `/` asks, while reversion of a counted group starts one each time.
+#[test]
+#[cfg(feature = "std")]
+fn an_unlimited_format_item_repeats_while_items_are_left() {
+    let src = r#"
+program unlimited
+  implicit none
+  integer :: a(5) = [1, 2, 3, 4, 5], b(5), ios
+  character(len=24) :: s, r(3)
+  character(len=20) :: f
+  write(s, '(A,*(I3))') 'x', a
+  if (s /= 'x  1  2  3  4  5') stop 1
+  write(s, '(*(I0, :, ","))') a
+  if (s /= '1,2,3,4,5') stop 2
+  write(r, '(*(1X,2I3/))') a
+  if (any(r /= [character(24) :: '   1  2', '   3  4', '   5'])) stop 3
+  write(r, '(*(1X,2I3/))') a(1:4)
+  if (any(r /= [character(24) :: '   1  2', '   3  4', ''])) stop 4
+  f = '(A, 2(I2), *(I4))'
+  write(s, f) 'y', a
+  if (s /= 'y 1 2   3   4   5') stop 5
+  write(s, '(*(2I2))') a
+  if (s /= ' 1 2 3 4 5') stop 6
+  write(r, '(2I2)') a
+  if (any(r /= [character(24) :: ' 1 2', ' 3 4', ' 5'])) stop 7
+  write(s, '(*(I3))')
+  if (s /= '') stop 8
+  s = ' 1 2 3 4 5 6'
+  read(s, '(*(I2))') b
+  if (any(b /= a)) stop 9
+  r = [character(24) :: ' 9 8', ' 7 6', ' 5']
+  f = '(*(2I2/))'
+  read(r, f) b
+  if (any(b /= [9, 8, 7, 6, 5])) stop 10
+  read(r, '(2I2)') b
+  if (any(b /= [9, 8, 7, 6, 5])) stop 11
+  f = '(*(5X))'
+  write(s, f, iostat=ios) 1
+  if (ios /= 5006) stop 12
+  f = '(2*(I3))'
+  write(s, f, iostat=ios) 1
+  if (ios /= 5006) stop 13
+  f = '(*I3)'
+  write(s, f, iostat=ios) 1
+  if (ios /= 5006) stop 14
+  write(s, 100) a
+  if (s /= ' 1 2 3 4 5') stop 15
+100 format(*(I2))
+end program
+"#;
+    assert_eq!(run_all(src), 0);
+}
+
 /// The end of a program -- its last statement, STOP, and the EXIT intrinsic -- closes
 /// the units it connected, and FLUSH of a unit with no file flushes `stdout`, while the
 /// process holds the lock of a stream the program does not own. The C library's other

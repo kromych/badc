@@ -370,6 +370,28 @@ fn function_bodies_translate_pointer_and_floating_operations() {
     );
 }
 
+/// An unsigned literal keeps its value where it does not fit `long long`
+/// (C17 6.4.4.1p5).
+#[test]
+fn unsigned_literals_keep_their_value_past_the_signed_range() {
+    let out = translate(
+        "static inline unsigned long long top(void) { return 0x8000000000000000ULL; }\n\
+         static inline unsigned long long hi(unsigned long long u) \
+         { return u & 0x8000000000000000ULL; }\n\
+         static inline unsigned all(void) { return 0xffffffffu; }\n\
+         static inline long long neg(void) { return -9223372036854775807LL; }\n",
+    );
+    has(
+        &out,
+        &[
+            "pub fn top() callconv(.c) c_ulonglong {\n    return 9223372036854775808;\n}\n",
+            "    return u & @as(c_ulonglong, 9223372036854775808);\n}\n",
+            "pub fn all() callconv(.c) c_uint {\n    return 4294967295;\n}\n",
+            "    return -@as(c_longlong, 9223372036854775807);\n}\n",
+        ],
+    );
+}
+
 fn translate_aro(target: Target, args: crate::c5::aro::Args, src: &str) -> String {
     let opts = CompileOptions::default()
         .with_no_entry_point(true)

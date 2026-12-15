@@ -586,11 +586,15 @@ impl<'c> Body<'_, 'c> {
 
     fn expr(&mut self, e: ExprId, a: As) -> R<E> {
         Ok(match *self.node(e) {
+            Expr::IntLit { val, ty } if unsigned(ty) => {
+                let mask = u64::MAX >> 64u32.saturating_sub(self.bits(ty));
+                self.wrap(E::Atom((val as u64 & mask).to_string()), ty, a)?
+            }
             Expr::IntLit { val, ty } => match val < 0 {
-                true => E::Prefix(
-                    "-",
-                    Box::new(self.wrap(E::Atom((-val).to_string()), ty, As::With)?),
-                ),
+                true => {
+                    let magnitude = E::Atom(val.unsigned_abs().to_string());
+                    E::Prefix("-", Box::new(self.wrap(magnitude, ty, As::With)?))
+                }
                 false => self.wrap(E::Atom(val.to_string()), ty, a)?,
             },
             Expr::FloatLit { bits, ty } => {

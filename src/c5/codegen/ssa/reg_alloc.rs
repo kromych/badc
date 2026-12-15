@@ -2161,12 +2161,18 @@ pub(crate) fn free_fp_register(
         .find(|&r| volatile(r) && !alloc.places.contains(&Place::FpReg(r)))
 }
 
+/// [`allocate_in`] with the conservative context of a test.
+#[cfg(test)]
+pub(crate) fn allocate(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allocation {
+    allocate_in(func, super::selection::Context::conservative(target, fixed))
+}
+
 /// Allocate physical placements for every value in `func`. See
 /// the module docs for the algorithm.
-pub(crate) fn allocate(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allocation {
-    let alloc = allocate_rounds(func, target, fixed);
+pub(crate) fn allocate_in(func: &FunctionSsa, cx: super::selection::Context<'_>) -> Allocation {
+    let alloc = allocate_rounds(func, cx);
     #[cfg(any(feature = "codegen_test", all(debug_assertions, feature = "std")))]
-    verify_scratch_sites(func, target, &alloc);
+    verify_scratch_sites(func, cx.target, &alloc);
     alloc
 }
 
@@ -2181,7 +2187,7 @@ fn verify_scratch_sites(func: &FunctionSsa, target: Target, alloc: &Allocation) 
     }
 }
 
-/// What [`allocate`] leaves true on x86-64: no value holds a register of
+/// What [`allocate_in`] leaves true on x86-64: no value holds a register of
 /// [`X86_SCRATCH_PAIR`] at a site whose plan then has fewer than two
 /// scratch registers, so a site borrows the pair at worst.
 #[cfg(any(feature = "codegen_test", all(debug_assertions, feature = "std")))]
@@ -2230,7 +2236,7 @@ impl From<Allocation> for RoundTables {
     }
 }
 
-/// The rounds of [`allocate`]: `keeping` colors `func` with the values it
+/// The rounds of [`allocate_in`]: `keeping` colors `func` with the values it
 /// is handed kept off [`X86_SCRATCH_PAIR`].
 fn scratch_rounds(
     func: &FunctionSsa,
@@ -2327,9 +2333,10 @@ pub fn allocation_stats() -> AllocationStats {
     }
 }
 
-/// [`allocate`]: what no round changes, from liveness to each node's costs,
+/// [`allocate_in`]: what no round changes, from liveness to each node's costs,
 /// is found once, and each round of [`scratch_rounds`] colors over it.
-fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allocation {
+fn allocate_rounds(func: &FunctionSsa, cx: super::selection::Context<'_>) -> Allocation {
+    let (target, fixed) = (cx.target, cx.fixed);
     let region_base = super::emit_common::region_base(func, target, fixed);
     let fixed = super::emit_common::fixed_for_function(func, target, fixed);
     let n_insts = func.insts.len();
@@ -2661,7 +2668,7 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
     };
     let input = RoundInput {
         func,
-        target,
+        cx,
         conv_target,
         fixed,
         region_base,
@@ -2725,7 +2732,7 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
     alloc
 }
 
-/// The banks [`allocate`] colors `func` from, `fixed` its own reservations.
+/// The banks [`allocate_in`] colors `func` from, `fixed` its own reservations.
 pub(crate) fn function_banks(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> RegBanks {
     if func.sve_pcs.is_some() && !super::sve_alloc::reaches_other_pcs(func, target) {
         RegBanks::sve_pcs(target, fixed)
@@ -2738,7 +2745,7 @@ pub(crate) fn function_banks(func: &FunctionSsa, target: Target, fixed: FixedReg
 /// found once, from liveness to each node's constraints and costs.
 struct RoundInput<'a> {
     func: &'a FunctionSsa,
-    target: Target,
+    cx: super::selection::Context<'a>,
     conv_target: Target,
     fixed: FixedRegs,
     region_base: Option<u8>,
@@ -2774,9 +2781,10 @@ impl RoundInput<'_> {
         work: &mut ColorWork,
         masks: &mut RetryMasks,
     ) -> Allocation {
+        let target = self.cx.target;
         let RoundInput {
             func,
-            target,
+            cx,
             conv_target,
             fixed,
             region_base,
@@ -3045,7 +3053,7 @@ impl RoundInput<'_> {
                     & super::super::x86_64::emit::bound_scratch_candidates(asm, fixed);
             }
         }
-        let selection = plan_selection(func, target, &mut use_counts, &mut places, &loop_code);
+        let selection = plan_selection(func, cx, &mut use_counts, &mut places, &loop_code);
         // The used-register sets are collected per value from the final
         // places and use counts, skipping the values the emit skips
         // (`is_dead_pure`): a skipped value writes no register, so its

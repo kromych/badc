@@ -5,7 +5,7 @@
 //! `fn enc_xxx(...) -> Insn`, the word and its assembly text. Per-function
 //! code generation routes
 //! through [`super::ssa::shadow::produce_ssa_funcs`] +
-//! [`super::ssa::reg_alloc::allocate`] + `super::emit`; this
+//! [`super::ssa::reg_alloc::allocate_in`] + `super::emit`; this
 //! module's `lower()` is the shell that drives the SSA pipeline and
 //! the post-pass fixups (PLT trampolines, branch fixups,
 //! data-relocation patching).

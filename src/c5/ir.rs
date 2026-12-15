@@ -1,7 +1,7 @@
 //! Per-function SSA IR.
 //!
 //! The shape consumed by the register allocator
-//! ([`super::codegen::ssa::reg_alloc::allocate`]) and the per-arch SSA
+//! ([`super::codegen::ssa::reg_alloc::allocate_in`]) and the per-arch SSA
 //! emitters. Every function is built through
 //! [`super::codegen::ssa::build::SsaBuilder`]: by the AST walker
 //! ([`super::irgen::walk_function`]) for each parser-produced function,

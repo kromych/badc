@@ -12,11 +12,39 @@ use alloc::vec::Vec;
 use x86_64::zero_testable_load;
 pub(crate) use x86_64::{asm_flag_output_nibble, x86_mask_takes_bt};
 
+/// All speculative allocations must use the final target options.
+#[derive(Clone, Copy)]
+pub(crate) struct Context<'a> {
+    pub target: Target,
+    pub fixed: super::FixedRegs,
+    pub native: Option<&'a super::NativeOptions>,
+}
+
+impl<'a> Context<'a> {
+    pub(crate) fn new(target: Target, native: &'a super::NativeOptions) -> Self {
+        Self {
+            target,
+            fixed: native.fixed_regs,
+            native: Some(native),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn conservative(target: Target, fixed: super::FixedRegs) -> Self {
+        Self {
+            target,
+            fixed,
+            native: None,
+        }
+    }
+}
+
 /// What the emitter selects from a coloring rather than reads off it: the
 /// sign-narrowing shifts it folds, the increments an aarch64 select alone
 /// reads, the comparisons fused into their branch, and the mask tests.
 #[derive(Debug, Clone)]
 pub(crate) struct SelectionPlan {
+    pub strict_align: bool,
     /// For `BinopI(Shr, X, K)` insts the allocator recognized as
     /// the upper half of a sign-narrow `Shl K; Shr K` pair (K in
     /// {32, 48, 56}), the original pre-narrow value (the Shl's
@@ -63,6 +91,7 @@ impl SelectionPlan {
     /// Nothing folded or fused, for `n` values.
     pub(crate) fn unfolded(n: usize) -> Self {
         SelectionPlan {
+            strict_align: true,
             sxtw_source: alloc::vec![NO_VALUE; n],
             sxtw_k: alloc::vec![0; n],
             branch_fused: alloc::vec![false; n],
@@ -238,11 +267,13 @@ fn place_survives(
 /// change with it.
 pub(super) fn plan_selection(
     func: &FunctionSsa,
-    target: Target,
+    cx: Context<'_>,
     use_counts: &mut [u32],
     places: &mut [Place],
     loop_saves: &LoopSaveCode,
 ) -> SelectionPlan {
+    let target = cx.target;
+    let strict_align = cx.native.is_none_or(|n| n.strict_align);
     let (sxtw_source, sxtw_k) = plan_sign_narrow(func, target, use_counts, places);
     // Likewise the increment an aarch64 select alone reads, of its other arm.
     let mut select_inc = Vec::new();
@@ -628,6 +659,7 @@ pub(super) fn plan_selection(
         }
     }
     SelectionPlan {
+        strict_align,
         sxtw_source,
         sxtw_k,
         select_inc,

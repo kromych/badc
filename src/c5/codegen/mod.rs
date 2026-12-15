@@ -7,7 +7,7 @@
 //!
 //! [`Program`] -> [`ssa::shadow::produce_ssa_funcs`] (per-function
 //! SSA + CFG, sourced from the walker / cached `user_ssa_funcs`) ->
-//! [`ssa::reg_alloc::allocate`] (graph-coloring register allocation) ->
+//! [`ssa::reg_alloc::allocate_in`] (graph-coloring register allocation) ->
 //! per-arch SSA emit (`ssa_emit_aarch64` / `ssa_emit_x86_64`) ->
 //! raw machine code -> per-OS image writer -> bytes on disk.
 //!

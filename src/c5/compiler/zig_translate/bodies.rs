@@ -760,7 +760,7 @@ impl<'c> Body<'_, 'c> {
         // qualified there, as an array converts (Translator.transImplicitCast).
         if let Some(s) = self.string(e)
             && ct::is_pointer_ty(to)
-            && same(ct::remove_ptr_level(to), ct::remove_ptr_level(from))
+            && same(ct::pointee_ty(to), ct::pointee_ty(from))
             && level_qualifiers(to, ct::ptr_depth_of(to) - 1).0
         {
             return Ok(s);

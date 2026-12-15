@@ -1294,6 +1294,29 @@ fn implicit_pointer_conversions_gaining_qualifiers_are_no_casts() {
 }
 
 #[test]
+fn a_string_literal_needs_no_cast_to_a_const_pointer_object() {
+    // C17 6.3.2.1p3: a string literal converts to a pointer to its first
+    // element, which Zig writes uncast where the pointee is const
+    // (Translator.transImplicitCast), whatever the object's own qualifier.
+    let out = translate(
+        "static inline int strings(void) {\n    \
+         const char *const p = \"x\";\n    \
+         const char *q = \"y\";\n    \
+         char *const r = \"z\";\n    \
+         return p[0] + q[0] + r[0];\n\
+         }\n",
+    );
+    has(
+        &out,
+        &["    const p: [*c]const u8 = \"x\";\n    \
+           _ = &p;\n    \
+           var q: [*c]const u8 = \"y\";\n    \
+           _ = &q;\n    \
+           const r: [*c]u8 = @constCast(\"z\");\n"],
+    );
+}
+
+#[test]
 fn sizeof_is_spelled_as_its_operand() {
     // C17 6.5.3.4p2, p5: `sizeof` is a `size_t` value of its operand's type,
     // `@sizeOf(T)` for a type name and `@sizeOf(@TypeOf(e))` for an

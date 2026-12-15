@@ -735,7 +735,6 @@ fn empty_blocks_are_written_empty_and_dropped_as_items() {
     );
 }
 
-
 /// A pointer cast that drops qualifiers nests its builtins in the order
 /// `zig fmt` gives a chain of casts.
 #[test]
@@ -749,6 +748,59 @@ fn pointer_casts_nest_in_zig_fmt_order() {
         &[
             "    return @ptrCast(@alignCast(@constCast(p)));\n",
             "    return @ptrCast(@alignCast(@constCast(@volatileCast(p))));\n",
+        ],
+    );
+}
+
+/// A block-scope function pointer is declared with its function type, and
+/// a call through a pointer unwraps it (C17 6.5.2.2p1, 6.3.2.1p4).
+#[test]
+fn function_pointer_locals_are_typed_and_called_unwrapped() {
+    let out = translate(
+        "static int add1(int a) { return a + 1; }\n\
+         typedef int (*op_t)(int);\n\
+         static inline int fp(int x) { int (*f)(int) = add1; int (*g)(int) = &add1; f = g; \
+         return f(x) + (*g)(x); }\n\
+         static inline int fp2(op_t o, int x) { op_t p = o; return p ? p(x) : 0; }\n\
+         static inline int fp4(op_t *pp, int x) { return (*pp)(x) + (**pp)(x); }\n",
+    );
+    has(
+        &out,
+        &[
+            "    var f: ?*const fn (c_int) callconv(.c) c_int = add1;\n    _ = &f;\n    \
+             var g: ?*const fn (c_int) callconv(.c) c_int = &add1;\n    _ = &g;\n    \
+             f = g;\n    return f.?(x) + g.?(x);\n}\n",
+            "    var p: op_t = o;\n    _ = &p;\n    \
+             return if (p != null) p.?(x) else @as(c_int, 0);\n}\n",
+            "    return pp.*.?(x) + pp.*.?(x);\n}\n",
+        ],
+    );
+}
+
+/// A cast of a function pointer to another pointer type is a pointer cast
+/// that casts the function's `const` off, and a function designator is
+/// cast by its address (C17 6.3.2.3p7-8).
+#[test]
+fn function_pointer_casts_are_pointer_casts() {
+    let out = translate(
+        "typedef int (*op_t)(int);\ntypedef long (*op2_t)(int);\n\
+         static int add1(int a) { return a + 1; }\n\
+         static inline void *c1(op_t o) { return (void *)o; }\n\
+         static inline op_t c2(void *v) { return (op_t)v; }\n\
+         static inline const void *c3(void) { return (const void *)add1; }\n\
+         static inline op2_t c4(op_t o) { return (op2_t)o; }\n\
+         static inline void *c9(op_t *pp) { return (void *)*pp; }\n",
+    );
+    has(
+        &out,
+        &[
+            "pub fn c1(arg_o: op_t) callconv(.c) ?*anyopaque {\n    var o = arg_o;\n    \
+             _ = &o;\n    return @ptrCast(@alignCast(@constCast(o)));\n}\n",
+            "    return @ptrCast(@alignCast(v));\n",
+            "    return @ptrCast(@alignCast(&add1));\n",
+            "pub fn c4(arg_o: op_t) callconv(.c) op2_t {\n    var o = arg_o;\n    \
+             _ = &o;\n    return @ptrCast(@alignCast(@constCast(o)));\n}\n",
+            "    return @ptrCast(@alignCast(@constCast(pp.*)));\n",
         ],
     );
 }

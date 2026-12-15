@@ -4290,6 +4290,7 @@ impl Compiler {
             // The designator's value is already the function's address.
             self.ty = pre_addr_ty;
             self.retag_expr_fn_depth(|_| 1);
+            self.zig_spelling(crate::c5::ast::Spelling::FunctionAddress);
         } else if let Some(id) = vla {
             // A variable-length array: its address is the value.
             self.ty = self.ptr_level(super::types::struct_ty_for(id));

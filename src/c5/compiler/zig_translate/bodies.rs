@@ -347,7 +347,11 @@ impl<'c> Body<'_, 'c> {
         let var = (self.vars.iter())
             .find(|v| v.fp_slot == slot_off && v.type_tag == ty && v.name == *name)
             .ok_or(())?;
-        if var.fn_ptr_indirection > 0 {
+        let fnp = match var.fn_ptr_indirection {
+            0 => None,
+            _ => self.f.ast.decl_fn_types.get(&d).map(|(f, n)| (f, *n)),
+        };
+        if var.fn_ptr_indirection > 0 && fnp.is_none() {
             return Err(());
         }
         let dims = bounds(var.array_size, &var.array_dims, false);
@@ -360,7 +364,7 @@ impl<'c> Body<'_, 'c> {
         let v = View {
             ty,
             top: ct::ptr_depth_of(ty),
-            fnp: None,
+            fnp,
             td: td.filter(|&t| c.symbols[t as usize].class == Token::Typedef as i64),
             dims: &dims,
             protos: &[],
@@ -556,7 +560,7 @@ impl<'c> Body<'_, 'c> {
     /// (Translator.transExprCoercing).
     fn coerced(&mut self, e: ExprId, to: i64) -> R<E> {
         let x = match *self.node(e) {
-            Expr::Cast { child, to_ty } if same(to_ty, to) => self.cast(child, to_ty, As::No)?,
+            Expr::Cast { child, to_ty } if same(to_ty, to) => self.cast(e, child, to_ty, As::No)?,
             _ => self.convert(e, to, As::No)?,
         };
         Ok(match ct::is_bool_ty(to) {
@@ -624,7 +628,7 @@ impl<'c> Body<'_, 'c> {
         } else if int(from) && int(to) {
             self.int_cast(x, from, to)
         } else if ct::is_pointer_ty(from) && ct::is_pointer_ty(to) {
-            self.ptr_cast(x, from, to)
+            self.ptr_cast(x, from, to, false)
         } else if fp(from) && fp(to) {
             E::Builtin("floatCast", alloc::vec![x])
         } else if int(from) && fp(to) {
@@ -677,10 +681,11 @@ impl<'c> Body<'_, 'c> {
     }
 
     /// Translator.transCastExpr's `bitcast` of a pointer: aligned to the
-    /// destination, with the qualifiers the destination drops cast off,
+    /// destination, with the qualifiers the destination drops cast off, a
+    /// function's `const` among them where the source leads to one (`func`),
     /// nested in the order `zig fmt` gives a chain of casts.
-    fn ptr_cast(&self, x: E, from: i64, to: i64) -> E {
-        if same(from, to) {
+    fn ptr_cast(&self, x: E, from: i64, to: i64, func: bool) -> E {
+        if same(from, to) && !func {
             return x;
         }
         let (fd, td) = (ct::ptr_depth_of(from) - 1, ct::ptr_depth_of(to) - 1);
@@ -690,7 +695,7 @@ impl<'c> Body<'_, 'c> {
         if fv && !tv {
             x = E::Builtin("volatileCast", alloc::vec![x]);
         }
-        if fc && !tc {
+        if (fc || func) && !tc {
             x = E::Builtin("constCast", alloc::vec![x]);
         }
         let aligned = E::Builtin("alignCast", alloc::vec![x]);
@@ -698,11 +703,75 @@ impl<'c> Body<'_, 'c> {
     }
 
     /// The cast of `child` to `to` (Translator.transCastExpr).
-    fn cast(&mut self, child: ExprId, to: i64, a: As) -> R<E> {
+    fn cast(&mut self, e: ExprId, child: ExprId, to: i64, a: As) -> R<E> {
         if ct::is_void_ty(to) {
             return self.expr(child, a);
         }
-        self.convert(child, to, a)
+        let (from, fns) = (self.ty(child), (self.value_fn(e), self.value_fn(child)));
+        let kept = fns.0 == fns.1 && (fns.0.is_none() || same(from, to));
+        if kept || self.null_const(child) {
+            return self.convert(child, to, a);
+        }
+        // A function pointer cast to another pointer type, or a pointer to
+        // one (C17 6.3.2.3p7-8): a function designator is taken by its
+        // address (Translator.transPointerCastExpr).
+        let func = matches!(fns.1, Some((_, 1)));
+        let v = match *self.node(child) {
+            _ if !ct::is_pointer_ty(from) || !ct::is_pointer_ty(to) => {
+                let x = self.expr(child, As::With)?;
+                self.conversion(x, from, to, As::No)?
+            }
+            Expr::Ident {
+                sym, class, val, ..
+            } if class == Token::Fun as i64 || class == Token::Sys as i64 => {
+                let x = E::AddrOf(Box::new(self.ident(sym, class, val)?));
+                self.ptr_cast(x, from, to, func)
+            }
+            _ => {
+                let x = self.expr(child, As::With)?;
+                self.ptr_cast(x, from, to, func)
+            }
+        };
+        Ok(match a {
+            As::With => E::Builtin("as", alloc::vec![E::Atom(self.value_ty(e, to)?), v]),
+            As::No => v,
+        })
+    }
+
+    /// Type `ty` of value `e`, spelled with the function type it leads to.
+    fn value_ty(&mut self, e: ExprId, ty: i64) -> R<String> {
+        let v = View {
+            ty,
+            top: ct::ptr_depth_of(ty),
+            fnp: self.value_fn(e),
+            td: None,
+            dims: &[],
+            protos: &[],
+        };
+        self.t.view_ty(&v).map_err(|_| ())
+    }
+
+    /// The function type value `e` leads to and its pointer levels, a
+    /// designator's as the pointer it converts to (C17 6.3.2.1p4), through
+    /// the loads `*` makes (Compiler::expr_fn).
+    fn value_fn(&self, e: ExprId) -> Option<(&'c crate::c5::symbol::FnType, i64)> {
+        let f: &'c FinishedFunction = self.f;
+        let (t, n) = match (f.ast.fn_types.get(&e), self.node(e)) {
+            (Some((t, n)), _) => (t, *n),
+            (
+                None,
+                &Expr::Unary {
+                    op: UnOp::Deref,
+                    child,
+                    ..
+                },
+            ) => {
+                let (t, n) = self.value_fn(child)?;
+                (t, n - 1)
+            }
+            _ => return None,
+        };
+        Some((t, n.max(1)))
     }
 
     /// Type `ty` spelled with typedef `td`.
@@ -791,7 +860,12 @@ impl<'c> Body<'_, 'c> {
             }
             Expr::Ident {
                 sym, class, val, ..
-            } => self.ident(sym, class, val)?,
+            } => match self.f.ast.spellings.get(&e) {
+                Some(Spelling::FunctionAddress) => {
+                    E::AddrOf(Box::new(self.ident(sym, class, val)?))
+                }
+                _ => self.ident(sym, class, val)?,
+            },
             Expr::Unary { op, child, ty } => match op {
                 UnOp::Renormalize { .. } => return self.expr(child, a),
                 UnOp::Neg if fp(ty) => E::Prefix("-", Box::new(self.operand(child, ty)?)),
@@ -826,11 +900,11 @@ impl<'c> Body<'_, 'c> {
             }
             Expr::Cast { child, to_ty } => match self.f.ast.spellings.get(&e) {
                 Some(&Spelling::Typedef(td)) if a == As::With && !ct::is_void_ty(to_ty) => {
-                    let x = self.convert(child, to_ty, As::No)?;
+                    let x = self.cast(e, child, to_ty, As::No)?;
                     let td_ty = self.typedef_ty(td, to_ty)?;
                     E::Builtin("as", alloc::vec![E::Atom(td_ty), x])
                 }
-                _ => self.cast(child, to_ty, a)?,
+                _ => self.cast(e, child, to_ty, a)?,
             },
             Expr::Call {
                 callee, ref args, ..
@@ -1019,24 +1093,33 @@ impl<'c> Body<'_, 'c> {
         })
     }
 
+    /// A call naming a function, or one through a pointer, which it unwraps
+    /// (Translator.transCall).
     fn call(&mut self, callee: ExprId, args: &[ExprId]) -> R<E> {
-        let Expr::Ident { sym, class, .. } = *self.node(callee) else {
-            return Err(());
-        };
-        if class != Token::Fun as i64 && class != Token::Sys as i64 {
-            return Err(());
-        }
         let c = self.t.c;
-        let s = &c.symbols[sym as usize];
-        let types = &s.fn_type.params.types;
-        if args.len() != types.len() || s.fn_type.params.variadic {
+        let f: &'c FinishedFunction = self.f;
+        let (target, ft) = match *self.node(callee) {
+            Expr::Ident { sym, class, .. }
+                if class == Token::Fun as i64 || class == Token::Sys as i64 =>
+            {
+                let s = &c.symbols[sym as usize];
+                (E::Ident(names::id(&s.name)), &s.fn_type)
+            }
+            _ => {
+                let ft = f.ast.callee_types.get(&callee).ok_or(())?;
+                let target = self.expr(callee, As::With)?;
+                (E::Unwrap(Box::new(target)), ft)
+            }
+        };
+        let types = &ft.params.types;
+        if args.len() != types.len() || ft.params.variadic {
             return Err(());
         }
         let mut out = Vec::new();
         for (&a, &pt) in args.iter().zip(types) {
             out.push(self.coerced(a, pt)?);
         }
-        Ok(E::Call(Box::new(E::Ident(names::id(&s.name))), out))
+        Ok(E::Call(Box::new(target), out))
     }
 
     /// `obj.f`, or `p.*.f` through a pointer, the field found by offset

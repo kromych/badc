@@ -1120,6 +1120,13 @@ pub(crate) struct Ast {
     /// How the source spelled a node, where the node does not show it,
     /// keyed by the node; recorded for a Zig translation.
     pub spellings: alloc::collections::BTreeMap<ExprId, Spelling>,
+    /// The function type a node leads to and the pointer levels above it,
+    /// for the nodes the parse recorded one for; kept for a Zig translation.
+    pub fn_types: alloc::collections::BTreeMap<ExprId, (crate::c5::symbol::FnType, i64)>,
+    /// The function type a block-scope function pointer's declaration
+    /// names and its pointer levels, keyed by the declaration; recorded for
+    /// a Zig translation.
+    pub decl_fn_types: alloc::collections::BTreeMap<DeclId, (crate::c5::symbol::FnType, i64)>,
 }
 
 /// How the source spelled a node.
@@ -1131,6 +1138,8 @@ pub(crate) enum Spelling {
     Char { wide: bool },
     /// `!x`, which the parse builds as `x == 0`.
     LogicalNot,
+    /// `&f` of a function designator, whose node is the designator's.
+    FunctionAddress,
     /// A cast whose type name spells its base type with a typedef name,
     /// by its symbol.
     Typedef(u32),

@@ -21,6 +21,8 @@ pub(super) enum E {
     Prefix(&'static str, Box<E>),
     AddrOf(Box<E>),
     Deref(Box<E>),
+    /// `x.?`, an optional pointer unwrapped.
+    Unwrap(Box<E>),
     Field(Box<E>, String),
     Index(Box<E>, Box<E>),
     If(Box<E>, Box<E>, Box<E>),
@@ -80,6 +82,7 @@ impl E {
             E::Prefix(op, x) => format!("{op}{}", x.grouped(indent)),
             E::AddrOf(x) => format!("&{}", x.grouped(indent)),
             E::Deref(x) => format!("{}.*", x.grouped(indent)),
+            E::Unwrap(x) => format!("{}.?", x.grouped(indent)),
             E::Field(x, f) => format!("{}.{}", x.grouped(indent), super::names::field_id(f)),
             E::Index(x, i) => format!("{}[{}]", x.grouped(indent), i.render(indent)),
             E::If(c, a, b) => format!(

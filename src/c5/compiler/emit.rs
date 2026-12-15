@@ -1126,6 +1126,7 @@ impl Compiler {
         self.next_ent_pc += core::mem::take(&mut self.seh_funclets) as usize;
         self.settle_access_checks();
         self.rewrite_loop_idioms();
+        self.zig_keep_fn_types();
         self.expr_fns.clear();
         self.expr_enums.clear();
         let finished = super::super::ast::FinishedFunction {
@@ -1638,6 +1639,7 @@ impl Compiler {
             },
             pos,
         );
+        self.zig_local_fn_type(decl_id, sym as usize);
         self.ast
             .push_stmt(super::super::ast::Stmt::Decl(decl_id), pos)
     }

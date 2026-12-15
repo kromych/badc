@@ -141,6 +141,24 @@ impl Compiler {
         }
     }
 
+    /// The function types the parse recorded for the body's nodes stay with
+    /// its tree.
+    pub(super) fn zig_keep_fn_types(&mut self) {
+        if self.zig.is_some() {
+            self.ast.fn_types = core::mem::take(&mut self.expr_fns);
+        }
+    }
+
+    /// Block-scope object `sym`, declared by `decl`, is a function pointer
+    /// or an array of them: its declaration names the function type.
+    pub(super) fn zig_local_fn_type(&mut self, decl: crate::c5::ast::DeclId, sym: usize) {
+        let depth = self.symbols[sym].fn_ptr_indirection;
+        if self.zig.is_some() && depth > 0 {
+            let f = self.symbol_fn_type(sym);
+            self.ast.decl_fn_types.insert(decl, (f, depth));
+        }
+    }
+
     /// Tag `id` was defined here: in a function body, a translation
     /// declares it at this point of the body.
     pub(super) fn zig_block_tag(&mut self, id: usize) {

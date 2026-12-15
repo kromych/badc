@@ -475,6 +475,7 @@ impl<'c> Body<'_, 'c> {
             }
             Expr::Call { ty, .. } if ct::is_void_ty(ty) => self.expr(e, As::With)?,
             Expr::Cast { child, to_ty } if ct::is_void_ty(to_ty) => return self.unused(child),
+            Expr::StmtExpr { block, .. } => return self.block(block),
             _ => E::Discard(Box::new(self.expr(e, As::With)?)),
         }))
     }
@@ -539,7 +540,7 @@ impl<'c> Body<'_, 'c> {
         Ok(match label {
             Some(l) => {
                 stmts.push(E::Atom(format!("break :{l} {r}.*")));
-                S::Expr(E::Labeled(l, stmts))
+                S::Expr(E::labeled(l, &stmts))
             }
             None => S::Block(stmts.into_iter().map(S::Expr).collect()),
         })
@@ -936,6 +937,9 @@ impl<'c> Body<'_, 'c> {
                 S::Expr(e) => e,
                 _ => return Err(()),
             },
+            Expr::StmtExpr {
+                block, value_item, ..
+            } => self.stmt_expr(block, value_item)?,
             _ => return Err(()),
         })
     }
@@ -1271,7 +1275,45 @@ impl<'c> Body<'_, 'c> {
         self.blocks.pop();
         let (mut stmts, last) = r?;
         stmts.push(E::Atom(format!("break :{label} {}", last.render(0))));
-        Ok(E::Labeled(label, stmts))
+        Ok(E::labeled(label, &stmts))
+    }
+
+    /// The value of statement expression `block`: its statements up to
+    /// item `value`, an expression statement, in a labeled block that breaks
+    /// with that expression (Translator.transStmtExpr).
+    fn stmt_expr(&mut self, block: StmtId, value: u32) -> R<E> {
+        let f: &'c FinishedFunction = self.f;
+        let items = match &f.ast.stmts[block as usize] {
+            Stmt::Compound(items) => items.as_slice(),
+            _ => core::slice::from_ref(&block),
+        };
+        let Some((&Stmt::Expr(v), [])) = (items.get(value as usize))
+            .map(|&i| (&f.ast.stmts[i as usize], &items[value as usize + 1..]))
+        else {
+            return Err(());
+        };
+        self.blocks.push(Block::default());
+        let depth = self.objects.len();
+        let label = self.declare("blk", false);
+        let r = (|| {
+            let mut out = Vec::new();
+            for &i in &items[..value as usize] {
+                self.stmt(&mut out, i)?;
+                if matches!(out.last(), Some(S::Block(b)) if b.is_empty()) {
+                    out.pop();
+                }
+            }
+            Ok((out, self.expr(v, As::With)?))
+        })();
+        self.blocks.pop();
+        self.objects.truncate(depth);
+        let (out, last) = r?;
+        let mut body = String::new();
+        for s in &out {
+            render(&mut body, s, 0);
+        }
+        body.push_str(&format!("break :{label} {};\n", last.render(0)));
+        Ok(E::Labeled(label, body))
     }
 
     /// `++x`, `x++` and their decrements as values

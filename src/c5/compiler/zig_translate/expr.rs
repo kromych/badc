@@ -38,8 +38,9 @@ pub(super) enum E {
     Const(String, Box<E>),
     /// `_ = v`.
     Discard(Box<E>),
-    /// `label: { s; ... }`, its statements ending in a `break`.
-    Labeled(String, Vec<E>),
+    /// `label: { s; ... }`, its statements, which end in a `break`, as
+    /// lines rendered at indent 0.
+    Labeled(String, String),
 }
 
 impl E {
@@ -49,6 +50,12 @@ impl E {
 
     pub(super) fn bin(op: &'static str, l: E, r: E) -> E {
         E::Bin(op, Box::new(l), Box::new(r))
+    }
+
+    /// `label: { s; ... }` of expression statements `stmts`.
+    pub(super) fn labeled(label: String, stmts: &[E]) -> E {
+        let body = stmts.iter().map(|s| format!("{};\n", s.render(0)));
+        E::Labeled(label, body.collect())
     }
 
     /// Whether the expression has type `bool`.
@@ -109,11 +116,15 @@ impl E {
             E::Assign(op, l, r) => format!("{} {op} {}", l.render(indent), r.render(indent)),
             E::Const(n, v) => format!("const {n} = {}", v.render(indent)),
             E::Discard(v) => format!("_ = {}", v.render(indent)),
-            E::Labeled(label, stmts) => {
+            E::Labeled(label, body) => {
                 let pad = " ".repeat(indent + 4);
                 let mut s = format!("{label}: {{\n");
-                for st in stmts {
-                    s.push_str(&format!("{pad}{};\n", st.render(indent + 4)));
+                for line in body.lines() {
+                    if !line.is_empty() {
+                        s.push_str(&pad);
+                    }
+                    s.push_str(line);
+                    s.push('\n');
                 }
                 s + &" ".repeat(indent) + "}"
             }

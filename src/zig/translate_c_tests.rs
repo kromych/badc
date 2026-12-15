@@ -804,3 +804,21 @@ fn function_pointer_casts_are_pointer_casts() {
         ],
     );
 }
+
+/// A GNU statement expression's value is a labeled block that breaks with
+/// its last expression statement; an unused one is a block.
+#[test]
+fn statement_expressions_are_labeled_blocks() {
+    let out = translate(
+        "static inline int se(int x) { int y = ({ int t = x * 2; t + 1; }); ({ x++; }); \
+         return y + ({ x; }); }\n",
+    );
+    has(
+        &out,
+        &[
+            "    var y: c_int = blk: {\n        var t: c_int = x * @as(c_int, 2);\n        \
+           _ = &t;\n        break :blk t + @as(c_int, 1);\n    };\n    _ = &y;\n    \
+           {\n        x += 1;\n    }\n    return y + (blk: {\n        break :blk x;\n    });\n}\n",
+        ],
+    );
+}

@@ -1,4 +1,5 @@
 use super::*;
+use crate::c5::codegen::ssa::selection::aarch64::InsertStep;
 
 /// `brk #0xf004`, which Windows on ARM64 reports as
 /// STATUS_INTEGER_DIVIDE_BY_ZERO.
@@ -546,10 +547,14 @@ pub(super) fn emit_shift_op(
     ) else {
         return fail("ShiftOp: operand not int reg / spill");
     };
-    emit(
-        code,
-        super::encode::enc_rrr_shifted(base, rd, rn, rm, shift, u32::from(amount)),
-    );
+    let insn = match alloc.arm_forms().and_then(|f| f.insert_step(v)) {
+        Some(InsertStep::Insert(right)) => {
+            debug_assert_eq!(rd, rn);
+            super::encode::enc_bfxil_high_w(rd, rm, right)
+        }
+        _ => super::encode::enc_rrr_shifted(base, rd, rn, rm, shift, u32::from(amount)),
+    };
+    emit(code, insn);
     store_spilled_int(code, frame, dst, rd);
     Ok(())
 }
@@ -1244,6 +1249,16 @@ pub(super) fn emit_binop_imm(
         Some(r) => r,
         None => return fail("BinopI: lhs not int reg / spill"),
     };
+    if matches!(op, BinOp::And | BinOp::Shl) {
+        match alloc.arm_forms().and_then(|f| f.insert_step(v)) {
+            Some(InsertStep::Shift(left)) => {
+                emit(code, super::encode::enc_lsl32_imm(rd, rn, left));
+                return Ok(());
+            }
+            Some(InsertStep::Skip) => return Ok(()),
+            _ => {}
+        }
+    }
     if op == BinOp::And
         && rhs_imm == 0xffff_ffff
         && alloc.arm_forms().and_then(|forms| forms.word_mask(lhs)) == Some(v)

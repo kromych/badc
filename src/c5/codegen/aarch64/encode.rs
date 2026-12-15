@@ -3694,6 +3694,18 @@ fn bitfield(f: &Form, rd: Reg, rn: Reg, immr: u32, imms: u32) -> u32 {
     tb::place(f, &[g(f, rd), g(f, rn), r, s])
 }
 
+/// Insert bits shift..31 of Wn into the low bits of Wd, preserving the
+/// remaining bits in Wd. BFXIL is the non-wrapping alias of BFM.
+pub(crate) fn enc_bfxil_high_w(rd: Reg, rn: Reg, shift: u8) -> Insn {
+    debug_assert!((1..32).contains(&shift));
+    const BFM_W: &Form = tb::form("bfm", &[W, W, Imm, Imm]);
+    insn!(
+        bitfield(BFM_W, rd, rn, u32::from(shift), 31),
+        "bfm",
+        [t::w(rd), t::w(rn), t::dec(i64::from(shift)), t::dec(31)]
+    )
+}
+
 /// LSL Wd, Wn, #shift, the 32-bit UBFM alias.
 pub(crate) fn enc_lsl32_imm(rd: Reg, rn: Reg, shift: u8) -> Insn {
     debug_assert!(shift < 32);

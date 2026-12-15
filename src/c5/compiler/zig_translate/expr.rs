@@ -43,6 +43,9 @@ pub(super) enum E {
     /// `label: { s; ... }`, its statements, which end in a `break`, as
     /// lines rendered at indent 0.
     Labeled(String, String),
+    /// `struct { var compound_literal: T = v; }.compound_literal`, an
+    /// object of static storage duration of type `T` initialized to `v`.
+    Static(String, Box<E>),
 }
 
 impl E {
@@ -121,6 +124,12 @@ impl E {
             // pointless nor takes for a use of a never-mutated `var` (ast.zig).
             E::Discard(v) if matches!(**v, E::Ident(_)) => format!("_ = &{}", v.render(indent)),
             E::Discard(v) => format!("_ = {}", v.render(indent)),
+            E::Static(t, v) => format!(
+                "struct {{\n{}var compound_literal: {t} = {};\n{}}}.compound_literal",
+                " ".repeat(indent + 4),
+                v.render(indent + 4),
+                " ".repeat(indent)
+            ),
             E::Labeled(label, body) => {
                 let pad = " ".repeat(indent + 4);
                 let mut s = format!("{label}: {{\n");

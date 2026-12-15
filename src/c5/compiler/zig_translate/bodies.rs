@@ -104,6 +104,9 @@ struct Body<'b, 'c> {
     breaks: Vec<Option<(String, bool)>>,
     /// Whether a `continue` names each enclosing loop, innermost last.
     continued: Vec<bool>,
+    /// Whether a compound literal has static storage duration, outside
+    /// a function body (C17 6.5.2.5p5).
+    statics: bool,
 }
 
 /// The parameter list and the statements of definition `f`. `Err` when a
@@ -126,6 +129,7 @@ pub(super) fn translate<'c>(
         objects: Vec::new(),
         breaks: Vec::new(),
         continued: Vec::new(),
+        statics: false,
     };
     let mut heads = Vec::new();
     let mut stmts = Vec::new();
@@ -176,6 +180,7 @@ pub(super) fn static_init(t: &mut Tr<'_>, sym: usize, zig_ty: &str) -> Option<(S
         objects: Vec::new(),
         breaks: Vec::new(),
         continued: Vec::new(),
+        statics: true,
     };
     let mut ty = zig_ty.to_string();
     let td = s.binding.decl_spelling.typedef;
@@ -1642,7 +1647,12 @@ impl<'c> Body<'_, 'c> {
                 UnOp::BitNot if int(ty) => E::Prefix("~", Box::new(self.operand(child, ty)?)),
                 UnOp::Deref if self.t.demoted_to_opaque(ty) => return Err(()),
                 UnOp::Deref => E::Deref(Box::new(self.expr(child, As::With)?)),
-                UnOp::AddrOf => E::AddrOf(Box::new(self.expr(child, As::With)?)),
+                UnOp::AddrOf => match self.node(child) {
+                    Expr::CompoundLiteral { .. } => {
+                        E::AddrOf(Box::new(self.literal_object(child)?))
+                    }
+                    _ => E::AddrOf(Box::new(self.expr(child, As::With)?)),
+                },
                 _ => return Err(()),
             },
             Expr::Binary { op, lhs, rhs, ty } => self.binary(op, lhs, rhs, ty)?,
@@ -1732,7 +1742,10 @@ impl<'c> Body<'_, 'c> {
     /// Compound literal `e` of type `ty`, or of an array of `len` elements
     /// of it where `len` is not 0: `@as(T, v)`, without the `@as` where the
     /// value is coerced, and an array taken by the address of its first
-    /// element (Translator.transCompoundLiteral, transCastExpr).
+    /// element (Translator.transCompoundLiteral, transCastExpr). One of
+    /// static storage duration is an object (C17 6.5.2.5p5): its address
+    /// is the address of a variable, where Zig's `&@as(T, v)` would point
+    /// to a constant.
     fn compound_literal(
         &mut self,
         e: ExprId,
@@ -1741,10 +1754,42 @@ impl<'c> Body<'_, 'c> {
         a: As,
     ) -> R<E> {
         if len > 0 {
-            let x = E::AddrOf(Box::new(self.array_literal(e)?));
+            let x = E::AddrOf(Box::new(self.literal_object(e)?));
             let aligned = E::Builtin("alignCast", alloc::vec![x]);
             return Ok(E::Builtin("ptrCast", alloc::vec![aligned]));
         }
+        let (zt, x) = self.literal_value(e, ty, init)?;
+        Ok(match a {
+            As::With => E::Builtin("as", alloc::vec![E::Atom(zt), x]),
+            As::No => x,
+        })
+    }
+
+    /// Compound literal `e` as the object it designates: of static storage
+    /// duration, a variable; else its value, `@as(T, v)`.
+    fn literal_object(&mut self, e: ExprId) -> R<E> {
+        let &Expr::CompoundLiteral {
+            ty,
+            array_size,
+            ref init,
+            ..
+        } = self.node(e)
+        else {
+            return Err(());
+        };
+        let (zt, x) = match array_size {
+            0 => self.literal_value(e, ty, init)?,
+            _ => self.array_value(e)?,
+        };
+        Ok(match self.statics {
+            true => E::Static(zt, Box::new(x)),
+            false => E::Builtin("as", alloc::vec![E::Atom(zt), x]),
+        })
+    }
+
+    /// The type and the value of compound literal `e` of type `ty`, not an
+    /// array, initialized by `init`.
+    fn literal_value(&mut self, e: ExprId, ty: i64, init: &LocalInit) -> R<(String, E)> {
         let zt = self.literal_ty(e, (ty, 0))?.0;
         let x = match (init, self.t.record_id(ty)) {
             (LocalInit::Scalar(v), _) => self.coerced(*v, ty)?,
@@ -1757,10 +1802,7 @@ impl<'c> Body<'_, 'c> {
             (LocalInit::Fill { byte: 0, .. }, Some(id)) => self.record_init(id, &zt, NONE, 0)?,
             _ => return Err(()),
         };
-        Ok(match a {
-            As::With => E::Builtin("as", alloc::vec![E::Atom(zt), x]),
-            As::No => x,
-        })
+        Ok((zt, x))
     }
 
     /// The type compound literal `e` of `len` elements of type `ty` spells,
@@ -1810,6 +1852,12 @@ impl<'c> Body<'_, 'c> {
     /// Compound literal `e` of an array as the array, `@as([n]T, v)`, with
     /// a string literal that initializes it as the literal itself.
     fn array_literal(&mut self, e: ExprId) -> R<E> {
+        let (zt, x) = self.array_value(e)?;
+        Ok(E::Builtin("as", alloc::vec![E::Atom(zt), x]))
+    }
+
+    /// The type and the value of compound literal `e` of an array.
+    fn array_value(&mut self, e: ExprId) -> R<(String, E)> {
         let &Expr::CompoundLiteral {
             ty,
             array_size,
@@ -1827,7 +1875,9 @@ impl<'c> Body<'_, 'c> {
             LocalInit::Fill { byte: 0, .. } => NONE,
             _ => return Err(()),
         };
-        let lit = (self.t.record_id(ty).is_none() && dims.len() == 1)
+        // Zig's `@as([n]T, "s")` converts the pointer a string is; an object
+        // of static storage duration holds the array, as a member does.
+        let lit = (self.t.record_id(ty).is_none() && dims.len() == 1 && !self.statics)
             .then(|| self.string_init_literal(elements, 0));
         let x = match lit.flatten() {
             Some(lit) => self.string(lit).ok_or(())?,
@@ -1836,7 +1886,7 @@ impl<'c> Body<'_, 'c> {
                     .0
             }
         };
-        Ok(E::Builtin("as", alloc::vec![E::Atom(zt), x]))
+        Ok((zt, x))
     }
 
     /// Narrow string literal `e` (Translator.transNarrowStringLiteral).

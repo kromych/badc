@@ -1568,17 +1568,18 @@ fn a_compound_literal_is_spelled_with_its_type_name() {
     has(
         &out,
         &[
-            "pub export var rows: [*c][2]c_int = \
-             @ptrCast(@alignCast(&@as([2][2]c_int, [2][2]c_int{\n    \
-             [2]c_int{\n        \
-             1,\n        \
-             2,\n    \
+            "pub export var rows: [*c][2]c_int = @ptrCast(@alignCast(&struct {\n    \
+             var compound_literal: [2][2]c_int = [2][2]c_int{\n        \
+             [2]c_int{\n            \
+             1,\n            \
+             2,\n        \
+             },\n        \
+             [2]c_int{\n            \
+             3,\n            \
+             4,\n        \
              },\n    \
-             [2]c_int{\n        \
-             3,\n        \
-             4,\n    \
-             },\n\
-             })));\n",
+             };\n\
+             }.compound_literal));\n",
             "    var p: [*c]I = @ptrCast(@alignCast(&@as([2]I, [2]I{\n        \
              1,\n        \
              2,\n    \
@@ -1623,6 +1624,42 @@ fn a_pointer_to_an_array_typedef_is_spelled_through_it() {
              @ptrFromInt(@as(usize, @intCast(@as(c_int, 0)))))) + \
              @intFromBool(pq != @as([*c][2]row3, \
              @ptrFromInt(@as(usize, @intCast(@as(c_int, 0))))));\n",
+        ],
+    );
+}
+
+#[test]
+fn a_file_scope_compound_literal_is_a_static_variable() {
+    // C17 6.5.2.5p5: outside a function body a compound literal is an
+    // object of static storage duration. Zig's `&@as(T, v)` points to a
+    // constant, which `@ptrCast` to a mutable pointer rejects; a
+    // container-level `var` is the object.
+    let out = translate(
+        "typedef struct P { int x, y; } P;\n\
+         int *ip = (int[]){ 1, 2 };\n\
+         P *pp = &(P){ 4, 5 };\n\
+         const char *sp = (char[]){ \"ab\" };\n\
+         int x = (int){ 3 };\n",
+    );
+    has(
+        &out,
+        &[
+            "pub export var ip: [*c]c_int = @ptrCast(@alignCast(&struct {\n    \
+           var compound_literal: [2]c_int = [2]c_int{\n        \
+           1,\n        \
+           2,\n    \
+           };\n\
+           }.compound_literal));\n\
+           pub export var pp: [*c]P = &struct {\n    \
+           var compound_literal: P = P{\n        \
+           .x = 4,\n        \
+           .y = 5,\n    \
+           };\n\
+           }.compound_literal;\n\
+           pub export var sp: [*c]const u8 = @ptrCast(@alignCast(&struct {\n    \
+           var compound_literal: [3]u8 = \"ab\"[0..2].* ++ @as([1]u8, @splat(0));\n\
+           }.compound_literal));\n\
+           pub export var x: c_int = 3;\n",
         ],
     );
 }

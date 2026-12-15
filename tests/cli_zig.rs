@@ -1592,6 +1592,55 @@ fn zig_runs_translated_union_initializers() {
     assert_eq!(Command::new(&bin).output().unwrap().status.code(), Some(42));
 }
 
+/// Translated compound literals outside a function body are objects of
+/// static storage duration, written through the pointers that hold their
+/// addresses (C17 6.5.2.5p5).
+#[test]
+fn zig_runs_translated_file_scope_compound_literals() {
+    let dir = TempDir::new("badc-cli-zig-c-file-literals");
+    let files = [
+        (
+            "lit.h",
+            "typedef struct P { int x, y; } P;
+             int *ip = (int[]){ 1, 2, 3 };
+             P *pp = &(P){ 4, 5 };
+             const char *sp = (char[]){ \"abc\" };
+             struct Q { int *p; P *pp; } q = { (int[]){ 7 }, &(P){ 8, 9 } };
+             static inline int f(int k) {
+                 ip[1] += k;
+                 pp->y += k;
+                 return ip[1] + pp->y + sp[2] - sp[0] + q.p[0] + q.pp->x;
+             }
+",
+        ),
+        (
+            "main.zig",
+            "const c = @import(\"c\");
+             pub fn main() u8 {
+                 return @intCast(c.f(1));
+             }
+",
+        ),
+    ];
+    for (name, text) in files {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let bin = exe_path(&dir, "file_literals");
+    let out = badc()
+        .arg(format!("--zig-dep=c={}", dir.join("lit.h").display()))
+        .arg(dir.join("main.zig"))
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(Command::new(&bin).output().unwrap().status.code(), Some(26));
+}
+
 /// A translated string initializes a member or an element it fills with its
 /// terminator as the array of the member's type (C17 6.7.9p14).
 #[test]

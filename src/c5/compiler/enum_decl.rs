@@ -299,6 +299,7 @@ impl Compiler {
             }
             let idx = self.lex.curr_id_idx;
             self.next()?;
+            self.skip_attribute_specifiers()?;
             if self.lex.tk == Token::Assign {
                 self.next()?;
                 i = self.parse_constant_int()?;
@@ -455,6 +456,10 @@ impl Compiler {
             let idx = self.lex.curr_id_idx;
             let name = self.symbols[idx].name.clone();
             self.next()?;
+            // C23 6.7.2.2p1 and GNU C: attributes may follow the name.
+            let outer = self.pending.attrs.deprecated.take();
+            self.skip_attribute_specifiers()?;
+            let deprecated = core::mem::replace(&mut self.pending.attrs.deprecated, outer);
             if self.lex.tk == Token::Assign {
                 self.next()?;
                 // Constant expression -- handles literals, unary
@@ -471,6 +476,7 @@ impl Compiler {
             // permanently.
             let idx = self.claim_file_scope_name(idx);
             self.rebind_scoped(idx)?;
+            self.symbols[idx].binding.deprecated = deprecated;
             self.symbols[idx].class = Token::Num as i64;
             self.symbols[idx].incomplete_enum_tag = None;
             self.symbols[idx].enumeration = None;

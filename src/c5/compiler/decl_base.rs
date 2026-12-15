@@ -1171,6 +1171,7 @@ impl Compiler {
             | Attr::Nonnull
             | Attr::ReturnsNonnull
             | Attr::AddressSpace
+            | Attr::Deprecated
             | Attr::Accepted => {}
         }
     }
@@ -1234,6 +1235,7 @@ impl Compiler {
         let is_visibility = named == Some(Attr::Visibility);
         let is_patchable_entry = named == Some(Attr::PatchableFunctionEntry);
         let is_address_space = named == Some(Attr::AddressSpace);
+        let is_deprecated = named == Some(Attr::Deprecated);
         // Where `nonnull` / `returns_nonnull` is written, which
         // a sanitizer report's note names.
         let nonnull_at = matches!(named, Some(Attr::Nonnull | Attr::ReturnsNonnull)).then(|| {
@@ -1287,6 +1289,18 @@ impl Compiler {
                 return Err(self.compile_err(Code::SYNTAX, "`)` expected after `mode` operand"));
             }
             self.next()?;
+        } else if is_deprecated {
+            let mut message = alloc::string::String::new();
+            if self.lex.tk == '(' {
+                self.next()?;
+                message = self.parse_attribute_string_operand("deprecated")?;
+                if self.lex.tk != ')' {
+                    let text = "`)` expected after `deprecated` operand";
+                    return Err(self.compile_err(Code::SYNTAX, text));
+                }
+                self.next()?;
+            }
+            self.pending.attrs.deprecated = Some(message.into());
         } else if is_section && self.lex.tk == '(' {
             // `section("name")`: place the declared symbol's
             // bytes in the named object section.

@@ -538,6 +538,7 @@ fn the_named_codes_match_their_rows() {
         (Code::MATCH_NOT_EXHAUSTIVE, "match-not-exhaustive"),
         (Code::UNDECLARED_FEATURE, "undeclared-feature"),
         (Code::UNKNOWN_FEATURE, "unknown-feature"),
+        (Code::DEPRECATED_DECLARATIONS, "deprecated-declarations"),
         (Code::ASM_SYNTAX, "asm-syntax"),
         (Code::ASSEMBLER, "assembler"),
         (

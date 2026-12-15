@@ -704,7 +704,8 @@ symbols the same way. An `alias("target")` names the label without that
 underscore.
 
 **Attributes.** `__attribute__((...))`, `__declspec(...)`, and C23 `[[...]]`
-attributes are parsed. These take effect:
+attributes are parsed, after an enumeration constant too (C23 6.7.2.2p1).
+These take effect:
 
 | attribute | effect |
 |-----------|--------|
@@ -734,14 +735,15 @@ attributes are parsed. These take effect:
 | `patchable_function_entry(N[,M])` | NOP padding at the function entry, as `-fpatchable-function-entry`. |
 | `error("msg")`, `warning("msg")` | A call of the function left in the emitted code is an error (B4007 `attribute-error`) or a warning (B4008 `attribute-warning`) quoting the message. |
 | `__declspec(thread)` | As `_Thread_local`. |
+| `deprecated`, `deprecated("msg")` | On an enumerator: a use is diagnosed (B3038 `deprecated-declarations`), quoting the message. Discarded elsewhere. |
 | `dllexport`, `dllimport` | PE targets: exports the definition; a dllimport reference reads the import-address slot `__imp_<name>`, as MSVC, mingw-w64 gcc and clang emit it. Elsewhere `dllimport` is ignored with a warning and `dllexport` without one. |
 
-Other attributes, such as `format`, `pure`, `const`, `deprecated`, and
-`fallthrough`, are parsed and discarded without a diagnostic.
+Other attributes, such as `format`, `pure`, `const`, and `fallthrough`,
+are parsed and discarded without a diagnostic.
 `__has_attribute` answers 1 for each GNU attribute badc applies or accepts,
 `dllexport` and `dllimport` on the PE targets only, and 0 otherwise. The `[[...]]` form honors
-the attributes without arguments plus `aligned`, `constructor`, and
-`destructor`. It drops any other attribute with arguments, so
+the attributes without arguments plus `aligned`, `constructor`,
+`deprecated`, and `destructor`. It drops any other attribute with arguments, so
 `[[gnu::section("x")]]` has no effect while `__attribute__((section("x")))`
 does.
 

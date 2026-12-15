@@ -3396,6 +3396,7 @@ impl Compiler {
             // 6.7.2.2). The type drives the fold's signedness, e.g. shifts
             // and divides.
             let idx = self.lex.curr_id_idx;
+            self.warn_deprecated_use(idx);
             let (v, ty) = (self.symbols[idx].val, self.symbols[idx].type_);
             self.next()?;
             let enumeration = self.enumeration_of_constant(idx);

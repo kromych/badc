@@ -580,6 +580,19 @@ impl Compiler {
         self.sink.emit_with_source(code, Some(loc), message, source);
     }
 
+    /// Diagnose a use of `idx` at the current token if it is `deprecated`.
+    pub(super) fn warn_deprecated_use(&mut self, idx: usize) {
+        let s = &self.symbols[idx];
+        let Some(message) = &s.binding.deprecated else {
+            return;
+        };
+        let text = match message.is_empty() {
+            true => alloc::format!("`{}` is deprecated", s.name),
+            false => alloc::format!("`{}` is deprecated: {message}", s.name),
+        };
+        self.warn_at(Code::DEPRECATED_DECLARATIONS, self.site(), text);
+    }
+
     /// [`Self::warn_at`] in `file`, a declaration the lexer has since left.
     pub(super) fn warn_at_file(
         &mut self,

@@ -659,6 +659,9 @@ scoped_binding! {
 /// starts with a fresh one and gives it up at its scope's exit.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct BindingInfo {
+    /// `deprecated` on the declaration: its message, or an empty one.
+    pub deprecated: Option<alloc::boxed::Box<str>>,
+
     /// How the declaration spelled the type; see [`DeclSpelling`].
     /// Debug info only.
     pub decl_spelling: DeclSpelling,

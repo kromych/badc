@@ -2319,6 +2319,7 @@ impl Compiler {
 
     fn parse_identifier(&mut self) -> Result<(), C5Error> {
         let id_idx = self.lex.curr_id_idx;
+        self.warn_deprecated_use(id_idx);
         self.lvalue_at = self.lex.position();
         self.next()?;
         if self.lex.tk == '(' {

@@ -1973,6 +1973,8 @@ pub(super) struct DeclAttrs {
     /// choice.
     pub visibility: Option<Option<crate::c5::program::SymVisibility>>,
     pub section: Option<alloc::string::String>,
+    /// `deprecated`, with its message or an empty one.
+    pub deprecated: Option<alloc::boxed::Box<str>>,
     /// `error("message")` (`true`) or `warning("message")`.
     pub call_diagnostic: Option<(bool, alloc::string::String)>,
     pub patchable_entry: Option<(u32, u32)>,

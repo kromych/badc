@@ -49,6 +49,8 @@ pub(crate) enum Attr {
     /// `address_space(N)`: non-generic address space number for DWARF
     /// `DW_AT_address_class`.
     AddressSpace,
+    /// `deprecated`, with an optional message.
+    Deprecated,
     /// Parsed with its operands and without effect on the code badc emits.
     Accepted,
 }
@@ -101,7 +103,7 @@ const TABLE: &[(&str, Attr, Spelling)] = &[
     ("alias", Alias, Gnu),
     ("visibility", Visibility, Gnu),
     ("patchable_function_entry", PatchableFunctionEntry, Gnu),
-    ("deprecated", Accepted, Gnu),
+    ("deprecated", Deprecated, Gnu),
     ("const", Accepted, Gnu),
     ("pure", Accepted, Gnu),
     ("malloc", Accepted, Gnu),

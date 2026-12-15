@@ -277,6 +277,9 @@ catalog! {
     3037, "unknown-feature", [], Warning, Controllable,
         [DEFAULT], Live,
         "a `-D` naming a C3 feature that no `$featdef` declares and the compiler does not define, in a build with no source the C preprocessor runs over";
+    3038, "deprecated-declarations", ["C4996"], Warning, Controllable,
+        [DEFAULT], Live,
+        "a use of an enumerator declared with the `deprecated` attribute";
     4001, "unsupported", [], Error, Hard,
         [], Live,
         "a well-formed construct badc does not implement";
@@ -596,6 +599,7 @@ impl Code {
     pub const MATCH_NOT_EXHAUSTIVE: Code = Code::new(3035);
     pub const UNDECLARED_FEATURE: Code = Code::new(3036);
     pub const UNKNOWN_FEATURE: Code = Code::new(3037);
+    pub const DEPRECATED_DECLARATIONS: Code = Code::new(3038);
     pub const UNSUPPORTED: Code = Code::new(4001);
     pub const LIMIT: Code = Code::new(4002);
     pub const INLINE: Code = Code::new(4003);

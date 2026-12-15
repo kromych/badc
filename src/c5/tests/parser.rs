@@ -6638,6 +6638,50 @@ fn enumerators_are_separated_by_commas() {
 }
 
 #[test]
+fn enumerators_take_attributes_after_their_names() {
+    // C23 6.7.2.2p1 and GNU C: an attribute specifier may follow the
+    // enumeration constant, before its `=`; a C23 redefinition takes it too.
+    let src = "enum E { A __attribute__((deprecated)) = 2, B [[deprecated]], \
+               C __attribute__((availability(macosx, introduced = 10.12))) = 7 };\n\
+               int main(void) { enum F { X [[maybe_unused]] }; return A + B + C - 12 + X; }";
+    assert_eq!(super::run_str(src), 0);
+    let src = "enum E { A, B __attribute__((deprecated)) = 4 };\n\
+               enum E { A [[deprecated]], B = 4 };\n\
+               int main(void) { return B - 4; }";
+    let std = crate::CStd::from_dialect("c23").unwrap();
+    let opts = crate::CompileOptions::default().with_std(std);
+    let program = Compiler::with_options(src.to_string(), crate::Target::LinuxX64, opts).compile();
+    assert_eq!(super::Vm::new(program.unwrap()).run().unwrap(), 0);
+}
+
+#[test]
+fn a_deprecated_enumerator_warns_where_it_is_used() {
+    // GNU C `deprecated`, C23 `[[deprecated]]`: a use of an enumerator so declared
+    // is diagnosed on its own line, with the attribute's message, in a value
+    // or a constant expression; an inner scope's enumerator of that name is not.
+    let src = "enum E { A __attribute__((deprecated)) = 2, B [[deprecated(\"use C\")]], C };\n\
+               int a[B\n\
+               ];\n\
+               int main(void) {\n\
+               int x = A\n\
+               + C;\n\
+               { enum { A = 5 }; x += A; }\n\
+               return x + a[0] - 11;\n\
+               }\n";
+    let prog = super::compile_str_bare_with_diags(src, &[]);
+    let uses: Vec<_> = (prog.warnings.iter())
+        .filter(|w| w.code == crate::c5::diag::Code::DEPRECATED_DECLARATIONS)
+        .map(|w| (w.loc.as_ref().map(|l| l.line), w.text.as_str()))
+        .collect();
+    let expected = [
+        (Some(2), "`B` is deprecated: use C"),
+        (Some(5), "`A` is deprecated"),
+    ];
+    assert_eq!(uses, expected);
+    assert_eq!(super::Vm::new(prog).run().unwrap(), 0);
+}
+
+#[test]
 fn a_function_definition_names_its_parameters() {
     // C99 6.9.1p5: a definition names its parameters; a declaration need not.
     for src in [

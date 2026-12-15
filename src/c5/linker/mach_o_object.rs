@@ -568,6 +568,7 @@ pub fn parse_native_mach_o(bytes: &[u8]) -> Result<NativeObject, C5Error> {
         init_funcs: relocs.init_funcs,
         dylibs: Vec::new(),
         import_dylib_map: Vec::new(),
+        import_locals: Vec::new(),
         exports: Vec::new(),
         tls_index_fixups: Vec::new(),
         macho_tlv_descriptors: tv.descriptors,

@@ -1210,6 +1210,9 @@ pub struct NativeObject {
     /// table. The linker merges across units and remaps the
     /// dylib_index to the merged `dylibs` order.
     pub import_dylib_map: Vec<(String, u32)>,
+    /// `(import, local name)` per function import whose binding names it
+    /// otherwise (`NT_BADC_BINDING_LOCAL`).
+    pub import_locals: Vec<(String, String)>,
     /// Source-declared export names (`NT_BADC_EXPORTS`), one per
     /// `#pragma export(<name>)`. Each names a defined symbol in this
     /// object. The final-image writer promotes them to the export
@@ -1365,6 +1368,7 @@ impl NativeObject {
             init_funcs: Vec::new(),
             dylibs: Vec::new(),
             import_dylib_map: Vec::new(),
+            import_locals: Vec::new(),
             exports: Vec::new(),
             tls_index_fixups: Vec::new(),
             macho_tlv_descriptors: Vec::new(),
@@ -1630,6 +1634,7 @@ pub fn parse_native_elf(bytes: &[u8]) -> Result<NativeObject, C5Error> {
         init_funcs,
         dylibs: note.dylibs,
         import_dylib_map: note.import_dylib_map,
+        import_locals: note.import_locals,
         exports: note.exports.into_iter().chain(directives.exports).collect(),
         export_aliases: directives.export_aliases,
         includes: directives.includes,
@@ -2432,6 +2437,8 @@ fn decode_init_arrays(
 ///                                  name)+.
 ///   type=3 NT_BADC_EXPORTS      -- NUL-separated `#pragma export`
 ///                                  names.
+///   type=20 NT_BADC_BINDING_LOCAL -- (NUL import, NUL local name)+ for
+///                                   a binding naming another export.
 ///   type=4 NT_BADC_TLS_INDEX    -- u64 LE `.text` byte offsets of
 ///                                  Win64 `_tls_index` fixup sites.
 ///   type=5 NT_BADC_MACHO_TLV_DESC  -- u64 LE TLV `offset_in_block`
@@ -2459,6 +2466,7 @@ fn decode_init_arrays(
 struct BadcNote {
     dylibs: Vec<String>,
     import_dylib_map: Vec<(String, u32)>,
+    import_locals: Vec<(String, String)>,
     exports: Vec<String>,
     tls_index_fixups: Vec<usize>,
     macho_tlv_descriptors: Vec<u64>,
@@ -2595,6 +2603,12 @@ impl BadcNote {
                 }
             }
             3 => self.exports.extend(nul_separated(desc)),
+            20 => {
+                let names = nul_separated(desc);
+                let pairs = names.as_chunks::<2>().0.iter();
+                self.import_locals
+                    .extend(pairs.map(|[n, l]| (n.clone(), l.clone())));
+            }
             4 => self
                 .tls_index_fixups
                 .extend(u64_words(desc).into_iter().map(|off| off as usize)),

@@ -390,3 +390,51 @@ fn a_programs_external_definitions_are_its_objects() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// No reference that a C library binding or a libc member's own binding makes
+/// is one a libc member defines on the target: the definition would satisfy
+/// it in place of the library's export. A function binding's reference is the
+/// export's name, an object binding's the local name.
+#[test]
+fn no_c_library_binding_names_what_a_libc_member_defines() {
+    let options = (CompileOptions::default())
+        .with_no_entry_point(true)
+        .with_own_source(true);
+    let sources = crate::c5::runtime::embedded_compiler_rt().iter();
+    let sources: alloc::vec::Vec<_> = sources.chain(crate::c5::runtime::embedded_libc()).collect();
+    let mut wrong = alloc::vec::Vec::new();
+    for target in Target::ALL {
+        let mut defined = alloc::collections::BTreeMap::new();
+        let mut bound = alloc::vec::Vec::new();
+        for (member, body) in &sources {
+            let program = Compiler::with_options(body.to_string(), target, options.clone());
+            let program = program.compile().expect(member);
+            let mut emit = crate::NativeOptions::new().for_embedded_sources();
+            emit.output_kind = crate::OutputKind::Relocatable;
+            let image = crate::emit_native_reporting(program, target, emit, None).expect("emit");
+            let object = crate::parse_native_elf(&image.image).expect("object");
+            let defines = (object.symbols.iter())
+                .filter(|s| s.binding != 0 && s.section != crate::NativeSymSection::Undef);
+            defined.extend(defines.map(|s| (s.name.clone(), *member)));
+            bound.extend(
+                object
+                    .import_dylib_map
+                    .into_iter()
+                    .map(|(n, _)| (n, *member)),
+            );
+        }
+        for name in target.c_library_names() {
+            let export = target.c_library_binding(name).expect("row");
+            let refers = if export.data { name } else { export.symbol };
+            bound.push((refers.to_string(), "the C library table"));
+        }
+        for (name, by) in bound {
+            if let Some(member) = defined.get(&name) {
+                wrong.push(alloc::format!(
+                    "{target:?}: `{name}` bound by {by}, defined by {member}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

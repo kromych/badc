@@ -342,7 +342,7 @@ catalog! {
         "a segment the image loads is readable, writable and executable, or its thread-local segment executable";
     6006, "local-import", [], Warning, Controllable,
         [DEFAULT], Live,
-        "a reference to the import-address slot `__imp_X` of a symbol `X` the link defines, which resolves to the definition";
+        "a reference to the import-address slot `__imp_X` of a symbol `X` the link defines, or to an export `X` a `#pragma binding` names under another name, which resolves to the definition";
     6007, "text-relocation", [], Warning, Controllable,
         [DEFAULT], Live,
         "a dynamic relocation writes into a read-only segment, which the loader makes writable to apply it (`DT_TEXTREL`)";

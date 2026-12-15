@@ -115,6 +115,9 @@ const NT_BADC_TEXT_CARVE: u32 = 18;
 /// `(name NUL, record)` per asm function its `.seh_*` directives describe:
 /// the function the symbol names and its unwind steps.
 const NT_BADC_SYMBOL_UNWIND: u32 = 19;
+/// `(import NUL, local NUL)` per function import whose binding names it under
+/// another C name: the export, less Mach-O's `_`, is not the local name.
+const NT_BADC_BINDING_LOCAL: u32 = 20;
 /// The target of a `__finally` row, the handler of a row whose filter is
 /// the constant `EXCEPTION_EXECUTE_HANDLER`.
 pub(crate) const SEH_NONE: u64 = u64::MAX;
@@ -4657,6 +4660,7 @@ impl<'a> RelocWriter<'a> {
             &build.asm_unwind,
             &noted_names,
             &self.program.linker_directives,
+            self.target.binary_format() == crate::c5::codegen::BinaryFormat::MachO,
         );
         let (layout, relocs) = (&self.layout, &self.relocs);
         let mut shndx = ShndxMap {
@@ -5667,6 +5671,7 @@ fn build_badc_note(
     symbol_unwind: &[(String, crate::c5::codegen::UnwindSteps)],
     extern_data_names: &[&str],
     linker_directives: &[String],
+    macho: bool,
 ) -> Vec<u8> {
     let mut out: Vec<u8> = Vec::new();
 
@@ -5700,6 +5705,31 @@ fn build_badc_note(
             bm_desc.push(0);
         }
         push_note_record(&mut out, NT_BADC_BINDING_MAP, &bm_desc);
+    }
+    let functions = imports.imports.iter();
+    let functions = functions.filter(|i| i.kind == crate::c5::codegen::ImportKind::Function);
+    let renamed = functions.filter(|i| {
+        let export = i.real_symbol.as_str();
+        let c_name = if macho {
+            export.strip_prefix('_').unwrap_or(export)
+        } else {
+            export
+        };
+        c_name != i.local_name
+    });
+    let locals: Vec<u8> = renamed
+        .flat_map(|i| {
+            [
+                i.real_symbol.as_bytes(),
+                &[0],
+                i.local_name.as_bytes(),
+                &[0],
+            ]
+            .concat()
+        })
+        .collect();
+    if !locals.is_empty() {
+        push_note_record(&mut out, NT_BADC_BINDING_LOCAL, &locals);
     }
 
     if !exports.is_empty() {

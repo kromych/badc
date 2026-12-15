@@ -48,6 +48,12 @@ impl Target {
         })
     }
 
+    /// The names the table lists.
+    #[cfg(test)]
+    pub(crate) fn c_library_names(self) -> impl Iterator<Item = &'static str> {
+        (self.c_library_table().rows.lines()).filter_map(|line| line.split(' ').next())
+    }
+
     fn c_library_table(self) -> &'static Table {
         match self {
             Target::MacOSAarch64 => &tables::MACOS_AARCH64,

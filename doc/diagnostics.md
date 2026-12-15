@@ -204,7 +204,7 @@ output of `badc --list-diagnostics`.
 | B6003 | `merged-section-access` | warning | controllable | default | a relocation reaches past the end of the merged section it names |
 | B6004 | `execstack` | warning | controllable | default | the image's stack is executable because an input's `.note.GNU-stack` asks for it, or because `-z execstack` does under `--warn-execstack` |
 | B6005 | `rwx-segment` | warning | controllable | default | a segment the image loads is readable, writable and executable, or its thread-local segment executable |
-| B6006 | `local-import` | warning | controllable | default | a reference to the import-address slot `__imp_X` of a symbol `X` the link defines, which resolves to the definition |
+| B6006 | `local-import` | warning | controllable | default | a reference to the import-address slot `__imp_X` of a symbol `X` the link defines, or to an export `X` a `#pragma binding` names under another name, which resolves to the definition |
 | B6007 | `text-relocation` | warning | controllable | default | a dynamic relocation writes into a read-only segment, which the loader makes writable to apply it (`DT_TEXTREL`) |
 | B6008 | `undefined-lookup` | warning | controllable | default | a reference no input defines, which a Mach-O image looks up in the flat namespace at load time under `-undefined warning` |
 | B6009 | `unused-delay-load` | warning | controllable | default | a `--delayload` DLL from which the link imports nothing |

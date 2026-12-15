@@ -2159,6 +2159,7 @@ pub fn parse_native_coff(
         init_funcs: relocs.init_funcs,
         dylibs: Vec::new(),
         import_dylib_map: Vec::new(),
+        import_locals: Vec::new(),
         exports: directives.exports.clone(),
         export_aliases: directives.export_aliases.clone(),
         includes: directives.includes.clone(),

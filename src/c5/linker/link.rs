@@ -1390,6 +1390,8 @@ pub fn link_native_objects_with<'a>(
         .flatten();
     let objs = routes.as_deref().unwrap_or(objs);
     let mut link = Link::new(objs, opts, shared_libs)?;
+    link.warnings
+        .extend(super::import_routes::bound_definitions(objs));
     link.lay_out_tls()?;
     link.lay_out_sections();
     if let Some(s) = &slot_reads {
@@ -8948,6 +8950,7 @@ mod tests {
                 init_funcs: alloc::vec::Vec::new(),
                 dylibs: alloc::vec::Vec::new(),
                 import_dylib_map: alloc::vec::Vec::new(),
+                import_locals: alloc::vec::Vec::new(),
                 exports: alloc::vec::Vec::new(),
                 tls_index_fixups: alloc::vec::Vec::new(),
                 macho_tlv_descriptors: alloc::vec::Vec::new(),
@@ -9130,6 +9133,7 @@ mod tests {
             unique: Default::default(),
             dylibs: alloc::vec![dylib.to_string()],
             import_dylib_map: alloc::vec![("f".to_string(), 0u32)],
+            import_locals: alloc::vec::Vec::new(),
             text: alloc::vec![0xE8, 0, 0, 0, 0],
             symbols: alloc::vec![
                 NativeSymbol {
@@ -9191,6 +9195,7 @@ mod tests {
             unique: Default::default(),
             dylibs: alloc::vec!["libc.so.6".to_string()],
             import_dylib_map: alloc::vec![(name.to_string(), 0u32)],
+            import_locals: alloc::vec::Vec::new(),
             text: alloc::vec![0xE8, 0, 0, 0, 0],
             symbols: alloc::vec![
                 NativeSymbol {

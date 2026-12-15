@@ -3,17 +3,6 @@
 #include <stdio.h>
 #include <string.h>
 typedef long long i64;
-#ifdef _WIN32
-// msvcrt.dll's own fflush and fclose: no unit's stream is one of memstream.c, whose
-// wrappers in libc/lib/stdio_flush.c look msvcrt.dll up.
-#pragma dylib(msvcrt, "msvcrt.dll")
-#pragma binding(msvcrt::__badc_f90_fflush, "fflush")
-#pragma binding(msvcrt::__badc_f90_fclose, "fclose")
-int __badc_f90_fflush(FILE *fp);
-int __badc_f90_fclose(FILE *fp);
-#define fflush __badc_f90_fflush
-#define fclose __badc_f90_fclose
-#endif
 
 // Give the status `st` the condition `status` with `msg`, unless it holds an error or both
 // are ends: an error replaces an end-of-file or end-of-record condition (F2018 12.11.3 p1).

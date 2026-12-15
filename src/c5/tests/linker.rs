@@ -5774,6 +5774,92 @@ fn a_dllimport_reference_reads_the_import_address_slot() {
     }
 }
 
+/// A binding names an export, so a definition of the export in the link
+/// satisfies the reference. Under another local name that resolution draws
+/// B6006; under the export's own name it is interposition and draws none.
+/// Where nothing defines the export, the binding's local-name record leaves
+/// the link as it was, also after a relocatable link.
+#[cfg(feature = "native-emit")]
+#[test]
+fn a_renaming_binding_that_a_definition_satisfies_draws_a_warning() {
+    use crate::c5::compiler::CompileOptions;
+    use crate::c5::diag::Code;
+    use crate::c5::linker::relocatable::{RelinkOptions, link_relocatable, parse_et_rel};
+    use crate::c5::linker::{link_native_objects, parse_native_elf};
+    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    let unit = |src: &str, target: Target| {
+        let options = CompileOptions::default().with_no_entry_point(true);
+        let program = Compiler::with_options(src.to_string(), target, options)
+            .compile()
+            .expect("compile");
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            ..Default::default()
+        };
+        emit_native_with_options(&program, target, opts).expect("emit")
+    };
+    let binding = "#include <stdio.h>\n\
+                   #pragma dylib(msvcrt, \"msvcrt.dll\")\n\
+                   #pragma binding(msvcrt::my_fflush, \"fflush\")\n\
+                   int my_fflush(FILE *f);\n";
+    let defines = "int fflush(FILE *f) { return my_fflush(f) + 1; }\n\
+                   int main(void) { return fflush(stdout); }\n";
+    let calls = "int main(void) { return my_fflush(stdout); }\n";
+    let interposes = "#include <stdio.h>\n\
+                      int puts(const char *s) { return *s; }\n\
+                      int main(void) { return puts(\"\"); }\n";
+    let local_imports = |objs: &[_]| -> Vec<String> {
+        let merged = link_native_objects(objs).expect("link");
+        (merged.warnings.into_iter())
+            .filter(|(c, _)| *c == Code::LOCAL_IMPORT)
+            .map(|(_, t)| t)
+            .collect()
+    };
+    for target in [
+        Target::LinuxX64,
+        Target::LinuxAarch64,
+        Target::MacOSAarch64,
+        Target::WindowsX64,
+        Target::WindowsAarch64,
+    ] {
+        let obj = parse_native_elf(&unit(&format!("{binding}{defines}"), target)).expect("parse");
+        let warned = local_imports(&[obj]);
+        assert!(
+            warned.len() == 1
+                && warned[0].starts_with("`my_fflush` in ")
+                && warned[0].contains(" binds `fflush` of msvcrt.dll, which "),
+            "{target:?}: {warned:?}"
+        );
+        let obj = parse_native_elf(&unit(interposes, target)).expect("parse");
+        assert!(local_imports(&[obj]).is_empty(), "{target:?}");
+        let bytes = unit(&format!("{binding}{calls}"), target);
+        let obj = parse_native_elf(&bytes).expect("parse");
+        assert!(
+            obj.import_locals == [("fflush".to_string(), "my_fflush".to_string())],
+            "{target:?}: {:?}",
+            obj.import_locals
+        );
+        let merged = link_native_objects(&[obj]).expect("link");
+        assert!(
+            !merged
+                .warnings
+                .iter()
+                .any(|(c, _)| *c == Code::LOCAL_IMPORT)
+                && merged
+                    .imports
+                    .iter()
+                    .any(|n| n.trim_start_matches('_') == "fflush"),
+            "{target:?}: {:?} {:?}",
+            merged.warnings,
+            merged.imports
+        );
+        let et = parse_et_rel(&bytes, "unit").expect("parse");
+        let relinked = link_relocatable(&[et], &RelinkOptions::default()).expect("ld -r");
+        let obj = parse_native_elf(&relinked).expect("parse");
+        assert!(local_imports(&[obj]).is_empty(), "{target:?}: ld -r");
+    }
+}
+
 /// Within a PE image a function import's address is its stub: the data slot
 /// holds it, and a slot load of the address is rewritten to take it.
 #[cfg(feature = "native-emit")]
@@ -6737,15 +6823,18 @@ fn windows_hypotf_imports_underscored_ucrtbase_export() {
             },
         )
         .expect("emit object");
-        // The import symbol is the null-delimited `_hypotf`; matching the
-        // bare substring would also hit the `use_hypotf` definition.
-        let contains = |needle: &[u8]| obj.windows(needle.len()).any(|w| w == needle);
+        let obj = crate::c5::linker::parse_native_elf(&obj).expect("parse");
+        let undefined = |name: &str| {
+            (obj.symbols.iter())
+                .any(|s| s.name == name && s.section == crate::NativeSymSection::Undef)
+        };
+        let routed = |name: &str| obj.import_dylib_map.iter().any(|(n, _)| n == name);
         assert!(
-            contains(b"\0_hypotf\0"),
+            undefined("_hypotf") && routed("_hypotf"),
             "{target:?}: the float hypot call must bind to the exported `_hypotf`"
         );
         assert!(
-            !contains(b"\0hypotf\0"),
+            !undefined("hypotf") && !routed("hypotf"),
             "{target:?}: the unexported bare `hypotf` must not be imported"
         );
     }
@@ -7725,6 +7814,7 @@ fn minimal_native_object(
         init_funcs: alloc::vec::Vec::new(),
         dylibs: alloc::vec::Vec::new(),
         import_dylib_map: alloc::vec::Vec::new(),
+        import_locals: alloc::vec::Vec::new(),
         exports: alloc::vec::Vec::new(),
         tls_index_fixups: alloc::vec::Vec::new(),
         macho_tlv_descriptors: alloc::vec::Vec::new(),
@@ -8099,6 +8189,7 @@ fn aarch64_data_ref_object_ex(
         init_funcs: alloc::vec::Vec::new(),
         dylibs: alloc::vec::Vec::new(),
         import_dylib_map: alloc::vec::Vec::new(),
+        import_locals: alloc::vec::Vec::new(),
         exports: alloc::vec::Vec::new(),
         tls_index_fixups: alloc::vec::Vec::new(),
         macho_tlv_descriptors: alloc::vec::Vec::new(),
@@ -8359,6 +8450,7 @@ fn blank_aarch64_object() -> crate::c5::linker::NativeObject {
         init_funcs: alloc::vec::Vec::new(),
         dylibs: alloc::vec::Vec::new(),
         import_dylib_map: alloc::vec::Vec::new(),
+        import_locals: alloc::vec::Vec::new(),
         exports: alloc::vec::Vec::new(),
         tls_index_fixups: alloc::vec::Vec::new(),
         macho_tlv_descriptors: alloc::vec::Vec::new(),

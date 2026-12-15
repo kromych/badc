@@ -478,6 +478,12 @@ with an `info:` line; `-fno-builtin` and `-nostdinc` turn this off. A function
 the program calls that no input defines and no binding names is an undefined
 reference at link.
 
+A binding names an export, and a definition of that name in the link
+satisfies the reference, as GNU ld and link.exe resolve it: a program that
+defines `puts` calls its own. A binding under another local name, such as
+`#pragma binding(msvcrt::my_fflush, "fflush")`, resolves to a definition of
+`fflush` in the same way, and the link warns of it (B6006).
+
 A library a bundled header names reaches the image only when an import binds
 through it. Including `<math.h>` without calling into it leaves no `DT_NEEDED`
 entry, as `ld --as-needed` would. A `#pragma dylib` in the program's own source

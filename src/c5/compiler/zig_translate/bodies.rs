@@ -40,7 +40,8 @@ enum S {
     Return(Option<E>),
     Block(Vec<S>),
     If(E, Box<S>, Option<Box<S>>),
-    While(E, Box<S>, Option<E>),
+    /// `while (c) : (cont) body`.
+    While(E, Box<S>, Option<Box<S>>),
     /// `break`, to the labeled block of a `switch` when it names one.
     Break(Option<String>),
     Continue,
@@ -79,6 +80,8 @@ struct Body<'b, 'c> {
     /// What a `break` leaves, innermost last: a loop, or a `switch` with its
     /// label and whether a `break` names it (Scope.Switch).
     breaks: Vec<Option<(String, bool)>>,
+    /// Whether a `continue` names each enclosing loop, innermost last.
+    continued: Vec<bool>,
 }
 
 /// The parameter list and the statements of definition `f`. `Err` when a
@@ -100,6 +103,7 @@ pub(super) fn translate<'c>(
         blocks: alloc::vec![Block::default()],
         objects: Vec::new(),
         breaks: Vec::new(),
+        continued: Vec::new(),
     };
     let mut heads = Vec::new();
     let mut stmts = Vec::new();
@@ -149,6 +153,7 @@ pub(super) fn static_init(t: &mut Tr<'_>, sym: usize, zig_ty: &str) -> Option<(S
         blocks: alloc::vec![Block::default()],
         objects: Vec::new(),
         breaks: Vec::new(),
+        continued: Vec::new(),
     };
     let mut ty = zig_ty.to_string();
     let td = s.binding.decl_spelling.typedef;
@@ -292,19 +297,27 @@ impl<'c> Body<'_, 'c> {
             }
             Stmt::While { cond, body } => {
                 let c = self.promoted_cond(*cond)?;
-                S::While(c, Box::new(self.looped(|b| b.body(*body))?), None)
+                S::While(c, Box::new(self.looped(|b| b.body(*body))?.0), None)
             }
             Stmt::DoWhile { body, cond } => {
                 let c = self.promoted_cond(*cond)?;
-                let mut b = match self.looped(|b| b.block(*body))? {
-                    S::Block(b) => b,
-                    _ => return Err(()),
+                let (S::Block(mut b), continued) = self.looped(|b| b.block(*body))? else {
+                    return Err(());
                 };
-                if !matches!(c, E::Atom(ref s) if s == "true") && !b.last().is_some_and(noreturn) {
-                    let stop = E::Prefix("!", Box::new(c));
-                    b.push(S::If(stop, Box::new(S::Break(None)), None));
-                }
-                S::While(E::atom("true"), Box::new(S::Block(b)), None)
+                let check = !matches!(c, E::Atom(ref s) if s == "true");
+                let stop = S::If(E::Prefix("!", Box::new(c)), Box::new(S::Break(None)), None);
+                // A `continue` goes to the condition (C17 6.8.6.2p2), which the
+                // continue expression evaluates; upstream tests it in the body.
+                let cont = match check && continued {
+                    true => Some(Box::new(stop)),
+                    false => {
+                        if check && !b.last().is_some_and(noreturn) {
+                            b.push(stop);
+                        }
+                        None
+                    }
+                };
+                S::While(E::atom("true"), Box::new(S::Block(b)), cont)
             }
             Stmt::For {
                 init,
@@ -313,7 +326,10 @@ impl<'c> Body<'_, 'c> {
                 body,
             } => self.for_loop(*init, *cond, *post, *body)?,
             Stmt::Break => S::Break(self.break_label()),
-            Stmt::Continue => S::Continue,
+            Stmt::Continue => {
+                *self.continued.last_mut().ok_or(())? = true;
+                S::Continue
+            }
             Stmt::Switch { disc, body } => self.switch(*disc, *body)?,
             Stmt::Decl(d) => match self.f.ast.decls[*d as usize] {
                 Decl::Tag { id } => return self.tag(out, id),
@@ -346,12 +362,12 @@ impl<'c> Body<'_, 'c> {
             };
             let cont = match post {
                 Some(p) => match self.unused(p)? {
-                    S::Expr(e) => Some(e),
+                    s @ S::Expr(_) => Some(Box::new(s)),
                     _ => return Err(()),
                 },
                 None => None,
             };
-            let w = S::While(c, Box::new(self.looped(|b| b.body(body))?), cont);
+            let w = S::While(c, Box::new(self.looped(|b| b.body(body))?.0), cont);
             Ok(match init.is_some() {
                 true => {
                     out.push(w);
@@ -411,12 +427,15 @@ impl<'c> Body<'_, 'c> {
         }
     }
 
-    /// `f` with a `break` leaving the loop whose body it translates.
-    fn looped<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+    /// `f` with a `break` leaving the loop whose body it translates, and
+    /// whether a `continue` names the loop.
+    fn looped<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<(T, bool)> {
         self.breaks.push(None);
+        self.continued.push(false);
         let r = f(self);
         self.breaks.pop();
-        r
+        let continued = self.continued.pop() == Some(true);
+        Ok((r?, continued))
     }
 
     /// The innermost `switch`'s label, unless a loop is nearer (transBreakStmt).
@@ -2180,7 +2199,7 @@ fn inline(s: &S, ind: usize) -> (String, bool) {
         }
         S::While(c, body, cont) => {
             let cont = match cont {
-                Some(e) => format!(" : ({})", e.render(ind)),
+                Some(s) => format!(" : ({})", inline(s, ind).0),
                 None => String::new(),
             };
             let (b, bb) = inline(body, ind);

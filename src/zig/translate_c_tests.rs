@@ -1549,6 +1549,33 @@ fn a_function_whose_end_is_reachable_returns_undefined() {
 }
 
 #[test]
+fn a_continue_in_a_do_loop_reaches_its_condition() {
+    // C17 6.8.6.2p2: the continue expression tests the condition, where
+    // upstream tests it at the end of the body, which `continue` skips.
+    let out = translate(
+        "static inline int f(int n) {\n    \
+         int i = 0;\n    \
+         do { i++; if (i < 3) continue; } while (i < n);\n    \
+         return i;\n\
+         }\n\
+         static inline int g(int n) { int i = 0; do i++; while (i < n); return i; }\n",
+    );
+    has(
+        &out,
+        &[
+            "    while (true) : (if (!(i < n)) break) {\n        \
+             i += 1;\n        \
+             if (i < @as(c_int, 3)) continue;\n    \
+             }\n",
+            "    while (true) {\n        \
+             i += 1;\n        \
+             if (!(i < n)) break;\n    \
+             }\n",
+        ],
+    );
+}
+
+#[test]
 fn an_explicitly_cast_constant_converts_as_written() {
     // Aro gives an implicit conversion the value of an integer constant
     // that fits, so it coerces; an explicit cast converts the constant

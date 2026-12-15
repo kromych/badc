@@ -1496,3 +1496,64 @@ const packed_hi = c.PACKED_HI;
     );
     assert_eq!(Command::new(&bin).output().unwrap().status.code(), Some(42));
 }
+
+/// A `continue` in a translated `do` loop evaluates the loop's condition
+/// (C17 6.8.6.2p2), also from a `switch` in the body, while a `continue`
+/// in a nested loop continues that loop.
+#[test]
+fn zig_runs_a_translated_do_loop_that_continues() {
+    let dir = TempDir::new("badc-cli-zig-c-do-continue");
+    let files = [
+        (
+            "loop.h",
+            "static inline int f(int n) {
+                 int i = 0;
+                 do { i++; if (i < 3) continue; } while (i < n);
+                 return i;
+             }
+             static inline int g(int n) {
+                 int i = 0, s = 0;
+                 do {
+                     i++;
+                     switch (i) {
+                     case 1: continue;
+                     case 2: break;
+                     default: s += 10;
+                     }
+                     for (int j = 0; j < 2; j++) { if (j) continue; s++; }
+                 } while (i < n);
+                 return s;
+             }
+",
+        ),
+        (
+            "main.zig",
+            "const c = @import(\"c\");
+             pub fn main() u8 {
+                 if (c.f(1) != 1) return 1;
+                 if (c.f(5) != 5) return 2;
+                 if (c.g(1) != 0) return 3;
+                 if (c.g(3) != 12) return 4;
+                 return 42;
+             }
+",
+        ),
+    ];
+    for (name, text) in files {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let bin = exe_path(&dir, "do_continue");
+    let out = badc()
+        .arg(format!("--zig-dep=c={}", dir.join("loop.h").display()))
+        .arg(dir.join("main.zig"))
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(Command::new(&bin).output().unwrap().status.code(), Some(42));
+}

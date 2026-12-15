@@ -3117,7 +3117,7 @@ pub mod os {
                 fn shutdown(fd: i32, how: i32) -> i32;
                 fn close(fd: i32) -> i32;
                 fn dup(fd: i32) -> i32;
-                fn fcntl(fd: i32, cmd: i32, arg: i32) -> i32;
+                fn fcntl(fd: i32, cmd: i32, ...) -> i32;
             }
 
             #[cfg(target_os = "macos")]

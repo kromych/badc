@@ -450,5 +450,33 @@ Structured in topological order so foundational IR-shape and lifetime fixes unlo
 - [x] **Full Phase 20 Verification Gate**:
   - `cargo fmt --check`, Clippy (`--locked --all-features --all-targets -- -D warnings` and `--locked --no-default-features -- -D warnings`), `56/56` `rust::` tests (`test_phase20_firecracker_vmm_regressions`), `18/18` `cli_rust` tests, `6,092/6,092` C library tests, ASCII check clean.
 
+### Phase 21: Cloud Hypervisor VMM Full Bring-Up (`linux-aarch64` & `linux-x64`, 100% Across Syntax, `-O0`, `-O --verify-ssa`, & Host Unit Tests)
+
+- [x] **100% Cloud Hypervisor Dependency Graph & Workspace Compilation on Both Architectures**:
+  - **`linux-aarch64` (`135` crates total, `124` non-proc-macro crates, `24` workspace crates + `100` external crates)**:
+    - `-fsyntax-only`: **`124 / 124` (`100.0%`)**, `0` panics, `0` timeouts (`26.1s` wall).
+    - `-c -O0`: **`124 / 124` (`100.0%`)**, `0` panics, `0` timeouts (`37.3s` wall).
+    - `-c -O --verify-ssa`: **`124 / 124` (`100.0%`)**, `0` panics, `0` timeouts (`229.4s` wall).
+  - **`linux-x64` (`134` crates total, `123` non-proc-macro crates, `24` workspace crates + `99` external crates)**:
+    - `-fsyntax-only`: **`123 / 123` (`100.0%`)**, `0` panics, `0` timeouts (`30.0s` wall).
+    - `-c -O0`: **`123 / 123` (`100.0%`)**, `0` panics, `0` timeouts (`43.1s` wall).
+    - `-c -O --verify-ssa`: **`123 / 123` (`100.0%`)**, `0` panics, `0` timeouts (`217.7s` wall).
+  - All 24 runnable Cloud Hypervisor workspace crates pass 100% on both targets: `api_client`, `arch`, `block`, `cloud-hypervisor`, `devices`, `event_monitor`, `hypervisor`, `net_util`, `offload_daemon`, `option_parser`, `pci`, `rate_limiter`, `serial_buffer`, `tpm`, `tracer`, `util`, `vhost_user_block`, `vhost_user_net`, `virtio-devices`, `vm-allocator`, `vm-device`, `vm-migration`, `vm-virtio`, `vmm`.
+- [x] **Native Host Unit Test Execution (`badc --rust-test` on macOS arm64, `-O0` & `-O --verify-ssa`)**:
+  - **`110 / 110`** native macOS arm64 unit tests pass across **5** Cloud Hypervisor workspace crates at BOTH `-O0` and `-O --verify-ssa`:
+    - **`option_parser`**: **`44 / 44`** (`100.0%`)
+    - **`vm-migration`**: **`27 / 27`** (`100.0%`, linked natively with `libring_core_0_17_14_.a` + macOS SDK `libSystem`)
+    - **`vm-virtio`**: **`15 / 15`** (`100.0%`)
+    - **`serial_buffer`**: **`15 / 15`** macOS-compatible tests (`100.0%`; the 1 skipped test expects Linux `ECONNRESET` on Unix domain socket close where macOS returns EOF, failing identically under upstream `rustc`)
+    - **`tpm`**: **`9 / 9`** (`100.0%`)
+- [x] **Key Compiler, Drop-Safety, ABI, Standard Library, & x86_64 Intrinsics Fixes**:
+  - **`Box<T>` Shallow-Init Drop Elaboration (`*b = f(*b)`)**: Fixed `scan_expr_partial_moves` and `elaborate.rs` (`src/rust/sema/drops/{places,elaborate}.rs`) so moving out of `*b` clears only the inner `FieldDropSlot` at `DerefBox` while keeping the `BoxFreeSlot` allocation live for re-initialization (eliminating a use-after-free + double-free crash in `serde_with_macros`'s `replace_infer_type_with_type`).
+  - **ZST Non-Null References & Niche Soundness**: Fixed `local_addr_of`, `alloc_temp_addr`, `materialize_addr`, and `materialize_fresh_temp_addr` (`src/rust/irgen/expr.rs`) to emit `align_of(ty).max(1)` instead of `0` (NULL) for zero-sized types, restoring Rust's non-null reference invariant and fixing null-pointer niche `Option<&dyn Trait>` for ZST implementors (`vm-virtio::checked_descriptor`).
+  - **macOS arm64 External Variadic C Syscall ABI**: Propagated `ef.is_variadic` onto external function `Symbol`s and marked `fcntl`/`ioctl`/`open`/`openat` variadic (`src/rust/irgen/mod.rs`, `src/rust/sema/std_prelude/os_sys.rs`, `src/rust/sema/core_prelude/ops_num_ffi.rs`), fixing Apple Silicon stack-passed variadic argument lowering for `TcpStream`/`TcpListener`/`UnixStream::set_nonblocking`.
+  - **Standard Library & Platform Fidelity**: Updated all 21 `ParseIntError` constructions to carry exact `IntErrorKind` (`src/rust/sema/core_prelude/str.rs`), added `HashSet::{difference, intersection, union, symmetric_difference}` + iterators (`src/rust/sema/std_prelude/collections.rs`), switched macOS `Instant::now()` to `CLOCK_UPTIME_RAW` (nanosecond resolution, `src/rust/sema/core_prelude/misc_arch.rs`), aligned default `aarch64-apple-darwin` `target_feature` cfgs with `rustc --print cfg` (`src/rust/parser/mod.rs`), and added 25 x86_64 SSE2/SSSE3/SSE4.1/SSE4.2 CRC32C/AVX2/AVX-512 intrinsics (`src/rust/sema/core_prelude/arch_x86.rs`).
+  - **Type Inference & Trait Dispatch**: Added `into_deserializer()` return-type error fallback, explicit closure param type propagation in iterator chains, `vec![0; n].as_slice()` inference from byte-slice trait bounds (`ReadVolatile`), `[...].into()` element inference for `Box<[T]>`/`Vec`/`VecDeque`/`BTreeSet`/`HashSet`/`Arc<[T]>`/`Rc<[T]>`, wrapper-return `GetFeature<T>` dispatch (`src/rust/sema/body/methods.rs`), nested `Some((A { .. }, B { .. }))` match scrutinee inference (`src/rust/sema/body/expr.rs`), `vec![...]` `hint_target_gid` and `for (a, b) in tuple_arr` inference (`src/rust/sema/body/mod.rs`), `Vec::new()` from `&mut dyn Write` and inherent generic-impl `assoc_bounds` `IntoIterator<Item = T>` (`src/rust/sema/body/infer_scan.rs`), and two-hop `IntoIterator<IntoIter = I>` -> `I: Iterator<Item = T>` (`src/rust/sema/body/generic_calls.rs`).
+- [x] **Full Phase 21 Verification Gate**:
+  - `cargo fmt --check`, Clippy (`--locked --all-features --all-targets -- -D warnings` and `--locked --no-default-features -- -D warnings`), `57/57` `rust::` tests (`test_phase21_cloud_hypervisor_vmm_regressions`), `19/19` `cli_rust` tests (`cli_rust_variadic_fcntl_nonblocking_sockets`), `6,092/6,092` C library tests, ASCII check clean.
+
 
 

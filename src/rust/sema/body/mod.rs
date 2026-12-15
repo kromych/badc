@@ -1680,6 +1680,103 @@ impl<'a> BodyChecker<'a> {
                                         )
                                     })
                                     .or_else(|| {
+                                        if let ExprKind::Array(arr_es) = &ie.kind
+                                            && let Some(Expr {
+                                                kind: ExprKind::Tuple(tup_es),
+                                                ..
+                                            }) = arr_es.first()
+                                            && !tup_es.is_empty()
+                                        {
+                                            for st in rem {
+                                                if let StmtKind::Expr {
+                                                    expr:
+                                                        Expr {
+                                                            kind:
+                                                                ExprKind::For {
+                                                                    pat: for_pat,
+                                                                    iter: for_iter,
+                                                                    body: for_body,
+                                                                    ..
+                                                                },
+                                                            ..
+                                                        },
+                                                    ..
+                                                } = &st.kind
+                                                    && (is_var_path(for_iter, name)
+                                                        || matches!(
+                                                            &for_iter.kind,
+                                                            ExprKind::MethodCall {
+                                                                receiver,
+                                                                method,
+                                                                args,
+                                                                ..
+                                                            } if args.is_empty()
+                                                                && matches!(
+                                                                    method.as_str(),
+                                                                    "iter"
+                                                                        | "iter_mut"
+                                                                        | "into_iter"
+                                                                )
+                                                                && is_var_path(receiver, name)
+                                                        ))
+                                                    && let PatKind::Tuple {
+                                                        elems: pat_elems,
+                                                        ..
+                                                    } = &for_pat.kind
+                                                    && pat_elems.len() == tup_es.len()
+                                                {
+                                                    let mut slot_tys =
+                                                        Vec::with_capacity(tup_es.len());
+                                                    let mut any_scanned = false;
+                                                    let mut ok = true;
+                                                    for (ej, pj) in
+                                                        tup_es.iter().zip(pat_elems.iter())
+                                                    {
+                                                        let scanned = if let PatKind::Ident {
+                                                            name: bname,
+                                                            subpat: None,
+                                                            ..
+                                                        } = &pj.kind
+                                                            && bname != name
+                                                        {
+                                                            self.scan_stmts_for_var_hint(
+                                                                bname,
+                                                                &for_body.stmts,
+                                                                for_body.tail.as_deref(),
+                                                                None,
+                                                            )
+                                                        } else {
+                                                            None
+                                                        };
+                                                        if let Some(st_ty) = scanned
+                                                            && !self.sema.types.is_unsized(st_ty)
+                                                        {
+                                                            any_scanned = true;
+                                                            slot_tys.push(st_ty);
+                                                        } else if let Some(qt) =
+                                                            self.quick_infer_expr_ty(ej)
+                                                            && !self.sema.types.is_unsized(qt)
+                                                        {
+                                                            slot_tys.push(qt);
+                                                        } else {
+                                                            ok = false;
+                                                            break;
+                                                        }
+                                                    }
+                                                    if ok && any_scanned {
+                                                        let tup_ty =
+                                                            self.sema.types.intern_tuple(slot_tys);
+                                                        return Some(self.sema.types.intern_array(
+                                                            tup_ty,
+                                                            arr_es.len() as u64,
+                                                        ));
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        None
+                                    })
+                                    .or_else(|| {
                                         if if_has_concrete_vec_then {
                                             None
                                         } else {

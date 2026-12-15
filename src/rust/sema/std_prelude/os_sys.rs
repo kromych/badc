@@ -312,7 +312,7 @@ pub mod process {
         fn read(fd: i32, buf: *mut u8, count: usize) -> isize;
         #[link_name = "write"]
         fn c_write(fd: i32, buf: *const u8, count: usize) -> isize;
-        fn open(path: *const crate::ffi::c_char, oflag: i32) -> i32;
+        fn open(path: *const crate::ffi::c_char, oflag: i32, ...) -> i32;
         fn close(fd: i32) -> i32;
         fn setenv(name: *const crate::ffi::c_char, value: *const crate::ffi::c_char, overwrite: i32) -> i32;
         fn unsetenv(name: *const crate::ffi::c_char) -> i32;
@@ -2256,7 +2256,7 @@ pub mod net {
         fn shutdown(fd: i32, how: i32) -> i32;
         fn close(fd: i32) -> i32;
         fn dup(fd: i32) -> i32;
-        fn fcntl(fd: i32, cmd: i32, arg: i32) -> i32;
+        fn fcntl(fd: i32, cmd: i32, ...) -> i32;
     }
 
     #[cfg(target_os = "macos")]

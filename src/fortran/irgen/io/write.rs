@@ -1,11 +1,11 @@
 //! Fortran formatted, list-directed, internal-file, and unformatted `WRITE`/`PRINT` lowering.
 
 use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::c5::codegen::CallConv;
 use crate::c5::ir::{BinOp, FpMask, LoadKind, StoreKind, ValueId};
-use crate::c5::token::Ty;
 
 use crate::fortran::hir::*;
 use crate::fortran::types::*;
@@ -14,6 +14,19 @@ use super::super::expr::RVal;
 use super::super::runtime::{ensure_io_direct_flush, ensure_io_rec_write, ensure_io_write_bytes};
 use super::super::stmt::FuncIrGen;
 use super::{FMT_STATE_SIZE, FormatText};
+
+/// What an engine transfer writes: items under a format, or list-directed without
+/// one, or a namelist group.
+enum EngineBody<'h> {
+    Items(Option<FormatText>, &'h [HirIoItem]),
+    Namelist(&'h str, &'h [HirNamelistEntry]),
+}
+
+/// A part of the name of a namelist object: text, or an element's subscripts.
+enum NamePart {
+    Text(String),
+    Subs(Vec<ValueId>),
+}
 
 /// Output sink target for `WRITE` / `PRINT`.
 enum WriteSink {
@@ -153,82 +166,6 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.emit_sink_bytes(sink, p, l);
     }
 
-    fn emit_sink_c_formatted(
-        &mut self,
-        sink: &WriteSink,
-        cfmt: &str,
-        args: Vec<ValueId>,
-        fp_mask: FpMask,
-    ) {
-        const FMT_BUF_CAP: i64 = 2048;
-        const FMT_BUF_MAX: i64 = FMT_BUF_CAP - 1;
-        let buf_slot = self.b.alloc_synthetic_struct(FMT_BUF_CAP, 8);
-        let buf = self.b.local_addr(buf_slot);
-        let nul = self.b.imm(0);
-        self.b.store(buf, nul, StoreKind::I8);
-        let cap = self.b.imm(FMT_BUF_CAP);
-        let fmt_off = self.m.intern_cstr(cfmt);
-        let fmt_p = self.b.imm_data(fmt_off);
-        let snprintf_b = self.m.ensure_libc_fn(
-            "snprintf",
-            &[
-                Ty::LongLong as i64,
-                Ty::LongLong as i64,
-                Ty::LongLong as i64,
-            ],
-            Ty::Int as i64,
-            true,
-        );
-        let mut call_args = Vec::with_capacity(3 + args.len());
-        call_args.push(buf);
-        call_args.push(cap);
-        call_args.push(fmt_p);
-        let mut shifted_fp = FpMask::EMPTY;
-        for (i, a) in args.into_iter().enumerate() {
-            if fp_mask.has(i) {
-                shifted_fp.set(3 + i);
-            }
-            call_args.push(a);
-        }
-        let n32 = self.b.call_ext(snprintf_b, call_args, shifted_fp, false);
-        let n64 = self.b.extend(n32, LoadKind::I32);
-        // Ensure NUL-termination (Windows `_snprintf` omits NUL and returns -1 on truncation).
-        let end_p = self.b.binop_imm(BinOp::Add, buf, FMT_BUF_MAX);
-        self.b.store(end_p, nul, StoreKind::I8);
-        let n_slot = self.b.alloc_synthetic_local();
-        self.b.store_local(n_slot, n64, StoreKind::I64);
-        let lt0 = self.b.binop_imm(BinOp::Lt, n64, 0);
-        let neg_bb = self.b.new_block();
-        let hi_chk = self.b.new_block();
-        let cl_bb = self.b.new_block();
-        let ok = self.b.new_block();
-        self.b.branch_nonzero(lt0, neg_bb, hi_chk);
-
-        self.b.switch_to(neg_bb);
-        let strlen_b =
-            self.m
-                .ensure_libc_fn("strlen", &[Ty::LongLong as i64], Ty::LongLong as i64, false);
-        let slen = self
-            .b
-            .call_ext(strlen_b, alloc::vec![buf], FpMask::EMPTY, false);
-        self.b.store_local(n_slot, slen, StoreKind::I64);
-        self.b.jmp(ok);
-
-        self.b.switch_to(hi_chk);
-        let gt = self.b.binop_imm(BinOp::Gt, n64, FMT_BUF_MAX);
-        self.b.branch_nonzero(gt, cl_bb, ok);
-        self.b.switch_to(cl_bb);
-        let cmax = self.b.imm(FMT_BUF_MAX);
-        self.b.store_local(n_slot, cmax, StoreKind::I64);
-        self.b.jmp(ok);
-
-        self.b.switch_to(ok);
-        let final_n = self.b.load_local(n_slot, LoadKind::I64);
-        self.emit_sink_bytes(sink, buf, final_n);
-    }
-
-    /// Write the record a direct-access sink holds to its record number; with `pending`
-    /// only a record that holds data.
     fn emit_direct_flush(&mut self, unit: ValueId, rec_ptr: ValueId, fill: i64, pending: i64) {
         let df_pc = ensure_io_direct_flush(self.m);
         let fill = self.b.imm(fill);
@@ -414,20 +351,12 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             sink,
             WriteSink::Internal { .. } | WriteSink::InternalArray { .. }
         );
-        if let HirIoFmt::Namelist { group, entries } = fmt {
-            self.emit_sink_lit(&sink, &format!("&{}\n", group.to_ascii_uppercase()));
-            for ent in entries {
-                self.emit_sink_lit(&sink, &format!(" {}=", ent.name.to_ascii_uppercase()));
-                let mut first = true;
-                self.emit_list_write_item(&sink, &HirIoItem::Expr(ent.target.clone()), &mut first);
-                self.emit_sink_lit(&sink, ",\n");
-            }
-            self.emit_sink_lit(&sink, "/\n");
-        } else {
-            let newline = !advance_no && !is_internal_sink;
-            let spec = self.format_spec(fmt);
-            self.emit_formatted_write(&sink, spec, items, newline, iostat);
-        }
+        let newline = !advance_no && !is_internal_sink;
+        let body = match fmt {
+            HirIoFmt::Namelist { group, entries } => EngineBody::Namelist(group, entries),
+            _ => EngineBody::Items(self.format_spec(fmt), items),
+        };
+        self.emit_formatted_write(&sink, body, newline, iostat);
         match sink {
             WriteSink::Direct { .. } => self.finish_direct_write(&sink, iostat, 1),
             WriteSink::InternalArray {
@@ -440,14 +369,13 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         }
     }
 
-    /// A formatted transfer (F2018 13), list-directed without `fmt`: the format engine
+    /// A formatted, list-directed, or namelist transfer (F2018 13): the format engine
     /// edits each value and hands back each record it completes for `sink`; the last one
     /// ends with a newline when `newline` is set and the format does not suppress it.
     fn emit_formatted_write(
         &mut self,
         sink: &WriteSink,
-        fmt: Option<FormatText>,
-        items: &[HirIoItem],
+        body: EngineBody<'_>,
         newline: bool,
         iostat: Option<&HirExpr>,
     ) {
@@ -462,6 +390,11 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             } => (rec_len, total_elems),
             WriteSink::Unit(_) | WriteSink::Direct { .. } => (self.b.imm(-1), self.b.imm(-1)),
         };
+        let internal = !matches!(sink, WriteSink::Unit(_) | WriteSink::Direct { .. });
+        let (fmt, items, nml) = match body {
+            EngineBody::Items(fmt, items) => (fmt, items, None),
+            EngineBody::Namelist(group, entries) => (None, &[][..], Some((group, entries))),
+        };
         let list = fmt.is_none();
         let rc = if let Some(fmt) = fmt {
             let begin = alloc::vec![st, fmt.ptr, fmt.len, reclen, nrecs];
@@ -471,7 +404,12 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             }
             rc
         } else {
-            let begin = alloc::vec![st, reclen, nrecs];
+            let mode = match nml {
+                None => 1,
+                Some(_) if internal => 3,
+                Some(_) => 2,
+            };
+            let begin = alloc::vec![st, reclen, nrecs, self.b.imm(mode)];
             self.fmt_call("__badc_f90_fmt_begin_list", begin, FpMask::EMPTY)
         };
         let items_bb = self.b.new_block();
@@ -480,6 +418,9 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.b.switch_to(items_bb);
         for it in items {
             self.emit_formatted_item(sink, st, it, list);
+        }
+        if let Some((group, entries)) = nml {
+            self.emit_nml_group(sink, st, group, entries);
         }
         let r = self.emit_fmt_put(
             sink,
@@ -641,140 +582,190 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.emit_fmt_put(sink, st, name, call_args, fp);
     }
 
-    fn emit_write_logical(&mut self, sink: &WriteSink, val: ValueId) {
-        let t_bb = self.b.new_block();
-        let f_bb = self.b.new_block();
-        let done_bb = self.b.new_block();
-        self.b.branch_nonzero(val, t_bb, f_bb);
-        self.b.switch_to(t_bb);
-        self.emit_sink_lit(sink, "T");
-        self.b.jmp(done_bb);
-        self.b.switch_to(f_bb);
-        self.emit_sink_lit(sink, "F");
-        self.b.jmp(done_bb);
-        self.b.switch_to(done_bb);
-    }
-
-    fn emit_list_write_item(&mut self, sink: &WriteSink, item: &HirIoItem, first: &mut bool) {
-        match item {
-            HirIoItem::ImpliedDo {
-                items,
-                var,
-                start,
-                end,
-                step,
-            } => {
-                self.emit_implied_do_loop(*var, start, end, step.as_ref(), |this| {
-                    for sub in items {
-                        let mut f = false;
-                        this.emit_list_write_item(sink, sub, &mut f);
-                    }
-                });
-                *first = false;
-            }
-            HirIoItem::Expr(e) => {
-                if e.ty.is_array() {
-                    let RVal::Array {
-                        desc_ptr,
-                        owned_buf,
-                    } = self.eval_expr(e)
-                    else {
-                        return;
-                    };
-                    let bt = e.ty.base;
-                    let esz = self.load_desc_elem_size(desc_ptr);
-                    self.emit_array_foreach(desc_ptr, e.ty.rank(), |this, elem_ptr| {
-                        let rv = this.load_rval_from_ptr(elem_ptr, bt, Some(esz));
-                        this.emit_list_rval(sink, &rv, bt, true, 0);
-                    });
-                    if let Some(ob) = owned_buf {
-                        self.emit_free_array_temp(desc_ptr, ob, &e.ty);
-                    }
-                    *first = false;
-                    return;
-                }
-                let rv = self.eval_expr(e);
-                let sep = !*first;
-                self.emit_list_rval(sink, &rv, e.ty.base, sep, 0);
-                self.emit_cleanup_scalar_rval(&rv);
-                *first = false;
-            }
-        }
-    }
-
-    fn emit_list_rval(
+    /// Namelist group `group` (F2018 13.11.4): each object as its name and values, a
+    /// derived-type object as its components named `NAME%COMP`, and an element of a
+    /// derived-type array named with its subscripts.
+    fn emit_nml_group(
         &mut self,
         sink: &WriteSink,
-        rv: &RVal,
-        base: BaseType,
-        leading_space: bool,
-        depth: usize,
+        st: ValueId,
+        group: &str,
+        entries: &[HirNamelistEntry],
     ) {
-        if leading_space {
-            self.emit_sink_lit(sink, " ");
-        }
-        match rv {
-            RVal::Scalar(v) => match base {
-                BaseType::Integer(_) => {
-                    let iv = self.to_i64(*v, base);
-                    self.emit_sink_c_formatted(sink, "%lld", alloc::vec![iv], FpMask::EMPTY);
+        self.emit_nml_text(sink, st, &format!("&{}", group.to_ascii_uppercase()), 2);
+        for ent in entries {
+            let ty = &ent.target.ty;
+            let mut path = alloc::vec![NamePart::Text(ent.name.to_ascii_uppercase())];
+            if ty.is_array() {
+                let RVal::Array {
+                    desc_ptr,
+                    owned_buf,
+                } = self.eval_expr(&ent.target)
+                else {
+                    continue;
+                };
+                self.emit_nml_array(sink, st, &mut path, desc_ptr, (ty.rank(), ty.base));
+                if let Some(ob) = owned_buf {
+                    self.emit_free_array_temp(desc_ptr, ob, ty);
                 }
-                BaseType::Real(_) => {
-                    let fv = self.to_f64(*v, base);
-                    let mut fpm = FpMask::EMPTY;
-                    fpm.set(0);
-                    let fmt = if matches!(base, BaseType::Real(4)) {
-                        "%.8g"
-                    } else {
-                        "%.17g"
-                    };
-                    self.emit_sink_c_formatted(sink, fmt, alloc::vec![fv], fpm);
+                continue;
+            }
+            match (ty.base, self.eval_expr(&ent.target)) {
+                (BaseType::Derived(did), RVal::Aggregate { ptr, .. }) => {
+                    self.emit_nml_derived(sink, st, &mut path, ptr, did);
                 }
-                BaseType::Logical(_) => {
-                    self.emit_write_logical(sink, *v);
+                (_, RVal::Char { ptr, len }) => {
+                    self.emit_nml_name(sink, st, &path);
+                    self.emit_nml_value(sink, st, ptr, ty.base, Some(len));
                 }
                 _ => {
-                    self.emit_sink_c_formatted(sink, "%lld", alloc::vec![*v], FpMask::EMPTY);
+                    let ptr = self.eval_lvalue_ptr(&ent.target);
+                    self.emit_nml_name(sink, st, &path);
+                    self.emit_nml_value(sink, st, ptr, ty.base, None);
                 }
-            },
-            RVal::Complex { re, im, kind } => {
-                let r = self.to_f64(*re, BaseType::Real(*kind));
-                let i = self.to_f64(*im, BaseType::Real(*kind));
-                let mut fpm = FpMask::EMPTY;
-                fpm.set(0);
-                fpm.set(1);
-                self.emit_sink_c_formatted(sink, "(%.17g,%.17g)", alloc::vec![r, i], fpm);
             }
-            RVal::Char { ptr, len } => {
-                self.emit_sink_bytes(sink, *ptr, *len);
+        }
+        self.emit_nml_text(sink, st, "/", 1);
+    }
+
+    /// Text of a namelist record; `start` as `__badc_f90_nml_name` takes it.
+    fn emit_nml_text(&mut self, sink: &WriteSink, st: ValueId, text: &str, start: i64) {
+        let off = self.m.intern_bytes(text.as_bytes(), false);
+        let args = alloc::vec![
+            st,
+            self.b.imm_data(off),
+            self.b.imm(text.len() as i64),
+            self.b.imm(start)
+        ];
+        self.emit_fmt_put(sink, st, "__badc_f90_nml_name", args, FpMask::EMPTY);
+    }
+
+    fn emit_nml_name(&mut self, sink: &WriteSink, st: ValueId, path: &[NamePart]) {
+        for (i, part) in path.iter().enumerate() {
+            match part {
+                NamePart::Text(t) => self.emit_nml_text(sink, st, t, i64::from(i == 0)),
+                NamePart::Subs(subs) => {
+                    for (k, &v) in subs.iter().enumerate() {
+                        let first = self.b.imm(i64::from(k == 0));
+                        let last = self.b.imm(i64::from(k + 1 == subs.len()));
+                        let args = alloc::vec![st, v, first, last];
+                        self.fmt_call("__badc_f90_nml_subscript", args, FpMask::EMPTY);
+                    }
+                }
             }
-            RVal::Aggregate {
-                ptr, derived_id, ..
-            } => {
-                let need_sp_s = self.b.alloc_synthetic_local();
-                let z = self.b.imm(0);
-                self.b.store_local(need_sp_s, z, StoreKind::I64);
-                self.emit_derived_leaf_foreach(
-                    *derived_id,
-                    *ptr,
-                    depth,
-                    &mut |this, ep, bt, cl| {
-                        let need = this.b.load_local(need_sp_s, LoadKind::I64);
-                        let sp_bb = this.b.new_block();
-                        let go_bb = this.b.new_block();
-                        this.b.branch_nonzero(need, sp_bb, go_bb);
-                        this.b.switch_to(sp_bb);
-                        this.emit_sink_lit(sink, " ");
-                        this.b.jmp(go_bb);
-                        this.b.switch_to(go_bb);
-                        let one = this.b.imm(1);
-                        this.b.store_local(need_sp_s, one, StoreKind::I64);
-                        let rv = this.load_rval_from_ptr(ep, bt, cl);
-                        this.emit_list_rval(sink, &rv, bt, false, depth + 1);
-                    },
-                );
+        }
+        self.emit_nml_text(sink, st, "=", 0);
+    }
+
+    /// The value at `ptr` of type `base`, `char_len` characters long for a character one.
+    fn emit_nml_value(
+        &mut self,
+        sink: &WriteSink,
+        st: ValueId,
+        ptr: ValueId,
+        base: BaseType,
+        char_len: Option<ValueId>,
+    ) {
+        let (ty, size) = match base {
+            BaseType::Integer(k) => (0, self.b.imm(i64::from(k))),
+            BaseType::Real(k) => (1, self.b.imm(if k <= 4 { 4 } else { 8 })),
+            BaseType::Logical(k) => (2, self.b.imm(i64::from(k))),
+            BaseType::Character(_) => {
+                let n = self.m.hir.types.base_size_of(base) as i64;
+                (3, char_len.unwrap_or_else(|| self.b.imm(n)))
             }
-            _ => {}
+            BaseType::Complex(k) => (4, self.b.imm(if k <= 4 { 4 } else { 8 })),
+            _ => return,
+        };
+        let args = alloc::vec![st, ptr, self.b.imm(ty), size];
+        self.emit_fmt_put(sink, st, "__badc_f90_nml_put", args, FpMask::EMPTY);
+    }
+
+    /// The elements of the array `desc` of `rank` and type `base`: their values, or for
+    /// a derived type each element's components under its subscripts.
+    fn emit_nml_array(
+        &mut self,
+        sink: &WriteSink,
+        st: ValueId,
+        path: &mut Vec<NamePart>,
+        desc: ValueId,
+        (rank, base): (usize, BaseType),
+    ) {
+        let BaseType::Derived(did) = base else {
+            self.emit_nml_name(sink, st, path);
+            let esz = self.load_desc_elem_size(desc);
+            self.emit_array_foreach(desc, rank, |this, elem| {
+                this.emit_nml_value(sink, st, elem, base, Some(esz));
+            });
+            return;
+        };
+        let dims: Vec<(ValueId, ValueId)> = (0..rank)
+            .map(|d| {
+                let lo = self.desc_load_i64(desc, desc_dim_lower_off(d));
+                (lo, self.desc_load_i64(desc, desc_dim_extent_off(d)))
+            })
+            .collect();
+        let n_s = self.b.alloc_synthetic_local();
+        let z = self.b.imm(0);
+        self.b.store_local(n_s, z, StoreKind::I64);
+        self.emit_array_foreach(desc, rank, |this, elem| {
+            let n = this.b.load_local(n_s, LoadKind::I64);
+            let mut rem = n;
+            let mut subs = Vec::with_capacity(rank);
+            for (d, &(lo, ext)) in dims.iter().enumerate() {
+                let i = if d + 1 < rank {
+                    this.b.binop(BinOp::Mod, rem, ext)
+                } else {
+                    rem
+                };
+                if d + 1 < rank {
+                    rem = this.b.binop(BinOp::Div, rem, ext);
+                }
+                subs.push(this.b.binop(BinOp::Add, lo, i));
+            }
+            path.push(NamePart::Subs(subs));
+            this.emit_nml_derived(sink, st, path, elem, did);
+            path.pop();
+            let n1 = this.b.binop_imm(BinOp::Add, n, 1);
+            this.b.store_local(n_s, n1, StoreKind::I64);
+        });
+    }
+
+    /// The components of the derived-type value at `ptr`, each named `%COMP` after `path`.
+    fn emit_nml_derived(
+        &mut self,
+        sink: &WriteSink,
+        st: ValueId,
+        path: &mut Vec<NamePart>,
+        ptr: ValueId,
+        did: DerivedId,
+    ) {
+        if path.len() > 32 {
+            return;
+        }
+        let fields = self.m.hir.types.get_derived(did).fields.clone();
+        for f in fields {
+            let fptr = self.b.binop_imm(BinOp::Add, ptr, f.offset as i64);
+            path.push(NamePart::Text(format!("%{}", f.name.to_ascii_uppercase())));
+            if f.ty.is_array() {
+                let (desc, _) = self.field_array_desc(&f, fptr);
+                self.emit_nml_array(sink, st, path, desc, (f.ty.rank(), f.ty.base));
+            } else {
+                let (p, cl) = self.derived_scalar_field_ptr_and_len(&f, fptr);
+                let run_bb = self.b.new_block();
+                let skip_bb = self.b.new_block();
+                self.b.branch_nonzero(p, run_bb, skip_bb);
+                self.b.switch_to(run_bb);
+                if let BaseType::Derived(sub) = f.ty.base {
+                    self.emit_nml_derived(sink, st, path, p, sub);
+                } else {
+                    self.emit_nml_name(sink, st, path);
+                    self.emit_nml_value(sink, st, p, f.ty.base, cl);
+                }
+                self.b.jmp(skip_bb);
+                self.b.switch_to(skip_bb);
+            }
+            path.pop();
         }
     }
 

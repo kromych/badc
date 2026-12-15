@@ -36,7 +36,7 @@ struct item {
     int left;     // K_OPEN: repetitions left
 };
 
-// The frontend reserves 128 bytes for the state and reads the record from
+// The frontend reserves 160 bytes for the state and reads the record from
 // `rec` and `len`. A file of `nrecs` records of `reclen` characters, an
 // internal file, bounds them; -1 does not.
 struct fmt {
@@ -48,9 +48,17 @@ struct fmt {
     int n, pc, rep_left, revert, scale, status;
     int room; // the width the optional zero of a G0 or E0 field fits in
     char sign, round, comma, blank, ready, no_advance, consumed, input;
-    char list, last; // list-directed output; the last value written, 2 for a character one
+    // List-directed output (1), namelist output (2, 3 to an internal file, 4
+    // to one of one record); the last value written, 2 for a character one.
+    char list, last;
+    // Namelist output: the value pending at `pp` repeated `reps` times, of
+    // type `ptype` - 1 and size `psize`; the values on the record.
+    char ptype;
+    int reps, count;
+    const char *pp;
+    i64 psize;
 };
-_Static_assert(sizeof(struct fmt) <= 128, "the frontend reserves 128 bytes");
+_Static_assert(sizeof(struct fmt) <= 160, "the frontend reserves 160 bytes");
 
 static void fail(struct fmt *s, int status, const char *msg) {
     if (!s->status) {
@@ -926,13 +934,176 @@ static void list_real(struct fmt *s, double v, int kind, int part) {
     edit_real(s, &it, v, kind, !part);
 }
 
-// Begin list-directed output, as __badc_f90_fmt_begin begins formatted output.
-i64 __badc_f90_fmt_begin_list(struct fmt *s, i64 reclen, i64 nrecs) {
+// Begin list-directed (`mode` 1) or namelist output (2, 3 to an internal file),
+// as __badc_f90_fmt_begin begins formatted output.
+i64 __badc_f90_fmt_begin_list(struct fmt *s, i64 reclen, i64 nrecs, i64 mode) {
     memset(s, 0, sizeof *s);
     s->reclen = reclen;
     s->nrecs = nrecs;
-    s->list = 1;
+    s->list = (char)(mode == 3 && nrecs == 1 ? 4 : mode);
     s->scale = 1;
+    return 0;
+}
+
+// Namelist output (F2018 13.11.4) in gfortran's layout: "&GROUP", then each
+// object on a record of its own as " NAME=" and its values, each followed by a
+// comma, a run of equal values as " r*value"; " /" ends it. A record ends after
+// the value that brings the name and the values on it past five, a complex value
+// counting two, and the next record begins with a blank. An integer is
+// left-justified, as is a repeated finite real; a character value is delimited
+// by quotes. An internal file of one record takes a blank for each record
+// break; a break after the last record of a longer one is an end of record.
+static int nml_break(struct fmt *s) {
+    if (s->list == 4) {
+        put_bytes(s, " ", 1);
+        return 0;
+    }
+    if (s->nrecs == 1)
+        fail(s, E_EOR, "end of record");
+    return s->status ? 0 : complete(s);
+}
+
+static void left_justify(struct fmt *s, i64 p0) {
+    if (s->status)
+        return;
+    i64 n = s->pos - p0, b = 0;
+    while (b < n && s->rec[p0 + b] == ' ')
+        b++;
+    memmove(s->rec + p0, s->rec + p0 + b, (size_t)(n - b));
+    memset(s->rec + p0 + n - b, ' ', (size_t)b);
+}
+
+static i64 load_int(const char *p, i64 size) {
+    u64 v = 0;
+    memcpy(&v, p, (size_t)size);
+    int sh = 64 - (int)size * 8;
+    return (i64)(v << sh) >> sh;
+}
+
+static double load_real(const char *p, i64 size) {
+    if (size == 4) {
+        float f;
+        memcpy(&f, p, sizeof f);
+        return f;
+    }
+    double d;
+    memcpy(&d, p, sizeof d);
+    return d;
+}
+
+static void nml_value(struct fmt *s) {
+    const char *p = s->pp;
+    i64 size = s->psize, p0;
+    if (s->reps > 1) {
+        struct item t = {.kind = K_I, .d = -1};
+        put_bytes(s, " ", 1);
+        edit_int(s, &t, (u64)s->reps, 0);
+        put_bytes(s, "*", 1);
+    }
+    p0 = s->pos;
+    switch (s->ptype - 1) {
+    case 0: {
+        i64 v = load_int(p, size);
+        int w = size == 1 ? 4 : size == 2 ? 6 : size == 4 ? 11 : 20;
+        struct item t = {.kind = K_I, .w = w, .d = -1};
+        edit_int(s, &t, v < 0 ? 0 - (u64)v : (u64)v, sign_char(s, v < 0));
+        left_justify(s, p0);
+        break;
+    }
+    case 1: {
+        double v = load_real(p, size);
+        list_real(s, v, (int)size, 0);
+        if (s->reps > 1 && v - v == 0)
+            left_justify(s, p0);
+        break;
+    }
+    case 2: put_bytes(s, load_int(p, size) ? "T" : "F", 1); break;
+    case 3:
+        put_bytes(s, "\"", 1);
+        for (i64 i = 0, j; i < size; i = j + 1) {
+            for (j = i; j < size && p[j] != '"'; j++)
+                ;
+            put_bytes(s, p + i, j - i + (j < size));
+            if (j < size)
+                put_bytes(s, "\"", 1);
+        }
+        put_bytes(s, "\"", 1);
+        break;
+    default:
+        put_bytes(s, "(", 1);
+        list_real(s, load_real(p, size), (int)size, 1);
+        put_bytes(s, ",", 1);
+        list_real(s, load_real(p + size, size), (int)size, 1);
+        put_bytes(s, ")", 1);
+    }
+    put_bytes(s, ",", 1);
+}
+
+// Write the pending value and end the record by the rule above; count -1 marks
+// the blank the next record begins with. Returns 1 when a record is to be
+// written first.
+static int nml_flush(struct fmt *s) {
+    if (s->status)
+        return 0;
+    if (s->count < 0) {
+        put_bytes(s, " ", 1);
+        s->count = 0;
+    }
+    if (!s->ptype)
+        return 0;
+    nml_value(s);
+    s->count += s->ptype == 5 ? 2 : 1;
+    s->ptype = 0;
+    if (s->count <= 5)
+        return 0;
+    s->count = -1;
+    return nml_break(s) || nml_flush(s);
+}
+
+// Part of a namelist record: `start` 2 begins the group's "&GROUP", 1 an
+// object's " NAME", and 0 goes on with the name. Returns 0, or 1 when a record
+// is to be written first, after which the call is repeated.
+i64 __badc_f90_nml_name(struct fmt *s, const char *p, i64 n, i64 start) {
+    resume(s);
+    if (start) {
+        if (nml_flush(s))
+            return 1;
+        if (s->len && !s->status && nml_break(s))
+            return 1;
+        if (start == 1 || s->list >= 3)
+            put_bytes(s, " ", 1);
+        s->count = 1;
+    }
+    put_bytes(s, p, n);
+    return 0;
+}
+
+// Subscript `v` of an array element in an object's name.
+i64 __badc_f90_nml_subscript(struct fmt *s, i64 v, i64 first, i64 last) {
+    struct item t = {.kind = K_I, .d = -1};
+    put_bytes(s, first ? "(" : ",", 1);
+    edit_int(s, &t, v < 0 ? 0 - (u64)v : (u64)v, v < 0 ? '-' : 0);
+    if (last)
+        put_bytes(s, ")", 1);
+    return 0;
+}
+
+// A value of the object: `size` bytes at `p` of type 0 (integer), 1 (real), 2
+// (logical), 3 (character), or 4 (complex, `size` the bytes of a part). The
+// value is written when a different one follows; returns as __badc_f90_nml_name.
+i64 __badc_f90_nml_put(struct fmt *s, const char *p, i64 type, i64 size) {
+    resume(s);
+    size_t n = (size_t)(type == 4 ? 2 * size : size);
+    if (s->ptype == type + 1 && s->psize == size && !memcmp(s->pp, p, n)) {
+        s->reps++;
+        return 0;
+    }
+    if (nml_flush(s))
+        return 1;
+    s->pp = p;
+    s->psize = size;
+    s->ptype = (char)(type + 1);
+    s->reps = 1;
     return 0;
 }
 

@@ -17,6 +17,10 @@ the same edit descriptors; a format gfortran refuses at compile time stays a
 run-time one. `--list` writes lists of integers of each kind, reals, complex,
 logical and character values list-directed instead, to standard output and to
 an internal file too short for some of them, and compares the bytes.
+`--namelist` writes namelist groups of the same values, as scalars, arrays
+whose repeated values make repeat counts, and arrays of a derived type, to
+standard output, to a 400-character internal file and to four 40-character
+records, and compares the bytes; after an error only the IOSTAT is compared.
 
 The cases are split into programs of `--chunk` cases. Each program is built by
 gfortran and by badc (natively, unless `--jit`), both run, and the lines are
@@ -318,6 +322,11 @@ def describe(case: tuple[str, int, str]) -> str:
 
 # Differences with a known cause, measured with gfortran 16.
 EXPECTED = {
+    # F2018 12.11.2 ends the statement at an error. gfortran writes on after a
+    # namelist value overflows an internal record and reports the end of file it
+    # meets later: four 12-character records of `&G CS="ab","cd","ef", K8=5,-5 /`
+    # hold ` &G`, ` CS="ab",,,`, ` K8=,,`, ` /` with IOSTAT -2, two of them -1.
+    "nml-continue": "gfortran continues a namelist write after an overflow and reports the end of file",
     # F2018 13.7.2.3.8: RU and RD give the nearest representable value above or
     # below. gfortran first rounds to nearest 20 digits past the field's last
     # one for a real(8) value, 12 for a real(4) one, so it prints zero for a
@@ -434,13 +443,127 @@ def constant_refused(src: pathlib.Path, chunk, errors: str) -> set[int]:
 
 
 def build_and_run(cmd: list[str], exe: pathlib.Path, run_jit: bool) -> tuple[bool, str]:
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    r = subprocess.run(cmd, capture_output=True, text=True, errors="backslashreplace", timeout=600)
     if r.returncode != 0:
         return False, (r.stderr or r.stdout).strip() or f"rc={r.returncode}"
     if run_jit:
         return True, r.stdout
-    r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=600)
+    r = subprocess.run([str(exe)], capture_output=True, text=True, errors="backslashreplace", timeout=600)
     return True, r.stdout
+
+
+NML_DERIVED = ["  type d", "    integer :: i", "    real(8) :: r(2)", "    character(len=3) :: s", "  end type d"]
+
+
+def nml_cases(seed: int, count: int) -> list[list[tuple[str, list, int | None]]]:
+    """Namelist groups: objects (type, values, lower bound or None for a scalar) of the
+    `list_cases` types, and `d`, the derived type `NML_DERIVED`, whose value is
+    (integer, real(8) bits, real(8) bits, text). An array takes its values from a
+    few drawn ones, so repeats occur."""
+    rng = random.Random(seed)
+    by_type: dict[str, list] = {}
+    for items in list_cases(seed, count):
+        for k, v in items:
+            by_type.setdefault(k, []).append(v)
+    out = []
+    for _ in range(count):
+        objs = []
+        for _ in range(rng.choice([1, 1, 2, 3])):
+            k = rng.choice(sorted(by_type) + ["d"])
+            if k == "d":
+                r8 = by_type["r8"]
+                pool = [(rng.randint(-99, 99), rng.choice(r8), rng.choice(r8), rng.choice(LIST_TEXTS)[:3])
+                        for _ in range(2)]
+            else:
+                pool = [rng.choice(by_type[k]) for _ in range(rng.choice([1, 2, 3]))]
+            n = rng.choice([1, 1, 2, 3, 4, 7])
+            lb = None if n == 1 and rng.random() < 0.5 else rng.choice([1, 1, 0, -2])
+            objs.append((k, [rng.choice(pool) for _ in range(n)], lb))
+        out.append(objs)
+    return out
+
+
+def nml_program(chunk: list[list[tuple[str, list, int | None]]]) -> str:
+    """One program writing each group to standard output after a `#<index>` line, then
+    to a 400-character internal file and to four 40-character records, each as
+    `[<record>]` or `ERR <iostat>`."""
+    decls, groups, body = [], [], []
+    for n, objs in enumerate(chunk):
+        names = []
+        for j, (k, vals, lb) in enumerate(objs):
+            name = f"o{n}_{j}"
+            names.append(name)
+            shape = "" if lb is None else f"({lb}:{lb + len(vals) - 1})"
+            if k == "c":
+                ty = f"character(len={max([1] + [len(v) for v in vals])})"
+            else:
+                ty = {"i": f"integer({k[1:]})", "r": f"real({k[1:]})", "z": f"complex({k[1:]})",
+                      "l": "logical", "d": "type(d)"}[k[0]]
+            decls.append(f"  {ty} :: {name}{shape}")
+            for e, v in enumerate(vals):
+                at = name if lb is None else f"{name}({lb + e})"
+                if k[0] == "i":
+                    body.append(f"  {at} = int({int_literal(v % 2**64, 'i8')}, {k[1:]})")
+                elif k[0] == "r":
+                    body.append(f"  {at} = transfer({int_literal(v, f'i{k[1]}')}, {at})")
+                elif k[0] == "z":
+                    for part, bits in zip("ab", v):
+                        body.append(f"  t{k[1]}{part} = transfer({int_literal(bits, f'i{k[1]}')}, t{k[1]}a)")
+                    body.append(f"  {at} = cmplx(t{k[1]}a, t{k[1]}b, {k[1]})")
+                elif k == "l":
+                    body.append(f"  {at} = {'.true.' if v else '.false.'}")
+                elif k == "c":
+                    body.append(f"  {at} = \"" + v.replace('"', '""') + '"')
+                else:
+                    i, r1, r2, t = v
+                    body.append(f"  {at}%i = {i}")
+                    body.append(f"  {at}%r(1) = transfer({int_literal(r1, 'i8')}, t8a)")
+                    body.append(f"  {at}%r(2) = transfer({int_literal(r2, 'i8')}, t8a)")
+                    body.append(f"  {at}%s = \"" + t.replace('"', '""') + '"')
+        groups.append(f"  namelist /g{n}/ " + ", ".join(names))
+        body += [
+            f"  print '(A,I0)', '#', {n}",
+            f"  write(*, nml=g{n})",
+            f"  write(line, nml=g{n}, iostat=ios)",
+            "  call show(ios, [line])",
+            "  recs = ''",
+            f"  write(recs, nml=g{n}, iostat=ios)",
+            "  call show(ios, recs)",
+        ]
+    lines = ["program nmldiff", "  implicit none", *NML_DERIVED, "  character(len=400) :: line",
+             "  character(len=40) :: recs(4)", "  integer :: ios", "  real(4) :: t4a, t4b",
+             "  real(8) :: t8a, t8b", *decls, *groups, *body, "contains",
+             "  subroutine show(ios, r)", "    integer, intent(in) :: ios",
+             "    character(len=*), intent(in) :: r(:)", "    integer :: i",
+             "    if (ios /= 0) then", "      write(*, '(A,I0)') 'ERR ', ios", "      return",
+             "    end if", "    do i = 1, size(r)", "      write(*, '(A,A,A)') '[', r(i), ']'",
+             "    end do", "  end subroutine show", "end program nmldiff"]
+    return "\n".join(lines) + "\n"
+
+
+def nml_compare(chunk, reference: str, got: str, counts: dict[str, int]) -> list[str]:
+    """One entry per group whose output differs, after the expected difference
+    `nml-continue`: gfortran -1 where badc stops at the first error, -2."""
+    def blocks(text: str) -> dict[str, list[str]]:
+        out: dict[str, list[str]] = {}
+        key = ""
+        for line in text.splitlines():
+            if line.startswith("#"):
+                key = line
+            out.setdefault(key, []).append(line)
+        return out
+    want, have = blocks(reference), blocks(got)
+    diffs = []
+    for n, objs in enumerate(chunk):
+        a, b = want.get(f"#{n}"), have.get(f"#{n}")
+        if a == b:
+            continue
+        if a and b and a[-1] == "ERR -1" and b[-1] == "ERR -2" and a[:-1] == b[:-1]:
+            counts["nml-continue"] = counts.get("nml-continue", 0) + 1
+            continue
+        pairs = [(x, y) for x, y in zip(a or [], b or []) if x != y][:2] or [(a, b)]
+        diffs.append(f"{n} {objs}" + "".join(f"\n    gfortran: {x!r}\n    badc:     {y!r}" for x, y in pairs))
+    return diffs
 
 
 def run(args) -> int:
@@ -449,7 +572,10 @@ def run(args) -> int:
     if not gfortran or not badc.exists():
         print(f"missing: {'gfortran' if not gfortran else badc}", file=sys.stderr)
         return 2
-    all_cases = list_cases(args.seed, args.count) if args.list else cases(args.seed, args.count)
+    if args.namelist:
+        all_cases = nml_cases(args.seed, args.count)
+    else:
+        all_cases = list_cases(args.seed, args.count) if args.list else cases(args.seed, args.count)
     if args.work:
         os.makedirs(args.work, exist_ok=True)
     work = pathlib.Path(tempfile.mkdtemp(prefix="fmtdiff-", dir=args.work))
@@ -463,7 +589,10 @@ def run(args) -> int:
         shown: set[int] = set()
         bcmd = [str(badc), str(src)] + (["--jit"] if args.jit else ["-o", str(work / f"b{start}")])
         while True:
-            src.write_text(list_program(chunk) if args.list else program(chunk, args.constant, runtime))
+            if args.namelist:
+                src.write_text(nml_program(chunk))
+            else:
+                src.write_text(list_program(chunk) if args.list else program(chunk, args.constant, runtime))
             ok, ref = build_and_run([gfortran, "-o", str(gexe), str(src)], gexe, False)
             refused = constant_refused(src, chunk, ref) - runtime if not ok and args.constant else set()
             if refused:
@@ -490,7 +619,10 @@ def run(args) -> int:
             print(f"badc rejects {src}: {got.splitlines()[0]}")
             failures += len(chunk)
             continue
-        diffs = list_compare(chunk, ref, got) if args.list else compare(chunk, ref, got, counts, shown)
+        if args.namelist:
+            diffs = nml_compare(chunk, ref, got, counts)
+        else:
+            diffs = list_compare(chunk, ref, got) if args.list else compare(chunk, ref, got, counts, shown)
         failures += len(diffs)
         for d in diffs[: args.show]:
             print(d)
@@ -543,6 +675,16 @@ def self_test() -> int:
     assert "int(-128_8, 1)" in src and "transfer(1069547520, x4(1))" in src
     assert '"a""b"' in src and "\n  write(*, *)\n" in src and "write(buf, *, iostat=ios)\n" in src
     assert len(list_compare([[], []], "\n0 [ ]\n\n1 [ ]\n", "\n0 [ ]\n\n1 [x]\n")) == 1
+    c = nml_cases(7, 200)
+    assert c == nml_cases(7, 200)
+    assert {k[0] for objs in c for k, _, _ in objs} == {"i", "r", "z", "l", "c", "d"}
+    assert any(lb is None for objs in c for _, _, lb in objs)
+    src = nml_program([[("i4", [3, 3], 0), ("c", ['a"b'], None)], [("d", [(1, 0, 0, "x")], -2)]])
+    assert "integer(4) :: o0_0(0:1)" in src and "  namelist /g0/ o0_0, o0_1" in src
+    assert 'o0_1 = "a""b"' in src and "type(d) :: o1_0(-2:-2)" in src and "o1_0(-2)%s = \"x\"" in src
+    counts = {}
+    ref, got = "#0\n&G0\nERR -1\n#1\nx\n", "#0\n&G0\nERR -2\n#1\ny\n"
+    assert len(nml_compare([[], []], ref, got, counts)) == 1 and counts == {"nml-continue": 1}
     print("fortran_format_diff self-test: ok")
     return 0
 
@@ -558,6 +700,7 @@ def main() -> int:
     ap.add_argument("--constant", action="store_true", help="constant formats instead of run-time ones")
     ap.add_argument("--jit", action="store_true", help="run badc's programs under --jit")
     ap.add_argument("--list", action="store_true", help="list-directed output instead")
+    ap.add_argument("--namelist", action="store_true", help="namelist output instead")
     ap.add_argument("--work", default=None, help="directory for the generated programs")
     ap.add_argument("--keep", action="store_true", help="keep the generated programs")
     ap.add_argument("--self-test", action="store_true")

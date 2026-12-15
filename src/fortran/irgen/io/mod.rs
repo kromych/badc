@@ -26,7 +26,7 @@ use self::open::UnitAccess;
 
 /// Bytes a statement reserves for the state of the format engine
 /// (`libc/lib/fortran_fmt.c`), which reads its record from offsets 0 and 8.
-pub(super) const FMT_STATE_SIZE: i64 = 128;
+pub(super) const FMT_STATE_SIZE: i64 = 160;
 
 /// The text of a format; the engine copies what it keeps, so `temps`, the array
 /// temporaries (descriptor, buffer, rank, base) holding it, are freed once it is parsed.
@@ -1068,5 +1068,16 @@ fn const_char_upper(e: &HirExpr) -> Option<String> {
             .map(|s| s.trim().to_ascii_uppercase())
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The engine asserts that its state fits the bytes a statement reserves for it.
+    #[test]
+    fn the_format_engine_checks_its_state_against_the_reserved_size() {
+        let src = include_str!("../../../../libc/lib/fortran_fmt.c");
+        let check = alloc::format!("sizeof(struct fmt) <= {}", super::FMT_STATE_SIZE);
+        assert!(src.contains(&check), "fortran_fmt.c lacks `{check}`");
     }
 }

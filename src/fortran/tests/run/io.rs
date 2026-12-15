@@ -1573,6 +1573,88 @@ end program
     assert_eq!(run_all(src), 0);
 }
 
+/// Namelist output takes gfortran's layout (F2018 13.11.4 leaves it to the processor): an
+/// object per record, repeated values as `r*value`, a record ended after the value that
+/// brings the name and values on it past 5, delimited character values, derived-type
+/// components and array elements named with their subscripts, record breaks of a scalar
+/// internal file as blanks, and the end of an internal file as IOSTAT -2 or -1.
+#[test]
+#[cfg(feature = "std")]
+fn namelist_output_takes_gfortrans_layout() {
+    let src = r#"
+program nml_out
+  implicit none
+  type u
+    integer :: p(2)
+    character(len=2) :: s
+  end type
+  type t
+    real :: a
+    type(u) :: w(2)
+  end type
+  type(t) :: v(0:1)
+  integer :: n(4) = [1, 1, 2, 2], q(5) = [1, 2, 3, 4, 5], e(0), k = 5, ios, i
+  real :: x(7) = [1., 2., 2., 3., 4., 5., 6.]
+  real :: wi(2)
+  complex :: z(2) = [(1., 2.), (1., 2.)]
+  logical :: l(3) = [.true., .true., .false.]
+  character(len=3) :: c(2) = ['a"b', 'cd ']
+  character(len=120) :: r(14), one
+  character(len=20) :: few(2)
+  character(len=40) :: short
+  namelist /g/ n, q, x, z, l, c, e
+  namelist /h/ v
+  namelist /m/ k
+  namelist /p/ wi
+  v(0) = t(1.5, [u([1, 1], 'ab'), u([2, 3], 'cd')])
+  v(1) = v(0)
+  v(1)%w(2)%p = 7
+  r = ''
+  write(r, nml=g)
+  if (r(1) /= ' &G') stop 1
+  if (r(2) /= ' N= 2*1          , 2*2          ,') stop 2
+  if (r(3) /= ' Q=1          ,2          ,3          ,4          ,5          ,') stop 3
+  if (r(4) /= '') stop 4
+  if (r(5) /= ' X=  1.00000000    , 2*2.00000000      ,  3.00000000    ,  4.00000000    ,  5.00000000    ,') stop 5
+  if (r(6) /= '   6.00000000    ,') stop 6
+  if (r(7) /= ' Z= 2*(1.00000000,2.00000000),') stop 7
+  if (r(8) /= ' L= 2*T,F,') stop 8
+  if (r(9) /= ' C="a""b","cd ",') stop 9
+  if (r(10) /= ' E=') stop 10
+  if (r(11) /= ' /') stop 11
+  if (r(12) /= '') stop 12
+  if (r(13) /= '') stop 13
+  if (r(14) /= '') stop 14
+  r = ''
+  write(r, nml=h)
+  if (r(1) /= ' &H') stop 15
+  if (r(2) /= ' V(0)%A=  1.50000000    ,') stop 16
+  if (r(3) /= ' V(0)%W(1)%P= 2*1          ,') stop 17
+  if (r(4) /= ' V(0)%W(1)%S="ab",') stop 18
+  if (r(5) /= ' V(0)%W(2)%P=2          ,3          ,') stop 19
+  if (r(6) /= ' V(0)%W(2)%S="cd",') stop 20
+  if (r(7) /= ' V(1)%A=  1.50000000    ,') stop 21
+  if (r(8) /= ' V(1)%W(1)%P= 2*1          ,') stop 22
+  if (r(9) /= ' V(1)%W(1)%S="ab",') stop 23
+  if (r(10) /= ' V(1)%W(2)%P= 2*7          ,') stop 24
+  if (r(11) /= ' V(1)%W(2)%S="cd",') stop 25
+  if (r(12) /= ' /') stop 26
+  write(one, nml=m)
+  if (one /= ' &M  K=5          ,  /') stop 27
+  wi = -huge(wi)
+  wi = wi * 10
+  write(one, nml=p)
+  if (one /= ' &P  WI= 2*       -Infinity,  /') stop 30
+  write(short, nml=g, iostat=ios)
+  if (ios /= -2) stop 28
+  few = ''
+  write(few, nml=m, iostat=ios)
+  if (ios /= -2) stop 29
+end program
+"#;
+    assert_eq!(run_all(src), 0);
+}
+
 /// The end of a program -- its last statement, STOP, and the EXIT intrinsic -- closes
 /// the units it connected, and FLUSH of a unit with no file flushes `stdout`, while the
 /// process holds the lock of a stream the program does not own. The C library's other

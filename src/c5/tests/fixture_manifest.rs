@@ -2494,6 +2494,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     no_status("stac_region_phi_branch.c", NO_REFERENCE),
     row("stack_protector_canary.c", 0),
     row("stack_protector_frame_order.c", 0),
+    row("stat_follows_the_target_library.c", 1),
     row("static_init_offsetof.c", 0),
     row("static_init_paren_cast_string.c", 0),
     row("static_inline_function.c", 0),

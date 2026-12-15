@@ -79,6 +79,43 @@ impl OpenHow {
     }
 }
 
+/// The file [`Host::stat`] describes: an open descriptor's, or the one a
+/// path names, through a final symbolic link (`Path`) or not (`Link`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatOf<'a> {
+    Fd(i64),
+    Path(&'a str),
+    Link(&'a str),
+}
+
+/// A file's metadata as POSIX `struct stat` holds it (POSIX.1-2017
+/// `<sys/stat.h>`): `mode` carries the `S_IF*` type bits and the permission
+/// bits with the values every POSIX target gives them, and each time is
+/// seconds and nanoseconds since 1970-01-01 UTC.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FileStat {
+    pub dev: u64,
+    pub ino: u64,
+    pub mode: u32,
+    pub nlink: u64,
+    pub uid: u32,
+    pub gid: u32,
+    pub rdev: u64,
+    pub size: i64,
+    pub blksize: i64,
+    pub blocks: i64,
+    pub atime: (i64, i64),
+    pub mtime: (i64, i64),
+    pub ctime: (i64, i64),
+    pub birthtime: (i64, i64),
+}
+
+/// `S_IFMT` and the file types in it, as every POSIX target numbers them.
+pub const S_IFMT: u32 = 0o170_000;
+pub const S_IFIFO: u32 = 0o010_000;
+pub const S_IFCHR: u32 = 0o020_000;
+pub const S_IFDIR: u32 = 0o040_000;
+
 /// Whether [`Host::setenv`] should replace an existing value.
 ///
 /// Mirrors POSIX `setenv`'s third argument, but as a typed enum so the
@@ -187,10 +224,25 @@ pub trait Host {
         -1
     }
 
+    /// The metadata of the file `of` names, or minus the `errno` value of the
+    /// failure, as every target numbers it. The default has no files.
+    fn stat(&mut self, of: StatOf<'_>) -> Result<FileStat, i64> {
+        Err(if matches!(of, StatOf::Fd(_)) {
+            -EBADF
+        } else {
+            -ENOENT
+        })
+    }
+
     /// The calendar time in seconds since 1970-01-01 UTC, or -1 where the
     /// host has no clock (C99 7.23.2.4).
     fn time(&mut self) -> i64 {
         -1
+    }
+
+    /// The host's current directory, `None` where it has none.
+    fn current_dir(&mut self) -> Option<String> {
+        None
     }
 
     /// Microseconds since the host was made, or -1 where it cannot tell.
@@ -217,13 +269,14 @@ pub trait Host {
     }
 }
 
-/// The `errno` values [`Host::open_how`] reports, the same on every target.
+/// The `errno` values the host reports, the same on every target.
 const ENOENT: i64 = 2;
+const EBADF: i64 = 9;
 const EROFS: i64 = 30;
 
 #[cfg(feature = "std")]
 mod std_host {
-    use super::{Host, OpenHow, Overwrite};
+    use super::{FileStat, Host, OpenHow, Overwrite, StatOf};
     use crate::hash::HashMap;
     use alloc::string::String;
     use std::fs::File;
@@ -323,6 +376,113 @@ mod std_host {
         }
     }
 
+    /// The metadata of `meta`'s file (Unix hosts).
+    #[cfg(unix)]
+    fn file_stat(meta: &std::fs::Metadata) -> FileStat {
+        use std::os::unix::fs::MetadataExt;
+        let birth = (meta.created().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| (d.as_secs() as i64, i64::from(d.subsec_nanos())));
+        FileStat {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            mode: meta.mode(),
+            nlink: meta.nlink(),
+            uid: meta.uid(),
+            gid: meta.gid(),
+            rdev: meta.rdev(),
+            size: meta.size() as i64,
+            blksize: meta.blksize() as i64,
+            blocks: meta.blocks() as i64,
+            atime: (meta.atime(), meta.atime_nsec()),
+            mtime: (meta.mtime(), meta.mtime_nsec()),
+            ctime: (meta.ctime(), meta.ctime_nsec()),
+            birthtime: birth.unwrap_or((meta.ctime(), meta.ctime_nsec())),
+        }
+    }
+
+    /// The metadata of the open handle `h` (Windows hosts): the volume
+    /// serial number and file index as the device and inode, a character
+    /// device or a pipe by its type alone. `None` when Windows has none.
+    #[cfg(windows)]
+    fn handle_stat(h: std::os::windows::io::RawHandle) -> Option<FileStat> {
+        #[repr(C)]
+        #[derive(Default)]
+        struct Info {
+            attributes: u32,
+            // FILETIMEs: two DWORDs each, so 4-byte aligned.
+            times: [[u32; 2]; 3],
+            volume: u32,
+            size_high: u32,
+            size_low: u32,
+            links: u32,
+            index_high: u32,
+            index_low: u32,
+        }
+        const _: () = assert!(size_of::<Info>() == 52);
+        unsafe extern "system" {
+            fn GetFileInformationByHandle(
+                h: std::os::windows::io::RawHandle,
+                info: *mut Info,
+            ) -> i32;
+            fn GetFileType(h: std::os::windows::io::RawHandle) -> u32;
+        }
+        const FILE_TYPE_CHAR: u32 = 2;
+        const FILE_TYPE_PIPE: u32 = 3;
+        const FILE_ATTRIBUTE_READONLY: u32 = 0x1;
+        const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+        const S_IFREG: u32 = 0o100_000;
+        // 100-nanosecond intervals from 1601-01-01 to 1970-01-01.
+        const EPOCH: u64 = 116_444_736_000_000_000;
+        match unsafe { GetFileType(h) } {
+            FILE_TYPE_CHAR => {
+                return Some(FileStat {
+                    mode: super::S_IFCHR | 0o666,
+                    nlink: 1,
+                    ..FileStat::default()
+                });
+            }
+            FILE_TYPE_PIPE => {
+                return Some(FileStat {
+                    mode: super::S_IFIFO | 0o666,
+                    nlink: 1,
+                    ..FileStat::default()
+                });
+            }
+            _ => {}
+        }
+        let mut info = Info::default();
+        if unsafe { GetFileInformationByHandle(h, &mut info) } == 0 {
+            return None;
+        }
+        let time = |[low, high]: [u32; 2]| {
+            let t = (u64::from(high) << 32 | u64::from(low)).saturating_sub(EPOCH);
+            ((t / 10_000_000) as i64, ((t % 10_000_000) * 100) as i64)
+        };
+        let kind = if info.attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+            super::S_IFDIR | 0o755
+        } else if info.attributes & FILE_ATTRIBUTE_READONLY != 0 {
+            S_IFREG | 0o444
+        } else {
+            S_IFREG | 0o644
+        };
+        let size = (u64::from(info.size_high) << 32 | u64::from(info.size_low)) as i64;
+        Some(FileStat {
+            dev: u64::from(info.volume),
+            ino: u64::from(info.index_high) << 32 | u64::from(info.index_low),
+            mode: kind,
+            nlink: u64::from(info.links),
+            size,
+            blksize: 4096,
+            blocks: (size + 511) / 512,
+            atime: time(info.times[1]),
+            mtime: time(info.times[2]),
+            ctime: time(info.times[2]),
+            birthtime: time(info.times[0]),
+            ..FileStat::default()
+        })
+    }
+
     impl Host for StdHost {
         fn open(&mut self, name: &str) -> i64 {
             match File::open(name) {
@@ -378,6 +538,72 @@ mod std_host {
                 }
             }
             -17
+        }
+
+        fn stat(&mut self, of: StatOf<'_>) -> Result<FileStat, i64> {
+            #[cfg(unix)]
+            {
+                use std::os::fd::AsFd;
+                let std_file = |fd: i64| -> std::io::Result<File> {
+                    let owned = match fd {
+                        0 => std::io::stdin().as_fd().try_clone_to_owned(),
+                        1 => std::io::stdout().as_fd().try_clone_to_owned(),
+                        _ => std::io::stderr().as_fd().try_clone_to_owned(),
+                    };
+                    owned.map(File::from)
+                };
+                let meta = match of {
+                    StatOf::Fd(fd @ 0..=2) => std_file(fd).and_then(|f| f.metadata()),
+                    StatOf::Fd(fd) => match self.fd_table.get(&fd) {
+                        Some(file) => file.metadata(),
+                        None => return Err(-super::EBADF),
+                    },
+                    StatOf::Path(name) => std::fs::metadata(name),
+                    StatOf::Link(name) => std::fs::symlink_metadata(name),
+                };
+                meta.map(|m| file_stat(&m)).map_err(|e| -errno_of(&e))
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                use std::os::windows::io::AsRawHandle;
+                const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+                const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+                let (file, link) = match of {
+                    StatOf::Fd(fd @ 0..=2) => {
+                        let h = match fd {
+                            0 => std::io::stdin().as_raw_handle(),
+                            1 => std::io::stdout().as_raw_handle(),
+                            _ => std::io::stderr().as_raw_handle(),
+                        };
+                        return handle_stat(h).ok_or(-5);
+                    }
+                    StatOf::Fd(fd) => match self.fd_table.get(&fd) {
+                        Some(file) => return handle_stat(file.as_raw_handle()).ok_or(-5),
+                        None => return Err(-super::EBADF),
+                    },
+                    StatOf::Path(name) => (name, 0),
+                    StatOf::Link(name) => (name, FILE_FLAG_OPEN_REPARSE_POINT),
+                };
+                let opened = std::fs::OpenOptions::new()
+                    .access_mode(0)
+                    .share_mode(7)
+                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | link)
+                    .open(file);
+                match opened {
+                    Ok(f) => handle_stat(f.as_raw_handle()).ok_or(-5),
+                    Err(e) => Err(-errno_of(&e)),
+                }
+            }
+            #[cfg(not(any(unix, windows)))]
+            {
+                let _ = of;
+                Err(-super::ENOENT)
+            }
+        }
+
+        fn current_dir(&mut self) -> Option<String> {
+            (std::env::current_dir().ok()).map(|d| d.to_string_lossy().into_owned())
         }
 
         fn time(&mut self) -> i64 {

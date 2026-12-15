@@ -26,6 +26,7 @@ mod math;
 mod printf;
 mod scan;
 mod sort;
+mod stat;
 mod stream;
 mod string;
 mod strtox;
@@ -169,6 +170,8 @@ pub(super) struct Memory {
     streams: alloc::collections::BTreeMap<usize, stream::Stream>,
     /// The "C" locale's strings and `struct lconv`, 0 before first use.
     locale: usize,
+    /// The paths of the attributes-only handles `CreateFileA` opened.
+    path_handles: alloc::collections::BTreeMap<i64, alloc::string::String>,
     /// The generator `rand` draws from.
     rand: system::Rand,
     /// The `strerror` messages installed so far, by error number.
@@ -286,6 +289,7 @@ impl Memory {
             strtok_next: 0,
             streams: alloc::collections::BTreeMap::new(),
             locale: 0,
+            path_handles: alloc::collections::BTreeMap::new(),
             rand: system::Rand::new(Libc::of(target)),
             messages: alloc::collections::BTreeMap::new(),
             ctfe_readonly_data: false,
@@ -2825,6 +2829,7 @@ pub(super) fn interp_supplies(name: &str) -> bool {
         || locale::NAMES.contains(&name)
         || stream::NAMES.contains(&name)
         || fd::NAMES.contains(&name)
+        || stat::NAMES.contains(&name)
         || sort::NAMES.contains(&name)
         || system::NAMES.contains(&name)
         || win32::NAMES.contains(&name)
@@ -3008,6 +3013,9 @@ fn dispatch_callext<H: Host>(
         return r;
     }
     if let Some(r) = fd::call(name, args, mem, host) {
+        return r;
+    }
+    if let Some(r) = stat::call(name, args, mem, host) {
         return r;
     }
     if let Some(r) = locale::call(name, args, mem) {
@@ -6841,6 +6849,7 @@ mod tests {
             .chain(locale::NAMES)
             .chain(stream::NAMES)
             .chain(fd::NAMES)
+            .chain(stat::NAMES)
             .chain(system::NAMES)
             .chain(win32::NAMES);
         for name in names.into_iter().chain(libraries.copied()) {

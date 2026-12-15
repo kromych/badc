@@ -6041,6 +6041,32 @@ fn interp_streams_write_and_read_back_a_file() {
     }
 }
 
+/// Under `--interp` stat and fstat fill the target's `struct stat`: they
+/// agree on a file's identity, size and mode, and a missing path fails with
+/// ENOENT. msvcrt numbers the drive as the device of a path and 0 as that of
+/// a disk file's descriptor, and the Windows file identity is the volume
+/// serial number and file index of `GetFileInformationByHandle`.
+#[test]
+fn interp_stat_follows_the_target_library() {
+    let name = "stat_follows_the_target_library.c";
+    let posix = "0 0 dev=1 ino=1 size=1 mode=1 reg=1\n-1 1\n0 dir=1\n";
+    let msvcrt = "0 0 dev=0 ino=1 size=1 mode=1 reg=1\n-1 1\n0 dir=1\n\
+                  fstat dev=0 rdev=0 ino=0 nlink=1; stat dev=rdev 1 nlink=1\n\
+                  1 same=1 size=1 dir=0\n1\n1\n";
+    interp_fixture_runs(
+        name,
+        "",
+        &[fixtures_dir().join(name).as_os_str()],
+        &[
+            ("linux-x64", posix),
+            ("linux-aarch64", posix),
+            ("macos-aarch64", posix),
+            ("windows-x64", msvcrt),
+            ("windows-arm64", msvcrt),
+        ],
+    );
+}
+
 /// Under `--interp` qsort and bsearch call the program's comparison
 /// function: glibc's merge sort keeps equal elements in order, Apple's
 /// quicksort leaves them as the native build does, comparison count

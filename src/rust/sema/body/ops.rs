@@ -1355,6 +1355,32 @@ impl<'a> BodyChecker<'a> {
         {
             let hb = self.check_mut_place_expr(base)?;
             let allow_mut = self.hir_place_is_mutable(&hb);
+            // Check direct `IndexMut`/`Index` impl on custom containers (e.g. `VecCache<T>`
+            // implementing both `Deref<Target = [T]>` and `IndexMut<usize>`) before auto-deref.
+            let raw_base_ty = self.sema.types.deref_inner(hb.ty).unwrap_or(hb.ty);
+            let is_builtin_indexable = self.sema.vec_elem_ty(raw_base_ty).is_some()
+                || self.sema.box_inner_ty(raw_base_ty).is_some()
+                || matches!(
+                    self.sema.types.get(raw_base_ty),
+                    TypeKind::Array { .. } | TypeKind::Slice(_) | TypeKind::Str
+                );
+            if !is_builtin_indexable
+                && let Some(idx_tid) = self
+                    .sema
+                    .core_trait_id("ops", if allow_mut { "IndexMut" } else { "Index" })
+                && self
+                    .sema
+                    .find_trait_impl_method(
+                        raw_base_ty,
+                        if allow_mut { "index_mut" } else { "index" },
+                        Some(idx_tid),
+                    )
+                    .is_some()
+                && let Some(indexed) =
+                    self.try_call_index_trait(hb.clone(), index, allow_mut, lhs.span)?
+            {
+                return Ok(indexed);
+            }
             let hb_unw = self.unwrap_indexable_container(hb.clone(), allow_mut, lhs.span);
             let elem_ty = match self.sema.types.get(hb_unw.ty) {
                 TypeKind::Array { elem, .. } => Some(*elem),

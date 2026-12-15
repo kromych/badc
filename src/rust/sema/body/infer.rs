@@ -2483,6 +2483,29 @@ impl<'a> BodyChecker<'a> {
             | ExprKind::Field { base: e, .. } => {
                 self.scan_expr_for_method_args(var, methods, arity, only_arg, e, default_nums)
             }
+            ExprKind::Binary {
+                op: BinOpKind::LogAnd,
+                lhs,
+                rhs,
+            } => {
+                if let Some(ts) =
+                    self.scan_expr_for_method_args(var, methods, arity, only_arg, lhs, default_nums)
+                {
+                    return Some(ts);
+                }
+                let mark = self.hint_env.len();
+                self.push_cond_let_bindings(lhs, var);
+                let res = self.scan_expr_for_method_args(
+                    var,
+                    methods,
+                    arity,
+                    only_arg,
+                    rhs,
+                    default_nums,
+                );
+                self.hint_env.truncate(mark);
+                res
+            }
             ExprKind::Binary { lhs, rhs, .. }
             | ExprKind::AssertEq { lhs, rhs, .. }
             | ExprKind::Assign { lhs, rhs }
@@ -4712,16 +4735,19 @@ impl<'a> BodyChecker<'a> {
         mname: &str,
         required_trait: Option<TraitId>,
     ) -> Option<TypeId> {
+        let eff_gid = self.sema.unwrap_generic_type_alias(gid);
         if required_trait.is_none()
-            && self
+            && (matches!(
+                self.sema.generic_types[eff_gid.0 as usize].name.as_str(),
+                "Arc" | "Rc" | "Box" | "Pin" | "Weak"
+            ) || self
                 .sema
                 .find_generic_impl_for_type_template(gid, mname)
-                .is_some()
+                .is_some())
         {
             return None;
         }
         self.sema.sync_trait_impl_index();
-        let eff_gid = self.sema.unwrap_generic_type_alias(gid);
         let cand_idxs: Vec<usize> = if let Some(req_tid) = required_trait {
             self.sema
                 .trait_impls_by_trait
@@ -5779,6 +5805,91 @@ impl<'a> BodyChecker<'a> {
                 self.infer_local_hint(name, &body.stmts, body.tail.as_deref(), block_expected)
         {
             return Some(h);
+        }
+        if let PatKind::Tuple {
+            elems: pelems,
+            rest_pos: None,
+        } = &pat.kind
+            && !pelems.is_empty()
+        {
+            if let ExprKind::Tuple(eelems) = &scrutinee.kind
+                && eelems.len() == pelems.len()
+            {
+                let mut res_tys = Vec::with_capacity(pelems.len());
+                let mut all_ok = true;
+                for (pe, ee) in pelems.iter().zip(eelems.iter()) {
+                    let et = self
+                        .infer_let_scrutinee_hint(pe, ee, body, block_expected)
+                        .or_else(|| self.quick_infer_expr_ty(ee));
+                    if let Some(t) = et {
+                        res_tys.push(t);
+                    } else {
+                        all_ok = false;
+                        break;
+                    }
+                }
+                if all_ok {
+                    return Some(self.sema.types.intern_tuple(res_tys));
+                }
+            }
+            if let ExprKind::Call { callee, args } = &scrutinee.kind
+                && let ExprKind::Path { segs, .. } = &callee.kind
+                && let Some(gfid) = self.sema.resolve_generic_fn_path(segs, self.mod_id)
+            {
+                let tpl = self.sema.generic_fns[gfid.0 as usize].clone();
+                if let Some(ret_te) = &tpl.decl.ret
+                    && let TypeExprKind::Tuple(ret_tup) = &ret_te.kind
+                    && ret_tup.len() == pelems.len()
+                {
+                    let mut inf_t = BTreeMap::new();
+                    let mut inf_c = BTreeMap::new();
+                    for (p, a) in tpl.decl.params.iter().zip(args.iter()) {
+                        if let FnParam::Typed { ty: pte, .. } = p
+                            && !matches!(a.kind, ExprKind::Closure { .. })
+                            && let Some(aty) = self.quick_infer_expr_ty(a)
+                        {
+                            self.sema.unify_type_expr(
+                                pte,
+                                aty,
+                                &tpl.decl.generics,
+                                &mut inf_t,
+                                &mut inf_c,
+                                tpl.mod_id,
+                                None,
+                            );
+                        }
+                    }
+                    for (pe, rte) in pelems.iter().zip(ret_tup.iter()) {
+                        if let PatKind::Ident {
+                            name, subpat: None, ..
+                        } = &pe.kind
+                            && let Some(h) = self.infer_local_hint(
+                                name,
+                                &body.stmts,
+                                body.tail.as_deref(),
+                                block_expected,
+                            )
+                        {
+                            self.sema.unify_type_expr(
+                                rte,
+                                h,
+                                &tpl.decl.generics,
+                                &mut inf_t,
+                                &mut inf_c,
+                                tpl.mod_id,
+                                None,
+                            );
+                        }
+                    }
+                    if (!inf_t.is_empty() || !inf_c.is_empty())
+                        && let Some(rt) =
+                            self.try_resolve_under(ret_te, tpl.mod_id, None, None, &inf_t, &inf_c)
+                    {
+                        return Some(rt);
+                    }
+                }
+            }
+            return None;
         }
         let PatKind::TupleStruct { path, elems, .. } = &pat.kind else {
             return None;

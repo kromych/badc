@@ -1139,8 +1139,12 @@ impl<'a> Parser<'a> {
                         span,
                     }));
                 }
-                let first = sub.parse_expr()?;
+                let first_opt = sub.parse_cfg_elem_expr()?;
                 if sub.eat(&TokenKind::Semi) {
+                    let first = first_opt.unwrap_or(Expr {
+                        kind: ExprKind::Tuple(Vec::new()),
+                        span,
+                    });
                     let count = sub.parse_expr()?;
                     let _ = sub.eat(&TokenKind::Comma);
                     let n_id = String::from("__vec_n");
@@ -1388,9 +1392,36 @@ impl<'a> Parser<'a> {
                         span,
                     }));
                 }
-                let mut elems = vec![first];
+                let mut elems = Vec::new();
+                if let Some(first) = first_opt {
+                    elems.push(first);
+                }
                 while sub.eat(&TokenKind::Comma) && !sub.at_eof() {
-                    elems.push(sub.parse_expr()?);
+                    if let Some(el) = sub.parse_cfg_elem_expr()? {
+                        elems.push(el);
+                    }
+                }
+                if elems.is_empty() {
+                    return Ok(Some(Expr {
+                        kind: ExprKind::Call {
+                            callee: Box::new(Expr {
+                                kind: ExprKind::Path {
+                                    segs: vec![
+                                        String::new(),
+                                        String::from("core"),
+                                        String::from("vec"),
+                                        String::from("Vec"),
+                                        String::from("new"),
+                                    ],
+                                    parent_ty_args: Vec::new(),
+                                    ty_args: Vec::new(),
+                                },
+                                span,
+                            }),
+                            args: Vec::new(),
+                        },
+                        span,
+                    }));
                 }
                 let v_id = String::from("__vec_lit");
                 let mut stmts = vec![Stmt {

@@ -745,6 +745,31 @@ pub mod string {
         }
     }
 
+    impl crate::iter::FromIterator<crate::borrow::Cow<str>> for String {
+        fn from_iter<I: crate::iter::IntoIterator<Item = crate::borrow::Cow<str>>>(
+            iter: I,
+        ) -> String {
+            let mut it = iter.into_iter();
+            let mut out = String::new();
+            while let Option::Some(s) = it.next() {
+                out.push_str(s.as_ref());
+            }
+            out
+        }
+    }
+
+    impl crate::iter::Extend<crate::borrow::Cow<str>> for String {
+        fn extend<I: crate::iter::IntoIterator<Item = crate::borrow::Cow<str>>>(
+            &mut self,
+            iter: I,
+        ) {
+            let mut it = iter.into_iter();
+            while let Option::Some(s) = it.next() {
+                self.push_str(s.as_ref());
+            }
+        }
+    }
+
     impl crate::iter::Extend<char> for String {
         fn extend<I: crate::iter::IntoIterator<Item = char>>(&mut self, iter: I) {
             let mut it = iter.into_iter();
@@ -1221,6 +1246,45 @@ pub mod rc {
     impl<T: crate::default::Default> crate::default::Default for Rc<T> {
         fn default() -> Rc<T> {
             Rc::new(T::default())
+        }
+    }
+
+    impl<T> crate::convert::From<crate::boxed::Box<T>> for Rc<T> {
+        fn from(b: crate::boxed::Box<T>) -> Rc<T> {
+            Rc::new(*b)
+        }
+    }
+
+    impl<T> crate::convert::From<crate::boxed::Box<[T]>> for Rc<[T]> {
+        fn from(b: crate::boxed::Box<[T]>) -> Rc<[T]> {
+            let v = b.into_vec();
+            let len = v.len();
+            let elem_size = crate::mem::size_of::<T>();
+            let elem_align = crate::mem::align_of::<T>();
+            let min_hdr = 2 * crate::mem::size_of::<usize>();
+            let header = if elem_align > min_hdr { elem_align } else { min_hdr };
+            let raw = unsafe {
+                crate::alloc::alloc(crate::alloc::Layout::from_size_align_unchecked(
+                    header + len * elem_size,
+                    header,
+                ))
+            };
+            unsafe {
+                *(raw as *mut usize) = 1;
+                *((raw as usize + crate::mem::size_of::<usize>()) as *mut usize) = 1;
+                if len > 0 && elem_size > 0 {
+                    crate::alloc::memcpy(((raw as usize) + header) as *mut u8, v.as_ptr() as *const u8, len * elem_size);
+                }
+                crate::mem::forget(v);
+                let fat = crate::ptr::slice_from_raw_parts(raw as *const T, len);
+                Rc { __rc_ptr: crate::mem::transmute::<*const [T], *mut RcInner<[T]>>(fat) }
+            }
+        }
+    }
+
+    impl crate::convert::From<crate::boxed::Box<str>> for Rc<str> {
+        fn from(b: crate::boxed::Box<str>) -> Rc<str> {
+            <Rc<str> as crate::convert::From<&str>>::from(&*b)
         }
     }
 

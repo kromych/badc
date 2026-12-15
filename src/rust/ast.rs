@@ -267,6 +267,7 @@ pub enum TraitItem {
 #[derive(Debug, Clone)]
 pub struct ImplBlock {
     pub generics: Vec<GenericParam>,
+    pub where_assoc_bounds: Vec<(TypeExpr, Vec<String>, String, TypeExpr)>,
     pub where_trait_bounds: Vec<(TypeExpr, Vec<String>, Vec<GenericArg>)>,
     pub trait_path: Option<(Vec<String>, Vec<GenericArg>)>,
     pub target: TypeExpr,

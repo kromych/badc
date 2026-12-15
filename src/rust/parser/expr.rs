@@ -1031,7 +1031,26 @@ impl<'a> Parser<'a> {
     /// Parse an expression element in a comma-delimited list (such as `[...]`),
     /// returning `Ok(None)` when a direct or macro-expanded outer `#[cfg(...)]`
     /// attribute evaluates to false.
-    fn parse_cfg_elem_expr(&mut self) -> Result<Option<Expr>, RustError> {
+    pub(super) fn parse_cfg_elem_expr(&mut self) -> Result<Option<Expr>, RustError> {
+        if self.eat(&TokenKind::FragOpen(FragGroup::Expr)) {
+            let eattrs = self.parse_outer_attrs()?;
+            if !self.cfg.attrs_enabled(&eattrs) {
+                let mut depth = 1usize;
+                while depth > 0 && !self.at_eof() {
+                    if self.eat(&TokenKind::FragOpen(FragGroup::Expr)) {
+                        depth += 1;
+                    } else if self.eat(&TokenKind::FragClose(FragGroup::Expr)) {
+                        depth -= 1;
+                    } else {
+                        self.pos += 1;
+                    }
+                }
+                return Ok(None);
+            }
+            let e = self.parse_cfg_elem_expr()?;
+            self.expect(&TokenKind::FragClose(FragGroup::Expr))?;
+            return Ok(e);
+        }
         let eattrs = self.parse_outer_attrs()?;
         if !self.cfg.attrs_enabled(&eattrs) {
             let prev = self.skip_macros;
@@ -1340,11 +1359,25 @@ impl<'a> Parser<'a> {
                         span: start.merge(end),
                     });
                 }
-                let first = self.parse_expr()?;
+                let first_opt = if self.at(&TokenKind::Pound) {
+                    self.parse_cfg_elem_expr()?
+                } else {
+                    Some(self.parse_expr()?)
+                };
                 if self.eat(&TokenKind::Comma) {
-                    let mut elems = vec![first];
+                    let mut elems = Vec::new();
+                    if let Some(first) = first_opt {
+                        elems.push(first);
+                    }
                     while !self.at(&TokenKind::RParen) && !self.at_eof() {
-                        elems.push(self.parse_expr()?);
+                        let el_opt = if self.at(&TokenKind::Pound) {
+                            self.parse_cfg_elem_expr()?
+                        } else {
+                            Some(self.parse_expr()?)
+                        };
+                        if let Some(el) = el_opt {
+                            elems.push(el);
+                        }
                         if !self.eat(&TokenKind::Comma) {
                             break;
                         }
@@ -1356,10 +1389,17 @@ impl<'a> Parser<'a> {
                     });
                 }
                 let end = self.expect(&TokenKind::RParen)?;
-                Ok(Expr {
-                    kind: first.kind,
-                    span: start.merge(end),
-                })
+                if let Some(first) = first_opt {
+                    Ok(Expr {
+                        kind: first.kind,
+                        span: start.merge(end),
+                    })
+                } else {
+                    Ok(Expr {
+                        kind: ExprKind::Tuple(Vec::new()),
+                        span: start.merge(end),
+                    })
+                }
             }
             TokenKind::LBracket => {
                 self.bump();
@@ -1744,16 +1784,25 @@ impl<'a> Parser<'a> {
         let mut arms = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
             let arm_attrs = self.parse_outer_attrs()?;
-            let arm_enabled = self.cfg.attrs_enabled(&arm_attrs);
+            let arm_enabled = !self.skip_macros && self.cfg.attrs_enabled(&arm_attrs);
+            let prev_skip = self.skip_macros;
+            if !arm_enabled {
+                self.skip_macros = true;
+            }
             let astart = self.cur().span;
-            let pat = self.parse_pat()?;
-            let guard = if self.eat_kw(Kw::If) {
-                Some(self.parse_expr()?)
-            } else {
-                None
-            };
-            self.expect(&TokenKind::FatArrow)?;
-            let body = self.parse_expr_in_match_arm()?;
+            let arm_res = (|| -> Result<(Pat, Option<Expr>, Expr), RustError> {
+                let pat = self.parse_pat()?;
+                let guard = if self.eat_kw(Kw::If) {
+                    Some(self.parse_expr()?)
+                } else {
+                    None
+                };
+                self.expect(&TokenKind::FatArrow)?;
+                let body = self.parse_expr_in_match_arm()?;
+                Ok((pat, guard, body))
+            })();
+            self.skip_macros = prev_skip;
+            let (pat, guard, body) = arm_res?;
             let block_like = is_block_like_expr(&body);
             let aend = body.span;
             if arm_enabled {

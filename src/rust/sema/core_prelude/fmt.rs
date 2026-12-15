@@ -345,6 +345,7 @@ pub mod fmt {
 
     impl Formatter {
         pub fn alternate(&self) -> bool { self.__alt }
+        pub fn flags(&self) -> u32 { 0 }
         pub fn width(&self) -> crate::option::Option<usize> {
             if self.__width > 0 { crate::option::Option::Some(self.__width) } else { crate::option::Option::None }
         }

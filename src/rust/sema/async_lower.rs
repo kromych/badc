@@ -1474,6 +1474,7 @@ impl<'a> BodyChecker<'a> {
             in_async: true,
             hint_env: Vec::new(),
             hint_target_gid: None,
+            hint_prefer_slice: false,
             ctor_hint_depth: 0,
             deref_active: Vec::new(),
             deferred_empty_vecs: BTreeMap::new(),

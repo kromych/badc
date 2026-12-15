@@ -1115,6 +1115,7 @@ impl Sema {
                 resolved_target,
                 block: alloc::rc::Rc::new(ImplBlock {
                     generics: impl_gens.clone(),
+                    where_assoc_bounds: Vec::new(),
                     where_trait_bounds: Vec::new(),
                     trait_path: Some((tpath_vec, Vec::new())),
                     target: target_ty_expr.clone(),

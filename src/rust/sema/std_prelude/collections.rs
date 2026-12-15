@@ -86,6 +86,16 @@ pub mod collections {
                 }
             }
 
+            pub fn drain(&mut self) -> crate::vec::IntoIter<(K, V)> {
+                self.hashes.clear();
+                let mut i: usize = 0;
+                while i < self.buckets.len() {
+                    self.buckets[i] = EMPTY_BUCKET;
+                    i += 1;
+                }
+                crate::mem::replace(&mut self.entries, Vec::new()).into_iter()
+            }
+
             pub fn retain<F: FnMut(&K, &mut V) -> bool>(&mut self, mut f: F) {
                 let mut write: usize = 0;
                 let n = self.entries.len();
@@ -559,6 +569,11 @@ pub mod collections {
             entries: &[(K, V)],
             idx: usize,
         }
+        impl<K, V> crate::clone::Clone for Iter<K, V> {
+            fn clone(&self) -> Iter<K, V> {
+                Iter { entries: self.entries, idx: self.idx }
+            }
+        }
         impl<K, V> crate::iter::Iterator for Iter<K, V> {
             type Item = (&K, &V);
             fn next(&mut self) -> Option<(&K, &V)> {
@@ -596,6 +611,11 @@ pub mod collections {
             entries: &[(K, V)],
             idx: usize,
         }
+        impl<K, V> crate::clone::Clone for Keys<K, V> {
+            fn clone(&self) -> Keys<K, V> {
+                Keys { entries: self.entries, idx: self.idx }
+            }
+        }
         impl<K, V> crate::iter::Iterator for Keys<K, V> {
             type Item = &K;
             fn next(&mut self) -> Option<&K> {
@@ -612,6 +632,11 @@ pub mod collections {
         pub struct Values<K, V> {
             entries: &[(K, V)],
             idx: usize,
+        }
+        impl<K, V> crate::clone::Clone for Values<K, V> {
+            fn clone(&self) -> Values<K, V> {
+                Values { entries: self.entries, idx: self.idx }
+            }
         }
         impl<K, V> crate::iter::Iterator for Values<K, V> {
             type Item = &V;
@@ -838,6 +863,11 @@ pub mod collections {
             pub fn with_hasher(hasher: S) -> HashSet<T, S> {
                 HashSet {
                     map: super::hash_map::HashMap::with_hasher(hasher),
+                }
+            }
+            pub fn with_capacity_and_hasher(capacity: usize, hasher: S) -> HashSet<T, S> {
+                HashSet {
+                    map: super::hash_map::HashMap::with_capacity_and_hasher(capacity, hasher),
                 }
             }
             pub fn len(&self) -> usize { self.map.len() }
@@ -3057,6 +3087,40 @@ pub mod collections {
                 IterMut { deque: self as *mut VecDeque<T>, idx: 0, end: self.len }
             }
 
+            pub fn range<R: crate::ops::RangeBounds<usize>>(&self, range: R) -> Iter<T> {
+                let start = match range.start_bound() {
+                    crate::ops::Bound::Included(n) => *n,
+                    crate::ops::Bound::Excluded(n) => *n + 1,
+                    crate::ops::Bound::Unbounded => 0,
+                };
+                let end = match range.end_bound() {
+                    crate::ops::Bound::Included(n) => *n + 1,
+                    crate::ops::Bound::Excluded(n) => *n,
+                    crate::ops::Bound::Unbounded => self.len,
+                };
+                if start > end || end > self.len {
+                    panic!("VecDeque::range out of bounds");
+                }
+                Iter { deque: self as *const VecDeque<T>, idx: start, end }
+            }
+
+            pub fn range_mut<R: crate::ops::RangeBounds<usize>>(&mut self, range: R) -> IterMut<T> {
+                let start = match range.start_bound() {
+                    crate::ops::Bound::Included(n) => *n,
+                    crate::ops::Bound::Excluded(n) => *n + 1,
+                    crate::ops::Bound::Unbounded => 0,
+                };
+                let end = match range.end_bound() {
+                    crate::ops::Bound::Included(n) => *n + 1,
+                    crate::ops::Bound::Excluded(n) => *n,
+                    crate::ops::Bound::Unbounded => self.len,
+                };
+                if start > end || end > self.len {
+                    panic!("VecDeque::range_mut out of bounds");
+                }
+                IterMut { deque: self as *mut VecDeque<T>, idx: start, end }
+            }
+
             pub fn swap(&mut self, i: usize, j: usize) {
                 if i >= self.len || j >= self.len {
                     panic!("VecDeque::swap index out of bounds");
@@ -3103,6 +3167,27 @@ pub mod collections {
                 }
                 self.len -= 1;
                 Option::Some(val)
+            }
+
+            pub fn swap_remove_front(&mut self, index: usize) -> Option<T> {
+                if index >= self.len {
+                    return Option::None;
+                }
+                if index != 0 {
+                    self.swap(0, index);
+                }
+                self.pop_front()
+            }
+
+            pub fn swap_remove_back(&mut self, index: usize) -> Option<T> {
+                if index >= self.len {
+                    return Option::None;
+                }
+                let last = self.len - 1;
+                if index != last {
+                    self.swap(index, last);
+                }
+                self.pop_back()
             }
 
             pub fn as_slices(&self) -> (&[T], &[T]) {

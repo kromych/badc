@@ -34,6 +34,7 @@ use crate::c5::CodeModel;
 use crate::c5::asm::{AsmSymDecl, AsmSymValue};
 use crate::c5::codegen::AbsAddrTarget;
 use crate::c5::layout::{DATA_ALIGN_MIN, congruent_at, round_up, write_struct};
+use crate::c5::program::alias_chain_end;
 // Relocation types this writer emits. `R_AARCH64_ADR_GOT_PAGE` /
 // `R_AARCH64_LD64_GOT_LO12_NC` take a dylib-routed import's address through
 // the GOT, because the symbol binds against a shared object at load time; a
@@ -5541,25 +5542,6 @@ impl Output {
             &table,
         );
     }
-}
-
-/// The end of an alias's `.set` chain and the offsets accumulated along it.
-fn alias_chain_end<'p>(
-    aliases: &'p [crate::c5::program::FunctionAlias],
-    a: &'p crate::c5::program::FunctionAlias,
-) -> (&'p str, i64) {
-    let mut target = a.target.as_str();
-    let mut off = a.addend;
-    for _ in 0..aliases.len() {
-        match aliases.iter().find(|x| x.name == target) {
-            Some(next) => {
-                target = next.target.as_str();
-                off += next.addend;
-            }
-            None => break,
-        }
-    }
-    (target, off)
 }
 
 fn st_type_of(t: crate::c5::asm::AsmSymType) -> u8 {

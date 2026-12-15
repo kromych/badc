@@ -4952,6 +4952,7 @@ impl Compiler {
         // either statement, so the object writer settles it.
         let strlen_folds = !self.library_name_is_opaque("strlen");
         let variant_pcs = self.variant_pcs_names();
+        let asm_definitions = self.file_scope_asm_definitions();
         let mut function_aliases = self.function_aliases;
         for (name, target, addend) in self.asm_sym_sets {
             function_aliases.push(crate::c5::program::FunctionAlias {
@@ -4968,6 +4969,7 @@ impl Compiler {
             file_asm: self.file_asm,
             asm_weak_names: self.asm_weak_names,
             asm_global_names: self.asm_global_names,
+            asm_definitions,
             asm_visibility: self.asm_visibility,
             variant_pcs,
             asm_unit: self.asm_unit,

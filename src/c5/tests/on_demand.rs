@@ -324,3 +324,57 @@ fn each_on_demand_sources_index_lists_the_names_it_defines() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// Units whose external definitions the object writer decides: aliases,
+/// weak bindings, and what file-scope `asm` labels, sets, and declares.
+const UNIT_DEFINITIONS: &[&str] = &[
+    "int f(void) { return 0; } int g; int i = 1; static int s; extern int e;",
+    "__attribute__((weak)) int wk(void) { return 0; } __attribute__((weak)) int wd = 1;",
+    "int tgt(void) { return 0; } int al(void) __attribute__((alias(\"tgt\")));\n\
+     int wal(void) __attribute__((weak, alias(\"tgt\")));",
+    "__asm__(\".globl asm_fn\\nasm_fn:\\n ret\\n.globl elsewhere\\n\");",
+    "__asm__(\".weak wl\\nwl:\\n ret\\n.weak wnowhere\\n\");",
+    "#pragma weak pw\nint pw(void) { return 0; }\n#pragma weak nowhere",
+    "int f2(void) { return 0; }\n#pragma weak walias = f2\n#pragma weak wdangling = absent",
+    "__asm__(\".globl s1\\n.globl s2\\nlbl:\\n ret\\n.set s1, lbl\\n.set s2, absent\\n\");",
+    "__asm__(\".comm cm, 8, 8\\n.globl ab\\n.set ab, 42\\n\");",
+    "static int sf(void) { return 0; } int use(void) { return sf(); }\n\
+     __asm__(\".globl sf\");",
+    "__attribute__((visibility(\"hidden\"))) int hid(void) { return 0; }\n\
+     _Thread_local int tl = 1; int tent;",
+    "int lab(void) __asm__(\"renamed\"); int lab(void) { return 2; }",
+];
+
+/// `Program::external_definitions` lists exactly the global and the weak
+/// definitions of the unit's object, on every target.
+#[test]
+fn a_programs_external_definitions_are_its_objects() {
+    let mut wrong = alloc::vec::Vec::new();
+    for target in Target::ALL {
+        for src in UNIT_DEFINITIONS {
+            let options = CompileOptions::default().with_no_entry_point(true);
+            let program = Compiler::with_options(src.to_string(), target, options).compile();
+            let program = program.unwrap_or_else(|e| panic!("{target:?}: {src}: {e:?}"));
+            let listed = program.external_definitions();
+            let mut emit = crate::NativeOptions::new();
+            emit.output_kind = crate::OutputKind::Relocatable;
+            let image = crate::emit_native_reporting(program, target, emit, None).expect("emit");
+            let object = crate::parse_native_elf(&image.image).expect("object");
+            let bound = |binding: u8| -> Names {
+                let symbols = object.symbols.iter();
+                let defined = symbols.filter(|s| s.section != crate::NativeSymSection::Undef);
+                defined
+                    .filter(|s| s.binding == binding)
+                    .map(|s| s.name.clone())
+                    .collect()
+            };
+            if (&listed.0, &listed.1) != (&bound(1), &bound(2)) {
+                let object = (bound(1), bound(2));
+                wrong.push(alloc::format!(
+                    "{target:?}: {src}\n  {listed:?}\n  {object:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

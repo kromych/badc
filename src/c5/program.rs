@@ -79,6 +79,25 @@ pub struct FunctionAlias {
     pub addend: i64,
 }
 
+/// The end of an alias's `.set` chain and the offsets accumulated along it.
+pub(crate) fn alias_chain_end<'p>(
+    aliases: &'p [FunctionAlias],
+    a: &'p FunctionAlias,
+) -> (&'p str, i64) {
+    let mut target = a.target.as_str();
+    let mut off = a.addend;
+    for _ in 0..aliases.len() {
+        match aliases.iter().find(|x| x.name == target) {
+            Some(next) => {
+                target = next.target.as_str();
+                off += next.addend;
+            }
+            None => break,
+        }
+    }
+    (target, off)
+}
+
 /// ELF symbol visibility, as the `.hidden` / `.internal` / `.protected`
 /// directives name it. The discriminant is the `st_other` visibility field;
 /// `STV_DEFAULT` is the absence of an entry.
@@ -242,6 +261,10 @@ pub struct Program {
     /// defines nor references still gets an undefined global entry, which
     /// `ld -r` carries into the next link stage.
     pub asm_global_names: Vec<String>,
+    /// Names the file-scope asm defines -- labels, constant assignments, and
+    /// commons -- each with whether the definition is external without a
+    /// `.globl`, as a common's is.
+    pub asm_definitions: BTreeMap<String, bool>,
     /// Symbol visibility named by `.hidden` / `.internal` / `.protected` in
     /// file-scope asm. The object writer sets `st_other` wherever the name
     /// surfaces. A later directive on the same name wins.
@@ -720,8 +743,11 @@ impl Program {
             .collect()
     }
 
-    /// The names the unit defines with external linkage, strong and weak, its
-    /// aliases and file-scope asm's included.
+    /// The names the unit's object defines with external linkage, strong and
+    /// weak: its functions and objects, the aliases whose chain ends at a
+    /// definition, and what file-scope asm defines and binds global or weak.
+    /// TODO: a label a function's asm defines and binds global is missing;
+    /// which functions the object keeps, and their templates, are the codegen's.
     pub(crate) fn external_definitions(&self) -> (BTreeSet<String>, BTreeSet<String>) {
         use crate::c5::symbol::Linkage;
         use crate::c5::token::Token;
@@ -733,18 +759,32 @@ impl Program {
                 strong.insert(String::from(name));
             }
         };
+        let asm_weak = |n: &str| self.asm_weak_names.iter().any(|w| w == n);
+        let asm_global = |n: &str| self.asm_global_names.iter().any(|g| g == n);
+        let mut defined: BTreeSet<&str> = BTreeSet::new();
         for s in &self.symbols {
-            if s.defined_here
-                && s.linkage == Linkage::External
-                && !s.name.is_empty()
-                && (s.is_fun_entity() || s.class == Token::Glo as i64)
-            {
+            let object = s.class == Token::Glo as i64
+                && matches!(s.linkage, Linkage::External | Linkage::Internal);
+            if !s.defined_here || s.name.is_empty() || !(s.is_fun_entity() || object) {
+                continue;
+            }
+            defined.insert(s.link_name());
+            if s.linkage == Linkage::External {
                 add(s.link_name(), s.is_weak);
             }
         }
-        let asm_weak = |n: &str| self.asm_weak_names.iter().any(|w| w == n);
-        let asm_global = |n: &str| self.asm_global_names.iter().any(|g| g == n);
-        for a in &self.function_aliases {
+        for (n, &external) in &self.asm_definitions {
+            defined.insert(n);
+            if external {
+                add(n, asm_weak(n));
+            }
+        }
+        let aliases = &self.function_aliases;
+        let aliased = aliases
+            .iter()
+            .filter(|a| defined.contains(alias_chain_end(aliases, a).0));
+        let aliased: Vec<&FunctionAlias> = aliased.collect();
+        for a in &aliased {
             match a.bind {
                 AliasBind::Global => add(&a.name, false),
                 AliasBind::Weak => add(&a.name, true),
@@ -754,8 +794,11 @@ impl Program {
                 AliasBind::Assigned | AliasBind::Local => {}
             }
         }
+        defined.extend(aliased.iter().map(|a| a.name.as_str()));
         for n in self.asm_global_names.iter().chain(&self.asm_weak_names) {
-            add(n, asm_weak(n));
+            if defined.contains(n.as_str()) {
+                add(n, asm_weak(n));
+            }
         }
         strong.retain(|n| !weak.contains(n));
         (strong, weak)
@@ -990,6 +1033,7 @@ impl DataOffsets for Program {
             file_asm: _,
             asm_weak_names: _,
             asm_global_names: _,
+            asm_definitions: _,
             asm_visibility: _,
             variant_pcs: _,
             asm_unit: _,
@@ -1151,6 +1195,7 @@ mod data_offset_tests {
             file_asm: Vec::new(),
             asm_weak_names: Vec::new(),
             asm_global_names: Vec::new(),
+            asm_definitions: Default::default(),
             asm_visibility: Vec::new(),
             variant_pcs: Vec::new(),
             asm_unit: false,

@@ -6,6 +6,7 @@
 //! specifiers through the shared `decl_base`, then binds each declarator
 //! as a typedef, a function or an object.
 
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -420,6 +421,26 @@ impl Compiler {
         let warnings = AsmErrors::split(errors.into_iter().map(|(_, e)| e).collect())?;
         self.file_asm.push(prepared);
         Ok(warnings)
+    }
+
+    /// [`Program::asm_definitions`](crate::c5::program::Program::asm_definitions)
+    /// from what the file-scope asm laid out. A symbol-valued `.set` is an
+    /// alias of [`Program::function_aliases`](crate::c5::program::Program::function_aliases).
+    pub(super) fn file_scope_asm_definitions(&self) -> BTreeMap<String, bool> {
+        use crate::c5::asm::AsmSymValue;
+        let format = self.target.binary_format();
+        let sym = |n: &str| crate::c5::asm::asm_symbol_name(format, n).into_owned();
+        let sink = &self.asm_validate_sink;
+        let labels = (sink.sections.all().iter()).flat_map(|s| &s.labels);
+        let mut defined: BTreeMap<String, bool> = labels.map(|l| (sym(&l.name), false)).collect();
+        for d in &sink.sym_decls {
+            if d.common.is_some() {
+                defined.entry(sym(&d.name)).or_insert(true);
+            } else if let Some(AsmSymValue::Abs(_)) = d.value {
+                defined.entry(sym(&d.name)).or_insert(false);
+            }
+        }
+        defined
     }
 
     /// Whether the declared object is itself `const` (C99 6.7.3): as spelled,

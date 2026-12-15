@@ -1975,6 +1975,7 @@ impl Compiler {
                 elem
             }
         };
+        self.warn_deprecated_use(sym_idx);
         self.next()?; // consume the identifier
         loop {
             // A `.` or `[` after a group that took an address applies to a
@@ -2026,6 +2027,7 @@ impl Compiler {
                     self.rewind_parse(snap.clone());
                     return Ok(None);
                 };
+                self.warn_deprecated_member(sid, &fname, self.site());
                 let field = self.structs[sid].fields[fpos].clone();
                 off += field.offset as i64;
                 cur_ty = field.ty;
@@ -2795,6 +2797,7 @@ impl Compiler {
             return self.parse_constant_init_scalar();
         }
         if class == Token::Fun as i64 {
+            self.warn_deprecated_use(idx);
             self.symbols[idx].binding.was_referenced = true;
             let ent_pc = self.symbols[idx].val;
             self.next()?;
@@ -2816,6 +2819,7 @@ impl Compiler {
             // fills in during the post-parse fixup; a call through the
             // slot sees an ordinary function pointer.
             let tr_idx = self.ensure_sys_trampoline_sym(idx);
+            self.warn_deprecated_use(idx);
             self.next()?;
             let ty = self.ptr_level(self.symbols[idx].type_);
             return Ok(InitLeaf::of(0, InitElemReloc::Code(tr_idx), ty));
@@ -2831,6 +2835,7 @@ impl Compiler {
             // C99 6.3.2.1p3 array decay: the value is the array's
             // data-segment offset plus a DataReloc.
             let cp = self.mark_parse();
+            self.warn_deprecated_use(idx);
             let mut off = self.symbols[idx].val;
             let array_size = self.symbols[idx].array_size;
             let inner_dim = self.symbols[idx].inner_array_size;

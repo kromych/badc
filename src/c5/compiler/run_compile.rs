@@ -942,6 +942,7 @@ impl Compiler {
         self.symbols[id_idx].class = Token::Typedef as i64;
         self.symbols[id_idx].type_ = typedef_ty;
         self.symbols[id_idx].val = 0;
+        self.settle_deprecated(Some(id_idx));
         // The alias's own qualifiers and the typedef it is spelled through
         // (`typedef const char *str_t`), for the debug-info type.
         self.symbols[id_idx].binding.decl_spelling = self.decl_spelling(base_spelling);
@@ -3661,6 +3662,7 @@ impl Compiler {
     }
 
     pub(super) fn apply_symbol_attributes(&mut self, id_idx: usize) -> Result<(), C5Error> {
+        self.settle_deprecated(Some(id_idx));
         if self.pending.attrs.weak {
             // A weak name is one the link may bind elsewhere, so it has
             // external linkage: not a function declared `static`, nor an

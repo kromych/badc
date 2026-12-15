@@ -3184,6 +3184,7 @@ impl Compiler {
                     format!("struct {} has no field {}", self.structs[sid].name, name),
                 )
             })?;
+        self.warn_deprecated_member(sid, &name, self.site());
         let f = &self.structs[sid].fields[pos];
         let (off, elem, dims, count) = (f.offset as i64, f.ty, f.array_dims.clone(), f.array_size);
         let fty = self.array_desig_ty(elem, &dims, count);
@@ -3192,6 +3193,9 @@ impl Compiler {
     }
 
     fn parse_const_expr_primary_val(&mut self) -> Result<ConstVal, C5Error> {
+        if self.lex.tk == Token::Id {
+            self.warn_deprecated_use(self.lex.curr_id_idx);
+        }
         if self.lex.tk == '(' {
             self.next()?;
             // C-style cast in a constant expression -- `(size_t)expr`,
@@ -3396,7 +3400,6 @@ impl Compiler {
             // 6.7.2.2). The type drives the fold's signedness, e.g. shifts
             // and divides.
             let idx = self.lex.curr_id_idx;
-            self.warn_deprecated_use(idx);
             let (v, ty) = (self.symbols[idx].val, self.symbols[idx].type_);
             self.next()?;
             let enumeration = self.enumeration_of_constant(idx);

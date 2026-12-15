@@ -735,7 +735,7 @@ These take effect:
 | `patchable_function_entry(N[,M])` | NOP padding at the function entry, as `-fpatchable-function-entry`. |
 | `error("msg")`, `warning("msg")` | A call of the function left in the emitted code is an error (B4007 `attribute-error`) or a warning (B4008 `attribute-warning`) quoting the message. |
 | `__declspec(thread)` | As `_Thread_local`. |
-| `deprecated`, `deprecated("msg")` | On an enumerator: a use is diagnosed (B3038 `deprecated-declarations`), quoting the message. Discarded elsewhere. |
+| `deprecated`, `deprecated("msg")` | A use of the function, object, structure member, enumerator, typedef, or tag is diagnosed (B3038 `deprecated-declarations`), quoting the message; a declaration whose specifiers name a deprecated type is diagnosed for each declarator that is not deprecated itself, as gcc does. A designator is not a use. |
 | `dllexport`, `dllimport` | PE targets: exports the definition; a dllimport reference reads the import-address slot `__imp_<name>`, as MSVC, mingw-w64 gcc and clang emit it. Elsewhere `dllimport` is ignored with a warning and `dllexport` without one. |
 
 Other attributes, such as `format`, `pure`, `const`, and `fallthrough`,

@@ -585,6 +585,8 @@ impl Compiler {
             // (`T *op __attribute__((unused))`).
             self.skip_attribute_specifiers()?;
             let param_maybe_unused = self.pending.attrs.maybe_unused;
+            let param_deprecated = self.pending.attrs.deprecated.clone();
+            self.settle_deprecated(None);
             spelled.push(super::zig_record::ParamSpelling {
                 sym: (param_idx != usize::MAX).then_some(param_idx as u32),
                 spelling: self.decl_spelling(base_spelling),
@@ -682,6 +684,7 @@ impl Compiler {
             self.symbols[param_idx].incomplete_enum_tag = base_enum_tag;
             self.symbols[param_idx].binding.decl_spelling = self.decl_spelling(base_spelling);
             self.symbols[param_idx].binding.maybe_unused = param_maybe_unused;
+            self.symbols[param_idx].binding.deprecated = param_deprecated;
             self.symbols[param_idx].binding.register_storage = register;
             self.symbols[param_idx].array_size = 0;
             self.symbols[param_idx].is_zero_len_array = false;

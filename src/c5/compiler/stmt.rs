@@ -935,6 +935,7 @@ impl Compiler {
             self.symbols[id_idx].is_zero_len_array = td_array < 0 && td_zero_len;
             self.symbols[id_idx].is_function_type = typedef_is_fn_type;
             self.symbols[id_idx].is_void_typedef = declarator_is_bare_void;
+            self.settle_deprecated(Some(id_idx));
             self.symbols[id_idx].fn_ptr_indirection = typedef_fpi;
             self.symbols[id_idx].fn_ptr_ret_indirection =
                 fn_ptr_ret_indirection * i64::from(typedef_fpi > 0);

@@ -6682,6 +6682,145 @@ fn a_deprecated_enumerator_warns_where_it_is_used() {
 }
 
 #[test]
+fn deprecated_declarations_warn_where_they_are_used() {
+    // GNU C `deprecated`, as gcc 16 diagnoses these sources: a use of a
+    // function, object, member, typedef, or tag so declared warns, once for
+    // each declarator whose specifiers name a deprecated type unless the
+    // declarator is itself deprecated, and inside a deprecated function too;
+    // a designator names a member without using it.
+    let deprecated_uses = |src: &str| -> Vec<(u32, String)> {
+        let prog = super::compile_str_bare_with_diags(src, &[]);
+        (prog.warnings.iter())
+            .filter(|w| w.code == crate::c5::diag::Code::DEPRECATED_DECLARATIONS)
+            .map(|w| (w.loc.as_ref().map_or(0, |l| l.line), w.text.clone()))
+            .collect()
+    };
+    let src = "struct __attribute__((deprecated)) S { int a; };\n\
+               typedef int T __attribute__((deprecated(\"use int\")));\n\
+               int g __attribute__((deprecated));\n\
+               int f(void) __attribute__((deprecated));\n\
+               enum __attribute__((deprecated)) E { E1 };\n\
+               struct S;\n\
+               struct S a1, b1;\n\
+               T a2, b2 __attribute__((deprecated));\n\
+               T a3 __attribute__((deprecated)), b3;\n\
+               __attribute__((deprecated)) T a4, b4;\n\
+               struct S *h1(void) __attribute__((deprecated));\n\
+               T h2(void) __attribute__((deprecated));\n\
+               void p(struct S *q, T r);\n\
+               struct X { struct S m; T n, o; };\n\
+               typedef struct S U __attribute__((deprecated));\n\
+               typedef struct S V;\n\
+               enum E e;\n\
+               int k __attribute__((deprecated)) = 1, m = 2;\n\
+               int (*fp)(void) = f;\n\
+               int *gp = &g;\n\
+               int z = sizeof(T) + sizeof(struct S);\n\
+               __attribute__((deprecated)) int h3(void) { return f() + g; }\n\
+               int use(void) {\n\
+                 T t = (T)1;\n\
+                 int g = 2;\n\
+                 return t + g + k + m + f();\n\
+               }\n\
+               int f(void) { return 0; }\n\
+               int main(void) { return use() - 6; }\n";
+    let expected: Vec<(u32, String)> = [
+        (7, "`S` is deprecated"),
+        (7, "`S` is deprecated"),
+        (8, "`T` is deprecated: use int"),
+        (9, "`T` is deprecated: use int"),
+        (13, "`S` is deprecated"),
+        (13, "`T` is deprecated: use int"),
+        (14, "`S` is deprecated"),
+        (14, "`T` is deprecated: use int"),
+        (14, "`T` is deprecated: use int"),
+        (16, "`S` is deprecated"),
+        (17, "`E` is deprecated"),
+        (19, "`f` is deprecated"),
+        (20, "`g` is deprecated"),
+        (21, "`T` is deprecated: use int"),
+        (21, "`S` is deprecated"),
+        (22, "`f` is deprecated"),
+        (22, "`g` is deprecated"),
+        (24, "`T` is deprecated: use int"),
+        (24, "`T` is deprecated: use int"),
+        (26, "`k` is deprecated"),
+        (26, "`f` is deprecated"),
+    ]
+    .map(|(l, t)| (l, t.to_string()))
+    .into();
+    assert_eq!(deprecated_uses(src), expected);
+    let src = "struct __attribute__((deprecated)) S { int a; };\n\
+               typedef int T __attribute__((deprecated));\n\
+               int g __attribute__((deprecated));\n\
+               enum E { E1 } __attribute__((deprecated));\n\
+               struct R { int a; } __attribute__((deprecated(\"old\")));\n\
+               T h4(void) { return 0; }\n\
+               int q(int x __attribute__((deprecated))) { return x; }\n\
+               int use(void) {\n\
+                 int n = 0;\n\
+                 for (T i = 0; i < 2; i++) n += i;\n\
+                 typedef T T2;\n\
+                 typedef T T3 __attribute__((deprecated));\n\
+                 struct S s = {1};\n\
+                 static T st;\n\
+                 enum E e2 = E1;\n\
+                 struct R r = {2};\n\
+                 extern int g;\n\
+                 n += sizeof g;\n\
+                 n += (T){1};\n\
+                 n += sizeof(typeof(T));\n\
+                 n += ((struct S *)0 == 0);\n\
+                 return n + s.a + st + e2 + r.a + g;\n\
+               }\n\
+               int main(void) { return use() - 13; }\n";
+    let expected: Vec<(u32, String)> = [
+        (6, "`T` is deprecated"),
+        (7, "`x` is deprecated"),
+        (10, "`T` is deprecated"),
+        (11, "`T` is deprecated"),
+        (13, "`S` is deprecated"),
+        (14, "`T` is deprecated"),
+        (15, "`E` is deprecated"),
+        (16, "`R` is deprecated: old"),
+        (18, "`g` is deprecated"),
+        (19, "`T` is deprecated"),
+        (20, "`T` is deprecated"),
+        (21, "`S` is deprecated"),
+        (22, "`g` is deprecated"),
+    ]
+    .map(|(l, t)| (l, t.to_string()))
+    .into();
+    assert_eq!(deprecated_uses(src), expected);
+    let src = "struct M { int a __attribute__((deprecated)); int b, c __attribute__((deprecated(\"use b\"))); };\n\
+               struct M gm = { .a = 1 };\n\
+               int *ga = &gm.a;\n\
+               struct N { struct M in; int d; } gn;\n\
+               int *gc = &gn.in.c;\n\
+               int use(struct M *p) {\n\
+                 struct M m = { 1, 2, 3 };\n\
+                 m.a = 4;\n\
+                 int x = p->c + m.b;\n\
+                 int s = sizeof m.a;\n\
+                 return x + s + m.a + __builtin_offsetof(struct M, c) + gn.in.a;\n\
+               }\n\
+               int main(void) { return use(&gm) * 0; }\n";
+    let expected: Vec<(u32, String)> = [
+        (3, "`a` is deprecated"),
+        (5, "`c` is deprecated: use b"),
+        (8, "`a` is deprecated"),
+        (9, "`c` is deprecated: use b"),
+        (10, "`a` is deprecated"),
+        (11, "`a` is deprecated"),
+        (11, "`c` is deprecated: use b"),
+        (11, "`a` is deprecated"),
+    ]
+    .map(|(l, t)| (l, t.to_string()))
+    .into();
+    assert_eq!(deprecated_uses(src), expected);
+}
+
+#[test]
 fn a_function_definition_names_its_parameters() {
     // C99 6.9.1p5: a definition names its parameters; a declaration need not.
     for src in [

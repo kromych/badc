@@ -1975,6 +1975,7 @@ pub(super) struct DeclAttrs {
     pub section: Option<alloc::string::String>,
     /// `deprecated`, with its message or an empty one.
     pub deprecated: Option<alloc::boxed::Box<str>>,
+    pub deprecated_type: Option<alloc::boxed::Box<diag::DeprecatedUse>>,
     /// `error("message")` (`true`) or `warning("message")`.
     pub call_diagnostic: Option<(bool, alloc::string::String)>,
     pub patchable_entry: Option<(u32, u32)>,
@@ -2730,6 +2731,10 @@ pub struct Compiler {
     /// the types built on the tag's entry.
     @[keep Keyed]
     pub(super) enum_placeholder_tags: Vec<u32>,
+    /// The `deprecated` struct, union and enum tags and members: the entry,
+    /// the member's name or an empty one for the tag, and the message.
+    @[keep Keyed]
+    pub(super) deprecated_tags: Vec<(u32, alloc::boxed::Box<str>, alloc::boxed::Box<str>)>,
 
     /// Where every controllable diagnostic the front end reports goes.
     /// The sink resolves each one's level and drops the ignored ones.
@@ -4054,6 +4059,7 @@ impl Compiler {
             tag_scopes: type_layout::TagScopes::file_scope(),
             enums: Vec::new(),
             enum_placeholder_tags: Vec::new(),
+            deprecated_tags: Vec::new(),
             sink,
             notes: Vec::new(),
             file_asm: Vec::new(),

@@ -27,6 +27,22 @@ use super::types::{
 /// [`Compiler::type_warning_with_flags`]. `no_conversion` marks the
 /// mismatches C99 defines no conversion for: those are constraint
 /// violations the call site rejects, the rest stay warnings.
+/// A use of a `deprecated` type in declaration specifiers, diagnosed once
+/// the declarator's own attributes are known.
+#[derive(Clone, Debug)]
+pub(crate) struct DeprecatedUse {
+    text: alloc::string::String,
+    file: alloc::string::String,
+    at: Site,
+}
+
+fn deprecated_text(name: &str, message: &str) -> alloc::string::String {
+    match message.is_empty() {
+        true => alloc::format!("`{name}` is deprecated"),
+        false => alloc::format!("`{name}` is deprecated: {message}"),
+    }
+}
+
 /// Where a diagnostic reports: a line of the lexer's file and, when the
 /// parser recorded it, the unit offset of the construct's first token, at
 /// which the diagnostic pragmas resolve (C99 6.10.9); else they resolve at
@@ -583,14 +599,89 @@ impl Compiler {
     /// Diagnose a use of `idx` at the current token if it is `deprecated`.
     pub(super) fn warn_deprecated_use(&mut self, idx: usize) {
         let s = &self.symbols[idx];
-        let Some(message) = &s.binding.deprecated else {
+        if let Some(message) = &s.binding.deprecated {
+            let text = deprecated_text(&s.name, message);
+            self.warn_at(Code::DEPRECATED_DECLARATIONS, self.site(), text);
+        }
+    }
+
+    /// Note a use at `at` of the type `name`, deprecated with `message`.
+    pub(super) fn note_deprecated_type(&mut self, name: &str, message: &str, at: Site) {
+        self.pending.attrs.deprecated_type = Some(alloc::boxed::Box::new(DeprecatedUse {
+            text: deprecated_text(name, message),
+            file: self.lex.file.clone(),
+            at,
+        }));
+    }
+
+    /// Run `read`, which reads attribute specifiers, and return the
+    /// `deprecated` among them apart from the declaration's own.
+    pub(super) fn own_deprecated<T>(
+        &mut self,
+        read: impl FnOnce(&mut Self) -> Result<T, C5Error>,
+    ) -> Result<(T, Option<alloc::boxed::Box<str>>), C5Error> {
+        let outer = self.pending.attrs.deprecated.take();
+        let r = read(self);
+        let own = core::mem::replace(&mut self.pending.attrs.deprecated, outer);
+        Ok((r?, own))
+    }
+
+    /// Record `message`, if any, as the `deprecated` of the tag entry `id`
+    /// or, when `member` is not empty, of its member so named.
+    pub(super) fn deprecate_tag(
+        &mut self,
+        id: usize,
+        member: &str,
+        message: Option<alloc::boxed::Box<str>>,
+    ) {
+        if let Some(m) = message
+            && self.tag_deprecation(id, member).is_none()
+        {
+            self.deprecated_tags.push((id as u32, member.into(), m));
+        }
+    }
+
+    fn tag_deprecation(&self, id: usize, member: &str) -> Option<&str> {
+        let mut found = self.deprecated_tags.iter();
+        found
+            .find(|t| t.0 == id as u32 && *t.1 == *member)
+            .map(|t| &*t.2)
+    }
+
+    /// Note a use at `at` of the tag entry `id` if it is deprecated.
+    pub(super) fn note_tag_use(&mut self, id: usize, at: Site) {
+        if let Some(m) = self.tag_deprecation(id, "") {
+            let (name, m) = (
+                self.structs[id].name.clone(),
+                alloc::string::String::from(m),
+            );
+            self.note_deprecated_type(&name, &m, at);
+        }
+    }
+
+    /// Diagnose a use at `at` of the member `name` of entry `id` if deprecated.
+    pub(super) fn warn_deprecated_member(&mut self, id: usize, name: &str, at: Site) {
+        if let Some(m) = self.tag_deprecation(id, name) {
+            let text = deprecated_text(name, m);
+            self.warn_at(Code::DEPRECATED_DECLARATIONS, at, text);
+        }
+    }
+
+    /// The declarator's attributes are complete: mark `idx`, if any, with
+    /// its `deprecated`, and diagnose the deprecated type its specifiers
+    /// named unless it is itself deprecated, as gcc does.
+    pub(super) fn settle_deprecated(&mut self, idx: Option<usize>) {
+        let attrs = &mut self.pending.attrs;
+        let Some(message) = attrs.deprecated.clone() else {
+            if let Some(u) = attrs.deprecated_type.take() {
+                self.warn_at_file(Code::DEPRECATED_DECLARATIONS, &u.file, u.at, u.text);
+            }
             return;
         };
-        let text = match message.is_empty() {
-            true => alloc::format!("`{}` is deprecated", s.name),
-            false => alloc::format!("`{}` is deprecated: {message}", s.name),
-        };
-        self.warn_at(Code::DEPRECATED_DECLARATIONS, self.site(), text);
+        attrs.deprecated_type = None;
+        if let Some(idx) = idx {
+            self.symbols[idx].binding.deprecated = Some(message);
+        }
     }
 
     /// [`Self::warn_at`] in `file`, a declaration the lexer has since left.

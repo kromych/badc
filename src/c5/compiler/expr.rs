@@ -6402,6 +6402,7 @@ impl Compiler {
             return Err(self.compile_err(Code::SYNTAX, format!("field name expected after {op}")));
         }
         let member_at = self.lex.position();
+        let name_at = self.site();
         let field_name = self.symbols[self.lex.curr_id_idx].name.clone();
         self.next()?;
 
@@ -6419,6 +6420,7 @@ impl Compiler {
                     ),
                 )
             })?;
+        self.warn_deprecated_member(sid, &field_name, name_at);
         let field = self.structs[sid].fields[field_idx].clone();
         // `->` reaches its object through a pointer; `.` continues the
         // chain its operand designates, and designates nothing where the
@@ -7088,6 +7090,7 @@ impl Compiler {
             );
         }
         let name = self.symbols[self.lex.curr_id_idx].name.clone();
+        self.warn_deprecated_member(sid, &name, self.site());
         self.next()?;
         self.structs[sid]
             .fields
@@ -7111,6 +7114,7 @@ impl Compiler {
         // enclosing declaration's applies to it, and none of its leaves it.
         let outer = core::mem::take(&mut self.pending.attrs);
         let r = self.parse_type_name_inner();
+        self.settle_deprecated(None);
         self.pending.attrs = outer;
         let t = r?;
         self.check_ptr32_placement(t.ty)?;

@@ -279,7 +279,7 @@ catalog! {
         "a `-D` naming a C3 feature that no `$featdef` declares and the compiler does not define, in a build with no source the C preprocessor runs over";
     3038, "deprecated-declarations", ["C4996"], Warning, Controllable,
         [DEFAULT], Live,
-        "a use of an enumerator declared with the `deprecated` attribute";
+        "a use of a function, object, structure member, enumerator, typedef, or tag declared with the `deprecated` attribute";
     4001, "unsupported", [], Error, Hard,
         [], Live,
         "a well-formed construct badc does not implement";

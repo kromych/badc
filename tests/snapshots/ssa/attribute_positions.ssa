@@ -1,3 +1,7 @@
+attribute_positions.c:37: warning: `x` is deprecated [B3038] [-Wdeprecated-declarations]
+    s.x = 11;
+attribute_positions.c:39: warning: `x` is deprecated [B3038] [-Wdeprecated-declarations]
+    if (s.x != 11 || s.y != 22) return 5;
 ; --- SSA dump (ok=true) ent_pc=1 ---
 ; name=use
 fn ent_pc=1 n_params=2 variadic=false locals=0

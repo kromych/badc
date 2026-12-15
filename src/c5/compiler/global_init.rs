@@ -446,6 +446,7 @@ impl Compiler {
             && self.id_ends_initializer()?
         {
             let mut sym_idx = self.lex.curr_id_idx;
+            self.warn_deprecated_use(sym_idx);
             if self.symbols[sym_idx].class == Token::Sys as i64 {
                 sym_idx = self.ensure_sys_trampoline_sym(sym_idx);
             }

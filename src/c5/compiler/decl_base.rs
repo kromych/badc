@@ -259,11 +259,12 @@ impl Compiler {
         // An attribute may sit between the keyword and the tag
         // (`struct __attribute__((packed)) name`).
         let leading_dllimport = self.pending.attrs.dllimport;
-        let packed = self.skip_attribute_specifiers()?;
+        let (packed, head_deprecated) = self.own_deprecated(Self::skip_attribute_specifiers)?;
         self.dllimport_on_type(leading_dllimport);
         let head_transparent = core::mem::take(&mut self.pending.attrs.transparent_union);
         let head_designated = core::mem::take(&mut self.pending.attrs.designated_init);
         let mut anonymous = false;
+        let name_at = self.site();
         let name = if self.lex.tk == Token::Id {
             let n = self.symbols[self.lex.curr_id_idx].name.clone();
             self.next()?;
@@ -282,7 +283,7 @@ impl Compiler {
             self.structs[id].is_anonymous = anonymous;
             // `struct name { ... } __attribute__((...))`: the attributes
             // follow the body and apply to the aggregate just laid out.
-            self.apply_post_body_attributes(id)?;
+            let ((), post) = self.own_deprecated(|c| c.apply_post_body_attributes(id))?;
             if head_transparent {
                 self.mark_transparent_union(id);
             }
@@ -290,6 +291,7 @@ impl Compiler {
                 self.mark_designated_init(id)?;
             }
             let id = self.settle_tag_redefinition(id, prior)?;
+            self.deprecate_tag(id, "", head_deprecated.or(post));
             self.zig_block_tag(id);
             id
         } else {
@@ -297,7 +299,13 @@ impl Compiler {
             // (`struct name __attribute__((...))`); consume it.
             self.skip_attribute_specifiers()?;
             let standalone = self.lex.tk == ';';
-            self.find_or_forward_declare_struct(&name, is_union, standalone)?
+            let id = self.find_or_forward_declare_struct(&name, is_union, standalone)?;
+            match head_deprecated {
+                Some(_) => self.deprecate_tag(id, "", head_deprecated),
+                None if !standalone => self.note_tag_use(id, name_at),
+                None => {}
+            }
+            id
         };
         self.pending.attrs.align = self.pending.attrs.align.max(leading_align);
         self.pending.attrs.alignas = self.pending.attrs.alignas.max(leading_alignas);
@@ -2314,6 +2322,10 @@ impl Compiler {
     /// Consumes the identifier.
     pub(super) fn typedef_name_base_type(&mut self) -> Result<(i64, Option<u32>), C5Error> {
         let idx = self.lex.curr_id_idx;
+        if let Some(m) = self.symbols[idx].binding.deprecated.clone() {
+            let name = self.symbols[idx].name.clone();
+            self.note_deprecated_type(&name, &m, self.site());
+        }
         let (aliased, enum_tag) = (
             self.symbols[idx].type_,
             self.symbols[idx].incomplete_enum_tag,

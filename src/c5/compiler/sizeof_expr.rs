@@ -103,6 +103,7 @@ impl Compiler {
             // takes the expression path and its diagnostics.
             let idx = self.lex.curr_id_idx;
             self.mark_unevaluated_use(idx);
+            self.warn_deprecated_use(idx);
             let var_ty = self.symbols[idx].type_;
             let arr = self.symbols[idx].array_size;
             let class = self.symbols[idx].class;

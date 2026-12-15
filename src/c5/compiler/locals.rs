@@ -630,6 +630,7 @@ impl Compiler {
             if self.pending.attrs.maybe_unused {
                 self.symbols[loc_idx].binding.maybe_unused = true;
             }
+            self.settle_deprecated(Some(loc_idx));
 
             // C99 6.7p7: an object declared with no linkage must have a
             // complete type by the end of its declarator; an enum used

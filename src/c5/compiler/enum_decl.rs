@@ -126,9 +126,10 @@ impl Compiler {
         // An attribute may sit between `enum` and the tag / body
         // (`enum __attribute__((packed)) { ... }`) or after the tag; either
         // position sets `packed`.
-        let mut packed = self.skip_attribute_specifiers()?;
+        let (mut packed, head) = self.own_deprecated(Self::skip_attribute_specifiers)?;
         // Optional tag name; a definition registers its `EnumDef` under
         // it, empty for an untagged enum.
+        let name_at = self.site();
         let tag_name = if self.lex.tk == Token::Id {
             let name = self.symbols[self.lex.curr_id_idx].name.clone();
             self.next()?;
@@ -136,7 +137,9 @@ impl Compiler {
         } else {
             None
         };
-        packed = self.skip_attribute_specifiers()? || packed;
+        let (after_name, named) = self.own_deprecated(Self::skip_attribute_specifiers)?;
+        packed |= after_name;
+        let mut deprecated = head.or(named);
         if self.lex.tk == '{' {
             // Read again after a rewind: in the scope that holds its
             // enumerators the type the first reading made; where that scope
@@ -181,7 +184,9 @@ impl Compiler {
             self.record_tag_body(at, id);
             // An attribute after the closing brace binds to the enum type
             // (`enum E { ... } __attribute__((packed))`).
-            packed = self.skip_attribute_specifiers()? || packed;
+            let (post, post_deprecated) = self.own_deprecated(Self::skip_attribute_specifiers)?;
+            packed |= post;
+            self.deprecate_tag(id, "", deprecated.take().or(post_deprecated));
             let underlying = self.enum_underlying_ty(min, max, packed)?;
             if !captured.is_empty() && reread.is_none() {
                 self.enums.push(EnumDef {
@@ -227,6 +232,11 @@ impl Compiler {
             }
             None => self.declare_tag(&name, false, true),
         };
+        match deprecated {
+            Some(_) => self.deprecate_tag(id, "", deprecated),
+            None if self.lex.tk != ';' => self.note_tag_use(id, name_at),
+            None => {}
+        }
         if let Some(underlying) = self.structs[id].enum_underlying {
             return Ok((enum_ty(underlying, id), None));
         }

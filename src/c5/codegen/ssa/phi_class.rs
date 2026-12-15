@@ -109,7 +109,16 @@ impl PhiClasses {
                 (rs, rr)
             };
             if k >= phi_pairs && crossing[keep as usize] != crossing[drop as usize] {
-                continue;
+                // A lone intermediate of an accumulator fills a hole in its saved range.
+                let fills_gap = crossing[rs as usize]
+                    && size[rr as usize] == 1
+                    && matches!(func.insts[src as usize], Inst::Phi { .. })
+                    && idx + 1 < n
+                    && classes.find((idx + 1) as ValueId) == rs
+                    && matches!(func.insts[idx+1], Inst::Binop { lhs, rhs, .. } if lhs == idx as u32 || rhs == idx as u32);
+                if !fills_gap {
+                    continue;
+                }
             }
             let mut m = drop;
             loop {

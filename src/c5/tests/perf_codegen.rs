@@ -13036,6 +13036,35 @@ void eval_a(const double *restrict u, double *restrict au, int n) {
     );
 }
 
+/// A loop accumulator read again after a call keeps a callee-saved
+/// register; the `xor` feeding its next value writes that register in
+/// place instead of a fresh one copied back before the `imul`.
+#[test]
+fn x64_an_accumulator_intermediate_shares_its_register() {
+    const SRC: &str = "
+        extern void report(unsigned long long);
+        unsigned long long fnv(const unsigned *w, unsigned long n) {
+            unsigned long long hash = 0xcbf29ce484222325ull;
+            for (unsigned long i = 0; i < n; i++) hash = (hash ^ w[i]) * 0x100000001b3ull;
+            report(hash);
+            return hash;
+        }";
+    let insns = x64(SRC, "fnv");
+    let back = insns
+        .iter()
+        .rposition(|i| i.is_jcc() && i.target() < i.at)
+        .expect("loop");
+    let head = insns
+        .iter()
+        .position(|i| i.at == insns[back].target())
+        .expect("loop head");
+    let copies = insns[head..back]
+        .iter()
+        .filter(|i| matches!(i.op, 0x89 | 0x8B) && i.rex_w() && i.reg_form())
+        .count();
+    assert_eq!(copies, 0, "{insns:x?}");
+}
+
 #[test]
 fn x64_aggregate_tags_use_the_return_register_after_a_call() {
     const SRC: &str = "

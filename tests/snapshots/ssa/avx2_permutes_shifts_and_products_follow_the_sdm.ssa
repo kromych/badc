@@ -645,17 +645,17 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v561 Imm(16)                                          -> -
     v562 BinopI { op=add, lhs=v560, rhs_imm=16 }          -> -
     v563 Load { addr=v560, disp=16, kind=I64 pc_rel }     -> x1
-    v564 LocalAddr(-1)                                    -> x6
+    v564 LocalAddr(-1)                                    -> x2
     v565 Imm(8)                                           -> -
     v566 Imm(8)                                           -> -
-    v567 Imm(1099511628211)                               -> x7
+    v567 Imm(1099511628211)                               -> x6
     v568 Imm(0)                                           -> x0
     terminator Jmp(b41)
   block 40  start_pc=0
     v573 Extend { value=v569, kind=I32 }                  -> -
     v574 Binop { op=add, lhs=v564, rhs=v569 }             -> -
-    v575 LoadIndexed { base=v564, index=v569, scale=1, kind=U8 } -> x2
-    v576 Binop { op=xor, lhs=v570, rhs=v575 }             -> x2
+    v575 LoadIndexed { base=v564, index=v569, scale=1, kind=U8 } -> x7
+    v576 Binop { op=xor, lhs=v570, rhs=v575 }             -> x1
     v577 Binop { op=mul, lhs=v576, rhs=v567 }             -> x1
     v578 Extend { value=v569, kind=I32 }                  -> -
     v579 BinopI { op=add, lhs=v569, rhs_imm=1 }           -> x0
@@ -665,7 +665,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v569 Phi { incoming=[b39:v568, b40:v579], kind=I64 }  -> x0
     v570 Phi { incoming=[b39:v563, b40:v577], kind=I64 }  -> x1
     v571 Extend { value=v569, kind=I32 }                  -> -
-    v572 BinopI { op=lt, lhs=v569, rhs_imm=8 }            -> x2 [cmp32]
+    v572 BinopI { op=lt, lhs=v569, rhs_imm=8 }            -> x7 [cmp32]
     terminator Bz { cond=v572, target=b42, fall=b40 }
   block 42  start_pc=0
     v581 Store { addr=v560, disp=16, value=v570, kind=I64 pc_rel } -> -
@@ -686,17 +686,17 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v596 Imm(16)                                          -> -
     v597 BinopI { op=add, lhs=v595, rhs_imm=16 }          -> -
     v598 Load { addr=v595, disp=16, kind=I64 pc_rel }     -> x1
-    v599 LocalAddr(-1)                                    -> x6
+    v599 LocalAddr(-1)                                    -> x2
     v600 Imm(8)                                           -> -
     v601 Imm(8)                                           -> -
-    v602 Imm(1099511628211)                               -> x7
+    v602 Imm(1099511628211)                               -> x6
     v603 Imm(0)                                           -> x0
     terminator Jmp(b44)
   block 43  start_pc=0
     v608 Extend { value=v604, kind=I32 }                  -> -
     v609 Binop { op=add, lhs=v599, rhs=v604 }             -> -
-    v610 LoadIndexed { base=v599, index=v604, scale=1, kind=U8 } -> x2
-    v611 Binop { op=xor, lhs=v605, rhs=v610 }             -> x2
+    v610 LoadIndexed { base=v599, index=v604, scale=1, kind=U8 } -> x7
+    v611 Binop { op=xor, lhs=v605, rhs=v610 }             -> x1
     v612 Binop { op=mul, lhs=v611, rhs=v602 }             -> x1
     v613 Extend { value=v604, kind=I32 }                  -> -
     v614 BinopI { op=add, lhs=v604, rhs_imm=1 }           -> x0
@@ -706,7 +706,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v604 Phi { incoming=[b42:v603, b43:v614], kind=I64 }  -> x0
     v605 Phi { incoming=[b42:v598, b43:v612], kind=I64 }  -> x1
     v606 Extend { value=v604, kind=I32 }                  -> -
-    v607 BinopI { op=lt, lhs=v604, rhs_imm=8 }            -> x2 [cmp32]
+    v607 BinopI { op=lt, lhs=v604, rhs_imm=8 }            -> x7 [cmp32]
     terminator Bz { cond=v607, target=b45, fall=b43 }
   block 45  start_pc=0
     v616 Store { addr=v595, disp=16, value=v605, kind=I64 pc_rel } -> -
@@ -727,17 +727,17 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v631 Imm(16)                                          -> -
     v632 BinopI { op=add, lhs=v630, rhs_imm=16 }          -> -
     v633 Load { addr=v630, disp=16, kind=I64 pc_rel }     -> x1
-    v634 LocalAddr(-1)                                    -> x6
+    v634 LocalAddr(-1)                                    -> x2
     v635 Imm(8)                                           -> -
     v636 Imm(8)                                           -> -
-    v637 Imm(1099511628211)                               -> x7
+    v637 Imm(1099511628211)                               -> x6
     v638 Imm(0)                                           -> x0
     terminator Jmp(b47)
   block 46  start_pc=0
     v643 Extend { value=v639, kind=I32 }                  -> -
     v644 Binop { op=add, lhs=v634, rhs=v639 }             -> -
-    v645 LoadIndexed { base=v634, index=v639, scale=1, kind=U8 } -> x2
-    v646 Binop { op=xor, lhs=v640, rhs=v645 }             -> x2
+    v645 LoadIndexed { base=v634, index=v639, scale=1, kind=U8 } -> x7
+    v646 Binop { op=xor, lhs=v640, rhs=v645 }             -> x1
     v647 Binop { op=mul, lhs=v646, rhs=v637 }             -> x1
     v648 Extend { value=v639, kind=I32 }                  -> -
     v649 BinopI { op=add, lhs=v639, rhs_imm=1 }           -> x0
@@ -747,7 +747,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v639 Phi { incoming=[b45:v638, b46:v649], kind=I64 }  -> x0
     v640 Phi { incoming=[b45:v633, b46:v647], kind=I64 }  -> x1
     v641 Extend { value=v639, kind=I32 }                  -> -
-    v642 BinopI { op=lt, lhs=v639, rhs_imm=8 }            -> x2 [cmp32]
+    v642 BinopI { op=lt, lhs=v639, rhs_imm=8 }            -> x7 [cmp32]
     terminator Bz { cond=v642, target=b48, fall=b46 }
   block 48  start_pc=0
     v651 Store { addr=v630, disp=16, value=v640, kind=I64 pc_rel } -> -
@@ -768,17 +768,17 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v666 Imm(16)                                          -> -
     v667 BinopI { op=add, lhs=v665, rhs_imm=16 }          -> -
     v668 Load { addr=v665, disp=16, kind=I64 pc_rel }     -> x1
-    v669 LocalAddr(-1)                                    -> x6
+    v669 LocalAddr(-1)                                    -> x2
     v670 Imm(8)                                           -> -
     v671 Imm(8)                                           -> -
-    v672 Imm(1099511628211)                               -> x7
+    v672 Imm(1099511628211)                               -> x6
     v673 Imm(0)                                           -> x0
     terminator Jmp(b50)
   block 49  start_pc=0
     v678 Extend { value=v674, kind=I32 }                  -> -
     v679 Binop { op=add, lhs=v669, rhs=v674 }             -> -
-    v680 LoadIndexed { base=v669, index=v674, scale=1, kind=U8 } -> x2
-    v681 Binop { op=xor, lhs=v675, rhs=v680 }             -> x2
+    v680 LoadIndexed { base=v669, index=v674, scale=1, kind=U8 } -> x7
+    v681 Binop { op=xor, lhs=v675, rhs=v680 }             -> x1
     v682 Binop { op=mul, lhs=v681, rhs=v672 }             -> x1
     v683 Extend { value=v674, kind=I32 }                  -> -
     v684 BinopI { op=add, lhs=v674, rhs_imm=1 }           -> x0
@@ -788,7 +788,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v674 Phi { incoming=[b48:v673, b49:v684], kind=I64 }  -> x0
     v675 Phi { incoming=[b48:v668, b49:v682], kind=I64 }  -> x1
     v676 Extend { value=v674, kind=I32 }                  -> -
-    v677 BinopI { op=lt, lhs=v674, rhs_imm=8 }            -> x2 [cmp32]
+    v677 BinopI { op=lt, lhs=v674, rhs_imm=8 }            -> x7 [cmp32]
     terminator Bz { cond=v677, target=b51, fall=b49 }
   block 51  start_pc=0
     v686 Store { addr=v665, disp=16, value=v675, kind=I64 pc_rel } -> -
@@ -810,17 +810,17 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v702 Imm(16)                                          -> -
     v703 BinopI { op=add, lhs=v701, rhs_imm=16 }          -> -
     v704 Load { addr=v701, disp=16, kind=I64 pc_rel }     -> x1
-    v705 LocalAddr(-1)                                    -> x6
+    v705 LocalAddr(-1)                                    -> x2
     v706 Imm(8)                                           -> -
     v707 Imm(8)                                           -> -
-    v708 Imm(1099511628211)                               -> x7
+    v708 Imm(1099511628211)                               -> x6
     v709 Imm(0)                                           -> x0
     terminator Jmp(b53)
   block 52  start_pc=0
     v714 Extend { value=v710, kind=I32 }                  -> -
     v715 Binop { op=add, lhs=v705, rhs=v710 }             -> -
-    v716 LoadIndexed { base=v705, index=v710, scale=1, kind=U8 } -> x2
-    v717 Binop { op=xor, lhs=v711, rhs=v716 }             -> x2
+    v716 LoadIndexed { base=v705, index=v710, scale=1, kind=U8 } -> x7
+    v717 Binop { op=xor, lhs=v711, rhs=v716 }             -> x1
     v718 Binop { op=mul, lhs=v717, rhs=v708 }             -> x1
     v719 Extend { value=v710, kind=I32 }                  -> -
     v720 BinopI { op=add, lhs=v710, rhs_imm=1 }           -> x0
@@ -830,7 +830,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v710 Phi { incoming=[b51:v709, b52:v720], kind=I64 }  -> x0
     v711 Phi { incoming=[b51:v704, b52:v718], kind=I64 }  -> x1
     v712 Extend { value=v710, kind=I32 }                  -> -
-    v713 BinopI { op=lt, lhs=v710, rhs_imm=8 }            -> x2 [cmp32]
+    v713 BinopI { op=lt, lhs=v710, rhs_imm=8 }            -> x7 [cmp32]
     terminator Bz { cond=v713, target=b54, fall=b52 }
   block 54  start_pc=0
     v722 Store { addr=v701, disp=16, value=v711, kind=I64 pc_rel } -> -
@@ -849,17 +849,17 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v735 Imm(16)                                          -> -
     v736 BinopI { op=add, lhs=v734, rhs_imm=16 }          -> -
     v737 Load { addr=v734, disp=16, kind=I64 pc_rel }     -> x1
-    v738 LocalAddr(-1)                                    -> x6
+    v738 LocalAddr(-1)                                    -> x2
     v739 Imm(8)                                           -> -
     v740 Imm(8)                                           -> -
-    v741 Imm(1099511628211)                               -> x7
+    v741 Imm(1099511628211)                               -> x6
     v742 Imm(0)                                           -> x0
     terminator Jmp(b56)
   block 55  start_pc=0
     v747 Extend { value=v743, kind=I32 }                  -> -
     v748 Binop { op=add, lhs=v738, rhs=v743 }             -> -
-    v749 LoadIndexed { base=v738, index=v743, scale=1, kind=U8 } -> x2
-    v750 Binop { op=xor, lhs=v744, rhs=v749 }             -> x2
+    v749 LoadIndexed { base=v738, index=v743, scale=1, kind=U8 } -> x7
+    v750 Binop { op=xor, lhs=v744, rhs=v749 }             -> x1
     v751 Binop { op=mul, lhs=v750, rhs=v741 }             -> x1
     v752 Extend { value=v743, kind=I32 }                  -> -
     v753 BinopI { op=add, lhs=v743, rhs_imm=1 }           -> x0
@@ -869,7 +869,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v743 Phi { incoming=[b54:v742, b55:v753], kind=I64 }  -> x0
     v744 Phi { incoming=[b54:v737, b55:v751], kind=I64 }  -> x1
     v745 Extend { value=v743, kind=I32 }                  -> -
-    v746 BinopI { op=lt, lhs=v743, rhs_imm=8 }            -> x2 [cmp32]
+    v746 BinopI { op=lt, lhs=v743, rhs_imm=8 }            -> x7 [cmp32]
     terminator Bz { cond=v746, target=b57, fall=b55 }
   block 57  start_pc=0
     v755 Store { addr=v734, disp=16, value=v744, kind=I64 pc_rel } -> -
@@ -889,17 +889,17 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v769 Imm(16)                                          -> -
     v770 BinopI { op=add, lhs=v768, rhs_imm=16 }          -> -
     v771 Load { addr=v768, disp=16, kind=I64 pc_rel }     -> x1
-    v772 LocalAddr(-1)                                    -> x6
+    v772 LocalAddr(-1)                                    -> x2
     v773 Imm(8)                                           -> -
     v774 Imm(8)                                           -> -
-    v775 Imm(1099511628211)                               -> x7
+    v775 Imm(1099511628211)                               -> x6
     v776 Imm(0)                                           -> x0
     terminator Jmp(b59)
   block 58  start_pc=0
     v781 Extend { value=v777, kind=I32 }                  -> -
     v782 Binop { op=add, lhs=v772, rhs=v777 }             -> -
-    v783 LoadIndexed { base=v772, index=v777, scale=1, kind=U8 } -> x2
-    v784 Binop { op=xor, lhs=v778, rhs=v783 }             -> x2
+    v783 LoadIndexed { base=v772, index=v777, scale=1, kind=U8 } -> x7
+    v784 Binop { op=xor, lhs=v778, rhs=v783 }             -> x1
     v785 Binop { op=mul, lhs=v784, rhs=v775 }             -> x1
     v786 Extend { value=v777, kind=I32 }                  -> -
     v787 BinopI { op=add, lhs=v777, rhs_imm=1 }           -> x0
@@ -909,7 +909,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v777 Phi { incoming=[b57:v776, b58:v787], kind=I64 }  -> x0
     v778 Phi { incoming=[b57:v771, b58:v785], kind=I64 }  -> x1
     v779 Extend { value=v777, kind=I32 }                  -> -
-    v780 BinopI { op=lt, lhs=v777, rhs_imm=8 }            -> x2 [cmp32]
+    v780 BinopI { op=lt, lhs=v777, rhs_imm=8 }            -> x7 [cmp32]
     terminator Bz { cond=v780, target=b60, fall=b58 }
   block 60  start_pc=0
     v789 Store { addr=v768, disp=16, value=v778, kind=I64 pc_rel } -> -
@@ -1195,7 +1195,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1051 Imm(0)                                           -> -
     v1052 LifetimeEnd(0)                                   -> -
     v1053 Imm(0)                                           -> -
-    v1054 LocalAddr(-764)                                  -> x6
+    v1054 LocalAddr(-764)                                  -> x2
     v1055 Imm(0)                                           -> -
     v1056 StoreLocal { off=-764, value=v1046, kind=V256 }  -> -
     v1057 LifetimeEnd(0)                                   -> -
@@ -1206,14 +1206,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1062 LocalAddr(-764)                                  -> -
     v1063 Imm(32)                                          -> -
     v1064 Imm(32)                                          -> -
-    v1065 Imm(1099511628211)                               -> x7
+    v1065 Imm(1099511628211)                               -> x6
     v1066 Imm(0)                                           -> x0
     terminator Jmp(b71)
   block 70  start_pc=0
     v1071 Extend { value=v1067, kind=I32 }                 -> -
     v1072 Binop { op=add, lhs=v1054, rhs=v1067 }           -> -
-    v1073 LoadIndexed { base=v1054, index=v1067, scale=1, kind=U8 } -> x2
-    v1074 Binop { op=xor, lhs=v1068, rhs=v1073 }           -> x2
+    v1073 LoadIndexed { base=v1054, index=v1067, scale=1, kind=U8 } -> x7
+    v1074 Binop { op=xor, lhs=v1068, rhs=v1073 }           -> x1
     v1075 Binop { op=mul, lhs=v1074, rhs=v1065 }           -> x1
     v1076 Extend { value=v1067, kind=I32 }                 -> -
     v1077 BinopI { op=add, lhs=v1067, rhs_imm=1 }          -> x0
@@ -1223,7 +1223,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1067 Phi { incoming=[b69:v1066, b70:v1077], kind=I64 } -> x0
     v1068 Phi { incoming=[b69:v1061, b70:v1075], kind=I64 } -> x1
     v1069 Extend { value=v1067, kind=I32 }                 -> -
-    v1070 BinopI { op=lt, lhs=v1067, rhs_imm=32 }          -> x2 [cmp32]
+    v1070 BinopI { op=lt, lhs=v1067, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v1070, target=b72, fall=b70 }
   block 72  start_pc=0
     v1079 Store { addr=v1058, disp=24, value=v1068, kind=I64 pc_rel } -> -
@@ -1237,7 +1237,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1087 SimdVal { op=__builtin_ia32_pmaddwd256, imm=None, args=[v163, v172] } -> d2
     v1088 Imm(0)                                           -> -
     v1089 Imm(0)                                           -> -
-    v1090 LocalAddr(-765)                                  -> x6
+    v1090 LocalAddr(-765)                                  -> x2
     v1091 Imm(0)                                           -> -
     v1092 StoreLocal { off=-765, value=v1087, kind=V256 }  -> -
     v1093 LifetimeEnd(0)                                   -> -
@@ -1247,14 +1247,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1097 Load { addr=v1094, disp=32, kind=I64 pc_rel }    -> x1
     v1098 LocalAddr(-765)                                  -> -
     v1099 Imm(32)                                          -> -
-    v1100 Imm(1099511628211)                               -> x7
+    v1100 Imm(1099511628211)                               -> x6
     v1101 Imm(0)                                           -> x0
     terminator Jmp(b74)
   block 73  start_pc=0
     v1106 Extend { value=v1102, kind=I32 }                 -> -
     v1107 Binop { op=add, lhs=v1090, rhs=v1102 }           -> -
-    v1108 LoadIndexed { base=v1090, index=v1102, scale=1, kind=U8 } -> x2
-    v1109 Binop { op=xor, lhs=v1103, rhs=v1108 }           -> x2
+    v1108 LoadIndexed { base=v1090, index=v1102, scale=1, kind=U8 } -> x7
+    v1109 Binop { op=xor, lhs=v1103, rhs=v1108 }           -> x1
     v1110 Binop { op=mul, lhs=v1109, rhs=v1100 }           -> x1
     v1111 Extend { value=v1102, kind=I32 }                 -> -
     v1112 BinopI { op=add, lhs=v1102, rhs_imm=1 }          -> x0
@@ -1264,7 +1264,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1102 Phi { incoming=[b72:v1101, b73:v1112], kind=I64 } -> x0
     v1103 Phi { incoming=[b72:v1097, b73:v1110], kind=I64 } -> x1
     v1104 Extend { value=v1102, kind=I32 }                 -> -
-    v1105 BinopI { op=lt, lhs=v1102, rhs_imm=32 }          -> x2 [cmp32]
+    v1105 BinopI { op=lt, lhs=v1102, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v1105, target=b75, fall=b73 }
   block 75  start_pc=0
     v1114 Store { addr=v1094, disp=32, value=v1103, kind=I64 pc_rel } -> -
@@ -1278,7 +1278,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1122 SimdVal { op=__builtin_ia32_pmaddubsw256, imm=None, args=[v163, v172] } -> d2
     v1123 Imm(0)                                           -> -
     v1124 Imm(0)                                           -> -
-    v1125 LocalAddr(-766)                                  -> x6
+    v1125 LocalAddr(-766)                                  -> x2
     v1126 Imm(0)                                           -> -
     v1127 StoreLocal { off=-766, value=v1122, kind=V256 }  -> -
     v1128 LifetimeEnd(0)                                   -> -
@@ -1289,14 +1289,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1133 LocalAddr(-766)                                  -> -
     v1134 Imm(32)                                          -> -
     v1135 Imm(32)                                          -> -
-    v1136 Imm(1099511628211)                               -> x7
+    v1136 Imm(1099511628211)                               -> x6
     v1137 Imm(0)                                           -> x0
     terminator Jmp(b77)
   block 76  start_pc=0
     v1142 Extend { value=v1138, kind=I32 }                 -> -
     v1143 Binop { op=add, lhs=v1125, rhs=v1138 }           -> -
-    v1144 LoadIndexed { base=v1125, index=v1138, scale=1, kind=U8 } -> x2
-    v1145 Binop { op=xor, lhs=v1139, rhs=v1144 }           -> x2
+    v1144 LoadIndexed { base=v1125, index=v1138, scale=1, kind=U8 } -> x7
+    v1145 Binop { op=xor, lhs=v1139, rhs=v1144 }           -> x1
     v1146 Binop { op=mul, lhs=v1145, rhs=v1136 }           -> x1
     v1147 Extend { value=v1138, kind=I32 }                 -> -
     v1148 BinopI { op=add, lhs=v1138, rhs_imm=1 }          -> x0
@@ -1306,7 +1306,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1138 Phi { incoming=[b75:v1137, b76:v1148], kind=I64 } -> x0
     v1139 Phi { incoming=[b75:v1132, b76:v1146], kind=I64 } -> x1
     v1140 Extend { value=v1138, kind=I32 }                 -> -
-    v1141 BinopI { op=lt, lhs=v1138, rhs_imm=32 }          -> x2 [cmp32]
+    v1141 BinopI { op=lt, lhs=v1138, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v1141, target=b78, fall=b76 }
   block 78  start_pc=0
     v1150 Store { addr=v1129, disp=40, value=v1139, kind=I64 pc_rel } -> -
@@ -1320,7 +1320,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1158 SimdVal { op=__builtin_ia32_pmuludq256, imm=None, args=[v163, v172] } -> d2
     v1159 Imm(0)                                           -> -
     v1160 Imm(0)                                           -> -
-    v1161 LocalAddr(-767)                                  -> x6
+    v1161 LocalAddr(-767)                                  -> x2
     v1162 Imm(0)                                           -> -
     v1163 StoreLocal { off=-767, value=v1158, kind=V256 }  -> -
     v1164 LifetimeEnd(0)                                   -> -
@@ -1331,14 +1331,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1169 LocalAddr(-767)                                  -> -
     v1170 Imm(32)                                          -> -
     v1171 Imm(32)                                          -> -
-    v1172 Imm(1099511628211)                               -> x7
+    v1172 Imm(1099511628211)                               -> x6
     v1173 Imm(0)                                           -> x0
     terminator Jmp(b80)
   block 79  start_pc=0
     v1178 Extend { value=v1174, kind=I32 }                 -> -
     v1179 Binop { op=add, lhs=v1161, rhs=v1174 }           -> -
-    v1180 LoadIndexed { base=v1161, index=v1174, scale=1, kind=U8 } -> x2
-    v1181 Binop { op=xor, lhs=v1175, rhs=v1180 }           -> x2
+    v1180 LoadIndexed { base=v1161, index=v1174, scale=1, kind=U8 } -> x7
+    v1181 Binop { op=xor, lhs=v1175, rhs=v1180 }           -> x1
     v1182 Binop { op=mul, lhs=v1181, rhs=v1172 }           -> x1
     v1183 Extend { value=v1174, kind=I32 }                 -> -
     v1184 BinopI { op=add, lhs=v1174, rhs_imm=1 }          -> x0
@@ -1348,7 +1348,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1174 Phi { incoming=[b78:v1173, b79:v1184], kind=I64 } -> x0
     v1175 Phi { incoming=[b78:v1168, b79:v1182], kind=I64 } -> x1
     v1176 Extend { value=v1174, kind=I32 }                 -> -
-    v1177 BinopI { op=lt, lhs=v1174, rhs_imm=32 }          -> x2 [cmp32]
+    v1177 BinopI { op=lt, lhs=v1174, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v1177, target=b81, fall=b79 }
   block 81  start_pc=0
     v1186 Store { addr=v1165, disp=48, value=v1175, kind=I64 pc_rel } -> -
@@ -1481,7 +1481,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1313 Imm(0)                                           -> -
     v1314 LifetimeEnd(0)                                   -> -
     v1315 Imm(0)                                           -> -
-    v1316 LocalAddr(-768)                                  -> x6
+    v1316 LocalAddr(-768)                                  -> x2
     v1317 Imm(0)                                           -> -
     v1318 StoreLocal { off=-768, value=v1307, kind=V256 }  -> -
     v1319 LifetimeEnd(0)                                   -> -
@@ -1492,14 +1492,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1324 LocalAddr(-768)                                  -> -
     v1325 Imm(32)                                          -> -
     v1326 Imm(32)                                          -> -
-    v1327 Imm(1099511628211)                               -> x7
+    v1327 Imm(1099511628211)                               -> x6
     v1328 Imm(0)                                           -> x0
     terminator Jmp(b83)
   block 82  start_pc=0
     v1333 Extend { value=v1329, kind=I32 }                 -> -
     v1334 Binop { op=add, lhs=v1316, rhs=v1329 }           -> -
-    v1335 LoadIndexed { base=v1316, index=v1329, scale=1, kind=U8 } -> x2
-    v1336 Binop { op=xor, lhs=v1330, rhs=v1335 }           -> x2
+    v1335 LoadIndexed { base=v1316, index=v1329, scale=1, kind=U8 } -> x7
+    v1336 Binop { op=xor, lhs=v1330, rhs=v1335 }           -> x1
     v1337 Binop { op=mul, lhs=v1336, rhs=v1327 }           -> x1
     v1338 Extend { value=v1329, kind=I32 }                 -> -
     v1339 BinopI { op=add, lhs=v1329, rhs_imm=1 }          -> x0
@@ -1509,7 +1509,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1329 Phi { incoming=[b81:v1328, b82:v1339], kind=I64 } -> x0
     v1330 Phi { incoming=[b81:v1323, b82:v1337], kind=I64 } -> x1
     v1331 Extend { value=v1329, kind=I32 }                 -> -
-    v1332 BinopI { op=lt, lhs=v1329, rhs_imm=32 }          -> x2 [cmp32]
+    v1332 BinopI { op=lt, lhs=v1329, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v1332, target=b84, fall=b82 }
   block 84  start_pc=0
     v1341 Store { addr=v1320, disp=48, value=v1330, kind=I64 pc_rel } -> -
@@ -1522,7 +1522,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1348 Imm(0)                                           -> -
     v1349 SimdVal { op=__builtin_ia32_permti256, imm=Some(0), args=[v163, v172] } -> d2
     v1350 Imm(0)                                           -> -
-    v1351 LocalAddr(-769)                                  -> x6
+    v1351 LocalAddr(-769)                                  -> x2
     v1352 Imm(0)                                           -> -
     v1353 StoreLocal { off=-769, value=v1349, kind=V256 }  -> -
     v1354 ImmData(208)                                     -> -
@@ -1532,14 +1532,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1358 LocalAddr(-769)                                  -> -
     v1359 Imm(32)                                          -> -
     v1360 Imm(32)                                          -> -
-    v1361 Imm(1099511628211)                               -> x7
+    v1361 Imm(1099511628211)                               -> x6
     v1362 Imm(0)                                           -> x0
     terminator Jmp(b86)
   block 85  start_pc=0
     v1367 Extend { value=v1363, kind=I32 }                 -> -
     v1368 Binop { op=add, lhs=v1351, rhs=v1363 }           -> -
-    v1369 LoadIndexed { base=v1351, index=v1363, scale=1, kind=U8 } -> x2
-    v1370 Binop { op=xor, lhs=v1364, rhs=v1369 }           -> x2
+    v1369 LoadIndexed { base=v1351, index=v1363, scale=1, kind=U8 } -> x7
+    v1370 Binop { op=xor, lhs=v1364, rhs=v1369 }           -> x1
     v1371 Binop { op=mul, lhs=v1370, rhs=v1361 }           -> x1
     v1372 Extend { value=v1363, kind=I32 }                 -> -
     v1373 BinopI { op=add, lhs=v1363, rhs_imm=1 }          -> x0
@@ -1549,7 +1549,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1363 Phi { incoming=[b84:v1362, b85:v1373], kind=I64 } -> x0
     v1364 Phi { incoming=[b84:v1357, b85:v1371], kind=I64 } -> x1
     v1365 Extend { value=v1363, kind=I32 }                 -> -
-    v1366 BinopI { op=lt, lhs=v1363, rhs_imm=32 }          -> x2 [cmp32]
+    v1366 BinopI { op=lt, lhs=v1363, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v1366, target=b87, fall=b85 }
   block 87  start_pc=0
     v1375 Store { addr=v1354, disp=56, value=v1364, kind=I64 pc_rel } -> -
@@ -1562,7 +1562,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1382 Imm(0)                                           -> -
     v1383 SimdVal { op=__builtin_ia32_permti256, imm=Some(49), args=[v163, v172] } -> d2
     v1384 Imm(0)                                           -> -
-    v1385 LocalAddr(-770)                                  -> x6
+    v1385 LocalAddr(-770)                                  -> x2
     v1386 Imm(0)                                           -> -
     v1387 StoreLocal { off=-770, value=v1383, kind=V256 }  -> -
     v1388 ImmData(208)                                     -> -
@@ -1572,14 +1572,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1392 LocalAddr(-770)                                  -> -
     v1393 Imm(32)                                          -> -
     v1394 Imm(32)                                          -> -
-    v1395 Imm(1099511628211)                               -> x7
+    v1395 Imm(1099511628211)                               -> x6
     v1396 Imm(0)                                           -> x0
     terminator Jmp(b89)
   block 88  start_pc=0
     v1401 Extend { value=v1397, kind=I32 }                 -> -
     v1402 Binop { op=add, lhs=v1385, rhs=v1397 }           -> -
-    v1403 LoadIndexed { base=v1385, index=v1397, scale=1, kind=U8 } -> x2
-    v1404 Binop { op=xor, lhs=v1398, rhs=v1403 }           -> x2
+    v1403 LoadIndexed { base=v1385, index=v1397, scale=1, kind=U8 } -> x7
+    v1404 Binop { op=xor, lhs=v1398, rhs=v1403 }           -> x1
     v1405 Binop { op=mul, lhs=v1404, rhs=v1395 }           -> x1
     v1406 Extend { value=v1397, kind=I32 }                 -> -
     v1407 BinopI { op=add, lhs=v1397, rhs_imm=1 }          -> x0
@@ -1589,7 +1589,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1397 Phi { incoming=[b87:v1396, b88:v1407], kind=I64 } -> x0
     v1398 Phi { incoming=[b87:v1391, b88:v1405], kind=I64 } -> x1
     v1399 Extend { value=v1397, kind=I32 }                 -> -
-    v1400 BinopI { op=lt, lhs=v1397, rhs_imm=32 }          -> x2 [cmp32]
+    v1400 BinopI { op=lt, lhs=v1397, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v1400, target=b90, fall=b88 }
   block 90  start_pc=0
     v1409 Store { addr=v1388, disp=56, value=v1398, kind=I64 pc_rel } -> -
@@ -1602,7 +1602,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1416 Imm(0)                                           -> -
     v1417 SimdVal { op=__builtin_ia32_permti256, imm=Some(18), args=[v163, v172] } -> d2
     v1418 Imm(0)                                           -> -
-    v1419 LocalAddr(-771)                                  -> x6
+    v1419 LocalAddr(-771)                                  -> x2
     v1420 Imm(0)                                           -> -
     v1421 StoreLocal { off=-771, value=v1417, kind=V256 }  -> -
     v1422 ImmData(208)                                     -> -
@@ -1612,14 +1612,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1426 LocalAddr(-771)                                  -> -
     v1427 Imm(32)                                          -> -
     v1428 Imm(32)                                          -> -
-    v1429 Imm(1099511628211)                               -> x7
+    v1429 Imm(1099511628211)                               -> x6
     v1430 Imm(0)                                           -> x0
     terminator Jmp(b92)
   block 91  start_pc=0
     v1435 Extend { value=v1431, kind=I32 }                 -> -
     v1436 Binop { op=add, lhs=v1419, rhs=v1431 }           -> -
-    v1437 LoadIndexed { base=v1419, index=v1431, scale=1, kind=U8 } -> x2
-    v1438 Binop { op=xor, lhs=v1432, rhs=v1437 }           -> x2
+    v1437 LoadIndexed { base=v1419, index=v1431, scale=1, kind=U8 } -> x7
+    v1438 Binop { op=xor, lhs=v1432, rhs=v1437 }           -> x1
     v1439 Binop { op=mul, lhs=v1438, rhs=v1429 }           -> x1
     v1440 Extend { value=v1431, kind=I32 }                 -> -
     v1441 BinopI { op=add, lhs=v1431, rhs_imm=1 }          -> x0
@@ -1629,7 +1629,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1431 Phi { incoming=[b90:v1430, b91:v1441], kind=I64 } -> x0
     v1432 Phi { incoming=[b90:v1425, b91:v1439], kind=I64 } -> x1
     v1433 Extend { value=v1431, kind=I32 }                 -> -
-    v1434 BinopI { op=lt, lhs=v1431, rhs_imm=32 }          -> x2 [cmp32]
+    v1434 BinopI { op=lt, lhs=v1431, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v1434, target=b93, fall=b91 }
   block 93  start_pc=0
     v1443 Store { addr=v1422, disp=56, value=v1432, kind=I64 pc_rel } -> -
@@ -1642,7 +1642,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1450 Imm(0)                                           -> -
     v1451 SimdVal { op=__builtin_ia32_permti256, imm=Some(131), args=[v163, v172] } -> d2
     v1452 Imm(0)                                           -> -
-    v1453 LocalAddr(-772)                                  -> x6
+    v1453 LocalAddr(-772)                                  -> x2
     v1454 Imm(0)                                           -> -
     v1455 StoreLocal { off=-772, value=v1451, kind=V256 }  -> -
     v1456 ImmData(208)                                     -> -
@@ -1652,14 +1652,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1460 LocalAddr(-772)                                  -> -
     v1461 Imm(32)                                          -> -
     v1462 Imm(32)                                          -> -
-    v1463 Imm(1099511628211)                               -> x7
+    v1463 Imm(1099511628211)                               -> x6
     v1464 Imm(0)                                           -> x0
     terminator Jmp(b95)
   block 94  start_pc=0
     v1469 Extend { value=v1465, kind=I32 }                 -> -
     v1470 Binop { op=add, lhs=v1453, rhs=v1465 }           -> -
-    v1471 LoadIndexed { base=v1453, index=v1465, scale=1, kind=U8 } -> x2
-    v1472 Binop { op=xor, lhs=v1466, rhs=v1471 }           -> x2
+    v1471 LoadIndexed { base=v1453, index=v1465, scale=1, kind=U8 } -> x7
+    v1472 Binop { op=xor, lhs=v1466, rhs=v1471 }           -> x1
     v1473 Binop { op=mul, lhs=v1472, rhs=v1463 }           -> x1
     v1474 Extend { value=v1465, kind=I32 }                 -> -
     v1475 BinopI { op=add, lhs=v1465, rhs_imm=1 }          -> x0
@@ -1669,7 +1669,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1465 Phi { incoming=[b93:v1464, b94:v1475], kind=I64 } -> x0
     v1466 Phi { incoming=[b93:v1459, b94:v1473], kind=I64 } -> x1
     v1467 Extend { value=v1465, kind=I32 }                 -> -
-    v1468 BinopI { op=lt, lhs=v1465, rhs_imm=32 }          -> x2 [cmp32]
+    v1468 BinopI { op=lt, lhs=v1465, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v1468, target=b96, fall=b94 }
   block 96  start_pc=0
     v1477 Store { addr=v1456, disp=56, value=v1466, kind=I64 pc_rel } -> -
@@ -1682,7 +1682,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1484 Imm(0)                                           -> -
     v1485 SimdVal { op=__builtin_ia32_permti256, imm=Some(40), args=[v163, v172] } -> d2
     v1486 Imm(0)                                           -> -
-    v1487 LocalAddr(-773)                                  -> x6
+    v1487 LocalAddr(-773)                                  -> x2
     v1488 Imm(0)                                           -> -
     v1489 StoreLocal { off=-773, value=v1485, kind=V256 }  -> -
     v1490 ImmData(208)                                     -> -
@@ -1692,14 +1692,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1494 LocalAddr(-773)                                  -> -
     v1495 Imm(32)                                          -> -
     v1496 Imm(32)                                          -> -
-    v1497 Imm(1099511628211)                               -> x7
+    v1497 Imm(1099511628211)                               -> x6
     v1498 Imm(0)                                           -> x0
     terminator Jmp(b98)
   block 97  start_pc=0
     v1503 Extend { value=v1499, kind=I32 }                 -> -
     v1504 Binop { op=add, lhs=v1487, rhs=v1499 }           -> -
-    v1505 LoadIndexed { base=v1487, index=v1499, scale=1, kind=U8 } -> x2
-    v1506 Binop { op=xor, lhs=v1500, rhs=v1505 }           -> x2
+    v1505 LoadIndexed { base=v1487, index=v1499, scale=1, kind=U8 } -> x7
+    v1506 Binop { op=xor, lhs=v1500, rhs=v1505 }           -> x1
     v1507 Binop { op=mul, lhs=v1506, rhs=v1497 }           -> x1
     v1508 Extend { value=v1499, kind=I32 }                 -> -
     v1509 BinopI { op=add, lhs=v1499, rhs_imm=1 }          -> x0
@@ -1709,7 +1709,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1499 Phi { incoming=[b96:v1498, b97:v1509], kind=I64 } -> x0
     v1500 Phi { incoming=[b96:v1493, b97:v1507], kind=I64 } -> x1
     v1501 Extend { value=v1499, kind=I32 }                 -> -
-    v1502 BinopI { op=lt, lhs=v1499, rhs_imm=32 }          -> x2 [cmp32]
+    v1502 BinopI { op=lt, lhs=v1499, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v1502, target=b99, fall=b97 }
   block 99  start_pc=0
     v1511 Store { addr=v1490, disp=56, value=v1500, kind=I64 pc_rel } -> -
@@ -1720,7 +1720,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1516 Imm(0)                                           -> -
     v1517 SimdVal { op=__builtin_ia32_permdi256, imm=Some(27), args=[v163] } -> d2
     v1518 Imm(0)                                           -> -
-    v1519 LocalAddr(-774)                                  -> x6
+    v1519 LocalAddr(-774)                                  -> x2
     v1520 Imm(0)                                           -> -
     v1521 StoreLocal { off=-774, value=v1517, kind=V256 }  -> -
     v1522 ImmData(208)                                     -> -
@@ -1730,14 +1730,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1526 LocalAddr(-774)                                  -> -
     v1527 Imm(32)                                          -> -
     v1528 Imm(32)                                          -> -
-    v1529 Imm(1099511628211)                               -> x7
+    v1529 Imm(1099511628211)                               -> x6
     v1530 Imm(0)                                           -> x0
     terminator Jmp(b101)
   block 100  start_pc=0
     v1535 Extend { value=v1531, kind=I32 }                 -> -
     v1536 Binop { op=add, lhs=v1519, rhs=v1531 }           -> -
-    v1537 LoadIndexed { base=v1519, index=v1531, scale=1, kind=U8 } -> x2
-    v1538 Binop { op=xor, lhs=v1532, rhs=v1537 }           -> x2
+    v1537 LoadIndexed { base=v1519, index=v1531, scale=1, kind=U8 } -> x7
+    v1538 Binop { op=xor, lhs=v1532, rhs=v1537 }           -> x1
     v1539 Binop { op=mul, lhs=v1538, rhs=v1529 }           -> x1
     v1540 Extend { value=v1531, kind=I32 }                 -> -
     v1541 BinopI { op=add, lhs=v1531, rhs_imm=1 }          -> x0
@@ -1747,7 +1747,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1531 Phi { incoming=[b99:v1530, b100:v1541], kind=I64 } -> x0
     v1532 Phi { incoming=[b99:v1525, b100:v1539], kind=I64 } -> x1
     v1533 Extend { value=v1531, kind=I32 }                 -> -
-    v1534 BinopI { op=lt, lhs=v1531, rhs_imm=32 }          -> x2 [cmp32]
+    v1534 BinopI { op=lt, lhs=v1531, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v1534, target=b102, fall=b100 }
   block 102  start_pc=0
     v1543 Store { addr=v1522, disp=64, value=v1532, kind=I64 pc_rel } -> -
@@ -1758,7 +1758,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1548 Imm(0)                                           -> -
     v1549 SimdVal { op=__builtin_ia32_permdi256, imm=Some(216), args=[v163] } -> d2
     v1550 Imm(0)                                           -> -
-    v1551 LocalAddr(-775)                                  -> x6
+    v1551 LocalAddr(-775)                                  -> x2
     v1552 Imm(0)                                           -> -
     v1553 StoreLocal { off=-775, value=v1549, kind=V256 }  -> -
     v1554 ImmData(208)                                     -> -
@@ -1768,14 +1768,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1558 LocalAddr(-775)                                  -> -
     v1559 Imm(32)                                          -> -
     v1560 Imm(32)                                          -> -
-    v1561 Imm(1099511628211)                               -> x7
+    v1561 Imm(1099511628211)                               -> x6
     v1562 Imm(0)                                           -> x0
     terminator Jmp(b104)
   block 103  start_pc=0
     v1567 Extend { value=v1563, kind=I32 }                 -> -
     v1568 Binop { op=add, lhs=v1551, rhs=v1563 }           -> -
-    v1569 LoadIndexed { base=v1551, index=v1563, scale=1, kind=U8 } -> x2
-    v1570 Binop { op=xor, lhs=v1564, rhs=v1569 }           -> x2
+    v1569 LoadIndexed { base=v1551, index=v1563, scale=1, kind=U8 } -> x7
+    v1570 Binop { op=xor, lhs=v1564, rhs=v1569 }           -> x1
     v1571 Binop { op=mul, lhs=v1570, rhs=v1561 }           -> x1
     v1572 Extend { value=v1563, kind=I32 }                 -> -
     v1573 BinopI { op=add, lhs=v1563, rhs_imm=1 }          -> x0
@@ -1785,7 +1785,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1563 Phi { incoming=[b102:v1562, b103:v1573], kind=I64 } -> x0
     v1564 Phi { incoming=[b102:v1557, b103:v1571], kind=I64 } -> x1
     v1565 Extend { value=v1563, kind=I32 }                 -> -
-    v1566 BinopI { op=lt, lhs=v1563, rhs_imm=32 }          -> x2 [cmp32]
+    v1566 BinopI { op=lt, lhs=v1563, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v1566, target=b105, fall=b103 }
   block 105  start_pc=0
     v1575 Store { addr=v1554, disp=64, value=v1564, kind=I64 pc_rel } -> -
@@ -1799,7 +1799,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1583 SimdVal { op=__builtin_ia32_permvarsi256, imm=None, args=[v163, v172] } -> d2
     v1584 Imm(0)                                           -> -
     v1585 Imm(0)                                           -> -
-    v1586 LocalAddr(-776)                                  -> x6
+    v1586 LocalAddr(-776)                                  -> x2
     v1587 Imm(0)                                           -> -
     v1588 StoreLocal { off=-776, value=v1583, kind=V256 }  -> -
     v1589 LifetimeEnd(0)                                   -> -
@@ -1810,14 +1810,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1594 LocalAddr(-776)                                  -> -
     v1595 Imm(32)                                          -> -
     v1596 Imm(32)                                          -> -
-    v1597 Imm(1099511628211)                               -> x7
+    v1597 Imm(1099511628211)                               -> x6
     v1598 Imm(0)                                           -> x0
     terminator Jmp(b107)
   block 106  start_pc=0
     v1603 Extend { value=v1599, kind=I32 }                 -> -
     v1604 Binop { op=add, lhs=v1586, rhs=v1599 }           -> -
-    v1605 LoadIndexed { base=v1586, index=v1599, scale=1, kind=U8 } -> x2
-    v1606 Binop { op=xor, lhs=v1600, rhs=v1605 }           -> x2
+    v1605 LoadIndexed { base=v1586, index=v1599, scale=1, kind=U8 } -> x7
+    v1606 Binop { op=xor, lhs=v1600, rhs=v1605 }           -> x1
     v1607 Binop { op=mul, lhs=v1606, rhs=v1597 }           -> x1
     v1608 Extend { value=v1599, kind=I32 }                 -> -
     v1609 BinopI { op=add, lhs=v1599, rhs_imm=1 }          -> x0
@@ -1827,7 +1827,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1599 Phi { incoming=[b105:v1598, b106:v1609], kind=I64 } -> x0
     v1600 Phi { incoming=[b105:v1593, b106:v1607], kind=I64 } -> x1
     v1601 Extend { value=v1599, kind=I32 }                 -> -
-    v1602 BinopI { op=lt, lhs=v1599, rhs_imm=32 }          -> x2 [cmp32]
+    v1602 BinopI { op=lt, lhs=v1599, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v1602, target=b108, fall=b106 }
   block 108  start_pc=0
     v1611 Store { addr=v1590, disp=72, value=v1600, kind=I64 pc_rel } -> -
@@ -1841,7 +1841,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1619 SimdVal { op=__builtin_ia32_psadbw256, imm=None, args=[v163, v172] } -> d2
     v1620 Imm(0)                                           -> -
     v1621 Imm(0)                                           -> -
-    v1622 LocalAddr(-777)                                  -> x6
+    v1622 LocalAddr(-777)                                  -> x2
     v1623 Imm(0)                                           -> -
     v1624 StoreLocal { off=-777, value=v1619, kind=V256 }  -> -
     v1625 LifetimeEnd(0)                                   -> -
@@ -1852,14 +1852,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1630 LocalAddr(-777)                                  -> -
     v1631 Imm(32)                                          -> -
     v1632 Imm(32)                                          -> -
-    v1633 Imm(1099511628211)                               -> x7
+    v1633 Imm(1099511628211)                               -> x6
     v1634 Imm(0)                                           -> x0
     terminator Jmp(b110)
   block 109  start_pc=0
     v1639 Extend { value=v1635, kind=I32 }                 -> -
     v1640 Binop { op=add, lhs=v1622, rhs=v1635 }           -> -
-    v1641 LoadIndexed { base=v1622, index=v1635, scale=1, kind=U8 } -> x2
-    v1642 Binop { op=xor, lhs=v1636, rhs=v1641 }           -> x2
+    v1641 LoadIndexed { base=v1622, index=v1635, scale=1, kind=U8 } -> x7
+    v1642 Binop { op=xor, lhs=v1636, rhs=v1641 }           -> x1
     v1643 Binop { op=mul, lhs=v1642, rhs=v1633 }           -> x1
     v1644 Extend { value=v1635, kind=I32 }                 -> -
     v1645 BinopI { op=add, lhs=v1635, rhs_imm=1 }          -> x0
@@ -1869,7 +1869,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1635 Phi { incoming=[b108:v1634, b109:v1645], kind=I64 } -> x0
     v1636 Phi { incoming=[b108:v1629, b109:v1643], kind=I64 } -> x1
     v1637 Extend { value=v1635, kind=I32 }                 -> -
-    v1638 BinopI { op=lt, lhs=v1635, rhs_imm=32 }          -> x2 [cmp32]
+    v1638 BinopI { op=lt, lhs=v1635, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v1638, target=b111, fall=b109 }
   block 111  start_pc=0
     v1647 Store { addr=v1626, disp=80, value=v1636, kind=I64 pc_rel } -> -
@@ -1883,7 +1883,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1655 SimdVal { op=__builtin_ia32_pshufb256, imm=None, args=[v163, v172] } -> d2
     v1656 Imm(0)                                           -> -
     v1657 Imm(0)                                           -> -
-    v1658 LocalAddr(-778)                                  -> x6
+    v1658 LocalAddr(-778)                                  -> x2
     v1659 Imm(0)                                           -> -
     v1660 StoreLocal { off=-778, value=v1655, kind=V256 }  -> -
     v1661 LifetimeEnd(0)                                   -> -
@@ -1894,14 +1894,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1666 LocalAddr(-778)                                  -> -
     v1667 Imm(32)                                          -> -
     v1668 Imm(32)                                          -> -
-    v1669 Imm(1099511628211)                               -> x7
+    v1669 Imm(1099511628211)                               -> x6
     v1670 Imm(0)                                           -> x0
     terminator Jmp(b113)
   block 112  start_pc=0
     v1675 Extend { value=v1671, kind=I32 }                 -> -
     v1676 Binop { op=add, lhs=v1658, rhs=v1671 }           -> -
-    v1677 LoadIndexed { base=v1658, index=v1671, scale=1, kind=U8 } -> x2
-    v1678 Binop { op=xor, lhs=v1672, rhs=v1677 }           -> x2
+    v1677 LoadIndexed { base=v1658, index=v1671, scale=1, kind=U8 } -> x7
+    v1678 Binop { op=xor, lhs=v1672, rhs=v1677 }           -> x1
     v1679 Binop { op=mul, lhs=v1678, rhs=v1669 }           -> x1
     v1680 Extend { value=v1671, kind=I32 }                 -> -
     v1681 BinopI { op=add, lhs=v1671, rhs_imm=1 }          -> x0
@@ -1911,7 +1911,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1671 Phi { incoming=[b111:v1670, b112:v1681], kind=I64 } -> x0
     v1672 Phi { incoming=[b111:v1665, b112:v1679], kind=I64 } -> x1
     v1673 Extend { value=v1671, kind=I32 }                 -> -
-    v1674 BinopI { op=lt, lhs=v1671, rhs_imm=32 }          -> x2 [cmp32]
+    v1674 BinopI { op=lt, lhs=v1671, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v1674, target=b114, fall=b112 }
   block 114  start_pc=0
     v1683 Store { addr=v1662, disp=88, value=v1672, kind=I64 pc_rel } -> -
@@ -1922,7 +1922,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1688 Imm(0)                                           -> -
     v1689 SimdVal { op=__builtin_ia32_pslldi256, imm=Some(0), args=[v163] } -> d2
     v1690 Imm(0)                                           -> -
-    v1691 LocalAddr(-779)                                  -> x6
+    v1691 LocalAddr(-779)                                  -> x2
     v1692 Imm(0)                                           -> -
     v1693 StoreLocal { off=-779, value=v1689, kind=V256 }  -> -
     v1694 ImmData(208)                                     -> -
@@ -1932,14 +1932,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1698 LocalAddr(-779)                                  -> -
     v1699 Imm(32)                                          -> -
     v1700 Imm(32)                                          -> -
-    v1701 Imm(1099511628211)                               -> x7
+    v1701 Imm(1099511628211)                               -> x6
     v1702 Imm(0)                                           -> x0
     terminator Jmp(b116)
   block 115  start_pc=0
     v1707 Extend { value=v1703, kind=I32 }                 -> -
     v1708 Binop { op=add, lhs=v1691, rhs=v1703 }           -> -
-    v1709 LoadIndexed { base=v1691, index=v1703, scale=1, kind=U8 } -> x2
-    v1710 Binop { op=xor, lhs=v1704, rhs=v1709 }           -> x2
+    v1709 LoadIndexed { base=v1691, index=v1703, scale=1, kind=U8 } -> x7
+    v1710 Binop { op=xor, lhs=v1704, rhs=v1709 }           -> x1
     v1711 Binop { op=mul, lhs=v1710, rhs=v1701 }           -> x1
     v1712 Extend { value=v1703, kind=I32 }                 -> -
     v1713 BinopI { op=add, lhs=v1703, rhs_imm=1 }          -> x0
@@ -1949,7 +1949,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1703 Phi { incoming=[b114:v1702, b115:v1713], kind=I64 } -> x0
     v1704 Phi { incoming=[b114:v1697, b115:v1711], kind=I64 } -> x1
     v1705 Extend { value=v1703, kind=I32 }                 -> -
-    v1706 BinopI { op=lt, lhs=v1703, rhs_imm=32 }          -> x2 [cmp32]
+    v1706 BinopI { op=lt, lhs=v1703, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v1706, target=b117, fall=b115 }
   block 117  start_pc=0
     v1715 Store { addr=v1694, disp=96, value=v1704, kind=I64 pc_rel } -> -
@@ -1960,7 +1960,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1720 Imm(0)                                           -> -
     v1721 SimdVal { op=__builtin_ia32_pslldi256, imm=Some(7), args=[v163] } -> d2
     v1722 Imm(0)                                           -> -
-    v1723 LocalAddr(-780)                                  -> x6
+    v1723 LocalAddr(-780)                                  -> x2
     v1724 Imm(0)                                           -> -
     v1725 StoreLocal { off=-780, value=v1721, kind=V256 }  -> -
     v1726 ImmData(208)                                     -> -
@@ -1970,14 +1970,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1730 LocalAddr(-780)                                  -> -
     v1731 Imm(32)                                          -> -
     v1732 Imm(32)                                          -> -
-    v1733 Imm(1099511628211)                               -> x7
+    v1733 Imm(1099511628211)                               -> x6
     v1734 Imm(0)                                           -> x0
     terminator Jmp(b119)
   block 118  start_pc=0
     v1739 Extend { value=v1735, kind=I32 }                 -> -
     v1740 Binop { op=add, lhs=v1723, rhs=v1735 }           -> -
-    v1741 LoadIndexed { base=v1723, index=v1735, scale=1, kind=U8 } -> x2
-    v1742 Binop { op=xor, lhs=v1736, rhs=v1741 }           -> x2
+    v1741 LoadIndexed { base=v1723, index=v1735, scale=1, kind=U8 } -> x7
+    v1742 Binop { op=xor, lhs=v1736, rhs=v1741 }           -> x1
     v1743 Binop { op=mul, lhs=v1742, rhs=v1733 }           -> x1
     v1744 Extend { value=v1735, kind=I32 }                 -> -
     v1745 BinopI { op=add, lhs=v1735, rhs_imm=1 }          -> x0
@@ -1987,7 +1987,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1735 Phi { incoming=[b117:v1734, b118:v1745], kind=I64 } -> x0
     v1736 Phi { incoming=[b117:v1729, b118:v1743], kind=I64 } -> x1
     v1737 Extend { value=v1735, kind=I32 }                 -> -
-    v1738 BinopI { op=lt, lhs=v1735, rhs_imm=32 }          -> x2 [cmp32]
+    v1738 BinopI { op=lt, lhs=v1735, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v1738, target=b120, fall=b118 }
   block 120  start_pc=0
     v1747 Store { addr=v1726, disp=96, value=v1736, kind=I64 pc_rel } -> -
@@ -1998,7 +1998,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1752 Imm(0)                                           -> -
     v1753 SimdVal { op=__builtin_ia32_pslldi256, imm=Some(31), args=[v163] } -> d2
     v1754 Imm(0)                                           -> -
-    v1755 LocalAddr(-781)                                  -> x6
+    v1755 LocalAddr(-781)                                  -> x2
     v1756 Imm(0)                                           -> -
     v1757 StoreLocal { off=-781, value=v1753, kind=V256 }  -> -
     v1758 ImmData(208)                                     -> -
@@ -2008,14 +2008,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1762 LocalAddr(-781)                                  -> -
     v1763 Imm(32)                                          -> -
     v1764 Imm(32)                                          -> -
-    v1765 Imm(1099511628211)                               -> x7
+    v1765 Imm(1099511628211)                               -> x6
     v1766 Imm(0)                                           -> x0
     terminator Jmp(b122)
   block 121  start_pc=0
     v1771 Extend { value=v1767, kind=I32 }                 -> -
     v1772 Binop { op=add, lhs=v1755, rhs=v1767 }           -> -
-    v1773 LoadIndexed { base=v1755, index=v1767, scale=1, kind=U8 } -> x2
-    v1774 Binop { op=xor, lhs=v1768, rhs=v1773 }           -> x2
+    v1773 LoadIndexed { base=v1755, index=v1767, scale=1, kind=U8 } -> x7
+    v1774 Binop { op=xor, lhs=v1768, rhs=v1773 }           -> x1
     v1775 Binop { op=mul, lhs=v1774, rhs=v1765 }           -> x1
     v1776 Extend { value=v1767, kind=I32 }                 -> -
     v1777 BinopI { op=add, lhs=v1767, rhs_imm=1 }          -> x0
@@ -2025,7 +2025,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1767 Phi { incoming=[b120:v1766, b121:v1777], kind=I64 } -> x0
     v1768 Phi { incoming=[b120:v1761, b121:v1775], kind=I64 } -> x1
     v1769 Extend { value=v1767, kind=I32 }                 -> -
-    v1770 BinopI { op=lt, lhs=v1767, rhs_imm=32 }          -> x2 [cmp32]
+    v1770 BinopI { op=lt, lhs=v1767, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v1770, target=b123, fall=b121 }
   block 123  start_pc=0
     v1779 Store { addr=v1758, disp=96, value=v1768, kind=I64 pc_rel } -> -
@@ -2036,7 +2036,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1784 Imm(0)                                           -> -
     v1785 SimdVal { op=__builtin_ia32_pslldi256, imm=Some(32), args=[v163] } -> d2
     v1786 Imm(0)                                           -> -
-    v1787 LocalAddr(-782)                                  -> x6
+    v1787 LocalAddr(-782)                                  -> x2
     v1788 Imm(0)                                           -> -
     v1789 StoreLocal { off=-782, value=v1785, kind=V256 }  -> -
     v1790 ImmData(208)                                     -> -
@@ -2046,14 +2046,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1794 LocalAddr(-782)                                  -> -
     v1795 Imm(32)                                          -> -
     v1796 Imm(32)                                          -> -
-    v1797 Imm(1099511628211)                               -> x7
+    v1797 Imm(1099511628211)                               -> x6
     v1798 Imm(0)                                           -> x0
     terminator Jmp(b125)
   block 124  start_pc=0
     v1803 Extend { value=v1799, kind=I32 }                 -> -
     v1804 Binop { op=add, lhs=v1787, rhs=v1799 }           -> -
-    v1805 LoadIndexed { base=v1787, index=v1799, scale=1, kind=U8 } -> x2
-    v1806 Binop { op=xor, lhs=v1800, rhs=v1805 }           -> x2
+    v1805 LoadIndexed { base=v1787, index=v1799, scale=1, kind=U8 } -> x7
+    v1806 Binop { op=xor, lhs=v1800, rhs=v1805 }           -> x1
     v1807 Binop { op=mul, lhs=v1806, rhs=v1797 }           -> x1
     v1808 Extend { value=v1799, kind=I32 }                 -> -
     v1809 BinopI { op=add, lhs=v1799, rhs_imm=1 }          -> x0
@@ -2063,7 +2063,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1799 Phi { incoming=[b123:v1798, b124:v1809], kind=I64 } -> x0
     v1800 Phi { incoming=[b123:v1793, b124:v1807], kind=I64 } -> x1
     v1801 Extend { value=v1799, kind=I32 }                 -> -
-    v1802 BinopI { op=lt, lhs=v1799, rhs_imm=32 }          -> x2 [cmp32]
+    v1802 BinopI { op=lt, lhs=v1799, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v1802, target=b126, fall=b124 }
   block 126  start_pc=0
     v1811 Store { addr=v1790, disp=96, value=v1800, kind=I64 pc_rel } -> -
@@ -2074,7 +2074,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1816 Imm(0)                                           -> -
     v1817 SimdVal { op=__builtin_ia32_psllqi256, imm=Some(13), args=[v163] } -> d2
     v1818 Imm(0)                                           -> -
-    v1819 LocalAddr(-783)                                  -> x6
+    v1819 LocalAddr(-783)                                  -> x2
     v1820 Imm(0)                                           -> -
     v1821 StoreLocal { off=-783, value=v1817, kind=V256 }  -> -
     v1822 ImmData(208)                                     -> -
@@ -2084,14 +2084,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1826 LocalAddr(-783)                                  -> -
     v1827 Imm(32)                                          -> -
     v1828 Imm(32)                                          -> -
-    v1829 Imm(1099511628211)                               -> x7
+    v1829 Imm(1099511628211)                               -> x6
     v1830 Imm(0)                                           -> x0
     terminator Jmp(b128)
   block 127  start_pc=0
     v1835 Extend { value=v1831, kind=I32 }                 -> -
     v1836 Binop { op=add, lhs=v1819, rhs=v1831 }           -> -
-    v1837 LoadIndexed { base=v1819, index=v1831, scale=1, kind=U8 } -> x2
-    v1838 Binop { op=xor, lhs=v1832, rhs=v1837 }           -> x2
+    v1837 LoadIndexed { base=v1819, index=v1831, scale=1, kind=U8 } -> x7
+    v1838 Binop { op=xor, lhs=v1832, rhs=v1837 }           -> x1
     v1839 Binop { op=mul, lhs=v1838, rhs=v1829 }           -> x1
     v1840 Extend { value=v1831, kind=I32 }                 -> -
     v1841 BinopI { op=add, lhs=v1831, rhs_imm=1 }          -> x0
@@ -2101,7 +2101,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1831 Phi { incoming=[b126:v1830, b127:v1841], kind=I64 } -> x0
     v1832 Phi { incoming=[b126:v1825, b127:v1839], kind=I64 } -> x1
     v1833 Extend { value=v1831, kind=I32 }                 -> -
-    v1834 BinopI { op=lt, lhs=v1831, rhs_imm=32 }          -> x2 [cmp32]
+    v1834 BinopI { op=lt, lhs=v1831, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v1834, target=b129, fall=b127 }
   block 129  start_pc=0
     v1843 Store { addr=v1822, disp=104, value=v1832, kind=I64 pc_rel } -> -
@@ -2112,7 +2112,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1848 Imm(0)                                           -> -
     v1849 SimdVal { op=__builtin_ia32_psllqi256, imm=Some(63), args=[v163] } -> d2
     v1850 Imm(0)                                           -> -
-    v1851 LocalAddr(-784)                                  -> x6
+    v1851 LocalAddr(-784)                                  -> x2
     v1852 Imm(0)                                           -> -
     v1853 StoreLocal { off=-784, value=v1849, kind=V256 }  -> -
     v1854 ImmData(208)                                     -> -
@@ -2122,14 +2122,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1858 LocalAddr(-784)                                  -> -
     v1859 Imm(32)                                          -> -
     v1860 Imm(32)                                          -> -
-    v1861 Imm(1099511628211)                               -> x7
+    v1861 Imm(1099511628211)                               -> x6
     v1862 Imm(0)                                           -> x0
     terminator Jmp(b131)
   block 130  start_pc=0
     v1867 Extend { value=v1863, kind=I32 }                 -> -
     v1868 Binop { op=add, lhs=v1851, rhs=v1863 }           -> -
-    v1869 LoadIndexed { base=v1851, index=v1863, scale=1, kind=U8 } -> x2
-    v1870 Binop { op=xor, lhs=v1864, rhs=v1869 }           -> x2
+    v1869 LoadIndexed { base=v1851, index=v1863, scale=1, kind=U8 } -> x7
+    v1870 Binop { op=xor, lhs=v1864, rhs=v1869 }           -> x1
     v1871 Binop { op=mul, lhs=v1870, rhs=v1861 }           -> x1
     v1872 Extend { value=v1863, kind=I32 }                 -> -
     v1873 BinopI { op=add, lhs=v1863, rhs_imm=1 }          -> x0
@@ -2139,7 +2139,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1863 Phi { incoming=[b129:v1862, b130:v1873], kind=I64 } -> x0
     v1864 Phi { incoming=[b129:v1857, b130:v1871], kind=I64 } -> x1
     v1865 Extend { value=v1863, kind=I32 }                 -> -
-    v1866 BinopI { op=lt, lhs=v1863, rhs_imm=32 }          -> x2 [cmp32]
+    v1866 BinopI { op=lt, lhs=v1863, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v1866, target=b132, fall=b130 }
   block 132  start_pc=0
     v1875 Store { addr=v1854, disp=104, value=v1864, kind=I64 pc_rel } -> -
@@ -2150,7 +2150,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1880 Imm(0)                                           -> -
     v1881 SimdVal { op=__builtin_ia32_psllqi256, imm=Some(64), args=[v163] } -> d2
     v1882 Imm(0)                                           -> -
-    v1883 LocalAddr(-785)                                  -> x6
+    v1883 LocalAddr(-785)                                  -> x2
     v1884 Imm(0)                                           -> -
     v1885 StoreLocal { off=-785, value=v1881, kind=V256 }  -> -
     v1886 ImmData(208)                                     -> -
@@ -2160,14 +2160,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1890 LocalAddr(-785)                                  -> -
     v1891 Imm(32)                                          -> -
     v1892 Imm(32)                                          -> -
-    v1893 Imm(1099511628211)                               -> x7
+    v1893 Imm(1099511628211)                               -> x6
     v1894 Imm(0)                                           -> x0
     terminator Jmp(b134)
   block 133  start_pc=0
     v1899 Extend { value=v1895, kind=I32 }                 -> -
     v1900 Binop { op=add, lhs=v1883, rhs=v1895 }           -> -
-    v1901 LoadIndexed { base=v1883, index=v1895, scale=1, kind=U8 } -> x2
-    v1902 Binop { op=xor, lhs=v1896, rhs=v1901 }           -> x2
+    v1901 LoadIndexed { base=v1883, index=v1895, scale=1, kind=U8 } -> x7
+    v1902 Binop { op=xor, lhs=v1896, rhs=v1901 }           -> x1
     v1903 Binop { op=mul, lhs=v1902, rhs=v1893 }           -> x1
     v1904 Extend { value=v1895, kind=I32 }                 -> -
     v1905 BinopI { op=add, lhs=v1895, rhs_imm=1 }          -> x0
@@ -2177,7 +2177,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1895 Phi { incoming=[b132:v1894, b133:v1905], kind=I64 } -> x0
     v1896 Phi { incoming=[b132:v1889, b133:v1903], kind=I64 } -> x1
     v1897 Extend { value=v1895, kind=I32 }                 -> -
-    v1898 BinopI { op=lt, lhs=v1895, rhs_imm=32 }          -> x2 [cmp32]
+    v1898 BinopI { op=lt, lhs=v1895, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v1898, target=b135, fall=b133 }
   block 135  start_pc=0
     v1907 Store { addr=v1886, disp=104, value=v1896, kind=I64 pc_rel } -> -
@@ -2188,7 +2188,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1912 Imm(0)                                           -> -
     v1913 SimdVal { op=__builtin_ia32_psrldi256, imm=Some(5), args=[v163] } -> d2
     v1914 Imm(0)                                           -> -
-    v1915 LocalAddr(-786)                                  -> x6
+    v1915 LocalAddr(-786)                                  -> x2
     v1916 Imm(0)                                           -> -
     v1917 StoreLocal { off=-786, value=v1913, kind=V256 }  -> -
     v1918 ImmData(208)                                     -> -
@@ -2198,14 +2198,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1922 LocalAddr(-786)                                  -> -
     v1923 Imm(32)                                          -> -
     v1924 Imm(32)                                          -> -
-    v1925 Imm(1099511628211)                               -> x7
+    v1925 Imm(1099511628211)                               -> x6
     v1926 Imm(0)                                           -> x0
     terminator Jmp(b137)
   block 136  start_pc=0
     v1931 Extend { value=v1927, kind=I32 }                 -> -
     v1932 Binop { op=add, lhs=v1915, rhs=v1927 }           -> -
-    v1933 LoadIndexed { base=v1915, index=v1927, scale=1, kind=U8 } -> x2
-    v1934 Binop { op=xor, lhs=v1928, rhs=v1933 }           -> x2
+    v1933 LoadIndexed { base=v1915, index=v1927, scale=1, kind=U8 } -> x7
+    v1934 Binop { op=xor, lhs=v1928, rhs=v1933 }           -> x1
     v1935 Binop { op=mul, lhs=v1934, rhs=v1925 }           -> x1
     v1936 Extend { value=v1927, kind=I32 }                 -> -
     v1937 BinopI { op=add, lhs=v1927, rhs_imm=1 }          -> x0
@@ -2215,7 +2215,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1927 Phi { incoming=[b135:v1926, b136:v1937], kind=I64 } -> x0
     v1928 Phi { incoming=[b135:v1921, b136:v1935], kind=I64 } -> x1
     v1929 Extend { value=v1927, kind=I32 }                 -> -
-    v1930 BinopI { op=lt, lhs=v1927, rhs_imm=32 }          -> x2 [cmp32]
+    v1930 BinopI { op=lt, lhs=v1927, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v1930, target=b138, fall=b136 }
   block 138  start_pc=0
     v1939 Store { addr=v1918, disp=112, value=v1928, kind=I64 pc_rel } -> -
@@ -2226,7 +2226,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1944 Imm(0)                                           -> -
     v1945 SimdVal { op=__builtin_ia32_psrldi256, imm=Some(32), args=[v163] } -> d2
     v1946 Imm(0)                                           -> -
-    v1947 LocalAddr(-787)                                  -> x6
+    v1947 LocalAddr(-787)                                  -> x2
     v1948 Imm(0)                                           -> -
     v1949 StoreLocal { off=-787, value=v1945, kind=V256 }  -> -
     v1950 ImmData(208)                                     -> -
@@ -2236,14 +2236,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1954 LocalAddr(-787)                                  -> -
     v1955 Imm(32)                                          -> -
     v1956 Imm(32)                                          -> -
-    v1957 Imm(1099511628211)                               -> x7
+    v1957 Imm(1099511628211)                               -> x6
     v1958 Imm(0)                                           -> x0
     terminator Jmp(b140)
   block 139  start_pc=0
     v1963 Extend { value=v1959, kind=I32 }                 -> -
     v1964 Binop { op=add, lhs=v1947, rhs=v1959 }           -> -
-    v1965 LoadIndexed { base=v1947, index=v1959, scale=1, kind=U8 } -> x2
-    v1966 Binop { op=xor, lhs=v1960, rhs=v1965 }           -> x2
+    v1965 LoadIndexed { base=v1947, index=v1959, scale=1, kind=U8 } -> x7
+    v1966 Binop { op=xor, lhs=v1960, rhs=v1965 }           -> x1
     v1967 Binop { op=mul, lhs=v1966, rhs=v1957 }           -> x1
     v1968 Extend { value=v1959, kind=I32 }                 -> -
     v1969 BinopI { op=add, lhs=v1959, rhs_imm=1 }          -> x0
@@ -2253,7 +2253,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1959 Phi { incoming=[b138:v1958, b139:v1969], kind=I64 } -> x0
     v1960 Phi { incoming=[b138:v1953, b139:v1967], kind=I64 } -> x1
     v1961 Extend { value=v1959, kind=I32 }                 -> -
-    v1962 BinopI { op=lt, lhs=v1959, rhs_imm=32 }          -> x2 [cmp32]
+    v1962 BinopI { op=lt, lhs=v1959, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v1962, target=b141, fall=b139 }
   block 141  start_pc=0
     v1971 Store { addr=v1950, disp=112, value=v1960, kind=I64 pc_rel } -> -
@@ -2264,7 +2264,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1976 Imm(0)                                           -> -
     v1977 SimdVal { op=__builtin_ia32_psrlqi256, imm=Some(33), args=[v163] } -> d2
     v1978 Imm(0)                                           -> -
-    v1979 LocalAddr(-788)                                  -> x6
+    v1979 LocalAddr(-788)                                  -> x2
     v1980 Imm(0)                                           -> -
     v1981 StoreLocal { off=-788, value=v1977, kind=V256 }  -> -
     v1982 ImmData(208)                                     -> -
@@ -2274,14 +2274,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1986 LocalAddr(-788)                                  -> -
     v1987 Imm(32)                                          -> -
     v1988 Imm(32)                                          -> -
-    v1989 Imm(1099511628211)                               -> x7
+    v1989 Imm(1099511628211)                               -> x6
     v1990 Imm(0)                                           -> x0
     terminator Jmp(b143)
   block 142  start_pc=0
     v1995 Extend { value=v1991, kind=I32 }                 -> -
     v1996 Binop { op=add, lhs=v1979, rhs=v1991 }           -> -
-    v1997 LoadIndexed { base=v1979, index=v1991, scale=1, kind=U8 } -> x2
-    v1998 Binop { op=xor, lhs=v1992, rhs=v1997 }           -> x2
+    v1997 LoadIndexed { base=v1979, index=v1991, scale=1, kind=U8 } -> x7
+    v1998 Binop { op=xor, lhs=v1992, rhs=v1997 }           -> x1
     v1999 Binop { op=mul, lhs=v1998, rhs=v1989 }           -> x1
     v2000 Extend { value=v1991, kind=I32 }                 -> -
     v2001 BinopI { op=add, lhs=v1991, rhs_imm=1 }          -> x0
@@ -2291,7 +2291,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v1991 Phi { incoming=[b141:v1990, b142:v2001], kind=I64 } -> x0
     v1992 Phi { incoming=[b141:v1985, b142:v1999], kind=I64 } -> x1
     v1993 Extend { value=v1991, kind=I32 }                 -> -
-    v1994 BinopI { op=lt, lhs=v1991, rhs_imm=32 }          -> x2 [cmp32]
+    v1994 BinopI { op=lt, lhs=v1991, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v1994, target=b144, fall=b142 }
   block 144  start_pc=0
     v2003 Store { addr=v1982, disp=112, value=v1992, kind=I64 pc_rel } -> -
@@ -2302,7 +2302,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2008 Imm(0)                                           -> -
     v2009 SimdVal { op=__builtin_ia32_psrlqi256, imm=Some(64), args=[v163] } -> d2
     v2010 Imm(0)                                           -> -
-    v2011 LocalAddr(-789)                                  -> x6
+    v2011 LocalAddr(-789)                                  -> x2
     v2012 Imm(0)                                           -> -
     v2013 StoreLocal { off=-789, value=v2009, kind=V256 }  -> -
     v2014 ImmData(208)                                     -> -
@@ -2312,14 +2312,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2018 LocalAddr(-789)                                  -> -
     v2019 Imm(32)                                          -> -
     v2020 Imm(32)                                          -> -
-    v2021 Imm(1099511628211)                               -> x7
+    v2021 Imm(1099511628211)                               -> x6
     v2022 Imm(0)                                           -> x0
     terminator Jmp(b146)
   block 145  start_pc=0
     v2027 Extend { value=v2023, kind=I32 }                 -> -
     v2028 Binop { op=add, lhs=v2011, rhs=v2023 }           -> -
-    v2029 LoadIndexed { base=v2011, index=v2023, scale=1, kind=U8 } -> x2
-    v2030 Binop { op=xor, lhs=v2024, rhs=v2029 }           -> x2
+    v2029 LoadIndexed { base=v2011, index=v2023, scale=1, kind=U8 } -> x7
+    v2030 Binop { op=xor, lhs=v2024, rhs=v2029 }           -> x1
     v2031 Binop { op=mul, lhs=v2030, rhs=v2021 }           -> x1
     v2032 Extend { value=v2023, kind=I32 }                 -> -
     v2033 BinopI { op=add, lhs=v2023, rhs_imm=1 }          -> x0
@@ -2329,7 +2329,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2023 Phi { incoming=[b144:v2022, b145:v2033], kind=I64 } -> x0
     v2024 Phi { incoming=[b144:v2017, b145:v2031], kind=I64 } -> x1
     v2025 Extend { value=v2023, kind=I32 }                 -> -
-    v2026 BinopI { op=lt, lhs=v2023, rhs_imm=32 }          -> x2 [cmp32]
+    v2026 BinopI { op=lt, lhs=v2023, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v2026, target=b147, fall=b145 }
   block 147  start_pc=0
     v2035 Store { addr=v2014, disp=112, value=v2024, kind=I64 pc_rel } -> -
@@ -2340,7 +2340,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2040 Imm(0)                                           -> -
     v2041 SimdVal { op=__builtin_ia32_pslldqi256, imm=Some(0), args=[v163] } -> d2
     v2042 Imm(0)                                           -> -
-    v2043 LocalAddr(-790)                                  -> x6
+    v2043 LocalAddr(-790)                                  -> x2
     v2044 Imm(0)                                           -> -
     v2045 StoreLocal { off=-790, value=v2041, kind=V256 }  -> -
     v2046 ImmData(208)                                     -> -
@@ -2350,14 +2350,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2050 LocalAddr(-790)                                  -> -
     v2051 Imm(32)                                          -> -
     v2052 Imm(32)                                          -> -
-    v2053 Imm(1099511628211)                               -> x7
+    v2053 Imm(1099511628211)                               -> x6
     v2054 Imm(0)                                           -> x0
     terminator Jmp(b149)
   block 148  start_pc=0
     v2059 Extend { value=v2055, kind=I32 }                 -> -
     v2060 Binop { op=add, lhs=v2043, rhs=v2055 }           -> -
-    v2061 LoadIndexed { base=v2043, index=v2055, scale=1, kind=U8 } -> x2
-    v2062 Binop { op=xor, lhs=v2056, rhs=v2061 }           -> x2
+    v2061 LoadIndexed { base=v2043, index=v2055, scale=1, kind=U8 } -> x7
+    v2062 Binop { op=xor, lhs=v2056, rhs=v2061 }           -> x1
     v2063 Binop { op=mul, lhs=v2062, rhs=v2053 }           -> x1
     v2064 Extend { value=v2055, kind=I32 }                 -> -
     v2065 BinopI { op=add, lhs=v2055, rhs_imm=1 }          -> x0
@@ -2367,7 +2367,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2055 Phi { incoming=[b147:v2054, b148:v2065], kind=I64 } -> x0
     v2056 Phi { incoming=[b147:v2049, b148:v2063], kind=I64 } -> x1
     v2057 Extend { value=v2055, kind=I32 }                 -> -
-    v2058 BinopI { op=lt, lhs=v2055, rhs_imm=32 }          -> x2 [cmp32]
+    v2058 BinopI { op=lt, lhs=v2055, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v2058, target=b150, fall=b148 }
   block 150  start_pc=0
     v2067 Store { addr=v2046, disp=120, value=v2056, kind=I64 pc_rel } -> -
@@ -2378,7 +2378,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2072 Imm(0)                                           -> -
     v2073 SimdVal { op=__builtin_ia32_pslldqi256, imm=Some(3), args=[v163] } -> d2
     v2074 Imm(0)                                           -> -
-    v2075 LocalAddr(-791)                                  -> x6
+    v2075 LocalAddr(-791)                                  -> x2
     v2076 Imm(0)                                           -> -
     v2077 StoreLocal { off=-791, value=v2073, kind=V256 }  -> -
     v2078 ImmData(208)                                     -> -
@@ -2388,14 +2388,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2082 LocalAddr(-791)                                  -> -
     v2083 Imm(32)                                          -> -
     v2084 Imm(32)                                          -> -
-    v2085 Imm(1099511628211)                               -> x7
+    v2085 Imm(1099511628211)                               -> x6
     v2086 Imm(0)                                           -> x0
     terminator Jmp(b152)
   block 151  start_pc=0
     v2091 Extend { value=v2087, kind=I32 }                 -> -
     v2092 Binop { op=add, lhs=v2075, rhs=v2087 }           -> -
-    v2093 LoadIndexed { base=v2075, index=v2087, scale=1, kind=U8 } -> x2
-    v2094 Binop { op=xor, lhs=v2088, rhs=v2093 }           -> x2
+    v2093 LoadIndexed { base=v2075, index=v2087, scale=1, kind=U8 } -> x7
+    v2094 Binop { op=xor, lhs=v2088, rhs=v2093 }           -> x1
     v2095 Binop { op=mul, lhs=v2094, rhs=v2085 }           -> x1
     v2096 Extend { value=v2087, kind=I32 }                 -> -
     v2097 BinopI { op=add, lhs=v2087, rhs_imm=1 }          -> x0
@@ -2405,7 +2405,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2087 Phi { incoming=[b150:v2086, b151:v2097], kind=I64 } -> x0
     v2088 Phi { incoming=[b150:v2081, b151:v2095], kind=I64 } -> x1
     v2089 Extend { value=v2087, kind=I32 }                 -> -
-    v2090 BinopI { op=lt, lhs=v2087, rhs_imm=32 }          -> x2 [cmp32]
+    v2090 BinopI { op=lt, lhs=v2087, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v2090, target=b153, fall=b151 }
   block 153  start_pc=0
     v2099 Store { addr=v2078, disp=120, value=v2088, kind=I64 pc_rel } -> -
@@ -2416,7 +2416,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2104 Imm(0)                                           -> -
     v2105 SimdVal { op=__builtin_ia32_pslldqi256, imm=Some(15), args=[v163] } -> d2
     v2106 Imm(0)                                           -> -
-    v2107 LocalAddr(-792)                                  -> x6
+    v2107 LocalAddr(-792)                                  -> x2
     v2108 Imm(0)                                           -> -
     v2109 StoreLocal { off=-792, value=v2105, kind=V256 }  -> -
     v2110 ImmData(208)                                     -> -
@@ -2426,14 +2426,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2114 LocalAddr(-792)                                  -> -
     v2115 Imm(32)                                          -> -
     v2116 Imm(32)                                          -> -
-    v2117 Imm(1099511628211)                               -> x7
+    v2117 Imm(1099511628211)                               -> x6
     v2118 Imm(0)                                           -> x0
     terminator Jmp(b155)
   block 154  start_pc=0
     v2123 Extend { value=v2119, kind=I32 }                 -> -
     v2124 Binop { op=add, lhs=v2107, rhs=v2119 }           -> -
-    v2125 LoadIndexed { base=v2107, index=v2119, scale=1, kind=U8 } -> x2
-    v2126 Binop { op=xor, lhs=v2120, rhs=v2125 }           -> x2
+    v2125 LoadIndexed { base=v2107, index=v2119, scale=1, kind=U8 } -> x7
+    v2126 Binop { op=xor, lhs=v2120, rhs=v2125 }           -> x1
     v2127 Binop { op=mul, lhs=v2126, rhs=v2117 }           -> x1
     v2128 Extend { value=v2119, kind=I32 }                 -> -
     v2129 BinopI { op=add, lhs=v2119, rhs_imm=1 }          -> x0
@@ -2443,7 +2443,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2119 Phi { incoming=[b153:v2118, b154:v2129], kind=I64 } -> x0
     v2120 Phi { incoming=[b153:v2113, b154:v2127], kind=I64 } -> x1
     v2121 Extend { value=v2119, kind=I32 }                 -> -
-    v2122 BinopI { op=lt, lhs=v2119, rhs_imm=32 }          -> x2 [cmp32]
+    v2122 BinopI { op=lt, lhs=v2119, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v2122, target=b156, fall=b154 }
   block 156  start_pc=0
     v2131 Store { addr=v2110, disp=120, value=v2120, kind=I64 pc_rel } -> -
@@ -2454,7 +2454,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2136 Imm(0)                                           -> -
     v2137 SimdVal { op=__builtin_ia32_pslldqi256, imm=Some(16), args=[v163] } -> d2
     v2138 Imm(0)                                           -> -
-    v2139 LocalAddr(-793)                                  -> x6
+    v2139 LocalAddr(-793)                                  -> x2
     v2140 Imm(0)                                           -> -
     v2141 StoreLocal { off=-793, value=v2137, kind=V256 }  -> -
     v2142 ImmData(208)                                     -> -
@@ -2464,14 +2464,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2146 LocalAddr(-793)                                  -> -
     v2147 Imm(32)                                          -> -
     v2148 Imm(32)                                          -> -
-    v2149 Imm(1099511628211)                               -> x7
+    v2149 Imm(1099511628211)                               -> x6
     v2150 Imm(0)                                           -> x0
     terminator Jmp(b158)
   block 157  start_pc=0
     v2155 Extend { value=v2151, kind=I32 }                 -> -
     v2156 Binop { op=add, lhs=v2139, rhs=v2151 }           -> -
-    v2157 LoadIndexed { base=v2139, index=v2151, scale=1, kind=U8 } -> x2
-    v2158 Binop { op=xor, lhs=v2152, rhs=v2157 }           -> x2
+    v2157 LoadIndexed { base=v2139, index=v2151, scale=1, kind=U8 } -> x7
+    v2158 Binop { op=xor, lhs=v2152, rhs=v2157 }           -> x1
     v2159 Binop { op=mul, lhs=v2158, rhs=v2149 }           -> x1
     v2160 Extend { value=v2151, kind=I32 }                 -> -
     v2161 BinopI { op=add, lhs=v2151, rhs_imm=1 }          -> x0
@@ -2481,7 +2481,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2151 Phi { incoming=[b156:v2150, b157:v2161], kind=I64 } -> x0
     v2152 Phi { incoming=[b156:v2145, b157:v2159], kind=I64 } -> x1
     v2153 Extend { value=v2151, kind=I32 }                 -> -
-    v2154 BinopI { op=lt, lhs=v2151, rhs_imm=32 }          -> x2 [cmp32]
+    v2154 BinopI { op=lt, lhs=v2151, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v2154, target=b159, fall=b157 }
   block 159  start_pc=0
     v2163 Store { addr=v2142, disp=120, value=v2152, kind=I64 pc_rel } -> -
@@ -2492,7 +2492,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2168 Imm(0)                                           -> -
     v2169 SimdVal { op=__builtin_ia32_psrldqi256, imm=Some(1), args=[v163] } -> d2
     v2170 Imm(0)                                           -> -
-    v2171 LocalAddr(-794)                                  -> x6
+    v2171 LocalAddr(-794)                                  -> x2
     v2172 Imm(0)                                           -> -
     v2173 StoreLocal { off=-794, value=v2169, kind=V256 }  -> -
     v2174 ImmData(208)                                     -> -
@@ -2502,14 +2502,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2178 LocalAddr(-794)                                  -> -
     v2179 Imm(32)                                          -> -
     v2180 Imm(32)                                          -> -
-    v2181 Imm(1099511628211)                               -> x7
+    v2181 Imm(1099511628211)                               -> x6
     v2182 Imm(0)                                           -> x0
     terminator Jmp(b161)
   block 160  start_pc=0
     v2187 Extend { value=v2183, kind=I32 }                 -> -
     v2188 Binop { op=add, lhs=v2171, rhs=v2183 }           -> -
-    v2189 LoadIndexed { base=v2171, index=v2183, scale=1, kind=U8 } -> x2
-    v2190 Binop { op=xor, lhs=v2184, rhs=v2189 }           -> x2
+    v2189 LoadIndexed { base=v2171, index=v2183, scale=1, kind=U8 } -> x7
+    v2190 Binop { op=xor, lhs=v2184, rhs=v2189 }           -> x1
     v2191 Binop { op=mul, lhs=v2190, rhs=v2181 }           -> x1
     v2192 Extend { value=v2183, kind=I32 }                 -> -
     v2193 BinopI { op=add, lhs=v2183, rhs_imm=1 }          -> x0
@@ -2519,7 +2519,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2183 Phi { incoming=[b159:v2182, b160:v2193], kind=I64 } -> x0
     v2184 Phi { incoming=[b159:v2177, b160:v2191], kind=I64 } -> x1
     v2185 Extend { value=v2183, kind=I32 }                 -> -
-    v2186 BinopI { op=lt, lhs=v2183, rhs_imm=32 }          -> x2 [cmp32]
+    v2186 BinopI { op=lt, lhs=v2183, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v2186, target=b162, fall=b160 }
   block 162  start_pc=0
     v2195 Store { addr=v2174, disp=128, value=v2184, kind=I64 pc_rel } -> -
@@ -2530,7 +2530,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2200 Imm(0)                                           -> -
     v2201 SimdVal { op=__builtin_ia32_psrldqi256, imm=Some(9), args=[v163] } -> d2
     v2202 Imm(0)                                           -> -
-    v2203 LocalAddr(-795)                                  -> x6
+    v2203 LocalAddr(-795)                                  -> x2
     v2204 Imm(0)                                           -> -
     v2205 StoreLocal { off=-795, value=v2201, kind=V256 }  -> -
     v2206 ImmData(208)                                     -> -
@@ -2540,14 +2540,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2210 LocalAddr(-795)                                  -> -
     v2211 Imm(32)                                          -> -
     v2212 Imm(32)                                          -> -
-    v2213 Imm(1099511628211)                               -> x7
+    v2213 Imm(1099511628211)                               -> x6
     v2214 Imm(0)                                           -> x0
     terminator Jmp(b164)
   block 163  start_pc=0
     v2219 Extend { value=v2215, kind=I32 }                 -> -
     v2220 Binop { op=add, lhs=v2203, rhs=v2215 }           -> -
-    v2221 LoadIndexed { base=v2203, index=v2215, scale=1, kind=U8 } -> x2
-    v2222 Binop { op=xor, lhs=v2216, rhs=v2221 }           -> x2
+    v2221 LoadIndexed { base=v2203, index=v2215, scale=1, kind=U8 } -> x7
+    v2222 Binop { op=xor, lhs=v2216, rhs=v2221 }           -> x1
     v2223 Binop { op=mul, lhs=v2222, rhs=v2213 }           -> x1
     v2224 Extend { value=v2215, kind=I32 }                 -> -
     v2225 BinopI { op=add, lhs=v2215, rhs_imm=1 }          -> x0
@@ -2557,7 +2557,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2215 Phi { incoming=[b162:v2214, b163:v2225], kind=I64 } -> x0
     v2216 Phi { incoming=[b162:v2209, b163:v2223], kind=I64 } -> x1
     v2217 Extend { value=v2215, kind=I32 }                 -> -
-    v2218 BinopI { op=lt, lhs=v2215, rhs_imm=32 }          -> x2 [cmp32]
+    v2218 BinopI { op=lt, lhs=v2215, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v2218, target=b165, fall=b163 }
   block 165  start_pc=0
     v2227 Store { addr=v2206, disp=128, value=v2216, kind=I64 pc_rel } -> -
@@ -2568,7 +2568,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2232 Imm(0)                                           -> -
     v2233 SimdVal { op=__builtin_ia32_psrldqi256, imm=Some(16), args=[v163] } -> d2
     v2234 Imm(0)                                           -> -
-    v2235 LocalAddr(-796)                                  -> x6
+    v2235 LocalAddr(-796)                                  -> x2
     v2236 Imm(0)                                           -> -
     v2237 StoreLocal { off=-796, value=v2233, kind=V256 }  -> -
     v2238 ImmData(208)                                     -> -
@@ -2578,14 +2578,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2242 LocalAddr(-796)                                  -> -
     v2243 Imm(32)                                          -> -
     v2244 Imm(32)                                          -> -
-    v2245 Imm(1099511628211)                               -> x7
+    v2245 Imm(1099511628211)                               -> x6
     v2246 Imm(0)                                           -> x0
     terminator Jmp(b167)
   block 166  start_pc=0
     v2251 Extend { value=v2247, kind=I32 }                 -> -
     v2252 Binop { op=add, lhs=v2235, rhs=v2247 }           -> -
-    v2253 LoadIndexed { base=v2235, index=v2247, scale=1, kind=U8 } -> x2
-    v2254 Binop { op=xor, lhs=v2248, rhs=v2253 }           -> x2
+    v2253 LoadIndexed { base=v2235, index=v2247, scale=1, kind=U8 } -> x7
+    v2254 Binop { op=xor, lhs=v2248, rhs=v2253 }           -> x1
     v2255 Binop { op=mul, lhs=v2254, rhs=v2245 }           -> x1
     v2256 Extend { value=v2247, kind=I32 }                 -> -
     v2257 BinopI { op=add, lhs=v2247, rhs_imm=1 }          -> x0
@@ -2595,7 +2595,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2247 Phi { incoming=[b165:v2246, b166:v2257], kind=I64 } -> x0
     v2248 Phi { incoming=[b165:v2241, b166:v2255], kind=I64 } -> x1
     v2249 Extend { value=v2247, kind=I32 }                 -> -
-    v2250 BinopI { op=lt, lhs=v2247, rhs_imm=32 }          -> x2 [cmp32]
+    v2250 BinopI { op=lt, lhs=v2247, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v2250, target=b168, fall=b166 }
   block 168  start_pc=0
     v2259 Store { addr=v2238, disp=128, value=v2248, kind=I64 pc_rel } -> -
@@ -2609,7 +2609,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2267 SimdVal { op=__builtin_ia32_psubusw256, imm=None, args=[v163, v172] } -> d2
     v2268 Imm(0)                                           -> -
     v2269 Imm(0)                                           -> -
-    v2270 LocalAddr(-797)                                  -> x6
+    v2270 LocalAddr(-797)                                  -> x2
     v2271 Imm(0)                                           -> -
     v2272 StoreLocal { off=-797, value=v2267, kind=V256 }  -> -
     v2273 LifetimeEnd(0)                                   -> -
@@ -2620,14 +2620,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2278 LocalAddr(-797)                                  -> -
     v2279 Imm(32)                                          -> -
     v2280 Imm(32)                                          -> -
-    v2281 Imm(1099511628211)                               -> x7
+    v2281 Imm(1099511628211)                               -> x6
     v2282 Imm(0)                                           -> x0
     terminator Jmp(b170)
   block 169  start_pc=0
     v2287 Extend { value=v2283, kind=I32 }                 -> -
     v2288 Binop { op=add, lhs=v2270, rhs=v2283 }           -> -
-    v2289 LoadIndexed { base=v2270, index=v2283, scale=1, kind=U8 } -> x2
-    v2290 Binop { op=xor, lhs=v2284, rhs=v2289 }           -> x2
+    v2289 LoadIndexed { base=v2270, index=v2283, scale=1, kind=U8 } -> x7
+    v2290 Binop { op=xor, lhs=v2284, rhs=v2289 }           -> x1
     v2291 Binop { op=mul, lhs=v2290, rhs=v2281 }           -> x1
     v2292 Extend { value=v2283, kind=I32 }                 -> -
     v2293 BinopI { op=add, lhs=v2283, rhs_imm=1 }          -> x0
@@ -2637,7 +2637,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2283 Phi { incoming=[b168:v2282, b169:v2293], kind=I64 } -> x0
     v2284 Phi { incoming=[b168:v2277, b169:v2291], kind=I64 } -> x1
     v2285 Extend { value=v2283, kind=I32 }                 -> -
-    v2286 BinopI { op=lt, lhs=v2283, rhs_imm=32 }          -> x2 [cmp32]
+    v2286 BinopI { op=lt, lhs=v2283, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v2286, target=b171, fall=b169 }
   block 171  start_pc=0
     v2295 Store { addr=v2274, disp=136, value=v2284, kind=I64 pc_rel } -> -
@@ -2651,7 +2651,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2303 SimdVal { op=__builtin_ia32_punpckldq256, imm=None, args=[v163, v172] } -> d2
     v2304 Imm(0)                                           -> -
     v2305 Imm(0)                                           -> -
-    v2306 LocalAddr(-798)                                  -> x6
+    v2306 LocalAddr(-798)                                  -> x2
     v2307 Imm(0)                                           -> -
     v2308 StoreLocal { off=-798, value=v2303, kind=V256 }  -> -
     v2309 LifetimeEnd(0)                                   -> -
@@ -2662,14 +2662,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2314 LocalAddr(-798)                                  -> -
     v2315 Imm(32)                                          -> -
     v2316 Imm(32)                                          -> -
-    v2317 Imm(1099511628211)                               -> x7
+    v2317 Imm(1099511628211)                               -> x6
     v2318 Imm(0)                                           -> x0
     terminator Jmp(b173)
   block 172  start_pc=0
     v2323 Extend { value=v2319, kind=I32 }                 -> -
     v2324 Binop { op=add, lhs=v2306, rhs=v2319 }           -> -
-    v2325 LoadIndexed { base=v2306, index=v2319, scale=1, kind=U8 } -> x2
-    v2326 Binop { op=xor, lhs=v2320, rhs=v2325 }           -> x2
+    v2325 LoadIndexed { base=v2306, index=v2319, scale=1, kind=U8 } -> x7
+    v2326 Binop { op=xor, lhs=v2320, rhs=v2325 }           -> x1
     v2327 Binop { op=mul, lhs=v2326, rhs=v2317 }           -> x1
     v2328 Extend { value=v2319, kind=I32 }                 -> -
     v2329 BinopI { op=add, lhs=v2319, rhs_imm=1 }          -> x0
@@ -2679,7 +2679,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2319 Phi { incoming=[b171:v2318, b172:v2329], kind=I64 } -> x0
     v2320 Phi { incoming=[b171:v2313, b172:v2327], kind=I64 } -> x1
     v2321 Extend { value=v2319, kind=I32 }                 -> -
-    v2322 BinopI { op=lt, lhs=v2319, rhs_imm=32 }          -> x2 [cmp32]
+    v2322 BinopI { op=lt, lhs=v2319, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v2322, target=b174, fall=b172 }
   block 174  start_pc=0
     v2331 Store { addr=v2310, disp=144, value=v2320, kind=I64 pc_rel } -> -
@@ -2693,7 +2693,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2339 SimdVal { op=__builtin_ia32_punpckhdq256, imm=None, args=[v163, v172] } -> d2
     v2340 Imm(0)                                           -> -
     v2341 Imm(0)                                           -> -
-    v2342 LocalAddr(-799)                                  -> x6
+    v2342 LocalAddr(-799)                                  -> x2
     v2343 Imm(0)                                           -> -
     v2344 StoreLocal { off=-799, value=v2339, kind=V256 }  -> -
     v2345 LifetimeEnd(0)                                   -> -
@@ -2704,14 +2704,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2350 LocalAddr(-799)                                  -> -
     v2351 Imm(32)                                          -> -
     v2352 Imm(32)                                          -> -
-    v2353 Imm(1099511628211)                               -> x7
+    v2353 Imm(1099511628211)                               -> x6
     v2354 Imm(0)                                           -> x0
     terminator Jmp(b176)
   block 175  start_pc=0
     v2359 Extend { value=v2355, kind=I32 }                 -> -
     v2360 Binop { op=add, lhs=v2342, rhs=v2355 }           -> -
-    v2361 LoadIndexed { base=v2342, index=v2355, scale=1, kind=U8 } -> x2
-    v2362 Binop { op=xor, lhs=v2356, rhs=v2361 }           -> x2
+    v2361 LoadIndexed { base=v2342, index=v2355, scale=1, kind=U8 } -> x7
+    v2362 Binop { op=xor, lhs=v2356, rhs=v2361 }           -> x1
     v2363 Binop { op=mul, lhs=v2362, rhs=v2353 }           -> x1
     v2364 Extend { value=v2355, kind=I32 }                 -> -
     v2365 BinopI { op=add, lhs=v2355, rhs_imm=1 }          -> x0
@@ -2721,7 +2721,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2355 Phi { incoming=[b174:v2354, b175:v2365], kind=I64 } -> x0
     v2356 Phi { incoming=[b174:v2349, b175:v2363], kind=I64 } -> x1
     v2357 Extend { value=v2355, kind=I32 }                 -> -
-    v2358 BinopI { op=lt, lhs=v2355, rhs_imm=32 }          -> x2 [cmp32]
+    v2358 BinopI { op=lt, lhs=v2355, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v2358, target=b177, fall=b175 }
   block 177  start_pc=0
     v2367 Store { addr=v2346, disp=144, value=v2356, kind=I64 pc_rel } -> -
@@ -2735,7 +2735,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2375 SimdVal { op=__builtin_ia32_punpcklqdq256, imm=None, args=[v163, v172] } -> d2
     v2376 Imm(0)                                           -> -
     v2377 Imm(0)                                           -> -
-    v2378 LocalAddr(-800)                                  -> x6
+    v2378 LocalAddr(-800)                                  -> x2
     v2379 Imm(0)                                           -> -
     v2380 StoreLocal { off=-800, value=v2375, kind=V256 }  -> -
     v2381 LifetimeEnd(0)                                   -> -
@@ -2746,14 +2746,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2386 LocalAddr(-800)                                  -> -
     v2387 Imm(32)                                          -> -
     v2388 Imm(32)                                          -> -
-    v2389 Imm(1099511628211)                               -> x7
+    v2389 Imm(1099511628211)                               -> x6
     v2390 Imm(0)                                           -> x0
     terminator Jmp(b179)
   block 178  start_pc=0
     v2395 Extend { value=v2391, kind=I32 }                 -> -
     v2396 Binop { op=add, lhs=v2378, rhs=v2391 }           -> -
-    v2397 LoadIndexed { base=v2378, index=v2391, scale=1, kind=U8 } -> x2
-    v2398 Binop { op=xor, lhs=v2392, rhs=v2397 }           -> x2
+    v2397 LoadIndexed { base=v2378, index=v2391, scale=1, kind=U8 } -> x7
+    v2398 Binop { op=xor, lhs=v2392, rhs=v2397 }           -> x1
     v2399 Binop { op=mul, lhs=v2398, rhs=v2389 }           -> x1
     v2400 Extend { value=v2391, kind=I32 }                 -> -
     v2401 BinopI { op=add, lhs=v2391, rhs_imm=1 }          -> x0
@@ -2763,7 +2763,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2391 Phi { incoming=[b177:v2390, b178:v2401], kind=I64 } -> x0
     v2392 Phi { incoming=[b177:v2385, b178:v2399], kind=I64 } -> x1
     v2393 Extend { value=v2391, kind=I32 }                 -> -
-    v2394 BinopI { op=lt, lhs=v2391, rhs_imm=32 }          -> x2 [cmp32]
+    v2394 BinopI { op=lt, lhs=v2391, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v2394, target=b180, fall=b178 }
   block 180  start_pc=0
     v2403 Store { addr=v2382, disp=152, value=v2392, kind=I64 pc_rel } -> -
@@ -2777,7 +2777,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2411 SimdVal { op=__builtin_ia32_punpckhqdq256, imm=None, args=[v163, v172] } -> d0
     v2412 Imm(0)                                           -> -
     v2413 Imm(0)                                           -> -
-    v2414 LocalAddr(-801)                                  -> x6
+    v2414 LocalAddr(-801)                                  -> x2
     v2415 Imm(0)                                           -> -
     v2416 StoreLocal { off=-801, value=v2411, kind=V256 }  -> -
     v2417 LifetimeEnd(0)                                   -> -
@@ -2788,14 +2788,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2422 LocalAddr(-801)                                  -> -
     v2423 Imm(32)                                          -> -
     v2424 Imm(32)                                          -> -
-    v2425 Imm(1099511628211)                               -> x7
+    v2425 Imm(1099511628211)                               -> x6
     v2426 Imm(0)                                           -> x0
     terminator Jmp(b182)
   block 181  start_pc=0
     v2431 Extend { value=v2427, kind=I32 }                 -> -
     v2432 Binop { op=add, lhs=v2414, rhs=v2427 }           -> -
-    v2433 LoadIndexed { base=v2414, index=v2427, scale=1, kind=U8 } -> x2
-    v2434 Binop { op=xor, lhs=v2428, rhs=v2433 }           -> x2
+    v2433 LoadIndexed { base=v2414, index=v2427, scale=1, kind=U8 } -> x7
+    v2434 Binop { op=xor, lhs=v2428, rhs=v2433 }           -> x1
     v2435 Binop { op=mul, lhs=v2434, rhs=v2425 }           -> x1
     v2436 Extend { value=v2427, kind=I32 }                 -> -
     v2437 BinopI { op=add, lhs=v2427, rhs_imm=1 }          -> x0
@@ -2805,7 +2805,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2427 Phi { incoming=[b180:v2426, b181:v2437], kind=I64 } -> x0
     v2428 Phi { incoming=[b180:v2421, b181:v2435], kind=I64 } -> x1
     v2429 Extend { value=v2427, kind=I32 }                 -> -
-    v2430 BinopI { op=lt, lhs=v2427, rhs_imm=32 }          -> x2 [cmp32]
+    v2430 BinopI { op=lt, lhs=v2427, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v2430, target=b183, fall=b181 }
   block 183  start_pc=0
     v2439 Store { addr=v2418, disp=152, value=v2428, kind=I64 pc_rel } -> -
@@ -2846,7 +2846,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2474 BinopI { op=add, lhs=v2446, rhs_imm=28 }         -> -
     v2475 StoreLocal { off=-802, disp=28, value=v2472, kind=I32 } -> -
     v2476 LocalAddr(-802)                                  -> x0
-    v2477 LocalAddr(-803)                                  -> x6
+    v2477 LocalAddr(-803)                                  -> x2
     v2478 Mcpy { dst=v2477, src=v2476, size=32, align=32 } -> -
     v2479 ImmData(208)                                     -> -
     v2480 Imm(160)                                         -> -
@@ -2855,14 +2855,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2483 LocalAddr(-803)                                  -> -
     v2484 Imm(32)                                          -> -
     v2485 Imm(32)                                          -> -
-    v2486 Imm(1099511628211)                               -> x7
+    v2486 Imm(1099511628211)                               -> x6
     v2487 Imm(0)                                           -> x0
     terminator Jmp(b185)
   block 184  start_pc=0
     v2492 Extend { value=v2488, kind=I32 }                 -> -
     v2493 Binop { op=add, lhs=v2477, rhs=v2488 }           -> -
-    v2494 LoadIndexed { base=v2477, index=v2488, scale=1, kind=U8 } -> x2
-    v2495 Binop { op=xor, lhs=v2489, rhs=v2494 }           -> x2
+    v2494 LoadIndexed { base=v2477, index=v2488, scale=1, kind=U8 } -> x7
+    v2495 Binop { op=xor, lhs=v2489, rhs=v2494 }           -> x1
     v2496 Binop { op=mul, lhs=v2495, rhs=v2486 }           -> x1
     v2497 Extend { value=v2488, kind=I32 }                 -> -
     v2498 BinopI { op=add, lhs=v2488, rhs_imm=1 }          -> x0
@@ -2872,7 +2872,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2488 Phi { incoming=[b183:v2487, b184:v2498], kind=I64 } -> x0
     v2489 Phi { incoming=[b183:v2482, b184:v2496], kind=I64 } -> x1
     v2490 Extend { value=v2488, kind=I32 }                 -> -
-    v2491 BinopI { op=lt, lhs=v2488, rhs_imm=32 }          -> x2 [cmp32]
+    v2491 BinopI { op=lt, lhs=v2488, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v2491, target=b186, fall=b184 }
   block 186  start_pc=0
     v2500 Store { addr=v2479, disp=160, value=v2489, kind=I64 pc_rel } -> -
@@ -2913,7 +2913,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2535 BinopI { op=add, lhs=v2504, rhs_imm=28 }         -> -
     v2536 StoreLocal { off=-804, disp=28, value=v2533, kind=I32 } -> -
     v2537 LocalAddr(-804)                                  -> -
-    v2538 LocalAddr(-805)                                  -> x6
+    v2538 LocalAddr(-805)                                  -> x2
     v2539 Mcpy { dst=v2538, src=v2504, size=32, align=32 } -> -
     v2540 ImmData(208)                                     -> -
     v2541 Imm(160)                                         -> -
@@ -2922,14 +2922,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2544 LocalAddr(-805)                                  -> -
     v2545 Imm(32)                                          -> -
     v2546 Imm(32)                                          -> -
-    v2547 Imm(1099511628211)                               -> x7
+    v2547 Imm(1099511628211)                               -> x6
     v2548 Imm(0)                                           -> x0
     terminator Jmp(b188)
   block 187  start_pc=0
     v2553 Extend { value=v2549, kind=I32 }                 -> -
     v2554 Binop { op=add, lhs=v2538, rhs=v2549 }           -> -
-    v2555 LoadIndexed { base=v2538, index=v2549, scale=1, kind=U8 } -> x2
-    v2556 Binop { op=xor, lhs=v2550, rhs=v2555 }           -> x2
+    v2555 LoadIndexed { base=v2538, index=v2549, scale=1, kind=U8 } -> x7
+    v2556 Binop { op=xor, lhs=v2550, rhs=v2555 }           -> x1
     v2557 Binop { op=mul, lhs=v2556, rhs=v2547 }           -> x1
     v2558 Extend { value=v2549, kind=I32 }                 -> -
     v2559 BinopI { op=add, lhs=v2549, rhs_imm=1 }          -> x0
@@ -2939,7 +2939,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2549 Phi { incoming=[b186:v2548, b187:v2559], kind=I64 } -> x0
     v2550 Phi { incoming=[b186:v2543, b187:v2557], kind=I64 } -> x1
     v2551 Extend { value=v2549, kind=I32 }                 -> -
-    v2552 BinopI { op=lt, lhs=v2549, rhs_imm=32 }          -> x2 [cmp32]
+    v2552 BinopI { op=lt, lhs=v2549, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v2552, target=b189, fall=b187 }
   block 189  start_pc=0
     v2561 Store { addr=v2540, disp=160, value=v2550, kind=I64 pc_rel } -> -
@@ -2961,7 +2961,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2577 BinopI { op=add, lhs=v2565, rhs_imm=24 }         -> -
     v2578 StoreLocal { off=-806, disp=24, value=v2575, kind=I64 } -> -
     v2579 LocalAddr(-806)                                  -> -
-    v2580 LocalAddr(-807)                                  -> x6
+    v2580 LocalAddr(-807)                                  -> x2
     v2581 Mcpy { dst=v2580, src=v2565, size=32, align=32 } -> -
     v2582 ImmData(208)                                     -> -
     v2583 Imm(160)                                         -> -
@@ -2970,14 +2970,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2586 LocalAddr(-807)                                  -> -
     v2587 Imm(32)                                          -> -
     v2588 Imm(32)                                          -> -
-    v2589 Imm(1099511628211)                               -> x7
+    v2589 Imm(1099511628211)                               -> x6
     v2590 Imm(0)                                           -> x0
     terminator Jmp(b191)
   block 190  start_pc=0
     v2595 Extend { value=v2591, kind=I32 }                 -> -
     v2596 Binop { op=add, lhs=v2580, rhs=v2591 }           -> -
-    v2597 LoadIndexed { base=v2580, index=v2591, scale=1, kind=U8 } -> x2
-    v2598 Binop { op=xor, lhs=v2592, rhs=v2597 }           -> x2
+    v2597 LoadIndexed { base=v2580, index=v2591, scale=1, kind=U8 } -> x7
+    v2598 Binop { op=xor, lhs=v2592, rhs=v2597 }           -> x1
     v2599 Binop { op=mul, lhs=v2598, rhs=v2589 }           -> x1
     v2600 Extend { value=v2591, kind=I32 }                 -> -
     v2601 BinopI { op=add, lhs=v2591, rhs_imm=1 }          -> x0
@@ -2987,7 +2987,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2591 Phi { incoming=[b189:v2590, b190:v2601], kind=I64 } -> x0
     v2592 Phi { incoming=[b189:v2585, b190:v2599], kind=I64 } -> x1
     v2593 Extend { value=v2591, kind=I32 }                 -> -
-    v2594 BinopI { op=lt, lhs=v2591, rhs_imm=32 }          -> x2 [cmp32]
+    v2594 BinopI { op=lt, lhs=v2591, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v2594, target=b192, fall=b190 }
   block 192  start_pc=0
     v2603 Store { addr=v2582, disp=160, value=v2592, kind=I64 pc_rel } -> -
@@ -3124,7 +3124,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2734 BinopI { op=add, lhs=v2715, rhs_imm=31 }         -> -
     v2735 StoreLocal { off=-808, disp=31, value=v2732, kind=I8 } -> -
     v2736 LocalAddr(-808)                                  -> -
-    v2737 LocalAddr(-809)                                  -> x6
+    v2737 LocalAddr(-809)                                  -> x2
     v2738 Mcpy { dst=v2737, src=v2715, size=32, align=32 } -> -
     v2739 ImmData(208)                                     -> -
     v2740 Imm(160)                                         -> -
@@ -3133,14 +3133,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2743 LocalAddr(-809)                                  -> -
     v2744 Imm(32)                                          -> -
     v2745 Imm(32)                                          -> -
-    v2746 Imm(1099511628211)                               -> x7
+    v2746 Imm(1099511628211)                               -> x6
     v2747 Imm(0)                                           -> x0
     terminator Jmp(b194)
   block 193  start_pc=0
     v2752 Extend { value=v2748, kind=I32 }                 -> -
     v2753 Binop { op=add, lhs=v2737, rhs=v2748 }           -> -
-    v2754 LoadIndexed { base=v2737, index=v2748, scale=1, kind=U8 } -> x2
-    v2755 Binop { op=xor, lhs=v2749, rhs=v2754 }           -> x2
+    v2754 LoadIndexed { base=v2737, index=v2748, scale=1, kind=U8 } -> x7
+    v2755 Binop { op=xor, lhs=v2749, rhs=v2754 }           -> x1
     v2756 Binop { op=mul, lhs=v2755, rhs=v2746 }           -> x1
     v2757 Extend { value=v2748, kind=I32 }                 -> -
     v2758 BinopI { op=add, lhs=v2748, rhs_imm=1 }          -> x0
@@ -3150,7 +3150,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2748 Phi { incoming=[b192:v2747, b193:v2758], kind=I64 } -> x0
     v2749 Phi { incoming=[b192:v2742, b193:v2756], kind=I64 } -> x1
     v2750 Extend { value=v2748, kind=I32 }                 -> -
-    v2751 BinopI { op=lt, lhs=v2748, rhs_imm=32 }          -> x2 [cmp32]
+    v2751 BinopI { op=lt, lhs=v2748, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v2751, target=b195, fall=b193 }
   block 195  start_pc=0
     v2760 Store { addr=v2739, disp=160, value=v2749, kind=I64 pc_rel } -> -
@@ -3266,7 +3266,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2870 BinopI { op=add, lhs=v2837, rhs_imm=26 }         -> -
     v2871 Imm(0)                                           -> -
     v2872 Imm(27)                                          -> -
-    v2873 LocalAddr(-810)                                  -> x6
+    v2873 LocalAddr(-810)                                  -> x2
     v2874 BinopI { op=add, lhs=v2873, rhs_imm=27 }         -> -
     v2875 Imm(0)                                           -> -
     v2876 Imm(28)                                          -> -
@@ -3296,14 +3296,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2900 LocalAddr(-810)                                  -> -
     v2901 Imm(32)                                          -> -
     v2902 Imm(32)                                          -> -
-    v2903 Imm(1099511628211)                               -> x7
+    v2903 Imm(1099511628211)                               -> x6
     v2904 Imm(0)                                           -> x0
     terminator Jmp(b197)
   block 196  start_pc=0
     v2909 Extend { value=v2905, kind=I32 }                 -> -
     v2910 Binop { op=add, lhs=v2873, rhs=v2905 }           -> -
-    v2911 LoadIndexed { base=v2873, index=v2905, scale=1, kind=U8 } -> x2
-    v2912 Binop { op=xor, lhs=v2906, rhs=v2911 }           -> x2
+    v2911 LoadIndexed { base=v2873, index=v2905, scale=1, kind=U8 } -> x7
+    v2912 Binop { op=xor, lhs=v2906, rhs=v2911 }           -> x1
     v2913 Binop { op=mul, lhs=v2912, rhs=v2903 }           -> x1
     v2914 Extend { value=v2905, kind=I32 }                 -> -
     v2915 BinopI { op=add, lhs=v2905, rhs_imm=1 }          -> x0
@@ -3313,7 +3313,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=12
     v2905 Phi { incoming=[b195:v2904, b196:v2915], kind=I64 } -> x0
     v2906 Phi { incoming=[b195:v2899, b196:v2913], kind=I64 } -> x1
     v2907 Extend { value=v2905, kind=I32 }                 -> -
-    v2908 BinopI { op=lt, lhs=v2905, rhs_imm=32 }          -> x2 [cmp32]
+    v2908 BinopI { op=lt, lhs=v2905, rhs_imm=32 }          -> x7 [cmp32]
     terminator Bz { cond=v2908, target=b198, fall=b196 }
   block 198  start_pc=0
     v2917 Store { addr=v2896, disp=160, value=v2906, kind=I64 pc_rel } -> -

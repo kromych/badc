@@ -29,8 +29,7 @@ Disassembly of section .text:
                	vmovddup	%xmm0, %xmm6            # xmm6 = xmm0[0,0]
                	vmovddup	%xmm1, %xmm4            # xmm4 = xmm1[0,0]
                	movups	(%rdi), %xmm2
-               	movups	(%rsi), %xmm3
-               	vsubpd	%xmm3, %xmm2, %xmm3
+               	vsubpd	(%rsi), %xmm2, %xmm3
                	vfnmadd231pd	%xmm4, %xmm3, %xmm2 # xmm2 = -(xmm3 * xmm4) + xmm2
                	movsd	0x10(%rdi), %xmm4
                	vsubsd	0x10(%rsi), %xmm4, %xmm5
@@ -46,24 +45,21 @@ Disassembly of section .text:
 
 <quad_add_f64>:
                	vmovups	(%rsi), %ymm0
-               	vmovups	(%rdx), %ymm1
-               	vaddpd	%ymm1, %ymm0, %ymm0
+               	vaddpd	(%rdx), %ymm0, %ymm0
                	vmovups	%ymm0, (%rdi)
                	vzeroupper
                	retq
 
 <quad_shift_i32>:
                	movups	(%rsi), %xmm0
-               	movups	(%rdx), %xmm1
-               	vpsubd	%xmm1, %xmm0, %xmm0
+               	vpsubd	(%rdx), %xmm0, %xmm0
                	pslld	$0x2, %xmm0
                	movups	%xmm0, (%rdi)
                	retq
 
 <oct_shl_promo_i16>:
                	movups	(%rsi), %xmm0
-               	movups	(%rdx), %xmm1
-               	vpaddw	%xmm1, %xmm0, %xmm0
+               	vpaddw	(%rdx), %xmm0, %xmm0
                	psllw	$0x3, %xmm0
                	movups	%xmm0, (%rdi)
                	retq

@@ -48,8 +48,7 @@ Disassembly of section .text:
                	leaq	<rip>, %rcx
                	vmovups	(%rcx), %ymm3
                	movups	0x20(%rsp), %xmm1
-               	movups	(%rax), %xmm5
-               	vaddps	%xmm5, %xmm1, %xmm5
+               	vaddps	(%rax), %xmm1, %xmm5
                	movups	%xmm5, (%rsp)
                	vmovaps	%xmm1, %xmm5
                	movss	0x30(%rsp), %xmm6
@@ -73,7 +72,6 @@ Disassembly of section .text:
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
-               	nopl	(%rax)
                	cmpl	$0x10, %eax
                	jl	<addr>
                	movups	0x20(%rsp), %xmm1
@@ -102,7 +100,6 @@ Disassembly of section .text:
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
-               	nop
                	cmpl	$0x10, %eax
                	jl	<addr>
                	movups	0x20(%rsp), %xmm1
@@ -131,7 +128,6 @@ Disassembly of section .text:
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
-               	nop
                	cmpl	$0x10, %eax
                	jl	<addr>
                	movups	0x20(%rsp), %xmm1
@@ -160,7 +156,6 @@ Disassembly of section .text:
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
-               	nop
                	cmpl	$0x10, %eax
                	jl	<addr>
                	vaddpd	%xmm4, %xmm0, %xmm1
@@ -355,6 +350,7 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	movzbq	(%rsp,%rax), %rsi
                	movzbq	-0x10(%rbp,%rax), %rdi
+               	nopl	(%rax,%rax)
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
@@ -426,7 +422,6 @@ Disassembly of section .text:
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
-               	nopl	(%rax,%rax)
                	cmpl	$0x10, %eax
                	jl	<addr>
                	leaq	0x20(%rsp), %rax
@@ -466,6 +461,7 @@ Disassembly of section .text:
                	vzeroupper
                	movzbq	(%rsp,%rax), %rsi
                	movzbq	0x40(%rsp,%rax), %rdi
+               	nopw	(%rax,%rax)
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax

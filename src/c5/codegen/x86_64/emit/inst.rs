@@ -271,6 +271,9 @@ pub(super) fn emit_inst(
     let pending_func_fixups = &mut *cx.pending_func_fixups;
     let tls_index_fixups = &mut *cx.tls_index_fixups;
     let elf_tpoff_fixups = &mut *cx.elf_tpoff_fixups;
+    if let Some(mem) = alloc.selection.vector_memory.get(&v) {
+        return super::intrinsic::emit_vector_memory(code, inst, mem);
+    }
     match inst {
         Inst::AllocaInit(slot) => {
             // Slot 0: this function doesn't use alloca. Non-zero:

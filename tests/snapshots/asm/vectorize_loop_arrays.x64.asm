@@ -38,13 +38,10 @@ Disassembly of section .text:
                	xorl	%r8d, %r8d
                	leaq	(%rsi,%r8), %r10
                	vmovups	(%r10), %ymm0
-               	leaq	(%rdx,%r8), %r10
-               	vmovups	(%r10), %ymm1
-               	vaddps	%ymm1, %ymm0, %ymm0
+               	vaddps	(%rdx,%r8), %ymm0, %ymm0
                	leaq	(%rdi,%r8), %r10
                	vmovups	%ymm0, (%r10)
                	addq	$0x20, %r8
-               	nop
                	cmpq	%r9, %r8
                	jne	<addr>
                	vzeroupper
@@ -54,7 +51,6 @@ Disassembly of section .text:
                	vaddss	(%rdx,%rax,4), %xmm0, %xmm0
                	vmovss	%xmm0, (%rdi,%rax,4)
                	incq	%rax
-               	nop
                	cmpl	%ecx, %eax
                	jl	<addr>
                	popq	%rbx

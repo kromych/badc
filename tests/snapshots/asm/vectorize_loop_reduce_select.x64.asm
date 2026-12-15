@@ -36,9 +36,7 @@ Disassembly of section .text:
                	shlq	$0x2, %r8
                	xorl	%ecx, %ecx
                	vpxor	%xmm0, %xmm0, %xmm0
-               	leaq	(%rdi,%rcx), %r9
-               	vmovups	(%r9), %ymm1
-               	vpaddd	%ymm1, %ymm0, %ymm0
+               	vpaddd	(%rdi,%rcx), %ymm0, %ymm0
                	addq	$0x20, %rcx
                	cmpq	%r8, %rcx
                	jne	<addr>
@@ -73,9 +71,7 @@ Disassembly of section .text:
                	shlq	$0x2, %r8
                	xorl	%ecx, %ecx
                	vpxor	%xmm0, %xmm0, %xmm0
-               	leaq	(%rdi,%rcx), %r9
-               	vmovups	(%r9), %ymm1
-               	vpxor	%ymm1, %ymm0, %ymm0
+               	vpxor	(%rdi,%rcx), %ymm0, %ymm0
                	addq	$0x20, %rcx
                	cmpq	%r8, %rcx
                	jne	<addr>

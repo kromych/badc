@@ -99,7 +99,7 @@ impl Compiler {
     /// `LocalInit`: a scalar AST expression, a runtime per-element store
     /// list (over an optional aggregate zero-fill), an aggregate Mcpy
     /// source, or nothing. Takes the carriers, leaving them empty.
-    fn drain_pending_local_init(&mut self) -> super::super::ast::LocalInit {
+    pub(super) fn drain_pending_local_init(&mut self) -> super::super::ast::LocalInit {
         let scalar = self.pending_local_init_ast.take();
         let aggregate = self.pending_local_aggregate_ast.take();
         let runtime_elements = self.pending_local_runtime_elements.take();

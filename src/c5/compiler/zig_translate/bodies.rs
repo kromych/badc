@@ -117,6 +117,29 @@ pub(super) fn translate<'c>(
     Ok((heads, out))
 }
 
+/// File-scope object `sym`'s initializer as written, and the type of the
+/// object a string literal fills exactly (Translator.transInitListExpr).
+pub(super) fn static_init(t: &mut Tr<'_>, sym: usize, zig_ty: &str) -> Option<(String, String)> {
+    let c = t.c;
+    let (f, init) = c.zig.as_ref()?.inits.get(&sym)?;
+    if matches!(init, LocalInit::None) {
+        return None;
+    }
+    let s = &c.symbols[sym];
+    let dims = bounds(s.array_size, &s.array_dims, s.is_zero_len_array);
+    let mut b = Body {
+        t,
+        f,
+        vars: Vec::new(),
+        blocks: alloc::vec![Block::default()],
+        objects: Vec::new(),
+    };
+    let mut ty = zig_ty.to_string();
+    let td = s.binding.decl_spelling.typedef;
+    let x = b.initializer(init, (s.type_, td), &dims, &mut ty).ok()?;
+    Some((x.render(0), ty))
+}
+
 impl<'c> Body<'_, 'c> {
     /// `base`, suffixed `_N` while a scope declares it, added to the
     /// innermost block; a reservation keeps `base` as the alias
@@ -381,9 +404,8 @@ impl<'c> Body<'_, 'c> {
             return Err(());
         }
         let dims = bounds(var.array_size, &var.array_dims, false);
-        let record = self.t.record_id(ty);
         let scalar = ct::is_integer_scalar_ty(ty) || ct::is_pointer_ty(ty) || fp(ty);
-        if dims.is_empty() && record.is_none() && !scalar {
+        if dims.is_empty() && self.t.record_id(ty).is_none() && !scalar {
             return Err(());
         }
         let td = var.decl_spelling.typedef;
@@ -397,24 +419,7 @@ impl<'c> Body<'_, 'c> {
             protos: &[],
         };
         let mut zig_ty = self.t.view_ty(&v).map_err(|_| ())?;
-        let init = match (init, record) {
-            (LocalInit::None, _) => E::atom("undefined"),
-            (LocalInit::Runtime { elements, .. }, _) if !dims.is_empty() => {
-                let (x, typed) = self.array_init((ty, &zig_ty, td), &dims, elements, 0)?;
-                zig_ty = typed.unwrap_or(zig_ty);
-                x
-            }
-            (LocalInit::Fill { byte: 0, .. }, _) if !dims.is_empty() => {
-                self.array_init((ty, &zig_ty, td), &dims, &[], 0)?.0
-            }
-            _ if !dims.is_empty() => return Err(()),
-            (LocalInit::Scalar(e), _) => self.coerced(*e, ty)?,
-            (LocalInit::Runtime { elements, .. }, Some(id)) => {
-                self.record_init(id, &zig_ty, elements, 0)?
-            }
-            (LocalInit::Fill { byte: 0, .. }, Some(id)) => self.record_init(id, &zig_ty, &[], 0)?,
-            _ => return Err(()),
-        };
+        let init = self.initializer(init, (ty, td), &dims, &mut zig_ty)?;
         let n = self.declare(name, false);
         self.objects.push((sym, Some(slot_off), n.clone()));
         let kw = if ct::is_const_object_ty(ty) {
@@ -426,6 +431,37 @@ impl<'c> Body<'_, 'c> {
         out.push(S::Var(format!("{kw} {id}: {zig_ty} = "), init));
         out.push(S::Expr(E::Atom(format!("_ = &{id}"))));
         Ok(())
+    }
+
+    /// Initializer `init` of an object of type `ty`, of bounds `dims`, spelled
+    /// `zig_ty` through typedef `td`, which a string literal retypes.
+    fn initializer(
+        &mut self,
+        init: &LocalInit,
+        (ty, td): (i64, Option<u32>),
+        dims: &[i64],
+        zig_ty: &mut String,
+    ) -> R<E> {
+        Ok(match (init, self.t.record_id(ty)) {
+            (LocalInit::None, _) => E::atom("undefined"),
+            (LocalInit::Runtime { elements, .. }, _) if !dims.is_empty() => {
+                let (x, typed) = self.array_init((ty, zig_ty, td), dims, elements, 0)?;
+                if let Some(t) = typed {
+                    *zig_ty = t;
+                }
+                x
+            }
+            (LocalInit::Fill { byte: 0, .. }, _) if !dims.is_empty() => {
+                self.array_init((ty, zig_ty, td), dims, &[], 0)?.0
+            }
+            _ if !dims.is_empty() => return Err(()),
+            (LocalInit::Scalar(e), _) => self.coerced(*e, ty)?,
+            (LocalInit::Runtime { elements, .. }, Some(id)) => {
+                self.record_init(id, zig_ty, elements, 0)?
+            }
+            (LocalInit::Fill { byte: 0, .. }, Some(id)) => self.record_init(id, zig_ty, &[], 0)?,
+            _ => return Err(()),
+        })
     }
 
     /// `T{ .f = v, ... }` for the elements of a brace initializer that fall
@@ -1277,7 +1313,10 @@ impl<'c> Body<'_, 'c> {
             .then(|| self.string_init_literal(elements, 0));
         let x = match lit.flatten() {
             Some(lit) => self.string(lit).ok_or(())?,
-            None => self.array_init((ty, &zt, None), &[array_size], elements, 0)?.0,
+            None => {
+                self.array_init((ty, &zt, None), &[array_size], elements, 0)?
+                    .0
+            }
         };
         Ok(E::Builtin("as", alloc::vec![E::Atom(zt), x]))
     }

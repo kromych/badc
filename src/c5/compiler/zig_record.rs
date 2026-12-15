@@ -8,6 +8,8 @@ use alloc::vec::Vec;
 
 use super::types;
 use super::{Compiler, Site};
+use crate::c5::ast::{FinishedFunction, LocalInit};
+use crate::c5::lexer::LexerSnapshot;
 use crate::c5::preprocessor::MacroDef;
 use crate::c5::symbol::{DeclSpelling, FnParams};
 
@@ -61,6 +63,8 @@ pub(crate) struct ZigRecord {
     pub field_protos: HashMap<(usize, usize), Protos>,
     /// What the declaration being parsed spelled so far.
     protos: Protos,
+    /// File-scope objects' initializers as written, with their parse's nodes.
+    pub inits: HashMap<usize, (FinishedFunction, LocalInit)>,
     body_depth: u32,
 }
 
@@ -185,6 +189,145 @@ impl Compiler {
             _ => false,
         };
         (array || !shaped).then_some(crate::c5::ast::Spelling::SizeofExpr(id))
+    }
+
+    /// The parse at a file-scope object's `=`, when a translation spells
+    /// its initializer as written.
+    pub(super) fn zig_init_from(&self) -> Option<LexerSnapshot> {
+        (self.zig.is_some() && !self.in_function_body()).then(|| self.lex.snapshot())
+    }
+
+    /// Parse file-scope object `idx`'s initializer again from its `=` at
+    /// `from`, as an automatic object's and unevaluated, for its elements as
+    /// written. It ends where the parse that wrote the object's bytes at
+    /// `base`, of the thread-local image where `tls`, did, and they agree;
+    /// its reports go.
+    pub(super) fn zig_static_init(
+        &mut self,
+        idx: usize,
+        ty: i64,
+        from: LexerSnapshot,
+        (base, tls): (i64, bool),
+    ) {
+        let (end, reported, at) = (self.lex.snapshot(), self.sink.mark(), self.lex.tok_start());
+        self.restore_lex(from);
+        let carriers = self.take_pending_local_carriers();
+        let walked = self.discard_operand(|c| c.zig_init_walk(idx, ty), |_| ());
+        let init = self.drain_pending_local_init();
+        self.restore_pending_local_carriers(carriers);
+        let s = &self.symbols[idx];
+        let count = if s.is_zero_len_array {
+            0
+        } else {
+            s.array_size.max(1)
+        };
+        let bytes = self.size_of_type(ty) * count as usize;
+        let whole = walked.is_ok()
+            && self.lex.tok_start() == at
+            && self.zig_init_agrees(&init, ty, (base as usize, tls), bytes);
+        self.sink.rollback(reported);
+        self.restore_lex(end);
+        let mut ast = core::mem::take(&mut self.ast);
+        ast.fn_types = core::mem::take(&mut self.expr_fns);
+        if whole && let Some(z) = self.zig.as_mut() {
+            let f = FinishedFunction {
+                ast,
+                ..FinishedFunction::default()
+            };
+            z.inits.insert(idx, (f, init));
+        }
+    }
+
+    /// Whether elements `init` give the `bytes` bytes at `base`, in order:
+    /// an integer literal or a zero range its value, a relocated slot an
+    /// element that is neither, and a byte no element covers zero.
+    fn zig_init_agrees(
+        &self,
+        init: &LocalInit,
+        ty: i64,
+        (base, tls): (usize, bool),
+        bytes: usize,
+    ) -> bool {
+        use crate::c5::ast::{Expr, RuntimeInitElement, RuntimeInitValue as V};
+        let one;
+        let elements = match init {
+            LocalInit::Runtime { elements, .. } => &elements[..],
+            &LocalInit::Scalar(e) => {
+                let value = V::Expr(e);
+                let bitfield = None;
+                one = [RuntimeInitElement {
+                    offset: 0,
+                    value,
+                    ty,
+                    bitfield,
+                }];
+                &one[..]
+            }
+            _ => return false,
+        };
+        let (data, relocs) = match tls {
+            true => (&self.tls_data, &self.tls_data_relocs),
+            false => (&self.data, &self.data_relocs),
+        };
+        let Some(image) = data.get(base..base + bytes) else {
+            return false;
+        };
+        // Per byte: `None` untouched, `Some(None)` any value.
+        let mut want: Vec<Option<Option<u8>>> = alloc::vec![None; bytes];
+        for el in elements {
+            let at = el.offset as usize;
+            let (n, lit) = match el.value {
+                V::Expr(id) => match *self.ast.expr(id) {
+                    Expr::IntLit { val, .. } if el.bitfield.is_none() => {
+                        (self.size_of_type(el.ty), Some(val))
+                    }
+                    _ => (self.size_of_type(el.ty), None),
+                },
+                V::Zero { bytes } => (bytes as usize, Some(0)),
+                V::Copy { bytes, .. } => (bytes as usize, None),
+            };
+            let Some(span) = want.get_mut(at..at + n) else {
+                return false;
+            };
+            let le = lit.map(|v| (v as i128).to_le_bytes());
+            for (i, b) in span.iter_mut().enumerate() {
+                *b = Some(le.map(|le| le.get(i).copied().unwrap_or(0)));
+            }
+        }
+        let others = (self.code_relocs.iter().map(|r| r.data_offset))
+            .chain(self.extern_data_relocs.iter().map(|r| r.data_offset))
+            .filter(|_| !tls);
+        let relocs = relocs.iter().map(|r| r.data_offset).chain(others);
+        let mut slots =
+            relocs.filter_map(|o| (o as usize).checked_sub(base).filter(|&o| o < bytes));
+        let bytes_agree = (want.iter().zip(image)).all(|(w, &b)| match w {
+            None => b == 0,
+            Some(None) => true,
+            Some(Some(v)) => b == *v,
+        });
+        bytes_agree && slots.all(|o| want[o] == Some(None))
+    }
+
+    fn zig_init_walk(&mut self, idx: usize, ty: i64) -> Result<(), crate::c5::error::C5Error> {
+        let (size, inner) = (self.symbols[idx].array_size, self.inner_dims_of(idx));
+        let name = self.symbols[idx].name.clone();
+        self.next()?;
+        if size > 0
+            && inner.is_empty()
+            && self.zig_string_stores(ty, Some(size as usize))?.is_some()
+        {
+            return Ok(());
+        }
+        if size > 0 {
+            let elem_fn = self.elem_fn_type(idx);
+            self.emit_local_array_init_runtime(0, 0, (ty, elem_fn), size, &inner, &name)?;
+        } else if self.is_traversable_aggregate_ty(ty) && self.lex.tk == '{' {
+            self.emit_struct_runtime_at(0, 0, types::struct_id_of(ty), true)?;
+        } else {
+            let target_fn = self.object_fn_type(idx);
+            self.emit_local_init_store(0, ty, target_fn)?;
+        }
+        Ok(())
     }
 
     /// Whether an automatic object's initializer is staged as the stores of
@@ -341,5 +484,57 @@ impl Compiler {
                 at,
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Compiler;
+    use crate::c5::ast::{Expr, LocalInit, RuntimeInitElement, RuntimeInitValue};
+    use crate::c5::token::Ty;
+
+    /// A file-scope initializer's elements are kept for its translation
+    /// only where they give the bytes the object's own parse wrote.
+    #[test]
+    fn static_initializer_elements_must_give_the_object_bytes() {
+        let mut c = Compiler::new(alloc::string::String::new());
+        c.data = alloc::vec![1, 0, 0, 0, 2, 0, 0, 0];
+        let int = Ty::Int as i64;
+        let pos = c.ast_src_pos();
+        let one = c.ast.push_expr(Expr::IntLit { val: 1, ty: int }, pos);
+        let two = c.ast.push_expr(Expr::IntLit { val: 2, ty: int }, pos);
+        let el = |offset, e| RuntimeInitElement {
+            offset,
+            value: RuntimeInitValue::Expr(e),
+            ty: int,
+            bitfield: None,
+        };
+        let agree = |c: &Compiler, elements| {
+            let init = LocalInit::Runtime {
+                zero_init: None,
+                elements,
+            };
+            c.zig_init_agrees(&init, int, (0, false), 8)
+        };
+        assert!(agree(&c, alloc::vec![el(0, one), el(4, two)]));
+        assert!(agree(&c, alloc::vec![el(0, two), el(4, two), el(0, one)]));
+        assert!(!agree(&c, alloc::vec![el(0, one), el(4, one)]));
+        assert!(!agree(&c, alloc::vec![el(0, one)]));
+        assert!(!agree(&c, alloc::vec![el(4, two), el(4, one)]));
+        let s = c.ast.push_expr(
+            Expr::StrLit {
+                data_off: 0,
+                ty: int,
+            },
+            pos,
+        );
+        c.data_relocs.push(crate::c5::program::DataReloc {
+            data_offset: 4,
+            target_offset: 0,
+            target_anchor: 0,
+            target_sym: None,
+        });
+        assert!(agree(&c, alloc::vec![el(0, one), el(4, s)]));
+        assert!(!agree(&c, alloc::vec![el(0, one), el(4, two)]));
     }
 }

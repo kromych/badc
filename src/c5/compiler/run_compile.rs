@@ -2866,6 +2866,7 @@ impl Compiler {
                 prior_array_size,
             );
         }
+        let zig_from = self.zig_init_from();
         self.next()?;
         // A thread-local array is laid out in `.data` as a static one is,
         // its initializer's staging area, and moved to thread-local storage
@@ -2875,6 +2876,10 @@ impl Compiler {
             self.define_deferred_struct_array(id_idx, ty, decl_align, reuse_tentative)?;
         } else {
             self.define_deferred_scalar_array(id_idx, ty, decl_align, reuse_tentative)?;
+        }
+        if let Some(from) = zig_from {
+            let base = self.symbols[id_idx].val;
+            self.zig_static_init(id_idx, ty, from, (base, false));
         }
         if thread_local {
             let obj_align = self.symbols[id_idx].data_align.max(1) as usize;
@@ -3249,6 +3254,7 @@ impl Compiler {
         } else {
             slot
         };
+        let zig_from = self.zig_init_from();
         self.next()?;
         // C99 6.5.2.5: `static T g = (T){ ... }` initializes the aggregate from a
         // compound literal of its own type; dropping the redundant cast leaves the
@@ -3325,6 +3331,9 @@ impl Compiler {
             for _ in 0..cl_parens {
                 self.accept(')')?;
             }
+        }
+        if let Some(from) = zig_from {
+            self.zig_static_init(id_idx, ty, from, (var_offset, thread_local && !staged));
         }
         if staged {
             self.move_staged_image(var_offset as usize, bytes, slot as usize)?;

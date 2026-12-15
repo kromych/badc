@@ -635,7 +635,7 @@ impl<'c> Tr<'c> {
             dims: &dims,
             protos: self.sym_protos(sym),
         };
-        let ty = match self.view_ty(&v) {
+        let mut ty = match self.view_ty(&v) {
             Ok(t) => t,
             Err(_) => {
                 self.fail_decl(at, &name, "unable to translate variable declaration type");
@@ -670,8 +670,15 @@ impl<'c> Tr<'c> {
             let kw = if is_const { "const" } else { "var" };
             format!("pub extern {tls}{kw} {id}: {ty};\n")
         } else {
+            let written = s
+                .has_initializer
+                .then(|| super::bodies::static_init(self, sym, &ty));
             let init = match (s.has_initializer, &s.const_object_value) {
                 (false, _) => self.zero_value(&v, &ty),
+                _ if let Some(Some((x, typed))) = written => {
+                    ty = typed;
+                    x
+                }
                 (true, Some(crate::c5::symbol::ConstObjectValue::Int(n))) if depth == 0 => {
                     n.to_string()
                 }

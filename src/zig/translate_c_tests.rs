@@ -1294,6 +1294,42 @@ fn implicit_pointer_conversions_gaining_qualifiers_are_no_casts() {
 }
 
 #[test]
+fn file_scope_initializers_are_spelled_as_written() {
+    // C17 6.7.9: an object of static storage duration is initialized as its
+    // initializer is written, which Zig writes as it writes an automatic
+    // object's (Translator.transInitListExpr, transExprCoercing).
+    let out = translate(
+        "enum E { EA, EB };\n\
+         struct P { int x, y; };\n\
+         static const int tbl[3] = {10, 20, 30};\n\
+         int zs[4] = {0};\n\
+         char msg[] = \"hi\";\n\
+         const char *names[] = {\"a\", \"bc\"};\n\
+         struct P ps[2] = {{1, 2}, {.y = 5}};\n\
+         int shifted = 1 << 3;\n\
+         enum E named = EB;\n\
+         double neg = -2;\n\
+         int *at = &zs[1];\n",
+    );
+    has(
+        &out,
+        &[
+            "pub const tbl: [3]c_int = [3]c_int{\n    10,\n    20,\n    30,\n};\n",
+            "pub export var zs: [4]c_int = [1]c_int{\n    0,\n} ++ @as([3]c_int, @splat(0));\n",
+            "pub export var msg: [2:0]u8 = \"hi\".*;\n",
+            "pub export var names: [2][*c]const u8 = [2][*c]const u8{\n    \"a\",\n    \"bc\",\n};\n",
+            "pub export var ps: [2]struct_P = [2]struct_P{\n    \
+             struct_P{\n        .x = 1,\n        .y = 2,\n    },\n    \
+             struct_P{\n        .x = 0,\n        .y = 5,\n    },\n};\n",
+            "pub export var shifted: c_int = @as(c_int, 1) << @intCast(@as(c_int, 3));\n",
+            "pub export var named: enum_E = EB;\n",
+            "pub export var neg: f64 = @floatFromInt(-@as(c_int, 2));\n",
+            "pub export var at: [*c]c_int = &zs[@as(c_int, 1)];\n",
+        ],
+    );
+}
+
+#[test]
 fn an_array_named_by_its_typedef_is_initialized_as_its_declaration_spells_it() {
     // C17 6.7.8p3: a typedef of an array type names that type. Zig keeps the
     // name for the object and spells the elements, and rows of an array of

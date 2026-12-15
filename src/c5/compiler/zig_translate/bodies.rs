@@ -2,6 +2,7 @@
 //! ASTs. A construct outside the translated set demotes the function to
 //! `extern`, as upstream demotes one it cannot translate.
 
+use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -386,11 +387,12 @@ impl<'c> Body<'_, 'c> {
             return Err(());
         }
         let td = var.decl_spelling.typedef;
+        let td = td.filter(|&t| c.symbols[t as usize].class == Token::Typedef as i64);
         let v = View {
             ty,
             top: ct::ptr_depth_of(ty),
             fnp,
-            td: td.filter(|&t| c.symbols[t as usize].class == Token::Typedef as i64),
+            td,
             dims: &dims,
             protos: &[],
         };
@@ -398,12 +400,12 @@ impl<'c> Body<'_, 'c> {
         let init = match (init, record) {
             (LocalInit::None, _) => E::atom("undefined"),
             (LocalInit::Runtime { elements, .. }, _) if !dims.is_empty() => {
-                let (x, typed) = self.array_init((ty, &zig_ty), &dims, elements, 0)?;
+                let (x, typed) = self.array_init((ty, &zig_ty, td), &dims, elements, 0)?;
                 zig_ty = typed.unwrap_or(zig_ty);
                 x
             }
             (LocalInit::Fill { byte: 0, .. }, _) if !dims.is_empty() => {
-                self.array_init((ty, &zig_ty), &dims, &[], 0)?.0
+                self.array_init((ty, &zig_ty, td), &dims, &[], 0)?.0
             }
             _ if !dims.is_empty() => return Err(()),
             (LocalInit::Scalar(e), _) => self.coerced(*e, ty)?,
@@ -478,7 +480,13 @@ impl<'c> Body<'_, 'c> {
                 _ if within.is_empty() => E::Atom(zero),
                 _ if f.array_size > 0 && !f.zero_len => {
                     let dims = field_dims(f);
-                    self.array_init((f.ty, &member_ty), &dims, &within, at)?.0
+                    self.array_init(
+                        (f.ty, &member_ty, f.decl_spelling.typedef),
+                        &dims,
+                        &within,
+                        at,
+                    )?
+                    .0
                 }
                 (None, Some(inner)) if f.array_size == 0 => {
                     self.record_init(inner, &member_ty, &within, at)?
@@ -490,21 +498,29 @@ impl<'c> Body<'_, 'c> {
         Ok(E::Init(zig_ty.to_string(), fields))
     }
 
-    /// The initializer of an array of type `zt`, `dims` its bounds and
-    /// `elem` its element type, from the `elements` at offset `base`: the
-    /// string literal that initializes it, or the runs of the elements given
-    /// as `[n]T{ v, ... }` and of those left out as zero fillers,
-    /// concatenated; with the type `[n:0]T` a string of its length gives
-    /// the array (Translator.transArrayInit).
+    /// The initializer of an array of type `zt`, spelled through typedef
+    /// `td`, `dims` its bounds and `elem` its element type, from the
+    /// `elements` at offset `base`: the string literal that initializes it,
+    /// or the runs of the elements given as `[n]T{ v, ... }` and of those
+    /// left out as zero fillers, concatenated, `T` as the declaration of the
+    /// typedef that names the array spells it; with the array's type where a
+    /// string gives it (Translator.transArrayInit).
     fn array_init(
         &mut self,
-        (elem, zt): (i64, &str),
+        (elem, zt, td): (i64, &str, Option<u32>),
         dims: &[i64],
         elements: &[RuntimeInitElement],
         base: i64,
     ) -> R<(E, Option<String>)> {
         let (len, sub) = (*dims.first().ok_or(())?, &dims[1..]);
-        let item_zt = zt.strip_prefix(&format!("[{len}]")).ok_or(())?;
+        let prefix = format!("[{len}]");
+        let (mut zt, mut td) = (Cow::Borrowed(zt), td);
+        while !zt.starts_with(&prefix) {
+            let t = td.ok_or(())? as usize;
+            zt = Cow::Owned(self.t.typedef_body(t).map_err(|_| ())?);
+            td = self.t.c.symbols[t].binding.decl_spelling.typedef;
+        }
+        let item_zt = zt.strip_prefix(&prefix).ok_or(())?;
         if sub.is_empty()
             && self.t.record_id(elem).is_none()
             && let Some(s) = self.string_init(elements, base, len, item_zt)?
@@ -548,7 +564,7 @@ impl<'c> Body<'_, 'c> {
             }
             items.push(
                 match (sub.is_empty(), self.t.record_id(elem), &within[..]) {
-                    (false, ..) => self.array_init((elem, item_zt), sub, &within, at)?.0,
+                    (false, ..) => self.array_init((elem, item_zt, td), sub, &within, at)?.0,
                     (true, Some(id), _) if ct::ptr_depth_of(elem) == 0 => {
                         self.record_init(id, item_zt, &within, at)?
                     }
@@ -580,7 +596,7 @@ impl<'c> Body<'_, 'c> {
     /// The string literal that begins the `elements` at `base` and
     /// initializes the array of `len` elements of type `zt` from there:
     /// `"s".*`, cut to the array as `"s"[0..n].*`, padded with zeros, and
-    /// the type `[n:0]T` where the array holds the literal and its
+    /// the array's type, `[n:0]T` where it holds the literal and its
     /// terminator exactly (Translator.transStringLiteralInitializer,
     /// transTypeInit).
     fn string_init(
@@ -614,7 +630,11 @@ impl<'c> Body<'_, 'c> {
             true => E::Cat(Box::new(x), Box::new(filler(size - chars, zt, "0"))),
             false => x,
         };
-        Ok(Some((x, sentinel.then(|| format!("[{chars}:0]{zt}")))))
+        let typed = match sentinel {
+            true => format!("[{chars}:0]{zt}"),
+            false => format!("[{len}]{zt}"),
+        };
+        Ok(Some((x, Some(typed))))
     }
 
     /// The string literal whose elements begin with the one at `base`.
@@ -1257,7 +1277,7 @@ impl<'c> Body<'_, 'c> {
             .then(|| self.string_init_literal(elements, 0));
         let x = match lit.flatten() {
             Some(lit) => self.string(lit).ok_or(())?,
-            None => self.array_init((ty, &zt), &[array_size], elements, 0)?.0,
+            None => self.array_init((ty, &zt, None), &[array_size], elements, 0)?.0,
         };
         Ok(E::Builtin("as", alloc::vec![E::Atom(zt), x]))
     }

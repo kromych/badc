@@ -443,20 +443,26 @@ impl<'c> Tr<'c> {
                 has_body: false,
             })?
         } else {
-            let dims = sym_dims(s);
-            let v = View {
-                ty: s.type_,
-                top: ct::ptr_depth_of(s.type_),
-                fnp: (s.fn_ptr_indirection > 0).then_some((&s.fn_type, s.fn_ptr_indirection)),
-                td: s.binding.decl_spelling.typedef,
-                dims: &dims,
-                protos,
-            };
-            self.view_ty(&v)?
+            self.typedef_body(sym)?
         };
         let text = format!("pub const {} = {ty};\n", names::id(&name));
         self.add_decl(&name, text);
         Ok(name)
+    }
+
+    /// The type object typedef `sym` names, as its declaration spells it.
+    pub(super) fn typedef_body(&mut self, sym: usize) -> R<String> {
+        let s = &self.c.symbols[sym];
+        let dims = sym_dims(s);
+        let v = View {
+            ty: s.type_,
+            top: ct::ptr_depth_of(s.type_),
+            fnp: (s.fn_ptr_indirection > 0).then_some((&s.fn_type, s.fn_ptr_indirection)),
+            td: s.binding.decl_spelling.typedef,
+            dims: &dims,
+            protos: self.sym_protos(sym),
+        };
+        self.view_ty(&v)
     }
 
     fn sym_protos(&self, sym: usize) -> ProtoList<'c> {

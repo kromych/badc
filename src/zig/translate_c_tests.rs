@@ -1294,6 +1294,44 @@ fn implicit_pointer_conversions_gaining_qualifiers_are_no_casts() {
 }
 
 #[test]
+fn an_array_named_by_its_typedef_is_initialized_as_its_declaration_spells_it() {
+    // C17 6.7.8p3: a typedef of an array type names that type. Zig keeps the
+    // name for the object and spells the elements, and rows of an array of
+    // such arrays, as the typedef's declaration does
+    // (Translator.transArrayInit); a string literal retypes the object
+    // (transTypeInit).
+    let out = translate(
+        "typedef unsigned char id16[16];\n\
+         typedef int pair[2];\n\
+         typedef char name4[4];\n\
+         typedef void (*fpa[2])(void);\n\
+         static void f0(void) {}\n\
+         static inline int arrays(void) {\n    \
+         id16 x = {1};\n    \
+         pair q[2] = {{1}, {2, 3}};\n    \
+         name4 n = \"ab\";\n    \
+         fpa h = {f0};\n    \
+         return x[0] + n[0];\n\
+         }\n",
+    );
+    has(
+        &out,
+        &[
+            "    var x: id16 = [1]u8{\n        1,\n    } ++ @as([15]u8, @splat(0));\n    \
+           _ = &x;\n    \
+           var q: [2]pair = [2]pair{\n        \
+           [1]c_int{\n            1,\n        } ++ @as([1]c_int, @splat(0)),\n        \
+           [2]c_int{\n            2,\n            3,\n        },\n    };\n    \
+           _ = &q;\n    \
+           var n: [4]u8 = \"ab\"[0..2].* ++ @as([2]u8, @splat(0));\n    \
+           _ = &n;\n    \
+           var h: fpa = [1]?*const fn () callconv(.c) void{\n        f0,\n    } \
+           ++ @as([1]?*const fn () callconv(.c) void, @splat(null));\n",
+        ],
+    );
+}
+
+#[test]
 fn a_string_literal_needs_no_cast_to_a_const_pointer_object() {
     // C17 6.3.2.1p3: a string literal converts to a pointer to its first
     // element, which Zig writes uncast where the pointee is const

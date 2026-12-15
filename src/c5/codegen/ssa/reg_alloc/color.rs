@@ -1,6 +1,6 @@
 //! Greedy coloring of coalesced classes on a value interference graph.
 use super::super::{liveness, loop_saves};
-use super::{NodeConstraints, Place, RegBanks, ValueId, VecWidth};
+use super::{AllocationStats, NodeConstraints, Place, RegBanks, ValueId, VecWidth};
 use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -41,13 +41,138 @@ fn class_members(node_of: &[ValueId]) -> (Vec<u32>, Vec<ValueId>) {
     (offsets, values)
 }
 
+/// Only forbidden registers change between attempts. Membership, hints,
+/// widths and ordering by spill cost stay fixed for this allocation.
+pub(super) struct ColorPlan {
+    memb_off: Vec<u32>,
+    memb_val: Vec<ValueId>,
+    hint_of: Vec<u8>,
+    units_of: Vec<u8>,
+    pub(super) order: Vec<usize>,
+}
+
+impl ColorPlan {
+    pub(super) fn new(
+        node_of: &[ValueId],
+        constraints: &[Option<NodeConstraints>],
+        weights: &[u64],
+    ) -> Self {
+        // `interference` is over individual values, so a node's neighboring
+        // nodes are its members' neighbors mapped through `node_of`. Members
+        // by root, CSR, so the walk is one pass over the node's own rows
+        // rather than a second graph built over the roots.
+        let (memb_off, memb_val) = class_members(node_of);
+        // What the neighbor scan reads of another node, packed apart from the
+        // constraints so the scan stays in cache: an uncolored node's hint with
+        // its bank in the top bit, a spilled node's slot count.
+        let (hint_of, units_of): (Vec<u8>, Vec<u8>) = (constraints.iter())
+            .map(|c| match c {
+                Some(c) => (
+                    c.hint.map_or(NO_HINT, |h| h | u8::from(c.is_fp) << 7),
+                    c.wide.units() as u8,
+                ),
+                None => (NO_HINT, 1),
+            })
+            .unzip();
+        Self {
+            memb_off,
+            memb_val,
+            hint_of,
+            units_of,
+            order: color_order(constraints, weights),
+        }
+    }
+}
+
+pub(super) fn color_order(constraints: &[Option<NodeConstraints>], weights: &[u64]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..constraints.len())
+        .filter(|&i| constraints[i].is_some())
+        .collect();
+    if !weights.is_empty() {
+        order.sort_unstable_by(|&a, &b| weights[b].cmp(&weights[a]).then(a.cmp(&b)));
+    }
+    order
+}
+
+pub(super) enum ColorReason {
+    Initial,
+    Density,
+    Callee,
+    Asm,
+}
+
+/// Scratch never escapes into a coloring. Each attempt starts uncolored,
+/// and the marking arrays use a fresh stamp per node across attempts.
+pub(super) struct ColorWork {
+    pub(super) stats: AllocationStats,
+    color: Vec<Place>,
+    slot_used: Vec<u32>,
+    holder_seen: Vec<u32>,
+    holders: Vec<(u8, ValueId)>,
+    stamp: u32,
+}
+
+impl ColorWork {
+    pub(super) fn new(n: usize) -> Self {
+        Self {
+            stats: AllocationStats::default(),
+            color: vec![Place::None; n],
+            slot_used: vec![0; 2 * n + 2],
+            holder_seen: vec![0; n],
+            holders: Vec::new(),
+            stamp: 0,
+        }
+    }
+
+    fn begin(&mut self, nodes: usize) {
+        if self.stats.colorings != 0 {
+            self.color.fill(Place::None);
+        }
+        self.stats.colorings += 1;
+        if u32::MAX - self.stamp < nodes as u32 {
+            self.holder_seen.fill(0);
+            self.slot_used.fill(0);
+            self.stamp = 0;
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn color_once(
+    interference: &liveness::Interference,
+    node_of: &[ValueId],
+    constraints: &[Option<NodeConstraints>],
+    banks: &RegBanks,
+    max_gpr: usize,
+    max_fpr: usize,
+    no_slot_share: bool,
+    weights: &[u64],
+    apart: &[Vec<ValueId>],
+    loops: Option<&loop_saves::LoopSaves<'_>>,
+) -> Coloring {
+    let plan = ColorPlan::new(node_of, constraints, weights);
+    color_graph(
+        interference,
+        node_of,
+        constraints,
+        banks,
+        max_gpr,
+        max_fpr,
+        no_slot_share,
+        &plan,
+        &mut ColorWork::new(node_of.len()),
+        &plan.order,
+        apart,
+        loops,
+    )
+}
+
 /// Assign a register or spill slot to every constrained node so that
 /// no two interfering nodes share a register, then propagate each
 /// node's placement to its class members. Greedy coloring: nodes are
-/// processed by descending `weights` entry (loop-depth-weighted use
-/// count, so the hottest values color first), ties broken by ascending
-/// node id for host-independent output; an empty `weights` slice orders
-/// by ascending id. A node takes its hint when bank-legal, free and
+/// processed in the selected use-weight or density order, with ties
+/// broken by ascending node id for host-independent output. A node takes its hint when bank-legal, free and
 /// outside its `avoid` set, otherwise the first in bank order of the free
 /// registers its `follow` nodes hold or are hinted to, otherwise a
 /// caller-saved register (to avoid a prologue save) unless it must be
@@ -70,88 +195,49 @@ pub(super) fn color_graph(
     max_gpr: usize,
     max_fpr: usize,
     no_slot_share: bool,
-    weights: &[u64],
+    plan: &ColorPlan,
+    work: &mut ColorWork,
+    order: &[usize],
     apart: &[Vec<ValueId>],
     loops: Option<&loop_saves::LoopSaves<'_>>,
 ) -> Coloring {
     let n = node_of.len();
-    let mut color: Vec<Place> = vec![Place::None; n];
+    work.begin(order.len());
+    let ColorPlan {
+        memb_off,
+        memb_val,
+        hint_of,
+        units_of,
+        ..
+    } = plan;
+    let ColorWork {
+        color,
+        slot_used,
+        holder_seen,
+        holders,
+        ..
+    } = work;
     let mut saved: Vec<bool> = vec![false; n];
     // Callee-saved registers some node holds, by bank: the prologue saves
     // each once, so another node takes it at no further cost.
     let mut opened = [0u64; 2];
     let mut loop_saved = RegionSaves::new(n);
     let mut spill_count: u32 = 0;
-    // Coloring order: highest spill priority first, so the lowest-density
-    // or coldest values are left without a register when a bank fills. The
-    // id tie-break is a total order, keeping the output host-independent.
-    let mut order: Vec<usize> = (0..n).filter(|&i| constraints[i].is_some()).collect();
-    if !weights.is_empty() {
-        order.sort_unstable_by(|&a, &b| weights[b].cmp(&weights[a]).then(a.cmp(&b)));
-    }
-    // Per-slot "stamp" marking which slots interfering neighbors hold,
-    // refreshed per node by bumping `stamp` instead of clearing. Slot
-    // indices are bounded by `spill_count <= 2n`, so `2n + 2` entries suffice.
-    // This keeps the free-slot search O(spill_count) per node rather than
-    // O(spill_count * neighbors): the membership test is an array read,
-    // not a linear scan of the neighbor list.
-    let mut slot_used: Vec<u32> = vec![0u32; 2 * n + 2];
-    let mut holder_seen: Vec<u32> = vec![0u32; n];
-    let mut holders: Vec<(u8, ValueId)> = Vec::new();
-    let mut stamp: u32 = 0;
-    // `interference` is over individual values, so a node's neighboring
-    // nodes are its members' neighbors mapped through `node_of`. Members
-    // by root, CSR, so the walk is one pass over the node's own rows
-    // rather than a second graph built over the roots.
-    let (memb_off, memb_val) = class_members(node_of);
-    // What the neighbor scan reads of another node, packed apart from the
-    // constraints so the scan stays in cache: an uncolored node's hint with
-    // its bank in the top bit, a spilled node's slot count.
-    let (hint_of, units_of): (Vec<u8>, Vec<u8>) = (constraints.iter())
-        .map(|c| match c {
-            Some(c) => (
-                c.hint.map_or(NO_HINT, |h| h | u8::from(c.is_fp) << 7),
-                c.wide.units() as u8,
-            ),
-            None => (NO_HINT, 1),
-        })
-        .unzip();
-    for &node in &order {
+    for &node in order {
         let Some(c) = constraints[node] else {
             continue;
         };
-        stamp += 1;
-        // The registers this node may not take, one bit each.
-        let mut forbidden: u64 = 0;
-        // The hints of interfering neighbors still to be colored: a node
-        // that cannot take its own hint leaves those registers to them.
-        let mut hinted: u64 = 0;
-        // A spill slot is 8 bytes shared by both banks (a 128-bit value holds
-        // two), so a slot an interfering neighbor holds is off-limits.
-        for &m in &memb_val[memb_off[node] as usize..memb_off[node + 1] as usize] {
-            for &nb in interference.neighbors(m) {
-                let root = node_of[nb as usize];
-                if root as usize == node {
-                    continue;
-                }
-                match color[root as usize] {
-                    Place::IntReg(r) if !c.is_fp => forbidden |= 1 << r,
-                    Place::FpReg(r) if c.is_fp => forbidden |= 1 << r,
-                    Place::Spill(s) => {
-                        for u in s..s + u32::from(units_of[root as usize]) {
-                            slot_used[u as usize] = stamp;
-                        }
-                    }
-                    Place::None => {
-                        let h = hint_of[root as usize];
-                        if h != NO_HINT && (h >> 7 != 0) == c.is_fp {
-                            hinted |= 1 << (h & 0x3f);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
+        work.stamp += 1;
+        let stamp = work.stamp;
+        let members = &memb_val[memb_off[node] as usize..memb_off[node + 1] as usize];
+        let marks = NeighborMarks {
+            interference,
+            node_of,
+            color,
+            hint_of,
+            units_of,
+        };
+        let (mut forbidden, hinted) = marks.scan(members, node, c.is_fp, slot_used, stamp);
         // Registers excluded beyond interference: the incoming argument
         // registers of later same-bank `ParamRef`s whose values are still
         // live at this node's definition. The forbid mask is in this
@@ -340,7 +426,7 @@ pub(super) fn color_graph(
                 // none is left under that.
                 let bound = best.map_or(limit, |(b, _, _)| b.min(limit));
                 let mut left = open(bound);
-                for &(r, root) in &holders {
+                for &(r, root) in holders.iter() {
                     if left == 0 {
                         break;
                     }
@@ -437,6 +523,60 @@ pub(super) fn color_graph(
     }
 }
 
+/// What the neighbor scan reads, apart from the coloring's other state so
+/// that the scan's loop keeps them in registers.
+struct NeighborMarks<'a> {
+    interference: &'a liveness::Interference,
+    node_of: &'a [ValueId],
+    color: &'a [Place],
+    hint_of: &'a [u8],
+    units_of: &'a [u8],
+}
+
+impl NeighborMarks<'_> {
+    /// The registers of `node`'s bank its colored neighbors hold, one bit
+    /// each, and the hints of those still to be colored: a node that cannot
+    /// take its own hint leaves those registers to them. A spill slot is 8
+    /// bytes shared by both banks (a 128-bit value holds two), so a slot a
+    /// neighbor holds is marked with `stamp` in `slot_used`.
+    #[inline(never)]
+    fn scan(
+        &self,
+        members: &[ValueId],
+        node: usize,
+        is_fp: bool,
+        slot_used: &mut [u32],
+        stamp: u32,
+    ) -> (u64, u64) {
+        let (mut forbidden, mut hinted) = (0u64, 0u64);
+        for &m in members {
+            for &nb in self.interference.neighbors(m) {
+                let root = self.node_of[nb as usize] as usize;
+                if root == node {
+                    continue;
+                }
+                match self.color[root] {
+                    Place::IntReg(r) if !is_fp => forbidden |= 1 << r,
+                    Place::FpReg(r) if is_fp => forbidden |= 1 << r,
+                    Place::Spill(s) => {
+                        for u in s..s + u32::from(self.units_of[root]) {
+                            slot_used[u as usize] = stamp;
+                        }
+                    }
+                    Place::None => {
+                        let h = self.hint_of[root];
+                        if h != NO_HINT && (h >> 7 != 0) == is_fp {
+                            hinted |= 1 << (h & 0x3f);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        (forbidden, hinted)
+    }
+}
+
 /// The values the colorer saved around regions, in the order it saved
 /// them. The regions one value is saved around are disjoint -- a save
 /// around a region replaces those inside it, and none is made inside
@@ -491,7 +631,6 @@ const NO_HINT: u8 = u8::MAX;
 #[cfg(test)]
 mod tests {
     use super::*;
-
     /// The saves kept by span answer as the list of every save does, over
     /// random region trees and save orders.
     #[test]

@@ -6,12 +6,12 @@
 //!
 //! ## Algorithm
 //!
-//! 1. Compute last-use PC per SSA value via a single backward pass.
-//! 2. Union each phi result with its incoming values into congruence
-//!    classes; every member of a class shares one `Place`. With no
-//!    phis each class is a singleton and the step is identity.
-//! 3. Compute CFG liveness and build an interference graph over the
-//!    class roots: two values ever simultaneously live get an edge.
+//! 1. Solve CFG liveness for emitted reads, then compute last uses.
+//! 2. Build interference over *values*. Pre-spill crowded values to
+//!    bound the graph width.
+//! 3. Merge compatible phi inputs and dying two-address operands only
+//!    when their classes do not interfere. Map neighboring values to
+//!    their class roots during coloring.
 //! 4. Derive per-value constraints -- register bank (int vs FP), a
 //!    must-be-callee-saved flag when the live range crosses a call,
 //!    and a coalescing hint from the return / parameter / phi /
@@ -38,7 +38,9 @@
 use super::selection::branch_mask_fuses;
 use super::selection::{SelectionPlan, plan_selection, x86_mask_takes_bt};
 mod color;
-use color::{Coloring, color_graph};
+#[cfg(test)]
+use color::color_once;
+use color::{ColorPlan, ColorReason, ColorWork, Coloring, color_graph, color_order};
 
 use super::operands::{compute_use_counts, for_each_operand, operand_reads, operands_read};
 use crate::c5::ir::CallOperands;
@@ -2200,7 +2202,7 @@ fn check_scratch_sites(func: &FunctionSsa, target: Target, alloc: &Allocation) {
     }
 }
 
-// The analyses and the colorings of this thread's allocations, for a test.
+// The analyses and scratch rounds of this thread's allocations, for a test.
 #[cfg(test)]
 std::thread_local! {
     pub(crate) static ROUND_WORK: core::cell::Cell<(u64, u64)> = const { core::cell::Cell::new((0, 0)) };
@@ -2214,7 +2216,7 @@ fn scratch_rounds(
     func: &FunctionSsa,
     target: Target,
     depths: &[u32],
-    keeping: impl Fn(&[bool]) -> Allocation,
+    mut keeping: impl FnMut(&[bool]) -> Allocation,
 ) -> Allocation {
     let mut pair_off: Vec<bool> = Vec::new();
     for round in 1..=SCRATCH_ROUNDS {
@@ -2263,18 +2265,29 @@ const PRECISE_SCRATCH_ROUNDS: usize = 8;
 /// site is still starved: one more then keeps every value off the pair.
 const SCRATCH_ROUNDS: usize = PRECISE_SCRATCH_ROUNDS + 3;
 
-/// The allocations this process ran, the colorings over them, and the most
-/// colorings one took: at most [`SCRATCH_ROUNDS`] and the every-value one.
+/// Work over all allocations in this process. A scratch round can color
+/// several times while choosing the order and tightening constraints.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AllocationStats {
     pub allocations: usize,
     pub rounds: usize,
     pub most_rounds: usize,
+    pub colorings: usize,
+    pub most_colorings: usize,
+    pub density_trials: usize,
+    pub callee_retries: usize,
+    pub asm_retries: usize,
 }
 
 static ALLOCATIONS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 static ROUNDS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 static MOST_ROUNDS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+static COLORINGS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static MOST_COLORINGS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static DENSITY_TRIALS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static CALLEE_RETRIES: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static ASM_RETRIES: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
 /// [`AllocationStats`] so far.
 pub fn allocation_stats() -> AllocationStats {
@@ -2283,6 +2296,11 @@ pub fn allocation_stats() -> AllocationStats {
         allocations: ALLOCATIONS.load(Relaxed),
         rounds: ROUNDS.load(Relaxed),
         most_rounds: MOST_ROUNDS.load(Relaxed),
+        colorings: COLORINGS.load(Relaxed),
+        most_colorings: MOST_COLORINGS.load(Relaxed),
+        density_trials: DENSITY_TRIALS.load(Relaxed),
+        callee_retries: CALLEE_RETRIES.load(Relaxed),
+        asm_retries: ASM_RETRIES.load(Relaxed),
     }
 }
 
@@ -2648,20 +2666,33 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
         node_cons: &node_cons,
         colored: &colored,
         freqs: &freqs,
-        spill_weights: &spill_weights,
+        plan: ColorPlan::new(&node_of, &node_cons, &spill_weights),
         loops: &loops,
-        density_weights: core::cell::OnceCell::new(),
+        density_order: core::cell::OnceCell::new(),
         use_density: core::cell::Cell::new(None),
     };
-    let rounds = core::cell::Cell::new(0usize);
-    let alloc = scratch_rounds(func, target, &depths, |off: &[bool]| {
-        rounds.set(rounds.get() + 1);
-        input.keeping(off)
-    });
+    let mut work = ColorWork::new(n_insts);
+    let alloc = scratch_rounds(func, target, &depths, |off| input.keeping(off, &mut work));
+    let stats = work.stats;
+    debug_assert_eq!(
+        stats.colorings,
+        stats.rounds + stats.density_trials + stats.callee_retries + stats.asm_retries
+    );
     use core::sync::atomic::Ordering::Relaxed;
     ALLOCATIONS.fetch_add(1, Relaxed);
-    ROUNDS.fetch_add(rounds.get(), Relaxed);
-    MOST_ROUNDS.fetch_max(rounds.get(), Relaxed);
+    ROUNDS.fetch_add(stats.rounds, Relaxed);
+    MOST_ROUNDS.fetch_max(stats.rounds, Relaxed);
+    COLORINGS.fetch_add(stats.colorings, Relaxed);
+    MOST_COLORINGS.fetch_max(stats.colorings, Relaxed);
+    for (counter, n) in [
+        (&DENSITY_TRIALS, stats.density_trials),
+        (&CALLEE_RETRIES, stats.callee_retries),
+        (&ASM_RETRIES, stats.asm_retries),
+    ] {
+        if n != 0 {
+            counter.fetch_add(n, Relaxed);
+        }
+    }
     alloc
 }
 
@@ -2706,16 +2737,16 @@ struct RoundInput<'a> {
     node_cons: &'a Vec<Option<NodeConstraints>>,
     colored: &'a Vec<bool>,
     freqs: &'a Vec<u64>,
-    spill_weights: &'a Vec<u64>,
+    plan: ColorPlan,
     loops: &'a Option<super::loop_saves::LoopSaves<'a>>,
-    density_weights: core::cell::OnceCell<Vec<u64>>,
+    density_order: core::cell::OnceCell<Vec<usize>>,
     use_density: core::cell::Cell<Option<bool>>,
 }
 
 impl RoundInput<'_> {
     /// One round: the values `pair_off` marks kept off the scratch pair,
     /// the graph colored, and the allocation built from the coloring.
-    fn keeping(&self, pair_off: &[bool]) -> Allocation {
+    fn keeping(&self, pair_off: &[bool], work: &mut ColorWork) -> Allocation {
         let RoundInput {
             func,
             target,
@@ -2744,9 +2775,9 @@ impl RoundInput<'_> {
             node_cons,
             colored,
             freqs,
-            spill_weights,
+            ref plan,
             loops,
-            ref density_weights,
+            ref density_order,
             ref use_density,
             ..
         } = *self;
@@ -2768,25 +2799,34 @@ impl RoundInput<'_> {
                 entry.forbid |= pair_mask;
             }
         }
-        let color_with = |node_cons: &[Option<NodeConstraints>], order_weights: &[u64]| {
-            color_graph(
-                value_interference,
-                node_of,
-                node_cons,
-                banks,
-                max_gpr,
-                max_fpr,
-                func.has_returns_twice_call,
-                order_weights,
-                apart,
-                loops.as_ref(),
-            )
-        };
+        let mut color_with =
+            |node_cons: &[Option<NodeConstraints>], order: &[usize], reason: ColorReason| {
+                match reason {
+                    ColorReason::Initial => work.stats.rounds += 1,
+                    ColorReason::Density => work.stats.density_trials += 1,
+                    ColorReason::Callee => work.stats.callee_retries += 1,
+                    ColorReason::Asm => work.stats.asm_retries += 1,
+                }
+                color_graph(
+                    value_interference,
+                    node_of,
+                    node_cons,
+                    banks,
+                    max_gpr,
+                    max_fpr,
+                    func.has_returns_twice_call,
+                    plan,
+                    work,
+                    order,
+                    apart,
+                    loops.as_ref(),
+                )
+            };
         // Decide once per function between use-weight and live-extent density
         // ordering on the first spilling round; reuse that order across
         // callee-saved withholding, bound-asm retries, and scratch rounds.
         let get_density = || {
-            density_weights.get_or_init(|| {
+            density_order.get_or_init(|| {
                 let extents = live_extents(func, node_of, liveness, freqs);
                 let mut d = vec![0u64; func.insts.len()];
                 for (root, c) in self.node_cons.iter().enumerate() {
@@ -2796,36 +2836,29 @@ impl RoundInput<'_> {
                         d[root] = ((cost * cost) / ext).min(u128::from(u64::MAX)) as u64;
                     }
                 }
-                d
+                color_order(self.node_cons, &d)
             })
         };
-        let (mut coloring, active_weights): (Coloring, &[u64]) = match use_density.get() {
-            Some(true) => {
-                let dw = get_density().as_slice();
-                (color_with(&node_cons, dw), dw)
-            }
-            Some(false) => (color_with(&node_cons, spill_weights), spill_weights),
-            None => {
-                let best = color_with(&node_cons, spill_weights);
-                if best.spill_count == 0 {
-                    (best, spill_weights)
-                } else {
-                    let dw = get_density().as_slice();
-                    let best_cost = coloring_cost(&best, &node_cons, banks, loops.as_ref());
-                    let alt = color_with(&node_cons, dw);
-                    let alt_cost = coloring_cost(&alt, &node_cons, banks, loops.as_ref());
-                    #[cfg(test)]
-                    DENSITY_TRIAL.with(|c| c.set(Some((best_cost, alt_cost))));
-                    if alt_cost < best_cost {
-                        use_density.set(Some(true));
-                        (alt, dw)
-                    } else {
-                        use_density.set(Some(false));
-                        (best, spill_weights)
-                    }
-                }
-            }
+        let primary = plan.order.as_slice();
+        let mut active_order = if use_density.get() == Some(true) {
+            get_density().as_slice()
+        } else {
+            primary
         };
+        let mut coloring = color_with(&node_cons, active_order, ColorReason::Initial);
+        if use_density.get().is_none() && coloring.spill_count != 0 {
+            let order = get_density().as_slice();
+            let best_cost = coloring_cost(&coloring, &node_cons, banks, loops.as_ref());
+            let alt = color_with(&node_cons, order, ColorReason::Density);
+            let alt_cost = coloring_cost(&alt, &node_cons, banks, loops.as_ref());
+            #[cfg(test)]
+            DENSITY_TRIAL.with(|c| c.set(Some((best_cost, alt_cost))));
+            use_density.set(Some(alt_cost < best_cost));
+            if alt_cost < best_cost {
+                active_order = order;
+                coloring = alt;
+            }
+        }
         // A callee-saved register costs its save and its restore at every
         // exit past the prologue, unless a call or an asm block saves it
         // anyway; one whose holders would cost less in spill slots -- a store
@@ -2877,7 +2910,7 @@ impl RoundInput<'_> {
                 for c in node_cons.iter_mut().flatten() {
                     c.forbid |= withheld[usize::from(c.is_fp)];
                 }
-                coloring = color_with(&node_cons, active_weights);
+                coloring = color_with(&node_cons, active_order, ColorReason::Callee);
             }
         }
         // A bound x86-64 statement short of scratch under this coloring reserves
@@ -2910,7 +2943,7 @@ impl RoundInput<'_> {
                     entry.forbid |= u64::from(if entry.is_fp { fpr } else { gpr });
                 }
             }
-            coloring = color_with(&node_cons, active_weights);
+            coloring = color_with(&node_cons, active_order, ColorReason::Asm);
         }
         let mut places = coloring.places;
         for &v in (folded.call_set.keys())
@@ -7204,7 +7237,7 @@ mod tests {
             fp_node(false, false),
             fp_node(false, true),
         ];
-        let r = color_graph(
+        let r = color_once(
             &g,
             &node_of,
             &cons,
@@ -7233,7 +7266,7 @@ mod tests {
             ..tiny_banks()
         };
         let cons = vec![fp_node(true, false), fp_node(true, true)];
-        let r = color_graph(
+        let r = color_once(
             &g,
             &node_of,
             &cons,
@@ -8058,7 +8091,7 @@ int main(void) { return 0; }
             int_node(false, None),
             int_node(false, None),
         ];
-        let r = color_graph(
+        let r = color_once(
             &g,
             &node_of,
             &cons,
@@ -8086,7 +8119,7 @@ int main(void) { return 0; }
         let g = Interference::from_edges(5, &edges);
         let node_of = [0u32, 1, 2, 3, 4];
         let cons: Vec<Option<NodeConstraints>> = (0..5).map(|_| int_node(false, None)).collect();
-        let r = color_graph(
+        let r = color_once(
             &g,
             &node_of,
             &cons,
@@ -8126,7 +8159,7 @@ int main(void) { return 0; }
                 let node_of: Vec<ValueId> = (0..n as ValueId).collect();
                 let cons: Vec<Option<NodeConstraints>> =
                     (0..n).map(|_| int_node(must_callee, None)).collect();
-                color_graph(
+                color_once(
                     &Interference::from_edges(n, &edges),
                     &node_of,
                     &cons,
@@ -8169,7 +8202,7 @@ int main(void) { return 0; }
         let g = Interference::from_edges(6, &edges);
         let node_of = [0u32, 1, 2, 3, 4, 5];
         let cons: Vec<Option<NodeConstraints>> = (0..6).map(|_| int_node(false, None)).collect();
-        let shared = color_graph(
+        let shared = color_once(
             &g,
             &node_of,
             &cons,
@@ -8183,7 +8216,7 @@ int main(void) { return 0; }
         );
         assert_eq!(shared.spill_count, 1, "non-interfering spills share");
         assert_eq!(shared.places[4], shared.places[5]);
-        let r = color_graph(
+        let r = color_once(
             &g,
             &node_of,
             &cons,
@@ -8207,7 +8240,7 @@ int main(void) { return 0; }
         let g = Interference::from_edges(1, &[]);
         let node_of = [0u32];
         let cons = [int_node(true, None)];
-        let r = color_graph(
+        let r = color_once(
             &g,
             &node_of,
             &cons,
@@ -8239,7 +8272,7 @@ int main(void) { return 0; }
                 c.save_cost = save_cost;
                 c.spill_cost = 20;
             }
-            let r = color_graph(
+            let r = color_once(
                 &g,
                 &node_of,
                 &cons,
@@ -8268,7 +8301,7 @@ int main(void) { return 0; }
         let g = Interference::from_edges(1, &[]);
         let node_of = [0u32];
         let cons = [int_node(false, None)];
-        let r = color_graph(
+        let r = color_once(
             &g,
             &node_of,
             &cons,
@@ -8292,7 +8325,7 @@ int main(void) { return 0; }
         let g = Interference::from_edges(2, &[(0, 1)]);
         let node_of = [0u32, 1];
         let cons = [int_node(false, Some(21)), int_node(false, None)];
-        let r = color_graph(
+        let r = color_once(
             &g,
             &node_of,
             &cons,
@@ -8319,7 +8352,7 @@ int main(void) { return 0; }
         let g = Interference::from_edges(3, &[(0, 2)]);
         let node_of = [0u32, 0, 2];
         let cons = [int_node(false, None), None, int_node(false, None)];
-        let r = color_graph(
+        let r = color_once(
             &g,
             &node_of,
             &cons,
@@ -8347,7 +8380,7 @@ int main(void) { return 0; }
         let g = Interference::from_edges(3, &[(0, 1), (1, 2), (0, 2)]);
         let node_of = [0u32, 1, 2];
         let cons: Vec<Option<NodeConstraints>> = (0..3).map(|_| int_node(false, None)).collect();
-        let cold = color_graph(
+        let cold = color_once(
             &g,
             &node_of,
             &cons,
@@ -8367,7 +8400,7 @@ int main(void) { return 0; }
         );
         assert!(matches!(cold.places[1], Place::IntReg(_)));
         assert!(matches!(cold.places[2], Place::IntReg(_)));
-        let hot = color_graph(
+        let hot = color_once(
             &g,
             &node_of,
             &cons,
@@ -8405,7 +8438,7 @@ int main(void) { return 0; }
         let node_of = [0u32, 1, 2, 3, 4];
         let cons: Vec<Option<NodeConstraints>> = (0..5).map(|_| int_node(false, None)).collect();
         let equal = [7u64; 5];
-        let a = color_graph(
+        let a = color_once(
             &g,
             &node_of,
             &cons,
@@ -8417,7 +8450,7 @@ int main(void) { return 0; }
             &[],
             None,
         );
-        let b = color_graph(
+        let b = color_once(
             &g,
             &node_of,
             &cons,
@@ -9162,11 +9195,11 @@ long f(long a, long b, long c, long d, int n) {
         assert!(ratio < 24.0, "x86-64 {tx:?}, AArch64 {ta:?} ({ratio:.1}x)");
     }
 
-    /// The statistics count an allocation's colorings: more than one on
+    /// The statistics count an allocation's scratch rounds: more than one on
     /// x86-64 for values living across a loop through sites starved of
     /// scratch, one on AArch64, where no site is.
     #[test]
-    fn the_statistics_count_each_coloring() {
+    fn the_statistics_count_scratch_rounds_and_recolorings() {
         let src = values_live_across_a_loop(200);
         let colorings = |f: &FunctionSsa, target: Target| {
             let before = ROUND_WORK.with(|c| c.get().1);
@@ -9183,6 +9216,11 @@ long f(long a, long b, long c, long d, int n) {
         assert!(after.allocations >= before.allocations + 2);
         assert!(after.rounds >= before.rounds + (x86 + a64) as usize);
         assert!(after.most_rounds >= x86 as usize);
+        // On ARM64 the crowded loop spills on its first attempt, so the
+        // density order is tried within that single scratch round.
+        assert!(after.density_trials > before.density_trials);
+        assert!(after.colorings > before.colorings + (x86 + a64) as usize);
+        assert!(after.most_colorings >= 2);
     }
 
     /// Allocate every function in c4.c. Exercises the cross-block
@@ -10270,7 +10308,7 @@ long f(long a, long b, long c, long d, int n) {
     ) -> Vec<Place> {
         let node_of: Vec<ValueId> = (0..cons.len() as ValueId).collect();
         let banks = tiny_banks();
-        color_graph(
+        color_once(
             g,
             &node_of,
             cons,

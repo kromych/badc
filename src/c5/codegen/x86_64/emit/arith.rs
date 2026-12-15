@@ -99,6 +99,25 @@ pub(super) fn emit_select(
         .get(cond as usize)
         .copied()
         .unwrap_or(false);
+    if let Some(inc) = alloc.selection.carry_inc.get(&cond) {
+        let Place::IntReg(r) = dst else {
+            return fail("carry increment without register");
+        };
+        debug_assert_eq!(dst, place_of(alloc, inc.base));
+        let (op, imm) = if inc.on_set {
+            (Mnem::Adc, 0)
+        } else {
+            (Mnem::Sbb, -1)
+        };
+        emit_ri(
+            code,
+            op,
+            if alloc.high_dead(v) { 4 } else { 8 },
+            Reg(r),
+            imm,
+        );
+        return Ok(());
+    }
     let shape = if fused {
         let Some(shape) = fused_branch_cc(func, alloc, cond, false) else {
             return fail("Select: fused condition has no condition code");

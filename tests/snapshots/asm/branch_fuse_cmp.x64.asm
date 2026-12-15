@@ -70,9 +70,8 @@ Disassembly of section .text:
                	cmpq	$0x4, %rcx
                	cmovbeq	%rdx, %rax
                	movq	<rip>, %rcx # <addr>
-               	leaq	0x1(%rax), %rdx
                	cmpq	$0x9, %rcx
-               	cmovaeq	%rdx, %rax
+               	sbbl	$-0x1, %eax
                	cmpl	$0x5, %eax
                	je	<addr>
                	movl	$0x1, %eax

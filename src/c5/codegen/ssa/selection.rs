@@ -81,6 +81,8 @@ pub(crate) struct SelectionPlan {
     /// one, which its `csinc` forms; that increment, read by nothing else,
     /// is never materialized.
     pub select_inc: Vec<bool>,
+    /// x64 increments keyed by the comparison whose carry they read.
+    pub carry_inc: BTreeMap<ValueId, x86_64::CarryIncrement>,
     /// AArch64: branch-fused bit tests lowered as `tbz` / `tbnz`, mapping the
     /// condition value to `(tested_value, bit_index, invert)`.
     pub a64_bit_test: BTreeMap<ValueId, (ValueId, u8, bool)>,
@@ -122,6 +124,7 @@ impl SelectionPlan {
             branch_fused: alloc::vec![false; n],
             mask_tests: alloc::vec![false; n],
             select_inc: alloc::vec![false; n],
+            carry_inc: BTreeMap::new(),
             a64_bit_test: BTreeMap::new(),
             bit_not: BTreeMap::new(),
         }
@@ -618,6 +621,7 @@ pub(super) fn plan_selection(
             }
         }
     }
+    let mut carry_inc = BTreeMap::new();
     for (c, uses) in selects_of {
         if branch_fused[c as usize] || use_counts[c as usize] != uses.count {
             continue;
@@ -663,6 +667,13 @@ pub(super) fn plan_selection(
         if window_ok {
             branch_fused[c as usize] = true;
             mask_tests[c as usize] = tests;
+            if is_x86
+                && uses.count == 1
+                && use_counts[uses.last as usize] != 0
+                && let Some(fold) = x86_64::carry_increment(func, use_counts, places, uses.last)
+            {
+                carry_inc.insert(c, fold);
+            }
         }
     }
     // Drop the "value-also-in-acc" propagate slot for stores and copies
@@ -697,6 +708,7 @@ pub(super) fn plan_selection(
         sxtw_source,
         sxtw_k,
         select_inc,
+        carry_inc,
         branch_fused,
         mask_tests,
         a64_bit_test,

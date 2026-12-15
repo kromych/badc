@@ -126,3 +126,129 @@ pub(crate) fn condition(func: &FunctionSsa, v: ValueId, low_word: bool) -> Optio
         _ => None,
     }
 }
+
+/// One comparison supplies CF to the only select reading it. Adding
+/// CF uses adc r,0. Adding its complement uses sbb r,-1.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CarryIncrement {
+    pub base: ValueId,
+    pub on_set: bool,
+    pub threshold: i64,
+}
+
+pub(super) fn carry_increment(
+    func: &FunctionSsa,
+    counts: &mut [u32],
+    places: &[super::Place],
+    sel: ValueId,
+) -> Option<CarryIncrement> {
+    let Inst::Select {
+        cond,
+        a,
+        b,
+        kind: LoadKind::I64,
+    } = func.insts[sel as usize]
+    else {
+        return None;
+    };
+    let Inst::BinopI { op, rhs_imm, .. } = func.insts[cond as usize] else {
+        return None;
+    };
+    let (less, next) = match op {
+        BinOp::Ult => (true, false),
+        BinOp::Uge => (false, false),
+        BinOp::Ule => (true, true),
+        BinOp::Ugt => (false, true),
+        _ => return None,
+    };
+    let threshold = if !next {
+        rhs_imm
+    } else if crate::c5::codegen::passes::narrow::is_cmp32(&func.cmp32, cond) {
+        (rhs_imm as u32).checked_add(1)? as i32 as i64
+    } else {
+        // Keep sign-extended imm32 encodability, including folded loads.
+        let t = (rhs_imm as u64).checked_add(1)? as i64;
+        i32::try_from(t).ok()?;
+        t
+    };
+    for (inc, base) in [(a, b), (b, a)] {
+        if counts[inc as usize] == 1
+            && counts[base as usize] >= 2
+            && places[base as usize] == places[sel as usize]
+            && matches!(places[sel as usize], super::Place::IntReg(_))
+            && matches!(func.insts[inc as usize], Inst::BinopI {
+                op: BinOp::Add, lhs, rhs_imm: 1
+            } if lhs == base)
+        {
+            counts[inc as usize] = 0;
+            counts[base as usize] -= 1;
+            return Some(CarryIncrement {
+                base,
+                on_set: less == (inc == a),
+                threshold,
+            });
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Place;
+    use super::*;
+
+    #[test]
+    fn carry_thresholds_and_reversed_arms() {
+        for word in [false, true] {
+            for reversed in [false, true] {
+                for op in [BinOp::Ult, BinOp::Ule, BinOp::Ugt, BinOp::Uge] {
+                    for k in [0, 1, 0x7fffffff, 0xffff_fffe, 0xffff_ffff, -1] {
+                        let (a, b) = if reversed { (0, 1) } else { (1, 0) };
+                        let f = FunctionSsa {
+                            insts: alloc::vec![
+                                Inst::Imm(17),
+                                Inst::BinopI {
+                                    op: BinOp::Add,
+                                    lhs: 0,
+                                    rhs_imm: 1
+                                },
+                                Inst::BinopI {
+                                    op,
+                                    lhs: 0,
+                                    rhs_imm: k
+                                },
+                                Inst::Select {
+                                    cond: 2,
+                                    a,
+                                    b,
+                                    kind: LoadKind::I64
+                                }
+                            ]
+                            .into(),
+                            cmp32: alloc::vec![false, false, word, false].into(),
+                            ..Default::default()
+                        };
+                        let mut counts = [3, 1, 1, 1];
+                        let fold = carry_increment(&f, &mut counts, &[Place::IntReg(1); 4], 3);
+                        let bits = |x: i64| if word { x as u32 as u64 } else { x as u64 };
+                        let Some(fold) = fold else {
+                            assert!(matches!(op, BinOp::Ugt | BinOp::Ule));
+                            assert!(bits(k) == bits(-1) || !word && i32::try_from(k + 1).is_err());
+                            continue;
+                        };
+                        assert_eq!(counts, [2, 0, 1, 1]);
+                        for x in [0, k - 1, k, k + 1, -1].map(bits) {
+                            let take = match op {
+                                BinOp::Ult => x < bits(k),
+                                BinOp::Ule => x <= bits(k),
+                                BinOp::Ugt => x > bits(k),
+                                _ => x >= bits(k),
+                            };
+                            assert_eq!((x < bits(fold.threshold)) == fold.on_set, take != reversed);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

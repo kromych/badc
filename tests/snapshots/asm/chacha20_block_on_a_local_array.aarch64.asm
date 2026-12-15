@@ -47,164 +47,100 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	mov	x20, x0
                	add	x15, x15, x11
-               	mov	w3, w3
-               	mov	w21, w15
-               	eor	x3, x3, x21
+               	eor	x3, x3, x15
                	ror	w3, w3, #0x10
                	add	x7, x7, x3
-               	mov	w11, w11
-               	mov	w21, w7
-               	eor	x11, x11, x21
+               	eor	x11, x11, x7
                	ror	w11, w11, #0x14
                	add	x15, x15, x11
-               	mov	w3, w3
-               	mov	w21, w15
-               	eor	x3, x3, x21
+               	eor	x3, x3, x15
                	ror	w3, w3, #0x18
                	add	x7, x7, x3
-               	mov	w11, w11
-               	mov	w21, w7
-               	eor	x11, x11, x21
+               	eor	x11, x11, x7
                	ror	w11, w11, #0x19
                	add	x14, x14, x10
-               	mov	w2, w2
-               	mov	w21, w14
-               	eor	x2, x2, x21
+               	eor	x2, x2, x14
                	ror	w2, w2, #0x10
                	add	x6, x6, x2
-               	mov	w10, w10
-               	mov	w21, w6
-               	eor	x10, x10, x21
+               	eor	x10, x10, x6
                	ror	w10, w10, #0x14
                	add	x14, x14, x10
-               	mov	w2, w2
-               	mov	w21, w14
-               	eor	x2, x2, x21
+               	eor	x2, x2, x14
                	ror	w2, w2, #0x18
                	add	x6, x6, x2
-               	mov	w10, w10
-               	mov	w21, w6
-               	eor	x10, x10, x21
+               	eor	x10, x10, x6
                	ror	w10, w10, #0x19
                	add	x13, x13, x9
-               	mov	w1, w1
-               	mov	w21, w13
-               	eor	x1, x1, x21
+               	eor	x1, x1, x13
                	ror	w1, w1, #0x10
                	add	x5, x5, x1
-               	mov	w9, w9
-               	mov	w21, w5
-               	eor	x9, x9, x21
+               	eor	x9, x9, x5
                	ror	w9, w9, #0x14
                	add	x13, x13, x9
-               	mov	w1, w1
-               	mov	w21, w13
-               	eor	x1, x1, x21
+               	eor	x1, x1, x13
                	ror	w1, w1, #0x18
                	add	x5, x5, x1
-               	mov	w9, w9
-               	mov	w21, w5
-               	eor	x9, x9, x21
+               	eor	x9, x9, x5
                	ror	w9, w9, #0x19
                	add	x12, x12, x8
-               	mov	w0, w0
-               	mov	w21, w12
-               	eor	x0, x0, x21
+               	eor	x0, x0, x12
                	ror	w0, w0, #0x10
                	add	x4, x4, x0
-               	mov	w8, w8
-               	mov	w21, w4
-               	eor	x8, x8, x21
+               	eor	x8, x8, x4
                	ror	w8, w8, #0x14
                	add	x12, x12, x8
-               	mov	w0, w0
-               	mov	w21, w12
-               	eor	x0, x0, x21
+               	eor	x0, x0, x12
                	ror	w0, w0, #0x18
                	add	x4, x4, x0
-               	mov	w8, w8
-               	mov	w21, w4
-               	eor	x8, x8, x21
+               	eor	x8, x8, x4
                	ror	w8, w8, #0x19
                	add	x15, x15, x10
-               	mov	w0, w0
-               	mov	w21, w15
-               	eor	x0, x0, x21
+               	eor	x0, x0, x15
                	ror	w0, w0, #0x10
                	add	x5, x5, x0
-               	mov	w10, w10
-               	mov	w21, w5
-               	eor	x10, x10, x21
+               	eor	x10, x10, x5
                	ror	w10, w10, #0x14
                	add	x15, x15, x10
-               	mov	w0, w0
-               	mov	w21, w15
-               	eor	x0, x0, x21
+               	eor	x0, x0, x15
                	ror	w0, w0, #0x18
                	add	x5, x5, x0
-               	mov	w10, w10
-               	mov	w21, w5
-               	eor	x10, x10, x21
+               	eor	x10, x10, x5
                	ror	w10, w10, #0x19
                	add	x14, x14, x9
-               	mov	w3, w3
-               	mov	w21, w14
-               	eor	x3, x3, x21
+               	eor	x3, x3, x14
                	ror	w3, w3, #0x10
                	add	x4, x4, x3
-               	mov	w9, w9
-               	mov	w21, w4
-               	eor	x9, x9, x21
+               	eor	x9, x9, x4
                	ror	w9, w9, #0x14
                	add	x14, x14, x9
-               	mov	w3, w3
-               	mov	w21, w14
-               	eor	x3, x3, x21
+               	eor	x3, x3, x14
                	ror	w3, w3, #0x18
                	add	x4, x4, x3
-               	mov	w9, w9
-               	mov	w21, w4
-               	eor	x9, x9, x21
+               	eor	x9, x9, x4
                	ror	w9, w9, #0x19
                	add	x13, x13, x8
-               	mov	w2, w2
-               	mov	w21, w13
-               	eor	x2, x2, x21
+               	eor	x2, x2, x13
                	ror	w2, w2, #0x10
                	add	x7, x7, x2
-               	mov	w8, w8
-               	mov	w21, w7
-               	eor	x8, x8, x21
+               	eor	x8, x8, x7
                	ror	w8, w8, #0x14
                	add	x13, x13, x8
-               	mov	w2, w2
-               	mov	w21, w13
-               	eor	x2, x2, x21
+               	eor	x2, x2, x13
                	ror	w2, w2, #0x18
                	add	x7, x7, x2
-               	mov	w8, w8
-               	mov	w21, w7
-               	eor	x8, x8, x21
+               	eor	x8, x8, x7
                	ror	w8, w8, #0x19
                	add	x12, x12, x11
-               	mov	w1, w1
-               	mov	w21, w12
-               	eor	x1, x1, x21
+               	eor	x1, x1, x12
                	ror	w1, w1, #0x10
                	add	x6, x6, x1
-               	mov	w11, w11
-               	mov	w21, w6
-               	eor	x11, x11, x21
+               	eor	x11, x11, x6
                	ror	w11, w11, #0x14
                	add	x12, x12, x11
-               	mov	w1, w1
-               	mov	w21, w12
-               	eor	x1, x1, x21
+               	eor	x1, x1, x12
                	ror	w1, w1, #0x18
                	add	x6, x6, x1
-               	mov	w11, w11
-               	mov	w21, w6
-               	eor	x11, x11, x21
+               	eor	x11, x11, x6
                	ror	w11, w11, #0x19
                	add	x20, x20, #0x1
                	cmp	w20, #0xa

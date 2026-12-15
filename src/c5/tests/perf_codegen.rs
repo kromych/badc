@@ -10382,6 +10382,27 @@ fn a64_cmn_reads_only_the_comparison_width() {
     );
 }
 
+/// A 32-bit rotate reads only the low word of its operand, so the
+/// truncation of a 64-bit value it rotates needs no zero extension.
+#[test]
+fn a64_a_word_rotate_reads_only_the_low_word() {
+    const SRC: &str = "
+        unsigned load_rot(const unsigned long *p) {
+            unsigned x = (unsigned)(p[0] ^ p[1]);
+            return (x >> 9) | (x << 23);
+        }";
+    let ws = a64(SRC, "load_rot");
+    // `ror wD, wN, #9` is `extr wD, wN, wN, #9`.
+    assert!(
+        ws.iter().any(|&w| w & 0xFFE0_FC00 == 0x1380_2400),
+        "no ror: {ws:08x?}"
+    );
+    assert!(
+        !ws.iter().any(|&w| a64_is_mask(w)),
+        "zero extension kept: {ws:08x?}"
+    );
+}
+
 #[test]
 fn a64_a_compare_with_a_small_negative_is_cmn() {
     const SRC: &str = "int f(long x) { return x == -7 ? 3 : 5; }\n";

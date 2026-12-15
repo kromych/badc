@@ -26,15 +26,15 @@ Disassembly of section .text:
                	int3
 
 <chacha_block>:
-               	subq	$0x78, %rsp
+               	subq	$0x88, %rsp
                	pushq	%r15
                	pushq	%r14
                	pushq	%r13
                	pushq	%r12
                	pushq	%rbp
                	pushq	%rbx
-               	movq	%rdi, 0x30(%rsp)
-               	leaq	0x60(%rsp), %rax
+               	movq	%rdi, 0x38(%rsp)
+               	leaq	0x70(%rsp), %rax
                	movups	(%rsi), %xmm14
                	movups	%xmm14, (%rax)
                	movups	0x10(%rsi), %xmm14
@@ -44,254 +44,220 @@ Disassembly of section .text:
                	movups	0x30(%rsi), %xmm14
                	movups	%xmm14, 0x30(%rax)
                	xorl	%r12d, %r12d
-               	movl	0x60(%rsp), %eax
-               	movl	0x70(%rsp), %edx
-               	leaq	(%rax,%rdx), %rsi
-               	movl	0x90(%rsp), %ecx
-               	movl	%esi, %eax
-               	xorq	%rax, %rcx
-               	rorl	$0x10, %ecx
-               	movl	0x80(%rsp), %eax
-               	leaq	(%rax,%rcx), %r8
-               	movl	%r8d, %eax
-               	xorq	%rax, %rdx
-               	rorl	$0x14, %edx
-               	leaq	(%rsi,%rdx), %rax
+               	movl	0x70(%rsp), %eax
+               	movl	0x80(%rsp), %r14d
+               	leal	(%rax,%r14), %ecx
                	movl	%ecx, %ebp
-               	movq	%rax, %r11
-               	movl	%r11d, %eax
-               	xorq	%rax, %rbp
+               	xorl	0xa0(%rsp), %ebp
+               	rorl	$0x10, %ebp
+               	movl	%ebp, %eax
+               	addl	0x90(%rsp), %eax
+               	xorl	%eax, %r14d
+               	rorl	$0x14, %r14d
+               	leal	(%rcx,%r14), %r10d
+               	movq	%r10, 0x50(%rsp)
+               	xorl	0x50(%rsp), %ebp
                	rorl	$0x18, %ebp
-               	leaq	(%r8,%rbp), %rax
-               	movl	%edx, %r14d
-               	movq	%rax, 0x40(%rsp)
-               	movl	%eax, %eax
-               	xorq	%rax, %r14
+               	leal	(%rax,%rbp), %r10d
+               	movq	%r10, 0x48(%rsp)
+               	xorl	0x48(%rsp), %r14d
                	rorl	$0x19, %r14d
-               	movl	0x64(%rsp), %ecx
-               	movl	0x74(%rsp), %eax
-               	leaq	(%rcx,%rax), %r8
-               	movl	0x94(%rsp), %ecx
-               	movl	%r8d, %eax
-               	xorq	%rax, %rcx
-               	rorl	$0x10, %ecx
-               	movl	0x84(%rsp), %eax
-               	leaq	(%rax,%rcx), %rsi
-               	movl	0x74(%rsp), %edx
-               	movl	%esi, %eax
-               	xorq	%rax, %rdx
-               	rorl	$0x14, %edx
-               	leaq	(%r8,%rdx), %rax
+               	movl	0x74(%rsp), %ecx
+               	addl	0x84(%rsp), %ecx
                	movl	%ecx, %ebx
-               	movq	%rax, 0x48(%rsp)
-               	movl	%eax, %eax
-               	xorq	%rax, %rbx
+               	xorl	0xa4(%rsp), %ebx
+               	rorl	$0x10, %ebx
+               	movl	%ebx, %eax
+               	addl	0x94(%rsp), %eax
+               	movl	%eax, %r9d
+               	xorl	0x84(%rsp), %r9d
+               	rorl	$0x14, %r9d
+               	leal	(%rcx,%r9), %r10d
+               	movq	%r10, 0x60(%rsp)
+               	xorl	0x60(%rsp), %ebx
                	rorl	$0x18, %ebx
-               	leaq	(%rsi,%rbx), %rax
-               	movl	%edx, %esi
-               	movq	%rax, 0x38(%rsp)
-               	movl	%eax, %eax
-               	xorq	%rax, %rsi
-               	rorl	$0x19, %esi
-               	movl	0x68(%rsp), %ecx
-               	movl	0x78(%rsp), %eax
-               	leaq	(%rcx,%rax), %r9
-               	movl	0x98(%rsp), %ecx
-               	movl	%r9d, %eax
-               	xorq	%rax, %rcx
-               	rorl	$0x10, %ecx
-               	movl	%ecx, %r8d
-               	addl	0x88(%rsp), %r8d
-               	movl	0x78(%rsp), %edx
-               	movl	%r8d, %eax
-               	xorq	%rax, %rdx
-               	rorl	$0x14, %edx
-               	leaq	(%r9,%rdx), %rax
-               	movl	%ecx, %edi
-               	movq	%rax, 0x50(%rsp)
-               	movl	%eax, %eax
-               	xorq	%rax, %rdi
-               	rorl	$0x18, %edi
-               	leal	(%r8,%rdi), %r13d
-               	movl	%edx, %r9d
-               	movl	%r13d, %eax
-               	xorq	%rax, %r9
+               	leal	(%rax,%rbx), %r10d
+               	movq	%r10, 0x40(%rsp)
+               	xorl	0x40(%rsp), %r9d
                	rorl	$0x19, %r9d
-               	movl	0x6c(%rsp), %ecx
-               	movl	0x7c(%rsp), %eax
-               	leaq	(%rcx,%rax), %r10
-               	movl	0x9c(%rsp), %ecx
-               	movl	%r10d, %eax
-               	xorq	%rax, %rcx
-               	rorl	$0x10, %ecx
-               	movl	%ecx, %r8d
-               	addl	0x8c(%rsp), %r8d
-               	movl	0x7c(%rsp), %edx
-               	movl	%r8d, %eax
-               	xorq	%rax, %rdx
-               	rorl	$0x14, %edx
-               	leaq	(%r10,%rdx), %rax
-               	movl	%ecx, %ecx
-               	movq	%rax, 0x58(%rsp)
-               	movl	%eax, %eax
-               	xorq	%rax, %rcx
-               	rorl	$0x18, %ecx
-               	leal	(%r8,%rcx), %r15d
-               	movl	%edx, %r8d
-               	movl	%r15d, %eax
-               	xorq	%rax, %r8
+               	movl	0x78(%rsp), %ecx
+               	addl	0x88(%rsp), %ecx
+               	movl	%ecx, %edi
+               	xorl	0xa8(%rsp), %edi
+               	rorl	$0x10, %edi
+               	movl	%edi, %eax
+               	addl	0x98(%rsp), %eax
+               	movl	%eax, %r8d
+               	xorl	0x88(%rsp), %r8d
+               	rorl	$0x14, %r8d
+               	leal	(%rcx,%r8), %r10d
+               	movq	%r10, 0x58(%rsp)
+               	xorl	0x58(%rsp), %edi
+               	rorl	$0x18, %edi
+               	leal	(%rax,%rdi), %r13d
+               	xorl	%r13d, %r8d
                	rorl	$0x19, %r8d
-               	leal	(%r11,%rsi), %r10d
+               	movl	0x7c(%rsp), %ecx
                	movl	%ecx, %edx
-               	movl	%r10d, %eax
-               	xorq	%rax, %rdx
-               	rorl	$0x10, %edx
-               	leal	(%r13,%rdx), %r11d
-               	movl	%esi, %esi
-               	movl	%r11d, %eax
-               	xorq	%rax, %rsi
+               	addl	0x8c(%rsp), %edx
+               	movl	%edx, %eax
+               	xorl	0xac(%rsp), %eax
+               	rorl	$0x10, %eax
+               	movl	%eax, %ecx
+               	addl	0x9c(%rsp), %ecx
+               	movl	%ecx, %esi
+               	xorl	0x8c(%rsp), %esi
                	rorl	$0x14, %esi
-               	leal	(%r10,%rsi), %eax
-               	movl	%eax, 0x60(%rsp)
-               	movl	%edx, %ecx
-               	xorq	%rax, %rcx
-               	rorl	$0x18, %ecx
-               	movl	%ecx, 0x9c(%rsp)
-               	leal	(%r11,%rcx), %eax
-               	movl	%eax, 0x88(%rsp)
-               	movl	%esi, %ecx
-               	xorq	%rax, %rcx
-               	rorl	$0x19, %ecx
-               	movl	%ecx, 0x74(%rsp)
-               	movq	0x48(%rsp), %rcx
-               	addl	%r9d, %ecx
-               	movl	%ebp, %edx
-               	movl	%ecx, %eax
-               	xorq	%rax, %rdx
-               	rorl	$0x10, %edx
-               	leal	(%r15,%rdx), %r10d
-               	movl	%r9d, %esi
-               	movl	%r10d, %eax
-               	xorq	%rax, %rsi
-               	rorl	$0x14, %esi
-               	leal	(%rcx,%rsi), %eax
-               	movl	%eax, 0x64(%rsp)
-               	movl	%edx, %ecx
-               	xorq	%rax, %rcx
-               	rorl	$0x18, %ecx
-               	movl	%ecx, 0x90(%rsp)
-               	leal	(%r10,%rcx), %eax
-               	movl	%eax, 0x8c(%rsp)
-               	movl	%esi, %ecx
-               	xorq	%rax, %rcx
-               	rorl	$0x19, %ecx
-               	movl	%ecx, 0x78(%rsp)
+               	leal	(%rdx,%rsi), %r10d
+               	movq	%r10, 0x68(%rsp)
+               	xorl	0x68(%rsp), %eax
+               	rorl	$0x18, %eax
+               	leal	(%rcx,%rax), %r15d
+               	xorl	%r15d, %esi
+               	rorl	$0x19, %esi
                	movq	0x50(%rsp), %rcx
-               	addl	%r8d, %ecx
-               	movl	%ebx, %edx
-               	movl	%ecx, %eax
-               	xorq	%rax, %rdx
-               	rorl	$0x10, %edx
-               	movq	0x40(%rsp), %r9
-               	addl	%edx, %r9d
-               	movl	%r8d, %esi
-               	movl	%r9d, %eax
-               	xorq	%rax, %rsi
-               	rorl	$0x14, %esi
-               	leal	(%rcx,%rsi), %eax
-               	movl	%eax, 0x68(%rsp)
-               	movl	%edx, %ecx
-               	xorq	%rax, %rcx
-               	rorl	$0x18, %ecx
-               	movl	%ecx, 0x94(%rsp)
-               	leal	(%r9,%rcx), %eax
-               	movl	%eax, 0x80(%rsp)
-               	movl	%esi, %ecx
-               	xorq	%rax, %rcx
-               	rorl	$0x19, %ecx
-               	movl	%ecx, 0x7c(%rsp)
-               	movq	0x58(%rsp), %rcx
-               	addl	%r14d, %ecx
-               	movl	%edi, %edx
-               	movl	%ecx, %eax
-               	xorq	%rax, %rdx
-               	rorl	$0x10, %edx
-               	movq	0x38(%rsp), %r8
-               	addl	%edx, %r8d
-               	movl	%r14d, %esi
-               	movl	%r8d, %eax
-               	xorq	%rax, %rsi
-               	rorl	$0x14, %esi
-               	leal	(%rcx,%rsi), %eax
-               	movl	%eax, 0x6c(%rsp)
-               	movl	%edx, %ecx
-               	xorq	%rax, %rcx
-               	rorl	$0x18, %ecx
-               	movl	%ecx, 0x98(%rsp)
-               	leal	(%r8,%rcx), %eax
-               	movl	%eax, 0x84(%rsp)
-               	movl	%esi, %ecx
-               	xorq	%rax, %rcx
-               	rorl	$0x19, %ecx
+               	addl	%r9d, %ecx
+               	xorl	%ecx, %eax
+               	rorl	$0x10, %eax
+               	leal	(%r13,%rax), %r10d
+               	xorl	%r10d, %r9d
+               	rorl	$0x14, %r9d
+               	addl	%r9d, %ecx
                	movl	%ecx, 0x70(%rsp)
+               	xorl	%ecx, %eax
+               	rorl	$0x18, %eax
+               	movl	%eax, 0xac(%rsp)
+               	addl	%r10d, %eax
+               	movl	%eax, 0x98(%rsp)
+               	xorl	%eax, %r9d
+               	rorl	$0x19, %r9d
+               	movl	%r9d, 0x84(%rsp)
+               	movq	0x60(%rsp), %rax
+               	addl	%r8d, %eax
+               	xorl	%eax, %ebp
+               	rorl	$0x10, %ebp
+               	leal	(%r15,%rbp), %edx
+               	xorl	%edx, %r8d
+               	rorl	$0x14, %r8d
+               	addl	%r8d, %eax
+               	movl	%eax, 0x74(%rsp)
+               	xorl	%eax, %ebp
+               	rorl	$0x18, %ebp
+               	movl	%ebp, 0xa0(%rsp)
+               	leal	(%rdx,%rbp), %eax
+               	movl	%eax, 0x9c(%rsp)
+               	xorl	%eax, %r8d
+               	rorl	$0x19, %r8d
+               	movl	%r8d, 0x88(%rsp)
+               	movq	0x58(%rsp), %rax
+               	addl	%esi, %eax
+               	xorl	%eax, %ebx
+               	rorl	$0x10, %ebx
+               	movq	0x48(%rsp), %rdx
+               	addl	%ebx, %edx
+               	xorl	%edx, %esi
+               	rorl	$0x14, %esi
+               	addl	%esi, %eax
+               	movl	%eax, 0x78(%rsp)
+               	xorl	%eax, %ebx
+               	rorl	$0x18, %ebx
+               	movl	%ebx, 0xa4(%rsp)
+               	leal	(%rdx,%rbx), %eax
+               	movl	%eax, 0x90(%rsp)
+               	xorl	%eax, %esi
+               	rorl	$0x19, %esi
+               	movl	%esi, 0x8c(%rsp)
+               	movq	0x68(%rsp), %rax
+               	addl	%r14d, %eax
+               	xorl	%eax, %edi
+               	rorl	$0x10, %edi
+               	movq	0x40(%rsp), %rdx
+               	addl	%edi, %edx
+               	xorl	%edx, %r14d
+               	rorl	$0x14, %r14d
+               	addl	%r14d, %eax
+               	movl	%eax, 0x7c(%rsp)
+               	xorl	%eax, %edi
+               	rorl	$0x18, %edi
+               	movl	%edi, 0xa8(%rsp)
+               	leal	(%rdx,%rdi), %eax
+               	movl	%eax, 0x94(%rsp)
+               	xorl	%eax, %r14d
+               	rorl	$0x19, %r14d
+               	movl	%r14d, 0x80(%rsp)
                	incl	%r12d
                	cmpl	$0xa, %r12d
                	jl	<addr>
-               	movl	0x60(%rsp), %eax
-               	addl	$0x61707865, %eax       # imm = 0x61707865
-               	movq	0x30(%rsp), %rcx
-               	movl	%eax, (%rcx)
-               	movl	0x64(%rsp), %eax
-               	addl	$0x3320646e, %eax       # imm = 0x3320646E
-               	movl	%eax, 0x4(%rcx)
-               	movl	0x68(%rsp), %eax
-               	addl	$0x79622d32, %eax       # imm = 0x79622D32
-               	movl	%eax, 0x8(%rcx)
-               	movl	0x6c(%rsp), %eax
-               	addl	$0x6b206574, %eax       # imm = 0x6B206574
-               	movl	%eax, 0xc(%rcx)
                	movl	0x70(%rsp), %eax
-               	addl	$0x3020100, %eax        # imm = 0x3020100
-               	movl	%eax, 0x10(%rcx)
+               	addl	$0x61707865, %eax       # imm = 0x61707865
+               	movq	0x38(%rsp), %r10
+               	movl	%eax, (%r10)
                	movl	0x74(%rsp), %eax
-               	addl	$0x7060504, %eax        # imm = 0x7060504
-               	movl	%eax, 0x14(%rcx)
+               	addl	$0x3320646e, %eax       # imm = 0x3320646E
+               	movq	0x38(%rsp), %r10
+               	movl	%eax, 0x4(%r10)
                	movl	0x78(%rsp), %eax
-               	addl	$0xb0a0908, %eax        # imm = 0xB0A0908
-               	movl	%eax, 0x18(%rcx)
+               	addl	$0x79622d32, %eax       # imm = 0x79622D32
+               	movq	0x38(%rsp), %r10
+               	movl	%eax, 0x8(%r10)
                	movl	0x7c(%rsp), %eax
-               	addl	$0xf0e0d0c, %eax        # imm = 0xF0E0D0C
-               	movl	%eax, 0x1c(%rcx)
+               	addl	$0x6b206574, %eax       # imm = 0x6B206574
+               	movq	0x38(%rsp), %r10
+               	movl	%eax, 0xc(%r10)
                	movl	0x80(%rsp), %eax
-               	addl	$0x13121110, %eax       # imm = 0x13121110
-               	movl	%eax, 0x20(%rcx)
+               	addl	$0x3020100, %eax        # imm = 0x3020100
+               	movq	0x38(%rsp), %r10
+               	movl	%eax, 0x10(%r10)
                	movl	0x84(%rsp), %eax
-               	addl	$0x17161514, %eax       # imm = 0x17161514
-               	movl	%eax, 0x24(%rcx)
+               	addl	$0x7060504, %eax        # imm = 0x7060504
+               	movq	0x38(%rsp), %r10
+               	movl	%eax, 0x14(%r10)
                	movl	0x88(%rsp), %eax
-               	addl	$0x1b1a1918, %eax       # imm = 0x1B1A1918
-               	movl	%eax, 0x28(%rcx)
+               	addl	$0xb0a0908, %eax        # imm = 0xB0A0908
+               	movq	0x38(%rsp), %r10
+               	movl	%eax, 0x18(%r10)
                	movl	0x8c(%rsp), %eax
-               	addl	$0x1f1e1d1c, %eax       # imm = 0x1F1E1D1C
-               	movl	%eax, 0x2c(%rcx)
+               	addl	$0xf0e0d0c, %eax        # imm = 0xF0E0D0C
+               	movq	0x38(%rsp), %r10
+               	movl	%eax, 0x1c(%r10)
                	movl	0x90(%rsp), %eax
-               	incl	%eax
-               	movl	%eax, 0x30(%rcx)
+               	addl	$0x13121110, %eax       # imm = 0x13121110
+               	movq	0x38(%rsp), %r10
+               	movl	%eax, 0x20(%r10)
                	movl	0x94(%rsp), %eax
-               	addl	$0x9000000, %eax        # imm = 0x9000000
-               	movl	%eax, 0x34(%rcx)
+               	addl	$0x17161514, %eax       # imm = 0x17161514
+               	movq	0x38(%rsp), %r10
+               	movl	%eax, 0x24(%r10)
                	movl	0x98(%rsp), %eax
-               	addl	$0x4a000000, %eax       # imm = 0x4A000000
-               	movl	%eax, 0x38(%rcx)
+               	addl	$0x1b1a1918, %eax       # imm = 0x1B1A1918
+               	movq	0x38(%rsp), %r10
+               	movl	%eax, 0x28(%r10)
                	movl	0x9c(%rsp), %eax
-               	movl	%eax, 0x3c(%rcx)
+               	addl	$0x1f1e1d1c, %eax       # imm = 0x1F1E1D1C
+               	movq	0x38(%rsp), %r10
+               	movl	%eax, 0x2c(%r10)
+               	movl	0xa0(%rsp), %eax
+               	incl	%eax
+               	movq	0x38(%rsp), %r10
+               	movl	%eax, 0x30(%r10)
+               	movl	0xa4(%rsp), %eax
+               	addl	$0x9000000, %eax        # imm = 0x9000000
+               	movq	0x38(%rsp), %r10
+               	movl	%eax, 0x34(%r10)
+               	movl	0xa8(%rsp), %eax
+               	addl	$0x4a000000, %eax       # imm = 0x4A000000
+               	movq	0x38(%rsp), %r10
+               	movl	%eax, 0x38(%r10)
+               	movl	0xac(%rsp), %eax
+               	movq	0x38(%rsp), %r10
+               	movl	%eax, 0x3c(%r10)
                	popq	%rbx
                	popq	%rbp
                	popq	%r12
                	popq	%r13
                	popq	%r14
                	popq	%r15
-               	addq	$0x78, %rsp
+               	addq	$0x88, %rsp
                	retq
 
 <main>:

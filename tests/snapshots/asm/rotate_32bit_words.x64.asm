@@ -47,8 +47,8 @@ Disassembly of section .text:
                	retq
 
 <rotl_var>:
-               	movq	%rsi, %rcx
-               	negq	%rcx
+               	movl	%esi, %ecx
+               	negl	%ecx
                	movq	%rdi, %rax
                	rorl	%cl, %eax
                	retq

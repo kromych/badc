@@ -16,6 +16,7 @@ pub mod env {
         fn setenv(name: *const crate::ffi::c_char, value: *const crate::ffi::c_char, overwrite: i32) -> i32;
         fn unsetenv(name: *const crate::ffi::c_char) -> i32;
         fn getcwd(buf: *mut crate::ffi::c_char, size: usize) -> *mut crate::ffi::c_char;
+        fn chdir(path: *const crate::ffi::c_char) -> i32;
     }
 
     #[derive(Clone, PartialEq, Eq, Debug)]
@@ -105,6 +106,19 @@ pub mod env {
         match cs.to_str() {
             Result::Ok(s) => Result::Ok(PathBuf::from(s)),
             Result::Err(_) => Result::Err(Error::from(ErrorKind::InvalidData)),
+        }
+    }
+
+    pub fn set_current_dir<P: crate::convert::AsRef<crate::path::Path>>(path: P) -> IoResult<()> {
+        let s = <P as crate::convert::AsRef<crate::path::Path>>::as_ref(&path).as_str();
+        let cs = match CString::new(s.as_bytes()) {
+            Result::Ok(c) => c,
+            Result::Err(_) => return Result::Err(Error::from(ErrorKind::InvalidInput)),
+        };
+        if unsafe { chdir(cs.as_ptr()) } == 0 {
+            Result::Ok(())
+        } else {
+            Result::Err(Error::last_os_error())
         }
     }
 
@@ -316,6 +330,35 @@ pub mod process {
     }
 
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    pub struct ExitCode(u8);
+    impl ExitCode {
+        pub const SUCCESS: ExitCode = ExitCode(0);
+        pub const FAILURE: ExitCode = ExitCode(1);
+    }
+    impl crate::convert::From<u8> for ExitCode {
+        fn from(code: u8) -> ExitCode {
+            ExitCode(code)
+        }
+    }
+    pub trait Termination {
+        fn report(self) -> ExitCode;
+    }
+    impl Termination for () {
+        fn report(self) -> ExitCode { ExitCode::SUCCESS }
+    }
+    impl Termination for ExitCode {
+        fn report(self) -> ExitCode { self }
+    }
+    impl<T: Termination, E: crate::fmt::Debug> Termination for Result<T, E> {
+        fn report(self) -> ExitCode {
+            match self {
+                Result::Ok(val) => val.report(),
+                Result::Err(_) => ExitCode::FAILURE,
+            }
+        }
+    }
+
+    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
     pub struct ExitStatus {
         raw: i32,
     }
@@ -508,6 +551,8 @@ pub mod process {
         stdin_cfg: u8,
         stdout_cfg: u8,
         stderr_cfg: u8,
+        uid: crate::option::Option<u32>,
+        gid: crate::option::Option<u32>,
     }
     impl Command {
         pub fn new<S: crate::convert::AsRef<crate::ffi::OsStr>>(program: S) -> Command {
@@ -520,6 +565,8 @@ pub mod process {
                 stdin_cfg: 0,
                 stdout_cfg: 0,
                 stderr_cfg: 0,
+                uid: crate::option::Option::None,
+                gid: crate::option::Option::None,
             }
         }
         pub fn arg<S: crate::convert::AsRef<crate::ffi::OsStr>>(&mut self, arg: S) -> &mut Command {
@@ -602,6 +649,50 @@ pub mod process {
         pub fn stdin(&mut self, cfg: Stdio) -> &mut Command { self.stdin_cfg = cfg.mode; self }
         pub fn stdout(&mut self, cfg: Stdio) -> &mut Command { self.stdout_cfg = cfg.mode; self }
         pub fn stderr(&mut self, cfg: Stdio) -> &mut Command { self.stderr_cfg = cfg.mode; self }
+        pub fn __set_uid(&mut self, id: u32) -> &mut Command { self.uid = crate::option::Option::Some(id); self }
+        pub fn __set_gid(&mut self, id: u32) -> &mut Command { self.gid = crate::option::Option::Some(id); self }
+        pub fn __exec(&mut self) -> Error {
+            extern "C" {
+                fn setgid(gid: u32) -> i32;
+                fn setuid(uid: u32) -> i32;
+            }
+            let mut cstrings: Vec<CString> = Vec::new();
+            let prog_c = match CString::new(self.program.as_bytes()) {
+                Result::Ok(c) => c,
+                Result::Err(_) => return Error::from(ErrorKind::InvalidInput),
+            };
+            cstrings.push(prog_c);
+            let mut i: usize = 0;
+            while i < self.args.len() {
+                let ac = match CString::new(self.args[i].as_bytes()) {
+                    Result::Ok(c) => c,
+                    Result::Err(_) => return Error::from(ErrorKind::InvalidInput),
+                };
+                cstrings.push(ac);
+                i += 1;
+            }
+            let mut argv: Vec<*const crate::ffi::c_char> = Vec::new();
+            let mut ai: usize = 0;
+            while ai < cstrings.len() {
+                argv.push(cstrings[ai].as_ptr());
+                ai += 1;
+            }
+            argv.push(0 as *const crate::ffi::c_char);
+            if let crate::option::Option::Some(g) = self.gid {
+                if unsafe { setgid(g) } != 0 {
+                    return Error::last_os_error();
+                }
+            }
+            if let crate::option::Option::Some(u) = self.uid {
+                if unsafe { setuid(u) } != 0 {
+                    return Error::last_os_error();
+                }
+            }
+            unsafe {
+                let _ = execvp(argv[0], argv.as_ptr());
+            }
+            Error::last_os_error()
+        }
         fn spawn_inner(&mut self, in_pipe: i32, out_pipe: i32, err_pipe: i32, close_in: i32, close_out: i32, close_err: i32) -> IoResult<i32> {
             let mut cstrings: Vec<CString> = Vec::new();
             let prog_c = match CString::new(self.program.as_bytes()) {
@@ -873,6 +964,18 @@ pub mod any {
             } else {
                 crate::option::Option::None
             }
+        }
+    }
+
+    impl crate::fmt::Debug for dyn Any {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            f.write_str("Any { .. }")
+        }
+    }
+
+    impl crate::fmt::Debug for crate::boxed::Box<dyn Any> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            f.write_str("Any { .. }")
         }
     }
 
@@ -1580,6 +1683,16 @@ pub mod panic {
         }
         pub fn payload_as_str(&self) -> crate::option::Option<&str> {
             crate::option::Option::None
+        }
+    }
+    impl crate::fmt::Display for PanicHookInfo {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            f.write_str("panicked")
+        }
+    }
+    impl crate::fmt::Debug for PanicHookInfo {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            f.write_str("PanicHookInfo")
         }
     }
     pub type PanicInfo = PanicHookInfo;

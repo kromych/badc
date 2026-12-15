@@ -703,6 +703,15 @@ pub mod string {
         }
     }
 
+    impl crate::ops::DerefMut for String {
+        fn deref_mut(&mut self) -> &mut str {
+            unsafe {
+                let bytes = crate::slice::from_raw_parts_mut(self.vec.as_mut_ptr(), self.vec.len());
+                crate::mem::transmute::<&mut [u8], &mut str>(bytes)
+            }
+        }
+    }
+
     impl crate::iter::FromIterator<char> for String {
         fn from_iter<I: crate::iter::IntoIterator<Item = char>>(iter: I) -> String {
             let mut it = iter.into_iter();
@@ -1722,6 +1731,43 @@ impl<T> crate::cmp::Ord for *mut T {
 impl<T> crate::hash::Hash for *mut T {
     fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
         state.write_usize(*self as usize);
+    }
+}
+#[doc(hidden)]
+pub struct __FnPtrImpl<F>(crate::marker::PhantomData<F>);
+impl<__F> crate::cmp::PartialEq for __FnPtrImpl<__F> {
+    fn eq(&self, other: &Self) -> bool {
+        (*self as usize) == (*other as usize)
+    }
+}
+impl<__F> crate::cmp::Eq for __FnPtrImpl<__F> {}
+impl<__F> crate::cmp::PartialOrd for __FnPtrImpl<__F> {
+    fn partial_cmp(&self, other: &Self) -> crate::option::Option<crate::cmp::Ordering> {
+        crate::option::Option::Some(crate::cmp::Ord::cmp(self, other))
+    }
+}
+impl<__F> crate::cmp::Ord for __FnPtrImpl<__F> {
+    fn cmp(&self, other: &Self) -> crate::cmp::Ordering {
+        let a = *self as usize;
+        let b = *other as usize;
+        if a < b { crate::cmp::Ordering::Less }
+        else if a > b { crate::cmp::Ordering::Greater }
+        else { crate::cmp::Ordering::Equal }
+    }
+}
+impl<__F> crate::hash::Hash for __FnPtrImpl<__F> {
+    fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
+        state.write_usize(*self as usize);
+    }
+}
+impl<__F> crate::fmt::Debug for __FnPtrImpl<__F> {
+    fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+        crate::fmt::__write_u64_hex(f, (*self as usize) as u64, true, false, 0, false)
+    }
+}
+impl<__F> crate::fmt::Pointer for __FnPtrImpl<__F> {
+    fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+        crate::fmt::__write_u64_hex(f, (*self as usize) as u64, true, false, 0, false)
     }
 }
 impl<A: crate::fmt::Debug> crate::fmt::Debug for (A,) {

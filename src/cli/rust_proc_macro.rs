@@ -116,6 +116,13 @@ impl FuncProcMacroRegistry {
         self.entries.is_empty()
     }
 
+    pub(crate) fn record_crate_alias(&mut self, owner: Option<&str>, alias: &str, target: &str) {
+        self.dep_map
+            .entry(owner.map(String::from))
+            .or_default()
+            .insert(String::from(alias), String::from(target));
+    }
+
     pub(crate) fn register_crate(
         &mut self,
         cname: &str,

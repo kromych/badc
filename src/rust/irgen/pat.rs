@@ -609,11 +609,20 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     } else {
                         self.b.binop_imm(BinOp::Add, data_ptr, pre_bytes)
                     };
-                    let rlen = self.b.binop_imm(BinOp::Sub, len_v, min_len);
                     let raddr = self.local_addr_of(rlid);
-                    self.b.store(raddr, rptr, StoreKind::I64);
-                    let rladdr = self.b.binop_imm(BinOp::Add, raddr, 8);
-                    self.b.store(rladdr, rlen, StoreKind::I64);
+                    let rty = self.f.locals[rlid.0 as usize].ty;
+                    if matches!(self.types().get(rty), TypeKind::Array { .. }) {
+                        let copy_sz = self.types().size_of(rty) as i64;
+                        let copy_al = self.types().align_of(rty).max(1) as u32;
+                        if copy_sz > 0 {
+                            self.b.mcpy(raddr, rptr, copy_sz, copy_al);
+                        }
+                    } else {
+                        let rlen = self.b.binop_imm(BinOp::Sub, len_v, min_len);
+                        self.b.store(raddr, rptr, StoreKind::I64);
+                        let rladdr = self.b.binop_imm(BinOp::Add, raddr, 8);
+                        self.b.store(rladdr, rlen, StoreKind::I64);
+                    }
                 }
                 let suf_n = suffix.len() as i64;
                 for (j, sp) in suffix.iter().enumerate() {

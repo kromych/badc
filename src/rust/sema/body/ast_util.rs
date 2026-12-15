@@ -272,6 +272,9 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
             op: UnaryOp::AddrOf | UnaryOp::AddrOfMut | UnaryOp::Deref | UnaryOp::Neg | UnaryOp::Not,
             expr,
         } => expr_needs_inference_hint(expr),
+        ExprKind::Index { base, index } if matches!(index.kind, ExprKind::Range { .. }) => {
+            expr_needs_inference_hint(base)
+        }
         ExprKind::Closure { body, .. } => expr_needs_inference_hint(body),
         ExprKind::Array(es) => es.is_empty() || es.iter().any(expr_needs_inference_hint),
         ExprKind::Tuple(es) => es.iter().any(expr_needs_inference_hint),

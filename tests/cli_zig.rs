@@ -1592,6 +1592,53 @@ fn zig_runs_translated_union_initializers() {
     assert_eq!(Command::new(&bin).output().unwrap().status.code(), Some(42));
 }
 
+/// A translated string initializes a member or an element it fills with its
+/// terminator as the array of the member's type (C17 6.7.9p14).
+#[test]
+fn zig_runs_translated_string_members() {
+    let dir = TempDir::new("badc-cli-zig-c-string-members");
+    let files = [
+        (
+            "str.h",
+            "struct C { char c[4]; char d[3]; };
+             union U { int i; char s[4]; };
+             static inline int m(int k) {
+                 char r[2][4] = { \"xyz\", \"ab\" };
+                 struct C c = { \"xyz\", \"pq\" };
+                 union U u = { .s = \"abc\" };
+                 return r[0][2] - r[0][0] + r[1][3] + c.c[3] + c.d[1] - c.d[0]
+                     + u.s[k] - u.s[0] + u.s[3];
+             }
+",
+        ),
+        (
+            "main.zig",
+            "const c = @import(\"c\");
+             pub fn main() u8 {
+                 return @intCast(c.m(2));
+             }
+",
+        ),
+    ];
+    for (name, text) in files {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let bin = exe_path(&dir, "string_members");
+    let out = badc()
+        .arg(format!("--zig-dep=c={}", dir.join("str.h").display()))
+        .arg(dir.join("main.zig"))
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(Command::new(&bin).output().unwrap().status.code(), Some(5));
+}
+
 /// Translated members of anonymous structures and unions are read, written
 /// and initialized through the anonymous member (C17 6.7.2.1p13).
 #[test]

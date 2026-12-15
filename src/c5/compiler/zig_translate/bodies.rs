@@ -775,14 +775,15 @@ impl<'c> Body<'_, 'c> {
                 },
                 _,
             ) if !dims.is_empty() => {
-                let (x, typed) = self.array_init((ty, zig_ty, td), dims, (elements, unions), 0)?;
+                let (x, typed) =
+                    self.array_init((ty, zig_ty, td), dims, (elements, unions), (0, true))?;
                 if let Some(t) = typed {
                     *zig_ty = t;
                 }
                 x
             }
             (LocalInit::Fill { byte: 0, .. }, _) if !dims.is_empty() => {
-                self.array_init((ty, zig_ty, td), dims, NONE, 0)?.0
+                self.array_init((ty, zig_ty, td), dims, NONE, (0, true))?.0
             }
             _ if !dims.is_empty() => return Err(()),
             (LocalInit::Scalar(e), _) => self.coerced(*e, ty)?,
@@ -877,7 +878,7 @@ impl<'c> Body<'_, 'c> {
             _ if f.array_size > 0 && !f.zero_len => {
                 let dims = field_dims(f);
                 let elem = (f.ty, &member_ty[..], f.decl_spelling.typedef);
-                self.array_init(elem, &dims, inner, at)?.0
+                self.array_init(elem, &dims, inner, (at, false))?.0
             }
             (None, Some(record)) if f.array_size == 0 => {
                 self.record_init(record, &member_ty, inner, at)?
@@ -892,13 +893,13 @@ impl<'c> Body<'_, 'c> {
     /// or the runs of the elements given as `[n]T{ v, ... }` and of those
     /// left out as zero fillers, concatenated, `T` as the declaration of the
     /// typedef that names the array spells it; with the array's type where a
-    /// string gives it (Translator.transArrayInit).
+    /// string gives it to the declared object, `own` (Translator.transArrayInit).
     fn array_init(
         &mut self,
         (elem, zt, td): (i64, &str, Option<u32>),
         dims: &[i64],
         (elements, unions): Inits,
-        base: i64,
+        (base, own): (i64, bool),
     ) -> R<(E, Option<String>)> {
         let (len, sub) = (*dims.first().ok_or(())?, &dims[1..]);
         let prefix = format!("[{len}]");
@@ -911,7 +912,7 @@ impl<'c> Body<'_, 'c> {
         let item_zt = zt.strip_prefix(&prefix).ok_or(())?;
         if sub.is_empty()
             && self.t.record_id(elem).is_none()
-            && let Some(s) = self.string_init(elements, base, len, item_zt)?
+            && let Some(s) = self.string_init(elements, (base, own), len, item_zt)?
         {
             return Ok(s);
         }
@@ -953,7 +954,7 @@ impl<'c> Body<'_, 'c> {
             items.push(
                 match (sub.is_empty(), self.t.record_id(elem), &within[..]) {
                     (false, ..) => {
-                        self.array_init((elem, item_zt, td), sub, (&within, unions), at)?
+                        self.array_init((elem, item_zt, td), sub, (&within, unions), (at, false))?
                             .0
                     }
                     (true, Some(id), _) if ct::ptr_depth_of(elem) == 0 => {
@@ -989,11 +990,13 @@ impl<'c> Body<'_, 'c> {
     /// `"s".*`, cut to the array as `"s"[0..n].*`, padded with zeros, and
     /// the array's type, `[n:0]T` where it holds the literal and its
     /// terminator exactly (Translator.transStringLiteralInitializer,
-    /// transTypeInit).
+    /// transTypeInit). A member or an element keeps its type, `[n + 1]T`,
+    /// which `"s".*` of type `[n:0]T` does not coerce to, so its terminator
+    /// is padded as a zero.
     fn string_init(
         &self,
         elements: &[RuntimeInitElement],
-        base: i64,
+        (base, own): (i64, bool),
         len: i64,
         zt: &str,
     ) -> R<Option<(E, Option<String>)>> {
@@ -1005,7 +1008,7 @@ impl<'c> Body<'_, 'c> {
         };
         let s = self.string(lit).ok_or(())?;
         let chars = i64::from(bytes) - 1;
-        let sentinel = len == chars + 1;
+        let sentinel = own && len == chars + 1;
         let size = if sentinel { chars } else { len };
         let n = chars.min(size);
         let x = match n {
@@ -1829,7 +1832,7 @@ impl<'c> Body<'_, 'c> {
         let x = match lit.flatten() {
             Some(lit) => self.string(lit).ok_or(())?,
             None => {
-                self.array_init((ty, &zt, td), &dims, (elements, unions), 0)?
+                self.array_init((ty, &zt, td), &dims, (elements, unions), (0, false))?
                     .0
             }
         };

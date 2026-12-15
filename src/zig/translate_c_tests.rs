@@ -1103,7 +1103,7 @@ fn array_initializers_keep_their_items_and_fillers() {
              _ = &s3;\n    \
              var m: [2][4]u8 = [2][4]u8{\n        \
              \"ab\"[0..2].* ++ @as([2]u8, @splat(0)),\n        \
-             \"cde\".*,\n    \
+             \"cde\"[0..3].* ++ @as([1]u8, @splat(0)),\n    \
              };\n    \
              _ = &m;\n\
              }\n",
@@ -1624,6 +1624,32 @@ fn a_pointer_to_an_array_typedef_is_spelled_through_it() {
              @intFromBool(pq != @as([*c][2]row3, \
              @ptrFromInt(@as(usize, @intCast(@as(c_int, 0))))));\n",
         ],
+    );
+}
+
+#[test]
+fn a_string_that_fills_a_member_pads_its_terminator() {
+    // A declared array a string fills with its terminator takes the
+    // string's type, `[3:0]u8` (Translator.transStringLiteralInitializer);
+    // a member or an element keeps its own, `[4]u8`, which `"xyz".*` does
+    // not coerce to, so the terminator is a zero after the characters.
+    let out = translate(
+        "struct C { char c[4]; char d[3]; };\n\
+         struct C gc = { \"xyz\", \"xyz\" };\n\
+         char rows[2][4] = { \"xyz\", \"ab\" };\n\
+         char own[4] = \"xyz\";\n",
+    );
+    has(
+        &out,
+        &["pub export var gc: struct_C = struct_C{\n    \
+           .c = \"xyz\"[0..3].* ++ @as([1]u8, @splat(0)),\n    \
+           .d = \"xyz\".*,\n\
+           };\n\
+           pub export var rows: [2][4]u8 = [2][4]u8{\n    \
+           \"xyz\"[0..3].* ++ @as([1]u8, @splat(0)),\n    \
+           \"ab\"[0..2].* ++ @as([2]u8, @splat(0)),\n\
+           };\n\
+           pub export var own: [3:0]u8 = \"xyz\".*;\n"],
     );
 }
 

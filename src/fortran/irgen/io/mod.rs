@@ -1012,7 +1012,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             self.emit_flush_unit(slot_idx, fp);
             self.b.jmp(done_bb);
             self.b.switch_to(std_bb);
-            let out = self.m.emit_stdout_stream(&mut self.b);
+            let out = self.m.emit_std_stream(&mut self.b, 1);
             self.b
                 .call_ext(fflush_b, alloc::vec![out], FpMask::EMPTY, false);
             self.b.jmp(done_bb);

@@ -223,8 +223,9 @@ pub(crate) struct ModuleIrGen<'a> {
 
     pub bindings: Vec<(CLib, Binding)>,
     pub binding_map: BTreeMap<String, i64>,
-    /// The extern symbol bound to the C library's `stdout` object, once referenced.
-    pub stdout_sym: Option<u32>,
+    /// The extern symbols bound to the C library's `stdin`, `stdout`, and `stderr`
+    /// objects, once referenced.
+    pub std_syms: [Option<u32>; 3],
     pub string_cache: BTreeMap<Vec<u8>, i64>,
 
     pub ssa_funcs: Vec<FunctionSsa>,
@@ -331,7 +332,7 @@ impl<'a> ModuleIrGen<'a> {
             extern_function_imports: Vec::new(),
             bindings: Vec::new(),
             binding_map: BTreeMap::new(),
-            stdout_sym: None,
+            std_syms: [None; 3],
             string_cache: BTreeMap::new(),
             ssa_funcs: Vec::new(),
             exports: Vec::new(),
@@ -937,9 +938,10 @@ impl<'a> ModuleIrGen<'a> {
         self.symbols.push(sym);
     }
 
-    /// The C library's `stdout` stream, which output to a unit with no file reaches.
-    pub fn emit_stdout_stream(&mut self, b: &mut SsaBuilder) -> ValueId {
-        let name = match self.target.std_stream(1) {
+    /// The C library's standard stream `n`: 1 for `stdout`, which output to unit 6 with
+    /// no file reaches, and 2 for `stderr`, which unit 0 reaches.
+    pub fn emit_std_stream(&mut self, b: &mut SsaBuilder, n: usize) -> ValueId {
+        let name = match self.target.std_stream(n) {
             StdStream::Data(name) => name,
             StdStream::Array { func, offset } => {
                 let iob_b = self.ensure_libc_fn(func, &[], Ty::LongLong as i64, false);
@@ -947,7 +949,7 @@ impl<'a> ModuleIrGen<'a> {
                 return b.binop_imm(BinOp::Add, iob, offset);
             }
         };
-        let sym_idx = match self.stdout_sym {
+        let sym_idx = match self.std_syms[n] {
             Some(s) => s,
             None => {
                 let (lib, _) = c_lib_for(self.target, name);
@@ -974,7 +976,7 @@ impl<'a> ModuleIrGen<'a> {
                 sym.linkage = Linkage::External;
                 sym.is_extern_decl = true;
                 self.symbols.push(sym);
-                self.stdout_sym = Some(s);
+                self.std_syms[n] = Some(s);
                 s
             }
         };

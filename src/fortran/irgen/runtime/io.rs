@@ -76,7 +76,23 @@ pub(crate) fn ensure_io_write_bytes(m: &mut ModuleIrGen<'_>) -> usize {
     );
     b.jmp(done_bb);
 
+    // Unit 0, ERROR_UNIT, is standard error, as in gfortran (F2018 12.5.4 p5).
     b.switch_to(stdout_bb);
+    let is_err = b.binop_imm(BinOp::Eq, unit, 0);
+    let err_bb = b.new_block();
+    let out_bb = b.new_block();
+    b.branch_nonzero(is_err, err_bb, out_bb);
+    b.switch_to(err_bb);
+    let err = m.emit_std_stream(&mut b, 2);
+    let one = b.imm(1);
+    b.call_ext(
+        fwrite_b,
+        alloc::vec![ptr, one, len, err],
+        FpMask::EMPTY,
+        false,
+    );
+    b.jmp(done_bb);
+    b.switch_to(out_bb);
     let i_s = b.alloc_synthetic_local();
     let z = b.imm(0);
     b.store_local(i_s, z, StoreKind::I64);

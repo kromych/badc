@@ -1184,3 +1184,42 @@ fn fortran_units_are_not_inherited_by_child_processes() {
         assert!(!held.exists(), "{mode}");
     }
 }
+
+/// Unit 0, ISO_FORTRAN_ENV's ERROR_UNIT, writes to standard error and unit 6 to standard
+/// output, as in gfortran (F2018 12.5.4 p5 leaves the correspondence to the processor).
+#[test]
+fn fortran_error_unit_writes_to_standard_error() {
+    let dir = TempDir::new("badc-cli-f90-error-unit");
+    let src = dir.join("errunit.f90");
+    std::fs::write(
+        &src,
+        r#"
+program errunit
+  use iso_fortran_env, only: error_unit
+  implicit none
+  write(error_unit, '(A)') 'err-one'
+  print '(A)', 'out-one'
+  write(0, *) 'err-two'
+  write(6, '(A)') 'out-two'
+end program errunit
+"#,
+    )
+    .unwrap();
+    let bin = exe_path(&dir, "errunit");
+    let out = badc(&dir).arg(&src).arg("-o").arg(&bin).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let interp = badc(&dir).arg("--interp").arg(&src).output().unwrap();
+    for run in [Command::new(&bin).output().unwrap(), interp] {
+        assert_eq!(run.status.code(), Some(0), "{run:?}");
+        let (out, err) = (
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr),
+        );
+        assert_eq!(out.replace('\r', ""), "out-one\nout-two\n");
+        assert_eq!(err.replace('\r', ""), "err-one\n err-two\n");
+    }
+}

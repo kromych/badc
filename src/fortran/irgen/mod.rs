@@ -244,6 +244,7 @@ pub(crate) struct ModuleIrGen<'a> {
     pub unit_names_table: Option<RuntimeGlobal>,
     pub unit_modes_table: Option<RuntimeGlobal>,
     pub unit_recl_table: Option<RuntimeGlobal>,
+    pub unit_conn_table: Option<RuntimeGlobal>,
     pub argc_global: Option<RuntimeGlobal>,
     pub argv_global: Option<RuntimeGlobal>,
     pub rng_state: Option<RuntimeGlobal>,
@@ -346,6 +347,7 @@ impl<'a> ModuleIrGen<'a> {
             unit_names_table: None,
             unit_modes_table: None,
             unit_recl_table: None,
+            unit_conn_table: None,
             argc_global: None,
             argv_global: None,
             rng_state: None,
@@ -628,6 +630,18 @@ impl<'a> ModuleIrGen<'a> {
         // Per-unit last stdio direction (0 = neutral, 1 = read, 2 = write).
         let g = self.alloc_weak_runtime_global("__badc_f90_unit_modes", TOTAL_UNIT_SLOTS as usize);
         self.unit_modes_table = Some(g);
+        g
+    }
+
+    /// Per unit, the connection `__badc_f90_open_held` records (libc/lib/fortran_unit.c):
+    /// the OPEN's codes with the modes from bit 32, and RECL=.
+    pub fn ensure_unit_conn_table(&mut self) -> RuntimeGlobal {
+        if let Some(g) = self.unit_conn_table {
+            return g;
+        }
+        let g = self
+            .alloc_weak_runtime_global("__badc_f90_unit_conn", (TOTAL_UNIT_SLOTS as usize) * 16);
+        self.unit_conn_table = Some(g);
         g
     }
 

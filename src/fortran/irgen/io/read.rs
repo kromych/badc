@@ -50,9 +50,9 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         unit: &HirIoUnit,
         fmt: &HirIoFmt,
         iostat: Option<&HirExpr>,
-        end_label: Option<u32>,
-        err_label: Option<u32>,
+        (end_label, err_label): (Option<u32>, Option<u32>),
         rec: Option<&HirExpr>,
+        modes: &HirIoModes,
         items: &[HirIoItem],
     ) {
         let read_sp = self.save_alloca_stack();
@@ -273,6 +273,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         };
 
         let owned = (owned_read_buf, rec_buf);
+        // TODO: list-directed and namelist input take the modes of the statement and the
+        // connection, DECIMAL='COMMA' among them, once the engine reads their values.
         if let HirIoFmt::Namelist { group, entries } = fmt {
             self.emit_namelist_read(
                 rec_buf, cur_ptr, read_src, eof_hit_s, err_hit_s, group, entries,
@@ -282,7 +284,9 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 | i64::from(iostat.is_some() || err_label.is_some());
             let recs = (rec_buf, cur_ptr, read_src);
             let flags = (eof_hit_s, slash_hit_s, err_hit_s);
-            let status = self.emit_engine_read(ft, recs, flags, items, handled);
+            let internal = matches!(unit, HirIoUnit::InternalString(_));
+            let modes = self.io_mode_word(modes, internal);
+            let status = self.emit_engine_read(ft, recs, flags, items, (handled, modes));
             // A direct-access record past the file is an error the engine does not see.
             let missing = self.b.load_local(err_hit_s, LoadKind::I64);
             let clean = self.b.binop_imm(BinOp::Eq, status, 0);
@@ -473,13 +477,18 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         recs: Records,
         (eof_hit_s, slash_hit_s, err_hit_s): (i64, i64, i64),
         items: &[HirIoItem],
-        handled: i64,
+        (handled, modes): (i64, ValueId),
     ) -> ValueId {
         let (rec_buf, cur_ptr, src) = recs;
         let slot = self.b.alloc_synthetic_struct(FMT_STATE_SIZE, 8);
         let st = self.b.local_addr(slot);
         let begin = alloc::vec![st, fmt.ptr, fmt.len];
         let rc = self.fmt_call("__badc_f90_fmt_begin_read", begin, FpMask::EMPTY);
+        let unit = match src {
+            ReadSource::Unit(u) | ReadSource::Direct { unit: u, .. } => Some(u),
+            _ => None,
+        };
+        self.emit_fmt_modes(st, unit, modes);
         for (desc, buf, rank, base) in fmt.temps {
             self.emit_free_array_temp_raw(desc, buf, rank, base);
         }

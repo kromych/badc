@@ -319,6 +319,7 @@ pub enum HirStmtKind {
         iostat: Option<HirExpr>,
         advance_no: bool,
         rec: Option<HirExpr>,
+        modes: HirIoModes,
         items: Vec<HirIoItem>,
     },
     Read {
@@ -328,6 +329,7 @@ pub enum HirStmtKind {
         end_label: Option<u32>,
         err_label: Option<u32>,
         rec: Option<HirExpr>,
+        modes: HirIoModes,
         items: Vec<HirIoItem>,
     },
     Open {
@@ -341,6 +343,7 @@ pub enum HirStmtKind {
         recl: Option<HirExpr>,
         iostat: Option<HirExpr>,
         newunit: Option<HirExpr>,
+        modes: HirIoModes,
     },
     Close {
         unit: HirExpr,
@@ -361,6 +364,30 @@ pub enum HirStmtKind {
         size: Option<HirExpr>,
     },
 }
+
+/// The changeable connection modes an OPEN or a data transfer statement gives (F2018
+/// 12.5.2), each a character expression, in the order [`IO_MODES`] names them.
+pub type HirIoModes = [Option<HirExpr>; 6];
+
+/// The mode specifiers and the values each takes, in the order of [`HirIoModes`].
+pub const IO_MODES: [(&str, &[&str]); 6] = [
+    ("blank", &["null", "zero"]),
+    ("decimal", &["point", "comma"]),
+    ("delim", &["apostrophe", "quote", "none"]),
+    ("pad", &["yes", "no"]),
+    (
+        "round",
+        &[
+            "nearest",
+            "up",
+            "down",
+            "zero",
+            "compatible",
+            "processor_defined",
+        ],
+    ),
+    ("sign", &["plus", "suppress", "processor_defined"]),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilePosOp {

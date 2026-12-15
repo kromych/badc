@@ -85,7 +85,11 @@ It is the opt-in `fortran` Cargo feature, part of neither `default` nor `full`
      depends on the platform's `printf` or `strtod`. List-directed and namelist
      output take gfortran's layout, which F2018 13.10.4 and 13.11.4 leave to
      the processor. The compile-time check of a constant format follows the
-     same grammar. `scripts/fortran_format_diff.py` (with `--list` and
+     same grammar. The connection modes (BLANK=, DECIMAL=, DELIM=, PAD=,
+     ROUND=, SIGN=) of an OPEN are kept per unit in `__badc_f90_unit_conn`, and
+     a data transfer statement's take precedence over them (F2018 12.5.2);
+     `libc/lib/fortran_unit.c` decides whether an OPEN of a connected unit names
+     its file (12.5.6.1). `scripts/fortran_format_diff.py` (with `--list` and
      `--namelist`) and `scripts/fortran_input_diff.py` compare the output and
      the input with gfortran's.
 

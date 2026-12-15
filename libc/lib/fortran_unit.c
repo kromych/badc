@@ -24,26 +24,32 @@ static int same_file(FILE *fp, const char *name) {
 }
 #endif
 
-// Per unit slot: bits 0-8 of the `spec` that connected it, and its RECL=.
-static i64 conn[512][2];
+// A mode field (libc/lib/fortran_fmt.c) that names no value.
+static int bad_mode(i64 modes) {
+    for (int k = 0; k < 24; k += 4)
+        if ((modes >> k & 15) == 15) return 1;
+    return 0;
+}
 
-// An OPEN of slot `u`, held by `fp`, of `name` (0 without FILE=), with `spec` as
-// open_spec_word (src/fortran/irgen/io/mod.rs) packs it. The IOSTAT= value when the
+// An OPEN of the unit held by `fp` and `row`, of `name` (0 without FILE=), with `spec`
+// as open_spec_word (src/fortran/irgen/io/mod.rs) packs it: the IOSTAT= value when the
 // unit stays connected to that file (F2018 12.5.6.1), else -1 for a new connection.
-// POSITION= 'REWIND' rewinds a kept connection; 'ASIS' and 'APPEND' leave it, as in
-// gfortran.
-i64 __badc_f90_open_held(FILE *fp, i64 u, const char *name, i64 spec) {
-    i64 *c = conn[u], given = spec >> 12, st = spec >> 9 & 7, pos = spec >> 6 & 3;
+// POSITION='REWIND' rewinds a kept connection; 'ASIS' and 'APPEND' leave it, as in gfortran.
+i64 __badc_f90_open_held(FILE *fp, i64 *row, const char *name, i64 spec, i64 modes) {
+    i64 given = spec >> 12, st = spec >> 9 & 7, pos = spec >> 6 & 3;
+    if (bad_mode(modes)) return 5002;
     if (!fp || (name && !same_file(fp, name))) {
-        c[0] = spec & 0x1ff;
-        c[1] = spec >> 20;
+        row[0] = (spec & 0x1ff) | modes << 32;
+        row[1] = spec >> 20;
         return -1;
     }
-    int ok = !(given & 16) || st == 2 || (st == 4 && c[0] >> 8 & 1);
+    int ok = !(given & 16) || st == 2 || (st == 4 && row[0] >> 8 & 1);
     for (int k = 0; k < 3; k++)
-        if (given >> k & 1) ok &= (spec >> 2 * k & 3) == (c[0] >> 2 * k & 3);
-    if (given & 32) ok &= spec >> 20 == c[1];
+        if (given >> k & 1) ok &= (spec >> 2 * k & 3) == (row[0] >> 2 * k & 3);
+    if (given & 32) ok &= spec >> 20 == row[1];
     if (!ok || pos == 3) return 5002;
+    for (int k = 0; k < 24; k += 4)
+        if (modes >> k & 15) row[0] = (row[0] & ~(15ll << (32 + k))) | (modes >> k & 15) << (32 + k);
     if (pos == 1) rewind(fp);
     return 0;
 }

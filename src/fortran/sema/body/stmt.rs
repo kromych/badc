@@ -264,6 +264,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                     iostat: None,
                     advance_no: false,
                     rec: None,
+                    modes: HirIoModes::default(),
                     items: hitems,
                 }
             }

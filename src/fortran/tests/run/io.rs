@@ -273,6 +273,108 @@ end program
     assert_eq!(run_all(&src), 0);
 }
 
+/// The connection modes (F2018 12.5.2, 12.6.2): an OPEN's are the unit's, a data transfer
+/// statement's and then an edit descriptor's take precedence, a reopen merges the ones it
+/// gives, and a value the specifier does not take is IOSTAT 5002. PAD='NO' ends a field
+/// that runs past its record with an end of record. The results are gfortran 16's.
+#[test]
+#[cfg(feature = "std")]
+fn connection_modes_of_open_and_of_the_statement_apply() {
+    let src = r#"
+program modes
+  implicit none
+  integer :: i, j, k(3), ios
+  real :: x
+  complex :: z
+  character(len=80) :: o, r(6)
+  character(len=8) :: m, s
+  character(len=2) :: c(3)
+  namelist /g/ k, c
+  open(10, status='scratch', blank='zero', decimal='comma')
+  write(10, '(A)') ' 1 2 1,5'
+  rewind(10)
+  read(10, '(I4,F4.1)') i, x
+  if (i /= 102 .or. x /= 1.5) stop 1
+  rewind(10)
+  read(10, '(BN,I4,F4.1)') i, x
+  if (i /= 12 .or. x /= 1.5) stop 2
+  rewind(10)
+  read(10, '(I4,F4.1)', blank='null') i, x
+  if (i /= 12 .or. x /= 1.5) stop 3
+  rewind(10)
+  write(10, '(F5.1)', decimal='point') 2.5
+  rewind(10)
+  read(10, '(A)') s
+  if (s /= '  2.5') stop 23
+  close(10)
+  o = ' 1 2 1,5'
+  read(o, '(I4,F4.1)', blank='zero', decimal='comma') i, x
+  if (i /= 102 .or. x /= 1.5) stop 4
+  write(o, '(F5.1,F5.1)', round='down', decimal='comma') 1.29, -1.21
+  if (o /= '  1,2 -1,3') stop 5
+  write(o, '(I3,F6.2,SS,I3)', sign='plus  ') 5, 1.5, 6
+  if (o /= ' +5 +1.50  6') stop 6
+  m = 'bogus'
+  write(o, '(F5.1)', decimal=m, iostat=ios) 2.5
+  if (ios /= 5002) stop 7
+  m = 'COMMA'
+  write(o, '(F5.1)', decimal=m) 2.5
+  if (o /= '  2,5') stop 8
+  open(11, status='scratch', pad='no')
+  write(11, '(A)') '12'
+  write(11, '(A)') '345'
+  rewind(11)
+  i = -1
+  read(11, '(I5)', iostat=ios) i
+  if (ios /= -2 .or. i /= -1) stop 9
+  rewind(11)
+  read(11, '(I5)', pad='yes') i
+  if (i /= 12) stop 10
+  rewind(11)
+  read(11, '(I1,/,I5)', iostat=ios) i, j
+  if (ios /= -2 .or. i /= 1) stop 11
+  close(11)
+  z = (1.5, -2.0)
+  write(o, *, decimal='comma') 1.5, 2, z
+  if (o /= '   1,50000000               2            (1,50000000;-2,00000000)') stop 12
+  write(o, *, sign='plus') 2, -0.0
+  if (o /= '          +2  -0.00000000') stop 13
+  write(o, *, delim='apostrophe') 'a''b', 'c"d', 5
+  if (o /= ' ''a''''b'' ''c"d''           5') stop 14
+  write(o, *, delim='quote') 'a''b', 'c"d'
+  if (o /= ' "a''b" "c""d"') stop 15
+  write(o, *, delim='none') 'a''b', 'c"d', 5
+  if (o /= ' a''bc"d           5') stop 16
+  k = [1, 2, 2]
+  c = ['ab', 'ab', 'cd']
+  r = ''
+  write(r, nml=g, decimal='comma')
+  if (r(2) /= ' K=1          ; 2*2          ;') stop 17
+  r = ''
+  write(r, nml=g, delim='none')
+  if (r(3) /= ' C= 2*abcd') stop 18
+  r = ''
+  write(r, nml=g, delim='apostrophe', sign='plus')
+  if (r(2) /= ' K=+1         , 2*+2         ,' .or. r(3) /= ' C= 2*''ab'',''cd'',') stop 19
+  open(12, status='scratch', sign='plus')
+  write(12, '(F5.1)') 1.5
+  open(12, decimal='comma')
+  write(12, '(F5.1)') 2.5
+  open(12, sign='suppress')
+  write(12, '(F5.1)') 3.5
+  rewind(12)
+  read(12, '(A)') s
+  if (s /= ' +1.5') stop 20
+  read(12, '(A)') s
+  if (s /= ' +2,5') stop 21
+  read(12, '(A)') s
+  if (s /= '  3,5') stop 22
+  close(12)
+end program
+"#;
+    assert_eq!(run_all(src), 0);
+}
+
 #[test]
 #[cfg(feature = "std")]
 fn internal_file_arrays_tab_edits_backspace_and_inquire_size() {

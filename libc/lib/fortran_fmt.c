@@ -28,6 +28,11 @@ enum { E_END = -1, E_EOR = -2, E_FORMAT = 5006, E_VALUE = 5010, E_OVERFLOW = 501
 // one numeric field takes are at most FIELD_MAX, which keeps their count an int.
 #define NUMBER_MAX 2147483647
 #define FIELD_MAX (1 << 28)
+// The units the frontend's tables hold: 0 to USER_UNIT_SLOTS - 1, then
+// NEWUNIT_SLOTS NEWUNIT values down from NEWUNIT_BASE.
+#define USER_UNIT_SLOTS (256)
+#define NEWUNIT_SLOTS (256)
+#define NEWUNIT_BASE (-10)
 
 struct item {
     int kind, rep, w, d, e; // rep: -1 for an unlimited format item
@@ -54,6 +59,8 @@ struct fmt {
     // Namelist output: the value pending at `pp` repeated `reps` times, of
     // type `ptype` - 1 and size `psize`; the values on the record.
     char ptype;
+    // PAD='NO' on input; DELIM= as __badc_f90_fmt_modes codes it.
+    char pad_no, delim;
     int reps, count;
     const char *pp;
     i64 psize;
@@ -928,6 +935,19 @@ static void list_sep(struct fmt *s, int chars) {
     s->last = (char)(chars ? 2 : 1);
 }
 
+// A character value between quotes `q`, each `q` in it doubled.
+static void put_delimited(struct fmt *s, const char *p, i64 size, char q) {
+    put_bytes(s, &q, 1);
+    for (i64 i = 0, j; i < size; i = j + 1) {
+        for (j = i; j < size && p[j] != q; j++)
+            ;
+        put_bytes(s, p + i, j - i + (j < size));
+        if (j < size)
+            put_bytes(s, &q, 1);
+    }
+    put_bytes(s, &q, 1);
+}
+
 static void list_real(struct fmt *s, double v, int kind, int part) {
     int w = part ? 0 : kind == 4 ? 16 : 25;
     struct item it = {.kind = K_G, .w = w, .d = kind == 4 ? 9 : 17, .e = kind == 4 ? 2 : 3};
@@ -942,6 +962,42 @@ i64 __badc_f90_fmt_begin_list(struct fmt *s, i64 reclen, i64 nrecs, i64 mode) {
     s->nrecs = nrecs;
     s->list = (char)(mode == 3 && nrecs == 1 ? 4 : mode);
     s->scale = 1;
+    return 0;
+}
+
+// The modes (F2018 12.5.2) of a statement, `stmt`, over those of the connection of `unit`
+// in `conn`: BLANK=, DECIMAL=, DELIM=, PAD=, ROUND=, and SIGN= in 4 bits each, 0 when
+// not given, 15 for no value of the specifier, else 1 + the index of the value.
+i64 __badc_f90_fmt_modes(struct fmt *s, const i64 *conn, i64 unit, i64 stmt) {
+    static const char *const bad[] = {
+        "Bad BLANK parameter in data transfer statement",
+        "Bad DECIMAL parameter in data transfer statement",
+        "Bad DELIM parameter in data transfer statement",
+        "Bad PAD parameter in data transfer statement",
+        "Bad ROUND parameter in data transfer statement",
+        "Bad SIGN parameter in data transfer statement",
+    };
+    i64 d = NEWUNIT_BASE - unit, u = unit >= 0 && unit < USER_UNIT_SLOTS ? unit
+                                     : d >= 0 && d < NEWUNIT_SLOTS     ? d + USER_UNIT_SLOTS
+                                                                       : -1;
+    // Each field the statement gives, else the connection's.
+    i64 held = conn && u >= 0 ? conn[2 * u] >> 32 : 0;
+    i64 given = ((stmt | stmt >> 1 | stmt >> 2 | stmt >> 3) & 0x111111) * 15;
+    i64 m = (stmt & given) | (held & ~given & 0xffffff), bad15 = m & m >> 1 & m >> 2 & m >> 3 & 0x111111;
+    if (bad15) {
+        int k = 0;
+        while (!(bad15 >> 4 * k & 1))
+            k++;
+        fail(s, 5002, bad[k]);
+        return 5002;
+    }
+    s->blank = (m & 15) == 2;
+    s->comma = (m >> 4 & 15) == 2;
+    s->delim = (char)(m >> 8 & 15);
+    s->pad_no = (m >> 12 & 15) == 2;
+    int r = (int)(m >> 16 & 15);
+    s->round = (char)(r > 0 && r < 6 ? r - 1 : 0);
+    s->sign = (m >> 20 & 15) == 1;
     return 0;
 }
 
@@ -1019,24 +1075,20 @@ static void nml_value(struct fmt *s) {
     }
     case 2: put_bytes(s, load_int(p, size) ? "T" : "F", 1); break;
     case 3:
-        put_bytes(s, "\"", 1);
-        for (i64 i = 0, j; i < size; i = j + 1) {
-            for (j = i; j < size && p[j] != '"'; j++)
-                ;
-            put_bytes(s, p + i, j - i + (j < size));
-            if (j < size)
-                put_bytes(s, "\"", 1);
+        if (s->delim == 3) {
+            put_bytes(s, p, size);
+            return;
         }
-        put_bytes(s, "\"", 1);
+        put_delimited(s, p, size, s->delim == 1 ? '\'' : '"');
         break;
     default:
         put_bytes(s, "(", 1);
         list_real(s, load_real(p, size), (int)size, 1);
-        put_bytes(s, ",", 1);
+        put_bytes(s, s->comma ? ";" : ",", 1);
         list_real(s, load_real(p + size, size), (int)size, 1);
         put_bytes(s, ")", 1);
     }
-    put_bytes(s, ",", 1);
+    put_bytes(s, s->comma ? ";" : ",", 1);
 }
 
 // Write the pending value and end the record by the rule above; count -1 marks
@@ -1113,7 +1165,7 @@ i64 __badc_f90_fmt_put_complex(struct fmt *s, double re, double im, i64 kind) {
     i64 p0 = s->pos;
     put_bytes(s, "(", 1);
     list_real(s, re, (int)kind, 1);
-    put_bytes(s, ",", 1);
+    put_bytes(s, s->comma ? ";" : ",", 1);
     list_real(s, im, (int)kind, 1);
     put_bytes(s, ")", 1);
     i64 n = s->pos - p0, pad = (kind == 4 ? 35 : 53) - n;
@@ -1203,8 +1255,12 @@ i64 __badc_f90_fmt_put_logical(struct fmt *s, i64 v) {
 
 i64 __badc_f90_fmt_put_char(struct fmt *s, const char *p, i64 len) {
     if (s->list) {
-        list_sep(s, 1);
-        put_bytes(s, p, len);
+        int q = s->delim == 1 ? '\'' : s->delim == 2 ? '"' : 0;
+        list_sep(s, !q);
+        if (q)
+            put_delimited(s, p, len, (char)q);
+        else
+            put_bytes(s, p, len);
         return 0;
     }
     struct item *it;
@@ -1545,6 +1601,11 @@ i64 __badc_f90_fmt_get(struct fmt *s, void *p, i64 size, i64 type) {
     }
     if (w <= 0) {
         fail(s, E_FORMAT, "an input edit descriptor has no width");
+        return 0;
+    }
+    // PAD='NO': a field that begins in the record and ends past it, as gfortran reads.
+    if (s->pad_no && f < s->len && f + w > s->len) {
+        fail(s, E_EOR, "end of record");
         return 0;
     }
     s->pos += w;

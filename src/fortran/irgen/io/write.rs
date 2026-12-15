@@ -241,6 +241,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         iostat: Option<&HirExpr>,
         advance_no: bool,
         rec: Option<&HirExpr>,
+        modes: &HirIoModes,
         items: &[HirIoItem],
     ) {
         if let Some(ios) = iostat {
@@ -270,6 +271,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             return;
         }
 
+        let modes = self.io_mode_word(modes, false);
         let direct_rec = rec.map(|re| self.eval_scalar_i64(re));
         let make_unit_sink = |this: &mut Self, u: ValueId| -> WriteSink {
             if let Some(r) = direct_rec {
@@ -356,7 +358,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             HirIoFmt::Namelist { group, entries } => EngineBody::Namelist(group, entries),
             _ => EngineBody::Items(self.format_spec(fmt), items),
         };
-        self.emit_formatted_write(&sink, body, newline, iostat);
+        self.emit_formatted_write(&sink, body, (newline, modes), iostat);
         match sink {
             WriteSink::Direct { .. } => self.finish_direct_write(&sink, iostat, 1),
             WriteSink::InternalArray {
@@ -376,7 +378,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         &mut self,
         sink: &WriteSink,
         body: EngineBody<'_>,
-        newline: bool,
+        (newline, modes): (bool, ValueId),
         iostat: Option<&HirExpr>,
     ) {
         let slot = self.b.alloc_synthetic_struct(FMT_STATE_SIZE, 8);
@@ -412,6 +414,11 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             let begin = alloc::vec![st, reclen, nrecs, self.b.imm(mode)];
             self.fmt_call("__badc_f90_fmt_begin_list", begin, FpMask::EMPTY)
         };
+        let unit = match *sink {
+            WriteSink::Unit(u) | WriteSink::Direct { unit: u, .. } => Some(u),
+            _ => None,
+        };
+        self.emit_fmt_modes(st, unit, modes);
         let items_bb = self.b.new_block();
         let done_bb = self.b.new_block();
         self.b.branch_zero(rc, items_bb, done_bb);

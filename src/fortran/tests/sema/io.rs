@@ -98,6 +98,54 @@ fn procedures_and_c_pointers_rejected_in_io_lists() {
     ]);
 }
 
+/// The connection modes (F2018 12.5.6, 12.6.2): each in the statements and the transfers that
+/// take it, with one of its values.
+#[test]
+fn connection_mode_specifiers_rejected() {
+    assert_rejected(&[
+        (
+            "blank_on_output",
+            "program p\n  write(*, '(I3)', blank='zero') 1\nend program\n",
+        ),
+        (
+            "pad_on_output",
+            "program p\n  write(*, '(I3)', pad='no') 1\nend program\n",
+        ),
+        (
+            "sign_on_input",
+            "program p\n  integer :: i\n  read(*, '(I3)', sign='plus') i\nend program\n",
+        ),
+        (
+            "delim_on_input",
+            "program p\n  integer :: i\n  read(*, *, delim='quote') i\nend program\n",
+        ),
+        (
+            "delim_under_a_format",
+            "program p\n  write(*, '(A)', delim='quote') 'a'\nend program\n",
+        ),
+        (
+            "decimal_unformatted",
+            "program p\n  write(10, decimal='comma') 1\nend program\n",
+        ),
+        (
+            "mode_on_unformatted_open",
+            "program p\n  open(10, file='f', form='unformatted', decimal='comma')\nend program\n",
+        ),
+        (
+            "bad_constant_value",
+            "program p\n  open(10, file='f', blank='bogus')\nend program\n",
+        ),
+        (
+            "leading_blank",
+            "program p\n  write(*, *, sign=' plus') 1\nend program\n",
+        ),
+        (
+            "non_character_value",
+            "program p\n  write(*, *, sign=1) 1\nend program\n",
+        ),
+    ]);
+}
+
 #[test]
 fn io_units_items_and_specifiers_rejected() {
     for (label, src) in [

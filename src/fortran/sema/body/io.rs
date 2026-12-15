@@ -184,6 +184,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
         let mut advance_no = false;
         let mut advance = false;
         let mut rec = None;
+        let mut modes = HirIoModes::default();
 
         let mut pos = 0usize;
         for ctrl in controls {
@@ -319,6 +320,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                         rec = Some(self.lower_io_int_ctrl(e, BaseType::INT8, "REC"));
                     }
                 }
+                Some(k) if self.lower_io_mode(k, &ctrl.value, &mut modes) => {}
                 _ => {
                     if key.is_none() {
                         pos += 1;
@@ -345,6 +347,15 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
         if let Some(msg) = rec_conflict {
             (self.ctx.errors).push(FortranError::new(Phase::Sema, span, String::from(msg)));
         }
+        let list = matches!(fmt, HirIoFmt::ListDirected | HirIoFmt::Namelist { .. });
+        let unformatted = matches!(fmt, HirIoFmt::Unformatted);
+        self.check_io_modes(&modes, span, |k| match k {
+            _ if unformatted => Some("a formatted data transfer"),
+            "blank" | "pad" if !is_read => Some("input"),
+            "sign" | "delim" if is_read => Some("output"),
+            "delim" if !list => Some("list-directed or namelist output"),
+            _ => None,
+        });
         let hitems = items
             .iter()
             .map(|it| self.lower_io_item(it, is_read))
@@ -357,6 +368,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                 end_label,
                 err_label,
                 rec,
+                modes,
                 items: hitems,
             }
         } else {
@@ -366,6 +378,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                 iostat,
                 advance_no,
                 rec,
+                modes,
                 items: hitems,
             }
         }
@@ -454,8 +467,14 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
         let mut recl = None;
         let mut iostat = None;
         let mut newunit = None;
+        let mut modes = HirIoModes::default();
 
         for (i, c) in controls.iter().enumerate() {
+            if let Some(k) = c.keyword.as_deref()
+                && self.lower_io_mode(k, &c.value, &mut modes)
+            {
+                continue;
+            }
             let IoControlVal::Expr(e) = &c.value else {
                 continue;
             };
@@ -474,6 +493,14 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                 _ => {}
             }
         }
+        let unformatted = (form.as_ref())
+            .and_then(const_char_value)
+            .map(|f| f.trim_end().eq_ignore_ascii_case("unformatted"));
+        self.check_io_modes(&modes, span, |_| {
+            unformatted
+                .unwrap_or(false)
+                .then_some("a formatted connection")
+        });
         HirStmtKind::Open {
             unit,
             file,
@@ -485,6 +512,51 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             recl,
             iostat,
             newunit,
+            modes,
+        }
+    }
+
+    /// Lower the mode specifier `key` of an OPEN or a data transfer statement into its
+    /// place in `modes` (F2018 12.5.2); false when `key` is not one. A constant value is one
+    /// the specifier takes, without leading blanks.
+    fn lower_io_mode(&mut self, key: &str, value: &IoControlVal, modes: &mut HirIoModes) -> bool {
+        let Some(k) = IO_MODES.iter().position(|m| m.0 == key) else {
+            return false;
+        };
+        let IoControlVal::Expr(e) = value else {
+            return false;
+        };
+        let name = key.to_ascii_uppercase();
+        let v = self.lower_io_char_ctrl(e, &format!("{name}="));
+        if let Some(text) = const_char_value(&v)
+            && !IO_MODES[k]
+                .1
+                .iter()
+                .any(|a| text.trim_end().eq_ignore_ascii_case(a))
+        {
+            let msg = format!("'{text}' is not a value of {name}=");
+            self.ctx
+                .errors
+                .push(FortranError::new(Phase::Sema, e.span, msg));
+        }
+        modes[k] = Some(v);
+        true
+    }
+
+    /// Report each mode specifier in `modes` that `needs` names a requirement for.
+    fn check_io_modes(
+        &mut self,
+        modes: &HirIoModes,
+        span: Span,
+        needs: impl Fn(&str) -> Option<&'static str>,
+    ) {
+        for (m, (key, _)) in modes.iter().zip(IO_MODES) {
+            if let (Some(_), Some(need)) = (m, needs(key)) {
+                let msg = format!("{}= requires {need}", key.to_ascii_uppercase());
+                self.ctx
+                    .errors
+                    .push(FortranError::new(Phase::Sema, span, msg));
+            }
         }
     }
 
@@ -602,4 +674,14 @@ pub(super) fn type_contains_non_io_base(base: BaseType, types: &TypeTable) -> bo
         _ => {}
     }
     false
+}
+
+/// The text of a constant character expression.
+fn const_char_value(e: &HirExpr) -> Option<String> {
+    match &e.kind {
+        HirExprKind::Const(ConstVal::Char(bytes)) => {
+            Some(String::from_utf8_lossy(bytes).into_owned())
+        }
+        _ => None,
+    }
 }

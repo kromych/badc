@@ -292,8 +292,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         (access, recl): (Option<&HirExpr>, Option<&HirExpr>),
         action: Option<&HirExpr>,
         position: Option<&HirExpr>,
-        iostat: Option<&HirExpr>,
-        newunit: Option<&HirExpr>,
+        (iostat, newunit): (Option<&HirExpr>, Option<&HirExpr>),
+        modes: &HirIoModes,
     ) {
         let units_g = self.m.ensure_units_table();
         let (slot_idx, in_range, assigned_unit) = if newunit.is_some() {
@@ -400,7 +400,12 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         // A unit connected to the file keeps its connection (F2018 12.5.6.1).
         let held_fp = self.b.load(slot, LoadKind::I64);
         let name = fname.unwrap_or_else(|| self.b.imm(0));
-        let args = alloc::vec![held_fp, slot_idx, name, spec];
+        let modes = self.io_mode_word(modes, false);
+        let conn_g = self.m.ensure_unit_conn_table();
+        let conn = self.m.emit_runtime_global(&mut self.b, conn_g);
+        let row = self.b.binop_imm(BinOp::Shl, slot_idx, 4);
+        let row = self.b.binop(BinOp::Add, conn, row);
+        let args = alloc::vec![held_fp, row, name, spec, modes];
         let held = self.fmt_call("__badc_f90_open_held", args, FpMask::EMPTY);
         let kept = self.b.binop_imm(BinOp::Ge, held, 0);
         let kept_bb = self.b.new_block();
@@ -669,6 +674,49 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         }
     }
 
+    /// The mode word of `modes` (libc/lib/fortran_fmt.c), in the order of [`IO_MODES`];
+    /// an internal file takes no PAD= (`internal`), as in gfortran.
+    pub(super) fn io_mode_word(&mut self, modes: &HirIoModes, internal: bool) -> ValueId {
+        let mut word = self.b.imm(0);
+        for (k, (m, (_, values))) in modes.iter().zip(IO_MODES).enumerate() {
+            let Some(e) = m.as_ref().filter(|_| !(internal && k == 3)) else {
+                continue;
+            };
+            let cases: Vec<(&[u8], i64)> = (values.iter().zip(1..))
+                .map(|(v, c)| (v.as_bytes(), c))
+                .collect();
+            let code = self.eval_open_spec_code(Some(e), 0, &cases);
+            let field = self.b.binop_imm(BinOp::And, code, 15);
+            let field = self.b.binop_imm(BinOp::Shl, field, 4 * k as i64);
+            word = self.or_folded(word, field);
+        }
+        word
+    }
+
+    /// Give the engine state `st` the modes of its statement, `modes`, over those of the
+    /// connection of `unit`; nothing for an internal file under no mode specifier.
+    pub(super) fn emit_fmt_modes(&mut self, st: ValueId, unit: Option<ValueId>, modes: ValueId) {
+        let (conn, unit) = match unit {
+            Some(u) => {
+                let g = self.m.ensure_unit_conn_table();
+                (self.m.emit_runtime_global(&mut self.b, g), u)
+            }
+            None if self.b.peek_imm(modes) == Some(0) => return,
+            None => (self.b.imm(0), self.b.imm(-1)),
+        };
+        let args = alloc::vec![st, conn, unit, modes];
+        self.fmt_call("__badc_f90_fmt_modes", args, FpMask::EMPTY);
+    }
+
+    /// `a | b`, a constant when both are.
+    fn or_folded(&mut self, a: ValueId, b: ValueId) -> ValueId {
+        match (self.b.peek_imm(a), self.b.peek_imm(b)) {
+            (_, Some(k)) => self.b.binop_imm(BinOp::Or, a, k),
+            (Some(k), None) => self.b.binop_imm(BinOp::Or, b, k),
+            (None, None) => self.b.binop(BinOp::Or, a, b),
+        }
+    }
+
     /// The OPEN `__badc_f90_open_held` takes (libc/lib/fortran_unit.c): the ACCESS=,
     /// FORM=, ACTION=, and POSITION= codes in 2 bits each, whether the file is a scratch
     /// file in bit 8, the STATUS= code in bits 9-11, which of these five and RECL= are
@@ -693,11 +741,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         for (v, mask, shift) in fields {
             let v = self.b.binop_imm(BinOp::And, v, mask);
             let v = self.b.binop_imm(BinOp::Shl, v, shift);
-            word = match (self.b.peek_imm(word), self.b.peek_imm(v)) {
-                (_, Some(k)) => self.b.binop_imm(BinOp::Or, word, k),
-                (Some(k), None) => self.b.binop_imm(BinOp::Or, v, k),
-                (None, None) => self.b.binop(BinOp::Or, word, v),
-            };
+            word = self.or_folded(word, v);
         }
         word
     }
@@ -1149,10 +1193,19 @@ mod tests {
         assert!(src.contains(&check), "fortran_fmt.c lacks `{check}`");
     }
 
+    /// The engine maps a unit to its row of the connection table as the frontend does.
     #[test]
-    fn the_connection_table_has_a_row_per_unit_slot() {
-        let src = include_str!("../../../../libc/lib/fortran_unit.c");
-        let rows = alloc::format!("conn[{}][2]", super::super::TOTAL_UNIT_SLOTS);
-        assert!(src.contains(&rows), "fortran_unit.c lacks `{rows}`");
+    fn the_format_engine_maps_units_to_slots_as_the_frontend_does() {
+        let src = include_str!("../../../../libc/lib/fortran_fmt.c");
+        use super::super::{NEWUNIT_BASE, NEWUNIT_SLOTS, USER_UNIT_SLOTS};
+        let defs = [
+            ("USER_UNIT_SLOTS", USER_UNIT_SLOTS),
+            ("NEWUNIT_SLOTS", NEWUNIT_SLOTS),
+            ("NEWUNIT_BASE", NEWUNIT_BASE),
+        ];
+        for (name, v) in defs {
+            let def = alloc::format!("#define {name} ({v})");
+            assert!(src.contains(&def), "fortran_fmt.c lacks `{def}`");
+        }
     }
 }

@@ -1208,3 +1208,87 @@ fn compound_literals_are_typed_values() {
              }\n"],
     );
 }
+
+/// An implicit conversion of a pointer to a pointer to the same type, with the
+/// same or more of `const` and `volatile`, is no cast, and an explicit cast it
+/// converts is one to its type; an explicit pointer cast and any other implicit
+/// one are `@ptrCast` (Result.castToPointer, Result.castType,
+/// Translator.transCastExpr).
+#[test]
+fn implicit_pointer_conversions_gaining_qualifiers_are_no_casts() {
+    let out = translate(
+        "enum E { EA, EB };\n\
+         struct P { int x, y; };\n\
+         typedef const char *cstr;\n\
+         int takes(const char *);\n\
+         int takesv(const volatile void *);\n\
+         static inline const char *ret(char *p) {\n    \
+         return p;\n\
+         }\n\
+         static inline int conv(char *p, void *v, char s[4]) {\n    \
+         const char *a = p;\n    \
+         const char *b = (char *)v;\n    \
+         const char *c = (const char *)p;\n    \
+         cstr d = (cstr)p;\n    \
+         const void *f = p;\n    \
+         const char *h = s;\n    \
+         volatile char *j = p;\n    \
+         char *k = v;\n    \
+         a = p;\n    \
+         int e = (a == p) + (f != v);\n    \
+         return takes(p) + takesv(p) + e;\n\
+         }\n\
+         static inline void conv2(struct P *sp, enum E *ep) {\n    \
+         const unsigned *g = ep;\n    \
+         const struct P *l = sp;\n\
+         }\n",
+    );
+    has(
+        &out,
+        &[
+            "pub fn ret(arg_p: [*c]u8) callconv(.c) [*c]const u8 {\n    \
+             var p = arg_p;\n    \
+             _ = &p;\n    \
+             return p;\n\
+             }\n",
+            "pub fn conv(arg_p: [*c]u8, arg_v: ?*anyopaque, arg_s: [*c]u8) callconv(.c) c_int {\n    \
+             var p = arg_p;\n    \
+             _ = &p;\n    \
+             var v = arg_v;\n    \
+             _ = &v;\n    \
+             var s = arg_s;\n    \
+             _ = &s;\n    \
+             var a: [*c]const u8 = p;\n    \
+             _ = &a;\n    \
+             var b: [*c]const u8 = @ptrCast(@alignCast(v));\n    \
+             _ = &b;\n    \
+             var c: [*c]const u8 = @ptrCast(@alignCast(p));\n    \
+             _ = &c;\n    \
+             var d: cstr = @ptrCast(@alignCast(p));\n    \
+             _ = &d;\n    \
+             var f: ?*const anyopaque = @ptrCast(@alignCast(p));\n    \
+             _ = &f;\n    \
+             var h: [*c]const u8 = s;\n    \
+             _ = &h;\n    \
+             var j: [*c]volatile u8 = p;\n    \
+             _ = &j;\n    \
+             var k: [*c]u8 = @ptrCast(@alignCast(v));\n    \
+             _ = &k;\n    \
+             a = p;\n    \
+             var e: c_int = @intFromBool(a == p) + @intFromBool(f != v);\n    \
+             _ = &e;\n    \
+             return (takes(p) + takesv(@ptrCast(@alignCast(p)))) + e;\n\
+             }\n",
+            "pub fn conv2(arg_sp: [*c]struct_P, arg_ep: [*c]enum_E) callconv(.c) void {\n    \
+             var sp = arg_sp;\n    \
+             _ = &sp;\n    \
+             var ep = arg_ep;\n    \
+             _ = &ep;\n    \
+             var g: [*c]const c_uint = ep;\n    \
+             _ = &g;\n    \
+             var l: [*c]const struct_P = sp;\n    \
+             _ = &l;\n\
+             }\n",
+        ],
+    );
+}

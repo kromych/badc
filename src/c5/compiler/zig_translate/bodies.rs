@@ -762,6 +762,15 @@ impl<'c> Body<'_, 'c> {
         {
             return Ok(s);
         }
+        // A pointer converted to one to the same type with more qualifiers
+        // is no cast, and a cast so converted is one to the destination
+        // (Result.castToPointer, Translator.transCastExpr).
+        if adds_qualifiers(from, to) {
+            return match *self.node(e) {
+                Expr::Cast { child, to_ty } if !ct::is_void_ty(to_ty) => self.cast(e, child, to, a),
+                _ => self.expr(e, a),
+            };
+        }
         if let Expr::IntLit { val, .. } = *self.node(e)
             && int(to)
             && (same(from, to) || self.fits(val, to))
@@ -889,7 +898,8 @@ impl<'c> Body<'_, 'c> {
         }
         let (from, fns) = (self.ty(child), (self.value_fn(e), self.value_fn(child)));
         let kept = fns.0 == fns.1 && (fns.0.is_none() || same(from, to));
-        if kept || self.null_const(child) {
+        // An explicit cast that adds qualifiers is a bitcast (Result.castType).
+        if kept && !adds_qualifiers(from, to) || self.null_const(child) {
             return self.convert(child, to, a);
         }
         // A function pointer cast to another pointer type, or a pointer to
@@ -1800,6 +1810,22 @@ fn unsigned(ty: i64) -> bool {
 /// (QualType.signedness).
 fn aro_unsigned(ty: i64) -> bool {
     ct::is_bool_ty(ty) || ct::is_unsigned_ty(ty) && ct::enum_id_of(ty).is_none()
+}
+
+/// Whether pointer type `to` points to the type `from` points to, with more
+/// of `const` and `volatile` there (Result.castToPointer).
+fn adds_qualifiers(from: i64, to: i64) -> bool {
+    let quals = |t: i64| level_qualifiers(t, ct::ptr_depth_of(t) - 1);
+    let ((fc, fv, _), (tc, tv, _)) = (quals(from), quals(to));
+    ct::is_pointer_ty(from)
+        && ct::is_pointer_ty(to)
+        && aro_eql(
+            ct::unqualified_pointee_ty(from),
+            ct::unqualified_pointee_ty(to),
+        )
+        && (tc || !fc)
+        && (tv || !fv)
+        && !aro_eql(from, to)
 }
 
 /// Whether Aro takes integer types `a` and `b` as one type: an enumerated

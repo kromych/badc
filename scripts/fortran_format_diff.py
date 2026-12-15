@@ -121,7 +121,8 @@ def real_descriptor(rng: random.Random) -> str:
     if kind == "F":
         return f"F{w}.{d}"
     if kind == "G0":
-        return rng.choice(["G0", f"G0.{d}"])
+        # G0.0 has no form for a real value (F2018 13.7.2.3.3 p5).
+        return rng.choice(["G0", f"G0.{max(d, 1)}"])
     if kind in "ZBO":
         return f"{kind}{w}" if rng.random() < 0.5 else f"{kind}{w}.{d}"
     w = max(w, 1)

@@ -6,7 +6,7 @@
 #ifdef _WIN32
 
 #include <stdio.h>
-#include <windows.h>
+#include <__badc_windows.h>
 
 int (*__c5_memstream_sync)(FILE *f, int closing);
 

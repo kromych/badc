@@ -368,6 +368,7 @@ pub(crate) fn embedded_compile_options(cli: &Cli, label: &str) -> badc::CompileO
         .with_x86_features(cli.codegen.x86_features)
         .with_elf_class(cli.codegen.elf_class)
         .with_code_model(cli.codegen.code_model)
+        .with_own_source(true)
 }
 
 /// The sources the driver compiles itself: the startup runtime, and the

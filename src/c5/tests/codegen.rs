@@ -1752,6 +1752,36 @@ fn windows_sharing_opens_and_checked_conversions_import_msvcrt() {
     }
 }
 
+/// mingw-w64's `<windows.h>` brings the x86 intrinsics on x86-64. The C
+/// library's own sources take the Win32 surface without them, through
+/// `<__badc_windows.h>`, which a program's `#include` does not reach.
+#[test]
+fn library_sources_take_the_win32_surface_without_the_intrinsics() {
+    use crate::{CompileOptions, Compiler, Target};
+    let probe = |header: &str, has: bool| {
+        let test = if has { "ifndef" } else { "ifdef" };
+        alloc::format!(
+            "#include <{header}>\n#{test} _bit_scan_forward\n#error intrinsics\n#endif\n\
+             void *f(void) {{ return (void *)CreateFileA; }}\n"
+        )
+    };
+    let compile = |src: String, own: bool| {
+        let opts = (CompileOptions::default())
+            .with_no_entry_point(true)
+            .with_own_source(own);
+        Compiler::with_options(src, Target::WindowsX64, opts).compile()
+    };
+    compile(probe("windows.h", true), false).expect("<windows.h> with the intrinsics");
+    compile(probe("__badc_windows.h", false), true).expect("the surface alone");
+    assert!(compile(probe("__badc_windows.h", false), false).is_err());
+    for (name, body) in crate::embedded_compiler_rt()
+        .iter()
+        .chain(crate::embedded_libc())
+    {
+        assert!(!body.contains("#include <windows.h>"), "{name}");
+    }
+}
+
 /// `<stdlib.h>`'s `__clear_cache` reaches kernel32's FlushInstructionCache
 /// through a reserved name, so a unit's own declaration of the Win32 name
 /// with the SDK's types, before or after the header, and `<windows.h>`'s
@@ -2854,6 +2884,7 @@ fn link_definitions(target: crate::Target) -> alloc::collections::BTreeSet<Strin
     {
         let opts = CompileOptions::default()
             .with_no_entry_point(true)
+            .with_own_source(true)
             .with_defines(crt.clone());
         let program = Compiler::with_options(body.to_string(), target, opts)
             .compile()

@@ -7,7 +7,7 @@
 #include <locale.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+#include <__badc_windows.h>
 
 // ucrtbase.dll's export `name`, found by name: the headers bind msvcrt.dll's
 // spelling of the names both export (_create_locale, _strtod_l, ...).

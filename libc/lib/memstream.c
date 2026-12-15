@@ -13,7 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+#include <__badc_windows.h>
 
 int __c5_msvcrt_fflush(FILE *f);
 extern int (*__c5_memstream_sync)(FILE *f, int closing);

@@ -260,6 +260,7 @@ __badc_wstdio.h	-	-	-	-	-
 __badc_ucrt_stdio.h	-	-	-	-	-
 __badc_wio.h	-	-	-	-	-
 __badc_wdirect.h	-	-	-	-	-
+__badc_windows.h	-	-	-	-	-
 __badc_wprocess.h	-	-	-	-	-
 __badc_wtime.h	-	-	-	-	-
 __badc_wconio.h	-	-	-	-	-

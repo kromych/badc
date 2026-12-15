@@ -782,6 +782,7 @@ fn compile_embedded_reloc(
         .with_source_label(label)
         .with_defines(defines)
         .with_no_entry_point(true)
+        .with_own_source(true)
         .with_translation_time(Some(epoch_secs));
     let program = Compiler::with_options(src, target, copts).compile()?;
     let mut opts = reloc_opts.clone().for_embedded_sources();

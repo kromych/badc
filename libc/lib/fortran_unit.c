@@ -2,7 +2,7 @@
 #include <stdio.h>
 typedef long long i64;
 #ifdef _WIN32
-#include <windows.h>
+#include <__badc_windows.h>
 // The same volume serial number and file index; a missing name is another file.
 static int same_file(FILE *fp, const char *name) {
     BY_HANDLE_FILE_INFORMATION a, b;

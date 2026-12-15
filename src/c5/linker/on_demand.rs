@@ -135,6 +135,7 @@ impl OnDemandSources {
             (options.clone())
                 .with_source_label(label.to_string())
                 .with_no_entry_point(true)
+                .with_own_source(true)
                 .with_sanitize(Default::default())
         };
         let target = self.target;

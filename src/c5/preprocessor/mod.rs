@@ -279,6 +279,9 @@ pub(crate) struct Preprocessor {
     /// the argv path. The DWARF emitter reads `Program::source_path`
     /// instead.
     source_label: String,
+    /// The unit is one of the compiler's own C library sources
+    /// ([`crate::CompileOptions::own_source`]).
+    own_source: bool,
     /// Diagnostics from this pass and the state that resolves their
     /// level: what the command line asked for, and the diagnostic
     /// pragmas as the pass reaches them. Drained into
@@ -1364,6 +1367,7 @@ impl Preprocessor {
             expansion_limit: expand::MAX_EXPANSION_TOKENS,
             force_includes: Vec::new(),
             source_label: "<source>".to_string(),
+            own_source: false,
             sink: Sink::default(),
             include_records: Vec::new(),
             column_places: Vec::new(),
@@ -1686,6 +1690,11 @@ impl Preprocessor {
         if !label.is_empty() {
             self.source_label = label.to_string();
         }
+    }
+
+    /// Resolve the unit's own `#include`s as a bundled header's.
+    pub fn set_own_source(&mut self, on: bool) {
+        self.own_source = on;
     }
 
     /// Append a filesystem search path probed before the bundled

@@ -556,6 +556,7 @@ pub(super) static EMBEDDED_HEADERS: &[(&str, TargetSet, &str)] = &[
     header!("__badc_ucrt_stdio.h", INTERNAL),
     header!("__badc_wio.h", INTERNAL),
     header!("__badc_wdirect.h", INTERNAL),
+    header!("__badc_windows.h", INTERNAL),
     header!("__badc_wprocess.h", INTERNAL),
     header!("__badc_wtime.h", INTERNAL),
     header!("__badc_wconio.h", INTERNAL),

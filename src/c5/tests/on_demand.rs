@@ -289,7 +289,11 @@ fn a_sources_index_lists_the_names_it_defines() {
 #[test]
 #[cfg(not(debug_assertions))]
 fn each_on_demand_sources_index_lists_the_names_it_defines() {
-    let base = || CompileOptions::default().with_no_entry_point(true);
+    let base = || {
+        (CompileOptions::default())
+            .with_no_entry_point(true)
+            .with_own_source(true)
+    };
     let define = |name: &str| base().with_defines(alloc::vec![(name.to_string(), "1".to_string())]);
     let settings = [
         base(),

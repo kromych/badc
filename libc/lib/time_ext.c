@@ -12,7 +12,7 @@
 #include <errno.h>
 #include <sys/time.h>
 #include <time.h>
-#include <windows.h>
+#include <__badc_windows.h>
 
 // FILETIME counts 100 ns ticks from 1601-01-01; the Unix epoch is this
 // many ticks later.

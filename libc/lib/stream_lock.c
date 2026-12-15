@@ -8,7 +8,7 @@
 
 #include <stddef.h>
 #include <stdio.h>
-#include <windows.h>
+#include <__badc_windows.h>
 
 #pragma dylib(msvcrt, "msvcrt.dll")
 #pragma binding(msvcrt::__c5_msvcrt_lock, "_lock")

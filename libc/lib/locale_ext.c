@@ -13,7 +13,7 @@
 #include <locale.h>
 #include <math.h>
 #include <stdlib.h>
-#include <windows.h>
+#include <__badc_windows.h>
 
 _locale_t _wcreate_locale(int category, const wchar_t *locale) {
     if (!locale)

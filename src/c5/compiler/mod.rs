@@ -839,6 +839,9 @@ pub struct CompileOptions {
     /// requirement -- the linker picks the entry once it
     /// merges every TU).
     pub no_entry_point: bool,
+    /// The unit is one of the compiler's own C library sources: its
+    /// `#include`s reach the bundled headers as a bundled header's do.
+    pub own_source: bool,
     /// Record each file-scope function declaration's type in
     /// `Program::prototypes`.
     pub prototypes: bool,
@@ -1398,6 +1401,11 @@ impl CompileOptions {
     /// link-time decision.
     pub fn with_no_entry_point(mut self, on: bool) -> Self {
         self.no_entry_point = on;
+        self
+    }
+    /// See [`Self::own_source`].
+    pub fn with_own_source(mut self, on: bool) -> Self {
+        self.own_source = on;
         self
     }
     /// See [`Self::prototypes`].
@@ -3657,6 +3665,7 @@ impl Compiler {
             pp.enable_msvc(target);
         }
         pp.set_source_label(&opts.source_label);
+        pp.set_own_source(opts.own_source);
         pp.set_std(opts.std);
         pp.set_trigraphs(opts.trigraphs);
         pp.set_track_includes(opts.track_includes);

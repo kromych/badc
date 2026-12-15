@@ -533,7 +533,7 @@ impl Preprocessor {
             _ => None,
         };
         let runs = |step: SearchStep| after.is_none_or(|a| step.resumes_after(a));
-        let from_own = self.include_stack.last().is_some_and(IncludeFrame::own);
+        let from_own = (self.include_stack.last()).map_or(self.own_source, IncludeFrame::own);
         // A later directory naming the supplying one again (a duplicate
         // `-I` spelled differently, a symlink) would supply the same file.
         #[cfg(feature = "std")]

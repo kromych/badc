@@ -677,7 +677,8 @@ impl<'c> Body<'_, 'c> {
     }
 
     /// Translator.transCastExpr's `bitcast` of a pointer: aligned to the
-    /// destination, with the qualifiers the destination drops cast off.
+    /// destination, with the qualifiers the destination drops cast off,
+    /// nested in the order `zig fmt` gives a chain of casts.
     fn ptr_cast(&self, x: E, from: i64, to: i64) -> E {
         if same(from, to) {
             return x;
@@ -685,17 +686,15 @@ impl<'c> Body<'_, 'c> {
         let (fd, td) = (ct::ptr_depth_of(from) - 1, ct::ptr_depth_of(to) - 1);
         let (fc, fv, _) = level_qualifiers(from, fd);
         let (tc, tv, _) = level_qualifiers(to, td);
-        let mut x = E::Builtin(
-            "ptrCast",
-            alloc::vec![E::Builtin("alignCast", alloc::vec![x])],
-        );
-        if fc && !tc {
-            x = E::Builtin("constCast", alloc::vec![x]);
-        }
+        let mut x = x;
         if fv && !tv {
             x = E::Builtin("volatileCast", alloc::vec![x]);
         }
-        x
+        if fc && !tc {
+            x = E::Builtin("constCast", alloc::vec![x]);
+        }
+        let aligned = E::Builtin("alignCast", alloc::vec![x]);
+        E::Builtin("ptrCast", alloc::vec![aligned])
     }
 
     /// The cast of `child` to `to` (Translator.transCastExpr).

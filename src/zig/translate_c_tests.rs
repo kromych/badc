@@ -734,3 +734,21 @@ fn empty_blocks_are_written_empty_and_dropped_as_items() {
         ],
     );
 }
+
+
+/// A pointer cast that drops qualifiers nests its builtins in the order
+/// `zig fmt` gives a chain of casts.
+#[test]
+fn pointer_casts_nest_in_zig_fmt_order() {
+    let out = translate(
+        "static inline char *d1(const char *p) { return (char *)p; }\n\
+         static inline int *d2(const volatile long *p) { return (int *)p; }\n",
+    );
+    has(
+        &out,
+        &[
+            "    return @ptrCast(@alignCast(@constCast(p)));\n",
+            "    return @ptrCast(@alignCast(@constCast(@volatileCast(p))));\n",
+        ],
+    );
+}

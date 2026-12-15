@@ -423,17 +423,10 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 self.emit_sink_lit(&sink, ",\n");
             }
             self.emit_sink_lit(&sink, "/\n");
-        } else if let Some(spec) = self.format_spec(fmt) {
-            let newline = !advance_no && !is_internal_sink;
-            self.emit_formatted_write(&sink, spec, items, newline, iostat);
         } else {
-            let mut first = true;
-            for it in items {
-                self.emit_list_write_item(&sink, it, &mut first);
-            }
-            if !advance_no && !is_internal_sink {
-                self.emit_sink_lit(&sink, "\n");
-            }
+            let newline = !advance_no && !is_internal_sink;
+            let spec = self.format_spec(fmt);
+            self.emit_formatted_write(&sink, spec, items, newline, iostat);
         }
         match sink {
             WriteSink::Direct { .. } => self.finish_direct_write(&sink, iostat, 1),
@@ -447,13 +440,13 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         }
     }
 
-    /// A formatted transfer (F2018 13): the format engine edits each value and hands
-    /// back each record it completes for `sink`; the last one ends with a newline when
-    /// `newline` is set and the format does not suppress it.
+    /// A formatted transfer (F2018 13), list-directed without `fmt`: the format engine
+    /// edits each value and hands back each record it completes for `sink`; the last one
+    /// ends with a newline when `newline` is set and the format does not suppress it.
     fn emit_formatted_write(
         &mut self,
         sink: &WriteSink,
-        fmt: FormatText,
+        fmt: Option<FormatText>,
         items: &[HirIoItem],
         newline: bool,
         iostat: Option<&HirExpr>,
@@ -469,17 +462,24 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             } => (rec_len, total_elems),
             WriteSink::Unit(_) | WriteSink::Direct { .. } => (self.b.imm(-1), self.b.imm(-1)),
         };
-        let begin = alloc::vec![st, fmt.ptr, fmt.len, reclen, nrecs];
-        let rc = self.fmt_call("__badc_f90_fmt_begin", begin, FpMask::EMPTY);
-        for (desc, buf, rank, base) in fmt.temps {
-            self.emit_free_array_temp_raw(desc, buf, rank, base);
-        }
+        let list = fmt.is_none();
+        let rc = if let Some(fmt) = fmt {
+            let begin = alloc::vec![st, fmt.ptr, fmt.len, reclen, nrecs];
+            let rc = self.fmt_call("__badc_f90_fmt_begin", begin, FpMask::EMPTY);
+            for (desc, buf, rank, base) in fmt.temps {
+                self.emit_free_array_temp_raw(desc, buf, rank, base);
+            }
+            rc
+        } else {
+            let begin = alloc::vec![st, reclen, nrecs];
+            self.fmt_call("__badc_f90_fmt_begin_list", begin, FpMask::EMPTY)
+        };
         let items_bb = self.b.new_block();
         let done_bb = self.b.new_block();
         self.b.branch_zero(rc, items_bb, done_bb);
         self.b.switch_to(items_bb);
         for it in items {
-            self.emit_formatted_item(sink, st, it);
+            self.emit_formatted_item(sink, st, it, list);
         }
         let r = self.emit_fmt_put(
             sink,
@@ -544,7 +544,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         r
     }
 
-    fn emit_formatted_item(&mut self, sink: &WriteSink, st: ValueId, item: &HirIoItem) {
+    fn emit_formatted_item(&mut self, sink: &WriteSink, st: ValueId, item: &HirIoItem, list: bool) {
         match item {
             HirIoItem::ImpliedDo {
                 items,
@@ -555,7 +555,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             } => {
                 self.emit_implied_do_loop(*var, start, end, step.as_ref(), |this| {
                     for sub in items {
-                        this.emit_formatted_item(sink, st, sub);
+                        this.emit_formatted_item(sink, st, sub, list);
                     }
                 });
             }
@@ -571,7 +571,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 let esz = self.load_desc_elem_size(desc_ptr);
                 self.emit_array_foreach(desc_ptr, e.ty.rank(), |this, elem_ptr| {
                     let rv = this.load_rval_from_ptr(elem_ptr, bt, Some(esz));
-                    this.emit_formatted_rval(sink, st, &rv, bt, 0);
+                    this.emit_formatted_rval(sink, st, &rv, bt, (list, 0));
                 });
                 if let Some(ob) = owned_buf {
                     self.emit_free_array_temp(desc_ptr, ob, &e.ty);
@@ -579,35 +579,43 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             }
             HirIoItem::Expr(e) => {
                 let rv = self.eval_expr(e);
-                self.emit_formatted_rval(sink, st, &rv, e.ty.base, 0);
+                self.emit_formatted_rval(sink, st, &rv, e.ty.base, (list, 0));
                 self.emit_cleanup_scalar_rval(&rv);
             }
         }
     }
 
-    /// Pass `rv` to the engine: a complex value as its two parts and a derived-type
-    /// value as its components (F2018 9.6.3).
+    /// Pass `rv` to the engine: a derived-type value as its components (F2018 9.6.3),
+    /// and a complex value as its two parts but to list-directed output.
     fn emit_formatted_rval(
         &mut self,
         sink: &WriteSink,
         st: ValueId,
         rv: &RVal,
         base: BaseType,
-        depth: usize,
+        (list, depth): (bool, usize),
     ) {
         let mut fp = FpMask::EMPTY;
         let (name, args) = match (rv, base) {
             (RVal::Aggregate { ptr, .. }, BaseType::Derived(did)) => {
                 self.emit_derived_leaf_foreach(did, *ptr, depth, &mut |this, ep, bt, cl| {
                     let frv = this.load_rval_from_ptr(ep, bt, cl);
-                    this.emit_formatted_rval(sink, st, &frv, bt, depth + 1);
+                    this.emit_formatted_rval(sink, st, &frv, bt, (list, depth + 1));
                 });
                 return;
             }
+            (RVal::Complex { re, im, kind }, _) if list => {
+                let bt = BaseType::Real(*kind);
+                fp.set(1);
+                fp.set(2);
+                let (re, im) = (self.to_f64(*re, bt), self.to_f64(*im, bt));
+                let kind = self.b.imm(if *kind == 4 { 4 } else { 8 });
+                ("__badc_f90_fmt_put_complex", alloc::vec![re, im, kind])
+            }
             (RVal::Complex { re, im, kind }, _) => {
                 let bt = BaseType::Real(*kind);
-                self.emit_formatted_rval(sink, st, &RVal::Scalar(*re), bt, depth);
-                self.emit_formatted_rval(sink, st, &RVal::Scalar(*im), bt, depth);
+                self.emit_formatted_rval(sink, st, &RVal::Scalar(*re), bt, (list, depth));
+                self.emit_formatted_rval(sink, st, &RVal::Scalar(*im), bt, (list, depth));
                 return;
             }
             (RVal::Char { ptr, len }, _) => ("__badc_f90_fmt_put_char", alloc::vec![*ptr, *len]),

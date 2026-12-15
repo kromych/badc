@@ -1394,6 +1394,44 @@ end program
     assert_eq!(run_all(src), 0);
 }
 
+/// List-directed output in gfortran's layout (F2018 13.10.4 leaves it to the
+/// processor): a blank begins the record and precedes each value but a character
+/// value after another, an integer fills the width of its kind's range, a real is
+/// 1PG editing with 9 or 17 digits, and a record too short for the values is an
+/// end-of-record condition.
+#[test]
+#[cfg(feature = "std")]
+fn list_directed_output_takes_gfortrans_layout() {
+    let src = r#"
+program list_out
+  use, intrinsic :: ieee_arithmetic
+  implicit none
+  character(len=120) :: s
+  character(len=20) :: t
+  integer :: ios
+  write(s, *) 5006
+  if (s /= '        5006') stop 1
+  write(s, *) 5_1, -5_2, -9223372036854775807_8 - 1
+  if (s /= '    5     -5 -9223372036854775808') stop 2
+  write(s, *) 1.5, 1.0e10, -0.1
+  if (s /= '   1.50000000       1.00000000E+10 -0.100000001') stop 3
+  write(s, *) 0.1d0, -1d-5
+  if (s /= '  0.10000000000000001       -1.0000000000000001E-005') stop 4
+  write(s, *) (1.5, -2.5), (0.0d0, 1d100)
+  if (s /= '            (1.50000000,-2.50000000)         (0.0000000000000000,1.00000000000000002E+100)') stop 5
+  write(s, *) .true., 'ab', 'cd', 7, 'e'
+  if (s /= ' T abcd           7 e') stop 6
+  write(s, *) ieee_value(1.0, ieee_negative_inf), ieee_value(1d0, ieee_quiet_nan)
+  if (s /= '        -Infinity                       NaN') stop 7
+  write(s, *) 1.5, 2
+  if (s /= '   1.50000000               2') stop 8
+  write(t, *, iostat=ios) 1, 2
+  if (ios /= -2) stop 9
+end program list_out
+"#;
+    assert_eq!(run_all(src), 0);
+}
+
 /// A bad value or an end of file in list-directed input that no IOSTAT=, ERR= or END=
 /// handles ends the program (F2018 12.11).
 #[test]

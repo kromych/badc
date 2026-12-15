@@ -4933,7 +4933,7 @@ contains
     integer, intent(out) :: acc
     integer, pointer :: row(:)
     integer, allocatable :: tmp(:)
-    character(len=16) :: buf
+    character(len=24) :: buf
     integer :: s, vals(2)
     s = 0
     do p = 1, 3

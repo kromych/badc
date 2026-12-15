@@ -198,8 +198,8 @@ program str_results
   rec = rec_t([3, 4, 5], 6)
   write(fbuf, '(4(I0, :, ","))') rec
   if (trim(fbuf) /= '3,4,5,6') stop 25
-  write(fbuf, *) rec
-  if (trim(adjustl(fbuf)) /= '3 4 5 6') stop 26
+  write(fbuf, *) rec%v
+  if (fbuf /= '           3           4           5') stop 26
 
   stop 91
 end program str_results

@@ -14,7 +14,9 @@ variable, with IOSTAT=, and prints the record or the fact that the statement
 failed: a format the processor refuses at run time is part of the comparison.
 `--constant` writes the formats as constants instead, the compile-time path of
 the same edit descriptors; a format gfortran refuses at compile time stays a
-run-time one.
+run-time one. `--list` writes lists of integers of each kind, reals, complex,
+logical and character values list-directed instead, to standard output and to
+an internal file too short for some of them, and compares the bytes.
 
 The cases are split into programs of `--chunk` cases. Each program is built by
 gfortran and by badc (natively, unless `--jit`), both run, and the lines are
@@ -208,6 +210,100 @@ def program(chunk: list[tuple[str, int, str]], constant: bool, runtime: set[int]
     return "\n".join(lines) + "\n"
 
 
+LIST_TEXTS = ["", "a", "xyz", "Hello, world", "it's", 'say "hi"']
+
+
+def list_cases(seed: int, count: int) -> list[list[tuple[str, object]]]:
+    """Item lists for list-directed output: (`i1`..`i8`, value), (`r4` or `r8`, bits),
+    (`z4` or `z8`, (bits, bits)), (`l`, bool) or (`c`, text)."""
+    rng = random.Random(seed)
+    reals = {k: [b for kb, b in values(rng, count) if kb == k] for k in ("r4", "r8")}
+    out = []
+    for _ in range(count):
+        items: list[tuple[str, object]] = []
+        for _ in range(rng.choice([0, 1, 1, 2, 3, 4, 6])):
+            pick, k = rng.random(), rng.choice("48")
+            if pick < 0.25:
+                bits = rng.choice([8, 16, 32, 64])
+                lim = 2 ** (bits - 1)
+                v = rng.choice([0, 1, -1, lim - 1, -lim, rng.randrange(-lim, lim), rng.randint(-999, 999)])
+                items.append((f"i{bits // 8}", (v + lim) % (2 * lim) - lim))
+            elif pick < 0.55:
+                items.append((f"r{k}", rng.choice(reals[f"r{k}"])))
+            elif pick < 0.7:
+                items.append((f"z{k}", (rng.choice(reals[f"r{k}"]), rng.choice(reals[f"r{k}"]))))
+            elif pick < 0.8:
+                items.append(("l", rng.random() < 0.5))
+            else:
+                items.append(("c", rng.choice(LIST_TEXTS)))
+        out.append(items)
+    return out
+
+
+def list_program(chunk: list[list[tuple[str, object]]]) -> str:
+    """One program writing each item list to standard output, then to a 40-character
+    internal file as `<index> [<record>]` or `<index> ERR <iostat>`."""
+    lines = [
+        "program listdiff",
+        "  implicit none",
+        "  character(len=40) :: buf",
+        "  integer :: ios",
+        "  real(4) :: x4(6), t4a, t4b",
+        "  real(8) :: x8(6), t8a, t8b",
+        "  complex(4) :: z4(6)",
+        "  complex(8) :: z8(6)",
+    ]
+    for n, items in enumerate(chunk):
+        exprs = []
+        for slot, (kind, v) in enumerate(items, 1):
+            if kind[0] == "i":
+                exprs.append(f"int({int_literal(v % 2**64, 'i8')}, {kind[1]})")
+            elif kind[0] == "r":
+                lit = int_literal(v, f"i{kind[1]}")
+                lines.append(f"  x{kind[1]}({slot}) = transfer({lit}, x{kind[1]}(1))")
+                exprs.append(f"x{kind[1]}({slot})")
+            elif kind[0] == "z":
+                # Through variables: gfortran refuses an infinity in a constant CMPLX.
+                for part, bits in zip("ab", v):
+                    lines.append(f"  t{kind[1]}{part} = transfer({int_literal(bits, f'i{kind[1]}')}, t{kind[1]}a)")
+                lines.append(f"  z{kind[1]}({slot}) = cmplx(t{kind[1]}a, t{kind[1]}b, {kind[1]})")
+                exprs.append(f"z{kind[1]}({slot})")
+            elif kind == "l":
+                exprs.append(".true." if v else ".false.")
+            else:
+                exprs.append('"' + str(v).replace('"', '""') + '"')
+        listed = ", ".join(exprs)
+        lines.append(f"  write(*, *) {listed}" if exprs else "  write(*, *)")
+        lines.append(f"  write(buf, *, iostat=ios) {listed}".rstrip(" ,"))
+        lines.append(f"  call show({n}, buf, ios)")
+    lines += [
+        "contains",
+        "  subroutine show(n, buf, ios)",
+        "    integer, intent(in) :: n, ios",
+        "    character(len=*), intent(in) :: buf",
+        "    if (ios == 0) then",
+        "      write(*, '(I0,A,A,A)') n, ' [', buf, ']'",
+        "    else",
+        "      write(*, '(I0,A,I0)') n, ' ERR ', ios",
+        "    end if",
+        "  end subroutine show",
+        "end program listdiff",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def list_compare(chunk, reference: str, got: str) -> list[str]:
+    """One entry per item list whose two lines differ."""
+    want, have = reference.splitlines(), got.splitlines()
+    out = []
+    for n, items in enumerate(chunk):
+        a = want[2 * n : 2 * n + 2]
+        b = have[2 * n : 2 * n + 2]
+        if a != b:
+            out.append(f"{n} {items}\n    gfortran: {a}\n    badc:     {b}")
+    return out
+
+
 def describe(case: tuple[str, int, str]) -> str:
     kind, bits, fmt = case
     width = 64 if kind.endswith("8") else 32
@@ -353,7 +449,7 @@ def run(args) -> int:
     if not gfortran or not badc.exists():
         print(f"missing: {'gfortran' if not gfortran else badc}", file=sys.stderr)
         return 2
-    all_cases = cases(args.seed, args.count)
+    all_cases = list_cases(args.seed, args.count) if args.list else cases(args.seed, args.count)
     if args.work:
         os.makedirs(args.work, exist_ok=True)
     work = pathlib.Path(tempfile.mkdtemp(prefix="fmtdiff-", dir=args.work))
@@ -367,7 +463,7 @@ def run(args) -> int:
         shown: set[int] = set()
         bcmd = [str(badc), str(src)] + (["--jit"] if args.jit else ["-o", str(work / f"b{start}")])
         while True:
-            src.write_text(program(chunk, args.constant, runtime))
+            src.write_text(list_program(chunk) if args.list else program(chunk, args.constant, runtime))
             ok, ref = build_and_run([gfortran, "-o", str(gexe), str(src)], gexe, False)
             refused = constant_refused(src, chunk, ref) - runtime if not ok and args.constant else set()
             if refused:
@@ -394,7 +490,7 @@ def run(args) -> int:
             print(f"badc rejects {src}: {got.splitlines()[0]}")
             failures += len(chunk)
             continue
-        diffs = compare(chunk, ref, got, counts, shown)
+        diffs = list_compare(chunk, ref, got) if args.list else compare(chunk, ref, got, counts, shown)
         failures += len(diffs)
         for d in diffs[: args.show]:
             print(d)
@@ -440,6 +536,13 @@ def self_test() -> int:
     tiny = ("r8", 0x01A56E1FC2F8F358, "(EN34.25)")
     tiny_gf, tiny_exact = "0 [999.9999999999998592781706700-303]", "0 [999.9999999999998592781706660-303]"
     assert expected(tiny, tiny_gf, tiny_exact) == "en-exponent"
+    b = list_cases(7, 200)
+    assert b == list_cases(7, 200) and [] in b
+    assert {k[0] for items in b for k, _ in items} == {"i", "r", "z", "l", "c"}
+    src = list_program([[("i1", -128), ("r4", f32_bits(1.5)), ("z8", (0, 1)), ("c", 'a"b')], []])
+    assert "int(-128_8, 1)" in src and "transfer(1069547520, x4(1))" in src
+    assert '"a""b"' in src and "\n  write(*, *)\n" in src and "write(buf, *, iostat=ios)\n" in src
+    assert len(list_compare([[], []], "\n0 [ ]\n\n1 [ ]\n", "\n0 [ ]\n\n1 [x]\n")) == 1
     print("fortran_format_diff self-test: ok")
     return 0
 
@@ -454,6 +557,7 @@ def main() -> int:
     ap.add_argument("--show", type=int, default=20, help="differences printed per program")
     ap.add_argument("--constant", action="store_true", help="constant formats instead of run-time ones")
     ap.add_argument("--jit", action="store_true", help="run badc's programs under --jit")
+    ap.add_argument("--list", action="store_true", help="list-directed output instead")
     ap.add_argument("--work", default=None, help="directory for the generated programs")
     ap.add_argument("--keep", action="store_true", help="keep the generated programs")
     ap.add_argument("--self-test", action="store_true")

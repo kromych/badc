@@ -69,10 +69,13 @@ end program calc
         );
         let run = Command::new(&bin).output().unwrap();
         assert_eq!(run.status.code(), Some(49));
+        // A formatted record ends with CR LF on Windows, as gfortran's does.
+        let eol = if cfg!(windows) { "\r\n" } else { "\n" };
         let stdout = String::from_utf8_lossy(&run.stdout);
-        assert!(
-            stdout.contains("S= 21") && stdout.contains("DOT= 28"),
-            "unexpected stdout ({tag}): {stdout:?}"
+        assert_eq!(
+            stdout,
+            format!(" S=          21 DOT=          28{eol}"),
+            "stdout ({tag})"
         );
     }
 

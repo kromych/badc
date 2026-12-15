@@ -48,6 +48,7 @@ struct fmt {
     int n, pc, rep_left, revert, scale, status;
     int room; // the width the optional zero of a G0 or E0 field fits in
     char sign, round, comma, blank, ready, no_advance, consumed, input;
+    char list, last; // list-directed output; the last value written, 2 for a character one
 };
 _Static_assert(sizeof(struct fmt) <= 128, "the frontend reserves 128 bytes");
 
@@ -711,7 +712,9 @@ static void edit_ex(struct fmt *s, double v, int w, int d, int e) {
     out_done(s, &o, w);
 }
 
-static void edit_real(struct fmt *s, const struct item *it, double v, int kind) {
+// `fewer`: one digit fewer in the E form of G editing under a positive scale
+// factor, as gfortran writes G0 and list-directed values.
+static void edit_real(struct fmt *s, const struct item *it, double v, int kind, int fewer) {
     struct num r;
     expand(v, &r);
     if (r.inf || r.nan) {
@@ -740,7 +743,7 @@ static void edit_real(struct fmt *s, const struct item *it, double v, int kind) 
     }
     // F2018 13.7.5.2.2: Gw.d chooses F editing when the value, rounded to d
     // significant digits, lies in [0.1, 10^d), and E editing when d is zero.
-    // G0 takes the kind's digits, one fewer under a positive scale factor.
+    // G0 takes the kind's digits.
     int g0 = w == 0 && d <= 0;
     if (g0)
         d = digits;
@@ -753,7 +756,7 @@ static void edit_real(struct fmt *s, const struct item *it, double v, int kind) 
         edit_f(s, &r, w, d - x, 0, trail, w ? w : s->room);
         return;
     }
-    edit_e(s, &r, K_E, w, g0 && k > 0 ? d - 1 : d, e, k, w == 0);
+    edit_e(s, &r, K_E, w, (g0 || fewer) && k > 0 ? d - 1 : d, e, k, w == 0);
 }
 
 // I, B, O and Z editing (F2018 13.7.2.2, 13.7.2.4) of the magnitude `a` and
@@ -907,9 +910,59 @@ static void mismatch(struct fmt *s) {
     fail(s, E_FORMAT, "edit descriptor does not match the type of the item");
 }
 
+// List-directed output (F2018 13.10.4) in gfortran's layout: a blank begins
+// the record and precedes each value but a character value after another;
+// an integer is right-justified in the width of its kind's range, a real is
+// 1PG editing with 9 or 17 digits, and a complex value is its parts as G0.d.
+static void list_sep(struct fmt *s, int chars) {
+    if (!(chars && s->last == 2))
+        put_bytes(s, " ", 1);
+    s->last = (char)(chars ? 2 : 1);
+}
+
+static void list_real(struct fmt *s, double v, int kind, int part) {
+    int w = part ? 0 : kind == 4 ? 16 : 25;
+    struct item it = {.kind = K_G, .w = w, .d = kind == 4 ? 9 : 17, .e = kind == 4 ? 2 : 3};
+    edit_real(s, &it, v, kind, !part);
+}
+
+// Begin list-directed output, as __badc_f90_fmt_begin begins formatted output.
+i64 __badc_f90_fmt_begin_list(struct fmt *s, i64 reclen, i64 nrecs) {
+    memset(s, 0, sizeof *s);
+    s->reclen = reclen;
+    s->nrecs = nrecs;
+    s->list = 1;
+    s->scale = 1;
+    return 0;
+}
+
+// "(re,im)", right-justified in the width of two real fields and three characters.
+i64 __badc_f90_fmt_put_complex(struct fmt *s, double re, double im, i64 kind) {
+    list_sep(s, 0);
+    i64 p0 = s->pos;
+    put_bytes(s, "(", 1);
+    list_real(s, re, (int)kind, 1);
+    put_bytes(s, ",", 1);
+    list_real(s, im, (int)kind, 1);
+    put_bytes(s, ")", 1);
+    i64 n = s->pos - p0, pad = (kind == 4 ? 35 : 53) - n;
+    if (pad > 0 && reserve(s, pad)) {
+        memmove(s->rec + p0 + pad, s->rec + p0, (size_t)n);
+        memset(s->rec + p0, ' ', (size_t)pad);
+    }
+    return 0;
+}
+
 // Each put_ function edits one value and returns 0, or 1 when a record is to
 // be written first, after which the call is repeated.
 i64 __badc_f90_fmt_put_int(struct fmt *s, i64 v, i64 kind) {
+    if (s->list) {
+        int w = kind == 1 ? 4 : kind == 2 ? 6 : kind == 4 ? 11 : 20;
+        struct item t = {.kind = K_I, .w = w, .d = -1};
+        list_sep(s, 0);
+        edit_int(s, &t, v < 0 ? 0 - (u64)v : (u64)v, sign_char(s, v < 0));
+        return 0;
+    }
     struct item *it;
     int r = next_data(s, &it);
     if (r != 2)
@@ -929,13 +982,18 @@ i64 __badc_f90_fmt_put_int(struct fmt *s, i64 v, i64 kind) {
 }
 
 i64 __badc_f90_fmt_put_real(struct fmt *s, double v, i64 kind) {
+    if (s->list) {
+        list_sep(s, 0);
+        list_real(s, v, (int)kind, 0);
+        return 0;
+    }
     struct item *it;
     int r = next_data(s, &it);
     if (r != 2)
         return r;
     switch (it->kind) {
     case K_F: case K_E: case K_D: case K_EN: case K_ES: case K_EX: case K_G:
-        edit_real(s, it, v, (int)kind);
+        edit_real(s, it, v, (int)kind, 0);
         break;
     case K_B: case K_O: case K_Z: {
         u64 bits;
@@ -956,6 +1014,11 @@ i64 __badc_f90_fmt_put_real(struct fmt *s, double v, i64 kind) {
 }
 
 i64 __badc_f90_fmt_put_logical(struct fmt *s, i64 v) {
+    if (s->list) {
+        list_sep(s, 0);
+        put_bytes(s, v ? "T" : "F", 1);
+        return 0;
+    }
     struct item *it;
     int r = next_data(s, &it);
     if (r != 2)
@@ -968,6 +1031,11 @@ i64 __badc_f90_fmt_put_logical(struct fmt *s, i64 v) {
 }
 
 i64 __badc_f90_fmt_put_char(struct fmt *s, const char *p, i64 len) {
+    if (s->list) {
+        list_sep(s, 1);
+        put_bytes(s, p, len);
+        return 0;
+    }
     struct item *it;
     int r = next_data(s, &it);
     if (r != 2)
@@ -1400,7 +1468,7 @@ i64 __badc_f90_fmt_begin_read(struct fmt *s, const char *f, i64 n) {
 // an error that left the record empty.
 i64 __badc_f90_fmt_end(struct fmt *s) {
     resume(s);
-    if (advance(s, 1) == 1)
+    if (!s->list && advance(s, 1) == 1)
         return complete(s);
     return s->status == E_END || (s->status && !s->len) ? 0 : s->no_advance ? 3 : 2;
 }

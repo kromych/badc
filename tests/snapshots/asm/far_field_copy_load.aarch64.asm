@@ -31,8 +31,7 @@ Disassembly of section .text:
                	ldrb	w1, [x0, #0x5]
                	add	x17, x0, #0x9, lsl #12  // =0x9000
                	ldr	w0, [x17, #0xc44]
-               	add	x0, x1, x0
-               	mov	w0, w0
+               	add	w0, w1, w0
                	ret
 
 <wide_from_big>:

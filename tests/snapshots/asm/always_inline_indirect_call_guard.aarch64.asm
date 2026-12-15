@@ -35,8 +35,7 @@ Disassembly of section .text:
                	str	x0, [x2]
                	mov	x0, #0x4                // =4
                	b	<addr>
-               	add	x0, x1, #0x1
-               	mov	w0, w0
+               	add	w0, w1, #0x1
                	add	x0, x0, x0, lsl #1
                	str	x0, [x2]
                	mov	x0, #0x0                // =0

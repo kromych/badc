@@ -36,9 +36,8 @@ Disassembly of section .text:
 
 <sum_pair_pair>:
                	lsr	x2, x0, #32
-               	add	x0, x0, x1
+               	add	w0, w0, w1
                	add	x1, x2, x1, lsr #32
-               	mov	w0, w0
                	orr	x0, x0, x1, lsl #32
                	ret
 

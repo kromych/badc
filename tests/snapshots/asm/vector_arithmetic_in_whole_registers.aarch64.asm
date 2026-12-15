@@ -325,8 +325,7 @@ Disassembly of section .text:
                	mov	w2, v0.s[0]
                	ldr	w0, [sp, #0x70]
                	ldr	w1, [sp, #0x80]
-               	sub	x3, x0, x1
-               	mov	w3, w3
+               	sub	w3, w0, w1
                	orr	x0, x0, x1
                	eor	x0, x3, x0
                	cmp	x2, x0
@@ -338,8 +337,7 @@ Disassembly of section .text:
                	mov	w2, v0.s[1]
                	ldr	w0, [sp, #0x74]
                	ldr	w1, [sp, #0x84]
-               	sub	x3, x0, x1
-               	mov	w3, w3
+               	sub	w3, w0, w1
                	orr	x0, x0, x1
                	eor	x0, x3, x0
                	cmp	x2, x0
@@ -347,8 +345,7 @@ Disassembly of section .text:
                	mov	w2, v0.s[2]
                	ldr	w0, [sp, #0x78]
                	ldr	w1, [sp, #0x88]
-               	sub	x3, x0, x1
-               	mov	w3, w3
+               	sub	w3, w0, w1
                	orr	x0, x0, x1
                	eor	x0, x3, x0
                	cmp	x2, x0
@@ -356,8 +353,7 @@ Disassembly of section .text:
                	mov	w2, v0.s[3]
                	ldr	w0, [sp, #0x7c]
                	ldr	w1, [sp, #0x8c]
-               	sub	x3, x0, x1
-               	mov	w3, w3
+               	sub	w3, w0, w1
                	orr	x0, x0, x1
                	eor	x0, x3, x0
                	cmp	x2, x0

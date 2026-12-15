@@ -941,8 +941,10 @@ fn unsigned_renormalization_read_at_64_bits_is_kept() {
     let mut m = Misses::default();
     for src in SRCS {
         let ws = a64(src, "f");
-        m.expect(ws.iter().any(|&w| a64_is_mask(w)), || {
-            format!("aarch64: no mask in `{src}`: {ws:08x?}")
+        // ADD w0, w0, w1 itself clears bits 32..63 of the sum.
+        let clears = ws.iter().any(|&w| a64_is_mask(w) || w == 0x0B01_0000);
+        m.expect(clears, || {
+            format!("aarch64: no zero extension in `{src}`: {ws:08x?}")
         });
         let insns = x64(src, "f");
         // A 32-bit add or lea also clears the upper word.
@@ -4554,7 +4556,7 @@ fn a64_index_add_extends_a_single_use_word() {
 }
 
 /// Volatile stores keep the producer and its only reader more than
-/// four tape positions apart. The index can still fold.
+/// four tape positions apart. The index and the multiply can still fold.
 #[test]
 fn a64_in_place_folds_cross_independent_stores() {
     const SRC: &str = "
@@ -4569,8 +4571,17 @@ fn a64_in_place_folds_cross_independent_stores() {
             p[0] = base; p[1] = base; p[2] = base; p[3] = base; p[4] = base;
             return base + (i << 4);
         }
+        U product(U a, U b, volatile U *p) {
+            U x = a * b;
+            p[0] = b; p[1] = b; p[2] = b; p[3] = b; p[4] = b;
+            return (unsigned)x;
+        }
     ";
-    for (name, word) in [("si", 0x8B21_C800), ("ui", 0x8B21_5000)] {
+    for (name, word) in [
+        ("si", 0x8B21_C800),
+        ("ui", 0x8B21_5000),
+        ("product", 0x1B01_7C00),
+    ] {
         let words = a64(SRC, name);
         assert_eq!(words.len(), 7, "{name}: {words:x?}");
         assert!(words.contains(&word), "{name}: {words:x?}");
@@ -4582,6 +4593,54 @@ fn a64_in_place_folds_cross_independent_stores() {
             5
         );
     }
+}
+
+#[test]
+fn a64_masked_arithmetic_with_a_materialized_constant() {
+    const SRC: &str = "
+        typedef unsigned long long U;
+        U mul_mask(U x) { return (unsigned)(x * 0xcc9e2d51u); }
+        U add_mask(U x) { return (unsigned)(x + 0x12345678u); }
+        U mul_pair(U x) { return (unsigned)(x * 25); }
+    ";
+    for (name, op) in [("mul_mask", 0x1B11_7C00), ("add_mask", 0x0B11_0000)] {
+        let words = a64(SRC, name);
+        assert_eq!(&words[2..], &[op, 0xD65F_03C0], "{name}: {words:x?}");
+    }
+    // Two shifted adds still produce a full-width result.
+    let pair = a64(SRC, "mul_pair");
+    assert_eq!(&pair[..2], &[0x8B00_0800, 0x8B00_0800]);
+    assert_eq!(pair[2], 0x2A00_03E0);
+}
+
+#[test]
+fn a64_masked_arithmetic_writes_a_word_directly() {
+    const SRC: &str = "
+        typedef unsigned long long U;
+        U low_add(U x, U y) { return (unsigned)(x + y); }
+        U low_sub(U x, U y) { return (unsigned)(x - y); }
+        U low_mul(U x, U y) { return (unsigned)(x * y); }
+        U low_inc(U x) { return (unsigned)(x + 1); }
+        U low_dec(U x) { return (unsigned)(x - 4095); }
+        U low_shl(U x) { return (unsigned)(x << 31); }
+        U wide(U x, U *p) { U v = x << 6; *p = v; return (unsigned)v; }
+    ";
+    const RET: u32 = 0xD65F_03C0;
+    for (name, word) in [
+        ("low_add", 0x0B01_0000),
+        ("low_sub", 0x4B01_0000),
+        ("low_mul", 0x1B01_7C00),
+        ("low_inc", 0x1100_0400),
+        ("low_dec", 0x513F_FC00),
+        ("low_shl", 0x5301_0000),
+    ] {
+        assert_eq!(a64(SRC, name), [word, RET], "{name}");
+    }
+    // The store observes all 64 bits. Only the return truncates.
+    assert_eq!(
+        a64(SRC, "wide"),
+        [0xD37A_E400, 0xF900_0020, 0x2A00_03E0, RET]
+    );
 }
 
 /// A 32-bit unsigned rotate by a constant is the 32-bit rotate

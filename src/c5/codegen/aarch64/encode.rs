@@ -879,6 +879,29 @@ pub(crate) fn enc_rrr_shifted(
     )
 }
 
+/// A word add or subtract also zeroes bits 32..63.
+pub(crate) fn enc_addsub_w(sub: bool, rd: Reg, rn: Reg, rm: Reg) -> Insn {
+    let f = if sub { SUB_W } else { ADD_W };
+    insn!(
+        rrr(f, rd, rn, rm),
+        f.mnemonic,
+        [t::w(rd), t::w(rn), t::w(rm)]
+    )
+}
+
+pub(crate) fn enc_addsub_imm_w(sub: bool, rd: Reg, rn: Reg, k: u32) -> Insn {
+    let f = if sub {
+        const { tb::form("sub", &[W, W, Imm, OptLsl]) }
+    } else {
+        const { tb::form("add", &[W, W, Imm, OptLsl]) }
+    };
+    insn!(
+        addsub_imm(f, rd, rn, k, false),
+        f.mnemonic,
+        [t::w(rd), t::w(rn), t::lo12(k)]
+    )
+}
+
 /// `ADD <Xd>, <Xn>, <Xm>` -- 64-bit register add, no shift.
 pub(crate) fn enc_add_reg(rd: Reg, rn: Reg, rm: Reg) -> Insn {
     insn!(
@@ -3673,6 +3696,23 @@ const SBFM: &Form = tb::form("sbfm", &[X, X, Imm, Imm]);
 fn bitfield(f: &Form, rd: Reg, rn: Reg, immr: u32, imms: u32) -> u32 {
     let (r, s) = (Opnd::Imm(immr.into()), Opnd::Imm(imms.into()));
     tb::place(f, &[g(f, rd), g(f, rn), r, s])
+}
+
+/// LSL Wd, Wn, #shift, the 32-bit UBFM alias.
+pub(crate) fn enc_lsl32_imm(rd: Reg, rn: Reg, shift: u8) -> Insn {
+    debug_assert!(shift < 32);
+    let r = (32 - u32::from(shift)) & 31;
+    let s = 31 - u32::from(shift);
+    insn!(
+        bitfield(UBFM_W, rd, rn, r, s),
+        "ubfm",
+        [
+            t::w(rd),
+            t::w(rn),
+            t::dec(i64::from(r)),
+            t::dec(i64::from(s))
+        ]
+    )
 }
 
 pub(crate) fn enc_lsl_imm(rd: Reg, rn: Reg, shift: u8) -> Insn {

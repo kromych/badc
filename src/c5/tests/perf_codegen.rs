@@ -12666,6 +12666,243 @@ void eval_a(const double *restrict u, double *restrict au, int n) {
 }
 
 #[test]
+fn x64_split_memory_access_ends_a_flag_window() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
+    const SRC: &str = r#"
+typedef unsigned long long U;
+
+struct __attribute__((packed)) P {
+    unsigned char pad;
+    unsigned x;
+};
+struct __attribute__((packed)) Wide {
+    unsigned char pad;
+    U n;
+};
+
+unsigned store(struct P *p, unsigned a, unsigned b, unsigned v) {
+    int flag = a == b;
+    p->x = v;
+    if (flag) p->pad++;
+    return p->pad;
+}
+
+unsigned load(volatile struct P *p, unsigned a, unsigned b) {
+    int flag = a == b;
+    unsigned v = p->x;
+    if (flag) p->pad++;
+    return p->pad + v;
+}
+
+U pick(U x, U y, struct Wide *p) {
+    int ok;
+    __asm__ volatile("testq %1, %1" : "=@ccs"(ok) : "r"(x) : "cc");
+    p->n = ok ? y : x;
+    if (ok) return y + 1;
+    return x ^ y;
+}
+
+unsigned aligned(unsigned *p, unsigned a, unsigned b, unsigned v) {
+    int flag = a == b;
+    *p = v;
+    if (flag) (*p)++;
+    return *p;
+}
+"#;
+    let target = Target::LinuxX64;
+    let program = Compiler::with_options(
+        SRC.to_string(),
+        target,
+        CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_optimize(true),
+    )
+    .compile()
+    .expect("compile");
+    let opts = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        strict_align: true,
+        ..NativeOptions::new().with_optimize()
+    };
+    let obj = emit_native_with_options(&program, target, opts).expect("emit");
+    let setcc = |i: &X64Insn| matches!(i.op, 0x0F90..=0x0F9F);
+    for name in ["store", "load", "pick"] {
+        let insns = x64_insns(&function_bytes(&obj, name));
+        // The shifts in a split access write flags. Capture the condition
+        // before the first shift and retest it before the branch.
+        let save = insns
+            .iter()
+            .position(setcc)
+            .expect("materialized condition");
+        let shift = insns
+            .iter()
+            .position(|i| i.op == 0xC1)
+            .expect("split access");
+        assert!(save < shift, "{name}: {insns:x?}");
+        assert!(
+            insns[shift..].iter().any(|i| i.op == 0x85),
+            "{name}: {insns:x?}"
+        );
+    }
+    let aligned = x64_insns(&function_bytes(&obj, "aligned"));
+    assert!(!aligned.iter().any(setcc), "{aligned:x?}");
+}
+
+/// Packed members whose accesses split under strict alignment, between a
+/// condition and each kind of reader: a branch, a select, a materialized
+/// condition, an inline assembly flag output, two selects and a decrement.
+const SPLIT_ACCESS_FLAG_READERS: &str = r#"
+typedef unsigned long long U;
+struct __attribute__((packed)) P { unsigned char pad; unsigned x; };
+struct __attribute__((packed)) Wide { unsigned char pad; U n; };
+
+__attribute__((noinline)) unsigned store(struct P *p, unsigned a, unsigned b, unsigned v) {
+    int flag = a == b;
+    p->x = v;
+    if (flag) p->pad++;
+    return p->pad;
+}
+__attribute__((noinline)) unsigned load(volatile struct P *p, unsigned a, unsigned b) {
+    int flag = a == b;
+    unsigned v = p->x;
+    if (flag) p->pad++;
+    return p->pad + v;
+}
+__attribute__((noinline)) unsigned sel(volatile struct P *p, unsigned a, unsigned b, unsigned x, unsigned y) {
+    int flag = a < b;
+    unsigned v = p->x;
+    return (flag ? x : y) + v;
+}
+__attribute__((noinline)) unsigned setv(volatile struct P *p, unsigned a, unsigned b) {
+    int flag = a < b;
+    unsigned v = p->x;
+    return v * 2 + flag;
+}
+__attribute__((noinline)) U pick(U x, U y, struct Wide *p) {
+    int ok;
+    __asm__ volatile("testq %1, %1" : "=@ccs"(ok) : "r"(x) : "cc");
+    p->n = ok ? y : x;
+    if (ok) return y + 1;
+    return x ^ y;
+}
+__attribute__((noinline)) unsigned sel2(struct P *p, unsigned a, unsigned b, unsigned x, unsigned y) {
+    int flag = a < b;
+    unsigned r1 = flag ? x : y;
+    p->x = r1;
+    unsigned r2 = flag ? y : x;
+    return r1 * 3 + r2;
+}
+__attribute__((noinline)) unsigned step(struct P *p, U a, unsigned v) {
+    U y = a - 1;
+    p->x = v;
+    if (y == 0) return 7;
+    return (unsigned)y;
+}
+"#;
+
+/// The class of the flags an x86-64 instruction writes, if it writes them.
+fn x64_flag_write(i: &X64Insn) -> Option<&'static str> {
+    let reg = i.modrm.map_or(0, |m| (m >> 3) & 7);
+    match i.op {
+        0x38..=0x3D | 0x84 | 0x85 | 0xA8 | 0xA9 => Some("compare"),
+        0x80 | 0x81 | 0x83 if reg == 7 => Some("compare"),
+        0xF6 | 0xF7 if reg == 0 => Some("compare"),
+        0x80 | 0x81 | 0x83 if matches!(reg, 1 | 4 | 6) => Some("logic"),
+        0x08..=0x0D | 0x20..=0x25 | 0x30..=0x35 => Some("logic"),
+        0xC0 | 0xC1 | 0xD0..=0xD3 | 0x0FA4 | 0x0FA5 | 0x0FAC | 0x0FAD => Some("shift"),
+        0x00..=0x05 | 0x10..=0x15 | 0x18..=0x1D | 0x28..=0x2D | 0x69 | 0x6B | 0x0FAF => {
+            Some("arith")
+        }
+        0x80 | 0x81 | 0x83 => Some("arith"),
+        0xF6 | 0xF7 if reg >= 3 => Some("arith"),
+        0xFE | 0xFF if reg <= 1 => Some("arith"),
+        0x0FA3 | 0x0FAB | 0x0FB3 | 0x0FBB | 0x0FBA | 0x0FBC | 0x0FBD | 0x0FB8 | 0x0FB0 | 0x0FB1
+        | 0x0FC0 | 0x0FC1 => Some("other"),
+        _ => None,
+    }
+}
+
+#[test]
+fn x64_a_split_access_writes_no_flags_between_a_condition_and_its_reader() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
+    let target = Target::LinuxX64;
+    let program = Compiler::with_options(
+        SPLIT_ACCESS_FLAG_READERS.to_string(),
+        target,
+        CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_optimize(true),
+    )
+    .compile()
+    .expect("compile");
+    let opts = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        strict_align: true,
+        ..NativeOptions::new().with_optimize()
+    };
+    let obj = emit_native_with_options(&program, target, opts).expect("emit");
+    let reads_flags = |i: &X64Insn| matches!(i.op, 0x70..=0x7F | 0x0F40..=0x0F4F | 0x0F80..=0x0F9F);
+    for name in ["store", "load", "sel", "setv", "pick", "sel2", "step"] {
+        let insns = x64_insns(&function_bytes(&obj, name));
+        let mut readers = 0;
+        for (k, i) in insns.iter().enumerate().filter(|(_, i)| reads_flags(i)) {
+            readers += 1;
+            let writer = insns[..k].iter().rev().find_map(x64_flag_write);
+            let produces =
+                matches!(writer, Some("compare")) || (name == "step" && writer == Some("arith"));
+            assert!(produces, "{name}: {writer:?} before {i:x?} in {insns:x?}");
+        }
+        assert!(readers > 0, "{name}: {insns:x?}");
+    }
+}
+
+/// The readers of `SPLIT_ACCESS_FLAG_READERS` compute their conditions when
+/// run, over operands on both sides of each comparison and stored values
+/// whose bytes are zero and nonzero.
+#[cfg(all(
+    target_arch = "x86_64",
+    any(target_os = "linux", target_os = "windows")
+))]
+#[test]
+fn x64_flag_readers_across_split_accesses_run() {
+    use crate::{Compiler, NativeOptions, jit_run_with_options};
+    let main = r#"
+int main(void) {
+    static const unsigned vals[] = {0, 1, 0x80, 0xff, 0x100, 0x12345678, 0x80000000u, 0xffffffffu};
+    int bad = 0;
+    for (unsigned a = 0; a < 3; a++)
+        for (unsigned b = 0; b < 3; b++)
+            for (unsigned k = 0; k < 8; k++) {
+                unsigned v = vals[k];
+                struct P p = {5, 0}, q = {5, v};
+                if (store(&p, a, b, v) != (a == b ? 6u : 5u) || p.x != v) bad |= 1;
+                if (load(&q, a, b) != (a == b ? 6u : 5u) + v) bad |= 2;
+                if (sel(&q, a, b, 11, 22) != (a < b ? 11u : 22u) + v) bad |= 4;
+                if (setv(&q, a, b) != v * 2 + (a < b)) bad |= 8;
+                U x = (U)v << (k & 1 ? 32 : 0) | (a ? 0x8000000000000000ull : 0), y = b * 3 + 1;
+                struct Wide w = {5, 0};
+                int s = (long long)x < 0;
+                if (pick(x, y, &w) != (s ? y + 1 : (x ^ y)) || w.n != (s ? y : x)) bad |= 16;
+                unsigned r1 = a < b ? v : 9, r2 = a < b ? 9 : v;
+                if (sel2(&p, a, b, v, 9) != r1 * 3 + r2 || p.x != r1) bad |= 32;
+                U d = (U)a - 1;
+                if (step(&p, a, v) != (d == 0 ? 7u : (unsigned)d) || p.x != v) bad |= 64;
+            }
+    return bad;
+}
+"#;
+    let program = Compiler::new(format!("{SPLIT_ACCESS_FLAG_READERS}{main}"))
+        .compile()
+        .expect("compile");
+    let opts = NativeOptions {
+        strict_align: true,
+        ..NativeOptions::new().with_optimize()
+    };
+    let rc = jit_run_with_options(&program, &[], opts, &mut |_| {}).expect("jit");
+    assert_eq!(rc, 0, "readers with a wrong condition, as a mask");
+}
+
+#[test]
 fn x64_flag_output_branch_fuses_sign_and_overflow_inversions() {
     const SRC: &str = "\
 void slow(void);

@@ -483,6 +483,9 @@ impl Allocation {
 pub(crate) fn flags_survive(inst: &Inst, is_x86: bool) -> bool {
     match inst {
         Inst::Imm(k) => !(is_x86 && *k == 0),
+        // Under strict alignment a packed access can split into pieces.
+        // The x86 shifts and ORs assembling them write the flags.
+        Inst::Load { align, .. } | Inst::Store { align, .. } => !is_x86 || *align == 0,
         Inst::Undef
         | Inst::ExceptionCode
         | Inst::ParentLocalAddr { .. }
@@ -496,11 +499,9 @@ pub(crate) fn flags_survive(inst: &Inst, is_x86: bool) -> bool {
         | Inst::ParamRef { .. }
         | Inst::ParamPart { .. }
         | Inst::Phi { .. }
-        | Inst::Load { .. }
         | Inst::LoadLocal { .. }
         | Inst::LoadIndexed { .. }
         | Inst::SegLoad { .. }
-        | Inst::Store { .. }
         | Inst::StoreLocal { .. }
         | Inst::StoreIndexed { .. }
         | Inst::SegStore { .. }

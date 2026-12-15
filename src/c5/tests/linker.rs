@@ -9446,12 +9446,13 @@ fn init_array_round_trips_through_object() {
     use crate::c5::linker::parse_native_elf;
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
-        let program = Compiler::new(
+        let program = Compiler::with_target(
             "static int g;\n\
              __attribute__((constructor)) static void ctor(void) { g = 1; }\n\
              __attribute__((destructor(101))) static void dtor(void) { g = 0; }\n\
              int main(void) { return g; }\n"
                 .to_string(),
+            target,
         )
         .compile()
         .expect("compile");

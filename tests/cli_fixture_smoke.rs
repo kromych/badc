@@ -2050,12 +2050,16 @@ fn main_receives_envp_in_an_image_and_under_the_jit() {
     }
 }
 
-/// A handler a constructor installs with `atexit` runs before the
-/// destructors, as the C library orders them: in a linked image, under
-/// `--jit`, and under `--jit` with the constructor in an object input, where
-/// the loader of the shared library the link makes may run the constructors.
+/// A handler a constructor installs with `atexit` runs in the platform's
+/// order relative to the destructors: before them where the C library walks
+/// `.fini_array` after its exit chain, after them on macOS, where each
+/// destructor is registered after its unit's constructors of its priority,
+/// as Apple clang registers them. So in a linked image, under `--jit` and
+/// `--interp`, and under `--jit` with the constructor in an object input,
+/// where the loader of the shared library the link makes may run the
+/// constructors.
 #[test]
-fn an_atexit_handler_a_constructor_installs_runs_before_the_destructors() {
+fn an_atexit_handler_a_constructor_installs_runs_in_the_platforms_order() {
     let badc = env!("CARGO_BIN_EXE_badc");
     let dir = TempDir::new("badc-atexit-order");
     let ctor = "#include <stdio.h>\n#include <stdlib.h>\n\
@@ -2090,11 +2094,76 @@ fn an_atexit_handler_a_constructor_installs_runs_before_the_destructors() {
     let flag = |f: &'static str| std::path::Path::new(f);
     run(&[flag("-c"), &ctor_src, flag("-o"), &object], "compile");
     run(&[&main_src, &ctor_src, flag("-o"), &exe], "link");
-    let expected = "main\nhandler\ndtor\n";
+    let expected = if cfg!(target_os = "macos") {
+        "main\ndtor\nhandler\n"
+    } else {
+        "main\nhandler\ndtor\n"
+    };
     assert_eq!(run(&[], "image"), expected, "image");
     assert_eq!(run(&[flag("--jit"), &all_src], "--jit"), expected, "--jit");
+    let interp = run(&[flag("--interp"), &all_src], "--interp");
+    assert_eq!(interp, expected, "--interp");
     let linked = run(&[flag("--jit"), &main_src, &object], "--jit object");
     assert_eq!(linked, expected, "--jit object");
+}
+
+/// Destructors of several priorities and units against the handlers their
+/// constructors register: on macOS each unit's destructors of a priority
+/// are registered after its constructors of that priority, as Apple clang
+/// registers them; elsewhere every destructor runs after the handlers. In
+/// a linked image, under `--jit` and under `--interp`.
+#[test]
+fn destructors_of_each_priority_and_unit_run_in_the_platforms_order() {
+    let badc = env!("CARGO_BIN_EXE_badc");
+    let dir = TempDir::new("badc-destructor-order");
+    let unit = |n: &str, priority: &str| {
+        format!(
+            "static void h{n}(void) {{ puts(\"h{n}\"); }}\n\
+             __attribute__((constructor{priority})) static void c{n}(void) {{ atexit(h{n}); }}\n\
+             __attribute__((destructor{priority})) static void d{n}(void) {{ puts(\"d{n}\"); }}\n"
+        )
+    };
+    let head = "#include <stdio.h>\n#include <stdlib.h>\n";
+    let main = "int main(void) { puts(\"main\"); return 0; }\n";
+    let first = format!("{head}{}{}{main}", unit("1", "(101)"), unit("2", ""));
+    let second = format!("{head}{}", unit("3", ""));
+    let write = |name: &str, text: &str| {
+        let p = dir.join(name);
+        std::fs::write(&p, text).expect("write source");
+        p
+    };
+    let (first, second) = (write("first.c", &first), write("second.c", &second));
+    let exe = dir.join(format!("order{}", std::env::consts::EXE_SUFFIX));
+    let run = |program: &std::path::Path, args: &[&std::ffi::OsStr]| {
+        let out = Command::new(program).args(args).output().expect("run");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let os = |s: &'static str| std::ffi::OsStr::new(s);
+    let badc = std::path::Path::new(badc);
+    let single = if cfg!(target_os = "macos") {
+        "main d2 h2 d1 h1"
+    } else {
+        "main h2 h1 d2 d1"
+    };
+    for mode in ["--jit", "--interp"] {
+        assert_eq!(run(badc, &[os(mode), first.as_os_str()]), single, "{mode}");
+    }
+    let (o, f, s) = (os("-o"), first.as_os_str(), second.as_os_str());
+    run(badc, &[f, s, o, exe.as_os_str()]);
+    let linked = if cfg!(target_os = "macos") {
+        "main d3 h3 d2 h2 d1 h1"
+    } else {
+        "main h3 h2 h1 d3 d2 d1"
+    };
+    assert_eq!(run(&exe, &[]), linked, "image");
 }
 
 /// C17 7.1.4p1: `atexit` is a function a program may take the address of and

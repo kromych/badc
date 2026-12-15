@@ -30,6 +30,7 @@ mod expr;
 mod fallthrough;
 mod fn_types;
 mod function;
+mod global_dtors;
 mod global_init;
 mod initializer;
 mod jumps;
@@ -4741,6 +4742,7 @@ impl Compiler {
         // `emit_sys_trampolines`) to backfill each CodeReloc's
         // `target_ent_pc`.
         self.emit_sys_trampolines();
+        let registrations = self.reserve_destructor_registrations();
         self.resolve_code_relocs().map_err(|e| self.failed(e))?;
         // Cross-TU / undefined extern linkage. One model for every
         // consumer: the linker resolves the references, the VM and
@@ -4938,6 +4940,7 @@ impl Compiler {
             }
             imports
         };
+        self.emit_destructor_registrations(registrations);
         let (entry_pc, dllmain_pc, resolved_entry_name) = self
             .resolve_entry_and_dllmain_pcs()
             .map_err(|e| self.failed(e))?;

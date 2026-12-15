@@ -2472,7 +2472,14 @@ fn constructor_attribute_is_recorded() {
         void plain(void) {}
         int main(void) { return 0; }
     ";
-    let prog = super::compile_str_bare_with_diags(src, &["all"]);
+    // A Mach-O target registers its destructors from constructors instead.
+    let prog = Compiler::with_options(
+        src.into(),
+        crate::c5::Target::LinuxX64,
+        crate::CompileOptions::default().with_diag(super::diag_config(&["all"])),
+    )
+    .compile()
+    .unwrap();
     let by_name = |n: &str| prog.init_funcs.iter().find(|f| f.name == n);
     let a = by_name("a").expect("a is a constructor");
     assert!(!a.is_destructor && a.priority.is_none());
@@ -2506,7 +2513,7 @@ fn constructor_attribute_on_prototype_reaches_definition() {
         static void e(void) {}
         int main(void) { return 0; }
     ";
-    let prog = super::compile_str_bare(src);
+    let prog = super::compile_str_bare_for(src, crate::c5::Target::LinuxX64);
     let by_name = |n: &str| prog.init_funcs.iter().find(|f| f.name == n);
     let a = by_name("a").expect("a is a constructor");
     assert!(!a.is_destructor && a.priority.is_none());

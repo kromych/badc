@@ -26647,6 +26647,53 @@ fn a_shared_library_runs_its_constructors_when_it_is_loaded() {
     assert_eq!(out.status.code(), Some(42), "{out:?}");
 }
 
+/// A Mach-O shared library's destructor runs when the program exits: a
+/// constructor of the library registers it with the exit chain, as Apple
+/// clang lowers it.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_shared_librarys_destructor_runs_at_exit() {
+    let dir = tempdir("shared-library-destructors");
+    write_source(
+        &dir,
+        "lib.c",
+        "#include <stdio.h>\n\
+         __attribute__((destructor)) static void fini(void) { puts(\"fini\"); }\n\
+         int lib_value(void) { return 42; }\n",
+    );
+    write_source(
+        &dir,
+        "main.c",
+        "#include <dlfcn.h>\n#include <stdio.h>\n\
+         int main(int argc, char **argv) {\n\
+         \x20   void *h = argc > 1 ? dlopen(argv[1], RTLD_NOW) : 0;\n\
+         \x20   int (*f)(void) = h ? (int (*)(void))dlsym(h, \"lib_value\") : 0;\n\
+         \x20   puts(\"main\");\n\
+         \x20   return f ? f() : 1;\n\
+         }\n",
+    );
+    let lib = dir.join("libdtor.dylib");
+    run(
+        Command::new(badc())
+            .args(["-shared", "-fPIC", "lib.c", "-o"])
+            .arg(&lib)
+            .current_dir(&dir),
+        "link the library",
+    );
+    run(
+        Command::new(badc())
+            .args(["main.c", "-o", "main"])
+            .current_dir(&dir),
+        "link the program",
+    );
+    let out = Command::new(dir.join("main"))
+        .arg(&lib)
+        .output()
+        .expect("run the program");
+    assert_eq!(out.status.code(), Some(42), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "main\nfini\n");
+}
+
 /// A 32-bit data field holding the distance to a symbol's GOT slot
 /// (`.long x@GOTPCREL`) reads the slot the link gives the symbol.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

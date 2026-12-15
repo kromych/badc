@@ -727,7 +727,7 @@ These take effect:
 | `always_inline`, `noinline`, `gnu_inline` | Inlining control. `always_inline` applies without `-O` too. |
 | `ms_abi`, `sysv_abi` | The x86-64 calling convention of a function or of a function pointer's pointee. Ignored on AArch64. |
 | `cleanup(fn)` | Calls `fn` on every exit from the scope, `goto` and `asm goto` included. A jump into the scope past the declaration is rejected. |
-| `constructor`, `destructor` | Runs the function before or after `main`, with an optional priority. |
+| `constructor`, `destructor` | Runs the function before or after `main`, with an optional priority. A destructor runs after the `atexit` handlers, as the C library walks `.fini_array`; on macOS each unit's destructors of a priority are registered with `atexit` after its constructors of that priority, as Apple clang does by default. |
 | `noreturn` | As `_Noreturn`. |
 | `unused`, `maybe_unused` | Silences the unused-entity warnings. |
 | `vector_size(N)` | Makes a vector type. |

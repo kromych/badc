@@ -634,6 +634,46 @@ fn atexit_is_a_function_on_every_target() {
     }
 }
 
+/// Constructors and destructors of three priorities, each constructor
+/// registering an `atexit` handler.
+const PRIORITIES: &str = "\
+#include <stdio.h>
+#include <stdlib.h>
+static void h1(void) { puts(\"h1\"); }
+static void h2(void) { puts(\"h2\"); }
+static void h3(void) { puts(\"h3\"); }
+__attribute__((constructor(101))) static void c1(void) { puts(\"c1\"); atexit(h1); }
+__attribute__((destructor(101))) static void d1(void) { puts(\"d1\"); }
+__attribute__((destructor(200))) static void d2(void) { puts(\"d2\"); }
+__attribute__((constructor(200))) static void c2(void) { puts(\"c2\"); atexit(h2); }
+__attribute__((destructor)) static void d3(void) { puts(\"d3\"); }
+__attribute__((destructor)) static void d4(void) { puts(\"d4\"); }
+__attribute__((constructor)) static void c3(void) { puts(\"c3\"); atexit(h3); }
+int main(void) { puts(\"main\"); return 0; }
+";
+
+/// [`PRIORITIES`] on every target. On Mach-O each destructor is registered
+/// after its priority's constructors, as Apple clang registers them, so it
+/// runs before the handlers those registered; elsewhere every destructor
+/// runs after the handlers, as the C library walks `.fini_array` last.
+#[test]
+fn destructors_run_where_the_targets_runtime_registers_them() {
+    for target in Target::ALL {
+        let order = if target.binary_format() == crate::c5::codegen::BinaryFormat::MachO {
+            "c1 c2 c3 main d4 d3 h3 d2 h2 d1 h1"
+        } else {
+            "c1 c2 c3 main h3 h2 h1 d4 d3 d2 d1"
+        };
+        let (status, out) = run_c(PRIORITIES, target);
+        assert_eq!(status, Ok(0), "{target:?}");
+        assert_eq!(
+            out.split_whitespace().collect::<Vec<_>>().join(" "),
+            order,
+            "{target:?}"
+        );
+    }
+}
+
 const SORT: &str = "\
 #include <stdlib.h>
 static int calls;

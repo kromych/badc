@@ -53,8 +53,10 @@ fp();   /* error: runtime: vm_ssa: CallIndirect: target raw=0x000000000000002a i
 ```
 
 The program ends as a native one does: a return from `main` or `exit` gives
-its status and calls the functions `atexit` registered, latest first, then
-the destructors; `_Exit` gives its status and calls neither, and `abort()`
+its status and calls the functions `atexit` registered, latest first, and
+the destructors, in the target's order (`constructor`, `destructor` in
+[std-conformance.md](std-conformance.md)); `_Exit` gives its status and calls
+neither, and `abort()`
 gives 134, what a shell reports for a process `SIGABRT` ends, or 3 on a
 Windows target. Reaching `__builtin_trap()`,
 `__builtin_unreachable()`, or a check under `-fsanitize-trap` stops it with an

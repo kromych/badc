@@ -101,7 +101,13 @@ impl<'a> Walker<'a> {
                 child,
                 ..
             } => -self.ld_fold(*child)?,
-            Expr::Cast { child, to_ty } if self.wide_ld(*to_ty) => self.ld_fold(*child)?,
+            Expr::Cast { child, to_ty } if self.wide_ld(*to_ty) => {
+                let v = self.ld_fold(*child)?;
+                match self.wide_ld(expr_ty(self.ast.expr(*child))?) {
+                    true => v,
+                    false => v.quieted(),
+                }
+            }
             Expr::Binary { op, lhs, rhs, ty } if self.wide_ld(*ty) => {
                 let (a, c) = (self.ld_fold(*lhs)?, self.ld_fold(*rhs)?);
                 match op {
@@ -126,7 +132,7 @@ impl<'a> Walker<'a> {
         to: i64,
     ) -> Option<ValueId> {
         use crate::c5::softfloat::Format;
-        let v = self.ld_fold(id)?;
+        let v = self.ld_fold(id)?.quieted();
         if is_bool_scalar(to) {
             return Some(b.imm(i64::from(!v.is_zero())));
         }

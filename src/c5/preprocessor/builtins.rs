@@ -184,6 +184,13 @@ pub(super) const BUILTINS: &[Builtin] = &[
     direct("__builtin_huge_vall"),
     direct("__builtin_nan"),
     direct("__builtin_nanf"),
+    direct("__builtin_nanl"),
+    direct("__builtin_nans"),
+    direct("__builtin_nansf"),
+    direct("__builtin_nansl"),
+    direct("__builtin_classify_type"),
+    direct("__builtin_assume"),
+    direct("__builtin_flt_rounds"),
     direct("__builtin_extract_return_addr"),
     direct("__builtin_frob_return_addr"),
     // GCC's `__atomic` and `__sync` builtins, lowered at the call site onto
@@ -435,6 +442,10 @@ pub(super) const FALLBACK_FUNCTIONS: &[(&str, &str)] = &[
     ("memset", "void *(void *, int, size_t)"),
     ("nan", "double(const char *)"),
     ("nanf", "float(const char *)"),
+    ("nanl", "long double(const char *)"),
+    ("nans", "double(const char *)"),
+    ("nansf", "float(const char *)"),
+    ("nansl", "long double(const char *)"),
 ];
 
 /// Whether `name` is an MSVC intrinsic `target` lowers at the call site.

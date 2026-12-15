@@ -7153,6 +7153,51 @@ fn classification_builtins_check_their_operands() {
         .expect("compile");
 }
 
+/// `__builtin_classify_type` classifies a type name as it stands, as gcc 14
+/// does, and an expression as a variadic argument converts it, unevaluated.
+/// `__builtin_assume` takes a scalar it does not evaluate.
+#[test]
+fn type_class_and_assume_builtins_check_their_operands() {
+    let src = "typedef int v4 __attribute__((vector_size(16)));\n\
+               struct s { int a; }; union u { int a; }; enum e { E0 };\n\
+               _Static_assert(__builtin_classify_type(void) == 0, \"void\");\n\
+               _Static_assert(__builtin_classify_type(char) == 1, \"char\");\n\
+               _Static_assert(__builtin_classify_type(enum e) == 3, \"enum\");\n\
+               _Static_assert(__builtin_classify_type(_Bool) == 4, \"bool\");\n\
+               _Static_assert(__builtin_classify_type(void *) == 5, \"pointer\");\n\
+               _Static_assert(__builtin_classify_type(long double) == 8, \"real\");\n\
+               _Static_assert(__builtin_classify_type(int(void)) == 10, \"function\");\n\
+               _Static_assert(__builtin_classify_type(struct s) == 12, \"record\");\n\
+               _Static_assert(__builtin_classify_type(union u) == 13, \"union\");\n\
+               _Static_assert(__builtin_classify_type(int[3]) == 14, \"array\");\n\
+               _Static_assert(__builtin_classify_type(v4) == 19, \"vector\");\n\
+               _Static_assert(__builtin_classify_type((_Bool)1) == 1, \"promoted\");\n\
+               int main(void) { int i = 0; __builtin_assume(i++ == 0); return i; }\n";
+    assert_eq!(super::run_str(src), 0);
+    let with_main = |body: &str| alloc::format!("{body}\nint main(void) {{ return 0; }}\n");
+    for (body, needle) in [
+        (
+            "int f(void) { return __builtin_classify_type((void)0); }",
+            "`void` expression used as a value",
+        ),
+        (
+            "struct s { int a; } v; void f(void) { __builtin_assume(v); }",
+            "argument 1 of `__builtin_assume` is not of scalar type",
+        ),
+        (
+            "int f(void) { return __builtin_flt_rounds(1); }",
+            "too many arguments to `__builtin_flt_rounds` (expected 0)",
+        ),
+        (
+            "double f(char *s) { return __builtin_nans(s); }\n\
+             static double d = __builtin_nans(\"x\");",
+            "`__builtin_nans` is constant only for a literal spelling a number",
+        ),
+    ] {
+        expect_compile_error(&with_main(body), needle);
+    }
+}
+
 /// A diagnostic about a `__builtin_` call names the spelling the call used:
 /// a library builtin (`__builtin_strlen` binds `strlen`, whether a header
 /// declares it or not) and an intrinsic one, for the argument count and an

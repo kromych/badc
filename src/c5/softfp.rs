@@ -86,12 +86,12 @@ pub(crate) fn hex_float(int: &[u8], frac: &[u8], exp: i64, single: bool) -> f64 
 }
 
 /// Narrow a binary64 bit pattern to binary32, rounding to nearest with
-/// ties to even. A NaN keeps the leading bits of its payload and is
-/// quieted, as the hardware narrowing conversion does.
+/// ties to even. A NaN keeps its quiet bit and its payload's leading bits,
+/// so a binary32 NaN carried in binary64 narrows back unchanged.
 pub(crate) fn f64_to_f32(bits: u64) -> u32 {
     if (bits >> 52) & 0x7ff == 0x7ff && bits & ((1 << 52) - 1) != 0 {
         let sign = ((bits >> 63) as u32) << 31;
-        return sign | 0x7fc0_0000 | ((bits >> 29) as u32 & 0x003f_ffff);
+        return sign | 0x7f80_0000 | ((bits >> 29) as u32 & 0x007f_ffff).max(1);
     }
     (f64::from_bits(bits) as f32).to_bits()
 }

@@ -15,8 +15,9 @@ use super::super::token::{Token, Ty};
 use super::Compiler;
 use super::const_expr::{ConstVal, float_format};
 use super::types::{
-    add_ptr_level, is_floating_scalar, is_long_double_ty, is_pointer_ty, long_double_ty,
-    plain_char_ty, pointer_to_const, strip_unsigned, unsigned_ty, void_ptr_ty, void_ty,
+    add_ptr_level, is_floating_scalar, is_long_double_ty, is_pointer_ty, is_struct_ty,
+    long_double_ty, plain_char_ty, pointer_to_const, strip_unsigned, unsigned_ty, void_ptr_ty,
+    void_ty,
 };
 
 #[derive(Clone, Copy)]
@@ -29,8 +30,8 @@ pub(super) enum ValueBuiltin {
     /// `void *(const void *exp, size_t align, ...)`: `exp`.
     AssumeAligned,
     Inf(i64),
-    /// A literal payload's quiet NaN; any other operand calls the library.
-    Nan(i64),
+    /// A literal payload's NaN, `true` signaling; other operands call the library.
+    Nan(i64, bool),
     /// C99 7.12.3's classification of a real floating operand in its own
     /// format, read from its encoding, which raises no exception (IEC 60559
     /// 5.7.2); `Some(ty)` converts the operand, as `signbitf` and `signbitl` do.
@@ -38,6 +39,12 @@ pub(super) enum ValueBuiltin {
     /// `int (int, int, int, int, int, real-floating)`: of the five integer
     /// constants, the one naming the operand's class in [`FpClass`] order.
     FpClassify,
+    /// GCC's `typeclass.h` class of a type name or an unevaluated expression.
+    ClassifyType,
+    /// `void (scalar)`: the operand, which is not evaluated, holds.
+    Assume,
+    /// `int (void)`: `FLT_ROUNDS` (C99 5.2.4.2.2p8) of what `fegetround` reads.
+    FltRounds,
     /// `int (int)`; C99 5.2.1p3 makes the decimal digits contiguous.
     IsDigit,
     IsAscii,
@@ -71,8 +78,12 @@ impl ValueBuiltin {
             "__builtin_inf" | "__builtin_huge_val" => Self::Inf(double),
             "__builtin_inff" | "__builtin_huge_valf" => Self::Inf(float),
             "__builtin_infl" | "__builtin_huge_vall" => Self::Inf(long_double_ty()),
-            "__builtin_nan" => Self::Nan(double),
-            "__builtin_nanf" => Self::Nan(float),
+            "__builtin_nan" => Self::Nan(double, false),
+            "__builtin_nanf" => Self::Nan(float, false),
+            "__builtin_nanl" => Self::Nan(long_double_ty(), false),
+            "__builtin_nans" => Self::Nan(double, true),
+            "__builtin_nansf" => Self::Nan(float, true),
+            "__builtin_nansl" => Self::Nan(long_double_ty(), true),
             "__builtin_isnan" => Self::Classify(FpTest::Nan, None),
             "__builtin_isinf" => Self::Classify(FpTest::Inf, None),
             "__builtin_isinf_sign" => Self::Classify(FpTest::InfSign, None),
@@ -82,6 +93,9 @@ impl ValueBuiltin {
             "__builtin_signbitf" => Self::Classify(FpTest::SignBit, Some(float)),
             "__builtin_signbitl" => Self::Classify(FpTest::SignBit, Some(long_double_ty())),
             "__builtin_fpclassify" => Self::FpClassify,
+            "__builtin_classify_type" => Self::ClassifyType,
+            "__builtin_assume" => Self::Assume,
+            "__builtin_flt_rounds" => Self::FltRounds,
             "__builtin_isdigit" => Self::IsDigit,
             "__builtin_isascii" => Self::IsAscii,
             "__builtin_toascii" => Self::ToAscii,
@@ -158,6 +172,22 @@ fn fp_test(test: FpTest, v: F128, fmt: Format) -> i32 {
     }
 }
 
+/// GCC's type classes, as `typeclass.h` numbers them.
+#[derive(Clone, Copy)]
+enum TypeClass {
+    Void = 0,
+    Integer = 1,
+    Enumeral = 3,
+    Boolean = 4,
+    Pointer = 5,
+    Real = 8,
+    Function = 10,
+    Record = 12,
+    Union = 13,
+    Array = 14,
+    Vector = 19,
+}
+
 /// How a real floating type is encoded: binary32, binary64, binary128, or
 /// the x87 format with its explicit integer bit, in the low 10 bytes.
 #[derive(Clone, Copy)]
@@ -170,14 +200,17 @@ enum FpLayout {
 
 /// An operand: a value converted as an argument is (C99 6.5.2.2p7), an
 /// integer constant up to `max` or of any `int` value, the string spelling
-/// a NaN payload, or a real floating value, converted to the type given.
+/// a NaN payload, a real floating value, converted to the type given, a type
+/// class operand, or an unevaluated scalar.
 #[derive(Clone, Copy)]
 enum Param {
     Value(i64),
     Constant(i64),
     Int,
-    Payload(i64),
+    Payload(i64, bool),
     Floating(Option<i64>),
+    TypeClass,
+    Unevaluated,
 }
 
 #[derive(Clone, Copy)]
@@ -189,11 +222,11 @@ enum Arg {
     Floating(ExprId, i64),
 }
 
-/// The binary64 pattern of the quiet NaN of `ty` with the payload read
+/// The NaN of format `fmt`, quiet or `signaling`, with the payload read
 /// from `spelling`: past white space and a sign, a decimal, octal or hex
-/// number in the significand's low bits. `None` for a spelling left to
-/// the library. A `float` payload sits where binary32 narrowing keeps it.
-fn nan_bits(spelling: &[u8], ty: i64) -> Option<u64> {
+/// number in the bits below the quiet bit, a signaling NaN's 0 setting the
+/// bit below it, as gcc's does. `None` for a spelling left to the library.
+fn nan_value(spelling: &[u8], fmt: Format, signaling: bool) -> Option<F128> {
     let text = spelling.trim_ascii_start();
     let text = text
         .strip_prefix(b"-")
@@ -210,12 +243,17 @@ fn nan_bits(spelling: &[u8], ty: i64) -> Option<u64> {
             acc.wrapping_mul(u64::from(radix))
                 .wrapping_add(u64::from(v)),
         )
-    });
-    Some(if ty == Ty::Float as i64 {
-        0x7ff8_0000_0000_0000 | ((payload? & 0x003f_ffff) << 29)
-    } else {
-        0x7ff8_0000_0000_0000 | (payload? & 0x0007_ffff_ffff_ffff)
-    })
+    })?;
+    let width = fmt.precision() - 1;
+    let quiet = 1u128 << (width - 1);
+    let frac = match u128::from(payload) & (quiet - 1) {
+        0 if signaling => quiet >> 1,
+        p if signaling => p,
+        p => p | quiet,
+    };
+    Some(F128::from_bits(
+        F128::INFINITY.to_bits() | frac << (112 - width),
+    ))
 }
 
 fn arity(required: usize, max: usize) -> String {
@@ -240,13 +278,16 @@ impl Compiler {
                 (alloc::vec![Value(address), Value(size), Value(size)], 2)
             }
             ValueBuiltin::Inf(_) => (Vec::new(), 0),
-            ValueBuiltin::Nan(ty) => (alloc::vec![Payload(ty)], 1),
+            ValueBuiltin::Nan(ty, signaling) => (alloc::vec![Payload(ty, signaling)], 1),
             ValueBuiltin::Classify(_, ty) => (alloc::vec![Floating(ty)], 1),
             ValueBuiltin::FpClassify => {
                 let mut params = alloc::vec![Int; 5];
                 params.push(Floating(None));
                 (params, 6)
             }
+            ValueBuiltin::ClassifyType => (alloc::vec![TypeClass], 1),
+            ValueBuiltin::Assume => (alloc::vec![Unevaluated], 1),
+            ValueBuiltin::FltRounds => (Vec::new(), 0),
             ValueBuiltin::IsDigit | ValueBuiltin::IsAscii | ValueBuiltin::ToAscii => {
                 (alloc::vec![Value(int)], 1)
             }
@@ -330,7 +371,7 @@ impl Compiler {
 
     /// The NaN a narrow literal payload `s` spells, reclaiming the literal's
     /// storage when it was staged last.
-    fn literal_nan_bits(&mut self, s: ExprId, ty: i64) -> Option<u64> {
+    fn literal_nan(&mut self, s: ExprId, ty: i64, signaling: bool) -> Option<F128> {
         let mut e = s;
         while let Expr::Cast { child, .. } = *self.ast.expr(e) {
             e = child;
@@ -347,11 +388,22 @@ impl Compiler {
             return None;
         }
         let len = self.data[start..].iter().position(|&b| b == 0)?;
-        let bits = nan_bits(&self.data[start..start + len], ty)?;
+        let fmt = float_format(ty, self.ld_format());
+        let value = nan_value(&self.data[start..start + len], fmt, signaling)?;
         if start + len + 1 == self.data.len() {
             self.truncate_data(start);
         }
-        Some(bits)
+        Some(value)
+    }
+
+    /// The literal of real floating type `ty` holding `v`, a value of its format.
+    fn ast_float_literal(&mut self, v: F128, ty: i64) -> ExprId {
+        let bits = v.to_f64().to_bits();
+        let id = self.ast_node(Expr::FloatLit { bits, ty });
+        if is_long_double_ty(ty) && self.target.long_double().computes_wide() {
+            self.ast.long_double_lits.insert(id, v.to_bits());
+        }
+        id
     }
 
     /// A call to `kind`, spelled `name`, the `(` consumed.
@@ -406,13 +458,15 @@ impl Compiler {
                 let bits = f64::INFINITY.to_bits();
                 (self.ast_node(Expr::FloatLit { bits, ty }), ty)
             }
-            (ValueBuiltin::Nan(ty), &[Arg::Value(s)]) => match self.literal_nan_bits(s, ty) {
-                Some(bits) => (self.ast_node(Expr::FloatLit { bits, ty }), ty),
-                None => {
-                    let library = name.strip_prefix("__builtin_").unwrap_or(name);
-                    return self.emit_builtin_libcall(library, &[s], ty);
+            (ValueBuiltin::Nan(ty, signaling), &[Arg::Value(s)]) => {
+                match self.literal_nan(s, ty, signaling) {
+                    Some(v) => (self.ast_float_literal(v, ty), ty),
+                    None => {
+                        let library = name.strip_prefix("__builtin_").unwrap_or(name);
+                        return self.emit_builtin_libcall(library, &[s], ty);
+                    }
                 }
-            },
+            }
             (ValueBuiltin::Classify(test, _), &[Arg::Floating(x, ty)]) => {
                 (self.ast_fp_test(test, x, ty), int)
             }
@@ -423,6 +477,23 @@ impl Compiler {
                 };
                 let classes = core::array::from_fn(|i| class(&args[i]));
                 (self.ast_fp_classify(classes, x, ty), int)
+            }
+            (ValueBuiltin::ClassifyType, &[Arg::Int(class)]) => (
+                self.ast_node(Expr::IntLit {
+                    val: class,
+                    ty: int,
+                }),
+                int,
+            ),
+            (ValueBuiltin::Assume, [_]) => {
+                let zero = self.ast_node(Expr::IntLit { val: 0, ty: int });
+                let void = void_ty();
+                (self.ast_cast(zero, void), void)
+            }
+            (ValueBuiltin::FltRounds, []) => {
+                self.emit_builtin_libcall("fegetround", &[], int)?;
+                let mode = self.ast_acc.take().expect("a call has a node");
+                (self.ast_flt_rounds(mode), int)
             }
             (ValueBuiltin::IsDigit, &[Arg::Value(c)]) => {
                 // In a 64-bit unsigned type no wrap reaches the range.
@@ -507,7 +578,17 @@ impl Compiler {
                     _ => Err(self.non_floating_argument(name)),
                 }
             }
-            Param::Payload(_) => {
+            Param::TypeClass => self.parse_type_class().map(Arg::Int),
+            Param::Unevaluated => {
+                let ty = self.discard_operand(|c| c.expr(Token::Assign as i64), |c| c.ty)?;
+                self.reject_void_value(ty)?;
+                if is_struct_ty(ty) && !is_pointer_ty(ty) {
+                    let text = format!("argument {} of `{name}` is not of scalar type", pos + 1);
+                    return Err(self.compile_err(Code::INVALID_ARGUMENTS, text));
+                }
+                Ok(Arg::Constant)
+            }
+            Param::Payload(..) => {
                 let string = pointer_to_const(plain_char_ty(self.lex.char_signed));
                 self.parse_builtin_value(name, pos, string).map(Arg::Value)
             }
@@ -569,6 +650,95 @@ impl Compiler {
                 child: value,
                 to_ty: want,
             })
+        })
+    }
+
+    /// GCC's class of the type name or the unevaluated expression at the cursor.
+    fn parse_type_class(&mut self) -> Result<i64, C5Error> {
+        if self.lex_is_type_start() {
+            let t = self.parse_type_name()?;
+            let function = t.fn_ty.as_ref().is_some_and(|f| f.at_depth().1 == 0);
+            let class = if !t.dims.is_empty() {
+                TypeClass::Array
+            } else if function {
+                TypeClass::Function
+            } else {
+                self.type_class(t.ty, false)
+            };
+            return Ok(class as i64);
+        }
+        let (ty, function) = self.discard_operand(
+            |c| c.expr(Token::Assign as i64),
+            |c| (c.ty, c.ast_acc.and_then(|id| c.expr_fn(id)).is_some()),
+        )?;
+        self.reject_void_value(ty)?;
+        let class = if function {
+            TypeClass::Pointer
+        } else {
+            self.type_class(ty, true)
+        };
+        Ok(class as i64)
+    }
+
+    /// GCC's class of `ty`, no array or function type; `promoted` takes
+    /// a `_Bool` or an enumerated type as the `int` it promotes to.
+    fn type_class(&self, ty: i64, promoted: bool) -> TypeClass {
+        use super::types::{enum_id_of, is_vector_ty, is_void_ty, struct_id_of};
+        if is_pointer_ty(ty) {
+            TypeClass::Pointer
+        } else if is_void_ty(ty) {
+            TypeClass::Void
+        } else if is_vector_ty(&self.structs, ty) {
+            TypeClass::Vector
+        } else if is_struct_ty(ty) && self.structs[struct_id_of(ty)].is_union {
+            TypeClass::Union
+        } else if is_struct_ty(ty) {
+            TypeClass::Record
+        } else if is_floating_scalar(ty) {
+            TypeClass::Real
+        } else if !promoted && enum_id_of(ty).is_some() {
+            TypeClass::Enumeral
+        } else if !promoted && strip_unsigned(ty) == Ty::Bool as i64 {
+            TypeClass::Boolean
+        } else {
+            TypeClass::Integer
+        }
+    }
+
+    /// `FLT_ROUNDS` of `mode`, a value `fegetround` returns: 0 toward zero, 1
+    /// to nearest, 2 upward, 3 downward, and -1 for any other.
+    fn ast_flt_rounds(&mut self, mode: ExprId) -> ExprId {
+        let int = Ty::Int as i64;
+        // The target's `<fenv.h>` values, to nearest being 0 on each.
+        let (zero, up, down) = if self.target.is_windows() {
+            (0x300, 0x200, 0x100)
+        } else if self.target.is_aarch64() {
+            (0xc0_0000, 0x40_0000, 0x80_0000)
+        } else {
+            (0xc00, 0x800, 0x400)
+        };
+        let (set, (sym, slot)) = self.bind_temp(mode, int);
+        let mut value = self.ast_node(Expr::IntLit { val: -1, ty: int });
+        for (mode, rounds) in [(down, 3), (up, 2), (zero, 0), (0, 1)] {
+            let m = self.temp_ident(sym, slot, int);
+            let k = self.ast_node(Expr::IntLit { val: mode, ty: int });
+            let cond = self.ast_binary(BinOp::Eq, m, k, int);
+            let then_e = self.ast_node(Expr::IntLit {
+                val: rounds,
+                ty: int,
+            });
+            value = self.ast_node(Expr::Ternary {
+                cond,
+                then_e,
+                else_e: value,
+                ty: int,
+                elvis: false,
+            });
+        }
+        self.ast_node(Expr::Comma {
+            lhs: set,
+            rhs: value,
+            ty: int,
         })
     }
 
@@ -908,8 +1078,12 @@ impl Compiler {
         }
         let name = self.symbols[self.lex.curr_id_idx].name.clone();
         // A hint has no value to fold.
-        let Some(kind) = ValueBuiltin::of(&name).filter(|k| !matches!(k, ValueBuiltin::Prefetch))
-        else {
+        let Some(kind) = ValueBuiltin::of(&name).filter(|k| {
+            !matches!(
+                k,
+                ValueBuiltin::Prefetch | ValueBuiltin::Assume | ValueBuiltin::FltRounds
+            )
+        }) else {
             return Ok(None);
         };
         let snap = self.lex.snapshot();
@@ -941,7 +1115,7 @@ impl Compiler {
             _ => Err(c.non_floating_argument(&name)),
         };
         Ok(Some(match kind {
-            ValueBuiltin::Expect | ValueBuiltin::Nan(_) => args[0],
+            ValueBuiltin::Expect | ValueBuiltin::Nan(..) => args[0],
             ValueBuiltin::Classify(test, _) => {
                 let (val, fmt) = floating(self, &args[0])?;
                 ConstVal::Int {
@@ -954,6 +1128,8 @@ impl Compiler {
                 let (val, fmt) = floating(self, &args[5])?;
                 args[fp_class(val, fmt) as usize]
             }
+            ValueBuiltin::ClassifyType => args[0],
+            ValueBuiltin::Assume | ValueBuiltin::FltRounds => unreachable!("no value folds"),
             ValueBuiltin::AssumeAligned | ValueBuiltin::ReturnAddr | ValueBuiltin::Prefetch => {
                 self.const_void_pointer(args[0])
             }
@@ -1131,6 +1307,8 @@ impl Compiler {
             Param::Int => self
                 .builtin_int_constant(name, pos)
                 .map(|v| int(v as i32 as i64)),
+            Param::TypeClass => self.parse_type_class().map(int),
+            Param::Unevaluated => unreachable!("no value folds"),
             Param::Floating(ty) => {
                 let v = self.parse_const_expr_cond_val()?;
                 let v = match ty {
@@ -1142,26 +1320,23 @@ impl Compiler {
                     _ => Err(self.non_floating_argument(name)),
                 }
             }
-            Param::Payload(ty) => {
-                let bits = match self.try_take_narrow_string_literal()? {
+            Param::Payload(ty, signaling) => {
+                let fmt = float_format(ty, self.ld_format());
+                let value = match self.try_take_narrow_string_literal()? {
                     Some((start, len)) => {
                         let text = &self.data[start..start + len];
                         let end = text.iter().position(|&b| b == 0).unwrap_or(len);
-                        let bits = nan_bits(&text[..end], ty);
+                        let value = nan_value(&text[..end], fmt, signaling);
                         self.truncate_data(start);
-                        bits
+                        value
                     }
                     None => None,
                 };
-                let Some(bits) = bits else {
+                let Some(value) = value else {
                     let text = format!("`{name}` is constant only for a literal spelling a number");
                     return Err(self.compile_err(Code::CONSTANT_EXPRESSION, text));
                 };
-                Ok(ConstVal::float(
-                    F128::from_f64(f64::from_bits(bits)),
-                    ty,
-                    self.ld_format(),
-                ))
+                Ok(ConstVal::float(value, ty, self.ld_format()))
             }
         }
     }

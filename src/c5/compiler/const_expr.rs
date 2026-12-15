@@ -332,6 +332,7 @@ impl ConstVal {
                 F128::from_big(&super::super::bigint::BigInt::from_u128(val as u128), fmt)
             }
             ConstVal::Int { val, .. } => F128::from_i128(val, fmt),
+            ConstVal::Float { val, ty: from } if float_format(from, ld) != fmt => val.quieted(),
             ConstVal::Float { val, .. } => val,
             ConstVal::Addr(a) => F128::from_i128(i128::from(a.value), fmt),
         };

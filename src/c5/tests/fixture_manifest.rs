@@ -104,6 +104,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("builtin_library_functions_need_no_declaration.c", 0),
     row("c99_comparison_macros_raise_no_invalid.c", 0),
     row("gcc_classification_builtins_read_the_encoding.c", 0),
+    row("gcc_nan_builtins_and_type_classes.c", 0),
     row("cpuid_h_reads_the_processor.c", 0),
     row("x86_system_builtins_read_the_processor.c", 0),
     row("x86_system_wrappers_execute.c", 0),
@@ -2486,6 +2487,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("scoped_state_loop_dead_arm.c", 0).skip(CLI, NEEDS_O),
     row("select_operand_guard_folds.c", 0).skip(CLI, NEEDS_O),
     row("shadowed_fn_signature_restored.c", 0),
+    no_status("signaling_nan_constants_convert_as_the_hardware_does.c", BADC_DEFINED),
     row("size_t_is_unsigned.c", 0),
     row("sizeof_array_compound_literal.c", 0),
     row("sizeof_builtin_result_shape.c", 0),
@@ -2588,11 +2590,14 @@ pub(crate) const FIXTURES: &[Fixture] = &[
 /// that lists sp as clobbered. badc's `math_errhandling` is `MATH_ERREXCEPT`
 /// on every target, where glibc's adds `MATH_ERRNO`. Its classification
 /// builtins raise no exception for a signaling NaN, where gcc's and clang's
-/// may. Every backend runs these at -O0 and -O.
+/// may, and its constant conversion of one keeps the payload, as clang's and
+/// the hardware's do, where gcc's folds a narrowing one to the default NaN.
+/// Every backend runs these at -O0 and -O.
 pub(crate) const BADC_FIXTURES: &[(&str, i32)] = &[
     ("inline_asm_stack_switch_spill.c", 0),
     ("inline_asm_declared_sp_clobber.c", 0),
     ("inline_asm_leaf_sp_clobber.c", 0),
     ("math_errhandling_is_floating_exceptions.c", 0),
     ("classification_builtins_raise_no_exception.c", 0),
+    ("signaling_nan_constants_convert_as_the_hardware_does.c", 0),
 ];

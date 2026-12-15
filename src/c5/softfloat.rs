@@ -359,6 +359,11 @@ impl F128 {
         Self(self.0 | QUIET)
     }
 
+    /// The value with a NaN quieted, as a format conversion does (IEC 60559 6.2).
+    pub fn quieted(self) -> Self {
+        if self.is_nan() { self.quiet() } else { self }
+    }
+
     /// The first NaN of `ops`, quieted.
     fn nan_of(ops: &[Self]) -> Self {
         ops.iter()

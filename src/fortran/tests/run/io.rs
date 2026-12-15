@@ -2127,6 +2127,74 @@ end program p
     assert_eq!(run_all(&src.replace("@tr@", &dir.path("tr.dat"))), 60);
 }
 
+/// List-directed and namelist input take the repeats `r*c` and `r*` (F2018 13.10.3.1),
+/// and namelist input the null values of consecutive commas (13.11.3.4), as gfortran 16
+/// reads them; a connection in a DECIMAL= or ROUND= mode list input does not take is an
+/// error condition.
+#[test]
+#[cfg(feature = "std")]
+fn list_input_takes_repeats_and_nulls() {
+    let src = r#"
+program list_repeats
+  implicit none
+  integer :: a(6), b(4), d(5), ios, u
+  real :: x
+  complex :: z(3)
+  character(4) :: c(3)
+  character(80) :: t, m
+  namelist /g/ b
+  namelist /h/ d, x
+  ! r*c is r copies of c, and r* is r null values (F2018 13.10.3.1).
+  a = -1
+  t = '3*7 2*, 9'
+  read(t, *, iostat=ios) a
+  if (ios /= 0 .or. any(a /= [7, 7, 7, -1, -1, 9])) stop 1
+  c = 'x'
+  t = "2*'ab' 1*cd"
+  read(t, *, iostat=ios) c
+  if (ios /= 0 .or. any(c /= ['ab  ', 'ab  ', 'cd  '])) stop 2
+  z = (0, 0)
+  t = '2*(1.5,-2) 1*'
+  read(t, *, iostat=ios) z
+  if (ios /= 0 .or. any(z /= [(1.5, -2.), (1.5, -2.), (0., 0.)])) stop 3
+  a = -1
+  t = '2*4 /'
+  read(t, *, iostat=ios) a
+  if (ios /= 0 .or. any(a /= [4, 4, -1, -1, -1, -1])) stop 4
+  ! Namelist input takes the same forms, and consecutive commas, or a comma after the
+  ! equals sign, are null values (13.11.3.4).
+  b = -1
+  t = '&g b=2*5, 1*, 8 /'
+  read(t, nml=g, iostat=ios)
+  if (ios /= 0 .or. any(b /= [5, 5, -1, 8])) stop 5
+  d = -1
+  x = 0
+  t = '&h d=,1,,3, x=2.5 /'
+  read(t, nml=h, iostat=ios)
+  if (ios /= 0 .or. any(d /= [-1, 1, -1, 3, -1]) .or. x /= 2.5) stop 6
+  d = -1
+  t = '&h x=1*, d=3*2 /'
+  read(t, nml=h, iostat=ios)
+  if (ios /= 0 .or. any(d /= [2, 2, 2, -1, -1]) .or. x /= 2.5) stop 7
+  ! A connection in a DECIMAL= or ROUND= mode list input does not take is refused.
+  open(newunit=u, status='scratch', decimal='comma')
+  write(u, '(A)') '1,5'
+  rewind(u)
+  read(u, *, iostat=ios, iomsg=m) x
+  close(u)
+  if (ios /= 1 .or. m /= "DECIMAL='COMMA' is not supported on list-directed or namelist input") stop 8
+  open(newunit=u, status='scratch', round='up')
+  write(u, '(A)') '0.1'
+  rewind(u)
+  read(u, *, iostat=ios, iomsg=m) x
+  close(u)
+  if (ios /= 1 .or. m /= "ROUND='UP' is not supported on list-directed or namelist input") stop 9
+  stop 23
+end program list_repeats
+"#;
+    assert_eq!(run_all(src), 23);
+}
+
 /// A sequential unformatted record is held between two 4-byte lengths, as gfortran writes
 /// it: a READ takes one record (F2018 12.6.4.5.2 p2, 12.3.4.4 p5), an input list longer
 /// than the record is an error condition (12.6.4.5.2 p5), and BACKSPACE steps over one

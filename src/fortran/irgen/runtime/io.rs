@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use crate::c5::codegen::CallConv;
 use crate::c5::codegen::ssa::build::SsaBuilder;
-use crate::c5::ir::{BinOp, FpMask, LoadKind, StoreKind, ValueId};
+use crate::c5::ir::{BinOp, BlockId, FpMask, LoadKind, StoreKind, ValueId};
 use crate::c5::token::Ty;
 
 use super::super::ModuleIrGen;
@@ -503,11 +503,106 @@ pub(crate) fn ensure_io_readline(m: &mut ModuleIrGen<'_>) -> usize {
     finish_helper(m, NAME, ent_pc, b, Ty::LongLong as i64)
 }
 
+/// The cursor of a list or namelist `READ` at `cur` is `[position, left, code]`: the
+/// values a repeat `r*c` or `r*` (F2018 13.10.3.1) has left and the token length or null
+/// code they repeat. While one is left, and `take` holds, return `code` again; else clear
+/// what is left and go on at `go_bb`.
+fn emit_repeat_pending(b: &mut SsaBuilder, cur: ValueId, take: ValueId, go_bb: BlockId) {
+    let left_p = b.binop_imm(BinOp::Add, cur, 8);
+    let left = b.load(left_p, LoadKind::I64);
+    let more = b.binop_imm(BinOp::Gt, left, 0);
+    let more = b.binop(BinOp::And, more, take);
+    let again_bb = b.new_block();
+    let clear_bb = b.new_block();
+    b.branch_nonzero(more, again_bb, clear_bb);
+    b.switch_to(again_bb);
+    let left1 = b.binop_imm(BinOp::Sub, left, 1);
+    b.store(left_p, left1, StoreKind::I64);
+    let code_p = b.binop_imm(BinOp::Add, cur, 16);
+    let code = b.load(code_p, LoadKind::I64);
+    b.return_(code);
+    b.switch_to(clear_bb);
+    let z = b.imm(0);
+    b.store(left_p, z, StoreKind::I64);
+    b.jmp(go_bb);
+}
+
+/// At a value at `*pos_s` of `line`, a repeat `r*` with r positive moves `pos_s` past
+/// the asterisk and keeps r in `rep_s`, then goes on at `null_bb` when a separator
+/// follows, else at `value_bb`; anything else goes on at `not_bb` with nothing moved.
+fn emit_repeat_prefix(
+    b: &mut SsaBuilder,
+    line: ValueId,
+    (pos_s, rep_s): (i64, i64),
+    [not_bb, value_bb, null_bb]: [BlockId; 3],
+) {
+    let d_s = b.alloc_synthetic_local();
+    let r_s = b.alloc_synthetic_local();
+    let p0 = b.load_local(pos_s, LoadKind::I64);
+    b.store_local(d_s, p0, StoreKind::I64);
+    let z = b.imm(0);
+    b.store_local(r_s, z, StoreKind::I64);
+    let loop_bb = b.new_block();
+    let digit_bb = b.new_block();
+    let end_bb = b.new_block();
+    let star_bb = b.new_block();
+    b.jmp(loop_bb);
+    b.switch_to(loop_bb);
+    let d = b.load_local(d_s, LoadKind::I64);
+    let dp = b.binop(BinOp::Add, line, d);
+    let c = b.load(dp, LoadKind::U8);
+    let v = b.binop_imm(BinOp::Sub, c, i64::from(b'0'));
+    let ge = b.binop_imm(BinOp::Ge, v, 0);
+    let le = b.binop_imm(BinOp::Le, v, 9);
+    let digit = b.binop(BinOp::And, ge, le);
+    b.branch_nonzero(digit, digit_bb, end_bb);
+    b.switch_to(digit_bb);
+    let r = b.load_local(r_s, LoadKind::I64);
+    let r10 = b.binop_imm(BinOp::Mul, r, 10);
+    let r1 = b.binop(BinOp::Add, r10, v);
+    b.store_local(r_s, r1, StoreKind::I64);
+    let d1 = b.binop_imm(BinOp::Add, d, 1);
+    b.store_local(d_s, d1, StoreKind::I64);
+    b.jmp(loop_bb);
+    b.switch_to(end_bb);
+    let star = b.binop_imm(BinOp::Eq, c, i64::from(b'*'));
+    let r = b.load_local(r_s, LoadKind::I64);
+    let pos = b.binop_imm(BinOp::Gt, r, 0);
+    let found = b.binop(BinOp::And, star, pos);
+    b.branch_nonzero(found, star_bb, not_bb);
+    b.switch_to(star_bb);
+    b.store_local(rep_s, r, StoreKind::I64);
+    let np = b.binop_imm(BinOp::Add, d, 1);
+    b.store_local(pos_s, np, StoreKind::I64);
+    let npp = b.binop(BinOp::Add, line, np);
+    let nc = b.load(npp, LoadKind::U8);
+    let mut sep = b.binop_imm(BinOp::Eq, nc, 0);
+    for ch in *b" \t,/" {
+        let is = b.binop_imm(BinOp::Eq, nc, i64::from(ch));
+        sep = b.binop(BinOp::Or, sep, is);
+    }
+    b.branch_nonzero(sep, null_bb, value_bb);
+}
+
+/// Return `code`, the token length or null code of a value with the repeat in `rep_s`,
+/// after keeping it at the cursor `cur` for the values the repeat has left.
+fn emit_repeat_return(b: &mut SsaBuilder, cur: ValueId, rep_s: i64, code: ValueId) {
+    let r = b.load_local(rep_s, LoadKind::I64);
+    let some = b.binop_imm(BinOp::Ne, r, 0);
+    let left = b.binop(BinOp::Sub, r, some);
+    let left_p = b.binop_imm(BinOp::Add, cur, 8);
+    b.store(left_p, left, StoreKind::I64);
+    let code_p = b.binop_imm(BinOp::Add, cur, 16);
+    b.store(code_p, code, StoreKind::I64);
+    b.return_(code);
+}
+
 /// Extract next list-directed token from NUL-terminated buffer starting at `*cursor_ptr`.
 /// Skips spaces, tabs, and one optional comma separator; handles `'...'`/`"..."` quoted strings
-/// and `(re, im)` complex pairs as a single token when `allow_complex != 0`.
-/// Copies the token NUL-terminated into the token buffer at `tok_rb`, growing it.
-/// Returns the token length (>= 0), or -1 if exhausted.
+/// and `(re, im)` complex pairs as a single token when `allow_complex != 0`, and repeats
+/// (`emit_repeat_pending`). Copies the token NUL-terminated into the token buffer at
+/// `tok_rb`, growing it. Returns the token length (>= 0), -1 if exhausted, -2 at a slash,
+/// and -3 for a null value.
 /// Signature: `(line_buf: ptr, cursor_ptr: ptr, tok_rb: ptr) -> i64`.
 pub(crate) fn ensure_next_token(m: &mut ModuleIrGen<'_>) -> usize {
     const NAME: &str = "__f90_next_token";
@@ -527,13 +622,21 @@ pub(crate) fn ensure_next_token(m: &mut ModuleIrGen<'_>) -> usize {
         Ty::LongLong as i64,
     );
     let (line, cur_ptr, tok_rb) = (args[0], args[1], args[2]);
+    let scan_bb = b.new_block();
+    let take = b.imm(1);
+    emit_repeat_pending(&mut b, cur_ptr, take, scan_bb);
+    b.switch_to(scan_bb);
     let pos_s = b.alloc_synthetic_local();
     let out_s = b.alloc_synthetic_local();
     let q_s = b.alloc_synthetic_local();
+    let rep_s = b.alloc_synthetic_local();
+    let null_s = b.alloc_synthetic_local();
     let init_pos = b.load(cur_ptr, LoadKind::I64);
     b.store_local(pos_s, init_pos, StoreKind::I64);
     let z = b.imm(0);
     b.store_local(out_s, z, StoreKind::I64);
+    b.store_local(rep_s, z, StoreKind::I64);
+    b.store_local(null_s, z, StoreKind::I64);
 
     // Skip leading spaces and tabs (NOT commas--a leading comma is a Fortran null value).
     let skip_bb = b.new_block();
@@ -582,7 +685,21 @@ pub(crate) fn ensure_next_token(m: &mut ModuleIrGen<'_>) -> usize {
 
     b.switch_to(comma_chk);
     let is_cm = b.binop_imm(BinOp::Eq, ch, i64::from(b','));
-    b.branch_nonzero(is_cm, comma_bb, quote_bb);
+    let rep_chk = b.new_block();
+    b.branch_nonzero(is_cm, comma_bb, rep_chk);
+
+    // A repeat scans its constant from the top, or ends at a separator as r nulls.
+    b.switch_to(rep_chk);
+    let r_seen = b.load_local(rep_s, LoadKind::I64);
+    let prefix_bb = b.new_block();
+    let nulls_bb = b.new_block();
+    b.branch_nonzero(r_seen, quote_bb, prefix_bb);
+    b.switch_to(prefix_bb);
+    emit_repeat_prefix(&mut b, line, (pos_s, rep_s), [quote_bb, skip_bb, nulls_bb]);
+    b.switch_to(nulls_bb);
+    let one = b.imm(1);
+    b.store_local(null_s, one, StoreKind::I64);
+    b.jmp(done_bb);
 
     b.switch_to(comma_bb);
     let np_cm = b.binop_imm(BinOp::Add, p, 1);
@@ -740,7 +857,10 @@ pub(crate) fn ensure_next_token(m: &mut ModuleIrGen<'_>) -> usize {
     let fend = b.binop(BinOp::Add, tok, fon);
     let nul = b.imm(0);
     b.store(fend, nul, StoreKind::I8);
-    b.return_(fon);
+    let null = b.load_local(null_s, LoadKind::I64);
+    let null3 = b.binop_imm(BinOp::Mul, null, 3);
+    let code = b.binop(BinOp::Sub, fon, null3);
+    emit_repeat_return(&mut b, cur_ptr, rep_s, code);
 
     finish_helper(m, NAME, ent_pc, b, Ty::LongLong as i64)
 }
@@ -1019,8 +1139,11 @@ pub(crate) fn ensure_io_backspace(m: &mut ModuleIrGen<'_>) -> usize {
 /// NUL-terminated into the token buffer at `tok_rb`, which grows to hold it.
 /// - `mode == 2`: peek without advancing `cur_ptr`; returns `1` if next non-space char is `=` or `(`, else `0`.
 /// - `mode == 1`: LHS/name mode (lowercases ASCII letters; stops at ws, `,`, `=`, `/`, `!`, `(`, `)`).
-/// - `mode == 0`: value mode (handles `'...'`, `"..."`, and complex `(...)`).
-/// Returns: `>= 0` token length, `-1` EOL/comment, `-2` `/`, `-3` `=`, `-4` `(`, `-5` `)`.
+/// - `mode == 0`: value mode (handles `'...'`, `"..."`, complex `(...)`, and repeats as
+///   `ensure_next_token` does); a value takes the blanks and the one comma after it, and a
+///   comma where a value starts is a null value (F2018 13.11.3.4).
+/// Returns: `>= 0` token length, `-1` EOL/comment, `-2` `/`, `-3` `=`, `-4` `(`, `-5` `)`,
+/// `-6` a null value.
 pub(crate) fn ensure_nml_scan(m: &mut ModuleIrGen<'_>) -> usize {
     const NAME: &str = "__f90_nml_scan";
     if let Some(&pc) = m.runtime_pcs.get(NAME) {
@@ -1043,17 +1166,26 @@ pub(crate) fn ensure_nml_scan(m: &mut ModuleIrGen<'_>) -> usize {
     let pos_s = b.alloc_synthetic_local();
     let out_s = b.alloc_synthetic_local();
     let q_s = b.alloc_synthetic_local();
+    let rep_s = b.alloc_synthetic_local();
+    let null_s = b.alloc_synthetic_local();
     let init_pos = b.load(cur_ptr, LoadKind::I64);
     b.store_local(pos_s, init_pos, StoreKind::I64);
     let z = b.imm(0);
     b.store_local(out_s, z, StoreKind::I64);
+    b.store_local(rep_s, z, StoreKind::I64);
+    b.store_local(null_s, z, StoreKind::I64);
+    let m0 = b.binop_imm(BinOp::Eq, mode, 0);
 
+    // A name ends what a repeat has left.
     let is_peek = b.binop_imm(BinOp::Eq, mode, 2);
     let peek_loop = b.new_block();
     let peek_inc = b.new_block();
     let peek_chk = b.new_block();
+    let pend_bb = b.new_block();
     let skip_bb = b.new_block();
-    b.branch_nonzero(is_peek, peek_loop, skip_bb);
+    b.branch_nonzero(is_peek, peek_loop, pend_bb);
+    b.switch_to(pend_bb);
+    emit_repeat_pending(&mut b, cur_ptr, m0, skip_bb);
 
     b.switch_to(peek_loop);
     let pp = b.load_local(pos_s, LoadKind::I64);
@@ -1088,7 +1220,9 @@ pub(crate) fn ensure_nml_scan(m: &mut ModuleIrGen<'_>) -> usize {
     let w1 = b.binop(BinOp::Or, c_sp, c_tb);
     let w2 = b.binop(BinOp::Or, c_cr, c_nl);
     let w3 = b.binop(BinOp::Or, w1, w2);
-    let is_skip = b.binop(BinOp::Or, w3, c_cm);
+    let skip_cm = b.binop_imm(BinOp::Eq, m0, 0);
+    let skip_cm = b.binop(BinOp::And, c_cm, skip_cm);
+    let is_skip = b.binop(BinOp::Or, w3, skip_cm);
     b.branch_nonzero(is_skip, skip_inc, start_bb);
     b.switch_to(skip_inc);
     let np = b.binop_imm(BinOp::Add, p, 1);
@@ -1151,8 +1285,8 @@ pub(crate) fn ensure_nml_scan(m: &mut ModuleIrGen<'_>) -> usize {
     let is_rp = b.binop_imm(BinOp::Eq, ch, i64::from(b')'));
     let is_m1_rp = b.binop(BinOp::And, is_m1, is_rp);
     let rp_bb = b.new_block();
-    let quote_chk = b.new_block();
-    b.branch_nonzero(is_m1_rp, rp_bb, quote_chk);
+    let value_chk = b.new_block();
+    b.branch_nonzero(is_m1_rp, rp_bb, value_chk);
 
     b.switch_to(rp_bb);
     let p4 = b.binop_imm(BinOp::Add, p, 1);
@@ -1160,13 +1294,38 @@ pub(crate) fn ensure_nml_scan(m: &mut ModuleIrGen<'_>) -> usize {
     let m5 = b.imm(-5);
     b.return_(m5);
 
+    let done_bb = b.new_block();
+    let null_cm_bb = b.new_block();
+    let rep_gate = b.new_block();
+    let prefix_bb = b.new_block();
+    let nulls_bb = b.new_block();
+    let quote_chk = b.new_block();
+    b.switch_to(value_chk);
+    let m0_cm = b.binop(BinOp::And, m0, c_cm);
+    b.branch_nonzero(m0_cm, null_cm_bb, rep_gate);
+    b.switch_to(null_cm_bb);
+    let p5 = b.binop_imm(BinOp::Add, p, 1);
+    b.store(cur_ptr, p5, StoreKind::I64);
+    let m6 = b.imm(-6);
+    b.return_(m6);
+    b.switch_to(rep_gate);
+    let r_seen = b.load_local(rep_s, LoadKind::I64);
+    let no_rep = b.binop_imm(BinOp::Eq, r_seen, 0);
+    let try_rep = b.binop(BinOp::And, m0, no_rep);
+    b.branch_nonzero(try_rep, prefix_bb, quote_chk);
+    b.switch_to(prefix_bb);
+    emit_repeat_prefix(&mut b, line, (pos_s, rep_s), [quote_chk, skip_bb, nulls_bb]);
+    b.switch_to(nulls_bb);
+    let one = b.imm(1);
+    b.store_local(null_s, one, StoreKind::I64);
+    b.jmp(done_bb);
+
     // Quoted string in mode 0.
     b.switch_to(quote_chk);
-    let is_m0 = b.binop_imm(BinOp::Eq, mode, 0);
     let is_sq = b.binop_imm(BinOp::Eq, ch, i64::from(b'\''));
     let is_dq = b.binop_imm(BinOp::Eq, ch, i64::from(b'"'));
     let is_q = b.binop(BinOp::Or, is_sq, is_dq);
-    let is_m0_q = b.binop(BinOp::And, is_m0, is_q);
+    let is_m0_q = b.binop(BinOp::And, m0, is_q);
     let quote_start = b.new_block();
     let cmplx_chk = b.new_block();
     b.branch_nonzero(is_m0_q, quote_start, cmplx_chk);
@@ -1175,7 +1334,6 @@ pub(crate) fn ensure_nml_scan(m: &mut ModuleIrGen<'_>) -> usize {
     let q_chk_end = b.new_block();
     let q_hit = b.new_block();
     let q_store = b.new_block();
-    let done_bb = b.new_block();
 
     b.switch_to(quote_start);
     b.store_local(q_s, ch, StoreKind::I64);
@@ -1217,7 +1375,7 @@ pub(crate) fn ensure_nml_scan(m: &mut ModuleIrGen<'_>) -> usize {
 
     // Complex literal `(re, im)` in mode 0.
     b.switch_to(cmplx_chk);
-    let is_m0_lp = b.binop(BinOp::And, is_m0, is_lp);
+    let is_m0_lp = b.binop(BinOp::And, m0, is_lp);
     let cmplx_loop = b.new_block();
     let plain_loop = b.new_block();
     b.branch_nonzero(is_m0_lp, cmplx_loop, plain_loop);
@@ -1284,13 +1442,44 @@ pub(crate) fn ensure_nml_scan(m: &mut ModuleIrGen<'_>) -> usize {
     b.store_local(out_s, to1, StoreKind::I64);
     b.jmp(plain_loop);
 
+    // A value takes the blanks and one comma after it.
     b.switch_to(done_bb);
+    let trail_ws = b.new_block();
+    let trail_inc = b.new_block();
+    let trail_cm = b.new_block();
+    let trail_eat = b.new_block();
+    let ret_bb = b.new_block();
+    b.branch_nonzero(m0, trail_ws, ret_bb);
+    b.switch_to(trail_ws);
+    let tp = b.load_local(pos_s, LoadKind::I64);
+    let tptr = b.binop(BinOp::Add, line, tp);
+    let tch = b.load(tptr, LoadKind::U8);
+    let tsp = b.binop_imm(BinOp::Eq, tch, i64::from(b' '));
+    let ttb = b.binop_imm(BinOp::Eq, tch, i64::from(b'\t'));
+    let tws = b.binop(BinOp::Or, tsp, ttb);
+    b.branch_nonzero(tws, trail_inc, trail_cm);
+    b.switch_to(trail_inc);
+    let ntp = b.binop_imm(BinOp::Add, tp, 1);
+    b.store_local(pos_s, ntp, StoreKind::I64);
+    b.jmp(trail_ws);
+    b.switch_to(trail_cm);
+    let tcm = b.binop_imm(BinOp::Eq, tch, i64::from(b','));
+    b.branch_nonzero(tcm, trail_eat, ret_bb);
+    b.switch_to(trail_eat);
+    let ntp2 = b.binop_imm(BinOp::Add, tp, 1);
+    b.store_local(pos_s, ntp2, StoreKind::I64);
+    b.jmp(ret_bb);
+
+    b.switch_to(ret_bb);
     let final_p = b.load_local(pos_s, LoadKind::I64);
     b.store(cur_ptr, final_p, StoreKind::I64);
     let final_o = b.load_local(out_s, LoadKind::I64);
     let tok = b.load(tok_rb, LoadKind::I64);
     let nul_dst = b.binop(BinOp::Add, tok, final_o);
     b.store(nul_dst, z, StoreKind::I8);
-    b.return_(final_o);
+    let null = b.load_local(null_s, LoadKind::I64);
+    let null6 = b.binop_imm(BinOp::Mul, null, 6);
+    let code = b.binop(BinOp::Sub, final_o, null6);
+    emit_repeat_return(&mut b, cur_ptr, rep_s, code);
     finish_helper(m, NAME, ent_pc, b, 0)
 }

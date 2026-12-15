@@ -349,3 +349,48 @@ fn an_invalid_constant_format_is_diagnosed() {
         ),
     ]);
 }
+
+/// List-directed and namelist input read a value with a decimal point and round it to
+/// nearest: DECIMAL= and ROUND= naming another mode, or known only at run time, are
+/// rejected there by name, and formatted input takes them.
+#[test]
+fn list_input_takes_only_the_point_and_nearest_modes() {
+    let not_on_list = "on list-directed or namelist input is not supported";
+    for (stmt, want) in [
+        (
+            "read(c, *, decimal='comma') i",
+            Some(alloc::format!("DECIMAL='COMMA' {not_on_list}")),
+        ),
+        (
+            "read(c, nml=g, round='up')",
+            Some(alloc::format!("ROUND='UP' {not_on_list}")),
+        ),
+        (
+            "read(c, *, round=c) i",
+            Some(
+                "ROUND= on list-directed or namelist input is supported only as a constant".into(),
+            ),
+        ),
+        (
+            "read(c, *, decimal='point', round='processor_defined') i",
+            None,
+        ),
+        ("read(c, '(I3)', decimal='comma', round='up') i", None),
+    ] {
+        let src = alloc::format!(
+            "program p\n  integer :: i\n  character(8) :: c\n  namelist /g/ i\n  {stmt}\nend program\n"
+        );
+        match want {
+            Some(want) => {
+                let errs = analyze(&src).expect_err(stmt);
+                assert!(
+                    errs.iter().any(|e| e.message.contains(&want)),
+                    "{stmt}: {errs:?}"
+                );
+            }
+            None => {
+                analyze(&src).unwrap_or_else(|e| panic!("{stmt}: {e:?}"));
+            }
+        }
+    }
+}

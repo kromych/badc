@@ -1,5 +1,6 @@
 //! Fortran formatted, list-directed, internal-file, unformatted, and `NAMELIST` `READ` lowering.
 
+use alloc::format;
 use alloc::vec::Vec;
 
 use crate::c5::codegen::CallConv;
@@ -11,8 +12,9 @@ use crate::fortran::types::*;
 
 use super::super::expr::RVal;
 use super::super::runtime::{
-    REC_INLINE, TOK_INLINE, ensure_io_direct_read, ensure_io_direct_seek, ensure_io_readline,
-    ensure_next_token, ensure_nml_scan, ensure_rec_release, ensure_rec_reserve, ensure_str_copy,
+    REC_INLINE, TOK_INLINE, emit_unit_to_slot_idx, ensure_io_direct_read, ensure_io_direct_seek,
+    ensure_io_readline, ensure_next_token, ensure_nml_scan, ensure_rec_release, ensure_rec_reserve,
+    ensure_str_copy,
 };
 use super::super::stmt::FuncIrGen;
 use super::{FMT_STATE_MSG, FMT_STATE_SIZE, FormatText};
@@ -165,9 +167,12 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             let cap = self.b.imm(size);
             self.b.store(cap_p, cap, StoreKind::I64);
         }
-        let cur_slot = self.b.alloc_synthetic_local();
-        self.b.store_local(cur_slot, z, StoreKind::I64);
+        // The cursor `[position, left, code]` of the list and namelist scanners.
+        let cur_slot = self.b.alloc_synthetic_struct(24, 8);
         let cur_ptr = self.b.local_addr(cur_slot);
+        self.b.store(cur_ptr, z, StoreKind::I64);
+        let left_p = self.b.binop_imm(BinOp::Add, cur_ptr, 8);
+        self.b.store(left_p, z, StoreKind::I64);
         let eof_hit_s = self.b.alloc_synthetic_local();
         self.b.store_local(eof_hit_s, z, StoreKind::I64);
         let slash_hit_s = self.b.alloc_synthetic_local();
@@ -240,6 +245,9 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     self.emit_read_condition(cond_s, 1, Some("unit not connected"));
                     self.b.jmp(after_read_bb);
                     self.b.switch_to(ready_bb);
+                }
+                if !engine {
+                    self.emit_list_modes_check(u, cond_s, after_read_bb);
                 }
                 if let Some(re) = rec {
                     let r = self.eval_scalar_i64(re);
@@ -363,6 +371,40 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.emit_sync_unit_mode(unit, 3);
         self.b.jmp(done_bb);
         self.b.switch_to(done_bb);
+    }
+
+    /// List and namelist input read a value with a decimal point and round it to nearest:
+    /// a connection of `unit` in another DECIMAL= or ROUND= mode (F2018 12.5.2) is an
+    /// error condition, recorded in `cond_s`, and the transfer goes on at `fail_bb`.
+    fn emit_list_modes_check(&mut self, unit: ValueId, cond_s: (i64, i64), fail_bb: BlockId) {
+        let slot_idx = emit_unit_to_slot_idx(&mut self.b, unit);
+        let row = self.emit_unit_conn_row(slot_idx);
+        let codes = self.b.load(row, LoadKind::I64);
+        let decimal = self.b.binop_imm(BinOp::Shr, codes, 36);
+        let decimal = self.b.binop_imm(BinOp::And, decimal, 15);
+        let comma = self.b.binop_imm(BinOp::Eq, decimal, 2);
+        let round = self.b.binop_imm(BinOp::Shr, codes, 48);
+        let round = self.b.binop_imm(BinOp::And, round, 15);
+        let comma_bb = self.b.new_block();
+        let mut next_bb = self.b.new_block();
+        self.b.branch_nonzero(comma, comma_bb, next_bb);
+        self.b.switch_to(comma_bb);
+        let msg = "DECIMAL='COMMA' is not supported on list-directed or namelist input";
+        self.emit_read_condition(cond_s, 1, Some(msg));
+        self.b.jmp(fail_bb);
+        // The ROUND= codes of IO_MODES other than NEAREST and PROCESSOR_DEFINED.
+        for (code, name) in [(2, "UP"), (3, "DOWN"), (4, "ZERO"), (5, "COMPATIBLE")] {
+            self.b.switch_to(next_bb);
+            let is = self.b.binop_imm(BinOp::Eq, round, code);
+            let bad_bb = self.b.new_block();
+            next_bb = self.b.new_block();
+            self.b.branch_nonzero(is, bad_bb, next_bb);
+            self.b.switch_to(bad_bb);
+            let msg = format!("ROUND='{name}' is not supported on list-directed or namelist input");
+            self.emit_read_condition(cond_s, 1, Some(&msg));
+            self.b.jmp(fail_bb);
+        }
+        self.b.switch_to(next_bb);
     }
 
     /// Record condition `status` of a `READ` with the message `msg`, the default for
@@ -1340,7 +1382,11 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
 
                 self.b.switch_to(vchk_bb);
                 let vsl = self.b.binop_imm(BinOp::Eq, vn, -2);
-                self.b.branch_nonzero(vsl, nml_done_bb, vparse_bb);
+                let vnull_bb = self.b.new_block();
+                self.b.branch_nonzero(vsl, nml_done_bb, vnull_bb);
+                self.b.switch_to(vnull_bb);
+                let vnull = self.b.binop_imm(BinOp::Eq, vn, -6);
+                self.b.branch_nonzero(vnull, assign_loop_bb, vparse_bb);
 
                 self.b.switch_to(vparse_bb);
                 if ent.target.ty.base.is_character() {
@@ -1416,7 +1462,12 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
 
                     self.b.switch_to(arr_chk_sl_bb);
                     let asl = self.b.binop_imm(BinOp::Eq, avn, -2);
-                    self.b.branch_nonzero(asl, arr_sl_bb, arr_chk_lhs_bb);
+                    let arr_chk_null_bb = self.b.new_block();
+                    let arr_next_bb = self.b.new_block();
+                    self.b.branch_nonzero(asl, arr_sl_bb, arr_chk_null_bb);
+                    self.b.switch_to(arr_chk_null_bb);
+                    let anull = self.b.binop_imm(BinOp::Eq, avn, -6);
+                    self.b.branch_nonzero(anull, arr_next_bb, arr_chk_lhs_bb);
 
                     self.b.switch_to(arr_chk_lhs_bb);
                     let pk = scan_next(self, 2);
@@ -1463,6 +1514,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                         ent.target.ty.base.is_character().then_some(elem_sz),
                         err_hit_s,
                     );
+                    self.b.jmp(arr_next_bb);
+                    self.b.switch_to(arr_next_bb);
                     let cur_el2 = self.b.load_local(elem_s, LoadKind::I64);
                     let next_el = self.b.binop_imm(BinOp::Add, cur_el2, 1);
                     self.b.store_local(elem_s, next_el, StoreKind::I64);

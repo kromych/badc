@@ -394,3 +394,28 @@ fn list_input_takes_only_the_point_and_nearest_modes() {
         }
     }
 }
+
+/// An internal file is a character variable (F2018 R1203): a constant, a named constant, or
+/// an expression is not one, for input as for output.
+#[test]
+fn an_internal_file_is_a_character_variable() {
+    for file in ["'12'", "k", "(c)", "c // 'x'", "'12'(1:2)"] {
+        for stmt in ["read({f}, '(I2)') n", "write({f}, '(I2)') n"] {
+            let stmt = stmt.replace("{f}", file);
+            let src = alloc::format!(
+                "program p\n  character(2), parameter :: k = '12'\n  character(2) :: c\n  \
+                 integer :: n\n  {stmt}\nend program\n"
+            );
+            let errs = analyze(&src).expect_err(&stmt);
+            assert!(
+                errs.iter().any(|e| e
+                    .message
+                    .contains("internal file must be a CHARACTER variable")),
+                "{stmt}: {errs:?}"
+            );
+        }
+    }
+    let src = "program p\n  character(2) :: c\n  integer :: n\n  c = '12'\n  \
+               read(c, '(I2)') n\n  write(c(1:2), '(I2)') n\nend program\n";
+    analyze(src).unwrap_or_else(|e| panic!("{e:?}"));
+}

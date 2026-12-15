@@ -722,9 +722,9 @@ program zero_size
   if (abs(y1 - 3.5_4) > 1.0e-5_4) stop 10
   if (abs(y2 - 5.5_4) > 1.0e-5_4) stop 11
 
-  ! 5. READ from constant/PARAMETER internal file still works (only WRITE is forbidden).
-  ibuf = '42'
-  read ('77', *) out_n
+  ! 5. READ from an internal file.
+  ibuf = '77'
+  read (ibuf, *) out_n
   if (out_n /= 77) stop 12
 
   stop 211

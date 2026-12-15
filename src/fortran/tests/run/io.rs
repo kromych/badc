@@ -621,18 +621,22 @@ program internal_files
   write(tb4, '(G6.0)') 'AB'
   if (tb1 /= 'ABXY        ' .or. tb2 /= 'ABCZEF      ') stop 28
   if (tb3 /= 'ABCWEF      ' .or. tb4 /= '    AB      ') stop 29
-  read('ABCD', '(A4, TL2, A2)') s4, s2
+  tb1 = 'ABCD'
+  read(tb1, '(A4, TL2, A2)') s4, s2
   if (s4 /= 'ABCD' .or. s2 /= 'CD') stop 30
-  read('  PQRS', '(G6.0)') s4
+  tb1 = '  PQRS'
+  read(tb1, '(G6.0)') s4
   call read_g_assumed('  WXYZ', s4b)
   if (s4 /= 'PQRS' .or. s4b /= 'WXYZ') stop 31
 
   ! 10. List-directed READ null values.
   n1 = 10; n2 = 20; n3 = 30
-  read('1, , 3', *) n1, n2, n3
+  tb1 = '1, , 3'
+  read(tb1, *) n1, n2, n3
   if (n1 /= 1 .or. n2 /= 20 .or. n3 /= 3) stop 32
   n1 = 10; n2 = 20; n3 = 30
-  read(', 22, /', *) n1, n2, n3
+  tb1 = ', 22, /'
+  read(tb1, *) n1, n2, n3
   if (n1 /= 10 .or. n2 /= 22 .or. n3 /= 30) stop 33
 
   ! 11. BACKSPACE, INQUIRE(SIZE=), and CLOSE(STATUS='DELETE') (const & dynamic).

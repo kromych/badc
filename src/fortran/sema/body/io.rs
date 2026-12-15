@@ -13,7 +13,10 @@ use crate::fortran::types::*;
 
 use super::super::format::format_diagnostic;
 use super::ProcAnalyzer;
-use super::expr::{expr_has_paren_in_designator, hir_expr_has_vector_subscript, is_null_intrinsic};
+use super::expr::{
+    expr_has_paren_in_designator, hir_expr_has_vector_subscript, hir_expr_is_lvalue_designator,
+    is_null_intrinsic,
+};
 
 /// The type a variable an I/O specifier defines has to have.
 #[derive(Clone, Copy)]
@@ -496,9 +499,11 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                 );
             }
             self.reject_assumed_size(&he, "internal file");
-            if !is_read
-                && (expr_has_paren_in_designator(e) || !self.hir_expr_value_is_modifiable(&he))
-            {
+            // An internal file is a character variable (F2018 R1203), not a constant or an
+            // expression, and output defines it.
+            if expr_has_paren_in_designator(e) || !hir_expr_is_lvalue_designator(&he) {
+                self.io_error(e.span, "internal file must be a CHARACTER variable");
+            } else if !is_read && !self.hir_expr_value_is_modifiable(&he) {
                 self.io_error(
                     e.span,
                     "internal file in WRITE must be a modifiable CHARACTER variable",

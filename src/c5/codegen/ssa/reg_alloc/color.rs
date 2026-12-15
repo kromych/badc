@@ -101,6 +101,40 @@ pub(super) enum ColorReason {
     Asm,
 }
 
+/// Only the roots touched by scratch and assembly reservations need clearing.
+#[derive(Default)]
+pub(super) struct RetryMasks {
+    roots: Vec<u64>,
+    touched: Vec<usize>,
+    pub(super) withheld: [u64; 2],
+}
+
+impl RetryMasks {
+    pub(super) fn reset(&mut self) {
+        for node in self.touched.drain(..) {
+            self.roots[node] = 0;
+        }
+        self.withheld = [0; 2];
+    }
+
+    pub(super) fn forbid(&mut self, node: usize, bits: u64) {
+        if bits == 0 {
+            return;
+        }
+        if node >= self.roots.len() {
+            self.roots.resize(node + 1, 0);
+        }
+        if self.roots[node] == 0 {
+            self.touched.push(node);
+        }
+        self.roots[node] |= bits;
+    }
+
+    fn mask(&self, node: usize, fp: bool) -> u64 {
+        self.withheld[usize::from(fp)] | self.roots.get(node).copied().unwrap_or(0)
+    }
+}
+
 /// Scratch never escapes into a coloring. Each attempt starts uncolored,
 /// and the marking arrays use a fresh stamp per node across attempts.
 pub(super) struct ColorWork {
@@ -109,6 +143,7 @@ pub(super) struct ColorWork {
     slot_used: Vec<u32>,
     holder_seen: Vec<u32>,
     holders: Vec<(u8, ValueId)>,
+    spare: Option<Coloring>,
     stamp: u32,
 }
 
@@ -120,8 +155,14 @@ impl ColorWork {
             slot_used: vec![0; 2 * n + 2],
             holder_seen: vec![0; n],
             holders: Vec::new(),
+            spare: None,
             stamp: 0,
         }
+    }
+
+    /// Only a candidate that cannot win can give up its buffers.
+    pub(super) fn recycle(&mut self, candidate: Coloring) {
+        self.spare = Some(candidate);
     }
 
     fn begin(&mut self, nodes: usize) {
@@ -162,6 +203,7 @@ pub(super) fn color_once(
         no_slot_share,
         &plan,
         &mut ColorWork::new(node_of.len()),
+        &RetryMasks::default(),
         &plan.order,
         apart,
         loops,
@@ -197,6 +239,7 @@ pub(super) fn color_graph(
     no_slot_share: bool,
     plan: &ColorPlan,
     work: &mut ColorWork,
+    masks: &RetryMasks,
     order: &[usize],
     apart: &[Vec<ValueId>],
     loops: Option<&loop_saves::LoopSaves<'_>>,
@@ -217,16 +260,22 @@ pub(super) fn color_graph(
         holders,
         ..
     } = work;
-    let mut saved: Vec<bool> = vec![false; n];
+    let (mut places, mut saved) = match work.spare.take() {
+        Some(old) => (old.places, old.saved),
+        None => (Vec::new(), Vec::new()),
+    };
+    saved.clear();
+    saved.resize(n, false);
     // Callee-saved registers some node holds, by bank: the prologue saves
     // each once, so another node takes it at no further cost.
     let mut opened = [0u64; 2];
-    let mut loop_saved = RegionSaves::new(n);
+    let mut loop_saved = RegionSaves::default();
     let mut spill_count: u32 = 0;
     for &node in order {
-        let Some(c) = constraints[node] else {
+        let Some(mut c) = constraints[node] else {
             continue;
         };
+        c.forbid |= masks.mask(node, c.is_fp);
         work.stamp += 1;
         let stamp = work.stamp;
         let members = &memb_val[memb_off[node] as usize..memb_off[node + 1] as usize];
@@ -508,13 +557,15 @@ pub(super) fn color_graph(
         };
     }
 
-    let mut places: Vec<Place> = vec![Place::None; n];
-    for v in 0..n {
-        let root = node_of[v] as usize;
-        if constraints[root].is_some() {
-            places[v] = color[root];
+    places.clear();
+    places.extend(node_of.iter().map(|&root| {
+        let i = root as usize;
+        if constraints[i].is_some() {
+            color[i]
+        } else {
+            Place::None
         }
-    }
+    }));
     Coloring {
         places,
         spill_count,
@@ -582,38 +633,32 @@ impl NeighborMarks<'_> {
 /// around a region replaces those inside it, and none is made inside
 /// another -- so they are kept by the start of their preorder spans: the
 /// one holding a region is the last to start at or before it.
+#[derive(Default)]
 struct RegionSaves {
     list: Vec<(u32, ValueId)>,
     dropped: Vec<bool>,
-    /// Per node: span start to span end and the save's index in `list`.
-    by_node: Vec<BTreeMap<u32, (u32, usize)>>,
+    /// Only saved nodes need entries. Order by node, then by span start.
+    spans: BTreeMap<(ValueId, u32), (u32, usize)>,
 }
 
 impl RegionSaves {
-    fn new(nodes: usize) -> Self {
-        RegionSaves {
-            list: Vec::new(),
-            dropped: Vec::new(),
-            by_node: vec![BTreeMap::new(); nodes],
-        }
-    }
-
     /// Whether `node` is saved around the region of preorder span
     /// `(at, _)` or one holding it.
     fn around(&self, node: ValueId, (at, _): (u32, u32)) -> bool {
-        (self.by_node[node as usize].range(..=at).next_back())
+        self.spans
+            .range((node, 0)..=(node, at))
+            .next_back()
             .is_some_and(|(_, &(end, _))| at < end)
     }
 
     /// Saves `node` around region `l`, of span `(a, b)`, in place of its
     /// saves inside it.
     fn save(&mut self, node: ValueId, l: u32, (a, b): (u32, u32)) {
-        let saves = &mut self.by_node[node as usize];
-        while let Some((&k, &(_, i))) = saves.range(a..b).next() {
-            saves.remove(&k);
+        while let Some((&k, &(_, i))) = self.spans.range((node, a)..(node, b)).next() {
+            self.spans.remove(&k);
             self.dropped[i] = true;
         }
-        saves.insert(a, (b, self.list.len()));
+        self.spans.insert((node, a), (b, self.list.len()));
         self.list.push((l, node));
         self.dropped.push(false);
     }
@@ -631,6 +676,78 @@ const NO_HINT: u8 = u8::MAX;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retries_match_fresh_coloring_across_stamp_rollover() {
+        use super::super::tests::{fp_node, int_node, tiny_banks};
+        let n = 30;
+        let nodes = (0..n as ValueId).collect::<Vec<_>>();
+        let costs = vec![1; n];
+        let apart = vec![Vec::new(); n];
+        let banks = tiny_banks();
+        let base: Vec<_> = (0..n)
+            .map(|i| match i % 5 {
+                0 => fp_node(false, true),
+                _ => int_node(false, Some(i as u8 % 2)),
+            })
+            .collect();
+        let plan = ColorPlan::new(&nodes, &base, &costs);
+        let mut work = ColorWork::new(n);
+        let mut masks = RetryMasks::default();
+        for step in 0..12 {
+            let edges = (0..n)
+                .flat_map(|a| {
+                    (a + 1..n).filter_map(move |b| {
+                        ((a * 13 + b * 11 + step) % 7 < 4).then_some((a as u32, b as u32))
+                    })
+                })
+                .collect::<Vec<_>>();
+            let graph = liveness::Interference::from_edges(n, &edges);
+            masks.reset();
+            let mut copy = base.clone();
+            if step % 3 != 0 {
+                masks.forbid(step, 1);
+                masks.forbid(step, 2);
+                masks.withheld[0] = 1 << 20;
+                for (i, c) in copy.iter_mut().enumerate() {
+                    let c = c.as_mut().unwrap();
+                    if !c.is_fp {
+                        c.forbid |= 1 << 20;
+                    }
+                    if i == step {
+                        c.forbid |= 3;
+                    }
+                }
+            }
+            if step == 5 {
+                work.stamp = u32::MAX - 1;
+            }
+            let separate = step % 2 == 0;
+            let wanted = color_once(
+                &graph, &nodes, &copy, &banks, 4, 2, separate, &costs, &apart, None,
+            );
+            let got = color_graph(
+                &graph,
+                &nodes,
+                &base,
+                &banks,
+                4,
+                2,
+                separate,
+                &plan,
+                &mut work,
+                &masks,
+                &plan.order,
+                &apart,
+                None,
+            );
+            assert_eq!(got.places, wanted.places);
+            assert_eq!(got.spill_count, wanted.spill_count);
+            assert_eq!(got.saved, wanted.saved);
+            assert_eq!(got.loop_saved, wanted.loop_saved);
+            work.recycle(got);
+        }
+    }
+
     /// The saves kept by span answer as the list of every save does, over
     /// random region trees and save orders.
     #[test]
@@ -662,7 +779,7 @@ mod tests {
                 visit(r, &parent, &mut span, &mut clock);
             }
             let encloses = |o: usize, l: usize| (span[o].0..span[o].1).contains(&span[l].0);
-            let (mut saves, mut list) = (RegionSaves::new(4), Vec::<(u32, ValueId)>::new());
+            let (mut saves, mut list) = (RegionSaves::default(), Vec::<(u32, ValueId)>::new());
             for _ in 0..60 {
                 let (node, l) = (next(4), next(regions as u32));
                 let want = list

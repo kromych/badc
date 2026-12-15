@@ -40,7 +40,7 @@ use super::selection::{SelectionPlan, plan_selection, x86_mask_takes_bt};
 mod color;
 #[cfg(test)]
 use color::color_once;
-use color::{ColorPlan, ColorReason, ColorWork, Coloring, color_graph, color_order};
+use color::{ColorPlan, ColorReason, ColorWork, Coloring, RetryMasks, color_graph, color_order};
 
 use super::operands::{compute_use_counts, for_each_operand, operand_reads, operands_read};
 use crate::c5::ir::CallOperands;
@@ -2210,17 +2210,38 @@ std::thread_local! {
     pub(crate) static DENSITY_TRIAL: core::cell::Cell<Option<(u64, u64)>> = const { core::cell::Cell::new(None) };
 }
 
+/// Immutable tables needed by scratch checks and then by the emitter.
+/// A rejected candidate returns them to the next round.
+struct RoundTables {
+    folded: FoldedOperands,
+    fp_const: Vec<bool>,
+    wide: Vec<VecWidth>,
+    last_use: Vec<u32>,
+}
+
+impl From<Allocation> for RoundTables {
+    fn from(a: Allocation) -> Self {
+        Self {
+            folded: a.folded,
+            fp_const: a.fp_const,
+            wide: a.wide,
+            last_use: a.last_use,
+        }
+    }
+}
+
 /// The rounds of [`allocate`]: `keeping` colors `func` with the values it
 /// is handed kept off [`X86_SCRATCH_PAIR`].
 fn scratch_rounds(
     func: &FunctionSsa,
     target: Target,
     depths: &[u32],
-    mut keeping: impl FnMut(&[bool]) -> Allocation,
+    mut tables: RoundTables,
+    mut keeping: impl FnMut(&[bool], RoundTables) -> Allocation,
 ) -> Allocation {
     let mut pair_off: Vec<bool> = Vec::new();
     for round in 1..=SCRATCH_ROUNDS {
-        let alloc = keeping(&pair_off);
+        let alloc = keeping(&pair_off, tables);
         let Some(sites) = alloc.scratch_sites.as_ref() else {
             return alloc;
         };
@@ -2228,6 +2249,7 @@ fn scratch_rounds(
             if x86_scratch_starved(func, target, &alloc, sites, false).is_empty() {
                 return alloc;
             }
+            tables = alloc.into();
             break;
         }
         let broad = round > PRECISE_SCRATCH_ROUNDS;
@@ -2243,11 +2265,12 @@ fn scratch_rounds(
         if !fresh {
             return alloc;
         }
+        tables = alloc.into();
     }
     // A site the rounds left starved has no register to borrow, as its own
     // values hold the rest: with every value off the pair, each site takes
     // it free.
-    keeping(&vec![true; func.insts.len()])
+    keeping(&vec![true; func.insts.len()], tables)
 }
 
 /// x86-64 allocations that keep off [`X86_SCRATCH_PAIR`] only the values
@@ -2645,24 +2668,16 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
         pair_mask,
         max_gpr,
         max_fpr,
-        #[cfg(test)]
-        hints: &hints,
         use_counts: &use_counts,
-        weights: &weights,
-        folded: &folded,
-        fp_const: &fp_const,
         banks: &banks,
         liveness: &liveness,
-        last_use: &last_use,
         crowded: &crowded,
         value_interference: &value_interference,
         calls_after_def: &calls_after_def,
-        classes: &classes,
         node_of: &node_of,
         apart: &apart,
         asm_live: &asm_live,
         crossings: &crossings,
-        wide: &wide,
         node_cons: &node_cons,
         colored: &colored,
         freqs: &freqs,
@@ -2672,7 +2687,21 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
         use_density: core::cell::Cell::new(None),
     };
     let mut work = ColorWork::new(n_insts);
-    let alloc = scratch_rounds(func, target, &depths, |off| input.keeping(off, &mut work));
+    let mut masks = RetryMasks::default();
+    let tables = RoundTables {
+        folded,
+        fp_const,
+        wide,
+        last_use,
+    };
+    let mut alloc = scratch_rounds(func, target, &depths, tables, |off, tables| {
+        input.keeping(off, tables, &mut work, &mut masks)
+    });
+    alloc.block_weights = weights;
+    #[cfg(test)]
+    {
+        alloc.hints = hints;
+    }
     let stats = work.stats;
     debug_assert_eq!(
         stats.colorings,
@@ -2716,24 +2745,16 @@ struct RoundInput<'a> {
     pair_mask: u64,
     max_gpr: usize,
     max_fpr: usize,
-    #[cfg(test)]
-    hints: &'a Vec<Option<u8>>,
     use_counts: &'a Vec<u32>,
-    weights: &'a Vec<u64>,
-    folded: &'a FoldedOperands,
-    fp_const: &'a Vec<bool>,
     banks: &'a RegBanks,
     liveness: &'a super::liveness::Liveness,
-    last_use: &'a Vec<u32>,
     crowded: &'a Vec<bool>,
     value_interference: &'a super::liveness::Interference,
     calls_after_def: &'a Vec<bool>,
-    classes: &'a super::phi_class::PhiClasses,
     node_of: &'a Vec<u32>,
     apart: &'a Vec<Vec<u32>>,
     asm_live: &'a Vec<AsmSite>,
     crossings: &'a Vec<(u32, Vec<u32>)>,
-    wide: &'a Vec<VecWidth>,
     node_cons: &'a Vec<Option<NodeConstraints>>,
     colored: &'a Vec<bool>,
     freqs: &'a Vec<u64>,
@@ -2746,7 +2767,13 @@ struct RoundInput<'a> {
 impl RoundInput<'_> {
     /// One round: the values `pair_off` marks kept off the scratch pair,
     /// the graph colored, and the allocation built from the coloring.
-    fn keeping(&self, pair_off: &[bool], work: &mut ColorWork) -> Allocation {
+    fn keeping(
+        &self,
+        pair_off: &[bool],
+        tables: RoundTables,
+        work: &mut ColorWork,
+        masks: &mut RetryMasks,
+    ) -> Allocation {
         let RoundInput {
             func,
             target,
@@ -2757,21 +2784,15 @@ impl RoundInput<'_> {
             max_gpr,
             max_fpr,
             use_counts,
-            weights,
-            folded,
-            fp_const,
             banks,
             liveness,
-            last_use,
             crowded,
             value_interference,
             calls_after_def,
-            classes,
             node_of,
             apart,
             asm_live,
             crossings,
-            wide,
             node_cons,
             colored,
             freqs,
@@ -2783,24 +2804,24 @@ impl RoundInput<'_> {
         } = *self;
         #[cfg(test)]
         ROUND_WORK.with(|c| c.set((c.get().0, c.get().1 + 1)));
-        let mut asm_live = asm_live.clone();
-        let mut classes = classes.clone();
-        let fp_const = fp_const.clone();
-        let last_use = last_use.clone();
+        let RoundTables {
+            folded,
+            fp_const,
+            wide,
+            last_use,
+        } = tables;
+        let mut asm_live = alloc::borrow::Cow::Borrowed(asm_live.as_slice());
         let mut use_counts = use_counts.clone();
-        let wide = wide.clone();
-        let mut node_cons = node_cons.clone();
+        masks.reset();
         for (v, _) in pair_off
             .iter()
             .enumerate()
             .filter(|&(v, &off)| off && colored[v])
         {
-            if let Some(entry) = node_cons[node_of[v] as usize].as_mut() {
-                entry.forbid |= pair_mask;
-            }
+            masks.forbid(node_of[v] as usize, pair_mask);
         }
-        let mut color_with =
-            |node_cons: &[Option<NodeConstraints>], order: &[usize], reason: ColorReason| {
+        let color_with =
+            |work: &mut ColorWork, masks: &RetryMasks, order: &[usize], reason: ColorReason| {
                 match reason {
                     ColorReason::Initial => work.stats.rounds += 1,
                     ColorReason::Density => work.stats.density_trials += 1,
@@ -2817,6 +2838,7 @@ impl RoundInput<'_> {
                     func.has_returns_twice_call,
                     plan,
                     work,
+                    masks,
                     order,
                     apart,
                     loops.as_ref(),
@@ -2845,19 +2867,20 @@ impl RoundInput<'_> {
         } else {
             primary
         };
-        let mut coloring = color_with(&node_cons, active_order, ColorReason::Initial);
+        let mut coloring = color_with(work, masks, active_order, ColorReason::Initial);
         if use_density.get().is_none() && coloring.spill_count != 0 {
             let order = get_density().as_slice();
-            let best_cost = coloring_cost(&coloring, &node_cons, banks, loops.as_ref());
-            let alt = color_with(&node_cons, order, ColorReason::Density);
-            let alt_cost = coloring_cost(&alt, &node_cons, banks, loops.as_ref());
+            let best_cost = coloring_cost(&coloring, node_cons, banks, loops.as_ref());
+            let mut alt = color_with(work, masks, order, ColorReason::Density);
+            let alt_cost = coloring_cost(&alt, node_cons, banks, loops.as_ref());
             #[cfg(test)]
             DENSITY_TRIAL.with(|c| c.set(Some((best_cost, alt_cost))));
             use_density.set(Some(alt_cost < best_cost));
             if alt_cost < best_cost {
                 active_order = order;
-                coloring = alt;
+                core::mem::swap(&mut coloring, &mut alt);
             }
+            work.recycle(alt);
         }
         // A callee-saved register costs its save and its restore at every
         // exit past the prologue, unless a call or an asm block saves it
@@ -2880,7 +2903,7 @@ impl RoundInput<'_> {
             // A call runs the save and one restore, whichever exit it leaves
             // by; each exit's restore lengthens the function.
             let open = 2 * FREQ_ONE + (exits + 1) * STATIC_COST;
-            let mut withheld = [0u64; 2];
+
             loop {
                 let mut held = [[0u64; 64]; 2];
                 for (node, c) in node_cons.iter().enumerate() {
@@ -2897,9 +2920,10 @@ impl RoundInput<'_> {
                 let mut more = false;
                 for (bank, regs) in held.iter().enumerate() {
                     for (r, &cost) in regs.iter().enumerate() {
-                        let free = (saved[bank] >> r) & 1 != 0 || (withheld[bank] >> r) & 1 != 0;
+                        let free =
+                            (saved[bank] >> r) & 1 != 0 || (masks.withheld[bank] >> r) & 1 != 0;
                         if cost > 0 && cost < open && !free {
-                            withheld[bank] |= 1 << r;
+                            masks.withheld[bank] |= 1 << r;
                             more = true;
                         }
                     }
@@ -2907,20 +2931,20 @@ impl RoundInput<'_> {
                 if !more {
                     break;
                 }
-                for c in node_cons.iter_mut().flatten() {
-                    c.forbid |= withheld[usize::from(c.is_fp)];
-                }
-                coloring = color_with(&node_cons, active_order, ColorReason::Callee);
+                work.recycle(coloring);
+                coloring = color_with(work, masks, active_order, ColorReason::Callee);
             }
         }
         // A bound x86-64 statement short of scratch under this coloring reserves
         // its whole need, which any coloring leaves free, and colors again.
         while target.is_x86_64() {
             let mut widened = false;
-            for s in asm_live.iter_mut() {
+            for i in 0..asm_live.len() {
+                let s = &asm_live[i];
                 if !s.full
                     && !asm_scratch_suffices(func, s, &coloring.places, &use_counts, fixed, target)
                 {
+                    let s = &mut asm_live.to_mut()[i];
                     *s = asm_site(
                         func,
                         s.site,
@@ -2939,11 +2963,12 @@ impl RoundInput<'_> {
                 .iter()
                 .enumerate()
             {
-                if let Some(entry) = node_cons[root].as_mut() {
-                    entry.forbid |= u64::from(if entry.is_fp { fpr } else { gpr });
+                if let Some(entry) = node_cons[root] {
+                    masks.forbid(root, u64::from(if entry.is_fp { fpr } else { gpr }));
                 }
             }
-            coloring = color_with(&node_cons, active_order, ColorReason::Asm);
+            work.recycle(coloring);
+            coloring = color_with(work, masks, active_order, ColorReason::Asm);
         }
         let mut places = coloring.places;
         for &v in (folded.call_set.keys())
@@ -2964,14 +2989,14 @@ impl RoundInput<'_> {
         let store_in = save_store_blocks(func, (crossings, node_of), &coloring.saved, freqs);
         let (saves_at, def_stores) = call_save_lists(
             (crossings, node_of),
-            (&coloring.saved, &node_cons, &places),
+            (&coloring.saved, node_cons, &places),
             (&store_in, &|b, v| liveness.block_liveness().live_out(b, v)),
             &mut spill_count,
         );
         let loop_code = loop_save_code(
             loops.as_ref(),
             &coloring.loop_saved,
-            (&node_cons, &places),
+            (node_cons, &places),
             def_stores,
             &mut spill_count,
         );
@@ -3163,7 +3188,7 @@ impl RoundInput<'_> {
             },
             super::sve_alloc::Facts {
                 interference: value_interference,
-                classes: &mut classes,
+                node_of,
                 crosses_call: calls_after_def,
                 width: &|v| {
                     node_cons[node_of[v as usize] as usize].map_or(VecWidth::Scalar, |c| c.wide)
@@ -3215,14 +3240,14 @@ impl RoundInput<'_> {
             gpr_used: gpr_used_callee,
             fp_used: fp_used_callee,
             use_counts,
-            block_weights: weights.clone(),
+            block_weights: Vec::new(),
             last_use,
             selection,
-            folded: folded.clone(),
+            folded,
             fp_const,
             implicit_live,
             #[cfg(test)]
-            hints: self.hints.clone(),
+            hints: Vec::new(),
             emit_only: core::cell::OnceCell::new(),
             high_clear: core::cell::OnceCell::new(),
             merge_at: core::cell::OnceCell::new(),
@@ -7171,7 +7196,7 @@ mod tests {
 
     // A tiny register file for coloring tests: two callee-saved and
     // two caller-saved integer registers, no FP.
-    fn tiny_banks() -> RegBanks {
+    pub(super) fn tiny_banks() -> RegBanks {
         RegBanks {
             callee_gprs: vec![20, 21],
             caller_gprs: vec![0, 1],
@@ -7188,7 +7213,7 @@ mod tests {
         super::allocate(func, target, FixedRegs::NONE)
     }
 
-    fn int_node(must_callee: bool, hint: Option<u8>) -> Option<NodeConstraints> {
+    pub(super) fn int_node(must_callee: bool, hint: Option<u8>) -> Option<NodeConstraints> {
         Some(NodeConstraints {
             is_fp: false,
             must_callee,
@@ -7205,7 +7230,7 @@ mod tests {
         })
     }
 
-    fn fp_node(must_callee: bool, wide: bool) -> Option<NodeConstraints> {
+    pub(super) fn fp_node(must_callee: bool, wide: bool) -> Option<NodeConstraints> {
         let wide = if wide {
             VecWidth::V128
         } else {

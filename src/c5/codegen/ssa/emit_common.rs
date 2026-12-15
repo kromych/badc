@@ -3517,6 +3517,9 @@ fn allocate_unit(
                     && !f.has_seh()
                 {
                     let capacity = limits.of(f);
+                    if native.vectorize_loops && capacity.total[1] >= 8 {
+                        super::super::passes::vectorize::rows::run(f, objects);
+                    }
                     let crowded = super::pressure_order::lower_peaks(f, capacity);
                     super::remat::split_ranges(f, target, &crowded);
                     super::licm::allocate_hoisted_with_summaries(

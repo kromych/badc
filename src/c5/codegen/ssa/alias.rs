@@ -106,6 +106,10 @@ pub(crate) struct Access {
 }
 
 impl Access {
+    pub(crate) fn in_frame(&self, func: &FunctionSsa) -> Option<bool> {
+        frame_or_data(func, &self.form)
+    }
+
     /// The terms of the address, without its constant. Two accesses of
     /// equal terms are apart or not by their constants and widths alone.
     pub(crate) fn terms(&self) -> &[(Term, i64)] {

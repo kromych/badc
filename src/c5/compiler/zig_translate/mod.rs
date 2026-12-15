@@ -99,6 +99,8 @@ struct Tr<'c> {
     mutable_vars: HashSet<String>,
     /// Which parameters of each function are `bool`.
     bool_params: HashMap<String, Vec<bool>>,
+    /// The object-like macros a constant they give is written as.
+    literal_macros: HashSet<String>,
 }
 
 impl Compiler {
@@ -131,6 +133,7 @@ fn translate(c: &Compiler, z: &ZigRecord) -> String {
         blank_macros: HashSet::default(),
         mutable_vars: HashSet::default(),
         bool_params: HashMap::default(),
+        literal_macros: HashSet::default(),
     };
     t.prepopulate();
     for item in &z.items {
@@ -209,6 +212,7 @@ impl Tr<'_> {
                 self.global_names.insert(m.name.clone());
             }
         }
+        self.literal_macros = self.single_token_macros();
     }
 
     /// The untagged struct, union or enum typedef `sym` names directly.

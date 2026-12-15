@@ -2185,11 +2185,7 @@ impl Compiler {
         let val = self.lex.ival;
         let ty = self.num_token_type(val);
         self.emit_int_constant(val, ty);
-        if self.lex.num_is_char {
-            use crate::c5::lexer::StrPrefix::{None as Plain, Utf8};
-            let wide = !matches!(self.lex.char_prefix, Plain | Utf8);
-            self.zig_spelling(crate::c5::ast::Spelling::Char { wide });
-        }
+        self.zig_constant(self.ast_acc);
         self.next()
     }
 
@@ -2208,6 +2204,7 @@ impl Compiler {
             Ty::Double as i64
         };
         let id = self.ast_emit_float_lit(bits, self.ty);
+        self.zig_constant(Some(id));
         if self.lex.float_suffix_long && self.lex.long_double.computes_wide() {
             let fmt = self.lex.long_double.format();
             let v = crate::c5::softfloat::F128::from_image(self.lex.ld_image, fmt);
@@ -4590,6 +4587,7 @@ impl Compiler {
             ) as i64;
             self.emit_imm(negated);
             self.ast_emit_int_lit(negated, self.ty);
+            self.zig_negated_constant(val);
             self.next()?;
         } else {
             self.expr(Token::Inc as i64)?;

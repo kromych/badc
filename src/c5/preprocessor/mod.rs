@@ -300,6 +300,10 @@ pub(crate) struct Preprocessor {
     /// Where text the output does not copy verbatim from its source stands
     /// there, in output order: [`crate::c5::lexer::ColumnPlace`].
     pub column_places: Vec<crate::c5::lexer::ColumnPlace>,
+    /// Where a number or character constant a macro's replacement list gave
+    /// stands in the output, with the macro's name, in output order; kept
+    /// with [`Self::macro_log`].
+    pub literal_macros: Vec<(u32, String)>,
     /// The headers the bundled set or a system directory supplied, named
     /// as their line markers name them.
     pub system_headers: BTreeSet<String>,
@@ -1388,6 +1392,7 @@ impl Preprocessor {
             sink: Sink::default(),
             include_records: Vec::new(),
             column_places: Vec::new(),
+            literal_macros: Vec::new(),
             system_headers: BTreeSet::new(),
             track_includes: false,
             keep_pragmas: false,
@@ -3210,6 +3215,7 @@ impl<'p, 's> LinePass<'p, 's> {
             // `#line` can retarget (C99 6.10.4, 6.10.8); absent one it is the
             // physical one.
             let mut places = core::mem::take(&mut self.places);
+            let mut literals = Vec::new();
             let stands = self.line_stands(&buffer);
             let runs = stands.is_some_and(|s| s.simple);
             let (substituted, tail) = self.pp.substitute_line(
@@ -3219,6 +3225,7 @@ impl<'p, 's> LinePass<'p, 's> {
                 expand::Placing {
                     places: &mut places,
                     runs,
+                    literals: self.pp.macro_log.is_some().then_some(&mut literals),
                 },
             );
             let more = match tail {
@@ -3250,6 +3257,10 @@ impl<'p, 's> LinePass<'p, 's> {
             }
             let at = self.out.len();
             self.out.push_str(&processed);
+            if matches!(processed, alloc::borrow::Cow::Borrowed(_)) {
+                let placed = literals.into_iter().map(|(rel, m)| (at as u32 + rel, m));
+                self.pp.literal_macros.extend(placed);
+            }
             // `_Pragma` resolved leaves text the places do not describe.
             if let Some(stands) = stands
                 && matches!(processed, alloc::borrow::Cow::Borrowed(_))

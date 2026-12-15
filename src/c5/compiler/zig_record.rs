@@ -145,6 +145,46 @@ impl Compiler {
         }
     }
 
+    /// How the current token, constant `id`, is spelled: a character
+    /// constant, or one a macro gave, whose name stands for it
+    /// (Translator.checkLiteralMacro).
+    pub(super) fn zig_constant(&mut self, id: Option<crate::c5::ast::ExprId>) {
+        let Some(id) = id.filter(|_| self.zig.is_some()) else {
+            return;
+        };
+        if let Some(name) = self.lex.literal_macro() {
+            self.ast.literal_macros.insert(id, String::from(name));
+        }
+        if self.lex.num_is_char {
+            use crate::c5::lexer::StrPrefix::{None as Plain, Utf8};
+            let wide = !matches!(self.lex.char_prefix, Plain | Utf8);
+            (self.ast.spellings).insert(id, crate::c5::ast::Spelling::Char { wide });
+        }
+    }
+
+    /// The negation of integer constant `val`, the current token, that the
+    /// parse folded into the last node, as Aro keeps it: the operand a node
+    /// of its own (Parser.unExpr).
+    pub(super) fn zig_negated_constant(&mut self, val: i64) {
+        let Some(folded) = self.ast_acc.filter(|_| self.zig.is_some()) else {
+            return;
+        };
+        let (ty, pos) = (self.num_token_type(val), self.ast_src_pos());
+        let child = self
+            .ast
+            .push_expr(crate::c5::ast::Expr::IntLit { val, ty }, pos);
+        self.zig_constant(Some(child));
+        let neg = crate::c5::ast::UnOp::Neg;
+        (self.ast.source_forms).insert(
+            folded,
+            crate::c5::ast::Expr::Unary {
+                op: neg,
+                child,
+                ty: self.ty,
+            },
+        );
+    }
+
     /// `*p` of pointer to array `p`, node `pointer`, as a node of its own:
     /// the C parse builds none, the array's address being `p`'s value.
     pub(super) fn zig_pointee(&mut self, pointer: Option<crate::c5::ast::ExprId>) {

@@ -762,6 +762,9 @@ lexer! {
         pub(crate) fp_contract_default: bool,
         /// The preprocessor's [`ColumnPlace`]s for the text, by offset.
         pub(crate) column_places: Vec<ColumnPlace>,
+        /// The preprocessor's `literal_macros`: constants by offset, with
+        /// the macro whose replacement list gave them.
+        pub(crate) literal_macros: Vec<(u32, String)>,
     }
 }
 
@@ -967,6 +970,7 @@ impl Lexer {
             fenv_access_seen: false,
             segments: Default::default(),
             column_places: Vec::new(),
+            literal_macros: Vec::new(),
         }
     }
 
@@ -1650,6 +1654,14 @@ impl Lexer {
             }
             _ => (line, (at - line_start + 1) as u32),
         }
+    }
+
+    /// The macro whose replacement list gave the current token, where the
+    /// preprocessor noted one.
+    pub fn literal_macro(&self) -> Option<&str> {
+        let k = (self.literal_macros).partition_point(|p| (p.0 as usize) < self.tok_start);
+        let m = self.literal_macros.get(k)?;
+        (m.0 as usize == self.tok_start).then_some(m.1.as_str())
     }
 
     /// The source text from offset `start` up to the current token,

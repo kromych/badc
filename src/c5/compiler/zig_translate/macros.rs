@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 use super::expr::E;
 use super::{Tr, builtin_typedef, names};
 use crate::c5::preprocessor::MacroDef;
+use crate::hash::HashSet;
 
 /// A token of a macro body.
 #[derive(Clone, Debug, PartialEq)]
@@ -395,6 +396,21 @@ impl Tr<'_> {
                 Err(why) => self.fail_decl(&at, &m.name, &why),
             }
         }
+    }
+
+    /// The object-like macros whose body is one token that translates
+    /// (Translator.checkLiteralMacro).
+    pub(super) fn single_token_macros(&self) -> HashSet<String> {
+        let one = |m: &MacroDef| match tokenize(m) {
+            Ok((t, _)) => t.len() == 1 && self.untranslatable(&t, &[]).is_none(),
+            Err(_) => false,
+        };
+        let names = self
+            .z
+            .macros
+            .iter()
+            .filter(|m| m.params.is_none() && one(m));
+        names.map(|m| m.name.clone()).collect()
     }
 
     /// Why a macro body cannot be translated before parsing it: an

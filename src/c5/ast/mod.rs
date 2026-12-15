@@ -1129,6 +1129,9 @@ pub(crate) struct Ast {
     pub decl_fn_types: alloc::collections::BTreeMap<DeclId, (crate::c5::symbol::FnType, i64)>,
     /// The `case` labels as written, by statement; recorded for a Zig translation.
     pub case_labels: alloc::collections::BTreeMap<StmtId, (CaseLabel, Option<CaseLabel>)>,
+    /// The macro whose replacement list gave a constant, by its node;
+    /// recorded for a Zig translation.
+    pub literal_macros: alloc::collections::BTreeMap<ExprId, alloc::string::String>,
 }
 
 /// A `case` label's expression, and its value before the conversion to the

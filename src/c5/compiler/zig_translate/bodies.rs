@@ -1070,7 +1070,7 @@ impl<'c> Body<'_, 'c> {
             && (same(from, to) || self.fits(val, to))
             && val >= 0
         {
-            return match self.enumerator(e) {
+            return match self.named(e) {
                 Some(name) if aro_eql(from, to) => Ok(E::Ident(name)),
                 Some(name) => self.wrap(E::Ident(name), to, a),
                 None => self.wrap(E::Atom(self.literal_text(e, val as u64)), to, a),
@@ -1303,10 +1303,15 @@ impl<'c> Body<'_, 'c> {
     }
 
     /// The name of the enumeration constant literal `e` spells, as this
-    /// body declares it or as the file scope does.
-    fn enumerator(&self, e: ExprId) -> Option<String> {
+    /// body declares it or as the file scope does, or of the macro it
+    /// came from.
+    fn named(&self, e: ExprId) -> Option<String> {
         let Some(&Spelling::Enumerator(sym)) = self.f.ast.spellings.get(&e) else {
-            return None;
+            // A constant a macro gave, unless a declaration so far takes
+            // the name (Translator.checkLiteralMacro).
+            let m = self.f.ast.literal_macros.get(&e)?;
+            let free = self.t.literal_macros.contains(m) && !self.t.sym_table.contains(m);
+            return free.then(|| names::id(m));
         };
         let name = &self.t.c.symbols[sym as usize].name;
         let mut declared = self.blocks.iter().rev().flat_map(|b| b.vars.iter().rev());
@@ -1361,7 +1366,7 @@ impl<'c> Body<'_, 'c> {
             let aligned = E::Builtin("alignCast", alloc::vec![E::AddrOf(Box::new(x))]);
             return self.wrap(E::Builtin("ptrCast", alloc::vec![aligned]), self.ty(e), a);
         }
-        if let Some(name) = self.enumerator(e) {
+        if let Some(name) = self.named(e) {
             return Ok(E::Ident(name));
         }
         if let (Some(Spelling::LogicalNot), &Expr::Binary { lhs, .. }) =

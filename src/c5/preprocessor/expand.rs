@@ -213,6 +213,8 @@ pub(super) struct ExpScratch {
     pool: Vec<Vec<Tok>>,
     /// [`Exp::note_origins`]'s record for the line.
     origins: Vec<u32>,
+    /// The macro whose replacement list each buffer holds, by arena id.
+    body_names: Vec<(u32, String)>,
     /// The line's expansion passed [`MAX_EXPANSION_TOKENS`] and stopped.
     too_large: bool,
 }
@@ -258,6 +260,9 @@ pub(super) type Place = (u32, u32, bool);
 pub(super) struct Placing<'a> {
     pub places: &'a mut Vec<Place>,
     pub runs: bool,
+    /// Where to note the number and character constants a replacement
+    /// list gave, by output offset, with the macro's name.
+    pub literals: Option<&'a mut Vec<(u32, String)>>,
 }
 
 /// Arena id of the line [`Exp`] substitutes, the first buffer it adds.
@@ -298,6 +303,7 @@ impl<'a> Exp<'a> {
         ar.hs_pool.clear();
         ar.too_large = false;
         ar.origins.clear();
+        ar.body_names.clear();
         Exp {
             pp,
             filename,
@@ -522,9 +528,13 @@ impl<'a> Exp<'a> {
         relex_safe: bool,
         placing: Option<Placing<'_>>,
     ) {
-        let (mut places, runs) = match placing {
-            Some(Placing { places, runs }) => (Some(places), runs),
-            None => (None, false),
+        let (mut places, runs, mut literals) = match placing {
+            Some(Placing {
+                places,
+                runs,
+                literals,
+            }) => (Some(places), runs, literals),
+            None => (None, false, None),
         };
         let mut last: Option<Place> = None;
         let mut cap = toks.len();
@@ -563,6 +573,12 @@ impl<'a> Exp<'a> {
                     p.push(place);
                 }
                 last = Some(place);
+            }
+            if let Some(l) = literals.as_deref_mut()
+                && matches!(t.kind, TokKind::Number | TokKind::Char)
+                && let Some((_, name)) = self.ar.body_names.iter().find(|b| b.0 == t.buf)
+            {
+                l.push((out.len() as u32, name.clone()));
             }
             out.push_str(text);
             prev_kind = t.kind;
@@ -753,6 +769,9 @@ impl<'a> Exp<'a> {
     fn body_toks(&mut self, name: &str, body: &str) -> (Vec<Tok>, bool) {
         let (bbuf, toks, has_paste) = self.pp.cached_body(name, body);
         let bid = self.buf_id(&bbuf);
+        if self.pp.macro_log.is_some() && !self.ar.body_names.iter().any(|b| b.0 == bid) {
+            self.ar.body_names.push((bid, name.to_string()));
+        }
         let mut out = self.take_vec();
         out.reserve(toks.len());
         out.extend(toks.iter().map(|t| Tok { buf: bid, ..*t }));

@@ -1549,6 +1549,47 @@ fn a_function_whose_end_is_reachable_returns_undefined() {
 }
 
 #[test]
+fn a_constant_an_object_like_macro_gives_is_written_as_its_name() {
+    // Translator.checkLiteralMacro: the innermost macro, defined at the end
+    // of the unit with one token; a folded negation keeps its operand.
+    let out = translate(
+        "#define NB 8\n#define NBX NB\n#define MASK 0x00040000L\n\
+         #define PAREN (8)\n#define CH 'a'\n#define GONE 3\n#define U1 1U\n\
+         static inline unsigned long k(unsigned long x, long y, int i) {\n    \
+         unsigned long a = x / NB;\n    \
+         long b = y & MASK;\n    \
+         int c = PAREN + CH;\n    \
+         int j = NBX;\n    \
+         int m = GONE;\n    \
+         unsigned u = -U1;\n    \
+         int z = -0;\n    \
+         switch (i) { case NB: return 1; }\n    \
+         return a + b + c + j + m + u + z;\n\
+         }\n\
+         #undef GONE\n",
+    );
+    has(
+        &out,
+        &[
+            "    var a: c_ulong = x / @as(c_ulong, NB);\n    \
+             _ = &a;\n    \
+             var b: c_long = y & MASK;\n    \
+             _ = &b;\n    \
+             var c: c_int = @as(c_int, 8) + CH;\n    \
+             _ = &c;\n    \
+             var j: c_int = NB;\n    \
+             _ = &j;\n    \
+             var m: c_int = 3;\n    \
+             _ = &m;\n    \
+             var u: c_uint = -%U1;\n    \
+             _ = &u;\n    \
+             var z: c_int = -@as(c_int, 0);\n",
+            "            NB => {\n",
+        ],
+    );
+}
+
+#[test]
 fn a_continue_in_a_do_loop_reaches_its_condition() {
     // C17 6.8.6.2p2: the continue expression tests the condition, where
     // upstream tests it at the end of the body, which `continue` skips.

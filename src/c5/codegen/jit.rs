@@ -56,6 +56,9 @@ thread_local! {
     /// placed.
     pub(crate) static FAIL_ONCE_PLACED: core::cell::Cell<bool> =
         const { core::cell::Cell::new(false) };
+    /// Set by a test: the address a load on this thread asks the system to
+    /// map a unit's data at.
+    pub(crate) static DATA_AT: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
 /// The calling process's environment vector, which `main` takes as its
@@ -1357,7 +1360,7 @@ mod jit_impl {
     struct BoundUnit {
         program: Program,
         build: Build,
-        got: GotRegion,
+        got: Got,
         /// GOT slots past the imports, veneer address fields, data slots.
         remote_slots: Vec<(usize, Remote)>,
         remote_veneers: Vec<(usize, Remote)>,
@@ -1395,7 +1398,7 @@ mod jit_impl {
 
         // One slot per import, then one per data reference to another unit.
         let n_imports = build.imports.imports.len();
-        let mut got = GotRegion::new(n_imports + remote_refs.len())?;
+        let mut got = Got::new(n_imports + remote_refs.len());
         got.bind_imports(&build.imports, owned)?;
         // A call to a function the unit declares and neither defines nor
         // binds takes another unit's definition, else the loaded C library's
@@ -1466,6 +1469,7 @@ mod jit_impl {
                 ))),
             }
         })?;
+        got.append_to(&mut build.data);
         Ok(BoundUnit {
             program,
             build,
@@ -1528,7 +1532,11 @@ mod jit_impl {
         // The data page is RW (no exec permission); an attempt to execute
         // through it faults with the expected SIGSEGV / EXCEPTION.
         let data = if !build.data.is_empty() {
-            Some(DataRegion::new(&build.data, build.data_align)?)
+            #[cfg(test)]
+            let hint = super::DATA_AT.with(|a| a.get());
+            #[cfg(not(test))]
+            let hint = 0;
+            Some(DataRegion::new(&build.data, build.data_align, hint)?)
         } else {
             None
         };
@@ -1699,11 +1707,12 @@ mod jit_impl {
             for &(field, to) in &unit.remote_veneers {
                 code[field..field + 8].copy_from_slice(&address(to).to_le_bytes());
             }
-            for &(slot, to) in &unit.remote_slots {
-                unit.got.set_slot(slot, address(to));
-            }
             if let Some(region) = &mut at.data {
                 let bytes = region.as_mut_slice(unit.build.data.len());
+                for &(slot, to) in &unit.remote_slots {
+                    let at = unit.got.offset + slot * 8;
+                    bytes[at..at + 8].copy_from_slice(&address(to).to_le_bytes());
+                }
                 for &(slot, to, addend) in &unit.remote_data {
                     let value = address(to).wrapping_add_signed(addend);
                     bytes[slot..slot + 8].copy_from_slice(&value.to_le_bytes());
@@ -1805,7 +1814,7 @@ mod jit_impl {
     fn patch_unit(target: Target, unit: &BoundUnit, at: &mut PlacedUnit) -> Result<(), C5Error> {
         let build = &unit.build;
         let (code_vmaddr, data_vmaddr) = (at.code_vmaddr, at.data_vmaddr);
-        let got_vmaddr = unit.got.as_ptr() as u64;
+        let got_vmaddr = data_vmaddr + unit.got.offset as u64;
         // Apply pointer-to-global initializers (`int *p = &x;`)
         // against the runtime data_vmaddr. The Build's
         // `data_relocs` lists each 8-byte slot whose contents
@@ -2753,7 +2762,7 @@ mod jit_impl {
 
     impl DataRegion {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        fn new(data: &[u8], data_align: usize) -> Result<Self, C5Error> {
+        fn new(data: &[u8], data_align: usize, hint: u64) -> Result<Self, C5Error> {
             unsafe extern "C" {
                 fn mmap(
                     addr: *mut c_void,
@@ -2773,7 +2782,7 @@ mod jit_impl {
             let len = round_up_to_page(data.len()) + (align - page);
             let ptr = unsafe {
                 mmap(
-                    std::ptr::null_mut(),
+                    hint as *mut c_void,
                     len,
                     PROT_READ | PROT_WRITE,
                     MAP_PRIVATE | MAP_ANONYMOUS,
@@ -2799,19 +2808,23 @@ mod jit_impl {
         }
 
         #[cfg(target_os = "windows")]
-        fn new(data: &[u8], _data_align: usize) -> Result<Self, C5Error> {
+        fn new(data: &[u8], _data_align: usize, hint: u64) -> Result<Self, C5Error> {
             // VirtualAlloc returns memory aligned to the allocation
             // granularity (64 KiB), which already meets the static-object
             // alignment ceiling, so no extra rounding is needed here.
             let len = round_up_to_page(data.len());
-            let ptr = unsafe {
+            let alloc = |at: u64| unsafe {
                 VirtualAlloc(
-                    std::ptr::null_mut(),
+                    at as *mut c_void,
                     len,
                     MEM_COMMIT | MEM_RESERVE,
                     PAGE_READWRITE,
                 )
             };
+            // A hint the system cannot honor falls back to its own placement.
+            let ptr = Some(alloc(hint))
+                .filter(|p| !p.is_null())
+                .unwrap_or_else(|| alloc(0));
             if ptr.is_null() {
                 return Err(C5Error::internal(format!(
                     "JIT: data VirtualAlloc failed: {}",
@@ -2892,7 +2905,7 @@ mod jit_impl {
     }
 
     // ----------------------------------------------------------------
-    // "Fake GOT": a writable page of u64 slots, one per IMPORTS row.
+    // "Fake GOT": u64 slots in the unit's data, one per IMPORTS row.
     // The JIT'd code accesses libc symbols by loading through these
     // slots, exactly the way the ELF loader-resolved .got would be
     // accessed in the AOT path. Resolving is done at JIT time via
@@ -2911,15 +2924,13 @@ mod jit_impl {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     const RTLD_NOW: c_int = 2;
 
-    /// Writable region holding one libc-symbol address per resolved
-    /// import. RAII: `Drop` releases the backing pages and the loader
-    /// handles (one dlclose on POSIX, one FreeLibrary per LoadLibraryA
-    /// on Windows).
-    struct GotRegion {
-        ptr: *mut u8,
-        // POSIX munmap takes the length back; Windows VirtualFree
-        // with MEM_RELEASE requires size = 0.
-        len: usize,
+    /// A unit's GOT: one slot per import, then one per data reference to
+    /// another unit, which the unit's data image carries from `offset` so the
+    /// code reaches them as it reaches the data; and the loader handles the
+    /// imports bind through, held until `Drop`.
+    struct Got {
+        slots: Vec<u64>,
+        offset: usize,
         /// Loader handles for both import binding and extern-data
         /// resolution, each holding a reference Drop releases: `dlopen`,
         /// `LoadLibraryA`. A program's modules stay loaded while it runs,
@@ -2928,70 +2939,23 @@ mod jit_impl {
         lib_handles: Vec<*mut c_void>,
     }
 
-    impl GotRegion {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        fn new(n_imports: usize) -> Result<Self, C5Error> {
-            unsafe extern "C" {
-                fn mmap(
-                    addr: *mut c_void,
-                    len: usize,
-                    prot: c_int,
-                    flags: c_int,
-                    fd: c_int,
-                    offset: i64,
-                ) -> *mut c_void;
-            }
-            // mmap a full page even if we have only a handful of
-            // imports. Keeps the address-load patching's 4 KiB-
-            // alignment check trivially satisfied; an empty import
-            // set still gets a single page rather than zero bytes
-            // so the slot pointer is well-defined.
-            let len = round_up_to_page(n_imports.max(1) * 8);
-            let ptr = unsafe {
-                mmap(
-                    std::ptr::null_mut(),
-                    len,
-                    PROT_READ | PROT_WRITE,
-                    MAP_PRIVATE | MAP_ANONYMOUS,
-                    -1,
-                    0,
-                )
-            };
-            if ptr == map_failed() {
-                return Err(C5Error::internal(format!(
-                    "JIT: GOT mmap failed: {}",
-                    std::io::Error::last_os_error()
-                )));
-            }
-            Ok(GotRegion {
-                ptr: ptr as *mut u8,
-                len,
+    impl Got {
+        fn new(n_slots: usize) -> Self {
+            Got {
+                slots: alloc::vec![0; n_slots],
+                offset: 0,
                 lib_handles: Vec::new(),
-            })
+            }
         }
 
-        #[cfg(target_os = "windows")]
-        fn new(n_imports: usize) -> Result<Self, C5Error> {
-            let len = round_up_to_page(n_imports.max(1) * 8);
-            let ptr = unsafe {
-                VirtualAlloc(
-                    std::ptr::null_mut(),
-                    len,
-                    MEM_COMMIT | MEM_RESERVE,
-                    PAGE_READWRITE,
-                )
-            };
-            if ptr.is_null() {
-                return Err(C5Error::internal(format!(
-                    "JIT: GOT VirtualAlloc failed: {}",
-                    std::io::Error::last_os_error()
-                )));
+        /// Append the slots to `data`, 8-byte aligned.
+        fn append_to(&mut self, data: &mut Vec<u8>) {
+            if self.slots.is_empty() {
+                return;
             }
-            Ok(GotRegion {
-                ptr: ptr as *mut u8,
-                len,
-                lib_handles: Vec::new(),
-            })
+            self.offset = data.len().next_multiple_of(8);
+            data.resize(self.offset, 0);
+            data.extend(self.slots.iter().flat_map(|v| v.to_le_bytes()));
         }
 
         /// Resolve every binding in `imports` and write each resulting
@@ -3065,11 +3029,7 @@ mod jit_impl {
                         }
                     }
                 }
-                let slot_off = i * 8;
-                unsafe {
-                    let dst = self.ptr.add(slot_off) as *mut u64;
-                    std::ptr::write_unaligned(dst, addr);
-                }
+                self.slots[i] = addr;
             }
             Ok(())
         }
@@ -3130,31 +3090,15 @@ mod jit_impl {
                         addr = self.resolve_symbol(imp.real_symbol.as_str());
                     }
                 }
-                let slot_off = i * 8;
-                unsafe {
-                    let dst = self.ptr.add(slot_off) as *mut u64;
-                    std::ptr::write_unaligned(dst, addr);
-                }
+                self.slots[i] = addr;
             }
             Ok(())
         }
 
-        fn as_ptr(&self) -> *const u8 {
-            self.ptr
-        }
-
-        fn set_slot(&self, idx: usize, addr: u64) {
-            assert!(idx * 8 < self.len, "JIT: GOT slot {idx} past the region");
-            // SAFETY: the slot lies within the writable region.
-            unsafe { std::ptr::write_unaligned(self.ptr.add(idx * 8) as *mut u64, addr) }
-        }
-
-        /// Read back the resolved address in slot `idx`; 0 means
-        /// `bind_imports` could not resolve the symbol.
+        /// The address `bind_imports` resolved slot `idx` to; 0 means
+        /// it could not resolve the symbol.
         fn slot_value(&self, idx: usize) -> u64 {
-            // SAFETY: `bind_imports` wrote slot `idx` within the
-            // region sized from the import count.
-            unsafe { std::ptr::read_unaligned(self.ptr.add(idx * 8) as *const u64) }
+            self.slots[idx]
         }
 
         /// Resolve a symbol name to its runtime address through the
@@ -3206,12 +3150,11 @@ mod jit_impl {
         }
     }
 
-    impl Drop for GotRegion {
+    impl Drop for Got {
         fn drop(&mut self) {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             unsafe {
                 unsafe extern "C" {
-                    fn munmap(addr: *mut c_void, len: usize) -> c_int;
                     fn dlclose(handle: *mut c_void) -> c_int;
                 }
                 for &h in &self.lib_handles {
@@ -3219,14 +3162,12 @@ mod jit_impl {
                         dlclose(h);
                     }
                 }
-                munmap(self.ptr as *mut c_void, self.len);
             }
             #[cfg(target_os = "windows")]
             unsafe {
                 for &h in &self.lib_handles {
                     FreeLibrary(h);
                 }
-                VirtualFree(self.ptr as *mut c_void, 0, MEM_RELEASE);
             }
         }
     }
@@ -3846,7 +3787,7 @@ mod jit_impl {
 
     #[cfg(test)]
     mod placement {
-        use super::{JitRegion, Near, code_data_reach, page_size};
+        use super::{CODE_REACH, JitRegion, Near, code_data_reach, load, page_size};
 
         /// The code addresses its data pc-relatively, so a data image with
         /// no word into the code still bounds the distance: the signed
@@ -3884,6 +3825,46 @@ mod jit_impl {
                 "code at {p:#x}, data at {:#x}",
                 near.data
             );
+        }
+
+        /// The code reaches the GOT pc-relatively, as it reaches the data:
+        /// the GOT and the code lie within that reach of each other
+        /// wherever the data is placed, here far from where the system maps
+        /// by itself.
+        #[test]
+        fn the_got_is_within_reach_of_the_code_wherever_the_data_lies() {
+            const SRC: &str = "#include <stdlib.h>\nint g = 35;\n\
+                int f(void) { return g + atoi(\"7\"); }\n";
+            let front = crate::CompileOptions::default().with_no_entry_point(true);
+            let program = crate::Compiler::with_options(SRC.into(), crate::Target::host(), front);
+            let program = program.compile().expect("compiles");
+            let far: u64 = 0x3000_0000_0000;
+            crate::c5::codegen::DATA_AT.with(|a| a.set(far));
+            let options = crate::NativeOptions::default();
+            let loaded = load(&program, options, None, &mut |_| {}, false);
+            crate::c5::codegen::DATA_AT.with(|a| a.set(0));
+            let loaded = loaded.expect("loads");
+            let (unit, at) = (&loaded.bound[0], &loaded.placed[0]);
+            assert!(
+                at.data_vmaddr.abs_diff(far) < 1 << 20,
+                "data at {:#x}",
+                at.data_vmaddr
+            );
+            assert!(
+                !unit.build.got_fixups.is_empty(),
+                "`atoi` is called through the GOT"
+            );
+            let got = at.data_vmaddr + unit.got.offset as u64;
+            let got_end = got + 8 * unit.got.slots.len() as u64;
+            let code_end = at.code_vmaddr + at.code.len() as u64;
+            let (lo, hi) = (got.min(at.code_vmaddr), got_end.max(code_end));
+            assert!(
+                hi - lo <= CODE_REACH,
+                "GOT at {got:#x}, code at {:#x}",
+                at.code_vmaddr
+            );
+            let f: extern "C" fn() -> i32 = unsafe { core::mem::transmute(loaded.symbols["f"]) };
+            assert_eq!(f(), 42);
         }
     }
 }

@@ -235,6 +235,11 @@ fn dispatch(cli: Cli) {
         return;
     }
 
+    if cli.mode == Mode::DumpCLibrary {
+        out!("{}", badc::c_library_table(cli.target));
+        return;
+    }
+
     if cli.mode == Mode::DumpNativeLink {
         dump_native_link(&cli.positional[1..], cli.target);
         return;

@@ -35,6 +35,48 @@ use super::super::ir::{
     LoadKind, MemOrder, NO_VALUE, StoreKind, Terminator, ValueId, quotient_op,
 };
 
+/// A C library function a front end calls: through its binding, or, where
+/// the target's headers bind none ([`crate::c5::Target::c_library_binding`]),
+/// as the external function at entry `pc`, which the link takes from badc's
+/// C library, with `fixed` named arguments when variadic. Either call widens a
+/// narrow integer result as a binding's return type states.
+#[cfg(any(
+    feature = "modula2",
+    feature = "c3",
+    feature = "zig",
+    feature = "fortran"
+))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CCallee {
+    Binding(i64),
+    External {
+        pc: usize,
+        fixed: Option<usize>,
+        ret: crate::c5::codegen::ReturnExt,
+    },
+}
+
+#[cfg(any(
+    feature = "modula2",
+    feature = "c3",
+    feature = "zig",
+    feature = "fortran"
+))]
+impl CCallee {
+    /// The external function at `pc` returning a value of type `ret_tag`.
+    pub(crate) fn external(
+        pc: usize,
+        fixed: Option<usize>,
+        ret_tag: Option<i64>,
+        target: crate::c5::codegen::Target,
+    ) -> Self {
+        let ret = ret_tag.map_or(crate::c5::codegen::ReturnExt::None, |tag| {
+            crate::c5::codegen::return_extension(tag, target)
+        });
+        CCallee::External { pc, fixed, ret }
+    }
+}
+
 /// The `Inst::LoadLocal` values a block holds, by slot offset: a
 /// `load_local` of a slot and kind it holds returns that value without a
 /// new instruction, the in-block common-subexpression elimination for
@@ -2146,6 +2188,42 @@ impl SsaBuilder {
             self.add_region_member(base, align, nslots * 8);
         }
         base
+    }
+
+    /// A call of `callee`, with the operands [`Self::call_ext`] takes.
+    #[cfg(any(
+        feature = "modula2",
+        feature = "c3",
+        feature = "zig",
+        feature = "fortran"
+    ))]
+    pub(crate) fn call_c(
+        &mut self,
+        callee: CCallee,
+        args: Vec<ValueId>,
+        fp_arg_mask: crate::c5::ir::FpMask,
+        fp_return: bool,
+    ) -> ValueId {
+        use crate::c5::codegen::ReturnExt;
+        let (pc, fixed, ret) = match callee {
+            CCallee::Binding(idx) => return self.call_ext(idx, args, fp_arg_mask, fp_return),
+            CCallee::External { pc, fixed, ret } => (pc, fixed, ret),
+        };
+        let n = args.len();
+        let conv = crate::c5::codegen::CallConv::Target;
+        let v = self.call(pc, args, n, fp_return, fp_arg_mask, conv);
+        if let Some(fixed) = fixed {
+            self.set_call_variadic(v, fixed);
+        }
+        match ret {
+            ReturnExt::None => v,
+            ReturnExt::Sign8 => self.extend(v, LoadKind::I8),
+            ReturnExt::Sign16 => self.extend(v, LoadKind::I16),
+            ReturnExt::Sign32 => self.extend(v, LoadKind::I32),
+            ReturnExt::Zero8 => self.binop_imm(BinOp::And, v, 0xff),
+            ReturnExt::Zero16 => self.binop_imm(BinOp::And, v, 0xffff),
+            ReturnExt::Zero32 => self.binop_imm(BinOp::And, v, 0xffff_ffff),
+        }
     }
 
     /// `Inst::CallExt` -- libc / external call (see `cross_call`).

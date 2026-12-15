@@ -159,7 +159,7 @@ fn ent_pc=1341 n_params=2 variadic=false locals=4
     v10  LocalAddr(-4)                                    -> -
     v11  Imm(0)                                           -> -
     v12  Imm(32)                                          -> -
-    v13  CallExt { binding_idx=107, args=[v6, v2, v12], fp_arg_mask=0x0 } -> x0
+    v13  CallExt { binding_idx=108, args=[v6, v2, v12], fp_arg_mask=0x0 } -> x0
     v14  BinopI { op=eq, lhs=v13, rhs_imm=0 }             -> x0
     v15  Extend { value=v14, kind=I32 }                   -> -
     v16  LifetimeEnd(-4)                                  -> -
@@ -2164,7 +2164,7 @@ fn ent_pc=1346 n_params=2 variadic=false locals=9
     v1730 Mcpy { dst=v1728, src=v1729, size=32, align=1 }  -> -
     v1731 LocalAddr(-4)                                    -> -
     v1732 Imm(32)                                          -> -
-    v1733 CallExt { binding_idx=107, args=[v1731, v1725, v1732], fp_arg_mask=0x0 } -> x0
+    v1733 CallExt { binding_idx=108, args=[v1731, v1725, v1732], fp_arg_mask=0x0 } -> x0
     v1734 BinopI { op=eq, lhs=v1733, rhs_imm=0 }           -> x0
     v1735 Extend { value=v1734, kind=I32 }                 -> -
     v1736 LifetimeEnd(-4)                                  -> -
@@ -2210,7 +2210,7 @@ fn ent_pc=1346 n_params=2 variadic=false locals=9
     v1776 Mcpy { dst=v1774, src=v1775, size=32, align=1 }  -> -
     v1777 LocalAddr(-4)                                    -> -
     v1778 Imm(32)                                          -> -
-    v1779 CallExt { binding_idx=107, args=[v1777, v1771, v1778], fp_arg_mask=0x0 } -> x0
+    v1779 CallExt { binding_idx=108, args=[v1777, v1771, v1778], fp_arg_mask=0x0 } -> x0
     v1780 BinopI { op=eq, lhs=v1779, rhs_imm=0 }           -> x0
     v1781 Extend { value=v1780, kind=I32 }                 -> -
     v1782 LifetimeEnd(-4)                                  -> -
@@ -2256,7 +2256,7 @@ fn ent_pc=1346 n_params=2 variadic=false locals=9
     v1822 Mcpy { dst=v1820, src=v1821, size=32, align=1 }  -> -
     v1823 LocalAddr(-4)                                    -> -
     v1824 Imm(32)                                          -> -
-    v1825 CallExt { binding_idx=107, args=[v1823, v1817, v1824], fp_arg_mask=0x0 } -> x0
+    v1825 CallExt { binding_idx=108, args=[v1823, v1817, v1824], fp_arg_mask=0x0 } -> x0
     v1826 BinopI { op=eq, lhs=v1825, rhs_imm=0 }           -> x0
     v1827 Extend { value=v1826, kind=I32 }                 -> -
     v1828 LifetimeEnd(-4)                                  -> -
@@ -2302,7 +2302,7 @@ fn ent_pc=1346 n_params=2 variadic=false locals=9
     v1868 Mcpy { dst=v1866, src=v1867, size=32, align=1 }  -> -
     v1869 LocalAddr(-4)                                    -> -
     v1870 Imm(32)                                          -> -
-    v1871 CallExt { binding_idx=107, args=[v1869, v1863, v1870], fp_arg_mask=0x0 } -> x0
+    v1871 CallExt { binding_idx=108, args=[v1869, v1863, v1870], fp_arg_mask=0x0 } -> x0
     v1872 BinopI { op=eq, lhs=v1871, rhs_imm=0 }           -> x0
     v1873 Extend { value=v1872, kind=I32 }                 -> -
     v1874 LifetimeEnd(-4)                                  -> -
@@ -2348,7 +2348,7 @@ fn ent_pc=1346 n_params=2 variadic=false locals=9
     v1914 Mcpy { dst=v1912, src=v1913, size=32, align=1 }  -> -
     v1915 LocalAddr(-4)                                    -> -
     v1916 Imm(32)                                          -> -
-    v1917 CallExt { binding_idx=107, args=[v1915, v1909, v1916], fp_arg_mask=0x0 } -> x0
+    v1917 CallExt { binding_idx=108, args=[v1915, v1909, v1916], fp_arg_mask=0x0 } -> x0
     v1918 BinopI { op=eq, lhs=v1917, rhs_imm=0 }           -> x0
     v1919 Extend { value=v1918, kind=I32 }                 -> -
     v1920 LifetimeEnd(-4)                                  -> -
@@ -2394,7 +2394,7 @@ fn ent_pc=1346 n_params=2 variadic=false locals=9
     v1960 Mcpy { dst=v1958, src=v1959, size=32, align=1 }  -> -
     v1961 LocalAddr(-4)                                    -> -
     v1962 Imm(32)                                          -> -
-    v1963 CallExt { binding_idx=107, args=[v1961, v1955, v1962], fp_arg_mask=0x0 } -> x0
+    v1963 CallExt { binding_idx=108, args=[v1961, v1955, v1962], fp_arg_mask=0x0 } -> x0
     v1964 BinopI { op=eq, lhs=v1963, rhs_imm=0 }           -> x0
     v1965 Extend { value=v1964, kind=I32 }                 -> -
     v1966 LifetimeEnd(-4)                                  -> -
@@ -2440,7 +2440,7 @@ fn ent_pc=1346 n_params=2 variadic=false locals=9
     v2006 Mcpy { dst=v2004, src=v2005, size=32, align=1 }  -> -
     v2007 LocalAddr(-4)                                    -> -
     v2008 Imm(32)                                          -> -
-    v2009 CallExt { binding_idx=107, args=[v2007, v2001, v2008], fp_arg_mask=0x0 } -> x0
+    v2009 CallExt { binding_idx=108, args=[v2007, v2001, v2008], fp_arg_mask=0x0 } -> x0
     v2010 BinopI { op=eq, lhs=v2009, rhs_imm=0 }           -> x0
     v2011 Extend { value=v2010, kind=I32 }                 -> -
     v2012 LifetimeEnd(-4)                                  -> -
@@ -2486,7 +2486,7 @@ fn ent_pc=1346 n_params=2 variadic=false locals=9
     v2052 Mcpy { dst=v2050, src=v2051, size=32, align=1 }  -> -
     v2053 LocalAddr(-4)                                    -> -
     v2054 Imm(32)                                          -> -
-    v2055 CallExt { binding_idx=107, args=[v2053, v2047, v2054], fp_arg_mask=0x0 } -> x0
+    v2055 CallExt { binding_idx=108, args=[v2053, v2047, v2054], fp_arg_mask=0x0 } -> x0
     v2056 BinopI { op=eq, lhs=v2055, rhs_imm=0 }           -> x0
     v2057 Extend { value=v2056, kind=I32 }                 -> -
     v2058 LifetimeEnd(-4)                                  -> -
@@ -4359,7 +4359,7 @@ fn ent_pc=1348 n_params=1 variadic=false locals=12
     v2699 LocalAddr(-461)                                  -> -
     v2700 LocalAddr(-4)                                    -> -
     v2701 Imm(32)                                          -> -
-    v2702 CallExt { binding_idx=107, args=[v2699, v2700, v2701], fp_arg_mask=0x0 } -> x0
+    v2702 CallExt { binding_idx=108, args=[v2699, v2700, v2701], fp_arg_mask=0x0 } -> x0
     v2703 BinopI { op=ne, lhs=v2702, rhs_imm=0 }           -> -
     v2704 Imm(4)                                           -> x1
     v2705 BinopI { op=ne, lhs=v2702, rhs_imm=0 }           -> -
@@ -4798,7 +4798,7 @@ fn ent_pc=1348 n_params=1 variadic=false locals=12
     v3068 LocalAddr(-461)                                  -> -
     v3069 LocalAddr(-4)                                    -> -
     v3070 Imm(32)                                          -> -
-    v3071 CallExt { binding_idx=107, args=[v3068, v3069, v3070], fp_arg_mask=0x0 } -> x0
+    v3071 CallExt { binding_idx=108, args=[v3068, v3069, v3070], fp_arg_mask=0x0 } -> x0
     v3072 BinopI { op=ne, lhs=v3071, rhs_imm=0 }           -> -
     v3073 Imm(4)                                           -> x1
     v3074 BinopI { op=ne, lhs=v3071, rhs_imm=0 }           -> -
@@ -5801,7 +5801,7 @@ fn ent_pc=1348 n_params=1 variadic=false locals=12
     v249 LocalAddr(-461)                                  -> -
     v250 LocalAddr(-4)                                    -> -
     v251 Imm(32)                                          -> -
-    v252 CallExt { binding_idx=107, args=[v249, v250, v251], fp_arg_mask=0x0 } -> x0
+    v252 CallExt { binding_idx=108, args=[v249, v250, v251], fp_arg_mask=0x0 } -> x0
     v253 BinopI { op=ne, lhs=v252, rhs_imm=0 }            -> -
     v254 Imm(4)                                           -> x1
     v255 BinopI { op=ne, lhs=v252, rhs_imm=0 }            -> -
@@ -5936,7 +5936,7 @@ fn ent_pc=1348 n_params=1 variadic=false locals=12
     v384 LocalAddr(-461)                                  -> -
     v385 LocalAddr(-4)                                    -> -
     v386 Imm(32)                                          -> -
-    v387 CallExt { binding_idx=107, args=[v384, v385, v386], fp_arg_mask=0x0 } -> x0
+    v387 CallExt { binding_idx=108, args=[v384, v385, v386], fp_arg_mask=0x0 } -> x0
     v388 BinopI { op=ne, lhs=v387, rhs_imm=0 }            -> -
     v389 Imm(4)                                           -> x1
     v390 BinopI { op=ne, lhs=v387, rhs_imm=0 }            -> -
@@ -6075,7 +6075,7 @@ fn ent_pc=1348 n_params=1 variadic=false locals=12
     v523 LocalAddr(-461)                                  -> -
     v524 LocalAddr(-4)                                    -> -
     v525 Imm(32)                                          -> -
-    v526 CallExt { binding_idx=107, args=[v523, v524, v525], fp_arg_mask=0x0 } -> x0
+    v526 CallExt { binding_idx=108, args=[v523, v524, v525], fp_arg_mask=0x0 } -> x0
     v527 BinopI { op=ne, lhs=v526, rhs_imm=0 }            -> -
     v528 Imm(4)                                           -> x1
     v529 BinopI { op=ne, lhs=v526, rhs_imm=0 }            -> -
@@ -6205,7 +6205,7 @@ fn ent_pc=1348 n_params=1 variadic=false locals=12
     v653 LocalAddr(-462)                                  -> -
     v654 LocalAddr(-4)                                    -> -
     v655 Imm(16)                                          -> -
-    v656 CallExt { binding_idx=107, args=[v653, v654, v655], fp_arg_mask=0x0 } -> x0
+    v656 CallExt { binding_idx=108, args=[v653, v654, v655], fp_arg_mask=0x0 } -> x0
     v657 BinopI { op=ne, lhs=v656, rhs_imm=0 }            -> -
     v658 Imm(4)                                           -> x1
     v659 BinopI { op=ne, lhs=v656, rhs_imm=0 }            -> -
@@ -6339,7 +6339,7 @@ fn ent_pc=1348 n_params=1 variadic=false locals=12
     v787 LocalAddr(-462)                                  -> -
     v788 LocalAddr(-4)                                    -> -
     v789 Imm(16)                                          -> -
-    v790 CallExt { binding_idx=107, args=[v787, v788, v789], fp_arg_mask=0x0 } -> x0
+    v790 CallExt { binding_idx=108, args=[v787, v788, v789], fp_arg_mask=0x0 } -> x0
     v791 BinopI { op=ne, lhs=v790, rhs_imm=0 }            -> -
     v792 Imm(4)                                           -> x1
     v793 BinopI { op=ne, lhs=v790, rhs_imm=0 }            -> -
@@ -6473,7 +6473,7 @@ fn ent_pc=1348 n_params=1 variadic=false locals=12
     v921 LocalAddr(-462)                                  -> -
     v922 LocalAddr(-4)                                    -> -
     v923 Imm(16)                                          -> -
-    v924 CallExt { binding_idx=107, args=[v921, v922, v923], fp_arg_mask=0x0 } -> x0
+    v924 CallExt { binding_idx=108, args=[v921, v922, v923], fp_arg_mask=0x0 } -> x0
     v925 BinopI { op=ne, lhs=v924, rhs_imm=0 }            -> -
     v926 Imm(4)                                           -> x1
     v927 BinopI { op=ne, lhs=v924, rhs_imm=0 }            -> -
@@ -6556,7 +6556,7 @@ fn ent_pc=1348 n_params=1 variadic=false locals=12
     v1004 LocalAddr(-462)                                  -> -
     v1005 LocalAddr(-4)                                    -> -
     v1006 Imm(16)                                          -> -
-    v1007 CallExt { binding_idx=107, args=[v1004, v1005, v1006], fp_arg_mask=0x0 } -> x0
+    v1007 CallExt { binding_idx=108, args=[v1004, v1005, v1006], fp_arg_mask=0x0 } -> x0
     v1008 BinopI { op=ne, lhs=v1007, rhs_imm=0 }           -> -
     v1009 Imm(4)                                           -> x1
     v1010 BinopI { op=ne, lhs=v1007, rhs_imm=0 }           -> -
@@ -6641,7 +6641,7 @@ fn ent_pc=1348 n_params=1 variadic=false locals=12
     v1089 LocalAddr(-462)                                  -> -
     v1090 LocalAddr(-4)                                    -> -
     v1091 Imm(16)                                          -> -
-    v1092 CallExt { binding_idx=107, args=[v1089, v1090, v1091], fp_arg_mask=0x0 } -> x0
+    v1092 CallExt { binding_idx=108, args=[v1089, v1090, v1091], fp_arg_mask=0x0 } -> x0
     v1093 BinopI { op=ne, lhs=v1092, rhs_imm=0 }           -> -
     v1094 Imm(4)                                           -> x1
     v1095 BinopI { op=ne, lhs=v1092, rhs_imm=0 }           -> -
@@ -7400,7 +7400,7 @@ fn ent_pc=1349 n_params=2 variadic=false locals=8
     v2619 StoreLocal { off=-4, value=v2610, kind=V256 }    -> -
     v2620 LocalAddr(-4)                                    -> -
     v2621 Imm(32)                                          -> -
-    v2622 CallExt { binding_idx=107, args=[v2616, v2612, v2621], fp_arg_mask=0x0 } -> x0
+    v2622 CallExt { binding_idx=108, args=[v2616, v2612, v2621], fp_arg_mask=0x0 } -> x0
     v2623 BinopI { op=eq, lhs=v2622, rhs_imm=0 }           -> x0
     v2624 Extend { value=v2623, kind=I32 }                 -> -
     v2625 LifetimeEnd(-4)                                  -> -
@@ -7536,7 +7536,7 @@ fn ent_pc=1349 n_params=2 variadic=false locals=8
     v75  StoreLocal { off=-4, value=v66, kind=V256 }      -> -
     v76  LocalAddr(-4)                                    -> -
     v77  Imm(32)                                          -> -
-    v78  CallExt { binding_idx=107, args=[v72, v68, v77], fp_arg_mask=0x0 } -> x0
+    v78  CallExt { binding_idx=108, args=[v72, v68, v77], fp_arg_mask=0x0 } -> x0
     v79  BinopI { op=eq, lhs=v78, rhs_imm=0 }             -> x0
     v80  Extend { value=v79, kind=I32 }                   -> -
     v81  LifetimeEnd(-4)                                  -> -
@@ -7668,7 +7668,7 @@ fn ent_pc=1349 n_params=2 variadic=false locals=8
     v146 StoreLocal { off=-4, value=v137, kind=V256 }     -> -
     v147 LocalAddr(-4)                                    -> -
     v148 Imm(32)                                          -> -
-    v149 CallExt { binding_idx=107, args=[v143, v139, v148], fp_arg_mask=0x0 } -> x0
+    v149 CallExt { binding_idx=108, args=[v143, v139, v148], fp_arg_mask=0x0 } -> x0
     v150 BinopI { op=eq, lhs=v149, rhs_imm=0 }            -> x0
     v151 Extend { value=v150, kind=I32 }                  -> -
     v152 LifetimeEnd(-4)                                  -> -
@@ -8291,7 +8291,7 @@ fn ent_pc=1349 n_params=2 variadic=false locals=8
     v3205 StoreLocal { off=-4, value=v3196, kind=V256 }    -> -
     v3206 LocalAddr(-4)                                    -> -
     v3207 Imm(32)                                          -> -
-    v3208 CallExt { binding_idx=107, args=[v3202, v3198, v3207], fp_arg_mask=0x0 } -> x0
+    v3208 CallExt { binding_idx=108, args=[v3202, v3198, v3207], fp_arg_mask=0x0 } -> x0
     v3209 BinopI { op=eq, lhs=v3208, rhs_imm=0 }           -> x0
     v3210 Extend { value=v3209, kind=I32 }                 -> -
     v3211 LifetimeEnd(-4)                                  -> -
@@ -8427,7 +8427,7 @@ fn ent_pc=1349 n_params=2 variadic=false locals=8
     v236 StoreLocal { off=-4, value=v227, kind=V256 }     -> -
     v237 LocalAddr(-4)                                    -> -
     v238 Imm(32)                                          -> -
-    v239 CallExt { binding_idx=107, args=[v233, v229, v238], fp_arg_mask=0x0 } -> x0
+    v239 CallExt { binding_idx=108, args=[v233, v229, v238], fp_arg_mask=0x0 } -> x0
     v240 BinopI { op=eq, lhs=v239, rhs_imm=0 }            -> x0
     v241 Extend { value=v240, kind=I32 }                  -> -
     v242 LifetimeEnd(-4)                                  -> -
@@ -8559,7 +8559,7 @@ fn ent_pc=1349 n_params=2 variadic=false locals=8
     v307 StoreLocal { off=-4, value=v298, kind=V256 }     -> -
     v308 LocalAddr(-4)                                    -> -
     v309 Imm(32)                                          -> -
-    v310 CallExt { binding_idx=107, args=[v304, v300, v309], fp_arg_mask=0x0 } -> x0
+    v310 CallExt { binding_idx=108, args=[v304, v300, v309], fp_arg_mask=0x0 } -> x0
     v311 BinopI { op=eq, lhs=v310, rhs_imm=0 }            -> x0
     v312 Extend { value=v311, kind=I32 }                  -> -
     v313 LifetimeEnd(-4)                                  -> -
@@ -9190,7 +9190,7 @@ fn ent_pc=1349 n_params=2 variadic=false locals=8
     v3798 StoreLocal { off=-4, value=v3789, kind=V256 }    -> -
     v3799 LocalAddr(-4)                                    -> -
     v3800 Imm(32)                                          -> -
-    v3801 CallExt { binding_idx=107, args=[v3795, v3791, v3800], fp_arg_mask=0x0 } -> x0
+    v3801 CallExt { binding_idx=108, args=[v3795, v3791, v3800], fp_arg_mask=0x0 } -> x0
     v3802 BinopI { op=eq, lhs=v3801, rhs_imm=0 }           -> x0
     v3803 Extend { value=v3802, kind=I32 }                 -> -
     v3804 LifetimeEnd(-4)                                  -> -
@@ -9326,7 +9326,7 @@ fn ent_pc=1349 n_params=2 variadic=false locals=8
     v398 StoreLocal { off=-4, value=v389, kind=V256 }     -> -
     v399 LocalAddr(-4)                                    -> -
     v400 Imm(32)                                          -> -
-    v401 CallExt { binding_idx=107, args=[v395, v391, v400], fp_arg_mask=0x0 } -> x0
+    v401 CallExt { binding_idx=108, args=[v395, v391, v400], fp_arg_mask=0x0 } -> x0
     v402 BinopI { op=eq, lhs=v401, rhs_imm=0 }            -> x0
     v403 Extend { value=v402, kind=I32 }                  -> -
     v404 LifetimeEnd(-4)                                  -> -
@@ -12322,7 +12322,7 @@ fn ent_pc=1350 n_params=3 variadic=false locals=8
     v69  StoreLocal { off=-4, value=v60, kind=V256 }      -> -
     v70  LocalAddr(-4)                                    -> -
     v71  Imm(32)                                          -> -
-    v72  CallExt { binding_idx=107, args=[v66, v62, v71], fp_arg_mask=0x0 } -> x0
+    v72  CallExt { binding_idx=108, args=[v66, v62, v71], fp_arg_mask=0x0 } -> x0
     v73  BinopI { op=eq, lhs=v72, rhs_imm=0 }             -> x0
     v74  Extend { value=v73, kind=I32 }                   -> -
     v75  LifetimeEnd(-4)                                  -> -
@@ -12648,7 +12648,7 @@ fn ent_pc=1350 n_params=3 variadic=false locals=8
     v341 StoreLocal { off=-4, value=v324, kind=V256 }     -> -
     v342 LocalAddr(-4)                                    -> -
     v343 Imm(32)                                          -> -
-    v344 CallExt { binding_idx=107, args=[v338, v334, v343], fp_arg_mask=0x0 } -> x0
+    v344 CallExt { binding_idx=108, args=[v338, v334, v343], fp_arg_mask=0x0 } -> x0
     v345 BinopI { op=eq, lhs=v344, rhs_imm=0 }            -> x0
     v346 Extend { value=v345, kind=I32 }                  -> -
     v347 LifetimeEnd(-4)                                  -> -
@@ -12701,7 +12701,7 @@ fn ent_pc=1350 n_params=3 variadic=false locals=8
     v394 StoreLocal { off=-2, value=v380, kind=V128 }     -> -
     v395 LocalAddr(-2)                                    -> -
     v396 Imm(16)                                          -> -
-    v397 CallExt { binding_idx=107, args=[v391, v387, v396], fp_arg_mask=0x0 } -> x0
+    v397 CallExt { binding_idx=108, args=[v391, v387, v396], fp_arg_mask=0x0 } -> x0
     v398 BinopI { op=eq, lhs=v397, rhs_imm=0 }            -> x0
     v399 Extend { value=v398, kind=I32 }                  -> -
     v400 LifetimeEnd(-2)                                  -> -
@@ -12820,7 +12820,7 @@ fn ent_pc=1350 n_params=3 variadic=false locals=8
     v459 StoreLocal { off=-4, value=v450, kind=V256 }     -> -
     v460 LocalAddr(-4)                                    -> -
     v461 Imm(32)                                          -> -
-    v462 CallExt { binding_idx=107, args=[v456, v452, v461], fp_arg_mask=0x0 } -> x0
+    v462 CallExt { binding_idx=108, args=[v456, v452, v461], fp_arg_mask=0x0 } -> x0
     v463 BinopI { op=eq, lhs=v462, rhs_imm=0 }            -> x0
     v464 Extend { value=v463, kind=I32 }                  -> -
     v465 LifetimeEnd(-4)                                  -> -
@@ -13146,7 +13146,7 @@ fn ent_pc=1350 n_params=3 variadic=false locals=8
     v731 StoreLocal { off=-4, value=v714, kind=V256 }     -> -
     v732 LocalAddr(-4)                                    -> -
     v733 Imm(32)                                          -> -
-    v734 CallExt { binding_idx=107, args=[v728, v724, v733], fp_arg_mask=0x0 } -> x0
+    v734 CallExt { binding_idx=108, args=[v728, v724, v733], fp_arg_mask=0x0 } -> x0
     v735 BinopI { op=eq, lhs=v734, rhs_imm=0 }            -> x0
     v736 Extend { value=v735, kind=I32 }                  -> -
     v737 LifetimeEnd(-4)                                  -> -
@@ -13199,7 +13199,7 @@ fn ent_pc=1350 n_params=3 variadic=false locals=8
     v784 StoreLocal { off=-2, value=v770, kind=V128 }     -> -
     v785 LocalAddr(-2)                                    -> -
     v786 Imm(16)                                          -> -
-    v787 CallExt { binding_idx=107, args=[v781, v777, v786], fp_arg_mask=0x0 } -> x0
+    v787 CallExt { binding_idx=108, args=[v781, v777, v786], fp_arg_mask=0x0 } -> x0
     v788 BinopI { op=eq, lhs=v787, rhs_imm=0 }            -> x0
     v789 Extend { value=v788, kind=I32 }                  -> -
     v790 LifetimeEnd(-2)                                  -> -
@@ -13318,7 +13318,7 @@ fn ent_pc=1350 n_params=3 variadic=false locals=8
     v849 StoreLocal { off=-4, value=v840, kind=V256 }     -> -
     v850 LocalAddr(-4)                                    -> -
     v851 Imm(32)                                          -> -
-    v852 CallExt { binding_idx=107, args=[v846, v842, v851], fp_arg_mask=0x0 } -> x0
+    v852 CallExt { binding_idx=108, args=[v846, v842, v851], fp_arg_mask=0x0 } -> x0
     v853 BinopI { op=eq, lhs=v852, rhs_imm=0 }            -> x0
     v854 Extend { value=v853, kind=I32 }                  -> -
     v855 LifetimeEnd(-4)                                  -> -
@@ -13644,7 +13644,7 @@ fn ent_pc=1350 n_params=3 variadic=false locals=8
     v1121 StoreLocal { off=-4, value=v1104, kind=V256 }    -> -
     v1122 LocalAddr(-4)                                    -> -
     v1123 Imm(32)                                          -> -
-    v1124 CallExt { binding_idx=107, args=[v1118, v1114, v1123], fp_arg_mask=0x0 } -> x0
+    v1124 CallExt { binding_idx=108, args=[v1118, v1114, v1123], fp_arg_mask=0x0 } -> x0
     v1125 BinopI { op=eq, lhs=v1124, rhs_imm=0 }           -> x0
     v1126 Extend { value=v1125, kind=I32 }                 -> -
     v1127 LifetimeEnd(-4)                                  -> -
@@ -13697,7 +13697,7 @@ fn ent_pc=1350 n_params=3 variadic=false locals=8
     v1174 StoreLocal { off=-2, value=v1160, kind=V128 }    -> -
     v1175 LocalAddr(-2)                                    -> -
     v1176 Imm(16)                                          -> -
-    v1177 CallExt { binding_idx=107, args=[v1171, v1167, v1176], fp_arg_mask=0x0 } -> x0
+    v1177 CallExt { binding_idx=108, args=[v1171, v1167, v1176], fp_arg_mask=0x0 } -> x0
     v1178 BinopI { op=eq, lhs=v1177, rhs_imm=0 }           -> x0
     v1179 Extend { value=v1178, kind=I32 }                 -> -
     v1180 LifetimeEnd(-2)                                  -> -
@@ -13816,7 +13816,7 @@ fn ent_pc=1350 n_params=3 variadic=false locals=8
     v1239 StoreLocal { off=-4, value=v1230, kind=V256 }    -> -
     v1240 LocalAddr(-4)                                    -> -
     v1241 Imm(32)                                          -> -
-    v1242 CallExt { binding_idx=107, args=[v1236, v1232, v1241], fp_arg_mask=0x0 } -> x0
+    v1242 CallExt { binding_idx=108, args=[v1236, v1232, v1241], fp_arg_mask=0x0 } -> x0
     v1243 BinopI { op=eq, lhs=v1242, rhs_imm=0 }           -> x0
     v1244 Extend { value=v1243, kind=I32 }                 -> -
     v1245 LifetimeEnd(-4)                                  -> -
@@ -14142,7 +14142,7 @@ fn ent_pc=1350 n_params=3 variadic=false locals=8
     v1511 StoreLocal { off=-4, value=v1494, kind=V256 }    -> -
     v1512 LocalAddr(-4)                                    -> -
     v1513 Imm(32)                                          -> -
-    v1514 CallExt { binding_idx=107, args=[v1508, v1504, v1513], fp_arg_mask=0x0 } -> x0
+    v1514 CallExt { binding_idx=108, args=[v1508, v1504, v1513], fp_arg_mask=0x0 } -> x0
     v1515 BinopI { op=eq, lhs=v1514, rhs_imm=0 }           -> x0
     v1516 Extend { value=v1515, kind=I32 }                 -> -
     v1517 LifetimeEnd(-4)                                  -> -
@@ -14195,7 +14195,7 @@ fn ent_pc=1350 n_params=3 variadic=false locals=8
     v1564 StoreLocal { off=-2, value=v1550, kind=V128 }    -> -
     v1565 LocalAddr(-2)                                    -> -
     v1566 Imm(16)                                          -> -
-    v1567 CallExt { binding_idx=107, args=[v1561, v1557, v1566], fp_arg_mask=0x0 } -> x0
+    v1567 CallExt { binding_idx=108, args=[v1561, v1557, v1566], fp_arg_mask=0x0 } -> x0
     v1568 BinopI { op=eq, lhs=v1567, rhs_imm=0 }           -> x0
     v1569 Extend { value=v1568, kind=I32 }                 -> -
     v1570 LifetimeEnd(-2)                                  -> -
@@ -14314,7 +14314,7 @@ fn ent_pc=1350 n_params=3 variadic=false locals=8
     v1629 StoreLocal { off=-4, value=v1620, kind=V256 }    -> -
     v1630 LocalAddr(-4)                                    -> -
     v1631 Imm(32)                                          -> -
-    v1632 CallExt { binding_idx=107, args=[v1626, v1622, v1631], fp_arg_mask=0x0 } -> x0
+    v1632 CallExt { binding_idx=108, args=[v1626, v1622, v1631], fp_arg_mask=0x0 } -> x0
     v1633 BinopI { op=eq, lhs=v1632, rhs_imm=0 }           -> x0
     v1634 Extend { value=v1633, kind=I32 }                 -> -
     v1635 LifetimeEnd(-4)                                  -> -
@@ -14640,7 +14640,7 @@ fn ent_pc=1350 n_params=3 variadic=false locals=8
     v1901 StoreLocal { off=-4, value=v1884, kind=V256 }    -> -
     v1902 LocalAddr(-4)                                    -> -
     v1903 Imm(32)                                          -> -
-    v1904 CallExt { binding_idx=107, args=[v1898, v1894, v1903], fp_arg_mask=0x0 } -> x0
+    v1904 CallExt { binding_idx=108, args=[v1898, v1894, v1903], fp_arg_mask=0x0 } -> x0
     v1905 BinopI { op=eq, lhs=v1904, rhs_imm=0 }           -> x0
     v1906 Extend { value=v1905, kind=I32 }                 -> -
     v1907 LifetimeEnd(-4)                                  -> -
@@ -14693,7 +14693,7 @@ fn ent_pc=1350 n_params=3 variadic=false locals=8
     v1954 StoreLocal { off=-2, value=v1940, kind=V128 }    -> -
     v1955 LocalAddr(-2)                                    -> -
     v1956 Imm(16)                                          -> -
-    v1957 CallExt { binding_idx=107, args=[v1951, v1947, v1956], fp_arg_mask=0x0 } -> x0
+    v1957 CallExt { binding_idx=108, args=[v1951, v1947, v1956], fp_arg_mask=0x0 } -> x0
     v1958 BinopI { op=eq, lhs=v1957, rhs_imm=0 }           -> x0
     v1959 Extend { value=v1958, kind=I32 }                 -> -
     v1960 LifetimeEnd(-2)                                  -> -
@@ -14812,7 +14812,7 @@ fn ent_pc=1350 n_params=3 variadic=false locals=8
     v2019 StoreLocal { off=-4, value=v2010, kind=V256 }    -> -
     v2020 LocalAddr(-4)                                    -> -
     v2021 Imm(32)                                          -> -
-    v2022 CallExt { binding_idx=107, args=[v2016, v2012, v2021], fp_arg_mask=0x0 } -> x0
+    v2022 CallExt { binding_idx=108, args=[v2016, v2012, v2021], fp_arg_mask=0x0 } -> x0
     v2023 BinopI { op=eq, lhs=v2022, rhs_imm=0 }           -> x0
     v2024 Extend { value=v2023, kind=I32 }                 -> -
     v2025 LifetimeEnd(-4)                                  -> -
@@ -15138,7 +15138,7 @@ fn ent_pc=1350 n_params=3 variadic=false locals=8
     v2291 StoreLocal { off=-4, value=v2274, kind=V256 }    -> -
     v2292 LocalAddr(-4)                                    -> -
     v2293 Imm(32)                                          -> -
-    v2294 CallExt { binding_idx=107, args=[v2288, v2284, v2293], fp_arg_mask=0x0 } -> x0
+    v2294 CallExt { binding_idx=108, args=[v2288, v2284, v2293], fp_arg_mask=0x0 } -> x0
     v2295 BinopI { op=eq, lhs=v2294, rhs_imm=0 }           -> x0
     v2296 Extend { value=v2295, kind=I32 }                 -> -
     v2297 LifetimeEnd(-4)                                  -> -
@@ -15191,7 +15191,7 @@ fn ent_pc=1350 n_params=3 variadic=false locals=8
     v2344 StoreLocal { off=-2, value=v2330, kind=V128 }    -> -
     v2345 LocalAddr(-2)                                    -> -
     v2346 Imm(16)                                          -> -
-    v2347 CallExt { binding_idx=107, args=[v2341, v2337, v2346], fp_arg_mask=0x0 } -> x0
+    v2347 CallExt { binding_idx=108, args=[v2341, v2337, v2346], fp_arg_mask=0x0 } -> x0
     v2348 BinopI { op=eq, lhs=v2347, rhs_imm=0 }           -> x0
     v2349 Extend { value=v2348, kind=I32 }                 -> -
     v2350 LifetimeEnd(-2)                                  -> -
@@ -15272,7 +15272,7 @@ fn ent_pc=1350 n_params=3 variadic=false locals=8
     v2412 StoreLocal { off=-4, value=v2402, kind=V256 }    -> -
     v2413 LocalAddr(-4)                                    -> -
     v2414 Imm(32)                                          -> -
-    v2415 CallExt { binding_idx=107, args=[v2409, v2405, v2414], fp_arg_mask=0x0 } -> x0
+    v2415 CallExt { binding_idx=108, args=[v2409, v2405, v2414], fp_arg_mask=0x0 } -> x0
     v2416 BinopI { op=eq, lhs=v2415, rhs_imm=0 }           -> x0
     v2417 Extend { value=v2416, kind=I32 }                 -> -
     v2418 LifetimeEnd(-4)                                  -> -
@@ -16526,7 +16526,7 @@ fn ent_pc=1351 n_params=1 variadic=false locals=8
     v1140 Mcpy { dst=v1138, src=v1136, size=32, align=1 }  -> -
     v1141 LocalAddr(-4)                                    -> -
     v1142 Imm(32)                                          -> -
-    v1143 CallExt { binding_idx=107, args=[v1138, v1135, v1142], fp_arg_mask=0x0 } -> x0
+    v1143 CallExt { binding_idx=108, args=[v1138, v1135, v1142], fp_arg_mask=0x0 } -> x0
     v1144 BinopI { op=eq, lhs=v1143, rhs_imm=0 }           -> -
     v1145 Extend { value=v1144, kind=I32 }                 -> -
     v1146 LifetimeEnd(-4)                                  -> -
@@ -16943,7 +16943,7 @@ fn ent_pc=1352 n_params=2 variadic=false locals=8
     v275 StoreLocal { off=-4, value=v258, kind=V256 }     -> -
     v276 LocalAddr(-4)                                    -> -
     v277 Imm(32)                                          -> -
-    v278 CallExt { binding_idx=107, args=[v276, v268, v277], fp_arg_mask=0x0 } -> x0
+    v278 CallExt { binding_idx=108, args=[v276, v268, v277], fp_arg_mask=0x0 } -> x0
     v279 BinopI { op=eq, lhs=v278, rhs_imm=0 }            -> x0
     v280 Extend { value=v279, kind=I32 }                  -> -
     v281 LifetimeEnd(-4)                                  -> -
@@ -17305,7 +17305,7 @@ fn ent_pc=1352 n_params=2 variadic=false locals=8
     v600 StoreLocal { off=-4, value=v583, kind=V256 }     -> -
     v601 LocalAddr(-4)                                    -> -
     v602 Imm(32)                                          -> -
-    v603 CallExt { binding_idx=107, args=[v601, v593, v602], fp_arg_mask=0x0 } -> x0
+    v603 CallExt { binding_idx=108, args=[v601, v593, v602], fp_arg_mask=0x0 } -> x0
     v604 BinopI { op=eq, lhs=v603, rhs_imm=0 }            -> x0
     v605 Extend { value=v604, kind=I32 }                  -> -
     v606 LifetimeEnd(-4)                                  -> -
@@ -17667,7 +17667,7 @@ fn ent_pc=1352 n_params=2 variadic=false locals=8
     v925 StoreLocal { off=-4, value=v908, kind=V256 }     -> -
     v926 LocalAddr(-4)                                    -> -
     v927 Imm(32)                                          -> -
-    v928 CallExt { binding_idx=107, args=[v926, v918, v927], fp_arg_mask=0x0 } -> x0
+    v928 CallExt { binding_idx=108, args=[v926, v918, v927], fp_arg_mask=0x0 } -> x0
     v929 BinopI { op=eq, lhs=v928, rhs_imm=0 }            -> x0
     v930 Extend { value=v929, kind=I32 }                  -> -
     v931 LifetimeEnd(-4)                                  -> -
@@ -18029,7 +18029,7 @@ fn ent_pc=1352 n_params=2 variadic=false locals=8
     v1250 StoreLocal { off=-4, value=v1233, kind=V256 }    -> -
     v1251 LocalAddr(-4)                                    -> -
     v1252 Imm(32)                                          -> -
-    v1253 CallExt { binding_idx=107, args=[v1251, v1243, v1252], fp_arg_mask=0x0 } -> x0
+    v1253 CallExt { binding_idx=108, args=[v1251, v1243, v1252], fp_arg_mask=0x0 } -> x0
     v1254 BinopI { op=eq, lhs=v1253, rhs_imm=0 }           -> x0
     v1255 Extend { value=v1254, kind=I32 }                 -> -
     v1256 LifetimeEnd(-4)                                  -> -
@@ -18391,7 +18391,7 @@ fn ent_pc=1352 n_params=2 variadic=false locals=8
     v1575 StoreLocal { off=-4, value=v1558, kind=V256 }    -> -
     v1576 LocalAddr(-4)                                    -> -
     v1577 Imm(32)                                          -> -
-    v1578 CallExt { binding_idx=107, args=[v1576, v1568, v1577], fp_arg_mask=0x0 } -> x0
+    v1578 CallExt { binding_idx=108, args=[v1576, v1568, v1577], fp_arg_mask=0x0 } -> x0
     v1579 BinopI { op=eq, lhs=v1578, rhs_imm=0 }           -> x0
     v1580 Extend { value=v1579, kind=I32 }                 -> -
     v1581 LifetimeEnd(-4)                                  -> -
@@ -18753,7 +18753,7 @@ fn ent_pc=1352 n_params=2 variadic=false locals=8
     v1900 StoreLocal { off=-4, value=v1883, kind=V256 }    -> -
     v1901 LocalAddr(-4)                                    -> -
     v1902 Imm(32)                                          -> -
-    v1903 CallExt { binding_idx=107, args=[v1897, v1893, v1902], fp_arg_mask=0x0 } -> x0
+    v1903 CallExt { binding_idx=108, args=[v1897, v1893, v1902], fp_arg_mask=0x0 } -> x0
     v1904 BinopI { op=eq, lhs=v1903, rhs_imm=0 }           -> x0
     v1905 Extend { value=v1904, kind=I32 }                 -> -
     v1906 LifetimeEnd(-4)                                  -> -
@@ -18820,7 +18820,7 @@ fn ent_pc=1353 n_params=1 variadic=false locals=8
     v178 StoreLocal { off=-2, value=v163, kind=V128 }     -> -
     v179 LocalAddr(-2)                                    -> -
     v180 Imm(16)                                          -> -
-    v181 CallExt { binding_idx=107, args=[v175, v171, v180], fp_arg_mask=0x0 } -> x0
+    v181 CallExt { binding_idx=108, args=[v175, v171, v180], fp_arg_mask=0x0 } -> x0
     v182 BinopI { op=eq, lhs=v181, rhs_imm=0 }            -> x0
     v183 Extend { value=v182, kind=I32 }                  -> -
     v184 LifetimeEnd(-2)                                  -> -
@@ -19806,7 +19806,7 @@ fn ent_pc=1353 n_params=1 variadic=false locals=8
     v544 LocalAddr(-256)                                  -> -
     v545 LocalAddr(-8)                                    -> -
     v546 Imm(16)                                          -> -
-    v547 CallExt { binding_idx=107, args=[v476, v545, v546], fp_arg_mask=0x0 } -> x0
+    v547 CallExt { binding_idx=108, args=[v476, v545, v546], fp_arg_mask=0x0 } -> x0
     v548 BinopI { op=ne, lhs=v547, rhs_imm=0 }            -> -
     v549 Imm(1)                                           -> x1
     v550 Imm(0)                                           -> -
@@ -19815,7 +19815,7 @@ fn ent_pc=1353 n_params=1 variadic=false locals=8
     v551 LocalAddr(-254)                                  -> -
     v552 LocalAddr(-8)                                    -> -
     v553 Imm(32)                                          -> -
-    v554 CallExt { binding_idx=107, args=[v551, v552, v553], fp_arg_mask=0x0 } -> x0
+    v554 CallExt { binding_idx=108, args=[v551, v552, v553], fp_arg_mask=0x0 } -> x0
     v555 BinopI { op=ne, lhs=v554, rhs_imm=0 }            -> x1
     v556 BinopI { op=ne, lhs=v555, rhs_imm=0 }            -> - [cmp32]
     v557 Imm(0)                                           -> -
@@ -20164,7 +20164,7 @@ fn ent_pc=1353 n_params=1 variadic=false locals=8
     v702 LocalAddr(-257)                                  -> -
     v703 LocalAddr(-8)                                    -> -
     v704 Imm(16)                                          -> -
-    v705 CallExt { binding_idx=107, args=[v659, v703, v704], fp_arg_mask=0x0 } -> x0
+    v705 CallExt { binding_idx=108, args=[v659, v703, v704], fp_arg_mask=0x0 } -> x0
     v706 BinopI { op=ne, lhs=v705, rhs_imm=0 }            -> -
     v707 Imm(1)                                           -> x1
     v708 Imm(0)                                           -> -
@@ -20173,7 +20173,7 @@ fn ent_pc=1353 n_params=1 variadic=false locals=8
     v709 LocalAddr(-255)                                  -> -
     v710 LocalAddr(-8)                                    -> -
     v711 Imm(32)                                          -> -
-    v712 CallExt { binding_idx=107, args=[v709, v710, v711], fp_arg_mask=0x0 } -> x0
+    v712 CallExt { binding_idx=108, args=[v709, v710, v711], fp_arg_mask=0x0 } -> x0
     v713 BinopI { op=ne, lhs=v712, rhs_imm=0 }            -> x1
     v714 BinopI { op=ne, lhs=v713, rhs_imm=0 }            -> - [cmp32]
     v715 Imm(0)                                           -> -
@@ -20226,7 +20226,7 @@ fn ent_pc=1353 n_params=1 variadic=false locals=8
     v760 StoreLocal { off=-4, value=v744, kind=V256 }     -> -
     v761 LocalAddr(-4)                                    -> -
     v762 Imm(32)                                          -> -
-    v763 CallExt { binding_idx=107, args=[v757, v721, v762], fp_arg_mask=0x0 } -> x0
+    v763 CallExt { binding_idx=108, args=[v757, v721, v762], fp_arg_mask=0x0 } -> x0
     v764 BinopI { op=eq, lhs=v763, rhs_imm=0 }            -> x0
     v765 Extend { value=v764, kind=I32 }                  -> -
     v766 LifetimeEnd(-4)                                  -> -
@@ -20465,7 +20465,7 @@ fn ent_pc=1354 n_params=0 variadic=false locals=20
     v169 StoreLocal { off=-4, value=v160, kind=V256 }     -> -
     v170 LocalAddr(-4)                                    -> -
     v171 Imm(32)                                          -> -
-    v172 CallExt { binding_idx=107, args=[v166, v162, v171], fp_arg_mask=0x0 } -> x0
+    v172 CallExt { binding_idx=108, args=[v166, v162, v171], fp_arg_mask=0x0 } -> x0
     v173 BinopI { op=eq, lhs=v172, rhs_imm=0 }            -> x0
     v174 Extend { value=v173, kind=I32 }                  -> -
     v175 LifetimeEnd(-4)                                  -> -
@@ -20494,7 +20494,7 @@ fn ent_pc=1354 n_params=0 variadic=false locals=20
     v198 StoreLocal { off=-4, value=v189, kind=V256 }     -> -
     v199 LocalAddr(-4)                                    -> -
     v200 Imm(32)                                          -> -
-    v201 CallExt { binding_idx=107, args=[v195, v191, v200], fp_arg_mask=0x0 } -> x0
+    v201 CallExt { binding_idx=108, args=[v195, v191, v200], fp_arg_mask=0x0 } -> x0
     v202 BinopI { op=eq, lhs=v201, rhs_imm=0 }            -> x0
     v203 Extend { value=v202, kind=I32 }                  -> -
     v204 LifetimeEnd(-4)                                  -> -
@@ -20522,7 +20522,7 @@ fn ent_pc=1354 n_params=0 variadic=false locals=20
     v226 StoreLocal { off=-4, value=v217, kind=V256 }     -> -
     v227 LocalAddr(-4)                                    -> -
     v228 Imm(32)                                          -> -
-    v229 CallExt { binding_idx=107, args=[v223, v219, v228], fp_arg_mask=0x0 } -> x0
+    v229 CallExt { binding_idx=108, args=[v223, v219, v228], fp_arg_mask=0x0 } -> x0
     v230 BinopI { op=eq, lhs=v229, rhs_imm=0 }            -> x0
     v231 Extend { value=v230, kind=I32 }                  -> -
     v232 LifetimeEnd(-4)                                  -> -
@@ -20551,7 +20551,7 @@ fn ent_pc=1354 n_params=0 variadic=false locals=20
     v255 StoreLocal { off=-4, value=v246, kind=V256 }     -> -
     v256 LocalAddr(-4)                                    -> -
     v257 Imm(32)                                          -> -
-    v258 CallExt { binding_idx=107, args=[v252, v248, v257], fp_arg_mask=0x0 } -> x0
+    v258 CallExt { binding_idx=108, args=[v252, v248, v257], fp_arg_mask=0x0 } -> x0
     v259 BinopI { op=eq, lhs=v258, rhs_imm=0 }            -> x0
     v260 Extend { value=v259, kind=I32 }                  -> -
     v261 LifetimeEnd(-4)                                  -> -

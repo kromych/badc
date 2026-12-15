@@ -1121,7 +1121,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             false,
         );
         let one = self.b.imm(1);
-        let got = self.b.call_ext(
+        let got = self.b.call_c(
             fread_b,
             alloc::vec![ptr, one, szv, fp],
             FpMask::EMPTY,
@@ -1270,7 +1270,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let gptr = self.b.imm_data(grp_str);
         let cmp = self
             .b
-            .call_ext(strcmp_b, alloc::vec![tok1, gptr], FpMask::EMPTY, false);
+            .call_c(strcmp_b, alloc::vec![tok1, gptr], FpMask::EMPTY, false);
         self.b.branch_zero(cmp, assign_loop_bb, find_bb);
 
         // Phase 2: loop reading `name[(idx)] = val [, ...]` until `/` or `&end`/`$end`.
@@ -1317,7 +1317,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let tok = self.b.load(tok_buf, LoadKind::I64);
         let c1 = self
             .b
-            .call_ext(strcmp_b, alloc::vec![tok, e1p], FpMask::EMPTY, false);
+            .call_c(strcmp_b, alloc::vec![tok, e1p], FpMask::EMPTY, false);
         self.b.branch_zero(c1, nml_done_bb, assign_end2_bb);
 
         self.b.switch_to(assign_end2_bb);
@@ -1325,7 +1325,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let tok = self.b.load(tok_buf, LoadKind::I64);
         let c2 = self
             .b
-            .call_ext(strcmp_b, alloc::vec![tok, e2p], FpMask::EMPTY, false);
+            .call_c(strcmp_b, alloc::vec![tok, e2p], FpMask::EMPTY, false);
         self.b.branch_zero(c2, nml_done_bb, assign_save_bb);
 
         self.b.switch_to(assign_save_bb);
@@ -1378,7 +1378,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let nul_p = self.b.imm(0);
         let ten = self.b.imm(10);
         let tok = self.b.load(tok_buf, LoadKind::I64);
-        let idx_v = self.b.call_ext(
+        let idx_v = self.b.call_c(
             strtoll_b,
             alloc::vec![tok, nul_p, ten],
             FpMask::EMPTY,
@@ -1398,7 +1398,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             let eptr = self.b.imm_data(ename);
             let mc = self
                 .b
-                .call_ext(strcmp_b, alloc::vec![name_buf, eptr], FpMask::EMPTY, false);
+                .call_c(strcmp_b, alloc::vec![name_buf, eptr], FpMask::EMPTY, false);
             self.b.branch_zero(mc, match_bb, next_bb);
 
             self.b.switch_to(match_bb);

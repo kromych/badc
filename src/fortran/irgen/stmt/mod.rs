@@ -1831,8 +1831,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 let RVal::Char { ptr, len } = self.eval_expr(e) else {
                     let c = self.b.imm(i64::from(is_error));
                     let exit_b = self.m.ensure_libc_fn("exit", &[Ty::Int as i64], 0, false);
-                    self.b
-                        .call_ext(exit_b, alloc::vec![c], FpMask::EMPTY, false);
+                    self.b.call_c(exit_b, alloc::vec![c], FpMask::EMPTY, false);
                     self.b.unreachable();
                     self.terminated = true;
                     return;
@@ -1872,7 +1871,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let exit_b = self.m.ensure_libc_fn("exit", &[Ty::Int as i64], 0, false);
         let call = self
             .b
-            .call_ext(exit_b, alloc::vec![exit_code], FpMask::EMPTY, false);
+            .call_c(exit_b, alloc::vec![exit_code], FpMask::EMPTY, false);
         let mut w = ArgWidths::default();
         w.set(0, 4);
         self.b.set_call_arg_widths(call, w);
@@ -2649,7 +2648,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 .ensure_libc_fn("malloc", &[Ty::LongLong as i64], Ty::LongLong as i64, false);
         let req = self.clamp_min_i64(nbytes, 1);
         self.b
-            .call_ext(malloc_b, alloc::vec![req], FpMask::EMPTY, false)
+            .call_c(malloc_b, alloc::vec![req], FpMask::EMPTY, false)
     }
 
     pub(crate) fn emit_calloc(&mut self, nbytes: ValueId) -> ValueId {
@@ -2662,7 +2661,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let one = self.b.imm(1);
         let req = self.clamp_min_i64(nbytes, 1);
         self.b
-            .call_ext(calloc_b, alloc::vec![one, req], FpMask::EMPTY, false)
+            .call_c(calloc_b, alloc::vec![one, req], FpMask::EMPTY, false)
     }
 
     pub(crate) fn emit_free(&mut self, ptr: ValueId) {
@@ -2670,7 +2669,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             .m
             .ensure_libc_fn("free", &[Ty::LongLong as i64], 0, false);
         self.b
-            .call_ext(free_b, alloc::vec![ptr], FpMask::EMPTY, false);
+            .call_c(free_b, alloc::vec![ptr], FpMask::EMPTY, false);
     }
 
     pub(crate) fn emit_guarded_memcpy(&mut self, dst: ValueId, src: ValueId, n: ValueId) {
@@ -2690,7 +2689,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             false,
         );
         self.b
-            .call_ext(memcpy_b, alloc::vec![dst, src, n], FpMask::EMPTY, false);
+            .call_c(memcpy_b, alloc::vec![dst, src, n], FpMask::EMPTY, false);
         self.b.jmp(ok);
         self.b.switch_to(ok);
     }
@@ -2709,7 +2708,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         );
         let bv = self.b.imm(byte);
         self.b
-            .call_ext(memset_b, alloc::vec![dst, bv, n], FpMask::EMPTY, false);
+            .call_c(memset_b, alloc::vec![dst, bv, n], FpMask::EMPTY, false);
         self.b.jmp(ok);
         self.b.switch_to(ok);
     }

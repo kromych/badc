@@ -2513,6 +2513,35 @@ fn safe_modes_check_pointer_casts() {
     }
 }
 
+/// An `extern "c"` function binds as the target's headers bind its name, and a
+/// name they bind to no library, `fflush` on Windows, is an external function
+/// the link takes from badc's C library.
+#[test]
+fn an_extern_c_function_binds_as_the_headers_bind_it() {
+    let src = "extern \"c\" fn fflush(f: ?*anyopaque) c_int;\n\
+               extern \"c\" fn copysign(x: f64, y: f64) f64;\n\
+               pub fn main() u8 {\n    _ = fflush(null);\n    \
+               return if (copysign(1.0, -1.0) < 0) 0 else 1;\n}\n";
+    for target in Target::ALL {
+        let opts = CompileOptions::default().with_target(target);
+        let prog = compile_source_with_options(src, &opts).expect("compile");
+        for name in ["fflush", "copysign"] {
+            let bound = (prog.dylibs.iter())
+                .flat_map(|d| d.bindings.iter().map(move |b| (d, b)))
+                .find(|(_, b)| b.local_name == name)
+                .map(|(d, b)| (d.path.as_str(), b.real_symbol.as_str()));
+            let export = target.c_library_binding(name);
+            assert_eq!(
+                bound,
+                export.map(|e| (e.path, e.symbol)),
+                "{target:?} {name}"
+            );
+            let external = (prog.extern_function_imports.iter()).any(|(_, n)| n == name);
+            assert_eq!(external, export.is_none(), "{target:?} {name}");
+        }
+    }
+}
+
 /// A Windows program's panic writes through kernel32's `WriteFile`, which
 /// the interpreter supplies on every host.
 #[test]

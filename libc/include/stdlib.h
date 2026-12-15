@@ -81,6 +81,7 @@
 #pragma binding(libc::strtoul, "_strtoul")
 #pragma binding(libc::strtoull, "_strtoull")
 #pragma binding(libc::mkstemp, "_mkstemp")
+#pragma binding(libc::mkostemp, "_mkostemp")
 #pragma binding(libc::mkstemps, "_mkstemps")
 #pragma binding(libc::mkdtemp, "_mkdtemp")
 #pragma binding(libc::mktemp,  "_mktemp")
@@ -187,6 +188,7 @@ unsigned long long __isoc23_strtoull_l(const char *, char **, int, struct __loca
 #pragma binding(libc::strtoul, "strtoul")
 #pragma binding(libc::strtoull, "strtoull")
 #pragma binding(libc::mkstemp, "mkstemp")
+#pragma binding(libc::mkostemp, "mkostemp")
 #pragma binding(libc::mkstemps, "mkstemps")
 #pragma binding(libc::mkdtemp, "mkdtemp")
 #pragma binding(libc::mktemp,  "mktemp")
@@ -660,6 +662,7 @@ char *mkdtemp(char *templ);
 // mingw-w64 declares mktemp in <io.h>.
 char *mktemp(char *templ);
 int mkstemps(char *templ, int suffixlen);
+int mkostemp(char *templ, int flags);
 long random(void);
 void srandom(unsigned int seed);
 // SVID 48-bit linear-congruential PRNG family. drand48 returns a double

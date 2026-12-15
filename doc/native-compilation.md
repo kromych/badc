@@ -466,7 +466,9 @@ The prototype type-checks a call. The binding tells the linker to import
 from it. Another target's headers bind the same name elsewhere: `puts` from
 `libc.so.6` on Linux and from `msvcrt.dll` on Windows.
 `badc --dump-bindings --target=<t>` lists every binding the bundled headers
-state for a target.
+state for a target, and `badc --dump-c-library --target=<t>` the C library
+they describe, which `libc/bindings/<t>.txt` records for the other
+frontends.
 
 A binding declares nothing. From C99 on, a call to an undeclared function is
 an error (B2022); before C99 it declares `extern int f();` (C90 6.3.2.2),

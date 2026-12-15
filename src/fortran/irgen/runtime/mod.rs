@@ -670,7 +670,7 @@ pub(crate) fn ensure_csqrt8(m: &mut ModuleIrGen<'_>) -> usize {
     let mut fpm = FpMask::EMPTY;
     fpm.set(0);
     fpm.set(1);
-    let mag = b.call_ext(hypot_b, alloc::vec![sr, si], fpm, true);
+    let mag = b.call_c(hypot_b, alloc::vec![sr, si], fpm, true);
 
     let re_s = b.alloc_synthetic_local();
     let im_s = b.alloc_synthetic_local();
@@ -762,9 +762,9 @@ pub(crate) fn ensure_cexp8(m: &mut ModuleIrGen<'_>) -> usize {
     );
     let mut fp1 = FpMask::EMPTY;
     fp1.set(0);
-    let ea = b.call_ext(exp_b, alloc::vec![args[0]], fp1.clone(), true);
-    let cb = b.call_ext(cos_b, alloc::vec![args[1]], fp1.clone(), true);
-    let sb = b.call_ext(sin_b, alloc::vec![args[1]], fp1, true);
+    let ea = b.call_c(exp_b, alloc::vec![args[0]], fp1.clone(), true);
+    let cb = b.call_c(cos_b, alloc::vec![args[1]], fp1.clone(), true);
+    let sb = b.call_c(sin_b, alloc::vec![args[1]], fp1, true);
     let re = b.binop(BinOp::Fmul, ea, cb);
     let im = b.binop(BinOp::Fmul, ea, sb);
     b.store(args[2], re, StoreKind::F64);
@@ -809,9 +809,9 @@ pub(crate) fn ensure_clog8(m: &mut ModuleIrGen<'_>) -> usize {
     let mut fp2 = FpMask::EMPTY;
     fp2.set(0);
     fp2.set(1);
-    let mag = b.call_ext(hypot_b, alloc::vec![args[0], args[1]], fp2.clone(), true);
-    let re = b.call_ext(log_b, alloc::vec![mag], fp1, true);
-    let im = b.call_ext(atan2_b, alloc::vec![args[1], args[0]], fp2, true);
+    let mag = b.call_c(hypot_b, alloc::vec![args[0], args[1]], fp2.clone(), true);
+    let re = b.call_c(log_b, alloc::vec![mag], fp1, true);
+    let im = b.call_c(atan2_b, alloc::vec![args[1], args[0]], fp2, true);
     b.store(args[2], re, StoreKind::F64);
     let out_im = b.binop_imm(BinOp::Add, args[2], 8);
     b.store(out_im, im, StoreKind::F64);
@@ -960,10 +960,10 @@ pub(crate) fn ensure_csincos8(m: &mut ModuleIrGen<'_>, is_cos: bool) -> usize {
     );
     let mut fp1 = FpMask::EMPTY;
     fp1.set(0);
-    let sa = b.call_ext(sin_b, alloc::vec![args[0]], fp1.clone(), true);
-    let ca = b.call_ext(cos_b, alloc::vec![args[0]], fp1.clone(), true);
-    let shb = b.call_ext(sinh_b, alloc::vec![args[1]], fp1.clone(), true);
-    let chb = b.call_ext(cosh_b, alloc::vec![args[1]], fp1, true);
+    let sa = b.call_c(sin_b, alloc::vec![args[0]], fp1.clone(), true);
+    let ca = b.call_c(cos_b, alloc::vec![args[0]], fp1.clone(), true);
+    let shb = b.call_c(sinh_b, alloc::vec![args[1]], fp1.clone(), true);
+    let chb = b.call_c(cosh_b, alloc::vec![args[1]], fp1, true);
     let (re, im) = if is_cos {
         let r = b.binop(BinOp::Fmul, ca, chb);
         let p = b.binop(BinOp::Fmul, sa, shb);
@@ -1231,7 +1231,7 @@ pub(crate) fn ensure_date_and_time(m: &mut ModuleIrGen<'_>) -> usize {
     let (ent_pc, mut b, args) = begin_helper(m, NAME, &[(LoadKind::I64, false)], false, 0);
     let out = args[0];
     let z = b.imm(0);
-    let raw_t = b.call_ext(time_b, alloc::vec![z], FpMask::EMPTY, false);
+    let raw_t = b.call_c(time_b, alloc::vec![z], FpMask::EMPTY, false);
     let t_s = b.alloc_synthetic_local();
     b.store_local(t_s, raw_t, StoreKind::I64);
     let lt0 = b.binop_imm(BinOp::Lt, raw_t, 0);

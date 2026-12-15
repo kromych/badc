@@ -26,7 +26,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             Ty::LongLong as i64
         };
         let clock_b = self.m.ensure_libc_fn("clock", &[], ret_ty, false);
-        let raw_ticks = self.b.call_ext(clock_b, Vec::new(), FpMask::EMPTY, false);
+        let raw_ticks = self.b.call_c(clock_b, Vec::new(), FpMask::EMPTY, false);
         if self.m.target.is_windows() {
             self.b.extend(raw_ticks, LoadKind::I32)
         } else {
@@ -435,7 +435,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 .ensure_libc_fn("getenv", &[Ty::LongLong as i64], Ty::LongLong as i64, false);
         let res = self
             .b
-            .call_ext(getenv_b, alloc::vec![cname], FpMask::EMPTY, false);
+            .call_c(getenv_b, alloc::vec![cname], FpMask::EMPTY, false);
         self.emit_free(cname);
         let ok_bb = self.b.new_block();
         let bad_bb = self.b.new_block();
@@ -679,7 +679,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     let y = load_v(this, 0);
                     let mo = load_v(this, 1);
                     let d = load_v(this, 2);
-                    let n = this.b.call_ext(
+                    let n = this.b.call_c(
                         snprintf_b,
                         alloc::vec![buf, cap, fmt_p, y, mo, d],
                         FpMask::EMPTY,
@@ -709,7 +709,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     let h = load_v(this, 4);
                     let mi = load_v(this, 5);
                     let s = load_v(this, 6);
-                    let n = this.b.call_ext(
+                    let n = this.b.call_c(
                         snprintf_b,
                         alloc::vec![buf, cap, fmt_p, h, mi, s],
                         FpMask::EMPTY,
@@ -841,7 +841,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.emit_close_units(false);
         let exit_b = self.m.ensure_libc_fn("exit", &[Ty::Int as i64], 0, false);
         self.b
-            .call_ext(exit_b, alloc::vec![code], FpMask::EMPTY, false);
+            .call_c(exit_b, alloc::vec![code], FpMask::EMPTY, false);
     }
 
     fn lower_execute_command_line(&mut self, args: &[Option<HirExpr>]) {
@@ -854,7 +854,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             .ensure_libc_fn("system", &[Ty::LongLong as i64], Ty::Int as i64, false);
         let raw_rc = self
             .b
-            .call_ext(sys_b, alloc::vec![cstr], FpMask::EMPTY, false);
+            .call_c(sys_b, alloc::vec![cstr], FpMask::EMPTY, false);
         if let Some(Some(es)) = args.get(2) {
             let exit_code = if self.m.target.is_windows() {
                 raw_rc
@@ -944,7 +944,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 .ensure_libc_fn("strlen", &[Ty::LongLong as i64], Ty::LongLong as i64, false);
         let slen = self
             .b
-            .call_ext(strlen_b, alloc::vec![cstr], FpMask::EMPTY, false);
+            .call_c(strlen_b, alloc::vec![cstr], FpMask::EMPTY, false);
         let trunc_s = self.b.alloc_synthetic_local();
         let z0 = self.b.imm(0);
         self.b.store_local(trunc_s, z0, StoreKind::I64);

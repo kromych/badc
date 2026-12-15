@@ -639,7 +639,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         );
         let mut fpm = FpMask::EMPTY;
         fpm.set(0);
-        let frac = self.b.call_ext(frexp_b, alloc::vec![f, exp_p], fpm, true);
+        let frac = self.b.call_c(frexp_b, alloc::vec![f, exp_p], fpm, true);
         let exp = self.b.load(exp_p, LoadKind::I32);
         (frac, exp)
     }
@@ -655,7 +655,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         );
         let mut fpm = FpMask::EMPTY;
         fpm.set(0);
-        self.b.call_ext(ldexp_b, alloc::vec![f, e], fpm, true)
+        self.b.call_c(ldexp_b, alloc::vec![f, e], fpm, true)
     }
 
     pub(super) fn call_libm_unary(
@@ -671,7 +671,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             .ensure_libc_fn(cname, &[Ty::Double as i64], Ty::Double as i64, false);
         let mut fpm = FpMask::EMPTY;
         fpm.set(0);
-        let r = self.b.call_ext(b_idx, alloc::vec![f], fpm, true);
+        let r = self.b.call_c(b_idx, alloc::vec![f], fpm, true);
         self.coerce_rval_base(RVal::Scalar(r), BaseType::REAL8, res_base)
     }
 

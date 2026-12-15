@@ -175,7 +175,7 @@ impl ModuleIrGen<'_> {
             // STD_ERROR_HANDLE.
             Some(get) => {
                 let which = b.imm(-12);
-                b.call_ext(get, Vec::from([which]), FpMask::EMPTY, false)
+                b.call_c(get, Vec::from([which]), FpMask::EMPTY, false)
             }
             None => b.imm(2),
         };
@@ -187,7 +187,7 @@ impl ModuleIrGen<'_> {
                 }
                 None => Vec::from([out, ptr, len]),
             };
-            let _ = b.call_ext(write, args, FpMask::EMPTY, false);
+            let _ = b.call_c(write, args, FpMask::EMPTY, false);
         };
 
         let (ptr, len) = (b.imm_data(prefix), b.imm(7));
@@ -273,7 +273,7 @@ impl ModuleIrGen<'_> {
         b.switch_to(tail);
         let (ptr, len) = (b.imm_data(newline), b.imm(1));
         write_bytes(&mut b, ptr, len);
-        let _ = b.call_ext(abort, Vec::new(), FpMask::EMPTY, false);
+        let _ = b.call_c(abort, Vec::new(), FpMask::EMPTY, false);
         b.unreachable();
         b.place_region_members();
         b.set_end_pc(pc + 1);

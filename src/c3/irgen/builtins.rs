@@ -59,7 +59,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     TypeId::VOID_PTR,
                     false,
                 );
-                self.b.call_ext(
+                self.b.call_c(
                     bidx,
                     alloc::vec![vals[0], vals[1], vals[2]],
                     FpMask::EMPTY,
@@ -73,7 +73,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     TypeId::VOID_PTR,
                     false,
                 );
-                self.b.call_ext(
+                self.b.call_c(
                     bidx,
                     alloc::vec![vals[0], vals[1], vals[2]],
                     FpMask::EMPTY,
@@ -636,7 +636,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             .ensure_named_libc_binding(cname, &[res_ty], res_ty, false);
         let mut mask = FpMask::EMPTY;
         mask.set(0);
-        let r = self.b.call_ext(bidx, alloc::vec![v], mask, true);
+        let r = self.b.call_c(bidx, alloc::vec![v], mask, true);
         if is_f32 { self.b.mark_f32(r) } else { r }
     }
 
@@ -664,7 +664,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         let mut mask = FpMask::EMPTY;
         mask.set(0);
         mask.set(1);
-        let r = self.b.call_ext(bidx, alloc::vec![a, b], mask, true);
+        let r = self.b.call_c(bidx, alloc::vec![a, b], mask, true);
         if is_f32 { self.b.mark_f32(r) } else { r }
     }
 
@@ -690,7 +690,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         let mut mask = FpMask::EMPTY;
         mask.set(0);
         mask.set(1);
-        let r = self.b.call_ext(bidx, alloc::vec![ten, x], mask, true);
+        let r = self.b.call_c(bidx, alloc::vec![ten, x], mask, true);
         if is_f32 { self.b.mark_f32(r) } else { r }
     }
 
@@ -1103,7 +1103,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             .m
             .ensure_named_libc_binding("syscall", &[TypeId::LONG], TypeId::LONG, true);
         let n = vals.len();
-        let call = self.b.call_ext(bidx, vals, FpMask::EMPTY, false);
+        let call = self.b.call_c(bidx, vals, FpMask::EMPTY, false);
         let mut widths = ArgWidths::default();
         for i in 0..n {
             widths.set(i, 8);
@@ -1122,7 +1122,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     TypeId::ULONG,
                     false,
                 );
-                self.b.call_ext(bidx, Vec::new(), FpMask::EMPTY, false)
+                self.b.call_c(bidx, Vec::new(), FpMask::EMPTY, false)
             }
             Target::LinuxAarch64 | Target::LinuxX64 => {
                 let ts_slot = self.b.alloc_synthetic_struct(16, 8);
@@ -1136,7 +1136,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 );
                 let _ = self
                     .b
-                    .call_ext(bidx, alloc::vec![clk_id, ts_addr], FpMask::EMPTY, false);
+                    .call_c(bidx, alloc::vec![clk_id, ts_addr], FpMask::EMPTY, false);
                 let sec = self.b.load(ts_addr, LoadKind::I64);
                 let nsec_addr = self.b.binop_imm(BinOp::Add, ts_addr, 8);
                 let nsec = self.b.load(nsec_addr, LoadKind::I64);
@@ -1147,7 +1147,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 let bidx = self
                     .m
                     .ensure_named_libc_binding("clock", &[], TypeId::LONG, false);
-                self.b.call_ext(bidx, Vec::new(), FpMask::EMPTY, false)
+                self.b.call_c(bidx, Vec::new(), FpMask::EMPTY, false)
             }
         }
     }
@@ -1156,7 +1156,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         let bidx = self
             .m
             .ensure_named_libc_binding("fegetround", &[], TypeId::INT, false);
-        let raw = self.b.call_ext(bidx, Vec::new(), FpMask::EMPTY, false);
+        let raw = self.b.call_c(bidx, Vec::new(), FpMask::EMPTY, false);
         let (fe_zero, fe_near, fe_up, fe_down) = super::fe_rounding_modes(self.m.target);
         let mut res = self.b.imm(-1);
         for (fe_code, c3_code) in [(fe_down, 3i64), (fe_up, 2), (fe_near, 1), (fe_zero, 0)] {
@@ -1178,7 +1178,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         let bidx =
             self.m
                 .ensure_named_libc_binding("fesetround", &[TypeId::INT], TypeId::INT, false);
-        self.b.call_ext(bidx, alloc::vec![fe], FpMask::EMPTY, false)
+        self.b.call_c(bidx, alloc::vec![fe], FpMask::EMPTY, false)
     }
 
     pub(crate) fn emit_i128_builtin(

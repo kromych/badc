@@ -23,6 +23,10 @@ pub(crate) enum Mode {
     /// `--dump-bindings` -- print the target's library bindings, one
     /// `<soname> <symbol>` per line, and exit. Takes no source.
     DumpBindings,
+    /// `--dump-c-library` -- print the C library the bundled headers
+    /// describe for the target, as `libc/bindings/<target>.txt` records
+    /// it, and exit. Takes no source.
+    DumpCLibrary,
     /// `--install [<dir>]` -- write every embedded header and the
     /// runtime source under `<dir>` (default `$BADC_HOME`, else
     /// `~/.badc`), recreating the `include/` + `lib/` hierarchy, and
@@ -73,6 +77,7 @@ impl Mode {
             Mode::ListSymbols => "--list-symbols",
             Mode::DumpHeaders => "--dump-headers",
             Mode::DumpBindings => "--dump-bindings",
+            Mode::DumpCLibrary => "--dump-c-library",
             Mode::Install => "--install",
             Mode::DumpPp => "--dump-pp",
             Mode::BuildArchive => "--ar",

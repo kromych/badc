@@ -1685,6 +1685,7 @@ impl Parser {
             "--list-symbols" => self.claim(Mode::ListSymbols)?,
             "--dump-headers" => self.claim(Mode::DumpHeaders)?,
             "--dump-bindings" => self.claim(Mode::DumpBindings)?,
+            "--dump-c-library" => self.claim(Mode::DumpCLibrary)?,
             // `--install [<dir>]`: the optional destination is the first
             // positional token; a bare `--install` defaults to $BADC_HOME,
             // else ~/.badc.
@@ -3386,6 +3387,7 @@ impl Parser {
                     | Mode::ListSymbols
                     | Mode::DumpHeaders
                     | Mode::DumpBindings
+                    | Mode::DumpCLibrary
                     | Mode::Jit
                     | Mode::DumpNativeLink
             )

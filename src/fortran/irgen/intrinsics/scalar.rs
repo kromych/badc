@@ -89,7 +89,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                         .ensure_libc_fn("round", &[Ty::Double as i64], Ty::Double as i64, false);
                 let mut fpm = FpMask::EMPTY;
                 fpm.set(0);
-                let r = self.b.call_ext(round_b, alloc::vec![f], fpm, true);
+                let r = self.b.call_c(round_b, alloc::vec![f], fpm, true);
                 let i = self.b.fp_cast(FpCastKind::FpToInt, r);
                 self.coerce_rval_base(RVal::Scalar(i), BaseType::INT8, res_base)
             }
@@ -123,7 +123,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     );
                     let mut fpm = FpMask::EMPTY;
                     fpm.set(0);
-                    self.b.call_ext(round_b, alloc::vec![f], fpm, true)
+                    self.b.call_c(round_b, alloc::vec![f], fpm, true)
                 };
                 self.coerce_rval_base(RVal::Scalar(r), BaseType::REAL8, res_base)
             }
@@ -234,7 +234,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     let mut fp2 = FpMask::EMPTY;
                     fp2.set(0);
                     fp2.set(1);
-                    let mag = self.b.call_ext(hypot_b, alloc::vec![r8, i8], fp2, true);
+                    let mag = self.b.call_c(hypot_b, alloc::vec![r8, i8], fp2, true);
                     self.coerce_rval_base(RVal::Scalar(mag), BaseType::REAL8, res_base)
                 }
                 Some((RVal::Scalar(v), bt)) if bt.is_real() => {
@@ -371,7 +371,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 let mut fp2 = FpMask::EMPTY;
                 fp2.set(0);
                 fp2.set(1);
-                let r = self.b.call_ext(b_idx, alloc::vec![f0, f1], fp2, true);
+                let r = self.b.call_c(b_idx, alloc::vec![f0, f1], fp2, true);
                 self.coerce_rval_base(RVal::Scalar(r), BaseType::REAL8, res_base)
             }
             _ => unreachable!(),
@@ -405,7 +405,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     let mut fp2 = FpMask::EMPTY;
                     fp2.set(0);
                     fp2.set(1);
-                    let r = self.b.call_ext(fmod_b, alloc::vec![a, p], fp2, true);
+                    let r = self.b.call_c(fmod_b, alloc::vec![a, p], fp2, true);
                     let out = if kind == Mod {
                         r
                     } else {
@@ -1238,7 +1238,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 let off = self.b.binop(BinOp::Mul, iv, sl_cl);
                 let dst = self.b.binop(BinOp::Add, buf, off);
                 self.b
-                    .call_ext(memcpy_b, alloc::vec![dst, *sp, sl_cl], FpMask::EMPTY, false);
+                    .call_c(memcpy_b, alloc::vec![dst, *sp, sl_cl], FpMask::EMPTY, false);
                 let ni = self.b.binop_imm(BinOp::Add, iv, 1);
                 self.b.store_local(i_s, ni, StoreKind::I64);
                 self.b.jmp(head);
@@ -1478,7 +1478,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     let mut fp2 = FpMask::EMPTY;
                     fp2.set(0);
                     fp2.set(1);
-                    let r = self.b.call_ext(na_b, alloc::vec![x, dir], fp2, true);
+                    let r = self.b.call_c(na_b, alloc::vec![x, dir], fp2, true);
                     let mut w = ArgWidths::default();
                     w.set(0, 4);
                     w.set(1, 4);
@@ -1506,7 +1506,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     let mut fp2 = FpMask::EMPTY;
                     fp2.set(0);
                     fp2.set(1);
-                    let r = self.b.call_ext(na_b, alloc::vec![x, dir], fp2, true);
+                    let r = self.b.call_c(na_b, alloc::vec![x, dir], fp2, true);
                     self.coerce_rval_base(RVal::Scalar(r), BaseType::REAL8, res_base)
                 }
             }

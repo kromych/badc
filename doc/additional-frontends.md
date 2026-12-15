@@ -98,6 +98,15 @@ its C name; a C3 function binds to C through `extern` and `@cname`. A C3
 which resolve as `-l` does. Hare modules compile to relocatable objects
 (`badc -c mod.ha -o mod.o`) that badc's linker links.
 
+A C library function that a Modula-2, C3, Zig or Fortran program declares,
+or that the frontend calls for it, binds as in a C program that declares it
+without including its header (C17 7.1.4p2): to the library and symbol the
+bundled headers bind it to for the target, which
+`libc/bindings/<target>.txt` records and `badc --dump-c-library` prints. A
+name the headers bind to no part of the C library is an external reference,
+which the link resolves from badc's own C library where it defines the
+function: on Windows, the C99 `printf` family and `fflush` and `fclose`.
+
 ## What is checked
 
 Each frontend has its unit tests

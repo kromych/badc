@@ -618,7 +618,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             self.b.branch_nonzero(probe_new, exists_bb, create_bb);
             self.b.switch_to(exists_bb);
             self.b
-                .call_ext(fclose_b, alloc::vec![probe_new], FpMask::EMPTY, false);
+                .call_c(fclose_b, alloc::vec![probe_new], FpMask::EMPTY, false);
             self.b.store_local(exists_s, one, StoreKind::I64);
             self.b.jmp(open_done_bb);
             self.b.switch_to(create_bb);
@@ -647,7 +647,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             self.b.branch_nonzero(probe_old, old_ok_bb, open_done_bb);
             self.b.switch_to(old_ok_bb);
             self.b
-                .call_ext(fclose_b, alloc::vec![probe_old], FpMask::EMPTY, false);
+                .call_c(fclose_b, alloc::vec![probe_old], FpMask::EMPTY, false);
             let f_ow = open_mode(self, UnitAccess::Replace);
             self.b.store_local(fp_s, f_ow, StoreKind::I64);
             self.b.jmp(open_done_bb);
@@ -719,7 +719,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         );
         let z_off = self.b.imm(0);
         let seek_end = self.b.imm(2);
-        self.b.call_ext(
+        self.b.call_c(
             fseek_b,
             alloc::vec![fp, z_off, seek_end],
             FpMask::EMPTY,
@@ -746,7 +746,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 .ensure_libc_fn("strlen", &[Ty::LongLong as i64], Ty::LongLong as i64, false);
         let slen = self
             .b
-            .call_ext(strlen_b, alloc::vec![fname_cstr], FpMask::EMPTY, false);
+            .call_c(strlen_b, alloc::vec![fname_cstr], FpMask::EMPTY, false);
         let alloc_n = self.b.binop_imm(BinOp::Add, slen, 1);
         let heap_p = self.emit_malloc(alloc_n);
         let copy_nm_bb = self.b.new_block();
@@ -939,7 +939,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 .ensure_libc_fn("strlen", &[Ty::LongLong as i64], Ty::LongLong as i64, false);
         let slen = self
             .b
-            .call_ext(strlen_b, alloc::vec![cstr], FpMask::EMPTY, false);
+            .call_c(strlen_b, alloc::vec![cstr], FpMask::EMPTY, false);
         let len_ok = self.b.binop_imm(BinOp::Eq, slen, target_lower.len() as i64);
         let chk_bb = self.b.new_block();
         let done_bb = self.b.new_block();
@@ -1052,7 +1052,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 self.m
                     .ensure_libc_fn("remove", &[Ty::LongLong as i64], Ty::Int as i64, false);
             self.b
-                .call_ext(remove_b, alloc::vec![np], FpMask::EMPTY, false);
+                .call_c(remove_b, alloc::vec![np], FpMask::EMPTY, false);
             self.b.jmp(free_bb);
             self.b.switch_to(free_bb);
         }
@@ -1113,7 +1113,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     false,
                 );
                 self.b
-                    .call_ext(fseek_b, alloc::vec![fp, z, z], FpMask::EMPTY, false);
+                    .call_c(fseek_b, alloc::vec![fp, z, z], FpMask::EMPTY, false);
                 self.emit_reset_slot_mode(slot_idx);
             }
             // No flush after input: C17 7.21.5.2 leaves that undefined, and msvcrt then
@@ -1202,7 +1202,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 self.b.branch_nonzero(has, cl_bb, done_bb);
                 self.b.switch_to(cl_bb);
                 self.b
-                    .call_ext(fclose_b, alloc::vec![fp], FpMask::EMPTY, false);
+                    .call_c(fclose_b, alloc::vec![fp], FpMask::EMPTY, false);
                 self.b.jmp(done_bb);
                 self.b.switch_to(done_bb);
                 self.store_iostat(ex, has);
@@ -1251,7 +1251,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 self.b.switch_to(cmp_bb);
                 let cmp = self
                     .b
-                    .call_ext(strcmp_b, alloc::vec![np, cstr], FpMask::EMPTY, false);
+                    .call_c(strcmp_b, alloc::vec![np, cstr], FpMask::EMPTY, false);
                 let cmp64 = self.b.extend(cmp, LoadKind::I32);
                 let eq = self.b.binop_imm(BinOp::Eq, cmp64, 0);
                 self.b.branch_nonzero(eq, hit_bb, next_bb);
@@ -1296,11 +1296,11 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 self.b.branch_nonzero(fp, ok_bb, done_bb);
                 self.b.switch_to(ok_bb);
                 self.b
-                    .call_ext(fseek_b, alloc::vec![fp, z, seek_end], FpMask::EMPTY, false);
+                    .call_c(fseek_b, alloc::vec![fp, z, seek_end], FpMask::EMPTY, false);
                 let sz = emit_ftell_i64(self.m, &mut self.b, fp);
                 self.b.store_local(sz_s, sz, StoreKind::I64);
                 self.b
-                    .call_ext(fclose_b, alloc::vec![fp], FpMask::EMPTY, false);
+                    .call_c(fclose_b, alloc::vec![fp], FpMask::EMPTY, false);
                 self.b.jmp(done_bb);
                 self.b.switch_to(done_bb);
             } else if let Some(fp) = unit_fp {
@@ -1311,10 +1311,10 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 self.b.switch_to(ok_bb);
                 let cur = emit_ftell_i64(self.m, &mut self.b, fp);
                 self.b
-                    .call_ext(fseek_b, alloc::vec![fp, z, seek_end], FpMask::EMPTY, false);
+                    .call_c(fseek_b, alloc::vec![fp, z, seek_end], FpMask::EMPTY, false);
                 let sz = emit_ftell_i64(self.m, &mut self.b, fp);
                 self.b
-                    .call_ext(fseek_b, alloc::vec![fp, cur, z], FpMask::EMPTY, false);
+                    .call_c(fseek_b, alloc::vec![fp, cur, z], FpMask::EMPTY, false);
                 self.b.store_local(sz_s, sz, StoreKind::I64);
                 self.b.jmp(done_bb);
                 self.b.switch_to(done_bb);

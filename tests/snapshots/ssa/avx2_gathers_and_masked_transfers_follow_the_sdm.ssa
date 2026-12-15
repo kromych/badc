@@ -2431,7 +2431,7 @@ fn ent_pc=1342 n_params=6 variadic=false locals=1
     v13  Imm(0)                                           -> -
     v14  Imm(0)                                           -> -
     v15  Imm(128)                                         -> -
-    v16  CallExt { binding_idx=106, args=[v1, v14, v15], fp_arg_mask=0x0 } -> x0
+    v16  CallExt { binding_idx=107, args=[v1, v14, v15], fp_arg_mask=0x0 } -> x0
     v17  Imm(0)                                           -> -
     v18  BinopI { op=add, lhs=v1, rhs_imm=64 }            -> -
     v19  Imm(32)                                          -> -
@@ -2726,7 +2726,7 @@ fn ent_pc=1342 n_params=6 variadic=false locals=1
     v124 ImmData(416)                                     -> x1
     v125 BinopI { op=add, lhs=v124, rhs_imm=512 }         -> x1
     v126 Binop { op=add, lhs=v125, rhs=v118 }             -> x6
-    v127 CallExt { binding_idx=108, args=[v123, v126, v5], fp_arg_mask=0x0 } -> x0
+    v127 CallExt { binding_idx=109, args=[v123, v126, v5], fp_arg_mask=0x0 } -> x0
     v128 LoadLocal { off=-1, kind=I64 }                   -> x7
     v129 LifetimeEnd(-1)                                  -> -
     v130 Imm(0)                                           -> -
@@ -2773,7 +2773,7 @@ fn ent_pc=1342 n_params=6 variadic=false locals=1
     v140 Binop { op=mul, lhs=v5, rhs=v23 }                -> x1
     v141 Extend { value=v140, kind=I32, nsw }             -> x1
     v142 Binop { op=add, lhs=v132, rhs=v141 }             -> x6
-    v143 CallExt { binding_idx=108, args=[v139, v142, v5], fp_arg_mask=0x0 } -> x0
+    v143 CallExt { binding_idx=109, args=[v139, v142, v5], fp_arg_mask=0x0 } -> x0
     v144 LoadLocal { off=-1, kind=I64 }                   -> x7
     v145 LifetimeEnd(-1)                                  -> -
     v146 Imm(0)                                           -> -
@@ -2946,7 +2946,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v135 LocalAddr(-16)                                   -> x0
     v136 BinopI { op=add, lhs=v135, rhs_imm=96 }          -> x6
     v137 Imm(16)                                          -> -
-    v138 CallExt { binding_idx=107, args=[v134, v136, v137], fp_arg_mask=0x0 } -> x0
+    v138 CallExt { binding_idx=108, args=[v134, v136, v137], fp_arg_mask=0x0 } -> x0
     v139 BinopI { op=ne, lhs=v138, rhs_imm=0 }            -> -
     terminator Bz { cond=v138, target=b842, fall=b8 }
   block 8  start_pc=0
@@ -3099,7 +3099,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v279 LocalAddr(-16)                                   -> x0
     v280 BinopI { op=add, lhs=v279, rhs_imm=96 }          -> x6
     v281 Imm(32)                                          -> -
-    v282 CallExt { binding_idx=107, args=[v278, v280, v281], fp_arg_mask=0x0 } -> x0
+    v282 CallExt { binding_idx=108, args=[v278, v280, v281], fp_arg_mask=0x0 } -> x0
     v283 BinopI { op=ne, lhs=v282, rhs_imm=0 }            -> -
     terminator Bz { cond=v282, target=b835, fall=b18 }
   block 18  start_pc=0
@@ -3254,7 +3254,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v426 LocalAddr(-16)                                   -> x0
     v427 BinopI { op=add, lhs=v426, rhs_imm=96 }          -> x6
     v428 Imm(16)                                          -> -
-    v429 CallExt { binding_idx=107, args=[v425, v427, v428], fp_arg_mask=0x0 } -> x0
+    v429 CallExt { binding_idx=108, args=[v425, v427, v428], fp_arg_mask=0x0 } -> x0
     v430 BinopI { op=ne, lhs=v429, rhs_imm=0 }            -> -
     terminator Bz { cond=v429, target=b828, fall=b28 }
   block 28  start_pc=0
@@ -3408,7 +3408,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v566 LocalAddr(-16)                                   -> x0
     v567 BinopI { op=add, lhs=v566, rhs_imm=96 }          -> x6
     v568 Imm(32)                                          -> -
-    v569 CallExt { binding_idx=107, args=[v565, v567, v568], fp_arg_mask=0x0 } -> x0
+    v569 CallExt { binding_idx=108, args=[v565, v567, v568], fp_arg_mask=0x0 } -> x0
     v570 BinopI { op=ne, lhs=v569, rhs_imm=0 }            -> -
     terminator Bz { cond=v569, target=b821, fall=b38 }
   block 38  start_pc=0
@@ -3573,7 +3573,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v731 LocalAddr(-16)                                   -> x0
     v732 BinopI { op=add, lhs=v731, rhs_imm=96 }          -> x6
     v733 Imm(16)                                          -> -
-    v734 CallExt { binding_idx=107, args=[v730, v732, v733], fp_arg_mask=0x0 } -> x0
+    v734 CallExt { binding_idx=108, args=[v730, v732, v733], fp_arg_mask=0x0 } -> x0
     v735 BinopI { op=ne, lhs=v734, rhs_imm=0 }            -> -
     terminator Bz { cond=v734, target=b814, fall=b48 }
   block 48  start_pc=0
@@ -3737,7 +3737,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v886 LocalAddr(-16)                                   -> x0
     v887 BinopI { op=add, lhs=v886, rhs_imm=96 }          -> x6
     v888 Imm(32)                                          -> -
-    v889 CallExt { binding_idx=107, args=[v885, v887, v888], fp_arg_mask=0x0 } -> x0
+    v889 CallExt { binding_idx=108, args=[v885, v887, v888], fp_arg_mask=0x0 } -> x0
     v890 BinopI { op=ne, lhs=v889, rhs_imm=0 }            -> -
     terminator Bz { cond=v889, target=b807, fall=b58 }
   block 58  start_pc=0
@@ -3904,7 +3904,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v1045 LocalAddr(-16)                                   -> x0
     v1046 BinopI { op=add, lhs=v1045, rhs_imm=96 }         -> x6
     v1047 Imm(16)                                          -> -
-    v1048 CallExt { binding_idx=107, args=[v1044, v1046, v1047], fp_arg_mask=0x0 } -> x0
+    v1048 CallExt { binding_idx=108, args=[v1044, v1046, v1047], fp_arg_mask=0x0 } -> x0
     v1049 BinopI { op=ne, lhs=v1048, rhs_imm=0 }           -> -
     terminator Bz { cond=v1048, target=b800, fall=b68 }
   block 68  start_pc=0
@@ -4070,7 +4070,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v1197 LocalAddr(-16)                                   -> x0
     v1198 BinopI { op=add, lhs=v1197, rhs_imm=96 }         -> x6
     v1199 Imm(32)                                          -> -
-    v1200 CallExt { binding_idx=107, args=[v1196, v1198, v1199], fp_arg_mask=0x0 } -> x0
+    v1200 CallExt { binding_idx=108, args=[v1196, v1198, v1199], fp_arg_mask=0x0 } -> x0
     v1201 BinopI { op=ne, lhs=v1200, rhs_imm=0 }           -> -
     terminator Bz { cond=v1200, target=b793, fall=b78 }
   block 78  start_pc=0
@@ -4226,7 +4226,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v1345 LocalAddr(-16)                                   -> x0
     v1346 BinopI { op=add, lhs=v1345, rhs_imm=96 }         -> x6
     v1347 Imm(16)                                          -> -
-    v1348 CallExt { binding_idx=107, args=[v1344, v1346, v1347], fp_arg_mask=0x0 } -> x0
+    v1348 CallExt { binding_idx=108, args=[v1344, v1346, v1347], fp_arg_mask=0x0 } -> x0
     v1349 BinopI { op=ne, lhs=v1348, rhs_imm=0 }           -> -
     terminator Bz { cond=v1348, target=b786, fall=b88 }
   block 88  start_pc=0
@@ -4378,7 +4378,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v1494 LocalAddr(-16)                                   -> x0
     v1495 BinopI { op=add, lhs=v1494, rhs_imm=96 }         -> x6
     v1496 Imm(16)                                          -> -
-    v1497 CallExt { binding_idx=107, args=[v1493, v1495, v1496], fp_arg_mask=0x0 } -> x0
+    v1497 CallExt { binding_idx=108, args=[v1493, v1495, v1496], fp_arg_mask=0x0 } -> x0
     v1498 BinopI { op=ne, lhs=v1497, rhs_imm=0 }           -> -
     terminator Bz { cond=v1497, target=b779, fall=b98 }
   block 98  start_pc=0
@@ -4532,7 +4532,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v1640 LocalAddr(-16)                                   -> x0
     v1641 BinopI { op=add, lhs=v1640, rhs_imm=96 }         -> x6
     v1642 Imm(16)                                          -> -
-    v1643 CallExt { binding_idx=107, args=[v1639, v1641, v1642], fp_arg_mask=0x0 } -> x0
+    v1643 CallExt { binding_idx=108, args=[v1639, v1641, v1642], fp_arg_mask=0x0 } -> x0
     v1644 BinopI { op=ne, lhs=v1643, rhs_imm=0 }           -> -
     terminator Bz { cond=v1643, target=b772, fall=b108 }
   block 108  start_pc=0
@@ -4684,7 +4684,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v1775 LocalAddr(-16)                                   -> x0
     v1776 BinopI { op=add, lhs=v1775, rhs_imm=96 }         -> x6
     v1777 Imm(32)                                          -> -
-    v1778 CallExt { binding_idx=107, args=[v1774, v1776, v1777], fp_arg_mask=0x0 } -> x0
+    v1778 CallExt { binding_idx=108, args=[v1774, v1776, v1777], fp_arg_mask=0x0 } -> x0
     v1779 BinopI { op=ne, lhs=v1778, rhs_imm=0 }           -> -
     terminator Bz { cond=v1778, target=b765, fall=b118 }
   block 118  start_pc=0
@@ -4775,7 +4775,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v1873 LocalAddr(-16)                                   -> x0
     v1874 BinopI { op=add, lhs=v1873, rhs_imm=96 }         -> x6
     v1875 Imm(16)                                          -> -
-    v1876 CallExt { binding_idx=107, args=[v1872, v1874, v1875], fp_arg_mask=0x0 } -> x0
+    v1876 CallExt { binding_idx=108, args=[v1872, v1874, v1875], fp_arg_mask=0x0 } -> x0
     v1877 BinopI { op=ne, lhs=v1876, rhs_imm=0 }           -> -
     terminator Bz { cond=v1876, target=b763, fall=b123 }
   block 123  start_pc=0
@@ -4865,7 +4865,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v1970 LocalAddr(-16)                                   -> x0
     v1971 BinopI { op=add, lhs=v1970, rhs_imm=96 }         -> x6
     v1972 Imm(16)                                          -> -
-    v1973 CallExt { binding_idx=107, args=[v1969, v1971, v1972], fp_arg_mask=0x0 } -> x0
+    v1973 CallExt { binding_idx=108, args=[v1969, v1971, v1972], fp_arg_mask=0x0 } -> x0
     v1974 BinopI { op=ne, lhs=v1973, rhs_imm=0 }           -> -
     terminator Bz { cond=v1973, target=b761, fall=b128 }
   block 128  start_pc=0
@@ -4955,7 +4955,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v2067 LocalAddr(-16)                                   -> x0
     v2068 BinopI { op=add, lhs=v2067, rhs_imm=96 }         -> x6
     v2069 Imm(16)                                          -> -
-    v2070 CallExt { binding_idx=107, args=[v2066, v2068, v2069], fp_arg_mask=0x0 } -> x0
+    v2070 CallExt { binding_idx=108, args=[v2066, v2068, v2069], fp_arg_mask=0x0 } -> x0
     v2071 BinopI { op=ne, lhs=v2070, rhs_imm=0 }           -> -
     terminator Bz { cond=v2070, target=b759, fall=b133 }
   block 133  start_pc=0
@@ -5045,7 +5045,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v2164 LocalAddr(-16)                                   -> x0
     v2165 BinopI { op=add, lhs=v2164, rhs_imm=96 }         -> x6
     v2166 Imm(32)                                          -> -
-    v2167 CallExt { binding_idx=107, args=[v2163, v2165, v2166], fp_arg_mask=0x0 } -> x0
+    v2167 CallExt { binding_idx=108, args=[v2163, v2165, v2166], fp_arg_mask=0x0 } -> x0
     v2168 BinopI { op=ne, lhs=v2167, rhs_imm=0 }           -> -
     terminator Bz { cond=v2167, target=b757, fall=b138 }
   block 138  start_pc=0
@@ -5204,7 +5204,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v2323 LocalAddr(-16)                                   -> x0
     v2324 BinopI { op=add, lhs=v2323, rhs_imm=96 }         -> x6
     v2325 Imm(16)                                          -> -
-    v2326 CallExt { binding_idx=107, args=[v2322, v2324, v2325], fp_arg_mask=0x0 } -> x0
+    v2326 CallExt { binding_idx=108, args=[v2322, v2324, v2325], fp_arg_mask=0x0 } -> x0
     v2327 BinopI { op=ne, lhs=v2326, rhs_imm=0 }           -> -
     terminator Bz { cond=v2326, target=b750, fall=b148 }
   block 148  start_pc=0
@@ -5356,7 +5356,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v2466 LocalAddr(-16)                                   -> x0
     v2467 BinopI { op=add, lhs=v2466, rhs_imm=96 }         -> x6
     v2468 Imm(32)                                          -> -
-    v2469 CallExt { binding_idx=107, args=[v2465, v2467, v2468], fp_arg_mask=0x0 } -> x0
+    v2469 CallExt { binding_idx=108, args=[v2465, v2467, v2468], fp_arg_mask=0x0 } -> x0
     v2470 BinopI { op=ne, lhs=v2469, rhs_imm=0 }           -> -
     terminator Bz { cond=v2469, target=b743, fall=b158 }
   block 158  start_pc=0
@@ -5510,7 +5510,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v2612 LocalAddr(-16)                                   -> x0
     v2613 BinopI { op=add, lhs=v2612, rhs_imm=96 }         -> x6
     v2614 Imm(16)                                          -> -
-    v2615 CallExt { binding_idx=107, args=[v2611, v2613, v2614], fp_arg_mask=0x0 } -> x0
+    v2615 CallExt { binding_idx=108, args=[v2611, v2613, v2614], fp_arg_mask=0x0 } -> x0
     v2616 BinopI { op=ne, lhs=v2615, rhs_imm=0 }           -> -
     terminator Bz { cond=v2615, target=b736, fall=b168 }
   block 168  start_pc=0
@@ -5664,7 +5664,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v2752 LocalAddr(-16)                                   -> x0
     v2753 BinopI { op=add, lhs=v2752, rhs_imm=96 }         -> x6
     v2754 Imm(32)                                          -> -
-    v2755 CallExt { binding_idx=107, args=[v2751, v2753, v2754], fp_arg_mask=0x0 } -> x0
+    v2755 CallExt { binding_idx=108, args=[v2751, v2753, v2754], fp_arg_mask=0x0 } -> x0
     v2756 BinopI { op=ne, lhs=v2755, rhs_imm=0 }           -> -
     terminator Bz { cond=v2755, target=b729, fall=b178 }
   block 178  start_pc=0
@@ -5829,7 +5829,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v2917 LocalAddr(-16)                                   -> x0
     v2918 BinopI { op=add, lhs=v2917, rhs_imm=96 }         -> x6
     v2919 Imm(16)                                          -> -
-    v2920 CallExt { binding_idx=107, args=[v2916, v2918, v2919], fp_arg_mask=0x0 } -> x0
+    v2920 CallExt { binding_idx=108, args=[v2916, v2918, v2919], fp_arg_mask=0x0 } -> x0
     v2921 BinopI { op=ne, lhs=v2920, rhs_imm=0 }           -> -
     terminator Bz { cond=v2920, target=b722, fall=b188 }
   block 188  start_pc=0
@@ -5993,7 +5993,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v3072 LocalAddr(-16)                                   -> x0
     v3073 BinopI { op=add, lhs=v3072, rhs_imm=96 }         -> x6
     v3074 Imm(32)                                          -> -
-    v3075 CallExt { binding_idx=107, args=[v3071, v3073, v3074], fp_arg_mask=0x0 } -> x0
+    v3075 CallExt { binding_idx=108, args=[v3071, v3073, v3074], fp_arg_mask=0x0 } -> x0
     v3076 BinopI { op=ne, lhs=v3075, rhs_imm=0 }           -> -
     terminator Bz { cond=v3075, target=b715, fall=b198 }
   block 198  start_pc=0
@@ -6159,7 +6159,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v3230 LocalAddr(-16)                                   -> x0
     v3231 BinopI { op=add, lhs=v3230, rhs_imm=96 }         -> x6
     v3232 Imm(16)                                          -> -
-    v3233 CallExt { binding_idx=107, args=[v3229, v3231, v3232], fp_arg_mask=0x0 } -> x0
+    v3233 CallExt { binding_idx=108, args=[v3229, v3231, v3232], fp_arg_mask=0x0 } -> x0
     v3234 BinopI { op=ne, lhs=v3233, rhs_imm=0 }           -> -
     terminator Bz { cond=v3233, target=b708, fall=b208 }
   block 208  start_pc=0
@@ -6325,7 +6325,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v3382 LocalAddr(-16)                                   -> x0
     v3383 BinopI { op=add, lhs=v3382, rhs_imm=96 }         -> x6
     v3384 Imm(32)                                          -> -
-    v3385 CallExt { binding_idx=107, args=[v3381, v3383, v3384], fp_arg_mask=0x0 } -> x0
+    v3385 CallExt { binding_idx=108, args=[v3381, v3383, v3384], fp_arg_mask=0x0 } -> x0
     v3386 BinopI { op=ne, lhs=v3385, rhs_imm=0 }           -> -
     terminator Bz { cond=v3385, target=b701, fall=b218 }
   block 218  start_pc=0
@@ -6480,7 +6480,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v3529 LocalAddr(-16)                                   -> x0
     v3530 BinopI { op=add, lhs=v3529, rhs_imm=96 }         -> x6
     v3531 Imm(16)                                          -> -
-    v3532 CallExt { binding_idx=107, args=[v3528, v3530, v3531], fp_arg_mask=0x0 } -> x0
+    v3532 CallExt { binding_idx=108, args=[v3528, v3530, v3531], fp_arg_mask=0x0 } -> x0
     v3533 BinopI { op=ne, lhs=v3532, rhs_imm=0 }           -> -
     terminator Bz { cond=v3532, target=b694, fall=b228 }
   block 228  start_pc=0
@@ -6632,7 +6632,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v3678 LocalAddr(-16)                                   -> x0
     v3679 BinopI { op=add, lhs=v3678, rhs_imm=96 }         -> x6
     v3680 Imm(16)                                          -> -
-    v3681 CallExt { binding_idx=107, args=[v3677, v3679, v3680], fp_arg_mask=0x0 } -> x0
+    v3681 CallExt { binding_idx=108, args=[v3677, v3679, v3680], fp_arg_mask=0x0 } -> x0
     v3682 BinopI { op=ne, lhs=v3681, rhs_imm=0 }           -> -
     terminator Bz { cond=v3681, target=b687, fall=b238 }
   block 238  start_pc=0
@@ -6785,7 +6785,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v3823 LocalAddr(-16)                                   -> x0
     v3824 BinopI { op=add, lhs=v3823, rhs_imm=96 }         -> x6
     v3825 Imm(16)                                          -> -
-    v3826 CallExt { binding_idx=107, args=[v3822, v3824, v3825], fp_arg_mask=0x0 } -> x0
+    v3826 CallExt { binding_idx=108, args=[v3822, v3824, v3825], fp_arg_mask=0x0 } -> x0
     v3827 BinopI { op=ne, lhs=v3826, rhs_imm=0 }           -> -
     terminator Bz { cond=v3826, target=b680, fall=b248 }
   block 248  start_pc=0
@@ -6937,7 +6937,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v3958 LocalAddr(-16)                                   -> x0
     v3959 BinopI { op=add, lhs=v3958, rhs_imm=96 }         -> x6
     v3960 Imm(32)                                          -> -
-    v3961 CallExt { binding_idx=107, args=[v3957, v3959, v3960], fp_arg_mask=0x0 } -> x0
+    v3961 CallExt { binding_idx=108, args=[v3957, v3959, v3960], fp_arg_mask=0x0 } -> x0
     v3962 BinopI { op=ne, lhs=v3961, rhs_imm=0 }           -> -
     terminator Bz { cond=v3961, target=b673, fall=b258 }
   block 258  start_pc=0
@@ -7027,7 +7027,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v4055 LocalAddr(-16)                                   -> x0
     v4056 BinopI { op=add, lhs=v4055, rhs_imm=96 }         -> x6
     v4057 Imm(16)                                          -> -
-    v4058 CallExt { binding_idx=107, args=[v4054, v4056, v4057], fp_arg_mask=0x0 } -> x0
+    v4058 CallExt { binding_idx=108, args=[v4054, v4056, v4057], fp_arg_mask=0x0 } -> x0
     v4059 BinopI { op=ne, lhs=v4058, rhs_imm=0 }           -> -
     terminator Bz { cond=v4058, target=b671, fall=b263 }
   block 263  start_pc=0
@@ -7117,7 +7117,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v4152 LocalAddr(-16)                                   -> x0
     v4153 BinopI { op=add, lhs=v4152, rhs_imm=96 }         -> x6
     v4154 Imm(16)                                          -> -
-    v4155 CallExt { binding_idx=107, args=[v4151, v4153, v4154], fp_arg_mask=0x0 } -> x0
+    v4155 CallExt { binding_idx=108, args=[v4151, v4153, v4154], fp_arg_mask=0x0 } -> x0
     v4156 BinopI { op=ne, lhs=v4155, rhs_imm=0 }           -> -
     terminator Bz { cond=v4155, target=b669, fall=b268 }
   block 268  start_pc=0
@@ -7206,7 +7206,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v4248 LocalAddr(-16)                                   -> x0
     v4249 BinopI { op=add, lhs=v4248, rhs_imm=96 }         -> x6
     v4250 Imm(16)                                          -> -
-    v4251 CallExt { binding_idx=107, args=[v4247, v4249, v4250], fp_arg_mask=0x0 } -> x0
+    v4251 CallExt { binding_idx=108, args=[v4247, v4249, v4250], fp_arg_mask=0x0 } -> x0
     v4252 BinopI { op=ne, lhs=v4251, rhs_imm=0 }           -> -
     terminator Bz { cond=v4251, target=b667, fall=b273 }
   block 273  start_pc=0
@@ -7296,7 +7296,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v4345 LocalAddr(-16)                                   -> x0
     v4346 BinopI { op=add, lhs=v4345, rhs_imm=96 }         -> x6
     v4347 Imm(32)                                          -> -
-    v4348 CallExt { binding_idx=107, args=[v4344, v4346, v4347], fp_arg_mask=0x0 } -> x0
+    v4348 CallExt { binding_idx=108, args=[v4344, v4346, v4347], fp_arg_mask=0x0 } -> x0
     v4349 BinopI { op=ne, lhs=v4348, rhs_imm=0 }           -> -
     terminator Bz { cond=v4348, target=b665, fall=b278 }
   block 278  start_pc=0
@@ -7454,7 +7454,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v4503 LocalAddr(-16)                                   -> x0
     v4504 BinopI { op=add, lhs=v4503, rhs_imm=96 }         -> x6
     v4505 Imm(16)                                          -> -
-    v4506 CallExt { binding_idx=107, args=[v4502, v4504, v4505], fp_arg_mask=0x0 } -> x0
+    v4506 CallExt { binding_idx=108, args=[v4502, v4504, v4505], fp_arg_mask=0x0 } -> x0
     v4507 BinopI { op=ne, lhs=v4506, rhs_imm=0 }           -> -
     terminator Bz { cond=v4506, target=b658, fall=b288 }
   block 288  start_pc=0
@@ -7605,7 +7605,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v4645 LocalAddr(-16)                                   -> x0
     v4646 BinopI { op=add, lhs=v4645, rhs_imm=96 }         -> x6
     v4647 Imm(32)                                          -> -
-    v4648 CallExt { binding_idx=107, args=[v4644, v4646, v4647], fp_arg_mask=0x0 } -> x0
+    v4648 CallExt { binding_idx=108, args=[v4644, v4646, v4647], fp_arg_mask=0x0 } -> x0
     v4649 BinopI { op=ne, lhs=v4648, rhs_imm=0 }           -> -
     terminator Bz { cond=v4648, target=b651, fall=b298 }
   block 298  start_pc=0
@@ -7759,7 +7759,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v4791 LocalAddr(-16)                                   -> x0
     v4792 BinopI { op=add, lhs=v4791, rhs_imm=96 }         -> x6
     v4793 Imm(16)                                          -> -
-    v4794 CallExt { binding_idx=107, args=[v4790, v4792, v4793], fp_arg_mask=0x0 } -> x0
+    v4794 CallExt { binding_idx=108, args=[v4790, v4792, v4793], fp_arg_mask=0x0 } -> x0
     v4795 BinopI { op=ne, lhs=v4794, rhs_imm=0 }           -> -
     terminator Bz { cond=v4794, target=b644, fall=b308 }
   block 308  start_pc=0
@@ -7912,7 +7912,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v4930 LocalAddr(-16)                                   -> x0
     v4931 BinopI { op=add, lhs=v4930, rhs_imm=96 }         -> x6
     v4932 Imm(32)                                          -> -
-    v4933 CallExt { binding_idx=107, args=[v4929, v4931, v4932], fp_arg_mask=0x0 } -> x0
+    v4933 CallExt { binding_idx=108, args=[v4929, v4931, v4932], fp_arg_mask=0x0 } -> x0
     v4934 BinopI { op=ne, lhs=v4933, rhs_imm=0 }           -> -
     terminator Bz { cond=v4933, target=b637, fall=b318 }
   block 318  start_pc=0
@@ -8076,7 +8076,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v5094 LocalAddr(-16)                                   -> x0
     v5095 BinopI { op=add, lhs=v5094, rhs_imm=96 }         -> x6
     v5096 Imm(16)                                          -> -
-    v5097 CallExt { binding_idx=107, args=[v5093, v5095, v5096], fp_arg_mask=0x0 } -> x0
+    v5097 CallExt { binding_idx=108, args=[v5093, v5095, v5096], fp_arg_mask=0x0 } -> x0
     v5098 BinopI { op=ne, lhs=v5097, rhs_imm=0 }           -> -
     terminator Bz { cond=v5097, target=b630, fall=b328 }
   block 328  start_pc=0
@@ -8239,7 +8239,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v5248 LocalAddr(-16)                                   -> x0
     v5249 BinopI { op=add, lhs=v5248, rhs_imm=96 }         -> x6
     v5250 Imm(32)                                          -> -
-    v5251 CallExt { binding_idx=107, args=[v5247, v5249, v5250], fp_arg_mask=0x0 } -> x0
+    v5251 CallExt { binding_idx=108, args=[v5247, v5249, v5250], fp_arg_mask=0x0 } -> x0
     v5252 BinopI { op=ne, lhs=v5251, rhs_imm=0 }           -> -
     terminator Bz { cond=v5251, target=b623, fall=b338 }
   block 338  start_pc=0
@@ -8405,7 +8405,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v5406 LocalAddr(-16)                                   -> x0
     v5407 BinopI { op=add, lhs=v5406, rhs_imm=96 }         -> x6
     v5408 Imm(16)                                          -> -
-    v5409 CallExt { binding_idx=107, args=[v5405, v5407, v5408], fp_arg_mask=0x0 } -> x0
+    v5409 CallExt { binding_idx=108, args=[v5405, v5407, v5408], fp_arg_mask=0x0 } -> x0
     v5410 BinopI { op=ne, lhs=v5409, rhs_imm=0 }           -> -
     terminator Bz { cond=v5409, target=b616, fall=b348 }
   block 348  start_pc=0
@@ -8570,7 +8570,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v5557 LocalAddr(-16)                                   -> x0
     v5558 BinopI { op=add, lhs=v5557, rhs_imm=96 }         -> x6
     v5559 Imm(32)                                          -> -
-    v5560 CallExt { binding_idx=107, args=[v5556, v5558, v5559], fp_arg_mask=0x0 } -> x0
+    v5560 CallExt { binding_idx=108, args=[v5556, v5558, v5559], fp_arg_mask=0x0 } -> x0
     v5561 BinopI { op=ne, lhs=v5560, rhs_imm=0 }           -> -
     terminator Bz { cond=v5560, target=b609, fall=b358 }
   block 358  start_pc=0
@@ -8726,7 +8726,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v5663 LocalAddr(-16)                                   -> x0
     v5664 BinopI { op=add, lhs=v5663, rhs_imm=96 }         -> x6
     v5665 Imm(16)                                          -> -
-    v5666 CallExt { binding_idx=107, args=[v5662, v5664, v5665], fp_arg_mask=0x0 } -> x0
+    v5666 CallExt { binding_idx=108, args=[v5662, v5664, v5665], fp_arg_mask=0x0 } -> x0
     v5667 BinopI { op=ne, lhs=v5666, rhs_imm=0 }           -> -
     terminator Bz { cond=v5666, target=b607, fall=b368 }
   block 368  start_pc=0
@@ -8878,7 +8878,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v5765 LocalAddr(-16)                                   -> x0
     v5766 BinopI { op=add, lhs=v5765, rhs_imm=96 }         -> x6
     v5767 Imm(16)                                          -> -
-    v5768 CallExt { binding_idx=107, args=[v5764, v5766, v5767], fp_arg_mask=0x0 } -> x0
+    v5768 CallExt { binding_idx=108, args=[v5764, v5766, v5767], fp_arg_mask=0x0 } -> x0
     v5769 BinopI { op=ne, lhs=v5768, rhs_imm=0 }           -> -
     terminator Bz { cond=v5768, target=b605, fall=b378 }
   block 378  start_pc=0
@@ -9033,7 +9033,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v5870 LocalAddr(-16)                                   -> x0
     v5871 BinopI { op=add, lhs=v5870, rhs_imm=96 }         -> x6
     v5872 Imm(16)                                          -> -
-    v5873 CallExt { binding_idx=107, args=[v5869, v5871, v5872], fp_arg_mask=0x0 } -> x0
+    v5873 CallExt { binding_idx=108, args=[v5869, v5871, v5872], fp_arg_mask=0x0 } -> x0
     v5874 BinopI { op=ne, lhs=v5873, rhs_imm=0 }           -> -
     terminator Bz { cond=v5873, target=b603, fall=b388 }
   block 388  start_pc=0
@@ -9185,7 +9185,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v5972 LocalAddr(-16)                                   -> x0
     v5973 BinopI { op=add, lhs=v5972, rhs_imm=96 }         -> x6
     v5974 Imm(32)                                          -> -
-    v5975 CallExt { binding_idx=107, args=[v5971, v5973, v5974], fp_arg_mask=0x0 } -> x0
+    v5975 CallExt { binding_idx=108, args=[v5971, v5973, v5974], fp_arg_mask=0x0 } -> x0
     v5976 BinopI { op=ne, lhs=v5975, rhs_imm=0 }           -> -
     terminator Bz { cond=v5975, target=b601, fall=b398 }
   block 398  start_pc=0
@@ -9275,7 +9275,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v6069 LocalAddr(-16)                                   -> x0
     v6070 BinopI { op=add, lhs=v6069, rhs_imm=96 }         -> x6
     v6071 Imm(16)                                          -> -
-    v6072 CallExt { binding_idx=107, args=[v6068, v6070, v6071], fp_arg_mask=0x0 } -> x0
+    v6072 CallExt { binding_idx=108, args=[v6068, v6070, v6071], fp_arg_mask=0x0 } -> x0
     v6073 BinopI { op=ne, lhs=v6072, rhs_imm=0 }           -> -
     terminator Bz { cond=v6072, target=b599, fall=b403 }
   block 403  start_pc=0
@@ -9364,7 +9364,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v6165 LocalAddr(-16)                                   -> x0
     v6166 BinopI { op=add, lhs=v6165, rhs_imm=96 }         -> x6
     v6167 Imm(16)                                          -> -
-    v6168 CallExt { binding_idx=107, args=[v6164, v6166, v6167], fp_arg_mask=0x0 } -> x0
+    v6168 CallExt { binding_idx=108, args=[v6164, v6166, v6167], fp_arg_mask=0x0 } -> x0
     v6169 BinopI { op=ne, lhs=v6168, rhs_imm=0 }           -> -
     terminator Bz { cond=v6168, target=b597, fall=b408 }
   block 408  start_pc=0
@@ -9454,7 +9454,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v6262 LocalAddr(-16)                                   -> x0
     v6263 BinopI { op=add, lhs=v6262, rhs_imm=96 }         -> x6
     v6264 Imm(16)                                          -> -
-    v6265 CallExt { binding_idx=107, args=[v6261, v6263, v6264], fp_arg_mask=0x0 } -> x0
+    v6265 CallExt { binding_idx=108, args=[v6261, v6263, v6264], fp_arg_mask=0x0 } -> x0
     v6266 BinopI { op=ne, lhs=v6265, rhs_imm=0 }           -> -
     terminator Bz { cond=v6265, target=b595, fall=b413 }
   block 413  start_pc=0
@@ -9543,7 +9543,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v6358 LocalAddr(-16)                                   -> x0
     v6359 BinopI { op=add, lhs=v6358, rhs_imm=96 }         -> x6
     v6360 Imm(32)                                          -> -
-    v6361 CallExt { binding_idx=107, args=[v6357, v6359, v6360], fp_arg_mask=0x0 } -> x0
+    v6361 CallExt { binding_idx=108, args=[v6357, v6359, v6360], fp_arg_mask=0x0 } -> x0
     v6362 BinopI { op=ne, lhs=v6361, rhs_imm=0 }           -> -
     terminator Bz { cond=v6361, target=b593, fall=b418 }
   block 418  start_pc=0
@@ -9703,7 +9703,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v6468 LocalAddr(-16)                                   -> x0
     v6469 BinopI { op=add, lhs=v6468, rhs_imm=96 }         -> x6
     v6470 Imm(16)                                          -> -
-    v6471 CallExt { binding_idx=107, args=[v6467, v6469, v6470], fp_arg_mask=0x0 } -> x0
+    v6471 CallExt { binding_idx=108, args=[v6467, v6469, v6470], fp_arg_mask=0x0 } -> x0
     v6472 BinopI { op=ne, lhs=v6471, rhs_imm=0 }           -> -
     terminator Bz { cond=v6471, target=b591, fall=b428 }
   block 428  start_pc=0
@@ -9855,7 +9855,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v6570 LocalAddr(-16)                                   -> x0
     v6571 BinopI { op=add, lhs=v6570, rhs_imm=96 }         -> x6
     v6572 Imm(32)                                          -> -
-    v6573 CallExt { binding_idx=107, args=[v6569, v6571, v6572], fp_arg_mask=0x0 } -> x0
+    v6573 CallExt { binding_idx=108, args=[v6569, v6571, v6572], fp_arg_mask=0x0 } -> x0
     v6574 BinopI { op=ne, lhs=v6573, rhs_imm=0 }           -> -
     terminator Bz { cond=v6573, target=b589, fall=b438 }
   block 438  start_pc=0
@@ -10010,7 +10010,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v6675 LocalAddr(-16)                                   -> x0
     v6676 BinopI { op=add, lhs=v6675, rhs_imm=96 }         -> x6
     v6677 Imm(16)                                          -> -
-    v6678 CallExt { binding_idx=107, args=[v6674, v6676, v6677], fp_arg_mask=0x0 } -> x0
+    v6678 CallExt { binding_idx=108, args=[v6674, v6676, v6677], fp_arg_mask=0x0 } -> x0
     v6679 BinopI { op=ne, lhs=v6678, rhs_imm=0 }           -> -
     terminator Bz { cond=v6678, target=b587, fall=b448 }
   block 448  start_pc=0
@@ -10164,7 +10164,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v6779 LocalAddr(-16)                                   -> x0
     v6780 BinopI { op=add, lhs=v6779, rhs_imm=96 }         -> x6
     v6781 Imm(32)                                          -> -
-    v6782 CallExt { binding_idx=107, args=[v6778, v6780, v6781], fp_arg_mask=0x0 } -> x0
+    v6782 CallExt { binding_idx=108, args=[v6778, v6780, v6781], fp_arg_mask=0x0 } -> x0
     v6783 BinopI { op=ne, lhs=v6782, rhs_imm=0 }           -> -
     terminator Bz { cond=v6782, target=b585, fall=b458 }
   block 458  start_pc=0
@@ -10330,7 +10330,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v6895 LocalAddr(-16)                                   -> x0
     v6896 BinopI { op=add, lhs=v6895, rhs_imm=96 }         -> x6
     v6897 Imm(16)                                          -> -
-    v6898 CallExt { binding_idx=107, args=[v6894, v6896, v6897], fp_arg_mask=0x0 } -> x0
+    v6898 CallExt { binding_idx=108, args=[v6894, v6896, v6897], fp_arg_mask=0x0 } -> x0
     v6899 BinopI { op=ne, lhs=v6898, rhs_imm=0 }           -> -
     terminator Bz { cond=v6898, target=b583, fall=b468 }
   block 468  start_pc=0
@@ -10494,7 +10494,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v7009 LocalAddr(-16)                                   -> x0
     v7010 BinopI { op=add, lhs=v7009, rhs_imm=96 }         -> x6
     v7011 Imm(32)                                          -> -
-    v7012 CallExt { binding_idx=107, args=[v7008, v7010, v7011], fp_arg_mask=0x0 } -> x0
+    v7012 CallExt { binding_idx=108, args=[v7008, v7010, v7011], fp_arg_mask=0x0 } -> x0
     v7013 BinopI { op=ne, lhs=v7012, rhs_imm=0 }           -> -
     terminator Bz { cond=v7012, target=b581, fall=b478 }
   block 478  start_pc=0
@@ -10661,7 +10661,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v7126 LocalAddr(-16)                                   -> x0
     v7127 BinopI { op=add, lhs=v7126, rhs_imm=96 }         -> x6
     v7128 Imm(16)                                          -> -
-    v7129 CallExt { binding_idx=107, args=[v7125, v7127, v7128], fp_arg_mask=0x0 } -> x0
+    v7129 CallExt { binding_idx=108, args=[v7125, v7127, v7128], fp_arg_mask=0x0 } -> x0
     v7130 BinopI { op=ne, lhs=v7129, rhs_imm=0 }           -> -
     terminator Bz { cond=v7129, target=b579, fall=b488 }
   block 488  start_pc=0
@@ -10827,7 +10827,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v7242 LocalAddr(-16)                                   -> x0
     v7243 BinopI { op=add, lhs=v7242, rhs_imm=96 }         -> x6
     v7244 Imm(32)                                          -> -
-    v7245 CallExt { binding_idx=107, args=[v7241, v7243, v7244], fp_arg_mask=0x0 } -> x0
+    v7245 CallExt { binding_idx=108, args=[v7241, v7243, v7244], fp_arg_mask=0x0 } -> x0
     v7246 BinopI { op=ne, lhs=v7245, rhs_imm=0 }           -> -
     terminator Bz { cond=v7245, target=b577, fall=b498 }
   block 498  start_pc=0
@@ -10983,7 +10983,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v7348 LocalAddr(-16)                                   -> x0
     v7349 BinopI { op=add, lhs=v7348, rhs_imm=96 }         -> x6
     v7350 Imm(16)                                          -> -
-    v7351 CallExt { binding_idx=107, args=[v7347, v7349, v7350], fp_arg_mask=0x0 } -> x0
+    v7351 CallExt { binding_idx=108, args=[v7347, v7349, v7350], fp_arg_mask=0x0 } -> x0
     v7352 BinopI { op=ne, lhs=v7351, rhs_imm=0 }           -> -
     terminator Bz { cond=v7351, target=b575, fall=b508 }
   block 508  start_pc=0
@@ -11135,7 +11135,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v7450 LocalAddr(-16)                                   -> x0
     v7451 BinopI { op=add, lhs=v7450, rhs_imm=96 }         -> x6
     v7452 Imm(16)                                          -> -
-    v7453 CallExt { binding_idx=107, args=[v7449, v7451, v7452], fp_arg_mask=0x0 } -> x0
+    v7453 CallExt { binding_idx=108, args=[v7449, v7451, v7452], fp_arg_mask=0x0 } -> x0
     v7454 BinopI { op=ne, lhs=v7453, rhs_imm=0 }           -> -
     terminator Bz { cond=v7453, target=b573, fall=b518 }
   block 518  start_pc=0
@@ -11289,7 +11289,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v7554 LocalAddr(-16)                                   -> x0
     v7555 BinopI { op=add, lhs=v7554, rhs_imm=96 }         -> x6
     v7556 Imm(16)                                          -> -
-    v7557 CallExt { binding_idx=107, args=[v7553, v7555, v7556], fp_arg_mask=0x0 } -> x0
+    v7557 CallExt { binding_idx=108, args=[v7553, v7555, v7556], fp_arg_mask=0x0 } -> x0
     v7558 BinopI { op=ne, lhs=v7557, rhs_imm=0 }           -> -
     terminator Bz { cond=v7557, target=b571, fall=b528 }
   block 528  start_pc=0
@@ -11441,7 +11441,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v7656 LocalAddr(-16)                                   -> x0
     v7657 BinopI { op=add, lhs=v7656, rhs_imm=96 }         -> x6
     v7658 Imm(32)                                          -> -
-    v7659 CallExt { binding_idx=107, args=[v7655, v7657, v7658], fp_arg_mask=0x0 } -> x0
+    v7659 CallExt { binding_idx=108, args=[v7655, v7657, v7658], fp_arg_mask=0x0 } -> x0
     v7660 BinopI { op=ne, lhs=v7659, rhs_imm=0 }           -> -
     terminator Bz { cond=v7659, target=b569, fall=b538 }
   block 538  start_pc=0
@@ -11531,7 +11531,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v7753 LocalAddr(-16)                                   -> x0
     v7754 BinopI { op=add, lhs=v7753, rhs_imm=96 }         -> x6
     v7755 Imm(16)                                          -> -
-    v7756 CallExt { binding_idx=107, args=[v7752, v7754, v7755], fp_arg_mask=0x0 } -> x0
+    v7756 CallExt { binding_idx=108, args=[v7752, v7754, v7755], fp_arg_mask=0x0 } -> x0
     v7757 BinopI { op=ne, lhs=v7756, rhs_imm=0 }           -> -
     terminator Bz { cond=v7756, target=b567, fall=b543 }
   block 543  start_pc=0
@@ -11620,7 +11620,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v7849 LocalAddr(-16)                                   -> x0
     v7850 BinopI { op=add, lhs=v7849, rhs_imm=96 }         -> x6
     v7851 Imm(16)                                          -> -
-    v7852 CallExt { binding_idx=107, args=[v7848, v7850, v7851], fp_arg_mask=0x0 } -> x0
+    v7852 CallExt { binding_idx=108, args=[v7848, v7850, v7851], fp_arg_mask=0x0 } -> x0
     v7853 BinopI { op=ne, lhs=v7852, rhs_imm=0 }           -> -
     terminator Bz { cond=v7852, target=b565, fall=b548 }
   block 548  start_pc=0
@@ -11709,7 +11709,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v7945 LocalAddr(-16)                                   -> x0
     v7946 BinopI { op=add, lhs=v7945, rhs_imm=96 }         -> x6
     v7947 Imm(16)                                          -> -
-    v7948 CallExt { binding_idx=107, args=[v7944, v7946, v7947], fp_arg_mask=0x0 } -> x0
+    v7948 CallExt { binding_idx=108, args=[v7944, v7946, v7947], fp_arg_mask=0x0 } -> x0
     v7949 BinopI { op=ne, lhs=v7948, rhs_imm=0 }           -> -
     terminator Bz { cond=v7948, target=b563, fall=b553 }
   block 553  start_pc=0
@@ -11798,7 +11798,7 @@ fn ent_pc=1343 n_params=1 variadic=false locals=17
     v8041 LocalAddr(-16)                                   -> x0
     v8042 BinopI { op=add, lhs=v8041, rhs_imm=96 }         -> x6
     v8043 Imm(32)                                          -> -
-    v8044 CallExt { binding_idx=107, args=[v8040, v8042, v8043], fp_arg_mask=0x0 } -> x0
+    v8044 CallExt { binding_idx=108, args=[v8040, v8042, v8043], fp_arg_mask=0x0 } -> x0
     v8045 BinopI { op=ne, lhs=v8044, rhs_imm=0 }           -> -
     terminator Bz { cond=v8044, target=b561, fall=b558 }
   block 558  start_pc=0
@@ -16491,7 +16491,7 @@ fn ent_pc=1344 n_params=0 variadic=false locals=29
     v74  Binop { op=mul, lhs=v6, rhs=v26 }                -> -
     v75  Extend { value=v39, kind=I32, nsw }              -> x1
     v76  Binop { op=add, lhs=v66, rhs=v75 }               -> x6
-    v77  CallExt { binding_idx=108, args=[v73, v76, v6], fp_arg_mask=0x0 } -> x0
+    v77  CallExt { binding_idx=109, args=[v73, v76, v6], fp_arg_mask=0x0 } -> x0
     v78  LoadLocal { off=-21, kind=I64 }                  -> x6
     v79  LifetimeEnd(-21)                                 -> -
     v80  Imm(0)                                           -> -
@@ -16691,7 +16691,7 @@ fn ent_pc=1344 n_params=0 variadic=false locals=29
     v900 LocalAddr(-358)                                  -> -
     v901 LocalAddr(-8)                                    -> -
     v902 Imm(16)                                          -> -
-    v903 CallExt { binding_idx=107, args=[v900, v901, v902], fp_arg_mask=0x0 } -> x0
+    v903 CallExt { binding_idx=108, args=[v900, v901, v902], fp_arg_mask=0x0 } -> x0
     v904 BinopI { op=ne, lhs=v903, rhs_imm=0 }            -> -
     v905 Imm(1)                                           -> x1
     v906 Imm(0)                                           -> -
@@ -16700,7 +16700,7 @@ fn ent_pc=1344 n_params=0 variadic=false locals=29
     v110 LocalAddr(-359)                                  -> -
     v111 LocalAddr(-8)                                    -> -
     v112 Imm(16)                                          -> -
-    v113 CallExt { binding_idx=107, args=[v110, v111, v112], fp_arg_mask=0x0 } -> x0
+    v113 CallExt { binding_idx=108, args=[v110, v111, v112], fp_arg_mask=0x0 } -> x0
     v114 BinopI { op=ne, lhs=v113, rhs_imm=0 }            -> x1
     v115 BinopI { op=ne, lhs=v114, rhs_imm=0 }            -> - [cmp32]
     v116 Imm(0)                                           -> -
@@ -16752,7 +16752,7 @@ fn ent_pc=1344 n_params=0 variadic=false locals=29
     v234 Binop { op=mul, lhs=v6, rhs=v195 }               -> -
     v235 Extend { value=v208, kind=I32, nsw }             -> x1
     v236 Binop { op=add, lhs=v225, rhs=v235 }             -> x6
-    v237 CallExt { binding_idx=108, args=[v233, v236, v6], fp_arg_mask=0x0 } -> x0
+    v237 CallExt { binding_idx=109, args=[v233, v236, v6], fp_arg_mask=0x0 } -> x0
     v238 LoadLocal { off=-21, kind=I64 }                  -> x6
     v239 LifetimeEnd(-21)                                 -> -
     v240 Extend { value=v6, kind=I32 }                    -> -
@@ -16898,7 +16898,7 @@ fn ent_pc=1344 n_params=0 variadic=false locals=29
     v271 LocalAddr(-4)                                    -> -
     v272 LocalAddr(-8)                                    -> -
     v273 Extend { value=v16, kind=I32 }                   -> -
-    v274 CallExt { binding_idx=107, args=[v271, v272, v16], fp_arg_mask=0x0 } -> x0
+    v274 CallExt { binding_idx=108, args=[v271, v272, v16], fp_arg_mask=0x0 } -> x0
     v275 BinopI { op=ne, lhs=v274, rhs_imm=0 }            -> -
     v276 Imm(1)                                           -> x1
     v277 Imm(0)                                           -> -
@@ -16913,7 +16913,7 @@ fn ent_pc=1344 n_params=0 variadic=false locals=29
     v447 Imm(32)                                          -> x2
     v448 Binop { op=sub, lhs=v447, rhs=v16 }              -> x2
     v449 Extend { value=v448, kind=I32, nsw }             -> -
-    v450 CallExt { binding_idx=107, args=[v219, v446, v448], fp_arg_mask=0x0 } -> x0
+    v450 CallExt { binding_idx=108, args=[v219, v446, v448], fp_arg_mask=0x0 } -> x0
     v451 BinopI { op=ne, lhs=v450, rhs_imm=0 }            -> x1
     v452 BinopI { op=ne, lhs=v451, rhs_imm=0 }            -> - [cmp32]
     v453 Imm(0)                                           -> -
@@ -17406,7 +17406,7 @@ fn ent_pc=1344 n_params=0 variadic=false locals=29
     v991 LocalAddr(-355)                                  -> -
     v992 LocalAddr(-8)                                    -> -
     v993 Imm(32)                                          -> -
-    v994 CallExt { binding_idx=107, args=[v991, v992, v993], fp_arg_mask=0x0 } -> x0
+    v994 CallExt { binding_idx=108, args=[v991, v992, v993], fp_arg_mask=0x0 } -> x0
     v995 BinopI { op=ne, lhs=v994, rhs_imm=0 }            -> -
     v996 Imm(1)                                           -> x1
     v997 Imm(0)                                           -> -
@@ -17415,7 +17415,7 @@ fn ent_pc=1344 n_params=0 variadic=false locals=29
     v135 LocalAddr(-356)                                  -> -
     v136 LocalAddr(-8)                                    -> -
     v137 Imm(32)                                          -> -
-    v138 CallExt { binding_idx=107, args=[v135, v136, v137], fp_arg_mask=0x0 } -> x0
+    v138 CallExt { binding_idx=108, args=[v135, v136, v137], fp_arg_mask=0x0 } -> x0
     v139 BinopI { op=ne, lhs=v138, rhs_imm=0 }            -> x1
     v140 BinopI { op=ne, lhs=v139, rhs_imm=0 }            -> - [cmp32]
     v141 Imm(0)                                           -> -
@@ -17558,7 +17558,7 @@ fn ent_pc=1344 n_params=0 variadic=false locals=29
     v1084 LocalAddr(-358)                                  -> -
     v1085 LocalAddr(-8)                                    -> -
     v1086 Imm(16)                                          -> -
-    v1087 CallExt { binding_idx=107, args=[v1084, v1085, v1086], fp_arg_mask=0x0 } -> x0
+    v1087 CallExt { binding_idx=108, args=[v1084, v1085, v1086], fp_arg_mask=0x0 } -> x0
     v1088 BinopI { op=ne, lhs=v1087, rhs_imm=0 }           -> -
     v1089 Imm(1)                                           -> x1
     v1090 Imm(0)                                           -> -
@@ -17567,7 +17567,7 @@ fn ent_pc=1344 n_params=0 variadic=false locals=29
     v169 LocalAddr(-360)                                  -> -
     v170 LocalAddr(-8)                                    -> -
     v171 Imm(16)                                          -> -
-    v172 CallExt { binding_idx=107, args=[v169, v170, v171], fp_arg_mask=0x0 } -> x0
+    v172 CallExt { binding_idx=108, args=[v169, v170, v171], fp_arg_mask=0x0 } -> x0
     v173 BinopI { op=ne, lhs=v172, rhs_imm=0 }            -> x1
     v174 BinopI { op=ne, lhs=v173, rhs_imm=0 }            -> - [cmp32]
     v175 Imm(0)                                           -> -
@@ -17702,7 +17702,7 @@ fn ent_pc=1344 n_params=0 variadic=false locals=29
     v1175 LocalAddr(-355)                                  -> -
     v1176 LocalAddr(-8)                                    -> -
     v1177 Imm(32)                                          -> -
-    v1178 CallExt { binding_idx=107, args=[v1175, v1176, v1177], fp_arg_mask=0x0 } -> x0
+    v1178 CallExt { binding_idx=108, args=[v1175, v1176, v1177], fp_arg_mask=0x0 } -> x0
     v1179 BinopI { op=ne, lhs=v1178, rhs_imm=0 }           -> -
     v1180 Imm(1)                                           -> x1
     v1181 Imm(0)                                           -> -
@@ -17711,7 +17711,7 @@ fn ent_pc=1344 n_params=0 variadic=false locals=29
     v182 LocalAddr(-357)                                  -> -
     v183 LocalAddr(-8)                                    -> -
     v184 Imm(32)                                          -> -
-    v185 CallExt { binding_idx=107, args=[v182, v183, v184], fp_arg_mask=0x0 } -> x0
+    v185 CallExt { binding_idx=108, args=[v182, v183, v184], fp_arg_mask=0x0 } -> x0
     v186 BinopI { op=ne, lhs=v185, rhs_imm=0 }            -> x1
     v187 BinopI { op=ne, lhs=v186, rhs_imm=0 }            -> - [cmp32]
     v188 Imm(0)                                           -> -
@@ -18542,7 +18542,7 @@ fn ent_pc=1345 n_params=0 variadic=false locals=13
     v762 LocalAddr(-105)                                  -> -
     v763 LocalAddr(-12)                                   -> -
     v764 Imm(32)                                          -> -
-    v765 CallExt { binding_idx=107, args=[v762, v753, v764], fp_arg_mask=0x0 } -> x0
+    v765 CallExt { binding_idx=108, args=[v762, v753, v764], fp_arg_mask=0x0 } -> x0
     v766 BinopI { op=ne, lhs=v765, rhs_imm=0 }            -> -
     v767 Imm(1)                                           -> x3
     v768 Imm(0)                                           -> -
@@ -18551,7 +18551,7 @@ fn ent_pc=1345 n_params=0 variadic=false locals=13
     v769 LocalAddr(-107)                                  -> -
     v770 LocalAddr(-12)                                   -> -
     v771 Imm(32)                                          -> -
-    v772 CallExt { binding_idx=107, args=[v769, v770, v771], fp_arg_mask=0x0 } -> x0
+    v772 CallExt { binding_idx=108, args=[v769, v770, v771], fp_arg_mask=0x0 } -> x0
     v773 BinopI { op=ne, lhs=v772, rhs_imm=0 }            -> x3
     v774 BinopI { op=ne, lhs=v773, rhs_imm=0 }            -> - [cmp32]
     v775 Imm(0)                                           -> -
@@ -18593,7 +18593,7 @@ fn ent_pc=1345 n_params=0 variadic=false locals=13
     v809 LocalAddr(-109)                                  -> -
     v810 LocalAddr(-8)                                    -> -
     v811 Imm(32)                                          -> -
-    v812 CallExt { binding_idx=107, args=[v806, v810, v811], fp_arg_mask=0x0 } -> x0
+    v812 CallExt { binding_idx=108, args=[v806, v810, v811], fp_arg_mask=0x0 } -> x0
     v813 BinopI { op=ne, lhs=v812, rhs_imm=0 }            -> x0
     v814 Binop { op=or, lhs=v776, rhs=v813 }              -> x3
     v815 Imm(0)                                           -> -
@@ -18688,7 +18688,7 @@ fn ent_pc=1345 n_params=0 variadic=false locals=13
     v904 LocalAddr(-110)                                  -> -
     v905 LocalAddr(-8)                                    -> -
     v906 Imm(32)                                          -> -
-    v907 CallExt { binding_idx=107, args=[v899, v818, v906], fp_arg_mask=0x0 } -> x0
+    v907 CallExt { binding_idx=108, args=[v899, v818, v906], fp_arg_mask=0x0 } -> x0
     v908 BinopI { op=ne, lhs=v907, rhs_imm=0 }            -> x0
     v909 Binop { op=or, lhs=v814, rhs=v908 }              -> x3
     v910 Imm(0)                                           -> -
@@ -18816,7 +18816,7 @@ fn ent_pc=1345 n_params=0 variadic=false locals=13
     v1024 LocalAddr(-111)                                  -> -
     v1025 LocalAddr(-4)                                    -> -
     v1026 Imm(32)                                          -> -
-    v1027 CallExt { binding_idx=107, args=[v1019, v977, v1026], fp_arg_mask=0x0 } -> x0
+    v1027 CallExt { binding_idx=108, args=[v1019, v977, v1026], fp_arg_mask=0x0 } -> x0
     v1028 BinopI { op=ne, lhs=v1027, rhs_imm=0 }           -> x0
     v1029 Binop { op=or, lhs=v974, rhs=v1028 }             -> x0
     v1030 Imm(0)                                           -> -
@@ -19204,7 +19204,7 @@ fn ent_pc=1346 n_params=0 variadic=false locals=20
     v721 LocalAddr(-308)                                  -> -
     v722 LocalAddr(-12)                                   -> -
     v723 Imm(32)                                          -> -
-    v724 CallExt { binding_idx=107, args=[v707, v711, v723], fp_arg_mask=0x0 } -> x0
+    v724 CallExt { binding_idx=108, args=[v707, v711, v723], fp_arg_mask=0x0 } -> x0
     v725 BinopI { op=ne, lhs=v724, rhs_imm=0 }            -> x3
     v726 BinopI { op=or, lhs=v725, rhs_imm=0 }            -> -
     v727 Imm(0)                                           -> -
@@ -19307,7 +19307,7 @@ fn ent_pc=1346 n_params=0 variadic=false locals=20
     v824 LocalAddr(-309)                                  -> -
     v825 LocalAddr(-16)                                   -> -
     v826 Imm(32)                                          -> -
-    v827 CallExt { binding_idx=107, args=[v772, v825, v826], fp_arg_mask=0x0 } -> x0
+    v827 CallExt { binding_idx=108, args=[v772, v825, v826], fp_arg_mask=0x0 } -> x0
     v828 BinopI { op=ne, lhs=v827, rhs_imm=0 }            -> -
     v829 Imm(1)                                           -> x1
     v830 Imm(0)                                           -> -
@@ -19316,7 +19316,7 @@ fn ent_pc=1346 n_params=0 variadic=false locals=20
     v6   LocalAddr(-310)                                  -> -
     v7   LocalAddr(-16)                                   -> -
     v8   Imm(32)                                          -> -
-    v9   CallExt { binding_idx=107, args=[v6, v7, v8], fp_arg_mask=0x0 } -> x0
+    v9   CallExt { binding_idx=108, args=[v6, v7, v8], fp_arg_mask=0x0 } -> x0
     v10  BinopI { op=ne, lhs=v9, rhs_imm=0 }              -> x1
     v11  BinopI { op=ne, lhs=v10, rhs_imm=0 }             -> - [cmp32]
     v12  Imm(0)                                           -> -
@@ -19330,7 +19330,7 @@ fn ent_pc=1346 n_params=0 variadic=false locals=20
     v18  LocalAddr(-8)                                    -> -
     v19  Imm(0)                                           -> -
     v20  Imm(64)                                          -> -
-    v21  CallExt { binding_idx=106, args=[v18, v19, v20], fp_arg_mask=0x0 } -> x0
+    v21  CallExt { binding_idx=107, args=[v18, v19, v20], fp_arg_mask=0x0 } -> x0
     v22  LocalAddr(-8)                                    -> x0
     v23  BinopI { op=add, lhs=v22, rhs_imm=33 }           -> -
     v24  LocalAddr(-8)                                    -> -
@@ -19422,7 +19422,7 @@ fn ent_pc=1346 n_params=0 variadic=false locals=20
     v110 BinopI { op=add, lhs=v22, rhs_imm=5 }            -> x7
     v111 LocalAddr(-12)                                   -> -
     v112 Imm(16)                                          -> -
-    v113 CallExt { binding_idx=107, args=[v110, v111, v112], fp_arg_mask=0x0 } -> x0
+    v113 CallExt { binding_idx=108, args=[v110, v111, v112], fp_arg_mask=0x0 } -> x0
     v114 BinopI { op=ne, lhs=v113, rhs_imm=0 }            -> -
     v115 Imm(1)                                           -> x1
     v116 Imm(0)                                           -> -
@@ -19433,7 +19433,7 @@ fn ent_pc=1346 n_params=0 variadic=false locals=20
     v119 LocalAddr(-12)                                   -> x0
     v120 BinopI { op=add, lhs=v119, rhs_imm=16 }          -> x6
     v121 Imm(16)                                          -> -
-    v122 CallExt { binding_idx=107, args=[v118, v120, v121], fp_arg_mask=0x0 } -> x0
+    v122 CallExt { binding_idx=108, args=[v118, v120, v121], fp_arg_mask=0x0 } -> x0
     v123 BinopI { op=ne, lhs=v122, rhs_imm=0 }            -> x1
     v124 BinopI { op=ne, lhs=v123, rhs_imm=0 }            -> - [cmp32]
     v125 Imm(0)                                           -> -
@@ -19447,7 +19447,7 @@ fn ent_pc=1346 n_params=0 variadic=false locals=20
     v131 LocalAddr(-8)                                    -> -
     v132 Imm(0)                                           -> -
     v133 Imm(64)                                          -> -
-    v134 CallExt { binding_idx=106, args=[v131, v132, v133], fp_arg_mask=0x0 } -> x0
+    v134 CallExt { binding_idx=107, args=[v131, v132, v133], fp_arg_mask=0x0 } -> x0
     v135 LocalAddr(-8)                                    -> -
     v136 BinopI { op=add, lhs=v135, rhs_imm=32 }          -> -
     v137 LocalAddr(-8)                                    -> -
@@ -19498,7 +19498,7 @@ fn ent_pc=1346 n_params=0 variadic=false locals=20
     v182 LocalAddr(-8)                                    -> -
     v183 LocalAddr(-16)                                   -> -
     v184 Imm(16)                                          -> -
-    v185 CallExt { binding_idx=107, args=[v135, v183, v184], fp_arg_mask=0x0 } -> x0
+    v185 CallExt { binding_idx=108, args=[v135, v183, v184], fp_arg_mask=0x0 } -> x0
     v186 BinopI { op=ne, lhs=v185, rhs_imm=0 }            -> -
     v187 Imm(1)                                           -> x1
     v188 Imm(0)                                           -> -
@@ -19509,7 +19509,7 @@ fn ent_pc=1346 n_params=0 variadic=false locals=20
     v191 LocalAddr(-16)                                   -> x0
     v192 BinopI { op=add, lhs=v191, rhs_imm=16 }          -> x6
     v193 Imm(16)                                          -> -
-    v194 CallExt { binding_idx=107, args=[v190, v192, v193], fp_arg_mask=0x0 } -> x0
+    v194 CallExt { binding_idx=108, args=[v190, v192, v193], fp_arg_mask=0x0 } -> x0
     v195 BinopI { op=ne, lhs=v194, rhs_imm=0 }            -> x1
     v196 BinopI { op=ne, lhs=v195, rhs_imm=0 }            -> - [cmp32]
     v197 Imm(0)                                           -> -
@@ -19523,7 +19523,7 @@ fn ent_pc=1346 n_params=0 variadic=false locals=20
     v203 LocalAddr(-8)                                    -> -
     v204 Imm(0)                                           -> -
     v205 Imm(64)                                          -> -
-    v206 CallExt { binding_idx=106, args=[v203, v204, v205], fp_arg_mask=0x0 } -> x0
+    v206 CallExt { binding_idx=107, args=[v203, v204, v205], fp_arg_mask=0x0 } -> x0
     v207 LocalAddr(-8)                                    -> -
     v208 BinopI { op=add, lhs=v207, rhs_imm=32 }          -> -
     v209 LocalAddr(-8)                                    -> -
@@ -19574,7 +19574,7 @@ fn ent_pc=1346 n_params=0 variadic=false locals=20
     v254 LocalAddr(-8)                                    -> -
     v255 LocalAddr(-16)                                   -> -
     v256 Imm(16)                                          -> -
-    v257 CallExt { binding_idx=107, args=[v207, v255, v256], fp_arg_mask=0x0 } -> x0
+    v257 CallExt { binding_idx=108, args=[v207, v255, v256], fp_arg_mask=0x0 } -> x0
     v258 BinopI { op=ne, lhs=v257, rhs_imm=0 }            -> -
     v259 Imm(1)                                           -> x1
     v260 Imm(0)                                           -> -
@@ -19585,7 +19585,7 @@ fn ent_pc=1346 n_params=0 variadic=false locals=20
     v263 LocalAddr(-16)                                   -> x0
     v264 BinopI { op=add, lhs=v263, rhs_imm=16 }          -> x6
     v265 Imm(16)                                          -> -
-    v266 CallExt { binding_idx=107, args=[v262, v264, v265], fp_arg_mask=0x0 } -> x0
+    v266 CallExt { binding_idx=108, args=[v262, v264, v265], fp_arg_mask=0x0 } -> x0
     v267 BinopI { op=ne, lhs=v266, rhs_imm=0 }            -> x1
     v268 BinopI { op=ne, lhs=v267, rhs_imm=0 }            -> - [cmp32]
     v269 Imm(0)                                           -> -
@@ -19617,7 +19617,7 @@ fn ent_pc=1346 n_params=0 variadic=false locals=20
     v293 Imm(32)                                          -> -
     v294 BinopI { op=add, lhs=v275, rhs_imm=32 }          -> x7
     v295 LocalAddr(-12)                                   -> -
-    v296 CallExt { binding_idx=107, args=[v294, v295, v293], fp_arg_mask=0x0 } -> x0
+    v296 CallExt { binding_idx=108, args=[v294, v295, v293], fp_arg_mask=0x0 } -> x0
     v297 BinopI { op=ne, lhs=v296, rhs_imm=0 }            -> x0
     v298 Binop { op=or, lhs=v272, rhs=v297 }              -> x3
     v299 Imm(0)                                           -> -
@@ -19648,7 +19648,7 @@ fn ent_pc=1346 n_params=0 variadic=false locals=20
     v324 LocalAddr(-311)                                  -> -
     v325 LocalAddr(-12)                                   -> -
     v326 Imm(32)                                          -> -
-    v327 CallExt { binding_idx=107, args=[v309, v325, v326], fp_arg_mask=0x0 } -> x0
+    v327 CallExt { binding_idx=108, args=[v309, v325, v326], fp_arg_mask=0x0 } -> x0
     v328 BinopI { op=ne, lhs=v327, rhs_imm=0 }            -> -
     v329 Imm(1)                                           -> x1
     v330 Imm(0)                                           -> -
@@ -19657,7 +19657,7 @@ fn ent_pc=1346 n_params=0 variadic=false locals=20
     v331 LocalAddr(-312)                                  -> -
     v332 LocalAddr(-16)                                   -> -
     v333 Imm(32)                                          -> -
-    v334 CallExt { binding_idx=107, args=[v331, v332, v333], fp_arg_mask=0x0 } -> x0
+    v334 CallExt { binding_idx=108, args=[v331, v332, v333], fp_arg_mask=0x0 } -> x0
     v335 BinopI { op=ne, lhs=v334, rhs_imm=0 }            -> x1
     v336 BinopI { op=ne, lhs=v335, rhs_imm=0 }            -> - [cmp32]
     v337 Imm(0)                                           -> -
@@ -19694,7 +19694,7 @@ fn ent_pc=1346 n_params=0 variadic=false locals=20
     v366 ImmData(1504)                                    -> -
     v367 LocalAddr(-16)                                   -> -
     v368 Imm(32)                                          -> -
-    v369 CallExt { binding_idx=107, args=[v343, v367, v368], fp_arg_mask=0x0 } -> x0
+    v369 CallExt { binding_idx=108, args=[v343, v367, v368], fp_arg_mask=0x0 } -> x0
     v370 BinopI { op=ne, lhs=v369, rhs_imm=0 }            -> -
     v371 Imm(1)                                           -> x1
     v372 Imm(0)                                           -> -
@@ -19703,7 +19703,7 @@ fn ent_pc=1346 n_params=0 variadic=false locals=20
     v373 ImmData(1536)                                    -> -
     v374 LocalAddr(-16)                                   -> -
     v375 Imm(32)                                          -> -
-    v376 CallExt { binding_idx=107, args=[v373, v374, v375], fp_arg_mask=0x0 } -> x0
+    v376 CallExt { binding_idx=108, args=[v373, v374, v375], fp_arg_mask=0x0 } -> x0
     v377 BinopI { op=ne, lhs=v376, rhs_imm=0 }            -> x1
     v378 BinopI { op=ne, lhs=v377, rhs_imm=0 }            -> - [cmp32]
     v379 Imm(0)                                           -> -
@@ -22568,7 +22568,7 @@ fn ent_pc=1348 n_params=0 variadic=false locals=49
     v692 Copy { value=v453, fp=true }                     -> [spill 18]
     v693 Copy { value=v454, fp=true }                     -> [spill 4]
     v694 Copy { value=v463, fp=true }                     -> [spill 0]
-    v695 CallExt { binding_idx=107, args=[v682, v683, v684], fp_arg_mask=0x0 } -> x0
+    v695 CallExt { binding_idx=108, args=[v682, v683, v684], fp_arg_mask=0x0 } -> x0
     v696 BinopI { op=ne, lhs=v695, rhs_imm=0 }            -> x3
     v697 BinopI { op=or, lhs=v696, rhs_imm=0 }            -> -
     v698 Imm(0)                                           -> -
@@ -22621,7 +22621,7 @@ fn ent_pc=1348 n_params=0 variadic=false locals=49
     v745 LocalAddr(-318)                                  -> -
     v746 LocalAddr(-49)                                   -> -
     v747 Imm(16)                                          -> -
-    v748 CallExt { binding_idx=107, args=[v745, v746, v747], fp_arg_mask=0x0 } -> x0
+    v748 CallExt { binding_idx=108, args=[v745, v746, v747], fp_arg_mask=0x0 } -> x0
     v749 BinopI { op=ne, lhs=v748, rhs_imm=0 }            -> x0
     v750 Binop { op=or, lhs=v696, rhs=v749 }              -> x3
     v751 Imm(0)                                           -> -
@@ -22764,7 +22764,7 @@ fn ent_pc=1348 n_params=0 variadic=false locals=49
     v888 LocalAddr(-37)                                   -> -
     v889 LocalAddr(-41)                                   -> -
     v890 Imm(32)                                          -> -
-    v891 CallExt { binding_idx=107, args=[v888, v889, v890], fp_arg_mask=0x0 } -> x0
+    v891 CallExt { binding_idx=108, args=[v888, v889, v890], fp_arg_mask=0x0 } -> x0
     v892 BinopI { op=ne, lhs=v891, rhs_imm=0 }            -> x0
     v893 Binop { op=or, lhs=v750, rhs=v892 }              -> x3
     v894 Imm(0)                                           -> -
@@ -22823,7 +22823,7 @@ fn ent_pc=1348 n_params=0 variadic=false locals=49
     v947 LocalAddr(-2)                                    -> -
     v948 LocalAddr(-41)                                   -> -
     v949 Imm(16)                                          -> -
-    v950 CallExt { binding_idx=107, args=[v947, v948, v949], fp_arg_mask=0x0 } -> x0
+    v950 CallExt { binding_idx=108, args=[v947, v948, v949], fp_arg_mask=0x0 } -> x0
     v951 BinopI { op=ne, lhs=v950, rhs_imm=0 }            -> x0
     v952 Binop { op=or, lhs=v893, rhs=v951 }              -> x3
     v953 Imm(0)                                           -> -
@@ -22934,7 +22934,7 @@ fn ent_pc=1348 n_params=0 variadic=false locals=49
     v1058 LocalAddr(-310)                                  -> -
     v1059 LocalAddr(-41)                                   -> -
     v1060 Imm(32)                                          -> -
-    v1061 CallExt { binding_idx=107, args=[v1058, v1059, v1060], fp_arg_mask=0x0 } -> x0
+    v1061 CallExt { binding_idx=108, args=[v1058, v1059, v1060], fp_arg_mask=0x0 } -> x0
     v1062 BinopI { op=ne, lhs=v1061, rhs_imm=0 }           -> x0
     v1063 Binop { op=or, lhs=v952, rhs=v1062 }             -> x3
     v1064 Imm(0)                                           -> -
@@ -23134,7 +23134,7 @@ fn ent_pc=1348 n_params=0 variadic=false locals=49
     v1258 LocalAddr(-309)                                  -> -
     v1259 LocalAddr(-49)                                   -> -
     v1260 Imm(32)                                          -> -
-    v1261 CallExt { binding_idx=107, args=[v1230, v1190, v1260], fp_arg_mask=0x0 } -> x0
+    v1261 CallExt { binding_idx=108, args=[v1230, v1190, v1260], fp_arg_mask=0x0 } -> x0
     v1262 BinopI { op=ne, lhs=v1261, rhs_imm=0 }           -> x0
     v1263 Binop { op=or, lhs=v1063, rhs=v1262 }            -> x3
     v1264 Imm(0)                                           -> -
@@ -23184,7 +23184,7 @@ fn ent_pc=1348 n_params=0 variadic=false locals=49
     v1308 LocalAddr(-311)                                  -> -
     v1309 LocalAddr(-33)                                   -> -
     v1310 Imm(32)                                          -> -
-    v1311 CallExt { binding_idx=107, args=[v1288, v1270, v1310], fp_arg_mask=0x0 } -> x0
+    v1311 CallExt { binding_idx=108, args=[v1288, v1270, v1310], fp_arg_mask=0x0 } -> x0
     v1312 BinopI { op=ne, lhs=v1311, rhs_imm=0 }           -> -
     v1313 Imm(1)                                           -> x1
     v1314 Imm(0)                                           -> -
@@ -23193,7 +23193,7 @@ fn ent_pc=1348 n_params=0 variadic=false locals=49
     v1315 LocalAddr(-312)                                  -> -
     v1316 LocalAddr(-29)                                   -> -
     v1317 Imm(32)                                          -> -
-    v1318 CallExt { binding_idx=107, args=[v1315, v1316, v1317], fp_arg_mask=0x0 } -> x0
+    v1318 CallExt { binding_idx=108, args=[v1315, v1316, v1317], fp_arg_mask=0x0 } -> x0
     v1319 BinopI { op=ne, lhs=v1318, rhs_imm=0 }           -> x1
     v1320 BinopI { op=ne, lhs=v1319, rhs_imm=0 }           -> - [cmp32]
     v1321 Imm(0)                                           -> -
@@ -23208,7 +23208,7 @@ fn ent_pc=1348 n_params=0 variadic=false locals=49
     v1326 LocalAddr(-313)                                  -> -
     v1327 LocalAddr(-25)                                   -> -
     v1328 Imm(32)                                          -> -
-    v1329 CallExt { binding_idx=107, args=[v1326, v1327, v1328], fp_arg_mask=0x0 } -> x0
+    v1329 CallExt { binding_idx=108, args=[v1326, v1327, v1328], fp_arg_mask=0x0 } -> x0
     v1330 BinopI { op=ne, lhs=v1329, rhs_imm=0 }           -> x0
     v1331 BinopI { op=ne, lhs=v1330, rhs_imm=0 }           -> - [cmp32]
     v1332 Imm(0)                                           -> -
@@ -23264,7 +23264,7 @@ fn ent_pc=1348 n_params=0 variadic=false locals=49
     v1380 LocalAddr(-314)                                  -> -
     v1381 LocalAddr(-21)                                   -> -
     v1382 Imm(32)                                          -> -
-    v1383 CallExt { binding_idx=107, args=[v1357, v1342, v1382], fp_arg_mask=0x0 } -> x0
+    v1383 CallExt { binding_idx=108, args=[v1357, v1342, v1382], fp_arg_mask=0x0 } -> x0
     v1384 BinopI { op=ne, lhs=v1383, rhs_imm=0 }           -> -
     v1385 Imm(1)                                           -> x1
     v1386 Imm(0)                                           -> -
@@ -23273,7 +23273,7 @@ fn ent_pc=1348 n_params=0 variadic=false locals=49
     v1387 LocalAddr(-315)                                  -> -
     v1388 LocalAddr(-17)                                   -> -
     v1389 Imm(32)                                          -> -
-    v1390 CallExt { binding_idx=107, args=[v1387, v1388, v1389], fp_arg_mask=0x0 } -> x0
+    v1390 CallExt { binding_idx=108, args=[v1387, v1388, v1389], fp_arg_mask=0x0 } -> x0
     v1391 BinopI { op=ne, lhs=v1390, rhs_imm=0 }           -> x1
     v1392 BinopI { op=ne, lhs=v1391, rhs_imm=0 }           -> - [cmp32]
     v1393 Imm(0)                                           -> -
@@ -23288,7 +23288,7 @@ fn ent_pc=1348 n_params=0 variadic=false locals=49
     v1398 LocalAddr(-316)                                  -> -
     v1399 LocalAddr(-13)                                   -> -
     v1400 Imm(32)                                          -> -
-    v1401 CallExt { binding_idx=107, args=[v1398, v1399, v1400], fp_arg_mask=0x0 } -> x0
+    v1401 CallExt { binding_idx=108, args=[v1398, v1399, v1400], fp_arg_mask=0x0 } -> x0
     v1402 BinopI { op=ne, lhs=v1401, rhs_imm=0 }           -> x0
     v1403 BinopI { op=ne, lhs=v1402, rhs_imm=0 }           -> - [cmp32]
     v1404 Imm(0)                                           -> -
@@ -23332,7 +23332,7 @@ fn ent_pc=1348 n_params=0 variadic=false locals=49
     v1440 LocalAddr(-317)                                  -> -
     v1441 LocalAddr(-9)                                    -> -
     v1442 Imm(32)                                          -> -
-    v1443 CallExt { binding_idx=107, args=[v1433, v1436, v1442], fp_arg_mask=0x0 } -> x0
+    v1443 CallExt { binding_idx=108, args=[v1433, v1436, v1442], fp_arg_mask=0x0 } -> x0
     v1444 BinopI { op=ne, lhs=v1443, rhs_imm=0 }           -> x0
     v1445 Binop { op=or, lhs=v1407, rhs=v1444 }            -> x0
     v1446 Imm(0)                                           -> -

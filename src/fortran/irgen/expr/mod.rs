@@ -2218,7 +2218,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     let mut fpm = FpMask::EMPTY;
                     fpm.set(0);
                     fpm.set(1);
-                    let res = self.b.call_ext(pow_b, alloc::vec![af, bf], fpm, true);
+                    let res = self.b.call_c(pow_b, alloc::vec![af, bf], fpm, true);
                     return if k <= 4 {
                         RVal::Scalar(self.b.fp_narrow_to_f32(res))
                     } else {

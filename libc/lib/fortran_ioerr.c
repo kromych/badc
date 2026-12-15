@@ -4,8 +4,8 @@
 #include <string.h>
 typedef long long i64;
 #ifdef _WIN32
-// msvcrt.dll's own fflush and fclose, as the frontend's calls bind them: no unit's stream
-// is one of memstream.c, whose wrappers in libc/lib/stdio_flush.c look msvcrt.dll up.
+// msvcrt.dll's own fflush and fclose: no unit's stream is one of memstream.c, whose
+// wrappers in libc/lib/stdio_flush.c look msvcrt.dll up.
 #pragma dylib(msvcrt, "msvcrt.dll")
 #pragma binding(msvcrt::__badc_f90_fflush, "fflush")
 #pragma binding(msvcrt::__badc_f90_fclose, "fclose")

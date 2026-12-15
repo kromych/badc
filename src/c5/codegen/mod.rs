@@ -45,8 +45,10 @@ pub(crate) mod abi_classify;
 pub(crate) mod asm_fold;
 #[cfg(feature = "c3")]
 mod asm_writes;
+mod c_library;
 #[cfg(feature = "c3")]
 pub(crate) use asm_writes::asm_template_writes;
+pub use c_library::CExport;
 mod jit;
 pub(crate) mod listing;
 pub(crate) mod magic;
@@ -500,32 +502,6 @@ impl Target {
     /// symbol, not only a GOT's (dyld's bind stream, ELF dynamic relocations).
     pub fn binds_data_imports(self) -> bool {
         self.binary_format() != BinaryFormat::Pe
-    }
-
-    /// Whether badc's own C library defines the C library function `name`
-    /// for this target, in place of the system library's: the C99 printf
-    /// family on Windows, which msvcrt.dll lacks or formats as before C99.
-    /// The bundled headers bind no such name, and a link takes it from
-    /// libc/lib.
-    pub fn libc_defines(self, name: &str) -> bool {
-        self.is_windows()
-            && matches!(
-                name,
-                "printf"
-                    | "fprintf"
-                    | "sprintf"
-                    | "snprintf"
-                    | "vprintf"
-                    | "vfprintf"
-                    | "vsprintf"
-                    | "vsnprintf"
-                    | "wprintf"
-                    | "fwprintf"
-                    | "swprintf"
-                    | "vwprintf"
-                    | "vfwprintf"
-                    | "vswprintf"
-            )
     }
 
     /// Target matching the host this build of badc is running on, or

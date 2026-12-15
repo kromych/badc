@@ -12,7 +12,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::c5::codegen::abi_classify::{FlatField, HomogeneousAggregate, ScalarKind};
-use crate::c5::codegen::ssa::build::SsaBuilder;
+use crate::c5::codegen::ssa::build::{CCallee, SsaBuilder};
 use crate::c5::codegen::{ArgPlacement, CallConv, StdStream, Target, plan_param_regs_aggs};
 use crate::c5::compiler::types::struct_ty_for;
 use crate::c5::compiler::{StructDef, StructField};
@@ -103,88 +103,17 @@ pub(crate) struct ProcAbi {
     pub static_link_slot: Option<usize>,
 }
 
-/// C library selector for libc / libm external calls.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CLib {
-    C,
-    Math,
-    /// kernel32.dll, on Windows only.
-    Kernel32,
-}
+/// A library a binding names: its `#pragma dylib` name and its path.
+pub(crate) type Library = (&'static str, &'static str);
 
-impl CLib {
-    fn name_and_path(self, target: Target) -> (&'static str, &'static str) {
-        match (self, target) {
-            (CLib::Kernel32, _) => ("kernel32", "kernel32.dll"),
-            (_, Target::MacOSAarch64) => ("libc", "/usr/lib/libSystem.B.dylib"),
-            (CLib::C, Target::LinuxX64 | Target::LinuxAarch64) => ("libc", "libc.so.6"),
-            (CLib::Math, Target::LinuxX64 | Target::LinuxAarch64) => ("libm", "libm.so.6"),
-            (CLib::C, Target::WindowsX64 | Target::WindowsAarch64) => ("libc", "msvcrt.dll"),
-            (CLib::Math, Target::WindowsX64 | Target::WindowsAarch64) => {
-                ("ucrtbase", "ucrtbase.dll")
-            }
-        }
-    }
-}
-
-pub(crate) fn c_lib_for(target: Target, name: &str) -> (CLib, &str) {
-    let is_math = matches!(
-        name,
-        "sin"
-            | "cos"
-            | "tan"
-            | "asin"
-            | "acos"
-            | "atan"
-            | "atan2"
-            | "sinh"
-            | "cosh"
-            | "tanh"
-            | "exp"
-            | "log"
-            | "log10"
-            | "pow"
-            | "sqrt"
-            | "fabs"
-            | "floor"
-            | "ceil"
-            | "round"
-            | "trunc"
-            | "fmod"
-            | "hypot"
-            | "erf"
-            | "erfc"
-            | "tgamma"
-            | "lgamma"
-            | "frexp"
-            | "ldexp"
-            | "nextafter"
-            | "nextafterf"
-    );
-    if !is_math {
-        if target.is_windows() {
-            return match name {
-                "snprintf" => (CLib::C, "_snprintf"),
-                "strtoll" => (CLib::C, "_strtoi64"),
-                "fseek" => (CLib::C, "_fseeki64"),
-                "fileno" => (CLib::C, "_fileno"),
-                "SetHandleInformation" => (CLib::Kernel32, name),
-                _ => (CLib::C, name),
-            };
-        }
-        return (CLib::C, name);
-    }
-    match target {
-        Target::MacOSAarch64 => (CLib::C, name),
-        Target::LinuxX64 | Target::LinuxAarch64 => (CLib::Math, name),
-        Target::WindowsX64 | Target::WindowsAarch64 => match name {
-            "hypot" => (CLib::C, "_hypot"),
-            "nextafter" => (CLib::C, "_nextafter"),
-            "acos" | "asin" | "atan" | "atan2" | "ceil" | "cos" | "cosh" | "exp" | "fabs"
-            | "floor" | "fmod" | "ldexp" | "log" | "log10" | "sin" | "sinh" | "sqrt" | "tan"
-            | "tanh" => (CLib::C, name),
-            _ => (CLib::Math, name),
-        },
+/// The C library function the runtime calls for `name`: on Windows msvcrt's
+/// `_snprintf` in place of the C99 `snprintf` badc's C library defines there,
+/// and `_fseeki64`, whose offset is 64 bits wide.
+fn c_function_name(target: Target, name: &str) -> &str {
+    match name {
+        "snprintf" if target.is_windows() => "_snprintf",
+        "fseek" if target.is_windows() => "_fseeki64",
+        _ => name,
     }
 }
 
@@ -221,8 +150,8 @@ pub(crate) struct ModuleIrGen<'a> {
     pub extern_pcs: BTreeMap<ExternProcId, usize>,
     pub extern_function_imports: Vec<(usize, String)>,
 
-    pub bindings: Vec<(CLib, Binding)>,
-    pub binding_map: BTreeMap<String, i64>,
+    pub bindings: Vec<(Library, Binding)>,
+    pub binding_map: BTreeMap<String, CCallee>,
     /// The extern symbols bound to the C library's `stdin`, `stdout`, and `stderr`
     /// objects, once referenced.
     pub std_syms: [Option<u32>; 3],
@@ -946,30 +875,26 @@ impl<'a> ModuleIrGen<'a> {
             StdStream::Data(name) => name,
             StdStream::Array { func, offset } => {
                 let iob_b = self.ensure_libc_fn(func, &[], Ty::LongLong as i64, false);
-                let iob = b.call_ext(iob_b, Vec::new(), FpMask::EMPTY, false);
+                let iob = b.call_c(iob_b, Vec::new(), FpMask::EMPTY, false);
                 return b.binop_imm(BinOp::Add, iob, offset);
             }
         };
         let sym_idx = match self.std_syms[n] {
             Some(s) => s,
             None => {
-                let (lib, _) = c_lib_for(self.target, name);
-                let real_symbol = if self.target == Target::MacOSAarch64 {
-                    format!("_{name}")
-                } else {
-                    String::from(name)
-                };
-                let binding = Binding {
-                    is_variadic: false,
-                    prototyped: false,
-                    fixed_args: 0,
-                    return_type_tag: None,
-                    param_types: Vec::new(),
-                    local_name: String::from(name),
-                    real_symbol,
-                    is_data: true,
-                };
-                self.bindings.push((lib, binding));
+                if let Some(export) = self.target.c_library_binding(name) {
+                    let binding = Binding {
+                        is_variadic: false,
+                        prototyped: false,
+                        fixed_args: 0,
+                        return_type_tag: None,
+                        param_types: Vec::new(),
+                        local_name: String::from(name),
+                        real_symbol: String::from(export.symbol),
+                        is_data: true,
+                    };
+                    self.bindings.push(((export.dylib, export.path), binding));
+                }
                 let s = self.symbols.len() as u32;
                 let mut sym = make_symbol(String::from(name), Token::Id as i64);
                 sym.class = Token::Glo as i64;
@@ -991,6 +916,12 @@ impl<'a> ModuleIrGen<'a> {
         if let Some(&pc) = self.runtime_pcs.get(name) {
             return pc;
         }
+        let pc = self.push_extern_c_fn(name);
+        self.runtime_pcs.insert(name, pc);
+        pc
+    }
+
+    fn push_extern_c_fn(&mut self, name: &str) -> usize {
         let pc = self.alloc_ent_pc();
         let mut sym = make_symbol(String::from(name), Token::Id as i64);
         sym.class = Token::Fun as i64;
@@ -1000,47 +931,86 @@ impl<'a> ModuleIrGen<'a> {
         sym.type_ = Ty::LongLong as i64;
         self.symbols.push(sym);
         self.extern_function_imports.push((pc, String::from(name)));
-        self.runtime_pcs.insert(name, pc);
         pc
     }
 
+    /// The C library function `name`: its binding where the target's headers
+    /// bind it, else an external function the link takes from badc's C library.
     pub fn ensure_libc_fn(
         &mut self,
         name: &str,
         param_types: &[i64],
         ret_tag: i64,
         is_variadic: bool,
-    ) -> i64 {
-        if let Some(&idx) = self.binding_map.get(name) {
-            return idx;
+    ) -> CCallee {
+        if let Some(&f) = self.binding_map.get(name) {
+            return f;
         }
-        let (lib, sym_name) = c_lib_for(self.target, name);
-        let real_symbol = if self.target == Target::MacOSAarch64 {
-            format!("_{sym_name}")
-        } else {
-            String::from(sym_name)
+        let Some(export) = self
+            .target
+            .c_library_binding(c_function_name(self.target, name))
+        else {
+            let pc = self.push_extern_c_fn(name);
+            let fixed = is_variadic.then_some(param_types.len());
+            let f = CCallee::external(pc, fixed, Some(ret_tag), self.target);
+            self.binding_map.insert(String::from(name), f);
+            return f;
         };
-        let return_type_tag = if ret_tag == 0 { None } else { Some(ret_tag) };
+        let f = self.push_binding(
+            name,
+            (export.dylib, export.path),
+            export.symbol,
+            param_types,
+            ret_tag,
+            is_variadic,
+        );
+        self.binding_map.insert(String::from(name), f);
+        f
+    }
+
+    /// Kernel32's function `name`, on Windows.
+    pub fn ensure_kernel32_fn(&mut self, name: &str, param_types: &[i64], ret_tag: i64) -> CCallee {
+        if let Some(&f) = self.binding_map.get(name) {
+            return f;
+        }
+        let f = self.push_binding(
+            name,
+            ("kernel32", "kernel32.dll"),
+            name,
+            param_types,
+            ret_tag,
+            false,
+        );
+        self.binding_map.insert(String::from(name), f);
+        f
+    }
+
+    fn push_binding(
+        &mut self,
+        name: &str,
+        library: Library,
+        symbol: &str,
+        param_types: &[i64],
+        ret_tag: i64,
+        is_variadic: bool,
+    ) -> CCallee {
         let binding = Binding {
             is_variadic,
             prototyped: true,
             fixed_args: param_types.len(),
-            return_type_tag,
+            return_type_tag: (ret_tag != 0).then_some(ret_tag),
             param_types: param_types.to_vec(),
             local_name: String::from(name),
-            real_symbol,
+            real_symbol: String::from(symbol),
             is_data: false,
         };
-        let idx = self.bindings.len() as i64;
-        self.bindings.push((lib, binding));
-        self.binding_map.insert(String::from(name), idx);
-        idx
+        self.bindings.push((library, binding));
+        CCallee::Binding(self.bindings.len() as i64 - 1)
     }
 
     fn finish(self) -> Program {
         let mut dylibs: Vec<DylibSpec> = Vec::new();
-        for (lib, binding) in self.bindings {
-            let (name, path) = lib.name_and_path(self.target);
+        for ((name, path), binding) in self.bindings {
             match dylibs.last_mut() {
                 Some(last) if last.path == path => last.bindings.push(binding),
                 _ => dylibs.push(DylibSpec {

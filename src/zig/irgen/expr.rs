@@ -2350,7 +2350,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     let w = if is_f32 { 4 } else { 8 };
                     widths.set(0, w);
                     widths.set(1, w);
-                    let r = self.b.call_ext(bidx, vec![fa, fb], mask, true);
+                    let r = self.b.call_c(bidx, vec![fa, fb], mask, true);
                     self.b.set_call_arg_widths(r, widths);
                     let r = if is_f32 { self.b.mark_f32(r) } else { r };
                     return if is_f16 { self.emit_f32_to_f16(r) } else { r };
@@ -3890,7 +3890,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 });
                 let _ = self
                     .b
-                    .call_ext(bidx, vec![dst_ptr, src_ptr, nbytes], FpMask::EMPTY, false);
+                    .call_c(bidx, vec![dst_ptr, src_ptr, nbytes], FpMask::EMPTY, false);
                 IrVal::Void
             }
             HirBuiltinOp::Memset => {
@@ -4304,7 +4304,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 mask.set(0);
                 let mut widths = ArgWidths::default();
                 widths.set(0, if is_f32 { 4 } else { 8 });
-                let r = self.b.call_ext(bidx, vec![args[0]], mask, true);
+                let r = self.b.call_c(bidx, vec![args[0]], mask, true);
                 self.b.set_call_arg_widths(r, widths);
                 if is_f32 { self.b.mark_f32(r) } else { r }
             }
@@ -4653,7 +4653,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let bidx = self.m.ensure_c_binding("memset");
             let _ = self
                 .b
-                .call_ext(bidx, vec![dst, sv, count], FpMask::EMPTY, false);
+                .call_c(bidx, vec![dst, sv, count], FpMask::EMPTY, false);
         } else if esz > 0 {
             let idx = self.b.alloc_synthetic_local();
             let z = self.b.imm(0);
@@ -4683,7 +4683,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let memset = self.m.ensure_c_binding("memset");
             let (byte, len) = (self.b.imm(0xaa), self.b.imm(size as i64));
             let args = vec![addr, byte, len];
-            let _ = self.b.call_ext(memset, args, FpMask::EMPTY, false);
+            let _ = self.b.call_c(memset, args, FpMask::EMPTY, false);
             return;
         }
         let word = self.b.imm(0xaaaa_aaaa_aaaa_aaaa_u64 as i64);

@@ -68,7 +68,7 @@ impl FuncIrGen<'_, '_> {
         let params: Vec<i64> = fixed.iter().map(|&t| t as i64).collect();
         let ret_tag = ret.map_or(0, |t| t as i64);
         let f = self.m.ensure_libc_fn(name, &params, ret_tag, variadic);
-        let v = self.b.call_ext(f, args, FpMask::EMPTY, false);
+        let v = self.b.call_c(f, args, FpMask::EMPTY, false);
         if ret == Some(Ty::Int) {
             self.b.extend(v, LoadKind::I32)
         } else {
@@ -117,13 +117,13 @@ impl FuncIrGen<'_, '_> {
                 let h = self.libc_call("_get_osfhandle", &[int], false, Some(ll), alloc::vec![fd]);
                 let mask = self.b.imm(HANDLE_FLAG_INHERIT);
                 let z = self.b.imm(0);
-                self.libc_call(
+                let set = (self.m).ensure_kernel32_fn(
                     "SetHandleInformation",
-                    &[ll, int, int],
-                    false,
-                    Some(int),
-                    alloc::vec![h, mask, z],
+                    &[ll as i64, int as i64, int as i64],
+                    int as i64,
                 );
+                self.b
+                    .call_c(set, alloc::vec![h, mask, z], FpMask::EMPTY, false);
                 self.b.jmp(done_bb);
                 self.b.switch_to(done_bb);
                 fp

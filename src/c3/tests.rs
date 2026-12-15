@@ -1649,6 +1649,38 @@ fn atexit_is_a_c_library_import_except_on_linux() {
     }
 }
 
+/// An `extern` function binds as the target's headers bind its name, and a name
+/// they bind to no library, `labs` on Linux and `fflush` on Windows, is an
+/// external function the link takes from badc's C library.
+#[test]
+fn an_extern_function_binds_as_the_headers_bind_it() {
+    use crate::c5::codegen::Target;
+    let names = ["fflush", "labs", "pow", "strdup"];
+    let src = "extern fn int fflush(void* f);\nextern fn long labs(long x);\n\
+               extern fn double pow(double x, double y);\nextern fn char* strdup(char* s);\n\
+               fn int main() { fflush(null); strdup(\"a\"); return (int)labs(-1) + (int)pow(2, 2); }";
+    for target in Target::ALL {
+        let opts = CompileOptions::default()
+            .with_target(target)
+            .with_stdlib(false);
+        let prog = compile_source_with_options(src, &opts).expect("compiles");
+        for name in names {
+            let bound = (prog.dylibs.iter())
+                .flat_map(|d| d.bindings.iter().map(move |b| (d, b)))
+                .find(|(_, b)| b.local_name == name)
+                .map(|(d, b)| (d.path.as_str(), b.real_symbol.as_str()));
+            let export = target.c_library_binding(name);
+            assert_eq!(
+                bound,
+                export.map(|e| (e.path, e.symbol)),
+                "{target:?} {name}"
+            );
+            let external = (prog.extern_function_imports.iter()).any(|(_, n)| n == name);
+            assert_eq!(external, export.is_none(), "{target:?} {name}");
+        }
+    }
+}
+
 /// A `const` local holds the value its initializer has at compile time,
 /// where signed division wraps: `long::min / -1` is `long::min`, and no
 /// division is left to trap at run time on x86-64.
@@ -1693,39 +1725,6 @@ fn narrow_call_results_are_extended() {
     }
     "#;
     assert_eq!(run_all(src), 100);
-}
-
-/// On Windows a math function binds to the DLL, and under the symbol, the
-/// bundled `<math.h>` binds it to: msvcrt.dll exports the C89 functions,
-/// and the C99 ones only the Universal CRT (ucrtbase.dll) exports. A
-/// binding to a DLL that lacks the symbol leaves the JIT a null slot and
-/// stops a native image at load.
-#[test]
-#[cfg(feature = "linker")]
-fn windows_math_bindings_follow_the_bundled_headers() {
-    use crate::c3::irgen::{c_library_binding, is_known_libm_fn};
-    use crate::c5::codegen::Target;
-    for target in [Target::WindowsX64, Target::WindowsAarch64] {
-        let headers = crate::library_bindings(target);
-        let mut checked = 0;
-        for (dll, symbol) in &headers {
-            let name = symbol.strip_prefix('_').unwrap_or(symbol);
-            if !is_known_libm_fn(name) || !matches!(dll.as_str(), "msvcrt.dll" | "ucrtbase.dll") {
-                continue;
-            }
-            let (library, ours) = c_library_binding(target, name);
-            let ours = (
-                String::from(library.name_and_path(target).1),
-                String::from(ours),
-            );
-            assert!(
-                headers.contains(&ours),
-                "{name}: {ours:?} is not a header binding"
-            );
-            checked += 1;
-        }
-        assert!(checked > 60, "{checked} math bindings checked");
-    }
 }
 
 /// `$$get_rounding_mode` and `$$set_rounding_mode` pass the C library's

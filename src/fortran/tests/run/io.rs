@@ -2045,6 +2045,26 @@ fn windows_formatted_open_uses_binary_mode() {
     assert!(!prog.data.windows(3).any(|w| w == b"w+\0"), "w+ mode");
 }
 
+/// The runtime's C library calls bind as the target's headers bind each name, and a
+/// name they bind to no library, `fclose` on Windows, is an external function the link
+/// takes from badc's C library.
+#[test]
+fn a_c_library_call_binds_as_the_headers_bind_it() {
+    let src = "program p\n  integer :: sz\n  inquire(file='t.tmp', size=sz)\nend program p\n";
+    let (hir, _) = analyze_source_with_options(src, &CompileOptions::default()).expect("analysis");
+    for tgt in Target::ALL {
+        let prog = lower_to_program(&hir, tgt, LowerOptions::default());
+        let bound = (prog.dylibs.iter())
+            .flat_map(|d| d.bindings.iter().map(move |b| (d, b)))
+            .find(|(_, b)| b.local_name == "fclose")
+            .map(|(d, b)| (d.path.as_str(), b.real_symbol.as_str()));
+        let export = tgt.c_library_binding("fclose");
+        assert_eq!(bound, export.map(|e| (e.path, e.symbol)), "{tgt:?}");
+        let external = (prog.extern_function_imports.iter()).any(|(_, n)| n == "fclose");
+        assert_eq!(external, export.is_none(), "{tgt:?}");
+    }
+}
+
 /// A sequential WRITE ends the file at the record it writes (F2018 12.3.4.3 p4), after a
 /// READ, a REWIND, or a BACKSPACE, formatted or unformatted; so do ENDFILE (12.8.3) and a
 /// formatted stream WRITE (12.3.4.4 p6). Unformatted stream output leaves the rest.

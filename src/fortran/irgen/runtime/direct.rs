@@ -2,6 +2,7 @@
 //! record `n` of a unit connected with `RECL=r` occupies bytes `(n-1)*r .. n*r` of the file.
 
 use crate::c5::codegen::CallConv;
+use crate::c5::codegen::ssa::build::CCallee;
 use crate::c5::ir::{BinOp, FpMask, LoadKind, StoreKind};
 use crate::c5::token::Ty;
 
@@ -13,7 +14,7 @@ const I64: (LoadKind, bool) = (LoadKind::I64, false);
 /// Bytes of fill written per call when a record is padded to its length.
 const FILL_CHUNK: i64 = 64;
 
-fn ensure_fseek(m: &mut ModuleIrGen<'_>) -> i64 {
+fn ensure_fseek(m: &mut ModuleIrGen<'_>) -> CCallee {
     m.ensure_libc_fn(
         "fseek",
         &[Ty::LongLong as i64, Ty::LongLong as i64, Ty::Int as i64],
@@ -70,7 +71,7 @@ pub(crate) fn ensure_io_direct_seek(m: &mut ModuleIrGen<'_>) -> usize {
     b.switch_to(size_bb);
     let z = b.imm(0);
     let seek_end = b.imm(2);
-    b.call_ext(fseek_b, alloc::vec![fp, z, seek_end], FpMask::EMPTY, false);
+    b.call_c(fseek_b, alloc::vec![fp, z, seek_end], FpMask::EMPTY, false);
     let size = emit_ftell_i64(m, &mut b, fp);
     let end = b.binop(BinOp::Add, off, recl);
     let exists = b.binop(BinOp::Le, end, size);
@@ -78,7 +79,7 @@ pub(crate) fn ensure_io_direct_seek(m: &mut ModuleIrGen<'_>) -> usize {
 
     b.switch_to(pos_bb);
     let seek_set = b.imm(0);
-    b.call_ext(
+    b.call_c(
         fseek_b,
         alloc::vec![fp, off, seek_set],
         FpMask::EMPTY,
@@ -172,7 +173,7 @@ pub(crate) fn ensure_io_direct_flush(m: &mut ModuleIrGen<'_>) -> usize {
     );
     let chunk_p = b.local_addr(chunk);
     let chunk_n = b.imm(FILL_CHUNK);
-    b.call_ext(
+    b.call_c(
         memset_b,
         alloc::vec![chunk_p, fill, chunk_n],
         FpMask::EMPTY,
@@ -285,7 +286,7 @@ pub(crate) fn ensure_io_direct_read(m: &mut ModuleIrGen<'_>) -> usize {
     let uslot = b.binop(BinOp::Add, ubase, off8);
     let fp = b.load(uslot, LoadKind::I64);
     let one = b.imm(1);
-    let got = b.call_ext(
+    let got = b.call_c(
         fread_b,
         alloc::vec![buf, one, recl, fp],
         FpMask::EMPTY,

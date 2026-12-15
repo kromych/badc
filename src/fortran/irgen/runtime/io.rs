@@ -68,7 +68,7 @@ pub(crate) fn ensure_io_write_bytes(m: &mut ModuleIrGen<'_>) -> usize {
     b.switch_to(file_bb);
     let fp2 = b.load_local(fp_s, LoadKind::I64);
     let one = b.imm(1);
-    b.call_ext(
+    b.call_c(
         fwrite_b,
         alloc::vec![ptr, one, len, fp2],
         FpMask::EMPTY,
@@ -85,7 +85,7 @@ pub(crate) fn ensure_io_write_bytes(m: &mut ModuleIrGen<'_>) -> usize {
     b.switch_to(err_bb);
     let err = m.emit_std_stream(&mut b, 2);
     let one = b.imm(1);
-    b.call_ext(
+    b.call_c(
         fwrite_b,
         alloc::vec![ptr, one, len, err],
         FpMask::EMPTY,
@@ -108,7 +108,7 @@ pub(crate) fn ensure_io_write_bytes(m: &mut ModuleIrGen<'_>) -> usize {
     b.switch_to(out_body);
     let bp = b.binop(BinOp::Add, ptr, iv);
     let ch = b.load(bp, LoadKind::U8);
-    b.call_ext(putchar_b, alloc::vec![ch], FpMask::EMPTY, false);
+    b.call_c(putchar_b, alloc::vec![ch], FpMask::EMPTY, false);
     let ni = b.binop_imm(BinOp::Add, iv, 1);
     b.store_local(i_s, ni, StoreKind::I64);
     b.jmp(out_head);
@@ -203,7 +203,7 @@ pub(crate) fn ensure_io_rec_write(m: &mut ModuleIrGen<'_>) -> usize {
     b.switch_to(do_realloc_bb);
     let new_cap = b.load_local(nc_s, LoadKind::I64);
     let old_buf = b.load(st, LoadKind::I64);
-    let new_buf = b.call_ext(
+    let new_buf = b.call_c(
         realloc_b,
         alloc::vec![old_buf, new_cap],
         FpMask::EMPTY,
@@ -229,7 +229,7 @@ pub(crate) fn ensure_io_rec_write(m: &mut ModuleIrGen<'_>) -> usize {
     let gap = b.binop(BinOp::Sub, pos, max_len);
     let gap_dst = b.binop(BinOp::Add, buf, max_len);
     let sp = b.imm(i64::from(b' '));
-    b.call_ext(
+    b.call_c(
         memset_b,
         alloc::vec![gap_dst, sp, gap],
         FpMask::EMPTY,
@@ -239,7 +239,7 @@ pub(crate) fn ensure_io_rec_write(m: &mut ModuleIrGen<'_>) -> usize {
 
     b.switch_to(copy_bb);
     let dst = b.binop(BinOp::Add, buf, pos);
-    b.call_ext(memcpy_b, alloc::vec![dst, src, len], FpMask::EMPTY, false);
+    b.call_c(memcpy_b, alloc::vec![dst, src, len], FpMask::EMPTY, false);
     b.store(pos_p, need, StoreKind::I64);
     let grow_max = b.binop(BinOp::Gt, need, max_len);
     let upd_max_bb = b.new_block();
@@ -290,12 +290,12 @@ pub(crate) fn ensure_io_getc(m: &mut ModuleIrGen<'_>) -> usize {
 
     b.switch_to(file_bb);
     let fp2 = b.load_local(fp_s, LoadKind::I64);
-    let ch = b.call_ext(fgetc_b, alloc::vec![fp2], FpMask::EMPTY, false);
+    let ch = b.call_c(fgetc_b, alloc::vec![fp2], FpMask::EMPTY, false);
     let ch64 = b.extend(ch, LoadKind::I32);
     b.return_(ch64);
 
     b.switch_to(stdin_bb);
-    let ch2 = b.call_ext(getchar_b, Vec::new(), FpMask::EMPTY, false);
+    let ch2 = b.call_c(getchar_b, Vec::new(), FpMask::EMPTY, false);
     let ch2_64 = b.extend(ch2, LoadKind::I32);
     b.return_(ch2_64);
 
@@ -357,15 +357,15 @@ pub(crate) fn ensure_rec_reserve(m: &mut ModuleIrGen<'_>) -> usize {
     let check_bb = b.new_block();
     b.branch_nonzero(in_frame, move_bb, realloc_bb);
     b.switch_to(move_bb);
-    let p = b.call_ext(malloc_b, alloc::vec![new_cap], FpMask::EMPTY, false);
+    let p = b.call_c(malloc_b, alloc::vec![new_cap], FpMask::EMPTY, false);
     b.store_local(p_s, p, StoreKind::I64);
     let copy_bb = b.new_block();
     b.branch_nonzero(p, copy_bb, check_bb);
     b.switch_to(copy_bb);
-    b.call_ext(memcpy_b, alloc::vec![p, old, cap], FpMask::EMPTY, false);
+    b.call_c(memcpy_b, alloc::vec![p, old, cap], FpMask::EMPTY, false);
     b.jmp(check_bb);
     b.switch_to(realloc_bb);
-    let p = b.call_ext(realloc_b, alloc::vec![old, new_cap], FpMask::EMPTY, false);
+    let p = b.call_c(realloc_b, alloc::vec![old, new_cap], FpMask::EMPTY, false);
     b.store_local(p_s, p, StoreKind::I64);
     b.jmp(check_bb);
 
@@ -376,9 +376,9 @@ pub(crate) fn ensure_rec_reserve(m: &mut ModuleIrGen<'_>) -> usize {
     b.branch_nonzero(p, ok_bb, fail_bb);
     b.switch_to(fail_bb);
     let msg_p = b.imm_data(msg);
-    b.call_ext(perror_b, alloc::vec![msg_p], FpMask::EMPTY, false);
+    b.call_c(perror_b, alloc::vec![msg_p], FpMask::EMPTY, false);
     let one = b.imm(1);
-    b.call_ext(exit_b, alloc::vec![one], FpMask::EMPTY, false);
+    b.call_c(exit_b, alloc::vec![one], FpMask::EMPTY, false);
     b.jmp(ok_bb);
     b.switch_to(ok_bb);
     b.store(rb, p, StoreKind::I64);
@@ -405,7 +405,7 @@ pub(crate) fn ensure_rec_release(m: &mut ModuleIrGen<'_>) -> usize {
         let done_bb = b.new_block();
         b.branch_nonzero(on_heap, free_bb, done_bb);
         b.switch_to(free_bb);
-        b.call_ext(free_b, alloc::vec![p], FpMask::EMPTY, false);
+        b.call_c(free_b, alloc::vec![p], FpMask::EMPTY, false);
         b.jmp(done_bb);
         b.switch_to(done_bb);
     }
@@ -939,7 +939,7 @@ pub(crate) fn ensure_io_close_units(m: &mut ModuleIrGen<'_>) -> usize {
     b.branch_nonzero(name, free_bb, next_bb);
 
     b.switch_to(free_bb);
-    b.call_ext(free_b, alloc::vec![name], FpMask::EMPTY, false);
+    b.call_c(free_b, alloc::vec![name], FpMask::EMPTY, false);
     let z = b.imm(0);
     b.store(nslot, z, StoreKind::I64);
     b.jmp(next_bb);
@@ -1023,7 +1023,7 @@ pub(crate) fn ensure_io_sync_mode(m: &mut ModuleIrGen<'_>) -> usize {
     let fp2 = b.load_local(fp_s, LoadKind::I64);
     let z = b.imm(0);
     let seek_cur = b.imm(1);
-    b.call_ext(fseek_b, alloc::vec![fp2, z, seek_cur], FpMask::EMPTY, false);
+    b.call_c(fseek_b, alloc::vec![fp2, z, seek_cur], FpMask::EMPTY, false);
     b.jmp(store_bb);
 
     // The first WRITE after an OPEN, a READ, or a positioning statement ends the file
@@ -1074,7 +1074,7 @@ pub(crate) fn emit_ftell_i64(m: &mut ModuleIrGen<'_>, b: &mut SsaBuilder, fp: Va
         Ty::LongLong as i64
     };
     let ftell_b = m.ensure_libc_fn("ftell", &[Ty::LongLong as i64], ret_ty, false);
-    let raw = b.call_ext(ftell_b, alloc::vec![fp], FpMask::EMPTY, false);
+    let raw = b.call_c(ftell_b, alloc::vec![fp], FpMask::EMPTY, false);
     if m.target.is_windows() {
         b.extend(raw, LoadKind::I32)
     } else {
@@ -1114,8 +1114,8 @@ pub(crate) fn ensure_io_backspace(m: &mut ModuleIrGen<'_>) -> usize {
     let init_cur = b.binop_imm(BinOp::Sub, pos, 1);
     b.store_local(cur_s, init_cur, StoreKind::I64);
     // If the byte immediately before `pos` is '\n', step back one more byte before scanning.
-    b.call_ext(fseek_b, alloc::vec![fp, init_cur, z], FpMask::EMPTY, false);
-    let last_ch_raw = b.call_ext(fgetc_b, alloc::vec![fp], FpMask::EMPTY, false);
+    b.call_c(fseek_b, alloc::vec![fp, init_cur, z], FpMask::EMPTY, false);
+    let last_ch_raw = b.call_c(fgetc_b, alloc::vec![fp], FpMask::EMPTY, false);
     let last_ch = b.extend(last_ch_raw, LoadKind::I32);
     let is_nl = b.binop_imm(BinOp::Eq, last_ch, i64::from(b'\n'));
     let dec_nl = b.new_block();
@@ -1135,8 +1135,8 @@ pub(crate) fn ensure_io_backspace(m: &mut ModuleIrGen<'_>) -> usize {
     b.branch_nonzero(ge0, scan_body, seek_bb);
 
     b.switch_to(scan_body);
-    b.call_ext(fseek_b, alloc::vec![fp, cur, z], FpMask::EMPTY, false);
-    let ch_raw = b.call_ext(fgetc_b, alloc::vec![fp], FpMask::EMPTY, false);
+    b.call_c(fseek_b, alloc::vec![fp, cur, z], FpMask::EMPTY, false);
+    let ch_raw = b.call_c(fgetc_b, alloc::vec![fp], FpMask::EMPTY, false);
     let ch = b.extend(ch_raw, LoadKind::I32);
     let hit_nl = b.binop_imm(BinOp::Eq, ch, i64::from(b'\n'));
     let found_bb = b.new_block();
@@ -1155,7 +1155,7 @@ pub(crate) fn ensure_io_backspace(m: &mut ModuleIrGen<'_>) -> usize {
 
     b.switch_to(seek_bb);
     let final_tgt = b.load_local(target_s, LoadKind::I64);
-    b.call_ext(fseek_b, alloc::vec![fp, final_tgt, z], FpMask::EMPTY, false);
+    b.call_c(fseek_b, alloc::vec![fp, final_tgt, z], FpMask::EMPTY, false);
     b.jmp(done_bb);
 
     b.switch_to(done_bb);

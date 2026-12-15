@@ -586,6 +586,7 @@ mkfifo                                   GLIBC_2.17
 mkfifoat                                 GLIBC_2.17
 mknod                                    GLIBC_2.33
 mknodat                                  GLIBC_2.33
+mkostemp                                 GLIBC_2.17
 mkstemp                                  GLIBC_2.17
 mkstemps                                 GLIBC_2.17
 mktemp                                   GLIBC_2.17

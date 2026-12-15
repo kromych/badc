@@ -273,7 +273,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     );
                     let ptr = self.b.imm_data(msg_off);
                     self.b
-                        .call_ext(puts_bind, alloc::vec![ptr], FpMask::EMPTY, false);
+                        .call_c(puts_bind, alloc::vec![ptr], FpMask::EMPTY, false);
                     self.b.intrinsic(Intrinsic::Trap as i64, Vec::new());
                     self.b.unreachable();
                     self.b.switch_to(ok_bb);
@@ -809,7 +809,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                             );
                             let cmp =
                                 self.b
-                                    .call_ext(bidx, alloc::vec![sv, pv], FpMask::EMPTY, false);
+                                    .call_c(bidx, alloc::vec![sv, pv], FpMask::EMPTY, false);
                             self.b.binop_imm(BinOp::Eq, cmp, 0)
                         } else if self.m.typed.types.unwrap_distinct(sty) == TypeId::TYPEID {
                             self.emit_typeid_is_subtype_of(sv, pv)

@@ -4947,6 +4947,27 @@ fn a_failed_check_traps_in_an_image_without_a_c_library() {
     }
 }
 
+/// The runtime's C library calls bind as the target's headers bind each name, and a
+/// name they bind to no library, `fflush` on Windows, is an external function the
+/// link takes from badc's C library.
+#[test]
+fn a_c_library_call_binds_as_the_headers_bind_it() {
+    use crate::c5::Target;
+    let src = "MODULE Fl;\nIMPORT FIO;\nBEGIN\n  FIO.FlushBuffer(FIO.StdOut)\nEND Fl.\n";
+    for target in Target::ALL {
+        let prog =
+            compile_modules(&[], &[], src, CompileOptions::for_target(target)).expect("compiles");
+        let bound = (prog.dylibs.iter())
+            .flat_map(|d| d.bindings.iter().map(move |b| (d, b)))
+            .find(|(_, b)| b.local_name == "fflush")
+            .map(|(d, b)| (d.path.as_str(), b.real_symbol.as_str()));
+        let export = target.c_library_binding("fflush");
+        assert_eq!(bound, export.map(|e| (e.path, e.symbol)), "{target:?}");
+        let external = (prog.extern_function_imports.iter()).any(|(_, n)| n == "fflush");
+        assert_eq!(external, export.is_none(), "{target:?}");
+    }
+}
+
 /// `-g` describes a Modula-2 program's variables: a global under its
 /// qualified name and its record type's name, each procedure's parameters
 /// and locals, and the variables a nested procedure captures at their

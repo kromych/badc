@@ -8,13 +8,12 @@ mod panic;
 pub mod wide_int;
 
 use alloc::collections::BTreeMap;
-use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::c5::CODE_BASE;
-use crate::c5::codegen::ssa::build::SsaBuilder;
+use crate::c5::codegen::ssa::build::{CCallee, SsaBuilder};
 use crate::c5::codegen::{CallConv, StdStream, Target};
 use crate::c5::compiler::types::UNSIGNED_BIT;
 use crate::c5::ir::{AggDesc, ArgWidths, BinOp, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId};
@@ -80,28 +79,8 @@ pub(crate) struct AbiSig {
     pub conv: CallConv,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CLibrary {
-    C,
-    Math,
-    /// kernel32.dll, on Windows.
-    Kernel32,
-}
-
-impl CLibrary {
-    pub(crate) fn name_and_path(self, target: Target) -> (&'static str, &'static str) {
-        match (self, target) {
-            (_, Target::MacOSAarch64) => ("libc", "/usr/lib/libSystem.B.dylib"),
-            (CLibrary::Kernel32, _) => ("kernel32", "kernel32.dll"),
-            (CLibrary::C, Target::LinuxX64 | Target::LinuxAarch64) => ("libc", "libc.so.6"),
-            (CLibrary::Math, Target::LinuxX64 | Target::LinuxAarch64) => ("libm", "libm.so.6"),
-            (CLibrary::C, Target::WindowsX64 | Target::WindowsAarch64) => ("libc", "msvcrt.dll"),
-            (CLibrary::Math, Target::WindowsX64 | Target::WindowsAarch64) => {
-                ("ucrtbase", "ucrtbase.dll")
-            }
-        }
-    }
-}
+/// A library a binding names: its `#pragma dylib` name and its path.
+pub(crate) type Library = (&'static str, &'static str);
 
 pub(crate) struct ModuleIrGen<'a> {
     pub(crate) hir: &'a HirProgram,
@@ -140,7 +119,7 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) extern_function_imports: Vec<(usize, String)>,
     pub(crate) next_ent_pc: usize,
     pub(crate) ssa_funcs: Vec<FunctionSsa>,
-    pub(crate) bindings: Vec<(CLibrary, Binding)>,
+    pub(crate) bindings: Vec<(Library, Binding)>,
     pub(crate) binding_map: BTreeMap<String, i64>,
     pub(crate) exports: Vec<ExportedFunction>,
     pub(crate) exported_objects: Vec<String>,
@@ -250,7 +229,7 @@ impl<'a> ModuleIrGen<'a> {
         self.intern_const_blob(true, &key, 1, &[])
     }
 
-    pub(crate) fn ensure_c_binding(&mut self, name: &str) -> i64 {
+    pub(crate) fn ensure_c_binding(&mut self, name: &str) -> CCallee {
         self.ensure_c_binding_ex(name, false, 0, Vec::new(), None)
     }
 
@@ -260,16 +239,22 @@ impl<'a> ModuleIrGen<'a> {
         param_tys: &[TypeId],
         ret_ty: TypeId,
         is_variadic: bool,
-    ) -> i64 {
+    ) -> CCallee {
+        let (param_tags, ret_tag) = self.c_signature(param_tys, ret_ty);
+        self.ensure_c_binding_ex(name, is_variadic, param_tags.len(), param_tags, ret_tag)
+    }
+
+    fn c_signature(&self, param_tys: &[TypeId], ret_ty: TypeId) -> (Vec<i64>, Option<i64>) {
         let param_tags: Vec<i64> = param_tys
             .iter()
             .filter(|&&t| !self.hir.types.is_zero_sized(t))
             .map(|&t| c5_type_tag(&self.hir.types, t).unwrap_or(Ty::LongLong as i64))
             .collect();
-        let ret_tag = c5_type_tag(&self.hir.types, ret_ty);
-        self.ensure_c_binding_ex(name, is_variadic, param_tags.len(), param_tags, ret_tag)
+        (param_tags, c5_type_tag(&self.hir.types, ret_ty))
     }
 
+    /// The C library function `name`: its binding where the target's headers
+    /// bind it, else an external function the link takes from badc's C library.
     pub(crate) fn ensure_c_binding_ex(
         &mut self,
         name: &str,
@@ -277,22 +262,31 @@ impl<'a> ModuleIrGen<'a> {
         fixed_args: usize,
         param_types: Vec<i64>,
         return_type_tag: Option<i64>,
-    ) -> i64 {
+    ) -> CCallee {
         if let Some(&idx) = self.binding_map.get(name) {
-            return idx;
+            return CCallee::Binding(idx);
         }
-        let (lib, export_sym) = c_library_binding(self.target, name);
+        let Some(export) = self.target.c_library_binding(name) else {
+            let pc = self.extern_import_pc(name, return_type_tag.unwrap_or(Ty::Int as i64));
+            let fixed = is_variadic.then_some(fixed_args);
+            return CCallee::external(pc, fixed, return_type_tag, self.target);
+        };
         let sig = (is_variadic, fixed_args, param_types, return_type_tag);
-        self.push_binding(lib, name, export_sym, sig)
+        CCallee::Binding(self.push_binding((export.dylib, export.path), name, export.symbol, sig))
     }
 
-    /// A binding of the C library's data object `name`: the VM resolves a
-    /// reference to it as the program's link does.
+    /// A binding of the C library's data object `name`, where the target's
+    /// headers bind one: the VM resolves a reference to it as the program's
+    /// link does.
     pub(crate) fn ensure_c_data_binding(&mut self, name: &str) {
         if self.binding_map.contains_key(name) {
             return;
         }
-        let idx = self.push_binding(CLibrary::C, name, name, (false, 0, Vec::new(), None));
+        let Some(export) = self.target.c_library_binding(name).filter(|e| e.data) else {
+            return;
+        };
+        let library = (export.dylib, export.path);
+        let idx = self.push_binding(library, name, export.symbol, (false, 0, Vec::new(), None));
         self.bindings[idx as usize].1.is_data = true;
     }
 
@@ -325,7 +319,7 @@ impl<'a> ModuleIrGen<'a> {
             StdStream::Array { func, offset } => {
                 let ret = Some(Ty::LongLong as i64);
                 let bind = self.ensure_c_binding_ex(func, false, 0, Vec::new(), ret);
-                let base = b.call_ext(bind, Vec::new(), FpMask::EMPTY, false);
+                let base = b.call_c(bind, Vec::new(), FpMask::EMPTY, false);
                 b.binop_imm(BinOp::Add, base, offset)
             }
         }
@@ -337,9 +331,9 @@ impl<'a> ModuleIrGen<'a> {
         name: &str,
         params: &[TypeId],
         ret: TypeId,
-    ) -> i64 {
+    ) -> CCallee {
         if let Some(&idx) = self.binding_map.get(name) {
-            return idx;
+            return CCallee::Binding(idx);
         }
         let tag = |m: &Self, t| c5_type_tag(&m.hir.types, t);
         let tags: Vec<i64> = params
@@ -347,14 +341,14 @@ impl<'a> ModuleIrGen<'a> {
             .map(|&t| tag(self, t).unwrap_or(Ty::LongLong as i64))
             .collect();
         let sig = (false, tags.len(), tags, tag(self, ret));
-        self.push_binding(CLibrary::Kernel32, name, name, sig)
+        CCallee::Binding(self.push_binding(("kernel32", "kernel32.dll"), name, name, sig))
     }
 
     fn push_binding(
         &mut self,
-        lib: CLibrary,
+        lib: Library,
         name: &str,
-        export_sym: &str,
+        real_symbol: &str,
         (is_variadic, fixed_args, param_types, return_type_tag): (
             bool,
             usize,
@@ -362,11 +356,6 @@ impl<'a> ModuleIrGen<'a> {
             Option<i64>,
         ),
     ) -> i64 {
-        let real_symbol = if self.target == Target::MacOSAarch64 {
-            format!("_{export_sym}")
-        } else {
-            String::from(export_sym)
-        };
         let (is_var, fix) = match name {
             "printf" => (true, 1),
             "fprintf" | "sprintf" => (true, 2),
@@ -383,7 +372,7 @@ impl<'a> ModuleIrGen<'a> {
                 return_type_tag,
                 param_types,
                 local_name: String::from(name),
-                real_symbol,
+                real_symbol: String::from(real_symbol),
                 is_data: false,
             },
         ));
@@ -599,21 +588,22 @@ impl<'a> ModuleIrGen<'a> {
             }
         }
 
-        // Predeclare extern functions: C library bindings, an `extern "c"`
-        // name badc's libc does not define included, or imports another
-        // object resolves.
+        // Predeclare extern functions: bindings of the names the target's
+        // headers bind to its C library, or imports the link resolves.
         for ef in &self.hir.extern_fns {
             let conv = codegen_conv(ef.callconv);
             let abi = compute_abi_sig(&self.hir.types, self.target, conv, &ef.params, ef.ret);
             self.extern_fn_abis.insert(ef.id, abi);
-            let from_libc = (ef.extern_lib.as_deref()).is_some_and(|l| l.eq_ignore_ascii_case("c"))
-                && !self.target.libc_defines(&ef.link_name);
-            if from_libc
-                || is_known_libc_fn(self.target, &ef.link_name)
-                || is_known_libm_fn(&ef.link_name)
-            {
-                let bidx =
-                    self.ensure_c_binding_typed(&ef.link_name, &ef.params, ef.ret, ef.is_varargs);
+            if let Some(export) = self.target.c_library_binding(&ef.link_name) {
+                let bidx = match self.binding_map.get(&ef.link_name) {
+                    Some(&idx) => idx,
+                    None => {
+                        let (params, ret) = self.c_signature(&ef.params, ef.ret);
+                        let sig = (ef.is_varargs, params.len(), params, ret);
+                        let library = (export.dylib, export.path);
+                        self.push_binding(library, &ef.link_name, export.symbol, sig)
+                    }
+                };
                 self.extern_fn_bindings.insert(ef.id, bidx);
             } else {
                 let ret = c5_type_tag(&self.hir.types, ef.ret).unwrap_or(Ty::Int as i64);
@@ -642,8 +632,7 @@ impl<'a> ModuleIrGen<'a> {
     }
 
     /// A call of the C library's variadic `name` with `args`, none of them
-    /// floating-point, the first `fixed` named: through its binding, or to
-    /// the definition the target's badc libc gives it.
+    /// floating-point, the first `fixed` named ([`Self::ensure_c_binding_ex`]).
     pub(crate) fn call_libc_variadic(
         &mut self,
         b: &mut SsaBuilder,
@@ -651,14 +640,8 @@ impl<'a> ModuleIrGen<'a> {
         args: Vec<u32>,
         fixed: usize,
     ) -> u32 {
-        if !self.target.libc_defines(name) {
-            let bind = self.ensure_c_binding(name);
-            return b.call_ext(bind, args, FpMask::EMPTY, false);
-        }
-        let pc = self.extern_import_pc(name, Ty::Int as i64);
-        let v = b.call(pc, args, fixed, false, FpMask::EMPTY, CallConv::Target);
-        b.set_call_variadic(v, fixed);
-        v
+        let f = self.ensure_c_binding_ex(name, true, fixed, Vec::new(), Some(Ty::Int as i64));
+        b.call_c(f, args, FpMask::EMPTY, false)
     }
 
     /// The bytes and relocations of global `g`'s object, `sz` bytes long.
@@ -751,9 +734,8 @@ impl<'a> ModuleIrGen<'a> {
                 sym.linkage = Linkage::External;
                 self.symbols.push(sym);
                 self.global_sym_indices[i] = Some(sym_idx);
-                let from_libc = (g.extern_lib.as_deref())
-                    .is_some_and(|l| l.eq_ignore_ascii_case("c"))
-                    && !self.target.libc_defines(&g.link_name);
+                let from_libc =
+                    (g.extern_lib.as_deref()).is_some_and(|l| l.eq_ignore_ascii_case("c"));
                 if from_libc {
                     self.ensure_c_data_binding(&g.link_name);
                 }
@@ -1088,7 +1070,7 @@ impl<'a> ModuleIrGen<'a> {
             let out = self.emit_c_stdout(&mut b);
             let mut flw = ArgWidths::default();
             flw.set(0, 8);
-            let cf = b.call_ext(fflush_bind, vec![out], FpMask::EMPTY, false);
+            let cf = b.call_c(fflush_bind, vec![out], FpMask::EMPTY, false);
             b.set_call_arg_widths(cf, flw);
         }
 
@@ -1117,8 +1099,7 @@ impl<'a> ModuleIrGen<'a> {
         // A binding's flat index is its position across the DylibSpecs, so
         // each run of bindings into one library is a spec of its own.
         let mut dylibs: Vec<DylibSpec> = Vec::new();
-        for (lib, binding) in self.bindings {
-            let (name, path) = lib.name_and_path(self.target);
+        for ((name, path), binding) in self.bindings {
             match dylibs.last_mut() {
                 Some(last) if last.path == path => last.bindings.push(binding),
                 _ => dylibs.push(DylibSpec {
@@ -1407,164 +1388,4 @@ pub(crate) fn c5_type_tag(types: &TypeTable, ty: TypeId) -> Option<i64> {
         TypeKind::Pointer(_) | TypeKind::Optional(_) => Some((Ty::LongLong as i64) | UNSIGNED_BIT),
         _ => None,
     }
-}
-
-pub(crate) fn c_library_binding(target: Target, name: &str) -> (CLibrary, &str) {
-    if !is_known_libm_fn(name) {
-        return (CLibrary::C, name);
-    }
-    match target {
-        Target::MacOSAarch64 => (CLibrary::C, name),
-        Target::LinuxX64 | Target::LinuxAarch64 => (CLibrary::Math, name),
-        Target::WindowsX64 | Target::WindowsAarch64 => match name {
-            "acos" | "asin" | "atan" | "atan2" | "ceil" | "cos" | "cosh" | "exp" | "fabs"
-            | "floor" | "fmod" | "ldexp" | "log" | "log10" | "modf" | "sin" | "sinh" | "sqrt"
-            | "tan" | "tanh" => (CLibrary::C, name),
-            _ => (CLibrary::Math, name),
-        },
-    }
-}
-
-pub(crate) fn is_known_libm_fn(name: &str) -> bool {
-    matches!(
-        name,
-        "sin"
-            | "cos"
-            | "tan"
-            | "asin"
-            | "acos"
-            | "atan"
-            | "atan2"
-            | "sinh"
-            | "cosh"
-            | "tanh"
-            | "asinh"
-            | "acosh"
-            | "atanh"
-            | "exp"
-            | "exp2"
-            | "expm1"
-            | "log"
-            | "log2"
-            | "log10"
-            | "log1p"
-            | "pow"
-            | "sqrt"
-            | "cbrt"
-            | "fabs"
-            | "floor"
-            | "ceil"
-            | "round"
-            | "trunc"
-            | "fmod"
-            | "remainder"
-            | "hypot"
-            | "copysign"
-            | "fma"
-            | "ldexp"
-            | "frexp"
-            | "modf"
-            | "sinf"
-            | "cosf"
-            | "tanf"
-            | "asinf"
-            | "acosf"
-            | "atanf"
-            | "atan2f"
-            | "sinhf"
-            | "coshf"
-            | "tanhf"
-            | "asinhf"
-            | "acoshf"
-            | "atanhf"
-            | "expf"
-            | "exp2f"
-            | "expm1f"
-            | "logf"
-            | "log2f"
-            | "log10f"
-            | "log1pf"
-            | "powf"
-            | "sqrtf"
-            | "cbrtf"
-            | "fabsf"
-            | "floorf"
-            | "ceilf"
-            | "roundf"
-            | "truncf"
-            | "fmodf"
-            | "remainderf"
-            | "hypotf"
-            | "copysignf"
-            | "fmaf"
-            | "ldexpf"
-            | "frexpf"
-            | "modff"
-    )
-}
-
-pub(crate) fn is_known_libc_fn(target: Target, name: &str) -> bool {
-    if target.libc_defines(name) {
-        return false;
-    }
-    let is_c_std = matches!(
-        name,
-        "malloc"
-            | "calloc"
-            | "realloc"
-            | "free"
-            | "memcpy"
-            | "memmove"
-            | "memset"
-            | "memcmp"
-            | "memchr"
-            | "strlen"
-            | "strcmp"
-            | "printf"
-            | "fprintf"
-            | "snprintf"
-            | "sprintf"
-            | "puts"
-            | "putchar"
-            | "fflush"
-            | "fopen"
-            | "fclose"
-            | "fread"
-            | "fwrite"
-            | "fseek"
-            | "ftell"
-            | "exit"
-            | "_exit"
-            | "abort"
-            | "getenv"
-            | "time"
-            | "clock"
-            | "rand"
-            | "srand"
-            | "strtod"
-            | "strtof"
-            | "strtol"
-            | "strtoul"
-    );
-    if is_c_std {
-        return true;
-    }
-    if !target.is_windows() {
-        return matches!(
-            name,
-            "open"
-                | "close"
-                | "read"
-                | "write"
-                | "lseek"
-                | "clock_gettime"
-                | "gettimeofday"
-                | "arc4random_buf"
-                | "getentropy"
-                | "isatty"
-                | "getcwd"
-                | "unlink"
-        );
-    }
-    false
 }

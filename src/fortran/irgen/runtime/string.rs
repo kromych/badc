@@ -83,7 +83,7 @@ pub(crate) fn ensure_str_copy(m: &mut ModuleIrGen<'_>) -> usize {
     let pad_chk = b.new_block();
     b.branch_nonzero(gt0, mm_bb, pad_chk);
     b.switch_to(mm_bb);
-    b.call_ext(memmove_b, alloc::vec![dst, src, clen], FpMask::EMPTY, false);
+    b.call_c(memmove_b, alloc::vec![dst, src, clen], FpMask::EMPTY, false);
     b.jmp(pad_chk);
 
     b.switch_to(pad_chk);
@@ -95,7 +95,7 @@ pub(crate) fn ensure_str_copy(m: &mut ModuleIrGen<'_>) -> usize {
     b.switch_to(pad_bb);
     let p_dst = b.binop(BinOp::Add, dst, clen2);
     let sp_ch = b.imm(i64::from(b' '));
-    b.call_ext(
+    b.call_c(
         memset_b,
         alloc::vec![p_dst, sp_ch, rem],
         FpMask::EMPTY,
@@ -336,7 +336,7 @@ pub(crate) fn ensure_index(m: &mut ModuleIrGen<'_>) -> usize {
 
     b.switch_to(f_body);
     let p = b.binop(BinOp::Add, sp, iv);
-    let cmp_raw = b.call_ext(memcmp_b, alloc::vec![p, subp, sublen], FpMask::EMPTY, false);
+    let cmp_raw = b.call_c(memcmp_b, alloc::vec![p, subp, sublen], FpMask::EMPTY, false);
     let cmp = b.extend(cmp_raw, LoadKind::I32);
     let eq = b.binop_imm(BinOp::Eq, cmp, 0);
     let f_hit = b.new_block();
@@ -363,7 +363,7 @@ pub(crate) fn ensure_index(m: &mut ModuleIrGen<'_>) -> usize {
 
     b.switch_to(b_body);
     let bp = b.binop(BinOp::Add, sp, bv);
-    let bcmp_raw = b.call_ext(
+    let bcmp_raw = b.call_c(
         memcmp_b,
         alloc::vec![bp, subp, sublen],
         FpMask::EMPTY,
@@ -606,7 +606,7 @@ pub(crate) fn ensure_adjust(m: &mut ModuleIrGen<'_>, right: bool) -> usize {
 
         b.switch_to(mv_bb);
         let dst_off = b.binop(BinOp::Add, dst, pad);
-        b.call_ext(
+        b.call_c(
             memmove_b,
             alloc::vec![dst_off, src, trimmed],
             FpMask::EMPTY,
@@ -620,7 +620,7 @@ pub(crate) fn ensure_adjust(m: &mut ModuleIrGen<'_>, right: bool) -> usize {
 
         b.switch_to(pad_bb);
         let sp_ch = b.imm(i64::from(b' '));
-        b.call_ext(memset_b, alloc::vec![dst, sp_ch, pad], FpMask::EMPTY, false);
+        b.call_c(memset_b, alloc::vec![dst, sp_ch, pad], FpMask::EMPTY, false);
         b.jmp(ret_bb);
 
         b.switch_to(ret_bb);

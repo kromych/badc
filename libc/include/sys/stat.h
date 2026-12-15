@@ -321,6 +321,15 @@ int lstat(const char *path, struct stat *buf);
 int chflags(const char *path, unsigned int flags);
 int lchflags(const char *path, unsigned int flags);
 int fchflags(int fd, unsigned int flags);
+
+// libSystem's large-file names, which the SDK declares only for i386 and x86_64,
+// where struct stat can have 32-bit inodes; they fill the struct stat above.
+#pragma binding(libc::stat64,  "_stat64")
+#pragma binding(libc::lstat64, "_lstat64")
+#pragma binding(libc::fstat64, "_fstat64")
+int stat64(const char *path, struct stat *buf);
+int lstat64(const char *path, struct stat *buf);
+int fstat64(int fd, struct stat *buf);
 #endif
 #endif
 

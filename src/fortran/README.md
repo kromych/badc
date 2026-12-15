@@ -144,8 +144,21 @@ choices the standard leaves to the processor.
 A construct the frontend does not implement is a compile-time error. These
 are rejected by name:
 
+* Parameterized derived types, `TYPE :: t(k)` (7.5.3): "parameterized derived
+  types are not supported".
+* Type-bound procedures, `CONTAINS` in a type definition (7.5.5): "type-bound
+  procedures are not supported".
 * Type extension, `EXTENDS` and `ABSTRACT` types (7.5.7): "type extension
   (ABSTRACT, EXTENDS) is not supported".
+* `CLASS` declarations (7.3.2.3): "polymorphic entities (CLASS) are not
+  supported", and the `SELECT TYPE` construct (11.1.11): "SELECT TYPE is not
+  supported".
+* Enumerations, `ENUM, BIND(C)` (7.6): "enumerations (ENUM) are not supported".
+* The `SELECT RANK` construct (11.1.10): "SELECT RANK is not supported".
+  Assumed-rank dummy arguments are implemented.
+* Coarrays, `x[*]` and `CODIMENSION` (5.4.7, 8.5.6), and the image control
+  statements `SYNC ALL`, `SYNC IMAGES`, `SYNC MEMORY`, `CRITICAL`, `LOCK`, and
+  `UNLOCK` (11.6, 11.1.6): "coarrays are not supported".
 * Defined derived-type input/output, the `DT` edit descriptor (13.7.6).
 * The complex part designators `%RE` and `%IM` (9.4.4): "the complex part
   designator %RE is not supported". `REAL` and `AIMAG` give the parts.
@@ -168,11 +181,6 @@ are rejected by name:
   `'ZERO'`, or `'COMPATIBLE'` is an error condition, IOSTAT 1 ("DECIMAL='COMMA'
   is not supported on list-directed or namelist input"); gfortran reads `1,5`
   as 1.5 and rounds by the mode.
-
-These are syntax errors that do not name the construct: parameterized
-derived types (`TYPE :: t(k)`, 7.5.3), `CLASS` declarations (7.3.2.3),
-type-bound procedures (`CONTAINS` in a type, 7.5.5), `ENUM` (7.6),
-`SELECT RANK` (11.1.10), and coarrays (`x[*]`, 5.4.7).
 
 ### Processor-dependent behavior
 

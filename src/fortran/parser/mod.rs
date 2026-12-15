@@ -843,6 +843,11 @@ fn parse_derived_type_def(stream: &mut StmtStream<'_>) -> Result<DerivedTypeDef,
     }
     c.eat(&TokenKind::DoubleColon);
     let (name, _) = c.expect_ident()?;
+    if c.peek().is_some_and(|t| t.kind == TokenKind::LParen) {
+        // F2018 7.5.3.
+        let msg = "parameterized derived types are not supported";
+        return Err(FortranError::new(Phase::Parse, c.cur_span(), msg));
+    }
     c.expect_eof()?;
 
     let mut is_sequence = false;
@@ -871,6 +876,11 @@ fn parse_derived_type_def(stream: &mut StmtStream<'_>) -> Result<DerivedTypeDef,
         if raw.tokens.len() == 1 && raw.tokens[0].is_ident("private") {
             is_private_components = true;
             continue;
+        }
+        if raw.tokens.len() == 1 && raw.tokens[0].is_ident("contains") {
+            // F2018 7.5.5.
+            let msg = "type-bound procedures are not supported";
+            return Err(FortranError::new(Phase::Parse, raw.span, msg));
         }
         if let Some(decl) = try_parse_decl_stmt(raw)? {
             components.push(decl);
@@ -1007,6 +1017,35 @@ pub(crate) fn try_parse_spec_decl(
     Ok(None)
 }
 
+/// The diagnostic for a statement of a construct the front end does not implement, which is
+/// not an assignment: CLASS (F2018 7.3.2.3), ENUM (7.6), SELECT RANK and SELECT TYPE
+/// (11.1.10, 11.1.11), and the image control statements of coarrays (11.6, 11.1.6).
+pub(crate) fn unsupported_statement(mut tokens: &[Token]) -> Option<&'static str> {
+    if tokens.get(1).is_some_and(|t| t.kind == TokenKind::Colon) {
+        tokens = &tokens[2..]; // A construct name.
+    }
+    let kw = tokens.first()?.as_ident()?;
+    let next = tokens.get(1);
+    let next_is = |w: &str| next.is_some_and(|t| t.is_ident(w));
+    Some(match kw {
+        "class" if next.is_some_and(|t| t.kind == TokenKind::LParen) => {
+            "polymorphic entities (CLASS) are not supported"
+        }
+        "enum" | "enumerator" => "enumerations (ENUM) are not supported",
+        "selectrank" => "SELECT RANK is not supported",
+        "select" if next_is("rank") => "SELECT RANK is not supported",
+        "selecttype" => "SELECT TYPE is not supported",
+        "select" if next_is("type") => "SELECT TYPE is not supported",
+        "syncall" | "syncimages" | "syncmemory" | "critical" | "lock" | "unlock" => {
+            "coarrays are not supported"
+        }
+        "sync" if next_is("all") || next_is("images") || next_is("memory") => {
+            "coarrays are not supported"
+        }
+        _ => return None,
+    })
+}
+
 pub(crate) fn try_parse_decl_stmt(raw: &LogicalStmt) -> Result<Option<DeclStmt>, FortranError> {
     let tokens = &raw.tokens;
     let span = raw.span;
@@ -1033,6 +1072,9 @@ pub(crate) fn try_parse_decl_stmt(raw: &LogicalStmt) -> Result<Option<DeclStmt>,
     // Without `::`, a top-level `=` or `=>` marks an executable assignment (or statement function).
     if !has_dc && (has_assign || has_arrow) {
         return Ok(None);
+    }
+    if let Some(msg) = unsupported_statement(tokens) {
+        return Err(FortranError::new(Phase::Parse, span, msg));
     }
 
     // Try a type declaration statement (`INTEGER`, `REAL`, `DOUBLE PRECISION`, `COMPLEX`,

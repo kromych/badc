@@ -558,11 +558,11 @@ pub(crate) fn parse_simple_exec_stmt(
             }
         }
         _ => {
-            return Err(FortranError::new(
-                Phase::Parse,
-                span,
-                format!("unrecognized statement starting with `{kw}`"),
-            ));
+            let msg = super::unsupported_statement(tokens).map_or_else(
+                || format!("unrecognized statement starting with `{kw}`"),
+                String::from,
+            );
+            return Err(FortranError::new(Phase::Parse, span, msg));
         }
     };
     c.expect_eof()?;

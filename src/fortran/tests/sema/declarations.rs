@@ -2489,3 +2489,105 @@ fn type_extension_is_rejected_by_name() {
         );
     }
 }
+
+/// Each source of `cases` is rejected with the diagnostic `msg`.
+fn rejected_by_name(msg: &str, cases: &[&str]) {
+    for src in cases {
+        let errs = analyze(src).expect_err(src);
+        assert!(errs.iter().any(|e| e.message == msg), "{src}: {errs:?}");
+    }
+}
+
+/// Parameterized derived types (F2018 7.5.3) are not implemented.
+#[test]
+fn parameterized_derived_types_are_rejected_by_name() {
+    rejected_by_name(
+        "parameterized derived types are not supported",
+        &[
+            "module m\n  type :: t(k)\n    integer, kind :: k\n  end type\nend module\n",
+            "module m\n  type, public :: t(k, n)\n    integer, kind :: k\n    integer, len :: n\n  \
+             end type\nend module\n",
+        ],
+    );
+}
+
+/// Type-bound procedures (F2018 7.5.5) are not implemented.
+#[test]
+fn type_bound_procedures_are_rejected_by_name() {
+    rejected_by_name(
+        "type-bound procedures are not supported",
+        &[
+            "module m\n  type :: t\n    integer :: a\n  contains\n    procedure :: f\n  end type\n\
+           contains\n  integer function f(x)\n    type(t) :: x\n    f = x%a\n  end function\n\
+           end module\n",
+        ],
+    );
+}
+
+/// CLASS declarations (F2018 7.3.2.3) are not implemented. CLASS is not a reserved word: an
+/// array named CLASS takes an assignment.
+#[test]
+fn class_declarations_are_rejected_by_name() {
+    let src =
+        "program p\n  integer :: class(3)\n  class(1) = 2\n  print *, class(1)\nend program\n";
+    analyze(src).expect("an array named CLASS");
+    rejected_by_name(
+        "polymorphic entities (CLASS) are not supported",
+        &[
+            "subroutine s(x)\n  class(*) :: x\nend subroutine\n",
+            "module m\n  type :: t\n    integer :: a\n  end type\n  class(t), pointer :: p => \
+             null()\nend module\n",
+        ],
+    );
+}
+
+/// Enumerations (F2018 7.6) are not implemented.
+#[test]
+fn enumerations_are_rejected_by_name() {
+    rejected_by_name(
+        "enumerations (ENUM) are not supported",
+        &["module m\n  enum, bind(c)\n    enumerator :: red = 1, blue\n  end enum\nend module\n"],
+    );
+}
+
+/// The SELECT RANK construct (F2018 11.1.10) is not implemented; assumed-rank dummies are.
+#[test]
+fn select_rank_is_rejected_by_name() {
+    rejected_by_name(
+        "SELECT RANK is not supported",
+        &[
+            "subroutine s(x)\n  real :: x(..)\n  select rank (x)\n  rank (1)\n    x(1) = 0\n  \
+             end select\nend subroutine\n",
+            "subroutine s(x)\n  real :: x(..)\n  r: select rank (x)\n  end select r\nend subroutine\n",
+        ],
+    );
+}
+
+/// The SELECT TYPE construct (F2018 11.1.11) is not implemented.
+#[test]
+fn select_type_is_rejected_by_name() {
+    rejected_by_name(
+        "SELECT TYPE is not supported",
+        &[
+            "subroutine s(x)\n  integer :: x\n  select type (x)\n  end select\nend subroutine\n",
+            "subroutine s(x)\n  integer :: x\n  t: select type (x)\n  end select t\nend subroutine\n",
+        ],
+    );
+}
+
+/// Coarrays (F2018 5.4.7, 8.5.6) and the image control statements (11.6, 11.1.6) are not
+/// implemented.
+#[test]
+fn coarrays_are_rejected_by_name() {
+    rejected_by_name(
+        "coarrays are not supported",
+        &[
+            "program p\n  integer :: x[*]\nend program\n",
+            "program p\n  integer :: x(3)[2, *]\nend program\n",
+            "program p\n  integer, codimension[*] :: x\nend program\n",
+            "program p\n  sync all\nend program\n",
+            "program p\n  sync images (*)\nend program\n",
+            "program p\n  critical\n  end critical\nend program\n",
+        ],
+    );
+}

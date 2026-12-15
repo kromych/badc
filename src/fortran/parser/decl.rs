@@ -274,11 +274,17 @@ pub(crate) fn parse_type_decl_rest(
     })
 }
 
+/// A coarray declaration (F2018 5.4.7, 8.5.6).
+fn coarray_error(c: &StmtCursor<'_>) -> FortranError {
+    FortranError::new(Phase::Parse, c.cur_span(), "coarrays are not supported")
+}
+
 fn try_parse_attr_spec(c: &mut StmtCursor<'_>) -> Result<Option<AttrSpec>, FortranError> {
     let Some(kw) = c.peek().and_then(Token::as_ident) else {
         return Ok(None);
     };
     match kw {
+        "codimension" => Err(coarray_error(c)),
         "parameter" => {
             c.pos += 1;
             Ok(Some(AttrSpec::Parameter))
@@ -426,6 +432,9 @@ fn parse_entity_decl_list(c: &mut StmtCursor<'_>) -> Result<Vec<EntityDecl>, For
         }
         if char_len.is_none() && c.eat(&TokenKind::Star) {
             char_len = Some(parse_char_star_len(c)?);
+        }
+        if c.peek().is_some_and(|t| t.kind == TokenKind::LBracket) {
+            return Err(coarray_error(c));
         }
         let init = if c.eat(&TokenKind::Assign) {
             Some(EntityInit::Value(parse_expr(c)?))

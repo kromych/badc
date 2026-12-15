@@ -939,6 +939,87 @@ pub mod collections {
                 let inner = self.map.extract_if(|k, _| pred(k));
                 ExtractIf { inner }
             }
+            pub fn difference(&self, other: &HashSet<T, S>) -> Difference<T, S> {
+                Difference { a: self.iter(), b: other }
+            }
+            pub fn intersection(&self, other: &HashSet<T, S>) -> Intersection<T, S> {
+                Intersection { a: self.iter(), b: other }
+            }
+            pub fn union(&self, other: &HashSet<T, S>) -> Union<T, S> {
+                Union { a: self.iter(), b: other.iter(), other_ref: self }
+            }
+            pub fn symmetric_difference(&self, other: &HashSet<T, S>) -> SymmetricDifference<T, S> {
+                SymmetricDifference {
+                    a: self.difference(other),
+                    b: other.difference(self),
+                }
+            }
+        }
+
+        pub struct Difference<T, S = RandomState> {
+            a: super::hash_map::Keys<T, ()>,
+            b: &HashSet<T, S>,
+        }
+        impl<T: Eq + Hash, S: BuildHasher> crate::iter::Iterator for Difference<T, S> {
+            type Item = &T;
+            fn next(&mut self) -> Option<&T> {
+                while let Option::Some(k) = self.a.next() {
+                    if !self.b.contains(k) {
+                        return Option::Some(k);
+                    }
+                }
+                Option::None
+            }
+        }
+
+        pub struct Intersection<T, S = RandomState> {
+            a: super::hash_map::Keys<T, ()>,
+            b: &HashSet<T, S>,
+        }
+        impl<T: Eq + Hash, S: BuildHasher> crate::iter::Iterator for Intersection<T, S> {
+            type Item = &T;
+            fn next(&mut self) -> Option<&T> {
+                while let Option::Some(k) = self.a.next() {
+                    if self.b.contains(k) {
+                        return Option::Some(k);
+                    }
+                }
+                Option::None
+            }
+        }
+
+        pub struct Union<T, S = RandomState> {
+            a: super::hash_map::Keys<T, ()>,
+            b: super::hash_map::Keys<T, ()>,
+            other_ref: &HashSet<T, S>,
+        }
+        impl<T: Eq + Hash, S: BuildHasher> crate::iter::Iterator for Union<T, S> {
+            type Item = &T;
+            fn next(&mut self) -> Option<&T> {
+                if let Option::Some(k) = self.a.next() {
+                    return Option::Some(k);
+                }
+                while let Option::Some(k) = self.b.next() {
+                    if !self.other_ref.contains(k) {
+                        return Option::Some(k);
+                    }
+                }
+                Option::None
+            }
+        }
+
+        pub struct SymmetricDifference<T, S = RandomState> {
+            a: Difference<T, S>,
+            b: Difference<T, S>,
+        }
+        impl<T: Eq + Hash, S: BuildHasher> crate::iter::Iterator for SymmetricDifference<T, S> {
+            type Item = &T;
+            fn next(&mut self) -> Option<&T> {
+                if let Option::Some(k) = self.a.next() {
+                    return Option::Some(k);
+                }
+                self.b.next()
+            }
         }
 
         pub struct ExtractIf<T> {

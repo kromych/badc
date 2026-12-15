@@ -1129,7 +1129,15 @@ fn scan_expr_partial_moves(
         HirExprKind::Unary {
             op: UnaryOp::Deref,
             expr: inner,
-        } => scan_expr_partial_moves(sema, inner, in_borrow, out),
+        } => {
+            if !in_borrow
+                && let Some((lid, path)) = extract_local_place_path(sema, expr)
+                && sema.type_needs_drop(expr.ty)
+            {
+                record_partial_place(out, lid, &path);
+            }
+            scan_expr_partial_moves(sema, inner, in_borrow, out);
+        }
         HirExprKind::Unary { expr: inner, .. }
         | HirExprKind::Cast { expr: inner }
         | HirExprKind::UnsizeToDyn { expr: inner, .. }
@@ -1237,6 +1245,12 @@ fn scan_expr_partial_moves(
             scan_expr_partial_moves(sema, rhs, false, out);
         }
         HirExprKind::Assign { lhs, rhs } | HirExprKind::CompoundAssign { lhs, rhs, .. } => {
+            if let Some((lid, path)) = extract_local_place_path(sema, lhs)
+                && path.contains(&PathKey::DerefBox)
+                && sema.type_needs_drop(lhs.ty)
+            {
+                record_partial_place(out, lid, &path);
+            }
             scan_expr_partial_moves(sema, lhs, true, out);
             scan_expr_partial_moves(sema, rhs, false, out);
         }

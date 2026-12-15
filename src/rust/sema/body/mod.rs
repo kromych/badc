@@ -1624,6 +1624,25 @@ impl<'a> BodyChecker<'a> {
                                                             .then(|| self.sema.core_option_gid())
                                                             .flatten()
                                                     })
+                                                    .or_else(|| {
+                                                        if let ExprKind::Block { block, .. } =
+                                                            &inner_ie.kind
+                                                            && block.tail.as_deref().is_some_and(
+                                                                |t| {
+                                                                    is_var_path(t, "__vec_lit")
+                                                                        || is_var_path(
+                                                                            t,
+                                                                            "__vec_buf",
+                                                                        )
+                                                                        || is_var_path(t, "__v")
+                                                                },
+                                                            )
+                                                        {
+                                                            self.sema.core_vec_gid()
+                                                        } else {
+                                                            None
+                                                        }
+                                                    })
                                             }
                                         });
                                         let prev_pref_slice = self.hint_prefer_slice;

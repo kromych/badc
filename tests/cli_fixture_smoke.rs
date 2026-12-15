@@ -6207,7 +6207,7 @@ int main(int argc, char **argv) {
 /// `open` under `--interp` reads the flags as the target's `<fcntl.h>`
 /// numbers them: create, truncate, exclusive, and append. `fdopen` takes the
 /// descriptor, and `mkstemp` and `unlink` make and remove a file; on Windows
-/// a descriptor's handle takes `SetHandleInformation`.
+/// a descriptor's handle takes `SetHandleInformation` and `GetFileType`.
 #[test]
 fn interp_opens_descriptors_with_the_target_flags() {
     let dir = TempDir::new("badc-interp-open-flags");
@@ -6240,6 +6240,9 @@ int main(int argc, char **argv) {
 #ifdef _WIN32
     if (!SetHandleInformation((HANDLE)_get_osfhandle(fd), HANDLE_FLAG_INHERIT, 0))
         return 8;
+    if (GetFileType((HANDLE)_get_osfhandle(fd)) != FILE_TYPE_DISK ||
+        GetFileType(GetStdHandle(STD_OUTPUT_HANDLE)) != FILE_TYPE_PIPE)
+        return 10;
 #endif
     FILE *f = fdopen(fd, "r");
     if (!f || !fgets(buf, sizeof buf, f) || strcmp(buf, "abcd") || fclose(f))

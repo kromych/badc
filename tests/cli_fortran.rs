@@ -1224,6 +1224,54 @@ end program errunit
     }
 }
 
+/// The interpreter runs a program's units for every target from any host: the Windows
+/// runtime asks GetFileType whether a sequential WRITE or ENDFILE may cut the file.
+#[test]
+fn fortran_units_run_under_the_interpreter_for_each_target() {
+    let dir = TempDir::new("badc-cli-f90-interp-targets");
+    let src = dir.join("units.f90");
+    std::fs::write(
+        &src,
+        r#"
+program units
+  implicit none
+  integer :: ios, k
+  open(10, file='u.txt', status='replace')
+  write(10, *) 1
+  write(10, *) 2
+  rewind(10)
+  write(10, *) 3
+  rewind(10)
+  read(10, *) k
+  read(10, *, iostat=ios) k
+  if (ios /= -1) stop 1
+  backspace(10)
+  endfile(10, iostat=ios)
+  if (ios /= 0) stop 2
+  close(10, status='delete')
+  stop 23
+end program units
+"#,
+    )
+    .unwrap();
+    for target in [
+        "linux-x64",
+        "linux-aarch64",
+        "macos-aarch64",
+        "windows-x64",
+        "windows-arm64",
+    ] {
+        let run = badc(&dir)
+            .arg(format!("--target={target}"))
+            .arg("--interp")
+            .arg(&src)
+            .output()
+            .unwrap();
+        assert_eq!(run.status.code(), Some(23), "{target}: {run:?}");
+        assert!(!dir.join("u.txt").exists(), "{target}");
+    }
+}
+
 /// An OPEN without FILE= of a unit that is not connected, and STATUS= other than SCRATCH,
 /// connects the unit to fort.N in the current directory, as gfortran and ifort do: an
 /// extension, as F2018 12.5.6.10 p2 takes STATUS='SCRATCH' there. The file outlives CLOSE.

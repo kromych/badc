@@ -1,6 +1,6 @@
 //! kernel32.dll's `GetStdHandle`, `WriteFile`, `SetHandleInformation`,
-//! `CreateFileA` for an attributes-only open, `GetFileInformationByHandle`
-//! and `CloseHandle`, and msvcrt's `_get_osfhandle`: a descriptor's handle is
+//! `CreateFileA` for an attributes-only open, `GetFileInformationByHandle`,
+//! `GetFileType` and `CloseHandle`, and msvcrt's `_get_osfhandle`: a descriptor's handle is
 //! its number, the standard streams' are the `STD_*_HANDLE` values, and an
 //! attributes-only handle is one past [`PATH_HANDLES`] and names a path.
 
@@ -19,6 +19,7 @@ pub(super) const NAMES: &[&str] = &[
     "_get_osfhandle",
     "CreateFileA",
     "GetFileInformationByHandle",
+    "GetFileType",
     "CloseHandle",
 ];
 
@@ -161,6 +162,20 @@ pub(super) fn call<H: Host>(
                 &handle_information(&st),
             )?;
             Ok(1)
+        }
+        // FILE_TYPE_CHAR, FILE_TYPE_PIPE, or FILE_TYPE_DISK for another file;
+        // FILE_TYPE_UNKNOWN for a handle that names none.
+        "GetFileType" => {
+            let st = match fd_of(arg(name, args, 0)?) {
+                Some(fd) => host.stat(StatOf::Fd(fd)),
+                None => return Ok(0),
+            };
+            Ok(match st.map(|st| st.mode & S_IFMT) {
+                Ok(S_IFCHR) => 2,
+                Ok(S_IFIFO) => 3,
+                Ok(_) => 1,
+                Err(_) => 0,
+            })
         }
         "CloseHandle" => {
             let handle = arg(name, args, 0)?;

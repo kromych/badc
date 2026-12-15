@@ -6521,17 +6521,12 @@ fn populate_return_hints(
     //   * Leaf functions (no call site, `is_call_site`, anywhere).
     //     Empirically safe -- no call can clobber the caller-saved
     //     return register.
-    //   * Single-block functions where the Return value's def has
-    //     no call between it and the terminator. Straight-line
-    //     control flow means there is no back-edge / phi-merge gap
-    //     that the broader per-value relaxation otherwise surfaces
-    //     as a regression, absent in straight-line shapes.
+    //   * A value defined in the return block after its last call.
+    //     Even in a function with other calls the live range to this
+    //     return crosses neither a call nor an edge into another block.
+    //     Leave phis and parameters to edge and incoming ABI hints.
     let call = |inst: &Inst| is_call_site(inst, tls_addr_is_call(target, func));
     let has_call = func.insts.iter().any(call);
-    let single_block = func.blocks.len() == 1;
-    if has_call && !single_block {
-        return;
-    }
     let (ret_int, ret_fp) = match target {
         Target::MacOSAarch64
         | Target::LinuxAarch64
@@ -6554,13 +6549,16 @@ fn populate_return_hints(
         if (v as usize) >= func.insts.len() {
             continue;
         }
-        // Single-block branch: require the value's def to live in this
-        // block AND no call after the def. Without these guards the hint
-        // clobbers the value across the call.
         let (start, end) = (block.inst_range.start, block.inst_range.end);
         let hintable = |v: ValueId| {
             !has_call
-                || (v >= start && v < end && !(v + 1..end).any(|pc| call(&func.insts[pc as usize])))
+                || (v >= start
+                    && v < end
+                    && !matches!(
+                        func.insts[v as usize],
+                        Inst::Phi { .. } | Inst::ParamRef { .. }
+                    )
+                    && !(v + 1..end).any(|pc| call(&func.insts[pc as usize])))
         };
         // A return in registers takes each part in its class's register.
         if let Inst::AggParts { parts, fp_mask, .. } = &func.insts[v as usize] {

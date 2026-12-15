@@ -57,8 +57,8 @@ Disassembly of section .text:
                	incl	%ebx
                	cmpl	%r14d, %ebx
                	jl	<addr>
-               	xorl	$0x2a, %ebp
-               	movq	%rbp, %rax
+               	movl	%ebp, %eax
+               	xorl	$0x2a, %eax
                	popq	%rbx
                	popq	%rbp
                	popq	%r14

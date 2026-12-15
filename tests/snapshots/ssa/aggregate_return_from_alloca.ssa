@@ -831,16 +831,16 @@ fn ent_pc=6 n_params=1 variadic=false locals=1
     v415 Load { addr=v6, disp=7, kind=U8 }                -> x1
     v416 BinopI { op=shl, lhs=v415, rhs_imm=56 }          -> x1
     v417 Binop { op=or, lhs=v414, rhs=v416 }              -> x0
-    v418 Load { addr=v6, disp=8, kind=U8 }                -> x1
-    v419 Load { addr=v6, disp=9, kind=U8 }                -> x2
-    v420 BinopI { op=shl, lhs=v419, rhs_imm=8 }           -> x2
-    v421 Binop { op=or, lhs=v418, rhs=v420 }              -> x1
-    v422 Load { addr=v6, disp=10, kind=U8 }               -> x2
-    v423 BinopI { op=shl, lhs=v422, rhs_imm=16 }          -> x2
-    v424 Binop { op=or, lhs=v421, rhs=v423 }              -> x1
-    v425 Load { addr=v6, disp=11, kind=U8 }               -> x2
-    v426 BinopI { op=shl, lhs=v425, rhs_imm=24 }          -> x2
-    v427 Binop { op=or, lhs=v424, rhs=v426 }              -> x1
+    v418 Load { addr=v6, disp=8, kind=U8 }                -> x2
+    v419 Load { addr=v6, disp=9, kind=U8 }                -> x1
+    v420 BinopI { op=shl, lhs=v419, rhs_imm=8 }           -> x1
+    v421 Binop { op=or, lhs=v418, rhs=v420 }              -> x2
+    v422 Load { addr=v6, disp=10, kind=U8 }               -> x1
+    v423 BinopI { op=shl, lhs=v422, rhs_imm=16 }          -> x1
+    v424 Binop { op=or, lhs=v421, rhs=v423 }              -> x2
+    v425 Load { addr=v6, disp=11, kind=U8 }               -> x1
+    v426 BinopI { op=shl, lhs=v425, rhs_imm=24 }          -> x1
+    v427 Binop { op=or, lhs=v424, rhs=v426 }              -> x2
     v428 AggParts { desc=0, parts=[v417, v427], fp_mask=0x0 } -> -
     terminator Return(v428)
 ; --- SSA dump (ok=true) ent_pc=7 ---

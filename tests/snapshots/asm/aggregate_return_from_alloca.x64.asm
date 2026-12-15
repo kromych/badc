@@ -464,17 +464,16 @@ Disassembly of section .text:
                	movzbq	0x7(%rbx), %rcx
                	shlq	$0x38, %rcx
                	orq	%rcx, %rax
-               	movzbq	0x8(%rbx), %rcx
-               	movzbq	0x9(%rbx), %rdx
-               	shlq	$0x8, %rdx
-               	orq	%rdx, %rcx
-               	movzbq	0xa(%rbx), %rdx
-               	shlq	$0x10, %rdx
-               	orq	%rdx, %rcx
-               	movzbq	0xb(%rbx), %rdx
-               	shlq	$0x18, %rdx
-               	orq	%rdx, %rcx
-               	movq	%rcx, %rdx
+               	movzbq	0x8(%rbx), %rdx
+               	movzbq	0x9(%rbx), %rcx
+               	shlq	$0x8, %rcx
+               	orq	%rcx, %rdx
+               	movzbq	0xa(%rbx), %rcx
+               	shlq	$0x10, %rcx
+               	orq	%rcx, %rdx
+               	movzbq	0xb(%rbx), %rcx
+               	shlq	$0x18, %rcx
+               	orq	%rcx, %rdx
                	leaq	-0x30(%rbp), %rsp
                	popq	%rbx
                	popq	%r14

@@ -57,30 +57,29 @@ Disassembly of section .text:
                	leaq	(%rsp), %rdi
                	movl	$0xa, %esi
                	callq	<addr>
-               	leaq	(%rsp), %rax
+               	leaq	(%rsp), %rcx
                	movq	-0x8(%rbp), %rdx
-               	movl	%eax, %ecx
-               	andl	$0x3f, %ecx
-               	testl	%ecx, %ecx
-               	setne	%cl
-               	movzbq	%cl, %rcx
+               	movl	%ecx, %eax
+               	andl	$0x3f, %eax
+               	testl	%eax, %eax
+               	setne	%al
+               	movzbq	%al, %rax
                	cmpb	$0x3, 0x3f(%rsp)
                	setne	%sil
                	movzbq	%sil, %rsi
                	shll	%esi
-               	orl	%esi, %ecx
+               	orl	%esi, %eax
                	movl	$0x1, %esi
-               	movq	%rax, %rdi
+               	movq	%rcx, %rdi
                	subq	%rdx, %rdi
                	cmpq	$0x1000, %rdi           # imm = 0x1000
                	seta	%dil
                	movzbq	%dil, %rdi
-               	cmpq	%rdx, %rax
-               	movq	%rdi, %rax
-               	cmovbq	%rsi, %rax
-               	shll	$0x2, %eax
-               	orl	%eax, %ecx
-               	movq	%rcx, %rax
+               	cmpq	%rdx, %rcx
+               	movq	%rdi, %rcx
+               	cmovbq	%rsi, %rcx
+               	shll	$0x2, %ecx
+               	orl	%ecx, %eax
                	leaq	-0x40(%rbp), %rsp
                	popq	%rbx
                	popq	%r12
@@ -116,29 +115,28 @@ Disassembly of section .text:
                	leaq	(%rsp), %rdi
                	movl	$0xa, %esi
                	callq	<addr>
-               	leaq	(%rsp), %rax
-               	movl	%eax, %ecx
-               	andl	$0x3f, %ecx
-               	testl	%ecx, %ecx
-               	setne	%cl
-               	movzbq	%cl, %rcx
+               	leaq	(%rsp), %rcx
+               	movl	%ecx, %eax
+               	andl	$0x3f, %eax
+               	testl	%eax, %eax
+               	setne	%al
+               	movzbq	%al, %rax
                	cmpb	$0x3, 0x3f(%rsp)
                	setne	%dl
                	movzbq	%dl, %rdx
                	shll	%edx
-               	orl	%edx, %ecx
+               	orl	%edx, %eax
                	movl	$0x1, %edx
-               	movq	%rax, %rsi
+               	movq	%rcx, %rsi
                	subq	%rbx, %rsi
                	cmpq	$0x1000, %rsi           # imm = 0x1000
                	seta	%sil
                	movzbq	%sil, %rsi
-               	cmpq	%rbx, %rax
-               	movq	%rsi, %rax
-               	cmovbq	%rdx, %rax
-               	shll	$0x2, %eax
-               	orl	%eax, %ecx
-               	movq	%rcx, %rax
+               	cmpq	%rbx, %rcx
+               	movq	%rsi, %rcx
+               	cmovbq	%rdx, %rcx
+               	shll	$0x2, %ecx
+               	orl	%ecx, %eax
                	leaq	-0x40(%rbp), %rsp
                	popq	%rbx
                	popq	%r12

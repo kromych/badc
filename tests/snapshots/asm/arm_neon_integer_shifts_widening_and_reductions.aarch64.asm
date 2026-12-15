@@ -4898,28 +4898,25 @@ Disassembly of section .text:
                	cmp	x3, x0
                	cset	x0, lo
                	add	x1, x1, x5
-               	add	x0, x1, x0
-               	neg	x1, x2
-               	and	x2, x1, #0x7f
-               	and	x1, x1, #0x3f
+               	add	x1, x1, x0
+               	neg	x0, x2
+               	and	x2, x0, #0x7f
+               	and	x0, x0, #0x3f
                	mov	x4, #0x3f               // =63
-               	sub	x6, x4, x1
+               	sub	x6, x4, x0
                	lsr	x2, x2, #6
                	neg	x2, x2
                	mvn	x4, x2
-               	asr	x5, x0, x1
-               	lsl	x6, x0, x6
-               	lsr	x1, x3, x1
-               	orr	x1, x1, x6, lsl #1
-               	and	x1, x1, x4
+               	asr	x5, x1, x0
+               	lsl	x6, x1, x6
+               	lsr	x0, x3, x0
+               	orr	x0, x0, x6, lsl #1
+               	and	x0, x0, x4
                	and	x3, x5, x2
-               	orr	x1, x1, x3
+               	orr	x0, x0, x3
                	and	x3, x5, x4
-               	and	x0, x2, x0, asr #63
-               	orr	x0, x3, x0
-               	mov	x16, x1
-               	mov	x1, x0
-               	mov	x0, x16
+               	and	x1, x2, x1, asr #63
+               	orr	x1, x3, x1
                	add	sp, sp, #0x30
                	ldp	x29, x30, [sp], #0x10
                	ret

@@ -12929,6 +12929,26 @@ void eval_a(const double *restrict u, double *restrict au, int n) {
 }
 
 #[test]
+fn x64_aggregate_tags_use_the_return_register_after_a_call() {
+    const SRC: &str = "
+        typedef struct { long val, tag; } Pair;
+        extern int test(long);
+        Pair f(long x) {
+            int r = test(x);
+            if (r < 0) return (Pair){0, 6};
+            return (Pair){r != 0, 1};
+        }
+    ";
+    let insns = x64(SRC, "f");
+    // Both returns should set the tag in edx (mov imm32, edx).
+    assert_eq!(
+        insns.iter().filter(|i| i.op == 0xBA).count(),
+        2,
+        "{insns:x?}"
+    );
+}
+
+#[test]
 fn x64_split_memory_access_ends_a_flag_window() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
     const SRC: &str = r#"

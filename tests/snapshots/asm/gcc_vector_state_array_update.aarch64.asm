@@ -930,8 +930,7 @@ Disassembly of section .text:
                	b.ge	<addr>
                	add	x0, sp, #0x50
                	lsl	x1, x21, #4
-               	sxtw	x1, w1
-               	add	x3, x23, x1
+               	add	x3, x23, w1, sxtw
                	ld1	{ v0.b }[0], [x3]
                	ldrb	w1, [x3, #0x1]
                	mov	v0.b[1], w1

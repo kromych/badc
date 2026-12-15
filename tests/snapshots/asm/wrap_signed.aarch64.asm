@@ -118,8 +118,7 @@ Disassembly of section .text:
                	mov	x16, #0x1               // =1
                	csel	x1, x16, xzr, lt
                	add	x0, x0, #0x1
-               	sxtw	x0, w0
-               	add	x0, x1, x0
+               	add	x0, x1, w0, sxtw
                	ret
 
 <sum_nonzero>:

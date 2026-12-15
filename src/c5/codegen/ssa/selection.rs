@@ -1,4 +1,5 @@
 //! Lowering choices that depend on both SSA operands and register placement.
+pub(crate) mod aarch64;
 pub(crate) mod x86_64;
 use super::Target;
 use super::reg_alloc::{

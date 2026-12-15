@@ -45,8 +45,7 @@ Disassembly of section .text:
                	mov	w0, w0
                	lsr	w1, w0, #1
                	mov	w0, w0
-               	mov	w1, w1
-               	add	x0, x0, x1
+               	add	x0, x0, w1, uxtw
                	mov	x17, #0xe81a            // =59418
                	movk	x17, #0x1b4, lsl #16
                	cmp	x0, x17

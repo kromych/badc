@@ -291,6 +291,7 @@ fn asm_output_places(
 /// The analyses only emission reads ([`Allocation::emit_only`]).
 #[derive(Debug, Clone)]
 pub(crate) struct EmitOnly {
+    arm_forms: super::selection::aarch64::Forms,
     /// Per value: an `Imm` whose register already holds its constant
     /// ([`imm_already_held`]), which emits nothing.
     imm_held: Vec<bool>,
@@ -391,6 +392,7 @@ impl Allocation {
                 }
             }
             EmitOnly {
+                arm_forms: self.folded.arm.resolve(self, &high_observed),
                 imm_held: imm_already_held(func, &self.places, &self.use_counts, target),
                 fp_mem_operand: if target.is_x86_64() {
                     fp_memory_operands(func, &self.use_counts, self.folded.fp_literals.clone())
@@ -407,6 +409,10 @@ impl Allocation {
                 },
             }
         });
+    }
+
+    pub(crate) fn arm_forms(&self) -> Option<&super::selection::aarch64::Forms> {
+        self.emit_only.get().map(|e| &e.arm_forms)
     }
 
     fn emitted(&self) -> &EmitOnly {
@@ -2348,6 +2354,11 @@ fn allocate_rounds(func: &FunctionSsa, cx: super::selection::Context<'_>) -> All
     // An instruction the emitters skip reads nothing, so it keeps no
     // operand live and weighs on no spill decision.
     let mut use_counts = compute_use_counts(func);
+    let arm = if target.is_aarch64() {
+        super::selection::aarch64::Candidates::collect(func, &use_counts)
+    } else {
+        Default::default()
+    };
     drop_unread_incomes(func, &mut use_counts);
     let depths = crate::c5::codegen::passes::layout::loop_depths(func);
     let weights = block_weights_at(func, &depths);
@@ -2660,6 +2671,7 @@ fn allocate_rounds(func: &FunctionSsa, cx: super::selection::Context<'_>) -> All
     let loops = (!func.has_returns_twice_call)
         .then(|| super::loop_saves::analyze(func, &liveness, &node_of, &freqs));
     let folded = FoldedOperands {
+        arm,
         imm_store,
         call_set,
         select_set,
@@ -3275,6 +3287,7 @@ impl RoundInput<'_> {
 /// register.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct FoldedOperands {
+    pub arm: super::selection::aarch64::Candidates,
     /// True for a store, or an x86-64 locked read-modify-write, that takes
     /// its operand, an `Imm`, from its own encoding ([`store_immediate`]).
     /// Every reader of that `Imm` is such an instruction, so its use count

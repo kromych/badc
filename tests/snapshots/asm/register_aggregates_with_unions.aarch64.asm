@@ -35,8 +35,7 @@ Disassembly of section .text:
                	fmov	x0, d0
                	eor	x1, x1, x3
                	ret
-               	sxtw	x2, w2
-               	add	x0, x0, x2
+               	add	x0, x0, w2, sxtw
                	b	<addr>
 
 <swap_fi>:

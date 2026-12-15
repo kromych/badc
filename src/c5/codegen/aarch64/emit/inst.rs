@@ -1,4 +1,5 @@
 use super::*;
+use crate::c5::codegen::ssa::selection::aarch64::index_sum;
 
 /// Read-only per-function context threaded through the per-instruction
 /// lowering.
@@ -218,7 +219,33 @@ pub(super) fn emit_inst(
         ..
     } = *fcx;
     let code = &mut *cx.code;
+    if let Some((lhs, rhs, shift)) = index_sum(inst)
+        && let Some((sum, ext, rm)) = alloc.arm_forms().and_then(|forms| forms.index(rhs))
+        && sum == v
+    {
+        let Some(rd) = int_or_spill_scratch(dst, scratch) else {
+            return fail("extended add: dst not int reg / spill");
+        };
+        let Some(rn) = materialize_int(code, place_of(alloc, lhs), scratch.primary, frame) else {
+            return fail("extended add: base not int reg / spill");
+        };
+        emit(
+            code,
+            super::encode::enc_add_index(rd, rn, Reg(rm), ext, shift),
+        );
+        store_spilled_int(code, frame, dst, rd);
+        return Ok(());
+    }
     match inst {
+        Inst::Extend {
+            kind: LoadKind::I32,
+            ..
+        }
+        | Inst::BinopI {
+            op: BinOp::And,
+            rhs_imm: 0xffff_ffff,
+            ..
+        } if alloc.arm_forms().and_then(|forms| forms.index(v)).is_some() => Ok(()),
         // `Frame::dynamic_sp` carries the alloca fact; no code. A
         // lifetime marker states a fact about storage the frame already
         // holds, so it emits nothing either, the return moves the parts

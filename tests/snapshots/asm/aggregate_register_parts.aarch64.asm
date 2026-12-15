@@ -55,8 +55,7 @@ Disassembly of section .text:
                	add	x0, x3, x0
                	sxth	x0, w0
                	add	x3, x2, x3
-               	sxtw	x2, w2
-               	add	x1, x1, x2
+               	add	x1, x1, w2, sxtw
                	and	x0, x0, #0xffff
                	orr	x0, x4, x0, lsl #16
                	orr	x0, x0, x3, lsl #32

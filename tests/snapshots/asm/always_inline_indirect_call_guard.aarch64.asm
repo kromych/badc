@@ -31,8 +31,7 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	ret
                	ldr	x0, [x2]
-               	mov	w1, w1
-               	add	x0, x0, x1
+               	add	x0, x0, w1, uxtw
                	str	x0, [x2]
                	mov	x0, #0x4                // =4
                	b	<addr>

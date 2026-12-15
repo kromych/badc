@@ -116,8 +116,7 @@ Disassembly of section .text:
                	blr	x2
                	ldrsw	x1, [x22, #0x4]
                	add	x0, x0, x1
-               	sxtw	x0, w0
-               	add	x20, x20, x0
+               	add	x20, x20, w0, sxtw
                	ldrsw	x0, [x29, #0x10]
                	sub	x1, x0, #0x1
                	str	w1, [x29, #0x10]

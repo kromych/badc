@@ -56,10 +56,9 @@ Disassembly of section .text:
                	adrp	x0, <page>
                	ldrsw	x0, [x0, #0xc]
                	sub	x0, x0, #0x4
-               	sxtw	x0, w0
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
-               	add	x0, x1, x0
+               	add	x0, x1, w0, sxtw
                	ret
 
 <add100>:

@@ -1148,6 +1148,9 @@ pub(crate) enum Spelling {
     /// The first element of an array a string literal initializes, by the
     /// literal's node.
     StringInit(ExprId),
+    /// A compound literal of an array of arrays, whose node holds its
+    /// element type and their count.
+    NestedArray,
 }
 
 /// A runtime check of a node's value: the check, and what the value is

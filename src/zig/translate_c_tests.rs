@@ -1110,3 +1110,101 @@ fn array_initializers_keep_their_items_and_fillers() {
         ],
     );
 }
+
+/// A compound literal is `@as(T, v)`, `v` alone where it is coerced, and one
+/// of an array the address of its first element, `@ptrCast(@alignCast(&@as([n]T,
+/// v)))`, with a string literal that initializes it as the literal
+/// (Translator.transCompoundLiteral). Zig 0.17.1 rejects what zig translate-c
+/// writes where it converts the address of a literal, a pointer to `const`, to a
+/// pointer to a mutable type, and where a string literal is not of the array's
+/// type; the translation writes the same.
+#[test]
+fn compound_literals_are_typed_values() {
+    let out = translate(
+        "struct P { int x, y; };\n\
+         struct Q { char n[4]; int v[2]; };\n\
+         int use(struct P *);\n\
+         int usev(struct P);\n\
+         static inline int c1(int k) {\n    \
+         int *p = (int[]){1, k};\n    \
+         int *z = (int[4]){0};\n    \
+         char *t = (char[]){\"ab\"};\n    \
+         char *t5 = (char[5]){\"ab\"};\n    \
+         struct Q *qs = (struct Q[2]){{\"a\"}, {\"bc\", {k}}};\n    \
+         struct P a = (struct P){k, 2};\n    \
+         struct P *b = &(struct P){3};\n    \
+         int s = (int){k};\n    \
+         int u = use(&(struct P){.y = k});\n    \
+         int v = usev((struct P){1});\n    \
+         int m = (struct P){k, 1}.y;\n    \
+         int w = ((int[]){k, 2})[1];\n    \
+         return u + v;\n\
+         }\n",
+    );
+    has(
+        &out,
+        &["pub fn c1(arg_k: c_int) callconv(.c) c_int {\n    \
+             var k = arg_k;\n    \
+             _ = &k;\n    \
+             var p: [*c]c_int = @ptrCast(@alignCast(&@as([2]c_int, [2]c_int{\n        \
+             1,\n        \
+             k,\n    \
+             })));\n    \
+             _ = &p;\n    \
+             var z: [*c]c_int = @ptrCast(@alignCast(&@as([4]c_int, [1]c_int{\n        \
+             0,\n    \
+             } ++ @as([3]c_int, @splat(0)))));\n    \
+             _ = &z;\n    \
+             var t: [*c]u8 = @ptrCast(@alignCast(&@as([3]u8, \"ab\")));\n    \
+             _ = &t;\n    \
+             var t5: [*c]u8 = @ptrCast(@alignCast(&@as([5]u8, \"ab\")));\n    \
+             _ = &t5;\n    \
+             var qs: [*c]struct_Q = @ptrCast(@alignCast(&@as([2]struct_Q, [2]struct_Q{\n        \
+             struct_Q{\n            \
+             .n = \"a\"[0..1].* ++ @as([3]u8, @splat(0)),\n            \
+             .v = @import(\"std\").mem.zeroes([2]c_int),\n        \
+             },\n        \
+             struct_Q{\n            \
+             .n = \"bc\"[0..2].* ++ @as([2]u8, @splat(0)),\n            \
+             .v = [1]c_int{\n                \
+             k,\n            \
+             } ++ @as([1]c_int, @splat(0)),\n        \
+             },\n    \
+             })));\n    \
+             _ = &qs;\n    \
+             var a: struct_P = struct_P{\n        \
+             .x = k,\n        \
+             .y = 2,\n    \
+             };\n    \
+             _ = &a;\n    \
+             var b: [*c]struct_P = &@as(struct_P, struct_P{\n        \
+             .x = 3,\n        \
+             .y = 0,\n    \
+             });\n    \
+             _ = &b;\n    \
+             var s: c_int = k;\n    \
+             _ = &s;\n    \
+             var u: c_int = use(&@as(struct_P, struct_P{\n        \
+             .x = 0,\n        \
+             .y = k,\n    \
+             }));\n    \
+             _ = &u;\n    \
+             var v: c_int = usev(struct_P{\n        \
+             .x = 1,\n        \
+             .y = 0,\n    \
+             });\n    \
+             _ = &v;\n    \
+             var m: c_int = @as(struct_P, struct_P{\n        \
+             .x = k,\n        \
+             .y = 1,\n    \
+             }).y;\n    \
+             _ = &m;\n    \
+             var w: c_int = @as([2]c_int, [2]c_int{\n        \
+             k,\n        \
+             2,\n    \
+             })[@as(c_int, 1)];\n    \
+             _ = &w;\n    \
+             return u + v;\n\
+             }\n"],
+    );
+}

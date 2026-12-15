@@ -146,10 +146,15 @@ impl<'c> Body<'_, 'c> {
     }
 
     /// The type of `e` as Aro gives it: arithmetic on an enumerated type
-    /// keeps it where C17 6.3.1.8 gives its integer type.
+    /// keeps it where C17 6.3.1.8 gives its integer type. An array compound
+    /// literal, whose node holds its element type, converts to a pointer to
+    /// its first element (C17 6.3.2.1p3).
     fn ty(&self, e: ExprId) -> i64 {
         let ty = expr_ty(self.node(e));
         let aro = match *self.node(e) {
+            Expr::CompoundLiteral { array_size, .. } if array_size > 0 => {
+                return ct::add_ptr_level(ty);
+            }
             Expr::Binary { op, lhs, rhs, .. } if enum_arith(op) => {
                 self.enum_common(self.ty(lhs), self.ty(rhs))
             }
@@ -582,11 +587,7 @@ impl<'c> Body<'_, 'c> {
         len: i64,
         zt: &str,
     ) -> R<Option<(E, Option<String>)>> {
-        let first = elements.iter().find(|el| el.offset == base);
-        let Some(&Spelling::StringInit(lit)) = first.and_then(|el| match el.value {
-            RuntimeInitValue::Expr(e) => self.f.ast.spellings.get(&e),
-            _ => None,
-        }) else {
+        let Some(lit) = self.string_init_literal(elements, base) else {
             return Ok(None);
         };
         let Some(&Spelling::String { bytes }) = self.f.ast.spellings.get(&lit) else {
@@ -611,6 +612,18 @@ impl<'c> Body<'_, 'c> {
             false => x,
         };
         Ok(Some((x, sentinel.then(|| format!("[{chars}:0]{zt}")))))
+    }
+
+    /// The string literal whose elements begin with the one at `base`.
+    fn string_init_literal(&self, elements: &[RuntimeInitElement], base: i64) -> Option<ExprId> {
+        let el = elements.iter().find(|el| el.offset == base)?;
+        let RuntimeInitValue::Expr(e) = el.value else {
+            return None;
+        };
+        match self.f.ast.spellings.get(&e) {
+            Some(&Spelling::StringInit(lit)) => Some(lit),
+            _ => None,
+        }
     }
 
     /// `e` as an expression statement (Translator.transExpr, unused).
@@ -1086,9 +1099,13 @@ impl<'c> Body<'_, 'c> {
             Expr::Intrinsic { kind, ref args, .. } => self.intrinsic(kind, args)?,
             Expr::Index { array, idx, ty } => {
                 let i = self.unscale(idx, ty).ok_or(())?;
-                let base = match self.string(array) {
-                    Some(s) => s,
-                    None => self.expr(array, As::With)?,
+                // An array is indexed itself (Translator.transArrayAccess).
+                let base = match (self.string(array), self.node(array)) {
+                    (Some(s), _) => s,
+                    (None, &Expr::CompoundLiteral { array_size, .. }) if array_size > 0 => {
+                        self.array_literal(array)?
+                    }
+                    _ => self.expr(array, As::With)?,
                 };
                 E::Index(Box::new(base), Box::new(self.index(i)?))
             }
@@ -1109,10 +1126,81 @@ impl<'c> Body<'_, 'c> {
             Expr::StmtExpr {
                 block, value_item, ..
             } => self.stmt_expr(block, value_item)?,
+            Expr::CompoundLiteral {
+                ty,
+                array_size,
+                ref init,
+                ..
+            } => self.compound_literal(e, (ty, array_size), init, a)?,
             // A string literal's elements are `const` in Zig.
             Expr::StrLit { .. } => E::Builtin("constCast", alloc::vec![self.string(e).ok_or(())?]),
             _ => return Err(()),
         })
+    }
+
+    /// Compound literal `e` of type `ty`, or of an array of `len` elements
+    /// of it where `len` is not 0: `@as(T, v)`, without the `@as` where the
+    /// value is coerced, and an array taken by the address of its first
+    /// element (Translator.transCompoundLiteral, transCastExpr).
+    fn compound_literal(
+        &mut self,
+        e: ExprId,
+        (ty, len): (i64, i64),
+        init: &LocalInit,
+        a: As,
+    ) -> R<E> {
+        if len > 0 {
+            let x = E::AddrOf(Box::new(self.array_literal(e)?));
+            let aligned = E::Builtin("alignCast", alloc::vec![x]);
+            return Ok(E::Builtin("ptrCast", alloc::vec![aligned]));
+        }
+        let zt = self.zig_ty(ty)?;
+        let x = match (init, self.t.record_id(ty)) {
+            (LocalInit::Scalar(v), _) => self.coerced(*v, ty)?,
+            (LocalInit::Runtime { elements, .. }, Some(id)) => {
+                self.record_init(id, &zt, elements, 0)?
+            }
+            (LocalInit::Fill { byte: 0, .. }, Some(id)) => self.record_init(id, &zt, &[], 0)?,
+            _ => return Err(()),
+        };
+        Ok(match a {
+            As::With => E::Builtin("as", alloc::vec![E::Atom(zt), x]),
+            As::No => x,
+        })
+    }
+
+    /// Compound literal `e` of an array as the array, `@as([n]T, v)`, with
+    /// a string literal that initializes it as the literal itself. The node
+    /// of a literal of an array of arrays holds no row type.
+    fn array_literal(&mut self, e: ExprId) -> R<E> {
+        let (
+            &Expr::CompoundLiteral {
+                ty,
+                array_size,
+                ref init,
+                ..
+            },
+            None,
+        ) = (self.node(e), self.f.ast.spellings.get(&e))
+        else {
+            return Err(());
+        };
+        let zt = format!("[{array_size}]{}", self.zig_ty(ty)?);
+        let elements = match init {
+            LocalInit::Runtime { elements, .. } => &elements[..],
+            LocalInit::Fill { byte: 0, .. } => &[],
+            _ => return Err(()),
+        };
+        let lit = self
+            .t
+            .record_id(ty)
+            .is_none()
+            .then(|| self.string_init_literal(elements, 0));
+        let x = match lit.flatten() {
+            Some(lit) => self.string(lit).ok_or(())?,
+            None => self.array_init((ty, &zt), &[array_size], elements, 0)?.0,
+        };
+        Ok(E::Builtin("as", alloc::vec![E::Atom(zt), x]))
     }
 
     /// Narrow string literal `e` (Translator.transNarrowStringLiteral).

@@ -1429,10 +1429,17 @@ impl<'c> Body<'_, 'c> {
         if let Some(name) = self.named(e) {
             return Ok(E::Ident(name));
         }
-        if let (Some(Spelling::LogicalNot), &Expr::Binary { lhs, .. }) =
-            (self.f.ast.spellings.get(&e), self.node(e))
-        {
-            return Ok(E::Prefix("!", Box::new(self.promoted_cond(lhs)?)));
+        match (self.f.ast.spellings.get(&e), self.node(e)) {
+            (Some(Spelling::LogicalNot), &Expr::Binary { lhs, .. }) => {
+                return Ok(E::Prefix("!", Box::new(self.promoted_cond(lhs)?)));
+            }
+            (Some(Spelling::BitNot), &Expr::Binary { lhs, ty, .. }) => {
+                return Ok(E::Prefix("~", Box::new(self.operand(lhs, ty)?)));
+            }
+            (Some(Spelling::Mask), &Expr::Binary { lhs, ty, .. }) if aro_eql(self.ty(lhs), ty) => {
+                return self.expr(lhs, As::With);
+            }
+            _ => {}
         }
         Ok(match *self.node(e) {
             Expr::IntLit { val, ty } if unsigned(ty) => {
@@ -1835,19 +1842,6 @@ impl<'c> Body<'_, 'c> {
         let arithmetic = |t| int(t) || ct::is_bool_ty(t) || fp(t);
         if !arithmetic(lt) || !arithmetic(rt) {
             return Err(());
-        }
-        // A mask of all of the type's bits, and `^` with one, are the
-        // forms the front end gives an unsigned operation's wrap and `~`.
-        if let Expr::IntLit { val, .. } = *self.node(rhs)
-            && int(ty)
-        {
-            let ones = self.bits(ty) < 64 && val == (1i64 << self.bits(ty)) - 1;
-            if op == BinOp::And && ones && unsigned(ty) && aro_eql(lt, ty) {
-                return self.expr(lhs, As::With);
-            }
-            if op == BinOp::Xor && (ones && unsigned(ty) || val == -1 && !unsigned(ty)) {
-                return Ok(E::Prefix("~", Box::new(self.operand(lhs, ty)?)));
-            }
         }
         if matches!(op, BinOp::Shl | BinOp::Shr | BinOp::Shru) {
             let l = self.operand(lhs, integer_promote(lt))?;

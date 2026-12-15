@@ -1165,6 +1165,11 @@ pub(crate) enum Spelling {
     Typedef(u32),
     /// A cast the source wrote whose type name names no typedef.
     Cast,
+    /// A `~` (C17 6.5.3.3p4), built as an exclusive or with all ones.
+    BitNot,
+    /// A mask the parse adds to keep an unsigned value to its type's
+    /// width (C17 6.2.5p9).
+    Mask,
     /// A string literal of `bytes` bytes, its terminator included.
     String { bytes: u32 },
     /// The first element of an array a string literal initializes, by the

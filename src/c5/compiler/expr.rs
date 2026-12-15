@@ -4546,8 +4546,10 @@ impl Compiler {
             let promoted = integer_promote(self.ty);
             self.ty = promoted;
             self.emit_binop_with_imm(crate::c5::ir::BinOp::Xor, -1);
+            self.zig_spelling(crate::c5::ast::Spelling::BitNot);
             if is_unsigned_ty(promoted) && self.size_of_type(promoted) == 4 {
                 self.emit_binop_with_imm(crate::c5::ir::BinOp::And, 0xffff_ffff);
+                self.zig_spelling(crate::c5::ast::Spelling::Mask);
             }
         }
         Ok(())

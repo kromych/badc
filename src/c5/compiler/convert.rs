@@ -144,10 +144,12 @@ impl Compiler {
         self.emit_imm(0);
         self.ast_binop(crate::c5::ir::BinOp::Or);
         self.emit_binop_with_imm(crate::c5::ir::BinOp::And, mask);
+        self.zig_spelling(crate::c5::ast::Spelling::Mask);
         self.ast_psh();
         self.emit_lea(temp);
         self.mark_emit_other();
         self.emit_binop_with_imm(crate::c5::ir::BinOp::And, mask);
+        self.zig_spelling(crate::c5::ast::Spelling::Mask);
     }
 
     /// After an Add / Sub / Mul, renormalize the 64-bit accumulator to
@@ -213,6 +215,7 @@ impl Compiler {
                 _ => 0xffff_ffff,
             };
             self.emit_binop_with_imm(crate::c5::ir::BinOp::And, mask);
+            self.zig_spelling(crate::c5::ast::Spelling::Mask);
         } else {
             self.mark_emit_other();
             let result_ty = core::mem::replace(&mut self.ty, ty);

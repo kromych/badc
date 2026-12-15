@@ -1549,6 +1549,37 @@ fn a_function_whose_end_is_reachable_returns_undefined() {
 }
 
 #[test]
+fn a_bitwise_complement_is_written_as_one() {
+    // `~` of any integer type is Zig's `~`; an exclusive or and a mask the
+    // source writes are written as written.
+    let out = translate(
+        "typedef unsigned int u32t;\n\
+         static inline unsigned long long k(u32t b, unsigned u, unsigned long long a,\n\
+         int i, unsigned char c) {\n    \
+         unsigned long long r = ~b;\n    \
+         r = ~a;\n    \
+         r = ~i;\n    \
+         r = ~c;\n    \
+         r = u ^ 0xffffffff;\n    \
+         r = u & 0xffffffff;\n    \
+         r = u + 1;\n    \
+         return r;\n\
+         }\n",
+    );
+    has(
+        &out,
+        &["    var r: c_ulonglong = ~b;\n    \
+             _ = &r;\n    \
+             r = ~a;\n    \
+             r = @bitCast(@as(c_longlong, ~i));\n    \
+             r = @bitCast(@as(c_longlong, ~@as(c_int, c)));\n    \
+             r = u ^ @as(c_uint, 4294967295);\n    \
+             r = u & @as(c_uint, 4294967295);\n    \
+             r = u +% @as(c_uint, 1);\n"],
+    );
+}
+
+#[test]
 fn a_converted_operand_is_spelled_through_the_typedef_its_type_keeps() {
     // Parser.usualArithmeticConversion: the common type is the operand's
     // as declared; an integer operand is promoted before it converts.

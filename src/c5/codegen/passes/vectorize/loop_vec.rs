@@ -311,14 +311,18 @@ fn planned_loops(
     let use_blocks = build_use_blocks(func);
     let mut alias = Alias::new(func, objects);
 
-    for (li, lp) in loops.iter().enumerate() {
+    let mut header = vec![false; func.blocks.len()];
+    for lp in &loops {
+        header[lp.header as usize] = true;
+    }
+    for lp in &loops {
         if skip_headers.contains(&lp.header) {
             continue;
         }
-        let is_innermost = loops
+        let is_innermost = lp
+            .body
             .iter()
-            .enumerate()
-            .all(|(oj, other)| oj == li || lp.body.binary_search(&other.header).is_err());
+            .all(|&b| b == lp.header || !header[b as usize]);
         if !is_innermost {
             continue;
         }

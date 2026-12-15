@@ -5641,7 +5641,8 @@ fn select_set_arms(
             else {
                 continue;
             };
-            if matches!(kind, LoadKind::F32 | LoadKind::F64) {
+            // A select nothing reads issues nothing and reads no arm.
+            if matches!(kind, LoadKind::F32 | LoadKind::F64) || use_counts[pc as usize] == 0 {
                 continue;
             }
             for arm in [a, other] {
@@ -10180,6 +10181,30 @@ long f(long a, long b, long c, long d, int n) {
         assert!(a64.selection.branch_fused[1]);
         let x64 = allocate(&build(), Target::LinuxX64);
         assert!(!x64.selection.branch_fused[1]);
+    }
+
+    /// AArch64: a select nothing reads sets no arm. Its reads of a zero do
+    /// not stand in for those of the store and the return.
+    #[test]
+    fn an_unread_select_sets_no_arm() {
+        let select = |a, b| Inst::Select {
+            cond: 0,
+            a,
+            b,
+            kind: LoadKind::I64,
+        };
+        let insts = vec![
+            load_i64(),
+            Inst::Imm(0),
+            store_of(1),
+            select(0, 1),
+            select(1, 0),
+        ];
+        let a64 = allocate(&store_func(insts, 1), Target::LinuxAarch64);
+        assert!(!a64.folded.select_set.contains(&1));
+        assert!(!a64.folded.imm_store[2]);
+        let place = a64.places[1];
+        assert!(matches!(place, Place::IntReg(_)), "{place:?}");
     }
 
     /// A zero that only a store reads is written from the store's

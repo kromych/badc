@@ -12986,6 +12986,75 @@ fn x64_aggregate_tags_use_the_return_register_after_a_call() {
     );
 }
 
+/// The selects of a recurrence nothing reads set no arm: a zero they read
+/// is still materialized for the store, the return and the phi reading it.
+#[test]
+fn a_zero_a_dead_recurrence_reads_keeps_its_other_readers() {
+    const STORE: &str = "
+        int park(int *p, int n) {
+            int d = 0;
+            int e = n;
+            if (n > 3)
+                for (;;)
+                    e = ((short)e < 0 ? (short)e : 0) && 3;
+            *p = d;
+            return 0;
+        }";
+    let ws = a64(STORE, "park");
+    // `str wT, [xN]`.
+    assert!(
+        ws.iter().any(|&w| w & 0xFFC0_0000 == 0xB900_0000),
+        "no str: {ws:08x?}"
+    );
+    // Each bit of the status is one wrong result: a phi or the return
+    // reading the zero.
+    const SUM: &str = "
+        __attribute__((noinline)) int total(int n, int k) {
+            int d = 0;
+            int e = n;
+            if (n > 3)
+                for (;;)
+                    e = ((short)e < 0 ? (short)e : 0) && 3;
+            int r = d;
+            for (int i = 0; i < k; i++)
+                r += i;
+            return r;
+        }
+        __attribute__((noinline)) int early(int n, int k) {
+            int d = 0;
+            int e = n;
+            if (n > 3)
+                for (;;)
+                    e = ((short)e < 0 ? (short)e : 0) && 3;
+            if (k == 7)
+                return d;
+            int r = d;
+            for (int i = 1; i < k; i++)
+                r += i;
+            return r;
+        }
+        volatile int one = 1, five = 5, seven = 7;
+        int main(void) {
+            return (total(one, five) != 10) | (total(one + 1, one) != 0) << 1
+                | (early(one, seven) != 0) << 2 | (early(one, five) != 10) << 3;
+        }";
+    let program = crate::Compiler::with_options(
+        SUM.into(),
+        Target::host(),
+        crate::CompileOptions::default().with_optimize(true),
+    )
+    .compile()
+    .unwrap();
+    let status = crate::jit_run_with_options(
+        &program,
+        &[],
+        crate::NativeOptions::new().with_optimize(),
+        &mut |_| {},
+    )
+    .unwrap();
+    assert_eq!(status, 0);
+}
+
 #[test]
 fn x64_split_memory_access_ends_a_flag_window() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};

@@ -799,7 +799,9 @@ impl<'c> Body<'_, 'c> {
     /// (Translator.transExprCoercing).
     fn coerced(&mut self, e: ExprId, to: i64) -> R<E> {
         let x = match *self.node(e) {
-            Expr::Cast { child, to_ty } if same(to_ty, to) => self.cast(e, child, to_ty, As::No)?,
+            Expr::Cast { child, to_ty } if same(to_ty, to) && !self.pointee(e) => {
+                self.cast(e, child, to_ty, As::No)?
+            }
             _ => self.convert(e, to, As::No)?,
         };
         Ok(match ct::is_bool_ty(to) {
@@ -828,7 +830,9 @@ impl<'c> Body<'_, 'c> {
         // (Result.castToPointer, Translator.transCastExpr).
         if adds_qualifiers(from, to) {
             return match *self.node(e) {
-                Expr::Cast { child, to_ty } if !ct::is_void_ty(to_ty) => self.cast(e, child, to, a),
+                Expr::Cast { child, to_ty } if !ct::is_void_ty(to_ty) && !self.pointee(e) => {
+                    self.cast(e, child, to, a)
+                }
                 _ => self.expr(e, a),
             };
         }
@@ -1497,7 +1501,7 @@ impl<'c> Body<'_, 'c> {
     fn null_const(&self, e: ExprId) -> bool {
         match *self.node(e) {
             Expr::Cast { child, to_ty } if ct::is_pointer_ty(to_ty) || int(to_ty) => {
-                self.null_const(child)
+                !self.pointee(e) && self.null_const(child)
             }
             Expr::IntLit { val: 0, .. } => true,
             _ => false,
@@ -1631,8 +1635,13 @@ impl<'c> Body<'_, 'c> {
         self.array_object(e)
     }
 
-    /// The array `e` designates: an object, a member, or a row of an array
-    /// of arrays (Translator.transArrayAccess).
+    /// Whether `e` is the array `*p` that pointer `p` to an array points to.
+    fn pointee(&self, e: ExprId) -> bool {
+        self.f.ast.spellings.get(&e) == Some(&Spelling::Pointee)
+    }
+
+    /// The array `e` designates: an object, a member, a row of an array of
+    /// arrays, or the array a pointer points to (Translator.transArrayAccess).
     fn array_object(&mut self, e: ExprId) -> R<Option<E>> {
         Ok(match *self.node(e) {
             Expr::Ident {
@@ -1668,6 +1677,9 @@ impl<'c> Body<'_, 'c> {
                     None => self.expr(a, As::With)?,
                 };
                 Some(E::Index(Box::new(base), Box::new(self.index(i)?)))
+            }
+            Expr::Cast { child, .. } if self.pointee(e) => {
+                Some(E::Deref(Box::new(self.expr(child, As::With)?)))
             }
             _ => None,
         })

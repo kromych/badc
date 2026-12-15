@@ -1165,6 +1165,9 @@ pub(crate) enum Spelling {
     /// `a[i]` selecting a row of an array of arrays, whose node is the step
     /// to the row; the row decays to a pointer of type `ty`.
     Row { ty: i64 },
+    /// `*p` of a pointer to an array, whose node casts `p` to the pointer
+    /// the array decays to.
+    Pointee,
 }
 
 /// A runtime check of a node's value: the check, and what the value is

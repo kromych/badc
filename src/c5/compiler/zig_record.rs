@@ -145,6 +145,19 @@ impl Compiler {
         }
     }
 
+    /// `*p` of pointer to array `p`, node `pointer`, as a node of its own:
+    /// the C parse builds none, the array's address being `p`'s value.
+    pub(super) fn zig_pointee(&mut self, pointer: Option<crate::c5::ast::ExprId>) {
+        let Some(p) = pointer.filter(|_| self.zig.is_some()) else {
+            return;
+        };
+        self.ast_emit_cast(p, self.ty);
+        self.zig_spelling(crate::c5::ast::Spelling::Pointee);
+        if let (Some(id), Some((f, depth))) = (self.ast_acc, self.expr_fn(p)) {
+            self.set_expr_fn(id, f, depth);
+        }
+    }
+
     /// `&a` of array `a`, the node just parsed, of type `ty`.
     pub(super) fn zig_array_address(&mut self, ty: i64) {
         use crate::c5::ast::Spelling;
@@ -178,7 +191,8 @@ impl Compiler {
     }
 
     /// The `sizeof` operand just parsed unless a function, or an array other
-    /// than a declared one, a member, a row of one, or a narrow string.
+    /// than a declared one, a member, a row of one, one a pointer points
+    /// to, or a narrow string.
     pub(super) fn zig_sizeof_operand(
         &self,
         count: i64,
@@ -191,12 +205,10 @@ impl Compiler {
         let array = match *self.ast.expr(id) {
             Expr::Ident { array_size, .. } => array_size > 0,
             Expr::Member { array_size, .. } => array_size > 0,
-            Expr::Binary { .. } => {
-                matches!(
-                    self.ast.spellings.get(&id),
-                    Some(crate::c5::ast::Spelling::Row { .. })
-                )
-            }
+            Expr::Binary { .. } | Expr::Cast { .. } => matches!(
+                self.ast.spellings.get(&id),
+                Some(crate::c5::ast::Spelling::Row { .. } | crate::c5::ast::Spelling::Pointee)
+            ),
             Expr::StrLit { ty, .. } => self.size_of_type(types::remove_ptr_level(ty)) == 1,
             _ => false,
         };

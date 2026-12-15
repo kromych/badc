@@ -1326,6 +1326,36 @@ fn a_row_of_an_array_of_arrays_is_indexed() {
 }
 
 #[test]
+fn the_array_a_pointer_points_to_is_dereferenced() {
+    // C17 6.5.3.2p4: `*p` of a pointer to an array designates the array,
+    // which Zig writes `p.*`, indexes, decays and measures as written
+    // (Translator.transUnaryOperator).
+    let out = translate(
+        "static int c3[2][3][4];\n\
+         extern int use(int *);\n\
+         static inline unsigned long derefs(int (*pr)[3], int (*pp)[2][2], int i) {\n    \
+         int q[2][2] = {{1, 2}, {3, 4}};\n    \
+         int *x = *pr;\n    \
+         (*pr)[1] = (*q)[1] + (*c3[1])[2] + (**pp)[1] + (*pp)[1][0];\n    \
+         use(*(pr + i));\n    \
+         return sizeof *pr + x[0];\n\
+         }\n",
+    );
+    has(
+        &out,
+        &[
+            "    var x: [*c]c_int = @ptrCast(@alignCast(&pr.*));\n",
+            "    pr.*[@as(c_int, 1)] = ((@as([*c][2]c_int, @ptrCast(@alignCast(&q))).*[@as(c_int, 1)] + \
+             @as([*c][4]c_int, @ptrCast(@alignCast(&c3[@as(c_int, 1)]))).*[@as(c_int, 2)]) + \
+             @as([*c][2]c_int, @ptrCast(@alignCast(&pp.*))).*[@as(c_int, 1)]) + \
+             pp.*[@as(c_int, 1)][@as(c_int, 0)];\n",
+            "    _ = use(@ptrCast(@alignCast(&(pr + @as(usize, @bitCast(@as(isize, @intCast(i))))).*)));\n",
+            "    return @sizeOf(@TypeOf(pr.*)) +% @as(c_ulong, @bitCast(@as(c_long, x[@as(c_int, 0)])));\n",
+        ],
+    );
+}
+
+#[test]
 fn file_scope_initializers_are_spelled_as_written() {
     // C17 6.7.9: an object of static storage duration is initialized as its
     // initializer is written, which Zig writes as it writes an automatic

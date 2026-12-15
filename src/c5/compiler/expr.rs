@@ -4142,8 +4142,10 @@ impl Compiler {
             // leaves the decay depth at 0, so this is tested first: `*p` reaches
             // the array, which decays to a pointer to its first element (C99
             // 6.3.2.1p3) with no load. A decayed array of arrays is one.
+            let pointer = self.ast_acc;
             self.decay_ptr_array_value(id);
             self.retag_expr_fn_depth(|d| if d >= 2 { d - 1 } else { d });
+            self.zig_pointee(pointer);
         } else if self.value_is_function_pointer() {
             // C99 6.5.3.2p4: `*` on a pointer to a function yields the
             // function designator, which 6.3.2.1p4 decays right back to the

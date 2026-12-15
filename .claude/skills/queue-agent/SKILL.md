@@ -154,6 +154,15 @@ reported as a rerun.
 - A host cc that does not default to PIE needs `-fPIE` for objects linked into a PIE.
 - Linux 7.1's clocksource watchdog can stop an x86-64 boot after "hpet0: 3
   comparators" (verify.py passes tsc=nowatchdog); rerun and say so.
+- cargo holds a target dir's lock only while it compiles, not while the tests
+  run: a build into the dir during another run's test phase replaces the
+  `badc` binary the integration tests start (a `full zig` build failed every c3
+  CLI test of an all-frontends suite). Build into a dir no suite is running from.
+- Trees of one package built into one target dir with the same features share
+  artifacts, and cargo rebuilds only for sources newer than them: a tree whose
+  files are older than another tree's last build reuses that build. Touch an
+  exported tree, touch a worktree's changed files before building after another
+  tree, and check the log for `Compiling badc` (`--quiet` hides it).
 - The permission classifier refuses some git operations (e.g. `git reset --hard`
   over unlanded commits). Do not look for another route to the same effect; report
   it and let the coordinator take it to the user.

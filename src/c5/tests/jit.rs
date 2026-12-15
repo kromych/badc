@@ -2957,6 +2957,31 @@ fn jit_resolves_pointer_to_extern_data() {
     assert_eq!(jit_exit(src, &[]), 0);
 }
 
+/// `__dso_handle`, the Itanium C++ ABI's image handle, resolves under the JIT
+/// as a native link defines it: the host executable's Mach-O header on
+/// macOS, where `__cxa_atexit` takes it, the runtime's self-pointing object
+/// on Linux.
+#[cfg(unix)]
+#[test]
+fn jit_defines_dso_handle_as_a_native_link_does() {
+    let src = "extern char __dso_handle;\n\
+               void *slot = &__dso_handle;\n\
+               #ifdef __APPLE__\n\
+               int __cxa_atexit(void (*)(void *), void *, void *);\n\
+               static void bye(void *p) { (void)p; }\n\
+               #endif\n\
+               int main(void) {\n\
+                   if (slot != (void *)&__dso_handle) return 1;\n\
+               #ifdef __APPLE__\n\
+                   if (*(const unsigned *)slot != 0xfeedfacf) return 2;\n\
+                   return __cxa_atexit(bye, 0, &__dso_handle);\n\
+               #else\n\
+                   return *(void **)slot != slot;\n\
+               #endif\n\
+               }\n";
+    assert_eq!(jit_exit(src, &[]), 0);
+}
+
 // A `#pragma binding(data ...)` global read from code (not just a
 // static initializer) must patch like the AOT path: the site loads
 // the host cell's address from the fake GOT. Previously the

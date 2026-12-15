@@ -20,7 +20,10 @@ status 0
 The JIT runs on Linux x86-64 and ARM64, macOS ARM64, and Windows x64 and
 ARM64. It runs host code only: `--jit` with another `--target` is an error.
 Library calls go to the host's C library, as from a native image. `-O`
-applies as it does to an image.
+applies as it does to an image. `__dso_handle`, the Itanium C++ ABI's image
+handle, is the host executable's Mach-O header on macOS and the runtime's
+object on Linux, as a native link defines it; the interpreter takes the
+runtime's object on both.
 
 The JIT refuses four constructs, each with B4001 `unsupported`:
 

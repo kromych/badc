@@ -95,6 +95,18 @@ fn a_members_reference_binds_to_the_programs_definition_under_the_interpreter() 
     assert_eq!(interp_exit_with_pool(PROGRAM_FIRST, SHADOWED_POOL), 7);
 }
 
+/// The interpreter defines `__dso_handle`, the Itanium C++ ABI's image
+/// handle, where a native link does: the runtime's object, as on Linux, also
+/// for macOS, whose image header the interpreter cannot reach.
+#[test]
+fn the_interpreter_defines_dso_handle_where_a_native_link_does() {
+    let src = "extern void *__dso_handle;\n\
+               int main(void) { return __dso_handle == &__dso_handle ? 7 : 1; }\n";
+    for target in [Target::LinuxX64, Target::LinuxAarch64, Target::MacOSAarch64] {
+        assert_eq!(interp_exit(src, target), 7, "{target:?}");
+    }
+}
+
 /// A program calling a function only a pool source defines, weakly.
 const WEAK_USER: &str = "extern int weak_seven(void);\nint main(void) { return weak_seven(); }\n";
 const WEAK_POOL: &[(&str, &str)] = &[(

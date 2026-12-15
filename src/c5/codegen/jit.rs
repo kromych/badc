@@ -904,6 +904,23 @@ mod jit_impl {
         }
     }
 
+    /// `__dso_handle`, the Itanium C++ ABI's handle of the image a unit runs
+    /// in, which a Mach-O link defines as the image's header: the host
+    /// executable's header, where the JIT's code runs. Elsewhere the
+    /// runtime's object defines it, as in a native link. 0 for another name.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn image_handle_addr(name: &str) -> u64 {
+        #[cfg(target_os = "macos")]
+        if name == "__dso_handle" {
+            unsafe extern "C" {
+                fn _dyld_get_image_header(image_index: u32) -> *const c_void;
+            }
+            return unsafe { _dyld_get_image_header(0) } as u64;
+        }
+        let _ = name;
+        0
+    }
+
     /// Run every atexit handler registered during the current program,
     /// last registered first. A handler registered while the chain drains
     /// runs next (C11 7.22.4.4). No borrow is held across a handler call,
@@ -3017,6 +3034,9 @@ mod jit_impl {
                 };
                 let mut addr: u64 = atexit_thunk_addr(lookup_name, owned);
                 if addr == 0 {
+                    addr = image_handle_addr(&imp.real_symbol);
+                }
+                if addr == 0 {
                     let cs = match CString::new(lookup_name) {
                         Ok(cs) => cs,
                         Err(_) => continue, // unreachable: symbol names are static ASCII
@@ -3117,6 +3137,10 @@ mod jit_impl {
             } else {
                 name
             };
+            let addr = image_handle_addr(name);
+            if addr != 0 {
+                return addr;
+            }
             let cs = match CString::new(lookup) {
                 Ok(cs) => cs,
                 Err(_) => return 0,

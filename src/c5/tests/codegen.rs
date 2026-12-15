@@ -21433,9 +21433,9 @@ fn a_reference_to_dso_handle_links_on_linux() {
     }
 }
 
-/// The `__dso_handle` member defines that one hidden name on Linux, so
-/// pulling it adds nothing a C library archive also defines, and nothing
-/// on the other targets.
+/// The `__dso_handle` member defines that one hidden name on Linux, and on
+/// macOS for the interpreter, so pulling it adds nothing a C library archive
+/// also defines, and nothing on the other targets.
 #[test]
 fn the_dso_handle_member_defines_only_the_hidden_token() {
     use crate::c5::program::SymVisibility;
@@ -21446,14 +21446,20 @@ fn the_dso_handle_member_defines_only_the_hidden_token() {
         .iter()
         .find(|&&(name, _)| name == "dso_handle.c")
         .expect("dso_handle.c is a runtime member");
-    for target in [
-        Target::LinuxX64,
-        Target::LinuxAarch64,
-        Target::MacOSAarch64,
-        Target::WindowsX64,
-        Target::WindowsAarch64,
+    let interp = || {
+        let mut opts = CompileOptions::default().with_no_entry_point(true);
+        opts.defines.push(("__BADC_INTERP__".into(), "1".into()));
+        opts
+    };
+    for (target, opts, defines) in [
+        (Target::LinuxX64, CompileOptions::default(), true),
+        (Target::LinuxAarch64, CompileOptions::default(), true),
+        (Target::MacOSAarch64, CompileOptions::default(), false),
+        (Target::MacOSAarch64, interp(), true),
+        (Target::WindowsX64, interp(), false),
+        (Target::WindowsAarch64, CompileOptions::default(), false),
     ] {
-        let opts = CompileOptions::default().with_no_entry_point(true);
+        let opts = opts.with_no_entry_point(true);
         let program = Compiler::with_options((*body).to_string(), target, opts)
             .compile()
             .unwrap_or_else(|e| panic!("{target:?}: {e}"));
@@ -21464,7 +21470,7 @@ fn the_dso_handle_member_defines_only_the_hidden_token() {
                     && s.linkage == Linkage::External
             })
             .collect();
-        if matches!(target, Target::LinuxX64 | Target::LinuxAarch64) {
+        if defines {
             assert_eq!(defined.len(), 1, "{target:?}");
             assert_eq!(defined[0].link_name(), "__dso_handle");
             assert_eq!(defined[0].visibility, Some(SymVisibility::Hidden));

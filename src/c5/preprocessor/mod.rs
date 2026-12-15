@@ -375,7 +375,7 @@ pub(crate) struct Preprocessor {
     /// `None` outside that pass.
     reuse: Option<Box<ReuseRecorder>>,
     /// Definition order for [`Self::logged_macros`]; `None` unless
-    /// [`Self::adopt_aro`] asked for it.
+    /// `adopt_aro`, under the `zig` feature, asked for it.
     macro_log: Option<macro_log::MacroLog>,
     /// The Aro configuration `zig translate-c` runs, whose predefines and
     /// feature-check operators the unit takes.

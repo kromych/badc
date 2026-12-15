@@ -2199,6 +2199,47 @@ end program list_repeats
     assert_eq!(run_all(src), 23);
 }
 
+/// A data transfer or file positioning statement refers to a connected unit (F2018
+/// 12.5.4 p2): on a unit that is not, other than the preconnected 0, 5, and 6, it is an
+/// error condition, and a WRITE writes nothing.
+#[test]
+#[cfg(feature = "std")]
+fn a_statement_on_a_unit_that_is_not_connected_is_an_error() {
+    let src = r#"
+program unconnected
+  implicit none
+  integer :: ios, k
+  character(40) :: m
+  k = 22
+  m = ''
+  write(k, *, iostat=ios, iomsg=m) 1
+  if (ios /= 1 .or. m /= 'unit not connected') stop 1
+  write(22, '(I3)', iostat=ios) 1
+  if (ios /= 1) stop 2
+  write(22, iostat=ios) 1
+  if (ios /= 1) stop 3
+  backspace(22, iostat=ios)
+  if (ios /= 1) stop 4
+  endfile(22, iostat=ios)
+  if (ios /= 1) stop 5
+  rewind(22, iostat=ios)
+  if (ios /= 1) stop 6
+  flush(22, iostat=ios)
+  if (ios /= 1) stop 7
+  read(22, *, iostat=ios) k
+  if (ios /= 1) stop 8
+  rewind(6, iostat=ios)
+  if (ios /= 0) stop 9
+  flush(6, iostat=ios)
+  if (ios /= 0) stop 10
+  write(6, '(A)', iostat=ios) 'out'
+  if (ios /= 0) stop 11
+  stop 26
+end program unconnected
+"#;
+    assert_eq!(run_all(src), 26);
+}
+
 /// A sequential unformatted record is held between two 4-byte lengths, as gfortran writes
 /// it: a READ takes one record (F2018 12.6.4.5.2 p2, 12.3.4.4 p5), an input list longer
 /// than the record is an error condition (12.6.4.5.2 p5), and BACKSPACE steps over one

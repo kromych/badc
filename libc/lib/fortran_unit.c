@@ -65,6 +65,17 @@ i64 __badc_f90_open_held(FILE *fp, i64 *row, const char *name, i64 spec, i64 mod
     return 0;
 }
 
+// The file a unit number `unit` connects to by an OPEN without FILE= or STATUS='SCRATCH':
+// fort.N, as gfortran and ifort name it. F2018 12.5.6.10 p2 takes STATUS='SCRATCH' there.
+char *__badc_f90_unit_file(char *buf, i64 unit) {
+    char *p = buf + 5;
+    for (i64 v = unit; v >= 10; v /= 10) p++;
+    p[1] = 0;
+    do *p-- = (char)('0' + unit % 10); while (unit /= 10);
+    buf[0] = 'f', buf[1] = 'o', buf[2] = 'r', buf[3] = 't', buf[4] = '.';
+    return buf;
+}
+
 // End the file of `fp` at its position, as the record of a sequential WRITE (F2018
 // 12.3.4.3 p4), the data of a formatted stream WRITE (12.3.4.4 p6), and ENDFILE (12.8.3)
 // do. `codes` are the connection's; unformatted stream output ends nothing.

@@ -405,8 +405,16 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             Some(_) => self.eval_open_spec_code(form, 0, &[(b"formatted", 0), (b"unformatted", 1)]),
             None => self.b.binop_imm(BinOp::Ne, access_code, 0),
         };
-        let fname = file.map(|fe| self.eval_trimmed_cstr(fe));
-        let scratch = match file {
+        let given = file.map(|fe| self.eval_trimmed_cstr(fe));
+        let fname = given.or_else(|| {
+            newunit.is_none().then(|| {
+                let buf = self.b.alloc_synthetic_struct(24, 8);
+                let buf = self.b.local_addr(buf);
+                let args = alloc::vec![buf, assigned_unit];
+                self.fmt_call("__badc_f90_unit_file", args, FpMask::EMPTY)
+            })
+        });
+        let scratch = match fname {
             Some(_) => self.b.binop_imm(BinOp::Eq, status_code, 4),
             None => self.b.imm(1),
         };
@@ -423,7 +431,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         );
         // A unit connected to the file keeps its connection (F2018 12.5.6.1).
         let held_fp = self.b.load(slot, LoadKind::I64);
-        let name = fname.unwrap_or_else(|| self.b.imm(0));
+        let name = given.unwrap_or_else(|| self.b.imm(0));
         let modes = self.io_mode_word(modes, false);
         let row = self.emit_unit_conn_row(slot_idx);
         let args = alloc::vec![held_fp, row, name, spec, modes];
@@ -501,7 +509,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let is_scratch = self.b.binop_imm(BinOp::Eq, status_code, 4);
         let scratch_bb = self.b.new_block();
         let file_bb = self.b.new_block();
-        if file.is_some() {
+        if fname.is_some() {
             self.b.branch_nonzero(is_scratch, scratch_bb, file_bb);
         } else {
             self.b.jmp(scratch_bb);
@@ -997,6 +1005,18 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.b.switch_to(done_bb);
     }
 
+    /// Whether `unit`, a unit with no file, is not one of the preconnected units 0, 5,
+    /// and 6: a statement other than OPEN, CLOSE, and INQUIRE refers to a connected unit
+    /// (F2018 12.5.4 p2, 12.5.5).
+    pub(super) fn emit_unit_unconnected(&mut self, unit: ValueId) -> ValueId {
+        let mut pre = self.b.binop_imm(BinOp::Eq, unit, 0);
+        for u in [5, 6] {
+            let is = self.b.binop_imm(BinOp::Eq, unit, u);
+            pre = self.b.binop(BinOp::Or, pre, is);
+        }
+        self.b.binop_imm(BinOp::Eq, pre, 0)
+    }
+
     pub(crate) fn lower_file_pos_stmt(&mut self, op: FilePosOp, unit: &HirExpr, cond: &HirIoCond) {
         let u = self.eval_scalar_i64(unit);
         let (slot_idx, _, fp) = self.load_unit_slot_and_fp(u);
@@ -1007,23 +1027,37 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             let file_bb = self.b.new_block();
             let std_bb = self.b.new_block();
             let done_bb = self.b.new_block();
+            let st_s = self.b.alloc_synthetic_local();
+            let z = self.b.imm(0);
+            self.b.store_local(st_s, z, StoreKind::I64);
             self.b.branch_nonzero(fp, file_bb, std_bb);
             self.b.switch_to(file_bb);
             self.emit_flush_unit(slot_idx, fp);
             self.b.jmp(done_bb);
             self.b.switch_to(std_bb);
+            let unconnected = self.emit_unit_unconnected(u);
+            self.b.store_local(st_s, unconnected, StoreKind::I64);
             let out = self.m.emit_std_stream(&mut self.b, 1);
             self.b
                 .call_ext(fflush_b, alloc::vec![out], FpMask::EMPTY, false);
             self.b.jmp(done_bb);
             self.b.switch_to(done_bb);
-            let z = self.b.imm(0);
-            self.complete_io(z, z, cond, true);
+            let st = self.b.load_local(st_s, LoadKind::I64);
+            let msg = self.cstr("unit not connected");
+            self.complete_io(st, msg, cond, false);
             return;
         }
         let do_bb = self.b.new_block();
+        let none_bb = self.b.new_block();
         let done_bb = self.b.new_block();
-        self.b.branch_nonzero(fp, do_bb, done_bb);
+        let st_s = self.b.alloc_synthetic_local();
+        let z = self.b.imm(0);
+        self.b.store_local(st_s, z, StoreKind::I64);
+        self.b.branch_nonzero(fp, do_bb, none_bb);
+        self.b.switch_to(none_bb);
+        let unconnected = self.emit_unit_unconnected(u);
+        self.b.store_local(st_s, unconnected, StoreKind::I64);
+        self.b.jmp(done_bb);
 
         self.b.switch_to(do_bb);
         match op {
@@ -1078,8 +1112,9 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.b.jmp(done_bb);
 
         self.b.switch_to(done_bb);
-        let z = self.b.imm(0);
-        self.complete_io(z, z, cond, true);
+        let st = self.b.load_local(st_s, LoadKind::I64);
+        let msg = self.cstr("unit not connected");
+        self.complete_io(st, msg, cond, false);
     }
 
     pub(crate) fn lower_inquire_stmt(

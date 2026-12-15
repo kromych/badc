@@ -1223,3 +1223,61 @@ end program errunit
         assert_eq!(err.replace('\r', ""), "err-one\n err-two\n");
     }
 }
+
+/// An OPEN without FILE= of a unit that is not connected, and STATUS= other than SCRATCH,
+/// connects the unit to fort.N in the current directory, as gfortran and ifort do: an
+/// extension, as F2018 12.5.6.10 p2 takes STATUS='SCRATCH' there. The file outlives CLOSE.
+#[test]
+fn fortran_open_without_file_connects_fort_n() {
+    let dir = TempDir::new("badc-cli-f90-fort-n");
+    let src = dir.join("fortn.f90");
+    std::fs::write(
+        &src,
+        r#"
+program fortn
+  implicit none
+  integer :: k, ios
+  logical :: ex
+  open(10)
+  write(10, *) 42
+  close(10)
+  inquire(file='fort.10', exist=ex)
+  if (.not. ex) stop 1
+  open(10)
+  read(10, *) k
+  if (k /= 42) stop 5
+  close(10, status='delete')
+  inquire(file='fort.10', exist=ex)
+  if (ex) stop 2
+  open(11, status='old', iostat=ios)
+  if (ios == 0) stop 3
+  open(12, status='scratch')
+  inquire(file='fort.12', exist=ex)
+  if (ex) stop 4
+  close(12)
+  open(11)
+  write(11, '(I0)') 43
+  stop 25
+end program fortn
+"#,
+    )
+    .unwrap();
+    let bin = exe_path(&dir, "fortn");
+    let out = badc(&dir).arg(&src).arg("-o").arg(&bin).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let runs: [&dyn Fn() -> std::process::Output; 2] = [
+        &|| Command::new(&bin).current_dir(&dir).output().unwrap(),
+        &|| badc(&dir).arg("--interp").arg(&src).output().unwrap(),
+    ];
+    for run in runs {
+        let run = run();
+        assert_eq!(run.status.code(), Some(25), "{run:?}");
+        let kept = std::fs::read_to_string(dir.join("fort.11")).unwrap();
+        assert_eq!(kept.trim_end(), "43");
+        std::fs::remove_file(dir.join("fort.11")).unwrap();
+    }
+}

@@ -730,6 +730,23 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
         if unit.is_some() == newunit.is_some() {
             self.io_error(span, "an OPEN statement takes either a unit or NEWUNIT=");
         }
+        // 12.5.6.10 p2 and 12.5.6.12 p1.
+        let st = (status.as_ref())
+            .and_then(const_char_value)
+            .map(|s| s.trim_end().to_ascii_uppercase());
+        let scratch = st.as_deref() == Some("SCRATCH");
+        let file_rule = if file.is_some() {
+            scratch.then(|| String::from("FILE= cannot appear with STATUS='SCRATCH'"))
+        } else if let Some(s @ ("NEW" | "REPLACE")) = st.as_deref() {
+            Some(format!("STATUS='{s}' requires FILE="))
+        } else if newunit.is_some() && !scratch && (status.is_none() || st.is_some()) {
+            Some(String::from("NEWUNIT= requires FILE= or STATUS='SCRATCH'"))
+        } else {
+            None
+        };
+        if let Some(msg) = file_rule {
+            self.io_error(span, &msg);
+        }
         let unformatted = (form.as_ref())
             .and_then(const_char_value)
             .map(|f| f.trim_end().eq_ignore_ascii_case("unformatted"));

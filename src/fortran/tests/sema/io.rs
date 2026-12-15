@@ -452,3 +452,43 @@ fn a_referenced_label_names_a_statement_of_its_kind() {
                8 format(I3)\n9 end program\n";
     analyze(src).unwrap_or_else(|e| panic!("{e:?}"));
 }
+
+/// FILE= appears in an OPEN with STATUS='NEW' or 'REPLACE', and with NEWUNIT= unless
+/// STATUS='SCRATCH', and not with STATUS='SCRATCH' (F2018 12.5.6.10 p2, 12.5.6.12 p1).
+#[test]
+fn open_takes_file_as_its_status_requires() {
+    let newunit = "NEWUNIT= requires FILE= or STATUS='SCRATCH'";
+    for (stmt, want) in [
+        (
+            "open(10, file='f', status='scratch')",
+            Some("FILE= cannot appear with STATUS='SCRATCH'"),
+        ),
+        (
+            "open(10, status='new')",
+            Some("STATUS='NEW' requires FILE="),
+        ),
+        (
+            "open(10, status='Replace')",
+            Some("STATUS='REPLACE' requires FILE="),
+        ),
+        ("open(newunit=n)", Some(newunit)),
+        ("open(newunit=n, status='old')", Some(newunit)),
+        ("open(newunit=n, status='scratch')", None),
+        ("open(newunit=n, status=c)", None),
+        ("open(10)", None),
+        ("open(10, status='old')", None),
+    ] {
+        let src = alloc::format!(
+            "program p\n  integer :: n\n  character(8) :: c\n  c = 'scratch'\n  {stmt}\nend program\n"
+        );
+        match want {
+            Some(want) => {
+                let errs = analyze(&src).expect_err(stmt);
+                assert!(errs.iter().any(|e| e.message == want), "{stmt}: {errs:?}");
+            }
+            None => {
+                analyze(&src).unwrap_or_else(|e| panic!("{stmt}: {e:?}"));
+            }
+        }
+    }
+}

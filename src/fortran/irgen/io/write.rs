@@ -5,7 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::c5::codegen::CallConv;
-use crate::c5::ir::{BinOp, FpMask, LoadKind, StoreKind, ValueId};
+use crate::c5::ir::{BinOp, BlockId, FpMask, LoadKind, StoreKind, ValueId};
 
 use crate::fortran::hir::*;
 use crate::fortran::types::*;
@@ -56,6 +56,10 @@ enum WriteSink {
         owned_buf: Option<ValueId>,
     },
 }
+
+/// The status and message slots of a WRITE to a unit number, and the block where its
+/// transfer and the refusal of an unconnected unit meet.
+type UnitJoin = Option<((i64, i64), BlockId)>;
 
 impl<'a, 'm> FuncIrGen<'a, 'm> {
     fn emit_sink_bytes(&mut self, sink: &WriteSink, ptr: ValueId, len: ValueId) {
@@ -252,10 +256,53 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
     ) {
         let sp = self.save_alloca_stack();
         let z = self.b.imm(0);
+        // A unit number takes the status and message of the transfer, or of its unit not
+        // being connected, in two slots that meet at a block.
+        let join = matches!(unit, HirIoUnit::UnitNum(_)).then(|| {
+            let slots = (
+                self.b.alloc_synthetic_local(),
+                self.b.alloc_synthetic_local(),
+            );
+            (slots, self.b.new_block())
+        });
         // The status and message of the transfer, and whether the engine reported it.
-        let (status, msg, ended) = self.emit_write(unit, fmt, cond, advance_no, rec, modes, items);
+        let (status, msg, ended) =
+            self.emit_write(unit, fmt, (cond, join), advance_no, rec, modes, items);
+        let Some(((st_s, msg_s), join_bb)) = join else {
+            self.restore_alloca_stack(sp);
+            self.complete_io(status.unwrap_or(z), msg.unwrap_or(z), cond, ended);
+            return;
+        };
+        self.b
+            .store_local(st_s, status.unwrap_or(z), StoreKind::I64);
+        self.b.store_local(msg_s, msg.unwrap_or(z), StoreKind::I64);
+        self.b.jmp(join_bb);
+        self.b.switch_to(join_bb);
         self.restore_alloca_stack(sp);
-        self.complete_io(status.unwrap_or(z), msg.unwrap_or(z), cond, ended);
+        let st = self.b.load_local(st_s, LoadKind::I64);
+        let msg = self.b.load_local(msg_s, LoadKind::I64);
+        self.complete_io(st, msg, cond, false);
+    }
+
+    /// When unit `u` of a WRITE is not connected, the statement's status, in the slots of
+    /// `join`, is an error, and it goes on at the block of `join`.
+    fn emit_write_unit_check(&mut self, u: ValueId, join: UnitJoin) {
+        let Some(((st_s, msg_s), join_bb)) = join else {
+            return;
+        };
+        let (_, _, fp) = self.load_unit_slot_and_fp(u);
+        let none = self.b.binop_imm(BinOp::Eq, fp, 0);
+        let unconnected = self.emit_unit_unconnected(u);
+        let fail = self.b.binop(BinOp::And, none, unconnected);
+        let fail_bb = self.b.new_block();
+        let go_bb = self.b.new_block();
+        self.b.branch_nonzero(fail, fail_bb, go_bb);
+        self.b.switch_to(fail_bb);
+        self.b.store_local(st_s, fail, StoreKind::I64);
+        let msg = self.cstr("unit not connected");
+        self.b.store_local(msg_s, msg, StoreKind::I64);
+        self.b.jmp(join_bb);
+        self.b.switch_to(go_bb);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -263,7 +310,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         &mut self,
         unit: &HirIoUnit,
         fmt: &HirIoFmt,
-        cond: &HirIoCond,
+        (cond, join): (&HirIoCond, UnitJoin),
         advance_no: bool,
         rec: Option<&HirExpr>,
         modes: &HirIoModes,
@@ -273,6 +320,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         if matches!(fmt, HirIoFmt::Unformatted) {
             if let HirIoUnit::UnitNum(ue) = unit {
                 let u = self.eval_scalar_i64(ue);
+                self.emit_write_unit_check(u, join);
                 if let Some(re) = rec {
                     let r = self.eval_scalar_i64(re);
                     let sink = self.direct_sink(u, r, 0);
@@ -313,6 +361,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             }
             HirIoUnit::UnitNum(ue) => {
                 let u = self.eval_scalar_i64(ue);
+                self.emit_write_unit_check(u, join);
                 make_unit_sink(self, u)
             }
             HirIoUnit::InternalString(se) => {

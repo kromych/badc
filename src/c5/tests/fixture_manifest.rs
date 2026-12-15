@@ -97,6 +97,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("fp_sign_bit_operations.c", 0),
     row("fp_compare_with_constants.c", 0),
     row("call_alignment_past_saved_registers.c", 0),
+    row("over_aligned_block_object_reuses_a_temporary_cell.c", 0),
     row("floating_returns_joined_when_inlined.c", 0),
     row("chacha20_block_on_a_local_array.c", 0),
     row("mm_malloc_name_macros.c", 42),

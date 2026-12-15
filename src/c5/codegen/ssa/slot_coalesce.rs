@@ -556,7 +556,7 @@ fn split_groups(
     groups: &[(i64, i64)],
     raw_events: &[(u32, i64, u8)],
     bounded_by_markers: impl Fn(i64, i64) -> bool,
-    (escaped_bases, region_cells): (&BTreeSet<i64>, &BTreeMap<i64, i64>),
+    (escaped_bases, region_cells, named): (&BTreeSet<i64>, &BTreeMap<i64, i64>, &BTreeSet<i64>),
     (dedicated, sole, field_slots, region_slots): (
         bool,
         &BTreeSet<i64>,
@@ -592,9 +592,15 @@ fn split_groups(
         bounded[g] = bounded_by_markers(lo, hi);
         needs_bound[g] = has_addr[g] && (!has_events[g] || any_in(escaped_bases, lo, hi));
     }
+    // An interior cell another object names keeps the group ordinary
+    // storage: the -O0 front end reuses a full expression's temporary cells
+    // for a later declaration.
     let region_group: Vec<bool> = groups
         .iter()
-        .map(|&(lo, hi)| region_cells.get(&lo).is_some_and(|&c| hi == lo + c - 1))
+        .map(|&(lo, hi)| {
+            region_cells.get(&lo).is_some_and(|&c| hi == lo + c - 1)
+                && (lo == hi || !any_in(named, lo + 1, hi))
+        })
         .collect();
     for (g, &(lo, hi)) in groups.iter().enumerate() {
         if needs_bound[g] && bounded[g] {
@@ -1200,7 +1206,7 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> Moves<Option
         &groups,
         &raw_events,
         |lo, hi| compact && all_bounded(lo, hi),
-        (&escaped.bases, &region_cells),
+        (&escaped.bases, &region_cells, &named_cells(f)),
         (dedicated, &sole, &field_slots, &region_slots),
     );
     // An escaped object is accessed through addresses this pass does not
@@ -1812,6 +1818,30 @@ impl Moves<Option<i64>> {
     }
 }
 
+/// The cells an instruction or a `FunctionSsa` field names.
+fn named_cells(f: &FunctionSsa) -> BTreeSet<i64> {
+    let mut named: BTreeSet<i64> = BTreeSet::new();
+    for inst in &f.insts {
+        match inst {
+            Inst::LocalAddr(off)
+            | Inst::LoadLocal { off, .. }
+            | Inst::StoreLocal { off, .. }
+            | Inst::LifetimeEnd(off) => {
+                named.insert(*off);
+            }
+            Inst::Call { call, .. }
+            | Inst::CallIndirect { call, .. }
+            | Inst::CallExt { call, .. } => {
+                named.insert(call.ret_slot_local);
+            }
+            _ => {}
+        }
+    }
+    named.insert(f.indirect_result_slot);
+    named.extend(f.param_local_slots.iter().chain(&f.funclet_slots));
+    named
+}
+
 /// Whether `set` holds a cell of `lo..=hi`.
 fn any_in(set: &BTreeSet<i64>, lo: i64, hi: i64) -> bool {
     set.range(lo..=hi).next().is_some()
@@ -2236,6 +2266,70 @@ mod tests {
         coalesce(&mut f, true, false);
         assert!(f.over_aligned.is_empty());
         assert_eq!((f.frame_align, f.realign_region_bytes), (0, 0));
+    }
+
+    /// A scalar whose cell is a region member's interior cell (-O0 reuses
+    /// a released temporary's cell for a later block's object) keeps a frame
+    /// cell of its own, apart from the member's region storage.
+    #[test]
+    fn a_member_interior_cell_named_by_another_object_stays_in_the_frame() {
+        let build = || {
+            let mut f = one_block(
+                alloc::vec![
+                    Inst::Imm(5),
+                    Inst::StoreLocal {
+                        disp: 0,
+                        off: -3,
+                        value: 0,
+                        kind: StoreKind::I64,
+                        volatile: false,
+                        nsw: false,
+                    },
+                    Inst::LoadLocal {
+                        disp: 0,
+                        off: -3,
+                        kind: LoadKind::I64,
+                        volatile: false,
+                    },
+                    Inst::LocalAddr(-4),
+                    Inst::Load {
+                        addr: 3,
+                        disp: 0,
+                        kind: LoadKind::I64,
+                        volatile: false,
+                        align: 0,
+                        pc_rel: false
+                    },
+                ],
+                4,
+                4,
+            );
+            f.multi_cell_slots = alloc::vec![(-4, 2)];
+            f.over_aligned = alloc::vec![RegionMember {
+                slot: -4,
+                off: 0,
+                align: 16,
+                size: 16,
+            }];
+            f.frame_align = 16;
+            f.realign_region_bytes = 16;
+            f
+        };
+        for compact in [false, true] {
+            let mut f = build();
+            coalesce(&mut f, compact, false);
+            let Inst::StoreLocal { off, .. } = f.insts[1] else {
+                panic!("{:?}", f.insts[1]);
+            };
+            assert!((-f.locals..=-1).contains(&off), "{compact}: {off}");
+            assert!(matches!(f.insts[2], Inst::LoadLocal { off: o, .. } if o == off));
+            let Inst::LocalAddr(member) = f.insts[3] else {
+                panic!("{:?}", f.insts[3]);
+            };
+            assert_eq!(f.over_aligned.len(), 1, "{compact}");
+            assert_eq!(f.over_aligned[0].slot, member, "{compact}");
+            assert_ne!(member, off, "{compact}");
+        }
     }
 
     /// A protected frame puts array storage above every other local, so a

@@ -2099,3 +2099,17 @@ fn intrinsic_subroutine_arguments_rejected() {
         );
     }
 }
+
+/// A complex part designator (F2018 9.4.4) is rejected by name, as a value and as a
+/// variable.
+#[test]
+fn a_complex_part_designator_is_rejected_by_name() {
+    for (stmt, part) in [("x = z%re", "RE"), ("z%IM = 1.0", "IM")] {
+        let src = alloc::format!(
+            "program p\n  complex :: z\n  real :: x\n  z = (1.0, 2.0)\n  {stmt}\nend program\n"
+        );
+        let errs = analyze(&src).expect_err(stmt);
+        let want = alloc::format!("the complex part designator %{part} is not supported");
+        assert!(errs.iter().any(|e| e.message == want), "{stmt}: {errs:?}");
+    }
+}

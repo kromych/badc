@@ -831,11 +831,16 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                         format!("derived type `{}` has no component `{field}`", dt.name),
                     ));
                 } else {
-                    self.ctx.errors.push(FortranError::new(
-                        Phase::Sema,
-                        span,
-                        format!("cannot access component `{field}` of non-derived type"),
-                    ));
+                    // F2018 9.4.4: complex part designators.
+                    let msg = if hb.ty.base.is_complex() && matches!(field.as_str(), "re" | "im") {
+                        let part = field.to_ascii_uppercase();
+                        format!("the complex part designator %{part} is not supported")
+                    } else {
+                        format!("cannot access component `{field}` of non-derived type")
+                    };
+                    self.ctx
+                        .errors
+                        .push(FortranError::new(Phase::Sema, span, msg));
                 }
                 HirExpr::new(
                     FType::scalar(BaseType::INT4),

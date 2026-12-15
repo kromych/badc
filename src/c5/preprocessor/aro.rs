@@ -303,7 +303,8 @@ impl Unit {
             }
             Target::MacOSAarch64 => {
                 define(w, "__APPLE__");
-                w.push_str("#define __APPLE_CC__ 6000\n");
+                let (name, value) = super::apple_cc(true);
+                let _ = writeln!(w, "#define {name} {value}");
                 let v = self.macos_min.unwrap_or(15 << 16);
                 let (major, minor, patch) = (v >> 16, (v >> 8) & 0xff, v & 0xff);
                 let version = if major < 10 || (major == 10 && minor < 10) {

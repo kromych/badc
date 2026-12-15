@@ -1128,6 +1128,7 @@ static PREDEFINES: &[(PredefOn, &[(&str, &str)])] = &[
         PredefOn::MacOS,
         &[
             ("__APPLE__", "1"),
+            apple_cc(false),
             ("__MACH__", "1"),
             // The default deployment target, 11.0, which
             // `Preprocessor::set_macos_min` moves.
@@ -1171,6 +1172,12 @@ static PREDEFINES: &[(PredefOn, &[(&str, &str)])] = &[
 /// One predefine whose replacement list depends on the target or on the
 /// build driver's arguments.
 type DerivedPredef = (&'static str, fn(&PredefEnv<'_>) -> String);
+
+/// `__APPLE_CC__`, which Darwin compilers define and TargetConditionals.h
+/// requires beside `__GNUC__`: gcc's 1, or clang's 6000 where `clang`.
+pub(super) const fn apple_cc(clang: bool) -> (&'static str, &'static str) {
+    ("__APPLE_CC__", if clang { "6000" } else { "1" })
+}
 
 /// Comparing the string-literal rows below with `#if X == "..."` is a c5
 /// extension over C99 6.10.1p4, which restricts a `#if` controlling

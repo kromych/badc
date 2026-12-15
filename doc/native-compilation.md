@@ -421,7 +421,7 @@ Target macros:
 | `__aarch64__`, `__arm64__`                 | AArch64 targets                   |
 | `__x86_64__`, `__x86_64`, `__amd64__`, `__amd64` | x86-64 targets              |
 | `_WIN32`, `_WIN64`, `__BADC_WINDOWS__`     | Windows targets                   |
-| `__APPLE__`                                | macOS                             |
+| `__APPLE__`, `__MACH__`, `__APPLE_CC__` 1  | macOS                             |
 | `__linux__`, `__ELF__`                     | Linux                             |
 | `__USER_LABEL_PREFIX__`                    | every target: `_` on macOS, empty elsewhere, a C identifier's assembler prefix |
 | `__BADC_JIT__`, `__BADC_INTERP__`          | 1 for every unit `--jit` / `--interp` runs |

@@ -5935,6 +5935,7 @@ fn target_predefines_are_locked() {
     const X86_64: &[(&str, &str)] = &[("__SEG_FS", "1"), ("__SEG_GS", "1")];
     const MACOS: &[(&str, &str)] = &[
         ("__APPLE__", "1"),
+        ("__APPLE_CC__", "1"),
         ("__MACH__", "1"),
         ("__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__", "110000"),
         ("__ENVIRONMENT_OS_VERSION_MIN_REQUIRED__", "110000"),

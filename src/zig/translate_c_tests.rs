@@ -1389,6 +1389,44 @@ fn a_pointer_to_an_array_of_function_pointers_keeps_their_type() {
 }
 
 #[test]
+fn a_braced_if_keeps_its_else() {
+    // C17 6.8.4.1p3: an `else` belongs to the nearest `if` the syntax
+    // allows, so the braces around an inner `if` decide which one. Zig
+    // parses a nested `if` or `while` body as an expression, which ends
+    // with `;` when the statement has no `else` of its own.
+    let out = translate(
+        "extern void x(void), y(void);\n\
+         static inline void f(int a, int b) {\n    \
+         if (a) { if (b) x(); } else y();\n    \
+         if (a) if (b) x(); else y();\n    \
+         while (a) if (b) x();\n    \
+         if (a) { return; }\n\
+         }\n",
+    );
+    has(
+        &out,
+        &["    if (a != 0) {\n        \
+           if (b != 0) {\n            \
+           x();\n        \
+           }\n    \
+           } else {\n        \
+           y();\n    \
+           }\n    \
+           if (a != 0) if (b != 0) {\n        \
+           x();\n    \
+           } else {\n        \
+           y();\n    \
+           };\n    \
+           while (a != 0) if (b != 0) {\n        \
+           x();\n    \
+           };\n    \
+           if (a != 0) {\n        \
+           return;\n    \
+           }\n"],
+    );
+}
+
+#[test]
 fn an_unused_identifier_is_discarded_by_address() {
     // C17 6.8.3p2: an expression statement is evaluated for its effects.
     // Zig discards an identifier as `_ = &x` (ast.zig, .discard), and an

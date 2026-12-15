@@ -1890,6 +1890,11 @@ fn render(out: &mut String, s: &S, ind: usize) {
     out.push('\n');
 }
 
+/// Whether body `s` is an `if` or a loop, which Zig parses as an expression.
+fn nested(s: &S) -> bool {
+    matches!(s, S::If(..) | S::While(..))
+}
+
 /// Statement `s` from its first token, and whether it ends with a block.
 fn inline(s: &S, ind: usize) -> (String, bool) {
     match s {
@@ -1916,8 +1921,10 @@ fn inline(s: &S, ind: usize) -> (String, bool) {
         S::If(c, then, els) => {
             let (th, tb) = inline(then, ind);
             let mut t = format!("if ({}) {th}", c.render(ind));
+            // Without `else`, only a block body ends the statement (Zig's
+            // IfStatement); a nested `if` is an expression and takes `;`.
             let Some(e) = els else {
-                return (t, tb);
+                return (t, tb && !nested(then));
             };
             let (et, eb) = inline(e, ind);
             t.push_str(&format!(" else {et}"));
@@ -1929,7 +1936,10 @@ fn inline(s: &S, ind: usize) -> (String, bool) {
                 None => String::new(),
             };
             let (b, bb) = inline(body, ind);
-            (format!("while ({}){cont} {b}", c.render(ind)), bb)
+            (
+                format!("while ({}){cont} {b}", c.render(ind)),
+                bb && !nested(body),
+            )
         }
     }
 }

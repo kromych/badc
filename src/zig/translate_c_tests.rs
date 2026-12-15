@@ -822,3 +822,37 @@ fn statement_expressions_are_labeled_blocks() {
         ],
     );
 }
+
+/// Aro ranks an enumerated type as signed, compares it with its integer
+/// type as one type, and keeps it through promotion and arithmetic at
+/// `int`'s rank or above (QualType.signedness, eql, promoteInt).
+#[test]
+fn enumerations_convert_as_aro_types_them() {
+    let out = translate(
+        "enum E { EA, EB = 5 };\nenum S { SN = -1, SP = 1 };\n\
+         static inline int ec(enum E e, int i) { enum E f = (enum E)i; int j = (int)e; \
+         unsigned k = e; return f == e ? j + (int)k : e < EB; }\n\
+         static inline int ea(enum E e, enum S s, unsigned u, long l) { int a = e + 1; \
+         unsigned b = e * u; long c = s - l; return a + (int)b + (int)c + (EB > e) + (s < SP); }\n",
+    );
+    has(
+        &out,
+        &[
+            "    var f: enum_E = @bitCast(i);\n    _ = &f;\n    var j: c_int = @bitCast(e);\n    \
+             _ = &j;\n    var k: c_uint = e;\n    _ = &k;\n    \
+             return if (f == e) j + @as(c_int, @bitCast(@as(c_uint, @truncate(k)))) \
+             else @intFromBool(e < @as(enum_E, EB));\n}\n",
+            "    var a: c_int = @bitCast(e +% @as(enum_E, 1));\n    _ = &a;\n    \
+             var b: c_uint = e *% u;\n    _ = &b;\n    var c: c_long = @as(c_long, s) - l;\n    \
+             _ = &c;\n    return (((a + @as(c_int, @bitCast(@as(c_uint, @truncate(b))))) + \
+             @as(c_int, @truncate(c))) + @intFromBool(EB > @as(c_int, @bitCast(e)))) + \
+             @intFromBool(s < SP);\n}\n",
+        ],
+    );
+    // Plain `char` ranks with the target's signedness.
+    let out = translate_for(
+        Target::LinuxX64,
+        "static inline signed char ch(char c) { return (signed char)c; }\n",
+    );
+    has(&out, &["    return @bitCast(c);\n"]);
+}

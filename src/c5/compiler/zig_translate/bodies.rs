@@ -145,8 +145,25 @@ impl<'c> Body<'_, 'c> {
         ast.source_forms.get(&e).unwrap_or(&ast.exprs[e as usize])
     }
 
+    /// The type of `e` as Aro gives it: arithmetic on an enumerated type
+    /// keeps it where C17 6.3.1.8 gives its integer type.
     fn ty(&self, e: ExprId) -> i64 {
-        expr_ty(self.node(e))
+        let ty = expr_ty(self.node(e));
+        let aro = match *self.node(e) {
+            Expr::Binary { op, lhs, rhs, .. } if enum_arith(op) => {
+                self.enum_common(self.ty(lhs), self.ty(rhs))
+            }
+            Expr::Unary {
+                op: UnOp::Neg | UnOp::BitNot,
+                child,
+                ..
+            } => aro_promote(self.ty(child)),
+            _ => return ty,
+        };
+        match aro.filter(|&t| ct::enum_id_of(t).is_some() && same(ct::without_enum(t), ty)) {
+            Some(t) => t,
+            None => ty,
+        }
     }
 
     /// The items of compound statement `s`, or `s` itself, onto `out`.
@@ -582,12 +599,12 @@ impl<'c> Body<'_, 'c> {
             && val >= 0
         {
             return match self.enumerator(e) {
-                Some(name) if same(from, to) => Ok(E::Ident(name)),
+                Some(name) if aro_eql(from, to) => Ok(E::Ident(name)),
                 Some(name) => self.wrap(E::Ident(name), to, a),
                 None => self.wrap(E::Atom(self.literal_text(e, val as u64)), to, a),
             };
         }
-        if same(from, to) {
+        if aro_eql(from, to) {
             return self.expr(e, a);
         }
         let x = self.expr(e, As::With)?;
@@ -657,14 +674,7 @@ impl<'c> Body<'_, 'c> {
     /// bit-casts through the source's signedness at the destination width.
     fn int_cast(&self, x: E, from: i64, to: i64) -> E {
         use core::cmp::Ordering::{Equal, Greater, Less};
-        let (rf, rt) = (self.rank(from), self.rank(to));
-        let order = match (unsigned(from), unsigned(to)) {
-            (true, false) if rf >= rt => Greater,
-            (false, true) if rt >= rf => Less,
-            (true, false) => Less,
-            (false, true) => Greater,
-            _ => rf.cmp(&rt),
-        };
+        let order = self.rank_order(from, to);
         let bitcast = unsigned(from) != unsigned(to) && !(unsigned(from) && order == Less);
         let mut x = match x.is_bool() {
             true => E::Builtin("intFromBool", alloc::vec![x]),
@@ -1010,7 +1020,7 @@ impl<'c> Body<'_, 'c> {
             && int(ty)
         {
             let ones = self.bits(ty) < 64 && val == (1i64 << self.bits(ty)) - 1;
-            if op == BinOp::And && ones && unsigned(ty) && same(lt, ty) {
+            if op == BinOp::And && ones && unsigned(ty) && aro_eql(lt, ty) {
                 return self.expr(lhs, As::With);
             }
             if op == BinOp::Xor && (ones && unsigned(ty) || val == -1 && !unsigned(ty)) {
@@ -1027,8 +1037,58 @@ impl<'c> Body<'_, 'c> {
         self.arith(op, l, r, common)
     }
 
-    /// The usual arithmetic conversions (C17 6.3.1.8).
+    /// QualType.intRankOrder: by rank, an unsigned type above a signed one
+    /// of its rank, with Aro's signedness.
+    fn rank_order(&self, a: i64, b: i64) -> core::cmp::Ordering {
+        use core::cmp::Ordering::{Greater, Less};
+        let (ra, rb) = (self.rank(a), self.rank(b));
+        match (aro_unsigned(a), aro_unsigned(b)) {
+            (true, false) if ra >= rb => Greater,
+            (false, true) if rb >= ra => Less,
+            (true, false) => Less,
+            (false, true) => Greater,
+            _ => ra.cmp(&rb),
+        }
+    }
+
+    /// Aro's usual arithmetic conversions of integer types `a` and `b` where
+    /// one is enumerated, else none (Parser.usualArithmeticConversion).
+    fn enum_common(&self, a: i64, b: i64) -> Option<i64> {
+        use core::cmp::Ordering::{Greater, Less};
+        if !int(a) || !int(b) || ct::enum_id_of(a).or(ct::enum_id_of(b)).is_none() {
+            return None;
+        }
+        let (a, b) = (aro_promote(a)?, aro_promote(b)?);
+        let (sa, sb) = (!aro_unsigned(a), !aro_unsigned(b));
+        let order = self.rank_order(a, b);
+        Some(match () {
+            _ if aro_eql(a, b) => a,
+            _ if sa == sb && order == Less => b,
+            _ if sa == sb => a,
+            _ if order != if sa { Greater } else { Less } => {
+                if sb {
+                    a
+                } else {
+                    b
+                }
+            }
+            _ if self.bits(a) != self.bits(b) => {
+                if sa {
+                    a
+                } else {
+                    b
+                }
+            }
+            _ => ct::unsigned_ty(ct::without_enum(if sa { a } else { b })),
+        })
+    }
+
+    /// The usual arithmetic conversions (C17 6.3.1.8), as Aro makes them
+    /// of an enumerated type.
     fn common(&self, a: i64, b: i64) -> i64 {
+        if let Some(t) = self.enum_common(a, b) {
+            return t;
+        }
         let rank = |t: i64| {
             let t = ct::unqualified_version_ty(t);
             match fp(t) {
@@ -1465,6 +1525,46 @@ fn int(ty: i64) -> bool {
 /// (Translator.signedness).
 fn unsigned(ty: i64) -> bool {
     ct::is_unsigned_ty(ty) || ct::is_bool_ty(ty) || ct::is_plain_char_ty(ty)
+}
+
+/// Whether integer type `ty` is unsigned as Aro orders ranks: an
+/// enumerated type counts as signed, plain `char` as the target's
+/// (QualType.signedness).
+fn aro_unsigned(ty: i64) -> bool {
+    ct::is_bool_ty(ty) || ct::is_unsigned_ty(ty) && ct::enum_id_of(ty).is_none()
+}
+
+/// Whether Aro takes integer types `a` and `b` as one type: an enumerated
+/// type is its integer type (QualType.eql).
+fn aro_eql(a: i64, b: i64) -> bool {
+    match (ct::enum_id_of(a), ct::enum_id_of(b)) {
+        (Some(_), None) => same(ct::without_enum(a), b),
+        (None, Some(_)) => same(a, ct::without_enum(b)),
+        _ => same(a, b),
+    }
+}
+
+/// The promoted type of integer type `ty`, an enumerated type of `int`'s
+/// rank or above kept (QualType.promoteInt).
+fn aro_promote(ty: i64) -> Option<i64> {
+    let ty = ct::unqualified_version_ty(ty);
+    if !int(ty) && !ct::is_bool_ty(ty) {
+        return None;
+    }
+    Some(match integer_promote(ty) {
+        p if ct::enum_id_of(ty).is_some() && p == ct::without_enum(ty) => ty,
+        p => p,
+    })
+}
+
+/// The operators whose operands take the usual arithmetic conversions and
+/// whose result has their type.
+fn enum_arith(op: BinOp) -> bool {
+    use BinOp::*;
+    matches!(
+        op,
+        Add | Sub | Mul | Div | Divu | Mod | Modu | And | Or | Xor
+    )
 }
 
 /// A real floating type.

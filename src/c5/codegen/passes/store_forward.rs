@@ -798,6 +798,15 @@ fn run_one_with(
                         };
                         let value = resolve(&redirect, e.value);
                         let change = leaf.extension(value, i, GPR, [0, 0]);
+                        #[cfg(feature = "codegen_test")]
+                        if crate::c5::codegen::ssa::pressure::profiling() {
+                            std::eprintln!(
+                                "pressure forward {} {value} {i} {} {} {limit}",
+                                func.name,
+                                change.limiting[GPR],
+                                change.peak[GPR]
+                            );
+                        }
                         if change.peak[GPR] > limit {
                             return false;
                         }

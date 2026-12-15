@@ -8,6 +8,12 @@ use alloc::vec::Vec;
 pub(crate) const GPR: usize = 0;
 pub(crate) const FP: usize = 1;
 
+#[cfg(feature = "codegen_test")]
+pub(crate) fn profiling() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("BADC_PRESSURE_STATS").is_some())
+}
+
 fn is_call(inst: &Inst) -> bool {
     match inst {
         Inst::Call { .. }
@@ -128,6 +134,11 @@ pub(crate) fn pressure(func: &FunctionSsa, reads: &[bool]) -> Pressure {
             }
         }
     }
+    #[cfg(feature = "codegen_test")]
+    if profiling() {
+        let peak = |k: usize| p.block_peak.iter().map(|row| row[k]).max().unwrap_or(0);
+        std::eprintln!("pressure peak {} {} {}", func.name, peak(GPR), peak(FP));
+    }
     p
 }
 
@@ -139,7 +150,10 @@ const MAX_REGION_INSTS: u32 = 256;
 pub(crate) struct Cost {
     pub(crate) peak: [u32; 2],
     pub(crate) call_peak: Option<[u32; 2]>,
-    pub(crate) has_call: bool,
+    /// Maximum additions in interior blocks whose calls had nothing
+    /// live. A block-wide estimate can include registers used away
+    /// from the call. Keep it separate from the measured call peaks.
+    pub(crate) empty_call_peak: Option<[u32; 2]>,
     pub(crate) hottest: u32,
 }
 
@@ -196,7 +210,6 @@ impl<'a> Regions<'a> {
                 c.peak[k] = c.peak[k].max(v + add[k] + base[k]);
             }
             if self.p.call_at[i as usize] {
-                c.has_call = true;
                 let cp = c.call_peak.get_or_insert([0; 2]);
                 for (k, &v) in at.iter().enumerate() {
                     cp[k] = cp[k].max(v + add[k] + base[k]);
@@ -210,13 +223,18 @@ impl<'a> Regions<'a> {
     /// Fold a whole interior block into the cost.
     fn whole(&mut self, c: &mut Cost, x: BlockId) {
         self.region.push(x);
-        c.has_call |= self.p.block_has_call[x as usize];
+        let call = self.p.block_call_peak[x as usize];
         for k in 0..2 {
             let add = self.extra_block[x as usize][k] + self.extra_inst_peak[x as usize][k];
             c.peak[k] = c.peak[k].max(self.p.block_peak[x as usize][k] + add);
-            if self.p.block_call_peak[x as usize][k] != 0 {
-                let cp = c.call_peak.get_or_insert([0; 2]);
-                cp[k] = cp[k].max(self.p.block_call_peak[x as usize][k] + add);
+            if self.p.block_has_call[x as usize] {
+                let peak = if call == [0, 0] {
+                    &mut c.empty_call_peak
+                } else {
+                    &mut c.call_peak
+                };
+                let cp = peak.get_or_insert([0; 2]);
+                cp[k] = cp[k].max(call[k] + add);
             }
         }
         c.hottest = c.hottest.max(self.depth[x as usize]);
@@ -233,7 +251,7 @@ impl<'a> Regions<'a> {
         let mut c = Cost {
             peak: [0; 2],
             call_peak: None,
-            has_call: false,
+            empty_call_peak: None,
             hottest: self.depth[b as usize].max(self.depth[lb as usize]),
         };
         self.region.clear();
@@ -406,6 +424,18 @@ impl Leaf {
 mod tests {
     use super::*;
 
+    use crate::c5::ir::{Block, FpCastKind, LoadKind, Terminator};
+    use alloc::vec;
+
+    fn block(inst_range: core::ops::Range<u32>, terminator: Terminator) -> Block {
+        Block {
+            start_pc: 0,
+            term_src: Default::default(),
+            inst_range,
+            terminator,
+        }
+    }
+
     #[test]
     fn naked_functions_reserve_preserved_registers_before_scoring() {
         use crate::c5::codegen::{FixedRegs, Target};
@@ -421,6 +451,88 @@ mod tests {
                 assert_eq!(naked.callee, [0, 0]);
             }
         });
+    }
+
+    #[test]
+    fn empty_call_bank_still_counts_the_first_extension() {
+        let f = FunctionSsa {
+            insts: vec![
+                Inst::Imm(1),
+                Inst::CallIndirect {
+                    target: 0,
+                    callee_variadic: false,
+                    call: Default::default(),
+                },
+                Inst::Imm(2),
+            ]
+            .into(),
+            blocks: vec![
+                block(0..1, Terminator::Jmp(1)),
+                block(1..2, Terminator::Jmp(2)),
+                block(2..3, Terminator::Return(Some(2))),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let p = pressure(&f, &[true; 3]);
+        let preds = super::super::mem2reg::predecessors(&f);
+        let mut regions = Regions::new(&p, &preds, &[0, 0, 0]);
+        let query = |r: &mut Regions<'_>| {
+            let cost = r.region_cost(&f, 0, 2, 0, 2).unwrap();
+            assert_eq!(cost.call_peak, None);
+            cost.empty_call_peak
+        };
+        assert_eq!(query(&mut regions), Some([0, 0]));
+        regions.charge(FP);
+        assert_eq!(query(&mut regions), Some([0, 1]));
+        regions.charge(GPR);
+        assert_eq!(query(&mut regions), Some([1, 1]));
+    }
+
+    #[test]
+    fn leaf_peaks_follow_last_uses_in_both_banks_and_exclude_calls() {
+        let mut f = FunctionSsa {
+            insts: vec![
+                Inst::ParamRef {
+                    idx: 0,
+                    kind: LoadKind::I64,
+                },
+                Inst::ParamRef {
+                    idx: 1,
+                    kind: LoadKind::F64,
+                },
+                Inst::Neg(0),
+                Inst::FpCast {
+                    kind: FpCastKind::FpBits,
+                    value: 1,
+                },
+                Inst::Binop {
+                    op: crate::c5::ir::BinOp::Add,
+                    lhs: 0,
+                    rhs: 3,
+                },
+            ]
+            .into(),
+            blocks: vec![block(0..5, Terminator::Return(Some(4)))].into(),
+            ..Default::default()
+        };
+        let leaf = Leaf::new(&f).unwrap();
+        assert_eq!(leaf.at, [[1, 0], [1, 1], [1, 1], [2, 0], [1, 0]]);
+        assert_eq!(leaf.last, [4, 3, 2, 4, 5]);
+        for call in [
+            Inst::Call {
+                target_pc: 0,
+                call: Default::default(),
+            },
+            Inst::CallIndirect {
+                target: 0,
+                callee_variadic: false,
+                call: Default::default(),
+            },
+        ] {
+            f.insts[2] = call;
+            assert!(Leaf::new(&f).is_none());
+        }
     }
 
     #[test]

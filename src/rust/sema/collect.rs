@@ -61,14 +61,16 @@ impl Sema {
                             });
                         }
                     } else {
-                        let ty_id = self.types.push(TypeKind::Struct(StructType {
-                            name: s.name.clone(),
-                            is_tuple: matches!(s.kind, StructKind::Tuple(_)),
-                            repr,
-                            fields: Vec::new(),
-                            size: 0,
-                            align: 1,
-                        }));
+                        let ty_id =
+                            self.types
+                                .push(TypeKind::Struct(alloc::rc::Rc::new(StructType {
+                                    name: s.name.clone(),
+                                    is_tuple: matches!(s.kind, StructKind::Tuple(_)),
+                                    repr,
+                                    fields: Vec::new(),
+                                    size: 0,
+                                    align: 1,
+                                })));
                         self.modules[mod_id].types.insert(s.name.clone(), ty_id);
                         if has_derive(&item.attrs, "PartialEq") || has_derive(&item.attrs, "Eq") {
                             self.derived_partial_eq.insert(ty_id);
@@ -163,7 +165,7 @@ impl Sema {
                             });
                         }
                     } else {
-                        let ty_id = self.types.push(TypeKind::Enum(EnumType {
+                        let ty_id = self.types.push(TypeKind::Enum(alloc::rc::Rc::new(EnumType {
                             name: e.name.clone(),
                             repr,
                             tag_ty: TY_I32,
@@ -173,7 +175,7 @@ impl Sema {
                             size: 4,
                             align: 4,
                             niche: None,
-                        }));
+                        })));
                         self.modules[mod_id].types.insert(e.name.clone(), ty_id);
                         if has_derive(&item.attrs, "PartialEq") || has_derive(&item.attrs, "Eq") {
                             self.derived_partial_eq.insert(ty_id);
@@ -1257,6 +1259,7 @@ impl Sema {
                 if ok {
                     let (fields, size, align) = self.types.layout_fields(&flist, ps.repr);
                     if let TypeKind::Struct(st) = self.types.get_mut(ps.ty_id) {
+                        let st = alloc::rc::Rc::make_mut(st);
                         st.fields = fields;
                         st.size = size;
                         st.align = align;
@@ -1357,6 +1360,7 @@ impl Sema {
                 if ok {
                     let lay = self.layout_enum(pe.repr, &vlist);
                     if let TypeKind::Enum(et) = self.types.get_mut(pe.ty_id) {
+                        let et = alloc::rc::Rc::make_mut(et);
                         et.tag_ty = lay.tag_ty;
                         et.has_payload = lay.has_payload;
                         et.payload_offset = lay.payload_offset;
@@ -1492,7 +1496,7 @@ impl Sema {
                 vlist.push((v.name.clone(), disc, is_tuple, vfields));
             }
             if let TypeKind::Enum(et) = self.types.get_mut(pe.ty_id) {
-                et.variants = vlist
+                alloc::rc::Rc::make_mut(et).variants = vlist
                     .iter()
                     .map(|(vname, disc, is_tuple, _)| EnumVariantInfo {
                         name: vname.clone(),
@@ -1513,6 +1517,7 @@ impl Sema {
             for (tid, repr, flist) in &struct_field_lists {
                 let (fields, size, align) = self.types.layout_fields(flist, *repr);
                 if let TypeKind::Struct(st) = self.types.get_mut(*tid) {
+                    let st = alloc::rc::Rc::make_mut(st);
                     if st.size != size || st.align != align || st.fields.len() != fields.len() {
                         changed = true;
                     }
@@ -1535,6 +1540,7 @@ impl Sema {
             for (tid, repr, vlist) in &enum_variant_lists {
                 let lay = self.layout_enum(*repr, vlist);
                 if let TypeKind::Enum(et) = self.types.get_mut(*tid) {
+                    let et = alloc::rc::Rc::make_mut(et);
                     if et.size != lay.size
                         || et.align != lay.align
                         || et.variants.len() != lay.variants.len()

@@ -1662,11 +1662,11 @@ impl<'a> BodyChecker<'a> {
                             params: fn_params,
                             is_variadic: false,
                             ret: None,
-                            body: Some(Block {
+                            body: Some(alloc::rc::Rc::new(Block {
                                 stmts: Vec::new(),
                                 tail: Some(Box::new(body_expr)),
                                 span,
-                            }),
+                            })),
                             span,
                         },
                         subst: None,
@@ -2103,10 +2103,12 @@ impl<'a> BodyChecker<'a> {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn check_qualified_path_expr(
         &mut self,
         qself: &TypeExpr,
         trait_path: Option<&[String]>,
+        trait_args: &[GenericArg],
         item: &str,
         _ty_args: &[GenericArg],
         expected: Option<TypeId>,
@@ -2114,6 +2116,14 @@ impl<'a> BodyChecker<'a> {
     ) -> Result<HirExpr, RustError> {
         let concrete = self.sema.resolve_type(qself, self.mod_id, self.self_ty)?;
         let req_trait = trait_path.and_then(|tp| self.sema.resolve_trait_path(tp, self.mod_id));
+        let mut resolved_targs = Vec::new();
+        for ga in trait_args {
+            if let GenericArg::Type(te) = ga
+                && let Ok(t) = self.sema.resolve_type(te, self.mod_id, self.self_ty)
+            {
+                resolved_targs.push(t);
+            }
+        }
         let fn_hint = self
             .expected_closure_sig
             .as_ref()
@@ -2124,10 +2134,13 @@ impl<'a> BodyChecker<'a> {
                     _ => None,
                 })
             });
-        if let Some((cv, cty)) = self
-            .sema
-            .resolve_trait_assoc_const(concrete, req_trait, item, None)
-        {
+        if let Some((cv, cty)) = self.sema.resolve_trait_assoc_const_with_args(
+            concrete,
+            req_trait,
+            &resolved_targs,
+            item,
+            None,
+        ) {
             return Ok(self.const_val_to_hir(&cv, cty, span));
         }
         if req_trait.is_none()

@@ -503,7 +503,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             HirPatKind::Struct { fields } => {
                 let (sfields, packed) = match self.types().get(ty).clone() {
-                    TypeKind::Struct(s) => (s.fields, s.repr.packed.is_some()),
+                    TypeKind::Struct(s) => (s.fields.clone(), s.repr.packed.is_some()),
                     TypeKind::Union(u) => (u.fields, u.repr.packed.is_some()),
                     _ => return,
                 };

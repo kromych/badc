@@ -478,29 +478,36 @@ pub fn parse_with_env(
     let mut p = Parser::new_with_env(tokens, file_name, &line_map, cfg, env);
     if source.contains("macro_export") {
         let prescanned = prescan_exported_macros(source, cfg, env.crate_name);
+        let exp = alloc::rc::Rc::make_mut(&mut p.exported_macros);
         for (k, v) in prescanned {
-            p.exported_macros.entry(k).or_insert(v);
+            exp.entry(k).or_insert(v);
         }
     }
     if source.contains("use ") && (source.contains("macro_rules!") || source.contains(" as ")) {
         let hoisted = prescan_reexported_macros(source, cfg, env.crate_name);
         for (k, v) in hoisted {
-            p.exported_macros
+            alloc::rc::Rc::make_mut(&mut p.exported_macros)
                 .entry(k.clone())
                 .or_insert_with(|| v.clone());
             if let Some(scope) = p.macros.first_mut() {
-                scope.entry(k).or_insert(v);
+                alloc::rc::Rc::make_mut(scope).entry(k).or_insert(v);
             }
         }
     }
     let ast = p.parse_crate()?;
-    let mut scope_macros = p.macros.into_iter().next().unwrap_or_default();
-    for (k, v) in &p.exported_macros {
+    let mut scope_macros = p
+        .macros
+        .into_iter()
+        .next()
+        .map(alloc::rc::Rc::unwrap_or_clone)
+        .unwrap_or_default();
+    let exported_macros = alloc::rc::Rc::unwrap_or_clone(p.exported_macros);
+    for (k, v) in &exported_macros {
         scope_macros.entry(k.clone()).or_insert_with(|| v.clone());
     }
     Ok(ParseOutput {
         ast,
-        exported_macros: p.exported_macros,
+        exported_macros,
         scope_macros,
     })
 }
@@ -521,12 +528,10 @@ pub(crate) struct Parser<'a> {
     pub(crate) disable_builtin_bitfield: bool,
     pub(crate) mod_prefix: Vec<String>,
     pub(crate) active_macro_origin_crate: Option<String>,
-    pub(crate) macros: Vec<BTreeMap<String, MacroDef>>,
-    pub(crate) parent_macros: Option<&'a [BTreeMap<String, MacroDef>]>,
-    pub(crate) exported_macros: BTreeMap<String, MacroDef>,
-    pub(crate) parent_exported_macros: Option<&'a BTreeMap<String, MacroDef>>,
-    pub(crate) crate_aliases: BTreeMap<String, String>,
-    pub(crate) proc_macro_aliases: BTreeMap<String, Vec<String>>,
+    pub(crate) macros: Vec<alloc::rc::Rc<BTreeMap<String, MacroDef>>>,
+    pub(crate) exported_macros: alloc::rc::Rc<BTreeMap<String, MacroDef>>,
+    pub(crate) crate_aliases: alloc::rc::Rc<BTreeMap<String, String>>,
+    pub(crate) proc_macro_aliases: alloc::rc::Rc<BTreeMap<String, Vec<String>>>,
     pub(crate) pending_use_macros: Vec<(UseTree, bool)>,
     pub(crate) macro_depth: usize,
     pub(crate) skip_macros: bool,
@@ -563,12 +568,12 @@ impl<'a> Parser<'a> {
             disable_builtin_bitfield: env.disable_builtin_bitfield,
             mod_prefix: Vec::new(),
             active_macro_origin_crate: None,
-            macros: vec![env.initial_macros.cloned().unwrap_or_default()],
-            parent_macros: None,
-            exported_macros: BTreeMap::new(),
-            parent_exported_macros: None,
-            crate_aliases: BTreeMap::new(),
-            proc_macro_aliases: BTreeMap::new(),
+            macros: vec![alloc::rc::Rc::new(
+                env.initial_macros.cloned().unwrap_or_default(),
+            )],
+            exported_macros: alloc::rc::Rc::new(BTreeMap::new()),
+            crate_aliases: alloc::rc::Rc::new(BTreeMap::new()),
+            proc_macro_aliases: alloc::rc::Rc::new(BTreeMap::new()),
             pending_use_macros: Vec::new(),
             macro_depth: 0,
             skip_macros: false,
@@ -584,14 +589,6 @@ impl<'a> Parser<'a> {
         if !matches!(tokens.last().map(|t| &t.kind), Some(TokenKind::Eof)) {
             tokens.push(Token::new(TokenKind::Eof, eof_sp));
         }
-        let mut all_macros = self.parent_macros.map(|p| p.to_vec()).unwrap_or_default();
-        all_macros.extend(self.macros.iter().cloned());
-        let mut all_exported = self.parent_exported_macros.cloned().unwrap_or_default();
-        all_exported.extend(
-            self.exported_macros
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone())),
-        );
         Parser {
             tokens: Cow::Owned(tokens),
             eof_tok: Token::new(TokenKind::Eof, eof_sp),
@@ -608,12 +605,10 @@ impl<'a> Parser<'a> {
             disable_builtin_bitfield: self.disable_builtin_bitfield,
             mod_prefix: self.mod_prefix.clone(),
             active_macro_origin_crate: self.active_macro_origin_crate.clone(),
-            macros: all_macros,
-            parent_macros: None,
-            exported_macros: all_exported,
-            parent_exported_macros: None,
-            crate_aliases: self.crate_aliases.clone(),
-            proc_macro_aliases: self.proc_macro_aliases.clone(),
+            macros: self.macros.clone(),
+            exported_macros: alloc::rc::Rc::clone(&self.exported_macros),
+            crate_aliases: alloc::rc::Rc::clone(&self.crate_aliases),
+            proc_macro_aliases: alloc::rc::Rc::clone(&self.proc_macro_aliases),
             pending_use_macros: Vec::new(),
             macro_depth: depth,
             skip_macros: self.skip_macros,
@@ -626,24 +621,6 @@ impl<'a> Parser<'a> {
 
     pub(crate) fn sub_parser_slice<'b>(&'b self, tokens: &'b [Token], depth: usize) -> Parser<'b> {
         let eof_sp = tokens.last().map_or(Span::DUMMY, |t| t.span);
-        let (macros, parent_macros) = if self.parent_macros.is_none() {
-            (Vec::new(), Some(self.macros.as_slice()))
-        } else {
-            let mut m = self.parent_macros.map(|p| p.to_vec()).unwrap_or_default();
-            m.extend(self.macros.iter().cloned());
-            (m, None)
-        };
-        let (exported_macros, parent_exported_macros) = if self.parent_exported_macros.is_none() {
-            (BTreeMap::new(), Some(&self.exported_macros))
-        } else {
-            let mut e = self.parent_exported_macros.cloned().unwrap_or_default();
-            e.extend(
-                self.exported_macros
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone())),
-            );
-            (e, None)
-        };
         Parser {
             tokens: Cow::Borrowed(tokens),
             eof_tok: Token::new(TokenKind::Eof, eof_sp),
@@ -660,12 +637,10 @@ impl<'a> Parser<'a> {
             disable_builtin_bitfield: self.disable_builtin_bitfield,
             mod_prefix: self.mod_prefix.clone(),
             active_macro_origin_crate: self.active_macro_origin_crate.clone(),
-            macros,
-            parent_macros,
-            exported_macros,
-            parent_exported_macros,
-            crate_aliases: self.crate_aliases.clone(),
-            proc_macro_aliases: self.proc_macro_aliases.clone(),
+            macros: self.macros.clone(),
+            exported_macros: alloc::rc::Rc::clone(&self.exported_macros),
+            crate_aliases: alloc::rc::Rc::clone(&self.crate_aliases),
+            proc_macro_aliases: alloc::rc::Rc::clone(&self.proc_macro_aliases),
             pending_use_macros: Vec::new(),
             macro_depth: depth,
             skip_macros: self.skip_macros,
@@ -673,6 +648,22 @@ impl<'a> Parser<'a> {
             no_bare_plus_type: false,
             errors: Vec::new(),
             nesting: self.nesting,
+        }
+    }
+
+    pub(crate) fn merge_sub_macros(&mut self, sub: Parser<'_>) {
+        if let (Some(dst), Some(src)) = (self.macros.last(), sub.macros.last())
+            && !alloc::rc::Rc::ptr_eq(dst, src)
+        {
+            for v in src.values() {
+                self.define_macro(v.clone());
+            }
+        }
+        if !alloc::rc::Rc::ptr_eq(&self.exported_macros, &sub.exported_macros) {
+            let dst = alloc::rc::Rc::make_mut(&mut self.exported_macros);
+            for (k, v) in sub.exported_macros.iter() {
+                dst.insert(k.clone(), v.clone());
+            }
         }
     }
 
@@ -768,7 +759,7 @@ impl<'a> Parser<'a> {
     }
 
     pub(crate) fn push_macro_scope(&mut self) {
-        self.macros.push(BTreeMap::new());
+        self.macros.push(alloc::rc::Rc::new(BTreeMap::new()));
     }
 
     pub(crate) fn pop_macro_scope(&mut self) {
@@ -779,7 +770,7 @@ impl<'a> Parser<'a> {
 
     pub(crate) fn define_macro(&mut self, def: MacroDef) {
         if let Some(scope) = self.macros.last_mut() {
-            scope.insert(def.name.clone(), def);
+            alloc::rc::Rc::make_mut(scope).insert(def.name.clone(), def);
         }
     }
 
@@ -789,19 +780,7 @@ impl<'a> Parser<'a> {
                 return Some(def.clone());
             }
         }
-        if let Some(parent) = self.parent_macros {
-            for scope in parent.iter().rev() {
-                if let Some(def) = scope.get(name) {
-                    return Some(def.clone());
-                }
-            }
-        }
         if let Some(def) = self.exported_macros.get(name) {
-            return Some(def.clone());
-        }
-        if let Some(parent) = self.parent_exported_macros
-            && let Some(def) = parent.get(name)
-        {
             return Some(def.clone());
         }
         None

@@ -278,7 +278,7 @@ impl Sema {
                     changed = true;
                 }
 
-                *self.types.get_mut(state_ty) = TypeKind::Struct(StructType {
+                *self.types.get_mut(state_ty) = TypeKind::Struct(alloc::rc::Rc::new(StructType {
                     name: old_name,
                     is_tuple: false,
                     repr: Repr {
@@ -289,7 +289,7 @@ impl Sema {
                     fields,
                     size: total_size,
                     align: max_align,
-                });
+                }));
 
                 if let Some(meta) = &mut self.completed_hir_fns[fi].async_meta {
                     meta.local_offsets = local_offsets;
@@ -1202,14 +1202,17 @@ impl<'a> BodyChecker<'a> {
             ..Repr::default()
         };
         let (sfields, ssize, salign) = self.sema.types.layout_fields(&field_specs, state_repr);
-        let state_ty = self.sema.types.push(TypeKind::Struct(StructType {
-            name: state_name.clone(),
-            is_tuple: false,
-            repr: state_repr,
-            fields: sfields,
-            size: ssize,
-            align: salign,
-        }));
+        let state_ty = self
+            .sema
+            .types
+            .push(TypeKind::Struct(alloc::rc::Rc::new(StructType {
+                name: state_name.clone(),
+                is_tuple: false,
+                repr: state_repr,
+                fields: sfields,
+                size: ssize,
+                align: salign,
+            })));
 
         // Determine explicit output type if annotated or implied by expected `Future<Output = T>`
         // or an enclosing `fn ... -> impl Future<Output = T>` RPIT return signature.
@@ -1322,9 +1325,16 @@ impl<'a> BodyChecker<'a> {
                         .local_trait_impl_methods
                         .insert((state_ty, dtid, String::from("drop")), drop_fn_id);
                 }
-                self.sema.needs_drop_cache.clear();
-                self.sema.type_impls_trait_cache.1.clear();
-                self.sema.assoc_type_cache.1.retain(|_, v| v.is_some());
+                self.sema.needs_drop_cache.insert(state_ty, true);
+                self.sema
+                    .type_impls_trait_cache
+                    .1
+                    .retain(|k, _| k.0 != state_ty);
+                self.sema
+                    .type_impls_trait_cache_noargs
+                    .1
+                    .retain(|k, _| k.0 != state_ty);
+                self.sema.assoc_type_cache.1.retain(|k, _| k.0 != state_ty);
                 Some((
                     poll_enum_ty,
                     ready_variant_idx,
@@ -1685,9 +1695,16 @@ impl<'a> BodyChecker<'a> {
                 .local_trait_impl_methods
                 .insert((state_ty, dtid, String::from("drop")), drop_fn_id);
         }
-        self.sema.needs_drop_cache.clear();
-        self.sema.type_impls_trait_cache.1.clear();
-        self.sema.assoc_type_cache.1.retain(|_, v| v.is_some());
+        self.sema.needs_drop_cache.insert(state_ty, true);
+        self.sema
+            .type_impls_trait_cache
+            .1
+            .retain(|k, _| k.0 != state_ty);
+        self.sema
+            .type_impls_trait_cache_noargs
+            .1
+            .retain(|k, _| k.0 != state_ty);
+        self.sema.assoc_type_cache.1.retain(|k, _| k.0 != state_ty);
 
         // 5. Construct the initial `State { __state: 0, __cap_0, ... }` in the outer context.
         let mut init_fields: Vec<(usize, HirExpr)> = Vec::with_capacity(1 + caps.len());

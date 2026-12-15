@@ -82,14 +82,16 @@ impl<'a> BodyChecker<'a> {
                         ))
                     {
                         let repr = crate::rust::sema::parse_repr_attrs(&item.attrs);
-                        let tid = self.sema.types.push(TypeKind::Struct(StructType {
-                            name: s.name.clone(),
-                            is_tuple: matches!(s.kind, StructKind::Tuple(_)),
-                            repr,
-                            fields: Vec::new(),
-                            size: 0,
-                            align: 1,
-                        }));
+                        let tid = self.sema.types.push(TypeKind::Struct(alloc::rc::Rc::new(
+                            StructType {
+                                name: s.name.clone(),
+                                is_tuple: matches!(s.kind, StructKind::Tuple(_)),
+                                repr,
+                                fields: Vec::new(),
+                                size: 0,
+                                align: 1,
+                            },
+                        )));
                         self.sema
                             .local_item_types
                             .insert((self.file, self.self_ty, s.span, s.name.clone()), tid);
@@ -264,15 +266,7 @@ impl<'a> BodyChecker<'a> {
                                 {
                                     self.sema.trait_impls[ti_idx].resolved_target = Some(target_ty);
                                     if ti_idx < self.sema.trait_impl_index_len {
-                                        self.sema.trait_impl_index_len = 0;
-                                        self.sema.trait_impl_method_index.clear();
-                                        self.sema.trait_impl_concrete_methods.clear();
-                                        self.sema.trait_impl_by_generic_target.clear();
-                                        self.sema.trait_impl_const_index.clear();
-                                        self.sema.trait_impl_assoc_type_index.clear();
-                                        self.sema.trait_impls_by_trait.clear();
-                                        self.sema.type_impls_trait_cache.1.clear();
-                                        self.sema.trait_impl_method_cache.1.clear();
+                                        self.sema.clear_trait_impl_indices();
                                     }
                                 }
                             } else if !self.sema.trait_impls.iter().any(|existing| {
@@ -351,6 +345,7 @@ impl<'a> BodyChecker<'a> {
                     for (tid, repr, flist) in &flists {
                         let (fields, size, align) = self.sema.types.layout_fields(flist, *repr);
                         if let TypeKind::Struct(st) = self.sema.types.get_mut(*tid) {
+                            let st = alloc::rc::Rc::make_mut(st);
                             if st.size != size
                                 || st.align != align
                                 || st.fields.len() != fields.len()
@@ -473,15 +468,7 @@ impl<'a> BodyChecker<'a> {
                 }
             }
             if updated_ti && self.sema.trait_impl_index_len > local_ti_start {
-                self.sema.trait_impl_index_len = 0;
-                self.sema.trait_impl_method_index.clear();
-                self.sema.trait_impl_concrete_methods.clear();
-                self.sema.trait_impl_by_generic_target.clear();
-                self.sema.trait_impl_const_index.clear();
-                self.sema.trait_impl_assoc_type_index.clear();
-                self.sema.trait_impls_by_trait.clear();
-                self.sema.type_impls_trait_cache.1.clear();
-                self.sema.trait_impl_method_cache.1.clear();
+                self.sema.clear_trait_impl_indices();
             }
         }
         if self.sema.mono_worklist.len() > local_wl_start {
@@ -559,14 +546,17 @@ impl<'a> BodyChecker<'a> {
                         }
                     }
                     let (fields, size, align) = self.sema.types.layout_fields(&flist, repr);
-                    let tid = self.sema.types.push(TypeKind::Struct(StructType {
-                        name: s.name.clone(),
-                        is_tuple: matches!(s.kind, StructKind::Tuple(_)),
-                        repr,
-                        fields,
-                        size,
-                        align,
-                    }));
+                    let tid =
+                        self.sema
+                            .types
+                            .push(TypeKind::Struct(alloc::rc::Rc::new(StructType {
+                                name: s.name.clone(),
+                                is_tuple: matches!(s.kind, StructKind::Tuple(_)),
+                                repr,
+                                fields,
+                                size,
+                                align,
+                            })));
                     self.sema
                         .local_item_types
                         .insert((self.file, self.self_ty, s.span, s.name.clone()), tid);
@@ -650,17 +640,20 @@ impl<'a> BodyChecker<'a> {
                         vlist.push((v.name.clone(), disc, is_tuple, vfields));
                     }
                     let lay = self.sema.layout_enum(repr, &vlist);
-                    let tid = self.sema.types.push(TypeKind::Enum(EnumType {
-                        name: e.name.clone(),
-                        repr,
-                        tag_ty: lay.tag_ty,
-                        has_payload: lay.has_payload,
-                        payload_offset: lay.payload_offset,
-                        variants: lay.variants,
-                        size: lay.size,
-                        align: lay.align,
-                        niche: lay.niche,
-                    }));
+                    let tid = self
+                        .sema
+                        .types
+                        .push(TypeKind::Enum(alloc::rc::Rc::new(EnumType {
+                            name: e.name.clone(),
+                            repr,
+                            tag_ty: lay.tag_ty,
+                            has_payload: lay.has_payload,
+                            payload_offset: lay.payload_offset,
+                            variants: lay.variants,
+                            size: lay.size,
+                            align: lay.align,
+                            niche: lay.niche,
+                        })));
                     self.sema
                         .local_item_types
                         .insert((self.file, self.self_ty, e.span, e.name.clone()), tid);

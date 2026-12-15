@@ -66,8 +66,7 @@ impl Sema {
         {
             return true;
         }
-        self.find_trait_impl_method(ty, "drop", Some(drop_tid))
-            .is_some()
+        self.type_implements_trait(ty, drop_tid)
     }
 
     pub(crate) fn type_needs_drop(&mut self, ty: TypeId) -> bool {

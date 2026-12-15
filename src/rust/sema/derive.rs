@@ -1137,7 +1137,7 @@ impl Sema {
                     params: vec![self_ref_param()],
                     is_variadic: false,
                     ret: Some(path_ty(&["Self"])),
-                    body: Some(build_clone_body(decl)),
+                    body: Some(alloc::rc::Rc::new(build_clone_body(decl))),
                     span: D,
                 };
                 let before = self.trait_impls.len();
@@ -1187,7 +1187,7 @@ impl Sema {
                 ],
                 is_variadic: false,
                 ret: Some(path_ty(&["core", "fmt", "Result"])),
-                body: Some(build_debug_body(decl)),
+                body: Some(alloc::rc::Rc::new(build_debug_body(decl))),
                 span: D,
             };
             push_impl(
@@ -1238,7 +1238,7 @@ impl Sema {
                 params: vec![self_ref_param()],
                 is_variadic: false,
                 ret: Some(path_ty(&["Self"])),
-                body: Some(clone_body),
+                body: Some(alloc::rc::Rc::new(clone_body)),
                 span: D,
             };
             let before = self.trait_impls.len();
@@ -1271,7 +1271,7 @@ impl Sema {
                 params: Vec::new(),
                 is_variadic: false,
                 ret: Some(path_ty(&["Self"])),
-                body: Some(body),
+                body: Some(alloc::rc::Rc::new(body)),
                 span: D,
             };
             push_impl(
@@ -1298,7 +1298,7 @@ impl Sema {
                 params: vec![self_ref_param(), other_ref_param()],
                 is_variadic: false,
                 ret: Some(path_ty(&["bool"])),
-                body: Some(build_partial_eq_body(decl)),
+                body: Some(alloc::rc::Rc::new(build_partial_eq_body(decl))),
                 span: D,
             };
             push_impl(
@@ -1339,7 +1339,7 @@ impl Sema {
                     },
                     span: D,
                 }),
-                body: Some(build_ord_body(decl, attrs, true)),
+                body: Some(alloc::rc::Rc::new(build_ord_body(decl, attrs, true))),
                 span: D,
             };
             push_impl(
@@ -1366,7 +1366,7 @@ impl Sema {
                 params: vec![self_ref_param(), other_ref_param()],
                 is_variadic: false,
                 ret: Some(path_ty(&["core", "cmp", "Ordering"])),
-                body: Some(build_ord_body(decl, attrs, false)),
+                body: Some(alloc::rc::Rc::new(build_ord_body(decl, attrs, false))),
                 span: D,
             };
             push_impl(
@@ -1418,7 +1418,7 @@ impl Sema {
                 ],
                 is_variadic: false,
                 ret: None,
-                body: Some(build_hash_body(decl)),
+                body: Some(alloc::rc::Rc::new(build_hash_body(decl))),
                 span: D,
             };
             push_impl(

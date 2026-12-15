@@ -1760,19 +1760,20 @@ impl Sema {
                         // (e.g. `impl FieldName<0> { pub const fn len(input: &str) -> usize }`).
                         let mut uniq_spec_fid: Option<crate::rust::hir::FnId> = None;
                         let mut multi_spec = false;
-                        for ((tid, mname), &fid) in &self.inherent_methods {
-                            if mname == last
-                                && self.const_fns.contains_key(&fid)
-                                && self
-                                    .mono_type_origin
-                                    .get(tid)
-                                    .is_some_and(|(og, _)| *og == gid)
-                            {
-                                if uniq_spec_fid.is_some() {
-                                    multi_spec = true;
-                                    break;
+                        if let Some(list) = self.inherent_methods_by_name.get(last) {
+                            for &(tid, fid) in list {
+                                if self.const_fns.contains_key(&fid)
+                                    && self
+                                        .mono_type_origin
+                                        .get(&tid)
+                                        .is_some_and(|(og, _)| *og == gid)
+                                {
+                                    if uniq_spec_fid.is_some() {
+                                        multi_spec = true;
+                                        break;
+                                    }
+                                    uniq_spec_fid = Some(fid);
                                 }
-                                uniq_spec_fid = Some(fid);
                             }
                         }
                         if !multi_spec && let Some(fid) = uniq_spec_fid {
@@ -4014,7 +4015,7 @@ impl Sema {
                         params: fn_params,
                         is_variadic: false,
                         ret: None,
-                        body: Some(body_block),
+                        body: Some(alloc::rc::Rc::new(body_block)),
                         span: expr.span,
                     };
                     self.mono_worklist.push_back(crate::rust::sema::PendingFn {

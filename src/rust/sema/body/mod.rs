@@ -557,16 +557,24 @@ impl Sema {
                     };
                     for &btid in btids {
                         let tr_mod = self.traits[btid.0 as usize].mod_id;
-                        let tr_items = self.traits[btid.0 as usize].decl.items.clone();
-                        for it in &tr_items {
-                            if let TraitItem::Type {
-                                name: aname,
-                                trait_bound_args,
-                                ..
-                            } = it
-                                && !trait_bound_args.is_empty()
-                                && let Some(assoc_ty) =
-                                    self.resolve_assoc_type(concrete_ty, Some(btid), aname)
+                        let assoc_bounds: Vec<_> = self.traits[btid.0 as usize]
+                            .decl
+                            .items
+                            .iter()
+                            .filter_map(|it| match it {
+                                TraitItem::Type {
+                                    name: aname,
+                                    trait_bound_args,
+                                    ..
+                                } if !trait_bound_args.is_empty() => {
+                                    Some((aname.clone(), trait_bound_args.clone()))
+                                }
+                                _ => None,
+                            })
+                            .collect();
+                        for (aname, trait_bound_args) in &assoc_bounds {
+                            if let Some(assoc_ty) =
+                                self.resolve_assoc_type(concrete_ty, Some(btid), aname)
                             {
                                 for (tpath, targs) in trait_bound_args {
                                     if let Some(bound_tid) = self.resolve_trait_path(tpath, tr_mod)

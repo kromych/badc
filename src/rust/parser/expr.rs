@@ -95,7 +95,8 @@ impl<'a> Parser<'a> {
                         .any(|a| a.path.last().map(String::as_str) == Some("macro_export"));
                     self.define_macro(def.clone());
                     if is_exported {
-                        self.exported_macros.insert(def.name.clone(), def);
+                        alloc::rc::Rc::make_mut(&mut self.exported_macros)
+                            .insert(def.name.clone(), def);
                     }
                 }
                 continue;
@@ -225,14 +226,7 @@ impl<'a> Parser<'a> {
                                 }
                                 let mut sub = self.sub_parser_for_macro(expanded, &def);
                                 let (sub_stmts, sub_tail) = sub.parse_block_stmts_until(false)?;
-                                if let Some(sub_scope) = sub.macros.last() {
-                                    for v in sub_scope.values() {
-                                        self.define_macro(v.clone());
-                                    }
-                                }
-                                for (k, v) in sub.exported_macros {
-                                    self.exported_macros.insert(k, v);
-                                }
+                                self.merge_sub_macros(sub);
                                 stmts.extend(sub_stmts);
                                 if let Some(te) = sub_tail {
                                     let at_end = if stop_at_rbrace {
@@ -280,14 +274,7 @@ impl<'a> Parser<'a> {
                                     let mut sub = self.sub_parser(expanded, self.macro_depth + 1);
                                     let (sub_stmts, sub_tail) =
                                         sub.parse_block_stmts_until(false)?;
-                                    if let Some(sub_scope) = sub.macros.last() {
-                                        for v in sub_scope.values() {
-                                            self.define_macro(v.clone());
-                                        }
-                                    }
-                                    for (k, v) in sub.exported_macros {
-                                        self.exported_macros.insert(k, v);
-                                    }
+                                    self.merge_sub_macros(sub);
                                     stmts.extend(sub_stmts);
                                     if let Some(te) = sub_tail {
                                         let at_end = if stop_at_rbrace {

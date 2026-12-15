@@ -2821,3 +2821,79 @@ fn main() -> i32 {
         23,
     );
 }
+
+#[test]
+fn test_phase19_frontend_opt_regressions() {
+    run_rust_both(
+        r#"
+use core::marker::PhantomData;
+use core::ops::{Index, Range};
+
+// 1. Generic trait impl on unit `()` with associated const (sharded-slab Pack<()> pattern).
+trait Config {
+    const SHIFT: usize;
+}
+struct DefaultCfg;
+impl Config for DefaultCfg {
+    const SHIFT: usize = 4;
+}
+trait Pack<C: Config> {
+    const LEN: usize;
+    type Prev: Pack<C>;
+    const BITS: usize = Self::LEN + <Self::Prev as Pack<C>>::BITS;
+}
+impl<C: Config> Pack<C> for () {
+    const LEN: usize = 3;
+    type Prev = ();
+    const BITS: usize = 3 + C::SHIFT;
+}
+struct Gen<C>(PhantomData<C>);
+impl<C: Config> Pack<C> for Gen<C> {
+    const LEN: usize = 4;
+    type Prev = ();
+}
+
+// 2. Overlapping generic trait method on `Range<usize>` using `Self::Immut` (bitvec BitSliceIndex pattern).
+struct MyBits<T, O>(T, PhantomData<O>);
+struct Lsb;
+trait MyBitsIndex<'a, T, O> {
+    type Immut;
+    fn index(self, bits: &'a MyBits<T, O>) -> Self::Immut;
+}
+impl<'a, T, O> MyBitsIndex<'a, T, O> for Range<usize> {
+    type Immut = &'a MyBits<T, O>;
+    fn index(self, bits: Self::Immut) -> Self::Immut {
+        let _ = self;
+        bits
+    }
+}
+impl<T, O> Index<Range<usize>> for MyBits<T, O> {
+    type Output = Self;
+    fn index(&self, idx: Range<usize>) -> &Self::Output {
+        idx.index(self)
+    }
+}
+
+// 3. Builtin primitive assoc method guard (`try_from` must not speculatively type-check arg as primitive).
+fn take_repeat(opt: Option<&String>) -> u16 {
+    u16::try_from(opt.map_or(0, String::len)).unwrap_or(0)
+}
+
+fn main() -> i32 {
+    assert_eq!(<() as Pack<DefaultCfg>>::BITS, 7);
+    assert_eq!(<Gen<DefaultCfg> as Pack<DefaultCfg>>::BITS, 11);
+
+    let b: MyBits<i32, Lsb> = MyBits(19, PhantomData);
+    let sub = &b[0..1];
+    assert_eq!(sub.0, 19);
+
+    let s = String::from("hello");
+    assert_eq!(take_repeat(Some(&s)), 5);
+    assert_eq!(take_repeat(None), 0);
+
+    sub.0 + (<Gen<DefaultCfg> as Pack<DefaultCfg>>::BITS as i32) + (take_repeat(Some(&s)) as i32)
+}
+"#,
+        35,
+    );
+}

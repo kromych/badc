@@ -409,4 +409,22 @@ Structured in topological order so foundational IR-shape and lifetime fixes unlo
   - **`6,092 / 6,092`** C library & backend tests (`cargo test --features full --lib`, `0` failed).
   - `0` non-ASCII lines across all modified `.rs` files.
 
+### Phase 19: Rust Frontend Profiling & Performance Optimization (~9.8x Speedup on OpenVMM)
+
+- [x] **Profiled `badc`'s Rust Frontend on OpenVMM (472 crates) and `badc` Self-Compile**
+  - Captured macOS `sample` CPU call-graph profiles across iterative optimization waves on the full 472-crate OpenVMM compilation (`-fsyntax-only` and `-O0 -c`) and `badc` self-compile (`-fsyntax-only`).
+- [x] **Algorithmic & Memory Optimizations Implemented**
+  - **O(1) Structural Target-Head Bucketing (`ImplTargetHead`)**: Indexed `trait_impls` by `(TraitId, head)`, `(method, head)`, `(assoc_type, head)`, and `(assoc_const, head)` in `src/rust/sema/{mod.rs,generics/traits.rs,body/{calls,methods,infer,ops}.rs}`, plus O(1) `generic_impls_by_gid` / `generic_impl_by_gid_method` / `inherent_methods_by_name` indices across `sema/generics/mod.rs`, `sema/body/{calls,infer,infer_scan,methods}.rs`, `sema/closures.rs`, and `sema/const_eval/expr.rs`.
+  - **Deferred AST Cloning & Fast Structural Pre-Check**: Deferred `lookup_trait_impl_or_default_{type,const}` until after impl matching succeeds; added outermost shape early-exit in `match_impl_target_with_trait_args_ex` (`sema/generics/mod.rs`); avoided cloning `Vec<TraitItem>` inside `check_fn_body` (`sema/body/mod.rs`).
+  - **Zero-Copy Reference-Counted AST & Type Nodes**: Changed `FnDecl.body` to `Option<Rc<Block>>` (`src/rust/ast.rs`), `TypeKind::Struct`/`Enum` to `Rc<StructType>`/`Rc<EnumType>` (`src/rust/types.rs`), and `Parser` macro/alias scopes to `Rc<BTreeMap<...>>` with `Rc::ptr_eq` fast-path merges (`src/rust/parser/{mod,item,expr}.rs`).
+  - **Sound Trait/Drop Caching & Async Invalidation**: Added zero-alloc `type_impls_trait_cache_noargs`, sound negative caching via `trait_depth_limit_hit`, `HashMap`-backed `assoc_type_cache` and `needs_drop_cache`, `type_implements_trait`-based `has_explicit_drop_impl` (`sema/drops/mod.rs`), and per-`state_ty` cache invalidation in `sema/async_lower.rs` (eliminating full 30k-type cache wipes on every `async` block).
+  - **CLI Driver & Edge-Case Fixes**: Precomputed `--extern` canonical paths once (`222,784 -> 472` `realpath()` syscalls) and zero-clone `HashSet<PathBuf>` macro prescanning (`src/cli/rust.rs`); added `is_builtin_primitive_assoc_method` guard (`sema/body/{builtins,calls}.rs`); added `Self::Assoc` expansion in `find_trait_method_by_sig` (`sema/body/methods.rs`, fixing `bitvec::slice::BitSliceIndex` on `Range<usize>`).
+- [x] **Before vs. After Benchmarks (`rc=0` on OpenVMM 472 crates)**:
+  - **OpenVMM 472-crate `-fsyntax-only` (warm)**: **`527.65s -> 53.79s`** (**`9.81x` faster**; cold including proc-macro dispatcher rebuild: `89.03s`).
+  - **OpenVMM 472-crate `-O0 -c` (full frontend + SSA IR + AArch64 Mach-O `.o`)**: **`338.9s -> 68.88s`** (**`4.92x` faster**; IRgen + codegen + Mach-O emission is `15.09s` on top of the `53.79s` frontend).
+  - **`badc` self-compile `-fsyntax-only`**: **`16.11s -> 9.91s`** (**`1.63x` faster**).
+- [x] **Full Phase 19 Verification Gate**:
+  - `cargo fmt --check`, Clippy (`--locked --all-features --all-targets -- -D warnings` and `--locked --no-default-features -- -D warnings`), `55/55` `rust::` tests (including `test_phase19_frontend_opt_regressions`), `18/18` `cli_rust` tests, `6,092/6,092` C library tests, and OpenVMM Linux 6.18.33 HVF boot check (`rc=0`).
+
+
 

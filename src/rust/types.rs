@@ -274,9 +274,9 @@ pub enum TypeKind {
     Ref { mutable: bool, inner: TypeId },
     Array { elem: TypeId, len: u64 },
     Tuple(TupleType),
-    Struct(StructType),
+    Struct(alloc::rc::Rc<StructType>),
     Union(UnionType),
-    Enum(EnumType),
+    Enum(alloc::rc::Rc<EnumType>),
     FnPtr(FnPtrType),
     DynTrait(DynTraitType),
 }
@@ -543,6 +543,7 @@ impl TypeTable {
                     if let TypeKind::Struct(sm) = &mut self.kinds[i]
                         && (sm.size != size || sm.align != align || off_diff)
                     {
+                        let sm = alloc::rc::Rc::make_mut(sm);
                         sm.fields = fields;
                         sm.size = size;
                         sm.align = align;
@@ -580,6 +581,7 @@ impl TypeTable {
                             || em.niche != niche
                             || field_changed)
                     {
+                        let em = alloc::rc::Rc::make_mut(em);
                         em.payload_offset = payload_offset;
                         em.variants = variants;
                         em.size = size;

@@ -781,14 +781,17 @@ impl<'a> BodyChecker<'a> {
         }
 
         let (sfields, ssize, salign) = self.sema.types.layout_fields(&field_specs, Repr::default());
-        let env_ty = self.sema.types.push(TypeKind::Struct(StructType {
-            name: env_name.clone(),
-            is_tuple: false,
-            repr: Repr::default(),
-            fields: sfields.clone(),
-            size: ssize,
-            align: salign,
-        }));
+        let env_ty = self
+            .sema
+            .types
+            .push(TypeKind::Struct(alloc::rc::Rc::new(StructType {
+                name: env_name.clone(),
+                is_tuple: false,
+                repr: Repr::default(),
+                fields: sfields.clone(),
+                size: ssize,
+                align: salign,
+            })));
         let env_ptr_ty = self.sema.types.intern_ref(true, env_ty);
 
         // 5. Build the closure body's `BodyChecker` and type-check the body.
@@ -1713,7 +1716,7 @@ impl<'a> BodyChecker<'a> {
                     },
                     span: Span::DUMMY,
                 }),
-                body: Some(clone_body),
+                body: Some(alloc::rc::Rc::new(clone_body)),
                 span: Span::DUMMY,
             };
             self.sema
@@ -2136,13 +2139,15 @@ impl<'a> BodyChecker<'a> {
         self.scan_expr_captures(expr, bound, out, indices, field_modes);
     }
 
-    fn method_takes_self_by_val(&self, ty: TypeId, method: &str) -> bool {
+    fn method_takes_self_by_val(&mut self, ty: TypeId, method: &str) -> bool {
         if let Some(&fid) = self.sema.inherent_methods.get(&(ty, String::from(method))) {
             return matches!(
                 self.sema.fn_sigs[fid.0 as usize].self_param,
                 Some((false, _))
             );
         }
+        self.sema.sync_generic_impl_index();
+        self.sema.sync_trait_impl_index();
         let target_name = if let Some((gid, _)) = self.sema.mono_type_origin.get(&ty) {
             Some(self.sema.generic_types[gid.0 as usize].name.as_str())
         } else {

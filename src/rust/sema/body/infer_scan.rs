@@ -351,21 +351,16 @@ impl<'a> BodyChecker<'a> {
             {
                 let mut matched_ty: Option<TypeId> = None;
                 let mut ambiguous = false;
-                let n_gi = self.sema.generic_impls.len();
-                for gi in 0..n_gi {
+                self.sema.sync_generic_impl_index();
+                let cand_gis = self
+                    .sema
+                    .generic_impls_by_gid
+                    .get(&tgid)
+                    .cloned()
+                    .unwrap_or_default();
+                for gi in cand_gis {
                     let (imp_mod, imp_gens, imp_target, ret_te) = {
                         let imp = &self.sema.generic_impls[gi];
-                        let TypeExprKind::Path { segs: isegs, .. } = &imp.block.target.kind else {
-                            continue;
-                        };
-                        if self
-                            .sema
-                            .resolve_generic_type_path(isegs, imp.mod_id)
-                            .map(|g| self.unwrap_generic_type_alias(g))
-                            != Some(tgid)
-                        {
-                            continue;
-                        }
                         let Some(fdecl) = imp.block.items.iter().find_map(|it| match &it.kind {
                             ItemKind::Fn(f)
                                 if f.name == *method
@@ -987,23 +982,21 @@ impl<'a> BodyChecker<'a> {
                 }
                 // Reverse-infer a generic builder receiver (e.g. `stream.build()` expecting
                 // `RcVec<T>`, or `stream.as_mut()` expecting `RcVecMut<T>` -> `RcVecBuilder<T>`).
-                let n_gi = self.sema.generic_impls.len();
-                for idx in 0..n_gi {
-                    if let Some(tgid) = self.hint_target_gid {
-                        let imp_mod = self.sema.generic_impls[idx].mod_id;
-                        let matches_tgid = match &self.sema.generic_impls[idx].block.target.kind {
-                            TypeExprKind::Path { segs, .. } => {
-                                self.sema
-                                    .resolve_generic_type_path(segs, imp_mod)
-                                    .map(|g| self.unwrap_generic_type_alias(g))
-                                    == Some(tgid)
-                            }
-                            _ => false,
-                        };
-                        if !matches_tgid {
-                            continue;
-                        }
-                    }
+                self.sema.sync_generic_impl_index();
+                let cand_gis: Vec<usize> = if let Some(tgid) = self.hint_target_gid {
+                    self.sema
+                        .generic_impl_by_gid_method
+                        .get(&(tgid, method.clone()))
+                        .map(|v| v.iter().map(|&(gi, _)| gi).collect())
+                        .unwrap_or_default()
+                } else {
+                    self.sema
+                        .generic_impl_method_index
+                        .get(method)
+                        .map(|v| v.iter().map(|&(gi, _)| gi).collect())
+                        .unwrap_or_default()
+                };
+                for idx in cand_gis {
                     let fdecl_opt =
                         self.sema.generic_impls[idx]
                             .block
@@ -6077,32 +6070,6 @@ impl<'a> BodyChecker<'a> {
             }
         }
         if is_var_path(receiver, name) {
-            let mut uniq: Option<TypeId> = None;
-            let mut multi = self.sema.generic_impls.iter().any(|gi| {
-                gi.block.items.iter().any(|it| {
-                    matches!(
-                        &it.kind,
-                        ItemKind::Fn(m)
-                            if m.name == *method
-                                && matches!(
-                                    m.params.first(),
-                                    Some(FnParam::SelfParam { .. })
-                                )
-                    )
-                })
-            }) || self.sema.traits.iter().any(|td| {
-                td.decl.items.iter().any(|it| {
-                    matches!(
-                        it,
-                        TraitItem::Fn(m)
-                            if m.name == *method
-                                && matches!(
-                                    m.params.first(),
-                                    Some(FnParam::SelfParam { .. })
-                                )
-                    )
-                })
-            });
             let is_builtin_common = matches!(
                 method.as_str(),
                 "parse"
@@ -6156,23 +6123,57 @@ impl<'a> BodyChecker<'a> {
                     | "first"
                     | "last"
             );
-            if !multi
-                && !is_builtin_common
-                && let Some(list) = self.sema.inherent_methods_by_name.get(method)
-            {
-                for &(ity, fid) in list {
-                    let sig = &self.sema.fn_sigs[fid.0 as usize];
-                    if sig.self_param.is_some() && sig.params.len() == args.len() + 1 {
-                        if uniq.is_some() {
-                            multi = true;
-                            break;
+            if !is_builtin_common {
+                self.sema.sync_generic_impl_index();
+                self.sema.sync_traits_method_index();
+                let mut uniq: Option<TypeId> = None;
+                let mut multi =
+                    self.sema
+                        .generic_impl_method_index
+                        .get(method)
+                        .is_some_and(|cands| {
+                            cands.iter().any(|&(gi, ii)| {
+                                matches!(
+                                    &self.sema.generic_impls[gi].block.items[ii].kind,
+                                    ItemKind::Fn(m)
+                                        if matches!(
+                                            m.params.first(),
+                                            Some(FnParam::SelfParam { .. })
+                                        )
+                                )
+                            })
+                        })
+                        || self
+                            .sema
+                            .traits_by_method_name
+                            .get(method)
+                            .is_some_and(|cands| {
+                                cands.iter().any(|&(ti, ii)| {
+                                    matches!(
+                                        &self.sema.traits[ti].decl.items[ii],
+                                        TraitItem::Fn(m)
+                                            if matches!(
+                                                m.params.first(),
+                                                Some(FnParam::SelfParam { .. })
+                                            )
+                                    )
+                                })
+                            });
+                if !multi && let Some(list) = self.sema.inherent_methods_by_name.get(method) {
+                    for &(ity, fid) in list {
+                        let sig = &self.sema.fn_sigs[fid.0 as usize];
+                        if sig.self_param.is_some() && sig.params.len() == args.len() + 1 {
+                            if uniq.is_some() {
+                                multi = true;
+                                break;
+                            }
+                            uniq = Some(ity);
                         }
-                        uniq = Some(ity);
                     }
                 }
-            }
-            if !multi && let Some(ity) = uniq {
-                return Some(ity);
+                if !multi && let Some(ity) = uniq {
+                    return Some(ity);
+                }
             }
             // Generic impl method whose first argument has type `Self` or `&Self`
             // (e.g. `s1.carrying_add(&Uint::select(&Uint::ZERO, &l0, ...), Limb::ZERO)`).
@@ -11100,29 +11101,21 @@ impl<'a> BodyChecker<'a> {
             }
         }
         // Scan inherent generic impls for `mgid` matching any collected call.
-        let n_imps = self.sema.generic_impls.len();
+        self.sema.sync_generic_impl_index();
         for (mname, margs) in calls {
-            for idx in 0..n_imps {
+            let cand_gis: Vec<(usize, usize)> = self
+                .sema
+                .generic_impl_by_gid_method
+                .get(&(mgid, String::from(mname)))
+                .cloned()
+                .unwrap_or_default();
+            for (idx, item_idx) in cand_gis {
                 let imp_mod = self.sema.generic_impls[idx].mod_id;
-                let matches_mgid = match &self.sema.generic_impls[idx].block.target.kind {
-                    TypeExprKind::Path { segs, .. } => {
-                        self.sema
-                            .resolve_generic_type_path(segs, imp_mod)
-                            .map(|g| self.unwrap_generic_type_alias(g))
-                            == Some(mgid)
-                    }
-                    _ => false,
-                };
-                if !matches_mgid {
-                    continue;
-                }
                 let imp_block = self.sema.generic_impls[idx].block.clone();
-                let Some(fdecl) = imp_block.items.iter().find_map(|it| match &it.kind {
-                    ItemKind::Fn(f) if f.name == mname => Some(f.clone()),
-                    _ => None,
-                }) else {
+                let ItemKind::Fn(fdecl) = &imp_block.items[item_idx].kind else {
                     continue;
                 };
+                let fdecl = fdecl.clone();
                 let typed_params: Vec<TypeExpr> = fdecl
                     .params
                     .iter()

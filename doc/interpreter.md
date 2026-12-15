@@ -84,7 +84,9 @@ The interpreter has its own C library. It provides `malloc`, `calloc`,
 `fileno`, `stdin`, `stdout`, `stderr`, `tmpfile`, `open`, `read`, `write`,
 `pread`, `pwrite`, `lseek`, Linux's `copy_file_range`, `close`, msvcrt's
 `_fileno`, `_read`, `_write`, `_lseek`, and `_lseeki64`, `getenv`, `setenv`,
-`_putenv_s`, `exit`, and the `dlopen` family. Calls that
+`_putenv_s`, `exit`, and the `dlopen` family. A program may take the
+address of a function the interpreter provides, also of one it declares
+itself rather than through the header. Calls that
 badc compiles to instructions, such as `sqrt`, `fabs`, `floor`, and `labs`,
 also work.
 

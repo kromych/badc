@@ -368,6 +368,29 @@ int main(void) {
     );
 }
 
+/// A function the interpreter supplies, which the unit declares itself rather
+/// than through a header's binding, has an address, as a host function does:
+/// the one a load gives and a static initializer holds are the same, and a
+/// call through either runs the function.
+#[test]
+fn a_supplied_functions_address_is_the_function() {
+    let src = "unsigned long strlen(const char *s);\nint ext_inc(int x);\n\
+               static unsigned long (*const held)(const char *) = strlen;\n\
+               int main(void) {\n\
+                   unsigned long (*p)(const char *) = strlen;\n\
+                   int (*q)(int) = ext_inc;\n\
+                   if (p(\"abc\") != 3 || held(\"ab\") != 2 || q(1) != 2) return 1;\n\
+                   return p == held ? 0 : 2;\n\
+               }\n";
+    for target in Target::ALL {
+        let opts = CompileOptions::default().with_source_label("main.c");
+        let program =
+            (Compiler::with_options(src.to_string(), target, opts).compile()).expect("compile");
+        let code = Vm::with_host(program, TestHost::default()).run();
+        assert_eq!(code.expect("run"), 0, "{target:?}");
+    }
+}
+
 /// A call through a `#pragma binding` runs the export the binding names, as a call naming
 /// that export does: one the interpreter supplies, glibc's `__isoc99_sscanf`, the host's, and
 /// on Mach-O the C spelling of the underscored symbol.

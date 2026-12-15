@@ -30,9 +30,10 @@ pub(super) struct VmUnit {
     weak: BTreeSet<String>,
     /// Each extern function's placeholder `ent_pc`, weak ones included.
     imports: BTreeMap<usize, String>,
-    /// Host-supplied function bindings (name -> index in `binding_names`),
-    /// used when resolving static function-pointer initializers.
-    host_bindings: BTreeMap<String, i64>,
+    /// The bindings of the functions the interpreter or the host supplies
+    /// (name -> index in `binding_names`), which static function-pointer
+    /// initializers resolve to.
+    supplied_bindings: BTreeMap<String, i64>,
     /// True for the primary program and eagerly linked user units; false for
     /// on-demand runtime / C-library members.
     is_user: bool,
@@ -92,7 +93,7 @@ impl VmUnit {
             .flat_map(|d| d.bindings.iter())
             .map(|b| super::bound_name(b, format))
             .collect();
-        let host_bindings = super::bind_interpreter_library(
+        let supplied_bindings = super::bind_interpreter_library(
             &program,
             &mut funcs,
             &weak_fn_pcs,
@@ -105,7 +106,7 @@ impl VmUnit {
             binding_names,
             weak,
             imports,
-            host_bindings,
+            supplied_bindings,
             is_user,
         })
     }
@@ -533,7 +534,7 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
                 (Some(&(_, idx)), _) => (ssa::IMPORT_ADDR_TAG | (idx + b.binding)) as u64,
                 (None, Some(name)) => match code(name) {
                     Some(at) => ssa::CODE_ADDR_TAG as u64 | at as u64,
-                    None => match u.host_bindings.get(name.as_str()) {
+                    None => match u.supplied_bindings.get(name.as_str()) {
                         Some(&idx) => (ssa::IMPORT_ADDR_TAG | (idx + b.binding)) as u64,
                         None if u.weak.contains(name.as_str()) => 0,
                         None => return Err(undefined(name)),

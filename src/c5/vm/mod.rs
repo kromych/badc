@@ -290,9 +290,9 @@ fn bound_name(b: &super::preprocessor::Binding, format: super::codegen::BinaryFo
 
 /// The link step for the interpreter's own C library and host-supplied
 /// extensions: calls to unresolved names supplied by `ssa::interp_supplies` or
-/// `host_supplies` become `Inst::CallExt`. For `host_supplies` names, address
-/// loads (`Inst::ImmCode`) and static code relocations also bind to
-/// `Inst::ImmExtCode` so function pointers resolve cleanly.
+/// `host_supplies` become `Inst::CallExt`, and their address loads
+/// (`Inst::ImmCode`) and static code relocations bind to `Inst::ImmExtCode`,
+/// as a library binding's do. The result maps each such name to its binding.
 fn bind_interpreter_library(
     program: &Program,
     funcs: &mut [FunctionSsa],
@@ -301,8 +301,8 @@ fn bind_interpreter_library(
     host_supplies: &dyn Fn(&str) -> bool,
 ) -> BTreeMap<String, i64> {
     use super::ir::Inst;
-    let mut host_bindings: BTreeMap<String, i64> = BTreeMap::new();
-    let mut index = |name: &str, is_host: bool| -> i64 {
+    let mut supplied_bindings: BTreeMap<String, i64> = BTreeMap::new();
+    let mut index = |name: &str| -> i64 {
         let i = match binding_names.iter().position(|n| n == name) {
             Some(i) => i,
             None => {
@@ -310,17 +310,14 @@ fn bind_interpreter_library(
                 binding_names.len() - 1
             }
         } as i64;
-        if is_host {
-            host_bindings.entry(name.to_string()).or_insert(i);
-        }
+        supplied_bindings.entry(name.to_string()).or_insert(i);
         i
     };
-    let is_host_only = |name: &str| !ssa::interp_supplies(name) && host_supplies(name);
     let is_supplied = |name: &str| ssa::interp_supplies(name) || host_supplies(name);
-    let placeholders: BTreeMap<usize, (String, bool)> = (program.extern_function_imports)
+    let placeholders: BTreeMap<usize, String> = (program.extern_function_imports)
         .iter()
         .filter(|(pc, name)| !weak_fn_pcs.contains(pc) && is_supplied(name))
-        .map(|(pc, name)| (*pc, (name.clone(), is_host_only(name))))
+        .map(|(pc, name)| (*pc, name.clone()))
         .collect();
     let to_call_ext = |inst: &mut Inst, binding_idx: i64| {
         if let Inst::Call { call, .. } = inst {
@@ -339,10 +336,7 @@ fn bind_interpreter_library(
                 .get(sym as usize)
                 .filter(|s| !s.defined_here && !s.is_weak && is_supplied(s.link_name()));
             match supplied {
-                Some(s) => {
-                    let lname = s.link_name();
-                    to_call_ext(&mut f.insts[v as usize], index(lname, is_host_only(lname)));
-                }
+                Some(s) => to_call_ext(&mut f.insts[v as usize], index(s.link_name())),
                 None => f.extern_call_refs.push((v, sym)),
             }
         }
@@ -350,24 +344,22 @@ fn bind_interpreter_library(
             let supplied = program
                 .symbols
                 .get(sym as usize)
-                .filter(|s| !s.defined_here && !s.is_weak && is_host_only(s.link_name()));
+                .filter(|s| !s.defined_here && !s.is_weak && is_supplied(s.link_name()));
             match supplied {
-                Some(s) => {
-                    f.insts[v as usize] = Inst::ImmExtCode(index(s.link_name(), true));
-                }
+                Some(s) => f.insts[v as usize] = Inst::ImmExtCode(index(s.link_name())),
                 None => f.extern_imm_code_refs.push((v, sym)),
             }
         }
         for inst in &mut f.insts {
             match inst {
                 Inst::Call { target_pc, .. } => {
-                    if let Some((name, is_host)) = placeholders.get(target_pc) {
-                        to_call_ext(inst, index(name, *is_host));
+                    if let Some(name) = placeholders.get(target_pc) {
+                        to_call_ext(inst, index(name));
                     }
                 }
                 Inst::ImmCode(target_pc) => {
-                    if let Some((name, true)) = placeholders.get(target_pc) {
-                        *inst = Inst::ImmExtCode(index(name, true));
+                    if let Some(name) = placeholders.get(target_pc) {
+                        *inst = Inst::ImmExtCode(index(name));
                     }
                 }
                 _ => {}
@@ -377,11 +369,11 @@ fn bind_interpreter_library(
     let relocs = (program.code_relocs.iter()).chain(&program.tls_code_relocs);
     for r in relocs {
         let pc = host_index_u64(r.target_ent_pc);
-        if let Some((name, true)) = placeholders.get(&pc) {
-            index(name, true);
+        if let Some(name) = placeholders.get(&pc) {
+            index(name);
         }
     }
-    host_bindings
+    supplied_bindings
 }
 
 /// `Vm::new` is only available with the `std` feature; it picks the

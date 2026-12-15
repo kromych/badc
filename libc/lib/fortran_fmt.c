@@ -565,7 +565,7 @@ static int sign_char(const struct fmt *s, int neg) {
     return neg ? '-' : s->sign == 1 ? '+' : 0;
 }
 
-// F2018 13.7.2.3.1: the plus sign of an infinity is optional.
+// F2018 13.7.2.3.2: the plus sign of an infinity is optional.
 static void special(struct fmt *s, const struct num *r, i64 w) {
     char b[10];
     int n = 0;
@@ -756,7 +756,7 @@ static void edit_real(struct fmt *s, const struct item *it, double v, int kind, 
         edit_e(s, &r, it->kind, w, d, e, k, 0);
         return;
     }
-    // F2018 13.7.5.2.2: Gw.d chooses F editing when the value, rounded to d
+    // F2018 13.7.5.2.3: Gw.d chooses F editing when the value, rounded to d
     // significant digits, lies in [0.1, 10^d), and E editing when d is zero.
     // G0 takes the kind's digits.
     int g0 = w == 0 && d <= 0;
@@ -838,7 +838,7 @@ static int advance(struct fmt *s, int stop) {
         case K_END:
             if (stop)
                 return 2;
-            // F2018 13.4p8 reverts to a part that has to hold a data edit
+            // F2018 13.4p9 reverts to a part that has to hold a data edit
             // descriptor for the item left over.
             if (!s->consumed) {
                 fail(s, E_FORMAT, "no data edit descriptor for an item");

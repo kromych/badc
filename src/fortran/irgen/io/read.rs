@@ -92,7 +92,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 for it in items {
                     self.emit_unformatted_read_item(fp, it, status_s);
                 }
-                // An input list longer than the record is an error (F2018 12.6.4.5.1).
+                // An input list longer than the record is an error (F2018 12.6.4.5.2).
                 if let Some((r, recl)) = direct {
                     let pos = emit_ftell_i64(self.m, &mut self.b, fp);
                     let end = self.b.binop(BinOp::Mul, r, recl);

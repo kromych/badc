@@ -1189,7 +1189,7 @@ fn an_unhandled_direct_access_error_ends_the_program() {
 
 /// Formatted output follows F2018 13.7 under a constant or a run-time format: B, O, Z,
 /// E, D, EN, kP, G, G0, the sign, rounding and decimal modes, field overflow, infinities,
-/// reversion, tabs, and the record bounds of an internal file (F2018 12.11.4).
+/// reversion, tabs, and the record bounds of an internal file (F2018 12.4).
 #[test]
 #[cfg(feature = "std")]
 fn formatted_output_edits_each_value_as_its_descriptor_says() {
@@ -1727,7 +1727,7 @@ end program
 }
 
 /// Each number of a format reaches 2147483647. A field of width w > 0 that its digit
-/// count or exponent width cannot fit in is asterisks (F2018 13.7.2.3.2), and a scale
+/// count or exponent width cannot fit in is asterisks (F2018 13.7.2.1), and a scale
 /// factor scales exactly: by 10^k on output, 10^-k on input with no exponent. A field
 /// longer than 2^28 characters is an allocation failure, IOSTAT 5014.
 #[test]

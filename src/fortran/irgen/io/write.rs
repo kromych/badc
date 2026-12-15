@@ -533,7 +533,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         }
     }
 
-    /// Pass `rv` to the engine: a derived-type value as its components (F2018 9.6.3),
+    /// Pass `rv` to the engine: a derived-type value as its components (F2018 12.6.3),
     /// and a complex value as its two parts but to list-directed output.
     fn emit_formatted_rval(
         &mut self,

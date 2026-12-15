@@ -195,7 +195,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 HirExprKind::Const(ConstVal::Char(bytes)) => {
                     String::from_utf8_lossy(bytes).into_owned()
                 }
-                // F2018 13.2.1: the elements of a character array, concatenated in
+                // F2018 13.2.2: the elements of a character array, concatenated in
                 // array element order.
                 _ if e.ty.is_array() => {
                     let RVal::Array {
@@ -376,7 +376,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             Some(e) => self.eval_scalar_i64(e),
             None => self.b.imm(0),
         };
-        // Form codes: 0=FORMATTED, 1=UNFORMATTED, by default per the access (F2018 12.5.6.12).
+        // Form codes: 0=FORMATTED, 1=UNFORMATTED, by default per the access (F2018 12.5.6.11).
         let form_code = match form {
             Some(_) => self.eval_open_spec_code(form, 0, &[(b"formatted", 0), (b"unformatted", 1)]),
             None => self.b.binop_imm(BinOp::Ne, access_code, 0),

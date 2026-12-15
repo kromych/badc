@@ -4791,3 +4791,21 @@ fn defined_holds_for_a_macro_the_module_may_call() {
                + ($defined(m::f) ? 16 : 0) + ($defined(m::twice, m::f) ? 32 : 0);\n";
     assert_eq!(run_all(src), 51);
 }
+
+/// A case condition that diverges ends the dispatch: no jump to the default
+/// or the exit follows `case $$trap():`, and the cases before it still match.
+#[test]
+#[cfg(feature = "std")]
+fn a_case_condition_that_diverges_ends_the_dispatch() {
+    let src = r#"
+        fn int pick(int x) {
+            switch {
+                case x == 1: return 5;
+                case $$trap(): return 1;
+                default: return 0;
+            }
+        }
+        fn int main() { return pick(1); }
+    "#;
+    assert_eq!(run_all(src), 5);
+}

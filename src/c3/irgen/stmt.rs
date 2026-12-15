@@ -872,7 +872,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 self.b.switch_to(next_check);
             }
         }
-        self.b.jmp(default_bb.unwrap_or(exit_bb));
+        if !self.terminated {
+            self.b.jmp(default_bb.unwrap_or(exit_bb));
+        }
 
         // Emit case bodies (C3 switches do not implicitly fall through unless empty or `nextcase`).
         for (ci, c) in cases.iter().enumerate() {

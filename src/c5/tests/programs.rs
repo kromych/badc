@@ -1,6 +1,4 @@
-// expression, so an array bound of the shape
-// `__builtin_constant_p(n) ? const : nonconst`, or of the `||` / `&&`
-// short-circuit forms, is a constant, not a C99 6.7.6.2 VLA.//! End-to-end tests: load a C source from `tests/fixtures/c/`, compile, run, and
+//! End-to-end tests: load a C source from `tests/fixtures/c/`, compile, run, and
 //! check the exit code. These exercise the whole pipeline.
 
 use super::compile_str;

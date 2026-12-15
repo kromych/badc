@@ -120,6 +120,11 @@ impl<K: PartialEq, T: Clone> Derived<K, T> {
         }
     }
 
+    #[cfg(feature = "codegen_test")]
+    pub(crate) fn retained(&self, size: impl FnOnce(&T) -> usize) -> usize {
+        self.0.borrow().as_ref().map_or(0, |(_, t)| size(t))
+    }
+
     pub(crate) fn hold(&self, key: K, table: T) {
         *self.0.borrow_mut() = Some((key, table));
     }

@@ -329,12 +329,13 @@ pub(crate) fn strip_zero_test_conds(func: &mut FunctionSsa) -> bool {
                     *c = c.saturating_sub(1);
                 }
             };
+            let uses = crate::c5::codegen::ssa::operands::edit_counts(&mut uses);
             if let Some(c) = uses.get_mut(lhs as usize) {
                 *c += 1;
             }
-            release(&mut uses, cond);
+            release(uses, cond);
             if uses[cond as usize] == 0 && func.is_pure(&func.insts[cond as usize]) {
-                for_each_operand(&func.insts[cond as usize], |op| release(&mut uses, op));
+                for_each_operand(&func.insts[cond as usize], |op| release(uses, op));
             }
             // Each link replaces the test: only the last compare's width counts.
             if func.low_word_tests.len() < func.blocks.len() {
@@ -393,6 +394,7 @@ pub(crate) fn strip_zero_test_conds(func: &mut FunctionSsa) -> bool {
             ) {
                 break;
             }
+            let uses = crate::c5::codegen::ssa::operands::edit_counts(&mut uses);
             uses[lhs as usize] += 1;
             uses[cond as usize] -= 1;
             if func.is_pure(&func.insts[cond as usize]) {

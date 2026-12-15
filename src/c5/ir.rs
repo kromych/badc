@@ -3125,9 +3125,8 @@ pub(crate) struct FunctionSsa {
     /// Basic blocks in source / execution order. Block 0 is the
     /// entry block.
     pub blocks: Stamped<Block>,
-    /// The use counts of the body, held with the state of `insts`,
-    /// `blocks` and `fenv_access` they were counted at.
-    pub use_counts: Derived<(u64, u64, bool), Vec<u32>>,
+    /// Operand counts keyed by the body revision they were measured on.
+    pub use_counts: crate::c5::codegen::ssa::operands::HeldCounts,
     /// The states at which passes found nothing to change.
     pub settled: crate::c5::codegen::ssa::settled::Settled,
     /// The successor graph and dominator tree, held with the state of

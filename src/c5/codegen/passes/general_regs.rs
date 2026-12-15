@@ -21,24 +21,6 @@ fn copy_kinds(kind: LoadKind) -> Option<(StoreKind, LoadKind, StoreKind)> {
     }
 }
 
-fn load_kind(inst: &mut Inst) -> Option<&mut LoadKind> {
-    match inst {
-        Inst::Load { kind, .. } | Inst::LoadLocal { kind, .. } | Inst::LoadIndexed { kind, .. } => {
-            Some(kind)
-        }
-        _ => None,
-    }
-}
-
-fn store_kind(inst: &mut Inst) -> Option<&mut StoreKind> {
-    match inst {
-        Inst::Store { kind, .. }
-        | Inst::StoreLocal { kind, .. }
-        | Inst::StoreIndexed { kind, .. } => Some(kind),
-        _ => None,
-    }
-}
-
 /// The value a store writes, its kind, and whether `v` forms its address.
 fn stored(inst: &Inst, v: ValueId) -> Option<(ValueId, StoreKind, bool)> {
     match *inst {
@@ -95,13 +77,20 @@ pub(crate) fn run(func: &mut FunctionSsa, target: crate::c5::codegen::Target) ->
     }
     let uses = compute_use_counts(func);
     // Per load: the store kind copying it, while every read is such a store.
-    let mut copy: Vec<Option<StoreKind>> = (func.insts.iter_mut())
-        .map(|inst| load_kind(inst).and_then(|k| copy_kinds(*k)).map(|c| c.0))
+    let mut copy: Vec<_> = func
+        .insts
+        .iter()
+        .map(|inst| match inst {
+            Inst::Load { kind, .. }
+            | Inst::LoadLocal { kind, .. }
+            | Inst::LoadIndexed { kind, .. } => copy_kinds(*kind),
+            _ => None,
+        })
         .collect();
     for (j, inst) in func.insts.iter().enumerate() {
         inst.for_each_operand(|v| {
             if let Some(slot) = copy.get_mut(v as usize)
-                && let Some(want) = *slot
+                && let Some((want, _, _)) = *slot
                 && !matches!(stored(inst, v), Some((value, kind, false))
                     if value == v && kind == want && uses[j] == 0)
             {
@@ -117,21 +106,20 @@ pub(crate) fn run(func: &mut FunctionSsa, target: crate::c5::codegen::Target) ->
         });
     }
     for j in 0..func.insts.len() {
-        let src = stored(&func.insts[j], NO_VALUE).map(|(value, ..)| value as usize);
-        let inst = &mut func.insts[j];
-        if copy[j].is_some()
-            && let Some(k) = load_kind(inst)
-            && let Some((_, int, _)) = copy_kinds(*k)
+        if let Some((_, load, _)) = copy[j] {
+            if let Inst::Load { kind, .. }
+            | Inst::LoadLocal { kind, .. }
+            | Inst::LoadIndexed { kind, .. } = &mut func.insts[j]
+            {
+                *kind = load;
+            }
+        } else if let Some((src, _, _)) = stored(&func.insts[j], NO_VALUE)
+            && let Some(Some((_, _, store))) = copy.get(src as usize)
+            && let Inst::Store { kind, .. }
+            | Inst::StoreLocal { kind, .. }
+            | Inst::StoreIndexed { kind, .. } = &mut func.insts[j]
         {
-            *k = int;
-        } else if let Some(k) = store_kind(inst)
-            && src.is_some_and(|v| copy.get(v).is_some_and(Option::is_some))
-        {
-            *k = if *k == StoreKind::F64 {
-                StoreKind::I64
-            } else {
-                StoreKind::I32
-            };
+            *kind = *store;
         }
     }
     let live = |i: usize| uses[i] > 0 || !func.is_pure(&func.insts[i]);
@@ -139,4 +127,20 @@ pub(crate) fn run(func: &mut FunctionSsa, target: crate::c5::codegen::Target) ->
         return Err(());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn integer_code_keeps_its_body_revision() {
+        let mut f = FunctionSsa {
+            insts: alloc::vec![Inst::Imm(7)].into(),
+            ..Default::default()
+        };
+        let key = f.body_key();
+        run(&mut f, crate::c5::Target::LinuxAarch64).unwrap();
+        assert!(key == f.body_key());
+    }
 }

@@ -698,7 +698,7 @@ fn operand_files(func: &FunctionSsa, inst: &Inst, f: &mut impl FnMut(ValueId, bo
 }
 
 /// Take the phi incomes whose edge move reads no place off the use counts.
-pub(crate) fn drop_unread_incomes(func: &FunctionSsa, use_counts: &mut [u32]) {
+pub(crate) fn drop_unread_incomes(func: &FunctionSsa, use_counts: &mut alloc::sync::Arc<Vec<u32>>) {
     for (i, inst) in func.insts.iter().enumerate() {
         // Dead phis contributed no reads, even of a shared literal.
         if use_counts[i] == 0 {
@@ -709,7 +709,7 @@ pub(crate) fn drop_unread_incomes(func: &FunctionSsa, use_counts: &mut [u32]) {
         };
         for &(_, v) in incoming {
             if super::emit_common::phi_income_reads_no_place(func, *kind, v) {
-                let c = &mut use_counts[v as usize];
+                let c = &mut super::operands::edit_counts(use_counts)[v as usize];
                 *c = c.saturating_sub(1);
             }
         }
@@ -2364,6 +2364,8 @@ fn allocate_rounds(func: &FunctionSsa, cx: super::selection::Context<'_>) -> All
         Default::default()
     };
     drop_unread_incomes(func, &mut use_counts);
+    // Lowering discounts encoded operands in its own mutable copy.
+    let mut use_counts = super::operands::owned_counts(use_counts);
     let depths = crate::c5::codegen::passes::layout::loop_depths(func);
     let weights = block_weights_at(func, &depths);
     // Unread, an argument its call sets is unemitted, and the liveness
@@ -6715,7 +6717,7 @@ fn compute_param_incoming_forbid(
     let mut forbid = alloc::vec![0u64; func.insts.len()];
     // Only protect parameters that are read: an unused `ParamRef` is not
     // materialized, so its incoming register need not survive.
-    let used: Vec<bool> = operand_reads(func).iter().map(|&n| n > 0).collect();
+    let used = operand_reads(func);
     // A `RetPart` reads its call's result register, which stays live from
     // the call to the part: a value defined between them stays off it.
     let tls_call = tls_addr_is_call(target, func);
@@ -6724,7 +6726,7 @@ fn compute_param_incoming_forbid(
             let Some((fp, reg)) = ret_part_reg(target, &func.insts[v as usize]) else {
                 continue;
             };
-            if !used[v as usize] {
+            if used[v as usize] == 0 {
                 continue;
             }
             for u in (block.inst_range.start..v).rev() {
@@ -6746,7 +6748,7 @@ fn compute_param_incoming_forbid(
     // `ParamPart`, in value-id (materialization) order.
     let mut params: Vec<(usize, bool, u8)> = Vec::new();
     for (vid, inst) in func.insts.iter().enumerate() {
-        if !used[vid] {
+        if used[vid] == 0 {
             continue;
         }
         if let Some((is_fp, r)) = incoming_reg(&plan, inst) {

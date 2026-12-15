@@ -871,7 +871,7 @@ fn compute_live_sets_counted(
     unwalked: &alloc::collections::BTreeSet<usize>,
     graph: &ReachGraph,
     (assume_data_live, reachable_owners): (bool, Option<&alloc::collections::BTreeSet<usize>>),
-    counts: &mut alloc::collections::BTreeMap<usize, Vec<u32>>,
+    counts: &mut alloc::collections::BTreeMap<usize, alloc::sync::Arc<Vec<u32>>>,
 ) -> LiveSets {
     use crate::c5::ir::Inst;
     let by_ent: alloc::collections::BTreeMap<usize, &FunctionSsa> =

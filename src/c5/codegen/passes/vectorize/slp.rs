@@ -166,7 +166,7 @@ struct BlockCtx<'a, 'o> {
 /// What the blocks of one function share: each value's readers and the
 /// alias queries.
 struct Facts<'o> {
-    uses: Vec<u32>,
+    uses: alloc::sync::Arc<Vec<u32>>,
     block_of: Vec<BlockId>,
     users: Vec<Vec<ValueId>>,
     term_or_exit_used: Vec<bool>,

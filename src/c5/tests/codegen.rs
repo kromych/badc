@@ -21152,6 +21152,60 @@ fn a_call_left_to_an_error_or_warning_function_is_diagnosed() {
     }
 }
 
+/// Code the inliner splices takes the call site's position, so a call it
+/// leaves to an `error` function is reported at the inlined call.
+#[test]
+fn a_call_spliced_from_an_inlined_body_is_reported_at_the_call_site() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+    let src = "extern void bad(void) __attribute__((error(\"too many\")));\n\
+               extern int sink(int);\n\
+               static inline __attribute__((always_inline)) int pick(int n) {\n\
+                   if (n > 8) bad();\n\
+                   return n > 4 ? sink(n + 1) : sink(n);\n\
+               }\n\
+               static inline __attribute__((always_inline)) int one(int n) { bad(); return sink(n); }\n\
+               int f(int a) {\n\
+                   int x = sink(a);\n\
+                   x += pick(a);\n\
+                   return x + one(a);\n\
+               }\n";
+    for target in [
+        Target::LinuxX64,
+        Target::LinuxAarch64,
+        Target::WindowsX64,
+        Target::WindowsAarch64,
+        Target::MacOSAarch64,
+    ] {
+        for optimize in [false, true] {
+            let program = Compiler::with_options(
+                src.into(),
+                target,
+                CompileOptions::default()
+                    .with_no_entry_point(true)
+                    .with_optimize(optimize),
+            )
+            .compile()
+            .expect("compile");
+            let mut opts = NativeOptions::new();
+            opts.output_kind = OutputKind::Relocatable;
+            if optimize {
+                opts = opts.with_optimize();
+            }
+            let at = alloc::format!("{target:?} optimize={optimize}");
+            let Err(crate::c5::error::C5Error::Compile(diags)) =
+                crate::c5::codegen::lower_for(&program, target, opts)
+            else {
+                panic!("{at}: the calls to `bad` are kept");
+            };
+            let lines: alloc::vec::Vec<_> = (diags.iter())
+                .filter(|d| d.text.ends_with("(in `f`)"))
+                .map(|d| d.loc.as_ref().map(|l| l.line))
+                .collect();
+            assert_eq!(lines, [Some(10), Some(11)], "{at}: {diags:?}");
+        }
+    }
+}
+
 /// A function declared with `error` in a block, as a compile-time assertion
 /// declares it, keeps the attribute past the block: its scope ends there
 /// (C99 6.2.1p4), the function and its calls do not.

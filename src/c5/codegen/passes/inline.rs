@@ -3013,12 +3013,14 @@ struct Emitted {
     insts: Vec<Inst>,
     src: Vec<crate::c5::ir::InstSrc>,
     f32: Vec<bool>,
+    /// The position [`Self::push`] gives: the call site of the body spliced.
+    at: crate::c5::ir::InstSrc,
 }
 
 impl Emitted {
     fn push(&mut self, inst: Inst, f32: bool) -> ValueId {
         self.insts.push(inst);
-        self.src.push(crate::c5::ir::InstSrc::default());
+        self.src.push(self.at);
         self.f32.push(f32);
         self.len() - 1
     }
@@ -3083,7 +3085,7 @@ fn emit_callee_body(
                     splice_param_ref(
                         *kind,
                         arg,
-                        crate::c5::ir::InstSrc::default(),
+                        out.at,
                         &mut out.insts,
                         &mut out.src,
                         &mut out.f32,
@@ -3099,7 +3101,7 @@ fn emit_callee_body(
                     splice_param_ref(
                         *kind,
                         arg,
-                        crate::c5::ir::InstSrc::default(),
+                        out.at,
                         &mut out.insts,
                         &mut out.src,
                         &mut out.f32,
@@ -3237,7 +3239,7 @@ fn emit_callee_body(
         };
         new_blocks.push(Block {
             start_pc: 0,
-            term_src: cblock.term_src,
+            term_src: out.at,
             inst_range: block_start..out.len(),
             terminator,
         });
@@ -3407,6 +3409,7 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
         insts: Vec::with_capacity(at as usize),
         src: Vec::with_capacity(at as usize),
         f32: Vec::with_capacity(at as usize),
+        at: Default::default(),
     };
     let mut new_blocks: Vec<Block> = Vec::with_capacity(callee_base as usize);
     let emit_caller_inst = |pc: u32, out: &mut Emitted, original: &mut FunctionSsa| {
@@ -3436,6 +3439,7 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
             for q in pc..p.call_pc {
                 emit_caller_inst(q, &mut out, &mut original);
             }
+            out.at = (original.inst_src.get(p.call_pc as usize).copied()).unwrap_or_default();
             // The prologue's copy of each by-value aggregate argument into
             // the parameter's cell, reproduced here because the splice
             // removes the prologue. C99 6.5.2.2p4: the parameter holds the
@@ -3551,6 +3555,7 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
     // emitted after its body.
     let callee_insts_start = out.len();
     for p in plans.iter_mut() {
+        out.at = (original.inst_src.get(p.call_pc as usize).copied()).unwrap_or_default();
         emit_callee_body(p, &mut out, &remap, &mut new_blocks);
     }
     debug_assert_eq!(out.len(), at);

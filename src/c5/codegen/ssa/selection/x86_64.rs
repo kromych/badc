@@ -1,5 +1,5 @@
 //! Integer condition encodings and inline assembly flag outputs.
-use crate::c5::ir::{FunctionSsa, Inst, LoadKind, ValueId};
+use crate::c5::ir::{BinOp, FunctionSsa, Inst, LoadKind, ValueId};
 
 /// An integer load whose zero test is a compare of its memory operand:
 /// one access of the load's own width, which a volatile load, one split
@@ -87,4 +87,42 @@ pub(crate) fn asm_flag_output_nibble(func: &FunctionSsa, v: ValueId) -> Option<u
 /// out of every `test` immediate's reach.
 pub(crate) fn x86_mask_takes_bt(imm: i64) -> bool {
     !(0..=u32::MAX as i64).contains(&imm) && i32::try_from(imm).is_err()
+}
+
+/// The flag source whose condition can feed a branch or select.
+pub(crate) enum Condition {
+    Compare(BinOp),
+    Mask { carry: bool },
+    Zero,
+    Asm(u8),
+}
+
+/// A memory comparison reads the original load width. A consumer testing
+/// just the low word cannot use the flags from a full quadword test.
+pub(crate) fn condition(func: &FunctionSsa, v: ValueId, low_word: bool) -> Option<Condition> {
+    let inst = func.insts.get(v as usize)?;
+    match *inst {
+        Inst::BinopI {
+            op: BinOp::And,
+            rhs_imm,
+            ..
+        } if super::branch_mask_fuses(rhs_imm, low_word, true) => Some(Condition::Mask {
+            carry: x86_mask_takes_bt(rhs_imm),
+        }),
+        Inst::Binop { op, .. } | Inst::BinopI { op, .. } if crate::c5::ir::is_comparison_op(op) => {
+            Some(Condition::Compare(op))
+        }
+        Inst::InlineAsm { .. } | Inst::AsmOut { .. } => {
+            asm_flag_output_nibble(func, v).map(Condition::Asm)
+        }
+        Inst::Load { kind, .. }
+        | Inst::LoadLocal { kind, .. }
+        | Inst::LoadIndexed { kind, .. }
+        | Inst::SegLoad { kind, .. }
+            if !(low_word && kind == LoadKind::I64) && zero_testable_load(inst) =>
+        {
+            Some(Condition::Zero)
+        }
+        _ => None,
+    }
 }

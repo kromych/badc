@@ -1933,7 +1933,7 @@ pub(super) fn emit_agg_store_slot_sse(
 /// its natural width: an access carries a bound only where the walker
 /// proved one, and only `-mstrict-align` acts on it.
 pub(super) fn narrow_bound(align: u8, abi: super::Abi) -> Option<u32> {
-    (abi.strict_align && align != 0).then_some(align as u32)
+    crate::c5::codegen::ssa::selection::narrow_bound(align, abi.strict_align)
 }
 
 /// Register a narrowed scalar access borrows for its piece temp. Each

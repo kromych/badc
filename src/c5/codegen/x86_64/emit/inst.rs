@@ -173,49 +173,23 @@ pub(super) fn fused_branch_cc(
     cond: super::super::ir::ValueId,
     negate: bool,
 ) -> Option<FusedBranch> {
-    if !alloc
-        .selection
-        .branch_fused
-        .get(cond as usize)
-        .copied()
-        .unwrap_or(false)
-    {
+    if alloc.selection.flags(func, cond, true) != super::ssa::selection::FlagEffect::Define(cond) {
         return None;
     }
-    let op = match func.insts.get(cond as usize)? {
-        // `emit_binop_imm` tested the mask: `bt` leaves the bit in CF,
-        // `test` the zero test in ZF.
-        Inst::BinopI {
-            op: BinOp::And,
-            rhs_imm,
-            ..
-        } => {
-            let cc = match (
-                crate::c5::codegen::ssa::selection::x86_mask_takes_bt(*rhs_imm),
-                negate,
-            ) {
-                (true, true) => Cc::Ae,
-                (true, false) => Cc::B,
-                (false, true) => Cc::E,
-                (false, false) => Cc::Ne,
-            };
-            return Some(FusedBranch::Jcc(cc));
+    use super::ssa::selection::x86_64::{Condition, condition};
+    // The plan has already checked the width of every reader.
+    let op = match condition(func, cond, false)? {
+        Condition::Compare(op) => op,
+        Condition::Mask { carry: true } => {
+            return Some(FusedBranch::Jcc(if negate { Cc::Ae } else { Cc::B }));
         }
-        Inst::Binop { op, .. } | Inst::BinopI { op, .. } => *op,
-        // `emit_zero_test_of_load` compared the memory operand with zero.
-        Inst::Load { .. }
-        | Inst::LoadLocal { .. }
-        | Inst::LoadIndexed { .. }
-        | Inst::SegLoad { .. } => {
+        Condition::Mask { carry: false } | Condition::Zero => {
             return Some(FusedBranch::Jcc(if negate { Cc::E } else { Cc::Ne }));
         }
-        Inst::InlineAsm { .. } | Inst::AsmOut { .. } => {
-            let nibble = super::ssa::selection::asm_flag_output_nibble(func, cond)?;
+        Condition::Asm(nibble) => {
             let cc = Cc::from_nibble(nibble)?;
-            let cc = if negate { cc.flip() } else { cc };
-            return Some(FusedBranch::Jcc(cc));
+            return Some(FusedBranch::Jcc(if negate { cc.flip() } else { cc }));
         }
-        _ => return None,
     };
     if let Some(positive) = int_cmp_cc(op) {
         // A `cmp`-set flag state is never "unordered": inverting the

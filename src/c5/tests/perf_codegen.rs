@@ -12724,7 +12724,7 @@ unsigned aligned(unsigned *p, unsigned a, unsigned b, unsigned v) {
         strict_align: true,
         ..NativeOptions::new().with_optimize()
     };
-    let obj = emit_native_with_options(&program, target, opts).expect("emit");
+    let obj = emit_native_with_options(&program, target, opts.clone()).expect("emit");
     let setcc = |i: &X64Insn| matches!(i.op, 0x0F90..=0x0F9F);
     for name in ["store", "load", "pick"] {
         let insns = x64_insns(&function_bytes(&obj, name));
@@ -12746,6 +12746,32 @@ unsigned aligned(unsigned *p, unsigned a, unsigned b, unsigned v) {
     }
     let aligned = x64_insns(&function_bytes(&obj, "aligned"));
     assert!(!aligned.iter().any(setcc), "{aligned:x?}");
+    let relaxed = NativeOptions {
+        strict_align: false,
+        ..opts
+    };
+    let obj = emit_native_with_options(&program, target, relaxed).expect("relaxed emit");
+    for name in ["store", "load"] {
+        let insns = x64_insns(&function_bytes(&obj, name));
+        assert!(!insns.iter().any(setcc), "{name}: {insns:x?}");
+        // Check the actual instructions between the setting and reading
+        // of flags, including scratch moves and the shared cmov.
+        let start = insns
+            .iter()
+            .position(|i| matches!(i.op, 0x39 | 0x3b | 0x85))
+            .expect("condition");
+        let window = &insns[start + 1..];
+        let end = window
+            .iter()
+            .position(|i| matches!(i.op,0x70..=0x7f | 0x0f80..=0x0f8f))
+            .expect("conditional jump");
+        for i in &window[..end] {
+            assert!(
+                matches!(i.op,0x88..=0x8b|0x8d|0x90|0xb8..=0xbf|0xc7|0x0f40..=0x0f4f|0x0fb6|0x0fb7|0x0f1f|0xeb|0xe9),
+                "{name}: {insns:x?}"
+            );
+        }
+    }
 }
 
 /// Packed members whose accesses split under strict alignment, between a

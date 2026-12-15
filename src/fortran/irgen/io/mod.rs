@@ -114,6 +114,14 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         );
     }
 
+    /// The address of the connection row of the unit in `slot_idx` (libc/lib/fortran_unit.c).
+    pub(super) fn emit_unit_conn_row(&mut self, slot_idx: ValueId) -> ValueId {
+        let conn_g = self.m.ensure_unit_conn_table();
+        let conn = self.m.emit_runtime_global(&mut self.b, conn_g);
+        let off = self.b.binop_imm(BinOp::Shl, slot_idx, 4);
+        self.b.binop(BinOp::Add, conn, off)
+    }
+
     pub(super) fn emit_reset_slot_mode(&mut self, slot_idx: ValueId) {
         self.emit_set_slot_mode(slot_idx, 0);
     }
@@ -417,10 +425,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let held_fp = self.b.load(slot, LoadKind::I64);
         let name = fname.unwrap_or_else(|| self.b.imm(0));
         let modes = self.io_mode_word(modes, false);
-        let conn_g = self.m.ensure_unit_conn_table();
-        let conn = self.m.emit_runtime_global(&mut self.b, conn_g);
-        let row = self.b.binop_imm(BinOp::Shl, slot_idx, 4);
-        let row = self.b.binop(BinOp::Add, conn, row);
+        let row = self.emit_unit_conn_row(slot_idx);
         let args = alloc::vec![held_fp, row, name, spec, modes];
         let held = self.fmt_call("__badc_f90_open_held", args, FpMask::EMPTY);
         let trunc_g = self.m.ensure_unit_trunc();
@@ -1044,6 +1049,18 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 let reset_bb = self.b.new_block();
                 self.b.branch_nonzero(after_end, reset_bb, step_bb);
                 self.b.switch_to(step_bb);
+                // Sequential unformatted records end in their length.
+                let row = self.emit_unit_conn_row(slot_idx);
+                let codes = self.b.load(row, LoadKind::I64);
+                let kind = self.b.binop_imm(BinOp::And, codes, 15);
+                let unf = self.b.binop_imm(BinOp::Eq, kind, 4);
+                let unf_bb = self.b.new_block();
+                let text_bb = self.b.new_block();
+                self.b.branch_nonzero(unf, unf_bb, text_bb);
+                self.b.switch_to(unf_bb);
+                self.fmt_call("__badc_f90_rec_back", alloc::vec![fp], FpMask::EMPTY);
+                self.b.jmp(reset_bb);
+                self.b.switch_to(text_bb);
                 let bs_pc = ensure_io_backspace(self.m);
                 self.b.call(
                     bs_pc,

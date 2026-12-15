@@ -1033,9 +1033,7 @@ program append_io
   if (trim(l1) /= 'line1' .or. trim(l2) /= 'MOD2!' .or. ios /= -1) stop 28
 
   open(newunit=u, status='scratch', form='unformatted')
-  write(u) 11
-  write(u) 22
-  write(u) 33
+  write(u) 11, 22, 33
   rewind(u)
   read(u) v1i
   if (v1i /= 11) stop 29
@@ -1043,11 +1041,12 @@ program append_io
   read(u, iostat=ios) v3i
   if (ios /= -1) stop 30
   rewind(u)
+  read(u) v1i, v2i, v3i
+  if (v1i /= 11 .or. v2i /= 22 .or. v3i /= 33) stop 31
   read(u) v1i
-  read(u) v2i
-  read(u, iostat=ios) v3i
+  read(u, iostat=ios) v2i
   close(u)
-  if (v1i /= 11 .or. v2i /= 99 .or. ios /= -1) stop 31
+  if (v1i /= 99 .or. ios /= -1) stop 34
 
   ! 10. Aw wider than the item pads a short record before taking the rightmost characters (external and internal).
   open(newunit=u, status='scratch')
@@ -2126,6 +2125,94 @@ end program p
 "#;
     let dir = ScratchDir::new("a_sequential_write_ends_the_file_at_its_record");
     assert_eq!(run_all(&src.replace("@tr@", &dir.path("tr.dat"))), 60);
+}
+
+/// A sequential unformatted record is held between two 4-byte lengths, as gfortran writes
+/// it: a READ takes one record (F2018 12.6.4.5.2 p2, 12.3.4.4 p5), an input list longer
+/// than the record is an error condition (12.6.4.5.2 p5), and BACKSPACE steps over one
+/// record (12.8.2).
+#[test]
+#[cfg(feature = "std")]
+fn sequential_unformatted_records_carry_their_length() {
+    let src = r#"
+program unformatted_records
+  implicit none
+  integer :: u, ios, a, b, n
+  integer :: big(3000), back(3000)
+  character(8) :: c
+  character(40) :: m
+  real(8) :: x
+  big = [(n, n = 1, 3000)]
+  open(newunit=u, file='@rec@', status='replace', form='unformatted')
+  write(u) 1, 2
+  write(u) 3
+  write(u)
+  write(u) 'abcdefgh', 2.5d0
+  write(u) big
+  inquire(unit=u, size=n)
+  if (n /= 16 + 12 + 8 + 24 + 12008) stop 1
+
+  ! A READ takes one record, whatever its list leaves of it.
+  rewind(u)
+  read(u) a
+  read(u) b
+  if (a /= 1 .or. b /= 3) stop 2
+  read(u)
+  read(u) c
+  if (c /= 'abcdefgh') stop 3
+  read(u) back
+  if (any(back /= big)) stop 4
+
+  ! BACKSPACE steps over one record of any length, and not past the initial point.
+  backspace(u)
+  backspace(u)
+  read(u) c, x
+  if (c /= 'abcdefgh' .or. x /= 2.5d0) stop 5
+  backspace(u)
+  backspace(u)
+  backspace(u)
+  read(u) a
+  if (a /= 3) stop 6
+  backspace(u)
+  backspace(u)
+  backspace(u)
+  read(u) a, b
+  if (a /= 1 .or. b /= 2) stop 7
+
+  ! An input list longer than its record is an error condition.
+  read(u, iostat=ios, iomsg=m) a, b
+  if (ios /= 5016 .or. m /= 'input list longer than the record') stop 8
+  rewind(u)
+  read(u) a, b
+  read(u) a
+  read(u)
+  read(u) c, x
+  read(u) back
+  read(u, iostat=ios) a
+  if (ios /= -1) stop 9
+  close(u)
+
+  ! A length that is negative, as gfortran's subrecords have, or that the record does not
+  ! repeat, is an error condition.
+  open(newunit=u, file='@rec@', status='replace', form='unformatted', access='stream')
+  write(u) -4, 7, -4
+  close(u)
+  open(newunit=u, file='@rec@', status='old', form='unformatted')
+  read(u, iostat=ios, iomsg=m) a
+  if (ios /= 1 .or. m /= 'record split into subrecords') stop 10
+  close(u)
+  open(newunit=u, file='@rec@', status='replace', form='unformatted', access='stream')
+  write(u) 4, 7, 8
+  close(u)
+  open(newunit=u, file='@rec@', status='old', form='unformatted')
+  read(u, iostat=ios, iomsg=m) a
+  if (ios /= 1 .or. m /= 'incomplete record') stop 11
+  close(u, status='delete')
+  stop 74
+end program unformatted_records
+"#;
+    let dir = ScratchDir::new("sequential_unformatted_records_carry_their_length");
+    assert_eq!(run_all(&src.replace("@rec@", &dir.path("rec.dat"))), 74);
 }
 
 /// A sequential READ that ends the file and ENDFILE leave the file after its endfile record

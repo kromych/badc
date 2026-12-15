@@ -11,15 +11,23 @@ use crate::fortran::types::*;
 
 use super::super::expr::RVal;
 use super::super::runtime::{
-    REC_INLINE, TOK_INLINE, emit_ftell_i64, ensure_io_direct_read, ensure_io_direct_seek,
-    ensure_io_readline, ensure_next_token, ensure_nml_scan, ensure_rec_release, ensure_rec_reserve,
-    ensure_str_copy,
+    REC_INLINE, TOK_INLINE, ensure_io_direct_read, ensure_io_direct_seek, ensure_io_readline,
+    ensure_next_token, ensure_nml_scan, ensure_rec_release, ensure_rec_reserve, ensure_str_copy,
 };
 use super::super::stmt::FuncIrGen;
 use super::{FMT_STATE_MSG, FMT_STATE_SIZE, FormatText};
 
 /// The record buffer of a `READ`, its cursor, and the source that refills it.
 type Records = (ValueId, ValueId, ReadSource);
+
+/// An unformatted READ: the stream, the status slot, and the record state `[length,
+/// bytes read, message]` of `__badc_f90_rec_in` (libc/lib/fortran_rec.c).
+#[derive(Clone, Copy)]
+struct UnfIn {
+    fp: ValueId,
+    status_s: i64,
+    rec: ValueId,
+}
 
 /// Record refill source for formatted and list-directed `READ`.
 #[derive(Clone, Copy)]
@@ -80,13 +88,13 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     self.emit_read_condition((status_s, msg_s), 1, msg);
                     self.b.jmp(seek_bb);
                     self.b.switch_to(seek_bb);
-                    (r, recl)
+                    recl
                 });
                 if direct.is_none() {
                     unit_v = Some(u);
                     self.emit_sync_unit_mode(u, 1);
                 }
-                let (_, _, fp) = self.load_unit_slot_and_fp(u);
+                let (slot_idx, _, fp) = self.load_unit_slot_and_fp(u);
                 let ok_bb = self.b.new_block();
                 let bad_bb = self.b.new_block();
                 let after_bb = self.b.new_block();
@@ -95,19 +103,41 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 self.emit_read_condition((status_s, msg_s), 1, Some("unit not connected"));
                 self.b.jmp(after_bb);
                 self.b.switch_to(ok_bb);
+                let rec_slot = self.b.alloc_synthetic_struct(24, 8);
+                let rec_p = self.b.local_addr(rec_slot);
+                let row = self.emit_unit_conn_row(slot_idx);
+                if let Some(recl) = direct {
+                    let z = self.b.imm(0);
+                    self.b.store(rec_p, recl, StoreKind::I64);
+                    for off in [8, 16] {
+                        let p = self.b.binop_imm(BinOp::Add, rec_p, off);
+                        self.b.store(p, z, StoreKind::I64);
+                    }
+                } else {
+                    let args = alloc::vec![fp, row, rec_p];
+                    let st = self.fmt_call("__badc_f90_rec_in", args, FpMask::EMPTY);
+                    self.b.store_local(status_s, st, StoreKind::I64);
+                }
+                let src = UnfIn {
+                    fp,
+                    status_s,
+                    rec: rec_p,
+                };
                 for it in items {
-                    self.emit_unformatted_read_item(fp, it, status_s);
+                    self.emit_unformatted_read_item(src, it);
                 }
-                // An input list longer than the record is an error (F2018 12.6.4.5.2).
-                if let Some((r, recl)) = direct {
-                    let pos = emit_ftell_i64(self.m, &mut self.b, fp);
-                    let end = self.b.binop(BinOp::Mul, r, recl);
-                    let over = self.b.binop(BinOp::Gt, pos, end);
+                if direct.is_none() {
                     let st = self.b.load_local(status_s, LoadKind::I64);
-                    let failed = self.b.binop_imm(BinOp::Ne, st, 0);
-                    let bad = self.b.binop(BinOp::Or, failed, over);
-                    self.b.store_local(status_s, bad, StoreKind::I64);
+                    let args = alloc::vec![fp, row, rec_p, st];
+                    let st = self.fmt_call("__badc_f90_rec_out", args, FpMask::EMPTY);
+                    self.b.store_local(status_s, st, StoreKind::I64);
                 }
+                let msg_p = self.b.binop_imm(BinOp::Add, rec_p, 16);
+                let msg = self.b.load(msg_p, LoadKind::I64);
+                let set_bb = self.b.new_block();
+                self.b.branch_nonzero(msg, set_bb, after_bb);
+                self.b.switch_to(set_bb);
+                self.b.store_local(msg_s, msg, StoreKind::I64);
                 self.b.jmp(after_bb);
                 self.b.switch_to(after_bb);
             }
@@ -970,21 +1000,35 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.b.switch_to(done_bb);
     }
 
-    fn emit_unformatted_read_bytes(
-        &mut self,
-        fp: ValueId,
-        ptr: ValueId,
-        szv: ValueId,
-        status_s: i64,
-    ) {
+    /// Read `szv` bytes of the record of `src` to `ptr`. An input list longer than the
+    /// record is an error (F2018 12.6.4.5.2 p5), and nothing past the record is read.
+    fn emit_unformatted_read_bytes(&mut self, src: UnfIn, ptr: ValueId, szv: ValueId) {
+        let UnfIn { fp, status_s, rec } = src;
         let cur_st = self.b.load_local(status_s, LoadKind::I64);
         let ok_st = self.b.binop_imm(BinOp::Eq, cur_st, 0);
         let pos_sz = self.b.binop_imm(BinOp::Gt, szv, 0);
         let should = self.b.binop(BinOp::And, ok_st, pos_sz);
+        let chk_bb = self.b.new_block();
+        let over_bb = self.b.new_block();
         let do_bb = self.b.new_block();
         let done_bb = self.b.new_block();
-        self.b.branch_nonzero(should, do_bb, done_bb);
+        self.b.branch_nonzero(should, chk_bb, done_bb);
+        self.b.switch_to(chk_bb);
+        let count_p = self.b.binop_imm(BinOp::Add, rec, 8);
+        let count = self.b.load(count_p, LoadKind::I64);
+        let end = self.b.binop(BinOp::Add, count, szv);
+        let len = self.b.load(rec, LoadKind::I64);
+        let over = self.b.binop(BinOp::Gt, end, len);
+        self.b.branch_nonzero(over, over_bb, do_bb);
+        self.b.switch_to(over_bb);
+        let st = self.b.imm(5016);
+        self.b.store_local(status_s, st, StoreKind::I64);
+        let msg = self.cstr("input list longer than the record");
+        let msg_p = self.b.binop_imm(BinOp::Add, rec, 16);
+        self.b.store(msg_p, msg, StoreKind::I64);
+        self.b.jmp(done_bb);
         self.b.switch_to(do_bb);
+        self.b.store(count_p, end, StoreKind::I64);
         let fread_b = self.m.ensure_libc_fn(
             "fread",
             &[
@@ -1013,14 +1057,14 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.b.switch_to(done_bb);
     }
 
-    fn emit_unformatted_read_item(&mut self, fp: ValueId, item: &HirIoItem, status_s: i64) {
+    fn emit_unformatted_read_item(&mut self, src: UnfIn, item: &HirIoItem) {
         match item {
             HirIoItem::Expr(e) => {
                 if let Some(vm) = self.find_vector_subscript(e) {
                     if let Some(sec) = self.prepare_vector_section(&vm, true) {
                         let esz = sec.esz;
                         self.emit_vector_section_loop(&sec.dims, sec.base_ptr, |this, elem_ptr| {
-                            this.emit_unformatted_read_bytes(fp, elem_ptr, esz, status_s);
+                            this.emit_unformatted_read_bytes(src, elem_ptr, esz);
                         });
                         self.free_vector_section(sec);
                     }
@@ -1034,7 +1078,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     {
                         let esz = self.load_desc_elem_size(desc_ptr);
                         self.emit_array_foreach(desc_ptr, e.ty.rank(), |this, elem_ptr| {
-                            this.emit_unformatted_read_bytes(fp, elem_ptr, esz, status_s);
+                            this.emit_unformatted_read_bytes(src, elem_ptr, esz);
                         });
                         if let Some(ob) = owned_buf {
                             self.emit_free(ob);
@@ -1042,14 +1086,14 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     }
                 } else if e.ty.base.is_character() {
                     if let RVal::Char { ptr, len } = self.eval_expr(e) {
-                        self.emit_unformatted_read_bytes(fp, ptr, len, status_s);
+                        self.emit_unformatted_read_bytes(src, ptr, len);
                     }
                 } else {
                     let ptr = self.eval_lvalue_ptr(e);
                     let szv = self
                         .b
                         .imm(self.m.hir.types.base_size_of(e.ty.base).max(1) as i64);
-                    self.emit_unformatted_read_bytes(fp, ptr, szv, status_s);
+                    self.emit_unformatted_read_bytes(src, ptr, szv);
                 }
             }
             HirIoItem::ImpliedDo {
@@ -1061,7 +1105,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             } => {
                 self.emit_implied_do_loop(*var, start, end, step.as_ref(), |this| {
                     for sub in items {
-                        this.emit_unformatted_read_item(fp, sub, status_s);
+                        this.emit_unformatted_read_item(src, sub);
                     }
                 });
             }

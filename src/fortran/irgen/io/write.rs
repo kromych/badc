@@ -31,8 +31,8 @@ enum NamePart {
 /// Output sink target for `WRITE` / `PRINT`.
 enum WriteSink {
     Unit(ValueId),
-    /// A direct-access transfer, whose records are filled to their length with byte `fill`
-    /// (F2018 12.3.3.3).
+    /// A record built in memory: a direct-access one, filled to its length with byte `fill`
+    /// (F2018 12.3.3.3), or a sequential unformatted one.
     Direct {
         unit: ValueId,
         rec_ptr: ValueId,
@@ -217,6 +217,27 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         Some(self.b.load(status_p, LoadKind::I64))
     }
 
+    /// End a sequential unformatted transfer: put the record `sink` holds and free it.
+    /// Returns the status and the message of an error.
+    fn finish_record_write(&mut self, sink: &WriteSink) -> (ValueId, ValueId) {
+        let WriteSink::Direct { unit, rec_ptr, .. } = *sink else {
+            unreachable!("a record sink")
+        };
+        let (slot_idx, _, fp) = self.load_unit_slot_and_fp(unit);
+        let row = self.emit_unit_conn_row(slot_idx);
+        let msg_slot = self.b.alloc_synthetic_struct(8, 8);
+        let msg_p = self.b.local_addr(msg_slot);
+        let z = self.b.imm(0);
+        self.b.store(msg_p, z, StoreKind::I64);
+        let buf = self.b.load(rec_ptr, LoadKind::I64);
+        let len_p = self.b.binop_imm(BinOp::Add, rec_ptr, 24);
+        let len = self.b.load(len_p, LoadKind::I64);
+        let args = alloc::vec![fp, row, buf, len, msg_p];
+        let status = self.fmt_call("__badc_f90_rec_put", args, FpMask::EMPTY);
+        self.emit_free(buf);
+        (status, self.b.load(msg_p, LoadKind::I64))
+    }
+
     /// Lower a `WRITE` / `PRINT` statement.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn lower_write_stmt(
@@ -261,10 +282,13 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     return (self.finish_direct_write(&sink, 0), None, false);
                 }
                 self.emit_sync_unit_mode(u, 2);
-                let sink = WriteSink::Unit(u);
+                let z = self.b.imm(0);
+                let sink = self.direct_sink(u, z, 0);
                 for it in items {
                     self.emit_unformatted_write_item(&sink, it);
                 }
+                let (status, msg) = self.finish_record_write(&sink);
+                return (Some(status), Some(msg), false);
             }
             return (None, None, true);
         }

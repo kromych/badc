@@ -360,6 +360,24 @@ mod std_host {
             self.fd_table.insert(fd, file);
             fd
         }
+
+        /// The names `tmpfile` tries, in the system's temporary directory. They come from
+        /// one sequence for every host in the process, so no name is made twice.
+        pub(super) fn tmpfile_names(&self) -> impl Iterator<Item = std::path::PathBuf> + use<> {
+            use core::sync::atomic::{AtomicU64, Ordering};
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let (dir, pid) = (std::env::temp_dir(), std::process::id());
+            (0..64).map(move |_| {
+                let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+                dir.join(format!("badc-tmpfile-{pid}-{seq}"))
+            })
+        }
+
+        /// The file open at `fd`.
+        #[cfg(all(test, windows))]
+        pub(super) fn fd_file(&self, fd: i64) -> Option<&File> {
+            self.fd_table.get(&fd)
+        }
     }
 
     /// The `errno` value of an open failure, numbered as on every target.
@@ -511,10 +529,8 @@ mod std_host {
         }
 
         fn tmpfile(&mut self) -> i64 {
-            let dir = std::env::temp_dir();
-            for k in 0..64 {
-                let name = format!("badc-tmpfile-{}-{}-{k}", std::process::id(), self.next_fd);
-                let path = dir.join(name);
+            let mut err = -17;
+            for path in self.tmpfile_names() {
                 let mut options = std::fs::OpenOptions::new();
                 options.read(true).write(true).create_new(true);
                 // Windows removes the file when its handle closes; other
@@ -533,11 +549,19 @@ mod std_host {
                         let _ = std::fs::remove_file(&path);
                         return self.install(file);
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                    Err(e) => return -errno_of(&e),
+                    Err(e) => {
+                        use std::io::ErrorKind::{AlreadyExists, PermissionDenied};
+                        err = -errno_of(&e);
+                        // Windows refuses to create a name whose file is still being deleted.
+                        if e.kind() != AlreadyExists
+                            && !(cfg!(windows) && e.kind() == PermissionDenied)
+                        {
+                            return err;
+                        }
+                    }
                 }
             }
-            -17
+            err
         }
 
         fn stat(&mut self, of: StatOf<'_>) -> Result<FileStat, i64> {
@@ -930,5 +954,61 @@ mod tests {
         let path = std::env::var("PATH").ok();
         a.setenv("PATH", "/nowhere", Overwrite::Skip);
         assert_eq!(a.getenv("PATH"), path);
+    }
+
+    /// Two hosts in one process name their temporary files apart.
+    #[test]
+    fn fresh_hosts_name_their_temporary_files_apart() {
+        let (a, b) = (StdHost::default(), StdHost::default());
+        assert_ne!(a.tmpfile_names().next(), b.tmpfile_names().next());
+    }
+
+    /// On Windows a temporary file that another open holds when its host closes it stays
+    /// pending deletion, and creating its name again is refused: a fresh host makes its
+    /// file under another name. The host's handle is not inheritable.
+    #[test]
+    #[cfg(windows)]
+    fn a_name_pending_deletion_is_not_made_again() {
+        use std::os::windows::ffi::OsStringExt;
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        type Handle = *mut core::ffi::c_void;
+        unsafe extern "system" {
+            fn GetHandleInformation(handle: Handle, flags: *mut u32) -> i32;
+            fn GetFinalPathNameByHandleW(
+                handle: Handle,
+                buf: *mut u16,
+                len: u32,
+                flags: u32,
+            ) -> u32;
+        }
+        const HANDLE_FLAG_INHERIT: u32 = 1;
+        let mut a = StdHost::default();
+        let fd = a.tmpfile();
+        assert!(fd >= 0, "errno {}", -fd);
+        let handle = a
+            .fd_file(fd)
+            .expect("the file of the descriptor")
+            .as_raw_handle();
+        let (mut flags, mut name) = (0, [0u16; 1024]);
+        // SAFETY: the handle is open, and each buffer is as long as the call is told.
+        let n = unsafe {
+            assert_ne!(GetHandleInformation(handle, &mut flags), 0);
+            GetFinalPathNameByHandleW(handle, name.as_mut_ptr(), 1024, 0)
+        };
+        assert_eq!(flags & HANDLE_FLAG_INHERIT, 0);
+        assert!(n > 0 && n < 1024);
+        let path = std::ffi::OsString::from_wide(&name[..n as usize]);
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(7)
+            .open(&path)
+            .expect("a second open of the file");
+        assert_eq!(a.close(fd), 0);
+        let mut b = StdHost::default();
+        let fd = b.tmpfile();
+        assert!(fd >= 0, "errno {}", -fd);
+        assert_eq!(b.close(fd), 0);
+        drop(held);
     }
 }

@@ -603,7 +603,7 @@ fn rewrite_macro_pinned_drop_items(items: &mut [Item], pp_crate: &str) {
             } => rewrite_macro_pinned_drop_items(inner, pp_crate),
             ItemKind::Fn(f) => {
                 if let Some(body) = &mut f.body {
-                    rewrite_macro_pinned_drop_block(body, pp_crate);
+                    rewrite_macro_pinned_drop_block(std::rc::Rc::make_mut(body), pp_crate);
                 }
             }
             ItemKind::Const(c) => {
@@ -3807,7 +3807,7 @@ fn resolve_target_mut<'a>(
                 _ => return None,
             },
             (Cursor::Items(items), AstStep::Fn(idx)) => match &mut items.get_mut(*idx)?.kind {
-                ItemKind::Fn(f) => Cursor::Block(f.body.as_mut()?),
+                ItemKind::Fn(f) => Cursor::Block(std::rc::Rc::make_mut(f.body.as_mut()?)),
                 _ => return None,
             },
             (Cursor::Items(items), AstStep::Impl(idx)) => match &mut items.get_mut(*idx)?.kind {
@@ -3817,7 +3817,7 @@ fn resolve_target_mut<'a>(
             (Cursor::Items(items), AstStep::TraitFn(idx, ti)) => {
                 match &mut items.get_mut(*idx)?.kind {
                     ItemKind::Trait(tr) => match tr.items.get_mut(*ti)? {
-                        TraitItem::Fn(f) => Cursor::Block(f.body.as_mut()?),
+                        TraitItem::Fn(f) => Cursor::Block(std::rc::Rc::make_mut(f.body.as_mut()?)),
                         _ => return None,
                     },
                     _ => return None,
@@ -3830,7 +3830,7 @@ fn resolve_target_mut<'a>(
                             items: Some(inner), ..
                         } => Cursor::Items(inner),
                         ItemKind::Const(c) => Cursor::Expr(&mut c.init),
-                        ItemKind::Fn(f) => Cursor::Block(f.body.as_mut()?),
+                        ItemKind::Fn(f) => Cursor::Block(std::rc::Rc::make_mut(f.body.as_mut()?)),
                         ItemKind::Impl(imp) => Cursor::Items(&mut imp.items),
                         _ => return None,
                     },

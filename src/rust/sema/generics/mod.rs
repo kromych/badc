@@ -492,14 +492,14 @@ impl Sema {
                 Ok(tid)
             }
             GenericTypeKind::Struct(sd) => {
-                let ty_id = self.types.push(TypeKind::Struct(StructType {
+                let ty_id = self.types.push(TypeKind::Struct(Rc::new(StructType {
                     name: inst_name,
                     is_tuple: matches!(sd.kind, StructKind::Tuple(_)),
                     repr: tpl.repr,
                     fields: Vec::new(),
                     size: 0,
                     align: 1,
-                }));
+                })));
                 self.mono_types.insert(cache_key.clone(), ty_id);
                 self.mono_type_origin.insert(ty_id, (gid, mono_args));
 
@@ -561,6 +561,7 @@ impl Sema {
                     .types
                     .layout_fields_with_tail_pin(&flist, tpl.repr, pin_last);
                 if let TypeKind::Struct(st) = self.types.get_mut(ty_id) {
+                    let st = Rc::make_mut(st);
                     st.fields = fields;
                     st.size = size;
                     st.align = align;
@@ -603,7 +604,7 @@ impl Sema {
                 Ok(ty_id)
             }
             GenericTypeKind::Enum(ed) => {
-                let ty_id = self.types.push(TypeKind::Enum(EnumType {
+                let ty_id = self.types.push(TypeKind::Enum(Rc::new(EnumType {
                     name: inst_name,
                     repr: tpl.repr,
                     tag_ty: TY_I32,
@@ -613,7 +614,7 @@ impl Sema {
                     size: 4,
                     align: 4,
                     niche: None,
-                }));
+                })));
                 self.mono_types.insert(cache_key.clone(), ty_id);
                 self.mono_type_origin.insert(ty_id, (gid, mono_args));
 
@@ -664,6 +665,7 @@ impl Sema {
 
                 let lay = self.layout_enum(tpl.repr, &vlist);
                 if let TypeKind::Enum(et) = self.types.get_mut(ty_id) {
+                    let et = Rc::make_mut(et);
                     et.tag_ty = lay.tag_ty;
                     et.has_payload = lay.has_payload;
                     et.payload_offset = lay.payload_offset;
@@ -1359,11 +1361,27 @@ impl Sema {
         }
         if self.generic_impl_index_len > cur_len {
             self.generic_impl_method_index.clear();
+            self.generic_impl_by_gid_method.clear();
+            self.generic_impls_by_gid.clear();
             self.generic_impl_const_index.clear();
             self.generic_impl_index_len = 0;
         }
         for idx in self.generic_impl_index_len..cur_len {
-            let block = &self.generic_impls[idx].block;
+            let imp_mod = self.generic_impls[idx].mod_id;
+            let target_gid = match &self.generic_impls[idx].block.target.kind {
+                TypeExprKind::Path { segs, .. } => self.resolve_generic_type_path(segs, imp_mod),
+                _ => None,
+            };
+            let unwrapped_gid = target_gid.map(|g| self.unwrap_generic_type_alias(g));
+            if let Some(tgid) = target_gid {
+                self.generic_impls_by_gid.entry(tgid).or_default().push(idx);
+                if let Some(ugid) = unwrapped_gid
+                    && ugid != tgid
+                {
+                    self.generic_impls_by_gid.entry(ugid).or_default().push(idx);
+                }
+            }
+            let block = Rc::clone(&self.generic_impls[idx].block);
             for (item_idx, it) in block.items.iter().enumerate() {
                 match &it.kind {
                     ItemKind::Fn(f) => {
@@ -1371,6 +1389,20 @@ impl Sema {
                             .entry(f.name.clone())
                             .or_default()
                             .push((idx, item_idx));
+                        if let Some(tgid) = target_gid {
+                            self.generic_impl_by_gid_method
+                                .entry((tgid, f.name.clone()))
+                                .or_default()
+                                .push((idx, item_idx));
+                            if let Some(ugid) = unwrapped_gid
+                                && ugid != tgid
+                            {
+                                self.generic_impl_by_gid_method
+                                    .entry((ugid, f.name.clone()))
+                                    .or_default()
+                                    .push((idx, item_idx));
+                            }
+                        }
                     }
                     ItemKind::Const(c) => {
                         self.generic_impl_const_index
@@ -1541,7 +1573,10 @@ impl Sema {
             return None;
         }
         self.sync_trait_impl_index();
-        let idxs = self.trait_impls_by_trait.get(&trait_id)?.clone();
+        let idxs = self.collect_trait_impl_candidates(trait_id, concrete_ty);
+        if idxs.is_empty() {
+            return None;
+        }
         let tr_mod = self.traits[trait_id.0 as usize].mod_id;
         let tr_gens = self.traits[trait_id.0 as usize].decl.generics.clone();
         self.deduce_assoc_depth += 1;
@@ -1901,6 +1936,30 @@ impl Sema {
         impl_mod: usize,
         allow_unbound_trait_params: bool,
     ) -> Option<SubstEnv> {
+        // Fast structural head pre-check: `resolve_type(impl_target)` can only equal
+        // `concrete_ty` when the outermost non-path syntactic shape matches exactly.
+        match (&impl_target.kind, self.types.get(concrete_ty)) {
+            (TypeExprKind::Ref { mutable: m1, .. }, TypeKind::Ref { mutable: m2, .. })
+                if m1 == m2 => {}
+            (TypeExprKind::Ref { .. }, _) => return None,
+            (TypeExprKind::Ptr { mutable: m1, .. }, TypeKind::Ptr { mutable: m2, .. })
+                if m1 == m2 => {}
+            (TypeExprKind::Ptr { .. }, _) => return None,
+            (TypeExprKind::Slice(_), TypeKind::Slice(_)) => {}
+            (TypeExprKind::Slice(_), _) => return None,
+            (TypeExprKind::Array(..), TypeKind::Array { .. }) => {}
+            (TypeExprKind::Array(..), _) => return None,
+            (TypeExprKind::Tuple(es), TypeKind::Unit) if es.is_empty() => {}
+            (TypeExprKind::Tuple(es), TypeKind::Tuple(t)) if es.len() == t.elems.len() => {}
+            (TypeExprKind::Tuple(_), _) => return None,
+            (TypeExprKind::FnPtr { .. }, TypeKind::FnPtr(_)) => {}
+            (TypeExprKind::FnPtr { .. }, _) => return None,
+            (TypeExprKind::DynTrait { .. }, TypeKind::DynTrait(_)) => {}
+            (TypeExprKind::DynTrait { .. }, _) => return None,
+            (TypeExprKind::Never, TypeKind::Never) => {}
+            (TypeExprKind::Never, _) => return None,
+            _ => {}
+        }
         let mut inf_types = BTreeMap::new();
         let mut inf_consts = BTreeMap::new();
         self.unify_type_expr(
@@ -2044,16 +2103,16 @@ impl Sema {
     ) -> Option<(usize, GenericImplTemplate, FnDecl, Vec<Attr>)> {
         let indexed_len = self.generic_impl_index_len.min(self.generic_impls.len());
         if indexed_len > 0
-            && let Some(cands) = self.generic_impl_method_index.get(fn_name)
+            && let Some(cands) = self
+                .generic_impl_by_gid_method
+                .get(&(gid, String::from(fn_name)))
         {
             for &(idx, item_idx) in cands {
                 if idx >= indexed_len {
                     continue;
                 }
                 let imp = &self.generic_impls[idx];
-                if let TypeExprKind::Path { segs, .. } = &imp.block.target.kind
-                    && self.resolve_generic_type_path(segs, imp.mod_id) == Some(gid)
-                    && let Some(it) = imp.block.items.get(item_idx)
+                if let Some(it) = imp.block.items.get(item_idx)
                     && let ItemKind::Fn(f) = &it.kind
                     && f.name == fn_name
                 {

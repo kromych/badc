@@ -116,12 +116,13 @@ impl<'a> BodyChecker<'a> {
             ExprKind::QualifiedPath {
                 self_ty: qself,
                 trait_path,
+                trait_args,
                 item,
                 ty_args,
-                ..
             } => self.check_qualified_path_expr(
                 qself,
                 trait_path.as_deref(),
+                trait_args,
                 item,
                 ty_args,
                 expected,
@@ -2021,12 +2022,12 @@ impl<'a> BodyChecker<'a> {
                                 vec![MonoArg::Type(t0), MonoArg::Type(t1)],
                                 span,
                             )?;
-                            let variants = match self.sema.types.get(enum_ty).clone() {
-                                TypeKind::Enum(et) => et.variants,
+                            let et = match self.sema.types.get(enum_ty).clone() {
+                                TypeKind::Enum(et) => et,
                                 _ => unreachable!(),
                             };
                             for (arm_idx, hpat, hguard, vidx, harg, body_span) in checked_parts {
-                                let v = &variants[vidx];
+                                let v = &et.variants[vidx];
                                 let coerced = self.coerce_expr(harg, v.fields[0].ty)?;
                                 hir_arms_slots[arm_idx] = Some(HirMatchArm {
                                     pat: hpat,

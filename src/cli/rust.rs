@@ -1,6 +1,6 @@
 //! CLI driver entry point for Rust (`.rs`) translation units.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use badc::rust::{
@@ -496,13 +496,34 @@ fn compile_rust_sources_with_links(
         }
     };
 
+    // Precompute canonical paths for all `--extern` crates once (avoids O(N^2) `realpath()` calls).
+    let extern_canons: Vec<(PathBuf, Option<PathBuf>)> = cli
+        .front
+        .rust_externs
+        .iter()
+        .map(|(_, crate_path)| {
+            let p = Path::new(crate_path);
+            let c = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            let dir = c.parent().map(Path::to_path_buf);
+            (c, dir)
+        })
+        .collect();
+    let mut all_extern_skip: std::collections::HashSet<PathBuf> =
+        std::collections::HashSet::with_capacity(extern_canons.len() * 2);
+    for (ec, edir) in &extern_canons {
+        all_extern_skip.insert(ec.clone());
+        if let Some(d) = edir {
+            all_extern_skip.insert(d.clone());
+        }
+    }
+
     // 1. Load each `--extern name=path` dependency crate in order, discovering its
     //    submodules and collecting its `#[macro_export]` macros before later crates.
-    for (crate_name, crate_path) in &cli.front.rust_externs {
-        let p = Path::new(crate_path);
-        let canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-        let ext_id = if let Some(&existing) = path_to_id.get(&canon) {
-            if let Some(orig_name) = path_to_crate.get(&canon)
+    for ((crate_name, crate_path), (canon, canon_dir)) in
+        cli.front.rust_externs.iter().zip(extern_canons.iter())
+    {
+        let ext_id = if let Some(&existing) = path_to_id.get(canon) {
+            if let Some(orig_name) = path_to_crate.get(canon)
                 && let Some(orig_macros) = extern_macros.get(orig_name).cloned()
             {
                 extern_macros
@@ -512,7 +533,7 @@ fn compile_rust_sources_with_links(
             }
             existing
         } else {
-            if let Some(src_dir) = canon.parent() {
+            if let Some(src_dir) = canon_dir.as_deref() {
                 let mut ec = badc::rust::CfgContext::for_target(cli.target);
                 ec.debug_assertions = !cli.front.optimize;
                 ec.test_mode = false;
@@ -531,24 +552,14 @@ fn compile_rust_sources_with_links(
                         }
                     }
                 }
-                let mut skip_paths: BTreeSet<PathBuf> = path_to_id.keys().cloned().collect();
-                for (_, other_path) in &cli.front.rust_externs {
-                    let op = Path::new(other_path);
-                    let ocanon = std::fs::canonicalize(op).unwrap_or_else(|_| op.to_path_buf());
-                    if ocanon != canon {
-                        skip_paths.insert(ocanon.clone());
-                        if let Some(odir) = ocanon.parent()
-                            && odir != src_dir
-                        {
-                            skip_paths.insert(odir.to_path_buf());
-                        }
-                    }
-                }
                 prescan_dir_exported_macros(
                     src_dir,
                     &ec,
                     Some(crate_name.as_str()),
-                    &skip_paths,
+                    &all_extern_skip,
+                    &path_to_id,
+                    Some(canon.as_path()),
+                    Some(src_dir),
                     &mut extern_macros,
                 );
             }
@@ -612,28 +623,29 @@ fn compile_rust_sources_with_links(
             let p = Path::new(root_path);
             let canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
             if let Some(src_dir) = canon.parent() {
-                let mut skip_paths: BTreeSet<PathBuf> = path_to_id.keys().cloned().collect();
-                for (_, ext_path) in &cli.front.rust_externs {
-                    let ep = Path::new(ext_path);
-                    let ecanon = std::fs::canonicalize(ep).unwrap_or_else(|_| ep.to_path_buf());
-                    skip_paths.insert(ecanon.clone());
-                    if let Some(edir) = ecanon.parent()
-                        && edir != src_dir
-                    {
-                        skip_paths.insert(edir.to_path_buf());
-                    }
-                }
                 if let Some(cname) = cli.front.rust_crate_name.as_deref() {
                     prescan_dir_exported_macros(
                         src_dir,
                         &cfg,
                         Some(cname),
-                        &skip_paths,
+                        &all_extern_skip,
+                        &path_to_id,
+                        None,
+                        Some(src_dir),
                         &mut extern_macros,
                     );
                 } else {
                     let mut tmp = BTreeMap::new();
-                    prescan_dir_exported_macros(src_dir, &cfg, None, &skip_paths, &mut tmp);
+                    prescan_dir_exported_macros(
+                        src_dir,
+                        &cfg,
+                        None,
+                        &all_extern_skip,
+                        &path_to_id,
+                        None,
+                        Some(src_dir),
+                        &mut tmp,
+                    );
                     if let Some(m) = tmp.remove("") {
                         primary_init_macros = m;
                     }
@@ -982,19 +994,27 @@ fn link_rust_image(cli: &Cli, rust_sources: &[String], mut inputs: Inputs, stdin
     super::native_link::link_image_with_prebuilt(cli, inputs, stdin, vec![obj], Some(first));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prescan_dir_exported_macros(
     dir: &Path,
     cfg: &CfgContext,
     crate_name: Option<&str>,
-    skip_paths: &BTreeSet<PathBuf>,
+    skip_extern: &std::collections::HashSet<PathBuf>,
+    skip_loaded: &BTreeMap<PathBuf, FileId>,
+    allow_file: Option<&Path>,
+    allow_dir: Option<&Path>,
     out: &mut BTreeMap<String, BTreeMap<String, MacroDef>>,
 ) {
+    #[allow(clippy::too_many_arguments)]
     fn walk(
         dir: &Path,
         depth: usize,
         cfg: &CfgContext,
         crate_name: Option<&str>,
-        skip_paths: &BTreeSet<PathBuf>,
+        skip_extern: &std::collections::HashSet<PathBuf>,
+        skip_loaded: &BTreeMap<PathBuf, FileId>,
+        allow_file: Option<&Path>,
+        allow_dir: Option<&Path>,
         target: &mut BTreeMap<String, MacroDef>,
     ) {
         if depth > 6 {
@@ -1006,7 +1026,9 @@ fn prescan_dir_exported_macros(
         let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
         paths.sort();
         for p in paths {
-            if skip_paths.contains(&p) {
+            let allowed = allow_file.is_some_and(|a| a == p.as_path())
+                || allow_dir.is_some_and(|a| a == p.as_path());
+            if !allowed && (skip_extern.contains(&p) || skip_loaded.contains_key(&p)) {
                 continue;
             }
             if p.is_dir() {
@@ -1016,7 +1038,17 @@ fn prescan_dir_exported_macros(
                 {
                     continue;
                 }
-                walk(&p, depth + 1, cfg, crate_name, skip_paths, target);
+                walk(
+                    &p,
+                    depth + 1,
+                    cfg,
+                    crate_name,
+                    skip_extern,
+                    skip_loaded,
+                    allow_file,
+                    allow_dir,
+                    target,
+                );
             } else if p.extension().and_then(|s| s.to_str()) == Some("rs")
                 && let Ok(src) = std::fs::read_to_string(&p)
                 && (src.contains("macro_export")
@@ -1031,7 +1063,17 @@ fn prescan_dir_exported_macros(
     }
     let key = crate_name.unwrap_or("").to_string();
     let mut collected = BTreeMap::new();
-    walk(dir, 0, cfg, crate_name, skip_paths, &mut collected);
+    walk(
+        dir,
+        0,
+        cfg,
+        crate_name,
+        skip_extern,
+        skip_loaded,
+        allow_file,
+        allow_dir,
+        &mut collected,
+    );
     if !collected.is_empty() {
         out.entry(key).or_default().extend(collected);
     }

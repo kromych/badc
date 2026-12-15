@@ -13,8 +13,8 @@ use super::{ClosureInfo, MonoArg, MonoFnKey, SubstEnv, TraitId, TraitImplTemplat
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::*;
-use crate::rust::sema::Sema;
 use crate::rust::sema::const_eval::ConstVal;
+use crate::rust::sema::{ImplTargetHead, Sema};
 use crate::rust::span::Span;
 use crate::rust::types::*;
 
@@ -39,18 +39,149 @@ impl Sema {
             }
         }
         self.subst_stack = saved;
-        if any_resolved {
-            self.trait_impl_index_len = 0;
-            self.trait_impl_method_index.clear();
-            self.trait_impl_concrete_methods.clear();
-            self.trait_impl_by_generic_target.clear();
-            self.trait_impl_const_index.clear();
-            self.trait_impl_assoc_type_index.clear();
-            self.trait_impls_by_trait.clear();
-            self.trait_fn_bound_blanket_impls.clear();
-            self.trait_fn_bound_blanket_by_method.clear();
-            self.trait_impl_method_cache.1.clear();
-            self.type_impls_trait_cache.1.clear();
+        if any_resolved || self.trait_impl_index_len > 0 {
+            self.clear_trait_impl_indices();
+        }
+        if self.generic_impl_index_len > 0 {
+            self.generic_impl_index_len = 0;
+            self.generic_impl_method_index.clear();
+            self.generic_impl_by_gid_method.clear();
+            self.generic_impls_by_gid.clear();
+            self.generic_impl_const_index.clear();
+            self.generic_impl_method_cache.1.clear();
+        }
+    }
+
+    pub(crate) fn clear_trait_impl_indices(&mut self) {
+        self.trait_impl_index_len = 0;
+        self.trait_impl_method_index.clear();
+        self.trait_impl_concrete_methods.clear();
+        self.trait_impl_method_by_head.clear();
+        self.trait_impl_by_generic_target.clear();
+        self.trait_impl_const_index.clear();
+        self.trait_impl_const_by_head.clear();
+        self.trait_impl_assoc_type_index.clear();
+        self.trait_impl_assoc_by_head.clear();
+        self.trait_impls_by_trait.clear();
+        self.trait_impls_by_trait_head.clear();
+        self.trait_fn_bound_blanket_impls.clear();
+        self.trait_fn_bound_blanket_by_method.clear();
+        self.trait_impl_method_cache.1.clear();
+        self.type_impls_trait_cache.1.clear();
+        self.type_impls_trait_cache_noargs.1.clear();
+        self.assoc_type_cache.1.clear();
+    }
+
+    fn classify_type_expr_head(
+        &self,
+        te: &TypeExpr,
+        mod_id: usize,
+        generics: &[GenericParam],
+        depth: usize,
+    ) -> ImplTargetHead {
+        if depth > 6 {
+            return ImplTargetHead::Unresolved;
+        }
+        match &te.kind {
+            TypeExprKind::Ref { .. } => ImplTargetHead::Ref,
+            TypeExprKind::Ptr { .. } => ImplTargetHead::Ptr,
+            TypeExprKind::Slice(_) => ImplTargetHead::Slice,
+            TypeExprKind::Array(_, _) => ImplTargetHead::Array,
+            TypeExprKind::Tuple(es) if es.is_empty() => ImplTargetHead::Concrete(TY_UNIT),
+            TypeExprKind::Tuple(es) => ImplTargetHead::Tuple(es.len()),
+            TypeExprKind::FnPtr { .. } => ImplTargetHead::FnPtr,
+            TypeExprKind::DynTrait { .. } => ImplTargetHead::DynTrait,
+            TypeExprKind::Never => ImplTargetHead::Concrete(TY_NEVER),
+            TypeExprKind::Path { segs, args } => {
+                if segs.len() == 1 && args.is_empty() {
+                    let s = segs[0].as_str();
+                    if let Some(prim) = match s {
+                        "i8" => Some(TY_I8),
+                        "i16" => Some(TY_I16),
+                        "i32" => Some(TY_I32),
+                        "i64" => Some(TY_I64),
+                        "i128" => Some(TY_I128),
+                        "isize" => Some(TY_ISIZE),
+                        "u8" => Some(TY_U8),
+                        "u16" => Some(TY_U16),
+                        "u32" => Some(TY_U32),
+                        "u64" => Some(TY_U64),
+                        "u128" => Some(TY_U128),
+                        "usize" => Some(TY_USIZE),
+                        "f32" => Some(TY_F32),
+                        "f64" => Some(TY_F64),
+                        "bool" => Some(TY_BOOL),
+                        "char" => Some(TY_CHAR),
+                        "str" => Some(TY_STR),
+                        _ => None,
+                    } {
+                        return ImplTargetHead::Concrete(prim);
+                    }
+                    if generics
+                        .iter()
+                        .any(|g| matches!(g, GenericParam::Type { name, .. } if name == s))
+                    {
+                        return ImplTargetHead::Blanket;
+                    }
+                }
+                if let Some(raw_gid) = self.resolve_generic_type_path(segs, mod_id) {
+                    let gid = self.unwrap_generic_type_alias(raw_gid);
+                    let tpl = &self.generic_types[gid.0 as usize];
+                    match &tpl.kind {
+                        super::GenericTypeKind::Struct(_)
+                        | super::GenericTypeKind::Enum(_)
+                        | super::GenericTypeKind::Union(_) => return ImplTargetHead::Generic(gid),
+                        super::GenericTypeKind::Alias(rhs_te) => {
+                            let h = self.classify_type_expr_head(
+                                rhs_te,
+                                tpl.mod_id,
+                                &tpl.generics,
+                                depth + 1,
+                            );
+                            if h != ImplTargetHead::Blanket {
+                                return h;
+                            }
+                            return ImplTargetHead::Unresolved;
+                        }
+                    }
+                }
+                if args.is_empty()
+                    && let Some(cty) = self.resolve_type_path(segs, mod_id, None)
+                {
+                    return ImplTargetHead::Concrete(cty);
+                }
+                ImplTargetHead::Unresolved
+            }
+            _ => ImplTargetHead::Unresolved,
+        }
+    }
+
+    fn classify_impl_target_head(&self, imp: &TraitImplTemplate) -> ImplTargetHead {
+        if let Some(rt) = imp.resolved_target {
+            return ImplTargetHead::Concrete(rt);
+        }
+        if blanket_target_param(&imp.block.generics, &imp.block.target).is_some() {
+            return ImplTargetHead::Blanket;
+        }
+        if imp.block.generics.is_empty() {
+            return ImplTargetHead::Unresolved;
+        }
+        self.classify_type_expr_head(&imp.block.target, imp.mod_id, &imp.block.generics, 0)
+    }
+
+    pub(crate) fn secondary_head_for_ty(&self, ty: TypeId) -> Option<ImplTargetHead> {
+        if let Some(&(gid, _)) = self.mono_type_origin.get(&ty) {
+            return Some(ImplTargetHead::Generic(self.unwrap_generic_type_alias(gid)));
+        }
+        match self.types.get(ty) {
+            TypeKind::Ref { .. } => Some(ImplTargetHead::Ref),
+            TypeKind::Ptr { .. } => Some(ImplTargetHead::Ptr),
+            TypeKind::Slice(_) => Some(ImplTargetHead::Slice),
+            TypeKind::Array { .. } => Some(ImplTargetHead::Array),
+            TypeKind::Tuple(t) => Some(ImplTargetHead::Tuple(t.elems.len())),
+            TypeKind::FnPtr(_) => Some(ImplTargetHead::FnPtr),
+            TypeKind::DynTrait(_) => Some(ImplTargetHead::DynTrait),
+            _ => None,
         }
     }
 
@@ -69,6 +200,38 @@ impl Sema {
         self.type_implements_trait_depth(concrete_ty, trait_id, trait_arg_tys, 0)
     }
 
+    pub(crate) fn collect_trait_impl_candidates(
+        &self,
+        trait_id: TraitId,
+        concrete_ty: TypeId,
+    ) -> Vec<usize> {
+        let mut out = Vec::new();
+        if let Some(v) = self
+            .trait_impls_by_trait_head
+            .get(&(trait_id, ImplTargetHead::Concrete(concrete_ty)))
+        {
+            out.extend_from_slice(v);
+        }
+        if let Some(sh) = self.secondary_head_for_ty(concrete_ty)
+            && let Some(v) = self.trait_impls_by_trait_head.get(&(trait_id, sh))
+        {
+            out.extend_from_slice(v);
+        }
+        if let Some(v) = self
+            .trait_impls_by_trait_head
+            .get(&(trait_id, ImplTargetHead::Unresolved))
+        {
+            out.extend_from_slice(v);
+        }
+        if let Some(v) = self
+            .trait_impls_by_trait_head
+            .get(&(trait_id, ImplTargetHead::Blanket))
+        {
+            out.extend_from_slice(v);
+        }
+        out
+    }
+
     fn type_implements_trait_depth(
         &mut self,
         concrete_ty: TypeId,
@@ -77,22 +240,62 @@ impl Sema {
         depth: usize,
     ) -> bool {
         if depth > 48 {
+            self.trait_depth_limit_hit = true;
             return false;
         }
         let cur_len = self.trait_impls.len();
+        let can_cache_neg = self.assoc_type_active.is_empty();
+        if trait_arg_tys.is_empty() {
+            if self.type_impls_trait_cache_noargs.0 != cur_len {
+                if cur_len < self.type_impls_trait_cache_noargs.0 {
+                    self.type_impls_trait_cache_noargs.1.clear();
+                } else {
+                    self.type_impls_trait_cache_noargs.1.retain(|_, v| *v);
+                }
+                self.type_impls_trait_cache_noargs.0 = cur_len;
+            }
+            let key = (concrete_ty, trait_id);
+            if let Some(&cached) = self.type_impls_trait_cache_noargs.1.get(&key)
+                && (cached || can_cache_neg)
+            {
+                return cached;
+            }
+            let prev_hit = self.trait_depth_limit_hit;
+            self.trait_depth_limit_hit = false;
+            let res = self.type_implements_trait_depth_uncached(
+                concrete_ty,
+                trait_id,
+                trait_arg_tys,
+                depth,
+            );
+            let hit = self.trait_depth_limit_hit;
+            self.trait_depth_limit_hit = prev_hit || hit;
+            if self.trait_impls.len() == cur_len && (res || (!hit && can_cache_neg)) {
+                self.type_impls_trait_cache_noargs.1.insert(key, res);
+            }
+            return res;
+        }
         if self.type_impls_trait_cache.0 != cur_len {
-            self.type_impls_trait_cache.1.clear();
+            if cur_len < self.type_impls_trait_cache.0 {
+                self.type_impls_trait_cache.1.clear();
+            } else {
+                self.type_impls_trait_cache.1.retain(|_, v| *v);
+            }
             self.type_impls_trait_cache.0 = cur_len;
         }
         let key = (concrete_ty, trait_id, trait_arg_tys.to_vec());
         if let Some(&cached) = self.type_impls_trait_cache.1.get(&key)
-            && (depth == 0 || cached)
+            && (cached || can_cache_neg)
         {
             return cached;
         }
+        let prev_hit = self.trait_depth_limit_hit;
+        self.trait_depth_limit_hit = false;
         let res =
             self.type_implements_trait_depth_uncached(concrete_ty, trait_id, trait_arg_tys, depth);
-        if self.trait_impls.len() == cur_len && (depth == 0 || res) {
+        let hit = self.trait_depth_limit_hit;
+        self.trait_depth_limit_hit = prev_hit || hit;
+        if self.trait_impls.len() == cur_len && (res || (!hit && can_cache_neg)) {
             self.type_impls_trait_cache.1.insert(key, res);
         }
         res
@@ -128,9 +331,10 @@ impl Sema {
             return true;
         }
         self.sync_trait_impl_index();
-        let Some(idxs) = self.trait_impls_by_trait.get(&trait_id).cloned() else {
+        let idxs = self.collect_trait_impl_candidates(trait_id, concrete_ty);
+        if idxs.is_empty() {
             return false;
-        };
+        }
         for idx in idxs {
             if let Some(rt) = self.trait_impls[idx].resolved_target {
                 if rt == concrete_ty {
@@ -551,18 +755,11 @@ impl Sema {
             return;
         }
         if self.trait_impl_index_len > cur_len {
-            self.trait_impl_method_index.clear();
-            self.trait_impl_concrete_methods.clear();
-            self.trait_impl_by_generic_target.clear();
-            self.trait_impl_const_index.clear();
-            self.trait_impl_assoc_type_index.clear();
-            self.trait_impls_by_trait.clear();
-            self.trait_fn_bound_blanket_impls.clear();
-            self.trait_fn_bound_blanket_by_method.clear();
-            self.trait_impl_index_len = 0;
+            self.clear_trait_impl_indices();
         }
         for idx in self.trait_impl_index_len..cur_len {
             let imp = &self.trait_impls[idx];
+            let target_head = self.classify_impl_target_head(imp);
             let is_fn_bound_blanket = imp.resolved_target.is_none()
                 && matches!(
                     &imp.block.target.kind,
@@ -584,6 +781,10 @@ impl Sema {
                 );
             if let Some(tid) = imp.trait_id {
                 self.trait_impls_by_trait.entry(tid).or_default().push(idx);
+                self.trait_impls_by_trait_head
+                    .entry((tid, target_head))
+                    .or_default()
+                    .push(idx);
                 if is_fn_bound_blanket {
                     self.trait_fn_bound_blanket_impls
                         .entry(tid)
@@ -591,12 +792,16 @@ impl Sema {
                         .push(idx);
                 }
             }
-            let target_gid = match &imp.block.target.kind {
-                TypeExprKind::Path { segs: tsegs, .. } => self
-                    .resolve_generic_type_path(tsegs, imp.mod_id)
-                    .map(|g| self.unwrap_generic_type_alias(g)),
-                _ => None,
-            };
+            let target_gid = imp
+                .resolved_target
+                .and_then(|rt| self.mono_type_origin.get(&rt).map(|(g, _)| *g))
+                .or_else(|| match &imp.block.target.kind {
+                    TypeExprKind::Path { segs: tsegs, .. } => self
+                        .resolve_generic_type_path(tsegs, imp.mod_id)
+                        .map(|g| self.unwrap_generic_type_alias(g)),
+                    _ => None,
+                })
+                .map(|g| self.unwrap_generic_type_alias(g));
             let bucket: u8 = if imp.resolved_target.is_some() || imp.block.generics.is_empty() {
                 0
             } else if blanket_target_param(&imp.block.generics, &imp.block.target).is_some() {
@@ -668,6 +873,12 @@ impl Sema {
                         .or_default()
                         .push(idx);
                 } else {
+                    if bucket == 1 {
+                        self.trait_impl_method_by_head
+                            .entry((mname.clone(), target_head))
+                            .or_default()
+                            .push(idx);
+                    }
                     let entry = self.trait_impl_method_index.entry(mname).or_default();
                     match bucket {
                         0 => entry.0.push(idx),
@@ -677,6 +888,12 @@ impl Sema {
                 }
             }
             for cname in cnames {
+                if !is_blanket {
+                    self.trait_impl_const_by_head
+                        .entry((cname.clone(), target_head))
+                        .or_default()
+                        .push(idx);
+                }
                 let entry = self.trait_impl_const_index.entry(cname).or_default();
                 if is_blanket {
                     entry.1.push(idx);
@@ -685,6 +902,12 @@ impl Sema {
                 }
             }
             for tname in tnames {
+                if !is_blanket {
+                    self.trait_impl_assoc_by_head
+                        .entry((tname.clone(), target_head))
+                        .or_default()
+                        .push(idx);
+                }
                 let entry = self.trait_impl_assoc_type_index.entry(tname).or_default();
                 if is_blanket {
                     entry.1.push(idx);
@@ -745,18 +968,37 @@ impl Sema {
         trait_arg_tys: &[TypeId],
         require_self: bool,
     ) -> Option<(usize, SubstEnv, FnDecl, Vec<Attr>, usize, FileId)> {
+        let mkey = String::from(method);
         let mut concrete_idxs = self
             .trait_impl_concrete_methods
-            .get(&(target_ty, String::from(method)))
+            .get(&(target_ty, mkey.clone()))
             .cloned()
             .unwrap_or_default();
-        let (unresolved_concrete, generic_idxs, blanket_idxs) = self
+        let (unresolved_concrete, blanket_idxs) = self
             .trait_impl_method_index
             .get(method)
-            .cloned()
+            .map(|(u, _, b)| (u.clone(), b.clone()))
             .unwrap_or_default();
         if !unresolved_concrete.is_empty() {
             concrete_idxs.extend(unresolved_concrete);
+        }
+        let mut generic_idxs = Vec::new();
+        if let Some(v) = self
+            .trait_impl_method_by_head
+            .get(&(mkey.clone(), ImplTargetHead::Concrete(target_ty)))
+        {
+            generic_idxs.extend_from_slice(v);
+        }
+        if let Some(sh) = self.secondary_head_for_ty(target_ty)
+            && let Some(v) = self.trait_impl_method_by_head.get(&(mkey.clone(), sh))
+        {
+            generic_idxs.extend_from_slice(v);
+        }
+        if let Some(v) = self
+            .trait_impl_method_by_head
+            .get(&(mkey, ImplTargetHead::Unresolved))
+        {
+            generic_idxs.extend_from_slice(v);
         }
         if concrete_idxs.is_empty() && generic_idxs.is_empty() && blanket_idxs.is_empty() {
             return None;
@@ -1821,7 +2063,7 @@ impl Sema {
         let top_level = self.assoc_type_active.is_empty() && self.deduce_assoc_depth == 0;
         if gat_args.is_empty() {
             if self.assoc_type_cache.0 != self.trait_impls.len() {
-                self.assoc_type_cache.1.retain(|_, v| v.is_some());
+                self.assoc_type_cache.1.clear();
                 self.assoc_type_cache.0 = self.trait_impls.len();
             }
             let key = (
@@ -1912,11 +2154,33 @@ impl Sema {
             }
         };
         self.sync_trait_impl_index();
-        let (pass1_idxs, pass2_idxs) = self
+        let akey = String::from(assoc_name);
+        let mut pass1_idxs = Vec::new();
+        if let Some(v) = self
+            .trait_impl_assoc_by_head
+            .get(&(akey.clone(), ImplTargetHead::Concrete(concrete_ty)))
+        {
+            pass1_idxs.extend_from_slice(v);
+        }
+        if let Some(sh) = self.secondary_head_for_ty(concrete_ty)
+            && let Some(v) = self.trait_impl_assoc_by_head.get(&(akey.clone(), sh))
+        {
+            pass1_idxs.extend_from_slice(v);
+        }
+        if let Some(v) = self
+            .trait_impl_assoc_by_head
+            .get(&(akey, ImplTargetHead::Unresolved))
+        {
+            pass1_idxs.extend_from_slice(v);
+        }
+        let pass2_idxs = self
             .trait_impl_assoc_type_index
             .get(assoc_name)
-            .cloned()
+            .map(|(_, b)| b.clone())
             .unwrap_or_default();
+        if pass1_idxs.is_empty() && pass2_idxs.is_empty() {
+            return None;
+        }
         // Pass 1: specific / generic non-blanket trait impls (preferring concrete,
         // then highest AST target specificity so `&mut [MaybeUninit<T>]` beats `&mut [T]`).
         let mut best_assoc: Option<(usize, TypeId)> = None;
@@ -1939,11 +2203,6 @@ impl Sema {
             {
                 continue;
             }
-            let Some((te, gat_params, eval_mod)) =
-                self.lookup_trait_impl_or_default_type(imp_ref, assoc_name)
-            else {
-                continue;
-            };
             let imp_resolved = imp_ref.resolved_target;
             let imp_trait_id = imp_ref.trait_id;
             let imp_mod = imp_ref.mod_id;
@@ -2029,6 +2288,11 @@ impl Sema {
                 m
             };
             if let Some(mut subst) = matched {
+                let Some((te, gat_params, eval_mod)) =
+                    self.lookup_trait_impl_or_default_type(&self.trait_impls[idx], assoc_name)
+                else {
+                    continue;
+                };
                 self.assoc_type_active
                     .push((concrete_ty, idx, String::from(assoc_name)));
                 self.bind_trait_impl_header_type_args(
@@ -2123,11 +2387,6 @@ impl Sema {
             {
                 continue;
             }
-            let Some((te, gat_params, eval_mod)) =
-                self.lookup_trait_impl_or_default_type(imp_ref, assoc_name)
-            else {
-                continue;
-            };
             let imp_trait_id = imp_ref.trait_id;
             let imp_mod = imp_ref.mod_id;
             let block = Rc::clone(&imp_ref.block);
@@ -2228,6 +2487,11 @@ impl Sema {
                         continue;
                     }
                     s
+                };
+                let Some((te, gat_params, eval_mod)) =
+                    self.lookup_trait_impl_or_default_type(&self.trait_impls[idx], assoc_name)
+                else {
+                    continue;
                 };
                 self.assoc_type_active
                     .push((concrete_ty, idx, String::from(assoc_name)));
@@ -2469,8 +2733,33 @@ impl Sema {
             }
         }
         self.sync_trait_impl_index();
-        let (non_blanket_idxs, blanket_idxs) =
-            self.trait_impl_const_index.get(const_name).cloned()?;
+        let ckey = String::from(const_name);
+        let mut non_blanket_idxs = Vec::new();
+        if let Some(v) = self
+            .trait_impl_const_by_head
+            .get(&(ckey.clone(), ImplTargetHead::Concrete(concrete_ty)))
+        {
+            non_blanket_idxs.extend_from_slice(v);
+        }
+        if let Some(sh) = self.secondary_head_for_ty(concrete_ty)
+            && let Some(v) = self.trait_impl_const_by_head.get(&(ckey.clone(), sh))
+        {
+            non_blanket_idxs.extend_from_slice(v);
+        }
+        if let Some(v) = self
+            .trait_impl_const_by_head
+            .get(&(ckey, ImplTargetHead::Unresolved))
+        {
+            non_blanket_idxs.extend_from_slice(v);
+        }
+        let blanket_idxs = self
+            .trait_impl_const_index
+            .get(const_name)
+            .map(|(_, b)| b.clone())
+            .unwrap_or_default();
+        if non_blanket_idxs.is_empty() && blanket_idxs.is_empty() {
+            return None;
+        }
         let mut first_match: Option<(ConstVal, TypeId)> = None;
         for (is_blanket_pass, idxs) in [(false, &non_blanket_idxs), (true, &blanket_idxs)] {
             for &idx in idxs {
@@ -2493,11 +2782,6 @@ impl Sema {
                     .trait_path
                     .as_ref()
                     .map_or_else(Vec::new, |(_, a)| a.clone());
-                let Some((cty_expr, init_expr, eval_mod)) =
-                    self.lookup_trait_impl_or_default_const(&self.trait_impls[idx], const_name)
-                else {
-                    continue;
-                };
                 let mut subst = if let Some(rt) = imp_resolved
                     && trait_args.is_empty()
                 {
@@ -2538,6 +2822,11 @@ impl Sema {
                         continue;
                     }
                     s
+                };
+                let Some((cty_expr, init_expr, eval_mod)) =
+                    self.lookup_trait_impl_or_default_const(&self.trait_impls[idx], const_name)
+                else {
+                    continue;
                 };
                 self.bind_generic_trait_bound_args(
                     &block.generics,

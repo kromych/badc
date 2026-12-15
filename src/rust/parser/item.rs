@@ -83,7 +83,8 @@ impl<'a> Parser<'a> {
                     .any(|a| a.path.last().map(String::as_str) == Some("macro_export"));
                 self.define_macro(def.clone());
                 if is_exported {
-                    self.exported_macros.insert(def.name.clone(), def.clone());
+                    alloc::rc::Rc::make_mut(&mut self.exported_macros)
+                        .insert(def.name.clone(), def.clone());
                 }
                 return Ok(alloc::vec![Item {
                     attrs,
@@ -122,14 +123,7 @@ impl<'a> Parser<'a> {
                     while !sub.at_eof() {
                         items.extend(sub.parse_items_or_macro()?);
                     }
-                    if let Some(sub_scope) = sub.macros.last() {
-                        for v in sub_scope.values() {
-                            self.define_macro(v.clone());
-                        }
-                    }
-                    for (k, v) in sub.exported_macros {
-                        self.exported_macros.insert(k, v);
-                    }
+                    self.merge_sub_macros(sub);
                     return Ok(items);
                 }
                 if mname == "thread_local"
@@ -170,14 +164,7 @@ impl<'a> Parser<'a> {
                         items.extend(sub.parse_items_or_macro()?);
                     }
                     // Propagate any macros defined or exported by the expansion into the current scope.
-                    if let Some(sub_scope) = sub.macros.last() {
-                        for v in sub_scope.values() {
-                            self.define_macro(v.clone());
-                        }
-                    }
-                    for (k, v) in sub.exported_macros {
-                        self.exported_macros.insert(k, v);
-                    }
+                    self.merge_sub_macros(sub);
                     return Ok(items);
                 }
                 if mname == "bitflags" {
@@ -191,14 +178,7 @@ impl<'a> Parser<'a> {
                     while !sub.at_eof() {
                         items.extend(sub.parse_items_or_macro()?);
                     }
-                    if let Some(sub_scope) = sub.macros.last() {
-                        for v in sub_scope.values() {
-                            self.define_macro(v.clone());
-                        }
-                    }
-                    for (k, v) in sub.exported_macros {
-                        self.exported_macros.insert(k, v);
-                    }
+                    self.merge_sub_macros(sub);
                     return Ok(items);
                 }
                 return Err(RustError::new(
@@ -225,7 +205,7 @@ impl<'a> Parser<'a> {
             self.import_use_macros(tree, !matches!(item.vis, Vis::Private));
         } else if let ItemKind::ExternCrate { name, alias } = &item.kind {
             if let Some(al) = alias {
-                self.crate_aliases.insert(al.clone(), name.clone());
+                alloc::rc::Rc::make_mut(&mut self.crate_aliases).insert(al.clone(), name.clone());
                 self.replay_pending_use_macros();
             }
             if has_attr(&item.attrs, "macro_use")
@@ -679,7 +659,7 @@ impl<'a> Parser<'a> {
             params,
             is_variadic,
             ret,
-            body,
+            body: body.map(alloc::rc::Rc::new),
             span: start.merge(end),
         })
     }
@@ -1246,11 +1226,11 @@ impl<'a> Parser<'a> {
                     is_unsafe: false,
                     is_variadic: false,
                     abi: None,
-                    body: Some(Block {
+                    body: Some(alloc::rc::Rc::new(Block {
                         stmts: Vec::new(),
                         tail: Some(Box::new(init)),
                         span: sp,
-                    }),
+                    })),
                     span: sp,
                 }),
                 span: sp,
@@ -1311,7 +1291,7 @@ impl<'a> Parser<'a> {
                     is_unsafe: false,
                     is_variadic: false,
                     abi: None,
-                    body: Some(Block {
+                    body: Some(alloc::rc::Rc::new(Block {
                         stmts: alloc::vec![
                             Stmt {
                                 kind: StmtKind::Item(cell_static),
@@ -1324,7 +1304,7 @@ impl<'a> Parser<'a> {
                         ],
                         tail: Some(Box::new(get_or_init_call)),
                         span: sp,
-                    }),
+                    })),
                     span: sp,
                 }),
                 span: sp,
@@ -1582,7 +1562,7 @@ impl<'a> Parser<'a> {
             && self.cfg.attrs_enabled(&attrs)
             && let Some(scope) = popped
         {
-            for def in scope.into_values() {
+            for def in alloc::rc::Rc::unwrap_or_clone(scope).into_values() {
                 self.define_macro(def);
             }
         }
@@ -1613,10 +1593,12 @@ impl<'a> Parser<'a> {
                 let export_name = alias.as_ref().unwrap_or(name).clone();
                 if let Some(mut def) = self.lookup_macro(name) {
                     def.name = export_name.clone();
-                    self.exported_macros
+                    alloc::rc::Rc::make_mut(&mut self.exported_macros)
                         .insert(export_name.clone(), def.clone());
                     if let Some(root) = self.macros.first_mut() {
-                        root.entry(export_name).or_insert(def);
+                        alloc::rc::Rc::make_mut(root)
+                            .entry(export_name)
+                            .or_insert(def);
                     }
                 } else if matches!(
                     name.as_str(),
@@ -1656,10 +1638,12 @@ impl<'a> Parser<'a> {
                             Span::DUMMY,
                         )
                     {
-                        self.exported_macros
+                        alloc::rc::Rc::make_mut(&mut self.exported_macros)
                             .insert(export_name.clone(), def.clone());
                         if let Some(root) = self.macros.first_mut() {
-                            root.entry(export_name).or_insert(def);
+                            alloc::rc::Rc::make_mut(root)
+                                .entry(export_name)
+                                .or_insert(def);
                         }
                     }
                 }
@@ -1716,14 +1700,7 @@ impl<'a> Parser<'a> {
             }
             e
         })?;
-        if let Some(scope) = child.macros.last() {
-            for def in scope.values() {
-                self.define_macro(def.clone());
-            }
-        }
-        for (k, v) in child.exported_macros {
-            self.exported_macros.insert(k, v);
-        }
+        self.merge_sub_macros(child);
         Ok(parsed.items)
     }
 
@@ -1792,7 +1769,8 @@ impl<'a> Parser<'a> {
                     for def in crate_macros.values() {
                         self.define_macro(def.clone());
                         if is_pub {
-                            self.exported_macros.insert(def.name.clone(), def.clone());
+                            alloc::rc::Rc::make_mut(&mut self.exported_macros)
+                                .insert(def.name.clone(), def.clone());
                         }
                     }
                     return true;
@@ -1817,7 +1795,8 @@ impl<'a> Parser<'a> {
                             .cloned()
                             .unwrap_or_else(|| trimmed[0].clone());
                         if self.extern_macros.is_some_and(|e| e.contains_key(&target)) {
-                            self.crate_aliases.insert(al.clone(), target);
+                            alloc::rc::Rc::make_mut(&mut self.crate_aliases)
+                                .insert(al.clone(), target);
                             *alias_added = true;
                             return true;
                         }
@@ -1825,7 +1804,8 @@ impl<'a> Parser<'a> {
                             def.name = al.clone();
                             self.define_macro(def.clone());
                             if is_pub {
-                                self.exported_macros.insert(def.name.clone(), def);
+                                alloc::rc::Rc::make_mut(&mut self.exported_macros)
+                                    .insert(def.name.clone(), def);
                             }
                             return true;
                         }
@@ -1841,7 +1821,8 @@ impl<'a> Parser<'a> {
                     def.name = String::from(local_name);
                     self.define_macro(def.clone());
                     if is_pub {
-                        self.exported_macros.insert(def.name.clone(), def);
+                        alloc::rc::Rc::make_mut(&mut self.exported_macros)
+                            .insert(def.name.clone(), def);
                     }
                     true
                 } else if alias.is_some()
@@ -1933,7 +1914,8 @@ impl<'a> Parser<'a> {
                     };
                     self.define_macro(def.clone());
                     if is_pub {
-                        self.exported_macros.insert(def.name.clone(), def);
+                        alloc::rc::Rc::make_mut(&mut self.exported_macros)
+                            .insert(def.name.clone(), def);
                     }
                     true
                 } else {
@@ -1942,7 +1924,7 @@ impl<'a> Parser<'a> {
                         if let Some(aliased) = self.crate_aliases.get(&target[0]) {
                             target[0] = aliased.clone();
                         }
-                        self.proc_macro_aliases
+                        alloc::rc::Rc::make_mut(&mut self.proc_macro_aliases)
                             .insert(String::from(local_name), target);
                     }
                     false

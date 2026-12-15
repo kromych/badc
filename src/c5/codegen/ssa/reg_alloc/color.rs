@@ -85,9 +85,9 @@ pub(super) fn color_graph(
     // Coloring order: highest spill priority first, so the lowest-density
     // or coldest values are left without a register when a bank fills. The
     // id tie-break is a total order, keeping the output host-independent.
-    let mut order: Vec<usize> = (0..n).collect();
+    let mut order: Vec<usize> = (0..n).filter(|&i| constraints[i].is_some()).collect();
     if !weights.is_empty() {
-        order.sort_by(|&a, &b| weights[b].cmp(&weights[a]).then(a.cmp(&b)));
+        order.sort_unstable_by(|&a, &b| weights[b].cmp(&weights[a]).then(a.cmp(&b)));
     }
     // Per-slot "stamp" marking which slots interfering neighbors hold,
     // refreshed per node by bumping `stamp` instead of clearing. Slot

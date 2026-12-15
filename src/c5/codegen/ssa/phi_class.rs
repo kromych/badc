@@ -21,7 +21,7 @@
 
 use alloc::vec::Vec;
 
-use super::super::ir::{FunctionSsa, Inst, NO_VALUE, ValueId};
+use super::super::ir::{FunctionSsa, Inst, ValueId};
 use super::liveness::Interference;
 
 /// Union-find over `ValueId`s. Two values share a class when a chain
@@ -60,31 +60,30 @@ impl PhiClasses {
         let mut classes = Self {
             parent: (0..n as ValueId).collect(),
         };
-        // Per-root member lists. A value's list is meaningful only when
-        // it is a root; a non-root's list is emptied into its new root
-        // on merge.
-        let mut members: Vec<Vec<ValueId>> = (0..n as ValueId).map(|v| alloc::vec![v]).collect();
-
         let phis = (0..n).filter_map(|idx| match &func.insts[idx] {
             Inst::Phi { incoming, .. } => Some((idx as ValueId, incoming)),
             _ => None,
         });
         let mut pairs: Vec<(ValueId, ValueId)> = Vec::new();
         for (idx, incoming) in phis {
-            pairs.extend(
-                incoming
-                    .iter()
-                    .map(|(_, s)| (idx, *s))
-                    .filter(|(_, s)| *s != NO_VALUE && (*s as usize) < n),
-            );
+            pairs.extend(incoming.iter().map(|(_, s)| (idx, *s)));
         }
         let phi_pairs = pairs.len();
-        pairs.extend(
-            joined
-                .iter()
-                .filter(|(a, b)| (*a as usize) < n && (*b as usize) < n),
-        );
-        for (k, (idx, src)) in pairs.into_iter().enumerate() {
+        if pairs.is_empty() && joined.is_empty() {
+            return classes;
+        }
+
+        // The members of each class form a ring. Splicing two rings
+        // exchanges only the successors of the roots.
+        let mut size = alloc::vec![1u32; n];
+        let mut next = classes.parent.clone();
+        let mut crossing = crosses.to_vec();
+        crossing.resize(n, false);
+        let candidates = pairs.into_iter().chain(joined.iter().copied());
+        'pairs: for (k, (idx, src)) in candidates.enumerate() {
+            if idx as usize >= n || src as usize >= n {
+                continue;
+            }
             let idx = idx as usize;
             let rr = classes.find(idx as ValueId);
             let rs = classes.find(src);
@@ -103,27 +102,30 @@ impl PhiClasses {
             {
                 continue;
             }
-            // Attach the smaller member list to the larger to keep
-            // the union-find shallow. The retained root owns the
-            // combined member list.
-            let (keep, drop) = if members[rr as usize].len() >= members[rs as usize].len() {
+            // Scan only the smaller class for interference.
+            let (keep, drop) = if size[rr as usize] >= size[rs as usize] {
                 (rr, rs)
             } else {
                 (rs, rr)
             };
-            let crossing = |root: ValueId| {
-                members[root as usize]
-                    .iter()
-                    .any(|&m| crosses.get(m as usize) == Some(&true))
-            };
-            if k >= phi_pairs && crossing(keep) != crossing(drop) {
+            if k >= phi_pairs && crossing[keep as usize] != crossing[drop as usize] {
                 continue;
             }
-            if classes_interfere(ig, &mut classes, &members[drop as usize], keep) {
-                continue;
+            let mut m = drop;
+            loop {
+                for &nb in ig.neighbors(m) {
+                    if classes.find(nb) == keep {
+                        continue 'pairs;
+                    }
+                }
+                m = next[m as usize];
+                if m == drop {
+                    break;
+                }
             }
-            let moved = core::mem::take(&mut members[drop as usize]);
-            members[keep as usize].extend(moved);
+            next.swap(keep as usize, drop as usize);
+            size[keep as usize] += size[drop as usize];
+            crossing[keep as usize] |= crossing[drop as usize];
             classes.parent[drop as usize] = keep;
         }
         classes
@@ -151,30 +153,6 @@ impl PhiClasses {
     pub(crate) fn len(&self) -> usize {
         self.parent.len()
     }
-}
-
-/// Whether any member of `a` interferes with any member of the class
-/// rooted at `b_root`.
-///
-/// A value's row in `ig` is the set of values it interferes with, so the
-/// test costs the adjacency of `a` rather than the product of the two
-/// classes. Callers pass the smaller class as `a`; union by size then puts
-/// each value on the scanned side O(log n) times.
-fn classes_interfere(
-    ig: &Interference,
-    classes: &mut PhiClasses,
-    a: &[ValueId],
-    b_root: ValueId,
-) -> bool {
-    for &x in a {
-        for i in 0..ig.degree(x) {
-            let nb = ig.neighbors(x)[i];
-            if classes.find(nb) == b_root {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 #[cfg(test)]
@@ -263,6 +241,28 @@ mod tests {
             extern_imm_data_refs: Vec::new(),
             extern_tls_refs: Vec::new(),
         }
+    }
+
+    #[test]
+    fn joined_classes_keep_their_members_conflicts_and_call_crossings() {
+        let mut insts = vec![Inst::Imm(0); 6];
+        for (a, b) in [(1, 3), (4, 5)] {
+            insts.push(Inst::Phi {
+                incoming: vec![(0, a), (1, b)],
+                kind: LoadKind::I64,
+            });
+        }
+        let func = func_with(insts, vec![]);
+        let ig = Interference::from_edges(8, &[(3, 5)]);
+        let joined = [(6, 2), (6, 7), (7, 0)];
+        let crosses = [true, true, false, false, true, false, false, false];
+        let mut classes = PhiClasses::build_with(&func, &ig, (&joined, &crosses));
+        let (a, b) = (classes.find(6), classes.find(7));
+        assert_ne!(a, b);
+        assert_ne!(classes.find(2), a);
+        assert_eq!(classes.find(0), b);
+        assert_eq!(classes.find(3), a);
+        assert_eq!(classes.find(5), b);
     }
 
     #[test]

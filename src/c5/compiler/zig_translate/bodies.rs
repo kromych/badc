@@ -1078,7 +1078,7 @@ impl<'c> Body<'_, 'c> {
         // spelled as its own type.
         let td = td.filter(|_| !aro_eql(from, to));
         if ct::is_pointer_ty(to) && self.null_const(e) {
-            return Ok(E::atom("null"));
+            return self.wrap(E::atom("null"), to, a);
         }
         // A string literal converts to a pointer to its element type, as
         // qualified there, as an array converts (Translator.transImplicitCast).
@@ -1820,21 +1820,9 @@ impl<'c> Body<'_, 'c> {
 
     fn binary(&mut self, op: BinOp, lhs: ExprId, rhs: ExprId, ty: i64) -> R<E> {
         let (lt, rt) = (self.ty(lhs), self.ty(rhs));
-        let eq = match op {
-            BinOp::Eq => Some("=="),
-            BinOp::Ne => Some("!="),
-            _ => None,
-        };
-        if let Some(eq) = eq.filter(|_| ct::is_pointer_ty(lt) || ct::is_pointer_ty(rt)) {
-            let (l, r) = match (self.null_const(lhs), self.null_const(rhs)) {
-                (false, true) => (self.expr(lhs, As::With)?, E::atom("null")),
-                (true, false) => (self.expr(rhs, As::With)?, E::atom("null")),
-                _ if ct::is_pointer_ty(lt) => {
-                    (self.expr(lhs, As::With)?, self.convert(rhs, lt, As::With)?)
-                }
-                _ => return Err(()),
-            };
-            return Ok(E::bin(eq, l, r));
+        let compared = crate::c5::ir::is_comparison_op(op);
+        if compared && (ct::is_pointer_ty(lt) || ct::is_pointer_ty(rt)) {
+            return self.ptr_compare(op, lhs, rhs);
         }
         let pointers = (ct::is_pointer_ty(lt), ct::is_pointer_ty(rt));
         match (op, pointers) {
@@ -1874,6 +1862,48 @@ impl<'c> Body<'_, 'c> {
         let to = (common, self.common_name(lhs, rhs, common));
         let (l, r) = (self.arith_operand(lhs, to)?, self.arith_operand(rhs, to)?);
         self.arith(op, l, r, common)
+    }
+
+    /// Comparison `lhs op rhs` of a pointer, its operands converted as Aro
+    /// converts them (Parser.adjustTypes `.equality`, `.relational`): an
+    /// integer to the pointer's type, and a pointer to the other one's type
+    /// where that is `void *` or points to a distinct type.
+    fn ptr_compare(&mut self, op: BinOp, lhs: ExprId, rhs: ExprId) -> R<E> {
+        let (lt, rt) = (self.ty(lhs), self.ty(rhs));
+        let void = ct::is_void_ptr_ty;
+        let distinct =
+            |a: i64, b: i64| !aro_eql(ct::unqualified_pointee_ty(a), ct::unqualified_pointee_ty(b));
+        let (l, r) = match (ct::is_pointer_ty(lt), ct::is_pointer_ty(rt)) {
+            (true, true) if void(rt) && !void(lt) => {
+                (self.compared_pointer(lhs, rhs)?, self.expr(rhs, As::With)?)
+            }
+            (true, true) if !void(lt) && !distinct(lt, rt) => {
+                (self.expr(lhs, As::With)?, self.expr(rhs, As::With)?)
+            }
+            (true, _) => (self.expr(lhs, As::With)?, self.compared_pointer(rhs, lhs)?),
+            (false, true) => (self.compared_pointer(lhs, rhs)?, self.expr(rhs, As::With)?),
+            (false, false) => return Err(()),
+        };
+        self.arith(op, l, r, Ty::Int as i64)
+    }
+
+    /// Operand `e` of a pointer comparison converted to the type of the
+    /// other one, `other` (Result.castToPointer): an integer by its value, a
+    /// pointer to a distinct type by a bitcast, and one that gains
+    /// qualifiers as it is.
+    fn compared_pointer(&mut self, e: ExprId, other: ExprId) -> R<E> {
+        let (from, to) = (self.ty(e), self.ty(other));
+        let x = self.expr(e, As::With)?;
+        let v = match ct::is_pointer_ty(from) {
+            false => self.conversion(x, from, to, As::No)?,
+            true if aro_eql(from, to) || adds_qualifiers(from, to) => return Ok(x),
+            true => {
+                let func = matches!(self.value_fn(e), Some((_, 1)));
+                self.ptr_cast(x, from, to, func)
+            }
+        };
+        let t = self.value_ty(other, to)?;
+        Ok(E::Builtin("as", alloc::vec![E::Atom(t), v]))
     }
 
     /// QualType.intRankOrder: by rank, an unsigned type above a signed one

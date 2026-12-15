@@ -1549,6 +1549,47 @@ fn a_function_whose_end_is_reachable_returns_undefined() {
 }
 
 #[test]
+fn a_compared_pointer_converts_as_aro_converts_it() {
+    // Parser.adjustTypes: an integer converts to the pointer's type by its
+    // value, a pointer to the other one's where that is `void *` or points
+    // to a distinct type; a cast null pointer constant has its type.
+    let out = translate(
+        "struct S { int x; };\n\
+         static inline int k(char *p, char *q, void *v, int *ip, struct S *s,\n\
+         int (*fp)(void)) {\n    \
+         int r = p == (void *)0;\n    \
+         r = p != 0;\n    \
+         r = (char *)0 == p;\n    \
+         r = p < q;\n    \
+         r = v == p;\n    \
+         r = ip == (int *)p;\n    \
+         r = s != 0;\n    \
+         r = fp == 0;\n    \
+         unsigned long u = (unsigned long)(void *)0;\n    \
+         return r + (int)u;\n\
+         }\n",
+    );
+    has(
+        &out,
+        &[
+            "    var r: c_int = @intFromBool(@as(?*anyopaque, @ptrCast(@alignCast(p))) == \
+             @as(?*anyopaque, null));\n    \
+             _ = &r;\n    \
+             r = @intFromBool(p != @as([*c]u8, @ptrFromInt(@as(usize, @intCast(@as(c_int, 0))))));\n    \
+             r = @intFromBool(@as([*c]u8, null) == p);\n    \
+             r = @intFromBool(p < q);\n    \
+             r = @intFromBool(v == @as(?*anyopaque, @ptrCast(@alignCast(p))));\n    \
+             r = @intFromBool(ip == @as([*c]c_int, @ptrCast(@alignCast(p))));\n    \
+             r = @intFromBool(s != @as([*c]struct_S, \
+             @ptrFromInt(@as(usize, @intCast(@as(c_int, 0))))));\n    \
+             r = @intFromBool(fp == @as(?*const fn () callconv(.c) c_int, \
+             @ptrFromInt(@as(usize, @intCast(@as(c_int, 0))))));\n    \
+             var u: c_ulong = @intCast(@intFromPtr(@as(?*anyopaque, null)));\n",
+        ],
+    );
+}
+
+#[test]
 fn a_comma_expression_statement_is_its_operands_in_turn() {
     // Translator.transCommaExpr: in a compound statement the operands are
     // statements of it; a loop step or a lone body is a block of them.

@@ -1497,6 +1497,58 @@ const packed_hi = c.PACKED_HI;
     assert_eq!(Command::new(&bin).output().unwrap().status.code(), Some(42));
 }
 
+/// Translated pointer comparisons and casts of a null pointer constant
+/// compile and keep their values: an integer and a `void *` operand convert
+/// to the other operand's type (C17 6.5.8, 6.5.9).
+#[test]
+fn zig_runs_translated_pointer_comparisons() {
+    let dir = TempDir::new("badc-cli-zig-c-ptr-compare");
+    let files = [
+        (
+            "cmp.h",
+            "static inline int cmp(char *p, char *q, void *v) {
+                 int r = 0;
+                 if (p == (void *)0) r |= 1;
+                 if (p != 0) r |= 2;
+                 if (p < q) r |= 4;
+                 if (v == p) r |= 8;
+                 if ((unsigned long)(void *)0 == 0) r |= 16;
+                 return r;
+             }
+",
+        ),
+        (
+            "main.zig",
+            "const c = @import(\"c\");
+             pub fn main() u8 {
+                 var buf: [2]u8 = .{ 0, 0 };
+                 if (c.cmp(null, &buf[1], null) != 29) return 1;
+                 if (c.cmp(&buf[0], &buf[1], &buf[0]) != 30) return 2;
+                 if (c.cmp(&buf[1], &buf[0], &buf[0]) != 18) return 3;
+                 return 42;
+             }
+",
+        ),
+    ];
+    for (name, text) in files {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let bin = exe_path(&dir, "ptr_compare");
+    let out = badc()
+        .arg(format!("--zig-dep=c={}", dir.join("cmp.h").display()))
+        .arg(dir.join("main.zig"))
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(Command::new(&bin).output().unwrap().status.code(), Some(42));
+}
+
 /// A `continue` in a translated `do` loop evaluates the loop's condition
 /// (C17 6.8.6.2p2), also from a `switch` in the body, while a `continue`
 /// in a nested loop continues that loop.

@@ -1356,6 +1356,39 @@ fn the_array_a_pointer_points_to_is_dereferenced() {
 }
 
 #[test]
+fn a_pointer_to_an_array_of_function_pointers_keeps_their_type() {
+    // C17 6.7.6.2: the elements of an array a pointer points to have the
+    // type the declarator gives them, here a function pointer, spelled
+    // through the typedef where one names it (Translator.transType).
+    let out = translate(
+        "typedef int (*fp)(void);\n\
+         typedef int myint;\n\
+         extern fp (*fa)[2];\n\
+         extern int (*(*fb)[2])(void);\n\
+         extern int (*(*fc)[2][3])(int, char *);\n\
+         extern fp (**fd)[2];\n\
+         extern myint (*fe)[2];\n\
+         struct W { fp (*m)[2]; int (*(*n)[4])(void); };\n\
+         void take(fp (*a)[2], int (*(*b)[2])(long));\n\
+         static inline int call(int (*(*fx)[2])(void)) { return (*fx)[1](); }\n",
+    );
+    has(
+        &out,
+        &[
+            "pub extern var fa: [*c][2]fp;\n",
+            "pub extern var fb: [*c][2]?*const fn () callconv(.c) c_int;\n",
+            "pub extern var fc: [*c][2][3]?*const fn (c_int, [*c]u8) callconv(.c) c_int;\n",
+            "pub extern var fd: [*c][*c][2]fp;\n",
+            "pub extern var fe: [*c][2]myint;\n",
+            "    m: [*c][2]fp = null,\n    n: [*c][4]?*const fn () callconv(.c) c_int = null,\n",
+            "pub extern fn take(a: [*c][2]fp, b: [*c][2]?*const fn (c_long) callconv(.c) c_int) void;\n",
+            "pub fn call(arg_fx: [*c][2]?*const fn () callconv(.c) c_int) callconv(.c) c_int {\n",
+            "    return fx.*[@as(c_int, 1)].?();\n",
+        ],
+    );
+}
+
+#[test]
 fn file_scope_initializers_are_spelled_as_written() {
     // C17 6.7.9: an object of static storage duration is initialized as its
     // initializer is written, which Zig writes as it writes an automatic

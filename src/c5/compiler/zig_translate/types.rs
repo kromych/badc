@@ -52,7 +52,7 @@ pub(super) struct ProtoParts {
     pub ret: String,
 }
 
-impl Tr<'_> {
+impl<'c> Tr<'c> {
     /// The Zig type `v` describes.
     pub(super) fn view_ty(&mut self, v: &View) -> R<String> {
         let (dims, td) = self.own_dims(v);
@@ -154,7 +154,13 @@ impl Tr<'_> {
             return Ok(format!("?*const {proto}"));
         }
         if level == 0 {
-            return self.base_ty(v.ty);
+            return match self
+                .array_field(v.ty)
+                .filter(|_| v.fnp.is_some() || v.td.is_some())
+            {
+                Some(f) => self.array_of(v, f),
+                None => self.base_ty(v.ty),
+            };
         }
         let below = self.level_ty(v, level - 1)?;
         let (c, vol, atomic) = level_qualifiers(v.ty, level - 1);
@@ -171,6 +177,30 @@ impl Tr<'_> {
             true => format!("?*{q}{below}"),
             false => format!("[*c]{q}{below}"),
         })
+    }
+
+    /// The element of the array tag that is the base of `ty`, if it is one.
+    fn array_field(&self, ty: i64) -> Option<&'c super::super::StructField> {
+        let s = &self.c.structs[tag_id(ct::strip_ptr_levels(ty))?];
+        s.is_array.then(|| &s.fields[0])
+    }
+
+    /// The array `v` points to, of elements `f` with the function and typedef
+    /// `v` declares; the tag holds the element type alone, which `int *[2]`
+    /// and `int (*[2])(void)` share.
+    fn array_of(&mut self, v: &View, f: &super::super::StructField) -> R<String> {
+        let dims = field_dims(f);
+        let elem = View {
+            ty: f.ty,
+            top: ct::ptr_depth_of(f.ty),
+            fnp: v
+                .fnp
+                .and_then(|(g, n)| (n > v.top).then_some((g, n - v.top))),
+            td: v.td,
+            dims: &dims,
+            protos: v.protos,
+        };
+        self.view_ty(&elem)
     }
 
     /// Whether the type typedef `td` names has no Zig layout.

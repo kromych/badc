@@ -2991,9 +2991,6 @@ impl Compiler {
 
         self.ast_vstack.truncate(vstack_depth);
         self.ast_emit_compound_literal(slot, t, final_array_size, init);
-        if array_dims.len() > 1 {
-            self.zig_spelling(crate::c5::ast::Spelling::NestedArray);
-        }
         // Restore the enclosing declaration's carriers (the literal's own
         // carriers were just drained into `init`).
         self.restore_pending_local_carriers(saved_carriers);

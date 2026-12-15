@@ -1549,6 +1549,55 @@ fn a_function_whose_end_is_reachable_returns_undefined() {
 }
 
 #[test]
+fn a_compound_literal_is_spelled_with_its_type_name() {
+    // Translator.transCompoundLiteral spells the literal's type as its type
+    // name does: through a typedef, and an array of arrays row by row.
+    let out = translate(
+        "typedef int I;\n\
+         typedef int row3[3];\n\
+         struct Q { int b; };\n\
+         typedef struct Q QT;\n\
+         int (*rows)[2] = (int[][2]){ { 1, 2 }, { 3, 4 } };\n\
+         static inline int k(void) {\n    \
+         I *p = (I[]){ 1, 2 };\n    \
+         int (*r)[3] = (row3[2]){ { 1 } };\n    \
+         QT q = (QT){ 2 };\n    \
+         return p[0] + r[1][0] + q.b;\n\
+         }\n",
+    );
+    has(
+        &out,
+        &[
+            "pub export var rows: [*c][2]c_int = \
+             @ptrCast(@alignCast(&@as([2][2]c_int, [2][2]c_int{\n    \
+             [2]c_int{\n        \
+             1,\n        \
+             2,\n    \
+             },\n    \
+             [2]c_int{\n        \
+             3,\n        \
+             4,\n    \
+             },\n\
+             })));\n",
+            "    var p: [*c]I = @ptrCast(@alignCast(&@as([2]I, [2]I{\n        \
+             1,\n        \
+             2,\n    \
+             })));\n    \
+             _ = &p;\n    \
+             var r: [*c][3]c_int = @ptrCast(@alignCast(&@as([2]row3, [1]row3{\n        \
+             [1]c_int{\n            \
+             1,\n        \
+             } ++ @as([2]c_int, @splat(0)),\n    \
+             } ++ @as([1]row3, @splat(@import(\"std\").mem.zeroes(row3))))));\n    \
+             _ = &r;\n    \
+             var q: QT = QT{\n        \
+             .b = 2,\n    \
+             };\n",
+        ],
+    );
+}
+
+#[test]
 fn a_union_initializes_the_member_its_list_names() {
     // C17 6.7.9p17, p18: a union's list initializes its first member or the
     // one a designator names, also through a designator list; the member

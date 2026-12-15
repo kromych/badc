@@ -230,7 +230,10 @@ impl<'c> Body<'_, 'c> {
         let ty = expr_ty(self.node(e));
         let aro = match *self.node(e) {
             Expr::CompoundLiteral { array_size, .. } if array_size > 0 => {
-                return ct::add_ptr_level(ty);
+                return match self.f.ast.spellings.get(&e) {
+                    Some(&Spelling::Literal { row: Some(r), .. }) => ct::add_ptr_level(r),
+                    _ => ct::add_ptr_level(ty),
+                };
             }
             Expr::Binary { op, lhs, rhs, .. } if enum_arith(op) => {
                 self.enum_common(self.ty(lhs), self.ty(rhs))
@@ -1721,7 +1724,7 @@ impl<'c> Body<'_, 'c> {
             let aligned = E::Builtin("alignCast", alloc::vec![x]);
             return Ok(E::Builtin("ptrCast", alloc::vec![aligned]));
         }
-        let zt = self.zig_ty(ty)?;
+        let zt = self.literal_ty(e, (ty, 0))?.0;
         let x = match (init, self.t.record_id(ty)) {
             (LocalInit::Scalar(v), _) => self.coerced(*v, ty)?,
             (
@@ -1739,23 +1742,63 @@ impl<'c> Body<'_, 'c> {
         })
     }
 
+    /// The type compound literal `e` of `len` elements of type `ty` spells,
+    /// of an array where `len` is not 0: through the typedef its type name
+    /// names (Translator.transCompoundLiteral), with its bounds.
+    fn literal_ty(
+        &mut self,
+        e: ExprId,
+        (ty, len): (i64, i64),
+    ) -> R<(String, Option<u32>, Vec<i64>)> {
+        let (td, row) = match self.f.ast.spellings.get(&e) {
+            None => (None, None),
+            Some(&Spelling::Literal { typedef, row }) => (typedef, row),
+            Some(_) => return Err(()),
+        };
+        let c = self.t.c;
+        let td = td.filter(|&t| c.symbols[t as usize].class == Token::Typedef as i64);
+        let mut dims = Vec::new();
+        if let Some(r) = row {
+            let id = c.ptr_array_id_depth1(ct::add_ptr_level(r)).ok_or(())?;
+            let inner = field_dims(&c.structs[id].fields[0]);
+            dims.push(len / inner.iter().product::<i64>().max(1));
+            dims.extend(inner);
+        } else if len > 0 {
+            dims.push(len);
+        }
+        let zt = match td {
+            Some(_) => {
+                let v = View {
+                    ty,
+                    top: ct::ptr_depth_of(ty),
+                    fnp: None,
+                    td,
+                    dims: &dims,
+                    protos: &[],
+                };
+                self.t.view_ty(&v).map_err(|_| ())?
+            }
+            None => {
+                let bounds: String = dims.iter().map(|d| format!("[{d}]")).collect();
+                bounds + &self.zig_ty(ty)?
+            }
+        };
+        Ok((zt, td, dims))
+    }
+
     /// Compound literal `e` of an array as the array, `@as([n]T, v)`, with
-    /// a string literal that initializes it as the literal itself. The node
-    /// of a literal of an array of arrays holds no row type.
+    /// a string literal that initializes it as the literal itself.
     fn array_literal(&mut self, e: ExprId) -> R<E> {
-        let (
-            &Expr::CompoundLiteral {
-                ty,
-                array_size,
-                ref init,
-                ..
-            },
-            None,
-        ) = (self.node(e), self.f.ast.spellings.get(&e))
+        let &Expr::CompoundLiteral {
+            ty,
+            array_size,
+            ref init,
+            ..
+        } = self.node(e)
         else {
             return Err(());
         };
-        let zt = format!("[{array_size}]{}", self.zig_ty(ty)?);
+        let (zt, td, dims) = self.literal_ty(e, (ty, array_size))?;
         let (elements, unions) = match init {
             LocalInit::Runtime {
                 elements, unions, ..
@@ -1763,15 +1806,12 @@ impl<'c> Body<'_, 'c> {
             LocalInit::Fill { byte: 0, .. } => NONE,
             _ => return Err(()),
         };
-        let lit = self
-            .t
-            .record_id(ty)
-            .is_none()
+        let lit = (self.t.record_id(ty).is_none() && dims.len() == 1)
             .then(|| self.string_init_literal(elements, 0));
         let x = match lit.flatten() {
             Some(lit) => self.string(lit).ok_or(())?,
             None => {
-                self.array_init((ty, &zt, None), &[array_size], (elements, unions), 0)?
+                self.array_init((ty, &zt, td), &dims, (elements, unions), 0)?
                     .0
             }
         };
@@ -1886,6 +1926,10 @@ impl<'c> Body<'_, 'c> {
                 sym, class, val, ..
             } if class == Token::Loc as i64 => self.object(sym, val)?.3,
             Expr::Ident { sym, .. } => c.symbols[sym as usize].binding.decl_spelling.typedef,
+            Expr::CompoundLiteral { .. } => match self.f.ast.spellings.get(&e) {
+                Some(&Spelling::Literal { typedef, .. }) => typedef,
+                _ => None,
+            },
             Expr::Unary {
                 op: UnOp::Deref,
                 child,

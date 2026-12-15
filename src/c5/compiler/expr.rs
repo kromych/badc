@@ -4050,6 +4050,11 @@ impl Compiler {
                 .filter(|f| f.ptr_depth >= 1 && !type_name.dims.is_empty())
                 .map(|f| (f.f.clone(), f.ptr_depth as i64));
             self.parse_block_compound_literal((type_name.ty, elem_fn), &type_name.dims)?;
+            let row = (type_name.dims.len() > 1).then(|| super::types::remove_ptr_level(self.ty));
+            if type_name.typedef.is_some() || row.is_some() {
+                let typedef = type_name.typedef;
+                self.zig_spelling(crate::c5::ast::Spelling::Literal { typedef, row });
+            }
             // `__builtin_object_size` answers unknown for a compound literal's object.
             self.pending.object_ref = None;
             if let Some(id) = self.ast_acc

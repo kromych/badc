@@ -1186,9 +1186,13 @@ pub(crate) enum Spelling {
     /// The first element of an array a string literal initializes, by the
     /// literal's node.
     StringInit(ExprId),
-    /// A compound literal of an array of arrays, whose node holds its
-    /// element type and their count.
-    NestedArray,
+    /// A compound literal whose type name spells its base type with
+    /// `typedef`, and of an array of arrays `row` the type of a row, which
+    /// its node, holding the element type and their count, does not give.
+    Literal {
+        typedef: Option<u32>,
+        row: Option<i64>,
+    },
     /// `a[i]` selecting a row of an array of arrays, whose node is the step
     /// to the row; the row decays to a pointer of type `ty`.
     Row { ty: i64 },

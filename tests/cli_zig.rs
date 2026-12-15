@@ -1497,6 +1497,52 @@ const packed_hi = c.PACKED_HI;
     assert_eq!(Command::new(&bin).output().unwrap().status.code(), Some(42));
 }
 
+/// A translated compound literal whose type name is a typedef has that
+/// type and its initializer's value (C17 6.5.2.5p4).
+#[test]
+fn zig_runs_translated_typedef_compound_literals() {
+    let dir = TempDir::new("badc-cli-zig-c-literal-typedef");
+    let files = [
+        (
+            "lit.h",
+            "struct Q { int b; };
+             typedef struct Q QT;
+             typedef int I;
+             static inline int lit(int x) {
+                 QT q = (QT){ x };
+                 I i = (I){ 2 } * x;
+                 return q.b + i;
+             }
+",
+        ),
+        (
+            "main.zig",
+            "const c = @import(\"c\");
+             pub fn main() u8 {
+                 return @intCast(c.lit(14));
+             }
+",
+        ),
+    ];
+    for (name, text) in files {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let bin = exe_path(&dir, "literal_typedef");
+    let out = badc()
+        .arg(format!("--zig-dep=c={}", dir.join("lit.h").display()))
+        .arg(dir.join("main.zig"))
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(Command::new(&bin).output().unwrap().status.code(), Some(42));
+}
+
 /// A translated union initializer stores the member its list names, the
 /// first one or the one a designator names (C17 6.7.9p17, p18).
 #[test]

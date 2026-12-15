@@ -62,6 +62,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let msg_s = self.b.alloc_synthetic_local();
         self.b.store_local(msg_s, z, StoreKind::I64);
 
+        // The unit of a sequential READ from a file.
+        let mut unit_v = None;
         // Unformatted binary read.
         if matches!(fmt, HirIoFmt::Unformatted) {
             if let HirIoUnit::UnitNum(ue) = unit {
@@ -81,6 +83,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     (r, recl)
                 });
                 if direct.is_none() {
+                    unit_v = Some(u);
                     self.emit_sync_unit_mode(u, 1);
                 }
                 let (_, _, fp) = self.load_unit_slot_and_fp(u);
@@ -110,6 +113,9 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             }
             self.restore_alloca_stack(read_sp);
             let st = self.b.load_local(status_s, LoadKind::I64);
+            if let Some(u) = unit_v {
+                self.emit_mark_endfile(u, st);
+            }
             let msg = self.b.load_local(msg_s, LoadKind::I64);
             self.complete_io(st, msg, cond, false);
             return;
@@ -224,6 +230,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     self.b.switch_to(ok_bb);
                     src
                 } else {
+                    unit_v = Some(u);
                     self.emit_sync_unit_mode(u, 1);
                     let rl_pc = ensure_io_readline(self.m);
                     let got = self.b.call(
@@ -308,8 +315,24 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.emit_read_release((owned_read_buf, rec_buf));
         self.restore_alloca_stack(read_sp);
         let st = self.b.load_local(status_s, LoadKind::I64);
+        if let Some(u) = unit_v {
+            self.emit_mark_endfile(u, st);
+        }
         let msg = self.b.load_local(msg_s, LoadKind::I64);
         self.complete_io(st, msg, cond, false);
+    }
+
+    /// A sequential READ of `unit` that ends with an end of file (status `st` = -1)
+    /// leaves the file after its endfile record (F2018 12.3.4.4 p1).
+    fn emit_mark_endfile(&mut self, unit: ValueId, st: ValueId) {
+        let eof = self.b.binop_imm(BinOp::Eq, st, -1);
+        let mark_bb = self.b.new_block();
+        let done_bb = self.b.new_block();
+        self.b.branch_nonzero(eof, mark_bb, done_bb);
+        self.b.switch_to(mark_bb);
+        self.emit_sync_unit_mode(unit, 3);
+        self.b.jmp(done_bb);
+        self.b.switch_to(done_bb);
     }
 
     /// Record condition `status` of a `READ` with the message `msg`, the default for

@@ -115,11 +115,24 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
     }
 
     pub(super) fn emit_reset_slot_mode(&mut self, slot_idx: ValueId) {
+        self.emit_set_slot_mode(slot_idx, 0);
+    }
+
+    /// Set the mode of the unit in `slot_idx`, as `__f90_io_sync_mode` numbers them.
+    fn emit_set_slot_mode(&mut self, slot_idx: ValueId, mode: i64) {
         let modes_g = self.m.ensure_unit_modes_table();
         let modes_base = self.m.emit_runtime_global(&mut self.b, modes_g);
         let mode_slot = self.b.binop(BinOp::Add, modes_base, slot_idx);
-        let z = self.b.imm(0);
-        self.b.store(mode_slot, z, StoreKind::I8);
+        let v = self.b.imm(mode);
+        self.b.store(mode_slot, v, StoreKind::I8);
+    }
+
+    /// The mode of the unit in `slot_idx`, as `__f90_io_sync_mode` numbers them.
+    fn emit_slot_mode(&mut self, slot_idx: ValueId) -> ValueId {
+        let modes_g = self.m.ensure_unit_modes_table();
+        let modes_base = self.m.emit_runtime_global(&mut self.b, modes_g);
+        let mode_slot = self.b.binop(BinOp::Add, modes_base, slot_idx);
+        self.b.load(mode_slot, LoadKind::U8)
     }
 
     pub(super) fn field_array_desc(
@@ -967,11 +980,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let fflush_b =
             self.m
                 .ensure_libc_fn("fflush", &[Ty::LongLong as i64], Ty::Int as i64, false);
-        let modes_g = self.m.ensure_unit_modes_table();
-        let modes_base = self.m.emit_runtime_global(&mut self.b, modes_g);
-        let mode_slot = self.b.binop(BinOp::Add, modes_base, slot_idx);
-        let mode = self.b.load(mode_slot, LoadKind::U8);
-        let after_input = self.b.binop_imm(BinOp::Eq, mode, 1);
+        let mode = self.emit_slot_mode(slot_idx);
+        let after_input = self.b.binop_imm(BinOp::And, mode, 1);
         let flush_bb = self.b.new_block();
         let done_bb = self.b.new_block();
         self.b.branch_nonzero(after_input, done_bb, flush_bb);
@@ -1024,9 +1034,16 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             FilePosOp::Endfile => {
                 let z = self.b.imm(0);
                 self.fmt_call("__badc_f90_trunc", alloc::vec![fp, z], FpMask::EMPTY);
-                self.emit_reset_slot_mode(slot_idx);
+                self.emit_set_slot_mode(slot_idx, 3);
             }
+            // After the endfile record, BACKSPACE leaves the file before it (F2018 12.8.2).
             FilePosOp::Backspace => {
+                let mode = self.emit_slot_mode(slot_idx);
+                let after_end = self.b.binop_imm(BinOp::Eq, mode, 3);
+                let step_bb = self.b.new_block();
+                let reset_bb = self.b.new_block();
+                self.b.branch_nonzero(after_end, reset_bb, step_bb);
+                self.b.switch_to(step_bb);
                 let bs_pc = ensure_io_backspace(self.m);
                 self.b.call(
                     bs_pc,
@@ -1036,6 +1053,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     FpMask::EMPTY,
                     CallConv::Target,
                 );
+                self.b.jmp(reset_bb);
+                self.b.switch_to(reset_bb);
                 self.emit_reset_slot_mode(slot_idx);
             }
         }

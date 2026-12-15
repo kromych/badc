@@ -2127,3 +2127,65 @@ end program p
     let dir = ScratchDir::new("a_sequential_write_ends_the_file_at_its_record");
     assert_eq!(run_all(&src.replace("@tr@", &dir.path("tr.dat"))), 60);
 }
+
+/// A sequential READ that ends the file and ENDFILE leave the file after its endfile record
+/// (F2018 12.3.4.4 p1, 12.8.3); BACKSPACE then positions before that record (12.8.2), so a
+/// READ ends the file again and a WRITE adds the next record.
+#[test]
+#[cfg(feature = "std")]
+fn backspace_after_the_endfile_record_stays_at_the_end() {
+    let src = r#"
+program endfile_position
+  implicit none
+  integer :: u, ios, k
+  character(8) :: c
+  open(newunit=u, status='scratch')
+  write(u, '(A)') 'l1'
+  write(u, '(A)') 'l2'
+  rewind(u)
+  read(u, '(A)') c
+  endfile(u)
+  backspace(u)
+  read(u, '(A)', iostat=ios) c
+  if (ios /= -1) stop 1
+  backspace(u)
+  write(u, '(A)') 'l3'
+  rewind(u)
+  read(u, '(A)') c
+  if (c /= 'l1') stop 2
+  read(u, '(A)') c
+  if (c /= 'l3') stop 3
+  read(u, '(A)', iostat=ios) c
+  if (ios /= -1) stop 4
+  flush(u)
+  backspace(u)
+  read(u, '(A)', iostat=ios) c
+  if (ios /= -1) stop 5
+  backspace(u)
+  backspace(u)
+  read(u, '(A)') c
+  if (c /= 'l3') stop 6
+  close(u)
+
+  open(newunit=u, status='scratch', form='unformatted')
+  write(u) 7
+  rewind(u)
+  read(u) k
+  read(u, iostat=ios) k
+  if (ios /= -1) stop 7
+  backspace(u)
+  read(u, iostat=ios) k
+  if (ios /= -1) stop 8
+  backspace(u)
+  write(u) 8
+  rewind(u)
+  read(u) k
+  if (k /= 7) stop 9
+  read(u) k
+  if (k /= 8) stop 10
+  close(u)
+  stop 71
+end program endfile_position
+"#;
+    assert_eq!(run_all(src), 71);
+}

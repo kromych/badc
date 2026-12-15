@@ -813,7 +813,7 @@ pub(crate) fn ensure_io_close_units(m: &mut ModuleIrGen<'_>) -> usize {
 }
 
 /// Enforce C11 7.21.5.3p7 positioning between read/write transitions on a file unit.
-/// `want_mode`: `0` = reset neutral, `1` = read, `2` = write.
+/// `want_mode`: `0` = reset neutral, `1` = read, `2` = write, `3` = after the endfile record.
 /// Signature: `(unit: i64, want_mode: i64)`.
 pub(crate) fn ensure_io_sync_mode(m: &mut ModuleIrGen<'_>) -> usize {
     const NAME: &str = "__f90_io_sync_mode";

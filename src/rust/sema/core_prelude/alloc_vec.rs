@@ -369,6 +369,30 @@ pub mod boxed {
         }
     }
 
+    impl<T> crate::iter::IntoIterator for Box<[T]> {
+        type Item = T;
+        type IntoIter = crate::vec::IntoIter<T>;
+        fn into_iter(self) -> crate::vec::IntoIter<T> {
+            self.into_vec().into_iter()
+        }
+    }
+
+    impl<T> crate::iter::IntoIterator for &Box<[T]> {
+        type Item = &T;
+        type IntoIter = crate::slice::SliceIter<T>;
+        fn into_iter(self) -> crate::slice::SliceIter<T> {
+            crate::slice::iter(&**self)
+        }
+    }
+
+    impl<T> crate::iter::IntoIterator for &mut Box<[T]> {
+        type Item = &mut T;
+        type IntoIter = crate::slice::SliceIterMut<T>;
+        fn into_iter(self) -> crate::slice::SliceIterMut<T> {
+            crate::slice::iter_mut(&mut **self)
+        }
+    }
+
     impl<T> crate::convert::From<Box<[T]>> for crate::vec::Vec<T> {
         fn from(b: Box<[T]>) -> crate::vec::Vec<T> {
             b.into_vec()

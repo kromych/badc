@@ -102,6 +102,18 @@ impl CfgContext {
                     Target::LinuxX64 | Target::LinuxAarch64 => val == "unknown",
                 },
                 "target_has_atomic" => matches!(val.as_str(), "8" | "16" | "32" | "64" | "ptr"),
+                "target_feature" => {
+                    let builtin = if self.target.is_aarch64() {
+                        val == "neon"
+                    } else {
+                        matches!(val.as_str(), "sse" | "sse2" | "fxsr")
+                    };
+                    builtin
+                        || self
+                            .key_values
+                            .get("target_feature")
+                            .is_some_and(|vals| vals.iter().any(|v| v == val))
+                }
                 "target_abi" => val.is_empty(),
                 "panic" => val == "abort",
                 other => self
@@ -1158,7 +1170,27 @@ impl<'a> Parser<'a> {
                 FragSpec::Stmt => sub.parse_stmt_fragment().is_ok(),
                 FragSpec::Item => {
                     sub.skip_macros = true;
-                    sub.parse_items_or_macro().is_ok()
+                    if sub.parse_items_or_macro().is_ok() {
+                        true
+                    } else {
+                        sub.pos = 0;
+                        (|| -> Result<(), RustError> {
+                            let _ = sub.parse_outer_attrs()?;
+                            let _ = sub.parse_vis()?;
+                            if matches!(&sub.cur().kind, TokenKind::Ident(s) if s == "safe")
+                                || sub.at_kw(Kw::Unsafe)
+                            {
+                                sub.bump();
+                            }
+                            if sub.at_kw(Kw::Static) {
+                                sub.parse_static_decl(true)?;
+                            } else {
+                                sub.parse_fn_decl(true)?;
+                            }
+                            Ok(())
+                        })()
+                        .is_ok()
+                    }
                 }
                 FragSpec::Meta => sub.parse_attr_meta().is_ok(),
                 _ => false,

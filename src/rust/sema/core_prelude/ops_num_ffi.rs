@@ -795,7 +795,22 @@ pub mod num {
     }
 
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
-    pub struct ParseIntError;
+    pub enum IntErrorKind {
+        Empty,
+        InvalidDigit,
+        PosOverflow,
+        NegOverflow,
+        Zero,
+    }
+    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    pub struct ParseIntError {
+        pub(crate) kind: IntErrorKind,
+    }
+    impl ParseIntError {
+        pub fn kind(&self) -> &IntErrorKind {
+            &self.kind
+        }
+    }
     impl crate::fmt::Display for ParseIntError {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             crate::fmt::Write::write_str(f, "invalid digit found in string")
@@ -823,29 +838,60 @@ pub mod num {
     #[repr(transparent)]
     pub struct Wrapping<T>(pub T);
 
+    macro_rules! __impl_wrapping_binop {
+        ($t:ty, $tr:ident, $fn:ident, $op:ident) => {
+            impl crate::ops::$tr<Wrapping<$t>> for Wrapping<$t> {
+                type Output = Wrapping<$t>;
+                fn $fn(self, rhs: Wrapping<$t>) -> Wrapping<$t> { Wrapping((self.0).$op(rhs.0)) }
+            }
+            impl<'a> crate::ops::$tr<&'a Wrapping<$t>> for Wrapping<$t> {
+                type Output = Wrapping<$t>;
+                fn $fn(self, rhs: &'a Wrapping<$t>) -> Wrapping<$t> { Wrapping((self.0).$op(rhs.0)) }
+            }
+            impl<'a> crate::ops::$tr<Wrapping<$t>> for &'a Wrapping<$t> {
+                type Output = Wrapping<$t>;
+                fn $fn(self, rhs: Wrapping<$t>) -> Wrapping<$t> { Wrapping((self.0).$op(rhs.0)) }
+            }
+            impl<'a, 'b> crate::ops::$tr<&'b Wrapping<$t>> for &'a Wrapping<$t> {
+                type Output = Wrapping<$t>;
+                fn $fn(self, rhs: &'b Wrapping<$t>) -> Wrapping<$t> { Wrapping((self.0).$op(rhs.0)) }
+            }
+        };
+    }
+
+    macro_rules! __impl_wrapping_bitop {
+        ($t:ty, $tr:ident, $fn:ident, $tok:tt) => {
+            impl crate::ops::$tr<Wrapping<$t>> for Wrapping<$t> {
+                type Output = Wrapping<$t>;
+                fn $fn(self, rhs: Wrapping<$t>) -> Wrapping<$t> { Wrapping(self.0 $tok rhs.0) }
+            }
+            impl<'a> crate::ops::$tr<&'a Wrapping<$t>> for Wrapping<$t> {
+                type Output = Wrapping<$t>;
+                fn $fn(self, rhs: &'a Wrapping<$t>) -> Wrapping<$t> { Wrapping(self.0 $tok rhs.0) }
+            }
+            impl<'a> crate::ops::$tr<Wrapping<$t>> for &'a Wrapping<$t> {
+                type Output = Wrapping<$t>;
+                fn $fn(self, rhs: Wrapping<$t>) -> Wrapping<$t> { Wrapping(self.0 $tok rhs.0) }
+            }
+            impl<'a, 'b> crate::ops::$tr<&'b Wrapping<$t>> for &'a Wrapping<$t> {
+                type Output = Wrapping<$t>;
+                fn $fn(self, rhs: &'b Wrapping<$t>) -> Wrapping<$t> { Wrapping(self.0 $tok rhs.0) }
+            }
+        };
+    }
+
     macro_rules! __impl_wrapping_int {
         ($($t:ty),*) => {$(
-            impl crate::ops::Add for Wrapping<$t> {
-                type Output = Wrapping<$t>;
-                fn add(self, rhs: Wrapping<$t>) -> Wrapping<$t> { Wrapping(self.0.wrapping_add(rhs.0)) }
-            }
-            impl crate::ops::Sub for Wrapping<$t> {
-                type Output = Wrapping<$t>;
-                fn sub(self, rhs: Wrapping<$t>) -> Wrapping<$t> { Wrapping(self.0.wrapping_sub(rhs.0)) }
-            }
-            impl crate::ops::Mul for Wrapping<$t> {
-                type Output = Wrapping<$t>;
-                fn mul(self, rhs: Wrapping<$t>) -> Wrapping<$t> { Wrapping(self.0.wrapping_mul(rhs.0)) }
-            }
-            impl crate::ops::Div for Wrapping<$t> {
-                type Output = Wrapping<$t>;
-                fn div(self, rhs: Wrapping<$t>) -> Wrapping<$t> { Wrapping(self.0.wrapping_div(rhs.0)) }
-            }
-            impl crate::ops::Rem for Wrapping<$t> {
-                type Output = Wrapping<$t>;
-                fn rem(self, rhs: Wrapping<$t>) -> Wrapping<$t> { Wrapping(self.0.wrapping_rem(rhs.0)) }
-            }
+            __impl_wrapping_binop!($t, Add, add, wrapping_add);
+            __impl_wrapping_binop!($t, Sub, sub, wrapping_sub);
+            __impl_wrapping_binop!($t, Mul, mul, wrapping_mul);
+            __impl_wrapping_binop!($t, Div, div, wrapping_div);
+            __impl_wrapping_binop!($t, Rem, rem, wrapping_rem);
             impl crate::ops::Neg for Wrapping<$t> {
+                type Output = Wrapping<$t>;
+                fn neg(self) -> Wrapping<$t> { Wrapping(self.0.wrapping_neg()) }
+            }
+            impl<'a> crate::ops::Neg for &'a Wrapping<$t> {
                 type Output = Wrapping<$t>;
                 fn neg(self) -> Wrapping<$t> { Wrapping(self.0.wrapping_neg()) }
             }
@@ -853,18 +899,13 @@ pub mod num {
                 type Output = Wrapping<$t>;
                 fn not(self) -> Wrapping<$t> { Wrapping(!self.0) }
             }
-            impl crate::ops::BitAnd for Wrapping<$t> {
+            impl<'a> crate::ops::Not for &'a Wrapping<$t> {
                 type Output = Wrapping<$t>;
-                fn bitand(self, rhs: Wrapping<$t>) -> Wrapping<$t> { Wrapping(self.0 & rhs.0) }
+                fn not(self) -> Wrapping<$t> { Wrapping(!self.0) }
             }
-            impl crate::ops::BitOr for Wrapping<$t> {
-                type Output = Wrapping<$t>;
-                fn bitor(self, rhs: Wrapping<$t>) -> Wrapping<$t> { Wrapping(self.0 | rhs.0) }
-            }
-            impl crate::ops::BitXor for Wrapping<$t> {
-                type Output = Wrapping<$t>;
-                fn bitxor(self, rhs: Wrapping<$t>) -> Wrapping<$t> { Wrapping(self.0 ^ rhs.0) }
-            }
+            __impl_wrapping_bitop!($t, BitAnd, bitand, &);
+            __impl_wrapping_bitop!($t, BitOr, bitor, |);
+            __impl_wrapping_bitop!($t, BitXor, bitxor, ^);
             impl crate::ops::Shl<usize> for Wrapping<$t> {
                 type Output = Wrapping<$t>;
                 fn shl(self, rhs: usize) -> Wrapping<$t> { Wrapping(self.0.wrapping_shl(rhs as u32)) }
@@ -876,11 +917,17 @@ pub mod num {
             impl crate::ops::AddAssign<Wrapping<$t>> for Wrapping<$t> {
                 fn add_assign(&mut self, rhs: Wrapping<$t>) { self.0 = self.0.wrapping_add(rhs.0); }
             }
+            impl<'a> crate::ops::AddAssign<&'a Wrapping<$t>> for Wrapping<$t> {
+                fn add_assign(&mut self, rhs: &'a Wrapping<$t>) { self.0 = self.0.wrapping_add(rhs.0); }
+            }
             impl crate::ops::AddAssign<$t> for Wrapping<$t> {
                 fn add_assign(&mut self, rhs: $t) { self.0 = self.0.wrapping_add(rhs); }
             }
             impl crate::ops::SubAssign<Wrapping<$t>> for Wrapping<$t> {
                 fn sub_assign(&mut self, rhs: Wrapping<$t>) { self.0 = self.0.wrapping_sub(rhs.0); }
+            }
+            impl<'a> crate::ops::SubAssign<&'a Wrapping<$t>> for Wrapping<$t> {
+                fn sub_assign(&mut self, rhs: &'a Wrapping<$t>) { self.0 = self.0.wrapping_sub(rhs.0); }
             }
             impl crate::ops::SubAssign<$t> for Wrapping<$t> {
                 fn sub_assign(&mut self, rhs: $t) { self.0 = self.0.wrapping_sub(rhs); }
@@ -888,11 +935,17 @@ pub mod num {
             impl crate::ops::MulAssign<Wrapping<$t>> for Wrapping<$t> {
                 fn mul_assign(&mut self, rhs: Wrapping<$t>) { self.0 = self.0.wrapping_mul(rhs.0); }
             }
+            impl<'a> crate::ops::MulAssign<&'a Wrapping<$t>> for Wrapping<$t> {
+                fn mul_assign(&mut self, rhs: &'a Wrapping<$t>) { self.0 = self.0.wrapping_mul(rhs.0); }
+            }
             impl crate::ops::MulAssign<$t> for Wrapping<$t> {
                 fn mul_assign(&mut self, rhs: $t) { self.0 = self.0.wrapping_mul(rhs); }
             }
             impl crate::ops::DivAssign<Wrapping<$t>> for Wrapping<$t> {
                 fn div_assign(&mut self, rhs: Wrapping<$t>) { self.0 = self.0.wrapping_div(rhs.0); }
+            }
+            impl<'a> crate::ops::DivAssign<&'a Wrapping<$t>> for Wrapping<$t> {
+                fn div_assign(&mut self, rhs: &'a Wrapping<$t>) { self.0 = self.0.wrapping_div(rhs.0); }
             }
             impl crate::ops::DivAssign<$t> for Wrapping<$t> {
                 fn div_assign(&mut self, rhs: $t) { self.0 = self.0.wrapping_div(rhs); }
@@ -900,11 +953,17 @@ pub mod num {
             impl crate::ops::RemAssign<Wrapping<$t>> for Wrapping<$t> {
                 fn rem_assign(&mut self, rhs: Wrapping<$t>) { self.0 = self.0.wrapping_rem(rhs.0); }
             }
+            impl<'a> crate::ops::RemAssign<&'a Wrapping<$t>> for Wrapping<$t> {
+                fn rem_assign(&mut self, rhs: &'a Wrapping<$t>) { self.0 = self.0.wrapping_rem(rhs.0); }
+            }
             impl crate::ops::RemAssign<$t> for Wrapping<$t> {
                 fn rem_assign(&mut self, rhs: $t) { self.0 = self.0.wrapping_rem(rhs); }
             }
             impl crate::ops::BitAndAssign<Wrapping<$t>> for Wrapping<$t> {
                 fn bitand_assign(&mut self, rhs: Wrapping<$t>) { self.0 &= rhs.0; }
+            }
+            impl<'a> crate::ops::BitAndAssign<&'a Wrapping<$t>> for Wrapping<$t> {
+                fn bitand_assign(&mut self, rhs: &'a Wrapping<$t>) { self.0 &= rhs.0; }
             }
             impl crate::ops::BitAndAssign<$t> for Wrapping<$t> {
                 fn bitand_assign(&mut self, rhs: $t) { self.0 &= rhs; }
@@ -912,11 +971,17 @@ pub mod num {
             impl crate::ops::BitOrAssign<Wrapping<$t>> for Wrapping<$t> {
                 fn bitor_assign(&mut self, rhs: Wrapping<$t>) { self.0 |= rhs.0; }
             }
+            impl<'a> crate::ops::BitOrAssign<&'a Wrapping<$t>> for Wrapping<$t> {
+                fn bitor_assign(&mut self, rhs: &'a Wrapping<$t>) { self.0 |= rhs.0; }
+            }
             impl crate::ops::BitOrAssign<$t> for Wrapping<$t> {
                 fn bitor_assign(&mut self, rhs: $t) { self.0 |= rhs; }
             }
             impl crate::ops::BitXorAssign<Wrapping<$t>> for Wrapping<$t> {
                 fn bitxor_assign(&mut self, rhs: Wrapping<$t>) { self.0 ^= rhs.0; }
+            }
+            impl<'a> crate::ops::BitXorAssign<&'a Wrapping<$t>> for Wrapping<$t> {
+                fn bitxor_assign(&mut self, rhs: &'a Wrapping<$t>) { self.0 ^= rhs.0; }
             }
             impl crate::ops::BitXorAssign<$t> for Wrapping<$t> {
                 fn bitxor_assign(&mut self, rhs: $t) { self.0 ^= rhs; }
@@ -1040,7 +1105,7 @@ pub mod num {
                     let v = <$inner as crate::str::FromStr>::from_str(s)?;
                     match $name::new(v) {
                         crate::option::Option::Some(nz) => Result::Ok(nz),
-                        crate::option::Option::None => Result::Err(ParseIntError),
+                        crate::option::Option::None => Result::Err(ParseIntError { kind: IntErrorKind::Zero }),
                     }
                 }
             }
@@ -1090,7 +1155,7 @@ pub mod num {
                     let v = <$inner as crate::str::FromStr>::from_str(s)?;
                     match $name::new(v) {
                         crate::option::Option::Some(nz) => Result::Ok(nz),
-                        crate::option::Option::None => Result::Err(ParseIntError),
+                        crate::option::Option::None => Result::Err(ParseIntError { kind: IntErrorKind::Zero }),
                     }
                 }
             }
@@ -1269,17 +1334,77 @@ pub mod num {
         (NonZeroI32, NonZeroI128, i128),
         (NonZeroI64, NonZeroI128, i128),
     );
+    macro_rules! __impl_nonzero_try_from_u {
+        ($(($src:ident, $dst:ident, $dty:ty)),* $(,)?) => {$(
+            impl crate::convert::TryFrom<$src> for $dst {
+                type Error = crate::num::TryFromIntError;
+                fn try_from(v: $src) -> crate::result::Result<$dst, crate::num::TryFromIntError> {
+                    let raw = v.get() as u128;
+                    if raw <= (<$dty>::MAX as u128) {
+                        crate::result::Result::Ok(unsafe { $dst::new_unchecked(raw as $dty) })
+                    } else {
+                        crate::result::Result::Err(crate::num::TryFromIntError)
+                    }
+                }
+            }
+        )*};
+    }
+    macro_rules! __impl_nonzero_try_from_i {
+        ($(($src:ident, $dst:ident, $dty:ty)),* $(,)?) => {$(
+            impl crate::convert::TryFrom<$src> for $dst {
+                type Error = crate::num::TryFromIntError;
+                fn try_from(v: $src) -> crate::result::Result<$dst, crate::num::TryFromIntError> {
+                    let raw = v.get() as i128;
+                    if raw >= (<$dty>::MIN as i128) && raw <= (<$dty>::MAX as i128) {
+                        crate::result::Result::Ok(unsafe { $dst::new_unchecked(raw as $dty) })
+                    } else {
+                        crate::result::Result::Err(crate::num::TryFromIntError)
+                    }
+                }
+            }
+        )*};
+    }
+    __impl_nonzero_try_from_u!(
+        (NonZeroUsize, NonZeroU8, u8),
+        (NonZeroUsize, NonZeroU16, u16),
+        (NonZeroUsize, NonZeroU32, u32),
+        (NonZeroUsize, NonZeroU64, u64),
+        (NonZeroUsize, NonZeroU128, u128),
+        (NonZeroU32, NonZeroUsize, usize),
+        (NonZeroU64, NonZeroUsize, usize),
+        (NonZeroU64, NonZeroU32, u32),
+        (NonZeroU64, NonZeroU16, u16),
+        (NonZeroU64, NonZeroU8, u8),
+        (NonZeroU32, NonZeroU16, u16),
+        (NonZeroU32, NonZeroU8, u8),
+        (NonZeroU16, NonZeroU8, u8),
+        (NonZeroU128, NonZeroU64, u64),
+        (NonZeroU128, NonZeroU32, u32),
+        (NonZeroU128, NonZeroUsize, usize),
+    );
+    __impl_nonzero_try_from_i!(
+        (NonZeroIsize, NonZeroI8, i8),
+        (NonZeroIsize, NonZeroI16, i16),
+        (NonZeroIsize, NonZeroI32, i32),
+        (NonZeroIsize, NonZeroI64, i64),
+        (NonZeroI32, NonZeroIsize, isize),
+        (NonZeroI64, NonZeroIsize, isize),
+        (NonZeroI64, NonZeroI32, i32),
+    );
 
     pub fn __parse_u64_radix(src: &str, radix: u32, max_val: u64) -> Result<u64, ParseIntError> {
         let bytes = src.as_bytes();
-        if bytes.is_empty() || radix < 2 || radix > 36 {
-            return Result::Err(ParseIntError);
+        if bytes.is_empty() {
+            return Result::Err(ParseIntError { kind: IntErrorKind::Empty });
+        }
+        if radix < 2 || radix > 36 {
+            return Result::Err(ParseIntError { kind: IntErrorKind::InvalidDigit });
         }
         let mut i: usize = 0;
         if bytes[0] == b'+' {
             i = 1;
             if i >= bytes.len() {
-                return Result::Err(ParseIntError);
+                return Result::Err(ParseIntError { kind: IntErrorKind::InvalidDigit });
             }
         }
         let r = radix as u64;
@@ -1293,14 +1418,14 @@ pub mod num {
             } else if b >= b'A' && b <= b'Z' {
                 (b - b'A') as u32 + 10
             } else {
-                return Result::Err(ParseIntError);
+                return Result::Err(ParseIntError { kind: IntErrorKind::InvalidDigit });
             };
             if d >= radix {
-                return Result::Err(ParseIntError);
+                return Result::Err(ParseIntError { kind: IntErrorKind::InvalidDigit });
             }
             let du = d as u64;
             if acc > (max_val - du) / r {
-                return Result::Err(ParseIntError);
+                return Result::Err(ParseIntError { kind: IntErrorKind::PosOverflow });
             }
             acc = acc * r + du;
             i += 1;
@@ -1311,7 +1436,7 @@ pub mod num {
     pub fn __parse_i64_radix(src: &str, radix: u32, min_val: i64, max_val: i64) -> Result<i64, ParseIntError> {
         let bytes = src.as_bytes();
         if bytes.is_empty() {
-            return Result::Err(ParseIntError);
+            return Result::Err(ParseIntError { kind: IntErrorKind::Empty });
         }
         let (neg, rest) = if bytes[0] == b'-' {
             (true, &src[1..])
@@ -1331,20 +1456,29 @@ pub mod num {
                     Result::Ok(mag as i64)
                 }
             }
-            Result::Err(e) => Result::Err(e),
+            Result::Err(e) => {
+                if neg && e.kind == IntErrorKind::PosOverflow {
+                    Result::Err(ParseIntError { kind: IntErrorKind::NegOverflow })
+                } else {
+                    Result::Err(e)
+                }
+            }
         }
     }
 
     pub fn __parse_u128_radix(src: &str, radix: u32, max_val: u128) -> Result<u128, ParseIntError> {
         let bytes = src.as_bytes();
-        if bytes.is_empty() || radix < 2 || radix > 36 {
-            return Result::Err(ParseIntError);
+        if bytes.is_empty() {
+            return Result::Err(ParseIntError { kind: IntErrorKind::Empty });
+        }
+        if radix < 2 || radix > 36 {
+            return Result::Err(ParseIntError { kind: IntErrorKind::InvalidDigit });
         }
         let mut i: usize = 0;
         if bytes[0] == b'+' {
             i = 1;
             if i >= bytes.len() {
-                return Result::Err(ParseIntError);
+                return Result::Err(ParseIntError { kind: IntErrorKind::InvalidDigit });
             }
         }
         let r = radix as u128;
@@ -1358,14 +1492,14 @@ pub mod num {
             } else if b >= b'A' && b <= b'Z' {
                 (b - b'A') as u32 + 10
             } else {
-                return Result::Err(ParseIntError);
+                return Result::Err(ParseIntError { kind: IntErrorKind::InvalidDigit });
             };
             if d >= radix {
-                return Result::Err(ParseIntError);
+                return Result::Err(ParseIntError { kind: IntErrorKind::InvalidDigit });
             }
             let du = d as u128;
             if acc > (max_val - du) / r {
-                return Result::Err(ParseIntError);
+                return Result::Err(ParseIntError { kind: IntErrorKind::PosOverflow });
             }
             acc = acc * r + du;
             i += 1;
@@ -1376,7 +1510,7 @@ pub mod num {
     pub fn __parse_i128_radix(src: &str, radix: u32) -> Result<i128, ParseIntError> {
         let bytes = src.as_bytes();
         if bytes.is_empty() {
-            return Result::Err(ParseIntError);
+            return Result::Err(ParseIntError { kind: IntErrorKind::Empty });
         }
         let (neg, rest) = if bytes[0] == b'-' {
             (true, &src[1..])
@@ -1396,7 +1530,13 @@ pub mod num {
                     Result::Ok(mag as i128)
                 }
             }
-            Result::Err(e) => Result::Err(e),
+            Result::Err(e) => {
+                if neg && e.kind == IntErrorKind::PosOverflow {
+                    Result::Err(ParseIntError { kind: IntErrorKind::NegOverflow })
+                } else {
+                    Result::Err(e)
+                }
+            }
         }
     }
 }
@@ -1885,6 +2025,9 @@ pub mod ffi {
         pub fn into_bytes_with_nul(self) -> crate::vec::Vec<u8> {
             self.inner
         }
+        pub fn into_boxed_c_str(self) -> crate::boxed::Box<CStr> {
+            <crate::boxed::Box<CStr> as crate::convert::From<&CStr>>::from(self.as_c_str())
+        }
         pub fn into_string(self) -> crate::result::Result<crate::string::String, IntoStringError> {
             let bytes = self.into_bytes();
             match crate::string::String::from_utf8(bytes) {
@@ -1955,6 +2098,87 @@ pub mod ffi {
     }
     impl crate::convert::AsRef<CStr> for CString {
         fn as_ref(&self) -> &CStr { self.as_c_str() }
+    }
+    impl crate::convert::From<&CStr> for crate::boxed::Box<CStr> {
+        fn from(s: &CStr) -> crate::boxed::Box<CStr> {
+            let bs = s.to_bytes_with_nul();
+            let len = bs.len();
+            let raw = unsafe { crate::alloc::malloc(if len == 0 { 1 } else { len }) };
+            unsafe {
+                if len > 0 {
+                    crate::alloc::memcpy(raw, bs.as_ptr(), len);
+                } else {
+                    *raw = 0;
+                }
+                crate::boxed::Box { __ptr: raw as *mut CStr }
+            }
+        }
+    }
+    impl crate::convert::From<CString> for crate::boxed::Box<CStr> {
+        fn from(s: CString) -> crate::boxed::Box<CStr> {
+            s.into_boxed_c_str()
+        }
+    }
+    impl crate::convert::From<crate::boxed::Box<CStr>> for CString {
+        fn from(s: crate::boxed::Box<CStr>) -> CString {
+            (*s).to_owned()
+        }
+    }
+    impl crate::convert::From<&CStr> for crate::sync::Arc<CStr> {
+        fn from(s: &CStr) -> crate::sync::Arc<CStr> {
+            let bs = s.to_bytes_with_nul();
+            let len = bs.len();
+            let hdr = 2 * crate::mem::size_of::<usize>();
+            let raw = unsafe { crate::alloc::malloc(hdr + if len == 0 { 1 } else { len }) };
+            unsafe {
+                *(raw as *mut usize) = 1;
+                *((raw as usize + crate::mem::size_of::<usize>()) as *mut usize) = 1;
+                if len > 0 {
+                    crate::alloc::memcpy(((raw as usize) + hdr) as *mut u8, bs.as_ptr(), len);
+                } else {
+                    *(((raw as usize) + hdr) as *mut u8) = 0;
+                }
+                crate::sync::Arc { __arc_ptr: raw as *mut crate::sync::ArcInner<CStr> }
+            }
+        }
+    }
+    impl crate::convert::From<CString> for crate::sync::Arc<CStr> {
+        fn from(s: CString) -> crate::sync::Arc<CStr> {
+            <crate::sync::Arc<CStr> as crate::convert::From<&CStr>>::from(s.as_c_str())
+        }
+    }
+    impl crate::convert::From<crate::boxed::Box<CStr>> for crate::sync::Arc<CStr> {
+        fn from(s: crate::boxed::Box<CStr>) -> crate::sync::Arc<CStr> {
+            <crate::sync::Arc<CStr> as crate::convert::From<&CStr>>::from(&*s)
+        }
+    }
+    impl crate::convert::From<&CStr> for crate::rc::Rc<CStr> {
+        fn from(s: &CStr) -> crate::rc::Rc<CStr> {
+            let bs = s.to_bytes_with_nul();
+            let len = bs.len();
+            let hdr = 2 * crate::mem::size_of::<usize>();
+            let raw = unsafe { crate::alloc::malloc(hdr + if len == 0 { 1 } else { len }) };
+            unsafe {
+                *(raw as *mut usize) = 1;
+                *((raw as usize + crate::mem::size_of::<usize>()) as *mut usize) = 1;
+                if len > 0 {
+                    crate::alloc::memcpy(((raw as usize) + hdr) as *mut u8, bs.as_ptr(), len);
+                } else {
+                    *(((raw as usize) + hdr) as *mut u8) = 0;
+                }
+                crate::rc::Rc { __rc_ptr: raw as *mut crate::rc::RcInner<CStr> }
+            }
+        }
+    }
+    impl crate::convert::From<CString> for crate::rc::Rc<CStr> {
+        fn from(s: CString) -> crate::rc::Rc<CStr> {
+            <crate::rc::Rc<CStr> as crate::convert::From<&CStr>>::from(s.as_c_str())
+        }
+    }
+    impl crate::convert::From<crate::boxed::Box<CStr>> for crate::rc::Rc<CStr> {
+        fn from(s: crate::boxed::Box<CStr>) -> crate::rc::Rc<CStr> {
+            <crate::rc::Rc<CStr> as crate::convert::From<&CStr>>::from(&*s)
+        }
     }
 
     #[repr(transparent)]
@@ -2305,6 +2529,60 @@ pub mod ffi {
     impl crate::clone::Clone for crate::boxed::Box<OsStr> {
         fn clone(&self) -> crate::boxed::Box<OsStr> {
             <crate::boxed::Box<OsStr> as crate::convert::From<&OsStr>>::from(&**self)
+        }
+    }
+    impl crate::convert::From<&OsStr> for crate::sync::Arc<OsStr> {
+        fn from(s: &OsStr) -> crate::sync::Arc<OsStr> {
+            let bs = s.as_encoded_bytes();
+            let len = bs.len();
+            let hdr = 2 * crate::mem::size_of::<usize>();
+            let raw = unsafe { crate::alloc::malloc(hdr + len) };
+            unsafe {
+                *(raw as *mut usize) = 1;
+                *((raw as usize + crate::mem::size_of::<usize>()) as *mut usize) = 1;
+                if len > 0 {
+                    crate::alloc::memcpy(((raw as usize) + hdr) as *mut u8, bs.as_ptr(), len);
+                }
+                let fat = crate::ptr::slice_from_raw_parts(raw as *const u8, len);
+                crate::sync::Arc { __arc_ptr: crate::mem::transmute::<*const [u8], *mut crate::sync::ArcInner<OsStr>>(fat) }
+            }
+        }
+    }
+    impl crate::convert::From<OsString> for crate::sync::Arc<OsStr> {
+        fn from(s: OsString) -> crate::sync::Arc<OsStr> {
+            <crate::sync::Arc<OsStr> as crate::convert::From<&OsStr>>::from(s.as_os_str())
+        }
+    }
+    impl crate::convert::From<crate::boxed::Box<OsStr>> for crate::sync::Arc<OsStr> {
+        fn from(s: crate::boxed::Box<OsStr>) -> crate::sync::Arc<OsStr> {
+            <crate::sync::Arc<OsStr> as crate::convert::From<&OsStr>>::from(&*s)
+        }
+    }
+    impl crate::convert::From<&OsStr> for crate::rc::Rc<OsStr> {
+        fn from(s: &OsStr) -> crate::rc::Rc<OsStr> {
+            let bs = s.as_encoded_bytes();
+            let len = bs.len();
+            let hdr = 2 * crate::mem::size_of::<usize>();
+            let raw = unsafe { crate::alloc::malloc(hdr + len) };
+            unsafe {
+                *(raw as *mut usize) = 1;
+                *((raw as usize + crate::mem::size_of::<usize>()) as *mut usize) = 1;
+                if len > 0 {
+                    crate::alloc::memcpy(((raw as usize) + hdr) as *mut u8, bs.as_ptr(), len);
+                }
+                let fat = crate::ptr::slice_from_raw_parts(raw as *const u8, len);
+                crate::rc::Rc { __rc_ptr: crate::mem::transmute::<*const [u8], *mut crate::rc::RcInner<OsStr>>(fat) }
+            }
+        }
+    }
+    impl crate::convert::From<OsString> for crate::rc::Rc<OsStr> {
+        fn from(s: OsString) -> crate::rc::Rc<OsStr> {
+            <crate::rc::Rc<OsStr> as crate::convert::From<&OsStr>>::from(s.as_os_str())
+        }
+    }
+    impl crate::convert::From<crate::boxed::Box<OsStr>> for crate::rc::Rc<OsStr> {
+        fn from(s: crate::boxed::Box<OsStr>) -> crate::rc::Rc<OsStr> {
+            <crate::rc::Rc<OsStr> as crate::convert::From<&OsStr>>::from(&*s)
         }
     }
     impl crate::convert::From<crate::sync::Arc<OsStr>> for OsString {

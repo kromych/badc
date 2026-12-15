@@ -910,6 +910,7 @@ impl<'a> BodyChecker<'a> {
             in_async: false,
             hint_env: Vec::new(),
             hint_target_gid: None,
+            hint_prefer_slice: false,
             ctor_hint_depth: 0,
             deref_active: Vec::new(),
             deferred_empty_vecs: BTreeMap::new(),
@@ -1728,6 +1729,7 @@ impl<'a> BodyChecker<'a> {
                     resolved_target: Some(env_ty),
                     block: alloc::rc::Rc::new(ImplBlock {
                         generics: Vec::new(),
+                        where_assoc_bounds: Vec::new(),
                         where_trait_bounds: Vec::new(),
                         trait_path: Some((
                             vec![

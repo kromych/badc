@@ -1621,6 +1621,24 @@ pub mod arch {
         pub struct int64x2_t(pub [i64; 2]);
         #[repr(C, align(8))]
         #[derive(Copy, Clone, Debug)]
+        pub struct int8x8_t(pub [i8; 8]);
+        #[repr(C, align(16))]
+        #[derive(Copy, Clone, Debug)]
+        pub struct int8x16_t(pub [i8; 16]);
+        #[repr(C, align(8))]
+        #[derive(Copy, Clone, Debug)]
+        pub struct int16x4_t(pub [i16; 4]);
+        #[repr(C, align(8))]
+        #[derive(Copy, Clone, Debug)]
+        pub struct uint16x4_t(pub [u16; 4]);
+        #[repr(C, align(16))]
+        #[derive(Copy, Clone, Debug)]
+        pub struct int16x8_t(pub [i16; 8]);
+        #[repr(C, align(8))]
+        #[derive(Copy, Clone, Debug)]
+        pub struct int64x1_t(pub [i64; 1]);
+        #[repr(C, align(8))]
+        #[derive(Copy, Clone, Debug)]
         pub struct uint32x2_t(pub [u32; 2]);
         #[repr(C, align(8))]
         #[derive(Copy, Clone, Debug)]
@@ -2432,6 +2450,285 @@ pub mod arch {
         pub unsafe fn vrndq_f32(a: float32x4_t) -> float32x4_t {
             float32x4_t([a.0[0].trunc(), a.0[1].trunc(), a.0[2].trunc(), a.0[3].trunc()])
         }
+        pub unsafe fn vreinterpret_s32_u32(a: uint32x2_t) -> int32x2_t {
+            crate::mem::transmute::<uint32x2_t, int32x2_t>(a)
+        }
+        pub unsafe fn vreinterpret_s32_u64(a: uint64x1_t) -> int32x2_t {
+            crate::mem::transmute::<uint64x1_t, int32x2_t>(a)
+        }
+        pub unsafe fn vreinterpret_u16_s32(a: int32x2_t) -> uint16x4_t {
+            crate::mem::transmute::<int32x2_t, uint16x4_t>(a)
+        }
+        pub unsafe fn vreinterpret_u32_s32(a: int32x2_t) -> uint32x2_t {
+            crate::mem::transmute::<int32x2_t, uint32x2_t>(a)
+        }
+        pub unsafe fn vreinterpretq_s16_s32(a: int32x4_t) -> int16x8_t {
+            crate::mem::transmute::<int32x4_t, int16x8_t>(a)
+        }
+        pub unsafe fn vreinterpretq_s32_u32(a: uint32x4_t) -> int32x4_t {
+            crate::mem::transmute::<uint32x4_t, int32x4_t>(a)
+        }
+        pub unsafe fn vreinterpretq_s8_u8(a: uint8x16_t) -> int8x16_t {
+            crate::mem::transmute::<uint8x16_t, int8x16_t>(a)
+        }
+        pub unsafe fn vreinterpretq_u16_s8(a: int8x16_t) -> uint16x8_t {
+            crate::mem::transmute::<int8x16_t, uint16x8_t>(a)
+        }
+        pub unsafe fn vreinterpretq_u16_u32(a: uint32x4_t) -> uint16x8_t {
+            crate::mem::transmute::<uint32x4_t, uint16x8_t>(a)
+        }
+        pub unsafe fn vreinterpretq_u32_u16(a: uint16x8_t) -> uint32x4_t {
+            crate::mem::transmute::<uint16x8_t, uint32x4_t>(a)
+        }
+        pub unsafe fn vreinterpretq_u32_u64(a: uint64x2_t) -> uint32x4_t {
+            crate::mem::transmute::<uint64x2_t, uint32x4_t>(a)
+        }
+        pub unsafe fn vreinterpretq_u64_u32(a: uint32x4_t) -> uint64x2_t {
+            crate::mem::transmute::<uint32x4_t, uint64x2_t>(a)
+        }
+        pub unsafe fn vreinterpretq_u8_s16(a: int16x8_t) -> uint8x16_t {
+            crate::mem::transmute::<int16x8_t, uint8x16_t>(a)
+        }
+        pub unsafe fn vreinterpretq_u8_u32(a: uint32x4_t) -> uint8x16_t {
+            crate::mem::transmute::<uint32x4_t, uint8x16_t>(a)
+        }
+        pub unsafe fn vreinterpretq_u8_u64(a: uint64x2_t) -> uint8x16_t {
+            crate::mem::transmute::<uint64x2_t, uint8x16_t>(a)
+        }
+        pub unsafe fn vld1_u16(ptr: *const u16) -> uint16x4_t {
+            uint16x4_t([*ptr, *ptr.add(1), *ptr.add(2), *ptr.add(3)])
+        }
+        pub unsafe fn vst1q_u8(ptr: *mut u8, a: uint8x16_t) {
+            let mut i: usize = 0;
+            while i < 16 {
+                *ptr.add(i) = a.0[i];
+                i += 1;
+            }
+        }
+        pub unsafe fn vdup_n_s32(val: i32) -> int32x2_t {
+            int32x2_t([val, val])
+        }
+        pub unsafe fn vdupq_n_s8(val: i8) -> int8x16_t {
+            int8x16_t([val; 16])
+        }
+        pub unsafe fn vdupq_n_u16(val: u16) -> uint16x8_t {
+            uint16x8_t([val; 8])
+        }
+        pub unsafe fn vcreate_u64(a: u64) -> uint64x1_t {
+            uint64x1_t([a])
+        }
+        pub unsafe fn vcombine_s32(a: int32x2_t, b: int32x2_t) -> int32x4_t {
+            int32x4_t([a.0[0], a.0[1], b.0[0], b.0[1]])
+        }
+        pub unsafe fn vget_low_u8(a: uint8x16_t) -> uint8x8_t {
+            uint8x8_t([a.0[0], a.0[1], a.0[2], a.0[3], a.0[4], a.0[5], a.0[6], a.0[7]])
+        }
+        pub unsafe fn vget_high_u8(a: uint8x16_t) -> uint8x8_t {
+            uint8x8_t([a.0[8], a.0[9], a.0[10], a.0[11], a.0[12], a.0[13], a.0[14], a.0[15]])
+        }
+        pub unsafe fn vget_low_u16(a: uint16x8_t) -> uint16x4_t {
+            uint16x4_t([a.0[0], a.0[1], a.0[2], a.0[3]])
+        }
+        pub unsafe fn vget_high_u16(a: uint16x8_t) -> uint16x4_t {
+            uint16x4_t([a.0[4], a.0[5], a.0[6], a.0[7]])
+        }
+        pub unsafe fn vget_low_u32(a: uint32x4_t) -> uint32x2_t {
+            uint32x2_t([a.0[0], a.0[1]])
+        }
+        pub unsafe fn vget_high_u32(a: uint32x4_t) -> uint32x2_t {
+            uint32x2_t([a.0[2], a.0[3]])
+        }
+        pub unsafe fn vget_lane_u32(a: uint32x2_t, lane: i32) -> u32 {
+            a.0[(lane & 1) as usize]
+        }
+        pub unsafe fn vgetq_lane_u8(a: uint8x16_t, lane: i32) -> u8 {
+            a.0[(lane & 15) as usize]
+        }
+        pub unsafe fn vaddq_u16(a: uint16x8_t, b: uint16x8_t) -> uint16x8_t {
+            let mut out = [0u16; 8];
+            let mut i: usize = 0;
+            while i < 8 {
+                out[i] = a.0[i].wrapping_add(b.0[i]);
+                i += 1;
+            }
+            uint16x8_t(out)
+        }
+        pub unsafe fn vaddvq_u32(a: uint32x4_t) -> u32 {
+            a.0[0].wrapping_add(a.0[1]).wrapping_add(a.0[2]).wrapping_add(a.0[3])
+        }
+        pub unsafe fn vaddw_u8(a: uint16x8_t, b: uint8x8_t) -> uint16x8_t {
+            let mut out = [0u16; 8];
+            let mut i: usize = 0;
+            while i < 8 {
+                out[i] = a.0[i].wrapping_add(b.0[i] as u16);
+                i += 1;
+            }
+            uint16x8_t(out)
+        }
+        pub unsafe fn vcgtzq_s8(a: int8x16_t) -> uint8x16_t {
+            let mut out = [0u8; 16];
+            let mut i: usize = 0;
+            while i < 16 {
+                out[i] = if a.0[i] > 0 { 0xFF } else { 0 };
+                i += 1;
+            }
+            uint8x16_t(out)
+        }
+        pub unsafe fn vextq_u8(a: uint8x16_t, b: uint8x16_t, n: i32) -> uint8x16_t {
+            let k = (n & 15) as usize;
+            let mut out = [0u8; 16];
+            let mut i: usize = 0;
+            while i < 16 {
+                let idx = k + i;
+                out[i] = if idx < 16 { a.0[idx] } else { b.0[idx - 16] };
+                i += 1;
+            }
+            uint8x16_t(out)
+        }
+        pub unsafe fn vmaxvq_u8(a: uint8x16_t) -> u8 {
+            let mut m = a.0[0];
+            let mut i: usize = 1;
+            while i < 16 {
+                if a.0[i] > m {
+                    m = a.0[i];
+                }
+                i += 1;
+            }
+            m
+        }
+        pub unsafe fn vrev32q_u16(a: uint16x8_t) -> uint16x8_t {
+            uint16x8_t([a.0[1], a.0[0], a.0[3], a.0[2], a.0[5], a.0[4], a.0[7], a.0[6]])
+        }
+        pub unsafe fn vpadd_u32(a: uint32x2_t, b: uint32x2_t) -> uint32x2_t {
+            uint32x2_t([a.0[0].wrapping_add(a.0[1]), b.0[0].wrapping_add(b.0[1])])
+        }
+        pub unsafe fn vpaddlq_u8(a: uint8x16_t) -> uint16x8_t {
+            let mut out = [0u16; 8];
+            let mut i: usize = 0;
+            while i < 8 {
+                out[i] = (a.0[i * 2] as u16).wrapping_add(a.0[i * 2 + 1] as u16);
+                i += 1;
+            }
+            uint16x8_t(out)
+        }
+        pub unsafe fn vpadalq_u8(a: uint16x8_t, b: uint8x16_t) -> uint16x8_t {
+            let mut out = [0u16; 8];
+            let mut i: usize = 0;
+            while i < 8 {
+                out[i] = a.0[i]
+                    .wrapping_add(b.0[i * 2] as u16)
+                    .wrapping_add(b.0[i * 2 + 1] as u16);
+                i += 1;
+            }
+            uint16x8_t(out)
+        }
+        pub unsafe fn vpadalq_u16(a: uint32x4_t, b: uint16x8_t) -> uint32x4_t {
+            let mut out = [0u32; 4];
+            let mut i: usize = 0;
+            while i < 4 {
+                out[i] = a.0[i]
+                    .wrapping_add(b.0[i * 2] as u32)
+                    .wrapping_add(b.0[i * 2 + 1] as u32);
+                i += 1;
+            }
+            uint32x4_t(out)
+        }
+        pub unsafe fn vmlal_u16(a: uint32x4_t, b: uint16x4_t, c: uint16x4_t) -> uint32x4_t {
+            uint32x4_t([
+                a.0[0].wrapping_add((b.0[0] as u32).wrapping_mul(c.0[0] as u32)),
+                a.0[1].wrapping_add((b.0[1] as u32).wrapping_mul(c.0[1] as u32)),
+                a.0[2].wrapping_add((b.0[2] as u32).wrapping_mul(c.0[2] as u32)),
+                a.0[3].wrapping_add((b.0[3] as u32).wrapping_mul(c.0[3] as u32)),
+            ])
+        }
+        pub unsafe fn vmla_n_s32(a: int32x2_t, b: int32x2_t, n: i32) -> int32x2_t {
+            int32x2_t([
+                a.0[0].wrapping_add(b.0[0].wrapping_mul(n)),
+                a.0[1].wrapping_add(b.0[1].wrapping_mul(n)),
+            ])
+        }
+        pub unsafe fn vmlaq_n_s16(a: int16x8_t, b: int16x8_t, n: i16) -> int16x8_t {
+            let mut out = [0i16; 8];
+            let mut i: usize = 0;
+            while i < 8 {
+                out[i] = a.0[i].wrapping_add(b.0[i].wrapping_mul(n));
+                i += 1;
+            }
+            int16x8_t(out)
+        }
+        pub unsafe fn vmlaq_n_s32(a: int32x4_t, b: int32x4_t, n: i32) -> int32x4_t {
+            int32x4_t([
+                a.0[0].wrapping_add(b.0[0].wrapping_mul(n)),
+                a.0[1].wrapping_add(b.0[1].wrapping_mul(n)),
+                a.0[2].wrapping_add(b.0[2].wrapping_mul(n)),
+                a.0[3].wrapping_add(b.0[3].wrapping_mul(n)),
+            ])
+        }
+        #[inline]
+        fn __sqdmulh_i16(a: i16, b: i16) -> i16 {
+            if a == i16::MIN && b == i16::MIN {
+                i16::MAX
+            } else {
+                (((a as i32) * (b as i32)) >> 15) as i16
+            }
+        }
+        #[inline]
+        fn __sqdmulh_i32(a: i32, b: i32) -> i32 {
+            if a == i32::MIN && b == i32::MIN {
+                i32::MAX
+            } else {
+                (((a as i64) * (b as i64)) >> 31) as i32
+            }
+        }
+        pub unsafe fn vqdmulh_n_s32(a: int32x2_t, n: i32) -> int32x2_t {
+            int32x2_t([__sqdmulh_i32(a.0[0], n), __sqdmulh_i32(a.0[1], n)])
+        }
+        pub unsafe fn vqdmulhq_n_s16(a: int16x8_t, n: i16) -> int16x8_t {
+            let mut out = [0i16; 8];
+            let mut i: usize = 0;
+            while i < 8 {
+                out[i] = __sqdmulh_i16(a.0[i], n);
+                i += 1;
+            }
+            int16x8_t(out)
+        }
+        pub unsafe fn vqdmulhq_n_s32(a: int32x4_t, n: i32) -> int32x4_t {
+            int32x4_t([
+                __sqdmulh_i32(a.0[0], n),
+                __sqdmulh_i32(a.0[1], n),
+                __sqdmulh_i32(a.0[2], n),
+                __sqdmulh_i32(a.0[3], n),
+            ])
+        }
+        pub unsafe fn vshll_n_u16(a: uint16x4_t, n: i32) -> uint32x4_t {
+            let s = n as u32;
+            uint32x4_t([
+                (a.0[0] as u32) << s,
+                (a.0[1] as u32) << s,
+                (a.0[2] as u32) << s,
+                (a.0[3] as u32) << s,
+            ])
+        }
+        pub unsafe fn vshlq_n_u32(a: uint32x4_t, n: i32) -> uint32x4_t {
+            let s = n as u32;
+            uint32x4_t([a.0[0] << s, a.0[1] << s, a.0[2] << s, a.0[3] << s])
+        }
+        pub unsafe fn vshr_n_u32(a: uint32x2_t, n: i32) -> uint32x2_t {
+            if n >= 32 {
+                uint32x2_t([0, 0])
+            } else {
+                let s = n as u32;
+                uint32x2_t([a.0[0] >> s, a.0[1] >> s])
+            }
+        }
+        pub unsafe fn vshrq_n_u32(a: uint32x4_t, n: i32) -> uint32x4_t {
+            if n >= 32 {
+                uint32x4_t([0, 0, 0, 0])
+            } else {
+                let s = n as u32;
+                uint32x4_t([a.0[0] >> s, a.0[1] >> s, a.0[2] >> s, a.0[3] >> s])
+            }
+        }
     }
     pub mod x86_64 {
         pub use crate::__arch_x86::*;
@@ -2740,6 +3037,27 @@ macro_rules! impl_uint_ext {
                     n += 1;
                 }
                 n
+            }
+            pub const fn checked_ilog2(self) -> crate::option::Option<u32> {
+                if self == 0 {
+                    crate::option::Option::None
+                } else {
+                    crate::option::Option::Some(self.ilog2())
+                }
+            }
+            pub const fn checked_ilog10(self) -> crate::option::Option<u32> {
+                if self == 0 {
+                    crate::option::Option::None
+                } else {
+                    crate::option::Option::Some(self.ilog10())
+                }
+            }
+            pub const fn checked_ilog(self, base: $t) -> crate::option::Option<u32> {
+                if self == 0 || base < 2 {
+                    crate::option::Option::None
+                } else {
+                    crate::option::Option::Some(self.ilog(base))
+                }
             }
             pub const fn count_zeros(self) -> u32 {
                 (!self).count_ones()
@@ -3089,6 +3407,36 @@ macro_rules! impl_sint_ext {
             pub const fn is_negative(self) -> bool { self < 0 }
             pub const fn signum(self) -> $t {
                 if self > 0 { 1 } else if self < 0 { -1 } else { 0 }
+            }
+            pub const fn ilog2(self) -> u32 {
+                (self as $u).ilog2()
+            }
+            pub const fn ilog10(self) -> u32 {
+                (self as $u).ilog10()
+            }
+            pub const fn ilog(self, base: $t) -> u32 {
+                (self as $u).ilog(base as $u)
+            }
+            pub const fn checked_ilog2(self) -> crate::option::Option<u32> {
+                if self <= 0 {
+                    crate::option::Option::None
+                } else {
+                    crate::option::Option::Some(self.ilog2())
+                }
+            }
+            pub const fn checked_ilog10(self) -> crate::option::Option<u32> {
+                if self <= 0 {
+                    crate::option::Option::None
+                } else {
+                    crate::option::Option::Some(self.ilog10())
+                }
+            }
+            pub const fn checked_ilog(self, base: $t) -> crate::option::Option<u32> {
+                if self <= 0 || base < 2 {
+                    crate::option::Option::None
+                } else {
+                    crate::option::Option::Some(self.ilog(base))
+                }
             }
         }
     };

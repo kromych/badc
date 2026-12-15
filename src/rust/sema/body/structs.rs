@@ -1114,12 +1114,22 @@ impl<'a> BodyChecker<'a> {
                 unreachable!();
             };
             let variant = &ed.variants[v_idx];
-            let StructKind::Named(nfs) = &variant.kind else {
-                return Err(RustError::new(
-                    Phase::Sema,
-                    span,
-                    format!("variant `{}` does not have named fields", variant.name),
-                ));
+            let vfield_tes: Vec<(String, TypeExpr)> = match &variant.kind {
+                StructKind::Named(nfs) => {
+                    nfs.iter().map(|f| (f.name.clone(), f.ty.clone())).collect()
+                }
+                StructKind::Tuple(tfs) => tfs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| (format!("{i}"), f.ty.clone()))
+                    .collect(),
+                StructKind::Unit => {
+                    return Err(RustError::new(
+                        Phase::Sema,
+                        span,
+                        format!("variant `{}` does not have named fields", variant.name),
+                    ));
+                }
             };
             let mut inf_types = BTreeMap::new();
             let mut inf_consts = BTreeMap::new();
@@ -1145,7 +1155,7 @@ impl<'a> BodyChecker<'a> {
                     if is_untyped_num_lit(fexpr) != pass_untyped {
                         continue;
                     }
-                    let Some(nf) = nfs.iter().find(|f| f.name == *fname) else {
+                    let Some((_, nf_ty)) = vfield_tes.iter().find(|(n, _)| n == fname) else {
                         return Err(RustError::new(
                             Phase::Sema,
                             fexpr.span,
@@ -1156,10 +1166,10 @@ impl<'a> BodyChecker<'a> {
                         ));
                     };
                     let hint = self
-                        .try_resolve_under(&nf.ty, tpl.mod_id, None, None, &inf_types, &inf_consts)
+                        .try_resolve_under(nf_ty, tpl.mod_id, None, None, &inf_types, &inf_consts)
                         .or_else(|| {
                             self.unsized_slice_field_hint(
-                                &nf.ty,
+                                nf_ty,
                                 gid,
                                 &tpl.generics,
                                 tpl.mod_id,
@@ -1170,7 +1180,7 @@ impl<'a> BodyChecker<'a> {
                         });
                     let hf = self.check_expr(fexpr, hint)?;
                     self.sema.unify_type_expr(
-                        &nf.ty,
+                        nf_ty,
                         hf.ty,
                         &tpl.generics,
                         &mut inf_types,

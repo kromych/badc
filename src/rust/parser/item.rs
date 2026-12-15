@@ -445,7 +445,7 @@ impl<'a> Parser<'a> {
         self.peek(idx).kind == TokenKind::Kw(Kw::Fn)
     }
 
-    fn parse_fn_decl(&mut self, is_extern_item: bool) -> Result<FnDecl, RustError> {
+    pub(super) fn parse_fn_decl(&mut self, is_extern_item: bool) -> Result<FnDecl, RustError> {
         let start = self.cur().span;
         let is_const = self.eat_kw(Kw::Const);
         let is_async = if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "async") {
@@ -853,7 +853,10 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_static_decl(&mut self, is_extern_item: bool) -> Result<StaticDecl, RustError> {
+    pub(super) fn parse_static_decl(
+        &mut self,
+        is_extern_item: bool,
+    ) -> Result<StaticDecl, RustError> {
         let start = self.expect_kw(Kw::Static)?;
         let is_mut = self.eat_kw(Kw::Mut);
         let (name, _) = self.expect_ident()?;
@@ -889,8 +892,78 @@ impl<'a> Parser<'a> {
         self.expect(&TokenKind::LBrace)?;
         let _ = self.parse_inner_attrs()?;
         let mut items = Vec::new();
-        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
+        self.parse_extern_items_into(&mut items, true)?;
+        let end = self.expect(&TokenKind::RBrace)?;
+        Ok(ExternBlock {
+            abi,
+            items,
+            span: start.merge(end),
+        })
+    }
+
+    fn parse_extern_items_into(
+        &mut self,
+        items: &mut Vec<Item>,
+        stop_at_rbrace: bool,
+    ) -> Result<(), RustError> {
+        while !(stop_at_rbrace && self.at(&TokenKind::RBrace)) && !self.at_eof() {
             let attrs = self.parse_outer_attrs()?;
+            let enabled = !self.skip_macros && self.cfg.attrs_enabled(&attrs);
+            // Allow macro invocations inside `extern "..." { ... }` blocks (e.g. `ring`'s `prefixed_item!`).
+            if self.is_path_start()
+                && !self.at_kw(Kw::Pub)
+                && !self.at_kw(Kw::Static)
+                && !self.at_kw(Kw::Fn)
+                && !self.at_kw(Kw::Unsafe)
+                && !self.at_kw(Kw::Extern)
+                && !matches!(&self.cur().kind, TokenKind::Ident(s) if s == "safe")
+            {
+                let save = self.pos;
+                if let Ok((segs, pspan)) = self.parse_simple_path()
+                    && self.eat(&TokenKind::Bang)
+                    && let Ok((delim, arg_toks, grp_span)) = self.parse_delim_group()
+                {
+                    if delim != Delim::Brace {
+                        let _ = self.eat(&TokenKind::Semi);
+                    }
+                    let full_span = pspan.merge(grp_span);
+                    if !enabled {
+                        continue;
+                    }
+                    let mname = segs.last().map(String::as_str).unwrap_or("");
+                    if Self::is_builtin_macro_path(&segs) && mname == "cfg_select" {
+                        let selected = self.eval_cfg_select_tokens(arg_toks, full_span)?;
+                        if !selected.is_empty() {
+                            let mut sub = self.sub_parser(selected, self.macro_depth + 1);
+                            sub.parse_extern_items_into(items, false)?;
+                        }
+                        continue;
+                    }
+                    if let Some(def) = self.lookup_macro_path(&segs) {
+                        let expanded = self.expand_user_macro(&def, &arg_toks, full_span)?;
+                        if !expanded.is_empty() {
+                            let mut sub = self.sub_parser_for_macro(expanded, &def);
+                            sub.parse_extern_items_into(items, false)?;
+                        }
+                        continue;
+                    }
+                    if let Some(expanded) =
+                        self.try_expand_func_proc_macro(&segs, &arg_toks, full_span)?
+                    {
+                        if !expanded.is_empty() {
+                            let mut sub = self.sub_parser(expanded, self.macro_depth + 1);
+                            sub.parse_extern_items_into(items, false)?;
+                        }
+                        continue;
+                    }
+                    return Err(RustError::new(
+                        Phase::Macro,
+                        full_span,
+                        format!("unknown macro `{}!`", segs.join("::")),
+                    ));
+                }
+                self.pos = save;
+            }
             let istart = self.cur().span;
             let vis = self.parse_vis()?;
             // Edition 2024 `safe` / `unsafe` item qualifier inside `unsafe extern { ... }`.
@@ -902,7 +975,7 @@ impl<'a> Parser<'a> {
             if self.at_kw(Kw::Static) {
                 let sdecl = self.parse_static_decl(true)?;
                 let span = istart.merge(sdecl.span);
-                if self.cfg.attrs_enabled(&attrs) {
+                if enabled {
                     items.push(Item {
                         attrs,
                         vis,
@@ -913,7 +986,7 @@ impl<'a> Parser<'a> {
             } else {
                 let fdecl = self.parse_fn_decl(true)?;
                 let span = istart.merge(fdecl.span);
-                if self.cfg.attrs_enabled(&attrs) {
+                if enabled {
                     items.push(Item {
                         attrs,
                         vis,
@@ -923,12 +996,7 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        let end = self.expect(&TokenKind::RBrace)?;
-        Ok(ExternBlock {
-            abi,
-            items,
-            span: start.merge(end),
-        })
+        Ok(())
     }
 
     fn parse_trait_decl(&mut self) -> Result<TraitDecl, RustError> {
@@ -1106,7 +1174,7 @@ impl<'a> Parser<'a> {
         } else {
             (None, first_ty)
         };
-        let (_, where_trait_bounds) = self.parse_where_clause(&mut generics)?;
+        let (where_assoc_bounds, where_trait_bounds) = self.parse_where_clause(&mut generics)?;
         self.expect(&TokenKind::LBrace)?;
         let _ = self.parse_inner_attrs()?;
         let mut items = Vec::new();
@@ -1116,6 +1184,7 @@ impl<'a> Parser<'a> {
         let end = self.expect(&TokenKind::RBrace)?;
         Ok(ImplBlock {
             generics,
+            where_assoc_bounds,
             where_trait_bounds,
             trait_path,
             target,
@@ -1478,6 +1547,7 @@ impl<'a> Parser<'a> {
                 vis: Vis::Private,
                 kind: ItemKind::Impl(ImplBlock {
                     generics: Vec::new(),
+                    where_assoc_bounds: Vec::new(),
                     where_trait_bounds: Vec::new(),
                     trait_path: None,
                     target: self_ty,

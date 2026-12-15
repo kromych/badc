@@ -587,6 +587,7 @@ impl<'a> BodyChecker<'a> {
                 | "split"
                 | "rsplit"
                 | "splitn"
+                | "rsplitn"
                 | "split_at"
                 | "split_at_checked"
                 | "split_at_unchecked"
@@ -814,7 +815,7 @@ impl<'a> BodyChecker<'a> {
                             "rsplit_once" => "rsplit_once_str",
                             _ => norm_method,
                         }
-                    } else if norm_method == "splitn" && args.len() == 2 {
+                    } else if matches!(norm_method, "splitn" | "rsplitn") && args.len() == 2 {
                         let a1_ty = self.quick_infer_expr_ty(&args[1]);
                         if expr_is_closure_like(&args[1])
                             || a1_ty.is_some_and(|t| {
@@ -822,9 +823,17 @@ impl<'a> BodyChecker<'a> {
                                     || matches!(self.sema.types.get(t), TypeKind::FnPtr(_))
                             })
                         {
-                            "splitn_fn"
+                            if norm_method == "rsplitn" {
+                                "rsplitn_fn"
+                            } else {
+                                "splitn_fn"
+                            }
                         } else if a1_ty == Some(TY_CHAR) {
-                            "splitn_char"
+                            if norm_method == "rsplitn" {
+                                "rsplitn_char"
+                            } else {
+                                "splitn_char"
+                            }
                         } else {
                             norm_method
                         }
@@ -1962,9 +1971,30 @@ impl<'a> BodyChecker<'a> {
                 return Ok(None);
             }
             if (method == "checked_sub" || method == "checked_add") && args.len() == 1 {
-                return self
-                    .check_checked_int_op(recv, method == "checked_sub", &args[0], span)
-                    .map(Some);
+                let prefer_trait_over_prim = !self.sema.subst_stack.is_empty()
+                    && self.sema.types.is_int(rty)
+                    && self.quick_infer_expr_ty(&args[0]).is_some_and(|a0_ty| {
+                        a0_ty != rty
+                            && self.sema.types.is_int(a0_ty)
+                            && self
+                                .sema
+                                .find_trait_impl_method(rty, method, None)
+                                .is_some_and(|(_, impl_subst, fdecl, _, fn_mod, _)| {
+                                    let Some(FnParam::Typed { ty: pte, .. }) = fdecl.params.get(1)
+                                    else {
+                                        return false;
+                                    };
+                                    self.sema.push_subst(impl_subst);
+                                    let pty = self.sema.resolve_type(pte, fn_mod, Some(rty)).ok();
+                                    self.sema.pop_subst();
+                                    pty == Some(a0_ty)
+                                })
+                    });
+                if !prefer_trait_over_prim {
+                    return self
+                        .check_checked_int_op(recv, method == "checked_sub", &args[0], span)
+                        .map(Some);
+                }
             }
             if matches!(method, "to_le_bytes" | "to_be_bytes" | "to_ne_bytes") && args.is_empty() {
                 let nbytes = self.sema.types.size_of(rty) as usize;

@@ -366,6 +366,64 @@ impl Sema {
                         .or_else(|| {
                             self.instantiate_generic_type(gid, &[], mod_id, self_ty, expr.span)
                                 .ok()
+                        })
+                        .or_else(|| {
+                            let exp = expected_ty?;
+                            let last = segs.last().unwrap();
+                            let unwrapped_gid = self.unwrap_generic_type_alias(gid);
+                            let imps = self.generic_impls.clone();
+                            for imp in &imps {
+                                let TypeExprKind::Path {
+                                    segs: tsegs,
+                                    args: targs,
+                                } = &imp.block.target.kind
+                                else {
+                                    continue;
+                                };
+                                let Some(igid) = self.resolve_generic_type_path(tsegs, imp.mod_id)
+                                else {
+                                    continue;
+                                };
+                                if self.unwrap_generic_type_alias(igid) != unwrapped_gid {
+                                    continue;
+                                }
+                                let Some(cdecl) =
+                                    imp.block.items.iter().find_map(|it| match &it.kind {
+                                        ItemKind::Const(c) if c.name == *last => Some(c),
+                                        _ => None,
+                                    })
+                                else {
+                                    continue;
+                                };
+                                let mut inf_types = BTreeMap::new();
+                                let mut inf_consts = BTreeMap::new();
+                                self.unify_type_expr(
+                                    &cdecl.ty,
+                                    exp,
+                                    &imp.block.generics,
+                                    &mut inf_types,
+                                    &mut inf_consts,
+                                    imp.mod_id,
+                                    None,
+                                );
+                                if inf_types.is_empty() && inf_consts.is_empty() {
+                                    continue;
+                                }
+                                let sub = crate::rust::sema::generics::SubstEnv {
+                                    types: inf_types,
+                                    consts: inf_consts,
+                                    ..crate::rust::sema::generics::SubstEnv::default()
+                                };
+                                self.push_subst(sub);
+                                let resolved = self.instantiate_generic_type(
+                                    gid, targs, imp.mod_id, None, expr.span,
+                                );
+                                self.pop_subst();
+                                if let Ok(tid) = resolved {
+                                    return Some(tid);
+                                }
+                            }
+                            None
                         });
                     if let Some(tid) = tid_opt {
                         let last = segs.last().unwrap();
@@ -1544,6 +1602,126 @@ impl Sema {
                         }
                         return Ok((ConstVal::Aggregate { bytes, relocs }, struct_ty));
                     }
+                    // Generic enum tuple variant constructor with inferred type/const arguments
+                    // (e.g. `SmallStrKind::Array(astr)`).
+                    if let Some((gid, v_idx)) = self.resolve_generic_enum_variant_path(segs, mod_id)
+                        && let crate::rust::sema::generics::GenericTypeKind::Enum(edecl) =
+                            self.generic_types[gid.0 as usize].kind.clone()
+                        && let Some(var) = edecl.variants.get(v_idx)
+                        && let StructKind::Tuple(tfs) = &var.kind
+                        && tfs.len() == args.len()
+                    {
+                        let gmod = self.generic_types[gid.0 as usize].mod_id;
+                        let generics = edecl.generics.clone();
+                        let mut inf_types = BTreeMap::new();
+                        let mut inf_consts = BTreeMap::new();
+                        if let Some(exp) = expected_ty
+                            && let Some((og, omargs)) = self.mono_type_origin.get(&exp).cloned()
+                            && og == gid
+                        {
+                            for (gp, ma) in generics.iter().zip(omargs.iter()) {
+                                match (gp, ma) {
+                                    (
+                                        GenericParam::Type { name, .. },
+                                        crate::rust::sema::generics::MonoArg::Type(t),
+                                    ) => {
+                                        inf_types.insert(name.clone(), *t);
+                                    }
+                                    (
+                                        GenericParam::Const { name, ty, .. },
+                                        crate::rust::sema::generics::MonoArg::Const(v),
+                                    ) => {
+                                        let cty =
+                                            self.resolve_type(ty, gmod, None).unwrap_or(TY_USIZE);
+                                        inf_consts.insert(name.clone(), (*v, cty));
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        let mut eval_args = Vec::with_capacity(args.len());
+                        for (a, tf) in args.iter().zip(tfs.iter()) {
+                            let (av, aty) = self.eval_const_expr(a, None, mod_id, self_ty)?;
+                            self.unify_type_expr(
+                                &tf.ty,
+                                aty,
+                                &generics,
+                                &mut inf_types,
+                                &mut inf_consts,
+                                gmod,
+                                None,
+                            );
+                            eval_args.push((av, aty));
+                        }
+                        let mut mono_args = Vec::with_capacity(generics.len());
+                        let mut ok = true;
+                        for gp in &generics {
+                            match gp {
+                                GenericParam::Type { name, .. } => {
+                                    if let Some(&t) = inf_types.get(name) {
+                                        mono_args
+                                            .push(crate::rust::sema::generics::MonoArg::Type(t));
+                                    } else {
+                                        ok = false;
+                                    }
+                                }
+                                GenericParam::Const { name, .. } => {
+                                    if let Some(&(v, _)) = inf_consts.get(name) {
+                                        mono_args
+                                            .push(crate::rust::sema::generics::MonoArg::Const(v));
+                                    } else {
+                                        ok = false;
+                                    }
+                                }
+                            }
+                        }
+                        if ok
+                            && let Ok(enum_ty) =
+                                self.instantiate_generic_type_mono(gid, mono_args, expr.span)
+                            && let TypeKind::Enum(e) = self.types.get(enum_ty).clone()
+                        {
+                            if !self.is_const_layout_known(enum_ty) {
+                                return Err(RustError::new(
+                                    Phase::Sema,
+                                    expr.span,
+                                    "type layout not yet resolved",
+                                ));
+                            }
+                            let mut bytes = vec![0u8; e.size as usize];
+                            let mut relocs = Vec::new();
+                            encode_enum_tag_or_niche(
+                                &self.types,
+                                &e,
+                                v_idx,
+                                0,
+                                &mut bytes,
+                                &mut relocs,
+                            );
+                            let fields = e.variants[v_idx].fields.clone();
+                            let payload_off = e.payload_offset;
+                            for ((av, av_ty), fi) in eval_args.into_iter().zip(fields.iter()) {
+                                let (av, _) =
+                                    self.coerce_const_unsized(av, av_ty, fi.ty, expr.span)?;
+                                let off = (payload_off + fi.offset) as usize;
+                                let fsz = self.types.size_of(fi.ty) as usize;
+                                if off + fsz > bytes.len() {
+                                    return Err(RustError::new(
+                                        Phase::Sema,
+                                        expr.span,
+                                        "type layout not yet resolved",
+                                    ));
+                                }
+                                av.encode(
+                                    &self.types,
+                                    fi.ty,
+                                    off,
+                                    &mut bytes[off..off + fsz],
+                                    &mut relocs,
+                                );
+                            }
+                            return Ok((ConstVal::Aggregate { bytes, relocs }, enum_ty));
+                        }
+                    }
                     // Generic tuple struct constructor with inferred type arguments.
                     if let Some(gid) = self.resolve_generic_type_path(segs, mod_id)
                         && let crate::rust::sema::generics::GenericTypeKind::Struct(sdecl) =
@@ -1862,7 +2040,26 @@ impl Sema {
                         }
                     }
                 }
-                let (rv, rty) = self.eval_const_expr(receiver, None, mod_id, self_ty)?;
+                let (rv, rty) = match self.eval_const_expr(receiver, None, mod_id, self_ty) {
+                    Ok(pair) => pair,
+                    Err(orig_err) => {
+                        if matches!(method.as_str(), "unwrap" | "expect")
+                            && let Some(exp) = expected_ty
+                            && let Some(opt_gid) = self.core_option_gid()
+                            && let Ok(opt_ty) = self.instantiate_generic_type_mono(
+                                opt_gid,
+                                vec![crate::rust::sema::generics::MonoArg::Type(exp)],
+                                expr.span,
+                            )
+                            && let Ok(pair) =
+                                self.eval_const_expr(receiver, Some(opt_ty), mod_id, self_ty)
+                        {
+                            pair
+                        } else {
+                            return Err(orig_err);
+                        }
+                    }
+                };
                 if matches!(rv, ConstVal::UntypedNone) && args.is_empty() {
                     if method == "is_some" {
                         return Ok((ConstVal::Bool(false), TY_BOOL));
@@ -3339,6 +3536,26 @@ impl Sema {
                     }
                     (ConstVal::Bool(b), TypeKind::Int(_)) => ConstVal::Int(i128::from(b)),
                     (ConstVal::Char(c), TypeKind::Int(_)) => ConstVal::Int(i128::from(c)),
+                    (ConstVal::Aggregate { ref bytes, .. }, TypeKind::Int(_))
+                        if matches!(self.types.get(src_ty), TypeKind::Enum(_)) =>
+                    {
+                        let tag_ty = match self.types.get(src_ty) {
+                            TypeKind::Enum(et) => et.tag_ty,
+                            _ => unreachable!(),
+                        };
+                        let tsz = (self.types.size_of(tag_ty) as usize).min(bytes.len());
+                        let mut raw: u128 = 0;
+                        for (i, &b) in bytes.iter().take(tsz).enumerate() {
+                            raw |= u128::from(b) << (i * 8);
+                        }
+                        let disc = if self.types.is_signed_int(tag_ty) && tsz > 0 && tsz < 16 {
+                            let shift = 128 - tsz * 8;
+                            ((raw as i128) << shift) >> shift
+                        } else {
+                            raw as i128
+                        };
+                        ConstVal::Int(mask_int(&self.types, target_ty, disc))
+                    }
                     (ConstVal::CStr(b), TypeKind::Ptr { .. }) => ConstVal::CStr(b),
                     (ConstVal::Bytes(b), TypeKind::Ptr { .. }) => ConstVal::Bytes(b),
                     (other, _) => other,

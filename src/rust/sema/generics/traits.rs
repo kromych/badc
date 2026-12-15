@@ -575,10 +575,14 @@ impl Sema {
             let saved = core::mem::take(&mut self.subst_stack);
             self.subst_stack.push(subst.clone());
             let lhs_res = self.resolve_type(lhs_te, mod_id, self_ty);
+            let tr_gens = self.traits[btid.0 as usize].decl.generics.clone();
             let mut arg_tys = Vec::new();
             let mut args_ok = true;
             if !explicit_args.is_empty() {
-                for ga in explicit_args {
+                for (gidx, ga) in explicit_args.iter().enumerate() {
+                    if matches!(tr_gens.get(gidx), Some(GenericParam::Const { .. })) {
+                        continue;
+                    }
                     if let GenericArg::Type(te) = ga {
                         if let Ok(t) = self.resolve_type(te, mod_id, self_ty) {
                             arg_tys.push(t);
@@ -698,13 +702,17 @@ impl Sema {
             let Some(btid) = self.resolve_trait_path(&bpath, mod_id) else {
                 return false;
             };
+            let tr_gens = self.traits[btid.0 as usize].decl.generics.clone();
             let mut arg_tys = Vec::new();
             if !explicit_args.is_empty() {
                 if let Some(s) = subst {
                     self.push_subst(s.clone());
                 }
                 let mut ok_all = true;
-                for ga in explicit_args {
+                for (gidx, ga) in explicit_args.iter().enumerate() {
+                    if matches!(tr_gens.get(gidx), Some(GenericParam::Const { .. })) {
+                        continue;
+                    }
                     if let GenericArg::Type(te) = ga {
                         if let Ok(t) = self.resolve_type(te, mod_id, Some(concrete_ty)) {
                             arg_tys.push(t);
@@ -1083,14 +1091,17 @@ impl Sema {
                     } else {
                         (None, true)
                     }
-                } else if let Some(subst) = self.match_impl_target_with_trait_args(
+                } else if let Some(subst) = self.match_impl_target_with_trait_args_where(
                     imp_gens,
                     imp_target,
                     target_ty,
                     imp_trait_id,
                     trait_args,
                     trait_arg_tys,
+                    &block.where_assoc_bounds,
+                    &block.where_trait_bounds,
                     imp_mod,
+                    false,
                 ) && self.satisfies_subst_bounds(&subst, imp_gens, imp_mod, 1)
                     && self.satisfies_where_trait_bounds(
                         &subst,
@@ -1103,13 +1114,15 @@ impl Sema {
                     (Some(subst), true)
                 } else if trait_arg_tys.is_empty()
                     && !trait_args.is_empty()
-                    && let Some(subst) = self.match_impl_target_with_trait_args_ex(
+                    && let Some(subst) = self.match_impl_target_with_trait_args_where(
                         imp_gens,
                         imp_target,
                         target_ty,
                         imp_trait_id,
                         trait_args,
                         trait_arg_tys,
+                        &block.where_assoc_bounds,
+                        &block.where_trait_bounds,
                         imp_mod,
                         true,
                     )
@@ -2278,14 +2291,17 @@ impl Sema {
             } else {
                 self.assoc_type_active
                     .push((concrete_ty, idx, String::from(assoc_name)));
-                let m = self.match_impl_target_with_trait_args(
+                let m = self.match_impl_target_with_trait_args_where(
                     imp_gens,
                     imp_target,
                     concrete_ty,
                     imp_trait_id,
                     imp_targs,
                     trait_arg_tys,
+                    &block.where_assoc_bounds,
+                    &block.where_trait_bounds,
                     imp_mod,
+                    false,
                 );
                 self.assoc_type_active.pop();
                 m
@@ -2593,7 +2609,7 @@ impl Sema {
         None
     }
 
-    fn lookup_trait_impl_or_default_type(
+    pub(crate) fn lookup_trait_impl_or_default_type(
         &self,
         imp: &TraitImplTemplate,
         assoc_name: &str,

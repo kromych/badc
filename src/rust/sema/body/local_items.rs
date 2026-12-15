@@ -54,11 +54,28 @@ impl<'a> BodyChecker<'a> {
         let local_gi_start = self.sema.generic_impls.len();
         let local_gt_start = self.sema.generic_types.len();
         let mut done_consts = vec![false; flat_items.len()];
+        let mut done_enums = vec![false; flat_items.len()];
         let types_before_local_structs = self.sema.types.len();
         let mut reserved_structs: Vec<(usize, TypeId)> = Vec::new();
         let mut pre_reg_trait_impls: Vec<Option<usize>> = vec![None; flat_items.len()];
         let mut pre_reg_traits = vec![false; flat_items.len()];
         for rank in 0..=7 {
+            if rank == 2 {
+                // Pre-register pure unit enums before local type aliases so
+                // `type TagPrim = SizeToTag<{ size_of::<Tag>() }>` resolves `Tag`.
+                for (si, item) in flat_items.iter().enumerate() {
+                    if let ItemKind::Enum(e) = &item.kind
+                        && e.generics.is_empty()
+                        && e.variants
+                            .iter()
+                            .all(|v| matches!(v.kind, StructKind::Unit))
+                        && !done_enums[si]
+                        && self.check_local_item(item).is_ok()
+                    {
+                        done_enums[si] = true;
+                    }
+                }
+            }
             if rank == 3 {
                 // Pre-register local traits before trait impl headers so `trait T; impl T for S`
                 // resolves `T` even when pre-registered for associated-type fields.
@@ -241,7 +258,7 @@ impl<'a> BodyChecker<'a> {
             }
             for (si, item) in flat_items.iter().enumerate() {
                 if item_rank(&item.kind) == rank {
-                    if done_consts[si] || pre_reg_traits[si] {
+                    if done_consts[si] || done_enums[si] || pre_reg_traits[si] {
                         continue;
                     }
                     if rank == 3 && reserved_structs.iter().any(|&(rsi, _)| rsi == si) {
@@ -443,6 +460,7 @@ impl<'a> BodyChecker<'a> {
                         | ItemKind::Union(_)
                         | ItemKind::TypeAlias { .. }
                         | ItemKind::Use(_)
+                        | ItemKind::ExternCrate { .. }
                         | ItemKind::Trait(_)
                 )
             })
@@ -1130,6 +1148,28 @@ impl<'a> BodyChecker<'a> {
                     *slot = Some(self.sema.modules[self.mod_id].clone());
                 }
                 self.sema.apply_use_tree(self.mod_id, &[], tree);
+            }
+            ItemKind::ExternCrate { name, alias } => {
+                let bind = alias.as_deref().unwrap_or(name.as_str());
+                if bind != "_" {
+                    let target = if name == "self" {
+                        Some(self.sema.modules[self.mod_id].crate_root)
+                    } else if (name == "core" || name == "alloc" || name == "std")
+                        && self.sema.resolve_extern_crate(self.mod_id, name).is_none()
+                    {
+                        self.sema.core_mod_id
+                    } else {
+                        self.sema.resolve_extern_crate(self.mod_id, name)
+                    };
+                    if let Some(target_mod) = target {
+                        let prev = self.sema.modules[self.mod_id]
+                            .submodules
+                            .insert(alloc::string::String::from(bind), target_mod);
+                        if let Some(r) = self.local_submod_restores.last_mut() {
+                            r.push((alloc::string::String::from(bind), prev));
+                        }
+                    }
+                }
             }
             ItemKind::ExternBlock(eb) => {
                 if let Some(slot) = self.local_mod_restores.last_mut()

@@ -180,6 +180,8 @@ pub(super) fn expr_has_untyped_num_lit(e: &Expr) -> bool {
         }
         ExprKind::Tuple(es) | ExprKind::Array(es) => es.iter().any(expr_has_untyped_num_lit),
         ExprKind::ArrayRepeat { value, .. } => expr_has_untyped_num_lit(value),
+        ExprKind::Index { base, .. } => expr_has_untyped_num_lit(base),
+        ExprKind::Match { arms, .. } => arms.iter().any(|a| expr_has_untyped_num_lit(&a.body)),
         ExprKind::Range { start, end, .. } => {
             start.as_deref().is_some_and(expr_has_untyped_num_lit)
                 || end.as_deref().is_some_and(expr_has_untyped_num_lit)
@@ -359,21 +361,95 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
             };
             blk_needs(then_blk) || else_expr.as_deref().is_some_and(expr_needs_inference_hint)
         }
-        ExprKind::Match { arms, .. } => arms.iter().any(|a| {
-            if let ExprKind::Path {
-                segs,
-                parent_ty_args,
-                ty_args,
-            } = &a.body.kind
-                && segs.len() == 1
-                && parent_ty_args.is_empty()
-                && ty_args.is_empty()
-                && pat_binds_name(&a.pat, &segs[0])
-            {
-                return false;
+        ExprKind::Match { arms, .. } => {
+            let mut has_untyped_num_arm = false;
+            let mut has_other_hint_arm = false;
+            let mut has_concrete_cast_or_typed_lit = false;
+            let is_concrete_ctor = |body: &Expr, vname: &str| {
+                matches!(
+                    &body.kind,
+                    ExprKind::Call { callee, args }
+                        if args.len() == 1
+                            && matches!(
+                                &callee.kind,
+                                ExprKind::Path { segs, parent_ty_args, ty_args }
+                                    if parent_ty_args.is_empty()
+                                        && ty_args.is_empty()
+                                        && segs.last().map(String::as_str) == Some(vname)
+                            )
+                            && !expr_needs_inference_hint(&args[0])
+                )
+            };
+            let has_concrete_some_arm = arms.iter().any(|a| is_concrete_ctor(&a.body, "Some"));
+            let has_concrete_ok_and_err = arms.iter().any(|a| is_concrete_ctor(&a.body, "Ok"))
+                && arms.iter().any(|a| is_concrete_ctor(&a.body, "Err"));
+            fn arm_is_diverging(e: &Expr) -> bool {
+                match &e.kind {
+                    ExprKind::Return { .. }
+                    | ExprKind::Break { value: None, .. }
+                    | ExprKind::Continue { .. } => true,
+                    ExprKind::Block { block, .. } => {
+                        if let Some(t) = block.tail.as_deref() {
+                            arm_is_diverging(t)
+                        } else {
+                            block.stmts.last().is_some_and(|st| match &st.kind {
+                                StmtKind::Expr { expr, .. } => arm_is_diverging(expr),
+                                _ => false,
+                            })
+                        }
+                    }
+                    _ => false,
+                }
             }
-            expr_needs_inference_hint(&a.body)
-        }),
+            for a in arms {
+                if arm_is_diverging(&a.body) {
+                    continue;
+                }
+                if let ExprKind::Path {
+                    segs,
+                    parent_ty_args,
+                    ty_args,
+                } = &a.body.kind
+                    && segs.len() == 1
+                    && parent_ty_args.is_empty()
+                    && ty_args.is_empty()
+                    && pat_binds_name(&a.pat, &segs[0])
+                {
+                    continue;
+                }
+                if is_bare_none_path(&a.body) && has_concrete_some_arm {
+                    continue;
+                }
+                if is_concrete_ctor(&a.body, "Some") {
+                    continue;
+                }
+                if has_concrete_ok_and_err
+                    && (is_concrete_ctor(&a.body, "Ok") || is_concrete_ctor(&a.body, "Err"))
+                {
+                    continue;
+                }
+                if is_untyped_int_expr(&a.body) || is_untyped_float_expr(&a.body) {
+                    has_untyped_num_arm = true;
+                } else if expr_needs_inference_hint(&a.body) {
+                    has_other_hint_arm = true;
+                } else if matches!(
+                    &a.body.kind,
+                    ExprKind::Cast { ty, .. } if !type_expr_has_infer(ty)
+                ) || matches!(
+                    &a.body.kind,
+                    ExprKind::IntLit {
+                        suffix: Some(_),
+                        ..
+                    } | ExprKind::FloatLit {
+                        suffix: Some(_),
+                        ..
+                    }
+                ) {
+                    has_concrete_cast_or_typed_lit = true;
+                }
+            }
+            has_other_hint_arm || (has_untyped_num_arm && !has_concrete_cast_or_typed_lit)
+        }
         ExprKind::MethodCall {
             receiver,
             method,
@@ -387,7 +463,23 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
             && args.is_empty())
             || (method == "collect"
                 && args.is_empty()
+                && ty_args.iter().any(|ga| {
+                    matches!(
+                        ga,
+                        GenericArg::Type(TypeExpr {
+                            kind: TypeExprKind::Path { segs, args: pa },
+                            ..
+                        }) if matches!(segs.last().map(String::as_str), Some("Result" | "Option"))
+                            && pa.iter().any(|a| matches!(a, GenericArg::Type(t) if type_expr_has_infer(t)))
+                    )
+                }))
+            || (method == "collect"
+                && args.is_empty()
                 && expr_needs_inference_hint(receiver)
+                && ty_args
+                    .iter()
+                    .any(|ga| matches!(ga, GenericArg::Type(t) if type_expr_has_infer(t))))
+            || (method != "collect"
                 && ty_args
                     .iter()
                     .any(|ga| matches!(ga, GenericArg::Type(t) if type_expr_has_infer(t))))

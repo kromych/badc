@@ -107,7 +107,7 @@ pub mod iter {
 
         #[inline]
         fn chain<U: IntoIterator<Item = Self::Item>>(self, other: U) -> Chain<Self, U::IntoIter> {
-            Chain { a: self, b: other.into_iter(), a_done: false }
+            Chain { a: self, b: other.into_iter(), a_done: false, b_done: false }
         }
 
         #[inline]
@@ -1437,6 +1437,7 @@ pub mod iter {
         pub a: A,
         pub b: B,
         pub a_done: bool,
+        pub b_done: bool,
     }
 
     pub struct TakeWhile<I, P> {
@@ -1553,16 +1554,39 @@ pub mod iter {
                     Option::None => { self.a_done = true; }
                 }
             }
-            self.b.next()
+            if self.b_done {
+                Option::None
+            } else {
+                self.b.next()
+            }
         }
         #[inline]
         fn size_hint(&self) -> (usize, Option<usize>) {
             if self.a_done {
-                self.b.size_hint()
+                if self.b_done { (0, Option::Some(0)) } else { self.b.size_hint() }
+            } else if self.b_done {
+                self.a.size_hint()
             } else {
                 let (al, _) = self.a.size_hint();
                 let (bl, _) = self.b.size_hint();
                 (al.saturating_add(bl), Option::None)
+            }
+        }
+    }
+
+    impl<A: DoubleEndedIterator, B: DoubleEndedIterator<Item = A::Item>> DoubleEndedIterator for Chain<A, B> {
+        #[inline]
+        fn next_back(&mut self) -> Option<A::Item> {
+            if !self.b_done {
+                match self.b.next_back() {
+                    Option::Some(x) => return Option::Some(x),
+                    Option::None => { self.b_done = true; }
+                }
+            }
+            if self.a_done {
+                Option::None
+            } else {
+                self.a.next_back()
             }
         }
     }
@@ -1694,6 +1718,13 @@ pub mod iter {
         }
     }
 
+    impl<T> ExactSizeIterator for Once<T> {
+        #[inline]
+        fn len(&self) -> usize {
+            if self.inner.is_some() { 1 } else { 0 }
+        }
+    }
+
     #[inline]
     pub fn once<T>(value: T) -> Once<T> {
         Once { inner: Option::Some(value) }
@@ -1712,6 +1743,13 @@ pub mod iter {
         #[inline]
         fn size_hint(&self) -> (usize, Option<usize>) {
             (0, Option::Some(0))
+        }
+    }
+
+    impl<T> ExactSizeIterator for Empty<T> {
+        #[inline]
+        fn len(&self) -> usize {
+            0
         }
     }
 

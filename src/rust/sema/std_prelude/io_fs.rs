@@ -352,6 +352,16 @@ pub mod io {
             }
         }
     }
+    impl crate::convert::From<crate::ffi::NulError> for Error {
+        fn from(_: crate::ffi::NulError) -> Error {
+            Error {
+                kind_: ErrorKind::InvalidInput,
+                msg_: String::from("data provided contains a nul byte"),
+                inner_: Option::None,
+                os_code_: Option::None,
+            }
+        }
+    }
     impl crate::fmt::Display for Error {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             if self.msg_.is_empty() {
@@ -745,6 +755,21 @@ pub mod io {
     }
 
     impl<W: Write> Write for &mut W {
+        fn write(&mut self, buf: &[u8]) -> Result<usize> {
+            (**self).write(buf)
+        }
+        fn flush(&mut self) -> Result<()> {
+            (**self).flush()
+        }
+    }
+
+    impl<R: Read + ?Sized> Read for crate::boxed::Box<R> {
+        fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
+            (**self).read(buf)
+        }
+    }
+
+    impl<W: Write + ?Sized> Write for crate::boxed::Box<W> {
         fn write(&mut self, buf: &[u8]) -> Result<usize> {
             (**self).write(buf)
         }
@@ -1479,6 +1504,15 @@ pub mod path {
             let _ = buf.set_extension(extension);
             buf
         }
+        pub fn with_added_extension<S: crate::convert::AsRef<OsStr>>(&self, extension: S) -> PathBuf {
+            let ext = <S as crate::convert::AsRef<OsStr>>::as_ref(&extension).to_str().unwrap_or("");
+            let mut s = crate::string::String::from(self.as_str());
+            if !ext.is_empty() && !s.is_empty() {
+                s.push('.');
+                s.push_str(ext);
+            }
+            PathBuf::from(s)
+        }
         pub fn display(&self) -> Display {
             Display { path: self }
         }
@@ -2001,6 +2035,38 @@ pub mod path {
     impl crate::convert::From<PathBuf> for crate::sync::Arc<Path> {
         fn from(p: PathBuf) -> crate::sync::Arc<Path> {
             <crate::sync::Arc<Path> as crate::convert::From<&Path>>::from(p.as_path())
+        }
+    }
+    impl crate::convert::From<crate::boxed::Box<Path>> for crate::sync::Arc<Path> {
+        fn from(p: crate::boxed::Box<Path>) -> crate::sync::Arc<Path> {
+            <crate::sync::Arc<Path> as crate::convert::From<&Path>>::from(&*p)
+        }
+    }
+    impl crate::convert::From<&Path> for crate::rc::Rc<Path> {
+        fn from(p: &Path) -> crate::rc::Rc<Path> {
+            let bs = p.as_str().as_bytes();
+            let len = bs.len();
+            let hdr = 2 * crate::mem::size_of::<usize>();
+            let raw = unsafe { crate::alloc::malloc(hdr + len) };
+            unsafe {
+                *(raw as *mut usize) = 1;
+                *((raw as usize + crate::mem::size_of::<usize>()) as *mut usize) = 1;
+                if len > 0 {
+                    crate::alloc::memcpy(((raw as usize) + hdr) as *mut u8, bs.as_ptr(), len);
+                }
+                let fat = crate::ptr::slice_from_raw_parts(raw as *const u8, len);
+                crate::rc::Rc { __rc_ptr: crate::mem::transmute::<*const [u8], *mut crate::rc::RcInner<Path>>(fat) }
+            }
+        }
+    }
+    impl crate::convert::From<PathBuf> for crate::rc::Rc<Path> {
+        fn from(p: PathBuf) -> crate::rc::Rc<Path> {
+            <crate::rc::Rc<Path> as crate::convert::From<&Path>>::from(p.as_path())
+        }
+    }
+    impl crate::convert::From<crate::boxed::Box<Path>> for crate::rc::Rc<Path> {
+        fn from(p: crate::boxed::Box<Path>) -> crate::rc::Rc<Path> {
+            <crate::rc::Rc<Path> as crate::convert::From<&Path>>::from(&*p)
         }
     }
     impl crate::fmt::Debug for PathBuf {
@@ -2729,6 +2795,39 @@ pub mod fs {
     }
 
     impl Seek for &File {
+        fn seek(&mut self, pos: SeekFrom) -> Result<u64> {
+            let (off, whence) = match pos {
+                SeekFrom::Start(n) => (n as isize, 0),
+                SeekFrom::Current(n) => (n as isize, 1),
+                SeekFrom::End(n) => (n as isize, 2),
+            };
+            if unsafe { fseek(self.fp, off, whence) } != 0 {
+                return CoreResult::Err(Error::from(ErrorKind::Other));
+            }
+            let cur = unsafe { ftell(self.fp) };
+            if cur < 0 { CoreResult::Err(Error::from(ErrorKind::Other)) } else { CoreResult::Ok(cur as u64) }
+        }
+    }
+
+    impl Read for crate::sync::Arc<File> {
+        fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
+            let n = unsafe { fread(buf.as_mut_ptr(), 1, buf.len(), self.fp) };
+            CoreResult::Ok(n)
+        }
+    }
+
+    impl Write for crate::sync::Arc<File> {
+        fn write(&mut self, buf: &[u8]) -> Result<usize> {
+            let n = unsafe { fwrite(buf.as_ptr(), 1, buf.len(), self.fp) };
+            CoreResult::Ok(n)
+        }
+        fn flush(&mut self) -> Result<()> {
+            let _ = unsafe { fflush(self.fp) };
+            CoreResult::Ok(())
+        }
+    }
+
+    impl Seek for crate::sync::Arc<File> {
         fn seek(&mut self, pos: SeekFrom) -> Result<u64> {
             let (off, whence) = match pos {
                 SeekFrom::Start(n) => (n as isize, 0),

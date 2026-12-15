@@ -334,6 +334,32 @@ pub mod slice {
         }
     }
 
+    impl<T> crate::iter::DoubleEndedIterator for Chunks<T> {
+        fn next_back(&mut self) -> Option<&[T]> {
+            if self.size == 0 || self.pos >= self.data.len() {
+                return Option::None;
+            }
+            let rem = self.data.len() - self.pos;
+            let r = rem % self.size;
+            let chunk_len = if r == 0 { self.size } else { r };
+            let split = self.data.len() - chunk_len;
+            let chunk = &self.data[split..];
+            self.data = &self.data[..split];
+            Option::Some(chunk)
+        }
+    }
+
+    impl<T> crate::iter::ExactSizeIterator for Chunks<T> {
+        fn len(&self) -> usize {
+            if self.size == 0 || self.pos >= self.data.len() {
+                0
+            } else {
+                let rem = self.data.len() - self.pos;
+                rem / self.size + if rem % self.size != 0 { 1 } else { 0 }
+            }
+        }
+    }
+
     #[inline]
     pub fn iter<T>(s: &[T]) -> SliceIter<T> {
         let end = s.len();
@@ -371,6 +397,18 @@ pub mod slice {
         type Item = &[T];
         fn next(&mut self) -> Option<&[T]> {
             ChunksExact::next(self)
+        }
+    }
+
+    impl<T> crate::iter::DoubleEndedIterator for ChunksExact<T> {
+        fn next_back(&mut self) -> Option<&[T]> {
+            if self.size == 0 || self.pos + self.size > self.end {
+                return Option::None;
+            }
+            let new_end = self.end - self.size;
+            let chunk = &self.data[new_end..self.end];
+            self.end = new_end;
+            Option::Some(chunk)
         }
     }
 
@@ -421,6 +459,31 @@ pub mod slice {
         type Item = &mut [T];
         fn next(&mut self) -> Option<&mut [T]> {
             ChunksMut::next(self)
+        }
+    }
+
+    impl<T> crate::iter::DoubleEndedIterator for ChunksMut<T> {
+        fn next_back(&mut self) -> Option<&mut [T]> {
+            if self.size == 0 || self.pos >= self.len {
+                return Option::None;
+            }
+            let rem = self.len - self.pos;
+            let r = rem % self.size;
+            let chunk_len = if r == 0 { self.size } else { r };
+            let split = self.len - chunk_len;
+            self.len = split;
+            unsafe { Option::Some(from_raw_parts_mut(self.ptr.add(split), chunk_len)) }
+        }
+    }
+
+    impl<T> crate::iter::ExactSizeIterator for ChunksMut<T> {
+        fn len(&self) -> usize {
+            if self.size == 0 || self.pos >= self.len {
+                0
+            } else {
+                let rem = self.len - self.pos;
+                rem / self.size + if rem % self.size != 0 { 1 } else { 0 }
+            }
         }
     }
 

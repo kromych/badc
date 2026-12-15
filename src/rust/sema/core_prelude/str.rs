@@ -1090,6 +1090,163 @@ pub mod str {
         SplitNFn { s, pred, pos: 0, rem: n, done: n == 0 }
     }
 
+    pub struct RSplitNChar {
+        pub s: &str,
+        pub sep: u8,
+        pub end: usize,
+        pub rem: usize,
+        pub done: bool,
+    }
+
+    impl RSplitNChar {
+        pub fn next(&mut self) -> Option<&str> {
+            if self.done || self.rem == 0 {
+                return Option::None;
+            }
+            if self.rem == 1 {
+                self.rem = 0;
+                self.done = true;
+                return Option::Some(&self.s[..self.end]);
+            }
+            let bytes = self.s.as_bytes();
+            let mut i = self.end;
+            while i > 0 {
+                i -= 1;
+                if bytes[i] == self.sep {
+                    let prev_end = self.end;
+                    self.end = i;
+                    self.rem -= 1;
+                    return Option::Some(&self.s[i + 1..prev_end]);
+                }
+            }
+            self.rem = 0;
+            self.done = true;
+            Option::Some(&self.s[..self.end])
+        }
+    }
+
+    impl crate::iter::Iterator for RSplitNChar {
+        type Item = &str;
+        fn next(&mut self) -> Option<&str> {
+            RSplitNChar::next(self)
+        }
+    }
+
+    pub fn rsplitn_char(s: &str, n: usize, ch: char) -> RSplitNChar {
+        RSplitNChar {
+            s,
+            sep: (ch as u32) as u8,
+            end: s.len(),
+            rem: n,
+            done: n == 0,
+        }
+    }
+
+    pub struct RSplitNStr {
+        pub s: &str,
+        pub pat: &str,
+        pub end: usize,
+        pub rem: usize,
+        pub done: bool,
+    }
+
+    impl RSplitNStr {
+        pub fn next(&mut self) -> Option<&str> {
+            if self.done || self.rem == 0 {
+                return Option::None;
+            }
+            if self.rem == 1 {
+                self.rem = 0;
+                self.done = true;
+                return Option::Some(&self.s[..self.end]);
+            }
+            let head = &self.s[..self.end];
+            match rfind(head, self.pat) {
+                Option::Some(off) => {
+                    let prev_end = self.end;
+                    self.end = off;
+                    self.rem -= 1;
+                    Option::Some(&self.s[off + self.pat.len()..prev_end])
+                }
+                Option::None => {
+                    self.rem = 0;
+                    self.done = true;
+                    Option::Some(head)
+                }
+            }
+        }
+    }
+
+    impl crate::iter::Iterator for RSplitNStr {
+        type Item = &str;
+        fn next(&mut self) -> Option<&str> {
+            RSplitNStr::next(self)
+        }
+    }
+
+    pub fn rsplitn(s: &str, n: usize, pat: &str) -> RSplitNStr {
+        RSplitNStr {
+            s,
+            pat,
+            end: s.len(),
+            rem: n,
+            done: n == 0,
+        }
+    }
+
+    pub struct RSplitNFn<F> {
+        pub s: &str,
+        pub pred: F,
+        pub end: usize,
+        pub rem: usize,
+        pub done: bool,
+    }
+
+    impl<F: FnMut(char) -> bool> crate::iter::Iterator for RSplitNFn<F> {
+        type Item = &str;
+        fn next(&mut self) -> Option<&str> {
+            if self.done || self.rem == 0 {
+                return Option::None;
+            }
+            if self.rem == 1 {
+                self.rem = 0;
+                self.done = true;
+                return Option::Some(&self.s[..self.end]);
+            }
+            let head = &self.s[..self.end];
+            let mut ci = char_indices(head);
+            let mut last_match: Option<(usize, usize)> = Option::None;
+            while let Option::Some((off, ch)) = ci.next() {
+                if (self.pred)(ch) {
+                    last_match = Option::Some((off, ch.len_utf8()));
+                }
+            }
+            match last_match {
+                Option::Some((off, clen)) => {
+                    let prev_end = self.end;
+                    self.end = off;
+                    self.rem -= 1;
+                    Option::Some(&self.s[off + clen..prev_end])
+                }
+                Option::None => {
+                    self.rem = 0;
+                    self.done = true;
+                    Option::Some(head)
+                }
+            }
+        }
+    }
+
+    pub fn rsplitn_fn<F: FnMut(char) -> bool>(s: &str, n: usize, pred: F) -> RSplitNFn<F> {
+        RSplitNFn {
+            s,
+            pred,
+            end: s.len(),
+            rem: n,
+            done: n == 0,
+        }
+    }
+
     pub struct MatchesStr {
         pub s: &str,
         pub pat: &str,
@@ -1379,28 +1536,28 @@ pub mod str {
     pub fn __parse_u128(s: &str) -> Result<u128, crate::num::ParseIntError> {
         let bs = s.as_bytes();
         if bs.len() == 0 {
-            return Result::Err(crate::num::ParseIntError);
+            return Result::Err(crate::num::ParseIntError { kind: crate::num::IntErrorKind::Empty });
         }
         let mut i: usize = 0;
         if bs[0] == b'+' {
             i = 1;
             if i >= bs.len() {
-                return Result::Err(crate::num::ParseIntError);
+                return Result::Err(crate::num::ParseIntError { kind: crate::num::IntErrorKind::InvalidDigit });
             }
         }
         let mut acc: u128 = 0;
         while i < bs.len() {
             let b = bs[i];
             if b < b'0' || b > b'9' {
-                return Result::Err(crate::num::ParseIntError);
+                return Result::Err(crate::num::ParseIntError { kind: crate::num::IntErrorKind::InvalidDigit });
             }
             let d = (b - b'0') as u128;
             match acc.checked_mul(10) {
                 Option::Some(m) => match m.checked_add(d) {
                     Option::Some(n) => { acc = n; }
-                    Option::None => return Result::Err(crate::num::ParseIntError),
+                    Option::None => return Result::Err(crate::num::ParseIntError { kind: crate::num::IntErrorKind::PosOverflow }),
                 },
-                Option::None => return Result::Err(crate::num::ParseIntError),
+                Option::None => return Result::Err(crate::num::ParseIntError { kind: crate::num::IntErrorKind::PosOverflow }),
             }
             i += 1;
         }
@@ -1410,7 +1567,7 @@ pub mod str {
     pub fn __parse_i128(s: &str) -> Result<i128, crate::num::ParseIntError> {
         let bs = s.as_bytes();
         if bs.len() == 0 {
-            return Result::Err(crate::num::ParseIntError);
+            return Result::Err(crate::num::ParseIntError { kind: crate::num::IntErrorKind::Empty });
         }
         let mut neg = false;
         let mut i: usize = 0;
@@ -1421,13 +1578,13 @@ pub mod str {
             i = 1;
         }
         if i >= bs.len() {
-            return Result::Err(crate::num::ParseIntError);
+            return Result::Err(crate::num::ParseIntError { kind: crate::num::IntErrorKind::InvalidDigit });
         }
         let mut acc: i128 = 0;
         while i < bs.len() {
             let b = bs[i];
             if b < b'0' || b > b'9' {
-                return Result::Err(crate::num::ParseIntError);
+                return Result::Err(crate::num::ParseIntError { kind: crate::num::IntErrorKind::InvalidDigit });
             }
             let d = (b - b'0') as i128;
             match acc.checked_mul(10) {
@@ -1435,10 +1592,10 @@ pub mod str {
                     let next = if neg { m.checked_sub(d) } else { m.checked_add(d) };
                     match next {
                         Option::Some(n) => { acc = n; }
-                        Option::None => return Result::Err(crate::num::ParseIntError),
+                        Option::None => return Result::Err(crate::num::ParseIntError { kind: if neg { crate::num::IntErrorKind::NegOverflow } else { crate::num::IntErrorKind::PosOverflow } }),
                     }
                 }
-                Option::None => return Result::Err(crate::num::ParseIntError),
+                Option::None => return Result::Err(crate::num::ParseIntError { kind: if neg { crate::num::IntErrorKind::NegOverflow } else { crate::num::IntErrorKind::PosOverflow } }),
             }
             i += 1;
         }
@@ -1467,18 +1624,18 @@ pub mod str {
         }
     }
 
-    impl FromStr for i8 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<i8, crate::num::ParseIntError> { match __parse_i128(s) { Result::Ok(v) if v >= (i8::MIN as i128) && v <= (i8::MAX as i128) => Result::Ok(v as i8), _ => Result::Err(crate::num::ParseIntError) } } }
-    impl FromStr for i16 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<i16, crate::num::ParseIntError> { match __parse_i128(s) { Result::Ok(v) if v >= (i16::MIN as i128) && v <= (i16::MAX as i128) => Result::Ok(v as i16), _ => Result::Err(crate::num::ParseIntError) } } }
-    impl FromStr for i32 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<i32, crate::num::ParseIntError> { match __parse_i128(s) { Result::Ok(v) if v >= (i32::MIN as i128) && v <= (i32::MAX as i128) => Result::Ok(v as i32), _ => Result::Err(crate::num::ParseIntError) } } }
-    impl FromStr for i64 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<i64, crate::num::ParseIntError> { match __parse_i128(s) { Result::Ok(v) if v >= (i64::MIN as i128) && v <= (i64::MAX as i128) => Result::Ok(v as i64), _ => Result::Err(crate::num::ParseIntError) } } }
+    impl FromStr for i8 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<i8, crate::num::ParseIntError> { match __parse_i128(s) { Result::Ok(v) if v < (i8::MIN as i128) => Result::Err(crate::num::ParseIntError { kind: crate::num::IntErrorKind::NegOverflow }), Result::Ok(v) if v > (i8::MAX as i128) => Result::Err(crate::num::ParseIntError { kind: crate::num::IntErrorKind::PosOverflow }), Result::Ok(v) => Result::Ok(v as i8), Result::Err(e) => Result::Err(e) } } }
+    impl FromStr for i16 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<i16, crate::num::ParseIntError> { match __parse_i128(s) { Result::Ok(v) if v < (i16::MIN as i128) => Result::Err(crate::num::ParseIntError { kind: crate::num::IntErrorKind::NegOverflow }), Result::Ok(v) if v > (i16::MAX as i128) => Result::Err(crate::num::ParseIntError { kind: crate::num::IntErrorKind::PosOverflow }), Result::Ok(v) => Result::Ok(v as i16), Result::Err(e) => Result::Err(e) } } }
+    impl FromStr for i32 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<i32, crate::num::ParseIntError> { match __parse_i128(s) { Result::Ok(v) if v < (i32::MIN as i128) => Result::Err(crate::num::ParseIntError { kind: crate::num::IntErrorKind::NegOverflow }), Result::Ok(v) if v > (i32::MAX as i128) => Result::Err(crate::num::ParseIntError { kind: crate::num::IntErrorKind::PosOverflow }), Result::Ok(v) => Result::Ok(v as i32), Result::Err(e) => Result::Err(e) } } }
+    impl FromStr for i64 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<i64, crate::num::ParseIntError> { match __parse_i128(s) { Result::Ok(v) if v < (i64::MIN as i128) => Result::Err(crate::num::ParseIntError { kind: crate::num::IntErrorKind::NegOverflow }), Result::Ok(v) if v > (i64::MAX as i128) => Result::Err(crate::num::ParseIntError { kind: crate::num::IntErrorKind::PosOverflow }), Result::Ok(v) => Result::Ok(v as i64), Result::Err(e) => Result::Err(e) } } }
     impl FromStr for i128 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<i128, crate::num::ParseIntError> { __parse_i128(s) } }
-    impl FromStr for isize { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<isize, crate::num::ParseIntError> { match __parse_i128(s) { Result::Ok(v) if v >= (isize::MIN as i128) && v <= (isize::MAX as i128) => Result::Ok(v as isize), _ => Result::Err(crate::num::ParseIntError) } } }
-    impl FromStr for u8 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<u8, crate::num::ParseIntError> { match __parse_u128(s) { Result::Ok(v) if v <= (u8::MAX as u128) => Result::Ok(v as u8), _ => Result::Err(crate::num::ParseIntError) } } }
-    impl FromStr for u16 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<u16, crate::num::ParseIntError> { match __parse_u128(s) { Result::Ok(v) if v <= (u16::MAX as u128) => Result::Ok(v as u16), _ => Result::Err(crate::num::ParseIntError) } } }
-    impl FromStr for u32 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<u32, crate::num::ParseIntError> { match __parse_u128(s) { Result::Ok(v) if v <= (u32::MAX as u128) => Result::Ok(v as u32), _ => Result::Err(crate::num::ParseIntError) } } }
-    impl FromStr for u64 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<u64, crate::num::ParseIntError> { match __parse_u128(s) { Result::Ok(v) if v <= (u64::MAX as u128) => Result::Ok(v as u64), _ => Result::Err(crate::num::ParseIntError) } } }
+    impl FromStr for isize { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<isize, crate::num::ParseIntError> { match __parse_i128(s) { Result::Ok(v) if v < (isize::MIN as i128) => Result::Err(crate::num::ParseIntError { kind: crate::num::IntErrorKind::NegOverflow }), Result::Ok(v) if v > (isize::MAX as i128) => Result::Err(crate::num::ParseIntError { kind: crate::num::IntErrorKind::PosOverflow }), Result::Ok(v) => Result::Ok(v as isize), Result::Err(e) => Result::Err(e) } } }
+    impl FromStr for u8 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<u8, crate::num::ParseIntError> { match __parse_u128(s) { Result::Ok(v) if v <= (u8::MAX as u128) => Result::Ok(v as u8), Result::Ok(_) => Result::Err(crate::num::ParseIntError { kind: crate::num::IntErrorKind::PosOverflow }), Result::Err(e) => Result::Err(e) } } }
+    impl FromStr for u16 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<u16, crate::num::ParseIntError> { match __parse_u128(s) { Result::Ok(v) if v <= (u16::MAX as u128) => Result::Ok(v as u16), Result::Ok(_) => Result::Err(crate::num::ParseIntError { kind: crate::num::IntErrorKind::PosOverflow }), Result::Err(e) => Result::Err(e) } } }
+    impl FromStr for u32 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<u32, crate::num::ParseIntError> { match __parse_u128(s) { Result::Ok(v) if v <= (u32::MAX as u128) => Result::Ok(v as u32), Result::Ok(_) => Result::Err(crate::num::ParseIntError { kind: crate::num::IntErrorKind::PosOverflow }), Result::Err(e) => Result::Err(e) } } }
+    impl FromStr for u64 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<u64, crate::num::ParseIntError> { match __parse_u128(s) { Result::Ok(v) if v <= (u64::MAX as u128) => Result::Ok(v as u64), Result::Ok(_) => Result::Err(crate::num::ParseIntError { kind: crate::num::IntErrorKind::PosOverflow }), Result::Err(e) => Result::Err(e) } } }
     impl FromStr for u128 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<u128, crate::num::ParseIntError> { __parse_u128(s) } }
-    impl FromStr for usize { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<usize, crate::num::ParseIntError> { match __parse_u128(s) { Result::Ok(v) if v <= (usize::MAX as u128) => Result::Ok(v as usize), _ => Result::Err(crate::num::ParseIntError) } } }
+    impl FromStr for usize { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<usize, crate::num::ParseIntError> { match __parse_u128(s) { Result::Ok(v) if v <= (usize::MAX as u128) => Result::Ok(v as usize), Result::Ok(_) => Result::Err(crate::num::ParseIntError { kind: crate::num::IntErrorKind::PosOverflow }), Result::Err(e) => Result::Err(e) } } }
     impl FromStr for char {
         type Err = crate::num::ParseIntError;
         fn from_str(s: &str) -> Result<char, crate::num::ParseIntError> {
@@ -1486,9 +1643,9 @@ pub mod str {
             match it.next() {
                 Option::Some(c) => match it.next() {
                     Option::None => Result::Ok(c),
-                    Option::Some(_) => Result::Err(crate::num::ParseIntError),
+                    Option::Some(_) => Result::Err(crate::num::ParseIntError { kind: crate::num::IntErrorKind::InvalidDigit }),
                 },
-                Option::None => Result::Err(crate::num::ParseIntError),
+                Option::None => Result::Err(crate::num::ParseIntError { kind: crate::num::IntErrorKind::Empty }),
             }
         }
     }

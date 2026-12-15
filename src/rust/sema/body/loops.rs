@@ -1716,7 +1716,44 @@ impl<'a> BodyChecker<'a> {
                                 if segs.last().map(String::as_str) == Some("poll_fn")
                         )
                 )
-        );
+        ) || matches!(&inner.kind, ExprKind::Loop { body, .. } if {
+            fn expr_has_err_break(e: &Expr) -> bool {
+                match &e.kind {
+                    ExprKind::Break { value: Some(v), .. } => matches!(
+                        &v.kind,
+                        ExprKind::Call { callee, args } if args.len() == 1
+                            && matches!(
+                                &callee.kind,
+                                ExprKind::Path { segs, parent_ty_args, ty_args }
+                                    if parent_ty_args.is_empty()
+                                        && ty_args.is_empty()
+                                        && segs.last().map(String::as_str) == Some("Err")
+                            )
+                    ),
+                    ExprKind::Block { block, .. } => blk_has_err_break(block),
+                    ExprKind::If { then_blk, else_expr, .. }
+                    | ExprKind::IfLet { then_blk, else_expr, .. } => {
+                        blk_has_err_break(then_blk)
+                            || else_expr.as_deref().is_some_and(expr_has_err_break)
+                    }
+                    ExprKind::Match { arms, .. } => {
+                        arms.iter().any(|a| expr_has_err_break(&a.body))
+                    }
+                    _ => false,
+                }
+            }
+            fn blk_has_err_break(b: &Block) -> bool {
+                b.stmts.iter().any(|s| match &s.kind {
+                    StmtKind::Expr { expr, .. } => expr_has_err_break(expr),
+                    StmtKind::Let { init, else_blk, .. } => {
+                        init.as_ref().is_some_and(expr_has_err_break)
+                            || else_blk.as_ref().is_some_and(blk_has_err_break)
+                    }
+                    StmtKind::Item(_) => false,
+                }) || b.tail.as_deref().is_some_and(expr_has_err_break)
+            }
+            blk_has_err_break(body)
+        });
         let prev_try_ok = self.try_ok_hint;
         let prev_try_err = self.try_err_hint;
         let saved_try_csig = self.expected_closure_sig.clone();

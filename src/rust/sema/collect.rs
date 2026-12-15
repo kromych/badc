@@ -1410,6 +1410,9 @@ impl Sema {
                 let prev_inh = self.inherent_consts.len();
                 self.resolve_impl_consts_prelim();
                 self.resolve_consts_prelim();
+                if self.pending_consts.len() < prev_consts {
+                    self.resolve_uses();
+                }
                 let alias_prog = self.resolve_type_aliases_prelim();
                 if alias_prog
                     || self.pending_consts.len() < prev_consts
@@ -1668,6 +1671,7 @@ impl Sema {
                     file: imp.file,
                     block: alloc::rc::Rc::new(ImplBlock {
                         generics: Vec::new(),
+                        where_assoc_bounds: Vec::new(),
                         where_trait_bounds: Vec::new(),
                         trait_path: None,
                         target: imp.block.target,

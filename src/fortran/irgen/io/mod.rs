@@ -28,6 +28,9 @@ use self::open::UnitAccess;
 /// (`libc/lib/fortran_fmt.c`), which reads its record from offsets 0 and 8.
 pub(super) const FMT_STATE_SIZE: i64 = 160;
 
+/// The offset of the condition message in the engine state.
+pub(super) const FMT_STATE_MSG: i64 = 64;
+
 /// The text of a format; the engine copies what it keeps, so `temps`, the array
 /// temporaries (descriptor, buffer, rank, base) holding it, are freed once it is parsed.
 pub(super) struct FormatText {
@@ -292,7 +295,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         (access, recl): (Option<&HirExpr>, Option<&HirExpr>),
         action: Option<&HirExpr>,
         position: Option<&HirExpr>,
-        (iostat, newunit): (Option<&HirExpr>, Option<&HirExpr>),
+        (cond, newunit): (&HirIoCond, Option<&HirExpr>),
         modes: &HirIoModes,
     ) {
         let units_g = self.m.ensure_units_table();
@@ -667,11 +670,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
 
         self.b.switch_to(after_bb);
         let err = self.b.load_local(err_s, LoadKind::I64);
-        if let Some(ios) = iostat {
-            self.store_iostat(ios, err);
-        } else {
-            self.emit_exit_on_error(err);
-        }
+        let msg = self.cstr("OPEN failed");
+        self.complete_io(err, msg, cond, false);
     }
 
     /// The mode word of `modes` (libc/lib/fortran_fmt.c), in the order of [`IO_MODES`];
@@ -746,19 +746,75 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         word
     }
 
-    /// End the program when `failed` is nonzero: an error condition that no IOSTAT= or
-    /// ERR= specifier handles terminates execution (F2018 12.11.2).
-    pub(super) fn emit_exit_on_error(&mut self, failed: ValueId) {
-        let abort_bb = self.b.new_block();
-        let cont_bb = self.b.new_block();
-        self.b.branch_nonzero(failed, abort_bb, cont_bb);
-        self.b.switch_to(abort_bb);
-        let exit_b = self.m.ensure_libc_fn("exit", &[Ty::Int as i64], 0, false);
-        let one = self.b.imm(1);
-        self.b
-            .call_ext(exit_b, alloc::vec![one], FpMask::EMPTY, false);
-        self.b.jmp(cont_bb);
-        self.b.switch_to(cont_bb);
+    /// Complete an I/O statement with the condition specifiers `cond`, whose IOSTAT= value
+    /// is `status` and whose message is the C string `msg`, 0 for the default one (F2018
+    /// 12.11): IOSTAT= takes the value and IOMSG= the message of a condition, which then
+    /// branches to its ERR= or END= label. A condition that no specifier handles ends the
+    /// program here unless `ended` says the runtime has done so.
+    pub(super) fn complete_io(
+        &mut self,
+        status: ValueId,
+        msg: ValueId,
+        cond: &HirIoCond,
+        ended: bool,
+    ) {
+        if let Some(ios) = &cond.iostat {
+            self.store_iostat(ios, status);
+        }
+        if let Some(m) = &cond.iomsg
+            && let RVal::Char { ptr, len } = self.eval_expr(m)
+        {
+            let set_bb = self.b.new_block();
+            let done_bb = self.b.new_block();
+            self.b.branch_nonzero(status, set_bb, done_bb);
+            self.b.switch_to(set_bb);
+            let args = alloc::vec![ptr, len, status, msg];
+            self.fmt_call("__badc_f90_iomsg", args, FpMask::EMPTY);
+            self.b.jmp(done_bb);
+            self.b.switch_to(done_bb);
+        }
+        // An error is positive, an end of file -1, an end of record -2.
+        let unhandled = match (cond.err, cond.end) {
+            _ if ended || cond.iostat.is_some() => None,
+            (None, None) => Some(status),
+            (None, Some(_)) => {
+                let not_end = self.b.binop_imm(BinOp::Ne, status, -1);
+                let some = self.b.binop_imm(BinOp::Ne, status, 0);
+                Some(self.b.binop(BinOp::And, not_end, some))
+            }
+            (Some(_), None) => Some(self.b.binop_imm(BinOp::Lt, status, 0)),
+            (Some(_), Some(_)) => Some(self.b.binop_imm(BinOp::Lt, status, -1)),
+        };
+        if let Some(u) = unhandled {
+            let fail_bb = self.b.new_block();
+            let done_bb = self.b.new_block();
+            self.b.branch_nonzero(u, fail_bb, done_bb);
+            self.b.switch_to(fail_bb);
+            self.fmt_call(
+                "__badc_f90_io_fail",
+                alloc::vec![status, msg],
+                FpMask::EMPTY,
+            );
+            self.b.jmp(done_bb);
+            self.b.switch_to(done_bb);
+        }
+        if let Some(l) = cond.err {
+            let is_err = self.b.binop_imm(BinOp::Gt, status, 0);
+            self.emit_branch_to_label(is_err, l);
+        }
+        if let Some(l) = cond.end {
+            let is_end = self.b.binop_imm(BinOp::Eq, status, -1);
+            self.emit_branch_to_label(is_end, l);
+        }
+    }
+
+    /// The engine's `handled` bits for `cond`: 1 for an error, 2 for an end of file, 4 for
+    /// an end of record.
+    pub(super) fn engine_handled(cond: &HirIoCond) -> i64 {
+        let ios = cond.iostat.is_some();
+        i64::from(ios || cond.err.is_some())
+            | i64::from(ios || cond.end.is_some()) << 1
+            | i64::from(ios) << 2
     }
 
     /// Runtime case-insensitive equality check against a lowercase ASCII literal.
@@ -839,7 +895,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         &mut self,
         unit: &HirExpr,
         status: Option<&HirExpr>,
-        iostat: Option<&HirExpr>,
+        cond: &HirIoCond,
     ) {
         let u = self.eval_scalar_i64(unit);
         let delete_flag = match status {
@@ -894,10 +950,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.b.jmp(done_bb);
 
         self.b.switch_to(done_bb);
-        if let Some(ios) = iostat {
-            let z2 = self.b.imm(0);
-            self.store_iostat(ios, z2);
-        }
+        let z = self.b.imm(0);
+        self.complete_io(z, z, cond, true);
     }
 
     /// `fflush` the stream `fp` of the unit in `slot_idx` unless its last transfer was
@@ -922,12 +976,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.b.switch_to(done_bb);
     }
 
-    pub(crate) fn lower_file_pos_stmt(
-        &mut self,
-        op: FilePosOp,
-        unit: &HirExpr,
-        iostat: Option<&HirExpr>,
-    ) {
+    pub(crate) fn lower_file_pos_stmt(&mut self, op: FilePosOp, unit: &HirExpr, cond: &HirIoCond) {
         let u = self.eval_scalar_i64(unit);
         let (slot_idx, _, fp) = self.load_unit_slot_and_fp(u);
         if op == FilePosOp::Flush {
@@ -947,10 +996,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 .call_ext(fflush_b, alloc::vec![out], FpMask::EMPTY, false);
             self.b.jmp(done_bb);
             self.b.switch_to(done_bb);
-            if let Some(ios) = iostat {
-                let z = self.b.imm(0);
-                self.store_iostat(ios, z);
-            }
+            let z = self.b.imm(0);
+            self.complete_io(z, z, cond, true);
             return;
         }
         let do_bb = self.b.new_block();
@@ -983,10 +1030,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.b.jmp(done_bb);
 
         self.b.switch_to(done_bb);
-        if let Some(ios) = iostat {
-            let z = self.b.imm(0);
-            self.store_iostat(ios, z);
-        }
+        let z = self.b.imm(0);
+        self.complete_io(z, z, cond, true);
     }
 
     pub(crate) fn lower_inquire_stmt(
@@ -996,12 +1041,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         exist: Option<&HirExpr>,
         opened: Option<&HirExpr>,
         size: Option<&HirExpr>,
-        iostat: Option<&HirExpr>,
+        cond: &HirIoCond,
     ) {
-        if let Some(ios) = iostat {
-            let z = self.b.imm(0);
-            self.store_iostat(ios, z);
-        }
         let file_cstr = file
             .filter(|_| exist.is_some() || opened.is_some() || size.is_some())
             .map(|fe| self.eval_trimmed_cstr(fe));
@@ -1144,6 +1185,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             let final_sz = self.b.load_local(sz_s, LoadKind::I64);
             self.store_iostat(sz_expr, final_sz);
         }
+        let z = self.b.imm(0);
+        self.complete_io(z, z, cond, true);
     }
 
     /// Convert a Fortran CHARACTER expression into a trimmed NUL-terminated stack C string.
@@ -1185,12 +1228,16 @@ fn const_char_upper(e: &HirExpr) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    /// The engine asserts that its state fits the bytes a statement reserves for it.
+    /// The engine asserts that its state fits the bytes a statement reserves for it and
+    /// holds its message where the frontend reads it.
     #[test]
     fn the_format_engine_checks_its_state_against_the_reserved_size() {
         let src = include_str!("../../../../libc/lib/fortran_fmt.c");
-        let check = alloc::format!("sizeof(struct fmt) <= {}", super::FMT_STATE_SIZE);
-        assert!(src.contains(&check), "fortran_fmt.c lacks `{check}`");
+        let size = alloc::format!("sizeof(struct fmt) <= {}", super::FMT_STATE_SIZE);
+        let msg = alloc::format!("offsetof(struct fmt, msg) == {}", super::FMT_STATE_MSG);
+        for check in [size, msg] {
+            assert!(src.contains(&check), "fortran_fmt.c lacks `{check}`");
+        }
     }
 
     /// The engine maps a unit to its row of the connection table as the frontend does.

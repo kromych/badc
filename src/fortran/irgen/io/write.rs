@@ -13,7 +13,7 @@ use crate::fortran::types::*;
 use super::super::expr::RVal;
 use super::super::runtime::{ensure_io_direct_flush, ensure_io_rec_write, ensure_io_write_bytes};
 use super::super::stmt::FuncIrGen;
-use super::{FMT_STATE_SIZE, FormatText};
+use super::{FMT_STATE_MSG, FMT_STATE_SIZE, FormatText};
 
 /// What an engine transfer writes: items under a format, or list-directed without
 /// one, or a namelist group.
@@ -200,36 +200,21 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
     }
 
     /// End a direct-access transfer: write the record, with `pending` only one that holds
-    /// data, free the buffer, and report a failed record to IOSTAT=, else end the program.
-    fn finish_direct_write(&mut self, sink: &WriteSink, iostat: Option<&HirExpr>, pending: i64) {
+    /// data, and free the buffer. Returns the status, nonzero for a failed record.
+    fn finish_direct_write(&mut self, sink: &WriteSink, pending: i64) -> Option<ValueId> {
         let WriteSink::Direct {
             unit,
             rec_ptr,
             fill,
         } = *sink
         else {
-            return;
+            return None;
         };
         self.emit_direct_flush(unit, rec_ptr, fill, pending);
         let buf = self.b.load(rec_ptr, LoadKind::I64);
         self.emit_free(buf);
         let status_p = self.b.binop_imm(BinOp::Add, rec_ptr, 40);
-        let status = self.b.load(status_p, LoadKind::I64);
-        match iostat {
-            Some(ios) => self.store_iostat_on_error(ios, status),
-            None => self.emit_exit_on_error(status),
-        }
-    }
-
-    /// Store a nonzero `status` to IOSTAT=, which the statement set to zero.
-    fn store_iostat_on_error(&mut self, ios: &HirExpr, status: ValueId) {
-        let fail_bb = self.b.new_block();
-        let done_bb = self.b.new_block();
-        self.b.branch_nonzero(status, fail_bb, done_bb);
-        self.b.switch_to(fail_bb);
-        self.store_iostat(ios, status);
-        self.b.jmp(done_bb);
-        self.b.switch_to(done_bb);
+        Some(self.b.load(status_p, LoadKind::I64))
     }
 
     /// Lower a `WRITE` / `PRINT` statement.
@@ -238,17 +223,31 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         &mut self,
         unit: &HirIoUnit,
         fmt: &HirIoFmt,
-        iostat: Option<&HirExpr>,
+        cond: &HirIoCond,
         advance_no: bool,
         rec: Option<&HirExpr>,
         modes: &HirIoModes,
         items: &[HirIoItem],
     ) {
-        if let Some(ios) = iostat {
-            let z = self.b.imm(0);
-            self.store_iostat(ios, z);
-        }
+        let sp = self.save_alloca_stack();
+        let z = self.b.imm(0);
+        // The status and message of the transfer, and whether the engine reported it.
+        let (status, msg, ended) = self.emit_write(unit, fmt, cond, advance_no, rec, modes, items);
+        self.restore_alloca_stack(sp);
+        self.complete_io(status.unwrap_or(z), msg.unwrap_or(z), cond, ended);
+    }
 
+    #[allow(clippy::too_many_arguments)]
+    fn emit_write(
+        &mut self,
+        unit: &HirIoUnit,
+        fmt: &HirIoFmt,
+        cond: &HirIoCond,
+        advance_no: bool,
+        rec: Option<&HirExpr>,
+        modes: &HirIoModes,
+        items: &[HirIoItem],
+    ) -> (Option<ValueId>, Option<ValueId>, bool) {
         // Unformatted binary write to unit.
         if matches!(fmt, HirIoFmt::Unformatted) {
             if let HirIoUnit::UnitNum(ue) = unit {
@@ -259,8 +258,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     for it in items {
                         self.emit_unformatted_write_item(&sink, it);
                     }
-                    self.finish_direct_write(&sink, iostat, 0);
-                    return;
+                    return (self.finish_direct_write(&sink, 0), None, false);
                 }
                 self.emit_sync_unit_mode(u, 2);
                 let sink = WriteSink::Unit(u);
@@ -268,7 +266,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     self.emit_unformatted_write_item(&sink, it);
                 }
             }
-            return;
+            return (None, None, true);
         }
 
         let modes = self.io_mode_word(modes, false);
@@ -300,7 +298,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                         owned_buf,
                     } = self.eval_expr(se)
                     else {
-                        return;
+                        return (None, None, true);
                     };
                     let rank = se.ty.rank();
                     let rec_len = self.load_desc_elem_size(desc_ptr);
@@ -334,7 +332,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     }
                 } else {
                     let RVal::Char { ptr, len } = self.eval_expr(se) else {
-                        return;
+                        return (None, None, true);
                     };
                     self.emit_guarded_memset(ptr, i64::from(b' '), len);
                     let pos_slot = self.b.alloc_synthetic_local();
@@ -358,9 +356,22 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             HirIoFmt::Namelist { group, entries } => EngineBody::Namelist(group, entries),
             _ => EngineBody::Items(self.format_spec(fmt), items),
         };
-        self.emit_formatted_write(&sink, body, (newline, modes), iostat);
+        let handled = Self::engine_handled(cond);
+        let (status, st) = self.emit_formatted_write(&sink, body, (newline, modes), handled);
+        let msg = cond.iomsg.as_ref().map(|_| {
+            let p = self.b.binop_imm(BinOp::Add, st, FMT_STATE_MSG);
+            self.b.load(p, LoadKind::I64)
+        });
         match sink {
-            WriteSink::Direct { .. } => self.finish_direct_write(&sink, iostat, 1),
+            WriteSink::Direct { .. } => {
+                // A record the engine completed that the file did not take.
+                let failed = self.finish_direct_write(&sink, 1).unwrap_or(status);
+                let failed = self.b.binop_imm(BinOp::Ne, failed, 0);
+                let clean = self.b.binop_imm(BinOp::Eq, status, 0);
+                let failed = self.b.binop(BinOp::And, clean, failed);
+                let status = self.b.binop(BinOp::Add, status, failed);
+                return (Some(status), msg, false);
+            }
             WriteSink::InternalArray {
                 owned_buf: Some(ob),
                 ..
@@ -369,6 +380,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             }
             _ => {}
         }
+        (Some(status), msg, true)
     }
 
     /// A formatted, list-directed, or namelist transfer (F2018 13): the format engine
@@ -379,8 +391,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         sink: &WriteSink,
         body: EngineBody<'_>,
         (newline, modes): (bool, ValueId),
-        iostat: Option<&HirExpr>,
-    ) {
+        handled: i64,
+    ) -> (ValueId, ValueId) {
         let slot = self.b.alloc_synthetic_struct(FMT_STATE_SIZE, 8);
         let st = self.b.local_addr(slot);
         let (reclen, nrecs) = match *sink {
@@ -450,12 +462,10 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         }
         self.b.jmp(done_bb);
         self.b.switch_to(done_bb);
-        let handled = self.b.imm(if iostat.is_some() { 3 } else { 0 });
+        let handled = self.b.imm(handled);
         let finish = alloc::vec![st, handled];
         let status = self.fmt_call("__badc_f90_fmt_finish", finish, FpMask::EMPTY);
-        if let Some(ios) = iostat {
-            self.store_iostat_on_error(ios, status);
-        }
+        (status, st)
     }
 
     /// Write the record the engine state `st` holds to `sink`.

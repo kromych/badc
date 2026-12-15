@@ -1546,35 +1546,23 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             HirStmtKind::Write {
                 unit,
                 fmt,
-                iostat,
+                cond,
                 advance_no,
                 rec,
                 modes,
                 items,
             } => {
-                let sp = self.save_alloca_stack();
                 let (adv, rec) = (*advance_no, rec.as_ref());
-                self.lower_write_stmt(unit, fmt, iostat.as_ref(), adv, rec, modes, items);
-                self.restore_alloca_stack(sp);
+                self.lower_write_stmt(unit, fmt, cond, adv, rec, modes, items);
             }
             HirStmtKind::Read {
                 unit,
                 fmt,
-                iostat,
-                end_label,
-                err_label,
+                cond,
                 rec,
                 modes,
                 items,
-            } => self.lower_read_stmt(
-                unit,
-                fmt,
-                iostat.as_ref(),
-                (*end_label, *err_label),
-                rec.as_ref(),
-                modes,
-                items,
-            ),
+            } => self.lower_read_stmt(unit, fmt, cond, rec.as_ref(), modes, items),
             HirStmtKind::Open {
                 unit,
                 file,
@@ -1584,7 +1572,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 action,
                 position,
                 recl,
-                iostat,
+                cond,
                 newunit,
                 modes,
             } => {
@@ -1597,23 +1585,19 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     (access.as_ref(), recl.as_ref()),
                     action.as_ref(),
                     position.as_ref(),
-                    (iostat.as_ref(), newunit.as_ref()),
+                    (cond, newunit.as_ref()),
                     modes,
                 );
                 self.restore_alloca_stack(sp);
             }
-            HirStmtKind::Close {
-                unit,
-                status,
-                iostat,
-            } => {
+            HirStmtKind::Close { unit, status, cond } => {
                 let sp = self.save_alloca_stack();
-                self.lower_close_stmt(unit, status.as_ref(), iostat.as_ref());
+                self.lower_close_stmt(unit, status.as_ref(), cond);
                 self.restore_alloca_stack(sp);
             }
-            HirStmtKind::FilePos { op, unit, iostat } => {
+            HirStmtKind::FilePos { op, unit, cond } => {
                 let sp = self.save_alloca_stack();
-                self.lower_file_pos_stmt(*op, unit, iostat.as_ref());
+                self.lower_file_pos_stmt(*op, unit, cond);
                 self.restore_alloca_stack(sp);
             }
             HirStmtKind::Inquire {
@@ -1622,7 +1606,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 exist,
                 opened,
                 size,
-                iostat,
+                cond,
             } => {
                 let sp = self.save_alloca_stack();
                 self.lower_inquire_stmt(
@@ -1631,7 +1615,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     exist.as_ref(),
                     opened.as_ref(),
                     size.as_ref(),
-                    iostat.as_ref(),
+                    cond,
                 );
                 self.restore_alloca_stack(sp);
             }

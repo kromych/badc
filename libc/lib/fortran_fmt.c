@@ -4,6 +4,7 @@
 // decimal-to-binary conversion. The frontend passes the items one at a time,
 // writes each record the engine hands back, and hands it each record to read.
 
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -66,6 +67,7 @@ struct fmt {
     i64 psize;
 };
 _Static_assert(sizeof(struct fmt) <= 160, "the frontend reserves 160 bytes");
+_Static_assert(offsetof(struct fmt, msg) == 64, "the frontend reads the message at 64");
 
 static void fail(struct fmt *s, int status, const char *msg) {
     if (!s->status) {
@@ -1705,26 +1707,16 @@ i64 __badc_f90_fmt_end(struct fmt *s) {
     return s->status == E_END || (s->status && !s->len) ? 0 : s->no_advance ? 3 : 2;
 }
 
-// Release the state and return the IOSTAT= value. An end-of-file or
-// end-of-record condition `handled` lacks bit 2 for, or an error it lacks bit 1
-// for, ends the program (F2018 12.11).
+void __badc_f90_io_fail(i64 status, const char *msg);
+
+// Release the state and return the IOSTAT= value. A condition `handled` lacks its
+// bit for ends the program (F2018 12.11): 1 for an error, 2 for an end of file, 4
+// for an end of record.
 i64 __badc_f90_fmt_finish(struct fmt *s, i64 handled) {
     free(s->items);
     free(s->pool);
     free(s->rec);
-    // fputs, not fprintf: the printf family formats through ucrtbase.dll on Windows.
-    if (s->status && !(handled & (s->status < 0 ? 2 : 1))) {
-        fputs("Fortran runtime error: ", stderr);
-        fputs(s->msg, stderr);
-        fputs("\n", stderr);
-        exit(2);
-    }
+    if (s->status && !(handled & (s->status == E_END ? 2 : s->status < 0 ? 4 : 1)))
+        __badc_f90_io_fail(s->status, s->msg);
     return s->status;
-}
-
-// Ends the program for list or namelist input condition `status` left unhandled.
-void __badc_f90_fmt_fail(i64 status) {
-    struct fmt s = {0};
-    fail(&s, (int)status, status < 0 ? "end of file" : "bad value in list input");
-    __badc_f90_fmt_finish(&s, 0);
 }

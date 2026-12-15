@@ -198,6 +198,105 @@ fn io_units_items_and_specifiers_rejected() {
     }
 }
 
+/// Each I/O statement takes the specifiers of its syntax rule (F2018 12.5.6, 12.5.7,
+/// 12.6.2, 12.8, 12.9, 12.10) once, with only the unit, and the format of a data transfer,
+/// written without a keyword. A specifier badc does not implement is rejected by name.
+#[test]
+fn io_specifiers_are_checked_against_each_statement() {
+    let either_unit = "an OPEN statement takes either a unit or NEWUNIT=";
+    let no_advance = "ADVANCE= requires an explicit format and an external unit";
+    let input_yes = "ADVANCE= on input is supported only as the constant 'YES'";
+    let inquire_one = "an INQUIRE statement takes either a unit or FILE=";
+    for (stmt, want) in [
+        (
+            "write(*, *, iostat=i, iostat=j) 1",
+            "IOSTAT= appears more than once",
+        ),
+        (
+            "close(10, file='f')",
+            "FILE= is not a specifier of the CLOSE statement",
+        ),
+        (
+            "rewind(10, status='keep')",
+            "STATUS= is not a specifier of the REWIND",
+        ),
+        (
+            "open(10, file='f', encoding='UTF-8')",
+            "ENCODING= is not supported",
+        ),
+        (
+            "open(10, file='f', asynchronous='no')",
+            "ASYNCHRONOUS= is not supported",
+        ),
+        ("write(10, *, pos=1) 1", "POS= is not supported"),
+        ("inquire(10, name=c)", "NAME= is not supported"),
+        ("read(10, '(A)', advance='no') c", input_yes),
+        ("read(10, '(A)', advance=c) c", input_yes),
+        (
+            "read(10, '(A)', advance='no', eor=9) c",
+            "EOR= is not supported",
+        ),
+        (
+            "read(10, '(A)', advance='no', size=i) c",
+            "SIZE= is not supported",
+        ),
+        (
+            "write(*, *, end=9) 1",
+            "END= cannot appear in a WRITE statement",
+        ),
+        (
+            "write(*, '(A)', eor=9) 'x'",
+            "EOR= cannot appear in a WRITE statement",
+        ),
+        ("write(*, *, advance='no') 1", no_advance),
+        ("write(c, '(A)', advance='no') 'x'", no_advance),
+        (
+            "write(*, '(A)', advance=c) 'x'",
+            "ADVANCE= with a value known only at run time",
+        ),
+        (
+            "write(*, '(A)', advance='maybe') 'x'",
+            "'maybe' is not a value of ADVANCE=",
+        ),
+        ("open(file='f')", either_unit),
+        ("open(10, newunit=i, file='f')", either_unit),
+        (
+            "close(status='delete')",
+            "a CLOSE statement requires a unit",
+        ),
+        ("read(fmt='(A)') c", "a READ statement requires a unit"),
+        ("inquire(exist=l)", inquire_one),
+        ("inquire(10, file='f', exist=l)", inquire_one),
+        (
+            "close(iostat=i, 10)",
+            "only the unit, first in the list, can appear",
+        ),
+        (
+            "open(10, file='f', iomsg=i)",
+            "IOMSG must be a scalar CHARACTER variable",
+        ),
+        (
+            "open(10, file='f', err=i)",
+            "ERR= must be a statement label",
+        ),
+        ("open(10, file=*)", "FILE= cannot be '*'"),
+        (
+            "write(*, nml=g) i",
+            "a namelist transfer takes neither a format nor an item list",
+        ),
+    ] {
+        let src = alloc::format!(
+            "program p\n  integer :: i, j\n  logical :: l\n  character(8) :: c\n  \
+             namelist /g/ i\n  {stmt}\n9 continue\nend program\n"
+        );
+        let errs = analyze(&src).expect_err(stmt);
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{stmt}: {errs:?}"
+        );
+    }
+}
+
 /// The compile-time format check accepts the formats the run-time engine accepts.
 #[test]
 fn the_format_check_and_the_format_engine_share_one_grammar() {

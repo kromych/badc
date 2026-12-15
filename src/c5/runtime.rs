@@ -97,8 +97,18 @@ pub(super) static EMBEDDED_LIBC: &[(&str, &str)] = &[
     ("ftw_ext.c", include_str!("../../libc/lib/ftw_ext.c")),
     #[cfg(feature = "fortran")]
     (
+        "fortran_cond.c",
+        include_str!("../../libc/lib/fortran_cond.c"),
+    ),
+    #[cfg(feature = "fortran")]
+    (
         "fortran_fmt.c",
         include_str!("../../libc/lib/fortran_fmt.c"),
+    ),
+    #[cfg(feature = "fortran")]
+    (
+        "fortran_iomsg.c",
+        include_str!("../../libc/lib/fortran_iomsg.c"),
     ),
     #[cfg(feature = "fortran")]
     (

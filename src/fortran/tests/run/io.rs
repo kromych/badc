@@ -1183,7 +1183,79 @@ fn an_unhandled_direct_access_error_ends_the_program() {
             "program p\n  integer :: u, a\n  open(newunit=u, status='scratch', access='direct', recl=4)\n  \
              write(u, rec=1) 5\n  {transfer}\n  stop 60\nend program p\n"
         );
-        assert_eq!(run_all(&src), 1, "{transfer}");
+        assert_eq!(run_all(&src), 2, "{transfer}");
+    }
+}
+
+/// IOSTAT=, IOMSG=, ERR=, and END= on each statement (F2018 12.11): a condition defines
+/// IOSTAT= and IOMSG= and branches to its label; IOMSG= keeps its value when none occurs.
+/// The IOSTAT= values and the messages are badc's: gfortran 16 gives errno, 2, for the
+/// missing file, "Cannot open file '/nonexistent/dir/x': No such file or directory",
+/// "Bad value during integer read", "Bad integer for item 1 in list input", and 5002 with
+/// "Non-existing record number" for the missing record.
+#[test]
+#[cfg(feature = "std")]
+fn io_conditions_define_iostat_and_iomsg_and_branch() {
+    let src = r#"
+program p
+  implicit none
+  integer :: ios, k
+  character(60) :: msg
+  character(8) :: m, o
+  msg = 'unchanged'
+  open(10, file='/nonexistent/dir/x', status='old', err=1, iomsg=msg, iostat=ios)
+  stop 1
+1 if (ios /= 1 .or. msg /= 'OPEN failed') stop 2
+  msg = 'unchanged'
+  open(11, status='scratch', iostat=ios, iomsg=msg)
+  if (ios /= 0 .or. msg /= 'unchanged') stop 3
+  write(11, '(A)') 'abc'
+  rewind(11, iostat=ios, iomsg=msg, err=9)
+  if (ios /= 0 .or. msg /= 'unchanged') stop 4
+  read(11, '(I3)', iostat=ios, iomsg=msg) k
+  if (ios /= 5010 .or. msg /= 'bad value in an input field') stop 5
+  rewind(11)
+  read(11, *, err=2, iomsg=msg) k
+  stop 6
+2 if (msg /= 'bad value in list input') stop 7
+  read(11, *, end=3, iomsg=msg) k
+  stop 8
+3 if (msg /= 'end of file') stop 9
+  m = 'bogus'
+  write(o, '(F5.1)', decimal=m, err=4, iomsg=msg) 1.0
+  stop 10
+4 if (msg /= 'Bad DECIMAL parameter in data transfer statement') stop 11
+  open(12, status='scratch', access='direct', recl=4)
+  read(12, rec=3, err=5, iostat=ios, iomsg=msg) k
+  stop 12
+5 if (ios /= 1 .or. msg /= 'record does not exist') stop 13
+  close(12, iostat=ios, iomsg=msg, err=9)
+  if (ios /= 0) stop 14
+  stop
+9 stop 15
+end program p
+"#;
+    assert_eq!(run_all(src), 0);
+}
+
+/// A condition that neither its label nor IOSTAT= handles ends the program with status 2
+/// (F2018 12.11.2, 12.11.3): END= handles no error and ERR= no end of file.
+#[test]
+#[cfg(feature = "std")]
+fn an_unhandled_io_condition_ends_the_program() {
+    for stmt in [
+        "open(10, file='/nonexistent/dir/x', status='old')",
+        "read(11, *, end=9) k",
+        "read(12, err=9) k",
+        "read(12) k",
+        "read(13, '(I3)', err=9) k",
+    ] {
+        let src = alloc::format!(
+            "program p\n  integer :: k\n  open(11, status='scratch')\n  write(11, '(A)') 'abc'\n  \
+             rewind(11)\n  open(12, status='scratch', form='unformatted')\n  \
+             open(13, status='scratch')\n  {stmt}\n  stop 60\n9 stop 61\nend program p\n"
+        );
+        assert_eq!(run_all(&src), 2, "{stmt}");
     }
 }
 

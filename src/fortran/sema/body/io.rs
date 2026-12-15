@@ -15,22 +15,156 @@ use super::super::format::format_diagnostic;
 use super::ProcAnalyzer;
 use super::expr::{expr_has_paren_in_designator, hir_expr_has_vector_subscript, is_null_intrinsic};
 
+/// The type a variable an I/O specifier defines has to have.
+#[derive(Clone, Copy)]
+pub(super) enum IoVar {
+    Int,
+    Logical,
+    Char,
+}
+
+/// An I/O statement, for the specifiers it takes.
+#[derive(Clone, Copy)]
+enum IoStmt {
+    Open,
+    Close,
+    Read,
+    Write,
+    FilePos(FilePosOp),
+    Inquire,
+}
+
+impl IoStmt {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Open => "OPEN",
+            Self::Close => "CLOSE",
+            Self::Read => "READ",
+            Self::Write => "WRITE",
+            Self::FilePos(FilePosOp::Rewind) => "REWIND",
+            Self::FilePos(FilePosOp::Backspace) => "BACKSPACE",
+            Self::FilePos(FilePosOp::Endfile) => "ENDFILE",
+            Self::FilePos(FilePosOp::Flush) => "FLUSH",
+            Self::Inquire => "INQUIRE",
+        }
+    }
+
+    /// The specifiers that can appear without a keyword, in their places.
+    fn positional(self) -> &'static [&'static str] {
+        match self {
+            Self::Read | Self::Write => &["unit", "fmt"],
+            _ => &["unit"],
+        }
+    }
+
+    /// The specifiers of the statement's syntax rule: R1205, R1209, R1213, R1227, R1229,
+    /// and R1231 with the IOLENGTH= form of R1230.
+    fn specifiers(self) -> &'static [&'static str] {
+        match self {
+            Self::Open => &[
+                "unit",
+                "access",
+                "action",
+                "asynchronous",
+                "blank",
+                "decimal",
+                "delim",
+                "encoding",
+                "err",
+                "file",
+                "form",
+                "iomsg",
+                "iostat",
+                "newunit",
+                "pad",
+                "position",
+                "recl",
+                "round",
+                "sign",
+                "status",
+            ],
+            Self::Close => &["unit", "iostat", "iomsg", "err", "status"],
+            Self::Read | Self::Write => &[
+                "unit",
+                "fmt",
+                "nml",
+                "advance",
+                "asynchronous",
+                "blank",
+                "decimal",
+                "delim",
+                "end",
+                "eor",
+                "err",
+                "id",
+                "iomsg",
+                "iostat",
+                "pad",
+                "pos",
+                "rec",
+                "round",
+                "sign",
+                "size",
+            ],
+            Self::FilePos(_) => &["unit", "iomsg", "iostat", "err"],
+            Self::Inquire => &[
+                "unit",
+                "file",
+                "access",
+                "action",
+                "asynchronous",
+                "blank",
+                "decimal",
+                "delim",
+                "direct",
+                "encoding",
+                "err",
+                "exist",
+                "form",
+                "formatted",
+                "id",
+                "iomsg",
+                "iostat",
+                "name",
+                "named",
+                "nextrec",
+                "number",
+                "opened",
+                "pad",
+                "pending",
+                "pos",
+                "position",
+                "read",
+                "readwrite",
+                "recl",
+                "round",
+                "sequential",
+                "sign",
+                "size",
+                "stream",
+                "unformatted",
+                "write",
+                "iolength",
+            ],
+        }
+    }
+}
+
 impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
-    pub(super) fn lower_io_out_var(
-        &mut self,
-        e: &Expr,
-        want_logical: bool,
-        label: &str,
-    ) -> HirExpr {
+    pub(super) fn lower_io_out_var(&mut self, e: &Expr, want: IoVar, label: &str) -> HirExpr {
         let he = self.lower_lvalue(e);
         let ty_ok = he.ty.is_scalar()
-            && if want_logical {
-                he.ty.base.is_logical()
-            } else {
-                he.ty.base.is_integer()
+            && match want {
+                IoVar::Int => he.ty.base.is_integer(),
+                IoVar::Logical => he.ty.base.is_logical(),
+                IoVar::Char => he.ty.base.is_character(),
             };
         if !ty_ok {
-            let expected = if want_logical { "LOGICAL" } else { "INTEGER" };
+            let expected = match want {
+                IoVar::Int => "INTEGER",
+                IoVar::Logical => "LOGICAL",
+                IoVar::Char => "CHARACTER",
+            };
             self.ctx.errors.push(FortranError::new(
                 Phase::Sema,
                 e.span,
@@ -172,162 +306,129 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
         is_read: bool,
         span: Span,
     ) -> HirStmtKind {
-        let mut unit = if is_read {
-            HirIoUnit::Stdin
-        } else {
-            HirIoUnit::Stdout
-        };
-        let mut fmt = HirIoFmt::Unformatted;
-        let mut iostat = None;
-        let mut end_label = None;
-        let mut err_label = None;
-        let mut advance_no = false;
-        let mut advance = false;
+        let stmt = if is_read { IoStmt::Read } else { IoStmt::Write };
+        let mut unit = None;
+        let mut fmt = None;
+        let mut nml = false;
+        let mut cond = HirIoCond::default();
+        let mut advance = None;
         let mut rec = None;
         let mut modes = HirIoModes::default();
-
-        let mut pos = 0usize;
-        for ctrl in controls {
-            let key = ctrl.keyword.as_deref();
-            match key {
-                Some("unit") | None if key == Some("unit") || pos == 0 => {
-                    match &ctrl.value {
-                        IoControlVal::Star => {
-                            unit = if is_read {
-                                HirIoUnit::Stdin
-                            } else {
-                                HirIoUnit::Stdout
-                            };
-                        }
-                        IoControlVal::Expr(e) => {
-                            let he = self.lower_expr(e);
-                            self.reject_null_expr(&he, "I/O UNIT");
-                            if he.ty.base.is_character() {
-                                if hir_expr_has_vector_subscript(&he) {
-                                    self.ctx.errors.push(FortranError::new(
-                                        Phase::Sema,
-                                        e.span,
-                                        String::from(
-                                            "internal file cannot be an array section with a vector subscript",
-                                        ),
-                                    ));
-                                }
-                                self.reject_assumed_size(&he, "internal file");
-                                if !is_read
-                                    && (expr_has_paren_in_designator(e)
-                                        || !self.hir_expr_value_is_modifiable(&he))
-                                {
-                                    self.ctx.errors.push(FortranError::new(
-                                        Phase::Sema,
-                                        e.span,
-                                        String::from(
-                                            "internal file in WRITE must be a modifiable CHARACTER variable",
-                                        ),
-                                    ));
-                                }
-                                unit = HirIoUnit::InternalString(he);
-                            } else if he.ty.is_scalar() && he.ty.base.is_integer() {
-                                unit =
-                                    HirIoUnit::UnitNum(Self::coerce_expr_base(he, BaseType::INT4));
-                            } else {
-                                if !is_null_intrinsic(&he) {
-                                    self.ctx.errors.push(FortranError::new(
-                                        Phase::Sema,
-                                        e.span,
-                                        String::from(
-                                            "I/O UNIT must be '*', a scalar INTEGER, or a CHARACTER internal file",
-                                        ),
-                                    ));
-                                }
-                                unit = HirIoUnit::UnitNum(HirExpr::new(
-                                    FType::scalar(BaseType::INT4),
-                                    HirExprKind::Const(ConstVal::Int(6, 4)),
-                                    e.span,
-                                ));
-                            }
-                        }
-                    }
-                    if key.is_none() {
-                        pos += 1;
-                    }
-                }
-                Some("nml") => {
-                    if let IoControlVal::Expr(Expr {
-                        kind: ExprKind::Var(gname),
-                        span: gspan,
-                    }) = &ctrl.value
-                    {
-                        fmt = self.lower_namelist_fmt(gname, is_read, *gspan);
+        let mut seen = Vec::new();
+        for (i, ctrl) in controls.iter().enumerate() {
+            let Some(key) = self.io_spec_key(stmt, controls, i, &mut seen, span) else {
+                continue;
+            };
+            if self.lower_io_cond(key, &ctrl.value, &mut cond)
+                || self.lower_io_mode(key, &ctrl.value, &mut modes)
+            {
+                continue;
+            }
+            match (key, &ctrl.value) {
+                ("unit", IoControlVal::Star) => {
+                    unit = Some(if is_read {
+                        HirIoUnit::Stdin
                     } else {
-                        self.ctx.errors.push(FortranError::new(
-                            Phase::Sema,
-                            span,
-                            String::from("NML specifier must be a NAMELIST group name"),
-                        ));
-                    }
+                        HirIoUnit::Stdout
+                    });
                 }
-                Some("fmt") | None if key == Some("fmt") || pos == 1 => {
-                    fmt = match &ctrl.value {
-                        IoControlVal::Star => HirIoFmt::ListDirected,
-                        IoControlVal::Expr(Expr {
+                ("unit", IoControlVal::Expr(e)) => {
+                    unit = Some(self.lower_transfer_unit(e, is_read))
+                }
+                ("fmt", IoControlVal::Star) => fmt = Some(HirIoFmt::ListDirected),
+                (
+                    "fmt",
+                    IoControlVal::Expr(
+                        e @ Expr {
                             kind: ExprKind::Var(gname),
-                            span: gspan,
-                        }) if key.is_none() && self.namelists.contains_key(gname) => {
-                            self.lower_namelist_fmt(gname, is_read, *gspan)
-                        }
-                        IoControlVal::Expr(e) => self.lower_io_fmt(e),
-                    };
-                    if key.is_none() {
-                        pos += 1;
-                    }
+                            ..
+                        },
+                    ),
+                ) if ctrl.keyword.is_none() && self.namelists.contains_key(gname) => {
+                    nml = true;
+                    fmt = Some(self.lower_namelist_fmt(gname, is_read, e.span));
                 }
-                Some("iostat") => {
-                    if let IoControlVal::Expr(e) = &ctrl.value {
-                        iostat = Some(self.lower_io_out_var(e, false, "IOSTAT"));
-                    }
+                ("fmt", IoControlVal::Expr(e)) => fmt = Some(self.lower_io_fmt(e)),
+                (
+                    "nml",
+                    IoControlVal::Expr(
+                        e @ Expr {
+                            kind: ExprKind::Var(gname),
+                            ..
+                        },
+                    ),
+                ) => {
+                    nml = true;
+                    fmt = Some(self.lower_namelist_fmt(gname, is_read, e.span));
                 }
-                Some("end") => {
-                    if let IoControlVal::Expr(Expr {
-                        kind: ExprKind::IntLit { value, .. },
-                        ..
-                    }) = &ctrl.value
-                    {
-                        end_label = Some(*value as u32);
-                    }
+                ("nml", _) => self.io_error(span, "NML specifier must be a NAMELIST group name"),
+                ("advance", IoControlVal::Expr(e)) => {
+                    advance = Some(self.lower_io_char_ctrl(e, "ADVANCE="));
                 }
-                Some("err") => {
-                    if let IoControlVal::Expr(Expr {
-                        kind: ExprKind::IntLit { value, .. },
-                        ..
-                    }) = &ctrl.value
-                    {
-                        err_label = Some(*value as u32);
-                    }
+                ("rec", IoControlVal::Expr(e)) => {
+                    rec = Some(self.lower_io_int_ctrl(e, BaseType::INT8, "REC"));
                 }
-                Some("advance") => {
-                    advance = true;
-                    if let IoControlVal::Expr(Expr {
-                        kind: ExprKind::StringLit { value, .. },
-                        ..
-                    }) = &ctrl.value
-                        && value.trim().eq_ignore_ascii_case("no")
-                    {
-                        advance_no = true;
-                    }
+                ("end" | "eor" | "size", _) if !is_read => {
+                    let name = key.to_ascii_uppercase();
+                    self.io_error(span, &format!("{name}= cannot appear in a WRITE statement"));
                 }
-                Some("rec") => {
-                    if let IoControlVal::Expr(e) = &ctrl.value {
-                        rec = Some(self.lower_io_int_ctrl(e, BaseType::INT8, "REC"));
-                    }
-                }
-                Some(k) if self.lower_io_mode(k, &ctrl.value, &mut modes) => {}
-                _ => {
-                    if key.is_none() {
-                        pos += 1;
-                    }
-                }
+                _ => self.unsupported_io_spec(key, span),
             }
         }
+        let fmt_given = fmt.is_some();
+        let fmt = fmt.unwrap_or(HirIoFmt::Unformatted);
+        let unit = unit.unwrap_or_else(|| {
+            let what = if is_read { "READ" } else { "WRITE" };
+            self.io_error(span, &format!("a {what} statement requires a unit"));
+            HirIoUnit::Stdout
+        });
+        if !is_read && cond.end.is_some() {
+            self.io_error(span, "END= cannot appear in a WRITE statement");
+        }
+        let internal = matches!(unit, HirIoUnit::InternalString(_));
+        let list = matches!(fmt, HirIoFmt::ListDirected | HirIoFmt::Namelist { .. });
+        let unformatted = matches!(fmt, HirIoFmt::Unformatted);
+        // F2018 12.6.2.1: C1216 for NML=, C1221 for ADVANCE=.
+        if nml && (fmt_given && !matches!(fmt, HirIoFmt::Namelist { .. }) || !items.is_empty()) {
+            self.io_error(
+                span,
+                "a namelist transfer takes neither a format nor an item list",
+            );
+        }
+        const INPUT_YES: &str = "ADVANCE= on input is supported only as the constant 'YES'";
+        let advance_no = match advance.as_ref().map(const_char_value) {
+            None => false,
+            Some(_) if internal || list || unformatted => {
+                self.io_error(
+                    span,
+                    "ADVANCE= requires an explicit format and an external unit",
+                );
+                false
+            }
+            Some(Some(v)) => {
+                let v = v.trim_end();
+                if v.eq_ignore_ascii_case("yes") {
+                    false
+                } else if !v.eq_ignore_ascii_case("no") {
+                    self.io_error(span, &format!("'{v}' is not a value of ADVANCE="));
+                    false
+                } else if is_read {
+                    self.io_error(span, INPUT_YES);
+                    false
+                } else {
+                    true
+                }
+            }
+            Some(None) if is_read => {
+                self.io_error(span, INPUT_YES);
+                false
+            }
+            Some(None) => {
+                let msg = "ADVANCE= with a value known only at run time is not supported";
+                self.io_error(span, msg);
+                false
+            }
+        };
 
         // F2018 12.6.2.1: REC= selects a record of an external unit, transferred under an
         // explicit format or unformatted, without END= or ADVANCE=.
@@ -335,20 +436,18 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             None
         } else if !matches!(unit, HirIoUnit::UnitNum(_)) {
             Some("REC= requires an external unit number")
-        } else if matches!(fmt, HirIoFmt::ListDirected | HirIoFmt::Namelist { .. }) {
+        } else if list {
             Some("REC= cannot appear in a list-directed or namelist data transfer")
-        } else if end_label.is_some() {
+        } else if cond.end.is_some() {
             Some("REC= and END= cannot both appear")
-        } else if advance {
+        } else if advance.is_some() {
             Some("REC= and ADVANCE= cannot both appear")
         } else {
             None
         };
         if let Some(msg) = rec_conflict {
-            (self.ctx.errors).push(FortranError::new(Phase::Sema, span, String::from(msg)));
+            self.io_error(span, msg);
         }
-        let list = matches!(fmt, HirIoFmt::ListDirected | HirIoFmt::Namelist { .. });
-        let unformatted = matches!(fmt, HirIoFmt::Unformatted);
         self.check_io_modes(&modes, span, |k| match k {
             _ if unformatted => Some("a formatted data transfer"),
             "blank" | "pad" if !is_read => Some("input"),
@@ -364,9 +463,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             HirStmtKind::Read {
                 unit,
                 fmt,
-                iostat,
-                end_label,
-                err_label,
+                cond,
                 rec,
                 modes,
                 items: hitems,
@@ -375,13 +472,138 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             HirStmtKind::Write {
                 unit,
                 fmt,
-                iostat,
+                cond,
                 advance_no,
                 rec,
                 modes,
                 items: hitems,
             }
         }
+    }
+
+    /// The io-unit `e` of a data transfer statement: an internal file or a unit number.
+    fn lower_transfer_unit(&mut self, e: &Expr, is_read: bool) -> HirIoUnit {
+        let he = self.lower_expr(e);
+        self.reject_null_expr(&he, "I/O UNIT");
+        if he.ty.base.is_character() {
+            if hir_expr_has_vector_subscript(&he) {
+                self.io_error(
+                    e.span,
+                    "internal file cannot be an array section with a vector subscript",
+                );
+            }
+            self.reject_assumed_size(&he, "internal file");
+            if !is_read
+                && (expr_has_paren_in_designator(e) || !self.hir_expr_value_is_modifiable(&he))
+            {
+                self.io_error(
+                    e.span,
+                    "internal file in WRITE must be a modifiable CHARACTER variable",
+                );
+            }
+            HirIoUnit::InternalString(he)
+        } else if he.ty.is_scalar() && he.ty.base.is_integer() {
+            HirIoUnit::UnitNum(Self::coerce_expr_base(he, BaseType::INT4))
+        } else {
+            if !is_null_intrinsic(&he) {
+                self.io_error(
+                    e.span,
+                    "I/O UNIT must be '*', a scalar INTEGER, or a CHARACTER internal file",
+                );
+            }
+            HirIoUnit::UnitNum(HirExpr::new(
+                FType::scalar(BaseType::INT4),
+                HirExprKind::Const(ConstVal::Int(6, 4)),
+                e.span,
+            ))
+        }
+    }
+
+    /// The keyword of control `i` of statement `stmt`, `UNIT=` or `FMT=` for one written
+    /// without, after checking that the statement takes it once (F2018 12.5.6, 12.5.7,
+    /// 12.6.2, 12.8, 12.9, 12.10); `None`, reported, when it does not.
+    fn io_spec_key<'c>(
+        &mut self,
+        stmt: IoStmt,
+        controls: &'c [IoControl],
+        i: usize,
+        seen: &mut Vec<&'c str>,
+        span: Span,
+    ) -> Option<&'c str> {
+        let positional = stmt.positional();
+        let key = match controls[i].keyword.as_deref() {
+            Some(k) => k,
+            None if i < positional.len() && controls[..i].iter().all(|c| c.keyword.is_none()) => {
+                positional[i]
+            }
+            None => {
+                let msg = if positional.len() > 1 {
+                    "only the unit and then the format can appear without a keyword"
+                } else {
+                    "only the unit, first in the list, can appear without a keyword"
+                };
+                self.io_error(span, msg);
+                return None;
+            }
+        };
+        let name = key.to_ascii_uppercase();
+        let what = stmt.name();
+        if !stmt.specifiers().contains(&key) {
+            self.io_error(
+                span,
+                &format!("{name}= is not a specifier of the {what} statement"),
+            );
+            return None;
+        }
+        if seen.contains(&key) {
+            self.io_error(span, &format!("{name}= appears more than once"));
+            return None;
+        }
+        seen.push(key);
+        if matches!(controls[i].value, IoControlVal::Star) && !positional.contains(&key) {
+            self.io_error(span, &format!("{name}= cannot be '*'"));
+            return None;
+        }
+        Some(key)
+    }
+
+    /// Lower the condition specifier `key` (F2018 12.11), IOSTAT=, IOMSG=, ERR=, or END=,
+    /// into `cond`; false when `key` is not one.
+    fn lower_io_cond(&mut self, key: &str, value: &IoControlVal, cond: &mut HirIoCond) -> bool {
+        let IoControlVal::Expr(e) = value else {
+            return false;
+        };
+        match key {
+            "iostat" => cond.iostat = Some(self.lower_io_out_var(e, IoVar::Int, "IOSTAT")),
+            "iomsg" => cond.iomsg = Some(self.lower_io_out_var(e, IoVar::Char, "IOMSG")),
+            "err" | "end" => {
+                let name = key.to_ascii_uppercase();
+                let label = match e.kind {
+                    ExprKind::IntLit { value, .. } => u32::try_from(value).ok(),
+                    _ => None,
+                };
+                if label.is_none() {
+                    self.io_error(e.span, &format!("{name}= must be a statement label"));
+                }
+                *if key == "err" {
+                    &mut cond.err
+                } else {
+                    &mut cond.end
+                } = label;
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Report the specifier `key`, one the statement takes, as not implemented.
+    fn unsupported_io_spec(&mut self, key: &str, span: Span) {
+        let name = key.to_ascii_uppercase();
+        self.io_error(span, &format!("{name}= is not supported"));
+    }
+
+    fn io_error(&mut self, span: Span, msg: &str) {
+        (self.ctx.errors).push(FortranError::new(Phase::Sema, span, String::from(msg)));
     }
 
     pub(super) fn lower_namelist_fmt(
@@ -453,11 +675,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
     }
 
     pub(super) fn lower_open(&mut self, controls: &[IoControl], span: Span) -> HirStmtKind {
-        let mut unit = HirExpr::new(
-            FType::scalar(BaseType::INT4),
-            HirExprKind::Const(ConstVal::Int(10, 4)),
-            span,
-        );
+        let mut unit = None;
         let mut file = None;
         let mut status = None;
         let mut form = None;
@@ -465,33 +683,40 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
         let mut action = None;
         let mut position = None;
         let mut recl = None;
-        let mut iostat = None;
+        let mut cond = HirIoCond::default();
         let mut newunit = None;
         let mut modes = HirIoModes::default();
-
+        let mut seen = Vec::new();
         for (i, c) in controls.iter().enumerate() {
-            if let Some(k) = c.keyword.as_deref()
-                && self.lower_io_mode(k, &c.value, &mut modes)
+            let Some(key) = self.io_spec_key(IoStmt::Open, controls, i, &mut seen, span) else {
+                continue;
+            };
+            if self.lower_io_cond(key, &c.value, &mut cond)
+                || self.lower_io_mode(key, &c.value, &mut modes)
             {
                 continue;
             }
             let IoControlVal::Expr(e) = &c.value else {
                 continue;
             };
-            match c.keyword.as_deref() {
-                Some("unit") => unit = self.lower_io_int_ctrl(e, BaseType::INT4, "OPEN UNIT"),
-                None if i == 0 => unit = self.lower_io_int_ctrl(e, BaseType::INT4, "OPEN UNIT"),
-                Some("file") => file = Some(self.lower_io_char_ctrl(e, "OPEN FILE")),
-                Some("status") => status = Some(self.lower_io_char_ctrl(e, "OPEN STATUS")),
-                Some("form") => form = Some(self.lower_io_char_ctrl(e, "OPEN FORM")),
-                Some("access") => access = Some(self.lower_io_char_ctrl(e, "OPEN ACCESS")),
-                Some("action") => action = Some(self.lower_io_char_ctrl(e, "OPEN ACTION")),
-                Some("position") => position = Some(self.lower_io_char_ctrl(e, "OPEN POSITION")),
-                Some("recl") => recl = Some(self.lower_io_int_ctrl(e, BaseType::INT8, "OPEN RECL")),
-                Some("iostat") => iostat = Some(self.lower_io_out_var(e, false, "OPEN IOSTAT")),
-                Some("newunit") => newunit = Some(self.lower_io_out_var(e, false, "OPEN NEWUNIT")),
-                _ => {}
+            match key {
+                "unit" => unit = Some(self.lower_io_int_ctrl(e, BaseType::INT4, "OPEN UNIT")),
+                "file" => file = Some(self.lower_io_char_ctrl(e, "OPEN FILE")),
+                "status" => status = Some(self.lower_io_char_ctrl(e, "OPEN STATUS")),
+                "form" => form = Some(self.lower_io_char_ctrl(e, "OPEN FORM")),
+                "access" => access = Some(self.lower_io_char_ctrl(e, "OPEN ACCESS")),
+                "action" => action = Some(self.lower_io_char_ctrl(e, "OPEN ACTION")),
+                "position" => position = Some(self.lower_io_char_ctrl(e, "OPEN POSITION")),
+                "recl" => recl = Some(self.lower_io_int_ctrl(e, BaseType::INT8, "OPEN RECL")),
+                "newunit" => {
+                    newunit = Some(self.lower_io_out_var(e, IoVar::Int, "OPEN NEWUNIT"));
+                }
+                _ => self.unsupported_io_spec(key, span),
             }
+        }
+        // F2018 12.5.6.2: C1204 and C1205.
+        if unit.is_some() == newunit.is_some() {
+            self.io_error(span, "an OPEN statement takes either a unit or NEWUNIT=");
         }
         let unformatted = (form.as_ref())
             .and_then(const_char_value)
@@ -502,7 +727,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                 .then_some("a formatted connection")
         });
         HirStmtKind::Open {
-            unit,
+            unit: unit.unwrap_or_else(|| Self::unit_zero(span)),
             file,
             status,
             form,
@@ -510,7 +735,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             action,
             position,
             recl,
-            iostat,
+            cond,
             newunit,
             modes,
         }
@@ -561,30 +786,11 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
     }
 
     pub(super) fn lower_close(&mut self, controls: &[IoControl], span: Span) -> HirStmtKind {
-        let mut unit = HirExpr::new(
-            FType::scalar(BaseType::INT4),
-            HirExprKind::Const(ConstVal::Int(10, 4)),
-            span,
-        );
         let mut status = None;
-        let mut iostat = None;
-        for (i, c) in controls.iter().enumerate() {
-            let IoControlVal::Expr(e) = &c.value else {
-                continue;
-            };
-            match c.keyword.as_deref() {
-                Some("unit") => unit = self.lower_io_int_ctrl(e, BaseType::INT4, "CLOSE UNIT"),
-                None if i == 0 => unit = self.lower_io_int_ctrl(e, BaseType::INT4, "CLOSE UNIT"),
-                Some("status") => status = Some(self.lower_io_char_ctrl(e, "CLOSE STATUS")),
-                Some("iostat") => iostat = Some(self.lower_io_out_var(e, false, "CLOSE IOSTAT")),
-                _ => {}
-            }
-        }
-        HirStmtKind::Close {
-            unit,
-            status,
-            iostat,
-        }
+        let (unit, cond) = self.lower_unit_spec(IoStmt::Close, controls, span, |this, key, e| {
+            (key == "status").then(|| status = Some(this.lower_io_char_ctrl(e, "CLOSE STATUS")))
+        });
+        HirStmtKind::Close { unit, status, cond }
     }
 
     pub(super) fn lower_file_pos(
@@ -593,58 +799,98 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
         controls: &[IoControl],
         span: Span,
     ) -> HirStmtKind {
-        let mut unit = HirExpr::new(
-            FType::scalar(BaseType::INT4),
-            HirExprKind::Const(ConstVal::Int(10, 4)),
-            span,
-        );
-        let mut iostat = None;
+        let (unit, cond) =
+            self.lower_unit_spec(IoStmt::FilePos(op), controls, span, |_, _, _| None);
+        HirStmtKind::FilePos { op, unit, cond }
+    }
+
+    /// The unit and the condition specifiers of a CLOSE, file positioning, or FLUSH
+    /// statement `stmt`, each other specifier through `other`, which yields `None` for one
+    /// it does not implement.
+    fn lower_unit_spec(
+        &mut self,
+        stmt: IoStmt,
+        controls: &[IoControl],
+        span: Span,
+        mut other: impl FnMut(&mut Self, &str, &Expr) -> Option<()>,
+    ) -> (HirExpr, HirIoCond) {
+        let mut unit = None;
+        let mut cond = HirIoCond::default();
+        let mut seen = Vec::new();
         for (i, c) in controls.iter().enumerate() {
+            let Some(key) = self.io_spec_key(stmt, controls, i, &mut seen, span) else {
+                continue;
+            };
+            if self.lower_io_cond(key, &c.value, &mut cond) {
+                continue;
+            }
             let IoControlVal::Expr(e) = &c.value else {
                 continue;
             };
-            match c.keyword.as_deref() {
-                Some("unit") => unit = self.lower_io_int_ctrl(e, BaseType::INT4, "file UNIT"),
-                None if i == 0 => unit = self.lower_io_int_ctrl(e, BaseType::INT4, "file UNIT"),
-                Some("iostat") => iostat = Some(self.lower_io_out_var(e, false, "IOSTAT")),
-                _ => {}
+            if key == "unit" {
+                let what = format!("{} UNIT", stmt.name());
+                unit = Some(self.lower_io_int_ctrl(e, BaseType::INT4, &what));
+            } else if other(self, key, e).is_none() {
+                self.unsupported_io_spec(key, span);
             }
         }
-        HirStmtKind::FilePos { op, unit, iostat }
+        let unit = unit.unwrap_or_else(|| {
+            self.io_error(
+                span,
+                &format!("a {} statement requires a unit", stmt.name()),
+            );
+            Self::unit_zero(span)
+        });
+        (unit, cond)
     }
 
-    pub(super) fn lower_inquire(&mut self, controls: &[IoControl], _span: Span) -> HirStmtKind {
+    fn unit_zero(span: Span) -> HirExpr {
+        HirExpr::new(
+            FType::scalar(BaseType::INT4),
+            HirExprKind::Const(ConstVal::Int(0, 4)),
+            span,
+        )
+    }
+
+    pub(super) fn lower_inquire(&mut self, controls: &[IoControl], span: Span) -> HirStmtKind {
         let mut unit = None;
         let mut file = None;
         let mut exist = None;
         let mut opened = None;
-        let mut iostat = None;
+        let mut cond = HirIoCond::default();
         let mut size = None;
+        let mut seen = Vec::new();
         for (i, c) in controls.iter().enumerate() {
+            let Some(key) = self.io_spec_key(IoStmt::Inquire, controls, i, &mut seen, span) else {
+                continue;
+            };
+            if self.lower_io_cond(key, &c.value, &mut cond) {
+                continue;
+            }
             let IoControlVal::Expr(e) = &c.value else {
                 continue;
             };
-            match c.keyword.as_deref() {
-                Some("unit") => {
-                    unit = Some(self.lower_io_int_ctrl(e, BaseType::INT4, "INQUIRE UNIT"))
+            match key {
+                "unit" => unit = Some(self.lower_io_int_ctrl(e, BaseType::INT4, "INQUIRE UNIT")),
+                "file" => file = Some(self.lower_io_char_ctrl(e, "INQUIRE FILE")),
+                "exist" => exist = Some(self.lower_io_out_var(e, IoVar::Logical, "INQUIRE EXIST")),
+                "opened" => {
+                    opened = Some(self.lower_io_out_var(e, IoVar::Logical, "INQUIRE OPENED"));
                 }
-                None if i == 0 => {
-                    unit = Some(self.lower_io_int_ctrl(e, BaseType::INT4, "INQUIRE UNIT"))
-                }
-                Some("file") => file = Some(self.lower_io_char_ctrl(e, "INQUIRE FILE")),
-                Some("exist") => exist = Some(self.lower_io_out_var(e, true, "INQUIRE EXIST")),
-                Some("opened") => opened = Some(self.lower_io_out_var(e, true, "INQUIRE OPENED")),
-                Some("iostat") => iostat = Some(self.lower_io_out_var(e, false, "INQUIRE IOSTAT")),
-                Some("size") => size = Some(self.lower_io_out_var(e, false, "INQUIRE SIZE")),
-                _ => {}
+                "size" => size = Some(self.lower_io_out_var(e, IoVar::Int, "INQUIRE SIZE")),
+                _ => self.unsupported_io_spec(key, span),
             }
+        }
+        // F2018 12.10.2.1: C1246.
+        if unit.is_some() == file.is_some() {
+            self.io_error(span, "an INQUIRE statement takes either a unit or FILE=");
         }
         HirStmtKind::Inquire {
             unit,
             file,
             exist,
             opened,
-            iostat,
+            cond,
             size,
         }
     }

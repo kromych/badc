@@ -316,7 +316,7 @@ pub enum HirStmtKind {
     Write {
         unit: HirIoUnit,
         fmt: HirIoFmt,
-        iostat: Option<HirExpr>,
+        cond: HirIoCond,
         advance_no: bool,
         rec: Option<HirExpr>,
         modes: HirIoModes,
@@ -325,9 +325,7 @@ pub enum HirStmtKind {
     Read {
         unit: HirIoUnit,
         fmt: HirIoFmt,
-        iostat: Option<HirExpr>,
-        end_label: Option<u32>,
-        err_label: Option<u32>,
+        cond: HirIoCond,
         rec: Option<HirExpr>,
         modes: HirIoModes,
         items: Vec<HirIoItem>,
@@ -341,28 +339,38 @@ pub enum HirStmtKind {
         action: Option<HirExpr>,
         position: Option<HirExpr>,
         recl: Option<HirExpr>,
-        iostat: Option<HirExpr>,
+        cond: HirIoCond,
         newunit: Option<HirExpr>,
         modes: HirIoModes,
     },
     Close {
         unit: HirExpr,
         status: Option<HirExpr>,
-        iostat: Option<HirExpr>,
+        cond: HirIoCond,
     },
     FilePos {
         op: FilePosOp,
         unit: HirExpr,
-        iostat: Option<HirExpr>,
+        cond: HirIoCond,
     },
     Inquire {
         unit: Option<HirExpr>,
         file: Option<HirExpr>,
         exist: Option<HirExpr>,
         opened: Option<HirExpr>,
-        iostat: Option<HirExpr>,
+        cond: HirIoCond,
         size: Option<HirExpr>,
     },
+}
+
+/// The condition specifiers of an I/O statement (F2018 12.11): IOSTAT=, IOMSG=, and the
+/// labels of ERR= and END=.
+#[derive(Debug, Clone, Default)]
+pub struct HirIoCond {
+    pub iostat: Option<HirExpr>,
+    pub iomsg: Option<HirExpr>,
+    pub err: Option<u32>,
+    pub end: Option<u32>,
 }
 
 /// The changeable connection modes an OPEN or a data transfer statement gives (F2018

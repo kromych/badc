@@ -16,7 +16,7 @@ use super::super::runtime::{
     ensure_str_copy,
 };
 use super::super::stmt::FuncIrGen;
-use super::{FMT_STATE_SIZE, FormatText};
+use super::{FMT_STATE_MSG, FMT_STATE_SIZE, FormatText};
 
 /// The record buffer of a `READ`, its cursor, and the source that refills it.
 type Records = (ValueId, ValueId, ReadSource);
@@ -49,35 +49,39 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         &mut self,
         unit: &HirIoUnit,
         fmt: &HirIoFmt,
-        iostat: Option<&HirExpr>,
-        (end_label, err_label): (Option<u32>, Option<u32>),
+        cond: &HirIoCond,
         rec: Option<&HirExpr>,
         modes: &HirIoModes,
         items: &[HirIoItem],
     ) {
         let read_sp = self.save_alloca_stack();
-        if let Some(ios) = iostat {
-            let z = self.b.imm(0);
-            self.store_iostat(ios, z);
-        }
+        let z = self.b.imm(0);
+        // The IOSTAT= value and the message of the statement.
+        let status_s = self.b.alloc_synthetic_local();
+        self.b.store_local(status_s, z, StoreKind::I64);
+        let msg_s = self.b.alloc_synthetic_local();
+        self.b.store_local(msg_s, z, StoreKind::I64);
 
         // Unformatted binary read.
         if matches!(fmt, HirIoFmt::Unformatted) {
             if let HirIoUnit::UnitNum(ue) = unit {
                 let u = self.eval_scalar_i64(ue);
-                let status_s = self.b.alloc_synthetic_local();
                 // A direct-access READ positions at its record, which has to exist.
                 let direct = rec.map(|re| {
                     let r = self.eval_scalar_i64(re);
                     let recl = self.emit_direct_seek(u, r, 1);
-                    let missing = self.b.binop_imm(BinOp::Eq, recl, 0);
-                    self.b.store_local(status_s, missing, StoreKind::I64);
+                    let missing_bb = self.b.new_block();
+                    let seek_bb = self.b.new_block();
+                    self.b.branch_zero(recl, missing_bb, seek_bb);
+                    self.b.switch_to(missing_bb);
+                    let msg = Some("record does not exist");
+                    self.emit_read_condition((status_s, msg_s), 1, msg);
+                    self.b.jmp(seek_bb);
+                    self.b.switch_to(seek_bb);
                     (r, recl)
                 });
                 if direct.is_none() {
                     self.emit_sync_unit_mode(u, 1);
-                    let z = self.b.imm(0);
-                    self.b.store_local(status_s, z, StoreKind::I64);
                 }
                 let (_, _, fp) = self.load_unit_slot_and_fp(u);
                 let ok_bb = self.b.new_block();
@@ -85,8 +89,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 let after_bb = self.b.new_block();
                 self.b.branch_nonzero(fp, ok_bb, bad_bb);
                 self.b.switch_to(bad_bb);
-                let one = self.b.imm(1);
-                self.b.store_local(status_s, one, StoreKind::I64);
+                self.emit_read_condition((status_s, msg_s), 1, Some("unit not connected"));
                 self.b.jmp(after_bb);
                 self.b.switch_to(ok_bb);
                 for it in items {
@@ -104,24 +107,11 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 }
                 self.b.jmp(after_bb);
                 self.b.switch_to(after_bb);
-                let st = self.b.load_local(status_s, LoadKind::I64);
-                if let Some(ios) = iostat {
-                    self.store_iostat(ios, st);
-                } else if direct.is_some() && err_label.is_none() {
-                    self.emit_exit_on_error(st);
-                }
-                self.restore_alloca_stack(read_sp);
-                if let Some(elbl) = end_label {
-                    let is_eof = self.b.binop_imm(BinOp::Lt, st, 0);
-                    self.emit_branch_to_label(is_eof, elbl);
-                }
-                if let Some(errlbl) = err_label {
-                    let is_err = self.b.binop_imm(BinOp::Gt, st, 0);
-                    self.emit_branch_to_label(is_err, errlbl);
-                }
-                return;
             }
             self.restore_alloca_stack(read_sp);
+            let st = self.b.load_local(status_s, LoadKind::I64);
+            let msg = self.b.load_local(msg_s, LoadKind::I64);
+            self.complete_io(st, msg, cond, false);
             return;
         }
 
@@ -140,7 +130,6 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             self.b.store(cap_p, cap, StoreKind::I64);
         }
         let cur_slot = self.b.alloc_synthetic_local();
-        let z = self.b.imm(0);
         self.b.store_local(cur_slot, z, StoreKind::I64);
         let cur_ptr = self.b.local_addr(cur_slot);
         let eof_hit_s = self.b.alloc_synthetic_local();
@@ -150,6 +139,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let err_hit_s = self.b.alloc_synthetic_local();
         self.b.store_local(err_hit_s, z, StoreKind::I64);
         let after_read_bb = self.b.new_block();
+        let cond_s = (status_s, msg_s);
 
         let mut owned_read_buf: Option<ValueId> = None;
         let read_src: ReadSource = match unit {
@@ -174,10 +164,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     let eof_bb = self.b.new_block();
                     self.b.branch_nonzero(has_any, ok_bb, eof_bb);
                     self.b.switch_to(eof_bb);
-                    if self.emit_first_record_eof(engine, eof_hit_s, (iostat, end_label), ok_bb) {
-                        let owned = (owned_read_buf, rec_buf);
-                        self.emit_read_jump_or_after(end_label, owned, read_sp, after_read_bb);
-                    }
+                    self.emit_first_record_eof(engine, (eof_hit_s, cond_s), ok_bb, after_read_bb);
                     self.b.switch_to(ok_bb);
                     let p0 = self.emit_desc_elem_at_linear(desc_ptr, rank, z);
                     self.emit_fill_record(rec_buf, p0, rec_len);
@@ -214,12 +201,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     let (_, _, fp) = self.load_unit_slot_and_fp(u);
                     self.b.branch_nonzero(fp, ready_bb, bad_unit_bb);
                     self.b.switch_to(bad_unit_bb);
-                    let one = self.b.imm(1);
-                    if let Some(ios) = iostat {
-                        self.store_iostat(ios, one);
-                    }
-                    let owned = (None, rec_buf);
-                    self.emit_read_jump_or_after(err_label, owned, read_sp, after_read_bb);
+                    self.emit_read_condition(cond_s, 1, Some("unit not connected"));
+                    self.b.jmp(after_read_bb);
                     self.b.switch_to(ready_bb);
                 }
                 if let Some(re) = rec {
@@ -236,14 +219,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     let missing_bb = self.b.new_block();
                     self.b.branch_nonzero(got, ok_bb, missing_bb);
                     self.b.switch_to(missing_bb);
-                    let one = self.b.imm(1);
-                    match iostat {
-                        Some(ios) => self.store_iostat(ios, one),
-                        None if err_label.is_none() => self.emit_exit_on_error(one),
-                        None => {}
-                    }
-                    let owned = (None, rec_buf);
-                    self.emit_read_jump_or_after(err_label, owned, read_sp, after_read_bb);
+                    self.emit_read_condition(cond_s, 1, Some("record does not exist"));
+                    self.b.jmp(after_read_bb);
                     self.b.switch_to(ok_bb);
                     src
                 } else {
@@ -262,57 +239,38 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     let ok_bb = self.b.new_block();
                     self.b.branch_nonzero(is_eof, eof_bb, ok_bb);
                     self.b.switch_to(eof_bb);
-                    if self.emit_first_record_eof(engine, eof_hit_s, (iostat, end_label), ok_bb) {
-                        let owned = (None, rec_buf);
-                        self.emit_read_jump_or_after(end_label, owned, read_sp, after_read_bb);
-                    }
+                    self.emit_first_record_eof(engine, (eof_hit_s, cond_s), ok_bb, after_read_bb);
                     self.b.switch_to(ok_bb);
                     ReadSource::Unit(u)
                 }
             }
         };
 
-        let owned = (owned_read_buf, rec_buf);
         // TODO: list-directed and namelist input take the modes of the statement and the
         // connection, DECIMAL='COMMA' among them, once the engine reads their values.
+        let mut list = true;
         if let HirIoFmt::Namelist { group, entries } = fmt {
             self.emit_namelist_read(
                 rec_buf, cur_ptr, read_src, eof_hit_s, err_hit_s, group, entries,
             );
         } else if let Some(ft) = engine.then(|| self.format_spec(fmt)).flatten() {
-            let handled = (i64::from(iostat.is_some() || end_label.is_some()) << 1)
-                | i64::from(iostat.is_some() || err_label.is_some());
+            list = false;
+            let handled = Self::engine_handled(cond);
             let recs = (rec_buf, cur_ptr, read_src);
             let flags = (eof_hit_s, slash_hit_s, err_hit_s);
             let internal = matches!(unit, HirIoUnit::InternalString(_));
             let modes = self.io_mode_word(modes, internal);
-            let status = self.emit_engine_read(ft, recs, flags, items, (handled, modes));
+            let (status, st) = self.emit_engine_read(ft, recs, flags, items, (handled, modes));
             // A direct-access record past the file is an error the engine does not see.
             let missing = self.b.load_local(err_hit_s, LoadKind::I64);
             let clean = self.b.binop_imm(BinOp::Eq, status, 0);
             let add = self.b.binop(BinOp::And, missing, clean);
             let status = self.b.binop(BinOp::Add, status, add);
-            match iostat {
-                Some(ios) => self.store_iostat(ios, status),
-                None if rec.is_some() && err_label.is_none() => self.emit_exit_on_error(add),
-                None => {}
-            }
-            let err_bb = self.b.new_block();
-            let chk_end_bb = self.b.new_block();
-            let end_bb = self.b.new_block();
-            let is_err = self.b.binop_imm(BinOp::Gt, status, 0);
-            self.b.branch_nonzero(is_err, err_bb, chk_end_bb);
-            self.b.switch_to(err_bb);
-            self.emit_read_jump_or_after(err_label, owned, read_sp, after_read_bb);
-            self.b.switch_to(chk_end_bb);
-            let is_end = self.b.binop_imm(BinOp::Lt, status, 0);
-            self.b.branch_nonzero(is_end, end_bb, after_read_bb);
-            self.b.switch_to(end_bb);
-            self.emit_read_jump_or_after(end_label, owned, read_sp, after_read_bb);
-            self.b.switch_to(after_read_bb);
-            self.emit_read_release(owned);
-            self.restore_alloca_stack(read_sp);
-            return;
+            self.b.store_local(status_s, status, StoreKind::I64);
+            let msg_p = self.b.binop_imm(BinOp::Add, st, FMT_STATE_MSG);
+            let msg = self.b.load(msg_p, LoadKind::I64);
+            self.b.store_local(msg_s, msg, StoreKind::I64);
+            self.b.jmp(after_read_bb);
         } else {
             for it in items {
                 self.emit_read_item(
@@ -327,24 +285,47 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 );
             }
         }
-        let hit_err = self.b.load_local(err_hit_s, LoadKind::I64);
-        let mid_err_bb = self.b.new_block();
-        let chk_eof_bb = self.b.new_block();
-        self.b.branch_nonzero(hit_err, mid_err_bb, chk_eof_bb);
-        self.b.switch_to(mid_err_bb);
-        self.emit_list_condition(hit_err, iostat, err_label);
-        self.emit_read_jump_or_after(err_label, owned, read_sp, after_read_bb);
-        self.b.switch_to(chk_eof_bb);
-        let hit_eof = self.b.load_local(eof_hit_s, LoadKind::I64);
-        let mid_eof_bb = self.b.new_block();
-        self.b.branch_nonzero(hit_eof, mid_eof_bb, after_read_bb);
-        self.b.switch_to(mid_eof_bb);
-        let m1 = self.b.imm(-1);
-        self.emit_list_condition(m1, iostat, end_label);
-        self.emit_read_jump_or_after(end_label, owned, read_sp, after_read_bb);
+        if list {
+            // A bad value takes precedence over the end of the file it ran into.
+            let hit_err = self.b.load_local(err_hit_s, LoadKind::I64);
+            let err_bb = self.b.new_block();
+            let chk_eof_bb = self.b.new_block();
+            self.b.branch_nonzero(hit_err, err_bb, chk_eof_bb);
+            self.b.switch_to(err_bb);
+            self.b.store_local(status_s, hit_err, StoreKind::I64);
+            let msg = self.cstr("bad value in list input");
+            self.b.store_local(msg_s, msg, StoreKind::I64);
+            self.b.jmp(after_read_bb);
+            self.b.switch_to(chk_eof_bb);
+            let hit_eof = self.b.load_local(eof_hit_s, LoadKind::I64);
+            let eof_bb = self.b.new_block();
+            self.b.branch_nonzero(hit_eof, eof_bb, after_read_bb);
+            self.b.switch_to(eof_bb);
+            self.emit_read_condition(cond_s, -1, None);
+            self.b.jmp(after_read_bb);
+        }
         self.b.switch_to(after_read_bb);
-        self.emit_read_release(owned);
+        self.emit_read_release((owned_read_buf, rec_buf));
         self.restore_alloca_stack(read_sp);
+        let st = self.b.load_local(status_s, LoadKind::I64);
+        let msg = self.b.load_local(msg_s, LoadKind::I64);
+        self.complete_io(st, msg, cond, false);
+    }
+
+    /// Record condition `status` of a `READ` with the message `msg`, the default for
+    /// `status` when `None`, in the statement's slots `(status_s, msg_s)`.
+    fn emit_read_condition(
+        &mut self,
+        (status_s, msg_s): (i64, i64),
+        status: i64,
+        msg: Option<&str>,
+    ) {
+        let v = self.b.imm(status);
+        self.b.store_local(status_s, v, StoreKind::I64);
+        if let Some(m) = msg {
+            let m = self.cstr(m);
+            self.b.store_local(msg_s, m, StoreKind::I64);
+        }
     }
 
     /// Position `unit` at record `rec` of its direct-access connection for a transfer in
@@ -412,65 +393,30 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.b.store(buf, nul, StoreKind::I8);
     }
 
-    fn emit_read_jump_or_after(
-        &mut self,
-        label: Option<u32>,
-        owned: (Option<ValueId>, ValueId),
-        read_sp: i64,
-        after_read_bb: BlockId,
-    ) {
-        if let Some(lbl) = label {
-            self.emit_read_release(owned);
-            self.restore_alloca_stack(read_sp);
-            self.emit_unwind_blocks_for_label(lbl);
-            let tb = self.get_or_create_label_block(lbl);
-            self.b.jmp(tb);
-        } else {
-            self.b.jmp(after_read_bb);
-        }
-    }
-
     /// The first record of a `READ` lies past the end of the file: a formatted transfer
-    /// goes on to `ok_bb` for the engine to report it; any other reports it and returns
-    /// true for the caller to leave the statement.
+    /// goes on to `ok_bb` for the engine to report it; any other ends the statement at
+    /// `done_bb` with the condition in `cond_s`.
     fn emit_first_record_eof(
         &mut self,
         engine: bool,
-        eof_hit_s: i64,
-        (iostat, end_label): (Option<&HirExpr>, Option<u32>),
+        (eof_hit_s, cond_s): (i64, (i64, i64)),
         ok_bb: BlockId,
-    ) -> bool {
+        done_bb: BlockId,
+    ) {
         if engine {
             let one = self.b.imm(1);
             self.b.store_local(eof_hit_s, one, StoreKind::I64);
             self.b.jmp(ok_bb);
-            return false;
-        }
-        let m1 = self.b.imm(-1);
-        self.emit_list_condition(m1, iostat, end_label);
-        true
-    }
-
-    /// A condition of list-directed or namelist input with IOSTAT value `status`: stored
-    /// by IOSTAT=, left to the branch to `label`, or else the end of the program
-    /// (F2018 12.11).
-    fn emit_list_condition(
-        &mut self,
-        status: ValueId,
-        iostat: Option<&HirExpr>,
-        label: Option<u32>,
-    ) {
-        if let Some(ios) = iostat {
-            self.store_iostat(ios, status);
-        } else if label.is_none() {
-            self.fmt_call("__badc_f90_fmt_fail", alloc::vec![status], FpMask::EMPTY);
+        } else {
+            self.emit_read_condition(cond_s, -1, None);
+            self.b.jmp(done_bb);
         }
     }
 
     /// A formatted `READ` (F2018 13): the format engine reads each item from the records
     /// of `recs`, the first of them already in the buffer unless the end of the file came
-    /// first; returns the IOSTAT= value. `handled` has bit 0 when the statement handles an
-    /// error and bit 1 when it handles an end of file.
+    /// first; returns the IOSTAT= value and the engine state. `handled` holds the
+    /// conditions the statement handles, as [`Self::engine_handled`] gives them.
     fn emit_engine_read(
         &mut self,
         fmt: FormatText,
@@ -478,7 +424,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         (eof_hit_s, slash_hit_s, err_hit_s): (i64, i64, i64),
         items: &[HirIoItem],
         (handled, modes): (i64, ValueId),
-    ) -> ValueId {
+    ) -> (ValueId, ValueId) {
         let (rec_buf, cur_ptr, src) = recs;
         let slot = self.b.alloc_synthetic_struct(FMT_STATE_SIZE, 8);
         let st = self.b.local_addr(slot);
@@ -508,11 +454,9 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.b.jmp(done_bb);
         self.b.switch_to(done_bb);
         let handled = self.b.imm(handled);
-        self.fmt_call(
-            "__badc_f90_fmt_finish",
-            alloc::vec![st, handled],
-            FpMask::EMPTY,
-        )
+        let finish = alloc::vec![st, handled];
+        let status = self.fmt_call("__badc_f90_fmt_finish", finish, FpMask::EMPTY);
+        (status, st)
     }
 
     /// Read one item of type `base` at `dst` through the engine state `st`: a complex

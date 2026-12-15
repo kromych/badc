@@ -20,6 +20,7 @@ use super::expr::{
     is_null_intrinsic,
 };
 use super::init::{collect_body_data, collect_data_target_names, root_var_name};
+use super::io::IoVar;
 use super::sig::{implicit_type_of, record_case_range};
 use super::{ActiveLoop, ConstructVarShadow, ProcAnalyzer, SavedConstructVar, ShadowedBindings};
 
@@ -261,7 +262,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                 HirStmtKind::Write {
                     unit: HirIoUnit::Stdout,
                     fmt: hfmt,
-                    iostat: None,
+                    cond: HirIoCond::default(),
                     advance_no: false,
                     rec: None,
                     modes: HirIoModes::default(),
@@ -994,7 +995,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             .collect();
         let hstat = stat
             .as_ref()
-            .map(|e| self.lower_io_out_var(e, false, "ALLOCATE STAT="));
+            .map(|e| self.lower_io_out_var(e, IoVar::Int, "ALLOCATE STAT="));
         HirStmtKind::Allocate {
             char_len,
             objects: hobjs,
@@ -1154,7 +1155,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             .collect();
         let hstat = stat
             .as_ref()
-            .map(|e| self.lower_io_out_var(e, false, "DEALLOCATE STAT="));
+            .map(|e| self.lower_io_out_var(e, IoVar::Int, "DEALLOCATE STAT="));
         HirStmtKind::Deallocate {
             objects: hobjs,
             stat: hstat,

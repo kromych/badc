@@ -76,7 +76,7 @@ impl FuncIrGen<'_, '_> {
         }
     }
 
-    fn cstr(&mut self, s: &str) -> ValueId {
+    pub(super) fn cstr(&mut self, s: &str) -> ValueId {
         let at = self.m.intern_cstr(s);
         self.b.imm_data(at)
     }

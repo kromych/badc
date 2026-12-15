@@ -135,6 +135,17 @@ impl Compiler {
         self.pending.spell_base_typedef = Some(idx as u32);
     }
 
+    /// Tag `id` was defined here: in a function body, a translation
+    /// declares it at this point of the body.
+    pub(super) fn zig_block_tag(&mut self, id: usize) {
+        use crate::c5::ast::{Decl, Stmt};
+        if self.zig.is_some() && self.in_function_body() {
+            let pos = self.ast_src_pos();
+            let decl = self.ast.push_decl(Decl::Tag { id }, pos);
+            self.ast.push_stmt(Stmt::Decl(decl), pos);
+        }
+    }
+
     /// Enter (`true`) or leave a member list.
     pub(super) fn zig_body(&mut self, enter: bool) {
         if let Some(z) = self.zig.as_mut() {

@@ -289,7 +289,9 @@ impl Compiler {
             if head_designated {
                 self.mark_designated_init(id)?;
             }
-            self.settle_tag_redefinition(id, prior)?
+            let id = self.settle_tag_redefinition(id, prior)?;
+            self.zig_block_tag(id);
+            id
         } else {
             // A trailing attribute on a tag use without a body
             // (`struct name __attribute__((...))`); consume it.

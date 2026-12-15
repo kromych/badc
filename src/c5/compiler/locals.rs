@@ -2463,7 +2463,8 @@ impl Compiler {
                 // "omitted fields are zero" rule (6.7.8p19), then
                 // emit per-field runtime stores for each entry.
                 let sid = struct_id_of(ty);
-                let needs_runtime = self.struct_init_needs_runtime()?;
+                // A Zig translation spells each initializer as written.
+                let needs_runtime = self.zig.is_some() || self.struct_init_needs_runtime()?;
                 let elem_size = self.size_of_type(ty);
                 let staged_off = self.stage_template_bytes(elem_size);
                 if needs_runtime {

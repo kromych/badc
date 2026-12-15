@@ -12,6 +12,9 @@ use super::types::{Proto, ProtoList, ProtoParts, R, View, field_dims, sym_dims, 
 use super::{Container, Node, Tr, builtin_typedef, names};
 use crate::c5::symbol::Linkage;
 
+/// An enumerator: its name, its Zig type and its value.
+pub(super) type Enumerator = (String, String, String);
+
 /// A member of a record as declared: a named field, or an anonymous
 /// struct or union whose members the record's field list holds promoted.
 struct Member<'a> {
@@ -45,17 +48,74 @@ impl<'c> Tr<'c> {
         if let Some(n) = self.unnamed_typedefs.get(&id) {
             return (n.clone(), n.clone(), false);
         }
-        let s = &self.c.structs[id];
-        let (bare, unnamed) = if s.is_anonymous || s.name.is_empty() {
-            (format!("unnamed_{}", self.next_mangle()), true)
-        } else {
-            (s.name.clone(), false)
-        };
+        let (bare, unnamed) = self.tag_bare(id);
         let mut name = format!("{kind}_{bare}");
         if !unnamed && kind != "enum" {
             name = self.mangle_weak(&name);
         }
         (bare, name, unnamed)
+    }
+
+    /// The tag of `id`, else `unnamed_N`, and whether it has none.
+    fn tag_bare(&mut self, id: usize) -> (String, bool) {
+        let s = &self.c.structs[id];
+        match s.is_anonymous || s.name.is_empty() {
+            true => (format!("unnamed_{}", self.next_mangle()), true),
+            false => (s.name.clone(), false),
+        }
+    }
+
+    /// The name a function body declares record `id` under before its
+    /// block mangles it: the keyword and the tag.
+    pub(super) fn block_tag_base(&mut self, id: usize) -> String {
+        let kind = self.tag_keyword(id);
+        format!("{kind}_{}", self.tag_bare(id).0)
+    }
+
+    /// Record `id`, defined in a function body, as the `const` the body
+    /// declares under `name`; `None` where it has no Zig layout.
+    pub(super) fn block_record(&mut self, id: usize, name: &str) -> Option<String> {
+        if !self.c.structs[id].anon_members.is_empty() {
+            return None;
+        }
+        self.containers.insert(id, name.to_string());
+        let mut k = self.container(id, name, false);
+        self.record_body(id, self.tag_keyword(id), &mut k).ok()?;
+        let mut out = String::new();
+        super::render_container(&mut out, &k);
+        Some(out)
+    }
+
+    /// The id of the struct or union `ty` is an object of.
+    pub(super) fn record_id(&self, ty: i64) -> Option<usize> {
+        let id = tag_id(ty)?;
+        let s = &self.c.structs[id];
+        let plain = !(s.is_enum || s.enum_underlying.is_some() || s.is_array || s.is_vector);
+        (plain && s.name != "__int128").then_some(id)
+    }
+
+    /// The Zig type of member `i` of record `id` and the zero value it
+    /// takes by default.
+    pub(super) fn member_spelling(&mut self, id: usize, i: usize) -> Option<(String, String)> {
+        let m = self.members(id).into_iter().find(|m| m.index == i)?;
+        let (zig_ty, dims, _) = self.member_ty(&m, false).ok()?;
+        let zero = self.member_zero(&m, &dims, &zig_ty);
+        Some((zig_ty, zero))
+    }
+
+    fn container(&self, id: usize, name: &str, is_pub: bool) -> Container {
+        let kind = match self.tag_keyword(id) {
+            "union" => "extern union",
+            _ => "extern struct",
+        };
+        Container {
+            name: name.to_string(),
+            is_pub,
+            kind,
+            fields: Vec::new(),
+            field_names: Vec::new(),
+            decls: Vec::new(),
+        }
     }
 
     /// `want` unless another declaration claims it or no file-scope
@@ -84,7 +144,9 @@ impl<'c> Tr<'c> {
         let underlying = self.c.structs[id].enum_underlying;
         let init = match underlying {
             Some(u) => {
-                self.enum_constants(id, u);
+                for (n, ty, v) in self.enumerators(id, u) {
+                    self.add_decl(&n, format!("pub const {}: {ty} = {v};\n", names::id(&n)));
+                }
                 self.base_ty(u).unwrap_or_else(|_| "c_int".to_string())
             }
             None => {
@@ -100,12 +162,11 @@ impl<'c> Tr<'c> {
         }
     }
 
-    /// `pub const NAME: T = value;` for each enumerator of tag `id`. They
-    /// have type `int` unless a value does not fit it, when all have the
-    /// enumerated type's (C23 6.7.2.2p15).
-    fn enum_constants(&mut self, id: usize, underlying: i64) {
+    /// Each enumerator of tag `id`. They have type `int` unless a value
+    /// does not fit it, when all have the enumerated type's (C23 6.7.2.2p15).
+    fn enumerators(&mut self, id: usize, underlying: i64) -> Vec<Enumerator> {
         let Some(def) = self.c.enums.iter().find(|e| e.tag_id == Some(id)) else {
-            return;
+            return Vec::new();
         };
         let wide = def
             .constants
@@ -118,32 +179,30 @@ impl<'c> Tr<'c> {
             false => "c_int".to_string(),
         };
         let unsigned = ct::is_unsigned_ty(underlying);
-        for (n, v) in &def.constants {
-            let value = match unsigned && wide {
-                true => (*v as u64).to_string(),
-                false => v.to_string(),
-            };
-            let text = format!("pub const {}: {ty} = {value};\n", names::id(n));
-            self.add_decl(n, text);
-        }
+        (def.constants.iter())
+            .map(|(n, v)| {
+                let value = match unsigned && wide {
+                    true => (*v as u64).to_string(),
+                    false => v.to_string(),
+                };
+                (n.clone(), ty.clone(), value)
+            })
+            .collect()
+    }
+
+    /// Enumeration `id`, defined in a function body: its enumerators and
+    /// the Zig type of its values.
+    pub(super) fn block_enum(&mut self, id: usize) -> Option<(Vec<Enumerator>, String)> {
+        let underlying = self.c.structs[id].enum_underlying?;
+        let enumerators = self.enumerators(id, underlying);
+        Some((enumerators, self.base_ty(underlying).ok()?))
     }
 
     fn trans_record(&mut self, id: usize) {
         let kind = self.tag_keyword(id);
         let (bare, name, unnamed) = self.tag_decl_name(id, kind);
         self.containers.insert(id, name.clone());
-        let mut k = Container {
-            name: name.clone(),
-            is_pub: !unnamed,
-            kind: if kind == "union" {
-                "extern union"
-            } else {
-                "extern struct"
-            },
-            fields: Vec::new(),
-            field_names: Vec::new(),
-            decls: Vec::new(),
-        };
+        let mut k = self.container(id, &name, !unnamed);
         if let Err(why) = self.record_body(id, kind, &mut k) {
             if let Some((why, at)) = why {
                 self.warn(&at, &format!("{kind} demoted to opaque type - {why}"));

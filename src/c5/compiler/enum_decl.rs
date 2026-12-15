@@ -210,6 +210,7 @@ impl Compiler {
             }
             self.structs[id].enum_underlying = Some(underlying);
             self.complete_enum_placeholders(id as u32, underlying);
+            self.zig_block_tag(id);
             return Ok((ty, None));
         }
         let Some(name) = tag_name else {

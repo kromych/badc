@@ -28,6 +28,8 @@ pub(super) enum E {
     /// its label.
     Block(String, Vec<E>, Box<E>),
     ZeroInit(Box<E>, Vec<(Option<String>, E)>),
+    /// `T{ .f = v, ... }`, a record's initializer.
+    Init(String, Vec<(String, E)>),
     /// `l op r`, an assignment.
     Assign(&'static str, Box<E>, Box<E>),
     /// `const name = v`.
@@ -109,6 +111,16 @@ impl E {
                 let mut s = format!("{label}: {{\n");
                 for st in stmts {
                     s.push_str(&format!("{pad}{};\n", st.render(indent + 4)));
+                }
+                s + &" ".repeat(indent) + "}"
+            }
+            E::Init(t, fields) if fields.is_empty() => format!("{t}{{}}"),
+            E::Init(t, fields) => {
+                let pad = " ".repeat(indent + 4);
+                let mut s = format!("{t}{{\n");
+                for (n, v) in fields {
+                    let n = super::names::field_id(n);
+                    s.push_str(&format!("{pad}.{n} = {},\n", v.render(indent + 4)));
                 }
                 s + &" ".repeat(indent) + "}"
             }

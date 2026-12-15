@@ -9,13 +9,15 @@ use alloc::vec::Vec;
 
 use super::super::types::{self as ct, integer_promote, level_qualifiers};
 use super::expr::E;
-use super::types::{View, field_dims};
+use super::types::{View, bounds, field_dims};
 use super::{Tr, names};
 use crate::c5::ast::{
-    Decl, Expr, ExprId, FinishedFunction, LocalInit, ShortCircuitOp, Stmt, StmtId, UnOp,
+    Decl, Expr, ExprId, FinishedFunction, LocalInit, RuntimeInitElement, RuntimeInitValue,
+    ShortCircuitOp, Stmt, StmtId, UnOp,
 };
 use crate::c5::ir::BinOp;
 use crate::c5::op::Intrinsic;
+use crate::c5::program::VariableInfo;
 use crate::c5::token::Token;
 
 type R<T> = Result<T, ()>;
@@ -40,6 +42,8 @@ enum S {
     While(E, Box<S>, Option<E>),
     Break,
     Continue,
+    /// A declaration on lines of its own, its `;` included.
+    Text(String),
 }
 
 /// A block scope: the names it declares with their aliases, and its count
@@ -60,6 +64,8 @@ enum As {
 struct Body<'b, 'c> {
     t: &'b mut Tr<'c>,
     f: &'c FinishedFunction,
+    /// The function's parameters and locals as declared.
+    vars: Vec<&'c VariableInfo>,
     blocks: Vec<Block>,
     /// The objects in scope by symbol and frame offset (any offset for a
     /// parameter), with their Zig names.
@@ -74,9 +80,13 @@ pub(super) fn translate<'c>(
     params: &[Param],
 ) -> Result<(Vec<String>, String), Option<Vec<String>>> {
     let body = f.ast.body.ok_or(None)?;
+    let vars = (t.c.variables.iter())
+        .filter(|v| v.function_bc_pc == f.ent_pc as u64)
+        .collect();
     let mut b = Body {
         t,
         f,
+        vars,
         blocks: alloc::vec![Block::default()],
         objects: Vec::new(),
     };
@@ -234,7 +244,10 @@ impl<'c> Body<'_, 'c> {
             } => self.for_loop(*init, *cond, *post, *body)?,
             Stmt::Break => S::Break,
             Stmt::Continue => S::Continue,
-            Stmt::Decl(d) => return self.local(out, *d),
+            Stmt::Decl(d) => match self.f.ast.decls[*d as usize] {
+                Decl::Tag { id } => return self.tag(out, id),
+                _ => return self.local(out, *d),
+            },
             _ => return Err(()),
         };
         out.push(st);
@@ -281,30 +294,88 @@ impl<'c> Body<'_, 'c> {
         r
     }
 
-    /// A block-scope object: `var name: T = init;` and its discard.
+    /// A tag defined in the body, as the `const` its block declares
+    /// (Translator.transRecordDecl below the root), and its discard.
+    fn tag(&mut self, out: &mut Vec<S>, id: usize) -> R<()> {
+        if self.t.containers.contains_key(&id) {
+            return Ok(());
+        }
+        let base = self.t.block_tag_base(id);
+        let name = self.declare(&base, false);
+        if self.t.tag_keyword(id) == "enum" {
+            return self.enumeration(out, id, name);
+        }
+        let text = self.t.block_record(id, &name).ok_or(())?;
+        out.push(S::Text(text));
+        out.push(S::Expr(E::Atom(format!("_ = &{}", names::id(&name)))));
+        Ok(())
+    }
+
+    /// An enumeration defined in the body, named `name`: its constants,
+    /// then its type, each with its discard (Translator.transEnumDecl).
+    fn enumeration(&mut self, out: &mut Vec<S>, id: usize, name: String) -> R<()> {
+        self.t.containers.insert(id, name.clone());
+        let (enumerators, ty) = self.t.block_enum(id).ok_or(())?;
+        for (n, t, v) in enumerators {
+            let n = names::id(&self.declare(&n, false));
+            out.push(S::Expr(E::Atom(format!("const {n}: {t} = {v}"))));
+            out.push(S::Expr(E::Atom(format!("_ = &{n}"))));
+        }
+        let n = names::id(&name);
+        out.push(S::Expr(E::Atom(format!("const {n} = {ty}"))));
+        out.push(S::Expr(E::Atom(format!("_ = &{n}"))));
+        Ok(())
+    }
+
+    /// A block-scope object, spelled as declared: `var name: T = init;`
+    /// and its discard.
     fn local(&mut self, out: &mut Vec<S>, d: u32) -> R<()> {
         let Decl::Local {
             sym,
             ty,
             slot_off,
-            init,
-        } = &self.f.ast.decls[d as usize]
+            ref init,
+        } = self.f.ast.decls[d as usize]
         else {
             return Err(());
         };
-        if !ct::is_integer_scalar_ty(*ty) && !ct::is_pointer_ty(*ty) && !fp(*ty) {
+        let c = self.t.c;
+        let name = &c.symbols[sym as usize].name;
+        let var = (self.vars.iter())
+            .find(|v| v.fp_slot == slot_off && v.type_tag == ty && v.name == *name)
+            .ok_or(())?;
+        if var.fn_ptr_indirection > 0 {
             return Err(());
         }
-        let init = match init {
-            LocalInit::None => E::atom("undefined"),
-            LocalInit::Scalar(e) => self.coerced(*e, *ty)?,
+        let dims = bounds(var.array_size, &var.array_dims, false);
+        let record = self.t.record_id(ty);
+        let scalar = ct::is_integer_scalar_ty(ty) || ct::is_pointer_ty(ty) || fp(ty);
+        if dims.is_empty() && record.is_none() && !scalar {
+            return Err(());
+        }
+        let td = var.decl_spelling.typedef;
+        let v = View {
+            ty,
+            top: ct::ptr_depth_of(ty),
+            fnp: None,
+            td: td.filter(|&t| c.symbols[t as usize].class == Token::Typedef as i64),
+            dims: &dims,
+            protos: &[],
+        };
+        let zig_ty = self.t.view_ty(&v).map_err(|_| ())?;
+        let init = match (init, record) {
+            (LocalInit::None, _) => E::atom("undefined"),
+            _ if !dims.is_empty() => return Err(()),
+            (LocalInit::Scalar(e), _) => self.coerced(*e, ty)?,
+            (LocalInit::Runtime { elements, .. }, Some(id)) => {
+                self.record_init(id, &zig_ty, elements, 0)?
+            }
+            (LocalInit::Fill { byte: 0, .. }, Some(id)) => self.record_init(id, &zig_ty, &[], 0)?,
             _ => return Err(()),
         };
-        let zig_ty = self.zig_ty(*ty)?;
-        let base = self.t.c.symbols[*sym as usize].name.clone();
-        let n = self.declare(&base, false);
-        self.objects.push((*sym, Some(*slot_off), n.clone()));
-        let kw = if ct::is_const_object_ty(*ty) {
+        let n = self.declare(name, false);
+        self.objects.push((sym, Some(slot_off), n.clone()));
+        let kw = if ct::is_const_object_ty(ty) {
             "const"
         } else {
             "var"
@@ -313,6 +384,66 @@ impl<'c> Body<'_, 'c> {
         out.push(S::Var(format!("{kw} {id}: {zig_ty} = "), init));
         out.push(S::Expr(E::Atom(format!("_ = &{id}"))));
         Ok(())
+    }
+
+    /// `T{ .f = v, ... }` for the elements of a brace initializer that fall
+    /// in record `id` at offset `base`: each member of a struct in order, a
+    /// member record from the elements within it, the zero value for one
+    /// not given (C17 6.7.9p21), and the one member given of a union
+    /// (Translator.transInitListExprRecord).
+    fn record_init(
+        &mut self,
+        id: usize,
+        zig_ty: &str,
+        elements: &[RuntimeInitElement],
+        base: i64,
+    ) -> R<E> {
+        let c = self.t.c;
+        let s = &c.structs[id];
+        let value = |el: &RuntimeInitElement, f: &super::super::StructField| match el.value {
+            RuntimeInitValue::Expr(e) if el.bitfield.is_none() && f.array_size == 0 => {
+                (el.offset == base + f.offset as i64 && same(f.ty, el.ty)).then_some(e)
+            }
+            _ => None,
+        };
+        if s.is_union {
+            let [el] = elements else {
+                return Err(());
+            };
+            let mut hits = (s.fields.iter()).filter_map(|f| Some((f, value(el, f)?)));
+            let (Some((f, e)), None) = (hits.next(), hits.next()) else {
+                return Err(());
+            };
+            let v = self.coerced(e, f.ty)?;
+            return Ok(E::Init(
+                zig_ty.to_string(),
+                alloc::vec![(f.name.clone(), v)],
+            ));
+        }
+        let mut fields = Vec::new();
+        for (i, f) in s.fields.iter().enumerate() {
+            let at = base + f.offset as i64;
+            let end = at + c.size_of_type(f.ty) as i64 * f.array_size.max(1);
+            let within: Vec<_> = (elements.iter())
+                .filter(|el| (at..end).contains(&el.offset))
+                .copied()
+                .collect();
+            let (member_ty, zero) = self.t.member_spelling(id, i).ok_or(())?;
+            let whole = match &within[..] {
+                [el] => value(el, f),
+                _ => None,
+            };
+            let v = match (whole, self.t.record_id(f.ty)) {
+                (Some(e), _) => self.coerced(e, f.ty)?,
+                _ if within.is_empty() => E::Atom(zero),
+                (None, Some(inner)) if f.array_size == 0 => {
+                    self.record_init(inner, &member_ty, &within, at)?
+                }
+                _ => return Err(()),
+            };
+            fields.push((f.name.clone(), v));
+        }
+        Ok(E::Init(zig_ty.to_string(), fields))
     }
 
     /// `e` as an expression statement (Translator.transExpr, unused).
@@ -1057,6 +1188,10 @@ fn inline(s: &S, ind: usize) -> (String, bool) {
         S::Return(Some(e)) => (format!("return {}", e.render(ind)), false),
         S::Break => ("break".to_string(), false),
         S::Continue => ("continue".to_string(), false),
+        S::Text(t) => {
+            let pad = alloc::format!("\n{}", " ".repeat(ind));
+            (t.trim_end().replace('\n', &pad), true)
+        }
         S::Block(items) => {
             let mut t = "{\n".to_string();
             for i in items {

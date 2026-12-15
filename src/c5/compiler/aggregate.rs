@@ -1152,7 +1152,9 @@ impl Compiler {
                 self.parse_aggregate_body(&inner_name, nested_is_union, nested_packed)?;
             self.structs[id].is_anonymous = inner_anonymous;
             self.apply_post_body_attributes(id)?;
-            self.settle_tag_redefinition(id, prior)?
+            let id = self.settle_tag_redefinition(id, prior)?;
+            self.zig_block_tag(id);
+            id
         } else {
             self.find_or_forward_declare_struct(&inner_name, nested_is_union, false)?
         };

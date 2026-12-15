@@ -74,6 +74,7 @@ impl<'a> Walker<'a> {
                 // references resolve through the Glo path.
                 Ok(())
             }
+            Decl::Tag { .. } => Ok(()),
         }
     }
 

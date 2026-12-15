@@ -392,6 +392,45 @@ fn unsigned_literals_keep_their_value_past_the_signed_range() {
     );
 }
 
+/// A tag a body defines is declared where it is defined, and a local is
+/// spelled with its typedef and bounds, its brace initializer naming every
+/// member of a struct and the one given of a union (C17 6.7.9p21).
+#[test]
+fn bodies_declare_their_tags_and_spell_their_locals() {
+    let out = translate(
+        "typedef unsigned int myu;\nstruct G { int a; double b; char *p; };\n\
+         static inline unsigned long long swap(unsigned long long d) {\n\
+         union { unsigned long long ull; unsigned int ul[2]; } u;\n\
+         u.ul[0] = (unsigned int)d;\nreturn u.ull;\n}\n\
+         static inline int pt(int a) {\nstruct P { int x, y; } p = { a }, q = p;\n\
+         struct P *r = &q;\nreturn r->x + p.y;\n}\n\
+         static inline int zeroed(myu n) {\nstruct G z = {0};\n\
+         union { int i; float f; } u = { .f = 1.0f };\nmyu m = n;\nint buf[3];\n\
+         buf[0] = u.i + (int)m;\nreturn z.a + buf[0];\n}\n\
+         static inline int en(void) {\nenum E { EA, EB } e = EB;\nreturn 0;\n}\n",
+    );
+    has(
+        &out,
+        &[
+            "    const union_unnamed_1 = extern union {\n        ull: c_ulonglong,\n        \
+             ul: [2]c_uint,\n    };\n    _ = &union_unnamed_1;\n    \
+             var u: union_unnamed_1 = undefined;\n    _ = &u;\n    \
+             u.ul[@as(c_int, 0)] = @truncate(d);\n    return u.ull;\n}\n",
+            "    const struct_P = extern struct {\n        x: c_int = 0,\n        y: c_int = 0,\n    \
+             };\n    _ = &struct_P;\n    var p: struct_P = struct_P{\n        .x = a,\n        \
+             .y = 0,\n    };\n    _ = &p;\n    var q: struct_P = p;\n    _ = &q;\n    \
+             var r: [*c]struct_P = &q;\n    _ = &r;\n    return r.*.x + p.y;\n}\n",
+            "    var z: struct_G = struct_G{\n        .a = 0,\n        .b = 0,\n        .p = null,\n    \
+             };\n    _ = &z;\n    const union_unnamed_2 = extern union {\n        i: c_int,\n        \
+             f: f32,\n    };\n    _ = &union_unnamed_2;\n    \
+             var u: union_unnamed_2 = union_unnamed_2{\n        .f = 1.0,\n    };\n    _ = &u;\n    \
+             var m: myu = n;\n    _ = &m;\n    var buf: [3]c_int = undefined;\n    _ = &buf;\n",
+            "    const EA: c_int = 0;\n    _ = &EA;\n    const EB: c_int = 1;\n    _ = &EB;\n    \
+             const enum_E = c_uint;\n    _ = &enum_E;\n    var e: enum_E = ",
+        ],
+    );
+}
+
 fn translate_aro(target: Target, args: crate::c5::aro::Args, src: &str) -> String {
     let opts = CompileOptions::default()
         .with_no_entry_point(true)

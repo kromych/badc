@@ -416,7 +416,7 @@ pub(super) fn tag_id(base: i64) -> Option<usize> {
 
 /// The bounds of an array declarator, outermost first: -1 for one not
 /// given, 0 for a GNU zero-length array.
-fn bounds(size: i64, dims: &[i64], zero_len: bool) -> Vec<i64> {
+pub(super) fn bounds(size: i64, dims: &[i64], zero_len: bool) -> Vec<i64> {
     let mut d = match (dims.is_empty(), size) {
         (_, 0) => Vec::new(),
         (true, n) => alloc::vec![n],

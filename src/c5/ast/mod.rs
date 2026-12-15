@@ -867,6 +867,13 @@ pub(crate) enum Decl {
         #[allow(dead_code)]
         sym: u32,
     },
+    /// A struct, union or enumeration defined at block scope (C17 6.7.2.3), recorded
+    /// for a Zig translation, which declares the type at this point. The
+    /// walker emits nothing.
+    Tag {
+        #[cfg_attr(not(feature = "zig"), allow(dead_code))]
+        id: usize,
+    },
 }
 
 /// Per-function AST snapshot captured at function-end. Carries
@@ -1239,7 +1246,7 @@ macro_rules! visit_data_offsets {
         for decl in $decls {
             match decl {
                 Decl::Local { init, .. } => visit_data_offsets!(@init init, $f),
-                Decl::Vla { .. } | Decl::StaticLocal { .. } => {}
+                Decl::Vla { .. } | Decl::StaticLocal { .. } | Decl::Tag { .. } => {}
             }
         }
     };
@@ -1594,7 +1601,7 @@ impl Ast {
                     Stmt::Decl(d) => match self.decl(*d) {
                         Decl::Local { init, .. } => init_children(init, |x| f(Node::Expr(x))),
                         Decl::Vla { dim, .. } => f(Node::Expr(*dim)),
-                        Decl::StaticLocal { .. } => {}
+                        Decl::StaticLocal { .. } | Decl::Tag { .. } => {}
                     },
                     Stmt::CleanupJump { cleanups, jump } => {
                         cleanups.iter().copied().for_each(&mut s);

@@ -101,17 +101,65 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.b.switch_to(skip_bb);
     }
 
-    pub(super) fn emit_sync_unit_mode(&mut self, unit: ValueId, mode: i64) {
+    /// Bring unit `unit` to transfer `mode`; a WRITE gives its status `st`.
+    pub(super) fn emit_sync_unit_mode(&mut self, unit: ValueId, mode: i64, st: Option<ValueId>) {
         let sync_pc = ensure_io_sync_mode(self.m);
         let mv = self.b.imm(mode);
+        let st = st.unwrap_or_else(|| self.b.imm(0));
         self.b.call(
             sync_pc,
-            alloc::vec![unit, mv],
-            2,
+            alloc::vec![unit, mv, st],
+            3,
             false,
             FpMask::EMPTY,
             CallConv::Target,
         );
+    }
+
+    /// The status `[status, message, stream, connection]` of a statement on a unit, which
+    /// `__badc_f90_io_check` (libc/lib/fortran_ioerr.c) completes: none yet, on the stream
+    /// `fp` and the connection row `row`. Returns its address.
+    pub(super) fn emit_io_status(&mut self, fp: ValueId, row: ValueId) -> ValueId {
+        let slot = self.b.alloc_synthetic_struct(32, 8);
+        let st = self.b.local_addr(slot);
+        let z = self.b.imm(0);
+        self.store_io_status(st, z, z);
+        self.store_io_stream(st, fp, row);
+        st
+    }
+
+    pub(super) fn store_io_status(&mut self, st: ValueId, status: ValueId, msg: ValueId) {
+        self.b.store(st, status, StoreKind::I64);
+        let p = self.b.binop_imm(BinOp::Add, st, 8);
+        self.b.store(p, msg, StoreKind::I64);
+    }
+
+    pub(super) fn store_io_stream(&mut self, st: ValueId, fp: ValueId, row: ValueId) {
+        let p = self.b.binop_imm(BinOp::Add, st, 16);
+        self.b.store(p, fp, StoreKind::I64);
+        let p = self.b.binop_imm(BinOp::Add, st, 24);
+        self.b.store(p, row, StoreKind::I64);
+    }
+
+    /// Complete the status `st` with the `status` and `msg` of the transfer and the state
+    /// of its stream, for the statement kind `op` that `__badc_f90_io_check` takes.
+    pub(super) fn emit_io_check(
+        &mut self,
+        st: ValueId,
+        status: ValueId,
+        msg: ValueId,
+        op: ValueId,
+    ) {
+        let args = alloc::vec![st, status, msg, op];
+        self.fmt_call("__badc_f90_io_check", args, FpMask::EMPTY);
+    }
+
+    /// Complete the statement whose status is `st` with its condition specifiers `cond`.
+    pub(super) fn complete_io_status(&mut self, st: ValueId, cond: &HirIoCond) {
+        let status = self.b.load(st, LoadKind::I64);
+        let p = self.b.binop_imm(BinOp::Add, st, 8);
+        let msg = self.b.load(p, LoadKind::I64);
+        self.complete_io(status, msg, cond, false);
     }
 
     /// The address of the connection row of the unit in `slot_idx` (libc/lib/fortran_unit.c).
@@ -369,9 +417,11 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             (u, ok, u)
         };
 
-        let err_s = self.b.alloc_synthetic_local();
+        let z = self.b.imm(0);
+        let st = self.emit_io_status(z, z);
         let one = self.b.imm(1);
-        self.b.store_local(err_s, one, StoreKind::I64);
+        let failed_msg = self.cstr("OPEN failed");
+        self.store_io_status(st, one, failed_msg);
 
         let open_bb = self.b.new_block();
         let after_bb = self.b.new_block();
@@ -460,9 +510,10 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let reconnect_bb = self.b.new_block();
         self.b.branch_nonzero(kept, kept_bb, reconnect_bb);
         self.b.switch_to(kept_bb);
-        self.b.store_local(err_s, held, StoreKind::I64);
+        self.b.store(st, held, StoreKind::I64);
         self.b.jmp(after_bb);
         self.b.switch_to(reconnect_bb);
+        self.b.store(st, z, StoreKind::I64);
         let old_name = self.b.load(name_slot, LoadKind::I64);
         let free_name_bb = self.b.new_block();
         let chk_old_fp_bb = self.b.new_block();
@@ -482,9 +533,9 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let fclose_b =
             self.m
                 .ensure_libc_fn("fclose", &[Ty::LongLong as i64], Ty::Int as i64, false);
-        self.b
-            .call_ext(fclose_b, alloc::vec![old_fp], FpMask::EMPTY, false);
-        let z = self.b.imm(0);
+        self.store_io_stream(st, old_fp, z);
+        let close = self.b.imm(2);
+        self.emit_io_check(st, z, z, close);
         self.b.store(slot, z, StoreKind::I64);
         self.b.jmp(do_open_bb);
 
@@ -498,9 +549,12 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
 
         let fp_s = self.b.alloc_synthetic_local();
         let fname_s = self.b.alloc_synthetic_local();
+        // STATUS='NEW' and a file that exists.
+        let exists_s = self.b.alloc_synthetic_local();
         let z0 = self.b.imm(0);
         self.b.store_local(fp_s, z0, StoreKind::I64);
         self.b.store_local(fname_s, z0, StoreKind::I64);
+        self.b.store_local(exists_s, z0, StoreKind::I64);
 
         let s_ok = self.b.binop_imm(BinOp::Ge, status_code, 0);
         let a_ok = self.b.binop_imm(BinOp::Ge, action_code, 0);
@@ -565,6 +619,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             self.b.switch_to(exists_bb);
             self.b
                 .call_ext(fclose_b, alloc::vec![probe_new], FpMask::EMPTY, false);
+            self.b.store_local(exists_s, one, StoreKind::I64);
             self.b.jmp(open_done_bb);
             self.b.switch_to(create_bb);
             let nf_new = open_mode(self, UnitAccess::Replace);
@@ -701,8 +756,22 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.b.store(name_slot, heap_p, StoreKind::I64);
         self.b.jmp(after_nm_bb);
         self.b.switch_to(after_nm_bb);
-        let failed = self.b.binop_imm(BinOp::Eq, fp, 0);
-        self.b.store_local(err_s, failed, StoreKind::I64);
+        let fail_bb = self.b.new_block();
+        let os_bb = self.b.new_block();
+        let spec_bb = self.b.new_block();
+        let opened_bb = self.b.new_block();
+        self.b.branch_nonzero(fp, opened_bb, fail_bb);
+        self.b.switch_to(fail_bb);
+        self.b.branch_nonzero(specs_ok, os_bb, spec_bb);
+        self.b.switch_to(os_bb);
+        let exists = self.b.load_local(exists_s, LoadKind::I64);
+        let args = alloc::vec![fname_cstr, exists, st];
+        self.fmt_call("__badc_f90_open_fail", args, FpMask::EMPTY);
+        self.b.jmp(opened_bb);
+        self.b.switch_to(spec_bb);
+        self.store_io_status(st, one, failed_msg);
+        self.b.jmp(opened_bb);
+        self.b.switch_to(opened_bb);
         if let Some(nu) = newunit {
             let set_nu = self.b.new_block();
             self.b.branch_nonzero(fp, set_nu, after_bb);
@@ -714,9 +783,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         }
 
         self.b.switch_to(after_bb);
-        let err = self.b.load_local(err_s, LoadKind::I64);
-        let msg = self.cstr("OPEN failed");
-        self.complete_io(err, msg, cond, false);
+        self.complete_io_status(st, cond);
     }
 
     /// The mode word of `modes` (libc/lib/fortran_fmt.c), in the order of [`IO_MODES`];
@@ -954,18 +1021,16 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 }
             },
         };
-        let fclose_b =
-            self.m
-                .ensure_libc_fn("fclose", &[Ty::LongLong as i64], Ty::Int as i64, false);
         let (slot_idx, slot, fp) = self.load_unit_slot_and_fp(u);
+        let z = self.b.imm(0);
+        let st = self.emit_io_status(fp, z);
         let do_bb = self.b.new_block();
         let done_bb = self.b.new_block();
         self.b.branch_nonzero(fp, do_bb, done_bb);
 
         self.b.switch_to(do_bb);
-        self.b
-            .call_ext(fclose_b, alloc::vec![fp], FpMask::EMPTY, false);
-        let z = self.b.imm(0);
+        let close = self.b.imm(2);
+        self.emit_io_check(st, z, z, close);
         self.b.store(slot, z, StoreKind::I64);
         self.emit_reset_slot_mode(slot_idx);
         let names_g = self.m.ensure_unit_names_table();
@@ -995,27 +1060,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.b.jmp(done_bb);
 
         self.b.switch_to(done_bb);
-        let z = self.b.imm(0);
-        self.complete_io(z, z, cond, true);
-    }
-
-    /// `fflush` the stream `fp` of the unit in `slot_idx` unless its last transfer was
-    /// input: C17 7.21.5.2 leaves that undefined, and msvcrt then drops the buffered
-    /// input without moving the file position back.
-    fn emit_flush_unit(&mut self, slot_idx: ValueId, fp: ValueId) {
-        let fflush_b =
-            self.m
-                .ensure_libc_fn("fflush", &[Ty::LongLong as i64], Ty::Int as i64, false);
-        let mode = self.emit_slot_mode(slot_idx);
-        let after_input = self.b.binop_imm(BinOp::And, mode, 1);
-        let flush_bb = self.b.new_block();
-        let done_bb = self.b.new_block();
-        self.b.branch_nonzero(after_input, done_bb, flush_bb);
-        self.b.switch_to(flush_bb);
-        self.b
-            .call_ext(fflush_b, alloc::vec![fp], FpMask::EMPTY, false);
-        self.b.jmp(done_bb);
-        self.b.switch_to(done_bb);
+        self.complete_io_status(st, cond);
     }
 
     /// Whether `unit`, a unit with no file, is not one of the preconnected units 0, 5,
@@ -1033,59 +1078,56 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
     pub(crate) fn lower_file_pos_stmt(&mut self, op: FilePosOp, unit: &HirExpr, cond: &HirIoCond) {
         let u = self.eval_scalar_i64(unit);
         let (slot_idx, _, fp) = self.load_unit_slot_and_fp(u);
-        if op == FilePosOp::Flush {
-            let fflush_b =
-                self.m
-                    .ensure_libc_fn("fflush", &[Ty::LongLong as i64], Ty::Int as i64, false);
-            let file_bb = self.b.new_block();
-            let std_bb = self.b.new_block();
-            let done_bb = self.b.new_block();
-            let st_s = self.b.alloc_synthetic_local();
-            let z = self.b.imm(0);
-            self.b.store_local(st_s, z, StoreKind::I64);
-            self.b.branch_nonzero(fp, file_bb, std_bb);
-            self.b.switch_to(file_bb);
-            self.emit_flush_unit(slot_idx, fp);
-            self.b.jmp(done_bb);
-            self.b.switch_to(std_bb);
-            let unconnected = self.emit_unit_unconnected(u);
-            self.b.store_local(st_s, unconnected, StoreKind::I64);
-            let out = self.m.emit_std_stream(&mut self.b, 1);
-            self.b
-                .call_ext(fflush_b, alloc::vec![out], FpMask::EMPTY, false);
-            self.b.jmp(done_bb);
-            self.b.switch_to(done_bb);
-            let st = self.b.load_local(st_s, LoadKind::I64);
-            let msg = self.cstr("unit not connected");
-            self.complete_io(st, msg, cond, false);
-            return;
-        }
+        // ENDFILE writes, which a connection for reading only does not take.
+        let row = match op {
+            FilePosOp::Endfile => self.emit_unit_conn_row(slot_idx),
+            _ => self.b.imm(0),
+        };
+        let st = self.emit_io_status(fp, row);
+        let z = self.b.imm(0);
         let do_bb = self.b.new_block();
         let none_bb = self.b.new_block();
         let done_bb = self.b.new_block();
-        let st_s = self.b.alloc_synthetic_local();
-        let z = self.b.imm(0);
-        self.b.store_local(st_s, z, StoreKind::I64);
         self.b.branch_nonzero(fp, do_bb, none_bb);
         self.b.switch_to(none_bb);
         let unconnected = self.emit_unit_unconnected(u);
-        self.b.store_local(st_s, unconnected, StoreKind::I64);
+        let msg = self.cstr("unit not connected");
+        // FLUSH of a preconnected unit delivers standard output.
+        if op == FilePosOp::Flush {
+            let flush = self.b.imm(1);
+            self.emit_io_check(st, unconnected, msg, flush);
+        } else {
+            self.store_io_status(st, unconnected, msg);
+        }
         self.b.jmp(done_bb);
 
         self.b.switch_to(do_bb);
+        let mut check = z;
         match op {
+            // fseek, as rewind clears the error indicator of the stream.
             FilePosOp::Rewind => {
-                let rewind_b = self
-                    .m
-                    .ensure_libc_fn("rewind", &[Ty::LongLong as i64], 0, false);
+                let fseek_b = self.m.ensure_libc_fn(
+                    "fseek",
+                    &[Ty::LongLong as i64, Ty::LongLong as i64, Ty::Int as i64],
+                    Ty::Int as i64,
+                    false,
+                );
                 self.b
-                    .call_ext(rewind_b, alloc::vec![fp], FpMask::EMPTY, false);
+                    .call_ext(fseek_b, alloc::vec![fp, z, z], FpMask::EMPTY, false);
                 self.emit_reset_slot_mode(slot_idx);
             }
-            FilePosOp::Flush => self.emit_flush_unit(slot_idx, fp),
+            // No flush after input: C17 7.21.5.2 leaves that undefined, and msvcrt then
+            // drops the buffered input without moving the file position back.
+            FilePosOp::Flush => {
+                let mode = self.emit_slot_mode(slot_idx);
+                let after_input = self.b.binop_imm(BinOp::And, mode, 1);
+                check = self.b.binop_imm(BinOp::Xor, after_input, 1);
+            }
             FilePosOp::Endfile => {
-                let z = self.b.imm(0);
-                self.fmt_call("__badc_f90_trunc", alloc::vec![fp, z], FpMask::EMPTY);
+                let codes = self.b.load(row, LoadKind::I64);
+                let action = self.b.binop_imm(BinOp::And, codes, 0x30);
+                let args = alloc::vec![fp, action, st];
+                self.fmt_call("__badc_f90_trunc", args, FpMask::EMPTY);
                 self.emit_set_slot_mode(slot_idx, 3);
             }
             // After the endfile record, BACKSPACE leaves the file before it (F2018 12.8.2).
@@ -1122,12 +1164,11 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 self.emit_reset_slot_mode(slot_idx);
             }
         }
+        self.emit_io_check(st, z, z, check);
         self.b.jmp(done_bb);
 
         self.b.switch_to(done_bb);
-        let st = self.b.load_local(st_s, LoadKind::I64);
-        let msg = self.cstr("unit not connected");
-        self.complete_io(st, msg, cond, false);
+        self.complete_io_status(st, cond);
     }
 
     pub(crate) fn lower_inquire_stmt(

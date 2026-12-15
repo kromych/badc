@@ -838,7 +838,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             Some(st) => self.eval_scalar_i64(st),
             None => self.b.imm(0),
         };
-        self.emit_close_units();
+        self.emit_close_units(false);
         let exit_b = self.m.ensure_libc_fn("exit", &[Ty::Int as i64], 0, false);
         self.b
             .call_ext(exit_b, alloc::vec![code], FpMask::EMPTY, false);

@@ -1807,13 +1807,15 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.terminated = false;
     }
 
-    /// Close the connected units before the program ends through `exit`.
-    pub(crate) fn emit_close_units(&mut self) {
+    /// Close the connected units before the program ends through `exit`, in an error
+    /// termination when `error`.
+    pub(crate) fn emit_close_units(&mut self, error: bool) {
         let close_pc = super::runtime::ensure_io_close_units(self.m);
+        let error = self.b.imm(i64::from(error));
         self.b.call(
             close_pc,
-            Vec::new(),
-            0,
+            alloc::vec![error],
+            1,
             false,
             FpMask::EMPTY,
             CallConv::Target,
@@ -1860,12 +1862,13 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             }
             _ => self.b.imm(i64::from(is_error)),
         };
-        if self.m.hir.main_proc == Some(self.proc.id) {
+        // The main program returns to the closing of a normal termination.
+        if self.m.hir.main_proc == Some(self.proc.id) && !is_error {
             self.b.return_(exit_code);
             self.terminated = true;
             return;
         }
-        self.emit_close_units();
+        self.emit_close_units(is_error);
         let exit_b = self.m.ensure_libc_fn("exit", &[Ty::Int as i64], 0, false);
         let call = self
             .b

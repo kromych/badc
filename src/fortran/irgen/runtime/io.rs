@@ -882,8 +882,10 @@ pub(crate) fn ensure_next_token(m: &mut ModuleIrGen<'_>) -> usize {
 }
 
 /// Close every connected unit, as termination of execution does: `fclose` delivers each
-/// unit's pending output and a scratch file goes with its stream. The C library's other
-/// streams are left to `exit`. Signature: `()`.
+/// unit's pending output and a scratch file goes with its stream, and standard output
+/// delivers its own, each through `__badc_f90_end_unit` (libc/lib/fortran_cond.c), which
+/// takes `error` for an error termination under way. The C library's other streams are
+/// left to `exit`. Signature: `(error: i64)`.
 pub(crate) fn ensure_io_close_units(m: &mut ModuleIrGen<'_>) -> usize {
     const NAME: &str = "__f90_close_units";
     if let Some(&pc) = m.runtime_pcs.get(NAME) {
@@ -892,12 +894,17 @@ pub(crate) fn ensure_io_close_units(m: &mut ModuleIrGen<'_>) -> usize {
     let units_g = m.ensure_units_table();
     let names_g = m.ensure_unit_names_table();
     let modes_g = m.ensure_unit_modes_table();
-    let fclose_b = m.ensure_libc_fn("fclose", &[Ty::LongLong as i64], Ty::Int as i64, false);
+    let end_pc = m.ensure_runtime_c_fn("__badc_f90_end_unit");
     let free_b = m.ensure_libc_fn("free", &[Ty::LongLong as i64], 0, false);
-    let (ent_pc, mut b, _) = begin_helper(m, NAME, &[], false, 0);
+    let (ent_pc, mut b, args) = begin_helper(m, NAME, &[(LoadKind::I64, false)], false, 0);
+    let error = args[0];
     let idx_s = b.alloc_synthetic_local();
     let z = b.imm(0);
     b.store_local(idx_s, z, StoreKind::I64);
+    let end = |b: &mut SsaBuilder, fp: ValueId| {
+        let args = alloc::vec![fp, error];
+        b.call(end_pc, args, 2, false, FpMask::EMPTY, CallConv::Target);
+    };
     let head_bb = b.new_block();
     let body_bb = b.new_block();
     let close_bb = b.new_block();
@@ -920,7 +927,7 @@ pub(crate) fn ensure_io_close_units(m: &mut ModuleIrGen<'_>) -> usize {
     b.branch_nonzero(fp, close_bb, next_bb);
 
     b.switch_to(close_bb);
-    b.call_ext(fclose_b, alloc::vec![fp], FpMask::EMPTY, false);
+    end(&mut b, fp);
     let z = b.imm(0);
     b.store(uslot, z, StoreKind::I64);
     let mbase = m.emit_runtime_global(&mut b, modes_g);
@@ -944,13 +951,16 @@ pub(crate) fn ensure_io_close_units(m: &mut ModuleIrGen<'_>) -> usize {
     b.jmp(head_bb);
 
     b.switch_to(done_bb);
+    let z = b.imm(0);
+    end(&mut b, z);
     b.return_none();
     finish_helper(m, NAME, ent_pc, b, 0)
 }
 
 /// Enforce C11 7.21.5.3p7 positioning between read/write transitions on a file unit.
 /// `want_mode`: `0` = reset neutral, `1` = read, `2` = write, `3` = after the endfile record.
-/// Signature: `(unit: i64, want_mode: i64)`.
+/// A WRITE gives its status `st` (libc/lib/fortran_ioerr.c) for the end of the file it
+/// makes. Signature: `(unit: i64, want_mode: i64, st: ptr)`.
 pub(crate) fn ensure_io_sync_mode(m: &mut ModuleIrGen<'_>) -> usize {
     const NAME: &str = "__f90_io_sync_mode";
     if let Some(&pc) = m.runtime_pcs.get(NAME) {
@@ -969,11 +979,15 @@ pub(crate) fn ensure_io_sync_mode(m: &mut ModuleIrGen<'_>) -> usize {
     let (ent_pc, mut b, args) = begin_helper(
         m,
         NAME,
-        &[(LoadKind::I64, false), (LoadKind::I64, false)],
+        &[
+            (LoadKind::I64, false),
+            (LoadKind::I64, false),
+            (LoadKind::I64, false),
+        ],
         false,
         0,
     );
-    let (unit, want_mode) = (args[0], args[1]);
+    let (unit, want_mode, st) = (args[0], args[1], args[2]);
     let fp_s = b.alloc_synthetic_local();
     let slot_idx = emit_unit_to_slot_idx(&mut b, unit);
     let in_range = b.binop_imm(BinOp::Ge, slot_idx, 0);
@@ -1029,12 +1043,12 @@ pub(crate) fn ensure_io_sync_mode(m: &mut ModuleIrGen<'_>) -> usize {
     let row = b.binop(BinOp::Add, cbase, coff);
     let codes = b.load(row, LoadKind::I64);
     let fp3 = b.load_local(fp_s, LoadKind::I64);
-    let args = alloc::vec![fp3, codes];
+    let args = alloc::vec![fp3, codes, st];
     b.call_indirect(
         trunc,
         args,
         false,
-        2,
+        3,
         false,
         FpMask::EMPTY,
         CallConv::Target,

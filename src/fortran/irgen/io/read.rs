@@ -74,6 +74,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
 
         // The unit of a sequential READ from a file.
         let mut unit_v = None;
+        // The stream and connection row of a READ from a unit, which the statement checks.
+        let mut unit_io = None;
         // Unformatted binary read.
         if matches!(fmt, HirIoFmt::Unformatted) {
             if let HirIoUnit::UnitNum(ue) = unit {
@@ -94,9 +96,11 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 });
                 if direct.is_none() {
                     unit_v = Some(u);
-                    self.emit_sync_unit_mode(u, 1);
+                    self.emit_sync_unit_mode(u, 1, None);
                 }
                 let (slot_idx, _, fp) = self.load_unit_slot_and_fp(u);
+                let row = self.emit_unit_conn_row(slot_idx);
+                unit_io = Some((fp, row, u));
                 let ok_bb = self.b.new_block();
                 let bad_bb = self.b.new_block();
                 let after_bb = self.b.new_block();
@@ -107,7 +111,6 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 self.b.switch_to(ok_bb);
                 let rec_slot = self.b.alloc_synthetic_struct(24, 8);
                 let rec_p = self.b.local_addr(rec_slot);
-                let row = self.emit_unit_conn_row(slot_idx);
                 if let Some(recl) = direct {
                     let z = self.b.imm(0);
                     self.b.store(rec_p, recl, StoreKind::I64);
@@ -144,12 +147,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 self.b.switch_to(after_bb);
             }
             self.restore_alloca_stack(read_sp);
-            let st = self.b.load_local(status_s, LoadKind::I64);
-            if let Some(u) = unit_v {
-                self.emit_mark_endfile(u, st);
-            }
-            let msg = self.b.load_local(msg_s, LoadKind::I64);
-            self.complete_io(st, msg, cond, false);
+            self.complete_read((status_s, msg_s), unit_io, unit_v, cond);
             return;
         }
 
@@ -232,14 +230,21 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     HirIoUnit::UnitNum(ue) => self.eval_scalar_i64(ue),
                     _ => self.b.imm(5),
                 };
-                if matches!(unit, HirIoUnit::UnitNum(_)) {
+                // The unit `*` takes the state of its stream only when the READ handles an
+                // error, as a WRITE does.
+                let numbered = matches!(unit, HirIoUnit::UnitNum(_));
+                if numbered || cond.iostat.is_some() || cond.err.is_some() {
+                    let (slot_idx, _, fp) = self.load_unit_slot_and_fp(u);
+                    let row = self.emit_unit_conn_row(slot_idx);
+                    unit_io = Some((fp, row, u));
+                }
+                if let Some((fp, _, _)) = unit_io.filter(|_| numbered) {
                     let is_stdin = self.b.binop_imm(BinOp::Eq, u, 5);
                     let chk_open_bb = self.b.new_block();
                     let bad_unit_bb = self.b.new_block();
                     let ready_bb = self.b.new_block();
                     self.b.branch_nonzero(is_stdin, ready_bb, chk_open_bb);
                     self.b.switch_to(chk_open_bb);
-                    let (_, _, fp) = self.load_unit_slot_and_fp(u);
                     self.b.branch_nonzero(fp, ready_bb, bad_unit_bb);
                     self.b.switch_to(bad_unit_bb);
                     self.emit_read_condition(cond_s, 1, Some("unit not connected"));
@@ -269,7 +274,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     src
                 } else {
                     unit_v = Some(u);
-                    self.emit_sync_unit_mode(u, 1);
+                    self.emit_sync_unit_mode(u, 1, None);
                     let rl_pc = ensure_io_readline(self.m);
                     let got = self.b.call(
                         rl_pc,
@@ -352,11 +357,44 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.b.switch_to(after_read_bb);
         self.emit_read_release((owned_read_buf, rec_buf));
         self.restore_alloca_stack(read_sp);
-        let st = self.b.load_local(status_s, LoadKind::I64);
+        self.complete_read(cond_s, unit_io, unit_v, cond);
+    }
+
+    /// Complete a READ whose status and message are in `(status_s, msg_s)`: one from a
+    /// unit with a file, or from standard input, takes the state of its stream and its
+    /// connection (`__badc_f90_io_check`), with `unit_io` the stream, the connection row,
+    /// and the unit. A sequential one of `unit_v` that ends the file leaves it after its
+    /// endfile record.
+    fn complete_read(
+        &mut self,
+        (status_s, msg_s): (i64, i64),
+        unit_io: Option<(ValueId, ValueId, ValueId)>,
+        unit_v: Option<ValueId>,
+        cond: &HirIoCond,
+    ) {
+        let mut st = self.b.load_local(status_s, LoadKind::I64);
+        let mut msg = self.b.load_local(msg_s, LoadKind::I64);
+        if let Some((fp, row, u)) = unit_io {
+            let block = self.emit_io_status(fp, row);
+            self.store_io_status(block, st, msg);
+            let has_file = self.b.binop_imm(BinOp::Ne, fp, 0);
+            let stdin = self.b.binop_imm(BinOp::Eq, u, 5);
+            let stream = self.b.binop(BinOp::Or, has_file, stdin);
+            let check_bb = self.b.new_block();
+            let done_bb = self.b.new_block();
+            self.b.branch_nonzero(stream, check_bb, done_bb);
+            self.b.switch_to(check_bb);
+            let (z, input) = (self.b.imm(0), self.b.imm(3));
+            self.emit_io_check(block, z, z, input);
+            self.b.jmp(done_bb);
+            self.b.switch_to(done_bb);
+            st = self.b.load(block, LoadKind::I64);
+            let p = self.b.binop_imm(BinOp::Add, block, 8);
+            msg = self.b.load(p, LoadKind::I64);
+        }
         if let Some(u) = unit_v {
             self.emit_mark_endfile(u, st);
         }
-        let msg = self.b.load_local(msg_s, LoadKind::I64);
         self.complete_io(st, msg, cond, false);
     }
 
@@ -368,7 +406,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let done_bb = self.b.new_block();
         self.b.branch_nonzero(eof, mark_bb, done_bb);
         self.b.switch_to(mark_bb);
-        self.emit_sync_unit_mode(unit, 3);
+        self.emit_sync_unit_mode(unit, 3, None);
         self.b.jmp(done_bb);
         self.b.switch_to(done_bb);
     }

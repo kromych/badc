@@ -1,5 +1,7 @@
 // Unit connections for the Fortran frontend.
+#include <errno.h>
 #include <stdio.h>
+#include <string.h>
 typedef long long i64;
 #ifdef _WIN32
 #include <__badc_windows.h>
@@ -15,10 +17,11 @@ static int same_file(FILE *fp, const char *name) {
            a.dwVolumeSerialNumber == b.dwVolumeSerialNumber && a.nFileIndexHigh == b.nFileIndexHigh &&
            a.nFileIndexLow == b.nFileIndexLow;
 }
-// msvcrt's fseek leaves the descriptor at the stream's position.
-static void cut(FILE *fp) {
+// msvcrt's fseek leaves the descriptor at the stream's position. Returns the error.
+static int cut(FILE *fp) {
     int fd = _fileno(fp);
-    _chsize_s(fd, _lseeki64(fd, 0, SEEK_CUR));
+    if (GetFileType((HANDLE)_get_osfhandle(fd)) != FILE_TYPE_DISK) return 0;
+    return _chsize_s(fd, _lseeki64(fd, 0, SEEK_CUR));
 }
 #else
 #include <sys/stat.h>
@@ -29,9 +32,15 @@ static int same_file(FILE *fp, const char *name) {
            a.st_ino == b.st_ino;
 }
 // The stream flushes before its descriptor is used (POSIX XSH 2.5.1): glibc keeps the data
-// it read past the position otherwise, and a later seek into that data reads it again.
-static void cut(FILE *fp) {
-    if (!fflush(fp)) ftruncate(fileno(fp), ftello(fp));
+// it read past the position otherwise, and a later seek into that data reads it again. A
+// file that ends at the position is left alone: macOS refuses even that truncation past
+// RLIMIT_FSIZE. Returns the error.
+static int cut(FILE *fp) {
+    struct stat s;
+    if (fflush(fp)) return errno;
+    off_t at = ftello(fp);
+    if (fstat(fileno(fp), &s) || !S_ISREG(s.st_mode) || s.st_size <= at) return 0;
+    return ftruncate(fileno(fp), at) ? errno : 0;
 }
 #endif
 
@@ -78,7 +87,25 @@ char *__badc_f90_unit_file(char *buf, i64 unit) {
 
 // End the file of `fp` at its position, as the record of a sequential WRITE (F2018
 // 12.3.4.3 p4), the data of a formatted stream WRITE (12.3.4.4 p6), and ENDFILE (12.8.3)
-// do. `codes` are the connection's; unformatted stream output ends nothing.
-void __badc_f90_trunc(FILE *fp, i64 codes) {
-    if ((codes & 15) != 6 && !fseek(fp, 0, SEEK_CUR)) cut(fp);
+// do. `codes` are the connection's; unformatted stream output ends nothing, nor does a
+// connection for reading only or a file that is not a regular one. An error sets the
+// status `st` (libc/lib/fortran_ioerr.c).
+void __badc_f90_trunc(FILE *fp, i64 codes, i64 *st) {
+    int e = (codes & 15) == 6 || (codes >> 4 & 3) == 1 || fseek(fp, 0, SEEK_CUR) ? 0 : cut(fp);
+    if (e && !st[0]) st[0] = e, st[1] = (i64)strerror(e);
+}
+
+// The status `st` of an OPEN that could not open the file `name`, or make a scratch file
+// for none: errno, or EEXIST for STATUS='NEW' and a file that `exists`, and a message that
+// names the file.
+void __badc_f90_open_fail(const char *name, i64 exists, i64 *st) {
+    static char text[400];
+    int e = exists ? EEXIST : errno ? errno : EIO;
+    const char *part[] = {name ? "cannot open file '" : "cannot make a scratch file", name ? name : "",
+                          name ? "': " : ": ", strerror(e)};
+    char *p = text, *end = text + sizeof text - 1;
+    for (int k = 0; k < 4; k++)
+        for (const char *s = part[k]; *s && p < end && s - part[k] < 256; s++) *p++ = *s;
+    *p = 0;
+    st[0] = e, st[1] = (i64)text;
 }

@@ -915,10 +915,11 @@ impl<'a> ModuleIrGen<'a> {
             CallConv::Target,
         );
         let close_pc = runtime::ensure_io_close_units(self);
+        let normal = b.imm(0);
         b.call(
             close_pc,
-            Vec::new(),
-            0,
+            alloc::vec![normal],
+            1,
             false,
             FpMask::EMPTY,
             CallConv::Target,

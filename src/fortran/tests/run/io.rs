@@ -1193,10 +1193,10 @@ fn an_unhandled_direct_access_error_ends_the_program() {
 
 /// IOSTAT=, IOMSG=, ERR=, and END= on each statement (F2018 12.11): a condition defines
 /// IOSTAT= and IOMSG= and branches to its label; IOMSG= keeps its value when none occurs.
-/// The IOSTAT= values and the messages are badc's: gfortran 16 gives errno, 2, for the
-/// missing file, "Cannot open file '/nonexistent/dir/x': No such file or directory",
-/// "Bad value during integer read", "Bad integer for item 1 in list input", and 5002 with
-/// "Non-existing record number" for the missing record.
+/// A file that cannot be opened gives errno and its text, as gfortran 16 does; the other
+/// IOSTAT= values and messages are badc's: gfortran 16 gives "Bad value during integer
+/// read", "Bad integer for item 1 in list input", and 5002 with "Non-existing record
+/// number" for the missing record.
 #[test]
 #[cfg(feature = "std")]
 fn io_conditions_define_iostat_and_iomsg_and_branch() {
@@ -1204,12 +1204,12 @@ fn io_conditions_define_iostat_and_iomsg_and_branch() {
 program p
   implicit none
   integer :: ios, k
-  character(60) :: msg
+  character(80) :: msg
   character(8) :: m, o
   msg = 'unchanged'
   open(10, file='/nonexistent/dir/x', status='old', err=1, iomsg=msg, iostat=ios)
   stop 1
-1 if (ios /= 1 .or. msg /= 'OPEN failed') stop 2
+1 if (ios /= 2 .or. msg /= "cannot open file '/nonexistent/dir/x': No such file or directory") stop 2
   msg = 'unchanged'
   open(11, status='scratch', iostat=ios, iomsg=msg)
   if (ios /= 0 .or. msg /= 'unchanged') stop 3
@@ -2241,6 +2241,58 @@ program unconnected
 end program unconnected
 "#;
     assert_eq!(run_all(src), 26);
+}
+
+/// A connection for reading only takes no WRITE or ENDFILE, and one for writing only no
+/// READ (F2018 12.5.6.4): each is an error condition, IOSTAT 5007 as in gfortran, and a
+/// file read from stays as it was.
+#[test]
+#[cfg(feature = "std")]
+fn a_connection_takes_only_the_transfers_its_action_allows() {
+    let src = r#"
+program read_only
+  implicit none
+  integer :: ios
+  character(40) :: m, c
+  open(10, file='@ro.txt@', status='replace')
+  write(10, '(A)') 'abc'
+  close(10)
+  open(10, file='@ro.txt@', status='old', action='read')
+  m = ''
+  write(10, '(A)', iostat=ios, iomsg=m) 'x'
+  if (ios /= 5007 .or. m /= 'unit connected for reading only') stop 1
+  write(10, *, iostat=ios) 1
+  if (ios /= 5007) stop 2
+  endfile(10, iostat=ios, iomsg=m)
+  if (ios /= 5007 .or. m /= 'unit connected for reading only') stop 3
+  rewind(10, iostat=ios)
+  if (ios /= 0) stop 4
+  m = ''
+  read(10, '(A)', iostat=ios) m
+  if (ios /= 0 .or. m /= 'abc') stop 5
+  read(10, '(A)', iostat=ios) m
+  if (ios /= -1) stop 6
+  close(10, iostat=ios)
+  if (ios /= 0) stop 7
+  open(11, file='@new.txt@', status='new', action='write')
+  m = ''
+  read(11, '(A)', iostat=ios, iomsg=m) c
+  if (ios /= 5007 .or. m /= 'unit connected for writing only') stop 9
+  read(11, *, iostat=ios) c
+  if (ios /= 5007) stop 10
+  close(11)
+  open(11, file='@new.txt@', status='new', iostat=ios, iomsg=m)
+  if (ios == 0 .or. m(1:17) /= "cannot open file ") stop 8
+  open(11, file='@new.txt@', status='old')
+  close(11, status='delete')
+  stop 27
+end program read_only
+"#;
+    let dir = ScratchDir::new("a_connection_takes_only_the_transfers_its_action_allows");
+    let src = src
+        .replace("@ro.txt@", &dir.path("ro.txt"))
+        .replace("@new.txt@", &dir.path("new.txt"));
+    assert_eq!(run_all(&src), 27);
 }
 
 /// A sequential unformatted record is held between two 4-byte lengths, as gfortran writes

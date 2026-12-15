@@ -1272,6 +1272,95 @@ end program units
     }
 }
 
+/// An error of the stream of a unit is an error condition of the statement that meets it
+/// (F2018 12.11.2): a WRITE whose output the file takes no more, a FLUSH or a CLOSE that
+/// delivers buffered output, and the termination that closes the units (12.5.7.1 p6) and
+/// delivers standard output, which ends the program with status 2; an ERROR STOP keeps its
+/// own status and reports the error. The files lie past RLIMIT_FSIZE, which makes each
+/// write fail with EFBIG. ENDFILE leaves a file other than a regular one as it is.
+#[test]
+#[cfg(unix)]
+fn fortran_stream_errors_are_error_conditions() {
+    let dir = TempDir::new("badc-cli-f90-stream-errors");
+    let src = dir.join("fsz.f90");
+    std::fs::write(
+        &src,
+        r#"
+program fsz
+  implicit none
+  integer :: k, ios
+  character(80) :: m
+  character(8) :: a
+  call get_command_argument(1, a)
+  if (a == 'print') call quit()
+  open(9, file='/dev/null')
+  write(9, '(A)') 'x'
+  endfile(9, iostat=ios)
+  if (ios /= 0) error stop 1
+  close(9)
+  open(10, file='a.txt', position='append')
+  write(10, '(A)') 'x'
+  flush(10, iostat=ios, iomsg=m)
+  if (ios == 0 .or. m /= 'File too large') error stop 2
+  open(11, file='b.txt', position='append')
+  write(11, '(A)') 'x'
+  close(11, iostat=ios)
+  if (ios == 0) error stop 3
+  open(12, file='c.txt', position='append')
+  do k = 1, 1000
+    write(12, '(A)', iostat=ios) repeat('y', 100)
+    if (ios /= 0) exit
+  end do
+  if (ios == 0) error stop 4
+  open(13, file='d.txt', position='append')
+  write(13, '(A)') 'z'
+  if (a == 'error') error stop 5
+  stop 28
+contains
+  subroutine quit()
+    print '(A)', 'out'
+    stop
+  end subroutine quit
+end program fsz
+"#,
+    )
+    .unwrap();
+    let bin = exe_path(&dir, "fsz");
+    let out = badc(&dir).arg(&src).arg("-o").arg(&bin).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // TODO(#2942): run under --interp too once the VM reports write errors.
+    // Each file is past the limit of one block; SIGXFSZ would end the program instead.
+    // The argument "print" sends standard output to one such file. macOS checks the limit at
+    // an append descriptor's offset before a write moves it to the end: the shell writes first.
+    let script = "ulimit -f 1; trap '' XFSZ; \
+                  if [ \"$1\" = print ]; then exec >> e.txt; printf . 2> /dev/null; fi; \
+                  exec \"$0\" \"$1\"";
+    for (arg, code) in [("", 2), ("error", 5), ("print", 2)] {
+        for f in ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"] {
+            std::fs::write(dir.join(f), [b'.'; 4096]).unwrap();
+        }
+        let run = Command::new("sh")
+            .arg("-c")
+            .arg(script)
+            .arg(&bin)
+            .arg(arg)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status.code(), Some(code), "{arg}: {run:?}");
+        assert_eq!(
+            err.trim_end(),
+            "Fortran runtime error: File too large",
+            "{arg}"
+        );
+    }
+}
+
 /// An OPEN without FILE= of a unit that is not connected, and STATUS= other than SCRATCH,
 /// connects the unit to fort.N in the current directory, as gfortran and ifort do: an
 /// extension, as F2018 12.5.6.10 p2 takes STATUS='SCRATCH' there. The file outlives CLOSE.

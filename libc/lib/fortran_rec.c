@@ -14,16 +14,18 @@ typedef long long i64;
 #define REC_MAX 0x7fffffffLL
 
 // WRITE: put the `len` bytes at `buf` as one record of `fp`, or as stream data, standard
-// output for no `fp`. Returns the status, with the message of an error at `msg`.
+// output for no `fp`. Returns the status, with the message of an error at `msg`; the
+// statement reports an error of the stream (libc/lib/fortran_ioerr.c).
 i64 __badc_f90_rec_put(FILE *fp, const i64 *row, const char *buf, i64 len, const char **msg) {
-    int n = (int)len;
-    if (!fp || row[0] & 3) return fwrite(buf, 1, len, fp ? fp : stdout) != (size_t)len;
-    if (len > REC_MAX) {
+    int n = (int)len, rec = fp && !(row[0] & 3);
+    if (rec && len > REC_MAX) {
         *msg = "record longer than 2147483647 bytes";
         return 1;
     }
-    return fwrite(&n, 4, 1, fp) != 1 || fwrite(buf, 1, len, fp) != (size_t)len ||
-           fwrite(&n, 4, 1, fp) != 1;
+    if (rec) fwrite(&n, 4, 1, fp);
+    fwrite(buf, 1, len, fp ? fp : stdout);
+    if (rec) fwrite(&n, 4, 1, fp);
+    return 0;
 }
 
 // READ: open the next record of `fp` into `rec` = {length, bytes read, message}. Returns

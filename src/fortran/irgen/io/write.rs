@@ -57,9 +57,9 @@ enum WriteSink {
     },
 }
 
-/// The status and message slots of a WRITE to a unit number, and the block where its
-/// transfer and the refusal of an unconnected unit meet.
-type UnitJoin = Option<((i64, i64), BlockId)>;
+/// The status of a WRITE to a unit (`emit_io_status`), and the block where its transfer
+/// and the refusal of an unconnected unit meet.
+type UnitJoin = Option<(ValueId, BlockId)>;
 
 impl<'a, 'm> FuncIrGen<'a, 'm> {
     fn emit_sink_bytes(&mut self, sink: &WriteSink, ptr: ValueId, len: ValueId) {
@@ -256,51 +256,56 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
     ) {
         let sp = self.save_alloca_stack();
         let z = self.b.imm(0);
-        // A unit number takes the status and message of the transfer, or of its unit not
-        // being connected, in two slots that meet at a block.
-        let join = matches!(unit, HirIoUnit::UnitNum(_)).then(|| {
-            let slots = (
-                self.b.alloc_synthetic_local(),
-                self.b.alloc_synthetic_local(),
-            );
-            (slots, self.b.new_block())
-        });
+        // A unit takes the status of the transfer and of its stream, or of the unit not
+        // being connected, and both meet at a block. PRINT and the unit `*` take the state
+        // of the stream only when they handle an error: one they do not handle ends the
+        // program, which termination does with the stream's error (F2018 12.11.1 p1).
+        let checked = match unit {
+            HirIoUnit::UnitNum(_) => true,
+            HirIoUnit::Stdout | HirIoUnit::Stdin => cond.iostat.is_some() || cond.err.is_some(),
+            HirIoUnit::InternalString(_) => false,
+        };
+        let join = checked.then(|| (self.emit_io_status(z, z), self.b.new_block()));
         // The status and message of the transfer, and whether the engine reported it.
         let (status, msg, ended) =
             self.emit_write(unit, fmt, (cond, join), advance_no, rec, modes, items);
-        let Some(((st_s, msg_s), join_bb)) = join else {
+        let Some((st, join_bb)) = join else {
             self.restore_alloca_stack(sp);
             self.complete_io(status.unwrap_or(z), msg.unwrap_or(z), cond, ended);
             return;
         };
-        self.b
-            .store_local(st_s, status.unwrap_or(z), StoreKind::I64);
-        self.b.store_local(msg_s, msg.unwrap_or(z), StoreKind::I64);
+        self.emit_io_check(st, status.unwrap_or(z), msg.unwrap_or(z), z);
         self.b.jmp(join_bb);
         self.b.switch_to(join_bb);
         self.restore_alloca_stack(sp);
-        let st = self.b.load_local(st_s, LoadKind::I64);
-        let msg = self.b.load_local(msg_s, LoadKind::I64);
-        self.complete_io(st, msg, cond, false);
+        self.complete_io_status(st, cond);
     }
 
-    /// When unit `u` of a WRITE is not connected, the statement's status, in the slots of
-    /// `join`, is an error, and it goes on at the block of `join`.
+    /// The stream of unit `u` of a WRITE and its connection go to the status of `join`, or
+    /// with no file whether `u` is unit 0, standard error. When `u` is not connected, the
+    /// status is an error and the statement goes on at the block of `join`.
     fn emit_write_unit_check(&mut self, u: ValueId, join: UnitJoin) {
-        let Some(((st_s, msg_s), join_bb)) = join else {
+        let Some((st, join_bb)) = join else {
             return;
         };
-        let (_, _, fp) = self.load_unit_slot_and_fp(u);
-        let none = self.b.binop_imm(BinOp::Eq, fp, 0);
-        let unconnected = self.emit_unit_unconnected(u);
-        let fail = self.b.binop(BinOp::And, none, unconnected);
+        let (slot_idx, _, fp) = self.load_unit_slot_and_fp(u);
+        let file_bb = self.b.new_block();
+        let none_bb = self.b.new_block();
         let fail_bb = self.b.new_block();
         let go_bb = self.b.new_block();
-        self.b.branch_nonzero(fail, fail_bb, go_bb);
+        self.b.branch_nonzero(fp, file_bb, none_bb);
+        self.b.switch_to(file_bb);
+        let row = self.emit_unit_conn_row(slot_idx);
+        self.store_io_stream(st, fp, row);
+        self.b.jmp(go_bb);
+        self.b.switch_to(none_bb);
+        let unit0 = self.b.binop_imm(BinOp::Eq, u, 0);
+        self.store_io_stream(st, fp, unit0);
+        let unconnected = self.emit_unit_unconnected(u);
+        self.b.branch_nonzero(unconnected, fail_bb, go_bb);
         self.b.switch_to(fail_bb);
-        self.b.store_local(st_s, fail, StoreKind::I64);
         let msg = self.cstr("unit not connected");
-        self.b.store_local(msg_s, msg, StoreKind::I64);
+        self.store_io_status(st, unconnected, msg);
         self.b.jmp(join_bb);
         self.b.switch_to(go_bb);
     }
@@ -329,7 +334,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     }
                     return (self.finish_direct_write(&sink, 0), None, false);
                 }
-                self.emit_sync_unit_mode(u, 2);
+                self.emit_sync_unit_mode(u, 2, join.map(|(st, _)| st));
                 let z = self.b.imm(0);
                 let sink = self.direct_sink(u, z, 0);
                 for it in items {
@@ -347,16 +352,17 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             if let Some(r) = direct_rec {
                 return this.direct_sink(u, r, b' ');
             }
-            this.emit_sync_unit_mode(u, 2);
+            this.emit_sync_unit_mode(u, 2, join.map(|(st, _)| st));
             WriteSink::Unit(u)
         };
         let sink = match unit {
-            HirIoUnit::Stdout => {
-                let u = self.b.imm(6);
-                make_unit_sink(self, u)
-            }
-            HirIoUnit::Stdin => {
-                let u = self.b.imm(5);
+            HirIoUnit::Stdout | HirIoUnit::Stdin => {
+                let u = self.b.imm(if matches!(unit, HirIoUnit::Stdout) {
+                    6
+                } else {
+                    5
+                });
+                self.emit_write_unit_check(u, join);
                 make_unit_sink(self, u)
             }
             HirIoUnit::UnitNum(ue) => {

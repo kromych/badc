@@ -1129,6 +1129,11 @@ pub(crate) enum Spelling {
     Enumerator(u32),
     /// A character constant: `wide` for an `L`, `u` or `U` prefix.
     Char { wide: bool },
+    /// `!x`, which the parse builds as `x == 0`.
+    LogicalNot,
+    /// A cast whose type name spells its base type with a typedef name,
+    /// by its symbol.
+    Typedef(u32),
 }
 
 /// A runtime check of a node's value: the check, and what the value is

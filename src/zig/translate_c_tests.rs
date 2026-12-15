@@ -686,3 +686,28 @@ fn enumeration_and_character_constants_keep_their_spelling() {
         ],
     );
 }
+
+/// A cast names its type as written, a typedef included, and `!x` is the
+/// negation of `x` as a condition (C17 6.5.4, 6.5.3.3p5).
+#[test]
+fn casts_keep_their_typedef_and_logical_not_its_operator() {
+    let out = translate(
+        "typedef unsigned int u32_t;\ntypedef int *ip_t;\n\
+         static inline u32_t f(int x, long l, int *p) { u32_t a = (u32_t)x; ip_t q = (ip_t)p; \
+         u32_t *r = (u32_t *)p; if (!x) return !p; \
+         return a + (u32_t)l + (unsigned)*q + *r; }\n\
+         static inline int n(long l) { return !!l; }\n",
+    );
+    has(
+        &out,
+        &[
+            "    var a: u32_t = @bitCast(@as(c_int, x));\n    _ = &a;\n    \
+             var q: ip_t = p;\n    _ = &q;\n    \
+             var r: [*c]u32_t = @ptrCast(@alignCast(p));\n    _ = &r;\n    \
+             if (!(x != 0)) return @bitCast(@as(c_int, @intFromBool(!(p != null))));\n    \
+             return ((a +% @as(u32_t, @bitCast(@as(c_int, @truncate(l))))) +% \
+             @as(c_uint, @bitCast(@as(c_int, q.*)))) +% r.*;\n}\n",
+            "    return @intFromBool(!!(l != 0));\n}\n",
+        ],
+    );
+}

@@ -418,6 +418,9 @@ impl Compiler {
     /// reads, as a typedef of the named type would: an array's bounds, the
     /// function type the name denotes or leads to, the alignment.
     fn seed_type_name_carriers(&mut self, name: &super::expr::TypeName) -> Result<(), C5Error> {
+        if name.typedef.is_some() {
+            self.pending.spell_base_typedef = name.typedef;
+        }
         // TODO: a declaration through a variably modified type, whose size
         // the declaration would store when it is reached.
         if name.vla.is_some() {

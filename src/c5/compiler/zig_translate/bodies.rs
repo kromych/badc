@@ -703,6 +703,19 @@ impl<'c> Body<'_, 'c> {
         self.convert(child, to, a)
     }
 
+    /// Type `ty` spelled with typedef `td`.
+    fn typedef_ty(&mut self, td: u32, ty: i64) -> R<String> {
+        let v = View {
+            ty,
+            top: ct::ptr_depth_of(ty),
+            fnp: None,
+            td: Some(td),
+            dims: &[],
+            protos: &[],
+        };
+        self.t.view_ty(&v).map_err(|_| ())
+    }
+
     fn zig_ty(&mut self, ty: i64) -> R<String> {
         let v = View {
             ty,
@@ -748,6 +761,11 @@ impl<'c> Body<'_, 'c> {
     fn expr(&mut self, e: ExprId, a: As) -> R<E> {
         if let Some(name) = self.enumerator(e) {
             return Ok(E::Ident(name));
+        }
+        if let (Some(Spelling::LogicalNot), &Expr::Binary { lhs, .. }) =
+            (self.f.ast.spellings.get(&e), self.node(e))
+        {
+            return Ok(E::Prefix("!", Box::new(self.cond(lhs)?)));
         }
         Ok(match *self.node(e) {
             Expr::IntLit { val, ty } if unsigned(ty) => {
@@ -804,7 +822,14 @@ impl<'c> Body<'_, 'c> {
                 let (x, y) = (self.operand(then_e, ty)?, self.operand(else_e, ty)?);
                 E::If(Box::new(c), Box::new(x), Box::new(y))
             }
-            Expr::Cast { child, to_ty } => self.cast(child, to_ty, a)?,
+            Expr::Cast { child, to_ty } => match self.f.ast.spellings.get(&e) {
+                Some(&Spelling::Typedef(td)) if a == As::With && !ct::is_void_ty(to_ty) => {
+                    let x = self.convert(child, to_ty, As::No)?;
+                    let td_ty = self.typedef_ty(td, to_ty)?;
+                    E::Builtin("as", alloc::vec![E::Atom(td_ty), x])
+                }
+                _ => self.cast(child, to_ty, a)?,
+            },
             Expr::Call {
                 callee, ref args, ..
             } => self.call(callee, args)?,

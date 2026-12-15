@@ -4083,6 +4083,9 @@ impl Compiler {
         if let Some(child) = cast_child_ast {
             self.sanitize_cast(child, from_ty, t, open_at);
             self.ast_emit_cast(child, t);
+            if let Some(td) = type_name.typedef {
+                self.zig_spelling(crate::c5::ast::Spelling::Typedef(td));
+            }
         }
         // C99 6.7.5.2p5: the variable-length array the cast type derives
         // from takes its size when the cast is evaluated.
@@ -4442,6 +4445,7 @@ impl Compiler {
             "operand of unary `!`",
         )?;
         self.emit_binop_with_imm(crate::c5::ir::BinOp::Eq, 0);
+        self.zig_spelling(crate::c5::ast::Spelling::LogicalNot);
         self.ty = Ty::Int as i64;
         // The result is an `int` value, not the array a pointer operand
         // decayed from.
@@ -7112,7 +7116,12 @@ impl Compiler {
     fn parse_type_name_inner(&mut self) -> Result<TypeName, C5Error> {
         self.pending.typeof_operand_was_array = false;
         self.pending.clear_base_array();
-        let base = self.parse_type_name_base()?;
+        // The typedef the specifiers name, kept apart from an enclosing
+        // declaration's.
+        let outer = self.pending.spell_base_typedef.take();
+        let base = self.parse_type_name_base();
+        let typedef = core::mem::replace(&mut self.pending.spell_base_typedef, outer);
+        let base = base?;
         let is_function = core::mem::take(&mut self.pending.base_is_function_type);
         let base_fn = self.pending.fn_ptr_type.take();
         self.pending.fn_ptr_ret_indirection = 0;
@@ -7201,6 +7210,7 @@ impl Compiler {
         }
         Ok(TypeName {
             base,
+            typedef,
             ty: t.ty,
             dims: t.dims,
             ptr_levels: t.ptr_levels,
@@ -7911,6 +7921,8 @@ struct SubscriptIndex {
 pub(super) struct TypeName {
     /// The specifier-qualifier-list's type, before the declarator.
     pub base: i64,
+    /// The typedef name the specifiers spell the base type with.
+    pub typedef: Option<u32>,
     /// The named type: an array type name carries its element type here
     /// and its bounds in `dims`; a pointer to an array carries the
     /// aggregate-backed pointee.

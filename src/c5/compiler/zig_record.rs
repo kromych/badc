@@ -141,6 +141,52 @@ impl Compiler {
         }
     }
 
+    /// A node for the object `idx` a `sizeof` names; the parse builds none.
+    pub(super) fn zig_sizeof_object(&mut self, idx: usize) -> Option<crate::c5::ast::ExprId> {
+        self.zig.as_ref()?;
+        let s = &self.symbols[idx];
+        if s.block_extern_active || s.array_size < 0 || s.is_zero_len_array {
+            return None;
+        }
+        let ty = if s.array_size > 0 {
+            self.ptr_level(s.type_)
+        } else {
+            s.type_
+        };
+        let ident = crate::c5::ast::Expr::Ident {
+            sym: s.entity_record.unwrap_or(idx as u32),
+            ty,
+            class: s.class,
+            val: s.val,
+            is_thread_local: s.is_thread_local,
+            array_size: s.array_size,
+        };
+        let pos = self.ast_src_pos();
+        Some(self.ast.push_expr(ident, pos))
+    }
+
+    /// The `sizeof` operand just parsed unless a function, or an array other
+    /// than a declared one, a one-dimensional member, or a narrow string.
+    pub(super) fn zig_sizeof_operand(
+        &self,
+        count: i64,
+        bytes: i64,
+        function: bool,
+    ) -> Option<crate::c5::ast::Spelling> {
+        use crate::c5::ast::Expr;
+        let id = self.ast_acc.filter(|_| self.zig.is_some() && !function)?;
+        let shaped = count != 0 || bytes > 0;
+        let array = match *self.ast.expr(id) {
+            Expr::Ident { array_size, .. } => array_size > 0,
+            Expr::Member { array_size, .. } => {
+                array_size > 0 && self.pending.last_array_decay_dims.len() < 2
+            }
+            Expr::StrLit { ty, .. } => self.size_of_type(types::remove_ptr_level(ty)) == 1,
+            _ => false,
+        };
+        (array || !shaped).then_some(crate::c5::ast::Spelling::SizeofExpr(id))
+    }
+
     /// Whether an automatic object's initializer is staged as the stores of
     /// its elements, which a translation spells as written.
     pub(super) fn zig_keeps_init(&self) -> bool {

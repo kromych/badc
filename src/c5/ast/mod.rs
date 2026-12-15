@@ -1142,6 +1142,14 @@ pub(crate) enum Spelling {
     FunctionAddress,
     /// `&a` of an array, whose node is the array's, of type `ty`.
     ArrayAddress { ty: i64 },
+    /// `sizeof` of type name `ty`, of base or, where `alone`, name `typedef`.
+    SizeofType {
+        ty: i64,
+        typedef: Option<u32>,
+        alone: bool,
+    },
+    /// `sizeof` of an expression node.
+    SizeofExpr(ExprId),
     /// A cast whose type name spells its base type with a typedef name,
     /// by its symbol.
     Typedef(u32),

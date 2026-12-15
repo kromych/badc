@@ -276,7 +276,7 @@ impl<'c> Tr<'c> {
                     ))
                 })?;
             if m.field
-                .is_some_and(|f| f.array_size == 0 && self.field_demoted(f.ty))
+                .is_some_and(|f| f.array_size == 0 && self.demoted_to_opaque(f.ty))
                 || m.anon.is_some_and(|a| self.opaque_demotes.contains(&a))
             {
                 return Err(Some(("has opaque field".to_string(), site(self, m))));
@@ -305,9 +305,9 @@ impl<'c> Tr<'c> {
         Ok(())
     }
 
-    /// Whether a member of type `ty` is a record or enum translated as
-    /// `opaque {}`.
-    fn field_demoted(&self, ty: i64) -> bool {
+    /// Whether an object of type `ty` is a record or enum translated as
+    /// `opaque {}` (Translator.typeWasDemotedToOpaque).
+    pub(super) fn demoted_to_opaque(&self, ty: i64) -> bool {
         ct::ptr_depth_of(ty) == 0 && tag_id(ty).is_some_and(|id| self.opaque_demotes.contains(&id))
     }
 

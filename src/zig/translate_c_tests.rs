@@ -1294,6 +1294,40 @@ fn implicit_pointer_conversions_gaining_qualifiers_are_no_casts() {
 }
 
 #[test]
+fn sizeof_is_spelled_as_its_operand() {
+    // C17 6.5.3.4p2, p5: `sizeof` is a `size_t` value of its operand's type,
+    // `@sizeOf(T)` for a type name and `@sizeOf(@TypeOf(e))` for an
+    // expression (Translator.transTypeInfo), converted as a value.
+    let out = translate(
+        "typedef unsigned short u16;\n\
+         typedef int quad[4];\n\
+         struct S { int v[4]; long l; };\n\
+         static inline unsigned long types(void) {\n    \
+         return sizeof(int) + sizeof(u16) + sizeof(const char *) + sizeof(struct S) + sizeof(quad);\n\
+         }\n\
+         static inline int objects(const struct S *s) {\n    \
+         int x = 0;\n    \
+         int k = sizeof x + sizeof s->v + sizeof *s + sizeof \"ab\";\n    \
+         if (sizeof(u16)) return k;\n    \
+         return x < (int)sizeof s->l;\n\
+         }\n",
+    );
+    has(
+        &out,
+        &[
+            "pub fn types() callconv(.c) c_ulong {\n    \
+             return (((@sizeOf(c_int) +% @sizeOf(@\"u16\")) +% @sizeOf([*c]const u8)) +% @sizeOf(struct_S)) +% @sizeOf(quad);\n\
+             }\n",
+            "    var k: c_int = @bitCast(@as(c_uint, @truncate(((@sizeOf(@TypeOf(x)) +% @sizeOf(@TypeOf(s.*.v))) +% @sizeOf(@TypeOf(s.*))) +% @sizeOf(@TypeOf(\"ab\".*)))));\n    \
+             _ = &k;\n    \
+             if (@sizeOf(@\"u16\") != 0) return k;\n    \
+             return @intFromBool(x < @as(c_int, @bitCast(@as(c_uint, @truncate(@sizeOf(@TypeOf(s.*.l)))))));\n\
+             }\n",
+        ],
+    );
+}
+
+#[test]
 fn arrays_convert_to_pointers_where_they_are_not_indexed() {
     // C17 6.3.2.1p3: a declared array or an array member converts to a
     // pointer to its first element (Translator's array_to_pointer cast);

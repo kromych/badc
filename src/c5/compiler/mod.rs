@@ -1676,6 +1676,8 @@ pub(in crate::c5::compiler) struct Pending {
     /// The expression storing a variable-length array type name's size in
     /// that slot, which the `sizeof` evaluates first.
     pub sizeof_vla_store: Option<super::ast::ExprId>,
+    /// The `sizeof` operand as a Zig translation spells it.
+    pub sizeof_spelling: Option<super::ast::Spelling>,
     /// Set by the constant-expression evaluator when it fails because it
     /// reached a non-constant operand (a runtime identifier, call, ...),
     /// as opposed to a malformed constant (division by zero, ...). Lets
@@ -2168,6 +2170,7 @@ impl Default for Pending {
             declarator_name_at: None,
             sizeof_vla_size_slot: None,
             sizeof_vla_store: None,
+            sizeof_spelling: None,
             const_expr_nonconst: false,
             const_expr_compound_literal: false,
             fn_ptr_type: None,

@@ -2253,6 +2253,7 @@ impl Compiler {
     fn parse_sizeof_expr(&mut self) -> Result<(), C5Error> {
         self.next()?;
         let total_bytes = self.sizeof_operand_bytes()?;
+        let spelling = self.pending.sizeof_spelling.take();
         self.emit_imm(total_bytes);
         self.ty = self.size_t_ty();
         // C99 6.5.3.4p2: `sizeof` of a VLA is a runtime value, loaded from
@@ -2264,6 +2265,9 @@ impl Compiler {
             }
         } else {
             self.ast_emit_int_lit(total_bytes, self.ty);
+            if let Some(spelling) = spelling {
+                self.zig_spelling(spelling);
+            }
         }
         Ok(())
     }
@@ -7164,6 +7168,8 @@ impl Compiler {
             f: base_fn.unwrap_or_default(),
         });
         let vla_value = dims.is_empty() && self.vla_value_slot(base).is_some();
+        let tk = self.lex.tk;
+        let declarator = tk == Token::MulOp || tk == Token::Brak || tk == '(';
         let mut t = DerivedType {
             ty: base,
             own_bounds: dims.len(),
@@ -7220,6 +7226,7 @@ impl Compiler {
         Ok(TypeName {
             base,
             typedef,
+            declarator,
             ty: t.ty,
             dims: t.dims,
             ptr_levels: t.ptr_levels,
@@ -7932,6 +7939,8 @@ pub(super) struct TypeName {
     pub base: i64,
     /// The typedef name the specifiers spell the base type with.
     pub typedef: Option<u32>,
+    /// Whether an abstract declarator follows the specifiers.
+    pub declarator: bool,
     /// The named type: an array type name carries its element type here
     /// and its bounds in `dims`; a pointer to an array carries the
     /// aggregate-backed pointee.

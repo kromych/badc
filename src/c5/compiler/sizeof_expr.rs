@@ -4,6 +4,7 @@
 //! `__builtin_choose_expr`, `__builtin_has_attribute`,
 //! `__builtin_constant_p`.
 
+use super::super::ast::Spelling;
 use super::super::diag::Code;
 use super::super::error::C5Error;
 use super::super::token::{Token, Ty};
@@ -74,6 +75,7 @@ impl Compiler {
         // size the `sizeof` site must read at runtime (C99 6.5.3.4p2).
         self.pending.sizeof_vla_size_slot = None;
         self.pending.sizeof_vla_store = None;
+        self.pending.sizeof_spelling = None;
         // C99 6.5.3.4 admits `sizeof unary-expression` and
         // `sizeof ( type-name )`: a `(` consumed for a type name is put back
         // when the content is an expression, so a trailing `->` / `.` / `[`
@@ -88,6 +90,13 @@ impl Compiler {
         let mut had_paren = leading_paren;
         let total: i64 = if had_paren && self.lex_is_type_start() {
             let type_name = self.parse_type_name()?;
+            let t = &type_name;
+            let plain = t.dims.is_empty() && t.fn_ty.is_none() && t.fn_ptr_indirection.is_none();
+            let alone = t.typedef.is_some() && !t.declarator;
+            if !t.is_vla && (plain || alone) {
+                let (ty, typedef) = (t.ty, t.typedef);
+                self.pending.sizeof_spelling = Some(Spelling::SizeofType { ty, typedef, alone });
+            }
             self.sizeof_type_name(&type_name)?
         } else if self.lex.tk == Token::Id
             && self.symbols[self.lex.curr_id_idx].class != 0
@@ -128,6 +137,7 @@ impl Compiler {
                 self.pending.sizeof_vla_size_slot = Some(self.symbols[idx].vla_size_slot);
             }
             self.next()?;
+            self.pending.sizeof_spelling = self.zig_sizeof_object(idx).map(Spelling::SizeofExpr);
             if self.symbols[idx].is_zero_len_array {
                 // `T x[] = {}`: 0 bytes; the `array_size == 0` scalar encoding
                 // would report `sizeof(T)`.
@@ -166,7 +176,9 @@ impl Compiler {
                     // incomplete.
                     let incomplete = p.last_array_decay_dims.first() == Some(&-1);
                     let (count, bytes) = (p.last_array_decay_size, p.last_array_decay_bytes);
-                    (c.ty, c.value_is_fn_designator(), count, bytes, incomplete)
+                    let function = c.value_is_fn_designator();
+                    c.pending.sizeof_spelling = c.zig_sizeof_operand(count, bytes, function);
+                    (c.ty, function, count, bytes, incomplete)
                 },
             )?;
             self.drop_operand_array_decay();

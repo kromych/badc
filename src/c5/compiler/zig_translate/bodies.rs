@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 
 use super::super::types::{self as ct, integer_promote, level_qualifiers};
 use super::expr::E;
-use super::types::{View, bounds, field_dims};
+use super::types::{self, View, bounds, field_dims};
 use super::{Tr, names};
 use crate::c5::ast::{
     Decl, Expr, ExprId, FinishedFunction, LocalInit, RuntimeInitElement, RuntimeInitValue,
@@ -724,7 +724,7 @@ impl<'c> Body<'_, 'c> {
 
     /// `e` as a condition (Translator.transBoolExpr).
     fn cond(&mut self, e: ExprId) -> R<E> {
-        if let Expr::IntLit { val, .. } = *self.node(e) {
+        if let Some(val) = self.literal(e) {
             return Ok(E::atom(if val == 0 { "false" } else { "true" }));
         }
         if let Some(s) = self.string(e) {
@@ -774,7 +774,7 @@ impl<'c> Body<'_, 'c> {
                 _ => self.expr(e, a),
             };
         }
-        if let Expr::IntLit { val, .. } = *self.node(e)
+        if let Some(val) = self.literal(e)
             && int(to)
             && (same(from, to) || self.fits(val, to))
             && val >= 0
@@ -790,6 +790,15 @@ impl<'c> Body<'_, 'c> {
         }
         let x = self.expr(e, As::With)?;
         self.conversion(x, from, to, a)
+    }
+
+    /// Integer literal `e`'s value; a `sizeof` is a value (Translator.transTypeInfo).
+    fn literal(&self, e: ExprId) -> Option<i64> {
+        match (self.node(e), self.f.ast.spellings.get(&e)) {
+            (_, Some(Spelling::SizeofType { .. } | Spelling::SizeofExpr(_))) => None,
+            (&Expr::IntLit { val, .. }, _) => Some(val),
+            _ => None,
+        }
     }
 
     /// Whether `val` is a value of integer type `ty`.
@@ -967,14 +976,14 @@ impl<'c> Body<'_, 'c> {
         Some((t, n.max(1)))
     }
 
-    /// Type `ty` spelled with typedef `td`.
-    fn typedef_ty(&mut self, td: u32, ty: i64) -> R<String> {
+    /// Type `ty` of bounds `dims` spelled with typedef `td`.
+    fn typedef_ty(&mut self, td: u32, ty: i64, dims: &[i64]) -> R<String> {
         let v = View {
             ty,
             top: ct::ptr_depth_of(ty),
             fnp: None,
             td: Some(td),
-            dims: &[],
+            dims,
             protos: &[],
         };
         self.t.view_ty(&v).map_err(|_| ())
@@ -1023,8 +1032,34 @@ impl<'c> Body<'_, 'c> {
     }
 
     fn expr(&mut self, e: ExprId, a: As) -> R<E> {
-        if let Some(Spelling::ArrayAddress { .. }) = self.f.ast.spellings.get(&e) {
-            return Ok(E::AddrOf(Box::new(self.array_object(e)?.ok_or(())?)));
+        match self.f.ast.spellings.get(&e) {
+            Some(Spelling::ArrayAddress { .. }) => {
+                return Ok(E::AddrOf(Box::new(self.array_object(e)?.ok_or(())?)));
+            }
+            Some(&Spelling::SizeofType { ty, .. }) if self.t.demoted_to_opaque(ty) => {
+                return Err(());
+            }
+            Some(&Spelling::SizeofType { ty, typedef, alone }) => {
+                let t = match typedef {
+                    Some(td) if alone => {
+                        let dims = types::sym_dims(&self.t.c.symbols[td as usize]);
+                        self.typedef_ty(td, ty, &dims)?
+                    }
+                    Some(td) => self.typedef_ty(td, ty, &[])?,
+                    None => self.zig_ty(ty)?,
+                };
+                return Ok(E::Builtin("sizeOf", alloc::vec![E::Atom(t)]));
+            }
+            Some(&Spelling::SizeofExpr(x)) => {
+                let v = match (self.array_object(x)?, self.string(x)) {
+                    (Some(v), _) => v,
+                    (None, Some(s)) => E::Deref(Box::new(s)),
+                    (None, None) => self.expr(x, As::With)?,
+                };
+                let t = E::Builtin("TypeOf", alloc::vec![v]);
+                return Ok(E::Builtin("sizeOf", alloc::vec![t]));
+            }
+            _ => {}
         }
         if let Some(x) = self.array(e)? {
             let aligned = E::Builtin("alignCast", alloc::vec![E::AddrOf(Box::new(x))]);
@@ -1074,6 +1109,7 @@ impl<'c> Body<'_, 'c> {
                     E::Prefix(if unsigned(ty) { "-%" } else { "-" }, Box::new(x))
                 }
                 UnOp::BitNot if int(ty) => E::Prefix("~", Box::new(self.operand(child, ty)?)),
+                UnOp::Deref if self.t.demoted_to_opaque(ty) => return Err(()),
                 UnOp::Deref => E::Deref(Box::new(self.expr(child, As::With)?)),
                 UnOp::AddrOf => E::AddrOf(Box::new(self.expr(child, As::With)?)),
                 _ => return Err(()),
@@ -1101,7 +1137,7 @@ impl<'c> Body<'_, 'c> {
             Expr::Cast { child, to_ty } => match self.f.ast.spellings.get(&e) {
                 Some(&Spelling::Typedef(td)) if a == As::With && !ct::is_void_ty(to_ty) => {
                     let x = self.cast(e, child, to_ty, As::No)?;
-                    let td_ty = self.typedef_ty(td, to_ty)?;
+                    let td_ty = self.typedef_ty(td, to_ty, &[])?;
                     E::Builtin("as", alloc::vec![E::Atom(td_ty), x])
                 }
                 _ => self.cast(e, child, to_ty, a)?,
@@ -1604,7 +1640,7 @@ impl<'c> Body<'_, 'c> {
     fn index(&mut self, i: ExprId) -> R<E> {
         let ty = self.ty(i);
         let x = self.expr(i, As::With)?;
-        let literal = matches!(*self.node(i), Expr::IntLit { val, .. } if val >= 0);
+        let literal = self.literal(i).is_some_and(|v| v >= 0);
         Ok(if ct::is_bool_ty(ty) {
             E::Builtin("intFromBool", alloc::vec![x])
         } else if !unsigned(ty) && !literal {

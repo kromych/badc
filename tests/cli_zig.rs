@@ -1641,6 +1641,64 @@ fn zig_runs_translated_file_scope_compound_literals() {
     assert_eq!(Command::new(&bin).output().unwrap().status.code(), Some(26));
 }
 
+/// A translated pointer to a qualified array typedef points to the qualified
+/// typedef, and the casts that drop the qualifiers write through it.
+#[test]
+fn zig_runs_translated_qualified_array_typedef_pointers() {
+    let dir = TempDir::new("badc-cli-zig-c-qualified-rows");
+    let files = [
+        (
+            "rows.h",
+            "typedef int row3[3];
+             typedef const int crow3[3];
+             static row3 grid[2] = { { 1, 2, 3 }, { 4, 5, 6 } };
+             static inline int sum(const row3 *cr, int n) {
+                 int s = 0;
+                 for (int i = 0; i < n; i++)
+                     s += cr[i][0] + cr[i][1] + cr[i][2];
+                 return s;
+             }
+             static inline int k(void) {
+                 const row3 *cr = grid;
+                 crow3 *kr = cr;
+                 int *m = (int *)cr;
+                 m[1] += 10;
+                 row3 *w = (row3 *)kr;
+                 w[1][2] += 20;
+                 const void *cv = cr;
+                 const row3 *y = cv;
+                 return sum(grid, 2) + (y == cr) + (kr == grid);
+             }
+",
+        ),
+        (
+            "main.zig",
+            "const c = @import(\"c\");
+             pub fn main() u8 {
+                 return @intCast(c.k());
+             }
+",
+        ),
+    ];
+    for (name, text) in files {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let bin = exe_path(&dir, "qualified_rows");
+    let out = badc()
+        .arg(format!("--zig-dep=c={}", dir.join("rows.h").display()))
+        .arg(dir.join("main.zig"))
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(Command::new(&bin).output().unwrap().status.code(), Some(53));
+}
+
 /// Translated compound literals in a function body are objects of their
 /// block, assigned at each evaluation (C17 6.5.2.5p5).
 #[test]

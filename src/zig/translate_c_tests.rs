@@ -1700,6 +1700,94 @@ fn a_file_scope_compound_literal_is_a_static_variable() {
 }
 
 #[test]
+fn a_pointer_to_a_qualified_array_typedef_qualifies_the_typedef() {
+    // Aro keeps the qualifiers written on an array typedef on it, where C17
+    // 6.7.3p10 gives them to the elements: `const row3 *` points to a
+    // `const row3`. A conversion that drops them casts them off, and one
+    // between arrays whose elements differ in qualifiers alone is none
+    // (Result.castToPointer).
+    let out = translate(
+        "typedef int row3[3];\n\
+         typedef const int crow3[3];\n\
+         const row3 *g1;\n\
+         volatile row3 *g2;\n\
+         const int (*g3)[3];\n\
+         crow3 *g4;\n\
+         static inline int f2(row3 *r, const int (*c)[3], crow3 *k, const row3 *cr) {\n    \
+         const int (*a)[3] = r;\n    \
+         const row3 *b = c;\n    \
+         crow3 *d = cr;\n    \
+         const row3 *e = k;\n    \
+         row3 *g = (row3 *)c;\n    \
+         int (*h)[3] = (int (*)[3])cr;\n    \
+         const int (*i)[3] = (const int (*)[3])r;\n    \
+         const row3 *j = (const row3 *)c;\n    \
+         return (a == r) + (b == c) + (d == cr) + (e == k) + (g == r) + (h == r) + (i == c) + (j == cr) + (c == cr) + (k == cr);\n\
+         }\n\
+         static inline int f3(const row3 *cr) {\n    \
+         int *m = (int *)cr;\n    \
+         row3 *w = (row3 *)cr;\n    \
+         const row3 *x = (const row3 *)m;\n    \
+         void *v = (void *)cr;\n    \
+         const void *cv = cr;\n    \
+         const row3 *y = cv;\n    \
+         return (w == x) + (v == y);\n\
+         }\n",
+    );
+    has(
+        &out,
+        &["pub export var g1: [*c]const row3 = null;\n\
+             pub export var g2: [*c]volatile row3 = null;\n\
+             pub export var g3: [*c][3]c_int = null;\n\
+             pub export var g4: [*c]crow3 = null;\n\
+             pub fn f2(arg_r: [*c]row3, arg_c: [*c][3]c_int, arg_k: [*c]crow3, arg_cr: [*c]const row3) callconv(.c) c_int {\n    \
+             var r = arg_r;\n    \
+             _ = &r;\n    \
+             var c = arg_c;\n    \
+             _ = &c;\n    \
+             var k = arg_k;\n    \
+             _ = &k;\n    \
+             var cr = arg_cr;\n    \
+             _ = &cr;\n    \
+             var a: [*c][3]c_int = r;\n    \
+             _ = &a;\n    \
+             var b: [*c]const row3 = c;\n    \
+             _ = &b;\n    \
+             var d: [*c]crow3 = @ptrCast(@alignCast(@constCast(cr)));\n    \
+             _ = &d;\n    \
+             var e: [*c]const row3 = k;\n    \
+             _ = &e;\n    \
+             var g: [*c]row3 = c;\n    \
+             _ = &g;\n    \
+             var h: [*c][3]c_int = @ptrCast(@alignCast(@constCast(cr)));\n    \
+             _ = &h;\n    \
+             var i: [*c][3]c_int = r;\n    \
+             _ = &i;\n    \
+             var j: [*c]const row3 = @ptrCast(@alignCast(c));\n    \
+             _ = &j;\n    \
+             return ((((((((@intFromBool(a == r) + @intFromBool(b == c)) + @intFromBool(d == cr)) + @intFromBool(e == k)) + @intFromBool(g == r)) + @intFromBool(h == r)) + @intFromBool(i == c)) + @intFromBool(j == cr)) + @intFromBool(c == cr)) + @intFromBool(k == cr);\n\
+             }\n\
+             pub fn f3(arg_cr: [*c]const row3) callconv(.c) c_int {\n    \
+             var cr = arg_cr;\n    \
+             _ = &cr;\n    \
+             var m: [*c]c_int = @ptrCast(@alignCast(@constCast(cr)));\n    \
+             _ = &m;\n    \
+             var w: [*c]row3 = @ptrCast(@alignCast(@constCast(cr)));\n    \
+             _ = &w;\n    \
+             var x: [*c]const row3 = @ptrCast(@alignCast(m));\n    \
+             _ = &x;\n    \
+             var v: ?*anyopaque = @ptrCast(@alignCast(@constCast(cr)));\n    \
+             _ = &v;\n    \
+             var cv: ?*const anyopaque = @ptrCast(@alignCast(cr));\n    \
+             _ = &cv;\n    \
+             var y: [*c]const row3 = @ptrCast(@alignCast(cv));\n    \
+             _ = &y;\n    \
+             return @intFromBool(w == x) + @intFromBool(v == @as(?*anyopaque, @ptrCast(@alignCast(@constCast(y)))));\n\
+             }\n"],
+    );
+}
+
+#[test]
 fn a_block_scope_compound_literal_is_a_variable_of_its_block() {
     // C17 6.5.2.5p5: in a function body a compound literal has automatic
     // storage duration in the enclosing block. Its address is that of a

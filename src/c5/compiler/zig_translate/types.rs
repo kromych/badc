@@ -183,7 +183,7 @@ impl<'c> Tr<'c> {
     }
 
     /// The element of the array tag that is the base of `ty`, if it is one.
-    fn array_field(&self, ty: i64) -> Option<&'c super::super::StructField> {
+    pub(super) fn array_field(&self, ty: i64) -> Option<&'c super::super::StructField> {
         let s = &self.c.structs[tag_id(ct::strip_ptr_levels(ty))?];
         s.is_array.then(|| &s.fields[0])
     }
@@ -203,7 +203,26 @@ impl<'c> Tr<'c> {
             dims: &dims,
             protos: v.protos,
         };
-        self.view_ty(&elem)
+        let (c, vol) = self.typedef_quals(v.ty, v.td);
+        Ok(format!("{}{}", quals(c, vol), self.view_ty(&elem)?))
+    }
+
+    /// The `const` and `volatile` a pointer of type `ty` to the array
+    /// typedef `td` names gives that typedef: those of the elements the
+    /// typedef does not have. Aro keeps the qualifiers written on an array
+    /// typedef on it, where C17 6.7.3p10 gives them to the elements.
+    pub(super) fn typedef_quals(&self, ty: i64, td: Option<u32>) -> (bool, bool) {
+        let (Some(td), Some(f)) = (td, self.array_field(ty)) else {
+            return (false, false);
+        };
+        let s = &self.c.symbols[td as usize];
+        let base = ct::unqualified_object_ty;
+        if field_dims(f) != sym_dims(s) || base(f.ty) != base(s.type_) {
+            return (false, false);
+        }
+        let own = |t: i64| level_qualifiers(t, ct::ptr_depth_of(t));
+        let ((ec, ev, _), (tc, tv, _)) = (own(f.ty), own(s.type_));
+        (ec && !tc, ev && !tv)
     }
 
     /// Whether the type typedef `td` names has no Zig layout.

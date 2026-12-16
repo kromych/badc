@@ -500,7 +500,7 @@ impl<'c> Tr<'c> {
         self.view_ty(&v)
     }
 
-    fn sym_protos(&self, sym: usize) -> ProtoList<'c> {
+    pub(super) fn sym_protos(&self, sym: usize) -> ProtoList<'c> {
         let z = self.z;
         z.sym_protos.get(&sym).map_or(&[], Vec::as_slice)
     }
@@ -614,7 +614,8 @@ impl<'c> Tr<'c> {
             _ => ("export ", self.callconv(&s.fn_type, false)),
         };
         let id = names::id(&s.name);
-        let translated = f.map(|f| bodies::translate(self, f, &params, s.name == "main"));
+        let ret = (s.name == "main", s.binding.decl_spelling.typedef);
+        let translated = f.map(|f| bodies::translate(self, f, &params, ret));
         let ret = &parts.ret;
         let (heads, stmts) = match translated {
             Some(Ok(t)) => t,

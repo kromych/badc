@@ -62,6 +62,9 @@ type Inits<'a> = (&'a [RuntimeInitElement], &'a UnionMembers);
 /// An initializer with no elements.
 const NONE: Inits<'static> = (&[], &UnionMembers::new());
 
+/// A type and the typedef its declaration names its base type through.
+type Named = (i64, Option<u32>);
+
 /// Whether element `el` initializes member `f` of the record at `base` as a
 /// whole.
 fn whole(el: &RuntimeInitElement, f: &super::super::StructField, base: i64) -> bool {
@@ -114,6 +117,8 @@ struct Body<'b, 'c> {
     hoisted: Vec<S>,
     scopes: Vec<usize>,
     names: Vec<String>,
+    /// The typedef the function's declaration names its return type through.
+    ret_td: Option<u32>,
 }
 
 /// The parameter list and the statements of definition `f`. `Err` when a
@@ -122,7 +127,7 @@ pub(super) fn translate<'c>(
     t: &mut Tr<'c>,
     f: &'c FinishedFunction,
     params: &[Param],
-    main: bool,
+    (main, ret_td): (bool, Option<u32>),
 ) -> Result<(Vec<String>, String), Option<Vec<String>>> {
     let body = f.ast.body.ok_or(None)?;
     let vars = (t.c.variables.iter())
@@ -140,6 +145,7 @@ pub(super) fn translate<'c>(
         hoisted: Vec::new(),
         scopes: Vec::new(),
         names: Vec::new(),
+        ret_td,
     };
     let mut heads = Vec::new();
     let mut stmts = Vec::new();
@@ -194,6 +200,7 @@ pub(super) fn static_init(t: &mut Tr<'_>, sym: usize, zig_ty: &str) -> Option<(S
         hoisted: Vec::new(),
         scopes: Vec::new(),
         names: Vec::new(),
+        ret_td: None,
     };
     let mut ty = zig_ty.to_string();
     let td = s.binding.decl_spelling.typedef;
@@ -349,7 +356,9 @@ impl<'c> Body<'_, 'c> {
             Stmt::Compound(_) => self.block(s)?,
             Stmt::Expr(e) => return self.effects(out, *e),
             Stmt::Return(None) => S::Return(None),
-            Stmt::Return(Some(e)) => S::Return(Some(self.coerced(*e, self.f.return_ty)?)),
+            Stmt::Return(Some(e)) => S::Return(Some(
+                self.coerced_named(*e, (self.f.return_ty, self.ret_td))?,
+            )),
             Stmt::If {
                 cond,
                 then_s,
@@ -830,7 +839,7 @@ impl<'c> Body<'_, 'c> {
                 self.array_init((ty, zig_ty, td), dims, NONE, (0, true))?.0
             }
             _ if !dims.is_empty() => return Err(()),
-            (LocalInit::Scalar(e), _) => self.coerced(*e, ty)?,
+            (LocalInit::Scalar(e), _) => self.coerced_named(*e, (ty, td))?,
             (
                 LocalInit::Runtime {
                     elements, unions, ..
@@ -917,7 +926,7 @@ impl<'c> Body<'_, 'c> {
             _ => None,
         };
         Ok(match (value, self.t.record_id(f.ty)) {
-            (Some(e), _) => self.coerced(e, f.ty)?,
+            (Some(e), _) => self.coerced_named(e, (f.ty, f.decl_spelling.typedef))?,
             _ if within.is_empty() => E::Atom(zero),
             _ if f.array_size > 0 && !f.zero_len => {
                 let dims = field_dims(f);
@@ -1112,9 +1121,9 @@ impl<'c> Body<'_, 'c> {
         }
         Ok(S::Expr(match *self.node(e) {
             Expr::Assign { lhs, rhs, .. } => {
-                let lt = self.ty(lhs);
+                let lt = (self.ty(lhs), self.pointee_typedef(lhs));
                 let l = self.expr(lhs, As::With)?;
-                E::Assign("=", Box::new(l), Box::new(self.coerced(rhs, lt)?))
+                E::Assign("=", Box::new(l), Box::new(self.coerced_named(rhs, lt)?))
             }
             Expr::CompoundAssign {
                 op,
@@ -1238,11 +1247,16 @@ impl<'c> Body<'_, 'c> {
     /// operand of an assignment, an argument or an initializer
     /// (Translator.transExprCoercing).
     fn coerced(&mut self, e: ExprId, to: i64) -> R<E> {
+        self.coerced_named(e, (to, None))
+    }
+
+    /// [`Self::coerced`] to type `to` declared through typedef `td`.
+    fn coerced_named(&mut self, e: ExprId, (to, td): (i64, Option<u32>)) -> R<E> {
         let x = match *self.node(e) {
             Expr::Cast { child, to_ty } if same(to_ty, to) && !self.pointee(e) => {
                 self.cast(e, child, to_ty, As::No)?
             }
-            _ => self.convert(e, to, As::No)?,
+            _ => self.convert_named(e, (to, td), As::No)?,
         };
         Ok(match ct::is_bool_ty(to) {
             true => x,
@@ -1258,6 +1272,7 @@ impl<'c> Body<'_, 'c> {
     /// [`Self::convert`] to type `to` spelled through typedef `td`.
     fn convert_named(&mut self, e: ExprId, (to, td): (i64, Option<u32>), a: As) -> R<E> {
         let from = self.ty(e);
+        let named = ((from, self.pointee_typedef(e)), (to, td));
         // An operand of the type it converts to is not converted, and is
         // spelled as its own type.
         let td = td.filter(|_| !aro_eql(from, to));
@@ -1276,7 +1291,7 @@ impl<'c> Body<'_, 'c> {
         // A pointer converted to one to the same type with more qualifiers
         // is no cast, and a cast so converted is one to the destination
         // (Result.castToPointer, Translator.transCastExpr).
-        if adds_qualifiers(from, to) {
+        if self.adds_qualifiers(named.0, named.1) {
             return match *self.node(e) {
                 Expr::Cast { child, to_ty } if !ct::is_void_ty(to_ty) && !self.pointee(e) => {
                     self.cast(e, child, to, a)
@@ -1295,11 +1310,11 @@ impl<'c> Body<'_, 'c> {
                 None => self.wrap_named(E::Atom(self.literal_text(e, val as u64)), (to, td), a),
             };
         }
-        if aro_eql(from, to) {
+        if self.eql(from, to) && !self.discards(named.0, named.1) {
             return self.expr(e, a);
         }
         let x = self.expr(e, As::With)?;
-        self.conversion_named(x, from, (to, td), a)
+        self.conversion_named(x, named.0, named.1, a)
     }
 
     /// Integer literal `e`'s value; a `sizeof` is a value (Translator.transTypeInfo).
@@ -1347,11 +1362,13 @@ impl<'c> Body<'_, 'c> {
 
     /// Value `x` of type `from` converted to `to` (Translator.transCastExpr).
     fn conversion(&mut self, x: E, from: i64, to: i64, a: As) -> R<E> {
-        self.conversion_named(x, from, (to, None), a)
+        self.conversion_named(x, (from, None), (to, None), a)
     }
 
-    /// [`Self::conversion`] to type `to` spelled through typedef `td`.
-    fn conversion_named(&mut self, x: E, from: i64, (to, td): (i64, Option<u32>), a: As) -> R<E> {
+    /// [`Self::conversion`] from type `from` and to type `to`, each named
+    /// through a typedef, which spells `to`.
+    fn conversion_named(&mut self, x: E, from: Named, (to, td): Named, a: As) -> R<E> {
+        let (from, ftd) = from;
         let v = if ct::is_bool_ty(to) {
             return Ok(to_bool(x, from));
         } else if ct::is_bool_ty(from) && int(to) {
@@ -1359,7 +1376,7 @@ impl<'c> Body<'_, 'c> {
         } else if int(from) && int(to) {
             self.int_cast(x, from, to)
         } else if ct::is_pointer_ty(from) && ct::is_pointer_ty(to) {
-            self.ptr_cast(x, from, to, false)
+            self.ptr_cast(x, (from, ftd), (to, td), false)
         } else if fp(from) && fp(to) {
             E::Builtin("floatCast", alloc::vec![x])
         } else if int(from) && fp(to) {
@@ -1408,13 +1425,12 @@ impl<'c> Body<'_, 'c> {
     /// destination, with the qualifiers the destination drops cast off, a
     /// function's `const` among them where the source leads to one (`func`),
     /// nested in the order `zig fmt` gives a chain of casts.
-    fn ptr_cast(&self, x: E, from: i64, to: i64, func: bool) -> E {
-        if same(from, to) && !func {
+    fn ptr_cast(&self, x: E, from: Named, to: Named, func: bool) -> E {
+        let ((fc, fv), (tc, tv)) = (self.pointee_quals(from), self.pointee_quals(to));
+        let kept = same(from.0, to.0) || self.arrays_eql(from.0, to.0);
+        if kept && (fc, fv) == (tc, tv) && !func {
             return x;
         }
-        let (fd, td) = (ct::ptr_depth_of(from) - 1, ct::ptr_depth_of(to) - 1);
-        let (fc, fv, _) = level_qualifiers(from, fd);
-        let (tc, tv, _) = level_qualifiers(to, td);
         let mut x = x;
         if fv && !tv {
             x = E::Builtin("volatileCast", alloc::vec![x]);
@@ -1437,7 +1453,11 @@ impl<'c> Body<'_, 'c> {
         // and one of an integer constant converts it as written: only an
         // implicit conversion takes its value (Translator.transCastExpr).
         let literal = int(from) && int(to) && !aro_eql(from, to) && self.literal(child).is_some();
-        if kept && !adds_qualifiers(from, to) && !literal
+        let named = (
+            (from, self.pointee_typedef(child)),
+            (to, self.pointee_typedef(e)),
+        );
+        if kept && !self.adds_qualifiers(named.0, named.1) && !literal
             || ct::is_pointer_ty(to) && self.null_const(child)
         {
             return self.convert(child, to, a);
@@ -1455,11 +1475,11 @@ impl<'c> Body<'_, 'c> {
                 sym, class, val, ..
             } if class == Token::Fun as i64 || class == Token::Sys as i64 => {
                 let x = E::AddrOf(Box::new(self.ident(sym, class, val)?));
-                self.ptr_cast(x, from, to, func)
+                self.ptr_cast(x, named.0, named.1, func)
             }
             _ => {
                 let x = self.expr(child, As::With)?;
-                self.ptr_cast(x, from, to, func)
+                self.ptr_cast(x, named.0, named.1, func)
             }
         };
         Ok(match a {
@@ -1556,7 +1576,12 @@ impl<'c> Body<'_, 'c> {
             return self.operand_named(e, to);
         };
         let x = self.convert(e, p, As::With)?;
-        Ok(from_bool(self.conversion_named(x, p, to, As::With)?))
+        Ok(from_bool(self.conversion_named(
+            x,
+            (p, None),
+            to,
+            As::With,
+        )?))
     }
 
     /// The right operand of a compound assignment converted to the
@@ -2036,6 +2061,86 @@ impl<'c> Body<'_, 'c> {
         }
     }
 
+    /// The typedef the type of pointer `e` names what it points to through,
+    /// which keeps the qualifiers written on it.
+    fn pointee_typedef(&self, e: ExprId) -> Option<u32> {
+        match *self.node(e) {
+            Expr::Cast { .. } => match self.f.ast.spellings.get(&e) {
+                Some(&Spelling::Typedef(td)) => Some(td),
+                _ => None,
+            },
+            Expr::Binary { lhs, rhs, .. } => match ct::is_pointer_ty(self.ty(lhs)) {
+                true => self.pointee_typedef(lhs),
+                false => self.pointee_typedef(rhs),
+            },
+            Expr::Unary {
+                op: UnOp::AddrOf,
+                child,
+                ..
+            } => self.base_name(child),
+            Expr::Assign { lhs, .. }
+            | Expr::CompoundAssign { lhs, .. }
+            | Expr::PreInc { lvalue: lhs, .. }
+            | Expr::PostInc { lvalue: lhs, .. } => self.pointee_typedef(lhs),
+            Expr::Comma { rhs, .. } => self.pointee_typedef(rhs),
+            _ => self.base_name(e),
+        }
+    }
+
+    /// The `const` and `volatile` of what a pointer of type `ty` named
+    /// through typedef `td` points to, those Aro keeps on an array typedef
+    /// among them.
+    fn pointee_quals(&self, (ty, td): Named) -> (bool, bool) {
+        let depth = ct::ptr_depth_of(ty);
+        let (c, v, _) = level_qualifiers(ty, depth - 1);
+        let (tc, tv) = match depth {
+            1 => self.t.typedef_quals(ty, td),
+            _ => (false, false),
+        };
+        (c || tc, v || tv)
+    }
+
+    /// Whether a conversion of a pointer of `from` to one of `to` drops a
+    /// qualifier of what it points to.
+    fn discards(&self, from: Named, to: Named) -> bool {
+        let ((fc, fv), (tc, tv)) = (self.pointee_quals(from), self.pointee_quals(to));
+        fc && !tc || fv && !tv
+    }
+
+    /// Whether pointer type `to` points to the type `from` points to, with
+    /// more of `const` and `volatile` there (Result.castToPointer).
+    fn adds_qualifiers(&self, from: Named, to: Named) -> bool {
+        let ((fc, fv), (tc, tv)) = (self.pointee_quals(from), self.pointee_quals(to));
+        let pointee = ct::unqualified_pointee_ty;
+        ct::is_pointer_ty(from.0)
+            && ct::is_pointer_ty(to.0)
+            && self.eql(pointee(from.0), pointee(to.0))
+            && (tc || !fc)
+            && (tv || !fv)
+            && (tc, tv) != (fc, fv)
+    }
+
+    /// Whether Aro takes types `a` and `b` as one type: as [`aro_eql`], and
+    /// with the qualifiers of arrays' elements aside (QualType.eql).
+    fn eql(&self, a: i64, b: i64) -> bool {
+        aro_eql(a, b) || self.arrays_eql(a, b)
+    }
+
+    /// Whether types `a` and `b` derive alike from arrays of one bound and of
+    /// elements that differ in their own qualifiers alone.
+    fn arrays_eql(&self, a: i64, b: i64) -> bool {
+        let (Some(x), Some(y)) = (self.t.array_field(a), self.t.array_field(b)) else {
+            return false;
+        };
+        let tag = |t: i64| types::tag_id(ct::strip_ptr_levels(t)).map(ct::struct_ty_for);
+        let (Some(i), Some(j)) = (tag(a), tag(b)) else {
+            return false;
+        };
+        field_dims(x) == field_dims(y)
+            && (same(x.ty, y.ty) || self.arrays_eql(x.ty, y.ty))
+            && same(a - i + j, b)
+    }
+
     /// The typedef the declaration of what `e` designates or calls named
     /// its base type through.
     fn base_name(&self, e: ExprId) -> Option<u32> {
@@ -2145,13 +2250,15 @@ impl<'c> Body<'_, 'c> {
     fn ptr_compare(&mut self, op: BinOp, lhs: ExprId, rhs: ExprId) -> R<E> {
         let (lt, rt) = (self.ty(lhs), self.ty(rhs));
         let void = ct::is_void_ptr_ty;
-        let distinct =
-            |a: i64, b: i64| !aro_eql(ct::unqualified_pointee_ty(a), ct::unqualified_pointee_ty(b));
+        let distinct = |a: i64, b: i64| {
+            !self.eql(ct::unqualified_pointee_ty(a), ct::unqualified_pointee_ty(b))
+        };
+        let distinct = distinct(lt, rt);
         let (l, r) = match (ct::is_pointer_ty(lt), ct::is_pointer_ty(rt)) {
             (true, true) if void(rt) && !void(lt) => {
                 (self.compared_pointer(lhs, rhs)?, self.expr(rhs, As::With)?)
             }
-            (true, true) if !void(lt) && !distinct(lt, rt) => {
+            (true, true) if !void(lt) && !distinct => {
                 (self.expr(lhs, As::With)?, self.expr(rhs, As::With)?)
             }
             (true, _) => (self.expr(lhs, As::With)?, self.compared_pointer(rhs, lhs)?),
@@ -2167,13 +2274,17 @@ impl<'c> Body<'_, 'c> {
     /// qualifiers as it is.
     fn compared_pointer(&mut self, e: ExprId, other: ExprId) -> R<E> {
         let (from, to) = (self.ty(e), self.ty(other));
+        let named = (
+            (from, self.pointee_typedef(e)),
+            (to, self.pointee_typedef(other)),
+        );
         let x = self.expr(e, As::With)?;
         let v = match ct::is_pointer_ty(from) {
             false => self.conversion(x, from, to, As::No)?,
-            true if aro_eql(from, to) || adds_qualifiers(from, to) => return Ok(x),
+            true if self.eql(from, to) || self.adds_qualifiers(named.0, named.1) => return Ok(x),
             true => {
                 let func = matches!(self.value_fn(e), Some((_, 1)));
-                self.ptr_cast(x, from, to, func)
+                self.ptr_cast(x, named.0, named.1, func)
             }
         };
         let t = self.value_ty(other, to)?;
@@ -2305,26 +2416,30 @@ impl<'c> Body<'_, 'c> {
     fn call(&mut self, callee: ExprId, args: &[ExprId]) -> R<E> {
         let c = self.t.c;
         let f: &'c FinishedFunction = self.f;
-        let (target, ft) = match *self.node(callee) {
+        let (target, ft, protos) = match *self.node(callee) {
             Expr::Ident { sym, class, .. }
                 if class == Token::Fun as i64 || class == Token::Sys as i64 =>
             {
                 let s = &c.symbols[sym as usize];
-                (E::Ident(names::id(&s.name)), &s.fn_type)
+                let protos = self.t.sym_protos(sym as usize);
+                (E::Ident(names::id(&s.name)), &s.fn_type, protos)
             }
             _ => {
                 let ft = f.ast.callee_types.get(&callee).ok_or(())?;
                 let target = self.expr(callee, As::With)?;
-                (E::Unwrap(Box::new(target)), ft)
+                (E::Unwrap(Box::new(target)), ft, &[][..])
             }
         };
         let types = &ft.params.types;
         if args.len() != types.len() || ft.params.variadic {
             return Err(());
         }
+        let spelled = protos.iter().find(|(p, _)| *p == ft.params);
+        let spelled = spelled.map_or(&[][..], |(_, s)| s.as_slice());
         let mut out = Vec::new();
-        for (&a, &pt) in args.iter().zip(types) {
-            out.push(self.coerced(a, pt)?);
+        for (i, (&a, &pt)) in args.iter().zip(types).enumerate() {
+            let td = spelled.get(i).and_then(|p| p.spelling.typedef);
+            out.push(self.coerced_named(a, (pt, td))?);
         }
         Ok(E::Call(Box::new(target), out))
     }
@@ -2841,22 +2956,6 @@ fn unsigned(ty: i64) -> bool {
 /// (QualType.signedness).
 fn aro_unsigned(ty: i64) -> bool {
     ct::is_bool_ty(ty) || ct::is_unsigned_ty(ty) && ct::enum_id_of(ty).is_none()
-}
-
-/// Whether pointer type `to` points to the type `from` points to, with more
-/// of `const` and `volatile` there (Result.castToPointer).
-fn adds_qualifiers(from: i64, to: i64) -> bool {
-    let quals = |t: i64| level_qualifiers(t, ct::ptr_depth_of(t) - 1);
-    let ((fc, fv, _), (tc, tv, _)) = (quals(from), quals(to));
-    ct::is_pointer_ty(from)
-        && ct::is_pointer_ty(to)
-        && aro_eql(
-            ct::unqualified_pointee_ty(from),
-            ct::unqualified_pointee_ty(to),
-        )
-        && (tc || !fc)
-        && (tv || !fv)
-        && !aro_eql(from, to)
 }
 
 /// Whether Aro takes integer types `a` and `b` as one type: an enumerated

@@ -3840,5 +3840,823 @@ pub mod os {
             pub use crate::os::linux::net::SocketAddrExt;
         }
     }
+
+    pub mod windows {
+        pub mod raw {
+            pub use crate::ffi::c_void;
+            pub type HANDLE = *mut crate::ffi::c_void;
+            pub type SOCKET = usize;
+        }
+
+        pub mod ffi {
+            #[derive(Clone, Debug)]
+            pub struct EncodeWide<'a> {
+                units: crate::vec::Vec<u16>,
+                idx: usize,
+                end: usize,
+                _marker: crate::marker::PhantomData<&'a ()>,
+            }
+            impl<'a> crate::iter::Iterator for EncodeWide<'a> {
+                type Item = u16;
+                fn next(&mut self) -> crate::option::Option<u16> {
+                    if self.idx < self.end {
+                        let v = self.units[self.idx];
+                        self.idx += 1;
+                        crate::option::Option::Some(v)
+                    } else {
+                        crate::option::Option::None
+                    }
+                }
+                fn size_hint(&self) -> (usize, crate::option::Option<usize>) {
+                    let rem = self.end - self.idx;
+                    (rem, crate::option::Option::Some(rem))
+                }
+            }
+            impl<'a> crate::iter::DoubleEndedIterator for EncodeWide<'a> {
+                fn next_back(&mut self) -> crate::option::Option<u16> {
+                    if self.idx < self.end {
+                        self.end -= 1;
+                        crate::option::Option::Some(self.units[self.end])
+                    } else {
+                        crate::option::Option::None
+                    }
+                }
+            }
+            impl<'a> crate::iter::ExactSizeIterator for EncodeWide<'a> {
+                fn len(&self) -> usize {
+                    self.end - self.idx
+                }
+            }
+            impl<'a> crate::iter::FusedIterator for EncodeWide<'a> {}
+
+            pub trait OsStrExt {
+                fn encode_wide(&self) -> EncodeWide<'_>;
+            }
+            impl OsStrExt for crate::ffi::OsStr {
+                fn encode_wide(&self) -> EncodeWide<'_> {
+                    let mut units = crate::vec::Vec::new();
+                    let s = self.to_string_lossy();
+                    let mut buf = [0u16; 2];
+                    for ch in s.as_ref().chars() {
+                        let enc = ch.encode_utf16(&mut buf);
+                        let mut i = 0usize;
+                        while i < enc.len() {
+                            units.push(enc[i]);
+                            i += 1;
+                        }
+                    }
+                    let end = units.len();
+                    EncodeWide {
+                        units,
+                        idx: 0,
+                        end,
+                        _marker: crate::marker::PhantomData,
+                    }
+                }
+            }
+
+            pub trait OsStringExt {
+                fn from_wide(wide: &[u16]) -> Self;
+            }
+            impl OsStringExt for crate::ffi::OsString {
+                fn from_wide(wide: &[u16]) -> crate::ffi::OsString {
+                    let mut out = crate::string::String::new();
+                    let mut i = 0usize;
+                    while i < wide.len() {
+                        let u = wide[i] as u32;
+                        i += 1;
+                        let cp = if u >= 0xD800 && u <= 0xDBFF {
+                            if i < wide.len() {
+                                let lo = wide[i] as u32;
+                                if lo >= 0xDC00 && lo <= 0xDFFF {
+                                    i += 1;
+                                    0x10000 + (((u - 0xD800) << 10) | (lo - 0xDC00))
+                                } else {
+                                    0xFFFD
+                                }
+                            } else {
+                                0xFFFD
+                            }
+                        } else if u >= 0xDC00 && u <= 0xDFFF {
+                            0xFFFD
+                        } else {
+                            u
+                        };
+                        match crate::char::from_u32(cp) {
+                            crate::option::Option::Some(ch) => out.push(ch),
+                            crate::option::Option::None => out.push('\u{FFFD}'),
+                        }
+                    }
+                    crate::ffi::OsString { inner: out }
+                }
+            }
+        }
+
+        pub mod io {
+            pub type RawHandle = *mut crate::ffi::c_void;
+            pub type RawSocket = usize;
+
+            #[cfg(windows)]
+            #[link(name = "kernel32")]
+            extern "system" {
+                #[link_name = "CloseHandle"]
+                fn __win_close_handle(h: RawHandle) -> i32;
+                #[link_name = "GetCurrentProcess"]
+                fn __win_get_current_process() -> RawHandle;
+                #[link_name = "DuplicateHandle"]
+                fn __win_duplicate_handle(
+                    src_proc: RawHandle,
+                    src_h: RawHandle,
+                    dst_proc: RawHandle,
+                    dst_h: *mut RawHandle,
+                    access: u32,
+                    inherit: i32,
+                    options: u32,
+                ) -> i32;
+                #[link_name = "GetStdHandle"]
+                fn __win_get_std_handle(n: u32) -> RawHandle;
+            }
+            #[cfg(windows)]
+            #[link(name = "ws2_32")]
+            extern "system" {
+                #[link_name = "closesocket"]
+                fn __win_closesocket(s: RawSocket) -> i32;
+            }
+
+            pub trait AsRawHandle {
+                fn as_raw_handle(&self) -> RawHandle;
+            }
+            pub trait IntoRawHandle {
+                fn into_raw_handle(self) -> RawHandle;
+            }
+            pub trait FromRawHandle {
+                unsafe fn from_raw_handle(handle: RawHandle) -> Self;
+            }
+            pub trait AsRawSocket {
+                fn as_raw_socket(&self) -> RawSocket;
+            }
+            pub trait IntoRawSocket {
+                fn into_raw_socket(self) -> RawSocket;
+            }
+            pub trait FromRawSocket {
+                unsafe fn from_raw_socket(sock: RawSocket) -> Self;
+            }
+
+            #[derive(Copy, Clone, Debug)]
+            #[repr(transparent)]
+            pub struct BorrowedHandle<'handle> {
+                handle: RawHandle,
+                _marker: crate::marker::PhantomData<&'handle ()>,
+            }
+            impl<'handle> BorrowedHandle<'handle> {
+                pub unsafe fn borrow_raw(handle: RawHandle) -> BorrowedHandle<'handle> {
+                    BorrowedHandle {
+                        handle,
+                        _marker: crate::marker::PhantomData,
+                    }
+                }
+                pub fn try_clone_to_owned(&self) -> crate::io::Result<OwnedHandle> {
+                    #[cfg(windows)]
+                    {
+                        let mut out: RawHandle = 0 as RawHandle;
+                        let cur = unsafe { __win_get_current_process() };
+                        let ok = unsafe {
+                            __win_duplicate_handle(cur, self.handle, cur, &mut out, 0, 0, 2)
+                        };
+                        if ok != 0 {
+                            crate::result::Result::Ok(OwnedHandle { handle: out })
+                        } else {
+                            crate::result::Result::Err(crate::io::Error::last_os_error())
+                        }
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        crate::result::Result::Ok(OwnedHandle { handle: self.handle })
+                    }
+                }
+            }
+
+            #[derive(Debug)]
+            #[repr(transparent)]
+            pub struct OwnedHandle {
+                handle: RawHandle,
+            }
+            impl OwnedHandle {
+                pub fn try_clone(&self) -> crate::io::Result<OwnedHandle> {
+                    self.as_handle().try_clone_to_owned()
+                }
+            }
+            impl crate::ops::Drop for OwnedHandle {
+                fn drop(&mut self) {
+                    #[cfg(windows)]
+                    {
+                        let p = self.handle as isize;
+                        if p != 0 && p != -1 {
+                            unsafe {
+                                let _ = __win_close_handle(self.handle);
+                            }
+                        }
+                    }
+                }
+            }
+
+            #[derive(Copy, Clone, Debug)]
+            #[repr(transparent)]
+            pub struct BorrowedSocket<'socket> {
+                socket: RawSocket,
+                _marker: crate::marker::PhantomData<&'socket ()>,
+            }
+            impl<'socket> BorrowedSocket<'socket> {
+                pub unsafe fn borrow_raw(socket: RawSocket) -> BorrowedSocket<'socket> {
+                    BorrowedSocket {
+                        socket,
+                        _marker: crate::marker::PhantomData,
+                    }
+                }
+                pub fn try_clone_to_owned(&self) -> crate::io::Result<OwnedSocket> {
+                    crate::result::Result::Ok(OwnedSocket { socket: self.socket })
+                }
+            }
+
+            #[derive(Debug)]
+            #[repr(transparent)]
+            pub struct OwnedSocket {
+                socket: RawSocket,
+            }
+            impl OwnedSocket {
+                pub fn try_clone(&self) -> crate::io::Result<OwnedSocket> {
+                    self.as_socket().try_clone_to_owned()
+                }
+            }
+            impl crate::ops::Drop for OwnedSocket {
+                fn drop(&mut self) {
+                    #[cfg(windows)]
+                    {
+                        if self.socket != !0usize {
+                            unsafe {
+                                let _ = __win_closesocket(self.socket);
+                            }
+                        }
+                    }
+                }
+            }
+
+            #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+            pub struct InvalidHandleError;
+            impl crate::fmt::Display for InvalidHandleError {
+                fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+                    f.write_str("invalid handle")
+                }
+            }
+            impl crate::error::Error for InvalidHandleError {}
+
+            #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+            pub struct NullHandleError;
+            impl crate::fmt::Display for NullHandleError {
+                fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+                    f.write_str("null handle")
+                }
+            }
+            impl crate::error::Error for NullHandleError {}
+
+            #[derive(Debug)]
+            #[repr(transparent)]
+            pub struct HandleOrInvalid {
+                handle: RawHandle,
+            }
+            impl FromRawHandle for HandleOrInvalid {
+                unsafe fn from_raw_handle(handle: RawHandle) -> HandleOrInvalid {
+                    HandleOrInvalid { handle }
+                }
+            }
+            impl crate::convert::TryFrom<HandleOrInvalid> for OwnedHandle {
+                type Error = InvalidHandleError;
+                fn try_from(h: HandleOrInvalid) -> crate::result::Result<OwnedHandle, InvalidHandleError> {
+                    let raw = h.handle;
+                    crate::mem::forget(h);
+                    if (raw as isize) == -1 {
+                        crate::result::Result::Err(InvalidHandleError)
+                    } else {
+                        crate::result::Result::Ok(OwnedHandle { handle: raw })
+                    }
+                }
+            }
+            impl crate::convert::From<OwnedHandle> for HandleOrInvalid {
+                fn from(h: OwnedHandle) -> HandleOrInvalid {
+                    HandleOrInvalid { handle: h.into_raw_handle() }
+                }
+            }
+
+            #[derive(Debug)]
+            #[repr(transparent)]
+            pub struct HandleOrNull {
+                handle: RawHandle,
+            }
+            impl FromRawHandle for HandleOrNull {
+                unsafe fn from_raw_handle(handle: RawHandle) -> HandleOrNull {
+                    HandleOrNull { handle }
+                }
+            }
+            impl crate::convert::TryFrom<HandleOrNull> for OwnedHandle {
+                type Error = NullHandleError;
+                fn try_from(h: HandleOrNull) -> crate::result::Result<OwnedHandle, NullHandleError> {
+                    let raw = h.handle;
+                    crate::mem::forget(h);
+                    if (raw as usize) == 0 {
+                        crate::result::Result::Err(NullHandleError)
+                    } else {
+                        crate::result::Result::Ok(OwnedHandle { handle: raw })
+                    }
+                }
+            }
+            impl crate::convert::From<OwnedHandle> for HandleOrNull {
+                fn from(h: OwnedHandle) -> HandleOrNull {
+                    HandleOrNull { handle: h.into_raw_handle() }
+                }
+            }
+
+            pub trait AsHandle {
+                fn as_handle(&self) -> BorrowedHandle<'_>;
+            }
+            pub trait AsSocket {
+                fn as_socket(&self) -> BorrowedSocket<'_>;
+            }
+
+            impl<'handle> AsRawHandle for BorrowedHandle<'handle> {
+                fn as_raw_handle(&self) -> RawHandle { self.handle }
+            }
+            impl<'handle> AsHandle for BorrowedHandle<'handle> {
+                fn as_handle(&self) -> BorrowedHandle<'_> { *self }
+            }
+            impl AsRawHandle for OwnedHandle {
+                fn as_raw_handle(&self) -> RawHandle { self.handle }
+            }
+            impl IntoRawHandle for OwnedHandle {
+                fn into_raw_handle(self) -> RawHandle {
+                    let h = self.handle;
+                    crate::mem::forget(self);
+                    h
+                }
+            }
+            impl FromRawHandle for OwnedHandle {
+                unsafe fn from_raw_handle(handle: RawHandle) -> OwnedHandle {
+                    OwnedHandle { handle }
+                }
+            }
+            impl AsHandle for OwnedHandle {
+                fn as_handle(&self) -> BorrowedHandle<'_> {
+                    unsafe { BorrowedHandle::borrow_raw(self.handle) }
+                }
+            }
+
+            impl<'socket> AsRawSocket for BorrowedSocket<'socket> {
+                fn as_raw_socket(&self) -> RawSocket { self.socket }
+            }
+            impl<'socket> AsSocket for BorrowedSocket<'socket> {
+                fn as_socket(&self) -> BorrowedSocket<'_> { *self }
+            }
+            impl AsRawSocket for OwnedSocket {
+                fn as_raw_socket(&self) -> RawSocket { self.socket }
+            }
+            impl IntoRawSocket for OwnedSocket {
+                fn into_raw_socket(self) -> RawSocket {
+                    let s = self.socket;
+                    crate::mem::forget(self);
+                    s
+                }
+            }
+            impl FromRawSocket for OwnedSocket {
+                unsafe fn from_raw_socket(sock: RawSocket) -> OwnedSocket {
+                    OwnedSocket { socket: sock }
+                }
+            }
+            impl AsSocket for OwnedSocket {
+                fn as_socket(&self) -> BorrowedSocket<'_> {
+                    unsafe { BorrowedSocket::borrow_raw(self.socket) }
+                }
+            }
+
+            impl<T: AsHandle> AsHandle for &T {
+                fn as_handle(&self) -> BorrowedHandle<'_> { (**self).as_handle() }
+            }
+            impl<T: AsHandle> AsHandle for &mut T {
+                fn as_handle(&self) -> BorrowedHandle<'_> { (**self).as_handle() }
+            }
+            impl<T: AsHandle> AsHandle for crate::boxed::Box<T> {
+                fn as_handle(&self) -> BorrowedHandle<'_> { (**self).as_handle() }
+            }
+            impl<T: AsRawHandle> AsRawHandle for &T {
+                fn as_raw_handle(&self) -> RawHandle { (**self).as_raw_handle() }
+            }
+            impl<T: AsRawHandle> AsRawHandle for &mut T {
+                fn as_raw_handle(&self) -> RawHandle { (**self).as_raw_handle() }
+            }
+            impl<T: AsSocket> AsSocket for &T {
+                fn as_socket(&self) -> BorrowedSocket<'_> { (**self).as_socket() }
+            }
+            impl<T: AsSocket> AsSocket for &mut T {
+                fn as_socket(&self) -> BorrowedSocket<'_> { (**self).as_socket() }
+            }
+            impl<T: AsSocket> AsSocket for crate::boxed::Box<T> {
+                fn as_socket(&self) -> BorrowedSocket<'_> { (**self).as_socket() }
+            }
+            impl<T: AsRawSocket> AsRawSocket for &T {
+                fn as_raw_socket(&self) -> RawSocket { (**self).as_raw_socket() }
+            }
+            impl<T: AsRawSocket> AsRawSocket for &mut T {
+                fn as_raw_socket(&self) -> RawSocket { (**self).as_raw_socket() }
+            }
+
+            #[cfg(not(windows))]
+            fn fd_to_handle(fd: i32) -> RawHandle {
+                (fd as isize) as RawHandle
+            }
+            #[cfg(not(windows))]
+            fn handle_to_fd(h: RawHandle) -> i32 {
+                h as isize as i32
+            }
+
+            impl AsRawHandle for crate::fs::File {
+                fn as_raw_handle(&self) -> RawHandle {
+                    #[cfg(windows)]
+                    { self.__as_raw_handle() as RawHandle }
+                    #[cfg(not(windows))]
+                    { fd_to_handle(<crate::fs::File as crate::os::fd::AsRawFd>::as_raw_fd(self)) }
+                }
+            }
+            impl IntoRawHandle for crate::fs::File {
+                fn into_raw_handle(self) -> RawHandle {
+                    #[cfg(windows)]
+                    { self.__into_raw_handle() as RawHandle }
+                    #[cfg(not(windows))]
+                    { fd_to_handle(<crate::fs::File as crate::os::fd::IntoRawFd>::into_raw_fd(self)) }
+                }
+            }
+            impl FromRawHandle for crate::fs::File {
+                unsafe fn from_raw_handle(handle: RawHandle) -> crate::fs::File {
+                    #[cfg(windows)]
+                    { unsafe { crate::fs::File::__from_raw_handle(handle as *mut u8) } }
+                    #[cfg(not(windows))]
+                    {
+                        unsafe {
+                            <crate::fs::File as crate::os::fd::FromRawFd>::from_raw_fd(handle_to_fd(handle))
+                        }
+                    }
+                }
+            }
+            impl AsHandle for crate::fs::File {
+                fn as_handle(&self) -> BorrowedHandle<'_> {
+                    unsafe { BorrowedHandle::borrow_raw(self.as_raw_handle()) }
+                }
+            }
+            impl crate::convert::From<OwnedHandle> for crate::fs::File {
+                fn from(h: OwnedHandle) -> crate::fs::File {
+                    unsafe { <crate::fs::File as FromRawHandle>::from_raw_handle(h.into_raw_handle()) }
+                }
+            }
+            impl crate::convert::From<crate::fs::File> for OwnedHandle {
+                fn from(f: crate::fs::File) -> OwnedHandle {
+                    unsafe { OwnedHandle::from_raw_handle(f.into_raw_handle()) }
+                }
+            }
+
+            impl AsRawHandle for crate::io::Stdin {
+                fn as_raw_handle(&self) -> RawHandle {
+                    #[cfg(windows)]
+                    { unsafe { __win_get_std_handle((-10i32) as u32) } }
+                    #[cfg(not(windows))]
+                    { 0 as RawHandle }
+                }
+            }
+            impl AsHandle for crate::io::Stdin {
+                fn as_handle(&self) -> BorrowedHandle<'_> {
+                    unsafe { BorrowedHandle::borrow_raw(self.as_raw_handle()) }
+                }
+            }
+            impl AsRawHandle for crate::io::StdinLock {
+                fn as_raw_handle(&self) -> RawHandle {
+                    #[cfg(windows)]
+                    { unsafe { __win_get_std_handle((-10i32) as u32) } }
+                    #[cfg(not(windows))]
+                    { 0 as RawHandle }
+                }
+            }
+            impl AsHandle for crate::io::StdinLock {
+                fn as_handle(&self) -> BorrowedHandle<'_> {
+                    unsafe { BorrowedHandle::borrow_raw(self.as_raw_handle()) }
+                }
+            }
+            impl AsRawHandle for crate::io::Stdout {
+                fn as_raw_handle(&self) -> RawHandle {
+                    #[cfg(windows)]
+                    { unsafe { __win_get_std_handle((-11i32) as u32) } }
+                    #[cfg(not(windows))]
+                    { 1 as RawHandle }
+                }
+            }
+            impl AsHandle for crate::io::Stdout {
+                fn as_handle(&self) -> BorrowedHandle<'_> {
+                    unsafe { BorrowedHandle::borrow_raw(self.as_raw_handle()) }
+                }
+            }
+            impl AsRawHandle for crate::io::StdoutLock {
+                fn as_raw_handle(&self) -> RawHandle {
+                    #[cfg(windows)]
+                    { unsafe { __win_get_std_handle((-11i32) as u32) } }
+                    #[cfg(not(windows))]
+                    { 1 as RawHandle }
+                }
+            }
+            impl AsHandle for crate::io::StdoutLock {
+                fn as_handle(&self) -> BorrowedHandle<'_> {
+                    unsafe { BorrowedHandle::borrow_raw(self.as_raw_handle()) }
+                }
+            }
+            impl AsRawHandle for crate::io::Stderr {
+                fn as_raw_handle(&self) -> RawHandle {
+                    #[cfg(windows)]
+                    { unsafe { __win_get_std_handle((-12i32) as u32) } }
+                    #[cfg(not(windows))]
+                    { 2 as RawHandle }
+                }
+            }
+            impl AsHandle for crate::io::Stderr {
+                fn as_handle(&self) -> BorrowedHandle<'_> {
+                    unsafe { BorrowedHandle::borrow_raw(self.as_raw_handle()) }
+                }
+            }
+            impl AsRawHandle for crate::io::StderrLock {
+                fn as_raw_handle(&self) -> RawHandle {
+                    #[cfg(windows)]
+                    { unsafe { __win_get_std_handle((-12i32) as u32) } }
+                    #[cfg(not(windows))]
+                    { 2 as RawHandle }
+                }
+            }
+            impl AsHandle for crate::io::StderrLock {
+                fn as_handle(&self) -> BorrowedHandle<'_> {
+                    unsafe { BorrowedHandle::borrow_raw(self.as_raw_handle()) }
+                }
+            }
+
+            impl AsRawSocket for crate::net::TcpStream {
+                fn as_raw_socket(&self) -> RawSocket {
+                    #[cfg(windows)]
+                    { self.__as_raw_socket() }
+                    #[cfg(not(windows))]
+                    { <crate::net::TcpStream as crate::os::fd::AsRawFd>::as_raw_fd(self) as isize as RawSocket }
+                }
+            }
+            impl IntoRawSocket for crate::net::TcpStream {
+                fn into_raw_socket(self) -> RawSocket {
+                    #[cfg(windows)]
+                    { self.__into_raw_socket() }
+                    #[cfg(not(windows))]
+                    { <crate::net::TcpStream as crate::os::fd::IntoRawFd>::into_raw_fd(self) as isize as RawSocket }
+                }
+            }
+            impl FromRawSocket for crate::net::TcpStream {
+                unsafe fn from_raw_socket(sock: RawSocket) -> crate::net::TcpStream {
+                    #[cfg(windows)]
+                    { unsafe { crate::net::TcpStream::__from_raw_socket(sock) } }
+                    #[cfg(not(windows))]
+                    { unsafe { <crate::net::TcpStream as crate::os::fd::FromRawFd>::from_raw_fd(sock as i32) } }
+                }
+            }
+            impl AsSocket for crate::net::TcpStream {
+                fn as_socket(&self) -> BorrowedSocket<'_> {
+                    unsafe { BorrowedSocket::borrow_raw(self.as_raw_socket()) }
+                }
+            }
+            impl crate::convert::From<OwnedSocket> for crate::net::TcpStream {
+                fn from(s: OwnedSocket) -> crate::net::TcpStream {
+                    unsafe { <crate::net::TcpStream as FromRawSocket>::from_raw_socket(s.into_raw_socket()) }
+                }
+            }
+            impl crate::convert::From<crate::net::TcpStream> for OwnedSocket {
+                fn from(s: crate::net::TcpStream) -> OwnedSocket {
+                    unsafe { OwnedSocket::from_raw_socket(s.into_raw_socket()) }
+                }
+            }
+
+            impl AsRawSocket for crate::net::TcpListener {
+                fn as_raw_socket(&self) -> RawSocket {
+                    #[cfg(windows)]
+                    { self.__as_raw_socket() }
+                    #[cfg(not(windows))]
+                    { <crate::net::TcpListener as crate::os::fd::AsRawFd>::as_raw_fd(self) as isize as RawSocket }
+                }
+            }
+            impl IntoRawSocket for crate::net::TcpListener {
+                fn into_raw_socket(self) -> RawSocket {
+                    #[cfg(windows)]
+                    { self.__into_raw_socket() }
+                    #[cfg(not(windows))]
+                    { <crate::net::TcpListener as crate::os::fd::IntoRawFd>::into_raw_fd(self) as isize as RawSocket }
+                }
+            }
+            impl FromRawSocket for crate::net::TcpListener {
+                unsafe fn from_raw_socket(sock: RawSocket) -> crate::net::TcpListener {
+                    #[cfg(windows)]
+                    { unsafe { crate::net::TcpListener::__from_raw_socket(sock) } }
+                    #[cfg(not(windows))]
+                    { unsafe { <crate::net::TcpListener as crate::os::fd::FromRawFd>::from_raw_fd(sock as i32) } }
+                }
+            }
+            impl AsSocket for crate::net::TcpListener {
+                fn as_socket(&self) -> BorrowedSocket<'_> {
+                    unsafe { BorrowedSocket::borrow_raw(self.as_raw_socket()) }
+                }
+            }
+            impl crate::convert::From<OwnedSocket> for crate::net::TcpListener {
+                fn from(s: OwnedSocket) -> crate::net::TcpListener {
+                    unsafe { <crate::net::TcpListener as FromRawSocket>::from_raw_socket(s.into_raw_socket()) }
+                }
+            }
+            impl crate::convert::From<crate::net::TcpListener> for OwnedSocket {
+                fn from(s: crate::net::TcpListener) -> OwnedSocket {
+                    unsafe { OwnedSocket::from_raw_socket(s.into_raw_socket()) }
+                }
+            }
+
+            impl AsRawSocket for crate::net::UdpSocket {
+                fn as_raw_socket(&self) -> RawSocket {
+                    #[cfg(windows)]
+                    { self.__as_raw_socket() }
+                    #[cfg(not(windows))]
+                    { <crate::net::UdpSocket as crate::os::fd::AsRawFd>::as_raw_fd(self) as isize as RawSocket }
+                }
+            }
+            impl IntoRawSocket for crate::net::UdpSocket {
+                fn into_raw_socket(self) -> RawSocket {
+                    #[cfg(windows)]
+                    { self.__into_raw_socket() }
+                    #[cfg(not(windows))]
+                    { <crate::net::UdpSocket as crate::os::fd::IntoRawFd>::into_raw_fd(self) as isize as RawSocket }
+                }
+            }
+            impl FromRawSocket for crate::net::UdpSocket {
+                unsafe fn from_raw_socket(sock: RawSocket) -> crate::net::UdpSocket {
+                    #[cfg(windows)]
+                    { unsafe { crate::net::UdpSocket::__from_raw_socket(sock) } }
+                    #[cfg(not(windows))]
+                    { unsafe { <crate::net::UdpSocket as crate::os::fd::FromRawFd>::from_raw_fd(sock as i32) } }
+                }
+            }
+            impl AsSocket for crate::net::UdpSocket {
+                fn as_socket(&self) -> BorrowedSocket<'_> {
+                    unsafe { BorrowedSocket::borrow_raw(self.as_raw_socket()) }
+                }
+            }
+            impl crate::convert::From<OwnedSocket> for crate::net::UdpSocket {
+                fn from(s: OwnedSocket) -> crate::net::UdpSocket {
+                    unsafe { <crate::net::UdpSocket as FromRawSocket>::from_raw_socket(s.into_raw_socket()) }
+                }
+            }
+            impl crate::convert::From<crate::net::UdpSocket> for OwnedSocket {
+                fn from(s: crate::net::UdpSocket) -> OwnedSocket {
+                    unsafe { OwnedSocket::from_raw_socket(s.into_raw_socket()) }
+                }
+            }
+        }
+
+        pub mod fs {
+            pub trait OpenOptionsExt {
+                fn access_mode(&mut self, access: u32) -> &mut Self;
+                fn share_mode(&mut self, val: u32) -> &mut Self;
+                fn custom_flags(&mut self, flags: u32) -> &mut Self;
+                fn attributes(&mut self, val: u32) -> &mut Self;
+                fn security_qos_flags(&mut self, flags: u32) -> &mut Self;
+            }
+            impl OpenOptionsExt for crate::fs::OpenOptions {
+                fn access_mode(&mut self, access: u32) -> &mut crate::fs::OpenOptions {
+                    self.__set_access_mode(access);
+                    self
+                }
+                fn share_mode(&mut self, val: u32) -> &mut crate::fs::OpenOptions {
+                    self.__set_share_mode(val);
+                    self
+                }
+                fn custom_flags(&mut self, flags: u32) -> &mut crate::fs::OpenOptions {
+                    self.__set_custom_flags(flags as i32);
+                    self
+                }
+                fn attributes(&mut self, val: u32) -> &mut crate::fs::OpenOptions {
+                    self.__set_attributes(val);
+                    self
+                }
+                fn security_qos_flags(&mut self, flags: u32) -> &mut crate::fs::OpenOptions {
+                    self.__set_security_qos_flags(flags);
+                    self
+                }
+            }
+
+            pub trait MetadataExt {
+                fn file_attributes(&self) -> u32;
+                fn creation_time(&self) -> u64;
+                fn last_access_time(&self) -> u64;
+                fn last_write_time(&self) -> u64;
+                fn file_size(&self) -> u64;
+                fn volume_serial_number(&self) -> crate::option::Option<u32>;
+                fn number_of_links(&self) -> crate::option::Option<u32>;
+                fn file_index(&self) -> crate::option::Option<u64>;
+            }
+            impl MetadataExt for crate::fs::Metadata {
+                fn file_attributes(&self) -> u32 {
+                    if self.is_dir() { 0x10 } else { 0x80 }
+                }
+                fn creation_time(&self) -> u64 { 0 }
+                fn last_access_time(&self) -> u64 { 0 }
+                fn last_write_time(&self) -> u64 { 0 }
+                fn file_size(&self) -> u64 { self.len() }
+                fn volume_serial_number(&self) -> crate::option::Option<u32> {
+                    crate::option::Option::Some(self.__dev() as u32)
+                }
+                fn number_of_links(&self) -> crate::option::Option<u32> {
+                    crate::option::Option::Some(self.__nlink() as u32)
+                }
+                fn file_index(&self) -> crate::option::Option<u64> {
+                    crate::option::Option::Some(self.__ino())
+                }
+            }
+
+            pub trait FileExt {
+                fn seek_read(&self, buf: &mut [u8], offset: u64) -> crate::io::Result<usize>;
+                fn seek_write(&self, buf: &[u8], offset: u64) -> crate::io::Result<usize>;
+            }
+            impl FileExt for crate::fs::File {
+                fn seek_read(&self, buf: &mut [u8], offset: u64) -> crate::io::Result<usize> {
+                    self.__read_at(buf, offset)
+                }
+                fn seek_write(&self, buf: &[u8], offset: u64) -> crate::io::Result<usize> {
+                    self.__write_at(buf, offset)
+                }
+            }
+
+            pub trait FileTypeExt {
+                fn is_symlink_dir(&self) -> bool;
+                fn is_symlink_file(&self) -> bool;
+            }
+            impl FileTypeExt for crate::fs::FileType {
+                fn is_symlink_dir(&self) -> bool { self.is_symlink() && self.is_dir() }
+                fn is_symlink_file(&self) -> bool { self.is_symlink() && self.is_file() }
+            }
+
+            pub fn symlink_file<
+                P: crate::convert::AsRef<crate::path::Path>,
+                Q: crate::convert::AsRef<crate::path::Path>,
+            >(
+                _original: P,
+                _link: Q,
+            ) -> crate::io::Result<()> {
+                crate::result::Result::Err(crate::io::Error::from(crate::io::ErrorKind::Unsupported))
+            }
+            pub fn symlink_dir<
+                P: crate::convert::AsRef<crate::path::Path>,
+                Q: crate::convert::AsRef<crate::path::Path>,
+            >(
+                _original: P,
+                _link: Q,
+            ) -> crate::io::Result<()> {
+                crate::result::Result::Err(crate::io::Error::from(crate::io::ErrorKind::Unsupported))
+            }
+        }
+
+        pub mod process {
+            pub trait CommandExt {
+                fn creation_flags(&mut self, flags: u32) -> &mut Self;
+                fn raw_arg<S: crate::convert::AsRef<crate::ffi::OsStr>>(&mut self, text_to_append_as_is: S) -> &mut Self;
+                fn async_pipes(&mut self, always_async: bool) -> &mut Self;
+            }
+            impl CommandExt for crate::process::Command {
+                fn creation_flags(&mut self, _flags: u32) -> &mut crate::process::Command { self }
+                fn raw_arg<S: crate::convert::AsRef<crate::ffi::OsStr>>(
+                    &mut self,
+                    text_to_append_as_is: S,
+                ) -> &mut crate::process::Command {
+                    self.arg(text_to_append_as_is)
+                }
+                fn async_pipes(&mut self, _always_async: bool) -> &mut crate::process::Command { self }
+            }
+            pub trait ExitStatusExt {
+                fn from_raw(raw: u32) -> Self;
+            }
+            impl ExitStatusExt for crate::process::ExitStatus {
+                fn from_raw(raw: u32) -> crate::process::ExitStatus {
+                    crate::process::ExitStatus::__from_raw(raw as i32)
+                }
+            }
+        }
+
+        pub mod prelude {
+            pub use crate::os::windows::ffi::{OsStrExt, OsStringExt};
+            pub use crate::os::windows::fs::{FileExt, MetadataExt, OpenOptionsExt};
+            pub use crate::os::windows::io::{
+                AsHandle, AsRawHandle, AsRawSocket, AsSocket, BorrowedHandle, BorrowedSocket,
+                FromRawHandle, FromRawSocket, IntoRawHandle, IntoRawSocket, OwnedHandle,
+                OwnedSocket, RawHandle, RawSocket,
+            };
+        }
+    }
 }
 

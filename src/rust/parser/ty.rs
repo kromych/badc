@@ -34,8 +34,34 @@ impl<'a> Parser<'a> {
         let start = self.cur().span;
         // Handle synthetic invisible fragment wrapper from macro expansion.
         if self.eat(&TokenKind::FragOpen(FragGroup::Ty)) {
-            let ty = self.parse_type()?;
+            let mut ty = self.parse_type()?;
             self.expect(&TokenKind::FragClose(FragGroup::Ty))?;
+            while self.at(&TokenKind::ColonColon)
+                && matches!(self.peek(1).kind, TokenKind::Ident(_))
+            {
+                self.bump();
+                let (assoc, mut end) = self.expect_ident()?;
+                let mut args = Vec::new();
+                if self.at(&TokenKind::ColonColon)
+                    && matches!(self.peek(1).kind, TokenKind::Lt | TokenKind::Shl)
+                {
+                    self.bump();
+                }
+                if self.at_opening_angle() {
+                    args = self.parse_type_generic_args()?;
+                    end = self.tokens[self.pos.saturating_sub(1)].span;
+                }
+                ty = TypeExpr {
+                    kind: TypeExprKind::Qualified {
+                        self_ty: Box::new(ty),
+                        trait_path: None,
+                        trait_args: Vec::new(),
+                        assoc,
+                        args,
+                    },
+                    span: start.merge(end),
+                };
+            }
             return Ok(ty);
         }
 
@@ -740,6 +766,20 @@ impl<'a> Parser<'a> {
                 }
             } else {
                 let is_maybe = self.eat(&TokenKind::Question);
+                if self.eat(&TokenKind::FragOpen(FragGroup::Ty)) {
+                    let bty = self.parse_type()?;
+                    self.expect(&TokenKind::FragClose(FragGroup::Ty))?;
+                    if !is_maybe
+                        && let TypeExprKind::Path { segs, args } = bty.kind
+                        && principal.is_none()
+                    {
+                        principal = Some((segs, args, Vec::new()));
+                    }
+                    if !self.eat(&TokenKind::Plus) {
+                        break;
+                    }
+                    continue;
+                }
                 if !self.is_path_start() {
                     break;
                 }
@@ -848,6 +888,7 @@ impl<'a> Parser<'a> {
             } else if matches!(
                 self.cur().kind,
                 TokenKind::LBrace
+                    | TokenKind::FragOpen(FragGroup::Expr)
                     | TokenKind::IntLit { .. }
                     | TokenKind::Minus
                     | TokenKind::CharLit(_)
@@ -910,6 +951,20 @@ impl<'a> Parser<'a> {
                 }
             } else {
                 let is_maybe = self.eat(&TokenKind::Question);
+                if self.eat(&TokenKind::FragOpen(FragGroup::Ty)) {
+                    let bty = self.parse_type()?;
+                    self.expect(&TokenKind::FragClose(FragGroup::Ty))?;
+                    if !is_maybe && let TypeExprKind::Path { segs, args } = bty.kind {
+                        if !args.is_empty() {
+                            trait_args.push((segs.clone(), args));
+                        }
+                        traits.push(segs);
+                    }
+                    if !self.eat(&TokenKind::Plus) {
+                        break;
+                    }
+                    continue;
+                }
                 if !self.is_path_start() {
                     break;
                 }
@@ -1007,6 +1062,7 @@ impl<'a> Parser<'a> {
             } else if matches!(
                 self.cur().kind,
                 TokenKind::LBrace
+                    | TokenKind::FragOpen(FragGroup::Expr)
                     | TokenKind::IntLit { .. }
                     | TokenKind::Minus
                     | TokenKind::CharLit(_)
@@ -1041,6 +1097,11 @@ impl<'a> Parser<'a> {
 
     fn parse_const_generic_arg(&mut self) -> Result<Expr, RustError> {
         let start = self.cur().span;
+        if self.eat(&TokenKind::FragOpen(FragGroup::Expr)) {
+            let e = self.parse_expr()?;
+            self.expect(&TokenKind::FragClose(FragGroup::Expr))?;
+            return Ok(e);
+        }
         if self.at(&TokenKind::LBrace) {
             let block = self.parse_block()?;
             let sp = block.span;

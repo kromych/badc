@@ -772,6 +772,16 @@ pub mod slice {
     }
 
     #[inline]
+    pub const fn as_flattened<T, const N: usize>(s: &[[T; N]]) -> &[T] {
+        unsafe { from_raw_parts(s.as_ptr() as *const T, s.len() * N) }
+    }
+
+    #[inline]
+    pub const fn as_flattened_mut<T, const N: usize>(s: &mut [[T; N]]) -> &mut [T] {
+        unsafe { from_raw_parts_mut(s.as_mut_ptr() as *mut T, s.len() * N) }
+    }
+
+    #[inline]
     pub const fn as_array<const N: usize, T>(s: &[T]) -> Option<&[T; N]> {
         if s.len() == N {
             Option::Some(unsafe { &*(s.as_ptr() as *const [T; N]) })

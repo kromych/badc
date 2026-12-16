@@ -135,6 +135,7 @@ pub struct HirExternFn {
     pub ret: TypeId,
     pub is_variadic: bool,
     pub link_lib: Option<String>,
+    pub link_kind: Option<String>,
 }
 
 #[derive(Debug, Clone)]

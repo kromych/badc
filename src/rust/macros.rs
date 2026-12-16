@@ -511,11 +511,13 @@ fn match_seq(
     for (idx, item) in pattern.iter().enumerate() {
         match item {
             MatcherItem::Token(expected) => {
-                // Skip synthetic fragment wrappers if matching a literal token.
+                // Skip closing fragment markers, but keep `FragOpen(FragGroup::Ty)` opaque
+                // so a captured `:ty` metavariable only matches `:ty`/`:tt` (Rust macro_rules! spec).
                 while pos < tokens.len()
                     && matches!(
                         tokens[pos].kind,
-                        TokenKind::FragOpen(_) | TokenKind::FragClose(_)
+                        TokenKind::FragClose(_)
+                            | TokenKind::FragOpen(FragGroup::Expr | FragGroup::Pat)
                     )
                 {
                     pos += 1;
@@ -758,11 +760,11 @@ fn match_fragment(
             (fg, frag),
             (FragGroup::Ty, FragSpec::Ty) | (FragGroup::Pat, FragSpec::Pat | FragSpec::PatParam)
         );
-        if matches {
+        if matches || frag == FragSpec::Tt {
             return Some(end);
         }
-        if frag == FragSpec::Tt {
-            return Some(end);
+        if fg == FragGroup::Ty {
+            return None;
         }
     }
     match frag {
@@ -1690,7 +1692,7 @@ fn transcribe_seq(
                 };
                 let (toks, frag) = lookup_binding(b, indices, name, *mspan)?;
                 if let Some(group) = frag.group_tag()
-                    && toks.len() > 1
+                    && (toks.len() > 1 || group == FragGroup::Ty)
                     && !matches!(toks.first().map(|t| &t.kind), Some(TokenKind::FragOpen(g)) if *g == group)
                 {
                     out.push(Token::new(TokenKind::FragOpen(group), call_span));

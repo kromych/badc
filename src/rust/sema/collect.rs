@@ -9,8 +9,8 @@ use alloc::vec::Vec;
 use super::derive::{DeriveDecl, PendingDerive};
 use super::generics::*;
 use super::resolve::{
-    attr_str, compute_link_name, extract_link_attrs, extract_link_lib, has_attr, has_derive,
-    has_export_attr, is_test_attr, normalize_extern_link_name, normalize_link_section,
+    attr_str, compute_link_name, extract_link_attrs, extract_link_lib_and_kind, has_attr,
+    has_derive, has_export_attr, is_test_attr, normalize_extern_link_name, normalize_link_section,
     parse_inline_attrs, parse_repr_attrs, type_expr_has_impl_trait,
 };
 use super::{
@@ -72,6 +72,11 @@ impl Sema {
                                     align: 1,
                                 })));
                         self.modules[mod_id].types.insert(s.name.clone(), ty_id);
+                        if matches!(item.vis, Vis::Private) {
+                            self.modules[mod_id].private_types.insert(s.name.clone());
+                        } else {
+                            self.modules[mod_id].private_types.remove(&s.name);
+                        }
                         if has_derive(&item.attrs, "PartialEq") || has_derive(&item.attrs, "Eq") {
                             self.derived_partial_eq.insert(ty_id);
                         }
@@ -124,6 +129,11 @@ impl Sema {
                             align: 1,
                         }));
                         self.modules[mod_id].types.insert(u.name.clone(), ty_id);
+                        if matches!(item.vis, Vis::Private) {
+                            self.modules[mod_id].private_types.insert(u.name.clone());
+                        } else {
+                            self.modules[mod_id].private_types.remove(&u.name);
+                        }
                         self.pending_unions.push(PendingUnion {
                             mod_id,
                             ty_id,
@@ -177,6 +187,11 @@ impl Sema {
                             niche: None,
                         })));
                         self.modules[mod_id].types.insert(e.name.clone(), ty_id);
+                        if matches!(item.vis, Vis::Private) {
+                            self.modules[mod_id].private_types.insert(e.name.clone());
+                        } else {
+                            self.modules[mod_id].private_types.remove(&e.name);
+                        }
                         if has_derive(&item.attrs, "PartialEq") || has_derive(&item.attrs, "Eq") {
                             self.derived_partial_eq.insert(ty_id);
                         }
@@ -218,6 +233,7 @@ impl Sema {
                             mod_id,
                             name: name.clone(),
                             ty: ty.clone(),
+                            is_priv: matches!(item.vis, Vis::Private),
                             span: item.span,
                         });
                     }
@@ -362,8 +378,13 @@ impl Sema {
                                 let link_name = attr_str(&eitem.attrs, "link_name")
                                     .map(normalize_extern_link_name)
                                     .unwrap_or_else(|| ef.name.clone());
-                                let link_lib = extract_link_lib(&item.attrs)
-                                    .or_else(|| extract_link_lib(&eitem.attrs));
+                                let (link_lib, link_kind) =
+                                    match extract_link_lib_and_kind(&item.attrs)
+                                        .or_else(|| extract_link_lib_and_kind(&eitem.attrs))
+                                    {
+                                        Some((n, k)) => (Some(n), k),
+                                        None => (None, None),
+                                    };
                                 self.extern_fns.push(ExternFnSig {
                                     id: eid,
                                     name: ef.name.clone(),
@@ -372,6 +393,7 @@ impl Sema {
                                     ret: TY_UNIT,
                                     is_variadic: ef.is_variadic,
                                     link_lib,
+                                    link_kind,
                                 });
                                 self.modules[mod_id].extern_fns.insert(ef.name.clone(), eid);
                                 self.pending_extern_fns.push(PendingExternFn {
@@ -839,8 +861,14 @@ impl Sema {
                         (&r[0], &mut l[mod_id])
                     };
                     for (k, &v) in &src.types {
+                        if !can_see_priv && src.private_types.contains(k) {
+                            continue;
+                        }
                         if !dst.types.contains_key(k) {
                             dst.types.insert(k.clone(), v);
+                            if !is_pub {
+                                dst.private_types.insert(k.clone());
+                            }
                             *changed = true;
                         }
                     }
@@ -962,11 +990,18 @@ impl Sema {
                         let gev = self.modules[tm].generic_enum_variants.get(last).copied();
                         let sub_m = self.modules[tm].submodules.get(last).copied();
                         let dst = &mut self.modules[mod_id];
-                        if let Some(v) = ty
-                            && dst.types.get(bind_name) != Some(&v)
-                        {
-                            dst.types.insert(String::from(bind_name), v);
-                            *changed = true;
+                        if let Some(v) = ty {
+                            if dst.types.get(bind_name) != Some(&v) {
+                                dst.types.insert(String::from(bind_name), v);
+                                if !is_pub {
+                                    dst.private_types.insert(String::from(bind_name));
+                                } else {
+                                    dst.private_types.remove(bind_name);
+                                }
+                                *changed = true;
+                            } else if is_pub && dst.private_types.remove(bind_name) {
+                                *changed = true;
+                            }
                         }
                         if let Some(v) = gid {
                             if dst.generic_types.get(bind_name) != Some(&v) {
@@ -1003,6 +1038,12 @@ impl Sema {
                             && dst.extern_fns.get(bind_name) != Some(&v)
                         {
                             dst.extern_fns.insert(String::from(bind_name), v);
+                            if fid.is_none() {
+                                dst.fns.remove(bind_name);
+                            }
+                            if gfid.is_none() {
+                                dst.generic_fns.remove(bind_name);
+                            }
                             *changed = true;
                         }
                         if let Some(v) = cv
@@ -1214,6 +1255,13 @@ impl Sema {
             for pa in remaining {
                 match self.resolve_type(&pa.ty, pa.mod_id, None) {
                     Ok(tid) => {
+                        if pa.is_priv {
+                            self.modules[pa.mod_id]
+                                .private_types
+                                .insert(pa.name.clone());
+                        } else {
+                            self.modules[pa.mod_id].private_types.remove(&pa.name);
+                        }
                         self.modules[pa.mod_id].types.insert(pa.name, tid);
                         progress = true;
                         any_progress = true;

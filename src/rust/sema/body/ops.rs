@@ -1369,10 +1369,9 @@ impl<'a> BodyChecker<'a> {
                 && segs.len() == 1
                 && parent_ty_args.is_empty()
                 && ty_args.is_empty()
-                && let FieldName::Named(fname) = field
-                && fname != "await"
+                && let Some(fname) = super::super::closures::field_name_key(field)
                 && self.lookup_local(&segs[0]).is_none()
-                && let Some(cap) = self.emit_captured_field_access(&segs[0], fname, lhs.span)
+                && let Some(cap) = self.emit_captured_field_access(&segs[0], &fname, lhs.span)
             {
                 return Ok(cap);
             }

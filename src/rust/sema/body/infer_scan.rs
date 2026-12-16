@@ -5965,6 +5965,20 @@ impl<'a> BodyChecker<'a> {
 
     #[inline(never)]
     fn scan_call_var_hint(&mut self, name: &str, callee: &Expr, args: &[Expr]) -> Option<TypeId> {
+        if !matches!(
+            callee.kind,
+            ExprKind::Path { .. } | ExprKind::QualifiedPath { .. }
+        ) && let Some(cty) = self.quick_infer_expr_ty(callee)
+        {
+            let cinner = self.sema.types.deref_inner(cty).unwrap_or(cty);
+            if let TypeKind::FnPtr(fp) = self.sema.types.get(cinner).clone() {
+                for (a, &pt) in args.iter().zip(fp.params.iter()) {
+                    if let Some(t) = self.unwrap_var_use(a, name, pt) {
+                        return Some(t);
+                    }
+                }
+            }
+        }
         if let ExprKind::QualifiedPath {
             self_ty: ty,
             trait_path,
@@ -6302,6 +6316,87 @@ impl<'a> BodyChecker<'a> {
                     let arr_ty = self.sema.types.intern_array(TY_U8, n);
                     if let Some(t) = self.unwrap_var_use(&args[0], name, arr_ty) {
                         return Some(t);
+                    }
+                }
+            }
+            if segs.len() == 2
+                && !args.is_empty()
+                && let Some(prim_ty) = crate::rust::sema::resolve::primitive_type(&segs[0])
+                && matches!(
+                    segs[1].as_str(),
+                    "to_le_bytes"
+                        | "to_be_bytes"
+                        | "to_ne_bytes"
+                        | "swap_bytes"
+                        | "reverse_bits"
+                        | "count_ones"
+                        | "count_zeros"
+                        | "leading_zeros"
+                        | "trailing_zeros"
+                        | "leading_ones"
+                        | "trailing_ones"
+                        | "to_bits"
+                        | "to_le"
+                        | "to_be"
+                        | "from_le"
+                        | "from_be"
+                        | "abs"
+                        | "signum"
+                        | "is_power_of_two"
+                        | "next_power_of_two"
+                        | "wrapping_add"
+                        | "wrapping_sub"
+                        | "wrapping_mul"
+                        | "wrapping_div"
+                        | "wrapping_rem"
+                        | "wrapping_neg"
+                        | "saturating_add"
+                        | "saturating_sub"
+                        | "saturating_mul"
+                        | "checked_add"
+                        | "checked_sub"
+                        | "checked_mul"
+                        | "checked_div"
+                        | "checked_rem"
+                        | "overflowing_add"
+                        | "overflowing_sub"
+                        | "overflowing_mul"
+                        | "min"
+                        | "max"
+                        | "clamp"
+                )
+            {
+                if let Some(t) = self.unwrap_var_use(&args[0], name, prim_ty) {
+                    return Some(t);
+                }
+                if args.len() >= 2
+                    && matches!(
+                        segs[1].as_str(),
+                        "wrapping_add"
+                            | "wrapping_sub"
+                            | "wrapping_mul"
+                            | "wrapping_div"
+                            | "wrapping_rem"
+                            | "saturating_add"
+                            | "saturating_sub"
+                            | "saturating_mul"
+                            | "checked_add"
+                            | "checked_sub"
+                            | "checked_mul"
+                            | "checked_div"
+                            | "checked_rem"
+                            | "overflowing_add"
+                            | "overflowing_sub"
+                            | "overflowing_mul"
+                            | "min"
+                            | "max"
+                            | "clamp"
+                    )
+                {
+                    for a in &args[1..] {
+                        if let Some(t) = self.unwrap_var_use(a, name, prim_ty) {
+                            return Some(t);
+                        }
                     }
                 }
             }
@@ -7174,6 +7269,7 @@ impl<'a> BodyChecker<'a> {
                     | "Result"
             )
             && let Some(et) = self.quick_infer_expr_ty(&args[0])
+            && !self.sema.types.is_unsized(et)
             && let Ok(vt) =
                 self.sema
                     .instantiate_generic_type_mono(tgid, vec![MonoArg::Type(et)], expr.span)
@@ -7515,7 +7611,22 @@ impl<'a> BodyChecker<'a> {
         }
         // Infer argument type from known receiver method signatures (e.g.
         // `x.checked_add(rem)` or `cursor.advance(len)`).
+        // Never infer hints from a receiver whose type is an unresolved
+        // deferred-empty-container placeholder (e.g. `FuturesUnordered::new()`).
+        let recv_is_unresolved_deferred = matches!(
+            &receiver.kind,
+            ExprKind::Path { segs, parent_ty_args, ty_args }
+                if segs.len() == 1
+                    && parent_ty_args.is_empty()
+                    && ty_args.is_empty()
+                    && self.lookup_local(&segs[0]).is_some_and(|(lid, _)| {
+                        self.deferred_empty_vecs
+                            .get(&lid)
+                            .is_some_and(|d| d.resolved_ty.is_none())
+                    })
+        );
         if !args.is_empty()
+            && !recv_is_unresolved_deferred
             && let Some(rty_raw) = self.quick_infer_expr_ty(receiver)
         {
             let mut rty = rty_raw;
@@ -7553,6 +7664,16 @@ impl<'a> BodyChecker<'a> {
                 if method == "contains" {
                     let elem_ref = self.sema.types.intern_ref(false, seq_elem);
                     if let Some(t) = self.unwrap_var_use(&args[0], name, elem_ref) {
+                        return Some(t);
+                    }
+                }
+                if matches!(
+                    method.as_str(),
+                    "starts_with" | "ends_with" | "strip_prefix" | "strip_suffix"
+                ) {
+                    let sl = self.sema.types.intern_slice(seq_elem);
+                    let slice_ref = self.sema.types.intern_ref(false, sl);
+                    if let Some(t) = self.unwrap_var_use(&args[0], name, slice_ref) {
                         return Some(t);
                     }
                 }
@@ -7823,7 +7944,35 @@ impl<'a> BodyChecker<'a> {
                             _ => None,
                         })
                         .collect();
-                    self.sema.push_subst(imp_subst);
+                    let mut eff_subst = imp_subst;
+                    if !fdecl.generics.is_empty() {
+                        let mut inf_t = BTreeMap::new();
+                        let mut inf_c = BTreeMap::new();
+                        self.sema.push_subst(eff_subst.clone());
+                        for (a, pte) in args.iter().zip(typed_params.iter()) {
+                            if !expr_mentions_ident(a, name)
+                                && let Some(at) = self.quick_infer_expr_ty(a)
+                            {
+                                self.sema.unify_type_expr(
+                                    pte,
+                                    at,
+                                    &fdecl.generics,
+                                    &mut inf_t,
+                                    &mut inf_c,
+                                    fn_mod,
+                                    Some(resolved_rty),
+                                );
+                            }
+                        }
+                        self.sema.pop_subst();
+                        for (k, v) in inf_t {
+                            eff_subst.types.insert(k, v);
+                        }
+                        for (k, v) in inf_c {
+                            eff_subst.consts.insert(k, v);
+                        }
+                    }
+                    self.sema.push_subst(eff_subst);
                     let mut found = None;
                     for (a, pte) in args.iter().zip(typed_params.iter()) {
                         if !type_expr_has_infer(pte)

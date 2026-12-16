@@ -1407,7 +1407,49 @@ impl Sema {
                     }
                     for (tpath, aname, ate) in assoc_bounds {
                         let btid = self.resolve_trait_path(tpath, callee_mod);
-                        if let Some(actual) = self.resolve_assoc_type(lhs_ty, btid, aname) {
+                        let mut assoc_trait_arg_tys = Vec::new();
+                        if let Some((_, targs)) =
+                            trait_bound_args.iter().find(|(tp, _)| tp == tpath)
+                            && !targs.is_empty()
+                        {
+                            let tr_gens = btid
+                                .map(|tid| self.traits[tid.0 as usize].decl.generics.clone())
+                                .unwrap_or_default();
+                            let partial = crate::rust::sema::generics::SubstEnv {
+                                types: inf_types.clone(),
+                                consts: inf_consts.clone(),
+                                ..Default::default()
+                            };
+                            self.push_subst(partial);
+                            let mut ok_all = true;
+                            for (gidx, ga) in targs.iter().enumerate() {
+                                if matches!(tr_gens.get(gidx), Some(GenericParam::Const { .. })) {
+                                    continue;
+                                }
+                                if let GenericArg::Type(te) = ga {
+                                    if let Ok(t) = self.resolve_type(te, callee_mod, callee_self) {
+                                        assoc_trait_arg_tys.push(t);
+                                    } else {
+                                        ok_all = false;
+                                        break;
+                                    }
+                                }
+                            }
+                            self.pop_subst();
+                            if !ok_all {
+                                continue;
+                            }
+                        }
+                        if let Some(actual) = self.resolve_assoc_type_with_args(
+                            lhs_ty,
+                            btid,
+                            &assoc_trait_arg_tys,
+                            aname,
+                            &[],
+                            callee_mod,
+                            callee_self,
+                            Span::DUMMY,
+                        ) {
                             self.unify_type_expr(
                                 ate,
                                 actual,

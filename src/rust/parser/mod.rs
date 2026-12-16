@@ -1561,6 +1561,23 @@ impl<'a> Parser<'a> {
                     self.bump();
                     AttrArgs::EqInt(value as i64)
                 }
+                TokenKind::Ident(_)
+                    if path.len() == 1 && path[0] == "doc" && self.at_attr_macro_call() =>
+                {
+                    self.bump();
+                    while self.at(&TokenKind::ColonColon) {
+                        self.bump();
+                        if matches!(self.cur().kind, TokenKind::Ident(_) | TokenKind::Kw(_)) {
+                            self.bump();
+                        } else {
+                            break;
+                        }
+                    }
+                    if self.eat(&TokenKind::Bang) {
+                        self.skip_delimited_group();
+                    }
+                    AttrArgs::Empty
+                }
                 _ => {
                     // Accept arbitrary expressions like `#[doc = concat!(...)]`.
                     let e = self.parse_expr()?;

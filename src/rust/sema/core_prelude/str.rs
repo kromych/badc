@@ -1652,7 +1652,12 @@ pub mod str {
 
     extern "C" {
         fn strtod(nptr: *const u8, endptr: *mut *mut u8) -> f64;
+        #[cfg(not(windows))]
         fn strtof(nptr: *const u8, endptr: *mut *mut u8) -> f32;
+    }
+    #[cfg(windows)]
+    unsafe fn strtof(nptr: *const u8, endptr: *mut *mut u8) -> f32 {
+        unsafe { strtod(nptr, endptr) as f32 }
     }
 
     fn __validate_float_str(s: &str) -> i32 {

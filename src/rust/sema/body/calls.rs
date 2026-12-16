@@ -1248,24 +1248,232 @@ impl<'a> BodyChecker<'a> {
                     });
                 }
                 if is_core_mem_or_ptr_path
-                    && (last == "size_of_val" || last == "align_of_val")
+                    && matches!(
+                        last.as_str(),
+                        "size_of_val" | "align_of_val" | "size_of_val_raw" | "align_of_val_raw"
+                    )
                     && args.len() == 1
                 {
+                    let is_size = matches!(last.as_str(), "size_of_val" | "size_of_val_raw");
                     let ha = self.check_expr(&args[0], None)?;
                     let inner = self.sema.types.deref_inner(ha.ty).unwrap_or(ha.ty);
-                    if matches!(self.sema.types.get(inner), TypeKind::DynTrait(_)) {
+                    if let Some((prefix_size, prefix_align)) =
+                        self.sema.types.dst_dyn_tail_layout(inner)
+                    {
+                        let ptr_usize_ty = self.sema.types.intern_ptr(false, TY_USIZE);
+                        let load_vt_word = |vt_expr: HirExpr, field_off: i128| -> HirExpr {
+                            let addr_usize = HirExpr {
+                                kind: HirExprKind::Binary {
+                                    op: BinOpKind::Add,
+                                    lhs: Box::new(vt_expr),
+                                    rhs: Box::new(HirExpr {
+                                        kind: HirExprKind::IntLit(field_off),
+                                        ty: TY_USIZE,
+                                        span,
+                                    }),
+                                },
+                                ty: TY_USIZE,
+                                span,
+                            };
+                            let ptr_e = HirExpr {
+                                kind: HirExprKind::Cast {
+                                    expr: Box::new(addr_usize),
+                                },
+                                ty: ptr_usize_ty,
+                                span,
+                            };
+                            HirExpr {
+                                kind: HirExprKind::Unary {
+                                    op: UnaryOp::Deref,
+                                    expr: Box::new(ptr_e),
+                                },
+                                ty: TY_USIZE,
+                                span,
+                            }
+                        };
                         let vt_ptr = HirExpr {
                             kind: HirExprKind::SliceLen(Box::new(ha)),
                             ty: TY_USIZE,
                             span,
                         };
-                        let field_off = if last == "size_of_val" { 8i128 } else { 16i128 };
-                        let addr_usize = HirExpr {
+                        if prefix_size == 0 && prefix_align <= 1 {
+                            let field_off = if is_size { 8i128 } else { 16i128 };
+                            return Ok(load_vt_word(vt_ptr, field_off));
+                        }
+                        let vt_lid = self.alloc_local(
+                            String::from("__dst_vt"),
+                            TY_USIZE,
+                            false,
+                            false,
+                            span,
+                        );
+                        let va_lid = self.alloc_local(
+                            String::from("__dst_va"),
+                            TY_USIZE,
+                            false,
+                            false,
+                            span,
+                        );
+                        let mk_local = |lid| HirExpr {
+                            kind: HirExprKind::Local(lid),
+                            ty: TY_USIZE,
+                            span,
+                        };
+                        let mk_let = |lid, init| HirStmt::Let {
+                            pat: HirPat {
+                                kind: HirPatKind::Binding {
+                                    local: lid,
+                                    by_ref: false,
+                                    subpat: None,
+                                },
+                                ty: TY_USIZE,
+                                span,
+                            },
+                            init: Some(init),
+                            span,
+                        };
+                        let dyn_align_expr = HirExpr {
+                            kind: HirExprKind::If {
+                                cond: Box::new(HirExpr {
+                                    kind: HirExprKind::Binary {
+                                        op: BinOpKind::Gt,
+                                        lhs: Box::new(mk_local(va_lid)),
+                                        rhs: Box::new(HirExpr {
+                                            kind: HirExprKind::IntLit(prefix_align as i128),
+                                            ty: TY_USIZE,
+                                            span,
+                                        }),
+                                    },
+                                    ty: TY_BOOL,
+                                    span,
+                                }),
+                                then_blk: HirBlock {
+                                    stmts: Vec::new(),
+                                    tail: Some(Box::new(mk_local(va_lid))),
+                                    ty: TY_USIZE,
+                                    span,
+                                },
+                                else_expr: Some(Box::new(HirExpr {
+                                    kind: HirExprKind::IntLit(prefix_align as i128),
+                                    ty: TY_USIZE,
+                                    span,
+                                })),
+                            },
+                            ty: TY_USIZE,
+                            span,
+                        };
+                        let mut stmts = vec![
+                            mk_let(vt_lid, vt_ptr),
+                            mk_let(va_lid, load_vt_word(mk_local(vt_lid), 16)),
+                        ];
+                        let tail = if !is_size {
+                            dyn_align_expr
+                        } else {
+                            let da_lid = self.alloc_local(
+                                String::from("__dst_da"),
+                                TY_USIZE,
+                                false,
+                                false,
+                                span,
+                            );
+                            let vs_lid = self.alloc_local(
+                                String::from("__dst_vs"),
+                                TY_USIZE,
+                                false,
+                                false,
+                                span,
+                            );
+                            stmts.push(mk_let(da_lid, dyn_align_expr));
+                            stmts.push(mk_let(vs_lid, load_vt_word(mk_local(vt_lid), 8)));
+                            let align_up_expr = |val: HirExpr, align: HirExpr| -> HirExpr {
+                                let mask = HirExpr {
+                                    kind: HirExprKind::Binary {
+                                        op: BinOpKind::Sub,
+                                        lhs: Box::new(align),
+                                        rhs: Box::new(HirExpr {
+                                            kind: HirExprKind::IntLit(1),
+                                            ty: TY_USIZE,
+                                            span,
+                                        }),
+                                    },
+                                    ty: TY_USIZE,
+                                    span,
+                                };
+                                let added = HirExpr {
+                                    kind: HirExprKind::Binary {
+                                        op: BinOpKind::Add,
+                                        lhs: Box::new(val),
+                                        rhs: Box::new(mask.clone()),
+                                    },
+                                    ty: TY_USIZE,
+                                    span,
+                                };
+                                let not_mask = HirExpr {
+                                    kind: HirExprKind::Unary {
+                                        op: UnaryOp::Not,
+                                        expr: Box::new(mask),
+                                    },
+                                    ty: TY_USIZE,
+                                    span,
+                                };
+                                HirExpr {
+                                    kind: HirExprKind::Binary {
+                                        op: BinOpKind::BitAnd,
+                                        lhs: Box::new(added),
+                                        rhs: Box::new(not_mask),
+                                    },
+                                    ty: TY_USIZE,
+                                    span,
+                                }
+                            };
+                            let tail_off = align_up_expr(
+                                HirExpr {
+                                    kind: HirExprKind::IntLit(prefix_size as i128),
+                                    ty: TY_USIZE,
+                                    span,
+                                },
+                                mk_local(va_lid),
+                            );
+                            let unaligned_total = HirExpr {
+                                kind: HirExprKind::Binary {
+                                    op: BinOpKind::Add,
+                                    lhs: Box::new(tail_off),
+                                    rhs: Box::new(mk_local(vs_lid)),
+                                },
+                                ty: TY_USIZE,
+                                span,
+                            };
+                            align_up_expr(unaligned_total, mk_local(da_lid))
+                        };
+                        return Ok(HirExpr {
+                            kind: HirExprKind::Block {
+                                label_id: None,
+                                block: HirBlock {
+                                    stmts,
+                                    tail: Some(Box::new(tail)),
+                                    ty: TY_USIZE,
+                                    span,
+                                },
+                            },
+                            ty: TY_USIZE,
+                            span,
+                        });
+                    }
+                    if is_size
+                        && let Some((prefix_off, elem, outer_align)) =
+                            self.sema.types.dst_slice_tail_layout(inner)
+                    {
+                        let len_e = HirExpr {
+                            kind: HirExprKind::SliceLen(Box::new(ha)),
+                            ty: TY_USIZE,
+                            span,
+                        };
+                        let tail_bytes = HirExpr {
                             kind: HirExprKind::Binary {
-                                op: BinOpKind::Add,
-                                lhs: Box::new(vt_ptr),
+                                op: BinOpKind::Mul,
+                                lhs: Box::new(len_e),
                                 rhs: Box::new(HirExpr {
-                                    kind: HirExprKind::IntLit(field_off),
+                                    kind: HirExprKind::SizeOf(elem),
                                     ty: TY_USIZE,
                                     span,
                                 }),
@@ -1273,37 +1481,49 @@ impl<'a> BodyChecker<'a> {
                             ty: TY_USIZE,
                             span,
                         };
-                        let ptr_usize_ty = self.sema.types.intern_ptr(false, TY_USIZE);
-                        let ptr_e = HirExpr {
-                            kind: HirExprKind::Cast {
-                                expr: Box::new(addr_usize),
-                            },
-                            ty: ptr_usize_ty,
-                            span,
+                        if prefix_off == 0 && outer_align <= 1 {
+                            return Ok(tail_bytes);
+                        }
+                        let unaligned = if prefix_off == 0 {
+                            tail_bytes
+                        } else {
+                            HirExpr {
+                                kind: HirExprKind::Binary {
+                                    op: BinOpKind::Add,
+                                    lhs: Box::new(HirExpr {
+                                        kind: HirExprKind::IntLit(prefix_off as i128),
+                                        ty: TY_USIZE,
+                                        span,
+                                    }),
+                                    rhs: Box::new(tail_bytes),
+                                },
+                                ty: TY_USIZE,
+                                span,
+                            }
                         };
-                        return Ok(HirExpr {
-                            kind: HirExprKind::Unary {
-                                op: UnaryOp::Deref,
-                                expr: Box::new(ptr_e),
+                        if outer_align <= 1 || prefix_off == 0 {
+                            return Ok(unaligned);
+                        }
+                        let mask_u64 = outer_align - 1;
+                        let bumped = HirExpr {
+                            kind: HirExprKind::Binary {
+                                op: BinOpKind::Add,
+                                lhs: Box::new(unaligned),
+                                rhs: Box::new(HirExpr {
+                                    kind: HirExprKind::IntLit(mask_u64 as i128),
+                                    ty: TY_USIZE,
+                                    span,
+                                }),
                             },
-                            ty: TY_USIZE,
-                            span,
-                        });
-                    }
-                    if last == "size_of_val"
-                        && let Some(elem) = self.sema.types.fat_ptr_elem(ha.ty)
-                    {
-                        let len_e = HirExpr {
-                            kind: HirExprKind::SliceLen(Box::new(ha)),
                             ty: TY_USIZE,
                             span,
                         };
                         return Ok(HirExpr {
                             kind: HirExprKind::Binary {
-                                op: BinOpKind::Mul,
-                                lhs: Box::new(len_e),
+                                op: BinOpKind::BitAnd,
+                                lhs: Box::new(bumped),
                                 rhs: Box::new(HirExpr {
-                                    kind: HirExprKind::SizeOf(elem),
+                                    kind: HirExprKind::IntLit((!mask_u64) as i128),
                                     ty: TY_USIZE,
                                     span,
                                 }),
@@ -1318,7 +1538,7 @@ impl<'a> BodyChecker<'a> {
                         inner
                     };
                     return Ok(HirExpr {
-                        kind: if last == "size_of_val" {
+                        kind: if is_size {
                             HirExprKind::SizeOf(target_t)
                         } else {
                             HirExprKind::AlignOf(target_t)

@@ -115,25 +115,50 @@ fn build_compile_options(cli: &Cli) -> CompileOptions {
     opts
 }
 
+struct RustCompileResult {
+    program: badc::Program,
+    native_links: Vec<(String, Option<String>)>,
+    raw_dylib_imports: BTreeMap<String, Vec<String>>,
+}
+
 fn compile_rust_sources(cli: &Cli, rust_sources: &[String], stdin: &StdinSource) -> badc::Program {
-    compile_rust_sources_with_links(cli, rust_sources, stdin).0
+    compile_rust_sources_with_links(cli, rust_sources, stdin).program
 }
 
 fn compile_rust_sources_with_links(
     cli: &Cli,
     rust_sources: &[String],
     stdin: &StdinSource,
-) -> (badc::Program, Vec<(String, Option<String>)>) {
+) -> RustCompileResult {
     let (mut hir, opts) = analyze_rust_sources(cli, rust_sources, stdin);
     badc::rust::irgen::prune_unreachable_bodies(&mut hir, opts.test_mode, opts.freestanding);
-    let links = hir.native_links.clone();
+    let native_links = hir.native_links.clone();
+    let mut raw_dylib_imports: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    if opts.target.binary_format() == badc::BinaryFormat::Pe {
+        for ef in &hir.extern_fns {
+            if let Some(lib) = ef.link_lib.as_deref()
+                && !lib.is_empty()
+                && (ef.link_kind.as_deref() == Some("raw-dylib")
+                    || lib.to_ascii_lowercase().ends_with(".dll"))
+            {
+                let entry = raw_dylib_imports.entry(String::from(lib)).or_default();
+                if !entry.iter().any(|s| s == &ef.link_name) {
+                    entry.push(ef.link_name.clone());
+                }
+            }
+        }
+    }
     let lower = LowerOptions {
         runtime_checks: opts.runtime_checks,
         test_mode: opts.test_mode,
         freestanding: opts.freestanding,
         no_fp_regs: opts.no_fp_regs,
     };
-    (lower_to_program(&hir, opts.target, lower), links)
+    RustCompileResult {
+        program: lower_to_program(&hir, opts.target, lower),
+        native_links,
+        raw_dylib_imports,
+    }
 }
 
 fn analyze_rust_sources(
@@ -411,53 +436,64 @@ fn analyze_rust_sources(
             let mut decls = collect_mod_decls(&files[fid.0 as usize].ast);
             // Parse `macros` submodules first so `#[macro_export]` macros are available to
             // sibling submodules regardless of declaration order in the parent module.
-            decls.sort_by_key(|(_, name, _)| if name.contains("macro") { 0u8 } else { 1u8 });
+            decls.sort_by_key(|(_, name, _, _)| if name.contains("macro") { 0u8 } else { 1u8 });
             let Some(base_dir) = file_search_dirs[fid.0 as usize].clone() else {
                 continue;
             };
             let own_dir = file_own_dirs[fid.0 as usize].clone();
             let parent_macros = file_scope_macros[fid.0 as usize].clone();
-            for (inline_prefix, mod_name, path_attr) in decls {
-                let mut dir = base_dir.clone();
-                for seg in &inline_prefix {
-                    dir = dir.join(seg);
-                }
+            for (inline_prefix, mod_name, path_attr, include_dir) in decls {
+                let search_bases: [Option<PathBuf>; 2] = [
+                    include_dir.as_deref().map(PathBuf::from),
+                    Some(base_dir.clone()),
+                ];
                 let has_explicit_path = path_attr.is_some();
-                let found = if let Some(ep) = path_attr.as_deref() {
-                    let p1 = dir.join(ep);
-                    if p1.is_file() {
-                        Some(p1)
-                    } else {
-                        let p2 = base_dir.join(ep);
-                        if p2.is_file() {
-                            Some(p2)
-                        } else if let Some(od) = own_dir.as_ref() {
-                            let mut odir = od.clone();
-                            for seg in &inline_prefix {
-                                odir = odir.join(seg);
-                            }
-                            let p3 = odir.join(ep);
-                            if p3.is_file() {
-                                Some(p3)
+                let mut found = None;
+                for base_cand in search_bases.into_iter().flatten() {
+                    let mut dir = base_cand.clone();
+                    for seg in &inline_prefix {
+                        dir = dir.join(seg);
+                    }
+                    let cand = if let Some(ep) = path_attr.as_deref() {
+                        let p1 = dir.join(ep);
+                        if p1.is_file() {
+                            Some(p1)
+                        } else {
+                            let p2 = base_cand.join(ep);
+                            if p2.is_file() {
+                                Some(p2)
+                            } else if let Some(od) = own_dir.as_ref() {
+                                let mut odir = od.clone();
+                                for seg in &inline_prefix {
+                                    odir = odir.join(seg);
+                                }
+                                let p3 = odir.join(ep);
+                                if p3.is_file() {
+                                    Some(p3)
+                                } else {
+                                    let p4 = od.join(ep);
+                                    if p4.is_file() { Some(p4) } else { None }
+                                }
                             } else {
-                                let p4 = od.join(ep);
-                                if p4.is_file() { Some(p4) } else { None }
+                                None
                             }
+                        }
+                    } else {
+                        let cand_rs = dir.join(format!("{mod_name}.rs"));
+                        let cand_mod = dir.join(&mod_name).join("mod.rs");
+                        if cand_rs.is_file() {
+                            Some(cand_rs)
+                        } else if cand_mod.is_file() {
+                            Some(cand_mod)
                         } else {
                             None
                         }
+                    };
+                    if cand.is_some() {
+                        found = cand;
+                        break;
                     }
-                } else {
-                    let cand_rs = dir.join(format!("{mod_name}.rs"));
-                    let cand_mod = dir.join(&mod_name).join("mod.rs");
-                    if cand_rs.is_file() {
-                        Some(cand_rs)
-                    } else if cand_mod.is_file() {
-                        Some(cand_mod)
-                    } else {
-                        None
-                    }
-                };
+                }
                 if let Some(child_path) = found {
                     let canon =
                         std::fs::canonicalize(&child_path).unwrap_or_else(|_| child_path.clone());
@@ -1030,8 +1066,14 @@ fn build_rust_archive(cli: &Cli, rust_sources: &[String], inputs: &Inputs, stdin
 }
 
 fn link_rust_image(cli: &Cli, rust_sources: &[String], mut inputs: Inputs, stdin: &StdinSource) {
-    let (program, native_links) = compile_rust_sources_with_links(cli, rust_sources, stdin);
-    ingest_rust_native_links(&mut inputs, cli, &native_links);
+    let compiled = compile_rust_sources_with_links(cli, rust_sources, stdin);
+    ingest_rust_native_links(
+        &mut inputs,
+        cli,
+        &compiled.native_links,
+        &compiled.raw_dylib_imports,
+    );
+    let program = compiled.program;
     let placed = cli.mode == Mode::NativeExecutable
         && cli.exec_form().placed()
         && cli.target.binary_format() == badc::BinaryFormat::Elf;

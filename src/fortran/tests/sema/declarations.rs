@@ -2591,3 +2591,67 @@ fn coarrays_are_rejected_by_name() {
         ],
     );
 }
+
+/// An intrinsic module procedure the front end does not implement (F2018 17.10, 17.11,
+/// 18.2.3) is rejected by name where it is referenced; IEEE_ARITHMETIC makes the entities of
+/// IEEE_EXCEPTIONS public (17.1).
+#[test]
+fn unimplemented_intrinsic_module_procedures_are_rejected_by_name() {
+    rejected_by_name(
+        "the ISO_C_BINDING procedure C_FUNLOC is not supported",
+        &[
+            "module m\n  use iso_c_binding, only: c_funptr, c_funloc\n  implicit none\ncontains\n  \
+           subroutine cb() bind(c)\n  end subroutine\n  function get() result(p)\n    \
+           type(c_funptr) :: p\n    p = c_funloc(cb)\n  end function\nend module\n",
+        ],
+    );
+    rejected_by_name(
+        "the ISO_C_BINDING procedure C_F_PROCPOINTER is not supported",
+        &[
+            "program p\n  use iso_c_binding\n  implicit none\n  abstract interface\n    \
+           subroutine fn() bind(c)\n    end subroutine\n  end interface\n  \
+           procedure(fn), pointer :: f\n  type(c_funptr) :: q\n  q = c_null_funptr\n  \
+           call c_f_procpointer(q, f)\nend program\n",
+        ],
+    );
+    rejected_by_name(
+        "the IEEE_EXCEPTIONS procedure IEEE_GET_FLAG is not supported",
+        &[
+            "program p\n  use ieee_exceptions\n  logical :: f\n  \
+             call ieee_get_flag(ieee_overflow, f)\nend program\n",
+            "program p\n  use ieee_arithmetic, only: get => ieee_get_flag, ieee_overflow\n  \
+             implicit none\n  logical :: f\n  call get(ieee_overflow, f)\nend program\n",
+        ],
+    );
+    rejected_by_name(
+        "the IEEE_ARITHMETIC procedure IEEE_IS_NORMAL is not supported",
+        &[
+            "program p\n  use ieee_arithmetic\n  implicit none\n  print *, ieee_is_normal(1.0)\n\
+           end program\n",
+        ],
+    );
+    analyze(
+        "program p\n  use ieee_arithmetic, only: ieee_overflow\n  implicit none\n  \
+         integer :: k\n  k = ieee_overflow\nend program\n",
+    )
+    .expect("IEEE_OVERFLOW through IEEE_ARITHMETIC");
+}
+
+/// Defined derived-type input/output (F2018 12.6.4.8) is not implemented; a generic named
+/// WRITE is not a defined input/output interface.
+#[test]
+fn defined_input_output_interfaces_are_rejected_by_name() {
+    let module = |spec: &str| {
+        alloc::format!(
+            "module m\n  type :: t\n    integer :: i\n  end type\n  interface {spec}\n    \
+             module procedure w\n  end interface\ncontains\n  subroutine w(x)\n    \
+             type(t) :: x\n  end subroutine\nend module\n"
+        )
+    };
+    analyze(&module("write")).expect("a generic named WRITE");
+    let cases = ["write(formatted)", "read (unformatted)"].map(module);
+    rejected_by_name(
+        "defined derived-type input/output is not supported",
+        &cases.each_ref().map(String::as_str),
+    );
+}

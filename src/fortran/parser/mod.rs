@@ -934,7 +934,16 @@ fn parse_interface_block(stream: &mut StmtStream<'_>) -> Result<InterfaceBlock, 
     } else if let Some(gs) = try_parse_generic_op_or_assign(&mut c)? {
         Some(gs)
     } else {
-        let (name, _) = c.expect_ident()?;
+        let (name, span) = c.expect_ident()?;
+        if matches!(name.as_str(), "read" | "write")
+            && c.peek().is_some_and(|t| t.kind == TokenKind::LParen)
+        {
+            return Err(FortranError::new(
+                Phase::Parse,
+                span,
+                "defined derived-type input/output is not supported",
+            ));
+        }
         Some(GenericSpec::Name(name))
     };
     c.expect_eof()?;

@@ -11,6 +11,7 @@ use crate::fortran::hir::*;
 use crate::fortran::span::Span;
 use crate::fortran::types::*;
 
+use super::super::builtins::unsupported_module_procedure;
 use super::super::intrinsics::{lookup_intrinsic_fn, lookup_intrinsic_sub};
 use super::super::{ModuleProcSig, const_base_assignable};
 use super::expr::{
@@ -754,12 +755,12 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             };
         }
 
-        if self.intrinsic_names.contains_key(name) {
-            self.ctx.errors.push(FortranError::new(
-                Phase::Sema,
-                span,
-                format!("intrinsic `{name}` is not a subroutine"),
-            ));
+        if let Some(target) = self.intrinsic_names.get(name) {
+            let msg = unsupported_module_procedure(target)
+                .unwrap_or_else(|| format!("intrinsic `{name}` is not a subroutine"));
+            self.ctx
+                .errors
+                .push(FortranError::new(Phase::Sema, span, msg));
             return HirStmtKind::Continue;
         }
         if is_non_proc_var
@@ -1060,13 +1061,14 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                 );
                 return ProcRefLookup::Found(HirCallee::Proc(pid));
             }
-            self.ctx.errors.push(FortranError::new(
-                Phase::Sema,
-                span,
+            let msg = unsupported_module_procedure(&intr_target).unwrap_or_else(|| {
                 format!(
                     "intrinsic `{name}` cannot be passed as an actual argument or procedure pointer target"
-                ),
-            ));
+                )
+            });
+            self.ctx
+                .errors
+                .push(FortranError::new(Phase::Sema, span, msg));
             return ProcRefLookup::InvalidIntrinsic;
         }
         if let Some(ext_info) = self.external_names.get(name).cloned() {

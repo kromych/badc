@@ -13,6 +13,86 @@ use super::const_eval;
 use super::data_init::{const_base_assignable, const_val_storage_bytes};
 use super::{MAX_STATIC_OBJECT_BYTES, ModuleInterface, ModuleProcSig, SemaCtx};
 
+/// The procedures of the intrinsic modules (F2018 17.10, 17.11, 18.2.3) the front end does
+/// not implement, by module. A reference to one is rejected by name.
+pub(super) const UNSUPPORTED_MODULE_PROCEDURES: &[(&str, &[&str])] = &[
+    (
+        "iso_c_binding",
+        &["c_f_procpointer", "c_funloc", "c_sizeof"],
+    ),
+    (
+        "ieee_exceptions",
+        &[
+            "ieee_get_flag",
+            "ieee_get_halting_mode",
+            "ieee_get_modes",
+            "ieee_get_status",
+            "ieee_set_flag",
+            "ieee_set_halting_mode",
+            "ieee_set_modes",
+            "ieee_set_status",
+            "ieee_support_flag",
+            "ieee_support_halting",
+        ],
+    ),
+    (
+        "ieee_arithmetic",
+        &[
+            "ieee_class",
+            "ieee_fma",
+            "ieee_get_rounding_mode",
+            "ieee_get_underflow_mode",
+            "ieee_int",
+            "ieee_is_negative",
+            "ieee_is_normal",
+            "ieee_logb",
+            "ieee_max_num",
+            "ieee_max_num_mag",
+            "ieee_min_num",
+            "ieee_min_num_mag",
+            "ieee_next_after",
+            "ieee_next_down",
+            "ieee_next_up",
+            "ieee_quiet_eq",
+            "ieee_quiet_ge",
+            "ieee_quiet_gt",
+            "ieee_quiet_le",
+            "ieee_quiet_lt",
+            "ieee_quiet_ne",
+            "ieee_real",
+            "ieee_rem",
+            "ieee_rint",
+            "ieee_scalb",
+            "ieee_selected_real_kind",
+            "ieee_set_rounding_mode",
+            "ieee_set_underflow_mode",
+            "ieee_signaling_eq",
+            "ieee_signaling_ge",
+            "ieee_signaling_gt",
+            "ieee_signaling_le",
+            "ieee_signaling_lt",
+            "ieee_signaling_ne",
+            "ieee_signbit",
+            "ieee_support_rounding",
+            "ieee_support_subnormal",
+            "ieee_unordered",
+        ],
+    ),
+];
+
+/// The diagnostic for a reference to the intrinsic module procedure `name` the front end
+/// does not implement.
+pub(super) fn unsupported_module_procedure(name: &str) -> Option<String> {
+    let (module, _) = UNSUPPORTED_MODULE_PROCEDURES
+        .iter()
+        .find(|(_, names)| names.contains(&name))?;
+    Some(format!(
+        "the {} procedure {} is not supported",
+        module.to_ascii_uppercase(),
+        name.to_ascii_uppercase()
+    ))
+}
+
 impl SemaCtx {
     pub(super) fn import_external_module(&mut self, mut m: ModuleInterface) {
         // Pass 1: allocate or deduplicate derived types by canonical `(origin_module, origin_name)`.
@@ -413,6 +493,22 @@ impl SemaCtx {
                 .insert(String::from(name), ConstVal::Int(val, 4));
         }
         self.modules.insert(ieee_exc.name.clone(), ieee_exc);
+        for (module, names) in UNSUPPORTED_MODULE_PROCEDURES {
+            let iface = self.modules.get_mut(*module).expect("an intrinsic module");
+            for &n in *names {
+                iface
+                    .intrinsic_names
+                    .insert(String::from(n), String::from(n));
+            }
+        }
+        // IEEE_ARITHMETIC makes public what IEEE_EXCEPTIONS does (F2018 17.1).
+        let exc = self.modules["ieee_exceptions"].clone();
+        let ieee = self
+            .modules
+            .get_mut("ieee_arithmetic")
+            .expect("IEEE_ARITHMETIC");
+        ieee.constants.extend(exc.constants);
+        ieee.intrinsic_names.extend(exc.intrinsic_names);
     }
 }
 

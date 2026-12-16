@@ -46,7 +46,8 @@ It is the opt-in `fortran` Cargo feature, part of neither `default` nor `full`
    `SELECTED_REAL_KIND`), overload and defined-operator resolution,
    `COMMON`/`EQUIVALENCE`/`DATA` byte layout, host-associated `CONTAINS`
    capture analysis, intrinsic modules (`ISO_FORTRAN_ENV`, `ISO_C_BINDING`,
-   `IEEE_ARITHMETIC`, and the flag constants of `IEEE_EXCEPTIONS`), and typed
+   `IEEE_ARITHMETIC`, and the flag constants of `IEEE_EXCEPTIONS`, which
+   `IEEE_ARITHMETIC` also makes public), and typed
    HIR generation.
 4. **Module interface files (`modfile/`)**: Deterministic ASCII `.mod` files
    tagged with `!BADC_F90_MOD v1` so they never collide with Modula-2 `.mod`
@@ -159,7 +160,23 @@ are rejected by name:
 * Coarrays, `x[*]` and `CODIMENSION` (5.4.7, 8.5.6), and the image control
   statements `SYNC ALL`, `SYNC IMAGES`, `SYNC MEMORY`, `CRITICAL`, `LOCK`, and
   `UNLOCK` (11.6, 11.1.6): "coarrays are not supported".
-* Defined derived-type input/output, the `DT` edit descriptor (13.7.6).
+* Defined derived-type input/output (12.6.4.8): the generic interfaces
+  `INTERFACE READ(FORMATTED)`, `WRITE(FORMATTED)`, `READ(UNFORMATTED)`, and
+  `WRITE(UNFORMATTED)`, and the `DT` edit descriptor (13.7.6): "defined
+  derived-type input/output is not supported". The type-bound generic
+  bindings are type-bound procedures.
+* The intrinsic module procedures outside those implemented: "the
+  ISO_C_BINDING procedure C_FUNLOC is not supported".
+  - `ISO_C_BINDING` (18.2.3): `C_F_PROCPOINTER`, `C_FUNLOC`, and `C_SIZEOF`;
+    `C_LOC`, `C_ASSOCIATED`, and `C_F_POINTER` are implemented.
+  - `IEEE_EXCEPTIONS` (17.10): every procedure. Its flags are `INTEGER`
+    constants; the types `IEEE_FLAG_TYPE`, `IEEE_MODES_TYPE`, and
+    `IEEE_STATUS_TYPE` are not provided.
+  - `IEEE_ARITHMETIC` (17.11): every procedure but `IEEE_IS_NAN`,
+    `IEEE_IS_FINITE`, `IEEE_VALUE`, `IEEE_COPY_SIGN`, and the `IEEE_SUPPORT_`
+    inquiries other than `IEEE_SUPPORT_ROUNDING` and `IEEE_SUPPORT_SUBNORMAL`.
+    Its classes are `INTEGER` constants; the types `IEEE_CLASS_TYPE` and
+    `IEEE_ROUND_TYPE` are not provided.
 * The complex part designators `%RE` and `%IM` (9.4.4): "the complex part
   designator %RE is not supported". `REAL` and `AIMAG` give the parts.
 * An I/O specifier outside these: "X= is not supported".

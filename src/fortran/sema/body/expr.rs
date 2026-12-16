@@ -1544,12 +1544,12 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             return self.lower_intrinsic_fn(&intr_target, ispec, args, span);
         }
 
-        if self.intrinsic_names.contains_key(name) {
-            self.ctx.errors.push(FortranError::new(
-                Phase::Sema,
-                span,
-                format!("intrinsic `{name}` is not a function"),
-            ));
+        if let Some(target) = self.intrinsic_names.get(name) {
+            let msg = super::super::builtins::unsupported_module_procedure(target)
+                .unwrap_or_else(|| format!("intrinsic `{name}` is not a function"));
+            self.ctx
+                .errors
+                .push(FortranError::new(Phase::Sema, span, msg));
             return int_zero_expr(span);
         }
 

@@ -1206,7 +1206,7 @@ pub(crate) fn run(funcs: &mut [FunctionSsa], program: &Program) {
         return;
     }
 
-    for f in funcs.iter_mut() {
+    crate::c5::codegen::ssa::parallel::for_each_mut(funcs, |f| {
         let ext = extern_imm_data(f);
         // A value's id is its instruction index, so `insts[id]` is the
         // defining instruction.
@@ -1243,7 +1243,7 @@ pub(crate) fn run(funcs: &mut [FunctionSsa], program: &Program) {
             // compile-time constant.
             f.insts[i] = Inst::Imm(i64::from(op == BinOp::Ne));
         }
-    }
+    });
 }
 
 #[cfg(test)]

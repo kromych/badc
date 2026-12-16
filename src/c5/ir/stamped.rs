@@ -2,7 +2,8 @@
 //! since the table was made, and the holder of such a table.
 
 use alloc::vec::Vec;
-use core::cell::{Cell, RefCell};
+#[cfg(not(feature = "std"))]
+use core::cell::RefCell;
 use core::fmt;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -16,18 +17,22 @@ static ISSUED: AtomicU64 = AtomicU64::new(0);
 pub(crate) struct Stamped<T> {
     items: Vec<T>,
     /// Zero while none is held.
-    stamp: Cell<u64>,
+    stamp: AtomicU64,
 }
 
 impl<T> Stamped<T> {
     pub(crate) fn stamp(&self) -> u64 {
-        match self.stamp.get() {
-            0 => {
-                let s = ISSUED.fetch_add(1, Ordering::Relaxed) + 1;
-                self.stamp.set(s);
-                s
-            }
-            s => s,
+        let cur = self.stamp.load(Ordering::Relaxed);
+        if cur != 0 {
+            return cur;
+        }
+        let fresh = ISSUED.fetch_add(1, Ordering::Relaxed) + 1;
+        match self
+            .stamp
+            .compare_exchange(0, fresh, Ordering::Relaxed, Ordering::Relaxed)
+        {
+            Ok(_) => fresh,
+            Err(existing) => existing,
         }
     }
 }
@@ -56,7 +61,7 @@ impl<T: Clone> Clone for Stamped<T> {
     fn clone(&self) -> Self {
         Self {
             items: self.items.clone(),
-            stamp: self.stamp.clone(),
+            stamp: AtomicU64::new(self.stamp.load(Ordering::Relaxed)),
         }
     }
 }
@@ -71,7 +76,7 @@ impl<T> From<Vec<T>> for Stamped<T> {
     fn from(items: Vec<T>) -> Self {
         Self {
             items,
-            stamp: Cell::new(0),
+            stamp: AtomicU64::new(0),
         }
     }
 }
@@ -108,26 +113,56 @@ impl<'a, T> IntoIterator for &'a mut Stamped<T> {
 
 /// A table derived from a body, held with the key of the body state it was
 /// derived from.
+#[cfg(feature = "std")]
+pub(crate) struct Derived<K, T>(std::sync::Mutex<Option<(K, T)>>);
+
+#[cfg(not(feature = "std"))]
 #[derive(Clone)]
 pub(crate) struct Derived<K, T>(RefCell<Option<(K, T)>>);
+
+#[cfg(feature = "std")]
+impl<K: Clone, T: Clone> Clone for Derived<K, T> {
+    fn clone(&self) -> Self {
+        let inner = self.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        Self(std::sync::Mutex::new(inner))
+    }
+}
 
 impl<K: PartialEq, T: Clone> Derived<K, T> {
     /// The held table, if it was derived at `key`.
     pub(crate) fn held(&self, key: &K) -> Option<T> {
-        match &*self.0.borrow() {
+        #[cfg(feature = "std")]
+        let guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(not(feature = "std"))]
+        let guard = self.0.borrow();
+        match &*guard {
             Some((k, t)) if k == key => Some(t.clone()),
             _ => None,
         }
     }
 
     pub(crate) fn hold(&self, key: K, table: T) {
-        *self.0.borrow_mut() = Some((key, table));
+        #[cfg(feature = "std")]
+        {
+            *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, table));
+        }
+        #[cfg(not(feature = "std"))]
+        {
+            *self.0.borrow_mut() = Some((key, table));
+        }
     }
 }
 
 impl<K, T> Default for Derived<K, T> {
     fn default() -> Self {
-        Self(RefCell::new(None))
+        #[cfg(feature = "std")]
+        {
+            Self(std::sync::Mutex::new(None))
+        }
+        #[cfg(not(feature = "std"))]
+        {
+            Self(RefCell::new(None))
+        }
     }
 }
 

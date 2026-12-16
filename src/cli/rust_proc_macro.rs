@@ -3563,13 +3563,13 @@ fn fnv1a_update(mut h: u64, bytes: &[u8]) -> u64 {
     h
 }
 
-fn build_or_get_dispatcher(
+fn prepare_dispatcher_plan(
     cli: &Cli,
     files: &[SourceFile],
     file_crates: &[Option<String>],
     entries: &[ProcMacroEntry],
     used_entries: &BTreeSet<usize>,
-) -> Option<PathBuf> {
+) -> (BTreeSet<String>, String) {
     let mut seed_crates = BTreeSet::new();
     for &ei in used_entries {
         seed_crates.insert(entries[ei].pm_crate.clone());
@@ -3642,7 +3642,27 @@ fn main() {{
 }}
 "#
     );
+    (dep_crates, driver_src)
+}
 
+fn build_or_get_dispatcher(
+    cli: &Cli,
+    files: &[SourceFile],
+    file_crates: &[Option<String>],
+    entries: &[ProcMacroEntry],
+    used_entries: &BTreeSet<usize>,
+) -> Option<PathBuf> {
+    let (dep_crates, driver_src) =
+        prepare_dispatcher_plan(cli, files, file_crates, entries, used_entries);
+    compile_or_get_dispatcher(cli, &dep_crates, &driver_src, 0)
+}
+
+fn compile_or_get_dispatcher(
+    cli: &Cli,
+    dep_crates: &BTreeSet<String>,
+    driver_src: &str,
+    job_idx: usize,
+) -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     h = fnv1a_update(h, driver_src.as_bytes());
@@ -3694,9 +3714,9 @@ fn main() {{
     }
 
     let pid = std::process::id();
-    let src_path = cache_dir.join(format!("pm_{h:016x}_{pid}.rs"));
-    let tmp_bin = cache_dir.join(format!("pm_{h:016x}_{pid}.tmp"));
-    std::fs::write(&src_path, &driver_src).ok()?;
+    let src_path = cache_dir.join(format!("pm_{h:016x}_{pid}_{job_idx}.rs"));
+    let tmp_bin = cache_dir.join(format!("pm_{h:016x}_{pid}_{job_idx}.tmp"));
+    std::fs::write(&src_path, driver_src).ok()?;
 
     let mut cmd = Command::new(&exe);
     let next_depth = std::env::var("BADC_PM_DEPTH")
@@ -3832,25 +3852,58 @@ fn run_and_splice(
     }
 
     let mut outputs: Vec<Option<String>> = vec![None; calls.len()];
-    for (_pm_crate, indices) in by_crate {
-        let used_entries: BTreeSet<usize> = indices.iter().map(|&ci| calls[ci].entry_idx).collect();
-        let Some(bin) = build_or_get_dispatcher(cli, files, file_crates, entries, &used_entries)
-        else {
-            continue;
-        };
-        let requests: Vec<(String, String, String)> = indices
-            .iter()
-            .map(|&ci| {
-                let c = &calls[ci];
-                let e = &entries[c.entry_idx];
-                (
-                    format!("{}::{}", e.pm_crate, e.fn_name),
-                    c.attr_src.clone(),
-                    c.item_src.clone(),
-                )
+    let jobs: Vec<_> = by_crate
+        .into_values()
+        .map(|indices| {
+            let used_entries: BTreeSet<usize> =
+                indices.iter().map(|&ci| calls[ci].entry_idx).collect();
+            let (dep_crates, driver_src) =
+                prepare_dispatcher_plan(cli, files, file_crates, entries, &used_entries);
+            let requests: Vec<(String, String, String)> = indices
+                .iter()
+                .map(|&ci| {
+                    let c = &calls[ci];
+                    let e = &entries[c.entry_idx];
+                    (
+                        format!("{}::{}", e.pm_crate, e.fn_name),
+                        c.attr_src.clone(),
+                        c.item_src.clone(),
+                    )
+                })
+                .collect();
+            (indices, dep_crates, driver_src, requests)
+        })
+        .collect();
+    let batch_results: Vec<(Vec<usize>, Option<Vec<String>>)> = if jobs.len() <= 1 {
+        jobs.into_iter()
+            .enumerate()
+            .map(|(job_idx, (indices, dep_crates, driver_src, requests))| {
+                let res = compile_or_get_dispatcher(cli, &dep_crates, &driver_src, job_idx)
+                    .and_then(|bin| invoke_dispatcher(&bin, &requests));
+                (indices, res)
             })
-            .collect();
-        if let Some(crate_outs) = invoke_dispatcher(&bin, &requests) {
+            .collect()
+    } else {
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = jobs
+                .into_iter()
+                .enumerate()
+                .map(|(job_idx, (indices, dep_crates, driver_src, requests))| {
+                    scope.spawn(move || {
+                        let res = compile_or_get_dispatcher(cli, &dep_crates, &driver_src, job_idx)
+                            .and_then(|bin| invoke_dispatcher(&bin, &requests));
+                        (indices, res)
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("proc-macro dispatcher thread panicked"))
+                .collect()
+        })
+    };
+    for (indices, crate_outs) in batch_results {
+        if let Some(crate_outs) = crate_outs {
             for (ci, out_s) in indices.into_iter().zip(crate_outs) {
                 outputs[ci] = Some(out_s);
             }

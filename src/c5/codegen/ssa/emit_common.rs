@@ -3430,34 +3430,30 @@ fn allocate_unit(
         super::alias::CallSummaries::empty()
     };
     pipeline.run("ssa::reg_alloc::allocate", ssa_funcs, |funcs| {
-        funcs
-            .iter_mut()
-            .map(|f| {
-                if target.is_x86_64() {
-                    super::vector_slots::fp_lane_loads(f);
-                    f.frees_rbp = super::super::x86_64::emit::frame_pointer_free(f, target, native);
-                } else if target == super::super::Target::LinuxAarch64 {
-                    f.frees_rbp =
-                        super::super::aarch64::emit::frame_pointer_free(f, target, native);
-                }
-                super::mem2reg::zero_read_undefs(f);
-                if native.optimizes() && !f.has_seh() {
-                    let capacity = super::reg_alloc::bank_capacity(target, native.fixed_regs);
-                    super::pressure_order::lower_peaks(f, capacity);
-                    super::remat::split_across_calls(f, target);
-                    super::licm::allocate_hoisted_with_summaries(
-                        f,
-                        target,
-                        native.fixed_regs,
-                        data_len,
-                        objects,
-                        &call_summaries,
-                    )
-                } else {
-                    super::reg_alloc::allocate(f, target, native.fixed_regs)
-                }
-            })
-            .collect()
+        super::parallel::map_mut(funcs, |f| {
+            if target.is_x86_64() {
+                super::vector_slots::fp_lane_loads(f);
+                f.frees_rbp = super::super::x86_64::emit::frame_pointer_free(f, target, native);
+            } else if target == super::super::Target::LinuxAarch64 {
+                f.frees_rbp = super::super::aarch64::emit::frame_pointer_free(f, target, native);
+            }
+            super::mem2reg::zero_read_undefs(f);
+            if native.optimizes() && !f.has_seh() {
+                let capacity = super::reg_alloc::bank_capacity(target, native.fixed_regs);
+                super::pressure_order::lower_peaks(f, capacity);
+                super::remat::split_across_calls(f, target);
+                super::licm::allocate_hoisted_with_summaries(
+                    f,
+                    target,
+                    native.fixed_regs,
+                    data_len,
+                    objects,
+                    &call_summaries,
+                )
+            } else {
+                super::reg_alloc::allocate(f, target, native.fixed_regs)
+            }
+        })
     })
 }
 
@@ -3646,8 +3642,10 @@ pub(crate) fn lower_unit<B: LowerTarget>(
     // run.
     let abs32 = native.abs32_addrs(target);
     let extern_abs = abs32 && native.code_model == super::super::CodeModel::Kernel;
-    for f in ssa_funcs.iter_mut() {
-        prepare_for_allocation(f, target, &native, (abs32, extern_abs))?;
+    for res in super::parallel::map_mut(&mut ssa_funcs, |f| {
+        prepare_for_allocation(f, target, &native, (abs32, extern_abs))
+    }) {
+        res?;
     }
     let ssa_allocs = allocate_unit(pipeline, &mut ssa_funcs, program, target, &native, &objects);
     #[cfg(feature = "std")]

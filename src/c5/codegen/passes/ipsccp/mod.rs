@@ -205,7 +205,7 @@ impl FuncState {
 
 struct Solver<'a> {
     funcs: &'a [FunctionSsa],
-    ent_pc_to_idx: BTreeMap<usize, usize>,
+    ent_pc_to_idx: &'a BTreeMap<usize, usize>,
     /// Which code addresses are not null: functions defined here, not weak.
     addr_facts: super::constfold::AddrFacts,
     opaque: BTreeSet<usize>,
@@ -213,6 +213,7 @@ struct Solver<'a> {
     cfg_worklist: Vec<(usize, BlockId)>,
     ssa_worklist: Vec<(usize, ValueId)>,
     ctfe_cache: BTreeMap<(usize, Vec<i64>), Option<i64>>,
+    ctfe_prog: Option<vm::CtfeProgram<'a>>,
     ctfe_calls_used: usize,
     data: &'a [u8],
     const_data: ConstData<'a>,
@@ -224,15 +225,11 @@ struct Solver<'a> {
 impl<'a> Solver<'a> {
     fn new(
         funcs: &'a [FunctionSsa],
+        ent_pc_to_idx: &'a BTreeMap<usize, usize>,
         program: &'a Program,
         target: Target,
         hooked: &BTreeSet<usize>,
     ) -> Self {
-        let ent_pc_to_idx: BTreeMap<usize, usize> = funcs
-            .iter()
-            .enumerate()
-            .map(|(i, f)| (f.ent_pc, i))
-            .collect();
         let escaping = escaping_functions(funcs, program, target);
         let interposable: BTreeSet<usize> = if program.interposable_refs {
             program
@@ -275,14 +272,15 @@ impl<'a> Solver<'a> {
             mutable_ranges.push((off, off + 8));
         }
 
-        let mut states = Vec::with_capacity(funcs.len());
-        let mut cfg_worklist = Vec::new();
-        for (fi, f) in funcs.iter().enumerate() {
+        let states: Vec<FuncState> = crate::c5::codegen::ssa::parallel::map_slice(funcs, |f| {
             let closed =
                 f.is_internal && !f.is_variadic && !f.is_naked && !escaping.contains(&f.ent_pc);
             let binds_here = !opaque.contains(&f.ent_pc);
-            states.push(FuncState::new(f, closed, binds_here));
-            if !closed && !f.blocks.is_empty() {
+            FuncState::new(f, closed, binds_here)
+        });
+        let mut cfg_worklist = Vec::new();
+        for (fi, (f, st)) in funcs.iter().zip(&states).enumerate() {
+            if !st.closed_callers && !f.blocks.is_empty() {
                 cfg_worklist.push((fi, 0));
             }
         }
@@ -296,6 +294,7 @@ impl<'a> Solver<'a> {
             cfg_worklist,
             ssa_worklist: Vec::new(),
             ctfe_cache: BTreeMap::new(),
+            ctfe_prog: None,
             ctfe_calls_used: 0,
             data: &program.data,
             const_data: ConstData::build(program),
@@ -427,15 +426,10 @@ impl<'a> Solver<'a> {
             opaque: &self.opaque,
             static_end: self.static_end,
         };
-        let res = vm::run_ctfe_call(
-            self.funcs,
-            self.data,
-            callee.ent_pc,
-            args,
-            self.target,
-            &cfg,
-        )
-        .ok();
+        let prog = self.ctfe_prog.get_or_insert_with(|| {
+            vm::CtfeProgram::new(self.funcs, self.ent_pc_to_idx, self.target)
+        });
+        let res = prog.run_call(self.data, callee.ent_pc, args, &cfg).ok();
         self.ctfe_cache.insert(key, res);
         res
     }
@@ -1087,7 +1081,12 @@ pub(crate) fn run(
     hooked: &BTreeSet<usize>,
 ) -> IpsccpResult {
     let states = {
-        let mut solver = Solver::new(funcs, program, target, hooked);
+        let ent_pc_to_idx: BTreeMap<usize, usize> = funcs
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.ent_pc, i))
+            .collect();
+        let mut solver = Solver::new(funcs, &ent_pc_to_idx, program, target, hooked);
         solver.run();
         solver.states
     };
@@ -1095,20 +1094,29 @@ pub(crate) fn run(
     let mut param_ranges: BTreeMap<usize, Vec<Range>> = BTreeMap::new();
     let mut touched: BTreeSet<usize> = BTreeSet::new();
 
-    for (fi, func) in funcs.iter_mut().enumerate() {
-        let st = &states[fi];
-        if st.closed_callers && !st.param_vals.is_empty() {
-            let ranges: Vec<Range> = st
-                .param_vals
-                .iter()
-                .map(|v| v.as_range().unwrap_or(UNIVERSE))
-                .collect();
-            if ranges.iter().any(|r| !r.is_universe()) {
-                param_ranges.insert(func.ent_pc, ranges);
-            }
+    let mut pairs: Vec<(&mut FunctionSsa, &FuncState)> =
+        funcs.iter_mut().zip(states.iter()).collect();
+    let results: Vec<(usize, Option<Vec<Range>>, bool)> =
+        crate::c5::codegen::ssa::parallel::map_mut(&mut pairs, |&mut (ref mut func, st)| {
+            let ranges = if st.closed_callers && !st.param_vals.is_empty() {
+                let r: Vec<Range> = st
+                    .param_vals
+                    .iter()
+                    .map(|v| v.as_range().unwrap_or(UNIVERSE))
+                    .collect();
+                r.iter().any(|x| !x.is_universe()).then_some(r)
+            } else {
+                None
+            };
+            let changed = materialize_func(func, st) > 0;
+            (func.ent_pc, ranges, changed)
+        });
+    for (ent_pc, ranges, changed) in results {
+        if let Some(r) = ranges {
+            param_ranges.insert(ent_pc, r);
         }
-        if materialize_func(func, st) > 0 {
-            touched.insert(func.ent_pc);
+        if changed {
+            touched.insert(ent_pc);
         }
     }
 

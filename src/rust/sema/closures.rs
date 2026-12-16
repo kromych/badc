@@ -940,7 +940,7 @@ impl<'a> BodyChecker<'a> {
             async_ref_captures: BTreeMap::new(),
             async_field_captures: BTreeMap::new(),
             in_async: false,
-            hint_env: Vec::new(),
+            hint_env: super::body::HintEnv::new(),
             hint_target_gid: None,
             hint_prefer_slice: false,
             hint_prefer_int: false,
@@ -2277,7 +2277,7 @@ impl<'a> BodyChecker<'a> {
         if matches!(self.sema.types.get(ty), TypeKind::Ref { .. }) {
             return false;
         }
-        if let Some(&fid) = self.sema.inherent_methods.get(&(ty, String::from(method))) {
+        if let Some(fid) = self.sema.get_inherent_method(ty, method) {
             return matches!(
                 self.sema.fn_sigs[fid.0 as usize].self_param,
                 Some((false, _))
@@ -2327,7 +2327,7 @@ impl<'a> BodyChecker<'a> {
                 via_box_only = false;
                 dty = inner;
             }
-            if let Some(&fid) = self.sema.inherent_methods.get(&(dty, String::from(method))) {
+            if let Some(fid) = self.sema.get_inherent_method(dty, method) {
                 let sig = &self.sema.fn_sigs[fid.0 as usize];
                 if sig.self_param.is_none() && sig.params.first() == Some(&ty) {
                     return true;

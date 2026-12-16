@@ -39,6 +39,7 @@ use crate::c5::ir::CallOperands;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
+use hashbrown::{HashMap, HashSet};
 
 use crate::c5::codegen::Abi;
 use crate::c5::codegen::abi_classify::{AggClass, classify_aggregate};
@@ -265,7 +266,7 @@ impl SlotPlacement<'_> {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct CallerRegions {
     /// Shared region for call-free bodies: `(base, size)` slot-magnitude
     /// record occupying offsets `-(base + 1) ..= -(base + size)`.
@@ -454,27 +455,24 @@ struct CallGraphSccs {
 
 fn call_graph_sccs(funcs: &[FunctionSsa]) -> CallGraphSccs {
     let n = funcs.len();
-    let idx_of: BTreeMap<usize, usize> = funcs
+    let idx_of: HashMap<usize, usize> = funcs
         .iter()
         .enumerate()
         .map(|(i, f)| (f.ent_pc, i))
         .collect();
-    let succ: Vec<Vec<usize>> = funcs
-        .iter()
-        .map(|f| {
-            let mut out: Vec<usize> = f
-                .insts
-                .iter()
-                .filter_map(|i| match i {
-                    Inst::Call { target_pc, .. } => idx_of.get(target_pc).copied(),
-                    _ => None,
-                })
-                .collect();
-            out.sort_unstable();
-            out.dedup();
-            out
-        })
-        .collect();
+    let succ: Vec<Vec<usize>> = crate::c5::codegen::ssa::parallel::map_slice(funcs, |f| {
+        let mut out: Vec<usize> = f
+            .insts
+            .iter()
+            .filter_map(|i| match i {
+                Inst::Call { target_pc, .. } => idx_of.get(target_pc).copied(),
+                _ => None,
+            })
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    });
     let mut index = vec![usize::MAX; n];
     let mut low = vec![0usize; n];
     let mut on_stack = vec![false; n];
@@ -580,33 +578,51 @@ fn call_graph_sccs(funcs: &[FunctionSsa]) -> CallGraphSccs {
 fn devirtualize_indirect_calls(
     funcs: &mut [FunctionSsa],
     sp_tainted: &BTreeSet<usize>,
-    regions: &BTreeMap<usize, CallerRegions>,
+    regions: &[Option<CallerRegions>],
     code_syms: &BTreeMap<u32, usize>,
     extern_fns: &BTreeMap<usize, ExternFnTarget>,
+    only_funcs: Option<&[usize]>,
 ) -> Vec<usize> {
-    let idx_of: BTreeMap<usize, usize> = funcs
+    // Fast pre-scan: skip building the global call-graph maps when no candidate
+    // function contains a `CallIndirect` targeting an `ImmCode`.
+    let has_imm_code_indirect = |f: &FunctionSsa| {
+        f.insts.iter().any(|inst| {
+            matches!(
+                inst,
+                Inst::CallIndirect { target, .. }
+                    if matches!(f.insts.get(*target as usize), Some(Inst::ImmCode(_)))
+            )
+        })
+    };
+    let mut cand_funcs: Vec<usize> = Vec::new();
+    match only_funcs {
+        Some(list) => {
+            for &fi in list {
+                if has_imm_code_indirect(&funcs[fi]) {
+                    cand_funcs.push(fi);
+                }
+            }
+        }
+        None => {
+            for (fi, f) in funcs.iter().enumerate() {
+                if has_imm_code_indirect(f) {
+                    cand_funcs.push(fi);
+                }
+            }
+        }
+    }
+    if cand_funcs.is_empty() {
+        return Vec::new();
+    }
+    let idx_of: HashMap<usize, usize> = funcs
         .iter()
         .enumerate()
         .map(|(i, f)| (f.ent_pc, i))
         .collect();
-    let variadic: BTreeMap<usize, bool> = funcs.iter().map(|f| (f.ent_pc, f.is_variadic)).collect();
-    let conv: BTreeMap<usize, crate::c5::codegen::CallConv> =
-        funcs.iter().map(|f| (f.ent_pc, f.conv)).collect();
-    // Direct-call adjacency by function index, extended as rewrites land
-    // so every reachability check runs against the current graph.
-    let mut succ: Vec<BTreeSet<usize>> = funcs
-        .iter()
-        .map(|f| {
-            f.insts
-                .iter()
-                .filter_map(|i| match i {
-                    Inst::Call { target_pc, .. } => idx_of.get(target_pc).copied(),
-                    _ => None,
-                })
-                .collect()
-        })
-        .collect();
-    let reach_set = |succ: &[BTreeSet<usize>], from: usize| -> Vec<bool> {
+    // Direct-call adjacency by function index, built lazily on first in-unit
+    // target and extended as rewrites land.
+    let mut succ_opt: Option<Vec<Vec<usize>>> = None;
+    let reach_set = |succ: &[Vec<usize>], from: usize| -> Vec<bool> {
         let mut seen = vec![false; succ.len()];
         let mut work = vec![from];
         while let Some(v) = work.pop() {
@@ -618,10 +634,11 @@ fn devirtualize_indirect_calls(
         seen
     };
     let mut changed: Vec<usize> = Vec::new();
-    for fi in 0..funcs.len() {
+    for fi in cand_funcs {
         let ref_sym: BTreeMap<u32, u32> = funcs[fi].extern_imm_code_refs.iter().copied().collect();
         let recorded: Vec<usize> = regions
-            .get(&funcs[fi].ent_pc)
+            .get(fi)
+            .and_then(Option::as_ref)
             .map(|r| {
                 r.per_callee
                     .keys()
@@ -651,7 +668,7 @@ fn devirtualize_indirect_calls(
             // so no cycle or region record constrains the edge. The
             // direct call takes the placeholder ent_pc, the form the
             // walker emits for a call to a declared function.
-            if !idx_of.contains_key(k) {
+            let Some(&ki) = idx_of.get(k) else {
                 let Some(ext) = extern_fns.get(k) else {
                     continue;
                 };
@@ -665,22 +682,38 @@ fn devirtualize_indirect_calls(
                 }
                 rewrites.push((ci, *k, None));
                 continue;
-            }
+            };
             if let Some(sym) = ref_sym.get(target)
                 && code_syms.get(sym) != Some(k)
             {
                 continue;
             }
-            let Some(&ki) = idx_of.get(k) else { continue };
             // The pointer's declared prototype has to be the callee's:
             // the direct call the rewrite produces marshals per the
             // definition's variadic-ness and calling convention, so a
             // pointer that disagrees with either would change the call.
-            if variadic[k] != *callee_variadic || conv[k] != *callee_conv || sp_tainted.contains(k)
+            if funcs[ki].is_variadic != *callee_variadic
+                || funcs[ki].conv != *callee_conv
+                || sp_tainted.contains(k)
             {
                 continue;
             }
-            let reach = reach_set(&succ, ki);
+            let succ = succ_opt.get_or_insert_with(|| {
+                crate::c5::codegen::ssa::parallel::map_slice(funcs, |f| {
+                    let mut out: Vec<usize> = f
+                        .insts
+                        .iter()
+                        .filter_map(|i| match i {
+                            Inst::Call { target_pc, .. } => idx_of.get(target_pc).copied(),
+                            _ => None,
+                        })
+                        .collect();
+                    out.sort_unstable();
+                    out.dedup();
+                    out
+                })
+            });
+            let reach = reach_set(succ, ki);
             if reach[fi] || recorded.iter().any(|&r| reach[r]) {
                 continue;
             }
@@ -692,8 +725,11 @@ fn devirtualize_indirect_calls(
                 unreachable!("collected above");
             };
             funcs[fi].insts[ci] = Inst::Call { target_pc, call };
-            if let Some(ki) = ki {
-                succ[fi].insert(ki);
+            if let Some(ki) = ki
+                && let Some(succ) = succ_opt.as_mut()
+                && !succ[fi].contains(&ki)
+            {
+                succ[fi].push(ki);
             }
             if changed.last() != Some(&fi) {
                 changed.push(fi);
@@ -1745,7 +1781,7 @@ struct CalleeFacts {
 }
 
 /// Facts keyed by callee entry pc.
-type FactsMap = BTreeMap<usize, CalleeFacts>;
+type FactsMap<'a> = HashMap<usize, &'a CalleeFacts>;
 
 #[cfg(test)]
 thread_local! {
@@ -1762,35 +1798,30 @@ thread_local! {
 /// candidates. `build` is the only constructor, so the entry count it
 /// records covers every candidate set the pass holds.
 struct CandidatePool<'a> {
-    map: BTreeMap<usize, &'a FunctionSsa>,
+    map: HashMap<usize, &'a FunctionSsa>,
     /// Entry pcs of candidates whose loops were unrolled, at most two:
     /// a caller excludes only its own entry, so two settle the query.
     unrolled: Vec<usize>,
 }
 
 impl<'a> CandidatePool<'a> {
-    fn build(src: &'a [FunctionSsa], keep: impl Fn(&FunctionSsa) -> bool) -> Self {
-        let map: BTreeMap<usize, &'a FunctionSsa> = src
-            .iter()
-            .filter(|c| keep(c))
-            .map(|c| (c.ent_pc, c))
-            .collect();
+    fn build(src: &[&'a FunctionSsa], keep: impl Fn(&FunctionSsa) -> bool) -> Self {
+        let mut map: HashMap<usize, &'a FunctionSsa> = HashMap::new();
+        let mut unrolled: Vec<usize> = Vec::new();
+        for &c in src {
+            if keep(c) {
+                map.insert(c.ent_pc, c);
+                if c.did_unroll && unrolled.len() < 2 {
+                    unrolled.push(c.ent_pc);
+                }
+            }
+        }
         #[cfg(test)]
         CANDIDATE_ENTRIES.with(|n| n.set(n.get() + map.len()));
-        let unrolled = map
-            .iter()
-            .filter(|(_, c)| c.did_unroll)
-            .map(|(&pc, _)| pc)
-            .take(2)
-            .collect();
         CandidatePool { map, unrolled }
     }
 
-    fn view(
-        &self,
-        exclude: usize,
-        caller_section: Option<alloc::string::String>,
-    ) -> CandidateSet<'_, 'a> {
+    fn view<'p>(&'p self, exclude: usize, caller_section: Option<&'p str>) -> CandidateSet<'p, 'a> {
         CandidateSet {
             pool: self,
             exclude,
@@ -1811,7 +1842,7 @@ impl<'a> CandidatePool<'a> {
 struct CandidateSet<'p, 'a> {
     pool: &'p CandidatePool<'a>,
     exclude: usize,
-    caller_section: Option<alloc::string::String>,
+    caller_section: Option<&'p str>,
 }
 
 impl<'a> CandidateSet<'_, 'a> {
@@ -1820,7 +1851,9 @@ impl<'a> CandidateSet<'_, 'a> {
             None
         } else {
             self.pool.map.get(pc).filter(|c| {
-                c.is_always_inline || c.section.is_none() || c.section == self.caller_section
+                c.is_always_inline
+                    || c.section.is_none()
+                    || c.section.as_deref() == self.caller_section
             })
         }
     }
@@ -2119,26 +2152,50 @@ fn emitted_after_cleanup(func: &FunctionSsa, bound: usize) -> usize {
 /// it. Components come in ascending id order, which visits callees
 /// first, so one pass settles every count. A body `shape` rejects is
 /// neither admitted nor counted, and its entry stays 0.
-fn inlined_inst_counts(
+fn inlined_inst_counts_cached(
     funcs: &[FunctionSsa],
     shape: &[bool],
     sccs: &CallGraphSccs,
     cap: u32,
+    idx_of: &HashMap<usize, usize>,
+    order: &[usize],
+    cleaned_cache: &mut [Option<(usize, usize)>],
 ) -> Vec<usize> {
-    let idx_of: BTreeMap<usize, usize> = funcs
+    let need_clean: Vec<(usize, usize)> = order
         .iter()
-        .enumerate()
-        .map(|(i, f)| (f.ent_pc, i))
+        .copied()
+        .filter(|&i| shape[i])
+        .filter_map(|i| {
+            let bound = body_cap(&funcs[i], cap);
+            match cleaned_cache[i] {
+                Some((b, _)) if b == bound => None,
+                _ => Some((i, bound)),
+            }
+        })
         .collect();
-    let mut order: Vec<usize> = (0..funcs.len()).collect();
-    order.sort_by_key(|&i| sccs.comp[i]);
+    if !need_clean.is_empty() {
+        let computed = crate::c5::codegen::ssa::parallel::map_slice(&need_clean, |&(i, bound)| {
+            (i, bound, emitted_after_cleanup(&funcs[i], bound))
+        });
+        for (i, bound, v) in computed {
+            cleaned_cache[i] = Some((bound, v));
+        }
+    }
     let mut est = vec![0usize; funcs.len()];
     let mut admitted = vec![false; funcs.len()];
-    for i in order {
+    for &i in order {
         if !shape[i] {
             continue;
         }
-        let mut n = emitted_after_cleanup(&funcs[i], body_cap(&funcs[i], cap));
+        let bound = body_cap(&funcs[i], cap);
+        let mut n = match cleaned_cache[i] {
+            Some((b, cached)) if b == bound => cached,
+            _ => {
+                let v = emitted_after_cleanup(&funcs[i], bound);
+                cleaned_cache[i] = Some((bound, v));
+                v
+            }
+        };
         for inst in &funcs[i].insts {
             let Inst::Call { target_pc, .. } = inst else {
                 continue;
@@ -2154,9 +2211,27 @@ fn inlined_inst_counts(
             n = n.saturating_add(est[j].saturating_sub(1));
         }
         est[i] = n;
-        admitted[i] = shape[i] && n <= body_cap(&funcs[i], cap);
+        admitted[i] = shape[i] && n <= bound;
     }
     est
+}
+
+#[cfg(test)]
+fn inlined_inst_counts(
+    funcs: &[FunctionSsa],
+    shape: &[bool],
+    sccs: &CallGraphSccs,
+    cap: u32,
+) -> Vec<usize> {
+    let idx_of: HashMap<usize, usize> = funcs
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.ent_pc, i))
+        .collect();
+    let mut order: Vec<usize> = (0..funcs.len()).collect();
+    order.sort_by_key(|&i| sccs.comp[i]);
+    let mut cache = vec![None; funcs.len()];
+    inlined_inst_counts_cached(funcs, shape, sccs, cap, &idx_of, &order, &mut cache)
 }
 
 /// Map a single operand `v` through `remap`. `NO_VALUE` stays.
@@ -3999,7 +4074,7 @@ fn calls_a_candidate(caller: &FunctionSsa, callees: &CandidateSet<'_, '_>) -> bo
 fn inline_caller(
     caller: &mut FunctionSsa,
     callees: &CandidateSet<'_, '_>,
-    facts: &FactsMap,
+    facts: &FactsMap<'_>,
     placement: &mut SlotPlacement<'_>,
 ) -> bool {
     // Without a call naming a candidate neither splice path can fire.
@@ -4450,7 +4525,7 @@ fn inline_caller(
 fn splice_multi_block(
     caller: &mut FunctionSsa,
     callees: &CandidateSet<'_, '_>,
-    facts: &FactsMap,
+    facts: &FactsMap<'_>,
     placement: &mut SlotPlacement<'_>,
 ) -> bool {
     // The multi-block inlinable Call sites, bounded by a generous step cap to
@@ -4638,7 +4713,7 @@ pub(crate) fn run(
     // the tape before candidacy is evaluated; the sweep is independent of
     // the splicing below, so it runs even with inlining disabled.
     let sp_tainted = crate::c5::ir::sp_asm_reachers(funcs);
-    devirtualize_indirect_calls(funcs, &sp_tainted, &BTreeMap::new(), code_syms, extern_fns);
+    devirtualize_indirect_calls(funcs, &sp_tainted, &[], code_syms, extern_fns, None);
     let any_mandatory = funcs.iter().any(|f| f.is_always_inline);
     if funcs.is_empty() || (cap == 0 && !any_mandatory) {
         #[cfg(feature = "codegen_test")]
@@ -4657,40 +4732,88 @@ pub(crate) fn run(
     // across the run: splicing only moves bodies along existing edges,
     // and the devirt sweep admits no edge that reaches stack-pointer asm
     // or closes a cycle.
+    let extract_call_targets = |f: &FunctionSsa| -> (Vec<(usize, usize)>, usize, bool) {
+        let mut targets: Vec<(usize, usize)> = Vec::new();
+        let mut self_sites = 0usize;
+        let mut recursive = false;
+        for blk in &f.blocks {
+            for pc in blk.inst_range.clone() {
+                if let Inst::Call { target_pc, .. } = f.insts[pc as usize] {
+                    if target_pc == f.ent_pc {
+                        recursive = true;
+                        self_sites += 1;
+                    } else if let Some((_, cnt)) =
+                        targets.iter_mut().find(|(pc, _)| *pc == target_pc)
+                    {
+                        *cnt += 1;
+                    } else {
+                        targets.push((target_pc, 1));
+                    }
+                }
+            }
+        }
+        if !recursive {
+            recursive = f
+                .insts
+                .iter()
+                .any(|i| matches!(i, Inst::Call { target_pc, .. } if *target_pc == f.ent_pc));
+        }
+        (targets, self_sites, recursive)
+    };
     let orig_locals: Vec<i64> = funcs.iter().map(|f| f.locals).collect();
-    let own_cells: Vec<i64> = funcs
-        .iter()
-        .map(|f| lasting_cells(f, &live_inst_mask(f), true, 0))
-        .collect();
-    let orig_insts: Vec<usize> = (funcs.iter())
-        .map(|f| {
-            *baseline
-                .entry(f.ent_pc)
-                .or_insert_with(|| emitted_inst_count(f))
-        })
-        .collect();
+    let initial = crate::c5::codegen::ssa::parallel::map_mut(funcs, |f| {
+        let live = live_inst_mask(f);
+        let cells = lasting_cells(f, &live, true, 0);
+        let emitted = emitted_over(f, &live);
+        let (targets, self_sites, rec) = extract_call_targets(f);
+        (cells, emitted, targets, self_sites, rec)
+    });
+    let mut own_cells: Vec<i64> = Vec::with_capacity(funcs.len());
+    let mut orig_insts: Vec<usize> = Vec::with_capacity(funcs.len());
+    let mut cur_emitted: Vec<Option<usize>> = Vec::with_capacity(funcs.len());
+    let mut call_targets: Vec<Vec<(usize, usize)>> = Vec::with_capacity(funcs.len());
+    let mut self_site_counts: Vec<usize> = Vec::with_capacity(funcs.len());
+    let mut is_recursive: Vec<bool> = Vec::with_capacity(funcs.len());
+    for (f, (cells, emitted, targets, self_sites, rec)) in funcs.iter().zip(initial) {
+        own_cells.push(cells);
+        orig_insts.push(*baseline.entry(f.ent_pc).or_insert(emitted));
+        cur_emitted.push(Some(emitted));
+        call_targets.push(targets);
+        self_site_counts.push(self_sites);
+        is_recursive.push(rec);
+    }
     let sccs = call_graph_sccs(funcs);
+    let idx_of: HashMap<usize, usize> = funcs
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.ent_pc, i))
+        .collect();
+    let mut scc_order: Vec<usize> = (0..funcs.len()).collect();
+    scc_order.sort_by_key(|&i| sccs.comp[i]);
     let cyclic = &sccs.cyclic;
-    let mut regions: BTreeMap<usize, CallerRegions> = BTreeMap::new();
+    let mut regions: Vec<Option<CallerRegions>> = alloc::vec![None; funcs.len()];
     let cycle_of: BTreeMap<usize, usize> = funcs
         .iter()
         .enumerate()
         .filter(|(_, f)| cyclic.contains(&f.ent_pc))
         .map(|(i, f)| (f.ent_pc, sccs.comp[i]))
         .collect();
-    let mut cycle_budgets: BTreeMap<usize, BTreeMap<usize, usize>> = BTreeMap::new();
-    for f in funcs.iter() {
-        let budget = cycle_budgets.entry(f.ent_pc).or_default();
-        for blk in &f.blocks {
-            for pc in blk.inst_range.clone() {
-                if let Inst::Call { target_pc, .. } = &f.insts[pc as usize]
-                    && let Some(&c) = cycle_of.get(target_pc)
-                {
-                    *budget.entry(c).or_default() += 1;
+    let mut cycle_budgets: Vec<BTreeMap<usize, usize>> = funcs
+        .iter()
+        .map(|f| {
+            let mut budget: BTreeMap<usize, usize> = BTreeMap::new();
+            for blk in &f.blocks {
+                for pc in blk.inst_range.clone() {
+                    if let Inst::Call { target_pc, .. } = &f.insts[pc as usize]
+                        && let Some(&c) = cycle_of.get(target_pc)
+                    {
+                        *budget.entry(c).or_default() += 1;
+                    }
                 }
             }
-        }
-    }
+            budget
+        })
+        .collect();
     // The size-driven rounds, then the rounds for functions reached by a
     // single call site (`CALLED_ONCE_CAP`), then internal functions with
     // 2..=4 call sites passing distinct constant arguments (`SPECIALIZED_CAP`).
@@ -4701,10 +4824,14 @@ pub(crate) fn run(
         Specialized,
     }
     let size_cap = cap;
-    // Per function, its candidacy at the cap it was judged at, kept while
-    // its body is: a round's splices and devirtualizations clear the
-    // entries of the functions they rewrite.
+    // Per function, cached candidacy, cleaned size estimate, splice facts, and
+    // pre-iteration body clone; a round's splices and devirtualizations clear
+    // the entries of the functions they rewrite.
     let mut verdicts: Vec<Option<(u32, bool)>> = alloc::vec![None; funcs.len()];
+    let mut cleaned_est: Vec<Option<(usize, usize)>> = alloc::vec![None; funcs.len()];
+    let mut cached_facts: Vec<Option<CalleeFacts>> = (0..funcs.len()).map(|_| None).collect();
+    let mut cached_bodies: Vec<Option<FunctionSsa>> = alloc::vec![None; funcs.len()];
+    let mut pending_devirt: Vec<usize> = Vec::new();
     for phase in [Phase::Size, Phase::CalledOnce, Phase::Specialized] {
         let cap = match phase {
             Phase::Size => size_cap,
@@ -4714,6 +4841,8 @@ pub(crate) fn run(
         if phase != Phase::Size && size_cap == 0 {
             break;
         }
+        let mut prev_pool_pcs: HashSet<usize> = HashSet::new();
+        let mut prev_modified: HashSet<usize> = HashSet::new();
         // Iterate to a fixed point: each pass re-evaluates candidacy on
         // the now-substituted function bodies, so a helper that became a
         // leaf after its own sub-calls were inlined becomes eligible on
@@ -4722,217 +4851,396 @@ pub(crate) fn run(
             // Pair up `CallIndirect` sites the previous round's splices put
             // next to an `ImmCode` argument, so the devirtualized call is an
             // inline candidate this round.
-            if iter > 0 || phase != Phase::Size {
-                for fi in
-                    devirtualize_indirect_calls(funcs, &sp_tainted, &regions, code_syms, extern_fns)
-                {
+            if !pending_devirt.is_empty() {
+                let to_scan = core::mem::take(&mut pending_devirt);
+                for fi in devirtualize_indirect_calls(
+                    funcs,
+                    &sp_tainted,
+                    &regions,
+                    code_syms,
+                    extern_fns,
+                    Some(&to_scan),
+                ) {
                     verdicts[fi] = None;
+                    cleaned_est[fi] = None;
+                    cached_facts[fi] = None;
+                    cached_bodies[fi] = None;
+                    cur_emitted[fi] = None;
+                    let (targets, self_sites, rec) = extract_call_targets(&funcs[fi]);
+                    call_targets[fi] = targets;
+                    self_site_counts[fi] = self_sites;
+                    is_recursive[fi] = rec;
+                    prev_modified.insert(fi);
                 }
             }
-            let sites = if phase != Phase::Size {
-                call_site_counts(funcs)
+            let sites: HashMap<usize, usize> = if phase != Phase::Size {
+                let mut m: HashMap<usize, usize> = HashMap::new();
+                for (fi, targets) in call_targets.iter().enumerate() {
+                    if self_site_counts[fi] > 0 {
+                        *m.entry(funcs[fi].ent_pc).or_default() += self_site_counts[fi];
+                    }
+                    for &(pc, cnt) in targets {
+                        *m.entry(pc).or_default() += cnt;
+                    }
+                }
+                m
             } else {
-                BTreeMap::new()
+                HashMap::new()
             };
-            let specialized = if phase == Phase::Specialized {
-                distinct_const_arg_callees(funcs)
+            let specialized: HashSet<usize> = if phase == Phase::Specialized {
+                let eligible: HashSet<usize> = funcs
+                    .iter()
+                    .filter(|f| {
+                        f.is_internal
+                            && sites
+                                .get(&f.ent_pc)
+                                .is_some_and(|&n| (2..=SPECIALIZED_MAX_SITES).contains(&n))
+                            && !escaping.contains(&f.ent_pc)
+                            && !cyclic.contains(&f.ent_pc)
+                    })
+                    .map(|f| f.ent_pc)
+                    .collect();
+                if eligible.is_empty() {
+                    HashSet::new()
+                } else {
+                    distinct_const_arg_callees(funcs, &call_targets, &eligible)
+                }
             } else {
-                BTreeSet::new()
+                HashSet::new()
             };
-            // The splice reads each callee's pre-iteration body while the
-            // callers are rewritten in place, so the candidates -- and only
-            // they -- are copied; a body no call site can splice is never
-            // read.
+            // Collect entry pcs actually targeted by a non-self non-SEH call
+            // so bodies with zero reachable call sites are never cloned or
+            // analyzed for splice facts.
+            let mut called: HashSet<usize> = HashSet::new();
+            for (fi, caller) in funcs.iter().enumerate() {
+                if caller.has_seh() || call_targets[fi].is_empty() {
+                    continue;
+                }
+                called.extend(call_targets[fi].iter().map(|&(pc, _)| pc));
+            }
+            if called.is_empty() {
+                break;
+            }
             // Shape and own-size verdict first; the expanded-size estimate
             // then declines a body whose own calls this pass will splice
             // into it, which the caller would pay once per site.
-            let shape: Vec<bool> = (funcs.iter().enumerate())
-                .map(|(fi, f)| {
-                    let phase_ok = match phase {
-                        Phase::Size => true,
-                        Phase::CalledOnce => {
-                            f.is_internal
-                                && sites.get(&f.ent_pc) == Some(&1)
-                                && !escaping.contains(&f.ent_pc)
-                                && !cyclic.contains(&f.ent_pc)
-                        }
-                        Phase::Specialized => {
-                            f.is_internal
-                                && sites
-                                    .get(&f.ent_pc)
-                                    .is_some_and(|&n| (2..=SPECIALIZED_MAX_SITES).contains(&n))
-                                && specialized.contains(&f.ent_pc)
-                                && !escaping.contains(&f.ent_pc)
-                                && !cyclic.contains(&f.ent_pc)
-                        }
-                    };
-                    phase_ok
-                        && match verdicts[fi] {
-                            Some((at, admitted)) if at == cap => admitted,
-                            _ => {
-                                let admitted = is_inline_candidate(f, cap, abi, None);
-                                verdicts[fi] = Some((cap, admitted));
-                                admitted
-                            }
-                        }
+            let phase_ok_vec: Vec<bool> = funcs
+                .iter()
+                .map(|f| match phase {
+                    Phase::Size => true,
+                    Phase::CalledOnce => {
+                        f.is_internal
+                            && sites.get(&f.ent_pc) == Some(&1)
+                            && !escaping.contains(&f.ent_pc)
+                            && !cyclic.contains(&f.ent_pc)
+                    }
+                    Phase::Specialized => {
+                        f.is_internal
+                            && sites
+                                .get(&f.ent_pc)
+                                .is_some_and(|&n| (2..=SPECIALIZED_MAX_SITES).contains(&n))
+                            && specialized.contains(&f.ent_pc)
+                            && !escaping.contains(&f.ent_pc)
+                            && !cyclic.contains(&f.ent_pc)
+                    }
                 })
                 .collect();
-            let est = inlined_inst_counts(funcs, &shape, &sccs, cap);
-            let bodies: Vec<FunctionSsa> = funcs
-                .iter()
-                .enumerate()
-                .filter(|(i, f)| shape[*i] && est[*i] <= body_cap(f, cap))
-                .map(|(_, f)| f.clone())
+            let need_verdict: Vec<usize> = (0..funcs.len())
+                .filter(|&fi| {
+                    phase_ok_vec[fi] && !matches!(verdicts[fi], Some((at, _)) if at == cap)
+                })
                 .collect();
-            if bodies.is_empty() {
-                break;
-            }
-            // The candidate bodies are fixed for this iteration, so their
-            // splice facts are derived once here rather than per caller and
-            // per call site.
-            let facts: FactsMap = bodies.iter().map(|c| (c.ent_pc, callee_facts(c))).collect();
-            // The two caller gates below are predicates over the candidate
-            // body alone, so each combination they select is one shared pool
-            // rather than a per-caller copy of the candidate map.
-            let marked =
-                |c: &FunctionSsa| c.is_always_inline || (marked_past_budget && c.is_inline);
-            let frame_free =
-                |c: &FunctionSsa| c.is_always_inline || facts[&c.ent_pc].frame_cost == 0;
-            let pools = [
-                CandidatePool::build(&bodies, |_| true),
-                CandidatePool::build(&bodies, marked),
-                CandidatePool::build(&bodies, frame_free),
-                CandidatePool::build(&bodies, |c| marked(c) && frame_free(c)),
-            ];
-            #[cfg(feature = "codegen_test")]
-            if trace {
-                eprintln!(
-                    "[inline] iter={iter} cap={cap} funcs={n} candidates={c}",
-                    n = funcs.len(),
-                    c = pools[0].map.len(),
-                );
-                for (pc, f) in &pools[0].map {
-                    eprintln!(
-                        "[inline] candidate ent_pc={pc} name={n} insts={i}",
-                        n = f.name,
-                        i = f.insts.len()
-                    );
+            if !need_verdict.is_empty() {
+                let computed = crate::c5::codegen::ssa::parallel::map_slice(&need_verdict, |&fi| {
+                    (fi, is_inline_candidate(&funcs[fi], cap, abi, None))
+                });
+                for (fi, admitted) in computed {
+                    verdicts[fi] = Some((cap, admitted));
                 }
             }
-            let mut changed = false;
-            for (fi, caller) in funcs.iter_mut().enumerate() {
-                // A spliced body would take no part of the caller's `__try`
-                // regions; such a caller keeps its calls.
-                if caller.has_seh() {
-                    continue;
-                }
-                // A self-recursive caller's frame is paid once per recursion
-                // level, so inlining that inflates it costs stack in proportion
-                // to the depth -- a per-callee body cap is not enough. Once such
-                // a caller's frame has grown past RECURSIVE_FRAME_SLOTS, keep
-                // only callees the source explicitly marked `inline`; a shallow
-                // recursion that only absorbs a leaf-sized helper stays under
-                // the threshold and is unaffected. A non-recursive caller is
-                // bounded by the cumulative code-growth budget instead, so small
-                // fragments cannot compound across the fixpoint into a function
-                // whose frame overflows a small stack. Both budgets are runtime
-                // stack / code-size heuristics, not a codegen bound: a marked
-                // callee is admitted at any caller size, and the frame it grows
-                // is representable up to the backends' addressable maximum,
-                // which the per-function emit checks and reports.
-                let recursive = caller.insts.iter().any(
-                    |i| matches!(i, Inst::Call { target_pc, .. } if *target_pc == caller.ent_pc),
-                );
-                // The frame as shared regions lay it out ([`CallerRegions`]).
-                let locals = regions
-                    .get(&caller.ent_pc)
-                    .map_or(caller.locals, |r| r.pooled_locals(caller.locals));
-                let only_marked = (recursive && locals > RECURSIVE_FRAME_SLOTS)
-                    || (caller.insts.len() + caller.blocks.len()
-                        > orig_insts[fi] + CALLER_INST_BUDGET
-                        && emitted_inst_count(caller) > orig_insts[fi] + CALLER_INST_BUDGET);
-                // Once a caller's frame has grown past CALLER_FRAME_SLOTS and
-                // multiplied its pre-inline size, keep a mandatory request and
-                // any candidate whose splice relocates no frame slots -- the
-                // gate bounds frame growth, and such a candidate causes none.
-                // The absolute bound is enforced per splice (see
-                // `inline_caller_multi_block`), where the growth is known
-                // exactly.
-                let only_frame_free = locals > CALLER_FRAME_SLOTS
-                    && locals > orig_locals[fi].saturating_mul(FRAME_GROWTH_FACTOR);
-                // Splicing a self-recursive call would expand indefinitely,
-                // so the caller's own entry is excluded from its view.
-                let local = pools[usize::from(only_marked) | (usize::from(only_frame_free) << 1)]
-                    .view(caller.ent_pc, caller.section.clone());
-                // The room below measures the whole caller.
-                if local.is_empty() || !calls_a_candidate(caller, &local) {
-                    continue;
-                }
-                // A caller with phis can inline single-block callees. The
-                // flat splice keeps block ids fixed, so a phi's incoming.0
-                // (a block id) stays valid, and the value-remap fixpoint
-                // converges every phi's incoming value -- including a loop
-                // back-edge whose definition follows the phi in array order.
-                // A computed-goto caller is handled the same way: the flat
-                // splice rebuilds the block array one-to-one, leaving every
-                // block id, `Inst::BlockAddr`, and `computed_goto_targets`
-                // entry valid. Multi-block splicing shifts block ids and
-                // carries each of those reference sets across the shift.
-                // The caller may change below, its candidacy with it.
-                verdicts[fi] = None;
-                let spliced = inline_caller(
-                    caller,
-                    &local,
-                    &facts,
-                    &mut SlotPlacement {
-                        regions: regions.entry(caller.ent_pc).or_insert_with(|| {
-                            CallerRegions::new(
-                                repacked
-                                    && crate::c5::codegen::ssa::slot_coalesce::shares_storage(
-                                        caller,
-                                    ),
-                            )
-                        }),
-                        cyclic,
-                        sp_tainted: &sp_tainted,
-                        orig_locals: orig_locals[fi],
-                        own_cells: own_cells[fi],
-                        stack,
-                        cycle_of: &cycle_of,
-                        cycle_budget: cycle_budgets.entry(caller.ent_pc).or_default(),
-                        whole_vector: if abi.arch == crate::c5::codegen::Arch::X86_64 {
-                            32
-                        } else {
-                            16
-                        },
-                        room: (!marked_past_budget).then(|| {
-                            (orig_insts[fi] + CALLER_INST_BUDGET)
-                                .saturating_sub(emitted_inst_count(caller))
-                        }),
-                    },
-                );
-                if spliced {
-                    changed = true;
-                    // The splice relocated the callee's own local slots into
-                    // this caller's frame; mark it so the post-inline mem2reg
-                    // re-run promotes any now-address-free single-width slot.
-                    caller.did_inline = true;
-                    // A spliced callee whose loops were unrolled carries
-                    // constant-offset array accesses into the caller; mark
-                    // the caller so the post-inline scalar promotion scans it.
-                    if local.any_unrolled() {
-                        caller.did_unroll = true;
+            let shape: Vec<bool> = (0..funcs.len())
+                .map(|fi| phase_ok_vec[fi] && matches!(verdicts[fi], Some((_, true))))
+                .collect();
+            let est = inlined_inst_counts_cached(
+                funcs,
+                &shape,
+                &sccs,
+                cap,
+                &idx_of,
+                &scc_order,
+                &mut cleaned_est,
+            );
+            let mut active_indices: Vec<usize> = Vec::new();
+            let mut extra_unrolled: Vec<usize> = Vec::new();
+            let mut need_bodies: Vec<usize> = Vec::new();
+            let mut need_facts: Vec<usize> = Vec::new();
+            for (i, f) in funcs.iter().enumerate() {
+                if shape[i] && est[i] <= body_cap(f, cap) {
+                    if called.contains(&f.ent_pc) {
+                        if cached_bodies[i].is_none() {
+                            need_bodies.push(i);
+                        }
+                        if cached_facts[i].is_none() {
+                            need_facts.push(i);
+                        }
+                        active_indices.push(i);
+                    } else if f.did_unroll {
+                        if cached_facts[i].is_none() {
+                            need_facts.push(i);
+                        }
+                        extra_unrolled.push(i);
                     }
                 }
             }
-            if !changed {
+            if active_indices.is_empty() {
                 break;
             }
+            if !need_bodies.is_empty() {
+                let cloned = crate::c5::codegen::ssa::parallel::map_slice(&need_bodies, |&i| {
+                    (i, funcs[i].clone())
+                });
+                for (i, body) in cloned {
+                    cached_bodies[i] = Some(body);
+                }
+            }
+            if !need_facts.is_empty() {
+                let computed = crate::c5::codegen::ssa::parallel::map_slice(&need_facts, |&i| {
+                    (i, callee_facts(&funcs[i]))
+                });
+                for (i, cf) in computed {
+                    cached_facts[i] = Some(cf);
+                }
+            }
+            let dirty_callees: HashSet<usize> = if iter > 0 {
+                active_indices
+                    .iter()
+                    .filter(|&&i| {
+                        prev_modified.contains(&i) || !prev_pool_pcs.contains(&funcs[i].ent_pc)
+                    })
+                    .map(|&i| funcs[i].ent_pc)
+                    .collect()
+            } else {
+                HashSet::new()
+            };
+            prev_pool_pcs.clear();
+            prev_pool_pcs.extend(active_indices.iter().map(|&i| funcs[i].ent_pc));
+            let mut modified_in_round: Vec<usize> = Vec::new();
+            {
+                let bodies: Vec<&FunctionSsa> = active_indices
+                    .iter()
+                    .map(|&i| cached_bodies[i].as_ref().unwrap())
+                    .collect();
+                let facts: FactsMap<'_> = active_indices
+                    .iter()
+                    .map(|&i| (funcs[i].ent_pc, cached_facts[i].as_ref().unwrap()))
+                    .collect();
+                // The two caller gates below are predicates over the candidate
+                // body alone, so each combination they select is one shared pool
+                // rather than a per-caller copy of the candidate map.
+                let marked =
+                    |c: &FunctionSsa| c.is_always_inline || (marked_past_budget && c.is_inline);
+                let frame_free =
+                    |c: &FunctionSsa| c.is_always_inline || facts[&c.ent_pc].frame_cost == 0;
+                let mut pools = [
+                    CandidatePool::build(&bodies, |_| true),
+                    CandidatePool::build(&bodies, marked),
+                    CandidatePool::build(&bodies, frame_free),
+                    CandidatePool::build(&bodies, |c| marked(c) && frame_free(c)),
+                ];
+                if !extra_unrolled.is_empty() {
+                    for &i in &extra_unrolled {
+                        let f = &funcs[i];
+                        let m = marked(f);
+                        let ff =
+                            f.is_always_inline || cached_facts[i].as_ref().unwrap().frame_cost == 0;
+                        for (pi, keep) in [true, m, ff, m && ff].into_iter().enumerate() {
+                            if keep && pools[pi].unrolled.len() < 2 {
+                                pools[pi].unrolled.push(f.ent_pc);
+                            }
+                        }
+                    }
+                }
+                #[cfg(feature = "codegen_test")]
+                if trace {
+                    eprintln!(
+                        "[inline] iter={iter} cap={cap} funcs={n} candidates={c}",
+                        n = funcs.len(),
+                        c = pools[0].map.len(),
+                    );
+                    for (pc, f) in &pools[0].map {
+                        eprintln!(
+                            "[inline] candidate ent_pc={pc} name={n} insts={i}",
+                            n = f.name,
+                            i = f.insts.len()
+                        );
+                    }
+                }
+                let mut work: Vec<_> = funcs
+                    .iter_mut()
+                    .zip(regions.iter_mut())
+                    .zip(cycle_budgets.iter_mut())
+                    .zip(cur_emitted.iter_mut())
+                    .enumerate()
+                    .filter_map(|(fi, (((caller, reg), cbudget), em))| {
+                        // A spliced body would take no part of the caller's `__try`
+                        // regions; such a caller keeps its calls.
+                        if caller.has_seh() || call_targets[fi].is_empty() {
+                            return None;
+                        }
+                        // On subsequent iterations of the same phase, an unmodified
+                        // caller that calls no newly-admitted or modified callee
+                        // cannot splice any new site.
+                        if iter > 0
+                            && !prev_modified.contains(&fi)
+                            && !call_targets[fi]
+                                .iter()
+                                .any(|(pc, _)| dirty_callees.contains(pc))
+                        {
+                            return None;
+                        }
+                        Some((fi, caller, reg, cbudget, em))
+                    })
+                    .collect();
+                let spliced_flags = crate::c5::codegen::ssa::parallel::map_mut(
+                    &mut work,
+                    |&mut (fi, ref mut caller, ref mut reg, ref mut cbudget, ref mut em)| {
+                        let recursive = is_recursive[fi];
+                        // The frame as shared regions lay it out ([`CallerRegions`]).
+                        let locals = reg
+                            .as_ref()
+                            .map_or(caller.locals, |r| r.pooled_locals(caller.locals));
+                        let only_marked = (recursive && locals > RECURSIVE_FRAME_SLOTS)
+                            || (caller.insts.len() + caller.blocks.len()
+                                > orig_insts[fi] + CALLER_INST_BUDGET
+                                && *em.get_or_insert_with(|| emitted_inst_count(caller))
+                                    > orig_insts[fi] + CALLER_INST_BUDGET);
+                        // Once a caller's frame has grown past CALLER_FRAME_SLOTS and
+                        // multiplied its pre-inline size, keep a mandatory request and
+                        // any candidate whose splice relocates no frame slots -- the
+                        // gate bounds frame growth, and such a candidate causes none.
+                        // The absolute bound is enforced per splice (see
+                        // `inline_caller_multi_block`), where the growth is known
+                        // exactly.
+                        let only_frame_free = locals > CALLER_FRAME_SLOTS
+                            && locals > orig_locals[fi].saturating_mul(FRAME_GROWTH_FACTOR);
+                        // Splicing a self-recursive call would expand indefinitely,
+                        // so the caller's own entry is excluded from its view.
+                        let caller_sec = caller.section.as_deref();
+                        let local = pools
+                            [usize::from(only_marked) | (usize::from(only_frame_free) << 1)]
+                            .view(caller.ent_pc, caller_sec);
+                        // Fast O(callees) candidate check using `call_targets[fi]`.
+                        if local.is_empty()
+                            || !call_targets[fi]
+                                .iter()
+                                .any(|(pc, _)| local.get(pc).is_some())
+                        {
+                            return false;
+                        }
+                        let local_any_unrolled = local.any_unrolled();
+                        // Drop `local` borrow of `caller.section` before mutable splice.
+                        let _ = local;
+                        let caller_sec_owned = caller.section.clone();
+                        let local = pools
+                            [usize::from(only_marked) | (usize::from(only_frame_free) << 1)]
+                            .view(caller.ent_pc, caller_sec_owned.as_deref());
+                        let room = (!marked_past_budget).then(|| {
+                            let cur_em = *em.get_or_insert_with(|| emitted_inst_count(caller));
+                            (orig_insts[fi] + CALLER_INST_BUDGET).saturating_sub(cur_em)
+                        });
+                        // A caller with phis can inline single-block callees. The
+                        // flat splice keeps block ids fixed, so a phi's incoming.0
+                        // (a block id) stays valid, and the value-remap fixpoint
+                        // converges every phi's incoming value -- including a loop
+                        // back-edge whose definition follows the phi in array order.
+                        // A computed-goto caller is handled the same way: the flat
+                        // splice rebuilds the block array one-to-one, leaving every
+                        // block id, `Inst::BlockAddr`, and `computed_goto_targets`
+                        // entry valid. Multi-block splicing shifts block ids and
+                        // carries each of those reference sets across the shift.
+                        let spliced = inline_caller(
+                            caller,
+                            &local,
+                            &facts,
+                            &mut SlotPlacement {
+                                regions: reg.get_or_insert_with(|| {
+                                    CallerRegions::new(
+                                        repacked
+                                            && crate::c5::codegen::ssa::slot_coalesce::shares_storage(
+                                                caller,
+                                            ),
+                                    )
+                                }),
+                                cyclic,
+                                sp_tainted: &sp_tainted,
+                                orig_locals: orig_locals[fi],
+                                own_cells: own_cells[fi],
+                                stack,
+                                cycle_of: &cycle_of,
+                                cycle_budget: cbudget,
+                                whole_vector: if abi.arch == crate::c5::codegen::Arch::X86_64 {
+                                    32
+                                } else {
+                                    16
+                                },
+                                room,
+                            },
+                        );
+                        if spliced {
+                            // The splice relocated the callee's own local slots into
+                            // this caller's frame; mark it so the post-inline mem2reg
+                            // re-run promotes any now-address-free single-width slot.
+                            caller.did_inline = true;
+                            // A spliced callee whose loops were unrolled carries
+                            // constant-offset array accesses into the caller; mark
+                            // the caller so the post-inline scalar promotion scans it.
+                            if local_any_unrolled {
+                                caller.did_unroll = true;
+                            }
+                        }
+                        spliced
+                    },
+                );
+                for ((fi, _, _, _, _), spliced) in work.into_iter().zip(spliced_flags) {
+                    if spliced {
+                        modified_in_round.push(fi);
+                    }
+                }
+            }
+            if modified_in_round.is_empty() {
+                break;
+            }
+            prev_modified.clear();
+            let updated_targets =
+                crate::c5::codegen::ssa::parallel::map_slice(&modified_in_round, |&fi| {
+                    extract_call_targets(&funcs[fi])
+                });
+            for (&fi, (targets, self_sites, rec)) in modified_in_round.iter().zip(updated_targets) {
+                verdicts[fi] = None;
+                cleaned_est[fi] = None;
+                cached_facts[fi] = None;
+                cached_bodies[fi] = None;
+                cur_emitted[fi] = None;
+                call_targets[fi] = targets;
+                self_site_counts[fi] = self_sites;
+                is_recursive[fi] = rec;
+                prev_modified.insert(fi);
+            }
+            pending_devirt = modified_in_round;
             let _ = iter;
         }
     }
     // Pairs the final round's splices created have had no sweep yet.
-    devirtualize_indirect_calls(funcs, &sp_tainted, &regions, code_syms, extern_fns);
+    if !pending_devirt.is_empty() {
+        devirtualize_indirect_calls(
+            funcs,
+            &sp_tainted,
+            &regions,
+            code_syms,
+            extern_fns,
+            Some(&pending_devirt),
+        );
+    }
     // Report each inline request the pass could not honor. The scan
     // runs only for a row the level resolution leaves reportable; the
     // detection is factored into `unhonoured_inline` so it is
@@ -5009,6 +5317,14 @@ pub(crate) fn inline_self(
     if cap == 0 {
         return;
     }
+    let has_raw_self_call = |f: &FunctionSsa| {
+        f.insts
+            .iter()
+            .any(|i| matches!(i, Inst::Call { target_pc, .. } if *target_pc == f.ent_pc))
+    };
+    if !funcs.iter().any(has_raw_self_call) {
+        return;
+    }
     let sp_tainted = crate::c5::ir::sp_asm_reachers(funcs);
     let sccs = call_graph_sccs(funcs);
     let cycle_of: BTreeMap<usize, usize> = funcs
@@ -5048,29 +5364,34 @@ pub(crate) fn inline_self(
             _ => false,
         })
     };
-    for f in funcs.iter_mut() {
+    crate::c5::codegen::ssa::parallel::for_each_mut(funcs, |f| {
+        if !has_raw_self_call(f)
+            || f.is_always_inline
+            || f.has_seh()
+            || f.locals > RECURSIVE_FRAME_SLOTS
+            || extended(f)
+        {
+            return;
+        }
         let body_size = emitted_inst_count(f);
         // A mandatory request is spliced wherever its call appears, its
         // own recursive call included, with no level bound.
-        if self_calls(f) == 0
-            || f.is_always_inline
-            || extended(f)
-            || f.has_seh()
-            || f.locals > RECURSIVE_FRAME_SLOTS
-            || body_size > SELF_INLINE_BODY
-            || !candidacy(f, cap, abi, None, true)
+        if self_calls(f) == 0 || body_size > SELF_INLINE_BODY || !candidacy(f, cap, abi, None, true)
         {
-            continue;
+            return;
         }
         let across = live_across_self_calls(f).max(1);
         let depth = (callee_saved / across)
             .saturating_sub(1)
             .min(SELF_INLINE_DEPTH);
         if depth == 0 {
-            continue;
+            return;
         }
-        let bodies = [f.clone()];
-        let facts: FactsMap = bodies.iter().map(|c| (c.ent_pc, callee_facts(c))).collect();
+        let body = f.clone();
+        let body_facts = callee_facts(&body);
+        let bodies = [&body];
+        let mut facts: FactsMap<'_> = HashMap::new();
+        facts.insert(body.ent_pc, &body_facts);
         let pool = CandidatePool::build(&bodies, |_| true);
         let orig_locals = f.locals;
         let own_cells = lasting_cells(f, &live_inst_mask(f), true, 0);
@@ -5093,7 +5414,8 @@ pub(crate) fn inline_self(
                 cycle_budget.insert(k, sites);
             }
             // No entry pc names nothing, so the view keeps the function's own.
-            let local = pool.view(usize::MAX, caller.section.clone());
+            let caller_sec = caller.section.clone();
+            let local = pool.view(usize::MAX, caller_sec.as_deref());
             let spliced = inline_caller(
                 caller,
                 &local,
@@ -5116,26 +5438,17 @@ pub(crate) fn inline_self(
             }
             caller.did_inline = true;
         }
-    }
+    });
 }
 
-/// The number of `Inst::Call` sites in `funcs`' blocks per target entry PC.
-fn call_site_counts(funcs: &[FunctionSsa]) -> BTreeMap<usize, usize> {
-    let mut sites: BTreeMap<usize, usize> = BTreeMap::new();
-    for f in funcs {
-        for v in f.blocks.iter().flat_map(|b| b.inst_range.clone()) {
-            if let Inst::Call { target_pc, .. } = f.insts[v as usize] {
-                *sites.entry(target_pc).or_default() += 1;
-            }
-        }
-    }
-    sites
-}
-
-/// Callees where every direct call site passes a compile-time constant
-/// (`Imm` or local `ImmData`) at some parameter position, with at least two
-/// distinct constant values across sites.
-fn distinct_const_arg_callees(funcs: &[FunctionSsa]) -> BTreeSet<usize> {
+/// Callees in `eligible` where every direct call site passes a compile-time
+/// constant (`Imm` or local `ImmData`) at some parameter position, with at
+/// least two distinct constant values across sites.
+fn distinct_const_arg_callees(
+    funcs: &[FunctionSsa],
+    call_targets: &[Vec<(usize, usize)>],
+    eligible: &HashSet<usize>,
+) -> HashSet<usize> {
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum ParamConst {
         Unseen,
@@ -5143,32 +5456,56 @@ fn distinct_const_arg_callees(funcs: &[FunctionSsa]) -> BTreeSet<usize> {
         Distinct,
         NonConst,
     }
-    let mut info: BTreeMap<usize, Vec<ParamConst>> = BTreeMap::new();
-    for f in funcs {
-        let foreign_data: BTreeSet<ValueId> =
-            f.extern_imm_data_refs.iter().map(|&(v, _)| v).collect();
-        for v in f.blocks.iter().flat_map(|b| b.inst_range.clone()) {
-            let Inst::Call { target_pc, call } = &f.insts[v as usize] else {
-                continue;
-            };
-            let args = &call.args;
-            let entry = info
-                .entry(*target_pc)
-                .or_insert_with(|| vec![ParamConst::Unseen; args.len()]);
-            if entry.len() > args.len() {
-                entry.truncate(args.len());
-            }
-            for (pi, slot) in entry.iter_mut().enumerate() {
-                let a = args[pi];
-                let cval = if a == NO_VALUE {
-                    None
-                } else {
-                    match f.insts[a as usize] {
-                        Inst::Imm(k) => Some(k),
-                        Inst::ImmData(off) if !foreign_data.contains(&a) => Some(off),
-                        _ => None,
+    let relevant: Vec<usize> = (0..funcs.len())
+        .filter(|&fi| {
+            eligible.contains(&funcs[fi].ent_pc)
+                || call_targets[fi].iter().any(|(pc, _)| eligible.contains(pc))
+        })
+        .collect();
+    let per_caller: Vec<Vec<(usize, Vec<Option<i64>>)>> =
+        crate::c5::codegen::ssa::parallel::map_slice(&relevant, |&fi| {
+            let f = &funcs[fi];
+            let foreign_data: HashSet<ValueId> =
+                f.extern_imm_data_refs.iter().map(|&(v, _)| v).collect();
+            let mut rows = Vec::new();
+            for blk in &f.blocks {
+                for v in blk.inst_range.clone() {
+                    let Inst::Call { target_pc, call } = &f.insts[v as usize] else {
+                        continue;
+                    };
+                    if !eligible.contains(target_pc) {
+                        continue;
                     }
-                };
+                    let cvals: Vec<Option<i64>> = call
+                        .args
+                        .iter()
+                        .map(|&a| {
+                            if a == NO_VALUE {
+                                None
+                            } else {
+                                match f.insts[a as usize] {
+                                    Inst::Imm(k) => Some(k),
+                                    Inst::ImmData(off) if !foreign_data.contains(&a) => Some(off),
+                                    _ => None,
+                                }
+                            }
+                        })
+                        .collect();
+                    rows.push((*target_pc, cvals));
+                }
+            }
+            rows
+        });
+    let mut info: HashMap<usize, Vec<ParamConst>> = HashMap::with_capacity(eligible.len());
+    for rows in per_caller {
+        for (target_pc, cvals) in rows {
+            let entry = info
+                .entry(target_pc)
+                .or_insert_with(|| vec![ParamConst::Unseen; cvals.len()]);
+            if entry.len() > cvals.len() {
+                entry.truncate(cvals.len());
+            }
+            for (slot, cval) in entry.iter_mut().zip(cvals) {
                 *slot = match (*slot, cval) {
                     (ParamConst::NonConst, _) | (_, None) => ParamConst::NonConst,
                     (ParamConst::Unseen, Some(k)) => ParamConst::One(k),
@@ -5200,8 +5537,7 @@ pub(crate) fn devirtualize(
     extern_fns: &BTreeMap<usize, ExternFnTarget>,
 ) -> bool {
     let sp_tainted = crate::c5::ir::sp_asm_reachers(funcs);
-    !devirtualize_indirect_calls(funcs, &sp_tainted, &BTreeMap::new(), code_syms, extern_fns)
-        .is_empty()
+    !devirtualize_indirect_calls(funcs, &sp_tainted, &[], code_syms, extern_fns, None).is_empty()
 }
 
 /// Which inline request a report covers: `always_inline` /
@@ -8203,7 +8539,11 @@ mod tests {
         extern_fns: &BTreeMap<usize, ExternFnTarget>,
     ) -> bool {
         let sp: BTreeSet<usize> = sp.iter().copied().collect();
-        !devirtualize_indirect_calls(funcs, &sp, regions, syms, extern_fns).is_empty()
+        let region_vec: Vec<Option<CallerRegions>> = funcs
+            .iter()
+            .map(|f| regions.get(&f.ent_pc).cloned())
+            .collect();
+        !devirtualize_indirect_calls(funcs, &sp, &region_vec, syms, extern_fns, None).is_empty()
     }
 
     /// The pair rewrites into the direct call; the guards each hold it

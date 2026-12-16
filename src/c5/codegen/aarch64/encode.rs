@@ -4163,22 +4163,38 @@ impl super::ssa::emit_common::LowerTarget for Aarch64Lower {
         super::ssa::pipeline::Pass {
             name: "passes::index_ext::run",
             when: |_, _| true,
-            run: |_, funcs| crate::c5::codegen::passes::index_ext::run(funcs),
+            run: |_, funcs| {
+                super::ssa::parallel::for_each_mut(funcs, |f| {
+                    crate::c5::codegen::passes::index_ext::run(core::slice::from_mut(f));
+                });
+            },
         },
         super::ssa::pipeline::Pass {
             name: "passes::mul_add::run",
             when: |_, _| true,
-            run: |_, funcs| crate::c5::codegen::passes::mul_add::run(funcs),
+            run: |_, funcs| {
+                super::ssa::parallel::for_each_mut(funcs, |f| {
+                    crate::c5::codegen::passes::mul_add::run(core::slice::from_mut(f));
+                });
+            },
         },
         super::ssa::pipeline::Pass {
             name: "passes::bit_field::run",
             when: |_, _| true,
-            run: |_, funcs| crate::c5::codegen::passes::bit_field::run(funcs),
+            run: |_, funcs| {
+                super::ssa::parallel::for_each_mut(funcs, |f| {
+                    crate::c5::codegen::passes::bit_field::run(core::slice::from_mut(f));
+                });
+            },
         },
         super::ssa::pipeline::Pass {
             name: "passes::shifted_operand::run",
             when: |_, _| true,
-            run: |_, funcs| crate::c5::codegen::passes::shifted_operand::run(funcs),
+            run: |_, funcs| {
+                super::ssa::parallel::for_each_mut(funcs, |f| {
+                    crate::c5::codegen::passes::shifted_operand::run(core::slice::from_mut(f));
+                });
+            },
         },
     ];
 

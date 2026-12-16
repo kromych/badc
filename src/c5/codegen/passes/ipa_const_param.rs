@@ -152,17 +152,26 @@ pub(crate) fn escaping_functions(
     // Assembly reaches a symbol by name, so any template mentioning one
     // is treated as a reference to it.
     let mut asm_texts: Vec<&[u8]> = program.file_asm.iter().map(|s| s.as_bytes()).collect();
-    for f in funcs {
-        out.extend(f.seh_scopes.iter().filter_map(|s| s.handler.funclet()));
-        for inst in &f.insts {
-            match inst {
-                Inst::ImmCode(pc) => {
-                    out.insert(*pc);
+    let per_func: Vec<(Vec<usize>, Vec<&[u8]>)> =
+        crate::c5::codegen::ssa::parallel::map_slice(funcs, |f| {
+            let mut pcs: Vec<usize> = f
+                .seh_scopes
+                .iter()
+                .filter_map(|s| s.handler.funclet())
+                .collect();
+            let mut texts: Vec<&[u8]> = Vec::new();
+            for inst in &f.insts {
+                match inst {
+                    Inst::ImmCode(pc) => pcs.push(*pc),
+                    Inst::InlineAsm { asm, .. } => texts.push(&asm.template),
+                    _ => {}
                 }
-                Inst::InlineAsm { asm, .. } => asm_texts.push(&asm.template),
-                _ => {}
             }
-        }
+            (pcs, texts)
+        });
+    for (pcs, texts) in per_func {
+        out.extend(pcs);
+        asm_texts.extend(texts);
     }
     // A C function name is a run of identifier characters, so a
     // template referencing one holds it as a whole maximal run; the
@@ -216,20 +225,21 @@ struct Agreed {
 /// it, paired with whether that held: a candidate on a call-graph cycle
 /// is taken before some caller of its, when nothing else is ready.
 fn caller_first(funcs: &[FunctionSsa], candidates: &BTreeMap<usize, usize>) -> Vec<(usize, bool)> {
-    let index: BTreeMap<usize, usize> = (funcs.iter().enumerate())
+    let index: hashbrown::HashMap<usize, usize> = (funcs.iter().enumerate())
         .filter(|(_, f)| candidates.contains_key(&f.ent_pc))
         .map(|(i, f)| (f.ent_pc, i))
         .collect();
-    let callees: Vec<BTreeSet<usize>> = (funcs.iter())
-        .map(|f| {
-            (f.insts.iter())
-                .filter_map(|inst| match inst {
-                    Inst::Call { target_pc, .. } => index.get(target_pc).copied(),
-                    _ => None,
-                })
-                .collect()
-        })
-        .collect();
+    let callees: Vec<Vec<usize>> = crate::c5::codegen::ssa::parallel::map_slice(funcs, |f| {
+        let mut out: Vec<usize> = (f.insts.iter())
+            .filter_map(|inst| match inst {
+                Inst::Call { target_pc, .. } => index.get(target_pc).copied(),
+                _ => None,
+            })
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    });
     let mut pending = alloc::vec![0usize; funcs.len()];
     for &c in callees.iter().flatten() {
         pending[c] += 1;
@@ -324,7 +334,21 @@ pub(crate) fn run(
         })
         .collect();
     let mut called: BTreeSet<usize> = BTreeSet::new();
-    for (fi, settled) in caller_first(funcs, &params) {
+    let order = caller_first(funcs, &params);
+    // Precompute `def_ranges(f, &[])` in parallel for callers that have no
+    // narrowed parameter ranges of their own and call at least one candidate.
+    let precomputed_defs: Vec<Option<Vec<Range>>> =
+        crate::c5::codegen::ssa::parallel::map_slice(funcs, |f| {
+            if params.contains_key(&f.ent_pc) {
+                return None;
+            }
+            let calls_cand = f.insts.iter().any(|inst| match inst {
+                Inst::Call { target_pc, .. } => params.contains_key(target_pc),
+                _ => false,
+            });
+            calls_cand.then(|| super::value_range::def_ranges(f, &[]))
+        });
+    for (fi, settled) in order {
         let f = &funcs[fi];
         let own: Vec<Range> = match agreed.get(&f.ent_pc) {
             Some(a) if settled && called.contains(&f.ent_pc) => a.ranges.clone(),
@@ -365,8 +389,13 @@ pub(crate) fn run(
                     UNIVERSE
                 } else {
                     let shape = super::value_range::arg_range(f.insts.as_slice(), arg);
-                    let defs = defs.get_or_insert_with(|| super::value_range::def_ranges(f, &own));
-                    defs.get(arg as usize).map_or(shape, |d| d.meet(shape))
+                    let defs_ref = if let Some(pre) = precomputed_defs[fi].as_deref() {
+                        pre
+                    } else {
+                        defs.get_or_insert_with(|| super::value_range::def_ranges(f, &own))
+                            .as_slice()
+                    };
+                    defs_ref.get(arg as usize).map_or(shape, |d| d.meet(shape))
                 };
                 slots.ranges[i] = if first { r } else { slots.ranges[i].hull(r) };
             }
@@ -374,9 +403,9 @@ pub(crate) fn run(
     }
     agreed.retain(|pc, _| called.contains(pc));
 
-    for f in funcs.iter_mut() {
+    crate::c5::codegen::ssa::parallel::for_each_mut(funcs, |f| {
         let Some(slots) = agreed.get(&f.ent_pc).map(|a| &a.consts) else {
-            continue;
+            return;
         };
         // A `ParamRef` still feeding its own cell's entry spill is the
         // record that the cell holds that argument, which the inliner
@@ -414,7 +443,7 @@ pub(crate) fn run(
             f.insts[v] = Inst::Imm(c);
         }
         f.const_params |= folded;
-    }
+    });
 
     // Only the functions some parameter is bounded for are worth
     // carrying; an all-unbounded row says nothing the callee's own

@@ -212,24 +212,167 @@ pub(crate) fn covered_bottom(func: &FunctionSsa, uses: &[u32], inst: &Inst) -> O
     }
 }
 
+const SEED_QUAD: u8 = 1 << 0;
+const SEED_V256: u8 = 1 << 1;
+const SEED_V512: u8 = 1 << 2;
+const SEED_CELL: u8 = 1 << 3;
+
+/// Zero-allocation pre-scan: which vector-slot widths (and 1-cell `F64` slots)
+/// have both a candidate slot and at least one potential SIMD seed in `func`.
+fn seed_mask(func: &FunctionSsa, spliced: bool) -> u8 {
+    let mut have_slots = 0u8;
+    for &(_, cells) in &func.multi_cell_slots {
+        match cells {
+            2 => have_slots |= SEED_QUAD,
+            4 => have_slots |= SEED_V256,
+            8 => have_slots |= SEED_V512,
+            _ => {}
+        }
+    }
+    let want_cell = !spliced;
+    if have_slots == 0 && !want_cell {
+        return 0;
+    }
+    let mut seeds = 0u8;
+    if !func.vector_objects.is_empty() {
+        seeds |= (have_slots & SEED_QUAD) | if want_cell { SEED_CELL } else { 0 };
+    }
+    if spliced && have_slots != 0 {
+        let mark_agg = |i: u32, seeds: &mut u8| {
+            let d = &func.agg_descs[i as usize];
+            if d.vector {
+                match d.size {
+                    16 => *seeds |= SEED_QUAD,
+                    32 => *seeds |= SEED_V256,
+                    64 => *seeds |= SEED_V512,
+                    _ => {}
+                }
+            }
+        };
+        if let Some(i) = func.ret_agg {
+            mark_agg(i, &mut seeds);
+        }
+        for (agg, &slot) in func.param_aggs.iter().zip(&func.param_local_slots) {
+            if slot != 0
+                && let Some(i) = *agg
+            {
+                mark_agg(i, &mut seeds);
+            }
+        }
+        seeds &= have_slots;
+    }
+    let target = have_slots | if want_cell { SEED_CELL } else { 0 };
+    if seeds == target {
+        return seeds;
+    }
+    for inst in &func.insts {
+        match inst {
+            Inst::LoadLocal {
+                disp: 0,
+                kind,
+                volatile: false,
+                ..
+            }
+            | Inst::Load {
+                disp: 0,
+                kind,
+                volatile: false,
+                ..
+            } => match kind {
+                LoadKind::V128 => seeds |= have_slots & SEED_QUAD,
+                LoadKind::V256 => seeds |= have_slots & SEED_V256,
+                LoadKind::V512 => seeds |= have_slots & SEED_V512,
+                _ => {}
+            },
+            Inst::StoreLocal {
+                disp: 0,
+                kind,
+                volatile: false,
+                ..
+            }
+            | Inst::Store {
+                disp: 0,
+                kind,
+                volatile: false,
+                ..
+            } => match kind {
+                StoreKind::V128 => seeds |= have_slots & SEED_QUAD,
+                StoreKind::V256 => seeds |= have_slots & SEED_V256,
+                StoreKind::V512 => seeds |= have_slots & SEED_V512,
+                _ => {}
+            },
+            Inst::ParamPart {
+                kind: LoadKind::F64,
+                ..
+            }
+            | Inst::RetPart {
+                kind: LoadKind::F64,
+                ..
+            }
+            | Inst::VecBinop { bytes: 8, .. }
+            | Inst::SimdVal { .. }
+            | Inst::AggParts { .. }
+                if want_cell =>
+            {
+                seeds |= SEED_CELL;
+            }
+            Inst::InlineAsm { asm, .. } => {
+                for (i, o) in asm.operands.iter().enumerate() {
+                    if (have_slots & SEED_QUAD) != 0
+                        && o.width == 16
+                        && !o.value
+                        && matches!(o.constraint, AsmConstraint::Fp)
+                    {
+                        seeds |= SEED_QUAD;
+                    }
+                    if want_cell
+                        && o.width == 8
+                        && (matches!(o.constraint, AsmConstraint::Fp)
+                            || asm.operand_class(i) == AsmConstraint::Fp)
+                    {
+                        seeds |= SEED_CELL;
+                    }
+                }
+            }
+            _ => {}
+        }
+        if seeds == target {
+            break;
+        }
+    }
+    seeds
+}
+
 /// Rewrite the eligible slots of `func`; returns them.
 pub(crate) fn run(func: &mut FunctionSsa) -> BTreeSet<i64> {
     if !applies(func) {
         return BTreeSet::new();
     }
+    let mask = seed_mask(func, false);
+    if mask == 0 {
+        return BTreeSet::new();
+    }
     let mut slots = BTreeSet::new();
-    for w in [QUAD].into_iter().chain(WIDE) {
-        let s = eligible(func, false, w);
-        if !s.is_empty() {
-            rewrite(func, &s, w);
-            slots.extend(s);
+    for (bit, w) in [
+        (SEED_QUAD, QUAD),
+        (SEED_V256, WIDE[0]),
+        (SEED_V512, WIDE[1]),
+    ] {
+        if (mask & bit) != 0 {
+            let s = eligible(func, false, w);
+            if !s.is_empty() {
+                rewrite(func, &s, w);
+                slots.extend(s);
+            }
         }
     }
-    let (cells, int_reads) = cell_slots(func);
-    if !cells.is_empty() {
-        retype_cells(func, &cells, &int_reads);
-        rewrite(func, &cells, DOUBLE);
-        slots.extend(cells);
+    if (mask & SEED_CELL) != 0 {
+        let (cells, int_reads) = cell_slots(func);
+        if !cells.is_empty() {
+            retype_cells(func, &cells, &int_reads);
+            rewrite(func, &cells, DOUBLE);
+            slots.extend(cells);
+        }
     }
     slots
 }
@@ -767,9 +910,19 @@ pub(crate) fn applies(func: &FunctionSsa) -> bool {
 /// [`run`]'s slots once `callee` is spliced: its aggregate parameters are
 /// ordinary objects there, and a vector return is read back whole.
 pub(crate) fn spliced_slots(callee: &FunctionSsa) -> BTreeSet<i64> {
+    let mask = seed_mask(callee, true);
+    if mask == 0 {
+        return BTreeSet::new();
+    }
     let mut slots = BTreeSet::new();
-    for w in [QUAD].into_iter().chain(WIDE) {
-        slots.extend(eligible(callee, true, w));
+    for (bit, w) in [
+        (SEED_QUAD, QUAD),
+        (SEED_V256, WIDE[0]),
+        (SEED_V512, WIDE[1]),
+    ] {
+        if (mask & bit) != 0 {
+            slots.extend(eligible(callee, true, w));
+        }
     }
     slots
 }

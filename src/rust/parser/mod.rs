@@ -251,78 +251,98 @@ pub fn prescan_exported_macros(
     if !has_export && !has_reexport {
         return out;
     }
+    let Ok(tokens) = lexer::lex(source) else {
+        return out;
+    };
+    let line_map = LineMap::new(source);
     if has_export {
-        let Ok(tokens) = lexer::lex(source) else {
-            return out;
-        };
-        let line_map = LineMap::new(source);
-        let env = ParseEnv {
-            crate_name,
-            ..Default::default()
-        };
-        let mut p = Parser::new_with_env(tokens, "<prescan>", &line_map, cfg, &env);
-        while !p.at_eof() {
-            if p.at(&TokenKind::Pound) && p.peek(1).kind == TokenKind::LBracket {
-                let Ok(attrs) = p.parse_outer_attrs() else {
-                    p.bump();
-                    continue;
-                };
-                let enabled = cfg.attrs_enabled(&attrs);
-                if !enabled {
-                    if p.at_kw(Kw::Pub) {
-                        let _ = p.parse_vis();
-                    }
-                    if p.eat_kw(Kw::Mod) {
-                        let _ = p.expect_ident();
-                        if p.at(&TokenKind::LBrace) {
-                            let _ = p.parse_delim_group();
-                        }
-                    } else if matches!(&p.cur().kind, TokenKind::Ident(s) if s == "macro_rules")
-                        && p.peek(1).kind == TokenKind::Bang
-                    {
-                        p.bump();
-                        p.bump();
-                        let _ = p.expect_ident();
-                        let _ = p.parse_delim_group();
-                    }
-                    continue;
-                }
-                let is_exported = attrs
-                    .iter()
-                    .any(|a| a.path.last().map(String::as_str) == Some("macro_export"));
-                if is_exported
-                    && matches!(&p.cur().kind, TokenKind::Ident(s) if s == "macro_rules")
-                    && p.peek(1).kind == TokenKind::Bang
-                {
-                    let start = p.cur().span;
-                    p.bump();
-                    p.bump();
-                    if let Ok((name, _)) = p.expect_ident()
-                        && let Ok((_, body_toks, body_span)) = p.parse_delim_group()
-                        && let Ok(mut def) =
-                            macros::parse_macro_rules_body(name, &body_toks, start.merge(body_span))
-                    {
-                        def.origin_crate = crate_name.map(String::from);
-                        def.local_inner_macros = attrs.iter().any(|a| {
-                            a.path.last().map(String::as_str) == Some("macro_export")
-                                && matches!(
-                                    &a.args,
-                                    AttrArgs::List(items)
-                                        if items.iter().any(|m| matches!(m, AttrMeta::Word(w) if w == "local_inner_macros"))
-                                )
-                        });
-                        out.entry(def.name.clone()).or_insert(def);
-                    }
-                }
-                continue;
-            }
-            p.bump();
+        for (k, v) in prescan_exported_macros_tokens(&tokens, &line_map, cfg, crate_name) {
+            out.entry(k).or_insert(v);
         }
     }
     if has_reexport {
-        for (k, v) in prescan_reexported_macros(source, cfg, crate_name) {
+        for (k, v) in prescan_reexported_macros_tokens(&tokens, &line_map, cfg, crate_name) {
             out.entry(k).or_insert(v);
         }
+    }
+    out
+}
+
+fn prescan_exported_macros_tokens(
+    tokens: &[Token],
+    line_map: &LineMap,
+    cfg: &CfgContext,
+    crate_name: Option<&str>,
+) -> BTreeMap<String, MacroDef> {
+    let mut out = BTreeMap::new();
+    let env = ParseEnv {
+        crate_name,
+        ..Default::default()
+    };
+    let mut p = Parser::new_with_env_slice(tokens, "<prescan>", line_map, cfg, &env);
+    while !p.at_eof() {
+        if p.at(&TokenKind::Pound) && p.peek(1).kind == TokenKind::LBracket {
+            if !matches!(
+                &p.peek(2).kind,
+                TokenKind::Ident(s) if s == "cfg" || s == "cfg_attr" || s == "macro_export"
+            ) {
+                p.bump();
+                continue;
+            }
+            let Ok(attrs) = p.parse_outer_attrs() else {
+                p.bump();
+                continue;
+            };
+            let enabled = cfg.attrs_enabled(&attrs);
+            if !enabled {
+                if p.at_kw(Kw::Pub) {
+                    let _ = p.parse_vis();
+                }
+                if p.eat_kw(Kw::Mod) {
+                    let _ = p.expect_ident();
+                    if p.at(&TokenKind::LBrace) {
+                        let _ = p.parse_delim_group();
+                    }
+                } else if matches!(&p.cur().kind, TokenKind::Ident(s) if s == "macro_rules")
+                    && p.peek(1).kind == TokenKind::Bang
+                {
+                    p.bump();
+                    p.bump();
+                    let _ = p.expect_ident();
+                    let _ = p.parse_delim_group();
+                }
+                continue;
+            }
+            let is_exported = attrs
+                .iter()
+                .any(|a| a.path.last().map(String::as_str) == Some("macro_export"));
+            if is_exported
+                && matches!(&p.cur().kind, TokenKind::Ident(s) if s == "macro_rules")
+                && p.peek(1).kind == TokenKind::Bang
+            {
+                let start = p.cur().span;
+                p.bump();
+                p.bump();
+                if let Ok((name, _)) = p.expect_ident()
+                    && let Ok((_, body_toks, body_span)) = p.parse_delim_group()
+                    && let Ok(mut def) =
+                        macros::parse_macro_rules_body(name, &body_toks, start.merge(body_span))
+                {
+                    def.origin_crate = crate_name.map(String::from);
+                    def.local_inner_macros = attrs.iter().any(|a| {
+                        a.path.last().map(String::as_str) == Some("macro_export")
+                            && matches!(
+                                &a.args,
+                                AttrArgs::List(items)
+                                    if items.iter().any(|m| matches!(m, AttrMeta::Word(w) if w == "local_inner_macros"))
+                            )
+                    });
+                    out.entry(def.name.clone()).or_insert(def);
+                }
+            }
+            continue;
+        }
+        p.bump();
     }
     out
 }
@@ -330,25 +350,29 @@ pub fn prescan_exported_macros(
 /// Lightweight same-file pre-scan for `macro_rules! name { ... }` macros that are
 /// re-exported via `pub(...) use name;` in the same file, allowing Rust 2018+
 /// path-based macro lookup before the textual `macro_rules!` item appears.
-fn prescan_reexported_macros(
-    source: &str,
+fn prescan_reexported_macros_tokens(
+    tokens: &[Token],
+    line_map: &LineMap,
     cfg: &CfgContext,
     crate_name: Option<&str>,
 ) -> BTreeMap<String, MacroDef> {
     let mut out = BTreeMap::new();
-    let Ok(tokens) = lexer::lex(source) else {
-        return out;
-    };
-    let line_map = LineMap::new(source);
     let env = ParseEnv {
         crate_name,
         ..Default::default()
     };
-    let mut p = Parser::new_with_env(tokens, "<prescan-reexport>", &line_map, cfg, &env);
+    let mut p = Parser::new_with_env_slice(tokens, "<prescan-reexport>", line_map, cfg, &env);
     let mut defs: BTreeMap<String, MacroDef> = BTreeMap::new();
     let mut reexports: Vec<(String, String)> = Vec::new();
     while !p.at_eof() {
         if p.at(&TokenKind::Pound) && p.peek(1).kind == TokenKind::LBracket {
+            if !matches!(
+                &p.peek(2).kind,
+                TokenKind::Ident(s) if s == "cfg" || s == "cfg_attr"
+            ) {
+                p.bump();
+                continue;
+            }
             let Ok(attrs) = p.parse_outer_attrs() else {
                 p.bump();
                 continue;
@@ -536,16 +560,26 @@ pub fn parse_with_env(
 ) -> Result<ParseOutput, Vec<RustError>> {
     let tokens = lexer::lex(source)?;
     let line_map = LineMap::new(source);
+    let prescanned_export = if source.contains("macro_export") {
+        prescan_exported_macros_tokens(&tokens, &line_map, cfg, env.crate_name)
+    } else {
+        BTreeMap::new()
+    };
+    let hoisted = if source.contains("use ")
+        && (source.contains("macro_rules!") || source.contains(" as "))
+    {
+        prescan_reexported_macros_tokens(&tokens, &line_map, cfg, env.crate_name)
+    } else {
+        BTreeMap::new()
+    };
     let mut p = Parser::new_with_env(tokens, file_name, &line_map, cfg, env);
-    if source.contains("macro_export") {
-        let prescanned = prescan_exported_macros(source, cfg, env.crate_name);
+    if !prescanned_export.is_empty() {
         let exp = alloc::rc::Rc::make_mut(&mut p.exported_macros);
-        for (k, v) in prescanned {
+        for (k, v) in prescanned_export {
             exp.entry(k).or_insert(v);
         }
     }
-    if source.contains("use ") && (source.contains("macro_rules!") || source.contains(" as ")) {
-        let hoisted = prescan_reexported_macros(source, cfg, env.crate_name);
+    if !hoisted.is_empty() {
         for (k, v) in hoisted {
             alloc::rc::Rc::make_mut(&mut p.exported_macros)
                 .entry(k.clone())
@@ -615,9 +649,29 @@ impl<'a> Parser<'a> {
         cfg: &'a CfgContext,
         env: &ParseEnv<'a>,
     ) -> Self {
+        Self::new_with_cow(Cow::Owned(tokens), file_name, line_map, cfg, env)
+    }
+
+    pub(crate) fn new_with_env_slice(
+        tokens: &'a [Token],
+        file_name: &'a str,
+        line_map: &'a LineMap,
+        cfg: &'a CfgContext,
+        env: &ParseEnv<'a>,
+    ) -> Self {
+        Self::new_with_cow(Cow::Borrowed(tokens), file_name, line_map, cfg, env)
+    }
+
+    fn new_with_cow(
+        tokens: Cow<'a, [Token]>,
+        file_name: &'a str,
+        line_map: &'a LineMap,
+        cfg: &'a CfgContext,
+        env: &ParseEnv<'a>,
+    ) -> Self {
         let eof_sp = tokens.last().map_or(Span::DUMMY, |t| t.span);
         Self {
-            tokens: Cow::Owned(tokens),
+            tokens,
             eof_tok: Token::new(TokenKind::Eof, eof_sp),
             pos: 0,
             file_name,

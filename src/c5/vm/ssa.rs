@@ -1349,6 +1349,55 @@ impl Host for CtfeHost {
     }
 }
 
+/// Reusable CTFE program built once per translation unit so repeated
+/// compile-time evaluations avoid rebuilding the function table and
+/// memoization eligibility graph.
+pub(crate) struct CtfeProgram<'a> {
+    prog: Program<'a>,
+    target: crate::c5::codegen::Target,
+}
+
+impl<'a> CtfeProgram<'a> {
+    pub(crate) fn new(
+        funcs: &'a [FunctionSsa],
+        index: &'a alloc::collections::BTreeMap<usize, usize>,
+        target: crate::c5::codegen::Target,
+    ) -> Self {
+        let mut prog = Program::new(funcs, index, target);
+        prog.enable_ctfe();
+        Self { prog, target }
+    }
+
+    pub(crate) fn run_call(
+        &self,
+        data: &[u8],
+        entry_pc: usize,
+        args: &[i64],
+        cfg: &CtfeConfig<'_>,
+    ) -> Result<i64, C5Error> {
+        if self.prog.lookup(entry_pc).is_none() {
+            return Err(C5Error::Runtime(format!(
+                "CTFE: callee at ent_pc {entry_pc} has no lowered body"
+            )));
+        }
+        let mut mem = ctfe_memory(data, self.target, cfg)?;
+        let ret = ctfe_run(
+            &self.prog,
+            &mut mem,
+            entry_pc,
+            args,
+            cfg.arg_is_addr.to_vec(),
+            cfg,
+        )?;
+        if mem.ctfe_ret_is_addr {
+            return Err(C5Error::Runtime(
+                "CTFE: cannot fold address return value to integer constant".to_string(),
+            ));
+        }
+        Ok(ret)
+    }
+}
+
 /// Execute a single `constexpr` function call in a deterministic, side-effect-free
 /// sandbox. Returns the raw scalar result (`i64`, or `f64::to_bits() as i64` for
 /// floating-point returns) or an error if the call performs an impure operation

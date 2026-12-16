@@ -120,19 +120,9 @@ const FOOTPRINT_ROUNDS: usize = 32;
 type InheritEdge = ((usize, usize), (usize, usize), i64);
 
 pub(crate) fn param_footprints(funcs: &[FunctionSsa]) -> FootprintMap {
-    let mut local: BTreeMap<(usize, usize), Option<ParamFootprint>> = BTreeMap::new();
-    // `(caller parameter) inherits (callee parameter) shifted by the
-    // offset the argument carries`.
-    let mut edges: Vec<InheritEdge> = Vec::new();
-    for func in funcs {
-        if func.n_params == 0 {
-            continue;
-        }
-        // The va machinery reads a variadic body's arguments off the
-        // stack rather than through a `ParamRef`, and a naked body's asm
-        // reads them where the convention left them.
-        if func.is_variadic || func.is_naked {
-            continue;
+    let per_func = crate::c5::codegen::ssa::parallel::map_slice(funcs, |func| {
+        if func.n_params == 0 || func.is_variadic || func.is_naked {
+            return (Vec::new(), Vec::new());
         }
         let n = func.insts.len();
         let mut state: Vec<u8> = alloc::vec![0u8; n];
@@ -147,10 +137,6 @@ pub(crate) fn param_footprints(funcs: &[FunctionSsa]) -> FootprintMap {
                 *fp = None;
             }
         }
-        // A parameter whose value reaches a use through its frame cell
-        // (slot 2 + index) rather than the `ParamRef` this walk follows
-        // is not tracked. The walker emits a dead cell read beside every
-        // promoted parameter, so only a live one counts.
         let mut used: Vec<bool> = alloc::vec![false; n];
         let mark = |v: ValueId, used: &mut Vec<bool>| {
             if let Some(u) = used.get_mut(v as usize) {
@@ -183,9 +169,9 @@ pub(crate) fn param_footprints(funcs: &[FunctionSsa]) -> FootprintMap {
                 .flatten()
                 .filter(|&(p, _)| (p as usize) < np)
         };
+        let mut f_edges: Vec<InheritEdge> = Vec::new();
         for (i, inst) in func.insts.iter().enumerate() {
             match inst {
-                // An address expression is validated through its own uses.
                 Inst::BinopI {
                     op: BinOp::Add | BinOp::Sub,
                     ..
@@ -250,12 +236,8 @@ pub(crate) fn param_footprints(funcs: &[FunctionSsa]) -> FootprintMap {
                     } = &**call;
                     for (j, &a) in args.iter().enumerate() {
                         if let Some((p, off)) = at(a) {
-                            // A variadic argument is read off the stack,
-                            // and an aggregate one is marshalled from the
-                            // whole pointee rather than the parameter's
-                            // own accesses.
                             if j < *fixed_args && !matches!(arg_aggs.get(j), Some(Some(_))) {
-                                edges.push(((func.ent_pc, p as usize), (*target_pc, j), off));
+                                f_edges.push(((func.ent_pc, p as usize), (*target_pc, j), off));
                             } else {
                                 fps[p as usize] = None;
                             }
@@ -269,8 +251,6 @@ pub(crate) fn param_footprints(funcs: &[FunctionSsa]) -> FootprintMap {
                 }),
             }
         }
-        // Returning the pointer hands the object to the caller; a
-        // terminator reading it is not modeled either.
         for block in &func.blocks {
             let mut term = block.terminator;
             term.for_each_operand_mut(|v| {
@@ -279,9 +259,20 @@ pub(crate) fn param_footprints(funcs: &[FunctionSsa]) -> FootprintMap {
                 }
             });
         }
-        for (i, fp) in fps.into_iter().enumerate() {
-            local.insert((func.ent_pc, i), fp);
+        let entries: Vec<((usize, usize), Option<ParamFootprint>)> = fps
+            .into_iter()
+            .enumerate()
+            .map(|(i, fp)| ((func.ent_pc, i), fp))
+            .collect();
+        (entries, f_edges)
+    });
+    let mut local: BTreeMap<(usize, usize), Option<ParamFootprint>> = BTreeMap::new();
+    let mut edges: Vec<InheritEdge> = Vec::new();
+    for (entries, f_edges) in per_func {
+        for (k, v) in entries {
+            local.insert(k, v);
         }
+        edges.extend(f_edges);
     }
     // Propagate along the forwarding edges. Monotone: a footprint only
     // gains ranges or goes opaque, so the iteration settles.

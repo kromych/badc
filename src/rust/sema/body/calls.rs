@@ -455,7 +455,7 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
                 if ty_args.is_empty()
-                    && let Some(&fid) = self.sema.inherent_methods.get(&(concrete, item.clone()))
+                    && let Some(fid) = self.sema.get_inherent_method(concrete, item)
                 {
                     let skip_inherent_for_trait = !self.sema.subst_stack.is_empty()
                         && matches!(qself.kind, TypeExprKind::Qualified { .. })
@@ -1892,10 +1892,7 @@ impl<'a> BodyChecker<'a> {
                             callee.span,
                         )?;
                         if ty_args.is_empty()
-                            && let Some(&fid) = self
-                                .sema
-                                .inherent_methods
-                                .get(&(target_ty, fn_name.clone()))
+                            && let Some(fid) = self.sema.get_inherent_method(target_ty, fn_name)
                         {
                             return self.call_concrete_fn(fid, args, span);
                         }
@@ -2170,10 +2167,7 @@ impl<'a> BodyChecker<'a> {
                     }
                     if !is_type_param
                         && ty_args.is_empty()
-                        && let Some(&fid) = self
-                            .sema
-                            .inherent_methods
-                            .get(&(parent_ty, fn_name.clone()))
+                        && let Some(fid) = self.sema.get_inherent_method(parent_ty, fn_name)
                         && (self.sema.fn_sigs[fid.0 as usize].params.len() == args.len()
                             || self
                                 .sema
@@ -2573,6 +2567,21 @@ impl<'a> BodyChecker<'a> {
                                             break;
                                         }
                                         if !bargs.is_empty() {
+                                            if bargs.len() == 1
+                                                && !arg_tys.is_empty()
+                                                && bargs[0] != arg_tys[0]
+                                                && let Some(m) = self
+                                                    .sema
+                                                    .find_trait_impl_method_with_trait_args(
+                                                        parent_ty,
+                                                        fn_name,
+                                                        Some(*btid),
+                                                        &[arg_tys[0]],
+                                                    )
+                                            {
+                                                found_trait_m = Some(m);
+                                                break;
+                                            }
                                             found_trait_m =
                                                 self.sema.find_trait_impl_method_with_trait_args(
                                                     parent_ty,

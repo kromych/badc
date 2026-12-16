@@ -2,6 +2,7 @@
 //! the pass on such a state again returns without walking the body.
 
 use alloc::vec::Vec;
+#[cfg(not(feature = "std"))]
 use core::cell::RefCell;
 use core::fmt;
 
@@ -10,15 +11,35 @@ use crate::c5::ir::{BodyKey, FunctionSsa};
 
 /// Per pass, the body state and the parameter ranges at which it last
 /// changed nothing.
+#[cfg(feature = "std")]
+#[derive(Default)]
+pub(crate) struct Settled(std::sync::Mutex<Vec<(&'static str, BodyKey, Vec<Range>)>>);
+
+#[cfg(not(feature = "std"))]
 #[derive(Clone, Default)]
 pub(crate) struct Settled(RefCell<Vec<(&'static str, BodyKey, Vec<Range>)>>);
 
+#[cfg(feature = "std")]
+impl Clone for Settled {
+    fn clone(&self) -> Self {
+        let inner = self.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        Self(std::sync::Mutex::new(inner))
+    }
+}
+
 impl Settled {
     pub(crate) fn holds(&self, pass: &'static str, key: BodyKey, params: &[Range]) -> bool {
-        (self.0.borrow().iter()).any(|(p, k, r)| *p == pass && *k == key && r == params)
+        #[cfg(feature = "std")]
+        let guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(not(feature = "std"))]
+        let guard = self.0.borrow();
+        (guard.iter()).any(|(p, k, r)| *p == pass && *k == key && r == params)
     }
 
     pub(crate) fn note(&self, pass: &'static str, key: BodyKey, params: &[Range]) {
+        #[cfg(feature = "std")]
+        let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(not(feature = "std"))]
         let mut held = self.0.borrow_mut();
         held.retain(|(p, ..)| *p != pass);
         held.push((pass, key, params.to_vec()));

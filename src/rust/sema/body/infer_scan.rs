@@ -623,6 +623,27 @@ impl<'a> BodyChecker<'a> {
                 self.unwrap_var_use(receiver, name, opt_ty)
             }
             ExprKind::Try(inner) => {
+                let ret_is_option = !self.is_inferring_ret
+                    && matches!(
+                        self.sema.types.get(self.ret_ty),
+                        TypeKind::Enum(ret_et)
+                            if ret_et.variants.iter().any(|v| v.name == "Some" && v.fields.len() == 1)
+                                && ret_et.variants.iter().any(|v| v.name == "None" && v.fields.is_empty())
+                                && !ret_et.variants.iter().any(|v| v.name == "Err")
+                    );
+                if ret_is_option
+                    && let Some(ogid) = self.sema.core_option_gid()
+                    && (!is_var_path(inner, name) || self.hint_target_gid.is_none_or(|g| g == ogid))
+                {
+                    if let Ok(opt_ty) = self.sema.instantiate_generic_type_mono(
+                        ogid,
+                        vec![MonoArg::Type(expected)],
+                        expr.span,
+                    ) {
+                        return self.unwrap_var_use(inner, name, opt_ty);
+                    }
+                    return None;
+                }
                 if let Some(rgid) = self.sema.core_result_gid()
                     && (!is_var_path(inner, name) || self.hint_target_gid.is_none_or(|g| g == rgid))
                 {
@@ -1502,9 +1523,8 @@ impl<'a> BodyChecker<'a> {
                         ))
                     || self
                         .sema
-                        .inherent_methods
-                        .get(&(expected, method.clone()))
-                        .is_some_and(|&fid| {
+                        .get_inherent_method(expected, method)
+                        .is_some_and(|fid| {
                             let sig = &self.sema.fn_sigs[fid.0 as usize];
                             sig.self_param.is_some() && sig.params.len() == 1 && sig.ret == expected
                         })
@@ -1687,6 +1707,13 @@ impl<'a> BodyChecker<'a> {
                     && let Some(t) = self.unwrap_var_use(receiver, name, cty)
                 {
                     return Some(t);
+                }
+                let exp_is_iter = self
+                    .sema
+                    .core_trait_id("iter", "Iterator")
+                    .is_some_and(|it| self.sema.type_implements_trait(expected, it));
+                if exp_is_iter && self.hint_target_gid != self.sema.core_vec_gid() {
+                    return None;
                 }
                 if let Some(vgid) = self.sema.core_vec_gid()
                     && !self.sema.types.is_unsized(expected)
@@ -3175,7 +3202,7 @@ impl<'a> BodyChecker<'a> {
                                 ..
                             } = &pat.kind
                                 && bname != name
-                                && !self.hint_env.iter().any(|(n, _)| n == bname)
+                                && !self.hint_env.contains_key(bname)
                                 && let Some(ie) = init
                                 && (is_untyped_int_expr(ie)
                                     || is_untyped_float_expr(ie)
@@ -3246,11 +3273,7 @@ impl<'a> BodyChecker<'a> {
                     if let Some(bty) = bty_opt {
                         self.push_pat_hint_bindings(pat, bty, name);
                     } else {
-                        fn push_shadow_none(
-                            p: &Pat,
-                            skip: &str,
-                            out: &mut Vec<(String, Option<TypeId>)>,
-                        ) {
+                        fn push_shadow_none(p: &Pat, skip: &str, out: &mut super::HintEnv) {
                             match &p.kind {
                                 PatKind::Ident {
                                     name: bn, subpat, ..
@@ -3296,17 +3319,10 @@ impl<'a> BodyChecker<'a> {
                         && parent_ty_args.is_empty()
                         && ty_args.is_empty()
                         && segs[0] != name
-                        && self
-                            .hint_env
-                            .iter()
-                            .rev()
-                            .find(|(n, _)| n == &segs[0])
-                            .is_some_and(|(_, t)| t.is_none())
+                        && self.hint_env.get(&segs[0]).is_some_and(|t| t.is_none())
                         && let Some(rt) = self.quick_infer_expr_ty(rhs)
-                        && let Some((_, slot)) =
-                            self.hint_env.iter_mut().rev().find(|(n, _)| n == &segs[0])
                     {
-                        *slot = Some(rt);
+                        self.hint_env.set_latest(&segs[0], Some(rt));
                     }
                     if !expr_mentions_ident(expr, name) {
                         continue;
@@ -3559,10 +3575,8 @@ impl<'a> BodyChecker<'a> {
                                             self.hint_env.push((ename.clone(), Some(ft)));
                                         } else if self
                                             .hint_env
-                                            .iter()
-                                            .rev()
-                                            .find(|(n, _)| n == ename)
-                                            .is_none_or(|(_, t)| t.is_none())
+                                            .get(ename)
+                                            .is_none_or(|t| t.is_none())
                                             && let Some(et) = self.scan_stmts_for_var_hint(
                                                 ename,
                                                 &stmts[si + 1..scan_end],
@@ -4312,12 +4326,10 @@ impl<'a> BodyChecker<'a> {
                         let cands = this.sema.collect_trait_impl_candidates(peq_tid, base);
                         cands.into_iter().any(|idx| {
                             let imp = &this.sema.trait_impls[idx];
-                            !imp.block.generics.is_empty()
-                                && imp
-                                    .block
-                                    .trait_path
-                                    .as_ref()
-                                    .is_some_and(|(_, ta)| !ta.is_empty())
+                            imp.block
+                                .trait_path
+                                .as_ref()
+                                .is_some_and(|(_, ta)| !ta.is_empty())
                         })
                     };
                     if lhs_has
@@ -6016,7 +6028,7 @@ impl<'a> BodyChecker<'a> {
                 )
             {
                 let mname = segs.last().unwrap();
-                if let Some(&fid) = self.sema.inherent_methods.get(&(owner_ty, mname.clone())) {
+                if let Some(fid) = self.sema.get_inherent_method(owner_ty, mname) {
                     let params = self.sema.fn_sigs[fid.0 as usize].params.clone();
                     for (a, &pt) in args.iter().zip(params.iter()) {
                         if let Some(t) = self.unwrap_var_use(a, name, pt)
@@ -6244,10 +6256,8 @@ impl<'a> BodyChecker<'a> {
                 && ty_args.is_empty()
                 && let Some(lty) = self
                     .hint_env
-                    .iter()
-                    .rev()
-                    .find(|(n, _)| n == &segs[0])
-                    .and_then(|(_, t)| *t)
+                    .get(&segs[0])
+                    .flatten()
                     .or_else(|| self.lookup_local(&segs[0]).map(|(_, ty)| ty))
             {
                 let derefed = self.sema.types.deref_inner(lty).unwrap_or(lty);
@@ -6319,10 +6329,9 @@ impl<'a> BodyChecker<'a> {
                     self.mod_id,
                     self.self_ty,
                 )
-                && let Some(&fid) = self
+                && let Some(fid) = self
                     .sema
-                    .inherent_methods
-                    .get(&(owner_ty, segs.last().unwrap().clone()))
+                    .get_inherent_method(owner_ty, segs.last().unwrap())
             {
                 let params = self.sema.fn_sigs[fid.0 as usize].params.clone();
                 for (a, &pt) in args.iter().zip(params.iter()) {
@@ -7677,11 +7686,10 @@ impl<'a> BodyChecker<'a> {
                 }
                 cur
             };
-            if let Some(&fid) = self
+            if let Some(fid) = self
                 .sema
-                .inherent_methods
-                .get(&(rty, method.clone()))
-                .or_else(|| self.sema.inherent_methods.get(&(rty_raw, method.clone())))
+                .get_inherent_method(rty, method)
+                .or_else(|| self.sema.get_inherent_method(rty_raw, method))
             {
                 let params = self.sema.fn_sigs[fid.0 as usize].params.clone();
                 for (a, &pt) in args.iter().zip(params.iter().skip(1)) {
@@ -7775,7 +7783,7 @@ impl<'a> BodyChecker<'a> {
                     && let Some(deref_tid) = self.sema.core_trait_id("ops", "Deref")
                     && let Some(dt) = self.sema.resolve_assoc_type(rty, Some(deref_tid), "Target")
                 {
-                    if let Some(&fid) = self.sema.inherent_methods.get(&(dt, method.clone())) {
+                    if let Some(fid) = self.sema.get_inherent_method(dt, method) {
                         let params = self.sema.fn_sigs[fid.0 as usize].params.clone();
                         for (a, &pt) in args.iter().zip(params.iter().skip(1)) {
                             if let Some(t) = self.unwrap_var_use(a, name, pt) {
@@ -8525,6 +8533,7 @@ impl<'a> BodyChecker<'a> {
                     | "find"
                     | "rfind"
                     | "replace"
+                    | "repeat"
                     | "get"
                     | "get_mut"
                     | "iter"
@@ -9599,8 +9608,9 @@ impl<'a> BodyChecker<'a> {
                     let mut found_trait_m = None;
                     let mut mcur = Some(self.mod_id);
                     while let Some(mid) = mcur {
-                        let scope_tids: Vec<TraitId> =
+                        let mut scope_tids: Vec<TraitId> =
                             self.sema.modules[mid].traits.values().copied().collect();
+                        scope_tids.sort_unstable();
                         for tid in scope_tids {
                             let tr = &self.sema.traits[tid.0 as usize];
                             if tr.decl.items.iter().any(|it| {
@@ -9624,8 +9634,9 @@ impl<'a> BodyChecker<'a> {
                     if found_trait_m.is_none()
                         && let Some(pmid) = self.sema.prelude_mod_id
                     {
-                        let scope_tids: Vec<TraitId> =
+                        let mut scope_tids: Vec<TraitId> =
                             self.sema.modules[pmid].traits.values().copied().collect();
+                        scope_tids.sort_unstable();
                         for tid in scope_tids {
                             let tr = &self.sema.traits[tid.0 as usize];
                             if tr.decl.items.iter().any(|it| {
@@ -10080,9 +10091,7 @@ impl<'a> BodyChecker<'a> {
                             }
                             let mname = segs.last().unwrap();
                             recv_ty.and_then(|rt| {
-                                if let Some(&fid) =
-                                    self.sema.inherent_methods.get(&(rt, mname.clone()))
-                                {
+                                if let Some(fid) = self.sema.get_inherent_method(rt, mname) {
                                     Some(self.sema.fn_sigs[fid.0 as usize].ret)
                                 } else if let Some((_, imp_subst, fdecl, _, fn_mod, _)) =
                                     self.sema.find_generic_impl_method(rt, mname)
@@ -10492,10 +10501,8 @@ impl<'a> BodyChecker<'a> {
                 ty_args,
             } => {
                 if segs.len() == 1 && parent_ty_args.is_empty() && ty_args.is_empty() {
-                    if let Some((_, opt_t)) =
-                        self.hint_env.iter().rev().find(|(n, _)| n == &segs[0])
-                    {
-                        return *opt_t;
+                    if let Some(opt_t) = self.hint_env.get(&segs[0]) {
+                        return opt_t;
                     }
                     if let Some(t) = self.capturable_var_ty(&segs[0]) {
                         return Some(t);
@@ -11078,7 +11085,7 @@ impl<'a> BodyChecker<'a> {
                     && let Ok(sty) = self.sema.resolve_type(qself, self.mod_id, self.self_ty)
                 {
                     if trait_path.is_none() {
-                        if let Some(&fid) = self.sema.inherent_methods.get(&(sty, item.clone())) {
+                        if let Some(fid) = self.sema.get_inherent_method(sty, item) {
                             if let Err(e) = self.sema.ensure_rpit_fn_checked(fid) {
                                 self.sema.errors.push(e);
                             }
@@ -11169,10 +11176,8 @@ impl<'a> BodyChecker<'a> {
                         && ty_args.is_empty()
                         && let Some(vty) = self
                             .hint_env
-                            .iter()
-                            .rev()
-                            .find(|(n, _)| n == &segs[0])
-                            .and_then(|(_, t)| *t)
+                            .get(&segs[0])
+                            .flatten()
                             .or_else(|| self.capturable_var_ty(&segs[0]))
                     {
                         let mut inner_v = self.sema.types.deref_inner(vty).unwrap_or(vty);
@@ -11308,9 +11313,7 @@ impl<'a> BodyChecker<'a> {
                         )
                     {
                         let mname = segs.last().unwrap();
-                        if let Some(&fid) =
-                            self.sema.inherent_methods.get(&(recv_ty, mname.clone()))
-                        {
+                        if let Some(fid) = self.sema.get_inherent_method(recv_ty, mname) {
                             return Some(self.sema.fn_sigs[fid.0 as usize].ret);
                         }
                         if let Some((_idx, imp_subst, fdecl, _attrs, fn_mod, _file)) = self
@@ -11879,8 +11882,7 @@ impl<'a> BodyChecker<'a> {
                     if let Some(rty) = self.quick_infer_expr_ty(receiver) {
                         let mut cur = rty;
                         loop {
-                            if let Some(&fid) =
-                                self.sema.inherent_methods.get(&(cur, method.clone()))
+                            if let Some(fid) = self.sema.get_inherent_method(cur, method)
                                 && self.sema.fn_sigs[fid.0 as usize].self_param.is_some()
                             {
                                 return Some(self.sema.fn_sigs[fid.0 as usize].ret);
@@ -12668,10 +12670,8 @@ impl<'a> BodyChecker<'a> {
                             self.mod_id,
                             self.self_ty,
                         )
-                        && let Some(&fid) = self
-                            .sema
-                            .inherent_methods
-                            .get(&(owner, segs.last().unwrap().clone()))
+                        && let Some(fid) =
+                            self.sema.get_inherent_method(owner, segs.last().unwrap())
                     {
                         return Some(self.sema.fn_sigs[fid.0 as usize].ret);
                     }
@@ -12977,7 +12977,7 @@ impl<'a> BodyChecker<'a> {
                             }
                         }
                     }
-                    if let Some(&fid) = self.sema.inherent_methods.get(&(cur, method.clone()))
+                    if let Some(fid) = self.sema.get_inherent_method(cur, method)
                         && self.sema.fn_sigs[fid.0 as usize].self_param.is_some()
                     {
                         if let Err(e) = self.sema.ensure_rpit_fn_checked(fid) {
@@ -13229,9 +13229,7 @@ impl<'a> BodyChecker<'a> {
                             self.sema
                                 .resolve_assoc_type(cur, Some(dtid), "Target")
                                 .is_some_and(|dt| {
-                                    self.sema
-                                        .inherent_methods
-                                        .contains_key(&(dt, method.clone()))
+                                    self.sema.get_inherent_method(dt, method).is_some()
                                         || self.sema.find_generic_impl_method(dt, method).is_some()
                                 })
                         });

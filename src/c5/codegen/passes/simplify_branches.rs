@@ -107,11 +107,14 @@ pub(crate) fn run_with_const_data_on(
     program: &Program,
     param_ranges: &BTreeMap<usize, Vec<Range>>,
     resolve_constant_p: bool,
-    pick: impl Fn(&FunctionSsa) -> bool,
+    pick: impl Fn(&FunctionSsa) -> bool + Sync,
 ) {
     let cd = super::const_global_fold::ConstData::build(program);
     let facts = super::constfold::addr_facts(program);
-    for func in funcs.iter_mut().filter(|f| pick(f)) {
+    crate::c5::codegen::ssa::parallel::for_each_mut(funcs, |func| {
+        if !pick(func) {
+            return;
+        }
         let ranges = param_ranges
             .get(&func.ent_pc)
             .map_or(&[][..], |r| r.as_slice());
@@ -129,7 +132,7 @@ pub(crate) fn run_with_const_data_on(
                 converge_arms: true,
             },
         );
-    }
+    });
 }
 
 /// The fold of what the value numbering and the forwarding leave: an

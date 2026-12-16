@@ -1349,6 +1349,12 @@ fn next_multi() (int | str | done) = {
     return done;
 };
 
+fn nullable_member(x: nullable *(int | void)) int = match (x) {
+case null => yield 0;
+case *int => yield 1;
+case void => yield 2;
+};
+
 fn bump_slice(p: *[]int, calls: *int) *[]int = {
     *calls += 1;
     return p;
@@ -1371,6 +1377,13 @@ export fn test_main() int = {
     assert(np is null);
     assert(!(np is *int));
     assert(!(np is *i64));
+    // A case names the zero-sized member of the union a nullable pointer refers to.
+    let w: (int | void) = void;
+    let pw: nullable *(int | void) = &w;
+    assert(pw is void && !(pw is *int));
+    assert(nullable_member(pw) == 2 && nullable_member(null) == 0);
+    w = 5;
+    assert(!(pw is void) && nullable_member(pw) == 1);
 
     // Inline sliced ConstVal::Slice with start > 0 (fresh copy each call).
     assert(def_sliced() == 2030);

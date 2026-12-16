@@ -1943,6 +1943,13 @@ impl Checker {
                 if td == TypeId::NULL {
                     return true;
                 }
+                let tagged = matches!(
+                    self.types.get(self.types.dealias(referent)).kind,
+                    TyKind::Tagged(_)
+                );
+                if tagged && self.types.size_of(td) == 0 {
+                    return self.is_valid_type_test(referent, target);
+                }
                 if let TyKind::Pointer {
                     nullable: false,
                     referent: r2,
@@ -1951,10 +1958,7 @@ impl Checker {
                     if self.types.dealias(r2) == self.types.dealias(referent) {
                         return true;
                     }
-                    if matches!(
-                        self.types.get(self.types.dealias(referent)).kind,
-                        TyKind::Tagged(_)
-                    ) {
+                    if tagged {
                         return self.is_valid_type_test(referent, r2);
                     }
                 }

@@ -920,6 +920,10 @@ fn a_match_that_leaves_a_type_unselected_is_reported() {
             "null",
         ),
         (
+            "(x: nullable *(int | void)) void = match (x) { case null => void; case void => void; };",
+            "*int",
+        ),
+        (
             "(x: (void | !void)) void = match (x) { case void => void; };",
             "!void",
         ),
@@ -957,6 +961,7 @@ fn a_match_that_leaves_a_type_unselected_is_reported() {
         "(x: *(int | f64 | void)) void = match (x) { case void => void; case *(int | f64) => void; };",
         "(x: *(int | f64 | void)) void = match (x) { case *(int | f64 | void) => void; };",
         "(x: nullable *(int | void)) void = match (x) { case null => void; case *(int | void) => void; };",
+        "(x: nullable *(int | void)) void = match (x) { case null => void; case *int => void; case void => void; };",
         "(x: (void | !void)) void = match (x) { case void => void; case !void => void; };",
     ] {
         let got = check(body);

@@ -1970,10 +1970,7 @@ impl<'a> BodyChecker<'a> {
             let saved_prok_recv = self.provisional_result_ok;
             if method == "collect" {
                 self.provisional_result_ok = None;
-            } else if matches!(method, "cloned" | "copied" | "ok")
-                && args.is_empty()
-                && recv_exp.is_none()
-            {
+            } else if method == "ok" && args.is_empty() && recv_exp.is_none() {
                 let ok_hint = self.try_ok_hint.or(prev_try_ok_recv).or_else(|| {
                     eff_expected.and_then(|exp_ty| match self.sema.types.get(exp_ty) {
                         TypeKind::Enum(et) => et
@@ -4694,6 +4691,17 @@ impl<'a> BodyChecker<'a> {
                         && !super::ast_util::is_untyped_float_expr(&args[0]))
                     .then(|| self.quick_infer_expr_ty(&args[0]))
                     .flatten()
+                    .filter(|&t| {
+                        is_bare_none_path(receiver)
+                            || !self.sema.types.deref_inner(t).is_some_and(|inner| {
+                                matches!(self.sema.types.get(inner), TypeKind::Array { .. })
+                                    || self.sema.core_trait_id("ops", "Deref").is_some_and(|dtid| {
+                                        self.sema
+                                            .resolve_assoc_type(inner, Some(dtid), "Target")
+                                            .is_some()
+                                    })
+                            })
+                    })
                 })
                 .or_else(|| {
                     if method == "unwrap_or_else"
@@ -4743,6 +4751,7 @@ impl<'a> BodyChecker<'a> {
                             "try_into"
                                 | "parse"
                                 | "map"
+                                | "find_map"
                                 | "and_then"
                                 | "filter"
                                 | "get"
@@ -6017,6 +6026,7 @@ impl<'a> BodyChecker<'a> {
                             "try_into"
                                 | "parse"
                                 | "map"
+                                | "find_map"
                                 | "and_then"
                                 | "or_else"
                                 | "filter"
@@ -9419,7 +9429,7 @@ impl<'a> BodyChecker<'a> {
                                 _ => None,
                             }
                         };
-                        let ret_arg0_kind = if bargs.len() == 1
+                        let ret_arg0_kind = if bargs.len() <= 1
                             && let Some(GenericParam::Type { name: g0, .. }) =
                                 tdecl.generics.first()
                         {
@@ -9469,8 +9479,9 @@ impl<'a> BodyChecker<'a> {
                                 }
                             };
                             if let Some(ea) = exp_arg
-                                && bargs[0] != ea
-                                && (!is_direct_param_bound
+                                && bargs.first() != Some(&ea)
+                                && (bargs.is_empty()
+                                    || !is_direct_param_bound
                                     || matches!(kind, RetArg0Kind::Direct)
                                     || param_bound_hints
                                         .iter()

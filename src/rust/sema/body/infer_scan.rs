@@ -4781,8 +4781,64 @@ impl<'a> BodyChecker<'a> {
                                         t
                                     }
                                 }),
-                            PatKind::TupleStruct { path: ipath, .. }
-                            | PatKind::Struct { path: ipath, .. } => self
+                            PatKind::TupleStruct {
+                                path: ipath,
+                                elems: ielems,
+                                ..
+                            } => {
+                                let base_ty = self
+                                    .sema
+                                    .resolve_enum_variant_path(ipath, self.mod_id, self.self_ty)
+                                    .map(|(ety, _)| ety)
+                                    .or_else(|| {
+                                        self.sema.resolve_type_path(
+                                            ipath,
+                                            self.mod_id,
+                                            self.self_ty,
+                                        )
+                                    });
+                                base_ty.map(|ty| {
+                                    let v_fields: Option<Vec<TypeId>> =
+                                        match self.sema.types.get(ty).clone() {
+                                            TypeKind::Enum(et) => ipath.last().and_then(|vn| {
+                                                et.variants.iter().find(|v| v.name == *vn).map(
+                                                    |v| v.fields.iter().map(|f| f.ty).collect(),
+                                                )
+                                            }),
+                                            TypeKind::Struct(st) if st.is_tuple => {
+                                                Some(st.fields.iter().map(|f| f.ty).collect())
+                                            }
+                                            _ => None,
+                                        };
+                                    if let Some(vfs) = v_fields {
+                                        for (ep, &fty) in ielems.iter().zip(vfs.iter()) {
+                                            if let PatKind::Ident {
+                                                name: bname,
+                                                subpat: None,
+                                                ..
+                                            } = &ep.kind
+                                                && !matches!(
+                                                    self.sema.types.get(fty),
+                                                    TypeKind::Ref { .. }
+                                                )
+                                                && let Some(bt) = self.scan_stmts_for_var_hint(
+                                                    bname,
+                                                    &then_blk.stmts,
+                                                    then_blk.tail.as_deref(),
+                                                    None,
+                                                )
+                                                && let TypeKind::Ref { mutable, inner } =
+                                                    self.sema.types.get(bt).clone()
+                                                && inner == fty
+                                            {
+                                                return self.sema.types.intern_ref(mutable, ty);
+                                            }
+                                        }
+                                    }
+                                    ty
+                                })
+                            }
+                            PatKind::Struct { path: ipath, .. } => self
                                 .sema
                                 .resolve_enum_variant_path(ipath, self.mod_id, self.self_ty)
                                 .map(|(ety, _)| ety)
@@ -6400,7 +6456,11 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
             }
-            if let Some(fid) = self.sema.resolve_fn_path(segs, self.mod_id, self.self_ty) {
+            let shadowed_by_local = segs.len() == 1
+                && (self.hint_env.get(&segs[0]).is_some() || self.lookup_local(&segs[0]).is_some());
+            if !shadowed_by_local
+                && let Some(fid) = self.sema.resolve_fn_path(segs, self.mod_id, self.self_ty)
+            {
                 let params = self.sema.fn_sigs[fid.0 as usize].params.clone();
                 for (a, &pt) in args.iter().zip(params.iter()) {
                     if let Some(t) = self.unwrap_var_use(a, name, pt)
@@ -6409,7 +6469,9 @@ impl<'a> BodyChecker<'a> {
                         return Some(t);
                     }
                 }
-            } else if let Some(eid) = self.sema.resolve_extern_fn_path(segs, self.mod_id) {
+            } else if !shadowed_by_local
+                && let Some(eid) = self.sema.resolve_extern_fn_path(segs, self.mod_id)
+            {
                 let params = self.sema.extern_fns[eid.0 as usize].params.clone();
                 for (a, &pt) in args.iter().zip(params.iter()) {
                     if let Some(t) = self.unwrap_var_use(a, name, pt)
@@ -6697,7 +6759,9 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
                 self.sema.subst_stack = saved_subst;
-            } else if let Some(gfid) = self.sema.resolve_generic_fn_path(segs, self.mod_id) {
+            } else if !shadowed_by_local
+                && let Some(gfid) = self.sema.resolve_generic_fn_path(segs, self.mod_id)
+            {
                 let (tpl_mod, tpl_generics, typed_params) = {
                     let tpl = &self.sema.generic_fns[gfid.0 as usize];
                     let ps: Vec<TypeExpr> = tpl
@@ -6743,18 +6807,20 @@ impl<'a> BodyChecker<'a> {
                         );
                     }
                 }
-                let pushed = !subst.types.is_empty() || !subst.consts.is_empty();
-                if pushed {
-                    self.sema.push_subst(subst);
-                }
+                let mut saved_subst = core::mem::take(&mut self.sema.subst_stack);
+                self.sema.push_subst(subst);
                 let mut hint_found = None;
                 for (a, pte) in args.iter().zip(typed_params.iter()) {
                     if !type_expr_has_infer(pte)
                         && let Ok(pt) = self.sema.resolve_type(pte, tpl_mod, None)
-                        && let Some(t) = self.unwrap_var_use(a, name, pt)
                     {
-                        hint_found = Some(t);
-                        break;
+                        core::mem::swap(&mut self.sema.subst_stack, &mut saved_subst);
+                        let u = self.unwrap_var_use(a, name, pt);
+                        core::mem::swap(&mut self.sema.subst_stack, &mut saved_subst);
+                        if let Some(t) = u {
+                            hint_found = Some(t);
+                            break;
+                        }
                     }
                     if let ExprKind::Tuple(tup_es) = &a.kind
                         && expr_mentions_ident(a, name)
@@ -6835,10 +6901,20 @@ impl<'a> BodyChecker<'a> {
                                         && let Some(elem_ty) = self.try_resolve_under(
                                             te_i, imp_mod, None, None, &t_inf, &c_inf,
                                         )
-                                        && let Some(t) = self.unwrap_var_use(ae, name, elem_ty)
                                     {
-                                        hint_found = Some(t);
-                                        break;
+                                        core::mem::swap(
+                                            &mut self.sema.subst_stack,
+                                            &mut saved_subst,
+                                        );
+                                        let u = self.unwrap_var_use(ae, name, elem_ty);
+                                        core::mem::swap(
+                                            &mut self.sema.subst_stack,
+                                            &mut saved_subst,
+                                        );
+                                        if let Some(t) = u {
+                                            hint_found = Some(t);
+                                            break;
+                                        }
                                     }
                                 }
                                 if hint_found.is_some() {
@@ -6886,11 +6962,14 @@ impl<'a> BodyChecker<'a> {
                                 } else {
                                     Some(self.sema.types.intern_slice(item_ty))
                                 };
-                                if let Some(sty) = seq_ty
-                                    && let Some(t) = self.unwrap_var_use(a, name, sty)
-                                {
-                                    hint_found = Some(t);
-                                    break;
+                                if let Some(sty) = seq_ty {
+                                    core::mem::swap(&mut self.sema.subst_stack, &mut saved_subst);
+                                    let u = self.unwrap_var_use(a, name, sty);
+                                    core::mem::swap(&mut self.sema.subst_stack, &mut saved_subst);
+                                    if let Some(t) = u {
+                                        hint_found = Some(t);
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -6996,10 +7075,14 @@ impl<'a> BodyChecker<'a> {
                         if let Some(fb) = fn_bound_opt {
                             if let Some(ret_te) = fb.ret.as_ref()
                                 && let Ok(rt) = self.sema.resolve_type(ret_te, tpl_mod, None)
-                                && let Some(t) = self.unwrap_var_use(body, name, rt)
                             {
-                                hint_found = Some(t);
-                                break;
+                                core::mem::swap(&mut self.sema.subst_stack, &mut saved_subst);
+                                let u = self.unwrap_var_use(body, name, rt);
+                                core::mem::swap(&mut self.sema.subst_stack, &mut saved_subst);
+                                if let Some(t) = u {
+                                    hint_found = Some(t);
+                                    break;
+                                }
                             }
                             let mark = self.hint_env.len();
                             for (cp, p_te) in params.iter().zip(fb.params.iter()) {
@@ -7007,10 +7090,12 @@ impl<'a> BodyChecker<'a> {
                                     self.push_pat_hint_bindings(&cp.pat, pt, name);
                                 }
                             }
+                            core::mem::swap(&mut self.sema.subst_stack, &mut saved_subst);
                             let saved_inf_ret = self.is_inferring_ret;
                             self.is_inferring_ret = true;
                             let found = self.scan_expr_for_var_hint(name, body);
                             self.is_inferring_ret = saved_inf_ret;
+                            core::mem::swap(&mut self.sema.subst_stack, &mut saved_subst);
                             self.hint_env.truncate(mark);
                             if found.is_some() {
                                 hint_found = found;
@@ -7019,9 +7104,7 @@ impl<'a> BodyChecker<'a> {
                         }
                     }
                 }
-                if pushed {
-                    self.sema.pop_subst();
-                }
+                self.sema.subst_stack = saved_subst;
                 if hint_found.is_some() {
                     return hint_found;
                 }
@@ -8226,17 +8309,57 @@ impl<'a> BodyChecker<'a> {
             if let Some((arg_idx, target_arg)) =
                 args.iter().enumerate().find(|(_, a)| arg_mentions_var(a))
             {
+                self.sema.sync_generic_impl_index();
+                let has_inherent =
+                    self.sema
+                        .inherent_methods_by_name
+                        .get(method)
+                        .is_some_and(|list| {
+                            list.iter().any(|&(_, fid)| {
+                                let sig = &self.sema.fn_sigs[fid.0 as usize];
+                                sig.self_param.is_some() && sig.params.len() == args.len() + 1
+                            })
+                        })
+                        || self
+                            .sema
+                            .generic_impl_method_index
+                            .get(method)
+                            .is_some_and(|cands| {
+                                cands.iter().any(|&(gi, ii)| {
+                                    matches!(
+                                        &self.sema.generic_impls[gi].block.items[ii].kind,
+                                        ItemKind::Fn(m)
+                                            if matches!(
+                                                m.params.first(),
+                                                Some(FnParam::SelfParam { .. })
+                                            ) && m.params.len() == args.len() + 1
+                                    )
+                                })
+                            });
                 let mut uniq_pt: Option<TypeId> = None;
-                let mut conflict = false;
+                let mut conflict = has_inherent;
                 self.sema.sync_traits_method_index();
-                let trait_cands: Vec<(usize, usize)> = self
-                    .sema
-                    .traits_by_method_name
-                    .get(method)
-                    .cloned()
-                    .unwrap_or_default();
+                let trait_cands: Vec<(usize, usize)> = if conflict {
+                    Vec::new()
+                } else {
+                    self.sema
+                        .traits_by_method_name
+                        .get(method)
+                        .cloned()
+                        .unwrap_or_default()
+                };
                 for (ti, ii) in trait_cands {
-                    let tmod = self.sema.traits[ti].mod_id;
+                    let td = &self.sema.traits[ti];
+                    let tid = TraitId(ti as u32);
+                    let in_scope = td.mod_id == self.mod_id
+                        || self.sema.modules[self.mod_id]
+                            .traits
+                            .values()
+                            .any(|&t| t == tid);
+                    if !in_scope {
+                        continue;
+                    }
+                    let tmod = td.mod_id;
                     let info_opt = match &self.sema.traits[ti].decl.items[ii] {
                         TraitItem::Fn(m)
                             if matches!(m.params.first(), Some(FnParam::SelfParam { .. })) =>
@@ -11035,6 +11158,8 @@ impl<'a> BodyChecker<'a> {
                     let mark = self.hint_env.len();
                     if let Some(st) = sty {
                         self.push_pat_hint_bindings(&a.pat, st, "");
+                    } else {
+                        self.push_pat_shadow_none(&a.pat, "");
                     }
                     let res = self.quick_infer_expr_ty(&a.body);
                     if res.is_none()

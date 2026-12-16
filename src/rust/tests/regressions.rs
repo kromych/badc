@@ -4071,3 +4071,168 @@ fn main() -> i32 {
         42,
     );
 }
+
+#[test]
+fn test_phase24_self_compile_inference_regressions() {
+    run_rust_both(
+        r#"
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+trait CastInto<T> {
+    fn cast(self) -> T;
+}
+trait CastFrom<T> {
+    fn cast_from(v: T) -> Self;
+}
+trait NumSuper: Copy + CastInto<usize> + CastInto<u16> + CastFrom<i64> + CastFrom<i8> {}
+
+impl CastInto<usize> for u32 {
+    fn cast(self) -> usize { self as usize }
+}
+impl CastInto<u16> for u32 {
+    fn cast(self) -> u16 { self as u16 }
+}
+impl CastFrom<i64> for u32 {
+    fn cast_from(v: i64) -> Self { (v + 100) as u32 }
+}
+impl CastFrom<i8> for u32 {
+    fn cast_from(v: i8) -> Self { (v + 10) as u32 }
+}
+impl NumSuper for u32 {}
+
+fn multi_supertrait_cast<N: NumSuper>(x: N) -> (usize, u16, N) {
+    let a: usize = x.cast();
+    let b: u16 = x.cast();
+    let c: N = N::cast_from(2i8);
+    (a, b, c)
+}
+
+#[derive(Clone, Copy)]
+struct Stage(i32);
+impl From<i32> for Stage {
+    fn from(v: i32) -> Self { Stage(v) }
+}
+trait IntoVal {
+    fn val(self) -> i32;
+}
+impl IntoVal for Stage {
+    fn val(self) -> i32 { self.0 }
+}
+impl IntoVal for i32 {
+    fn val(self) -> i32 { self }
+}
+fn inner_impl_tr(v: impl IntoVal) -> i32 { v.val() }
+fn outer_impl_tr(stage: impl Into<Stage>) -> i32 {
+    let stage = stage.into();
+    inner_impl_tr(stage)
+}
+
+#[derive(Clone, Copy)]
+struct DummyRange(i32, i32);
+fn quotient(_a: DummyRange, _b: DummyRange, _f: bool) -> DummyRange {
+    DummyRange(0, 0)
+}
+fn local_closure_shadows_fn(x: i32, y: i32) -> i32 {
+    let quotient = |q: i32, by: i32| q / by;
+    let r = DummyRange(1, 2);
+    let _ = quotient(x, y);
+    let _ = r.0;
+    quotient(x, y)
+}
+
+mod hidden_push {
+    pub trait ByteSink {
+        fn push(&mut self, b: u8);
+    }
+}
+fn inherent_push_not_hijacked(xs: &[i32]) -> Vec<i32> {
+    let mut out = Vec::new();
+    for &x in xs {
+        out.push(x);
+    }
+    out
+}
+
+enum GArg {
+    Type(i32),
+    Other,
+}
+fn match_ergonomics_ref(opt: Option<&GArg>) -> i32 {
+    if let Some(GArg::Type(v)) = opt {
+        let p: &i32 = v;
+        *p
+    } else {
+        0
+    }
+}
+
+fn nested_if_let_tuple(a: Option<i32>, b: Option<i32>) -> (Option<i32>, i32) {
+    if let Some(x) = a && x > 0 {
+        (Some(x), 1)
+    } else if let Some(y) = b {
+        (None, y)
+    } else {
+        (None, 0)
+    }
+}
+
+fn map_as_str_unwrap_or_ref_string<'a>(
+    map: &'a HashMap<i32, String>,
+    key: Option<i32>,
+    fallback: &'a String,
+) -> &'a str {
+    key.and_then(|k| map.get(&k).map(String::as_str)).unwrap_or(fallback)
+}
+
+fn find_map_unwrap_or_default(xs: &[i32]) -> Vec<i32> {
+    xs.iter()
+        .find_map(|&x| if x > 10 { Some(vec![x, x + 1]) } else { None })
+        .unwrap_or_default()
+}
+
+fn and_then_cloned(map: &HashMap<i32, Vec<i32>>, k: Option<i32>) -> Option<Vec<i32>> {
+    k.and_then(|id| map.get(&id)).cloned()
+}
+
+fn main() -> i32 {
+    let a_slice: Arc<[u32]> = Default::default();
+    let a_str: Arc<str> = Default::default();
+    let r_slice: Rc<[u32]> = Default::default();
+    let r_str: Rc<str> = Default::default();
+    assert!(a_slice.is_empty() && a_str.is_empty() && r_slice.is_empty() && r_str.is_empty());
+
+    let (u, s, c) = multi_supertrait_cast(7u32);
+    assert_eq!(u, 7);
+    assert_eq!(s, 7);
+    assert_eq!(c, 12);
+
+    assert_eq!(outer_impl_tr(33i32), 33);
+    assert_eq!(local_closure_shadows_fn(84, 2), 42);
+    assert_eq!(inherent_push_not_hijacked(&[3, 4, 5]), vec![3, 4, 5]);
+
+    let g = GArg::Type(19);
+    assert_eq!(match_ergonomics_ref(Some(&g)), 19);
+    assert_eq!(nested_if_let_tuple(Some(5), None), (Some(5), 1));
+    assert_eq!(nested_if_let_tuple(None, Some(9)), (None, 9));
+
+    let mut smap: HashMap<i32, String> = HashMap::new();
+    smap.insert(1, String::from("hit"));
+    let fb = String::from("miss");
+    assert_eq!(map_as_str_unwrap_or_ref_string(&smap, Some(1), &fb), "hit");
+    assert_eq!(map_as_str_unwrap_or_ref_string(&smap, Some(2), &fb), "miss");
+
+    assert_eq!(find_map_unwrap_or_default(&[1, 15, 2]), vec![15, 16]);
+    assert_eq!(find_map_unwrap_or_default(&[1, 2]), Vec::<i32>::new());
+
+    let mut vmap: HashMap<i32, Vec<i32>> = HashMap::new();
+    vmap.insert(3, vec![7, 8]);
+    assert_eq!(and_then_cloned(&vmap, Some(3)), Some(vec![7, 8]));
+
+    42
+}
+"#,
+        42,
+    );
+}

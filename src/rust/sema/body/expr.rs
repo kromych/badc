@@ -255,10 +255,14 @@ impl<'a> BodyChecker<'a> {
                 // 2) `if c { (a0, None) } else { (None, b1) }` across `if/else if/else` -> tuple.
                 let mut expected = expected;
                 if expected.is_none()
-                    && !expr_contains_let(cond)
                     && let Some(ee) = else_expr
-                    && let Some(inferred_if_ty) =
-                        self.infer_if_branches_expected(then_blk, ee, span)
+                    && let Some(inferred_if_ty) = self.infer_if_branches_expected_with_seed_cond(
+                        expr_contains_let(cond).then_some(cond.as_ref()),
+                        then_blk,
+                        ee,
+                        &[],
+                        span,
+                    )
                 {
                     expected = Some(inferred_if_ty);
                 }
@@ -1925,6 +1929,8 @@ impl<'a> BodyChecker<'a> {
                                     });
                                 if let Some(bt) = bty {
                                     this.push_pat_hint_bindings(pat, bt, "");
+                                } else {
+                                    this.push_pat_shadow_none(pat, "");
                                 }
                             }
                         }
@@ -6817,60 +6823,97 @@ impl<'a> BodyChecker<'a> {
         seed_slots: &[Option<TypeId>],
         span: Span,
     ) -> Option<TypeId> {
+        self.infer_if_branches_expected_with_seed_cond(None, then_blk, else_expr, seed_slots, span)
+    }
+
+    fn infer_if_branches_expected_with_seed_cond(
+        &mut self,
+        outer_let_cond: Option<&Expr>,
+        then_blk: &Block,
+        else_expr: &Expr,
+        seed_slots: &[Option<TypeId>],
+        span: Span,
+    ) -> Option<TypeId> {
+        #[derive(Clone, Copy)]
+        enum BranchEnv<'b> {
+            Stmts(&'b [Stmt]),
+            IfLet(&'b Pat, &'b Expr),
+            IfCond(&'b Expr),
+            ShadowCond(&'b Expr),
+        }
         fn collect_branches<'b>(
-            stmts: Vec<&'b [Stmt]>,
+            envs: Vec<BranchEnv<'b>>,
             expr: &'b Expr,
-            out: &mut Vec<(Vec<&'b [Stmt]>, &'b Expr)>,
+            out: &mut Vec<(Vec<BranchEnv<'b>>, &'b Expr)>,
             depth: usize,
         ) {
             if depth >= 8 {
-                out.push((stmts, expr));
+                out.push((envs, expr));
                 return;
             }
             match &expr.kind {
                 ExprKind::Block { block, .. } => {
                     if let Some(t) = block.tail.as_deref() {
-                        let mut next = stmts;
+                        let mut next = envs;
                         if !block.stmts.is_empty() {
-                            next.push(&block.stmts);
+                            next.push(BranchEnv::Stmts(&block.stmts));
                         }
                         collect_branches(next, t, out, depth + 1);
                     }
                 }
                 ExprKind::If {
-                    then_blk: tb,
-                    else_expr: Some(ee),
-                    ..
-                }
-                | ExprKind::IfLet {
+                    cond,
                     then_blk: tb,
                     else_expr: Some(ee),
                     ..
                 } => {
                     if let Some(t) = tb.tail.as_deref() {
-                        let mut next = stmts.clone();
+                        let mut next = envs.clone();
+                        if expr_contains_let(cond) {
+                            next.push(BranchEnv::IfCond(cond));
+                        }
                         if !tb.stmts.is_empty() {
-                            next.push(&tb.stmts);
+                            next.push(BranchEnv::Stmts(&tb.stmts));
                         }
                         collect_branches(next, t, out, depth + 1);
                     }
-                    collect_branches(stmts, ee, out, depth + 1);
+                    collect_branches(envs, ee, out, depth + 1);
                 }
-                _ => out.push((stmts, expr)),
+                ExprKind::IfLet {
+                    pat,
+                    scrutinee,
+                    then_blk: tb,
+                    else_expr: Some(ee),
+                } => {
+                    if let Some(t) = tb.tail.as_deref() {
+                        let mut next = envs.clone();
+                        next.push(BranchEnv::IfLet(pat, scrutinee));
+                        if !tb.stmts.is_empty() {
+                            next.push(BranchEnv::Stmts(&tb.stmts));
+                        }
+                        collect_branches(next, t, out, depth + 1);
+                    }
+                    collect_branches(envs, ee, out, depth + 1);
+                }
+                _ => out.push((envs, expr)),
             }
         }
-        let mut branches: Vec<(Vec<&[Stmt]>, &Expr)> = Vec::new();
+        let mut branches: Vec<(Vec<BranchEnv<'_>>, &Expr)> = Vec::new();
         if let Some(t) = then_blk.tail.as_deref() {
-            let init_stmts = if then_blk.stmts.is_empty() {
+            let init_envs = if then_blk.stmts.is_empty() {
                 Vec::new()
             } else {
-                vec![then_blk.stmts.as_slice()]
+                vec![BranchEnv::Stmts(then_blk.stmts.as_slice())]
             };
-            collect_branches(init_stmts, t, &mut branches, 0);
+            collect_branches(init_envs, t, &mut branches, 0);
         }
-        collect_branches(Vec::new(), else_expr, &mut branches, 0);
+        let else_init_envs = match outer_let_cond {
+            Some(c) => vec![BranchEnv::ShadowCond(c)],
+            None => Vec::new(),
+        };
+        collect_branches(else_init_envs, else_expr, &mut branches, 0);
         // Filter out unconditionally diverging branches (`return ...`, `break`, `continue`).
-        let live: Vec<(Vec<&[Stmt]>, &Expr)> = branches
+        let live: Vec<(Vec<BranchEnv<'_>>, &Expr)> = branches
             .into_iter()
             .filter(|(_, e)| {
                 !matches!(
@@ -6883,38 +6926,71 @@ impl<'a> BodyChecker<'a> {
             return None;
         }
 
-        // Helper to push local `let` types from a branch's statements into `hint_env`.
-        fn push_branch_lets(this: &mut BodyChecker<'_>, stmt_lists: &[&[Stmt]]) {
-            for &stmts in stmt_lists {
-                for st in stmts {
-                    if let StmtKind::Let { pat, ty, init, .. } = &st.kind {
-                        let bty = ty
-                            .as_ref()
-                            .filter(|te| !type_expr_has_infer(te))
-                            .and_then(|te| {
-                                this.sema.resolve_type(te, this.mod_id, this.self_ty).ok()
-                            })
-                            .or_else(|| {
-                                init.as_ref().and_then(|ie| {
-                                    let is_untyped_vec = matches!(
-                                        &ie.kind,
-                                        ExprKind::Block { block: vb, .. }
-                                            if vb.tail.as_deref().is_some_and(|t| {
-                                                super::is_var_path(t, "__v")
-                                                    || super::is_var_path(t, "__vec_lit")
-                                                    || super::is_var_path(t, "__vec_buf")
-                                            })
-                                    )
-                                        && super::ast_util::expr_has_untyped_num_lit(ie);
-                                    if is_untyped_vec {
-                                        None
-                                    } else {
-                                        this.quick_infer_expr_ty_ex(ie, false)
-                                    }
-                                })
-                            });
-                        if let Some(bt) = bty {
-                            this.push_pat_hint_bindings(pat, bt, "");
+        // Helper to push local `let` and `if let` types from a branch's statements into `hint_env`.
+        fn push_branch_lets(this: &mut BodyChecker<'_>, envs: &[BranchEnv<'_>]) {
+            for &env in envs {
+                match env {
+                    BranchEnv::IfLet(pat, scrutinee) => {
+                        if let Some(sty) = this.quick_infer_expr_ty(scrutinee) {
+                            this.push_pat_hint_bindings(pat, sty, "");
+                        }
+                    }
+                    BranchEnv::IfCond(cond) => {
+                        this.push_cond_let_bindings(cond, "");
+                    }
+                    BranchEnv::ShadowCond(cond) => {
+                        fn shadow_cond_lets(this: &mut BodyChecker<'_>, c: &Expr) {
+                            match &c.kind {
+                                ExprKind::Let { pat, .. } => {
+                                    this.push_pat_shadow_none(pat, "");
+                                }
+                                ExprKind::Binary {
+                                    op: BinOpKind::LogAnd,
+                                    lhs,
+                                    rhs,
+                                } => {
+                                    shadow_cond_lets(this, lhs);
+                                    shadow_cond_lets(this, rhs);
+                                }
+                                _ => {}
+                            }
+                        }
+                        shadow_cond_lets(this, cond);
+                    }
+                    BranchEnv::Stmts(stmts) => {
+                        for st in stmts {
+                            if let StmtKind::Let { pat, ty, init, .. } = &st.kind {
+                                let bty = ty
+                                    .as_ref()
+                                    .filter(|te| !type_expr_has_infer(te))
+                                    .and_then(|te| {
+                                        this.sema.resolve_type(te, this.mod_id, this.self_ty).ok()
+                                    })
+                                    .or_else(|| {
+                                        init.as_ref().and_then(|ie| {
+                                            let is_untyped_vec = matches!(
+                                                &ie.kind,
+                                                ExprKind::Block { block: vb, .. }
+                                                    if vb.tail.as_deref().is_some_and(|t| {
+                                                        super::is_var_path(t, "__v")
+                                                            || super::is_var_path(t, "__vec_lit")
+                                                            || super::is_var_path(t, "__vec_buf")
+                                                    })
+                                            )
+                                                && super::ast_util::expr_has_untyped_num_lit(ie);
+                                            if is_untyped_vec {
+                                                None
+                                            } else {
+                                                this.quick_infer_expr_ty_ex(ie, false)
+                                            }
+                                        })
+                                    });
+                                if let Some(bt) = bty {
+                                    this.push_pat_hint_bindings(pat, bt, "");
+                                } else {
+                                    this.push_pat_shadow_none(pat, "");
+                                }
+                            }
                         }
                     }
                 }
@@ -6925,7 +7001,7 @@ impl<'a> BodyChecker<'a> {
         // untyped int, or local `let v = expr?; ... v`) while another sibling branch
         // has a concrete inferrable type.
         let branch_tail_needs_hint =
-            |this: &mut Self, stmt_lists: &[&[Stmt]], tail: &Expr| -> bool {
+            |this: &mut Self, stmt_lists: &[BranchEnv<'_>], tail: &Expr| -> bool {
                 if expr_needs_inference_hint(tail) || this.expr_has_unbound_generic_ret(tail) {
                     return true;
                 }
@@ -6939,7 +7015,10 @@ impl<'a> BodyChecker<'a> {
                     && ty_args.is_empty()
                 {
                     let tname = &segs[0];
-                    for &stmts in stmt_lists.iter().rev() {
+                    for &env in stmt_lists.iter().rev() {
+                        let BranchEnv::Stmts(stmts) = env else {
+                            continue;
+                        };
                         for st in stmts.iter().rev() {
                             if let StmtKind::Let {
                                 pat:
@@ -7180,11 +7259,11 @@ impl<'a> BodyChecker<'a> {
 
         // Case 2: Sibling tuple branches `(a0, a1, ...)` with complementary slots
         // (including nested tuples like `(ty, (None, None, ...))` vs `(ty, (Some(a), Some(b), ...))`).
-        fn infer_tuple_slots(
+        fn infer_tuple_slots<'b>(
             this: &mut BodyChecker<'_>,
-            branches: &[(Vec<&[Stmt]>, &Expr)],
+            branches: &[(Vec<BranchEnv<'b>>, &'b Expr)],
             seed_slots: &[Option<TypeId>],
-            push_branch_lets: fn(&mut BodyChecker<'_>, &[&[Stmt]]),
+            push_branch_lets: fn(&mut BodyChecker<'_>, &[BranchEnv<'_>]),
             depth: usize,
         ) -> Option<TypeId> {
             if depth > 4 {
@@ -7205,7 +7284,6 @@ impl<'a> BodyChecker<'a> {
             } else {
                 vec![None; arity]
             };
-            let mut slot_from_branch: Vec<bool> = vec![false; arity];
             let mut any_needs_hint = false;
             for (stmts, tail) in branches {
                 let ExprKind::Tuple(es) = &tail.kind else {
@@ -7264,15 +7342,19 @@ impl<'a> BodyChecker<'a> {
                             .and_then(|st| this.sema.vec_elem_ty(st))
                             .is_some_and(|se| se != TY_I32 && this.sema.types.is_int(se))
                             && this.sema.vec_elem_ty(t) == Some(TY_I32);
-                        if keep_int_seed || keep_vec_int_seed {
-                            any_needs_hint = true;
-                        } else if !slot_from_branch[j]
-                            || (matches!(slots[j], Some(TY_I32))
+                        let can_refine = slots[j].is_none()
+                            || (slots[j] == Some(TY_I32)
                                 && this.sema.types.is_int(t)
                                 && t != TY_I32)
-                        {
+                            || (slots[j].and_then(|st| this.sema.vec_elem_ty(st)) == Some(TY_I32)
+                                && this
+                                    .sema
+                                    .vec_elem_ty(t)
+                                    .is_some_and(|et| et != TY_I32 && this.sema.types.is_int(et)));
+                        if keep_int_seed || keep_vec_int_seed {
+                            any_needs_hint = true;
+                        } else if can_refine {
                             slots[j] = Some(t);
-                            slot_from_branch[j] = true;
                         }
                     } else if slots[j].is_some()
                         && matches!(&e.kind, ExprKind::Path { segs, .. } if segs.len() == 1)
@@ -7306,7 +7388,7 @@ impl<'a> BodyChecker<'a> {
                 if slot.is_some() {
                     continue;
                 }
-                let sub_branches: Vec<(Vec<&[Stmt]>, &Expr)> = branches
+                let sub_branches: Vec<(Vec<BranchEnv<'b>>, &'b Expr)> = branches
                     .iter()
                     .filter_map(|(stmts, e)| match &e.kind {
                         ExprKind::Tuple(es) => Some((stmts.clone(), &es[j])),
@@ -7346,7 +7428,49 @@ impl<'a> BodyChecker<'a> {
             }
             None
         }
-        infer_tuple_slots(self, &live, seed_slots, push_branch_lets, 0)
+        if let Some(tup_ty) = infer_tuple_slots(self, &live, seed_slots, push_branch_lets, 0) {
+            return Some(tup_ty);
+        }
+        // Case 3: `Some((...))` / `None` branches with complementary tuple slots.
+        if let Some(opt_gid) = self.sema.core_option_gid() {
+            let mut some_branches: Vec<(Vec<BranchEnv<'_>>, &Expr)> = Vec::new();
+            let mut all_opt = true;
+            for (envs, tail) in &live {
+                if is_bare_none_path(tail) {
+                    continue;
+                }
+                if let ExprKind::Call { callee, args } = &tail.kind
+                    && args.len() == 1
+                    && let ExprKind::Path {
+                        segs,
+                        parent_ty_args,
+                        ty_args,
+                    } = &callee.kind
+                    && parent_ty_args.is_empty()
+                    && ty_args.is_empty()
+                    && segs.last().map(String::as_str) == Some("Some")
+                    && matches!(args[0].kind, ExprKind::Tuple(_))
+                {
+                    some_branches.push((envs.clone(), &args[0]));
+                } else {
+                    all_opt = false;
+                    break;
+                }
+            }
+            if all_opt
+                && some_branches.len() >= 2
+                && let Some(inner_tup) =
+                    infer_tuple_slots(self, &some_branches, &[], push_branch_lets, 0)
+                && let Ok(opt_ty) = self.sema.instantiate_generic_type_mono(
+                    opt_gid,
+                    vec![MonoArg::Type(inner_tup)],
+                    span,
+                )
+            {
+                return Some(opt_ty);
+            }
+        }
+        None
     }
 
     pub(super) fn infer_common_array_elem_ty(

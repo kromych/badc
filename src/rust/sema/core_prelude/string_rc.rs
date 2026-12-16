@@ -1273,21 +1273,8 @@ pub mod rc {
         }
     }
 
-    impl<T: crate::default::Default> crate::default::Default for Rc<T> {
-        fn default() -> Rc<T> {
-            Rc::new(T::default())
-        }
-    }
-
-    impl<T> crate::convert::From<crate::boxed::Box<T>> for Rc<T> {
-        fn from(b: crate::boxed::Box<T>) -> Rc<T> {
-            Rc::new(*b)
-        }
-    }
-
-    impl<T> crate::convert::From<crate::boxed::Box<[T]>> for Rc<[T]> {
-        fn from(b: crate::boxed::Box<[T]>) -> Rc<[T]> {
-            let v = b.into_vec();
+    impl<T> crate::convert::From<crate::vec::Vec<T>> for Rc<[T]> {
+        fn from(mut v: crate::vec::Vec<T>) -> Rc<[T]> {
             let len = v.len();
             let elem_size = crate::mem::size_of::<T>();
             let elem_align = crate::mem::align_of::<T>();
@@ -1302,13 +1289,51 @@ pub mod rc {
             unsafe {
                 *(raw as *mut usize) = 1;
                 *((raw as usize + crate::mem::size_of::<usize>()) as *mut usize) = 1;
+                let dst = ((raw as usize) + header) as *mut T;
                 if len > 0 && elem_size > 0 {
-                    crate::alloc::memcpy(((raw as usize) + header) as *mut u8, v.as_ptr() as *const u8, len * elem_size);
+                    crate::alloc::memcpy(dst as *mut u8, v.as_ptr() as *const u8, len * elem_size);
                 }
-                crate::mem::forget(v);
+                v.__len = 0;
                 let fat = crate::ptr::slice_from_raw_parts(raw as *const T, len);
                 Rc { __rc_ptr: crate::mem::transmute::<*const [T], *mut RcInner<[T]>>(fat) }
             }
+        }
+    }
+
+    impl<T> crate::iter::FromIterator<T> for Rc<[T]> {
+        fn from_iter<I: crate::iter::IntoIterator<Item = T>>(iter: I) -> Rc<[T]> {
+            let v: crate::vec::Vec<T> = <crate::vec::Vec<T> as crate::iter::FromIterator<T>>::from_iter(iter);
+            <Rc<[T]> as crate::convert::From<crate::vec::Vec<T>>>::from(v)
+        }
+    }
+
+    impl crate::default::Default for Rc<str> {
+        fn default() -> Rc<str> {
+            <Rc<str> as crate::convert::From<&str>>::from("")
+        }
+    }
+
+    impl<T> crate::default::Default for Rc<[T]> {
+        fn default() -> Rc<[T]> {
+            <Rc<[T]> as crate::convert::From<crate::vec::Vec<T>>>::from(crate::vec::Vec::<T>::new())
+        }
+    }
+
+    impl<T: crate::default::Default> crate::default::Default for Rc<T> {
+        fn default() -> Rc<T> {
+            Rc::new(T::default())
+        }
+    }
+
+    impl<T> crate::convert::From<crate::boxed::Box<T>> for Rc<T> {
+        fn from(b: crate::boxed::Box<T>) -> Rc<T> {
+            Rc::new(*b)
+        }
+    }
+
+    impl<T> crate::convert::From<crate::boxed::Box<[T]>> for Rc<[T]> {
+        fn from(b: crate::boxed::Box<[T]>) -> Rc<[T]> {
+            <Rc<[T]> as crate::convert::From<crate::vec::Vec<T>>>::from(b.into_vec())
         }
     }
 

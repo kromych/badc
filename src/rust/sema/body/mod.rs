@@ -555,6 +555,55 @@ impl Sema {
                         TypeExprKind::Ref { inner, .. } => inner.as_ref(),
                         _ => ty,
                     };
+                    if let TypeExprKind::ImplTrait {
+                        bounds, bound_args, ..
+                    } = &inner_ty.kind
+                    {
+                        if !bounds.is_empty() || !bound_args.is_empty() {
+                            type_param_vars.insert(pname.clone());
+                        }
+                        for (tpath, targs) in bound_args {
+                            let tlast = tpath.last().map(String::as_str);
+                            if tlast == Some("Into")
+                                && let Some(GenericArg::Type(target_te)) = targs.first()
+                                && let Ok(target_ty) =
+                                    self.resolve_type(target_te, pf.mod_id, pf.self_ty)
+                            {
+                                param_into_hints.insert(pname.clone(), target_ty);
+                            }
+                            if let Some(tid) = self.resolve_trait_path(tpath, pf.mod_id) {
+                                let mut resolved = Vec::new();
+                                let mut ok = true;
+                                for ga in targs {
+                                    if let GenericArg::Type(te) = ga {
+                                        if let Ok(rt) = self.resolve_type(te, pf.mod_id, pf.self_ty)
+                                        {
+                                            resolved.push(rt);
+                                        } else {
+                                            ok = false;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if ok && !resolved.is_empty() {
+                                    param_trait_bound_hints
+                                        .entry(pname.clone())
+                                        .or_default()
+                                        .push((tid, resolved));
+                                }
+                            }
+                        }
+                        for tpath in bounds {
+                            if let Some(tid) = self.resolve_trait_path(tpath, pf.mod_id) {
+                                let entry =
+                                    param_trait_bound_hints.entry(pname.clone()).or_default();
+                                if !entry.iter().any(|(t, _)| *t == tid) {
+                                    entry.push((tid, Vec::new()));
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     let TypeExprKind::Path { segs, args } = &inner_ty.kind else {
                         continue;
                     };
@@ -4966,6 +5015,13 @@ impl<'a> BodyChecker<'a> {
                                             filled.into_iter().flatten().collect();
                                         hint_ty = Some(self.sema.types.intern_tuple(concrete));
                                     }
+                                } else if inferred_elems
+                                    .iter()
+                                    .all(|s| s.is_some_and(|t| t != TY_I32))
+                                {
+                                    let concrete: Vec<TypeId> =
+                                        inferred_elems.into_iter().flatten().collect();
+                                    hint_ty = Some(self.sema.types.intern_tuple(concrete));
                                 } else if let ExprKind::If {
                                     then_blk,
                                     else_expr: Some(ee),

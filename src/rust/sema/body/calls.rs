@@ -2686,6 +2686,35 @@ impl<'a> BodyChecker<'a> {
                                     .and_then(|s| s.trait_bound_args.get(&segs[0]))
                                     .cloned()
                             {
+                                if !arg_tys.is_empty() {
+                                    for (btid, btargs) in &bound_hints {
+                                        if found_trait_m.is_some() {
+                                            break;
+                                        }
+                                        if btargs.as_slice() == arg_tys.as_slice() {
+                                            found_trait_m =
+                                                self.sema.find_trait_impl_method_with_trait_args(
+                                                    parent_ty,
+                                                    fn_name,
+                                                    Some(*btid),
+                                                    btargs,
+                                                );
+                                        }
+                                    }
+                                    if found_trait_m.is_none() {
+                                        for (btid, _) in &bound_hints {
+                                            if found_trait_m.is_some() {
+                                                break;
+                                            }
+                                            found_trait_m = self.find_assoc_trait_method_by_args(
+                                                parent_ty,
+                                                fn_name,
+                                                &arg_tys,
+                                                Some(*btid),
+                                            );
+                                        }
+                                    }
+                                }
                                 for (btid, btargs) in bound_hints {
                                     if found_trait_m.is_some() {
                                         break;

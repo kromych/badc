@@ -5147,6 +5147,9 @@ impl<'a> BodyChecker<'a> {
                 if hint.is_none()
                     && let Some(kt) = borrow_key_ty
                     && super::ast_util::expr_needs_inference_hint(a)
+                    && self
+                        .quick_infer_expr_ty(a)
+                        .is_none_or(|at| self.sema.types.deref_inner(at).unwrap_or(at) == kt)
                 {
                     hint = Some(self.sema.types.intern_ref(false, kt));
                 }
@@ -6013,6 +6016,7 @@ impl<'a> BodyChecker<'a> {
                     &mut inf_consts,
                     tpl_mod,
                     self_ty,
+                    &pre_exp_inf_keys,
                 );
                 self.propagate_trait_bound_args(
                     &decl.generics,
@@ -7252,6 +7256,7 @@ impl<'a> BodyChecker<'a> {
                     &mut inf_consts,
                     tpl_mod,
                     self_ty,
+                    &pre_exp_inf_keys,
                 );
                 self.propagate_trait_bound_args(
                     &decl.generics,
@@ -7995,6 +8000,7 @@ impl<'a> BodyChecker<'a> {
         inf_consts: &mut BTreeMap<String, (i128, TypeId)>,
         tpl_mod: usize,
         self_ty: Option<TypeId>,
+        explicit_keys: &[String],
     ) {
         let unwrapped_arg_ty = if !self.sema.closures.contains_key(&arg_ty)
             && !matches!(self.sema.types.get(arg_ty), TypeKind::FnPtr(_))
@@ -8064,6 +8070,24 @@ impl<'a> BodyChecker<'a> {
                         .any(|g| matches!(g, GenericParam::Type { name, .. } if name == &rsegs[0]))
                 {
                     inf_types.entry(rsegs[0].clone()).or_insert(TY_NEVER);
+                } else if matches!(self.sema.types.get(unwrapped_arg_ty), TypeKind::FnPtr(_))
+                    && eff_cl_ret != TY_NEVER
+                {
+                    let mut tmp_t = BTreeMap::new();
+                    let mut tmp_c = BTreeMap::new();
+                    self.sema.unify_type_expr(
+                        &unify_te, eff_cl_ret, generics, &mut tmp_t, &mut tmp_c, unify_mod, self_ty,
+                    );
+                    for (k, v) in tmp_t {
+                        if !explicit_keys.contains(&k) {
+                            inf_types.insert(k, v);
+                        } else {
+                            inf_types.entry(k).or_insert(v);
+                        }
+                    }
+                    for (k, v) in tmp_c {
+                        inf_consts.entry(k).or_insert(v);
+                    }
                 } else {
                     self.sema.unify_type_expr(
                         &unify_te, eff_cl_ret, generics, inf_types, inf_consts, unify_mod, self_ty,
@@ -8765,6 +8789,7 @@ impl<'a> BodyChecker<'a> {
                 &mut inf_consts,
                 imp.mod_id,
                 None,
+                &[],
             );
             checked_args[i] = Some(ha);
         }

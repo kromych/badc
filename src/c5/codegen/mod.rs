@@ -94,6 +94,8 @@ pub(crate) fn require_whole_addr(part: AddrPart, label: &str) -> Result<(), erro
     )))
 }
 
+#[cfg(all(test, windows))]
+pub(crate) use jit::RELEASE_WAITS;
 #[cfg(test)]
 pub(crate) use jit::{DATA_AT, FAIL_ONCE_PLACED};
 pub use jit::{JitModule, JitProcess, host_environment, jit_load, jit_run, jit_run_with_options};

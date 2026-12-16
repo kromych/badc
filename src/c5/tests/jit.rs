@@ -800,6 +800,98 @@ fn a_programs_exception_handlers_end_with_its_run() {
     assert!(caught.is_err());
 }
 
+/// The system removes a vectored handler without waiting for the calls to
+/// it, and another thread can be in one when the program's run ends: the
+/// program's code is freed once the call has returned.
+#[cfg(windows)]
+#[test]
+fn a_programs_code_outlasts_a_call_to_its_handler() {
+    use crate::c5::codegen::RELEASE_WAITS;
+    use std::ffi::c_void;
+    use std::sync::atomic::Ordering::SeqCst;
+    unsafe extern "system" {
+        fn CreateEventA(attributes: usize, manual: i32, set: i32, name: usize) -> *mut c_void;
+        fn SetEvent(event: *mut c_void) -> i32;
+        fn WaitForSingleObject(handle: *mut c_void, milliseconds: u32) -> u32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+        fn RaiseException(code: u32, flags: u32, count: u32, arguments: usize);
+    }
+    let [added, entered, go] = [(); 3].map(|_| unsafe { CreateEventA(0, 1, 0, 0) });
+    let src = format!(
+        "#include <windows.h>\n\
+        static LONG WINAPI hold(EXCEPTION_POINTERS *e) {{\n\
+            if (e->ExceptionRecord->ExceptionCode != 0xE0002977)\n\
+                return EXCEPTION_CONTINUE_SEARCH;\n\
+            SetEvent((HANDLE){entered:p});\n\
+            WaitForSingleObject((HANDLE){go:p}, INFINITE);\n\
+            return EXCEPTION_CONTINUE_EXECUTION;\n\
+        }}\n\
+        int main(void) {{\n\
+            if (!AddVectoredExceptionHandler(1, hold)) return 1;\n\
+            SetEvent((HANDLE){added:p});\n\
+            WaitForSingleObject((HANDLE){entered:p}, INFINITE);\n\
+            return 0;\n\
+        }}\n"
+    );
+    let alone = C_LIBRARY_STATE.write().unwrap_or_else(|e| e.into_inner());
+    let waits = RELEASE_WAITS.load(SeqCst);
+    let run = std::thread::spawn(move || jit_exit_held(&src, &["jit-handler-call"]));
+    while unsafe { WaitForSingleObject(added, 10) } != 0 {
+        assert!(
+            !run.is_finished(),
+            "the program ended before adding its handler"
+        );
+    }
+    let raise = std::thread::spawn(|| unsafe { RaiseException(0xE000_2977, 0, 0, 0) });
+    while RELEASE_WAITS.load(SeqCst) == waits {
+        assert!(
+            !run.is_finished(),
+            "the run ended with a call to its handler in progress"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    unsafe { SetEvent(go) };
+    raise.join().expect("the raising thread");
+    assert_eq!(run.join().expect("the run"), 0);
+    drop(alone);
+    for event in [added, entered, go] {
+        unsafe { CloseHandle(event) };
+    }
+}
+
+/// A call to a program's vectored handler that ends its thread, as `exit` in
+/// one does, holds back no run's end.
+#[cfg(windows)]
+#[test]
+fn a_handler_call_that_ends_its_thread_holds_back_no_run() {
+    let src = "#include <windows.h>\n#include <stdlib.h>\n\
+        static DWORD owner;\n\
+        static LONG WINAPI leave(EXCEPTION_POINTERS *e) {\n\
+            if (GetCurrentThreadId() != owner) return EXCEPTION_CONTINUE_SEARCH;\n\
+            exit(3);\n\
+        }\n\
+        int main(void) {\n\
+            owner = GetCurrentThreadId();\n\
+            if (!AddVectoredExceptionHandler(1, leave)) return 1;\n\
+            RaiseException(0xE0002978, 0, 0, NULL);\n\
+            return 2;\n\
+        }\n";
+    let run = std::thread::spawn(|| {
+        let _shared = C_LIBRARY_STATE.read().unwrap_or_else(|e| e.into_inner());
+        jit_exit_held(src, &["jit-handler-exit"])
+    });
+    let start = std::time::Instant::now();
+    while !run.is_finished() {
+        let waited = start.elapsed();
+        assert!(
+            waited.as_secs() < 60,
+            "the run has waited {waited:?} for its handler's call"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(run.join().expect("the run"), 3);
+}
+
 /// Inline asm reaches an imported object through its GOT slot, which stands
 /// in for its address alone; a load or store in place is refused. POSIX-only:
 /// the object is `<unistd.h>`'s `optind`.

@@ -61,6 +61,11 @@ thread_local! {
     pub(crate) static DATA_AT: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
+/// Read by a test: the times a release has waited for a handler's call.
+#[cfg(all(test, windows))]
+pub(crate) static RELEASE_WAITS: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
+
 /// The calling process's environment vector, which `main` takes as its
 /// third parameter (C17 J.5.1) and a C library passes to constructors:
 /// `environ` on Linux, `_NSGetEnviron` on macOS, and on Windows the vector
@@ -3608,13 +3613,15 @@ mod jit_impl {
     }
 
     /// The exception handlers a program registers point into its code, which
-    /// its region frees when the run ends; the process keeps them past it.
-    /// The program's registrations bind to these thunks, which record them,
-    /// and freeing the region removes its vectored handlers and restores the
-    /// top-level filter its own replaced.
+    /// its region frees when the run ends; the system removes a vectored
+    /// handler without waiting for the calls to it. The host calls the
+    /// program's vectored handlers from dispatchers of its own, and freeing
+    /// the region waits until each call has returned or its thread has ended
+    /// and restores the top-level filter the program replaced.
     #[cfg(target_os = "windows")]
     mod handlers {
-        use std::sync::Mutex;
+        use std::os::raw::c_void;
+        use std::sync::{Mutex, MutexGuard};
 
         unsafe extern "system" {
             fn AddVectoredExceptionHandler(first: u32, handler: usize) -> usize;
@@ -3622,52 +3629,172 @@ mod jit_impl {
             fn RemoveVectoredExceptionHandler(handle: usize) -> u32;
             fn RemoveVectoredContinueHandler(handle: usize) -> u32;
             fn SetUnhandledExceptionFilter(filter: usize) -> usize;
+            fn GetCurrentThreadId() -> u32;
+            fn OpenThread(access: u32, inherit: i32, thread_id: u32) -> *mut c_void;
+            fn WaitForSingleObject(handle: *mut c_void, milliseconds: u32) -> u32;
+            fn CloseHandle(handle: *mut c_void) -> i32;
         }
 
-        /// Each vectored handler: its handle, its address, and whether it is
-        /// a continue handler.
-        static VECTORED: Mutex<Vec<(usize, usize, bool)>> = Mutex::new(Vec::new());
+        type Handler = unsafe extern "system" fn(*mut c_void) -> i32;
+
+        const EXCEPTION: usize = 0;
+        const CONTINUE: usize = 1;
+        const CONTINUE_EXECUTION: i32 = -1;
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+
+        /// A vectored handler and a handle to the thread of each call to it.
+        struct Entry {
+            handler: usize,
+            key: i64,
+            calls: Vec<usize>,
+        }
+
+        /// The vectored handlers of one kind in call order: those to be called
+        /// first have negative keys, the latest the lowest. A removed handler
+        /// is kept until its calls end.
+        struct List {
+            live: Vec<Entry>,
+            removed: Vec<Entry>,
+            first: i64,
+            last: i64,
+            dispatchers: [usize; 2],
+        }
+
+        impl List {
+            fn entry(&mut self, key: i64) -> Option<&mut Entry> {
+                (self.live.iter_mut().chain(&mut self.removed)).find(|e| e.key == key)
+            }
+
+            /// Drop the calls whose thread has ended and the handlers left with none.
+            fn sweep(&mut self) {
+                for e in &mut self.removed {
+                    e.calls.retain(|&thread| {
+                        let ended = unsafe { WaitForSingleObject(thread as *mut c_void, 0) } == 0;
+                        if ended {
+                            unsafe { CloseHandle(thread as *mut c_void) };
+                        }
+                        !ended
+                    });
+                }
+                self.removed.retain(|e| !e.calls.is_empty());
+            }
+        }
+
+        static LISTS: [Mutex<List>; 2] = [const {
+            Mutex::new(List {
+                live: Vec::new(),
+                removed: Vec::new(),
+                first: 0,
+                last: 0,
+                dispatchers: [0; 2],
+            })
+        }; 2];
+
+        fn list(kind: usize) -> MutexGuard<'static, List> {
+            LISTS[kind].lock().unwrap_or_else(|e| e.into_inner())
+        }
+
+        /// Call the handlers on one side of the system's list in turn, as it does.
+        unsafe extern "system" fn dispatch<const KIND: usize, const FIRST: bool>(
+            pointers: *mut c_void,
+        ) -> i32 {
+            let (mut thread, mut after, mut result) = (0, i64::MIN, 0);
+            while result != CONTINUE_EXECUTION {
+                let mut l = list(KIND);
+                let Some(e) = (l.live.iter_mut()).find(|e| e.key > after && (e.key < 0) == FIRST)
+                else {
+                    break;
+                };
+                if thread == 0 {
+                    thread = unsafe { OpenThread(SYNCHRONIZE, 0, GetCurrentThreadId()) } as usize;
+                }
+                e.calls.push(thread);
+                after = e.key;
+                let handler: Handler = unsafe { core::mem::transmute(e.handler as *const ()) };
+                drop(l);
+                result = unsafe { handler(pointers) };
+                if let Some(e) = list(KIND).entry(after)
+                    && let Some(at) = e.calls.iter().position(|&t| t == thread)
+                {
+                    e.calls.swap_remove(at);
+                }
+            }
+            if thread != 0 {
+                unsafe { CloseHandle(thread as *mut c_void) };
+            }
+            result
+        }
+
+        const DISPATCH: [[Handler; 2]; 2] = [
+            [dispatch::<EXCEPTION, true>, dispatch::<EXCEPTION, false>],
+            [dispatch::<CONTINUE, true>, dispatch::<CONTINUE, false>],
+        ];
+
+        fn add(kind: usize, first: u32, handler: usize) -> usize {
+            let mut l = list(kind);
+            let side = usize::from(first == 0);
+            if l.dispatchers[side] == 0 {
+                let dispatcher = DISPATCH[kind][side] as *const () as usize;
+                l.dispatchers[side] = unsafe {
+                    match kind {
+                        EXCEPTION => AddVectoredExceptionHandler(first, dispatcher),
+                        _ => AddVectoredContinueHandler(first, dispatcher),
+                    }
+                };
+                if l.dispatchers[side] == 0 {
+                    return 0;
+                }
+            }
+            let entry = |key| Entry {
+                handler,
+                key,
+                calls: Vec::new(),
+            };
+            if side == 0 {
+                l.first -= 1;
+                let key = l.first;
+                l.live.insert(0, entry(key));
+                key as usize
+            } else {
+                l.last += 1;
+                let key = l.last;
+                l.live.push(entry(key));
+                key as usize
+            }
+        }
+
+        fn remove(kind: usize, handle: usize) -> u32 {
+            let mut l = list(kind);
+            let Some(at) = l.live.iter().position(|e| e.key as usize == handle) else {
+                return unsafe {
+                    match kind {
+                        EXCEPTION => RemoveVectoredExceptionHandler(handle),
+                        _ => RemoveVectoredContinueHandler(handle),
+                    }
+                };
+            };
+            let entry = l.live.remove(at);
+            l.removed.push(entry);
+            l.sweep();
+            1
+        }
+
         /// Each top-level filter installed, the one it replaced, and the one
         /// the system holds after: a filter in code allocated at run time
         /// reads back null (measured on Windows 11 x64).
         static FILTERS: Mutex<Vec<(usize, usize, usize)>> = Mutex::new(Vec::new());
 
-        fn add(first: u32, handler: usize, continues: bool) -> usize {
-            let handle = unsafe {
-                match continues {
-                    true => AddVectoredContinueHandler(first, handler),
-                    false => AddVectoredExceptionHandler(first, handler),
-                }
-            };
-            if handle != 0 {
-                let mut v = VECTORED.lock().unwrap_or_else(|e| e.into_inner());
-                v.push((handle, handler, continues));
-            }
-            handle
-        }
-
-        fn remove(handle: usize, continues: bool) -> u32 {
-            let mut v = VECTORED.lock().unwrap_or_else(|e| e.into_inner());
-            v.retain(|e| e.0 != handle);
-            unsafe {
-                match continues {
-                    true => RemoveVectoredContinueHandler(handle),
-                    false => RemoveVectoredExceptionHandler(handle),
-                }
-            }
-        }
-
         extern "system" fn add_exception(first: u32, handler: usize) -> usize {
-            add(first, handler, false)
+            add(EXCEPTION, first, handler)
         }
         extern "system" fn add_continue(first: u32, handler: usize) -> usize {
-            add(first, handler, true)
+            add(CONTINUE, first, handler)
         }
         extern "system" fn remove_exception(handle: usize) -> u32 {
-            remove(handle, false)
+            remove(EXCEPTION, handle)
         }
         extern "system" fn remove_continue(handle: usize) -> u32 {
-            remove(handle, true)
+            remove(CONTINUE, handle)
         }
         extern "system" fn set_filter(filter: usize) -> usize {
             let mut f = FILTERS.lock().unwrap_or_else(|e| e.into_inner());
@@ -3690,21 +3817,25 @@ mod jit_impl {
             Some(addr as u64)
         }
 
-        /// Undo the registrations whose handler lies in `[lo, hi)`.
+        /// Undo the registrations whose handler lies in `[lo, hi)` after their calls.
         pub(super) fn release(lo: usize, hi: usize) {
             let inside = |a: usize| (lo..hi).contains(&a);
-            let mut v = VECTORED.lock().unwrap_or_else(|e| e.into_inner());
-            v.retain(|&(handle, handler, continues)| {
-                if inside(handler) {
-                    unsafe {
-                        match continues {
-                            true => RemoveVectoredContinueHandler(handle),
-                            false => RemoveVectoredExceptionHandler(handle),
-                        };
+            for kind in [EXCEPTION, CONTINUE] {
+                let mut l = list(kind);
+                let gone: Vec<Entry> = l.live.extract_if(.., |e| inside(e.handler)).collect();
+                l.removed.extend(gone);
+                loop {
+                    l.sweep();
+                    if !l.removed.iter().any(|e| inside(e.handler)) {
+                        break;
                     }
+                    drop(l);
+                    #[cfg(test)]
+                    super::super::RELEASE_WAITS.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+                    std::thread::sleep(core::time::Duration::from_millis(1));
+                    l = list(kind);
                 }
-                !inside(handler)
-            });
+            }
             // Reading the filter swaps it out and back, so a region that set
             // none leaves it alone. Else walk back from the filter in place
             // past each of the region's to the one the earliest replaced.

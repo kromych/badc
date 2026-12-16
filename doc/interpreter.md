@@ -94,6 +94,18 @@ declares itself rather than through the header. Calls that
 badc compiles to instructions, such as `sqrt`, `fabs`, `floor`, and `labs`,
 also work.
 
+A lookup by name gives a function the interpreter provides the address `&f`
+gives, which is the same in every unit, and a call through it runs the
+function. `dlsym` looks under any handle, and for another name gives the
+host's address, which a call cannot run. On Windows `GetModuleHandle` and
+`LoadLibrary` give kernel32.dll, kernelbase.dll, ntdll.dll, msvcrt.dll, and
+ucrtbase.dll, and `GetProcAddress` finds the function in any of them. No
+other module loads, as the interpreter runs no DLL's code, and
+`GetProcAddress` takes no ordinal. As in a PE image, `&f` in data, and in
+code where `f` is not declared dllimport, is the image's import thunk, which
+differs from the DLL's address that `GetProcAddress`, `dlsym`, and a
+dllimport `&f` give.
+
 `<math.h>`'s functions (C17 7.12) are computed by badc's port of the
 `libm` crate 0.2.16 (`src/math`), so a program's values are the same on
 every host; an `l` function is computed where `long double` is `double`.

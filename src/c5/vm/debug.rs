@@ -1687,7 +1687,7 @@ impl<H: Host> VmDebugger<H> {
         let value = if raw == 0 {
             "NULL".to_string()
         } else if indirection == 1 {
-            self.format_code_addr(raw)
+            self.format_code_addr(mem, raw)
         } else {
             if raw & (ssa::CODE_ADDR_MASK | ssa::IMPORT_ADDR_TAG) == 0 {
                 let target_addr = host_index_u64(raw as u64);
@@ -1713,10 +1713,9 @@ impl<H: Host> VmDebugger<H> {
         }
     }
 
-    fn format_code_addr(&self, raw: i64) -> String {
+    fn format_code_addr(&self, mem: &Memory, raw: i64) -> String {
         if raw & ssa::IMPORT_ADDR_TAG != 0 {
-            let idx = (raw & !ssa::IMPORT_ADDR_TAG) as usize;
-            if let Some(name) = self.binding_names.get(idx) {
+            if let Some(name) = mem.proc_name(raw) {
                 return format!("&{name}");
             }
             return format!("0x{:x}", raw as u64);
@@ -1764,7 +1763,8 @@ impl<H: Host> VmDebugger<H> {
         }
         let raw_i64 = raw as i64;
         if raw_i64 & (ssa::CODE_ADDR_MASK | ssa::IMPORT_ADDR_TAG) != 0 {
-            return DebugVar::leaf(name, type_name, self.format_code_addr(raw_i64), Some(addr));
+            let value = self.format_code_addr(mem, raw_i64);
+            return DebugVar::leaf(name, type_name, value, Some(addr));
         }
         let target_addr = host_index_u64(raw);
         let pointee_ty = types::pointee_ty(ty);

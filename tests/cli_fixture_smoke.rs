@@ -383,6 +383,50 @@ fn host_smoke_target() -> Option<&'static str> {
     }
 }
 
+/// The Windows target of the host, whose images run natively.
+fn windows_host_target() -> Option<&'static str> {
+    if !cfg!(windows) {
+        return None;
+    }
+    match std::env::consts::ARCH {
+        "x86_64" => Some("windows-x64"),
+        "aarch64" => Some("windows-arm64"),
+        _ => None,
+    }
+}
+
+/// The standard output and error of `cmd` run with `stdin`, which must exit 0.
+fn output_with_input(cmd: &mut Command, stdin: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    use std::io::Write as _;
+    use std::process::Stdio;
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    let mut input = child.stdin.take().expect("stdin");
+    input.write_all(stdin).expect("write stdin");
+    drop(input);
+    let out = child.wait_with_output().expect("wait");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{cmd:?}: {err}");
+    (out.stdout, out.stderr)
+}
+
+/// Builds `src` for `target` into the image `exe`.
+fn build_image(target: &str, src: &std::path::Path, exe: &std::path::Path) {
+    let out = Command::new(env!("CARGO_BIN_EXE_badc"))
+        .arg(format!("--target={target}"))
+        .arg(src)
+        .arg("-o")
+        .arg(exe)
+        .output()
+        .expect("run badc");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{target}: {err}");
+}
+
 /// Run [`LINKED_IMAGE_RUN_FIXTURES`] as the CLI builds them, at `-O0`
 /// and at `-O`. Both levels matter: the merge sees a different set of
 /// sections and symbols once the optimizer has folded and dropped code.
@@ -6411,6 +6455,70 @@ int main(int argc, char **argv) {
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(0), "{target}: {err}");
         assert!(!file.exists(), "{target}: {} remains", file.display());
+    }
+}
+
+/// Under `--interp`, `GetModuleHandle` and `LoadLibrary` give the handles of
+/// the C runtime DLLs and kernel32.dll, and `GetProcAddress` the DLL's address
+/// of a library function the interpreter supplies: `&f` gives it where `f` is
+/// declared dllimport, and the image's import thunk otherwise. A call runs
+/// either. Another module, a name it does not supply, and a lookup in the
+/// image give 0. On a Windows host the native image writes the same text.
+#[test]
+fn interp_looks_up_library_functions_by_name_for_windows() {
+    let dir = TempDir::new("badc-interp-proc-address");
+    let src = dir.join("proc.c");
+    std::fs::write(
+        &src,
+        r#"#include <stdio.h>
+#include <stdlib.h>
+#include <windows.h>
+__declspec(dllimport) size_t strlen(const char *);
+typedef int (*cmp_fn)(const void *, const void *);
+static int up(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
+static int (*thunk)(const char *) = puts;
+int main(void) {
+    HMODULE crt = GetModuleHandleW(L"msvcrt.dll"), image = GetModuleHandleA(NULL);
+    if (!crt || !image || crt == image)
+        return 1;
+    int (*put)(const char *) = (int (*)(const char *))GetProcAddress(crt, "puts");
+    size_t (*len)(const char *) = (size_t (*)(const char *))GetProcAddress(crt, "strlen");
+    if (put == puts || thunk != puts || put != (int (*)(const char *))GetProcAddress(crt, "puts"))
+        return 2;
+    if (len != strlen || put("puts") < 0 || thunk("thunk") < 0 || len("abcd") != 4)
+        return 3;
+    if (GetProcAddress(crt, "no_such_function") || GetProcAddress(image, "puts"))
+        return 4;
+    HMODULE k32 = GetModuleHandleA("C:\\Windows\\System32\\KERNEL32.DLL");
+    if (!k32 || k32 != GetModuleHandleW(L"kernel32"))
+        return 5;
+    HMODULE ucrt = LoadLibraryW(L"ucrtbase");
+    if (!ucrt || ucrt != GetModuleHandleW(L"UCRTBASE.dll") || !FreeLibrary(ucrt))
+        return 6;
+    if (LoadLibraryA("no-such-module.dll") || GetModuleHandleA("no-such-module.dll"))
+        return 7;
+    void (*sort)(void *, size_t, size_t, cmp_fn) =
+        (void (*)(void *, size_t, size_t, cmp_fn))GetProcAddress(crt, "qsort");
+    int (*print)(const char *, ...) = (int (*)(const char *, ...))GetProcAddress(crt, "printf");
+    int v[4] = {3, 1, 4, 2};
+    sort(v, 4, sizeof *v, up);
+    return print("%d %d %d %d %.1f\n", v[0], v[1], v[2], v[3], 2.5) == 12 ? 0 : 8;
+}
+"#,
+    )
+    .expect("write source");
+    let text = |out: Vec<u8>| String::from_utf8_lossy(&out).replace("\r\n", "\n");
+    for target in ["windows-x64", "windows-arm64"] {
+        let mut interp = Command::new(env!("CARGO_BIN_EXE_badc"));
+        interp.arg(format!("--target={target}")).arg("--interp").arg(&src);
+        let out = text(output_with_input(&mut interp, b"").0);
+        assert_eq!(out, "puts\nthunk\n1 2 3 4 2.5\n", "{target}");
+        if windows_host_target() == Some(target) {
+            let exe = dir.join(format!("proc-{target}.exe"));
+            build_image(target, &src, &exe);
+            let native = text(output_with_input(&mut Command::new(&exe), b"").0);
+            assert_eq!(native, out, "{target}: the native image");
+        }
     }
 }
 

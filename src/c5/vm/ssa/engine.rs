@@ -13,9 +13,10 @@ use alloc::vec::Vec;
 
 use super::sort::{self, Sort};
 use super::{
-    CODE_POSITION_FIELD, CallLink, Flow, Frame, IMPORT_ADDR_TAG, Memory, Program, branch,
-    collect_call_args, ctfe_track_addr, dispatch_callext, dispatch_host_or_lib, enter_frame,
-    eval_phis, finish_agg_return, function_at, pass_sve_args, run_inst, slot_addr, stage_main_args,
+    CODE_POSITION_FIELD, CallLink, Flow, Frame, Memory, Program, branch, collect_call_args,
+    ctfe_track_addr, dispatch_callext, dispatch_host_or_lib, enter_frame, eval_phis,
+    finish_agg_return, function_at, import_index, pass_sve_args, run_inst, slot_addr,
+    stage_main_args,
 };
 use crate::c5::error::C5Error;
 use crate::c5::host::{Host, HostCall};
@@ -786,12 +787,20 @@ fn call<'a, H: Host, M: Monitor>(
             let raw = top.frame.regs[*target as usize];
             // A call through the address of an imported function
             // (`Inst::ImmExtCode`, `fp = strcmp; fp(...)`) carries the
-            // binding index under `IMPORT_ADDR_TAG`.
-            if raw & IMPORT_ADDR_TAG != 0 {
+            // binding index under `IMPORT_ADDR_TAG`, past the program's
+            // bindings one a lookup by name added.
+            if let Some(idx) = import_index(raw) {
                 if prog.ctfe {
                     return Err(ctfe_external());
                 }
-                let name = prog.binding_name(raw & !IMPORT_ADDR_TAG)?;
+                if let Some(name) = (usize::try_from(idx).ok())
+                    .filter(|&i| i >= prog.binding_names.len())
+                    .and_then(|_| cx.mem.proc_name(raw))
+                {
+                    let name = name.to_string();
+                    return library(cx, active, v, &name, call);
+                }
+                let name = prog.binding_name(idx)?;
                 return library(cx, active, v, name, call);
             }
             let callee = function_at(prog, raw)?;
@@ -1037,8 +1046,8 @@ fn compare<'a, H: Host, M: Monitor>(
             sort::Step::Compare { f, operands } => (f, operands),
         };
         let operands = operands.as_slice();
-        if f & IMPORT_ADDR_TAG != 0 {
-            let name = cx.prog.binding_name(f & !IMPORT_ADDR_TAG)?;
+        if let Some(idx) = import_index(f) {
+            let name = cx.prog.binding_name(idx)?;
             answer = Some(dispatch_callext(name, operands, cx.mem, cx.host)?);
             continue;
         }
@@ -1247,6 +1256,7 @@ pub(in crate::c5::vm) fn load(
     )?
     .with_track_pointers(options.track_pointers);
     mem.sve_vl_bytes = options.sve_vl_bytes;
+    mem.procs = prog.binding_names.to_vec();
     Ok((mem, main_args))
 }
 

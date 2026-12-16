@@ -391,6 +391,40 @@ fn a_supplied_functions_address_is_the_function() {
     }
 }
 
+/// `dlsym` gives a function the interpreter or the host supplies the address
+/// `&f` gives, under any handle, but on a PE target, where `&f` and a static
+/// initializer give the image's import thunk; a call through either runs the
+/// function. A name neither supplies gives the host's lookup, here 0.
+#[test]
+fn a_lookup_by_name_gives_the_functions_address() {
+    let src = "unsigned long strlen(const char *s);\nint ext_inc(int x);\n\
+               void *dlopen(const char *path, int flags);\n\
+               void *dlsym(void *handle, const char *name);\n\
+               static unsigned long (*s)(const char *) = strlen;\n\
+               #ifdef _WIN32\n\
+               enum { thunk = 1 };\n\
+               #else\n\
+               enum { thunk = 0 };\n\
+               #endif\n\
+               int main(void) {\n\
+                   void *h = dlopen(0, 2);\n\
+                   unsigned long (*p)(const char *) =\n\
+                       (unsigned long (*)(const char *))dlsym(h, \"strlen\");\n\
+                   int (*q)(int) = (int (*)(int))dlsym(h, \"ext_inc\");\n\
+                   if ((p == strlen) == thunk || (q == ext_inc) == thunk || s != strlen) return 1;\n\
+                   if (dlsym(h, \"no_such_function\")) return 4;\n\
+                   if (p != (unsigned long (*)(const char *))dlsym(h, \"strlen\")) return 2;\n\
+                   return p(\"abc\") == 3 && q(1) == 2 ? 0 : 3;\n\
+               }\n";
+    for target in Target::ALL {
+        let opts = CompileOptions::default().with_source_label("main.c");
+        let program =
+            (Compiler::with_options(src.to_string(), target, opts).compile()).expect("compile");
+        let code = Vm::with_host(program, TestHost::default()).run();
+        assert_eq!(code.expect("run"), 0, "{target:?}");
+    }
+}
+
 /// A call through a `#pragma binding` runs the export the binding names, as a call naming
 /// that export does: one the interpreter supplies, glibc's `__isoc99_sscanf`, the host's, and
 /// on Mach-O the C spelling of the underscored symbol.

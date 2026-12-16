@@ -3,6 +3,8 @@
 //! `GetFileType` and `CloseHandle`, and msvcrt's `_get_osfhandle`: a descriptor's handle is
 //! its number, the standard streams' are the `STD_*_HANDLE` values, and an
 //! attributes-only handle is one past [`PATH_HANDLES`] and names a path.
+//! `GetModuleHandle`, `LoadLibrary`, `FreeLibrary` and `GetProcAddress` take
+//! the [`MODULES`] whose functions the interpreter supplies.
 
 use alloc::format;
 use alloc::vec::Vec;
@@ -21,7 +23,58 @@ pub(super) const NAMES: &[&str] = &[
     "GetFileInformationByHandle",
     "GetFileType",
     "CloseHandle",
+    "GetModuleHandleA",
+    "GetModuleHandleW",
+    "LoadLibraryA",
+    "LoadLibraryW",
+    "FreeLibrary",
+    "GetProcAddress",
 ];
+
+/// The handle of the program's image; a module's is past it by one plus its
+/// index in [`MODULES`].
+const MODULE_HANDLES: i64 = 1 << 41;
+
+/// The C runtime DLLs and kernel32.dll, with the DLLs every process loads
+/// beside it. The `api-ms-win-crt-` API sets resolve to ucrtbase.dll.
+const MODULES: [&str; 5] = ["kernel32", "kernelbase", "ntdll", "msvcrt", "ucrtbase"];
+
+/// The handle of the module `path` names by its file name, in any case and
+/// with or without `.dll`; 0 for one not in [`MODULES`].
+fn module_handle(path: &[u8]) -> i64 {
+    let file = path
+        .rsplit(|&c| c == b'\\' || c == b'/')
+        .next()
+        .unwrap_or_default();
+    let file = file.to_ascii_lowercase();
+    let stem = file.strip_suffix(b".dll").unwrap_or(&file);
+    let stem = if stem.starts_with(b"api-ms-win-crt-") {
+        b"ucrtbase"
+    } else {
+        stem
+    };
+    (MODULES.iter().position(|m| m.as_bytes() == stem)).map_or(0, |i| MODULE_HANDLES + 1 + i as i64)
+}
+
+/// The string at `addr`, UTF-16 for a `W` function, as UTF-8.
+fn module_name(mem: &Memory, addr: i64, wide: bool) -> Result<Vec<u8>, C5Error> {
+    let at = super::host_index(addr);
+    if !wide {
+        return mem.c_string(at);
+    }
+    let mut units = Vec::new();
+    loop {
+        let unit = mem.read_checked(at + 2 * units.len(), 2)?;
+        match u16::from_le_bytes([unit[0], unit[1]]) {
+            0 => break,
+            u => units.push(u),
+        }
+    }
+    let text: alloc::string::String = (char::decode_utf16(units))
+        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect();
+    Ok(text.into_bytes())
+}
 
 /// The first handle `CreateFileA` returns, past every descriptor.
 const PATH_HANDLES: i64 = 1 << 40;
@@ -185,6 +238,42 @@ pub(super) fn call<H: Host>(
             Ok(i64::from(
                 fd_of(handle).is_some_and(|fd| host.close(fd) == 0),
             ))
+        }
+        // The image's handle for a null name to `GetModuleHandle`. No module
+        // outside [`MODULES`] loads: the interpreter runs no DLL's code.
+        "GetModuleHandleA" | "GetModuleHandleW" | "LoadLibraryA" | "LoadLibraryW" => {
+            let path = arg(name, args, 0)?;
+            if path == 0 {
+                return Ok(if name.starts_with("Get") {
+                    MODULE_HANDLES
+                } else {
+                    0
+                });
+            }
+            Ok(module_handle(&module_name(mem, path, name.ends_with('W'))?))
+        }
+        "FreeLibrary" => {
+            let modules = MODULE_HANDLES..=MODULE_HANDLES + MODULES.len() as i64;
+            Ok(i64::from(modules.contains(&arg(name, args, 0)?)))
+        }
+        // A function the interpreter supplies, by name from any of [`MODULES`]:
+        // the lookup does not tell their exports apart. 0 for a name it does
+        // not supply and for the image, which exports none. The name is never
+        // an ordinal: the interpreter's data takes the low 64 KiB.
+        "GetProcAddress" => {
+            let (module, proc) = (arg(name, args, 0)?, arg(name, args, 1)?);
+            let libraries = MODULE_HANDLES + 1..=MODULE_HANDLES + MODULES.len() as i64;
+            if !libraries.contains(&module) {
+                return Ok(0);
+            }
+            let symbol = mem.c_string(super::host_index(proc))?;
+            let symbol = alloc::string::String::from_utf8_lossy(&symbol).into_owned();
+            let supplied = super::interp_supplies(&symbol) || host.supplies_ext(&symbol);
+            Ok(if supplied {
+                mem.proc_address(&symbol)
+            } else {
+                0
+            })
         }
         _ => unreachable!("{name}"),
     })())

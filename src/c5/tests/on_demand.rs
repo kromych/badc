@@ -95,6 +95,20 @@ fn a_members_reference_binds_to_the_programs_definition_under_the_interpreter() 
     assert_eq!(interp_exit_with_pool(PROGRAM_FIRST, SHADOWED_POOL), 7);
 }
 
+/// A member that takes the address of a function the interpreter supplies.
+const SUPPLIED_POOL: &[(&str, &str)] = &[(
+    "<s.c>",
+    "#include <string.h>\nvoid *member_strlen(void) { return (void *)strlen; }",
+)];
+const SUPPLIED_ADDRESS: &str = "#include <string.h>\nvoid *member_strlen(void);\n\
+    int main(void) { return (void *)strlen == member_strlen() ? 7 : 1; }";
+
+/// A function's address is the same in every unit (C17 6.5.9p6).
+#[test]
+fn a_functions_address_is_the_same_in_every_unit_under_the_interpreter() {
+    assert_eq!(interp_exit_with_pool(SUPPLIED_ADDRESS, SUPPLIED_POOL), 7);
+}
+
 /// The interpreter defines `__dso_handle`, the Itanium C++ ABI's image
 /// handle, where a native link does: the runtime's object, as on Linux, also
 /// for macOS, whose image header the interpreter cannot reach.

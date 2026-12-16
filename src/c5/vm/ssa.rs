@@ -78,8 +78,20 @@ fn label_block(func: &FunctionSsa, func_idx: usize, position: i64) -> Option<usi
 /// `Inst::ImmExtCode` results carry this bit so `Inst::CallIndirect`
 /// routes a call through an imported-function address (`&strcmp`)
 /// to the libc dispatch by binding index rather than looking up a
-/// c5 function body. The low bits hold the binding index.
+/// c5 function body. The low bits hold the binding index, past the
+/// program's bindings one a lookup by name added (`Memory::procs`).
 pub(super) const IMPORT_ADDR_TAG: i64 = 0x2000_0000_0000_0000;
+
+/// Set, besides `IMPORT_ADDR_TAG`, on the address a PE image gives an imported
+/// function in data and in code without dllimport: its import thunk's, which
+/// differs from the DLL's own address that dllimport code, GetProcAddress and
+/// dlsym give.
+pub(super) const IMPORT_THUNK_TAG: i64 = 1 << 48;
+
+/// The binding index an imported function's address `raw` carries.
+pub(super) fn import_index(raw: i64) -> Option<i64> {
+    (raw & IMPORT_ADDR_TAG != 0).then_some(raw & (IMPORT_THUNK_TAG - 1))
+}
 
 /// Byte-addressed memory backing the SSA-VM. Layout:
 ///
@@ -173,6 +185,9 @@ pub(super) struct Memory {
     locale: usize,
     /// The paths of the attributes-only handles `CreateFileA` opened.
     path_handles: alloc::collections::BTreeMap<i64, alloc::string::String>,
+    /// The names of the library functions by binding index: the program's
+    /// bindings, then the functions a lookup by name gave an address for.
+    pub(super) procs: Vec<alloc::string::String>,
     /// The generator `rand` draws from.
     rand: system::Rand,
     /// The functions `atexit` registered, as function pointer values, in
@@ -294,6 +309,7 @@ impl Memory {
             streams: alloc::collections::BTreeMap::new(),
             locale: 0,
             path_handles: alloc::collections::BTreeMap::new(),
+            procs: Vec::new(),
             rand: system::Rand::new(Libc::of(target)),
             at_exit: Vec::new(),
             messages: alloc::collections::BTreeMap::new(),
@@ -495,6 +511,22 @@ impl Memory {
         self.bytes[base..base + src.len()].copy_from_slice(src);
         self.bytes[base + src.len()] = 0;
         base
+    }
+
+    /// The address of the library function `name`, which `&name` also gives
+    /// but in a PE image's data and code without dllimport.
+    pub(super) fn proc_address(&mut self, name: &str) -> i64 {
+        let i = (self.procs.iter().position(|p| p == name)).unwrap_or_else(|| {
+            self.procs.push(name.into());
+            self.procs.len() - 1
+        });
+        IMPORT_ADDR_TAG | i as i64
+    }
+
+    /// The library function the address `raw` names.
+    pub(super) fn proc_name(&self, raw: i64) -> Option<&str> {
+        let i = usize::try_from(import_index(raw)?).ok()?;
+        self.procs.get(i).map(|p| p.as_str())
     }
 
     /// The greatest fundamental alignment of the targets, `max_align_t`'s
@@ -2444,8 +2476,9 @@ pub(super) fn run_inst<H: Host>(
         Inst::ImmExtCode(binding_idx) => {
             // Address of an imported function (`&strcmp`). The VM has
             // no native code for libc, so the pointer carries the
-            // binding index under `IMPORT_ADDR_TAG`; `CallIndirect`
-            // routes it to the libc dispatch.
+            // binding index under `IMPORT_ADDR_TAG`, and `IMPORT_THUNK_TAG`
+            // where the link set it; `CallIndirect` routes it to the libc
+            // dispatch.
             frame.regs[v as usize] = IMPORT_ADDR_TAG | *binding_idx;
             return Ok(());
         }
@@ -3454,9 +3487,10 @@ fn dispatch_callext<H: Host>(
             };
             Ok(host.dlopen(path.as_deref(), flags))
         }
-        // `void *dlsym(void *handle, const char *name)` -- returns
-        // a raw host-process address; the c5 side treats it as an
-        // opaque integer.
+        // `void *dlsym(void *handle, const char *name)` -- the address
+        // `&name` gives for a function the interpreter or the host
+        // supplies, under any handle; else the host's, which the program
+        // cannot call.
         "dlsym" => {
             if args.len() < 2 {
                 return Err(C5Error::Runtime("vm_ssa: dlsym expects 2 args".to_string()));
@@ -3471,6 +3505,9 @@ fn dispatch_callext<H: Host>(
             let sym = read_cstring(mem, host_index(name_addr))?;
             if let Some(at) = std_stream_object(mem.stdio(), &sym) {
                 return Ok(at as i64);
+            }
+            if interp_supplies(&sym) || host.supplies_ext(&sym) {
+                return Ok(mem.proc_address(&sym));
             }
             Ok(host.dlsym(handle, &sym))
         }

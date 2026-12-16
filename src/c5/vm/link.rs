@@ -34,6 +34,9 @@ pub(super) struct VmUnit {
     /// (name -> index in `binding_names`), which static function-pointer
     /// initializers resolve to.
     supplied_bindings: BTreeMap<String, i64>,
+    /// The bindings a dllimport declaration names, whose address a PE image's
+    /// code reads from the import-address slot.
+    dllimport: BTreeSet<i64>,
     /// True for the primary program and eagerly linked user units; false for
     /// on-demand runtime / C-library members.
     is_user: bool,
@@ -100,6 +103,13 @@ impl VmUnit {
             &mut binding_names,
             host_supplies,
         );
+        let dllimport = (program.symbols.iter())
+            .filter(|s| s.dllimport && !s.defined_here)
+            .filter_map(|s| match s.class == Token::Sys as i64 {
+                true => Some(s.val),
+                false => supplied_bindings.get(s.link_name()).copied(),
+            })
+            .collect();
         Ok(Self {
             program,
             funcs,
@@ -107,6 +117,7 @@ impl VmUnit {
             weak,
             imports,
             supplied_bindings,
+            dllimport,
             is_user,
         })
     }
@@ -291,7 +302,19 @@ struct Bases {
     pc: usize,
     data: u64,
     tls: u64,
-    binding: i64,
+    /// Each of the unit's bindings in the joined program, which holds a
+    /// name once, so that a function's address is the same in every unit.
+    bindings: Vec<i64>,
+}
+
+impl Bases {
+    /// The joined program's binding for the unit's binding `i`; -1, which
+    /// names none, for an index past the unit's.
+    fn binding(&self, i: i64) -> i64 {
+        (usize::try_from(i).ok())
+            .and_then(|i| self.bindings.get(i).copied())
+            .unwrap_or(-1)
+    }
 }
 
 /// Each external name's defining unit, definition and weakness.
@@ -341,7 +364,9 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
         )
     };
     let mut bases = Vec::with_capacity(units.len());
-    let (mut pc, mut data, mut tls, mut binding) = (0usize, 0u64, 0u64, 0i64);
+    let (mut pc, mut data, mut tls) = (0usize, 0u64, 0u64);
+    let mut binding_names: Vec<String> = Vec::new();
+    let mut binding_of: BTreeMap<&str, i64> = BTreeMap::new();
     let mut tls_align = 16usize;
     for u in &units {
         let align = u.program.data_align.max(16) as u64;
@@ -353,11 +378,19 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
         tls = tls
             .checked_next_multiple_of(unit_tls_align as u64)
             .ok_or_else(|| static_limit_err(u64::MAX))?;
+        let bindings = (u.binding_names.iter())
+            .map(|name| {
+                *binding_of.entry(name).or_insert_with(|| {
+                    binding_names.push(name.clone());
+                    binding_names.len() as i64 - 1
+                })
+            })
+            .collect();
         bases.push(Bases {
             pc,
             data,
             tls,
-            binding,
+            bindings,
         });
         pc = pc
             .checked_add(u.pc_extent())
@@ -368,7 +401,6 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
         tls = tls
             .checked_add(u.program.tls_len() as u64)
             .ok_or_else(|| static_limit_err(u64::MAX))?;
-        binding += u.binding_names.len() as i64;
     }
     let mut table = Table::new();
     for (k, u) in units.iter().enumerate() {
@@ -406,7 +438,7 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
         data: Vec::new(),
         stdio,
         tls_base: tls_block,
-        binding_names: Vec::new(),
+        binding_names,
         entry_pc: units.first().map_or(0, |u| u.program.entry_pc),
         init_pcs: Vec::new(),
         fini_pcs: Vec::new(),
@@ -426,6 +458,12 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
         let code = |name: &str| match resolve(name) {
             Some((unit, def @ Def::Code(_))) => Some(super::host_index(address(unit, def))),
             _ => None,
+        };
+        // A PE image gives an imported function its import thunk's address in
+        // data, and in code but where a dllimport declaration reads the slot.
+        let thunk = match u.program.target.binary_format() {
+            crate::c5::codegen::BinaryFormat::Pe => ssa::IMPORT_THUNK_TAG,
+            _ => 0,
         };
         // Own references move with the unit; the others bind by name.
         let mut funcs = core::mem::take(&mut u.funcs);
@@ -499,15 +537,18 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
                     Inst::ImmData(off) => *off += b.data as i64,
                     Inst::TlsAddr(off) => *off += b.tls as i64,
                     Inst::ParentLocalAddr { parent, .. } => *parent += b.pc,
-                    Inst::CallExt { binding_idx, .. } => *binding_idx += b.binding,
-                    Inst::ImmExtCode(idx) => *idx += b.binding,
+                    Inst::CallExt { binding_idx, .. } => *binding_idx = b.binding(*binding_idx),
+                    Inst::ImmExtCode(idx) => {
+                        let tag = if u.dllimport.contains(idx) { 0 } else { thunk };
+                        *idx = b.binding(*idx) | tag;
+                    }
                     _ => {}
                 }
             }
             for block in &mut f.blocks {
                 block.start_pc += b.pc;
                 if let Terminator::TailExt(idx) = &mut block.terminator {
-                    *idx += b.binding;
+                    *idx = b.binding(*idx);
                 }
             }
             f.ent_pc += b.pc;
@@ -531,11 +572,11 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
                 .iter()
                 .find(|t| t.0 == r.target_ent_pc);
             let raw = match (binding, u.imports.get(&pc)) {
-                (Some(&(_, idx)), _) => (ssa::IMPORT_ADDR_TAG | (idx + b.binding)) as u64,
+                (Some(&(_, idx)), _) => (ssa::IMPORT_ADDR_TAG | thunk | b.binding(idx)) as u64,
                 (None, Some(name)) => match code(name) {
                     Some(at) => ssa::CODE_ADDR_TAG as u64 | at as u64,
                     None => match u.supplied_bindings.get(name.as_str()) {
-                        Some(&idx) => (ssa::IMPORT_ADDR_TAG | (idx + b.binding)) as u64,
+                        Some(&idx) => (ssa::IMPORT_ADDR_TAG | thunk | b.binding(idx)) as u64,
                         None if u.weak.contains(name.as_str()) => 0,
                         None => return Err(undefined(name)),
                     },
@@ -759,7 +800,6 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
                 typedefs,
             });
         }
-        out.binding_names.append(&mut u.binding_names);
         out.funcs.append(&mut funcs);
     }
     // A `&&label` initializer slot holds the value a runtime label

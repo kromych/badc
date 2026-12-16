@@ -127,7 +127,7 @@ impl<'a> BodyChecker<'a> {
             while let TypeKind::Ref { inner, .. } = self.sema.types.get(cur).clone() {
                 cur = inner;
             }
-            if let Some(&fid) = self.sema.inherent_methods.get(&(cur, String::from(method))) {
+            if let Some(fid) = self.sema.get_inherent_method(cur, method) {
                 return self
                     .sema
                     .fn_sigs
@@ -1816,9 +1816,8 @@ impl<'a> BodyChecker<'a> {
                         {
                             let mname = fsegs.last().unwrap();
                             self.sema
-                                .inherent_methods
-                                .get(&(owner_ty, mname.clone()))
-                                .and_then(|&fid| {
+                                .get_inherent_method(owner_ty, mname)
+                                .and_then(|fid| {
                                     self.sema.fn_sigs[fid.0 as usize].params.first().copied()
                                 })
                                 .or_else(|| {
@@ -4898,7 +4897,7 @@ impl<'a> BodyChecker<'a> {
                 .as_deref()
                 .and_then(|tp| self.sema.resolve_trait_path(tp, self.mod_id));
             let param0_ty = if req_tid.is_none()
-                && let Some(&fid) = self.sema.inherent_methods.get(&(concrete, qitem.clone()))
+                && let Some(fid) = self.sema.get_inherent_method(concrete, qitem)
                 && self.sema.fn_sigs[fid.0 as usize].params.len() == 1
             {
                 Some(self.sema.fn_sigs[fid.0 as usize].params[0])
@@ -5505,12 +5504,9 @@ impl<'a> BodyChecker<'a> {
                                 let ref_t = self.sema.types.intern_ref(is_mut, target_t);
                                 let has_method = self
                                     .sema
-                                    .inherent_methods
-                                    .contains_key(&(target_t, String::from(method)))
-                                    || self
-                                        .sema
-                                        .inherent_methods
-                                        .contains_key(&(ref_t, String::from(method)))
+                                    .get_inherent_method(target_t, method)
+                                    .is_some()
+                                    || self.sema.get_inherent_method(ref_t, method).is_some()
                                     || self
                                         .sema
                                         .find_generic_impl_method(target_t, method)
@@ -6758,10 +6754,8 @@ impl<'a> BodyChecker<'a> {
                             self.mod_id,
                             self.self_ty,
                         )
-                        && let Some(&fid) = self
-                            .sema
-                            .inherent_methods
-                            .get(&(owner, fsegs.last().unwrap().clone()))
+                        && let Some(fid) =
+                            self.sema.get_inherent_method(owner, fsegs.last().unwrap())
                     {
                         let sig = &self.sema.fn_sigs[fid.0 as usize];
                         (sig.params.len() == 1).then_some(sig.params[0])
@@ -7232,6 +7226,38 @@ impl<'a> BodyChecker<'a> {
                             .ok();
                     }
                     if Some(gid) == self.sema.core_result_gid() {
+                        let mut eff_ok_ty = ok_ty;
+                        if let TypeExprKind::Path { args: targs, .. } = &te.kind
+                            && let Some(GenericArg::Type(TypeExpr {
+                                kind: TypeExprKind::Path { segs: ok_segs, .. },
+                                ..
+                            })) = targs.first()
+                            && let Some(ok_gid) = self
+                                .sema
+                                .resolve_generic_type_path(ok_segs, self.mod_id)
+                                .map(|g| self.unwrap_generic_type_alias(g))
+                            && self.sema.mono_type_origin.get(&eff_ok_ty).map(|(g, _)| *g)
+                                != Some(ok_gid)
+                        {
+                            if Some(ok_gid) == self.sema.core_vec_gid() {
+                                let inner_sl =
+                                    self.sema.types.deref_inner(eff_ok_ty).unwrap_or(eff_ok_ty);
+                                if let TypeKind::Slice(el) = *self.sema.types.get(inner_sl)
+                                    && !self.sema.types.is_unsized(el)
+                                    && let Ok(vty) = self.sema.instantiate_generic_type_mono(
+                                        ok_gid,
+                                        vec![MonoArg::Type(el)],
+                                        receiver.span,
+                                    )
+                                {
+                                    eff_ok_ty = vty;
+                                } else {
+                                    return None;
+                                }
+                            } else {
+                                return None;
+                            }
+                        }
                         let alias_err = if raw_gid != gid
                             && let crate::rust::sema::generics::GenericTypeKind::Alias(aliased) =
                                 self.sema.generic_types[raw_gid.0 as usize].kind.clone()
@@ -7260,7 +7286,7 @@ impl<'a> BodyChecker<'a> {
                             .sema
                             .instantiate_generic_type_mono(
                                 gid,
-                                vec![MonoArg::Type(ok_ty), MonoArg::Type(err_ty)],
+                                vec![MonoArg::Type(eff_ok_ty), MonoArg::Type(err_ty)],
                                 receiver.span,
                             )
                             .ok();
@@ -8407,10 +8433,7 @@ impl<'a> BodyChecker<'a> {
             }
             for &(inh_self, require_ref_self) in &inh_targets {
                 if ty_args.is_empty()
-                    && let Some(&fid) = self
-                        .sema
-                        .inherent_methods
-                        .get(&(inh_self, String::from(method)))
+                    && let Some(fid) = self.sema.get_inherent_method(inh_self, method)
                     && self.sema.fn_sigs[fid.0 as usize].self_param.is_some()
                 {
                     let want_ref_ok = !require_ref_self
@@ -8622,18 +8645,18 @@ impl<'a> BodyChecker<'a> {
             };
             if let Some(pin_inner) = arb_self_inner {
                 if ty_args.is_empty()
-                    && let Some(&fid) = self
-                        .sema
-                        .inherent_methods
-                        .get(&(pin_inner, String::from(method)))
-                        .or_else(|| {
-                            let ftid = self.sema.core_future_trait_id()?;
-                            self.sema.local_trait_impl_methods.get(&(
-                                pin_inner,
-                                ftid,
-                                String::from(method),
-                            ))
-                        })
+                    && let Some(fid) =
+                        self.sema
+                            .get_inherent_method(pin_inner, method)
+                            .or_else(|| {
+                                let ftid = self.sema.core_future_trait_id()?;
+                                self.sema
+                                    .local_trait_impl_methods
+                                    .get(&crate::rust::sema::LocalTraitMethodRef(
+                                        pin_inner, ftid, method,
+                                    ))
+                                    .copied()
+                            })
                 {
                     self.sema.ensure_rpit_fn_checked(fid)?;
                     let sig = self.sema.fn_sigs[fid.0 as usize].clone();
@@ -8783,11 +8806,7 @@ impl<'a> BodyChecker<'a> {
             // `self.deref_mut().method()` dispatches through the vtable instead of re-entering
             // blanket `impl<R: DerefMut> Trait for R` infinitely.
             if let Some((dyn_recv, dyn_ty)) = self.peel_to_dyn_ref(hrecv.clone()) {
-                if let Some(&fid) = self
-                    .sema
-                    .inherent_methods
-                    .get(&(dyn_ty, String::from(method)))
-                {
+                if let Some(fid) = self.sema.get_inherent_method(dyn_ty, method) {
                     self.sema.ensure_rpit_fn_checked(fid)?;
                     let sig = self.sema.fn_sigs[fid.0 as usize].clone();
                     if sig.params.len() == args.len() + 1 {
@@ -8888,9 +8907,8 @@ impl<'a> BodyChecker<'a> {
                     && !prefer_ref_trait_over_prim
                     && (self
                         .sema
-                        .inherent_methods
-                        .get(&(inner, String::from(method)))
-                        .is_some_and(|&fid| {
+                        .get_inherent_method(inner, method)
+                        .is_some_and(|fid| {
                             matches!(
                                 self.sema.fn_sigs[fid.0 as usize].self_param,
                                 Some((is_ref, is_mut)) if !(is_ref && is_mut && !recv_mut)
@@ -9016,9 +9034,7 @@ impl<'a> BodyChecker<'a> {
                         .box_inner_ty(base_ty)
                         .or_else(|| self.sema.rc_inner_ty(base_ty));
                     smart_inner.is_some_and(|si| {
-                        self.sema
-                            .inherent_methods
-                            .contains_key(&(si, String::from(method)))
+                        self.sema.get_inherent_method(si, method).is_some()
                             || self.sema.find_generic_impl_method(si, method).is_some()
                     })
                 };
@@ -9121,6 +9137,7 @@ impl<'a> BodyChecker<'a> {
                             if let Some(ea) = exp_arg
                                 && bargs[0] != ea
                                 && (!is_direct_param_bound
+                                    || matches!(kind, RetArg0Kind::Direct)
                                     || param_bound_hints
                                         .iter()
                                         .any(|(tid, ba)| tid == btid && ba.as_slice() == [ea]))
@@ -9262,6 +9279,7 @@ impl<'a> BodyChecker<'a> {
                             }
                         }
                     }
+                    local_tids.sort_unstable();
                     if local_tids.is_empty() && !has_local_generic {
                         let deref_tid = self.sema.core_trait_id("ops", "Deref");
                         let mut dcur = tr_self;
@@ -9287,9 +9305,8 @@ impl<'a> BodyChecker<'a> {
                             dcur = nt;
                             if self
                                 .sema
-                                .inherent_methods
-                                .get(&(dcur, String::from(method)))
-                                .is_some_and(|&fid| {
+                                .get_inherent_method(dcur, method)
+                                .is_some_and(|fid| {
                                     self.sema.fn_sigs[fid.0 as usize].self_param.is_some()
                                 })
                                 || self
@@ -9602,6 +9619,7 @@ impl<'a> BodyChecker<'a> {
                             local_tids.push(tid);
                         }
                     }
+                    local_tids.sort_unstable();
                     let mut matches_found = Vec::new();
                     for tid in local_tids {
                         if let Some(m) = self.sema.find_trait_impl_method_ex(
@@ -11141,9 +11159,7 @@ impl<'a> BodyChecker<'a> {
             return None;
         }
         let has_method = |this: &mut Self, t: TypeId| -> bool {
-            this.sema
-                .inherent_methods
-                .contains_key(&(t, String::from(method)))
+            this.sema.get_inherent_method(t, method).is_some()
                 || this.sema.find_trait_impl_method(t, method, None).is_some()
         };
         if has_method(self, TY_I32) {

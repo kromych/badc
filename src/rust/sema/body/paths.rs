@@ -2110,10 +2110,7 @@ impl<'a> BodyChecker<'a> {
             }
         }
         if ty_args.is_empty()
-            && let Some(&fid) = self
-                .sema
-                .inherent_methods
-                .get(&(concrete, mname.to_string()))
+            && let Some(fid) = self.sema.get_inherent_method(concrete, mname)
         {
             self.sema.ensure_rpit_fn_checked(fid)?;
             let f = &self.sema.fn_sigs[fid.0 as usize];
@@ -2743,10 +2740,7 @@ impl<'a> BodyChecker<'a> {
             });
         }
         if req_trait.is_none()
-            && let Some(&fid) = self
-                .sema
-                .inherent_methods
-                .get(&(concrete, String::from(item)))
+            && let Some(fid) = self.sema.get_inherent_method(concrete, item)
         {
             self.sema.ensure_rpit_fn_checked(fid)?;
             let f = &self.sema.fn_sigs[fid.0 as usize];

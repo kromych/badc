@@ -1501,7 +1501,7 @@ impl<'a> BodyChecker<'a> {
             async_ref_captures: async_ref_caps,
             async_field_captures: async_field_caps,
             in_async: true,
-            hint_env: Vec::new(),
+            hint_env: super::body::HintEnv::new(),
             hint_target_gid: None,
             hint_prefer_slice: false,
             hint_prefer_int: false,

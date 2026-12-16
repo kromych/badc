@@ -993,6 +993,333 @@ pub(super) fn pat_binds_any_mentioned(pat: &Pat, stmts: &[Stmt], tail: Option<&E
     check_pat(pat, &mentions)
 }
 
+#[inline]
+fn expr_roots_at_var(mut e: &Expr, var: &str) -> bool {
+    loop {
+        match &e.kind {
+            ExprKind::Path {
+                segs,
+                parent_ty_args,
+                ty_args,
+            } => {
+                return segs.len() == 1
+                    && parent_ty_args.is_empty()
+                    && ty_args.is_empty()
+                    && segs[0] == var;
+            }
+            ExprKind::Unary {
+                op: UnaryOp::Deref | UnaryOp::AddrOf | UnaryOp::AddrOfMut,
+                expr: inner,
+            }
+            | ExprKind::Try(inner) => e = inner,
+            ExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } if args.is_empty() || (args.len() == 1 && method == "expect") => {
+                e = receiver;
+            }
+            _ => return false,
+        }
+    }
+}
+
+#[inline]
+fn expr_is_var_alias_init(e: &Expr, var: &str) -> bool {
+    if expr_roots_at_var(e, var) {
+        return true;
+    }
+    matches!(
+        &e.kind,
+        ExprKind::Call { callee, args }
+            if args.len() == 1
+                && matches!(
+                    &callee.kind,
+                    ExprKind::Path { segs, .. }
+                        if segs.last().map(String::as_str) == Some("clone")
+                )
+                && expr_roots_at_var(&args[0], var)
+    )
+}
+
+/// Single-pass check that `(stmts, tail)` either calls one of `methods` (or
+/// `entry` when `methods` includes `"insert"`) directly on `var` (or a guard
+/// chain rooted at `var`), or aliases `var` into a local and calls one of those
+/// methods somewhere in the block. Early-exits on the first hit.
+pub(super) fn stmts_have_var_and_method(
+    stmts: &[Stmt],
+    tail: Option<&Expr>,
+    var: &str,
+    methods: &[&str],
+) -> bool {
+    let allow_entry = methods.contains(&"insert");
+    struct Flags {
+        direct_hit: bool,
+        var_aliased: bool,
+        any_method: bool,
+    }
+    impl Flags {
+        #[inline]
+        fn done(&self) -> bool {
+            self.direct_hit || (self.var_aliased && self.any_method)
+        }
+    }
+    fn scan_expr(e: &Expr, var: &str, methods: &[&str], allow_entry: bool, f: &mut Flags) {
+        if f.done() {
+            return;
+        }
+        match &e.kind {
+            ExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } => {
+                if methods.contains(&method.as_str()) || (allow_entry && method == "entry") {
+                    if expr_roots_at_var(receiver, var) {
+                        f.direct_hit = true;
+                        return;
+                    }
+                    f.any_method = true;
+                    if f.done() {
+                        return;
+                    }
+                }
+                scan_expr(receiver, var, methods, allow_entry, f);
+                for a in args {
+                    if f.done() {
+                        return;
+                    }
+                    scan_expr(a, var, methods, allow_entry, f);
+                }
+            }
+            ExprKind::Call { callee, args } => {
+                scan_expr(callee, var, methods, allow_entry, f);
+                for a in args {
+                    if f.done() {
+                        return;
+                    }
+                    scan_expr(a, var, methods, allow_entry, f);
+                }
+            }
+            ExprKind::Block { block, .. }
+            | ExprKind::Loop { body: block, .. }
+            | ExprKind::Async { body: block, .. }
+            | ExprKind::ConstBlock(block) => {
+                scan_stmts(
+                    &block.stmts,
+                    block.tail.as_deref(),
+                    var,
+                    methods,
+                    allow_entry,
+                    f,
+                );
+            }
+            ExprKind::Closure { body, .. }
+            | ExprKind::Unary { expr: body, .. }
+            | ExprKind::Try(body)
+            | ExprKind::Cast { expr: body, .. }
+            | ExprKind::Field { base: body, .. }
+            | ExprKind::Let {
+                scrutinee: body, ..
+            }
+            | ExprKind::Return { value: Some(body) }
+            | ExprKind::Break {
+                value: Some(body), ..
+            } => scan_expr(body, var, methods, allow_entry, f),
+            ExprKind::If {
+                cond,
+                then_blk,
+                else_expr,
+            } => {
+                scan_expr(cond, var, methods, allow_entry, f);
+                scan_stmts(
+                    &then_blk.stmts,
+                    then_blk.tail.as_deref(),
+                    var,
+                    methods,
+                    allow_entry,
+                    f,
+                );
+                if let Some(ee) = else_expr.as_deref() {
+                    scan_expr(ee, var, methods, allow_entry, f);
+                }
+            }
+            ExprKind::While { cond, body, .. } => {
+                scan_expr(cond, var, methods, allow_entry, f);
+                scan_stmts(
+                    &body.stmts,
+                    body.tail.as_deref(),
+                    var,
+                    methods,
+                    allow_entry,
+                    f,
+                );
+            }
+            ExprKind::IfLet {
+                scrutinee,
+                then_blk,
+                else_expr,
+                ..
+            } => {
+                scan_expr(scrutinee, var, methods, allow_entry, f);
+                scan_stmts(
+                    &then_blk.stmts,
+                    then_blk.tail.as_deref(),
+                    var,
+                    methods,
+                    allow_entry,
+                    f,
+                );
+                if let Some(ee) = else_expr.as_deref() {
+                    scan_expr(ee, var, methods, allow_entry, f);
+                }
+            }
+            ExprKind::WhileLet {
+                scrutinee, body, ..
+            } => {
+                scan_expr(scrutinee, var, methods, allow_entry, f);
+                scan_stmts(
+                    &body.stmts,
+                    body.tail.as_deref(),
+                    var,
+                    methods,
+                    allow_entry,
+                    f,
+                );
+            }
+            ExprKind::For { iter, body, .. } => {
+                scan_expr(iter, var, methods, allow_entry, f);
+                scan_stmts(
+                    &body.stmts,
+                    body.tail.as_deref(),
+                    var,
+                    methods,
+                    allow_entry,
+                    f,
+                );
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                scan_expr(scrutinee, var, methods, allow_entry, f);
+                for a in arms {
+                    if f.done() {
+                        return;
+                    }
+                    if let Some(g) = &a.guard {
+                        scan_expr(g, var, methods, allow_entry, f);
+                    }
+                    scan_expr(&a.body, var, methods, allow_entry, f);
+                }
+            }
+            ExprKind::Binary { lhs, rhs, .. }
+            | ExprKind::AssertEq { lhs, rhs, .. }
+            | ExprKind::Assign { lhs, rhs }
+            | ExprKind::CompoundAssign { lhs, rhs, .. }
+            | ExprKind::Index {
+                base: lhs,
+                index: rhs,
+            }
+            | ExprKind::ArrayRepeat {
+                value: lhs,
+                count: rhs,
+            } => {
+                scan_expr(lhs, var, methods, allow_entry, f);
+                scan_expr(rhs, var, methods, allow_entry, f);
+            }
+            ExprKind::Tuple(es)
+            | ExprKind::Array(es)
+            | ExprKind::FormatPrint { args: es, .. }
+            | ExprKind::Panic { args: es, .. } => {
+                for e in es {
+                    if f.done() {
+                        return;
+                    }
+                    scan_expr(e, var, methods, allow_entry, f);
+                }
+            }
+            ExprKind::FormatWrite { target, args, .. } => {
+                scan_expr(target, var, methods, allow_entry, f);
+                for a in args {
+                    if f.done() {
+                        return;
+                    }
+                    scan_expr(a, var, methods, allow_entry, f);
+                }
+            }
+            ExprKind::StructLit { fields, base, .. } => {
+                for (_, fe) in fields {
+                    if f.done() {
+                        return;
+                    }
+                    scan_expr(fe, var, methods, allow_entry, f);
+                }
+                if let Some(b) = base.as_deref() {
+                    scan_expr(b, var, methods, allow_entry, f);
+                }
+            }
+            ExprKind::Range { start, end, .. } => {
+                if let Some(s) = start.as_deref() {
+                    scan_expr(s, var, methods, allow_entry, f);
+                }
+                if let Some(en) = end.as_deref() {
+                    scan_expr(en, var, methods, allow_entry, f);
+                }
+            }
+            _ => {}
+        }
+    }
+    fn scan_stmts(
+        stmts: &[Stmt],
+        tail: Option<&Expr>,
+        var: &str,
+        methods: &[&str],
+        allow_entry: bool,
+        f: &mut Flags,
+    ) {
+        for st in stmts {
+            if f.done() {
+                return;
+            }
+            match &st.kind {
+                StmtKind::Let { init, else_blk, .. } => {
+                    if let Some(e) = init {
+                        scan_expr(e, var, methods, allow_entry, f);
+                        if f.done() {
+                            return;
+                        }
+                        if !f.var_aliased && expr_is_var_alias_init(e, var) {
+                            f.var_aliased = true;
+                            if f.done() {
+                                return;
+                            }
+                        }
+                    }
+                    if let Some(b) = else_blk {
+                        scan_stmts(&b.stmts, b.tail.as_deref(), var, methods, allow_entry, f);
+                    }
+                }
+                StmtKind::Expr { expr, .. } => {
+                    scan_expr(expr, var, methods, allow_entry, f);
+                }
+                StmtKind::Item(_) => {}
+            }
+        }
+        if !f.done()
+            && let Some(e) = tail
+        {
+            scan_expr(e, var, methods, allow_entry, f);
+        }
+    }
+    let mut flags = Flags {
+        direct_hit: false,
+        var_aliased: false,
+        any_method: false,
+    };
+    scan_stmts(stmts, tail, var, methods, allow_entry, &mut flags);
+    flags.done()
+}
+
 fn block_mentions_ident(block: &Block, name: &str) -> bool {
     for st in &block.stmts {
         match &st.kind {

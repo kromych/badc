@@ -1121,11 +1121,7 @@ impl<'a> BodyChecker<'a> {
         // Rvalue `String`: call `String::as_str(&str_val)` directly so the temporary lives
         // for the full enclosing statement (or extended `let` binding) without premature drop.
         let method_name = if mutable { "as_mut_str" } else { "as_str" };
-        if let Some(&fid) = self
-            .sema
-            .inherent_methods
-            .get(&(sty, String::from(method_name)))
-        {
+        if let Some(fid) = self.sema.get_inherent_method(sty, method_name) {
             let sref_ty = self.sema.types.intern_ref(mutable, sty);
             return HirExpr {
                 kind: HirExprKind::CallDirect {
@@ -2050,11 +2046,7 @@ impl<'a> BodyChecker<'a> {
             return Ok(None);
         };
         if self.sema.types.is_str_ref(val.ty) {
-            let from_fid = if let Some(&fid) = self
-                .sema
-                .inherent_methods
-                .get(&(str_ty, String::from("from")))
-            {
+            let from_fid = if let Some(fid) = self.sema.get_inherent_method(str_ty, "from") {
                 fid
             } else if let Some((imp_idx, imp_subst, fdecl, fattrs, fn_mod, fn_file)) = self
                 .sema
@@ -2080,10 +2072,9 @@ impl<'a> BodyChecker<'a> {
             return self.emit_to_string_expr(sref, span);
         }
         // Generic `Display` / primitive formatting into a fresh `String` via `core::fmt::Write`!
-        let new_fid = *self
+        let new_fid = self
             .sema
-            .inherent_methods
-            .get(&(str_ty, String::from("new")))
+            .get_inherent_method(str_ty, "new")
             .ok_or_else(|| RustError::new(Phase::Sema, span, "missing String::new"))?;
         let Some(cm) = self.sema.core_mod_id else {
             return Ok(None);

@@ -2508,7 +2508,8 @@ impl<'a> BodyChecker<'a> {
                         self.provisional_try_ret = Some(eff_ret);
                         eff_ret
                     } else {
-                        *self.provisional_try_ret.get_or_insert(eff_ret)
+                        self.provisional_try_ret.get_or_insert(eff_ret);
+                        eff_ret
                     }
                 } else {
                     self.inferred_ret.unwrap_or(self.ret_ty)

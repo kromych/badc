@@ -19,7 +19,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use hashbrown::HashMap;
+use hashbrown::{HashMap, HashSet};
 
 use crate::c5::codegen::Target;
 
@@ -101,20 +101,37 @@ pub(crate) struct ModuleScope {
     pub crate_root: usize,
     pub parent: Option<usize>,
     pub is_transparent_scope: bool,
-    pub submodules: BTreeMap<String, usize>,
-    pub types: BTreeMap<String, TypeId>,
-    pub consts: BTreeMap<String, (ConstVal, TypeId)>,
-    pub statics: BTreeMap<String, (GlobalId, TypeId)>,
-    pub fns: BTreeMap<String, FnId>,
-    pub extern_fns: BTreeMap<String, ExternFnId>,
-    pub enum_variants: BTreeMap<String, (TypeId, usize)>,
-    pub generic_types: BTreeMap<String, GenericTypeId>,
-    pub generic_fns: BTreeMap<String, GenericFnId>,
-    pub generic_enum_variants: BTreeMap<String, (GenericTypeId, usize)>,
-    pub traits: BTreeMap<String, TraitId>,
-    pub private_consts: BTreeSet<String>,
-    pub private_submodules: BTreeSet<String>,
-    pub private_generic_types: BTreeSet<String>,
+    pub submodules: HashMap<String, usize>,
+    pub types: HashMap<String, TypeId>,
+    pub consts: HashMap<String, (ConstVal, TypeId)>,
+    pub statics: HashMap<String, (GlobalId, TypeId)>,
+    pub fns: HashMap<String, FnId>,
+    pub extern_fns: HashMap<String, ExternFnId>,
+    pub enum_variants: HashMap<String, (TypeId, usize)>,
+    pub generic_types: HashMap<String, GenericTypeId>,
+    pub generic_fns: HashMap<String, GenericFnId>,
+    pub generic_enum_variants: HashMap<String, (GenericTypeId, usize)>,
+    pub traits: HashMap<String, TraitId>,
+    pub private_consts: HashSet<String>,
+    pub private_submodules: HashSet<String>,
+    pub private_generic_types: HashSet<String>,
+}
+
+impl ModuleScope {
+    #[inline]
+    pub(crate) fn total_exported_len(&self) -> usize {
+        self.types.len()
+            + self.fns.len()
+            + self.extern_fns.len()
+            + self.consts.len()
+            + self.statics.len()
+            + self.enum_variants.len()
+            + self.generic_types.len()
+            + self.generic_fns.len()
+            + self.generic_enum_variants.len()
+            + self.submodules.len()
+            + self.traits.len()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -224,6 +241,91 @@ pub(crate) enum ImplTargetHead {
     Blanket,
 }
 
+#[derive(Hash, PartialEq, Eq)]
+pub(crate) struct TypeNameRef<'a>(pub TypeId, pub &'a str);
+
+impl hashbrown::Equivalent<(TypeId, String)> for TypeNameRef<'_> {
+    #[inline]
+    fn equivalent(&self, key: &(TypeId, String)) -> bool {
+        self.0 == key.0 && self.1 == key.1.as_str()
+    }
+}
+
+#[derive(Hash, PartialEq, Eq)]
+pub(crate) struct GidNameRef<'a>(pub GenericTypeId, pub &'a str);
+
+impl hashbrown::Equivalent<(GenericTypeId, String)> for GidNameRef<'_> {
+    #[inline]
+    fn equivalent(&self, key: &(GenericTypeId, String)) -> bool {
+        self.0 == key.0 && self.1 == key.1.as_str()
+    }
+}
+
+#[derive(Hash, PartialEq, Eq)]
+pub(crate) struct NameHeadRef<'a>(pub &'a str, pub ImplTargetHead);
+
+impl hashbrown::Equivalent<(String, ImplTargetHead)> for NameHeadRef<'_> {
+    #[inline]
+    fn equivalent(&self, key: &(String, ImplTargetHead)) -> bool {
+        self.1 == key.1 && self.0 == key.0.as_str()
+    }
+}
+
+#[derive(Hash, PartialEq, Eq)]
+pub(crate) struct TraitMethodKeyRef<'a>(
+    pub TypeId,
+    pub &'a str,
+    pub Option<TraitId>,
+    pub &'a [TypeId],
+    pub bool,
+);
+
+impl hashbrown::Equivalent<TraitMethodCacheKey> for TraitMethodKeyRef<'_> {
+    #[inline]
+    fn equivalent(&self, key: &TraitMethodCacheKey) -> bool {
+        self.0 == key.0
+            && self.2 == key.2
+            && self.4 == key.4
+            && self.1 == key.1.as_str()
+            && self.3 == key.3.as_slice()
+    }
+}
+
+#[derive(Hash, PartialEq, Eq)]
+pub(crate) struct AssocTypeKeyRef<'a>(
+    pub TypeId,
+    pub Option<TraitId>,
+    pub &'a [TypeId],
+    pub &'a str,
+);
+
+impl hashbrown::Equivalent<AssocTypeKey> for AssocTypeKeyRef<'_> {
+    #[inline]
+    fn equivalent(&self, key: &AssocTypeKey) -> bool {
+        self.0 == key.0 && self.1 == key.1 && self.3 == key.3.as_str() && self.2 == key.2.as_slice()
+    }
+}
+
+#[derive(Hash, PartialEq, Eq)]
+pub(crate) struct TypeTraitArgsRef<'a>(pub TypeId, pub TraitId, pub &'a [TypeId]);
+
+impl hashbrown::Equivalent<(TypeId, TraitId, Vec<TypeId>)> for TypeTraitArgsRef<'_> {
+    #[inline]
+    fn equivalent(&self, key: &(TypeId, TraitId, Vec<TypeId>)) -> bool {
+        self.0 == key.0 && self.1 == key.1 && self.2 == key.2.as_slice()
+    }
+}
+
+#[derive(Hash, PartialEq, Eq)]
+pub(crate) struct LocalTraitMethodRef<'a>(pub TypeId, pub TraitId, pub &'a str);
+
+impl hashbrown::Equivalent<(TypeId, TraitId, String)> for LocalTraitMethodRef<'_> {
+    #[inline]
+    fn equivalent(&self, key: &(TypeId, TraitId, String)) -> bool {
+        self.0 == key.0 && self.1 == key.1 && self.2 == key.2.as_str()
+    }
+}
+
 pub(crate) type TraitImplMethodBuckets = (Vec<usize>, Vec<usize>, Vec<usize>);
 pub(crate) type AssocTypeKey = (TypeId, Option<TraitId>, Vec<TypeId>, String);
 pub(crate) type AssocTypeCache = (usize, HashMap<AssocTypeKey, Option<TypeId>>);
@@ -250,6 +352,42 @@ pub(crate) struct DeferredAsyncConst {
     pub(crate) subst: Option<SubstEnv>,
 }
 
+#[derive(Default)]
+pub(crate) struct CoreIds {
+    pub(crate) string_ty: Option<TypeId>,
+    pub(crate) vec_gid: Option<GenericTypeId>,
+    pub(crate) option_gid: Option<GenericTypeId>,
+    pub(crate) result_gid: Option<GenericTypeId>,
+    pub(crate) borrow: Option<TraitId>,
+    pub(crate) borrow_mut: Option<TraitId>,
+    pub(crate) clone: Option<TraitId>,
+    pub(crate) partial_eq: Option<TraitId>,
+    pub(crate) from: Option<TraitId>,
+    pub(crate) into: Option<TraitId>,
+    pub(crate) try_from: Option<TraitId>,
+    pub(crate) try_into: Option<TraitId>,
+    pub(crate) as_ref: Option<TraitId>,
+    pub(crate) as_mut: Option<TraitId>,
+    pub(crate) default: Option<TraitId>,
+    pub(crate) debug: Option<TraitId>,
+    pub(crate) pointer: Option<TraitId>,
+    pub(crate) future: Option<TraitId>,
+    pub(crate) into_future: Option<TraitId>,
+    pub(crate) io_write: Option<TraitId>,
+    pub(crate) extend: Option<TraitId>,
+    pub(crate) from_iterator: Option<TraitId>,
+    pub(crate) into_iterator: Option<TraitId>,
+    pub(crate) iterator: Option<TraitId>,
+    pub(crate) deref: Option<TraitId>,
+    pub(crate) deref_mut: Option<TraitId>,
+    pub(crate) fn_trait: Option<TraitId>,
+    pub(crate) fn_mut: Option<TraitId>,
+    pub(crate) fn_once: Option<TraitId>,
+    pub(crate) index: Option<TraitId>,
+    pub(crate) index_mut: Option<TraitId>,
+    pub(crate) from_str: Option<TraitId>,
+}
+
 pub(crate) struct Sema {
     pub(crate) files: Vec<SourceFile>,
     pub(crate) config: SemaConfig,
@@ -258,9 +396,10 @@ pub(crate) struct Sema {
     pub(crate) fn_sigs: Vec<FnSig>,
     pub(crate) extern_fns: Vec<ExternFnSig>,
     pub(crate) globals: Vec<HirGlobal>,
-    pub(crate) inherent_methods: BTreeMap<(TypeId, String), FnId>,
+    pub(crate) inherent_methods: HashMap<(TypeId, String), FnId>,
     pub(crate) inherent_methods_by_name: HashMap<String, Vec<(TypeId, FnId)>>,
-    pub(crate) inherent_consts: BTreeMap<(TypeId, String), (ConstVal, TypeId)>,
+    pub(crate) inherent_consts: HashMap<(TypeId, String), (ConstVal, TypeId)>,
+    pub(crate) inherent_consts_by_gid: HashMap<(GenericTypeId, String), Option<TypeId>>,
     pub(crate) entry_fn: Option<FnId>,
     pub(crate) tests: Vec<HirTest>,
     pub(crate) native_links: Vec<(String, Option<String>)>,
@@ -268,24 +407,29 @@ pub(crate) struct Sema {
 
     pub(crate) core_mod_id: Option<usize>,
     pub(crate) prelude_mod_id: Option<usize>,
-    pub(crate) extern_crates: BTreeMap<String, usize>,
-    pub(crate) crate_root_deps: BTreeMap<usize, BTreeMap<String, usize>>,
+    pub(crate) core_ids: CoreIds,
+    pub(crate) extern_crates: HashMap<String, usize>,
+    pub(crate) crate_root_deps: HashMap<usize, HashMap<String, usize>>,
+    pub(crate) has_extern_std: bool,
+    pub(crate) has_extern_alloc: bool,
+    pub(crate) glob_sync_lens: HashMap<(usize, usize, bool), usize>,
     pub(crate) traits: Vec<TraitTemplate>,
     pub(crate) traits_by_method_name: HashMap<String, Vec<(usize, usize)>>,
+    pub(crate) traits_by_const_name: HashMap<String, Vec<TraitId>>,
     pub(crate) traits_index_len: usize,
     pub(crate) trait_impls: Vec<TraitImplTemplate>,
-    pub(crate) trait_impl_method_index: BTreeMap<String, TraitImplMethodBuckets>,
+    pub(crate) trait_impl_method_index: HashMap<String, TraitImplMethodBuckets>,
     pub(crate) trait_impl_concrete_methods: HashMap<(TypeId, String), Vec<usize>>,
     pub(crate) trait_impl_method_by_head: HashMap<(String, ImplTargetHead), Vec<usize>>,
     pub(crate) trait_impl_by_generic_target: HashMap<(GenericTypeId, String), Vec<usize>>,
-    pub(crate) trait_impl_const_index: BTreeMap<String, (Vec<usize>, Vec<usize>)>,
+    pub(crate) trait_impl_const_index: HashMap<String, (Vec<usize>, Vec<usize>)>,
     pub(crate) trait_impl_const_by_head: HashMap<(String, ImplTargetHead), Vec<usize>>,
-    pub(crate) trait_impl_assoc_type_index: BTreeMap<String, (Vec<usize>, Vec<usize>)>,
+    pub(crate) trait_impl_assoc_type_index: HashMap<String, (Vec<usize>, Vec<usize>)>,
     pub(crate) trait_impl_assoc_by_head: HashMap<(String, ImplTargetHead), Vec<usize>>,
-    pub(crate) trait_impls_by_trait: BTreeMap<TraitId, Vec<usize>>,
+    pub(crate) trait_impls_by_trait: HashMap<TraitId, Vec<usize>>,
     pub(crate) trait_impls_by_trait_head: HashMap<(TraitId, ImplTargetHead), Vec<usize>>,
-    pub(crate) trait_fn_bound_blanket_impls: BTreeMap<TraitId, Vec<usize>>,
-    pub(crate) trait_fn_bound_blanket_by_method: BTreeMap<String, Vec<usize>>,
+    pub(crate) trait_fn_bound_blanket_impls: HashMap<TraitId, Vec<usize>>,
+    pub(crate) trait_fn_bound_blanket_by_method: HashMap<String, Vec<usize>>,
     pub(crate) trait_impl_index_len: usize,
     pub(crate) trait_impl_method_cache: TraitMethodCache,
     pub(crate) type_impls_trait_cache: TypeImplsTraitCache,
@@ -318,15 +462,15 @@ pub(crate) struct Sema {
     pub(crate) generic_types: Vec<GenericTypeTemplate>,
     pub(crate) generic_fns: Vec<GenericFnTemplate>,
     pub(crate) generic_impls: Vec<GenericImplTemplate>,
-    pub(crate) generic_impl_method_index: BTreeMap<String, Vec<(usize, usize)>>,
+    pub(crate) generic_impl_method_index: HashMap<String, Vec<(usize, usize)>>,
     pub(crate) generic_impl_by_gid_method: HashMap<(GenericTypeId, String), Vec<(usize, usize)>>,
     pub(crate) generic_impls_by_gid: HashMap<GenericTypeId, Vec<usize>>,
-    pub(crate) generic_impl_const_index: BTreeMap<String, Vec<(usize, usize)>>,
+    pub(crate) generic_impl_const_index: HashMap<String, Vec<(usize, usize)>>,
     pub(crate) generic_impl_index_len: usize,
     pub(crate) generic_impl_method_cache: GenericMethodCache,
-    pub(crate) mono_types: BTreeMap<(GenericTypeId, Vec<MonoArg>), TypeId>,
-    pub(crate) mono_type_origin: BTreeMap<TypeId, (GenericTypeId, Vec<MonoArg>)>,
-    pub(crate) mono_fns: BTreeMap<(MonoFnKey, Vec<MonoArg>), FnId>,
+    pub(crate) mono_types: HashMap<(GenericTypeId, Vec<MonoArg>), TypeId>,
+    pub(crate) mono_type_origin: HashMap<TypeId, (GenericTypeId, Vec<MonoArg>)>,
+    pub(crate) mono_fns: HashMap<(MonoFnKey, Vec<MonoArg>), FnId>,
     pub(crate) mono_worklist: VecDeque<PendingFn>,
     pub(crate) pending_rpit_fns: BTreeMap<FnId, PendingFn>,
     pub(crate) completed_hir_fns: Vec<HirFn>,
@@ -338,17 +482,17 @@ pub(crate) struct Sema {
     pub(crate) subst_stack: Vec<SubstEnv>,
     pub(crate) vtables: Vec<HirVtable>,
     pub(crate) vtable_concrete_tys: Vec<TypeId>,
-    pub(crate) vtable_cache: BTreeMap<(TypeId, TypeId), VtableId>,
+    pub(crate) vtable_cache: HashMap<(TypeId, TypeId), VtableId>,
     pub(crate) vtable_in_progress: BTreeSet<(TypeId, TypeId)>,
     pub(crate) fn_ptr_vtable_shims: BTreeMap<(TypeId, bool), FnId>,
-    pub(crate) ctor_fn_cache: BTreeMap<(TypeId, Option<usize>), FnId>,
+    pub(crate) ctor_fn_cache: HashMap<(TypeId, Option<usize>), FnId>,
     pub(crate) drop_trait_id: Option<TraitId>,
-    pub(crate) local_trait_impl_methods: BTreeMap<(TypeId, TraitId, String), FnId>,
+    pub(crate) local_trait_impl_methods: HashMap<(TypeId, TraitId, String), FnId>,
     pub(crate) needs_drop_cache: HashMap<TypeId, bool>,
-    pub(crate) bitwise_clone_cache: BTreeMap<TypeId, bool>,
-    pub(crate) drop_glue_cache: BTreeMap<TypeId, FnId>,
-    pub(crate) drop_glue_fn_ids: BTreeSet<FnId>,
-    pub(crate) resolved_layouts: BTreeSet<TypeId>,
+    pub(crate) bitwise_clone_cache: HashMap<TypeId, bool>,
+    pub(crate) drop_glue_cache: HashMap<TypeId, FnId>,
+    pub(crate) drop_glue_fn_ids: HashSet<FnId>,
+    pub(crate) resolved_layouts: HashSet<TypeId>,
     pub(crate) layouts_resolved: bool,
 
     pending_structs: Vec<PendingStruct>,
@@ -387,33 +531,39 @@ impl Sema {
             fn_sigs: Vec::new(),
             extern_fns: Vec::new(),
             globals: Vec::new(),
-            inherent_methods: BTreeMap::new(),
+            inherent_methods: HashMap::new(),
             inherent_methods_by_name: HashMap::new(),
-            inherent_consts: BTreeMap::new(),
+            inherent_consts: HashMap::new(),
+            inherent_consts_by_gid: HashMap::new(),
             entry_fn: None,
             tests: Vec::new(),
             native_links: Vec::new(),
             errors: Vec::new(),
             core_mod_id: None,
             prelude_mod_id: None,
-            extern_crates: BTreeMap::new(),
-            crate_root_deps: BTreeMap::new(),
+            core_ids: CoreIds::default(),
+            extern_crates: HashMap::new(),
+            crate_root_deps: HashMap::new(),
+            has_extern_std: false,
+            has_extern_alloc: false,
+            glob_sync_lens: HashMap::new(),
             traits: Vec::new(),
             traits_by_method_name: HashMap::new(),
+            traits_by_const_name: HashMap::new(),
             traits_index_len: 0,
             trait_impls: Vec::new(),
-            trait_impl_method_index: BTreeMap::new(),
+            trait_impl_method_index: HashMap::new(),
             trait_impl_concrete_methods: HashMap::new(),
             trait_impl_method_by_head: HashMap::new(),
             trait_impl_by_generic_target: HashMap::new(),
-            trait_impl_const_index: BTreeMap::new(),
+            trait_impl_const_index: HashMap::new(),
             trait_impl_const_by_head: HashMap::new(),
-            trait_impl_assoc_type_index: BTreeMap::new(),
+            trait_impl_assoc_type_index: HashMap::new(),
             trait_impl_assoc_by_head: HashMap::new(),
-            trait_impls_by_trait: BTreeMap::new(),
+            trait_impls_by_trait: HashMap::new(),
             trait_impls_by_trait_head: HashMap::new(),
-            trait_fn_bound_blanket_impls: BTreeMap::new(),
-            trait_fn_bound_blanket_by_method: BTreeMap::new(),
+            trait_fn_bound_blanket_impls: HashMap::new(),
+            trait_fn_bound_blanket_by_method: HashMap::new(),
             trait_impl_index_len: 0,
             trait_impl_method_cache: (0, HashMap::new()),
             type_impls_trait_cache: (0, HashMap::new()),
@@ -445,15 +595,15 @@ impl Sema {
             generic_types: Vec::new(),
             generic_fns: Vec::new(),
             generic_impls: Vec::new(),
-            generic_impl_method_index: BTreeMap::new(),
+            generic_impl_method_index: HashMap::new(),
             generic_impl_by_gid_method: HashMap::new(),
             generic_impls_by_gid: HashMap::new(),
-            generic_impl_const_index: BTreeMap::new(),
+            generic_impl_const_index: HashMap::new(),
             generic_impl_index_len: 0,
             generic_impl_method_cache: (0, HashMap::new()),
-            mono_types: BTreeMap::new(),
-            mono_type_origin: BTreeMap::new(),
-            mono_fns: BTreeMap::new(),
+            mono_types: HashMap::new(),
+            mono_type_origin: HashMap::new(),
+            mono_fns: HashMap::new(),
             mono_worklist: VecDeque::new(),
             pending_rpit_fns: BTreeMap::new(),
             completed_hir_fns: Vec::new(),
@@ -464,17 +614,17 @@ impl Sema {
             subst_stack: Vec::new(),
             vtables: Vec::new(),
             vtable_concrete_tys: Vec::new(),
-            vtable_cache: BTreeMap::new(),
+            vtable_cache: HashMap::new(),
             vtable_in_progress: BTreeSet::new(),
             fn_ptr_vtable_shims: BTreeMap::new(),
-            ctor_fn_cache: BTreeMap::new(),
+            ctor_fn_cache: HashMap::new(),
             drop_trait_id: None,
-            local_trait_impl_methods: BTreeMap::new(),
+            local_trait_impl_methods: HashMap::new(),
             needs_drop_cache: HashMap::new(),
-            bitwise_clone_cache: BTreeMap::new(),
-            drop_glue_cache: BTreeMap::new(),
-            drop_glue_fn_ids: BTreeSet::new(),
-            resolved_layouts: BTreeSet::new(),
+            bitwise_clone_cache: HashMap::new(),
+            drop_glue_cache: HashMap::new(),
+            drop_glue_fn_ids: HashSet::new(),
+            resolved_layouts: HashSet::new(),
             layouts_resolved: false,
             pending_structs: Vec::new(),
             pending_unions: Vec::new(),
@@ -501,6 +651,53 @@ impl Sema {
         id
     }
 
+    #[inline]
+    pub(crate) fn get_inherent_method(&self, ty: TypeId, name: &str) -> Option<FnId> {
+        self.inherent_methods.get(&TypeNameRef(ty, name)).copied()
+    }
+
+    #[inline]
+    pub(crate) fn get_inherent_const(&self, ty: TypeId, name: &str) -> Option<&(ConstVal, TypeId)> {
+        self.inherent_consts.get(&TypeNameRef(ty, name))
+    }
+
+    #[inline]
+    pub(crate) fn contains_inherent_const(&self, ty: TypeId, name: &str) -> bool {
+        self.inherent_consts.contains_key(&TypeNameRef(ty, name))
+    }
+
+    pub(crate) fn insert_inherent_const(
+        &mut self,
+        ty: TypeId,
+        name: String,
+        val: (ConstVal, TypeId),
+    ) {
+        if let Some(&(gid, _)) = self.mono_type_origin.get(&ty) {
+            match self.inherent_consts_by_gid.get_mut(&GidNameRef(gid, &name)) {
+                Some(slot) => {
+                    if *slot != Some(ty) {
+                        *slot = None;
+                    }
+                }
+                None => {
+                    self.inherent_consts_by_gid
+                        .insert((gid, name.clone()), Some(ty));
+                }
+            }
+        }
+        self.inherent_consts.insert((ty, name), val);
+    }
+
+    #[inline]
+    pub(crate) fn lookup_unique_gid_inherent_const(
+        &self,
+        gid: GenericTypeId,
+        name: &str,
+    ) -> Option<(ConstVal, TypeId)> {
+        let cty = (*self.inherent_consts_by_gid.get(&GidNameRef(gid, name))?)?;
+        self.inherent_consts.get(&TypeNameRef(cty, name)).cloned()
+    }
+
     pub(crate) fn insert_inherent_method(&mut self, ty: TypeId, name: String, fid: FnId) {
         let prev = self.inherent_methods.insert((ty, name.clone()), fid);
         let list = self.inherent_methods_by_name.entry(name).or_default();
@@ -514,10 +711,8 @@ impl Sema {
     }
 
     pub(crate) fn insert_inherent_method_if_vacant(&mut self, ty: TypeId, name: String, fid: FnId) {
-        if let alloc::collections::btree_map::Entry::Vacant(e) =
-            self.inherent_methods.entry((ty, name.clone()))
-        {
-            e.insert(fid);
+        if !self.inherent_methods.contains_key(&TypeNameRef(ty, &name)) {
+            self.inherent_methods.insert((ty, name.clone()), fid);
             self.inherent_methods_by_name
                 .entry(name)
                 .or_default()
@@ -532,15 +727,26 @@ impl Sema {
         }
         if self.traits_index_len > cur_len {
             self.traits_by_method_name.clear();
+            self.traits_by_const_name.clear();
             self.traits_index_len = 0;
         }
         for ti in self.traits_index_len..cur_len {
+            let tid = TraitId(ti as u32);
             for (ii, it) in self.traits[ti].decl.items.iter().enumerate() {
-                if let TraitItem::Fn(f) = it {
-                    self.traits_by_method_name
-                        .entry(f.name.clone())
-                        .or_default()
-                        .push((ti, ii));
+                match it {
+                    TraitItem::Fn(f) => {
+                        self.traits_by_method_name
+                            .entry(f.name.clone())
+                            .or_default()
+                            .push((ti, ii));
+                    }
+                    TraitItem::Const { name, .. } => {
+                        let list = self.traits_by_const_name.entry(name.clone()).or_default();
+                        if list.last() != Some(&tid) {
+                            list.push(tid);
+                        }
+                    }
+                    TraitItem::Type { .. } => {}
                 }
             }
         }
@@ -574,6 +780,13 @@ impl Sema {
             )]);
         }
 
+        // Drop doc comments, lints, and other non-semantic attributes once so
+        // sema never clones or drops them during monomorphization and trait resolution.
+        for sf in &mut self.files {
+            sf.ast.attrs = Vec::new();
+            strip_non_semantic_attrs(&mut sf.ast.items);
+        }
+
         // Create root module (id 0) for the primary crate.
         self.modules.push(ModuleScope {
             path_prefix: String::new(),
@@ -597,6 +810,11 @@ impl Sema {
         let mut ext_fid_to_mod: BTreeMap<FileId, usize> = BTreeMap::new();
         let mut ext_roots_to_collect: Vec<(usize, FileId)> = Vec::new();
         for (cname, fid) in ext_list {
+            if cname == "std" {
+                self.has_extern_std = true;
+            } else if cname == "alloc" {
+                self.has_extern_alloc = true;
+            }
             if let Some(&existing_mod_id) = ext_fid_to_mod.get(&fid) {
                 self.extern_crates.insert(cname, existing_mod_id);
                 continue;
@@ -621,6 +839,11 @@ impl Sema {
             .map(|((owner, alias), target)| (owner.clone(), alias.clone(), target.clone()))
             .collect();
         for (owner, alias, target) in dep_edges {
+            if alias == "std" {
+                self.has_extern_std = true;
+            } else if alias == "alloc" {
+                self.has_extern_alloc = true;
+            }
             let owner_root = match owner {
                 None => Some(0usize),
                 Some(ref cname) => self.extern_crates.get(cname).copied(),
@@ -645,6 +868,7 @@ impl Sema {
 
         // Pass 1: resolve `use` imports (iterative fixed-point for chained uses).
         self.resolve_uses();
+        self.populate_core_ids();
 
         // Pass 1b: register trait impl templates early so associated types like
         // `<MyFlags as PublicFlags>::Internal` can be projected during type-alias
@@ -1044,11 +1268,13 @@ impl Sema {
     fn load_builtin_core(&mut self) {
         let src = core_prelude::CORE_LIB_SRC;
         let cfg = crate::rust::parser::CfgContext::for_target(self.config.target);
-        let Ok(ast) = crate::rust::parser::parse_with_cfg(src, "<core>", &cfg) else {
+        let Ok(mut ast) = crate::rust::parser::parse_with_cfg(src, "<core>", &cfg) else {
             return;
         };
         let core_file = FileId(self.files.len() as u32);
-        let items = ast.items.clone();
+        let mut items = core::mem::take(&mut ast.items);
+        ast.attrs = Vec::new();
+        strip_non_semantic_attrs(&mut items);
         self.files.push(SourceFile {
             name: String::from("core"),
             path: String::from("<core>"),
@@ -1066,9 +1292,11 @@ impl Sema {
         self.collect_module_items(core_mod, core_file, &items);
         let std_src = std_prelude::STD_LIB_SRC;
         match crate::rust::parser::parse_with_cfg(std_src, "<std>", &cfg) {
-            Ok(std_ast) => {
+            Ok(mut std_ast) => {
                 let std_file = FileId(self.files.len() as u32);
-                let std_items = std_ast.items.clone();
+                let mut std_items = core::mem::take(&mut std_ast.items);
+                std_ast.attrs = Vec::new();
+                strip_non_semantic_attrs(&mut std_items);
                 self.files.push(SourceFile {
                     name: String::from("std"),
                     path: String::from("<std>"),
@@ -1087,6 +1315,149 @@ impl Sema {
         {
             self.extern_crates
                 .insert(String::from("proc_macro"), pm_mod);
+        }
+        self.populate_core_ids();
+    }
+
+    fn populate_core_ids(&mut self) {
+        let Some(cm) = self.core_mod_id else {
+            return;
+        };
+        let lookup_trait = |submod: &str, name: &str| -> Option<TraitId> {
+            let &sm = self.modules[cm].submodules.get(submod)?;
+            self.modules[sm].traits.get(name).copied()
+        };
+        self.core_ids = CoreIds {
+            string_ty: self.modules[cm]
+                .submodules
+                .get("string")
+                .and_then(|&sm| self.modules[sm].types.get("String").copied()),
+            vec_gid: self.modules[cm]
+                .submodules
+                .get("vec")
+                .and_then(|&vm| self.modules[vm].generic_types.get("Vec").copied()),
+            option_gid: self.modules[cm]
+                .submodules
+                .get("option")
+                .and_then(|&om| self.modules[om].generic_types.get("Option").copied()),
+            result_gid: self.modules[cm]
+                .submodules
+                .get("result")
+                .and_then(|&rm| self.modules[rm].generic_types.get("Result").copied()),
+            borrow: lookup_trait("borrow", "Borrow"),
+            borrow_mut: lookup_trait("borrow", "BorrowMut"),
+            clone: lookup_trait("clone", "Clone"),
+            partial_eq: lookup_trait("cmp", "PartialEq"),
+            from: lookup_trait("convert", "From"),
+            into: lookup_trait("convert", "Into"),
+            try_from: lookup_trait("convert", "TryFrom"),
+            try_into: lookup_trait("convert", "TryInto"),
+            as_ref: lookup_trait("convert", "AsRef"),
+            as_mut: lookup_trait("convert", "AsMut"),
+            default: lookup_trait("default", "Default"),
+            debug: lookup_trait("fmt", "Debug"),
+            pointer: lookup_trait("fmt", "Pointer"),
+            future: lookup_trait("future", "Future"),
+            into_future: lookup_trait("future", "IntoFuture"),
+            io_write: lookup_trait("io", "Write"),
+            extend: lookup_trait("iter", "Extend"),
+            from_iterator: lookup_trait("iter", "FromIterator"),
+            into_iterator: lookup_trait("iter", "IntoIterator"),
+            iterator: lookup_trait("iter", "Iterator"),
+            deref: lookup_trait("ops", "Deref"),
+            deref_mut: lookup_trait("ops", "DerefMut"),
+            fn_trait: lookup_trait("ops", "Fn"),
+            fn_mut: lookup_trait("ops", "FnMut"),
+            fn_once: lookup_trait("ops", "FnOnce"),
+            index: lookup_trait("ops", "Index"),
+            index_mut: lookup_trait("ops", "IndexMut"),
+            from_str: lookup_trait("str", "FromStr"),
+        };
+    }
+}
+
+fn is_sema_relevant_attr(a: &Attr) -> bool {
+    if a.path.len() == 1 {
+        matches!(
+            a.path[0].as_str(),
+            "repr"
+                | "derive"
+                | "no_mangle"
+                | "export_name"
+                | "thread_local"
+                | "used"
+                | "link_section"
+                | "global_allocator"
+                | "panic_handler"
+                | "test"
+                | "should_panic"
+                | "ignore"
+                | "link"
+                | "link_name"
+                | "path"
+                | "cold"
+                | "inline"
+        )
+    } else {
+        match a.path.last().map(String::as_str) {
+            Some("derive") => true,
+            Some("test") => a.path.iter().any(|s| s == "prelude"),
+            _ => false,
+        }
+    }
+}
+
+fn strip_struct_kind_attrs(kind: &mut StructKind) {
+    match kind {
+        StructKind::Unit => {}
+        StructKind::Tuple(fs) => {
+            for f in fs {
+                if !f.attrs.is_empty() {
+                    f.attrs = Vec::new();
+                }
+            }
+        }
+        StructKind::Named(fs) => {
+            for f in fs {
+                if !f.attrs.is_empty() {
+                    f.attrs = Vec::new();
+                }
+            }
+        }
+    }
+}
+
+fn strip_non_semantic_attrs(items: &mut [Item]) {
+    for item in items {
+        if !item.attrs.is_empty() {
+            item.attrs.retain(is_sema_relevant_attr);
+            if item.attrs.is_empty() {
+                item.attrs = Vec::new();
+            }
+        }
+        match &mut item.kind {
+            ItemKind::Mod {
+                items: Some(sub), ..
+            } => strip_non_semantic_attrs(sub),
+            ItemKind::Impl(imp) => strip_non_semantic_attrs(&mut imp.items),
+            ItemKind::ExternBlock(eb) => strip_non_semantic_attrs(&mut eb.items),
+            ItemKind::Struct(s) => strip_struct_kind_attrs(&mut s.kind),
+            ItemKind::Enum(e) => {
+                for v in &mut e.variants {
+                    if !v.attrs.is_empty() {
+                        v.attrs = Vec::new();
+                    }
+                    strip_struct_kind_attrs(&mut v.kind);
+                }
+            }
+            ItemKind::Union(u) => {
+                for f in &mut u.fields {
+                    if !f.attrs.is_empty() {
+                        f.attrs = Vec::new();
+                    }
+                }
+            }
+            _ => {}
         }
     }
 }

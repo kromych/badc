@@ -17,7 +17,10 @@ use crate::rust::span::Span;
 use crate::rust::types::*;
 
 use super::const_eval::ConstVal;
-use super::{FnSig, PendingFn, Sema, VariantSpec, compute_link_name, has_attr, parse_inline_attrs};
+use super::{
+    FnSig, GidNameRef, PendingFn, Sema, TypeNameRef, VariantSpec, compute_link_name, has_attr,
+    parse_inline_attrs,
+};
 
 pub(crate) type VtableSlot = (Option<TraitId>, String, Option<(FnDecl, usize)>);
 
@@ -1503,8 +1506,11 @@ impl Sema {
             self.generic_impl_method_cache.1.clear();
             self.generic_impl_method_cache.0 = cur_len;
         }
-        let key = (target_ty, String::from(method));
-        if let Some(cached) = self.generic_impl_method_cache.1.get(&key) {
+        if let Some(cached) = self
+            .generic_impl_method_cache
+            .1
+            .get(&TypeNameRef(target_ty, method))
+        {
             let (idx, subst, item_idx) = cached.as_ref()?;
             let imp = &self.generic_impls[*idx];
             let item = &imp.block.items[*item_idx];
@@ -1521,7 +1527,9 @@ impl Sema {
             return None;
         }
         let Some(cands) = self.generic_impl_method_index.get(method).cloned() else {
-            self.generic_impl_method_cache.1.insert(key, None);
+            self.generic_impl_method_cache
+                .1
+                .insert((target_ty, String::from(method)), None);
             return None;
         };
         for (idx, item_idx) in cands {
@@ -1534,16 +1542,19 @@ impl Sema {
                 let item = &block.items[item_idx];
                 if let ItemKind::Fn(f) = &item.kind {
                     if self.generic_impls.len() == cur_len {
-                        self.generic_impl_method_cache
-                            .1
-                            .insert(key, Some((idx, subst.clone(), item_idx)));
+                        self.generic_impl_method_cache.1.insert(
+                            (target_ty, String::from(method)),
+                            Some((idx, subst.clone(), item_idx)),
+                        );
                     }
                     return Some((idx, subst, f.clone(), item.attrs.clone(), imp_mod, imp_file));
                 }
             }
         }
         if self.generic_impls.len() == cur_len {
-            self.generic_impl_method_cache.1.insert(key, None);
+            self.generic_impl_method_cache
+                .1
+                .insert((target_ty, String::from(method)), None);
         }
         None
     }
@@ -2359,7 +2370,7 @@ impl Sema {
         if indexed_len > 0
             && let Some(cands) = self
                 .generic_impl_by_gid_method
-                .get(&(gid, String::from(fn_name)))
+                .get(&GidNameRef(gid, fn_name))
         {
             for &(idx, item_idx) in cands {
                 if idx >= indexed_len {

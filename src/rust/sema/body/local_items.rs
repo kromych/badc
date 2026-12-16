@@ -443,10 +443,7 @@ impl<'a> BodyChecker<'a> {
                     {
                         for sub in &imp.items {
                             if let ItemKind::Const(c) = &sub.kind
-                                && !self
-                                    .sema
-                                    .inherent_consts
-                                    .contains_key(&(target_ty, c.name.clone()))
+                                && !self.sema.contains_inherent_const(target_ty, &c.name)
                             {
                                 let cty =
                                     self.sema
@@ -457,9 +454,11 @@ impl<'a> BodyChecker<'a> {
                                     self.mod_id,
                                     Some(target_ty),
                                 )?;
-                                self.sema
-                                    .inherent_consts
-                                    .insert((target_ty, c.name.clone()), (cv, cty));
+                                self.sema.insert_inherent_const(
+                                    target_ty,
+                                    c.name.clone(),
+                                    (cv, cty),
+                                );
                             }
                         }
                     }

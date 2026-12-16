@@ -13,8 +13,8 @@ use crate::rust::types::*;
 
 use super::BodyChecker;
 use super::ast_util::{
-    is_dotdot_expr, is_untyped_float_expr, is_untyped_int_expr, is_var_path, pat_binds_name,
-    type_expr_has_infer,
+    expr_mentions_ident, is_dotdot_expr, is_untyped_float_expr, is_untyped_int_expr, is_var_path,
+    pat_binds_name, stmts_have_var_and_method, type_expr_has_infer,
 };
 
 impl<'a> BodyChecker<'a> {
@@ -1747,6 +1747,9 @@ impl<'a> BodyChecker<'a> {
         tail: Option<&Expr>,
         default_nums: bool,
     ) -> Option<Vec<TypeId>> {
+        if !stmts_have_var_and_method(stmts, tail, var, methods) {
+            return None;
+        }
         self.scan_stmts_for_method_args_inner(var, methods, arity, None, stmts, tail, default_nums)
     }
 
@@ -1761,9 +1764,13 @@ impl<'a> BodyChecker<'a> {
         tail: Option<&Expr>,
         default_nums: bool,
     ) -> Option<TypeId> {
+        let methods = [method];
+        if !stmts_have_var_and_method(stmts, tail, var, &methods) {
+            return None;
+        }
         self.scan_stmts_for_method_args_inner(
             var,
-            &[method],
+            &methods,
             arity,
             Some(arg_idx),
             stmts,
@@ -1794,10 +1801,6 @@ impl<'a> BodyChecker<'a> {
                     init,
                     else_blk,
                 } => {
-                    let ann = ty
-                        .as_ref()
-                        .filter(|te| !type_expr_has_infer(te))
-                        .and_then(|te| self.sema.resolve_type(te, self.mod_id, self.self_ty).ok());
                     if let Some(ie) = init
                         && let Some(ts) = self.scan_expr_for_method_args(
                             var,
@@ -1985,7 +1988,6 @@ impl<'a> BodyChecker<'a> {
                     if methods.contains(&"insert")
                         && arity == 2
                         && only_arg.is_none()
-                        && let Some(ann_resolved) = ann
                         && let Some(Expr {
                             kind:
                                 ExprKind::MethodCall {
@@ -2007,6 +2009,12 @@ impl<'a> BodyChecker<'a> {
                         && entry_m == "entry"
                         && entry_args.len() == 1
                         && Self::is_var_or_guard_path(entry_recv, var)
+                        && let Some(ann_resolved) = ty
+                            .as_ref()
+                            .filter(|te| !type_expr_has_infer(te))
+                            .and_then(|te| {
+                                self.sema.resolve_type(te, self.mod_id, self.self_ty).ok()
+                            })
                         && let Some(kt) = self.quick_infer_expr_ty_ex(&entry_args[0], default_nums)
                     {
                         let vt = self
@@ -2017,6 +2025,10 @@ impl<'a> BodyChecker<'a> {
                         found = Some(vec![kt, vt]);
                         break;
                     }
+                    let ann = ty
+                        .as_ref()
+                        .filter(|te| !type_expr_has_infer(te))
+                        .and_then(|te| self.sema.resolve_type(te, self.mod_id, self.self_ty).ok());
                     let inferred = ann
                         .or_else(|| {
                             init.as_ref()
@@ -2040,7 +2052,7 @@ impl<'a> BodyChecker<'a> {
                             }
                         })
                         .or_else(|| {
-                            if self.ctor_hint_depth < 6
+                            if self.ctor_hint_depth < 3
                                 && let PatKind::Ident {
                                     name: bname,
                                     subpat: None,
@@ -2060,7 +2072,16 @@ impl<'a> BodyChecker<'a> {
                                         default_nums,
                                     )
                                     .or_else(|| {
-                                        self.infer_local_hint(bname, &stmts[si + 1..], tail, None)
+                                        if self.ctor_hint_depth == 1 {
+                                            self.infer_local_hint(
+                                                bname,
+                                                &stmts[si + 1..],
+                                                tail,
+                                                None,
+                                            )
+                                        } else {
+                                            None
+                                        }
                                     });
                                 self.ctor_hint_depth -= 1;
                                 h
@@ -2071,11 +2092,7 @@ impl<'a> BodyChecker<'a> {
                     if let Some(bty) = inferred {
                         self.push_pat_hint_bindings(pat, bty, var);
                     } else {
-                        fn shadow_pat(
-                            p: &Pat,
-                            skip: &str,
-                            out: &mut Vec<(String, Option<TypeId>)>,
-                        ) {
+                        fn shadow_pat(p: &Pat, skip: &str, out: &mut super::HintEnv) {
                             match &p.kind {
                                 PatKind::Ident {
                                     name: bn, subpat, ..
@@ -2245,6 +2262,9 @@ impl<'a> BodyChecker<'a> {
                     } = &a.kind
                         && !cparams.is_empty()
                     {
+                        if !expr_mentions_ident(cbody, var) {
+                            continue;
+                        }
                         let mut param_tys: Vec<Option<TypeId>> = vec![None; cparams.len()];
                         if let Some(rty) = self.quick_infer_expr_ty_ex(receiver, default_nums) {
                             let mut rinner = self.sema.types.deref_inner(rty).unwrap_or(rty);
@@ -2564,20 +2584,38 @@ impl<'a> BodyChecker<'a> {
                 ) {
                     return Some(ts);
                 }
-                let mark = self.hint_env.len();
-                if let Some(sty) = self.quick_infer_expr_ty(scrutinee) {
-                    self.push_pat_hint_bindings(pat, sty, var);
-                }
-                let res = self.scan_stmts_for_method_args_inner(
-                    var,
-                    methods,
-                    arity,
-                    only_arg,
+                let res = if stmts_have_var_and_method(
                     &then_blk.stmts,
                     then_blk.tail.as_deref(),
-                    default_nums,
-                );
-                self.hint_env.truncate(mark);
+                    var,
+                    methods,
+                ) {
+                    let mark = self.hint_env.len();
+                    if let Some(sty) = self.quick_infer_expr_ty(scrutinee) {
+                        self.push_pat_hint_bindings(pat, sty, var);
+                    } else {
+                        let mut pnames = alloc::collections::BTreeSet::new();
+                        super::super::closures::collect_pat_bindings(pat, &mut pnames);
+                        for pn in pnames {
+                            if pn != var {
+                                self.hint_env.push((pn, None));
+                            }
+                        }
+                    }
+                    let r = self.scan_stmts_for_method_args_inner(
+                        var,
+                        methods,
+                        arity,
+                        only_arg,
+                        &then_blk.stmts,
+                        then_blk.tail.as_deref(),
+                        default_nums,
+                    );
+                    self.hint_env.truncate(mark);
+                    r
+                } else {
+                    None
+                };
                 res.or_else(|| {
                     else_expr.as_deref().and_then(|e| {
                         self.scan_expr_for_method_args(
@@ -2607,9 +2645,20 @@ impl<'a> BodyChecker<'a> {
                 ) {
                     return Some(ts);
                 }
+                if !stmts_have_var_and_method(&body.stmts, body.tail.as_deref(), var, methods) {
+                    return None;
+                }
                 let mark = self.hint_env.len();
                 if let Some(sty) = self.quick_infer_expr_ty(scrutinee) {
                     self.push_pat_hint_bindings(pat, sty, var);
+                } else {
+                    let mut pnames = alloc::collections::BTreeSet::new();
+                    super::super::closures::collect_pat_bindings(pat, &mut pnames);
+                    for pn in pnames {
+                        if pn != var {
+                            self.hint_env.push((pn, None));
+                        }
+                    }
                 }
                 let res = self.scan_stmts_for_method_args_inner(
                     var,
@@ -2635,6 +2684,9 @@ impl<'a> BodyChecker<'a> {
                     default_nums,
                 ) {
                     return Some(ts);
+                }
+                if !stmts_have_var_and_method(&body.stmts, body.tail.as_deref(), var, methods) {
+                    return None;
                 }
                 let mark = self.hint_env.len();
                 let iter_elem = self.infer_for_iter_elem_ty(iter, default_nums);
@@ -2703,10 +2755,14 @@ impl<'a> BodyChecker<'a> {
                 ) {
                     return Some(ts);
                 }
-                let sty = self.quick_infer_expr_ty(scrutinee);
+                let mut sty: Option<Option<TypeId>> = None;
                 for a in arms {
+                    if !expr_mentions_ident(&a.body, var) {
+                        continue;
+                    }
+                    let st_opt = *sty.get_or_insert_with(|| self.quick_infer_expr_ty(scrutinee));
                     let mark = self.hint_env.len();
-                    if let Some(st) = sty {
+                    if let Some(st) = st_opt {
                         self.push_pat_hint_bindings(&a.pat, st, var);
                     }
                     let res = self.scan_expr_for_method_args(
@@ -2791,6 +2847,19 @@ impl<'a> BodyChecker<'a> {
         tail: Option<&Expr>,
         default_nums: bool,
     ) -> Option<TypeId> {
+        if !stmts_have_var_and_method(stmts, tail, var, &["extend", "extend_from_slice"]) {
+            return None;
+        }
+        self.scan_stmts_for_extend_elem_ty_inner(var, stmts, tail, default_nums)
+    }
+
+    fn scan_stmts_for_extend_elem_ty_inner(
+        &mut self,
+        var: &str,
+        stmts: &[Stmt],
+        tail: Option<&Expr>,
+        default_nums: bool,
+    ) -> Option<TypeId> {
         let saved_hints = self.hint_env.len();
         let mut res = None;
         for st in stmts {
@@ -2835,11 +2904,7 @@ impl<'a> BodyChecker<'a> {
                     if let Some(bt) = bty {
                         self.push_pat_hint_bindings(pat, bt, var);
                     } else {
-                        fn shadow_pat_none(
-                            p: &Pat,
-                            skip: &str,
-                            out: &mut Vec<(String, Option<TypeId>)>,
-                        ) {
+                        fn shadow_pat_none(p: &Pat, skip: &str, out: &mut super::HintEnv) {
                             match &p.kind {
                                 PatKind::Ident {
                                     name: bn, subpat, ..
@@ -2925,7 +2990,7 @@ impl<'a> BodyChecker<'a> {
             | ExprKind::Loop { body: block, .. }
             | ExprKind::While { body: block, .. }
             | ExprKind::WhileLet { body: block, .. }
-            | ExprKind::For { body: block, .. } => self.scan_stmts_for_extend_elem_ty(
+            | ExprKind::For { body: block, .. } => self.scan_stmts_for_extend_elem_ty_inner(
                 var,
                 &block.stmts,
                 block.tail.as_deref(),
@@ -2941,7 +3006,7 @@ impl<'a> BodyChecker<'a> {
                 else_expr,
                 ..
             } => self
-                .scan_stmts_for_extend_elem_ty(
+                .scan_stmts_for_extend_elem_ty_inner(
                     var,
                     &then_blk.stmts,
                     then_blk.tail.as_deref(),
@@ -4098,9 +4163,13 @@ impl<'a> BodyChecker<'a> {
                         )
                         .map(|ts| ts[0])
                         .or_else(|| {
+                            let ms = ["shift_insert", "insert_before"];
+                            if !stmts_have_var_and_method(rem_stmts, tail, name, &ms) {
+                                return None;
+                            }
                             self.scan_stmts_for_method_args_inner(
                                 name,
-                                &["shift_insert", "insert_before"],
+                                &ms,
                                 2,
                                 Some(1),
                                 rem_stmts,
@@ -6854,10 +6923,8 @@ impl<'a> BodyChecker<'a> {
                                     self.mod_id,
                                     self.self_ty,
                                 )
-                                && let Some(&fid) = self
-                                    .sema
-                                    .inherent_methods
-                                    .get(&(owner, segs.last().unwrap().clone()))
+                                && let Some(fid) =
+                                    self.sema.get_inherent_method(owner, segs.last().unwrap())
                             {
                                 Some(self.sema.fn_sigs[fid.0 as usize].params.clone())
                             } else {
@@ -7663,6 +7730,14 @@ impl<'a> BodyChecker<'a> {
                 let mark = self.hint_env.len();
                 if let Some(sty) = self.quick_infer_expr_ty(scrutinee) {
                     self.push_pat_hint_bindings(pat, sty, var);
+                } else {
+                    let mut pnames = alloc::collections::BTreeSet::new();
+                    super::super::closures::collect_pat_bindings(pat, &mut pnames);
+                    for pn in pnames {
+                        if pn != var {
+                            self.hint_env.push((pn, None));
+                        }
+                    }
                 }
                 self.collect_generic_enum_push_args_stmts(
                     var,
@@ -7765,6 +7840,14 @@ impl<'a> BodyChecker<'a> {
                 let mark = self.hint_env.len();
                 if let Some(sty) = self.quick_infer_expr_ty(scrutinee) {
                     self.push_pat_hint_bindings(pat, sty, var);
+                } else {
+                    let mut pnames = alloc::collections::BTreeSet::new();
+                    super::super::closures::collect_pat_bindings(pat, &mut pnames);
+                    for pn in pnames {
+                        if pn != var {
+                            self.hint_env.push((pn, None));
+                        }
+                    }
                 }
                 self.collect_generic_enum_push_args_stmts(
                     var,

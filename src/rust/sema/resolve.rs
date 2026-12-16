@@ -515,8 +515,12 @@ impl Sema {
             // For leading `::crate_name::...`, check `core`/`std`/`alloc` and `--extern` crates first.
             if leading_abs && idx == 1 {
                 if (s == "core"
-                    || (s == "std" && self.resolve_extern_crate(from_mod, "std").is_none())
-                    || (s == "alloc" && self.resolve_extern_crate(from_mod, "alloc").is_none()))
+                    || (s == "std"
+                        && (!self.has_extern_std
+                            || self.resolve_extern_crate(from_mod, "std").is_none()))
+                    || (s == "alloc"
+                        && (!self.has_extern_alloc
+                            || self.resolve_extern_crate(from_mod, "alloc").is_none())))
                     && let Some(cm) = self.core_mod_id
                 {
                     cur = cm;
@@ -582,8 +586,12 @@ impl Sema {
             // Allow resolving a sibling/root module, `core`/`std`/`alloc`, or `--extern` crate at the first segment.
             if idx == 0 {
                 if (s == "core"
-                    || (s == "std" && self.resolve_extern_crate(from_mod, "std").is_none())
-                    || (s == "alloc" && self.resolve_extern_crate(from_mod, "alloc").is_none()))
+                    || (s == "std"
+                        && (!self.has_extern_std
+                            || self.resolve_extern_crate(from_mod, "std").is_none()))
+                    || (s == "alloc"
+                        && (!self.has_extern_alloc
+                            || self.resolve_extern_crate(from_mod, "alloc").is_none())))
                     && let Some(cm) = self.core_mod_id
                 {
                     cur = cm;
@@ -841,38 +849,68 @@ impl Sema {
         None
     }
 
+    #[inline]
     pub(crate) fn core_string_ty(&self) -> Option<TypeId> {
-        let cm = self.core_mod_id?;
-        let &sm = self.modules[cm].submodules.get("string")?;
-        self.modules[sm].types.get("String").copied()
+        self.core_ids.string_ty
     }
 
+    #[inline]
     pub(crate) fn is_string_ty(&self, ty: TypeId) -> bool {
-        self.core_string_ty() == Some(ty)
+        self.core_ids.string_ty == Some(ty)
     }
 
+    #[inline]
     pub(crate) fn core_vec_gid(&self) -> Option<GenericTypeId> {
-        let cm = self.core_mod_id?;
-        let &vm = self.modules[cm].submodules.get("vec")?;
-        self.modules[vm].generic_types.get("Vec").copied()
+        self.core_ids.vec_gid
     }
 
+    #[inline]
     pub(crate) fn core_option_gid(&self) -> Option<GenericTypeId> {
-        let cm = self.core_mod_id?;
-        let &om = self.modules[cm].submodules.get("option")?;
-        self.modules[om].generic_types.get("Option").copied()
+        self.core_ids.option_gid
     }
 
+    #[inline]
     pub(crate) fn core_result_gid(&self) -> Option<GenericTypeId> {
-        let cm = self.core_mod_id?;
-        let &rm = self.modules[cm].submodules.get("result")?;
-        self.modules[rm].generic_types.get("Result").copied()
+        self.core_ids.result_gid
     }
 
+    #[inline]
     pub(crate) fn core_trait_id(&self, submod: &str, name: &str) -> Option<TraitId> {
-        let cm = self.core_mod_id?;
-        let &sm = self.modules[cm].submodules.get(submod)?;
-        self.modules[sm].traits.get(name).copied()
+        match (submod, name) {
+            ("ops", "Deref") => self.core_ids.deref,
+            ("ops", "DerefMut") => self.core_ids.deref_mut,
+            ("iter", "Iterator") => self.core_ids.iterator,
+            ("iter", "IntoIterator") => self.core_ids.into_iterator,
+            ("iter", "FromIterator") => self.core_ids.from_iterator,
+            ("iter", "Extend") => self.core_ids.extend,
+            ("convert", "From") => self.core_ids.from,
+            ("convert", "Into") => self.core_ids.into,
+            ("convert", "TryFrom") => self.core_ids.try_from,
+            ("convert", "TryInto") => self.core_ids.try_into,
+            ("convert", "AsRef") => self.core_ids.as_ref,
+            ("convert", "AsMut") => self.core_ids.as_mut,
+            ("clone", "Clone") => self.core_ids.clone,
+            ("cmp", "PartialEq") => self.core_ids.partial_eq,
+            ("default", "Default") => self.core_ids.default,
+            ("fmt", "Debug") => self.core_ids.debug,
+            ("fmt", "Pointer") => self.core_ids.pointer,
+            ("future", "Future") => self.core_ids.future,
+            ("future", "IntoFuture") => self.core_ids.into_future,
+            ("io", "Write") => self.core_ids.io_write,
+            ("borrow", "Borrow") => self.core_ids.borrow,
+            ("borrow", "BorrowMut") => self.core_ids.borrow_mut,
+            ("ops", "Fn") => self.core_ids.fn_trait,
+            ("ops", "FnMut") => self.core_ids.fn_mut,
+            ("ops", "FnOnce") => self.core_ids.fn_once,
+            ("ops", "Index") => self.core_ids.index,
+            ("ops", "IndexMut") => self.core_ids.index_mut,
+            ("str", "FromStr") => self.core_ids.from_str,
+            _ => {
+                let cm = self.core_mod_id?;
+                let &sm = self.modules[cm].submodules.get(submod)?;
+                self.modules[sm].traits.get(name).copied()
+            }
+        }
     }
 
     pub(crate) fn resolve_enum_variant_path(
@@ -936,32 +974,16 @@ impl Sema {
         // Associated const: `Type::CONST` or `Self::CONST` or `i32::MAX`.
         let last = segs.last()?;
         if let Some(ty) = self.resolve_type_path(&segs[..segs.len() - 1], mod_id, self_ty) {
-            if let Some(cv) = self.inherent_consts.get(&(ty, last.clone())) {
+            if let Some(cv) = self.get_inherent_const(ty, last) {
                 return Some(cv.clone());
             }
             if let Some(cv) = builtin_type_const(&self.types, ty, last) {
                 return Some(cv);
             }
-        } else if let Some(gid) = self.resolve_generic_type_path(&segs[..segs.len() - 1], mod_id) {
-            let mut found: Option<(ConstVal, TypeId)> = None;
-            let mut unique = true;
-            for ((cty, cname), val) in &self.inherent_consts {
-                if cname == last
-                    && self
-                        .mono_type_origin
-                        .get(cty)
-                        .is_some_and(|(og, _)| *og == gid)
-                {
-                    if found.is_some() {
-                        unique = false;
-                        break;
-                    }
-                    found = Some(val.clone());
-                }
-            }
-            if unique && let Some(cv) = found {
-                return Some(cv);
-            }
+        } else if let Some(gid) = self.resolve_generic_type_path(&segs[..segs.len() - 1], mod_id)
+            && let Some(cv) = self.lookup_unique_gid_inherent_const(gid, last)
+        {
+            return Some(cv);
         }
         if segs.len() == 2
             && segs[0] == "char"
@@ -1030,7 +1052,7 @@ impl Sema {
         // type parameter `T`, where `T::method` must resolve through trait bounds, not inherent methods).
         if !(segs.len() == 2 && self.lookup_subst_type(&segs[0]).is_some())
             && let Some(ty) = self.resolve_type_path(&segs[..segs.len() - 1], mod_id, self_ty)
-            && let Some(&fid) = self.inherent_methods.get(&(ty, last.clone()))
+            && let Some(fid) = self.get_inherent_method(ty, last)
         {
             return Some(fid);
         }
@@ -1523,7 +1545,9 @@ pub(crate) fn has_derive(attrs: &[Attr], trait_name: &str) -> bool {
         {
             for m in items {
                 if let AttrMeta::Word(w) = m
-                    && (w == trait_name || w.ends_with(&format!("::{trait_name}")))
+                    && (w == trait_name
+                        || w.strip_suffix(trait_name)
+                            .is_some_and(|p| p.ends_with("::")))
                 {
                     return true;
                 }

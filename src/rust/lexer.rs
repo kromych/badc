@@ -16,7 +16,7 @@ use super::token::{FloatSuffix, IntSuffix, Kw, Token, TokenKind};
 /// Lex a Rust source string into a `Vec<Token>` terminated by `TokenKind::Eof`.
 pub fn lex(source: &str) -> Result<Vec<Token>, Vec<RustError>> {
     let mut errors = Vec::new();
-    let mut raw_tokens: Vec<(TokenKind, Span)> = Vec::new();
+    let mut raw_tokens: Vec<(TokenKind, Span)> = Vec::with_capacity(source.len() / 4 + 8);
     let mut raw_indices: Vec<usize> = Vec::new();
 
     let start_offset = ra_ap_rustc_lexer::strip_shebang(source).unwrap_or(0);
@@ -237,9 +237,10 @@ fn min_raw_str_hashes(s: &str) -> u8 {
     n.min(255) as u8
 }
 
-fn combine_punct(raw: Vec<(TokenKind, Span)>, raw_indices: &[usize]) -> Vec<Token> {
+fn combine_punct(mut raw: Vec<(TokenKind, Span)>, raw_indices: &[usize]) -> Vec<Token> {
     let mut out = Vec::with_capacity(raw.len() + 1);
     let mut i = 0;
+    let mut raw_pos = 0;
     while i < raw.len() {
         // Try 3-character punctuation when strictly adjacent.
         if i + 2 < raw.len()
@@ -290,10 +291,15 @@ fn combine_punct(raw: Vec<(TokenKind, Span)>, raw_indices: &[usize]) -> Vec<Toke
             continue;
         }
 
-        let (kind, span) = raw[i].clone();
+        let kind = core::mem::replace(&mut raw[i].0, TokenKind::Eof);
+        let span = raw[i].1;
         let mut tok = Token::new(kind, span);
-        if raw_indices.binary_search(&i).is_ok() {
+        while raw_pos < raw_indices.len() && raw_indices[raw_pos] < i {
+            raw_pos += 1;
+        }
+        if raw_indices.get(raw_pos) == Some(&i) {
             tok.is_raw = true;
+            raw_pos += 1;
         }
         out.push(tok);
         i += 1;

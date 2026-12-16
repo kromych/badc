@@ -59,6 +59,71 @@ pub(super) enum PendingArgHint {
     IterItem(TypeId),
 }
 
+/// Scoped O(1) lookup table for speculative local-type hints with undo-log rollback.
+#[derive(Default)]
+pub(crate) struct HintEnv {
+    map: hashbrown::HashMap<String, Option<TypeId>>,
+    undo: Vec<(String, Option<Option<TypeId>>)>,
+}
+
+impl HintEnv {
+    #[inline]
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        self.undo.len()
+    }
+
+    #[inline]
+    pub(crate) fn push(&mut self, (name, ty): (String, Option<TypeId>)) {
+        let prev = if let Some(slot) = self.map.get_mut(&name) {
+            Some(core::mem::replace(slot, ty))
+        } else {
+            self.map.insert(name.clone(), ty);
+            None
+        };
+        self.undo.push((name, prev));
+    }
+
+    #[inline]
+    pub(crate) fn truncate(&mut self, mark: usize) {
+        while self.undo.len() > mark {
+            if let Some((name, prev)) = self.undo.pop() {
+                match prev {
+                    Some(old) => {
+                        if let Some(slot) = self.map.get_mut(&name) {
+                            *slot = old;
+                        }
+                    }
+                    None => {
+                        self.map.remove(&name);
+                    }
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn get(&self, name: &str) -> Option<Option<TypeId>> {
+        self.map.get(name).copied()
+    }
+
+    #[inline]
+    pub(crate) fn contains_key(&self, name: &str) -> bool {
+        self.map.contains_key(name)
+    }
+
+    #[inline]
+    pub(crate) fn set_latest(&mut self, name: &str, ty: Option<TypeId>) {
+        if let Some(slot) = self.map.get_mut(name) {
+            *slot = ty;
+        }
+    }
+}
+
 pub(super) struct BodyChecker<'a> {
     pub(super) sema: &'a mut Sema,
     pub(super) mod_id: usize,
@@ -106,7 +171,7 @@ pub(super) struct BodyChecker<'a> {
     pub(super) async_ref_captures: BTreeMap<String, (LocalId, TypeId, bool)>,
     pub(super) async_field_captures: BTreeMap<(String, String), super::closures::AsyncFieldCap>,
     pub(super) in_async: bool,
-    pub(super) hint_env: Vec<(String, Option<TypeId>)>,
+    pub(super) hint_env: HintEnv,
     pub(super) hint_target_gid: Option<GenericTypeId>,
     pub(super) hint_prefer_slice: bool,
     pub(super) hint_prefer_int: bool,
@@ -779,7 +844,7 @@ impl Sema {
             async_ref_captures: BTreeMap::new(),
             async_field_captures: BTreeMap::new(),
             in_async: false,
-            hint_env: Vec::new(),
+            hint_env: HintEnv::new(),
             hint_target_gid: None,
             hint_prefer_slice: false,
             hint_prefer_int: false,
@@ -961,7 +1026,7 @@ impl<'a> BodyChecker<'a> {
             async_ref_captures: BTreeMap::new(),
             async_field_captures: BTreeMap::new(),
             in_async: false,
-            hint_env: Vec::new(),
+            hint_env: HintEnv::new(),
             hint_target_gid: None,
             hint_prefer_slice: false,
             hint_prefer_int: false,
@@ -1516,8 +1581,47 @@ impl<'a> BodyChecker<'a> {
                                     } else {
                                         false
                                     };
-                                    let skip_local_hint =
-                                        if_has_concrete_vec_then || match_has_concrete_nominal_arms;
+                                    let direct_concrete_prim_vec = matches!(
+                                        &ie.kind,
+                                        ExprKind::Block { block: vb, .. }
+                                            if vb.stmts.len() >= 2
+                                                && vb.tail.as_deref().is_some_and(|vt| {
+                                                    is_var_path(vt, "__v")
+                                                        || is_var_path(vt, "__vec_lit")
+                                                        || is_var_path(vt, "__vec_buf")
+                                                })
+                                                && vb.stmts[1..].iter().any(|st| {
+                                                    matches!(
+                                                        &st.kind,
+                                                        StmtKind::Expr {
+                                                            expr: Expr {
+                                                                kind: ExprKind::MethodCall {
+                                                                    method,
+                                                                    args,
+                                                                    ..
+                                                                },
+                                                                ..
+                                                            },
+                                                            ..
+                                                        } if method == "push"
+                                                            && args.len() == 1
+                                                            && !expr_needs_inference_hint(&args[0])
+                                                            && !is_untyped_int_expr(&args[0])
+                                                            && !is_untyped_float_expr(&args[0])
+                                                            && self
+                                                                .quick_infer_expr_ty_ex(&args[0], false)
+                                                                .is_some_and(|et| {
+                                                                    self.sema.types.is_int(et)
+                                                                        || self.sema.types.is_float(et)
+                                                                        || et == TY_BOOL
+                                                                        || et == TY_CHAR
+                                                                })
+                                                    )
+                                                })
+                                    );
+                                    let skip_local_hint = if_has_concrete_vec_then
+                                        || direct_concrete_prim_vec
+                                        || match_has_concrete_nominal_arms;
                                     let hint = if hint_ty.is_some() || skip_local_hint {
                                         None
                                     } else {
@@ -1578,6 +1682,38 @@ impl<'a> BodyChecker<'a> {
                                                 _ => None,
                                             })
                                             .or_else(|| match &inner_ie.kind {
+                                            ExprKind::MethodCall {
+                                                method,
+                                                ty_args,
+                                                ..
+                                            } if method == "collect"
+                                                && ty_args.len() == 1
+                                                && let GenericArg::Type(TypeExpr {
+                                                    kind: TypeExprKind::Path { segs, args },
+                                                    ..
+                                                }) = &ty_args[0] =>
+                                            {
+                                                let gid = self
+                                                    .sema
+                                                    .resolve_generic_type_path(segs, self.mod_id)
+                                                    .map(|g| self.unwrap_generic_type_alias(g))?;
+                                                if peeled_unwrap
+                                                    && (Some(gid) == self.sema.core_result_gid()
+                                                        || Some(gid) == self.sema.core_option_gid())
+                                                    && let Some(GenericArg::Type(TypeExpr {
+                                                        kind: TypeExprKind::Path { segs: isegs, .. },
+                                                        ..
+                                                    })) = args.first()
+                                                {
+                                                    self.sema
+                                                        .resolve_generic_type_path(isegs, self.mod_id)
+                                                        .map(|g| self.unwrap_generic_type_alias(g))
+                                                } else if !peeled_unwrap {
+                                                    Some(gid)
+                                                } else {
+                                                    None
+                                                }
+                                            }
                                             ExprKind::MethodCall {
                                                 receiver,
                                                 method,
@@ -3299,6 +3435,11 @@ impl<'a> BodyChecker<'a> {
                                         || this.expr_has_unbound_generic_ret(x)
                                     {
                                         return true;
+                                    }
+                                    if let ExprKind::Tuple(es) = &x.kind {
+                                        return es
+                                            .iter()
+                                            .any(|e| elem_needs_hint_in_block(this, e, blk_stmts));
                                     }
                                     if let ExprKind::Path {
                                         segs,

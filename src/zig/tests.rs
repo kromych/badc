@@ -1,7 +1,7 @@
 //! End-to-end tests of the Zig frontend: programs compiled to a `Program`,
 //! run under the VM and the JIT, and emitted as objects.
 
-use crate::{NativeOptions, OutputKind, Target, Vm, emit_native_with_options, jit_run};
+use crate::{NativeOptions, Target, Vm, jit_run};
 
 use super::*;
 
@@ -30,12 +30,15 @@ fn run_zig_both(src: &str, expected: i64) {
     assert_eq!(run_zig_opt(src), expected, "JIT -O mismatch");
 }
 
-/// The exit status of `src` run under the JIT at `-O`, its SSA verified.
+/// The exit status of `src` run under the JIT at `-O`, or at `-O0` in a
+/// build without the optimizer, its SSA verified.
 fn run_zig_opt(src: &str) -> i64 {
     let prog = compile_source(src).unwrap_or_else(|errs| {
         panic!("Zig compile failed:\n{}", format_errors(src, &errs));
     });
-    let opts = NativeOptions::new().with_optimize().with_verify_ssa();
+    let opts = NativeOptions::new().with_verify_ssa();
+    #[cfg(feature = "optimizer")]
+    let opts = opts.with_optimize();
     let res = crate::jit_run_with_options(&prog, &[], opts, &mut |_| {});
     i64::from(res.expect("JIT -O failed"))
 }
@@ -316,6 +319,12 @@ test "strings" {
 }
 
 #[test]
+#[cfg(all(
+    feature = "native-emit",
+    feature = "optimizer",
+    feature = "target-aarch64",
+    feature = "target-x86_64"
+))]
 fn cross_target_relocatable_emit() {
     let src = r#"
 export fn zig_add(a: i32, b: i32) i32 {
@@ -332,12 +341,12 @@ export fn zig_add(a: i32, b: i32) i32 {
         let opts = CompileOptions::default().with_target(target);
         let prog = compile_source_with_options(src, &opts).expect("compile failed");
         let nopts = NativeOptions {
-            output_kind: OutputKind::Relocatable,
+            output_kind: crate::OutputKind::Relocatable,
             optimize: true,
             verify_ssa: true,
             ..NativeOptions::default()
         };
-        let bytes = emit_native_with_options(&prog, target, nopts).expect("emit failed");
+        let bytes = crate::emit_native_with_options(&prog, target, nopts).expect("emit failed");
         assert!(!bytes.is_empty());
     }
 }
@@ -365,15 +374,18 @@ fn run_zig_opt_verified(src: &str, expected: i64) {
     });
     let vm_res = Vm::new(prog.clone()).run().expect("VM failed");
     assert_eq!(vm_res, expected, "VM mismatch");
-    let nopts = NativeOptions {
-        output_kind: OutputKind::Relocatable,
-        optimize: true,
-        verify_ssa: true,
-        ..NativeOptions::default()
-    };
-    let bytes = emit_native_with_options(&prog, Target::host(), nopts)
-        .expect("optimized native emit failed");
-    assert!(!bytes.is_empty());
+    #[cfg(all(feature = "native-emit", feature = "optimizer"))]
+    {
+        let nopts = NativeOptions {
+            output_kind: crate::OutputKind::Relocatable,
+            optimize: true,
+            verify_ssa: true,
+            ..NativeOptions::default()
+        };
+        let bytes = crate::emit_native_with_options(&prog, Target::host(), nopts)
+            .expect("optimized native emit failed");
+        assert!(!bytes.is_empty());
+    }
     let jit_res = i64::from(jit_run(&prog, &[]).expect("JIT failed"));
     assert_eq!(jit_res, expected, "JIT mismatch");
 }
@@ -6529,6 +6541,7 @@ pub fn main() u8 {
 /// The float builtins give the same values at every width: an `f16` held
 /// as its bits and an `f80` or `f128` held as an `f64` included.
 #[test]
+#[cfg(feature = "linker")]
 fn float_builtins_agree_across_widths() {
     run_zig_both(
         r#"
@@ -8805,6 +8818,7 @@ pub fn main() u8 {
 /// `f80` and `f128` objects hold the x87 extended and the binary128 image,
 /// through calls, arrays and structure fields.
 #[test]
+#[cfg(feature = "linker")]
 fn f80_and_f128_objects_hold_their_storage_images() {
     run_zig_opt_verified(
         r#"
@@ -8846,6 +8860,7 @@ pub fn main() u8 {
 /// vector lanes round once to binary128, as Zig defines them on every
 /// target.
 #[test]
+#[cfg(feature = "linker")]
 fn f128_computes_in_binary128_on_every_target() {
     let src = r#"
 fn bits(x: f128) u128 {
@@ -8935,6 +8950,7 @@ fn std_nan() f128 {
 /// vector lanes round once to the x87 extended format, as Zig defines them
 /// on every target; the expected images are gcc's x87 results.
 #[test]
+#[cfg(feature = "linker")]
 fn f80_computes_in_the_x87_extended_format_on_every_target() {
     let src = r#"
 fn bits(x: f80) u80 {
@@ -9142,6 +9158,7 @@ pub fn main() u8 {{
 /// `c_longdouble` is a type of its own with the width of the target's C
 /// `long double`.
 #[test]
+#[cfg(feature = "linker")]
 fn c_longdouble_is_the_targets_long_double() {
     for (target, bits, size) in [
         (Target::LinuxX64, 80, 16),
@@ -11107,6 +11124,11 @@ pub fn main() u8 {
 }
 "#;
     run_zig_both(SRC, 42);
+    #[cfg(all(
+        feature = "linker",
+        feature = "target-aarch64",
+        feature = "target-x86_64"
+    ))]
     for target in [
         Target::LinuxX64,
         Target::LinuxAarch64,
@@ -11117,10 +11139,10 @@ pub fn main() u8 {
         let opts = CompileOptions::default().with_target(target);
         let prog = compile_source_with_options(SRC, &opts).expect("compile failed");
         let nopts = NativeOptions {
-            output_kind: OutputKind::Relocatable,
+            output_kind: crate::OutputKind::Relocatable,
             ..NativeOptions::default()
         };
-        let bytes = emit_native_with_options(&prog, target, nopts).expect("emit failed");
+        let bytes = crate::emit_native_with_options(&prog, target, nopts).expect("emit failed");
         let object = crate::parse_native_object(&bytes).expect("object");
         let at = |n: &str| {
             let s = (object.symbols.iter()).find(|s| s.name == n);
@@ -11745,6 +11767,7 @@ test f {}
 }
 
 #[test]
+#[cfg(feature = "linker")]
 fn a_packed_struct_wider_than_64_bits_keeps_each_field_in_its_bits() {
     run_zig_both(
         r#"
@@ -14278,6 +14301,7 @@ pub fn main() u8 {
 /// a sign, `_` only between digits, no white space, and hex floats, and
 /// rounds once to the nearest `T`, as Zig's std does.
 #[test]
+#[cfg(feature = "linker")]
 fn the_bundled_std_parses_floats_as_zig_does() {
     run_zig_both(
         r#"
@@ -14698,6 +14722,7 @@ fn builtin_cpu_is_the_cpu_the_options_select() {
 /// it, though another SIMD operand would take it first, and the template
 /// reads it by name.
 #[test]
+#[cfg(feature = "inline-asm")]
 fn an_asm_operand_bound_to_a_simd_register_takes_it() {
     let src = r#"
 const builtin = @import("builtin");
@@ -14731,6 +14756,7 @@ pub fn main() u8 {
 /// An `X` operand holding a function's address prints as its symbol, which
 /// the template calls: `%[f:P]` on x86-64, `%[f]` on AArch64.
 #[test]
+#[cfg(feature = "inline-asm")]
 fn an_x_operand_holding_a_function_address_is_its_symbol() {
     let src = r#"
 const builtin = @import("builtin");
@@ -15003,6 +15029,7 @@ fn a_negated_float_literal_coerces_to_an_optional_result_type() {
 /// clobbered are not saved, its parameters are not homed, a comptime-known
 /// constant takes no slot, and the end of its body is unreachable.
 #[test]
+#[cfg(feature = "inline-asm")]
 fn a_naked_function_has_no_frame() {
     let src = r#"
 const builtin = @import("builtin");
@@ -15215,6 +15242,7 @@ fn a_safety_check_in_a_naked_function_is_rejected() {
 /// A runtime constant and an inline call's parameters in a naked function
 /// are values, which need no frame.
 #[test]
+#[cfg(feature = "inline-asm")]
 fn a_naked_function_holds_runtime_constants_in_registers() {
     let src = r#"
 const builtin = @import("builtin");
@@ -15251,6 +15279,7 @@ pub fn main() u8 {
 /// builtins do; the table holds Zig's. A comptime call does not count
 /// against the branch quota.
 #[test]
+#[cfg(feature = "linker")]
 fn a_transcendental_builtin_computes_in_its_operand_s_format() {
     let src = r#"
 fn apply(comptime op: u8, v: anytype) @TypeOf(v) {

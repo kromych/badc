@@ -464,9 +464,6 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             "delim" if !list => Some("list-directed or namelist output"),
             _ => None,
         });
-        if is_read && list {
-            self.check_list_input_modes(&modes, span);
-        }
         let hitems = items
             .iter()
             .map(|it| self.lower_io_item(it, is_read))
@@ -798,34 +795,6 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
         }
         modes[k] = Some(v);
         true
-    }
-
-    /// List-directed and namelist input read a value with a decimal point and round it to
-    /// nearest; DECIMAL= and ROUND= naming another mode, or a mode known only at run time,
-    /// are not supported there.
-    fn check_list_input_modes(&mut self, modes: &HirIoModes, span: Span) {
-        const TAKEN: [(usize, &[&str]); 2] =
-            [(1, &["point"]), (4, &["nearest", "processor_defined"])];
-        for (k, taken) in TAKEN {
-            let Some(v) = &modes[k] else { continue };
-            let name = IO_MODES[k].0.to_ascii_uppercase();
-            let msg = match const_char_value(v) {
-                None => format!(
-                    "{name}= on list-directed or namelist input is supported only as a constant"
-                ),
-                Some(t) => {
-                    let t = t.trim_end().to_ascii_lowercase();
-                    if taken.contains(&t.as_str()) || !IO_MODES[k].1.contains(&t.as_str()) {
-                        continue;
-                    }
-                    format!(
-                        "{name}='{}' on list-directed or namelist input is not supported",
-                        t.to_ascii_uppercase()
-                    )
-                }
-            };
-            self.io_error(span, &msg);
-        }
     }
 
     /// Report a constant format of an input statement, or the FORMAT statement it names,

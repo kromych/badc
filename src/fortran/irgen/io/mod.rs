@@ -31,6 +31,9 @@ pub(super) const FMT_STATE_SIZE: i64 = 160;
 /// The offset of the condition message in the engine state.
 pub(super) const FMT_STATE_MSG: i64 = 64;
 
+/// The offset of the byte that is set in the decimal mode COMMA in the engine state.
+pub(super) const FMT_STATE_COMMA: i64 = 102;
+
 /// The text of a format; the engine copies what it keeps, so `temps`, the array
 /// temporaries (descriptor, buffer, rank, base) holding it, are freed once it is parsed.
 pub(super) struct FormatText {
@@ -808,16 +811,28 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
     /// Give the engine state `st` the modes of its statement, `modes`, over those of the
     /// connection of `unit`; nothing for an internal file under no mode specifier.
     pub(super) fn emit_fmt_modes(&mut self, st: ValueId, unit: Option<ValueId>, modes: ValueId) {
+        if unit.is_some() || self.b.peek_imm(modes) != Some(0) {
+            self.fmt_modes_call(st, unit, modes);
+        }
+    }
+
+    /// `__badc_f90_fmt_modes` of the state `st`, the connection of `unit`, or none for an
+    /// internal file, and the statement's mode word `modes`: 0, or IOSTAT 5002.
+    pub(super) fn fmt_modes_call(
+        &mut self,
+        st: ValueId,
+        unit: Option<ValueId>,
+        modes: ValueId,
+    ) -> ValueId {
         let (conn, unit) = match unit {
             Some(u) => {
                 let g = self.m.ensure_unit_conn_table();
                 (self.m.emit_runtime_global(&mut self.b, g), u)
             }
-            None if self.b.peek_imm(modes) == Some(0) => return,
             None => (self.b.imm(0), self.b.imm(-1)),
         };
         let args = alloc::vec![st, conn, unit, modes];
-        self.fmt_call("__badc_f90_fmt_modes", args, FpMask::EMPTY);
+        self.fmt_call("__badc_f90_fmt_modes", args, FpMask::EMPTY)
     }
 
     /// `a | b`, a constant when both are.
@@ -1372,7 +1387,8 @@ mod tests {
         let src = include_str!("../../../../libc/lib/fortran_fmt.c");
         let size = alloc::format!("sizeof(struct fmt) <= {}", super::FMT_STATE_SIZE);
         let msg = alloc::format!("offsetof(struct fmt, msg) == {}", super::FMT_STATE_MSG);
-        for check in [size, msg] {
+        let comma = alloc::format!("offsetof(struct fmt, comma) == {}", super::FMT_STATE_COMMA);
+        for check in [size, msg, comma] {
             assert!(src.contains(&check), "fortran_fmt.c lacks `{check}`");
         }
     }

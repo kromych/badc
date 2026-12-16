@@ -2156,19 +2156,18 @@ end program p
 
 /// List-directed and namelist input take the repeats `r*c` and `r*` (F2018 13.10.3.1),
 /// and namelist input the null values of consecutive commas (13.11.3.4), as gfortran 16
-/// reads them; a connection in a DECIMAL= or ROUND= mode list input does not take is an
-/// error condition.
+/// reads them.
 #[test]
 #[cfg(feature = "std")]
 fn list_input_takes_repeats_and_nulls() {
     let src = r#"
 program list_repeats
   implicit none
-  integer :: a(6), b(4), d(5), ios, u
+  integer :: a(6), b(4), d(5), ios
   real :: x
   complex :: z(3)
   character(4) :: c(3)
-  character(80) :: t, m
+  character(80) :: t
   namelist /g/ b
   namelist /h/ d, x
   ! r*c is r copies of c, and r* is r null values (F2018 13.10.3.1).
@@ -2203,23 +2202,71 @@ program list_repeats
   t = '&h x=1*, d=3*2 /'
   read(t, nml=h, iostat=ios)
   if (ios /= 0 .or. any(d /= [2, 2, 2, -1, -1]) .or. x /= 2.5) stop 7
-  ! A connection in a DECIMAL= or ROUND= mode list input does not take is refused.
-  open(newunit=u, status='scratch', decimal='comma')
-  write(u, '(A)') '1,5'
-  rewind(u)
-  read(u, *, iostat=ios, iomsg=m) x
-  close(u)
-  if (ios /= 1 .or. m /= "DECIMAL='COMMA' is not supported on list-directed or namelist input") stop 8
-  open(newunit=u, status='scratch', round='up')
-  write(u, '(A)') '0.1'
-  rewind(u)
-  read(u, *, iostat=ios, iomsg=m) x
-  close(u)
-  if (ios /= 1 .or. m /= "ROUND='UP' is not supported on list-directed or namelist input") stop 9
   stop 23
 end program list_repeats
 "#;
     assert_eq!(run_all(src), 23);
+}
+
+/// List-directed and namelist input take the DECIMAL= and ROUND= modes of the statement
+/// over those of the connection (F2018 12.5.2): in the decimal mode COMMA a value has a
+/// decimal comma and a semicolon separates values (13.10.2), and a real value is rounded
+/// by the mode, as gfortran 16 reads them.
+#[test]
+#[cfg(feature = "std")]
+fn list_input_takes_the_decimal_and_round_modes() {
+    let src = r#"
+program list_modes
+  implicit none
+  real :: a, b, v(3)
+  real(8), parameter :: tenth = 0.1d0
+  integer :: i, j, k(2), u, ios
+  complex :: z
+  logical :: l
+  character(40) :: s, m
+  character(60) :: msg
+  character(4) :: c
+  namelist /g/ a, i, v, z, c, k
+  s = '1,5; 2,25 ;7'
+  read(s, *, decimal='comma') a, b, i
+  if (a /= 1.5 .or. b /= 2.25 .or. i /= 7) stop 1
+  a = -1; b = -1; i = -1; j = -1
+  s = '2*0,5;; 4 / 9'
+  read(s, *, decimal='comma') a, b, i, j
+  if (a /= 0.5 .or. b /= 0.5 .or. i /= -1 .or. j /= 4) stop 2
+  s = '(1,5 ; -2,5) ;t'
+  read(s, *, decimal='comma') z, l
+  if (z /= (1.5, -2.5) .or. .not. l) stop 3
+  s = '0.1 -0.1'
+  read(s, *, round='up') a, b
+  if (real(a, 8) <= tenth .or. real(b, 8) <= -tenth) stop 4
+  read(s, *, round='down') a, b
+  if (real(a, 8) >= tenth .or. real(b, 8) >= -tenth) stop 5
+  m = 'comma'
+  s = '7,5'
+  read(s, *, decimal=m) a
+  if (a /= 7.5) stop 6
+  m = 'bogus'
+  read(s, *, decimal=m, iostat=ios, iomsg=msg) a
+  if (ios /= 5002 .or. msg /= 'Bad DECIMAL parameter in data transfer statement') stop 7
+  open(newunit=u, status='scratch', decimal='comma', round='up')
+  write(u, '(A)') '0,1'
+  write(u, '(A)') "&g a=0,5; i=3; v=2*1,5;3,25; z=(1,5;2,5); c='x;y'; k(2)=9 /"
+  write(u, '(A)') '1.5, 2.5'
+  rewind(u)
+  read(u, *) a
+  if (real(a, 8) <= tenth) stop 8
+  k = -1
+  read(u, nml=g)
+  if (a /= 0.5 .or. i /= 3 .or. any(v /= [1.5, 1.5, 3.25])) stop 9
+  if (z /= (1.5, 2.5) .or. c /= 'x;y' .or. any(k /= [-1, 9])) stop 10
+  read(u, *, decimal='point') a, b
+  if (a /= 1.5 .or. b /= 2.5) stop 11
+  close(u)
+  stop 24
+end program list_modes
+"#;
+    assert_eq!(run_all(src), 24);
 }
 
 /// A data transfer or file positioning statement refers to a connected unit (F2018

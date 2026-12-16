@@ -11,7 +11,9 @@ trailing and embedded blanks under BN and BZ, the comma decimal symbol, scale
 factors and rounding modes, and an occasional character no field admits.
 
 Every case reads an internal file under a format held in a CHARACTER variable,
-with IOSTAT=, and prints the bits it read or the IOSTAT= value. The cases are
+with IOSTAT=, and prints the bits it read or the IOSTAT= value. With `--list`
+each field, without its blanks, is read list-directed (13.10.3), with the
+DECIMAL= or ROUND= specifier of its format's DC or rounding mode. The cases are
 split into programs of `--chunk` cases, built by gfortran and by badc, both run,
 and the lines compared. Differences with a measured reason are counted apart
 (`EXPECTED`); a rounding difference counts only when badc's result is the one
@@ -40,6 +42,9 @@ from fortran_format_diff import REPO, build_and_run
 DECLS = {"r8": "real(8)", "r4": "real(4)", "i4": "integer(4)", "i8": "integer(8)", "l4": "logical"}
 SHOW = {"r8": "Z16.16", "r4": "Z8.8", "i4": "I0", "i8": "I0", "l4": "L1"}
 MODES = ["", "", "", "RU,", "RD,", "RZ,", "RN,", "RC,", "BZ,", "BN,", "DC,", "1P,", "-2P,", "3P,"]
+
+LIST_SPEC = {"RU": "round='up', ", "RD": "round='down', ", "RZ": "round='zero', ",
+             "RN": "round='nearest', ", "RC": "round='compatible', ", "DC": "decimal='comma', "}
 
 EXPECTED = {
     "rc-tie": "RC on a tie: gfortran 16 rounds to even, F2018 13.7.2.3.8 away from zero",
@@ -141,15 +146,27 @@ def cases(seed: int, count: int) -> list[tuple[str, str, str]]:
     return out
 
 
-def program(chunk: list[tuple[str, str, str]]) -> str:
+def list_cases(seed: int, count: int) -> list[tuple[str, str, str]]:
+    """The cases read list-directed: a field without its blanks, a blank one as one blank,
+    and the format "(F0.0)" with the DC or rounding mode of the case's, for the READ's
+    specifier and the classification of a difference."""
+    out = []
+    for kind, fmt, t in cases(seed, count):
+        mode = fmt[1:4] if fmt[1:3] in LIST_SPEC else ""
+        out.append((kind, f"({mode}F0.0)", t.replace(" ", "") or " "))
+    return out
+
+
+def program(chunk: list[tuple[str, str, str]], listed: bool = False) -> str:
     lines = ["program input_cases", "  implicit none", "  character(len=:), allocatable :: s",
              "  character(len=64) :: f", "  integer :: ios"]
     lines += [f"  {decl} :: {k}" for k, decl in DECLS.items()]
     for n, (k, fmt, t) in enumerate(chunk):
         lit = t.replace("'", "''")
         reset = ".false." if k == "l4" else "0"
+        spec = f"*, {LIST_SPEC.get(fmt[1:3], '')}" if listed else "f, "
         lines += [f"  s = '{lit}'", f"  f = '{fmt}'", f"  {k} = {reset}",
-                  f"  read(s, f, iostat=ios) {k}",
+                  f"  read(s, {spec}iostat=ios) {k}",
                   f"  if (ios /= 0) then", f"    print '(I0,A,I0)', {n}, ' ERR ', ios", "  else",
                   f"    print '(I0,1X,{SHOW[k]})', {n}, {k}", "  end if"]
     return "\n".join(lines + ["end program", ""])
@@ -204,7 +221,7 @@ def run(args) -> int:
     if not gfortran or not badc.exists():
         print(f"missing: {'gfortran' if not gfortran else badc}", file=sys.stderr)
         return 2
-    all_cases = cases(args.seed, args.count)
+    all_cases = (list_cases if args.list else cases)(args.seed, args.count)
     if args.work:
         os.makedirs(args.work, exist_ok=True)
     work = pathlib.Path(tempfile.mkdtemp(prefix="indiff-", dir=args.work))
@@ -212,7 +229,7 @@ def run(args) -> int:
     for start in range(0, len(all_cases), args.chunk):
         chunk = all_cases[start : start + args.chunk]
         src, gexe, bexe = work / f"c{start}.f90", work / f"g{start}", work / f"b{start}"
-        src.write_text(program(chunk))
+        src.write_text(program(chunk, args.list))
         ok, ref = build_and_run([gfortran, "-o", str(gexe), str(src)], gexe, False)
         if not ok:
             print(f"gfortran rejects {src}: {ref.splitlines()[0]}", file=sys.stderr)
@@ -251,6 +268,10 @@ def self_test() -> int:
     assert {k for k, _, _ in a} == set(DECLS)
     assert all(len(t) == int(re.search(r"[A-Z](\d+)", f[f.rfind(",") + 1 :]).group(1)) for k, f, t in a if k != "l4")
     assert program(a[:2]).count("read(s, f, iostat=ios)") == 2
+    b = list_cases(7, 300)
+    assert [(k, t.replace(" ", "") or " ") for k, _, t in a] == [(k, t) for k, _, t in b]
+    assert all(f == "(F0.0)" or f[1:3] in LIST_SPEC for _, f, _ in b)
+    assert program([("r4", "(RU,F0.0)", "0.1")], True).count("read(s, *, round='up', iostat=ios)") == 1
     assert midpoint(1.0, "r8") == "1.00000000000000011102230246251565404236316680908203125"
     assert correctly_rounded("r8", "(F3.1)", "0.1") == "3FB999999999999A"
     assert correctly_rounded("r8", "(RD,F3.1)", "0.1") == "3FB9999999999999"
@@ -282,6 +303,7 @@ def main() -> int:
     ap.add_argument("--chunk", type=int, default=400)
     ap.add_argument("--show", type=int, default=20, help="differences printed per program")
     ap.add_argument("--jit", action="store_true", help="run badc's programs under --jit")
+    ap.add_argument("--list", action="store_true", help="read each field list-directed")
     ap.add_argument("--work", default=None, help="directory for the generated programs")
     ap.add_argument("--keep", action="store_true", help="keep the generated programs")
     ap.add_argument("--self-test", action="store_true")

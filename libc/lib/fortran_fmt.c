@@ -68,6 +68,7 @@ struct fmt {
 };
 _Static_assert(sizeof(struct fmt) <= 160, "the frontend reserves 160 bytes");
 _Static_assert(offsetof(struct fmt, msg) == 64, "the frontend reads the message at 64");
+_Static_assert(offsetof(struct fmt, comma) == 102, "the frontend reads the decimal mode at 102");
 
 static void fail(struct fmt *s, int status, const char *msg) {
     if (!s->status) {
@@ -1633,14 +1634,21 @@ static int numeric(const struct fmt *s, i64 p, i64 e) {
     skip_blanks(s, &p, e);
     p += p < e && (at(s, p) == '+' || at(s, p) == '-');
     int c = p < e ? at(s, p) | 32 : 0, d = p + 1 < e ? at(s, p + 1) : 0;
-    return (c >= '0' && c <= '9') || (c == '.' && d >= '0' && d <= '9') || c == 'i' || c == 'n';
+    int point = c == (s->comma ? ',' : '.') && d >= '0' && d <= '9';
+    return (c >= '0' && c <= '9') || point || c == 'i' || c == 'n';
 }
 
 // A list-directed or namelist value `t` (F2018 13.10.3.1): an integer, real or
 // logical of `size` bytes (type 0, 1 or 2) read as an I, F or L field of its
-// length, or a complex "(re, im)" (type 4); returns 0 or the IOSTAT value.
-i64 __badc_f90_fmt_value(const char *t, void *p, i64 size, i64 type) {
+// length, or a complex "(re, im)", "(re; im)" in the decimal mode COMMA (type
+// 4), in the DECIMAL= and ROUND= modes of `m`, if any; returns 0 or the
+// IOSTAT value.
+i64 __badc_f90_fmt_value(const char *t, void *p, i64 size, i64 type, const struct fmt *m) {
     struct fmt s = {0};
+    if (m) {
+        s.comma = m->comma;
+        s.round = m->round;
+    }
     s.rec = (char *)t;
     s.len = (i64)strlen(t);
     i64 a = 0, e = s.len, part[3];
@@ -1650,7 +1658,7 @@ i64 __badc_f90_fmt_value(const char *t, void *p, i64 size, i64 type) {
     part[1] = e;
     if (type == 4) {
         skip_blanks(&s, &a, e);
-        const char *c = a < e && t[a] == '(' ? strchr(t + a, ',') : 0;
+        const char *c = a < e && t[a] == '(' ? strchr(t + a, s.comma ? ';' : ',') : 0;
         const char *r = c ? strchr(c, ')') : 0;
         i64 end = r ? r - t + 1 : e;
         if (!r || !blank_rest(&s, end, e))

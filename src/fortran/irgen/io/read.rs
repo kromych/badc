@@ -1,6 +1,5 @@
 //! Fortran formatted, list-directed, internal-file, unformatted, and `NAMELIST` `READ` lowering.
 
-use alloc::format;
 use alloc::vec::Vec;
 
 use crate::c5::codegen::CallConv;
@@ -12,12 +11,11 @@ use crate::fortran::types::*;
 
 use super::super::expr::RVal;
 use super::super::runtime::{
-    REC_INLINE, TOK_INLINE, emit_unit_to_slot_idx, ensure_io_direct_read, ensure_io_direct_seek,
-    ensure_io_readline, ensure_next_token, ensure_nml_scan, ensure_rec_release, ensure_rec_reserve,
-    ensure_str_copy,
+    REC_INLINE, TOK_INLINE, ensure_io_direct_read, ensure_io_direct_seek, ensure_io_readline,
+    ensure_next_token, ensure_nml_scan, ensure_rec_release, ensure_rec_reserve, ensure_str_copy,
 };
 use super::super::stmt::FuncIrGen;
-use super::{FMT_STATE_MSG, FMT_STATE_SIZE, FormatText};
+use super::{FMT_STATE_COMMA, FMT_STATE_MSG, FMT_STATE_SIZE, FormatText};
 
 /// The record buffer of a `READ`, its cursor, and the source that refills it.
 type Records = (ValueId, ValueId, ReadSource);
@@ -165,12 +163,15 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             let cap = self.b.imm(size);
             self.b.store(cap_p, cap, StoreKind::I64);
         }
-        // The cursor `[position, left, code]` of the list and namelist scanners.
-        let cur_slot = self.b.alloc_synthetic_struct(24, 8);
+        // The cursor `[position, left, code, separator, modes]` of the list and namelist
+        // scanners (`emit_list_modes`).
+        let cur_slot = self.b.alloc_synthetic_struct(40, 8);
         let cur_ptr = self.b.local_addr(cur_slot);
-        self.b.store(cur_ptr, z, StoreKind::I64);
-        let left_p = self.b.binop_imm(BinOp::Add, cur_ptr, 8);
-        self.b.store(left_p, z, StoreKind::I64);
+        let comma = self.b.imm(i64::from(b','));
+        for (off, v) in [(0, z), (8, z), (24, comma), (32, z)] {
+            let p = self.b.binop_imm(BinOp::Add, cur_ptr, off);
+            self.b.store(p, v, StoreKind::I64);
+        }
         let eof_hit_s = self.b.alloc_synthetic_local();
         self.b.store_local(eof_hit_s, z, StoreKind::I64);
         let slash_hit_s = self.b.alloc_synthetic_local();
@@ -252,7 +253,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     self.b.switch_to(ready_bb);
                 }
                 if !engine {
-                    self.emit_list_modes_check(u, cond_s, after_read_bb);
+                    let word = self.io_mode_word(modes, false);
+                    self.emit_list_modes(cur_ptr, Some(u), word, cond_s, after_read_bb);
                 }
                 if let Some(re) = rec {
                     let r = self.eval_scalar_i64(re);
@@ -296,8 +298,11 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             }
         };
 
-        // TODO: list-directed and namelist input take the modes of the statement and the
-        // connection, DECIMAL='COMMA' among them, once the engine reads their values.
+        let internal = matches!(unit, HirIoUnit::InternalString(_));
+        if !engine && internal {
+            let word = self.io_mode_word(modes, true);
+            self.emit_list_modes(cur_ptr, None, word, cond_s, after_read_bb);
+        }
         let mut list = true;
         if let HirIoFmt::Namelist { group, entries } = fmt {
             self.emit_namelist_read(
@@ -308,7 +313,6 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             let handled = Self::engine_handled(cond);
             let recs = (rec_buf, cur_ptr, read_src);
             let flags = (eof_hit_s, slash_hit_s, err_hit_s);
-            let internal = matches!(unit, HirIoUnit::InternalString(_));
             let modes = self.io_mode_word(modes, internal);
             let (status, st) = self.emit_engine_read(ft, recs, flags, items, (handled, modes));
             // A direct-access record past the file is an error the engine does not see.
@@ -411,38 +415,46 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.b.switch_to(done_bb);
     }
 
-    /// List and namelist input read a value with a decimal point and round it to nearest:
-    /// a connection of `unit` in another DECIMAL= or ROUND= mode (F2018 12.5.2) is an
-    /// error condition, recorded in `cond_s`, and the transfer goes on at `fail_bb`.
-    fn emit_list_modes_check(&mut self, unit: ValueId, cond_s: (i64, i64), fail_bb: BlockId) {
-        let slot_idx = emit_unit_to_slot_idx(&mut self.b, unit);
-        let row = self.emit_unit_conn_row(slot_idx);
-        let codes = self.b.load(row, LoadKind::I64);
-        let decimal = self.b.binop_imm(BinOp::Shr, codes, 36);
-        let decimal = self.b.binop_imm(BinOp::And, decimal, 15);
-        let comma = self.b.binop_imm(BinOp::Eq, decimal, 2);
-        let round = self.b.binop_imm(BinOp::Shr, codes, 48);
-        let round = self.b.binop_imm(BinOp::And, round, 15);
-        let comma_bb = self.b.new_block();
-        let mut next_bb = self.b.new_block();
-        self.b.branch_nonzero(comma, comma_bb, next_bb);
-        self.b.switch_to(comma_bb);
-        let msg = "DECIMAL='COMMA' is not supported on list-directed or namelist input";
-        self.emit_read_condition(cond_s, 1, Some(msg));
-        self.b.jmp(fail_bb);
-        // The ROUND= codes of IO_MODES other than NEAREST and PROCESSOR_DEFINED.
-        for (code, name) in [(2, "UP"), (3, "DOWN"), (4, "ZERO"), (5, "COMPATIBLE")] {
-            self.b.switch_to(next_bb);
-            let is = self.b.binop_imm(BinOp::Eq, round, code);
-            let bad_bb = self.b.new_block();
-            next_bb = self.b.new_block();
-            self.b.branch_nonzero(is, bad_bb, next_bb);
-            self.b.switch_to(bad_bb);
-            let msg = format!("ROUND='{name}' is not supported on list-directed or namelist input");
-            self.emit_read_condition(cond_s, 1, Some(&msg));
-            self.b.jmp(fail_bb);
+    /// List-directed and namelist input in the DECIMAL= and ROUND= modes of the statement,
+    /// `word`, over those of the connection of `unit` (F2018 12.5.2): the cursor at
+    /// `cur_ptr` takes the value separator, a semicolon in the decimal mode COMMA
+    /// (13.10.2), and the modes, which `parse_token_into_ptr` hands on. A bad mode value
+    /// is an error condition, recorded in `cond_s`, and the transfer goes on at `fail_bb`.
+    fn emit_list_modes(
+        &mut self,
+        cur_ptr: ValueId,
+        unit: Option<ValueId>,
+        word: ValueId,
+        (status_s, msg_s): (i64, i64),
+        fail_bb: BlockId,
+    ) {
+        if unit.is_none() && self.b.peek_imm(word) == Some(0) {
+            return;
         }
-        self.b.switch_to(next_bb);
+        let slot = self.b.alloc_synthetic_struct(FMT_STATE_SIZE, 8);
+        let st = self.b.local_addr(slot);
+        let (none, z) = (self.b.imm(-1), self.b.imm(0));
+        let args = alloc::vec![st, none, none, z];
+        self.fmt_call("__badc_f90_fmt_begin_list", args, FpMask::EMPTY);
+        let rc = self.fmt_modes_call(st, unit, word);
+        let bad_bb = self.b.new_block();
+        let ok_bb = self.b.new_block();
+        self.b.branch_nonzero(rc, bad_bb, ok_bb);
+        self.b.switch_to(bad_bb);
+        self.b.store_local(status_s, rc, StoreKind::I64);
+        let msg_p = self.b.binop_imm(BinOp::Add, st, FMT_STATE_MSG);
+        let msg = self.b.load(msg_p, LoadKind::I64);
+        self.b.store_local(msg_s, msg, StoreKind::I64);
+        self.b.jmp(fail_bb);
+        self.b.switch_to(ok_bb);
+        let comma_p = self.b.binop_imm(BinOp::Add, st, FMT_STATE_COMMA);
+        let comma = self.b.load(comma_p, LoadKind::U8);
+        let step = self.b.binop_imm(BinOp::Mul, comma, i64::from(b';' - b','));
+        let sep = self.b.binop_imm(BinOp::Add, step, i64::from(b','));
+        let sep_p = self.b.binop_imm(BinOp::Add, cur_ptr, 24);
+        self.b.store(sep_p, sep, StoreKind::I64);
+        let modes_p = self.b.binop_imm(BinOp::Add, cur_ptr, 32);
+        self.b.store(modes_p, st, StoreKind::I64);
     }
 
     /// Record condition `status` of a `READ` with the message `msg`, the default for
@@ -1028,16 +1040,18 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let parse_bb = self.b.new_block();
         self.b.branch_nonzero(valid, parse_bb, done_bb);
         self.b.switch_to(parse_bb);
-        self.parse_token_into_ptr(tok, n, dst, base, char_len, err_hit_s);
+        self.parse_token_into_ptr(cur_ptr, tok, n, dst, base, char_len, err_hit_s);
         self.b.jmp(done_bb);
         self.b.switch_to(done_bb);
     }
 
     /// Store at `dst` the list-directed or namelist value in the token `tok` of `tok_len`
-    /// characters, recording the IOSTAT value of a bad value in `err_hit_s`.
+    /// characters in the modes of the cursor at `cur_ptr`, recording the IOSTAT value of a
+    /// bad value in `err_hit_s`.
     #[allow(clippy::too_many_arguments)]
     fn parse_token_into_ptr(
         &mut self,
+        cur_ptr: ValueId,
         tok: ValueId,
         tok_len: ValueId,
         dst: ValueId,
@@ -1069,7 +1083,9 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             _ => return,
         };
         let (size, ty) = (self.b.imm(size), self.b.imm(ty));
-        let args = alloc::vec![tok, dst, size, ty];
+        let modes_p = self.b.binop_imm(BinOp::Add, cur_ptr, 32);
+        let modes = self.b.load(modes_p, LoadKind::I64);
+        let args = alloc::vec![tok, dst, size, ty, modes];
         let st = self.fmt_call("__badc_f90_fmt_value", args, FpMask::EMPTY);
         let bad_bb = self.b.new_block();
         let done_bb = self.b.new_block();
@@ -1431,6 +1447,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     if let RVal::Char { ptr, len } = self.eval_expr(&ent.target) {
                         let tok = self.b.load(tok_buf, LoadKind::I64);
                         self.parse_token_into_ptr(
+                            cur_ptr,
                             tok,
                             vn,
                             ptr,
@@ -1442,7 +1459,15 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 } else {
                     let dst = self.eval_lvalue_ptr(&ent.target);
                     let tok = self.b.load(tok_buf, LoadKind::I64);
-                    self.parse_token_into_ptr(tok, vn, dst, ent.target.ty.base, None, err_hit_s);
+                    self.parse_token_into_ptr(
+                        cur_ptr,
+                        tok,
+                        vn,
+                        dst,
+                        ent.target.ty.base,
+                        None,
+                        err_hit_s,
+                    );
                 }
                 self.b.jmp(assign_loop_bb);
             } else {
@@ -1545,6 +1570,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     let dst = self.b.binop(BinOp::Add, base_ptr, byte_off);
                     let tok = self.b.load(tok_buf, LoadKind::I64);
                     self.parse_token_into_ptr(
+                        cur_ptr,
                         tok,
                         avn,
                         dst,

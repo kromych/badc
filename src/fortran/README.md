@@ -174,13 +174,6 @@ are rejected by name:
     `IOMSG=`, `ERR=`.
   - `BACKSPACE`, `ENDFILE`, `REWIND`, `FLUSH`: `UNIT=`, `IOSTAT=`, `IOMSG=`,
     `ERR=`.
-* List-directed and namelist input read with `DECIMAL='POINT'` and round to
-  nearest (12.5.6.7, 12.5.6.16). A READ naming `DECIMAL='COMMA'`, another
-  `ROUND=` mode, or either mode as a run-time value is rejected. Such a READ on
-  a connection opened with `DECIMAL='COMMA'` or `ROUND='UP'`, `'DOWN'`,
-  `'ZERO'`, or `'COMPATIBLE'` is an error condition, IOSTAT 1 ("DECIMAL='COMMA'
-  is not supported on list-directed or namelist input"); gfortran reads `1,5`
-  as 1.5 and rounds by the mode.
 
 ### Processor-dependent behavior
 
@@ -194,6 +187,9 @@ are rejected by name:
   input value, 5011 for an integer input value outside its kind, 5014 when
   memory runs out or an output field needs more than the engine's limit, 5016
   for an input list longer than its record.
+* List-directed and namelist input in the decimal mode COMMA separate values
+  with a semicolon only (13.10.2): a comma between values is a bad value, IOSTAT
+  5010, where gfortran 16 takes it as a value separator.
 * Stream errors (12.11.2): a WRITE, READ, FLUSH, CLOSE, ENDFILE, REWIND, or
   BACKSPACE whose stream reports an error is an error condition of the
   statement. gfortran 16 built with `-fno-backtrace` reports 0 for WRITE, FLUSH,

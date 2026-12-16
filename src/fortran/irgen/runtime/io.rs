@@ -548,7 +548,7 @@ fn emit_repeat_pending(b: &mut SsaBuilder, cur: ValueId, take: ValueId, go_bb: B
 /// follows, else at `value_bb`; anything else goes on at `not_bb` with nothing moved.
 fn emit_repeat_prefix(
     b: &mut SsaBuilder,
-    line: ValueId,
+    (line, cur): (ValueId, ValueId),
     (pos_s, rep_s): (i64, i64),
     [not_bb, value_bb, null_bb]: [BlockId; 3],
 ) {
@@ -592,12 +592,20 @@ fn emit_repeat_prefix(
     b.store_local(pos_s, np, StoreKind::I64);
     let npp = b.binop(BinOp::Add, line, np);
     let nc = b.load(npp, LoadKind::U8);
-    let mut sep = b.binop_imm(BinOp::Eq, nc, 0);
-    for ch in *b" \t,/" {
+    let sep = emit_separator(b, cur);
+    let mut ends = b.binop(BinOp::Eq, nc, sep);
+    for ch in *b"\0 \t/" {
         let is = b.binop_imm(BinOp::Eq, nc, i64::from(ch));
-        sep = b.binop(BinOp::Or, sep, is);
+        ends = b.binop(BinOp::Or, ends, is);
     }
-    b.branch_nonzero(sep, null_bb, value_bb);
+    b.branch_nonzero(ends, null_bb, value_bb);
+}
+
+/// The value separator of the list or namelist cursor `cur`, loaded where it is compared:
+/// a comma, or a semicolon in the decimal mode COMMA.
+fn emit_separator(b: &mut SsaBuilder, cur: ValueId) -> ValueId {
+    let p = b.binop_imm(BinOp::Add, cur, 24);
+    b.load(p, LoadKind::I64)
 }
 
 /// Return `code`, the token length or null code of a value with the repeat in `rep_s`,
@@ -614,7 +622,7 @@ fn emit_repeat_return(b: &mut SsaBuilder, cur: ValueId, rep_s: i64, code: ValueI
 }
 
 /// Extract next list-directed token from NUL-terminated buffer starting at `*cursor_ptr`.
-/// Skips spaces, tabs, and one optional comma separator; handles `'...'`/`"..."` quoted strings
+/// Skips spaces, tabs, and one optional value separator, the cursor's at offset 24; handles `'...'`/`"..."` quoted strings
 /// and `(re, im)` complex pairs as a single token when `allow_complex != 0`, and repeats
 /// (`emit_repeat_pending`). Copies the token NUL-terminated into the token buffer at
 /// `tok_rb`, growing it. Returns the token length (>= 0), -1 if exhausted, -2 at a slash,
@@ -654,7 +662,7 @@ pub(crate) fn ensure_next_token(m: &mut ModuleIrGen<'_>) -> usize {
     b.store_local(rep_s, z, StoreKind::I64);
     b.store_local(null_s, z, StoreKind::I64);
 
-    // Skip leading spaces and tabs (NOT commas--a leading comma is a Fortran null value).
+    // Skip leading spaces and tabs; a separator where a value starts is a null value.
     let skip_bb = b.new_block();
     let skip_inc = b.new_block();
     let start_bb = b.new_block();
@@ -700,7 +708,8 @@ pub(crate) fn ensure_next_token(m: &mut ModuleIrGen<'_>) -> usize {
     b.return_(m2);
 
     b.switch_to(comma_chk);
-    let is_cm = b.binop_imm(BinOp::Eq, ch, i64::from(b','));
+    let sep = emit_separator(&mut b, cur_ptr);
+    let is_cm = b.binop(BinOp::Eq, ch, sep);
     let rep_chk = b.new_block();
     b.branch_nonzero(is_cm, comma_bb, rep_chk);
 
@@ -711,7 +720,12 @@ pub(crate) fn ensure_next_token(m: &mut ModuleIrGen<'_>) -> usize {
     let nulls_bb = b.new_block();
     b.branch_nonzero(r_seen, quote_bb, prefix_bb);
     b.switch_to(prefix_bb);
-    emit_repeat_prefix(&mut b, line, (pos_s, rep_s), [quote_bb, skip_bb, nulls_bb]);
+    emit_repeat_prefix(
+        &mut b,
+        (line, cur_ptr),
+        (pos_s, rep_s),
+        [quote_bb, skip_bb, nulls_bb],
+    );
     b.switch_to(nulls_bb);
     let one = b.imm(1);
     b.store_local(null_s, one, StoreKind::I64);
@@ -816,7 +830,8 @@ pub(crate) fn ensure_next_token(m: &mut ModuleIrGen<'_>) -> usize {
     let pn = b.binop_imm(BinOp::Eq, pch, 0);
     let ps = b.binop_imm(BinOp::Eq, pch, i64::from(b' '));
     let pt = b.binop_imm(BinOp::Eq, pch, i64::from(b'\t'));
-    let pc = b.binop_imm(BinOp::Eq, pch, i64::from(b','));
+    let sep = emit_separator(&mut b, cur_ptr);
+    let pc = b.binop(BinOp::Eq, pch, sep);
     let psl = b.binop_imm(BinOp::Eq, pch, i64::from(b'/'));
     let s1 = b.binop(BinOp::Or, pn, ps);
     let s2 = b.binop(BinOp::Or, pt, pc);
@@ -834,7 +849,7 @@ pub(crate) fn ensure_next_token(m: &mut ModuleIrGen<'_>) -> usize {
     b.jmp(plain_loop);
 
     b.switch_to(done_bb);
-    // Consume trailing spaces/tabs and at most one comma value separator.
+    // Consume trailing spaces/tabs and at most one value separator.
     let trail_ws = b.new_block();
     let trail_inc = b.new_block();
     let trail_cm = b.new_block();
@@ -857,7 +872,8 @@ pub(crate) fn ensure_next_token(m: &mut ModuleIrGen<'_>) -> usize {
     b.jmp(trail_ws);
 
     b.switch_to(trail_cm);
-    let tcm = b.binop_imm(BinOp::Eq, tch, i64::from(b','));
+    let sep = emit_separator(&mut b, cur_ptr);
+    let tcm = b.binop(BinOp::Eq, tch, sep);
     b.branch_nonzero(tcm, trail_eat_cm, ret_bb);
 
     b.switch_to(trail_eat_cm);
@@ -1170,8 +1186,9 @@ pub(crate) fn ensure_io_backspace(m: &mut ModuleIrGen<'_>) -> usize {
 /// - `mode == 2`: peek without advancing `cur_ptr`; returns `1` if next non-space char is `=` or `(`, else `0`.
 /// - `mode == 1`: LHS/name mode (lowercases ASCII letters; stops at ws, `,`, `=`, `/`, `!`, `(`, `)`).
 /// - `mode == 0`: value mode (handles `'...'`, `"..."`, complex `(...)`, and repeats as
-///   `ensure_next_token` does); a value takes the blanks and the one comma after it, and a
-///   comma where a value starts is a null value (F2018 13.11.3.4).
+///   `ensure_next_token` does); a value takes the blanks and the one value separator after
+///   it, the cursor's at offset 24, and a separator where a value starts is a null value
+///   (F2018 13.11.3.4).
 /// Returns: `>= 0` token length, `-1` EOL/comment, `-2` `/`, `-3` `=`, `-4` `(`, `-5` `)`,
 /// `-6` a null value.
 pub(crate) fn ensure_nml_scan(m: &mut ModuleIrGen<'_>) -> usize {
@@ -1235,7 +1252,7 @@ pub(crate) fn ensure_nml_scan(m: &mut ModuleIrGen<'_>) -> usize {
     let p_res = b.binop(BinOp::Or, p_eq, p_lp);
     b.return_(p_res);
 
-    // Skip whitespace and commas.
+    // Skip whitespace, and separators before a name.
     let skip_inc = b.new_block();
     let start_bb = b.new_block();
     b.switch_to(skip_bb);
@@ -1246,12 +1263,16 @@ pub(crate) fn ensure_nml_scan(m: &mut ModuleIrGen<'_>) -> usize {
     let c_tb = b.binop_imm(BinOp::Eq, ch, i64::from(b'\t'));
     let c_cr = b.binop_imm(BinOp::Eq, ch, i64::from(b'\r'));
     let c_nl = b.binop_imm(BinOp::Eq, ch, i64::from(b'\n'));
-    let c_cm = b.binop_imm(BinOp::Eq, ch, i64::from(b','));
+    let sep = emit_separator(&mut b, cur_ptr);
+    let c_cm = b.binop(BinOp::Eq, ch, sep);
     let w1 = b.binop(BinOp::Or, c_sp, c_tb);
     let w2 = b.binop(BinOp::Or, c_cr, c_nl);
     let w3 = b.binop(BinOp::Or, w1, w2);
+    // A name and its subscripts are separated by commas in either decimal mode.
+    let c_sub = b.binop_imm(BinOp::Eq, ch, i64::from(b','));
+    let c_any = b.binop(BinOp::Or, c_cm, c_sub);
     let skip_cm = b.binop_imm(BinOp::Eq, m0, 0);
-    let skip_cm = b.binop(BinOp::And, c_cm, skip_cm);
+    let skip_cm = b.binop(BinOp::And, c_any, skip_cm);
     let is_skip = b.binop(BinOp::Or, w3, skip_cm);
     b.branch_nonzero(is_skip, skip_inc, start_bb);
     b.switch_to(skip_inc);
@@ -1344,7 +1365,12 @@ pub(crate) fn ensure_nml_scan(m: &mut ModuleIrGen<'_>) -> usize {
     let try_rep = b.binop(BinOp::And, m0, no_rep);
     b.branch_nonzero(try_rep, prefix_bb, quote_chk);
     b.switch_to(prefix_bb);
-    emit_repeat_prefix(&mut b, line, (pos_s, rep_s), [quote_chk, skip_bb, nulls_bb]);
+    emit_repeat_prefix(
+        &mut b,
+        (line, cur_ptr),
+        (pos_s, rep_s),
+        [quote_chk, skip_bb, nulls_bb],
+    );
     b.switch_to(nulls_bb);
     let one = b.imm(1);
     b.store_local(null_s, one, StoreKind::I64);
@@ -1438,7 +1464,11 @@ pub(crate) fn ensure_nml_scan(m: &mut ModuleIrGen<'_>) -> usize {
     let t_tb = b.binop_imm(BinOp::Eq, tch, i64::from(b'\t'));
     let t_cr = b.binop_imm(BinOp::Eq, tch, i64::from(b'\r'));
     let t_nl = b.binop_imm(BinOp::Eq, tch, i64::from(b'\n'));
-    let t_cm = b.binop_imm(BinOp::Eq, tch, i64::from(b','));
+    let sep = emit_separator(&mut b, cur_ptr);
+    let t_sep = b.binop(BinOp::Eq, tch, sep);
+    let t_sub = b.binop_imm(BinOp::Eq, tch, i64::from(b','));
+    let t_sub = b.binop(BinOp::And, t_sub, is_m1);
+    let t_cm = b.binop(BinOp::Or, t_sep, t_sub);
     let t_eq = b.binop_imm(BinOp::Eq, tch, i64::from(b'='));
     let t_sl = b.binop_imm(BinOp::Eq, tch, i64::from(b'/'));
     let t_bg = b.binop_imm(BinOp::Eq, tch, i64::from(b'!'));
@@ -1472,7 +1502,7 @@ pub(crate) fn ensure_nml_scan(m: &mut ModuleIrGen<'_>) -> usize {
     b.store_local(out_s, to1, StoreKind::I64);
     b.jmp(plain_loop);
 
-    // A value takes the blanks and one comma after it.
+    // A value takes the blanks and one value separator after it.
     b.switch_to(done_bb);
     let trail_ws = b.new_block();
     let trail_inc = b.new_block();
@@ -1493,7 +1523,8 @@ pub(crate) fn ensure_nml_scan(m: &mut ModuleIrGen<'_>) -> usize {
     b.store_local(pos_s, ntp, StoreKind::I64);
     b.jmp(trail_ws);
     b.switch_to(trail_cm);
-    let tcm = b.binop_imm(BinOp::Eq, tch, i64::from(b','));
+    let sep = emit_separator(&mut b, cur_ptr);
+    let tcm = b.binop(BinOp::Eq, tch, sep);
     b.branch_nonzero(tcm, trail_eat, ret_bb);
     b.switch_to(trail_eat);
     let ntp2 = b.binop_imm(BinOp::Add, tp, 1);

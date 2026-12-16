@@ -1383,6 +1383,57 @@ impl<'c> Body<'_, 'c> {
         }
     }
 
+    /// The value of integer constant expression `e` (C17 6.6p6), which Aro
+    /// keeps for the node (Result.saveValue).
+    fn value(&self, e: ExprId) -> Option<i64> {
+        use crate::c5::ir::{eval_int_binop, is_int_comparison_op};
+        let v = match *self.node(e) {
+            Expr::IntLit { val, .. } => val,
+            Expr::Binary { op, lhs, rhs, .. }
+                if is_int_comparison_op(op)
+                    || enum_arith(op)
+                    || matches!(op, BinOp::Shl | BinOp::Shr | BinOp::Shru) =>
+            {
+                eval_int_binop(op, self.value(lhs)?, self.value(rhs)?).ok()?
+            }
+            Expr::Unary { op, child, .. } => match op {
+                UnOp::Neg => self.value(child)?.wrapping_neg(),
+                UnOp::BitNot => !self.value(child)?,
+                UnOp::Renormalize { .. } => self.value(child)?,
+                _ => return None,
+            },
+            Expr::Cast { child, to_ty } if int(to_ty) || ct::is_bool_ty(to_ty) => {
+                self.value(child)?
+            }
+            Expr::Ternary {
+                cond,
+                then_e,
+                else_e,
+                elvis: false,
+                ..
+            } => self.value(if self.value(cond)? != 0 {
+                then_e
+            } else {
+                else_e
+            })?,
+            Expr::ShortCircuit { op, lhs, rhs, .. } => {
+                let l = self.value(lhs)? != 0;
+                match (op, l) {
+                    (ShortCircuitOp::Lan, false) | (ShortCircuitOp::Lor, true) => l as i64,
+                    _ => (self.value(rhs)? != 0) as i64,
+                }
+            }
+            _ => return None,
+        };
+        let ty = expr_ty(self.node(e));
+        Some(match (ct::is_bool_ty(ty), self.bits(ty)) {
+            (true, _) => (v != 0) as i64,
+            (false, b @ 1..64) if unsigned(ty) => v & ((1u64 << b) - 1) as i64,
+            (false, b @ 1..64) => v << (64 - b) >> (64 - b),
+            _ => v,
+        })
+    }
+
     fn bits(&self, ty: i64) -> u32 {
         (self.t.c.size_of_type(ty) * 8) as u32
     }
@@ -2709,7 +2760,7 @@ impl<'c> Body<'_, 'c> {
     fn index(&mut self, i: ExprId) -> R<E> {
         let ty = self.ty(i);
         let x = self.expr(i, As::With)?;
-        let literal = self.literal(i).is_some_and(|v| v >= 0);
+        let literal = self.value(i).is_some_and(|v| v >= 0);
         Ok(if ct::is_bool_ty(ty) {
             E::Builtin("intFromBool", alloc::vec![x])
         } else if !unsigned(ty) && !literal {

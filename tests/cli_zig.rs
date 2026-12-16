@@ -1641,6 +1641,50 @@ fn zig_runs_translated_file_scope_compound_literals() {
     assert_eq!(Command::new(&bin).output().unwrap().status.code(), Some(26));
 }
 
+/// Translated subscripts whose values are constant index as C does.
+#[test]
+fn zig_runs_translated_constant_subscripts() {
+    let dir = TempDir::new("badc-cli-zig-c-constant-subscripts");
+    let files = [
+        (
+            "subs.h",
+            "enum E { EA, EB = 5 };
+             static int arr[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+             static inline int k(void) {
+                 int *p = arr + 3;
+                 return arr[EB - 1] + p[2 - 1] + p[1 - 2] + arr[(int)2u] + arr[1 ? 2 : 3]
+                     + arr['b' - 'a'] + arr[7 / 2] + arr[~-4];
+             }
+",
+        ),
+        (
+            "main.zig",
+            "const c = @import(\"c\");
+             pub fn main() u8 {
+                 return @intCast(c.k());
+             }
+",
+        ),
+    ];
+    for (name, text) in files {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let bin = exe_path(&dir, "constant_subscripts");
+    let out = badc()
+        .arg(format!("--zig-dep=c={}", dir.join("subs.h").display()))
+        .arg(dir.join("main.zig"))
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(Command::new(&bin).output().unwrap().status.code(), Some(29));
+}
+
 /// Arithmetic on translated enumerated operands, typed as Aro types it,
 /// computes the values C gives it.
 #[test]

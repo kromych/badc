@@ -329,6 +329,29 @@ fn function_definitions_translate_their_bodies() {
     );
 }
 
+/// A signed subscript is converted through `isize` unless Aro knows its
+/// value and the value is not negative: an integer constant expression
+/// (C17 6.6p6) is indexed as written (Translator.transArrayAccess).
+#[test]
+fn a_subscript_of_a_known_nonnegative_value_is_not_converted() {
+    let out = translate(
+        "enum E { EA, EB = 5 };\nstatic int arr[8];\n\
+         static inline int k(int *p) { return arr[EB - 1] + p[2 - 1] + p[1 - 2] + \
+         arr[(int)2u] + arr[1 ? 2 : 3] + arr['b' - 'a'] + arr[7 / 2] + arr[~-4]; }\n",
+    );
+    has(
+        &out,
+        &[
+            "    return ((((((arr[EB - @as(c_int, 1)] + p[@as(c_int, 2) - @as(c_int, 1)]) + \
+           p[@bitCast(@as(isize, @intCast(@as(c_int, 1) - @as(c_int, 2))))]) + \
+           arr[@as(c_int, @bitCast(@as(c_uint, @truncate(@as(c_uint, 2)))))]) + \
+           arr[if (true) @as(c_int, 2) else @as(c_int, 3)]) + \
+           arr[@as(c_int, 'b') - @as(c_int, 'a')]) + arr[@divTrunc(@as(c_int, 7), @as(c_int, 2))]) + \
+           arr[~-@as(c_int, 4)];\n}\n",
+        ],
+    );
+}
+
 #[test]
 fn function_bodies_translate_pointer_and_floating_operations() {
     let out = translate(

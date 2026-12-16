@@ -705,11 +705,18 @@ fn compact_and_lower(
     };
     let image = options.output_kind != OutputKind::Relocatable;
     if program.data.is_empty() {
+        let prebuilt = if program.finished_functions.is_empty()
+            && (!program.user_ssa_funcs.is_empty() || !program.synthetic_ssa_funcs.is_empty())
+        {
+            Some(shadow::take_user_ssa_prebuilt(&mut program))
+        } else {
+            None
+        };
         let build = crate::c5::codegen::lower_for_with_prebuilt(
             &program,
             target,
             options,
-            None,
+            prebuilt,
             LowerMode::Full,
         )?;
         return Ok((program, 0, build));
@@ -718,13 +725,20 @@ fn compact_and_lower(
     // stays and only the placement into regions and zero-fill applies.
     if program.finished_functions.is_empty() || shadow::data_dce_disabled() {
         let sets = shadow::LiveSets::everything(&program);
-        let (laid, bss_size, _map) =
+        let (mut laid, bss_size, _map) =
             shadow::apply_data_liveness(program, &sets, &sets.func_pcs, segregate, image, 1, None);
+        let prebuilt = if laid.finished_functions.is_empty()
+            && (!laid.user_ssa_funcs.is_empty() || !laid.synthetic_ssa_funcs.is_empty())
+        {
+            Some(shadow::take_user_ssa_prebuilt(&mut laid))
+        } else {
+            None
+        };
         let build = crate::c5::codegen::lower_for_with_prebuilt(
             &laid,
             target,
             options,
-            None,
+            prebuilt,
             LowerMode::Full,
         )?;
         return Ok((laid, bss_size, build));

@@ -116,6 +116,8 @@ enum Op {
     },
     /// An AVX-512 rounding or exception operand, `{rn-sae}`, kept as written.
     Raw(String),
+    /// A GNU extended-asm operand placeholder (`%0`, `%q0`, `%k1`, `%c2`).
+    AsmRef(String),
 }
 
 /// One instruction in AT&T syntax.
@@ -153,13 +155,19 @@ fn instruction(stmt: &str, consts: &BTreeSet<&str>) -> Result<String, String> {
         _ => None,
     });
     match (mnem.as_str(), ops.as_slice(), mem_size) {
-        ("movzx" | "movsx", [Op::Reg(dst), Op::Mem { .. }], Some(s @ (1 | 2))) => {
-            let to = gpr_width(dst)
+        (
+            "movzx" | "movsx",
+            [dst @ (Op::Reg(_) | Op::AsmRef(_)), Op::Mem { .. }],
+            Some(s @ (1 | 2)),
+        ) => {
+            let to = dst_gpr_width(dst)
                 .and_then(suffix)
                 .ok_or("an extending move needs a register")?;
             mnem = format!("mov{}{}{to}", &mnem[3..4], suffix(s).unwrap_or('b'));
         }
-        ("movsxd", [Op::Reg(dst), Op::Mem { .. }], _) if gpr_width(dst) == Some(8) => {
+        ("movsxd", [dst @ (Op::Reg(_) | Op::AsmRef(_)), Op::Mem { .. }], _)
+            if dst_gpr_width(dst) == Some(8) =>
+        {
             mnem = String::from("movslq");
         }
         // An x87 memory operand's width is the mnemonic's suffix.
@@ -213,6 +221,7 @@ fn render(op: &Op, branch: bool) -> String {
         Op::Imm(e) => format!("${e}"),
         Op::Expr(e) => e.clone(),
         Op::Raw(r) => r.clone(),
+        Op::AsmRef(r) => format!("{star}{r}"),
         Op::Mem {
             seg,
             base,
@@ -324,6 +333,48 @@ fn gpr_width(r: &str) -> Option<u32> {
     }
 }
 
+fn asm_ref_width(r: &str) -> Option<u32> {
+    let body = asm_operand_ref_inner(r)?;
+    match body.as_bytes().first() {
+        Some(b'b' | b'h') => Some(1),
+        Some(b'w') => Some(2),
+        Some(b'k') => Some(4),
+        Some(b'q') => Some(8),
+        Some(b'0'..=b'9') => Some(8),
+        _ => None,
+    }
+}
+
+fn dst_gpr_width(op: &Op) -> Option<u32> {
+    match op {
+        Op::Reg(dst) => gpr_width(dst),
+        Op::AsmRef(dst) => asm_ref_width(dst),
+        _ => None,
+    }
+}
+
+/// Inner text of a GNU extended-asm operand placeholder (`%0` -> `"0"`,
+/// `%q1` -> `"q1"`, `%c2` -> `"c2"`), excluding `%%reg` literal registers.
+fn asm_operand_ref_inner(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix('%')?;
+    if rest.is_empty() || rest.starts_with('%') {
+        return None;
+    }
+    if rest.bytes().all(|b| b.is_ascii_digit()) {
+        return Some(rest);
+    }
+    let mut chars = rest.chars();
+    let first = chars.next()?;
+    let tail = chars.as_str();
+    if matches!(first, 'q' | 'k' | 'w' | 'b' | 'h' | 'c' | 'a' | 'n' | 'P')
+        && !tail.is_empty()
+        && tail.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Some(rest);
+    }
+    None
+}
+
 /// Whether `name` names a register, `rip` and the high-byte registers
 /// included.
 fn register(name: &str) -> Option<String> {
@@ -430,6 +481,12 @@ fn operand(text: &str, branch: bool, consts: &BTreeSet<&str>) -> Result<Op, Stri
         let inner = s[open + 1..close].replace("][", "+");
         return memory(&inner, &outside, size, seg, text);
     }
+    if asm_operand_ref_inner(s).is_some() {
+        if size.is_some() || seg.is_some() {
+            return Err(format!("`{text}` sizes a register"));
+        }
+        return Ok(Op::AsmRef(String::from(s)));
+    }
     if let Some(r) = register(s) {
         if size.is_some() || seg.is_some() {
             return Err(format!("`{text}` sizes a register"));
@@ -464,7 +521,7 @@ fn memory(
     let mut disp = String::from(outside);
     for (neg, term) in terms(inner) {
         let term = term.trim();
-        if let Some(r) = register(term) {
+        if let Some(r) = register(term).or_else(|| asm_operand_ref_inner(term).map(String::from)) {
             if neg {
                 return Err(format!("`{text}` subtracts a register"));
             }
@@ -479,9 +536,11 @@ fn memory(
         }
         if let Some((a, b)) = term.split_once('*') {
             let (a, b) = (a.trim(), b.trim());
-            let scaled = register(a)
+            let reg_or_ref =
+                |t: &str| register(t).or_else(|| asm_operand_ref_inner(t).map(String::from));
+            let scaled = reg_or_ref(a)
                 .map(|r| (r, b))
-                .or_else(|| register(b).map(|r| (r, a)));
+                .or_else(|| reg_or_ref(b).map(|r| (r, a)));
             if let Some((r, scale)) = scaled {
                 if neg || index.is_some() {
                     return Err(format!("`{text}` has a second or negated index"));
@@ -561,8 +620,8 @@ fn grouped(t: &str) -> Option<&str> {
 
 /// Whether a word of `s` names a register.
 fn holds_register(s: &str) -> bool {
-    s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .any(|w| register(w).is_some())
+    s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '%'))
+        .any(|w| register(w).is_some() || asm_operand_ref_inner(w).is_some())
 }
 
 /// The C operator an Intel-syntax operator word stands for in an

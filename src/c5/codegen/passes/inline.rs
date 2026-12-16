@@ -2452,16 +2452,52 @@ fn remap_inst_agg_descs(inst: &mut Inst, agg_map: &[u32]) {
     }
 }
 
-/// Append the callee's aggregate layouts to the caller's table and
-/// return the callee-index -> caller-index map [`remap_inst_agg_descs`]
-/// rewrites through.
-fn merge_agg_descs(
+/// Append the callee aggregate layouts referenced by nested calls in its
+/// blocks to the caller's table and return the callee-index -> caller-index
+/// map [`remap_inst_agg_descs`] rewrites through.
+fn merge_used_agg_descs(
     caller: &mut Vec<crate::c5::ir::AggDesc>,
-    callee: &[crate::c5::ir::AggDesc],
+    callee: &FunctionSsa,
 ) -> Vec<u32> {
-    let base = caller.len() as u32;
-    caller.extend(callee.iter().cloned());
-    (0..callee.len() as u32).map(|i| base + i).collect()
+    if callee.agg_descs.is_empty() {
+        return Vec::new();
+    }
+    let mut used = vec![false; callee.agg_descs.len()];
+    let mut any = false;
+    for blk in &callee.blocks {
+        for pc in blk.inst_range.clone() {
+            match &callee.insts[pc as usize] {
+                Inst::Call { call, .. }
+                | Inst::CallIndirect { call, .. }
+                | Inst::CallExt { call, .. } => {
+                    for &idx in call.arg_aggs.iter().flatten() {
+                        if let Some(u) = used.get_mut(idx as usize) {
+                            *u = true;
+                            any = true;
+                        }
+                    }
+                    if let Some(idx) = call.ret_agg
+                        && let Some(u) = used.get_mut(idx as usize)
+                    {
+                        *u = true;
+                        any = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if !any {
+        return Vec::new();
+    }
+    let mut map = vec![u32::MAX; callee.agg_descs.len()];
+    for (i, &u) in used.iter().enumerate() {
+        if u {
+            map[i] = caller.len() as u32;
+            caller.push(callee.agg_descs[i].clone());
+        }
+    }
+    map
 }
 
 /// Rewrite block terminators through the caller's value remap.
@@ -2830,7 +2866,7 @@ impl<'a> SitePlan<'a> {
             param_cell_reloc,
             returned_ends,
             use_join: n_returns > 1 && non_void_return,
-            agg_map: merge_agg_descs(&mut original.agg_descs, &callee.agg_descs),
+            agg_map: merge_used_agg_descs(&mut original.agg_descs, callee),
             jt_base: 0,
             callee_base: 0,
             postfix_id: 0,
@@ -3971,27 +4007,6 @@ fn inline_caller(
         return false;
     }
     let reads = operand_read_mask(caller);
-    // A spliced call's `arg_aggs` names its own function's layouts, so
-    // each candidate's table merges into the caller's once -- before the
-    // fixpoint walk below, which re-emits the body every pass.
-    let called: BTreeSet<usize> = caller
-        .insts
-        .iter()
-        .filter_map(|i| match i {
-            Inst::Call { target_pc, .. } if callees.get(target_pc).is_some() => Some(*target_pc),
-            _ => None,
-        })
-        .collect();
-    let agg_maps: BTreeMap<usize, Vec<u32>> = called
-        .into_iter()
-        .map(|pc| {
-            let descs = callees
-                .get(&pc)
-                .map(|c| c.agg_descs.clone())
-                .unwrap_or_default();
-            (pc, merge_agg_descs(&mut caller.agg_descs, &descs))
-        })
-        .collect();
     // The flat sites of a cycle member past the caller's budget, fixed
     // before the walk so that every pass of it splices the same sites.
     let mut budget = placement.cycle_budget.clone();
@@ -4100,10 +4115,53 @@ fn inline_caller(
                     .map(|a| (*c, a, *ret_slot_local, *target_pc))
             })
     };
-    // Without a site the walk would rebuild the body to change nothing.
-    let flat =
-        (caller.blocks.iter()).any(|b| b.inst_range.clone().any(|pc| flat_site(pc).is_some()));
-    if flat {
+    // Collect only the callees actually spliced on the flat path before
+    // merging their used aggregate descriptors into the caller's table.
+    let flat_callees: BTreeSet<usize> = {
+        let mut set = BTreeSet::new();
+        for b in &caller.blocks {
+            for pc in b.inst_range.clone() {
+                if let Some((_, _, _, callee_pc)) = flat_site(pc) {
+                    set.insert(callee_pc);
+                }
+            }
+        }
+        set
+    };
+    if !flat_callees.is_empty() {
+        let agg_maps: BTreeMap<usize, Vec<u32>> = flat_callees
+            .into_iter()
+            .filter_map(|pc| {
+                callees
+                    .get(&pc)
+                    .map(|c| (pc, merge_used_agg_descs(&mut caller.agg_descs, c)))
+            })
+            .collect();
+        let flat_site = |pc: u32| {
+            let Inst::Call {
+                target_pc, call, ..
+            } = &caller.insts[pc as usize]
+            else {
+                return None;
+            };
+            let CallOperands {
+                arg_aggs,
+                args,
+                ret_slot_local,
+                ..
+            } = &**call;
+            callees
+                .get(target_pc)
+                .filter(|c| args.len() >= c.n_params)
+                .filter(|c| !result_read_without_value(&reads, pc, c))
+                .filter(|c| c.ret_agg.is_none() || *ret_slot_local != 0)
+                .filter(|c| c.blocks.len() == 1 && !facts[&c.ent_pc].needs_reloc)
+                .filter(|_| !over_budget.contains(&pc))
+                .and_then(|c| {
+                    splice_arg_addresses(&caller.insts, args, arg_aggs, c)
+                        .map(|a| (*c, a, *ret_slot_local, *target_pc))
+                })
+        };
         loop {
             tape = Rebuild::with_capacity(caller.insts.len());
             new_block_starts.clear();

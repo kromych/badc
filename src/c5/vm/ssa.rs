@@ -2746,6 +2746,8 @@ pub(super) fn interp_supplies(name: &str) -> bool {
             name,
             "exit"
                 | "abort"
+                | "_setjmp"
+                | "_longjmp"
                 | "memcpy"
                 | "memmove"
                 | "memset"
@@ -2938,6 +2940,8 @@ fn dispatch_callext<H: Host>(
         // the C runtime's on Windows (3). The interpreter's own process
         // goes on: it may be a library's.
         "abort" => Err(exit_signal(if mem.target.is_windows() { 3 } else { 134 })),
+        "_setjmp" => Ok(0),
+        "_longjmp" => Err(exit_signal(if mem.target.is_windows() { 3 } else { 134 })),
         // `void *memcpy(void *dst, const void *src, size_t n)`.
         // c5's cdecl pushes args right-to-left; the walker
         // delivers them to `Inst::CallExt::args` in declared

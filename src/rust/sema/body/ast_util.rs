@@ -597,7 +597,7 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
                 if parent_ty_args.is_empty()
                     && ty_args.is_empty()
                     && segs.last().is_some_and(|s| match s.as_str() {
-                        "Some" | "Ok" | "Err" | "default" | "null" | "null_mut" | "zeroed"
+                        "Ok" | "Err" | "default" | "null" | "null_mut" | "zeroed"
                         | "transmute" | "uninit" => true,
                         "new" | "with_capacity" => !matches!(
                             segs.len()
@@ -672,10 +672,17 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
                 || end.as_deref().is_some_and(expr_needs_inference_hint)
         }
         ExprKind::Loop { body, .. } => {
-            fn expr_has_hinted_break(e: &Expr) -> bool {
+            fn collect_loop_breaks(e: &Expr, any: &mut bool, all_hint: &mut bool) {
                 match &e.kind {
-                    ExprKind::Break { value: Some(v), .. } => expr_needs_inference_hint(v),
-                    ExprKind::Block { block, .. } => block_has_hinted_break(block),
+                    ExprKind::Break { value: Some(v), .. } => {
+                        *any = true;
+                        if !expr_needs_inference_hint(v) {
+                            *all_hint = false;
+                        }
+                    }
+                    ExprKind::Block { block, .. } => {
+                        collect_block_breaks(block, any, all_hint);
+                    }
                     ExprKind::If {
                         then_blk,
                         else_expr,
@@ -686,26 +693,42 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
                         else_expr,
                         ..
                     } => {
-                        block_has_hinted_break(then_blk)
-                            || else_expr.as_deref().is_some_and(expr_has_hinted_break)
+                        collect_block_breaks(then_blk, any, all_hint);
+                        if let Some(ee) = else_expr.as_deref() {
+                            collect_loop_breaks(ee, any, all_hint);
+                        }
                     }
                     ExprKind::Match { arms, .. } => {
-                        arms.iter().any(|a| expr_has_hinted_break(&a.body))
+                        for a in arms {
+                            collect_loop_breaks(&a.body, any, all_hint);
+                        }
                     }
-                    _ => false,
+                    _ => {}
                 }
             }
-            fn block_has_hinted_break(b: &Block) -> bool {
-                b.stmts.iter().any(|s| match &s.kind {
-                    StmtKind::Expr { expr, .. } => expr_has_hinted_break(expr),
-                    StmtKind::Let { init, else_blk, .. } => {
-                        init.as_ref().is_some_and(expr_has_hinted_break)
-                            || else_blk.as_ref().is_some_and(block_has_hinted_break)
+            fn collect_block_breaks(b: &Block, any: &mut bool, all_hint: &mut bool) {
+                for s in &b.stmts {
+                    match &s.kind {
+                        StmtKind::Expr { expr, .. } => collect_loop_breaks(expr, any, all_hint),
+                        StmtKind::Let { init, else_blk, .. } => {
+                            if let Some(ie) = init.as_ref() {
+                                collect_loop_breaks(ie, any, all_hint);
+                            }
+                            if let Some(eb) = else_blk.as_ref() {
+                                collect_block_breaks(eb, any, all_hint);
+                            }
+                        }
+                        StmtKind::Item(_) => {}
                     }
-                    StmtKind::Item(_) => false,
-                }) || b.tail.as_deref().is_some_and(expr_has_hinted_break)
+                }
+                if let Some(t) = b.tail.as_deref() {
+                    collect_loop_breaks(t, any, all_hint);
+                }
             }
-            block_has_hinted_break(body)
+            let mut any = false;
+            let mut all_hint = true;
+            collect_block_breaks(body, &mut any, &mut all_hint);
+            any && all_hint
         }
         ExprKind::Binary {
             op:

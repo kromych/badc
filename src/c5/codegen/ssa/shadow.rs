@@ -286,6 +286,36 @@ pub(crate) struct PrebuiltSsa {
     /// `passes::ipa_const_param`'s entry range per parameter, by entry
     /// PC, for the passes that run on these bodies and read ranges.
     pub param_ranges: ParamRanges,
+    /// When true, `funcs` were moved directly from `Program::user_ssa_funcs`
+    /// without running the `-O` pipeline yet, so the lowering still runs it.
+    pub run_opt: bool,
+}
+
+/// Move `user_ssa_funcs` and `synthetic_ssa_funcs` out of `program` without
+/// cloning them, returning a [`PrebuiltSsa`] that still runs the `-O` pipeline.
+pub(crate) fn take_user_ssa_prebuilt(program: &mut Program) -> PrebuiltSsa {
+    let mut covered: alloc::collections::BTreeSet<usize> = alloc::collections::BTreeSet::new();
+    let mut out: Vec<FunctionSsa> =
+        Vec::with_capacity(program.user_ssa_funcs.len() + program.synthetic_ssa_funcs.len());
+    for f in core::mem::take(&mut program.user_ssa_funcs) {
+        if covered.insert(f.ent_pc) {
+            out.push(f);
+        }
+    }
+    for f in core::mem::take(&mut program.synthetic_ssa_funcs) {
+        if covered.insert(f.ent_pc) {
+            out.push(f);
+        }
+    }
+    out.sort_by_key(|f| f.ent_pc);
+    let funcs = order_by_section(out, program);
+    PrebuiltSsa {
+        funcs,
+        promoted_local_slots: alloc::collections::BTreeMap::new(),
+        reachable_owners: alloc::collections::BTreeSet::new(),
+        param_ranges: ParamRanges::new(),
+        run_opt: true,
+    }
 }
 
 /// Entry range of each parameter of a function, by entry PC.

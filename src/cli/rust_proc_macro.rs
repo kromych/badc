@@ -1036,7 +1036,11 @@ fn try_collect_attr_item(
         };
         if let Some(body_slice) = body_slice_opt {
             let attr_src = format_attr_args_inner(&item.attrs[ai].args);
-            let mut item_src = if raw_slice.is_some() {
+            let has_doc_attr = item
+                .attrs
+                .iter()
+                .any(|a| a.path.len() == 1 && a.path[0] == "doc");
+            let mut item_src = if raw_slice.is_some() && !has_doc_attr {
                 extract_preceding_doc_comments(src, item.span.start as usize)
             } else {
                 String::new()
@@ -1447,7 +1451,11 @@ fn try_collect_derive_item(
             }
         }
         if !matched_entries.is_empty() {
-            let mut item_src = if override_slice.is_none() {
+            let has_doc_attr = item
+                .attrs
+                .iter()
+                .any(|a| a.path.len() == 1 && a.path[0] == "doc");
+            let mut item_src = if override_slice.is_none() && !has_doc_attr {
                 extract_preceding_doc_comments(src, item.span.start as usize)
             } else {
                 String::new()

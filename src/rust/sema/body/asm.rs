@@ -84,7 +84,17 @@ impl<'a> BodyChecker<'a> {
                         let t = pe.ty;
                         (Some(pe), t)
                     } else {
-                        let t = if is_fp { TY_U128 } else { TY_U64 };
+                        let t = if is_fp {
+                            TY_U128
+                        } else if matches!(explicit_view, Some('l' | 'h')) {
+                            TY_U8
+                        } else if explicit_view == Some('x') {
+                            TY_U16
+                        } else if explicit_view == Some('e') {
+                            TY_U32
+                        } else {
+                            TY_U64
+                        };
                         (None, t)
                     };
                     let ty_size = self.sema.types.size_of(ty);
@@ -292,7 +302,8 @@ fn parse_asm_reg(
         }
     } else {
         match reg {
-            "reg" | "reg_abcd" | "reg_byte" => return Ok((HirAsmReg::Reg, None)),
+            "reg" | "reg_abcd" => return Ok((HirAsmReg::Reg, None)),
+            "reg_byte" => return Ok((HirAsmReg::Reg, Some('l'))),
             "xmm_reg" | "ymm_reg" | "zmm_reg" | "vreg" => return Ok((HirAsmReg::Fp, None)),
             "rax" => return Ok((HirAsmReg::FixedGp(0), Some('r'))),
             "eax" => return Ok((HirAsmReg::FixedGp(0), Some('e'))),

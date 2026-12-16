@@ -295,6 +295,55 @@ impl<'a> BodyChecker<'a> {
                 self.infer_generic_tuple_ctor_ty(gid, Some(v_idx), expected, span)?
             {
                 inferred
+            } else if let Some(defaulted) = {
+                let tpl_gens = self.sema.generic_types[gid.0 as usize].generics.clone();
+                let tpl_mod = self.sema.generic_types[gid.0 as usize].mod_id;
+                let mut margs = Vec::with_capacity(tpl_gens.len());
+                let mut all_ok = !tpl_gens.is_empty();
+                for gp in &tpl_gens {
+                    match gp {
+                        GenericParam::Type {
+                            default: Some(def_te),
+                            ..
+                        } => {
+                            if let Ok(dt) = self.sema.resolve_type(def_te, tpl_mod, None) {
+                                margs.push(MonoArg::Type(dt));
+                            } else {
+                                all_ok = false;
+                                break;
+                            }
+                        }
+                        GenericParam::Const {
+                            ty: def_cty_te,
+                            default: Some(def_ce),
+                            ..
+                        } => {
+                            if let Ok(cty) = self.sema.resolve_type(def_cty_te, tpl_mod, None)
+                                && let Ok((cv, _)) =
+                                    self.sema.eval_const_expr(def_ce, Some(cty), tpl_mod, None)
+                                && let Some(v) = cv.as_i128()
+                            {
+                                margs.push(MonoArg::Const(v));
+                            } else {
+                                all_ok = false;
+                                break;
+                            }
+                        }
+                        _ => {
+                            all_ok = false;
+                            break;
+                        }
+                    }
+                }
+                if all_ok {
+                    self.sema
+                        .instantiate_generic_type_mono(gid, margs, span)
+                        .ok()
+                } else {
+                    None
+                }
+            } {
+                defaulted
             } else {
                 return Err(RustError::new(
                     Phase::Sema,

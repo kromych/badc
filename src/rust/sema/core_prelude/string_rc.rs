@@ -918,6 +918,15 @@ pub mod string {
         }
     }
 
+    impl<'a> crate::convert::From<crate::borrow::Cow<'a, str>> for String {
+        fn from(s: crate::borrow::Cow<'a, str>) -> String {
+            match s {
+                crate::borrow::Cow::Borrowed(b) => String::from(b),
+                crate::borrow::Cow::Owned(o) => o,
+            }
+        }
+    }
+
     impl crate::convert::From<char> for String {
         fn from(c: char) -> String {
             let mut out = String::with_capacity(4);
@@ -1185,7 +1194,13 @@ pub mod rc {
         }
     }
 
-    impl<T: crate::error::Error + ?Sized> crate::error::Error for Rc<T> {
+    impl<T: ?Sized> crate::fmt::Pointer for Rc<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Pointer::fmt(&(self.__rc_ptr as *const ()), f)
+        }
+    }
+
+    impl<T: crate::error::Error> crate::error::Error for Rc<T> {
         fn source(&self) -> crate::option::Option<&dyn crate::error::Error> {
             unsafe { crate::error::Error::source(&(*self.__rc_ptr).value) }
         }

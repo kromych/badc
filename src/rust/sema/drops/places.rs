@@ -1141,6 +1141,7 @@ fn scan_expr_partial_moves(
         HirExprKind::Unary { expr: inner, .. }
         | HirExprKind::Cast { expr: inner }
         | HirExprKind::UnsizeToDyn { expr: inner, .. }
+        | HirExprKind::DynUpcast { expr: inner, .. }
         | HirExprKind::UnionInit { value: inner, .. }
         | HirExprKind::UnionField { base: inner, .. }
         | HirExprKind::ArrayRepeat { value: inner, .. }

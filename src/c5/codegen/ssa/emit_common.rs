@@ -3508,7 +3508,7 @@ pub(crate) fn lower_unit<B: LowerTarget>(
     // coverage gap surfaces immediately. A recompaction retry supplies the
     // post-inline bodies directly; the walk and the -O passes that produced
     // them are skipped, the rest of the pipeline runs unchanged.
-    let walked = prebuilt.is_none();
+    let walked = prebuilt.as_ref().is_none_or(|p| p.run_opt);
     let graph_cell = core::cell::OnceCell::new();
     let graph = || graph_cell.get_or_init(|| super::shadow::ReachGraph::new(program, target));
     let pipeline = super::pipeline::Pipeline {
@@ -3519,7 +3519,7 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         Some(p) => (
             p.funcs,
             p.promoted_local_slots,
-            Some(p.reachable_owners),
+            (!p.run_opt).then_some(p.reachable_owners),
             p.param_ranges,
         ),
         None => (
@@ -3598,6 +3598,7 @@ pub(crate) fn lower_unit<B: LowerTarget>(
                     promoted_local_slots,
                     reachable_owners,
                     param_ranges,
+                    run_opt: false,
                 },
             }),
             stopped_at_data_liveness: true,
@@ -3673,7 +3674,7 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         .map(|s| (s.def_link_name(), s.code_align as usize))
         .collect();
     let marked = call_diagnostic_functions(program);
-    for (func_ssa, alloc_for) in ssa_funcs.iter().zip(ssa_allocs.iter()) {
+    for (func_ssa, alloc_for) in ssa_funcs.iter().zip(ssa_allocs) {
         let entry = super::FunctionEntry::of(func_ssa, &native);
         place_entry(b, &mut st, func_ssa, &entry, fn_align, &code_aligns);
         let (extern_data_names, extern_tls_names) = extern_symbol_names(program, func_ssa);
@@ -3688,7 +3689,7 @@ pub(crate) fn lower_unit<B: LowerTarget>(
             st.function_emit(),
             &inputs,
             func_ssa,
-            alloc_for,
+            &alloc_for,
             target,
             &native,
             imports,
@@ -3696,7 +3697,7 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         );
         #[cfg(feature = "std")]
         if super::dump::enabled(&native) {
-            b.dump_function(func_ssa, alloc_for, lowered.is_ok(), &mut ssa_dump);
+            b.dump_function(func_ssa, &alloc_for, lowered.is_ok(), &mut ssa_dump);
         }
         if let Err(e) = lowered {
             return Err(unsupported_error(&e, B::ARCH, &func_ssa.name));

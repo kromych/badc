@@ -1182,6 +1182,18 @@ fn asm_reaches_an_imported_object_through_its_slot() {
     }
 }
 
+/// A grouped section name past the 16 bytes of a Mach-O name field, cut
+/// there inside a character, names the image's section by its whole
+/// characters.
+#[test]
+fn a_long_section_name_is_cut_between_characters() {
+    let src = "__attribute__((section(\"ab$aaaaaaaaaaaa\u{e9}\"), used)) int x = 1;\n\
+               int main(void) { return x - 1; }\n";
+    let outcome =
+        build_and_run_outcome_with_options(src, "long-section-name", NativeOptions::default());
+    assert!(outcome.matches(0), "{outcome:?}");
+}
+
 /// Asm text names a symbol as Mach-O spells it, and only a symbol takes
 /// badc's name: `.pushsection __DATA,__badc_words` keeps its segment and
 /// section names while `_pushed_word` is the C object `pushed_word`.

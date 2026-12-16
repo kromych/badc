@@ -536,10 +536,20 @@ fn section64(
     }
 }
 
+/// The longest prefix of `name` whose characters a 16-byte name field holds
+/// whole.
+fn name_field(name: &str) -> &str {
+    let mut end = name.len().min(16);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    &name[..end]
+}
+
 /// `Section64` for one named section, declared inside `segname`.
 fn named_section64(n: &NamedOut<'_>, segname: &str, zerofill: bool) -> Section64 {
     use crate::c5::mach_o_name::{literal_type, section_pair};
-    let sectname = section_pair(n.name).map_or(&n.name[..n.name.len().min(16)], |(_, s)| s);
+    let sectname = section_pair(n.name).map_or_else(|| name_field(n.name), |(_, s)| s);
     let flags = match (zerofill, n.literals) {
         (true, _) => S_ZEROFILL,
         (false, Some(size)) => literal_type(size),
@@ -3874,6 +3884,26 @@ mod tests {
             p += cmdsize;
         }
         panic!("LC_DYLD_INFO_ONLY not found in load commands");
+    }
+
+    /// A name the 16-byte field cannot hold whole is cut at a character
+    /// boundary; a specifier's section name is taken as it is.
+    #[test]
+    fn a_section_name_is_cut_at_a_character_boundary() {
+        let named = |name| NamedOut {
+            name,
+            family: NamedFamily::Data,
+            literals: None,
+            start: 0,
+            size: 4,
+            addr: 0,
+            fileoff: 0,
+            align_log2: 2,
+        };
+        let cut = named_section64(&named("ab$aaaaaaaaaaaa\u{e9}"), "__DATA", false);
+        assert_eq!(&cut.sectname, b"ab$aaaaaaaaaaaa\0");
+        let pair = named_section64(&named("__DATA,__abcdef\u{e9}"), "__DATA", false);
+        assert_eq!(&pair.sectname[..11], "__abcdef\u{e9}\0".as_bytes());
     }
 
     /// The symbols of every section are found by index, so an address at

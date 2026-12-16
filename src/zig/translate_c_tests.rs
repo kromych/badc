@@ -1700,6 +1700,32 @@ fn a_file_scope_compound_literal_is_a_static_variable() {
 }
 
 #[test]
+fn a_converted_array_is_spelled_through_its_element_typedef() {
+    // An array converts to a pointer to its first element (C17 6.3.2.1p3),
+    // whose type Aro names through the typedef the array's declaration names
+    // its elements with.
+    let out = translate(
+        "typedef int row3[3];\n\
+         typedef int myint;\n\
+         typedef const int crow3[3];\n\
+         static row3 grid[2];\n\
+         static myint mi[4];\n\
+         static const row3 cg[2];\n\
+         static crow3 kg[2];\n\
+         struct S { row3 m[2]; myint v[2]; } s;\n\
+         static inline int k(row3 *p, const int *q, int *r, const row3 *cp) {\n    \
+         return (p == grid) + (q == grid[1]) + (grid == p) + (r == mi) + (p == s.m) + (r == s.v) + (cp == cg) + (cp == kg) + (q == *grid);\n\
+         }\n",
+    );
+    has(
+        &out,
+        &[
+            "    return (((((((@intFromBool(p == @as([*c]row3, @ptrCast(@alignCast(&grid)))) + @intFromBool(q == @as([*c]c_int, @ptrCast(@alignCast(&grid[@as(c_int, 1)]))))) + @intFromBool(@as([*c]row3, @ptrCast(@alignCast(&grid))) == p)) + @intFromBool(r == @as([*c]myint, @ptrCast(@alignCast(&mi))))) + @intFromBool(p == @as([*c]row3, @ptrCast(@alignCast(&s.m))))) + @intFromBool(r == @as([*c]myint, @ptrCast(@alignCast(&s.v))))) + @intFromBool(cp == @as([*c]const row3, @ptrCast(@alignCast(&cg))))) + @intFromBool(cp == @as([*c]crow3, @ptrCast(@alignCast(&kg))))) + @intFromBool(q == @as([*c]c_int, @ptrCast(@alignCast(&@as([*c]row3, @ptrCast(@alignCast(&grid))).*))));\n",
+        ],
+    );
+}
+
+#[test]
 fn a_pointer_to_a_qualified_array_typedef_qualifies_the_typedef() {
     // Aro keeps the qualifiers written on an array typedef on it, where C17
     // 6.7.3p10 gives them to the elements: `const row3 *` points to a

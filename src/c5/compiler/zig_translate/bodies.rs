@@ -1656,7 +1656,13 @@ impl<'c> Body<'_, 'c> {
         }
         if let Some(x) = self.array(e)? {
             let aligned = E::Builtin("alignCast", alloc::vec![E::AddrOf(Box::new(x))]);
-            return self.wrap(E::Builtin("ptrCast", alloc::vec![aligned]), self.ty(e), a);
+            let x = E::Builtin("ptrCast", alloc::vec![aligned]);
+            return Ok(match a {
+                As::With => {
+                    E::Builtin("as", alloc::vec![E::Atom(self.value_ty(e, self.ty(e))?), x])
+                }
+                As::No => x,
+            });
         }
         if let Some(name) = self.named(e) {
             return Ok(E::Ident(name));

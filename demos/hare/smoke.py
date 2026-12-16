@@ -37,13 +37,17 @@ Pipeline:
         the ``badc``-built ``harec`` and ``qbe`` plus ``badc`` as ``AS`` and
         ``LD``.
 
-  - With a badc built with the ``hare`` feature, the suites of
-    ``frontend.py``: badc's own Hare frontend over harec's tests, ``cmd/hare``
-    and the standard library's tests, each count against its floor.
+  - The suites of ``frontend.py``: badc's own Hare frontend over harec's
+    tests, ``cmd/hare`` and the standard library's tests, each count against
+    its floor.
 
-POSIX only: upstream Hare and harec target POSIX hosts (Linux / *BSD runtime);
+A badc without the ``hare`` feature, or an archive ``setup.py`` cannot fetch,
+fails the smoke.
+
+Upstream Hare and harec target POSIX hosts (Linux / *BSD runtime);
 ``patches/`` adds harec's Mach-O output and Darwin test runtime, and the
-Hare standard library's ``darwin`` platform.
+Hare standard library's ``darwin`` and ``windows`` platforms. On Windows,
+where QBE has no target, the smoke runs the suites of ``frontend.py`` only.
 Override the badc binary via ``BADC`` (default: ``target/release/badc``).
 """
 
@@ -675,17 +679,11 @@ def load_frontend():
     return frontend
 
 
-def main_windows(badc: Path, start: float) -> int:
+def main_windows(badc: Path, start: float, frontend) -> int:
     """QBE has no Windows target: Windows runs the `badc --hare` suites only."""
     r = subprocess.run([sys.executable, str(HARE_DIR / "setup.py")])
-    if r.returncode == _setup.MISSING_ASSET:
-        print(f"hare smoke skipped: asset not on release {_setup.RELEASE_TAG} yet")
-        return 0
     if r.returncode != 0:
         fail("setup.py")
-    frontend = load_frontend()
-    if not frontend.has_hare_frontend(badc):
-        fail("badc has no `hare` feature")
     with tempfile.TemporaryDirectory(prefix="hare-smoke-") as work_str:
         if frontend.run(badc, Path(work_str)) != 0:
             fail("`badc --hare` suites under their floors")
@@ -696,16 +694,16 @@ def main_windows(badc: Path, start: float) -> int:
 def main() -> int:
     start = time.monotonic()
     badc = resolve_badc()
+    frontend = load_frontend()
+    if not frontend.has_hare_frontend(badc):
+        fail(f"{badc} has no `hare` feature (cargo build --release --features \"full hare\")")
     if sys.platform.startswith("win"):
-        return main_windows(badc, start)
+        return main_windows(badc, start, frontend)
     cc = shutil.which("cc")
     if cc is None:
         fail("reference build: no host C compiler (cc) on PATH")
 
     r = subprocess.run([sys.executable, str(HARE_DIR / "setup.py")])
-    if r.returncode == _setup.MISSING_ASSET:
-        print(f"hare smoke skipped: asset not on release {_setup.RELEASE_TAG} yet")
-        return 0
     if r.returncode != 0:
         fail("setup.py")
 
@@ -758,10 +756,7 @@ def main() -> int:
         elif platform.system() == "Darwin":
             run_darwin_execution(badc, toolchains, work)
 
-        frontend = load_frontend()
-        if not frontend.has_hare_frontend(badc):
-            print("hare smoke: badc has no `hare` feature; the `badc --hare` suites are skipped")
-        elif frontend.run(badc, work) != 0:
+        if frontend.run(badc, work) != 0:
             fail("`badc --hare` suites under their floors")
 
     print(f"hare smoke OK ({time.monotonic() - start:.1f}s)")

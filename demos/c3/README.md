@@ -73,8 +73,8 @@ without `#error` directives must be accepted, one with them refused), each
 `test/unit` directory built with `--c3-test` and run, and every hosted
 `lib/std` module imported, built and linked, all with `--c3-stdlib lib/std`.
 The counts it measured are its floors (`FLOORS`, per host); a count below its
-floor, or a test file that crashes badc, fails it. Without the `c3` feature,
-or without the archive, it prints a skip and exits 0.
+floor, or a test file that crashes badc, fails it, as does a badc without the
+`c3` feature or an archive that cannot be fetched.
 
 | Host | Accepted | Refused (at every line) | `test/unit` | `lib/std` | Wall |
 | --- | --- | --- | --- | --- | --- |

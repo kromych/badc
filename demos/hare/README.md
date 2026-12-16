@@ -146,8 +146,8 @@ the patched tree against them.
      `-Wno-match-not-exhaustive`: 37 of their matches leave a type to the
      case-not-matched abort, which `harec` does not diagnose;
    * compares each count with the floor `FLOORS` records for the host and
-     fails when one is below it. It prints a skip and exits 0 when an archive
-     is not on the release or badc lacks the `hare` feature.
+     fails when one is below it. An archive not on the release, or a badc
+     without the `hare` feature, fails it.
 
 ```sh
 python3 demos/hare/frontend.py      # BADC names the compiler

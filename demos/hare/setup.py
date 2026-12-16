@@ -11,8 +11,8 @@ Each asset is verified against its pinned sha256 before extraction into
 harec emits Mach-O sections for an ``<arch>-darwin`` target and carries a
 Darwin test runtime, QBE writes an Apple section name unquoted, and the
 standard library and ``cmd/hare`` gain a ``darwin`` platform. Exits with
-status ``MISSING_ASSET`` when the release does not carry an asset yet; the
-smoke reports that as a skip.
+status ``MISSING_ASSET`` when the release does not carry an asset yet, which
+fails the smokes.
 """
 
 from __future__ import annotations

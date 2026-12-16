@@ -364,11 +364,11 @@ def verify_quadpack(badc: str, quadpack_root: str) -> None:
 def main() -> int:
     badc = find_badc()
     if not os.path.isfile(badc):
-        print(f"[skip] badc binary not found at {badc}")
-        return 0
+        print(f"[FAIL] badc binary not found at {badc}")
+        return 1
     if not has_fortran_feature(badc):
-        print(f"[skip] {badc} built without --features fortran")
-        return 0
+        print(f"[FAIL] {badc} built without --features fortran")
+        return 1
     if "FORTRAN_LIBS_DIR" not in os.environ:
         os.makedirs(SRC_DIR, exist_ok=True)
         setup.fetch_libs()

@@ -21,10 +21,9 @@ badc's C3 frontend over the same pinned c3c source tree:
      `main` and built and linked.
 
 Each count has a floor for the host in `FLOORS`; the script exits nonzero
-when a count falls below its floor or a file crashes badc. It exits 0 with
-a skip line when the c3c archive cannot be fetched or badc was built
-without the `c3` feature. Override the badc binary via `$BADC` (default:
-`target/release/badc[.exe]`).
+when a count falls below its floor or a file crashes badc, and when the c3c
+archive cannot be fetched or badc was built without the `c3` feature.
+Override the badc binary via `$BADC` (default: `target/release/badc[.exe]`).
 """
 
 from __future__ import annotations
@@ -229,13 +228,16 @@ def floors_for(host: str) -> dict[str, int]:
 def main() -> int:
     badc = smoke.resolve_badc()
     if not has_c3_frontend(badc):
-        log(f"skipped: {badc} has no `c3` feature (cargo build --release --features \"full c3\")")
-        return 0
-    try:
-        smoke.ensure_source()
-    except (subprocess.CalledProcessError, OSError) as e:
-        log(f"skipped: the pinned c3c archive is not available ({e})")
-        return 0
+        missing = f"{badc} has no `c3` feature (cargo build --release --features \"full c3\")"
+    else:
+        try:
+            smoke.ensure_source()
+            missing = ""
+        except (subprocess.CalledProcessError, OSError) as e:
+            missing = f"the pinned c3c archive is not available ({e})"
+    if missing:
+        print(f"c3 frontend smoke FAIL: {missing}", file=sys.stderr, flush=True)
+        return 1
     host = smoke.host_target()
     std = str(SRC / "lib" / "std")
     jobs = os.cpu_count() or 4

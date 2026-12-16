@@ -19,9 +19,9 @@ by ``badc --hare`` alone, with no harec and no QBE:
 
 Each count is compared with the floor ``FLOORS`` records for the host, and a
 count under its floor fails the run (exit 1). A host with no floors for a
-count prints it without a verdict. The run is skipped (exit 0) on a host that
-is not POSIX, when an archive is not on the release, and when badc was built
-without the ``hare`` feature. badc is ``$BADC``, or ``target/release/badc``.
+count prints it without a verdict. An archive ``setup.py`` cannot fetch, or a
+badc built without the ``hare`` feature, fails the run. badc is ``$BADC``, or
+``target/release/badc``.
 
     python3 demos/hare/frontend.py
 """
@@ -964,15 +964,11 @@ def run(badc: Path, work: Path) -> int:
 def main() -> int:
     start = time.monotonic()
     badc = _smoke.resolve_badc()
+    if not has_hare_frontend(badc):
+        fail(f"{badc} has no `hare` feature")
     r = subprocess.run([sys.executable, str(HARE_DIR / "setup.py")])
-    if r.returncode == _smoke._setup.MISSING_ASSET:
-        print(f"hare frontend suites skipped: asset not on release {_smoke._setup.RELEASE_TAG} yet")
-        return 0
     if r.returncode != 0:
         fail("setup.py")
-    if not has_hare_frontend(badc):
-        print("hare frontend suites skipped: badc has no `hare` feature")
-        return 0
     with tempfile.TemporaryDirectory(prefix="hare-frontend-") as work_str:
         rc = run(badc, Path(work_str))
     print(f"hare frontend suites {'OK' if rc == 0 else 'FAIL'} ({time.monotonic() - start:.1f}s)")

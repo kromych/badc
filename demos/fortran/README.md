@@ -58,5 +58,5 @@ python3 demos/fortran/smoke.py
 `smoke.py` fetches the four libraries at the commits
 `scripts/vendor_deps/build_fortran_libs.py` pins, from the vendor-deps mirror
 (`setup.py` fetches them and FCVS). Set `BADC=<path>` to override the `badc`
-binary, or `FORTRAN_LIBS_DIR=<dir>` to build other checkouts. With a `badc`
-built without `fortran`, `smoke.py` prints a skip and exits 0.
+binary, or `FORTRAN_LIBS_DIR=<dir>` to build other checkouts. A missing
+`badc`, or one built without `fortran`, fails `smoke.py`.

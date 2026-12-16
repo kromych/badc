@@ -214,6 +214,7 @@ const ABBREV_SUBROUTINE_TYPE_VOID_NO_PARAMS: u64 = 50;
 const ABBREV_ENUMERATION_TYPE_DECL: u64 = 51;
 const ABBREV_POINTER_TYPE_ADDR_CLASS: u64 = 52;
 const ABBREV_POINTER_TYPE_VOID_ADDR_CLASS: u64 = 53;
+const ABBREV_CU_NO_PC: u64 = 54;
 
 /// Compilation-unit header for `.debug_info` (DWARF 4, 32-bit form).
 #[repr(C, packed)]
@@ -263,17 +264,27 @@ const _: () = assert!(
 );
 
 /// Emit the relocatable DWARF triple plus the address-reloc list.
+///
+/// `breaks` are the text offsets where the code moves to another section;
+/// each run between them is a line-program sequence of its own.
 pub(crate) fn emit(
     program: &Program,
     build: &Build,
     source_path: &str,
     machine: super::Machine,
     target: super::Target,
+    breaks: &[u64],
 ) -> DwarfRelocatable {
     let debug_abbrev = build_debug_abbrev();
-    let (debug_line, line_relocs) = build_debug_line(program, build);
-    let (debug_info, debug_str, info_relocs, reloc_symbols) =
-        build_debug_info(source_path, program, build, machine, target);
+    let (debug_line, line_relocs) = build_debug_line(program, build, breaks);
+    let (debug_info, debug_str, info_relocs, reloc_symbols) = build_debug_info(
+        source_path,
+        program,
+        build,
+        machine,
+        target,
+        !breaks.is_empty(),
+    );
     DwarfRelocatable {
         debug_info,
         debug_abbrev,
@@ -780,6 +791,20 @@ const ABBREV_DECLS: &[AbbrevDecl] = &[
             (DW_AT_ADDRESS_CLASS, DW_FORM_UDATA),
         ],
     },
+    // A unit whose code spans sections states no pc range of its own, which
+    // DWARF 4 3.1.1 allows; consumers take its functions' ranges.
+    AbbrevDecl {
+        code: ABBREV_CU_NO_PC,
+        tag: DW_TAG_COMPILE_UNIT,
+        has_children: true,
+        attrs: &[
+            (DW_AT_PRODUCER, DW_FORM_STRP),
+            (DW_AT_LANGUAGE, DW_FORM_DATA1),
+            (DW_AT_NAME, DW_FORM_STRP),
+            (DW_AT_COMP_DIR, DW_FORM_STRP),
+            (DW_AT_STMT_LIST, DW_FORM_SEC_OFFSET),
+        ],
+    },
 ];
 
 fn build_debug_abbrev() -> Vec<u8> {
@@ -854,6 +879,7 @@ fn build_debug_info(
     build: &Build,
     machine: super::Machine,
     target: super::Target,
+    split: bool,
 ) -> (Vec<u8>, Vec<u8>, Vec<DwarfReloc>, Vec<String>) {
     let mut unit = RelocInfoUnit {
         program,
@@ -874,7 +900,7 @@ fn build_debug_info(
         static_types: Vec::new(),
         fn_facts: Vec::new(),
     };
-    unit.emit_cu_die(source_path);
+    unit.emit_cu_die(source_path, split);
     unit.emit_type_dies();
     unit.emit_enum_dies();
     unit.emit_static_variables();
@@ -898,18 +924,21 @@ impl RelocInfoUnit<'_> {
         });
     }
 
-    /// The CU DIE.
-    fn emit_cu_die(&mut self, source_path: &str) {
-        write_uleb128(&mut self.body, ABBREV_CU);
+    /// The CU DIE; a `split` unit's code spans sections and takes no range.
+    fn emit_cu_die(&mut self, source_path: &str, split: bool) {
+        let abbrev = if split { ABBREV_CU_NO_PC } else { ABBREV_CU };
+        write_uleb128(&mut self.body, abbrev);
         self.strp(&format!("badc {}", env!("CARGO_PKG_VERSION")));
         self.body.push(self.program.dwarf_language);
         self.strp(source_path);
         self.strp("");
-        let addr_width = self.addr_width;
-        self.reloc(addr_width, DwarfRelocTarget::Text, 0);
-        push_addr_slot(&mut self.body, addr_width);
-        let text_size = self.build.text.len() as u64;
-        self.body.extend_from_slice(&text_size.to_le_bytes());
+        if !split {
+            let addr_width = self.addr_width;
+            self.reloc(addr_width, DwarfRelocTarget::Text, 0);
+            push_addr_slot(&mut self.body, addr_width);
+            let text_size = self.build.text.len() as u64;
+            self.body.extend_from_slice(&text_size.to_le_bytes());
+        }
         self.reloc(DwarfRelocWidth::W4, DwarfRelocTarget::DebugLine, 0);
         self.body.extend_from_slice(&[0u8; 4]);
     }
@@ -1231,7 +1260,11 @@ fn static_storage_objects(program: &Program) -> Vec<usize> {
     out
 }
 
-fn build_debug_line(program: &Program, build: &Build) -> (Vec<u8>, Vec<DwarfReloc>) {
+fn build_debug_line(
+    program: &Program,
+    build: &Build,
+    breaks: &[u64],
+) -> (Vec<u8>, Vec<DwarfReloc>) {
     // File table: DWARF 4 uses 1-based file indices.
     // `standard_opcode_lengths` carries the operand count for each of the
     // 12 DWARF 4 standard opcodes (DW_LNS_copy through DW_LNS_set_isa); the
@@ -1265,17 +1298,19 @@ fn build_debug_line(program: &Program, build: &Build) -> (Vec<u8>, Vec<DwarfRelo
     let mut prog: Vec<u8> = Vec::new();
     let mut relocs: Vec<DwarfReloc> = Vec::new();
 
-    write_set_address_reloc(
-        &mut prog,
-        &mut relocs,
-        prefix_size,
-        0,
-        DwarfRelocWidth::addr(build.elf_class),
-    );
-
-    let mut state = LineState::new(0);
-    write_line_rows(&mut prog, build, &files, 0, &mut state);
-    state.end_sequence(&mut prog, build.text.len() as u64);
+    let end = build.text.len() as u64;
+    let mut starts: Vec<u64> = (breaks.iter().copied()).filter(|&b| b < end).collect();
+    starts.push(0);
+    starts.sort_unstable();
+    starts.dedup();
+    for (i, &start) in starts.iter().enumerate() {
+        let stop = starts.get(i + 1).copied().unwrap_or(end);
+        let width = DwarfRelocWidth::addr(build.elf_class);
+        write_set_address_reloc(&mut prog, &mut relocs, prefix_size, start as i64, width);
+        let mut state = LineState::new(start);
+        write_line_rows(&mut prog, build, &files, 0, &mut state, start..stop);
+        state.end_sequence(&mut prog, stop);
+    }
 
     let unit_length: u32 =
         (DEBUG_LINE_UNIT_HEADER_SIZE as u32 - 4) + hdr.len() as u32 + prog.len() as u32;
@@ -2272,7 +2307,7 @@ mod abbrev_golden {
              180000242e00030e11011207270c360b0000252e01030e11011207270c360b401800\
              00261600030e49130000271600030e00002826004913000029260000002a35004913\
              00002b350000002c3700491300002d37000000340f000b0b330f49130000350f000b\
-             0b330f000000"
+             0b330f0000361101250e130b030e1b0e1017000000"
         );
     }
 }

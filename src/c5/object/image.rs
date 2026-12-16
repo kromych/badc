@@ -341,7 +341,8 @@ fn unit_dwarf_at(
         Target::LinuxX64 | Target::WindowsX64 => super::Machine::X86_64,
         _ => super::Machine::Aarch64,
     };
-    let mut d = super::dwarf_reloc::emit(program, build, &program.source_path, machine, target);
+    let mut d =
+        super::dwarf_reloc::emit(program, build, &program.source_path, machine, target, &[]);
     let mut objects: alloc::collections::BTreeMap<&str, u64> = alloc::collections::BTreeMap::new();
     for s in &program.symbols {
         if s.class == crate::c5::token::Token::Glo as i64 && s.defined_here && !s.name.is_empty() {

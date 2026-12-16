@@ -1555,6 +1555,54 @@ fn a_native_link_folds_debug_str_across_units() {
     assert!(checked > 0, "the units carry no `.debug_str` references");
 }
 
+/// A function in a named code section takes its `DW_AT_low_pc` and a
+/// line-program sequence in that section, so both name its linked address
+/// when the link places the section apart from its unit's other code.
+#[test]
+fn debug_info_follows_a_function_into_its_named_code_section() {
+    use crate::c5::linker::link::link_native_objects;
+    use crate::c5::linker::object::parse_native_elf;
+
+    let compile = |src: &str| {
+        let copts = CompileOptions {
+            no_entry_point: true,
+            ..Default::default()
+        };
+        let program = Compiler::with_options(src.to_string(), Target::LinuxX64, copts)
+            .compile()
+            .expect("compile");
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            debug_info: true,
+            ..Default::default()
+        };
+        let bytes = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
+        parse_native_elf(&bytes).expect("parse")
+    };
+    let a = compile(
+        "__attribute__((section(\"mytext\"))) int named(int x) { return x * 3; }\n\
+         int first(int x) { return named(x) + 1; }\n",
+    );
+    let b = compile("int second(int x) { return x - 1; }\n");
+    let merged = link_native_objects(&[a, b]).expect("link");
+    let at = merged.defined.get("named").expect("named is defined").value;
+    let offsets = |relocs: &[crate::c5::linker::link::DebugTextReloc]| -> Vec<u64> {
+        relocs.iter().map(|r| r.merged_text_offset).collect()
+    };
+    let (info, line) = (
+        offsets(&merged.debug_info_text_relocs),
+        offsets(&merged.debug_line_text_relocs),
+    );
+    assert!(
+        info.contains(&at),
+        "no DW_AT_low_pc at `named`, {at:#x}: {info:x?}"
+    );
+    assert!(
+        line.contains(&at),
+        "no line sequence at `named`, {at:#x}: {line:x?}"
+    );
+}
+
 #[test]
 fn emit_relocs_survive_into_final_elf() {
     use crate::c5::linker::link::link_native_objects;

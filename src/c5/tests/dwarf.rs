@@ -636,6 +636,49 @@ fn multi_tu_lldb_step_crosses_translation_unit_boundary() {
     remove_image(&path);
 }
 
+/// A function in a named code section takes a line-program sequence and a
+/// `DW_AT_low_pc` in that section, so lldb stops in it at its first
+/// statement wherever the link places the section.
+#[test]
+fn lldb_stops_in_a_function_of_a_named_code_section() {
+    let src_a = r#"
+        __attribute__((section("__TEXT,__mytext"))) int named(int x) {
+            int y = x * 3;
+            return y + 1;
+        }
+        extern int other(int x);
+        int main() { return named(4) + other(1) == 15 ? 0 : 1; }
+        "#;
+    let src_b = r#"
+        int other(int x) {
+            return x + 1;
+        }
+        "#;
+    let path =
+        build_signed_mach_o_two_units(src_a, "tu_named.c", src_b, "tu_other.c", "named_code_lldb");
+    let Some(out) = lldb_batch(
+        &path,
+        &["breakpoint set --name named", "run", "frame info", "quit"],
+    ) else {
+        eprintln!("lldb not on PATH -- skipping named code section lldb test");
+        remove_image(&path);
+        return;
+    };
+    let line = (super::with_prelude(src_a).lines())
+        .position(|l| l.contains("int y = x * 3;"))
+        .unwrap()
+        + 1;
+    assert!(
+        out.contains("stop reason = breakpoint 1.1") && !out.contains("locations"),
+        "expected one breakpoint location, hit:\n{out}"
+    );
+    assert!(
+        out.contains(&format!("named(x=4) at tu_named.c:{line}")),
+        "expected lldb to stop in `named` at tu_named.c:{line}:\n{out}"
+    );
+    remove_image(&path);
+}
+
 #[test]
 fn lldb_backtrace_has_no_duplicate_caller_frame() {
     // A function's `.debug_frame` FDE must mark `DW_CFA_advance_loc`

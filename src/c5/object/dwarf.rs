@@ -972,32 +972,36 @@ impl LineState {
     }
 }
 
-/// One row per source-position change the SSA emit recorded, at `base` plus
-/// the native offset.
+/// One row per source-position change the SSA emit recorded in the native
+/// offsets `span`, at `base` plus the native offset.
 pub(super) fn write_line_rows(
     buf: &mut Vec<u8>,
     build: &Build,
     files: &[u64],
     base: u64,
     state: &mut LineState,
+    span: core::ops::Range<u64>,
 ) {
+    let within = |n: usize| span.contains(&(n as u64));
     let mut func_starts: Vec<usize> = build
         .func_ent_pcs
         .iter()
         .filter_map(|&pc| build.pc_to_native.get(pc).copied())
-        .filter(|&n| n != usize::MAX)
+        .filter(|&n| n != usize::MAX && within(n))
         .collect();
     func_starts.sort_unstable();
     func_starts.dedup();
     let mut func_start_iter = func_starts.iter().copied().peekable();
     // `prologue_end` goes on a function's first row at or past its
     // post-prologue anchor; a test ahead of the frame has rows before it.
-    let mut anchors: Vec<usize> = build.func_prologue_native.values().copied().collect();
+    let mut anchors: Vec<usize> = (build.func_prologue_native.values().copied())
+        .filter(|&a| within(a))
+        .collect();
     anchors.sort_unstable();
     let mut anchor_iter = anchors.into_iter().peekable();
     let mut prologue_end_pending = false;
     for row in &build.ssa_line_rows {
-        if row.line == 0 {
+        if row.line == 0 || !within(row.at) {
             continue;
         }
         let (native, at) = (row.at, (i64::from(row.line), u64::from(row.col)));

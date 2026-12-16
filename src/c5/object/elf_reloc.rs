@@ -4406,6 +4406,10 @@ impl<'a> RelocWriter<'a> {
     /// tables.
     fn emit_debug_relocs(&mut self) -> Result<(), C5Error> {
         let (program, build) = (self.program, self.build);
+        let carve = &self.layout.carve;
+        let breaks: Vec<u64> = (carve.text_ranges.iter())
+            .flat_map(|r| [r.old_lo, r.old_hi])
+            .collect();
         let dwarf = if cfg!(feature = "debuginfo") && build.debug_info {
             dwarf_reloc::emit(
                 program,
@@ -4413,6 +4417,7 @@ impl<'a> RelocWriter<'a> {
                 program.source_path.as_str(),
                 self.machine,
                 self.target,
+                &breaks,
             )
         } else {
             dwarf_reloc::DwarfRelocatable::default()
@@ -4431,13 +4436,20 @@ impl<'a> RelocWriter<'a> {
         {
             table.reserve(relocs.len() * ELF64_RELA_SIZE);
             for r in relocs {
-                if let Some(rela) = dwarf_reloc_to_elf_rela(
+                if let Some(mut rela) = dwarf_reloc_to_elf_rela(
                     r,
                     self.abi,
                     section_syms,
                     &dwarf.reloc_symbols,
                     &obj_sym,
                 )? {
+                    // Code moved to a named section is addressed from it.
+                    if matches!(r.target, DwarfRelocTarget::Text)
+                        && let Some((e, at)) = carve.map_text(r.addend as u64)
+                    {
+                        rela.r_info = (carve.sym_idx[e] << 32) | (rela.r_info & 0xffff_ffff);
+                        rela.r_addend = at as i64;
+                    }
                     write_struct(table, &rela);
                 }
             }

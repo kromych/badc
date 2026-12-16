@@ -3444,3 +3444,426 @@ fn main() -> i32 {
         42,
     );
 }
+
+#[test]
+fn test_phase22_linux_openvmm_openhcl_regressions() {
+    run_rust_both(
+        r#"
+use std::any::Any;
+use std::future::Future;
+use std::marker::PhantomData;
+use std::mem::MaybeUninit;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::task::{Context, Poll};
+
+// 1. Associated-type return trait-bound propagation (serde_json Compound::end).
+trait SerSeq {
+    type Ok;
+    type Error;
+    fn elem(&mut self, v: i32) -> Result<(), Self::Error>;
+    fn end(self) -> Result<Self::Ok, Self::Error>;
+}
+trait SerMap {
+    type Ok;
+    type Error;
+    fn entry(&mut self, k: &str, v: i32) -> Result<(), Self::Error>;
+    fn end(self) -> Result<Self::Ok, Self::Error>;
+}
+trait SerTupleVar {
+    type Ok;
+    type Error;
+    fn field(&mut self, v: i32) -> Result<(), Self::Error>;
+    fn end(self) -> Result<Self::Ok, Self::Error>;
+}
+macro_rules! tri {
+    ($e:expr) => {
+        match $e {
+            Ok(val) => val,
+            Err(err) => return Err(err),
+        }
+    };
+}
+trait MiniSer: Sized {
+    type Ok;
+    type Error;
+    type Seq: SerSeq<Ok = Self::Ok, Error = Self::Error>;
+    type Map: SerMap<Ok = Self::Ok, Error = Self::Error>;
+    type Tv: SerTupleVar<Ok = Self::Ok, Error = Self::Error>;
+    fn ser_seq(self) -> Result<Self::Seq, Self::Error>;
+    fn ser_map(self) -> Result<Self::Map, Self::Error>;
+    fn ser_tv(self) -> Result<Self::Tv, Self::Error>;
+    fn collect_seq(self, xs: &[i32]) -> Result<Self::Ok, Self::Error> {
+        let mut serializer = tri!(self.ser_seq());
+        for &x in xs {
+            tri!(serializer.elem(x));
+        }
+        serializer.end()
+    }
+}
+struct JsonSink<'a>(&'a mut String);
+struct JsonCompound<'a> {
+    out: &'a mut String,
+    first: bool,
+}
+impl<'a> SerMap for JsonCompound<'a> {
+    type Ok = ();
+    type Error = ();
+    fn entry(&mut self, k: &str, v: i32) -> Result<(), ()> {
+        if !self.first {
+            self.out.push(',');
+        }
+        self.first = false;
+        self.out.push_str(k);
+        self.out.push(':');
+        self.out.push_str(&v.to_string());
+        Ok(())
+    }
+    fn end(self) -> Result<(), ()> {
+        self.out.push('}');
+        Ok(())
+    }
+}
+impl<'a> SerSeq for JsonCompound<'a> {
+    type Ok = ();
+    type Error = ();
+    fn elem(&mut self, v: i32) -> Result<(), ()> {
+        if !self.first {
+            self.out.push(',');
+        }
+        self.first = false;
+        self.out.push_str(&v.to_string());
+        Ok(())
+    }
+    fn end(self) -> Result<(), ()> {
+        self.out.push(']');
+        Ok(())
+    }
+}
+impl<'a> SerTupleVar for JsonCompound<'a> {
+    type Ok = ();
+    type Error = ();
+    fn field(&mut self, v: i32) -> Result<(), ()> {
+        SerSeq::elem(self, v)
+    }
+    fn end(self) -> Result<(), ()> {
+        self.out.push_str("]}");
+        Ok(())
+    }
+}
+impl<'a> MiniSer for JsonSink<'a> {
+    type Ok = ();
+    type Error = ();
+    type Seq = JsonCompound<'a>;
+    type Map = JsonCompound<'a>;
+    type Tv = JsonCompound<'a>;
+    fn ser_seq(self) -> Result<JsonCompound<'a>, ()> {
+        self.0.push('[');
+        Ok(JsonCompound { out: self.0, first: true })
+    }
+    fn ser_map(self) -> Result<JsonCompound<'a>, ()> {
+        self.0.push('{');
+        Ok(JsonCompound { out: self.0, first: true })
+    }
+    fn ser_tv(self) -> Result<JsonCompound<'a>, ()> {
+        self.0.push_str("{\"V\":[");
+        Ok(JsonCompound { out: self.0, first: true })
+    }
+}
+fn run_ser_seq<S: MiniSer>(xs: &[i32], s: S) -> Result<S::Ok, S::Error> {
+    s.collect_seq(xs)
+}
+fn run_ser_map<S: MiniSer>(s: S) -> Result<S::Ok, S::Error> {
+    let mut m = s.ser_map()?;
+    m.entry("k", 7)?;
+    m.end()
+}
+fn run_ser_tv<S: MiniSer>(s: S) -> Result<S::Ok, S::Error> {
+    let mut tv = match MiniSer::ser_tv(s) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    tv.field(9)?;
+    tv.end()
+}
+
+// 2. Default trait method subst shadowing (ArrayField<ByteField> + VecField<ByteField>)
+//    and match-arm unbound `.cast()` deferral (mesh_protobuf / mesh_channel_core).
+struct InplaceOpt<'a, T>(&'a mut MaybeUninit<T>, bool);
+impl<'a, T> InplaceOpt<'a, T> {
+    unsafe fn new_init_unchecked(slot: &'a mut MaybeUninit<T>) -> Self {
+        Self(slot, true)
+    }
+    fn uninit(slot: &'a mut MaybeUninit<T>) -> Self {
+        Self(slot, false)
+    }
+    fn set(&mut self, v: T) {
+        self.0.write(v);
+        self.1 = true;
+    }
+    fn get_or_insert(&mut self, v: T) -> &mut T {
+        if !self.1 {
+            self.0.write(v);
+            self.1 = true;
+        }
+        unsafe { self.0.assume_init_mut() }
+    }
+    fn take(&mut self) -> Option<T> {
+        if self.1 {
+            self.1 = false;
+            Some(unsafe { self.0.assume_init_read() })
+        } else {
+            None
+        }
+    }
+}
+macro_rules! inplace_some {
+    ($v:ident) => {
+        let mut $v = core::mem::MaybeUninit::new($v);
+        let mut $v = unsafe { InplaceOpt::new_init_unchecked(&mut $v) };
+    };
+}
+trait FieldDec<T, R>: Sized {
+    fn read_field(item: &mut InplaceOpt<'_, T>, r: R) -> Result<(), ()>;
+    fn read_field_in_seq(item: &mut InplaceOpt<'_, T>, r: R) -> Result<(), ()> {
+        Self::read_field(item, r)
+    }
+}
+struct ByteEnc;
+impl<R> FieldDec<u8, R> for ByteEnc {
+    fn read_field(item: &mut InplaceOpt<'_, u8>, _r: R) -> Result<(), ()> {
+        item.set(5);
+        Ok(())
+    }
+}
+struct VecEnc<E>(E);
+impl<T, R, E: FieldDec<T, R>> FieldDec<Vec<T>, R> for VecEnc<E> {
+    fn read_field(item: &mut InplaceOpt<'_, Vec<T>>, r: R) -> Result<(), ()> {
+        let vec = item.get_or_insert(Vec::new());
+        let mut slot = MaybeUninit::uninit();
+        let mut v = InplaceOpt(&mut slot, false);
+        E::read_field_in_seq(&mut v, r)?;
+        vec.push(v.take().unwrap());
+        Ok(())
+    }
+}
+struct ArrEnc<E>(E);
+impl<T, R, E: FieldDec<T, R>, const N: usize> FieldDec<[T; N], R> for ArrEnc<E> {
+    fn read_field(item: &mut InplaceOpt<'_, [T; N]>, r: R) -> Result<(), ()> {
+        let vec = Vec::with_capacity(N);
+        inplace_some!(vec);
+        VecEnc::<E>::read_field_in_seq(&mut vec, r)?;
+        let v = vec.take().unwrap();
+        if v.len() == N {
+            item.set(v.try_into().ok().unwrap());
+        }
+        Ok(())
+    }
+}
+trait DefEnc {
+    type Enc;
+}
+impl DefEnc for u8 {
+    type Enc = ByteEnc;
+}
+impl<T: DefEnc, const N: usize> DefEnc for [T; N] {
+    type Enc = ArrEnc<T::Enc>;
+}
+enum Payload<T> {
+    Msg(T),
+    Other,
+}
+fn decode_inplace<T: Default + Copy + DefEnc>(flag: bool) -> Result<T, ()>
+where
+    T::Enc: FieldDec<T, ()>,
+{
+    let mut storage: MaybeUninit<Payload<T>> = MaybeUninit::uninit();
+    let mut item: Option<Payload<T>> = if flag {
+        Some(Payload::Msg(T::default()))
+    } else {
+        None
+    };
+    let mut v = match item.as_mut() {
+        Some(Payload::Msg(f0)) => {
+            let p = f0 as *mut T;
+            unsafe { InplaceOpt::new_init_unchecked(&mut *p.cast::<MaybeUninit<T>>()) }
+        }
+        _ => {
+            let p = storage.as_mut_ptr().cast::<u8>();
+            InplaceOpt::uninit(unsafe { &mut *p.cast() })
+        }
+    };
+    <T::Enc as FieldDec<_, _>>::read_field_in_seq(&mut v, ())?;
+    Ok(v.take().unwrap())
+}
+
+// 3. Const + runtime strict_sub_signed / strict_add_signed / strict_sub_unsigned.
+const NOMINAL: u32 = 30000;
+const LIMIT: i32 = 5000;
+const LIMIT_LO: u32 = NOMINAL.strict_sub_signed(LIMIT);
+const LIMIT_HI: u32 = NOMINAL.strict_add_signed(LIMIT);
+const SUB_NEG: u32 = NOMINAL.strict_sub_signed(-5000);
+const SIGNED_SUB_U: i32 = 10i32.strict_sub_unsigned(25u32);
+const SIGNED_ADD_U: i32 = (-10i32).strict_add_unsigned(25u32);
+
+// 4. Poll::Ready(Ok(v)) with v: ! combined across match arms (async-task).
+struct NeverFut;
+impl Future for NeverFut {
+    type Output = !;
+    fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<!> {
+        Poll::Pending
+    }
+}
+fn poll_catch<F: Future>(
+    f: Pin<&mut F>,
+    cx: &mut Context<'_>,
+    propagate: bool,
+) -> Poll<Result<F::Output, Box<dyn Any + Send>>> {
+    let poll = if propagate {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            <F as Future>::poll(f, cx)
+        })) {
+            Ok(Poll::Ready(v)) => Poll::Ready(Ok(v)),
+            Ok(Poll::Pending) => Poll::Pending,
+            Err(e) => Poll::Ready(Err(e)),
+        }
+    } else {
+        <F as Future>::poll(f, cx).map(Ok)
+    };
+    poll
+}
+
+// 5. Loop with `break None` + concrete `break Some(cancelled)` + `cancelled.into()`,
+//    alongside generic `ArgReg<Num>` with explicit `From<*mut T>` + identity `.into()`.
+#[derive(Debug, PartialEq)]
+struct Cancelled(u32);
+#[derive(Debug, PartialEq)]
+enum WorkerErr {
+    Cancelled(Cancelled),
+}
+impl From<Cancelled> for WorkerErr {
+    fn from(c: Cancelled) -> Self {
+        WorkerErr::Cancelled(c)
+    }
+}
+fn run_cancel_loop(stop: bool) -> Result<bool, WorkerErr> {
+    let cancelled = loop {
+        if stop {
+            break Some(Cancelled(9));
+        }
+        break None;
+    };
+    if let Some(cancelled) = cancelled {
+        return Err(cancelled.into());
+    }
+    Ok(true)
+}
+struct Reg0;
+struct Reg1;
+struct ArgReg<Num>(usize, PhantomData<Num>);
+impl<Num, T> From<*mut T> for ArgReg<Num> {
+    fn from(p: *mut T) -> Self {
+        ArgReg(p as usize, PhantomData)
+    }
+}
+fn slice_mut_regs<N0, N1>(buf: &mut [u8]) -> (ArgReg<N0>, ArgReg<N1>) {
+    (ArgReg(buf.as_mut_ptr() as usize, PhantomData), ArgReg(buf.len(), PhantomData))
+}
+fn take_regs(a0: ArgReg<Reg0>, a1: ArgReg<Reg1>) -> usize {
+    a0.0 ^ a1.0
+}
+
+// 6. StructLit with `result: Ok(())` + subsequent `v.result?`, and nested-ref deref inference.
+struct WrapVisitor<S, E> {
+    ser: S,
+    result: Result<(), E>,
+}
+fn test_struct_field_try(ok: bool) -> Result<u32, &'static str> {
+    let mut v = WrapVisitor {
+        ser: 40u32,
+        result: Ok(()),
+    };
+    if !ok {
+        v.result = Err("boom");
+    }
+    v.result?;
+    Ok(v.ser + 2)
+}
+struct RawSer<W, F>(W, F);
+enum RawCompound<'a, W, F> {
+    Raw { ser: &'a mut RawSer<W, F> },
+}
+struct RawEmitter<'a, W, F>(&'a mut RawSer<W, F>);
+impl<'a, W, F> RawEmitter<'a, W, F> {
+    fn tag(self) -> u32 {
+        7
+    }
+}
+impl<'a, W, F> RawCompound<'a, W, F> {
+    fn emit(&mut self) -> u32 {
+        match self {
+            RawCompound::Raw { ser } => RawEmitter(ser).tag(),
+        }
+    }
+}
+
+fn main() -> i32 {
+    // UpperHex alternate prefix is lowercase `0x` with uppercase hex digits.
+    assert_eq!(format!("{:#X}", 0xdead_beefu32), "0xDEADBEEF");
+    assert_eq!(format!("{:#X}", 0x12ab_cdef_0001_0002u128), "0x12ABCDEF00010002");
+
+    let mut j1 = String::new();
+    run_ser_seq(&[1, 2, 3], JsonSink(&mut j1)).unwrap();
+    assert_eq!(j1, "[1,2,3]");
+    let mut j2 = String::new();
+    run_ser_map(JsonSink(&mut j2)).unwrap();
+    assert_eq!(j2, "{k:7}");
+    let mut j3 = String::new();
+    run_ser_tv(JsonSink(&mut j3)).unwrap();
+    assert_eq!(j3, "{\"V\":[9]}");
+
+    assert_eq!(decode_inplace::<[u8; 1]>(true).unwrap(), [5]);
+    assert_eq!(decode_inplace::<[u8; 1]>(false).unwrap(), [5]);
+    let mut vslot: MaybeUninit<[Vec<u8>; 1]> = MaybeUninit::uninit();
+    let mut vopt = InplaceOpt(&mut vslot, false);
+    <ArrEnc<VecEnc<ByteEnc>> as FieldDec<[Vec<u8>; 1], ()>>::read_field(&mut vopt, ()).unwrap();
+    assert_eq!(vopt.take().unwrap()[0], vec![5u8]);
+
+    assert_eq!(LIMIT_LO, 25000);
+    assert_eq!(LIMIT_HI, 35000);
+    assert_eq!(SUB_NEG, 35000);
+    assert_eq!(SIGNED_SUB_U, -15);
+    assert_eq!(SIGNED_ADD_U, 15);
+    assert_eq!(NOMINAL.strict_add_signed(-1200).clamp(LIMIT_LO, LIMIT_HI), 28800);
+    assert_eq!(0u32.checked_sub_signed(i32::MIN), Some(0x8000_0000));
+    assert_eq!(0x8000_0000u32.checked_sub_signed(i32::MIN), None);
+
+    let waker = std::task::Waker::noop();
+    let mut cx = Context::from_waker(waker);
+    let mut nf = NeverFut;
+    assert!(matches!(poll_catch(unsafe { Pin::new_unchecked(&mut nf) }, &mut cx, true), Poll::Pending));
+    assert!(matches!(poll_catch(unsafe { Pin::new_unchecked(&mut nf) }, &mut cx, false), Poll::Pending));
+
+    assert_eq!(run_cancel_loop(false), Ok(true));
+    assert_eq!(run_cancel_loop(true), Err(WorkerErr::Cancelled(Cancelled(9))));
+    let mut buf = [1u8, 2, 3, 4];
+    let (r0, r1) = slice_mut_regs(&mut buf);
+    assert_ne!(take_regs(r0.into(), r1.into()), 0);
+
+    assert_eq!(test_struct_field_try(true), Ok(42));
+    assert_eq!(test_struct_field_try(false), Err("boom"));
+
+    let mut rs = RawSer(1u32, 2u64);
+    let mut rc = RawCompound::Raw { ser: &mut rs };
+    assert_eq!(rc.emit(), 7);
+
+    let atoms: Vec<AtomicU8> = std::iter::repeat_n(0, 4).map(AtomicU8::new).collect();
+    assert_eq!(atoms.len(), 4);
+    assert_eq!(atoms[0].load(Ordering::Relaxed), 0);
+
+    42
+}
+"#,
+        42,
+    );
+}

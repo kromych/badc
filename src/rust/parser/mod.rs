@@ -1064,7 +1064,7 @@ impl<'a> Parser<'a> {
         trimmed[..trimmed.len() - 1].iter().any(|s| {
             matches!(
                 s.as_str(),
-                "core" | "std" | "alloc" | "__private" | "__rt" | "reexport"
+                "core" | "std" | "alloc" | "arch" | "__private" | "__rt" | "reexport"
             )
         })
     }

@@ -79,7 +79,7 @@ fn extract_naked_asm_block(block: &HirBlock) -> Option<&str> {
 
 fn extract_naked_asm(expr: &HirExpr) -> Option<&str> {
     match &expr.kind {
-        HirExprKind::NakedAsm(s) => Some(s.as_str()),
+        HirExprKind::NakedAsm { template, .. } => Some(template.as_str()),
         HirExprKind::Block { block, .. } => extract_naked_asm_block(block),
         _ => None,
     }
@@ -92,14 +92,9 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
     if let Some(asm_text) = extract_naked_asm_block(&f.body) {
         let mut b = SsaBuilder::new(ent_pc, abi.params.len(), false);
         b.set_name(f.link_name.clone());
-        let mut template = String::new();
-        if m.target.is_x86_64() {
-            template.push_str(".intel_syntax noprefix\n");
-        }
-        template.push_str(asm_text);
         let _ = b.inline_asm(
             alloc::boxed::Box::new(AsmBlock {
-                template: template.into_bytes(),
+                template: asm_text.as_bytes().to_vec(),
                 operands: Vec::new(),
                 clobber_regs: 0,
                 clobber_fp_regs: 0,
@@ -878,8 +873,38 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         self.terminated = true;
     }
 
+    pub(super) fn emit_freestanding_panic(&mut self, msg: &str) {
+        if let Some(ph_fid) = self.m.hir.panic_handler
+            && let Some(&ph_pc) = self.m.fn_ent_pcs.get(&ph_fid)
+        {
+            let info_slot = self.b.alloc_synthetic_struct(16, 8);
+            let info_addr = self.local_addr_tracked(info_slot);
+            let msg_off = self.m.intern_bytes(msg.as_bytes(), false);
+            let msg_ptr = self.b.imm_data(msg_off);
+            let msg_len = self.b.imm(msg.len() as i64);
+            self.b.store(info_addr, msg_ptr, StoreKind::I64);
+            let len_addr = self.b.binop_imm(BinOp::Add, info_addr, 8);
+            self.b.store(len_addr, msg_len, StoreKind::I64);
+            let _ = self.b.call(
+                ph_pc,
+                vec![info_addr],
+                1,
+                false,
+                FpMask::EMPTY,
+                CallConv::Target,
+            );
+        }
+        let _ = self.b.intrinsic(Intrinsic::Trap as i64, Vec::new());
+        self.b.unreachable();
+        self.terminated = true;
+    }
+
     pub(super) fn emit_trap_with_msg(&mut self, msg: &str) {
         if self.terminated {
+            return;
+        }
+        if self.m.freestanding || self.m.hir.panic_handler.is_some() {
+            self.emit_freestanding_panic(msg);
             return;
         }
         let mut text = String::from("panicked: ");
@@ -2193,12 +2218,22 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     let bb_done = self.b.new_block();
                     self.b.branch_nonzero(sz, bb_free, bb_done);
                     self.b.switch_to(bb_free);
-                    let free_b = self.m.ensure_c_binding("free");
-                    let fc = self
-                        .b
-                        .call_ext(free_b, vec![data_ptr], FpMask::EMPTY, false);
                     let mut fw = ArgWidths::default();
                     fw.set(0, 8);
+                    let fc = if let Some(fs_free_pc) = self.m.freestanding_alloc_pc_for("free") {
+                        self.b.call(
+                            fs_free_pc,
+                            vec![data_ptr],
+                            1,
+                            false,
+                            FpMask::EMPTY,
+                            CallConv::Target,
+                        )
+                    } else {
+                        let free_b = self.m.ensure_c_binding("free");
+                        self.b
+                            .call_ext(free_b, vec![data_ptr], FpMask::EMPTY, false)
+                    };
                     self.b.set_call_arg_widths(fc, fw);
                     self.b.jmp(bb_done);
                     self.b.switch_to(bb_done);
@@ -2222,10 +2257,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirExprKind::BuiltinFloat { op, lhs, rhs } => {
                 self.eval_builtin_float(*op, lhs, rhs.as_deref(), ty)
             }
-            HirExprKind::NakedAsm(asm_text) => {
+            HirExprKind::NakedAsm { template, .. } => {
                 let _ = self.b.inline_asm(
                     alloc::boxed::Box::new(AsmBlock {
-                        template: asm_text.as_bytes().to_vec(),
+                        template: template.as_bytes().to_vec(),
                         operands: Vec::new(),
                         clobber_regs: 0,
                         clobber_fp_regs: 0,
@@ -2267,6 +2302,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 IrVal::Void
             }
             HirExprKind::Panic { fmt, args } => {
+                if self.m.freestanding || self.m.hir.panic_handler.is_some() {
+                    self.emit_freestanding_panic(fmt.as_deref().unwrap_or("panicked"));
+                    return IrVal::Void;
+                }
                 if let Some(fstr) = fmt {
                     self.emit_write_stderr_bytes(b"panicked: ");
                     self.emit_format_print(true, true, fstr, args);
@@ -3588,21 +3627,32 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let mut c5_ops: Vec<AsmOperand> = Vec::with_capacity(operands.len());
         let mut args: Vec<ValueId> = Vec::with_capacity(operands.len());
         let mut post_writes: Vec<(ValueId, &HirExpr, TypeId)> = Vec::new();
+        let is_a64 = self.m.target.is_aarch64();
+        let mut pre_template = String::new();
+        let mut post_template = String::new();
 
-        let map_reg = |reg: HirAsmReg| -> (AsmConstraint, u8, bool, u32, u32) {
+        let map_reg = |reg: HirAsmReg| -> (AsmConstraint, u8, bool, u32, u32, Option<u8>) {
             match reg {
-                HirAsmReg::Reg => (AsmConstraint::Reg, 0, false, 0, 0),
-                HirAsmReg::Fp => (AsmConstraint::Fp, 0, true, 0, 0),
-                HirAsmReg::FpLimit(lim) => (AsmConstraint::Fp, lim, true, 0, 0),
-                HirAsmReg::FixedGp(r) => (AsmConstraint::Fixed(r), 0, false, 1u32 << r, 0),
-                HirAsmReg::FixedFp(r) => (AsmConstraint::Fp, 0, true, 0, 1u32 << r),
+                HirAsmReg::Reg => (AsmConstraint::Reg, 0, false, 0, 0, None),
+                HirAsmReg::Fp => (AsmConstraint::Fp, 0, true, 0, 0, None),
+                HirAsmReg::FpLimit(lim) => (AsmConstraint::Fp, lim, true, 0, 0, None),
+                HirAsmReg::FixedGp(r) if is_a64 && matches!(r, 16 | 17) => {
+                    (AsmConstraint::Reg, 0, false, 1u32 << r, 0, Some(r))
+                }
+                HirAsmReg::FixedGp(r) => (AsmConstraint::Fixed(r), 0, false, 1u32 << r, 0, None),
+                HirAsmReg::FixedFp(r) => (AsmConstraint::Fp, 0, true, 0, 1u32 << r, None),
             }
         };
 
         for op in operands {
+            let op_idx = c5_ops.len();
             match op {
                 HirAsmOperand::In { reg, expr } => {
-                    let (constraint, fp_limit, is_fp, gpr_c, fpr_c) = map_reg(*reg);
+                    let (constraint, fp_limit, is_fp, gpr_c, fpr_c, a64_scratch) = map_reg(*reg);
+                    if let Some(sr) = a64_scratch {
+                        use core::fmt::Write as _;
+                        let _ = writeln!(pre_template, "mov x{sr}, %x{op_idx}");
+                    }
                     clobber_regs |= gpr_c;
                     clobber_fp_regs |= fpr_c;
                     let val = self.eval_expr(expr);
@@ -3673,7 +3723,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     place,
                     ty: oty,
                 } => {
-                    let (constraint, fp_limit, is_fp, gpr_c, fpr_c) = map_reg(*reg);
+                    let (constraint, fp_limit, is_fp, gpr_c, fpr_c, a64_scratch) = map_reg(*reg);
+                    if let Some(sr) = a64_scratch {
+                        use core::fmt::Write as _;
+                        let _ = writeln!(post_template, "mov %x{op_idx}, x{sr}");
+                    }
                     clobber_regs |= gpr_c;
                     clobber_fp_regs |= fpr_c;
                     let (slot_addr, width) = if is_fp {
@@ -3716,7 +3770,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     out_place,
                     ty: oty,
                 } => {
-                    let (constraint, fp_limit, is_fp, gpr_c, fpr_c) = map_reg(*reg);
+                    let (constraint, fp_limit, is_fp, gpr_c, fpr_c, a64_scratch) = map_reg(*reg);
+                    if let Some(sr) = a64_scratch {
+                        use core::fmt::Write as _;
+                        let _ = writeln!(pre_template, "mov x{sr}, %x{op_idx}");
+                        let _ = writeln!(post_template, "mov %x{op_idx}, x{sr}");
+                    }
                     clobber_regs |= gpr_c;
                     clobber_fp_regs |= fpr_c;
                     let in_val = self.eval_expr(in_expr);
@@ -3769,9 +3828,22 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
         }
 
+        let full_template = if pre_template.is_empty() && post_template.is_empty() {
+            template.as_bytes().to_vec()
+        } else {
+            let mut s = pre_template;
+            s.push_str(template);
+            if !post_template.is_empty() {
+                if !s.is_empty() && !s.ends_with('\n') {
+                    s.push('\n');
+                }
+                s.push_str(&post_template);
+            }
+            s.into_bytes()
+        };
         let is_basic = c5_ops.is_empty() && labels.is_empty();
         let block = AsmBlock {
-            template: template.as_bytes().to_vec(),
+            template: full_template,
             operands: c5_ops,
             clobber_regs,
             clobber_fp_regs,

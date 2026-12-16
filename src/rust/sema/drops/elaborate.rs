@@ -2584,8 +2584,16 @@ impl<'a> DropElaborator<'a> {
                 })
             }
 
-            HirExprKind::NakedAsm(s) => Ok(HirExpr {
-                kind: HirExprKind::NakedAsm(s),
+            HirExprKind::NakedAsm {
+                template,
+                sym_fns,
+                sym_globals,
+            } => Ok(HirExpr {
+                kind: HirExprKind::NakedAsm {
+                    template,
+                    sym_fns,
+                    sym_globals,
+                },
                 ty,
                 span,
             }),

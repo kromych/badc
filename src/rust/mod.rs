@@ -42,6 +42,8 @@ pub struct CompileOptions {
     pub runtime_checks: bool,
     pub test_mode: bool,
     pub debug_assertions: bool,
+    pub freestanding: bool,
+    pub no_fp_regs: bool,
     pub cfg_flags: BTreeSet<String>,
     pub cfg_kvs: BTreeMap<String, Vec<String>>,
 }
@@ -53,6 +55,8 @@ impl Default for CompileOptions {
             runtime_checks: true,
             test_mode: false,
             debug_assertions: true,
+            freestanding: false,
+            no_fp_regs: false,
             cfg_flags: BTreeSet::new(),
             cfg_kvs: BTreeMap::new(),
         }
@@ -77,6 +81,16 @@ impl CompileOptions {
 
     pub fn with_debug_assertions(mut self, enabled: bool) -> Self {
         self.debug_assertions = enabled;
+        self
+    }
+
+    pub fn with_freestanding(mut self, enabled: bool) -> Self {
+        self.freestanding = enabled;
+        self
+    }
+
+    pub fn with_no_fp_regs(mut self, enabled: bool) -> Self {
+        self.no_fp_regs = enabled;
         self
     }
 
@@ -137,6 +151,7 @@ pub fn analyze_graph(
     let config = SemaConfig {
         target: opts.target,
         test_mode: opts.test_mode,
+        freestanding: opts.freestanding,
         child_files: graph.child_files,
         extern_crates: graph.extern_crates,
         extern_crate_deps: graph.extern_crate_deps,
@@ -175,6 +190,8 @@ pub fn compile_graph_with_links(
     let lower = LowerOptions {
         runtime_checks: opts.runtime_checks,
         test_mode: opts.test_mode,
+        freestanding: opts.freestanding,
+        no_fp_regs: opts.no_fp_regs,
     };
     let links = core::mem::take(&mut hir.native_links);
     Ok((

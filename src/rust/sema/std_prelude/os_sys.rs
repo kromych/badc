@@ -392,11 +392,45 @@ pub mod process {
 
     pub struct Stdio {
         mode: u8,
+        fd: i32,
     }
     impl Stdio {
-        pub fn inherit() -> Stdio { Stdio { mode: 0 } }
-        pub fn piped() -> Stdio { Stdio { mode: 1 } }
-        pub fn null() -> Stdio { Stdio { mode: 2 } }
+        pub fn inherit() -> Stdio { Stdio { mode: 0, fd: -1 } }
+        pub fn piped() -> Stdio { Stdio { mode: 1, fd: -1 } }
+        pub fn null() -> Stdio { Stdio { mode: 2, fd: -1 } }
+    }
+    #[cfg(not(target_os = "windows"))]
+    impl crate::convert::From<crate::io::PipeReader> for Stdio {
+        fn from(r: crate::io::PipeReader) -> Stdio {
+            Stdio { mode: 3, fd: crate::os::fd::IntoRawFd::into_raw_fd(r) }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    impl crate::convert::From<crate::io::PipeWriter> for Stdio {
+        fn from(w: crate::io::PipeWriter) -> Stdio {
+            Stdio { mode: 3, fd: crate::os::fd::IntoRawFd::into_raw_fd(w) }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    impl crate::convert::From<crate::fs::File> for Stdio {
+        fn from(f: crate::fs::File) -> Stdio {
+            Stdio { mode: 3, fd: crate::os::fd::IntoRawFd::into_raw_fd(f) }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    impl crate::convert::From<crate::os::fd::OwnedFd> for Stdio {
+        fn from(fd: crate::os::fd::OwnedFd) -> Stdio {
+            Stdio { mode: 3, fd: crate::os::fd::IntoRawFd::into_raw_fd(fd) }
+        }
+    }
+    impl crate::convert::From<ChildStdin> for Stdio {
+        fn from(c: ChildStdin) -> Stdio { Stdio { mode: 3, fd: c.fd } }
+    }
+    impl crate::convert::From<ChildStdout> for Stdio {
+        fn from(c: ChildStdout) -> Stdio { Stdio { mode: 3, fd: c.fd } }
+    }
+    impl crate::convert::From<ChildStderr> for Stdio {
+        fn from(c: ChildStderr) -> Stdio { Stdio { mode: 3, fd: c.fd } }
     }
 
     pub struct ChildStdin {
@@ -551,8 +585,23 @@ pub mod process {
         stdin_cfg: u8,
         stdout_cfg: u8,
         stderr_cfg: u8,
+        stdin_fd: i32,
+        stdout_fd: i32,
+        stderr_fd: i32,
         uid: crate::option::Option<u32>,
         gid: crate::option::Option<u32>,
+    }
+    impl crate::fmt::Debug for Command {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Write::write_str(f, self.program.as_str())?;
+            let mut i: usize = 0;
+            while i < self.args.len() {
+                crate::fmt::Write::write_str(f, " ")?;
+                crate::fmt::Write::write_str(f, self.args[i].as_str())?;
+                i += 1;
+            }
+            crate::result::Result::Ok(())
+        }
     }
     impl Command {
         pub fn new<S: crate::convert::AsRef<crate::ffi::OsStr>>(program: S) -> Command {
@@ -565,6 +614,9 @@ pub mod process {
                 stdin_cfg: 0,
                 stdout_cfg: 0,
                 stderr_cfg: 0,
+                stdin_fd: -1,
+                stdout_fd: -1,
+                stderr_fd: -1,
                 uid: crate::option::Option::None,
                 gid: crate::option::Option::None,
             }
@@ -646,9 +698,24 @@ pub mod process {
             self.cwd = crate::option::Option::Some(String::from(s));
             self
         }
-        pub fn stdin(&mut self, cfg: Stdio) -> &mut Command { self.stdin_cfg = cfg.mode; self }
-        pub fn stdout(&mut self, cfg: Stdio) -> &mut Command { self.stdout_cfg = cfg.mode; self }
-        pub fn stderr(&mut self, cfg: Stdio) -> &mut Command { self.stderr_cfg = cfg.mode; self }
+        pub fn stdin<T: crate::convert::Into<Stdio>>(&mut self, cfg: T) -> &mut Command {
+            let s: Stdio = cfg.into();
+            self.stdin_cfg = s.mode;
+            self.stdin_fd = s.fd;
+            self
+        }
+        pub fn stdout<T: crate::convert::Into<Stdio>>(&mut self, cfg: T) -> &mut Command {
+            let s: Stdio = cfg.into();
+            self.stdout_cfg = s.mode;
+            self.stdout_fd = s.fd;
+            self
+        }
+        pub fn stderr<T: crate::convert::Into<Stdio>>(&mut self, cfg: T) -> &mut Command {
+            let s: Stdio = cfg.into();
+            self.stderr_cfg = s.mode;
+            self.stderr_fd = s.fd;
+            self
+        }
         pub fn __set_uid(&mut self, id: u32) -> &mut Command { self.uid = crate::option::Option::Some(id); self }
         pub fn __set_gid(&mut self, id: u32) -> &mut Command { self.gid = crate::option::Option::Some(id); self }
         pub fn __exec(&mut self) -> Error {
@@ -752,6 +819,11 @@ pub mod process {
                     if in_pipe >= 0 {
                         let _ = dup2(in_pipe, 0);
                         let _ = close(in_pipe);
+                    } else if self.stdin_cfg == 3 && self.stdin_fd >= 0 {
+                        if self.stdin_fd != 0 {
+                            let _ = dup2(self.stdin_fd, 0);
+                            let _ = close(self.stdin_fd);
+                        }
                     } else if self.stdin_cfg == 2 {
                         let dn = open(b"/dev/null\0".as_ptr() as *const crate::ffi::c_char, 0);
                         if dn >= 0 { let _ = dup2(dn, 0); let _ = close(dn); }
@@ -759,6 +831,11 @@ pub mod process {
                     if out_pipe >= 0 {
                         let _ = dup2(out_pipe, 1);
                         let _ = close(out_pipe);
+                    } else if self.stdout_cfg == 3 && self.stdout_fd >= 0 {
+                        if self.stdout_fd != 1 {
+                            let _ = dup2(self.stdout_fd, 1);
+                            let _ = close(self.stdout_fd);
+                        }
                     } else if self.stdout_cfg == 2 {
                         let dn = open(b"/dev/null\0".as_ptr() as *const crate::ffi::c_char, 1);
                         if dn >= 0 { let _ = dup2(dn, 1); let _ = close(dn); }
@@ -766,6 +843,11 @@ pub mod process {
                     if err_pipe >= 0 {
                         let _ = dup2(err_pipe, 2);
                         let _ = close(err_pipe);
+                    } else if self.stderr_cfg == 3 && self.stderr_fd >= 0 {
+                        if self.stderr_fd != 2 {
+                            let _ = dup2(self.stderr_fd, 2);
+                            let _ = close(self.stderr_fd);
+                        }
                     } else if self.stderr_cfg == 2 {
                         let dn = open(b"/dev/null\0".as_ptr() as *const crate::ffi::c_char, 1);
                         if dn >= 0 { let _ = dup2(dn, 2); let _ = close(dn); }
@@ -836,6 +918,9 @@ pub mod process {
                 if in_fds[0] >= 0 { let _ = close(in_fds[0]); }
                 if out_fds[1] >= 0 { let _ = close(out_fds[1]); }
                 if err_fds[1] >= 0 { let _ = close(err_fds[1]); }
+                if self.stdin_cfg == 3 && self.stdin_fd >= 0 { let _ = close(self.stdin_fd); self.stdin_fd = -1; }
+                if self.stdout_cfg == 3 && self.stdout_fd >= 0 { let _ = close(self.stdout_fd); self.stdout_fd = -1; }
+                if self.stderr_cfg == 3 && self.stderr_fd >= 0 { let _ = close(self.stderr_fd); self.stderr_fd = -1; }
             }
             Result::Ok(Child {
                 stdin: if in_fds[1] >= 0 { crate::option::Option::Some(ChildStdin { fd: in_fds[1] }) } else { crate::option::Option::None },
@@ -1727,24 +1812,41 @@ pub mod panic {
         panic!("panic_any")
     }
     pub struct PanicHookInfo {
-        __priv: u8,
+        pub __msg: &'static str,
     }
     impl PanicHookInfo {
         pub fn location(&self) -> crate::option::Option<&Location> {
             crate::option::Option::None
         }
+        pub fn message(&self) -> &'static str {
+            if self.__msg.is_empty() { "panicked" } else { self.__msg }
+        }
         pub fn payload_as_str(&self) -> crate::option::Option<&str> {
-            crate::option::Option::None
+            if self.__msg.is_empty() {
+                crate::option::Option::None
+            } else {
+                crate::option::Option::Some(self.__msg)
+            }
         }
     }
     impl crate::fmt::Display for PanicHookInfo {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            f.write_str("panicked")
+            if self.__msg.is_empty() {
+                f.write_str("panicked")
+            } else {
+                f.write_str(self.__msg)
+            }
         }
     }
     impl crate::fmt::Debug for PanicHookInfo {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            f.write_str("PanicHookInfo")
+            f.write_str("PanicHookInfo(")?;
+            if self.__msg.is_empty() {
+                f.write_str("panicked")?;
+            } else {
+                f.write_str(self.__msg)?;
+            }
+            f.write_str(")")
         }
     }
     pub type PanicInfo = PanicHookInfo;

@@ -287,6 +287,16 @@ impl<'a> BodyChecker<'a> {
             }
             false
         }
+        if self.sema.config.freestanding || self.sema.panic_handler.is_some() {
+            return Ok(HirExpr {
+                kind: HirExprKind::Panic {
+                    fmt: Some(String::from(fmt)),
+                    args: Vec::new(),
+                },
+                ty: TY_NEVER,
+                span,
+            });
+        }
         let all_direct = hargs
             .iter()
             .all(|h| is_direct_panic_ty(&self.sema.types, h.ty));
@@ -474,47 +484,79 @@ impl<'a> BodyChecker<'a> {
             _ => unreachable!(),
         };
 
-        // Unwrap nested references `&mut (&mut W)` down to a single `&mut W`.
-        while let TypeKind::Ref { inner, .. } = self.sema.types.get(htarget.ty).clone()
-            && matches!(self.sema.types.get(inner), TypeKind::Ref { .. })
-        {
-            htarget = HirExpr {
+        // If `&T` itself directly implements `core::fmt::Write` or `std::io::Write`
+        // (e.g. `impl fmt::Write for &BootLogger`), keep `&T` as `w_ty` and pass `&mut (&T)`
+        // rather than stripping the reference to `T`.
+        let io_write_tid_pre = self.sema.core_trait_id("io", "Write");
+        let direct_ref_write = matches!(
+            self.sema.types.get(htarget.ty),
+            TypeKind::Ref { mutable: false, .. }
+        ) && (self
+            .sema
+            .find_trait_impl_method(htarget.ty, "write_str", Some(write_tid))
+            .is_some()
+            || io_write_tid_pre.is_some_and(|iwt| {
+                self.sema
+                    .find_trait_impl_method(htarget.ty, "write_all", Some(iwt))
+                    .is_some()
+            }));
+        if !direct_ref_write {
+            // Unwrap nested references `&mut (&mut W)` down to a single `&mut W`.
+            while let TypeKind::Ref { inner, .. } = self.sema.types.get(htarget.ty).clone()
+                && matches!(self.sema.types.get(inner), TypeKind::Ref { .. })
+            {
+                htarget = HirExpr {
+                    kind: HirExprKind::Unary {
+                        op: UnaryOp::Deref,
+                        expr: Box::new(htarget),
+                    },
+                    ty: inner,
+                    span: target_span,
+                };
+            }
+        }
+        let (w_ty, w_ref_ty, w_init) = if direct_ref_write {
+            let inner = htarget.ty;
+            let mut_ref = self.sema.types.intern_ref(true, inner);
+            let init = HirExpr {
                 kind: HirExprKind::Unary {
-                    op: UnaryOp::Deref,
+                    op: UnaryOp::AddrOfMut,
                     expr: Box::new(htarget),
                 },
-                ty: inner,
+                ty: mut_ref,
                 span: target_span,
             };
-        }
-        let (w_ty, w_ref_ty, w_init) = match self.sema.types.get(htarget.ty).clone() {
-            TypeKind::Ref { inner, .. } => {
-                let mut_ref = self.sema.types.intern_ref(true, inner);
-                let init = if htarget.ty == mut_ref {
-                    htarget
-                } else {
-                    HirExpr {
-                        kind: HirExprKind::Cast {
+            (inner, mut_ref, init)
+        } else {
+            match self.sema.types.get(htarget.ty).clone() {
+                TypeKind::Ref { inner, .. } => {
+                    let mut_ref = self.sema.types.intern_ref(true, inner);
+                    let init = if htarget.ty == mut_ref {
+                        htarget
+                    } else {
+                        HirExpr {
+                            kind: HirExprKind::Cast {
+                                expr: Box::new(htarget),
+                            },
+                            ty: mut_ref,
+                            span: target_span,
+                        }
+                    };
+                    (inner, mut_ref, init)
+                }
+                _ => {
+                    let inner = htarget.ty;
+                    let mut_ref = self.sema.types.intern_ref(true, inner);
+                    let init = HirExpr {
+                        kind: HirExprKind::Unary {
+                            op: UnaryOp::AddrOfMut,
                             expr: Box::new(htarget),
                         },
                         ty: mut_ref,
                         span: target_span,
-                    }
-                };
-                (inner, mut_ref, init)
-            }
-            _ => {
-                let inner = htarget.ty;
-                let mut_ref = self.sema.types.intern_ref(true, inner);
-                let init = HirExpr {
-                    kind: HirExprKind::Unary {
-                        op: UnaryOp::AddrOfMut,
-                        expr: Box::new(htarget),
-                    },
-                    ty: mut_ref,
-                    span: target_span,
-                };
-                (inner, mut_ref, init)
+                    };
+                    (inner, mut_ref, init)
+                }
             }
         };
 
@@ -752,6 +794,42 @@ impl<'a> BodyChecker<'a> {
                     span,
                 });
             }
+            if let Some(dm_tid) = self.sema.core_trait_id("ops", "DerefMut")
+                && let Some((dm_imp_idx, dm_imp_subst, dm_fdecl, dm_fattrs, dm_mod, dm_file)) = self
+                    .sema
+                    .find_trait_impl_method(w_ty, "deref_mut", Some(dm_tid))
+                && let Ok(dm_fid) = self.instantiate_trait_method_direct(
+                    dm_imp_idx,
+                    dm_imp_subst,
+                    &dm_fdecl,
+                    &dm_fattrs,
+                    dm_mod,
+                    dm_file,
+                    w_ty,
+                    "deref_mut",
+                    span,
+                )
+            {
+                let dm_ret_ty = self.sema.fn_sigs[dm_fid.0 as usize].ret;
+                if dm_ret_ty != w_ref_ty {
+                    let dm_call = HirExpr {
+                        kind: HirExprKind::CallDirect {
+                            callee: dm_fid,
+                            args: vec![w_init],
+                        },
+                        ty: dm_ret_ty,
+                        span: target_span,
+                    };
+                    return self.check_format_write_hir(
+                        dm_call,
+                        target_span,
+                        newline,
+                        fmt,
+                        checked_args,
+                        span,
+                    );
+                }
+            }
             return Err(RustError::new(
                 Phase::Sema,
                 target_span,
@@ -790,6 +868,14 @@ impl<'a> BodyChecker<'a> {
         }];
 
         let mut push_try_step = |this: &mut Self, call: HirExpr| {
+            if call.ty == TY_NEVER {
+                let cspan = call.span;
+                stmts.push(HirStmt::Expr {
+                    expr: call,
+                    span: cspan,
+                });
+                return;
+            }
             let err_lid = this.alloc_local(String::from("__fmt_e"), err_ty, false, false, span);
             let mexpr = HirExpr {
                 kind: HirExprKind::Match {
@@ -962,6 +1048,10 @@ impl<'a> BodyChecker<'a> {
                     let arg_span = raw_ha.span;
                     let ha = self.auto_deref_all(raw_ha);
                     let arg_ty = ha.ty;
+                    if arg_ty == TY_NEVER {
+                        push_try_step(self, ha);
+                        continue;
+                    }
                     let w_local = HirExpr {
                         kind: HirExprKind::Local(w_lid),
                         ty: w_ref_ty,

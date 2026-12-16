@@ -1641,6 +1641,56 @@ fn zig_runs_translated_file_scope_compound_literals() {
     assert_eq!(Command::new(&bin).output().unwrap().status.code(), Some(26));
 }
 
+/// Arithmetic on translated enumerated operands, typed as Aro types it,
+/// computes the values C gives it.
+#[test]
+fn zig_runs_translated_enumerated_arithmetic() {
+    let dir = TempDir::new("badc-cli-zig-c-enum-arith");
+    let files = [
+        (
+            "enums.h",
+            "enum E { EA, EB = 5 };
+             enum S { SN = -1, SP = 3 };
+             static inline int el(enum S s, enum E e) {
+                 return (s < 5) + (s + 1) + (s >> 1) + (e >> 1) + (1 + e);
+             }
+             static inline int ek(int x, enum E e, enum S s) {
+                 x += e;
+                 e += x;
+                 s += 1;
+                 return e ? e : s;
+             }
+             static inline int k(void) { return el(SP, EB) + ek(2, EB, SN) * 2; }
+",
+        ),
+        (
+            "main.zig",
+            "const c = @import(\"c\");
+             pub fn main() u8 {
+                 return @intCast(c.k());
+             }
+",
+        ),
+    ];
+    for (name, text) in files {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let bin = exe_path(&dir, "enum_arith");
+    let out = badc()
+        .arg(format!("--zig-dep=c={}", dir.join("enums.h").display()))
+        .arg(dir.join("main.zig"))
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(Command::new(&bin).output().unwrap().status.code(), Some(38));
+}
+
 /// A translated pointer to a qualified array typedef points to the qualified
 /// typedef, and the casts that drop the qualifiers write through it.
 #[test]

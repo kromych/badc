@@ -857,6 +857,32 @@ fn enumerations_convert_as_aro_types_them() {
     has(&out, &["    return @bitCast(c);\n"]);
 }
 
+/// Integer arithmetic has the type Aro's usual arithmetic conversions give
+/// its operands' types, a shift on an enumerated operand the type Aro's
+/// promotion keeps, and a compound assignment computes in the conversions'
+/// type. Aro converts no constant between an enumerated type and its
+/// integer type (Result.castToInt).
+#[test]
+fn enumerated_operands_type_their_operations_as_aro_does() {
+    let out = translate(
+        "enum E { EA, EB = 5 };\nenum S { SN = -1, SP = 3 };\n\
+         static inline int el(enum S s, enum E e) { \
+         return (s < 5) + (s + 1) + (s >> 1) + (e >> 1) + (1 + e); }\n\
+         static inline int ek(int x, enum E e, enum S s) { \
+         x += e; e += x; s += 1; return e ? e : s; }\n",
+    );
+    has(
+        &out,
+        &[
+            "    return (((@intFromBool(s < @as(c_int, 5)) + (s + @as(c_int, 1))) + \
+             (s >> @intCast(@as(c_int, 1)))) + @as(c_int, @bitCast(e >> @intCast(@as(enum_E, 1))))) + \
+             (@as(c_int, 1) + @as(c_int, @bitCast(e)));\n}\n",
+            "    x += @bitCast(e);\n    e +%= @bitCast(x);\n    s += 1;\n    \
+             return @bitCast(if (e != 0) e else @as(enum_E, @bitCast(s)));\n}\n",
+        ],
+    );
+}
+
 /// A narrow string literal is a Zig string, escaped as std.zig.stringEscape
 /// does; it converts as is to a pointer to its `const` element and through
 /// `@constCast` otherwise, and is indexed and tested as written

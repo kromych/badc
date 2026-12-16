@@ -255,15 +255,20 @@ impl<'c> Body<'_, 'c> {
         ast.source_forms.get(&e).unwrap_or(&ast.exprs[e as usize])
     }
 
-    /// The type of `e` as Aro gives it: arithmetic on an enumerated type
-    /// keeps it where C17 6.3.1.8 gives its integer type. An array compound
-    /// literal, whose node holds its element type, converts to a pointer to
-    /// its first element (C17 6.3.2.1p3).
+    /// The type of `e` as Aro gives it: integer arithmetic takes Aro's usual
+    /// arithmetic conversions of its operands' types, and a shift or unary
+    /// operation on an enumerated operand Aro's promotion. Those count an
+    /// enumerated type as signed and keep it where C17 6.3.1.8 gives its
+    /// integer type. An array compound literal, whose node holds its element
+    /// type, converts to a pointer to its first element (C17 6.3.2.1p3).
     fn ty(&self, e: ExprId) -> i64 {
         if let Some(&(Spelling::ArrayAddress { ty, .. } | Spelling::Row { ty })) =
             self.f.ast.spellings.get(&e)
         {
             return ty;
+        }
+        if let Some(lhs) = self.renormalized(e) {
+            return self.ty(lhs);
         }
         let ty = expr_ty(self.node(e));
         let aro = match *self.node(e) {
@@ -274,18 +279,51 @@ impl<'c> Body<'_, 'c> {
                 };
             }
             Expr::Binary { op, lhs, rhs, .. } if enum_arith(op) => {
-                self.enum_common(self.ty(lhs), self.ty(rhs))
+                self.int_common(self.ty(lhs), self.ty(rhs))
             }
-            Expr::Unary {
+            Expr::Ternary {
+                then_e,
+                else_e,
+                elvis: false,
+                ..
+            } => self.int_common(
+                self.ty(self.written(then_e, ty)),
+                self.ty(self.written(else_e, ty)),
+            ),
+            Expr::Binary {
+                op: BinOp::Shl | BinOp::Shr | BinOp::Shru,
+                lhs: child,
+                ..
+            }
+            | Expr::Unary {
                 op: UnOp::Neg | UnOp::BitNot,
                 child,
                 ..
-            } => aro_promote(self.ty(child)),
+            } => {
+                let t = self.ty(child);
+                aro_promote(t).filter(|_| ct::enum_id_of(t).is_some())
+            }
             _ => return ty,
         };
-        match aro.filter(|&t| ct::enum_id_of(t).is_some() && same(ct::without_enum(t), ty)) {
-            Some(t) => t,
-            None => ty,
+        aro.unwrap_or(ty)
+    }
+
+    /// The usual arithmetic conversions of integer types `a` and `b`.
+    fn int_common(&self, a: i64, b: i64) -> Option<i64> {
+        let int = |t| int(t) || ct::is_bool_ty(t);
+        (int(a) && int(b)).then(|| self.common(a, b))
+    }
+
+    /// The operation whose result `e` renormalizes to the width of its type
+    /// (C17 6.2.5p9), as the front end masks an unsigned `+`, `-` or `*`.
+    fn renormalized(&self, e: ExprId) -> Option<ExprId> {
+        match (self.f.ast.spellings.get(&e), self.node(e)) {
+            (Some(Spelling::Mask), &Expr::Binary { lhs, ty, .. })
+                if aro_eql(expr_ty(self.node(lhs)), ty) =>
+            {
+                Some(lhs)
+            }
+            _ => None,
         }
     }
 
@@ -1159,7 +1197,13 @@ impl<'c> Body<'_, 'c> {
         tys: (i64, i64),
         used: bool,
     ) -> R<S> {
-        let (ty, op_ty) = tys;
+        let shift = matches!(op, BinOp::Shl | BinOp::Shr | BinOp::Shru);
+        // Aro computes the operation in the type its usual arithmetic
+        // conversions give the left operand and `rhs` (Parser.assignExpr).
+        let (ty, op_ty) = match shift {
+            true => tys,
+            false => (tys.0, self.int_common(tys.0, self.ty(rhs)).unwrap_or(tys.1)),
+        };
         if !int(ty) && !fp(ty) || !int(op_ty) && !fp(op_ty) {
             return Err(());
         }
@@ -1167,7 +1211,6 @@ impl<'c> Body<'_, 'c> {
         let simple = (same(ty, op_ty) && !signed_div)
             .then(|| assign_op(op, wraps(ty)))
             .flatten();
-        let shift = matches!(op, BinOp::Shl | BinOp::Shr | BinOp::Shru);
         let rhs_value = |b: &mut Self| match shift {
             true => Ok(E::Builtin("intCast", alloc::vec![b.count(lhs, rhs)?])),
             false => b.arith_coerced(rhs, op_ty),
@@ -1307,6 +1350,11 @@ impl<'c> Body<'_, 'c> {
             return match self.named(e) {
                 Some(name) if aro_eql(from, to) => Ok(E::Ident(name)),
                 Some(name) => self.wrap_named(E::Ident(name), (to, td), a),
+                // Aro inserts no conversion between an enumerated type and
+                // its integer type (Result.castToInt).
+                None if aro_eql(from, to) => {
+                    self.wrap(E::Atom(self.literal_text(e, val as u64)), from, a)
+                }
                 None => self.wrap_named(E::Atom(self.literal_text(e, val as u64)), (to, td), a),
             };
         }
@@ -1667,15 +1715,15 @@ impl<'c> Body<'_, 'c> {
         if let Some(name) = self.named(e) {
             return Ok(E::Ident(name));
         }
+        if let Some(lhs) = self.renormalized(e) {
+            return self.expr(lhs, As::With);
+        }
         match (self.f.ast.spellings.get(&e), self.node(e)) {
             (Some(Spelling::LogicalNot), &Expr::Binary { lhs, .. }) => {
                 return Ok(E::Prefix("!", Box::new(self.promoted_cond(lhs)?)));
             }
             (Some(Spelling::BitNot), &Expr::Binary { lhs, ty, .. }) => {
                 return Ok(E::Prefix("~", Box::new(self.operand(lhs, ty)?)));
-            }
-            (Some(Spelling::Mask), &Expr::Binary { lhs, ty, .. }) if aro_eql(self.ty(lhs), ty) => {
-                return self.expr(lhs, As::With);
             }
             _ => {}
         }
@@ -1743,6 +1791,7 @@ impl<'c> Body<'_, 'c> {
                 let (x, y) = match int(ty) || fp(ty) {
                     true => {
                         let (t, f) = (self.written(then_e, ty), self.written(else_e, ty));
+                        let ty = self.ty(e);
                         let to = (ty, self.common_name(t, f, ty));
                         (self.arith_operand(t, to)?, self.arith_operand(f, to)?)
                     }

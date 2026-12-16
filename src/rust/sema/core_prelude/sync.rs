@@ -1204,6 +1204,18 @@ pub mod sync {
         }
     }
 
+    impl crate::default::Default for Arc<str> {
+        fn default() -> Arc<str> {
+            <Arc<str> as crate::convert::From<&str>>::from("")
+        }
+    }
+
+    impl<T> crate::default::Default for Arc<[T]> {
+        fn default() -> Arc<[T]> {
+            <Arc<[T]> as crate::convert::From<crate::vec::Vec<T>>>::from(crate::vec::Vec::<T>::new())
+        }
+    }
+
     impl<T: crate::default::Default> crate::default::Default for Arc<T> {
         fn default() -> Arc<T> {
             Arc::new(T::default())

@@ -125,13 +125,20 @@ fn compile_rust_sources(cli: &Cli, rust_sources: &[String], stdin: &StdinSource)
     compile_rust_sources_with_links(cli, rust_sources, stdin).program
 }
 
+fn rust_stats_enabled() -> bool {
+    std::env::var_os("BADC_RUST_STATS").is_some()
+}
+
 fn compile_rust_sources_with_links(
     cli: &Cli,
     rust_sources: &[String],
     stdin: &StdinSource,
 ) -> RustCompileResult {
+    let stats = rust_stats_enabled();
     let (mut hir, opts) = analyze_rust_sources(cli, rust_sources, stdin);
+    let t_prune = stats.then(std::time::Instant::now);
     badc::rust::irgen::prune_unreachable_bodies(&mut hir, opts.test_mode, opts.freestanding);
+    let prune_ms = t_prune.map(|t| t.elapsed().as_secs_f64() * 1000.0);
     let native_links = hir.native_links.clone();
     let mut raw_dylib_imports: BTreeMap<String, Vec<String>> = BTreeMap::new();
     if opts.target.binary_format() == badc::BinaryFormat::Pe {
@@ -154,8 +161,14 @@ fn compile_rust_sources_with_links(
         freestanding: opts.freestanding,
         no_fp_regs: opts.no_fp_regs,
     };
+    let t_lower = stats.then(std::time::Instant::now);
+    let program = lower_to_program(&hir, opts.target, lower);
+    if let (Some(pm), Some(tl)) = (prune_ms, t_lower) {
+        let lower_ms = tl.elapsed().as_secs_f64() * 1000.0;
+        eprintln!("rust-stats: prune={pm:.1}ms lower={lower_ms:.1}ms");
+    }
     RustCompileResult {
-        program: lower_to_program(&hir, opts.target, lower),
+        program,
         native_links,
         raw_dylib_imports,
     }
@@ -166,6 +179,8 @@ fn analyze_rust_sources(
     rust_sources: &[String],
     stdin: &StdinSource,
 ) -> (HirProgram, CompileOptions) {
+    let stats = rust_stats_enabled();
+    let t_parse = stats.then(std::time::Instant::now);
     let opts = build_compile_options(cli);
     let cfg = opts.cfg_context();
     let root_path = &rust_sources[0];
@@ -794,6 +809,8 @@ fn analyze_rust_sources(
         );
     }
 
+    let parse_ms = t_parse.map(|t| t.elapsed().as_secs_f64() * 1000.0);
+    let t_pm = stats.then(std::time::Instant::now);
     let mut extra_file_meta: Vec<(String, String, LineMap)> = Vec::new();
     super::rust_proc_macro::expand_proc_macros(
         cli,
@@ -808,6 +825,7 @@ fn analyze_rust_sources(
         &func_pm,
         &mut extra_file_meta,
     );
+    let pm_ms = t_pm.map(|t| t.elapsed().as_secs_f64() * 1000.0);
 
     let mut file_meta: Vec<(String, String, LineMap)> = files
         .iter()
@@ -842,7 +860,13 @@ fn analyze_rust_sources(
         extern_crate_deps,
     };
 
-    match analyze_graph(graph, &opts) {
+    let t_sema = stats.then(std::time::Instant::now);
+    let sema_res = analyze_graph(graph, &opts);
+    if let (Some(p_ms), Some(pm), Some(ts)) = (parse_ms, pm_ms, t_sema) {
+        let sema_ms = ts.elapsed().as_secs_f64() * 1000.0;
+        eprintln!("rust-stats: parse={p_ms:.1}ms proc_macro={pm:.1}ms sema={sema_ms:.1}ms");
+    }
+    match sema_res {
         Ok(hir) => (hir, opts),
         Err(errs) => {
             print_rust_errors(&errs, &file_meta);
@@ -948,8 +972,13 @@ fn emit_rust_reloc_bytes(
 ) -> (Vec<u8>, String) {
     let want_listing = opts.listing;
     opts.output_kind = OutputKind::Relocatable;
+    let t_emit = rust_stats_enabled().then(std::time::Instant::now);
     match badc::emit_native_reporting(program, cli.target, opts, None) {
         Ok(emitted) => {
+            if let Some(te) = t_emit {
+                let emit_ms = te.elapsed().as_secs_f64() * 1000.0;
+                eprintln!("rust-stats: emit={emit_ms:.1}ms");
+            }
             let bytes = if want_listing {
                 emitted.listing.into_bytes()
             } else {

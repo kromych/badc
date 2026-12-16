@@ -273,6 +273,7 @@ pub enum HirStmtKind {
     Continue,
     Stop {
         code: Option<HirExpr>,
+        quiet: Option<HirExpr>,
         is_error: bool,
     },
     Return {

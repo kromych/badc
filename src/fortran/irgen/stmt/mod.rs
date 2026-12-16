@@ -1486,7 +1486,11 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 }
                 self.terminated = false;
             }
-            HirStmtKind::Stop { code, is_error } => self.lower_stop(code.as_ref(), *is_error),
+            HirStmtKind::Stop {
+                code,
+                quiet,
+                is_error,
+            } => self.lower_stop(code.as_ref(), quiet.as_ref(), *is_error),
             HirStmtKind::Return { alt } => {
                 let alt_v = alt.as_ref().map(|e| self.eval_scalar_i64(e));
                 self.emit_proc_return(alt_v);
@@ -1822,7 +1826,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         );
     }
 
-    fn lower_stop(&mut self, code: Option<&HirExpr>, is_error: bool) {
+    fn lower_stop(&mut self, code: Option<&HirExpr>, quiet: Option<&HirExpr>, is_error: bool) {
+        let quiet = quiet.map(|q| self.eval_cond_bool(q));
         let exit_code = match code {
             None => self.b.imm(i64::from(is_error)),
             Some(e) if e.ty.base.is_integer() => self.eval_scalar_i64(e),
@@ -1836,6 +1841,12 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     self.terminated = true;
                     return;
                 };
+                let after_bb = quiet.map(|q| {
+                    let (write_bb, after_bb) = (self.b.new_block(), self.b.new_block());
+                    self.b.branch_nonzero(q, after_bb, write_bb);
+                    self.b.switch_to(write_bb);
+                    after_bb
+                });
                 let wb_pc = super::runtime::ensure_io_write_bytes(self.m);
                 let u6 = self.b.imm(6);
                 self.b.call(
@@ -1857,6 +1868,10 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     FpMask::EMPTY,
                     CallConv::Target,
                 );
+                if let Some(after_bb) = after_bb {
+                    self.b.jmp(after_bb);
+                    self.b.switch_to(after_bb);
+                }
                 self.b.imm(i64::from(is_error))
             }
             _ => self.b.imm(i64::from(is_error)),

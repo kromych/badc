@@ -395,51 +395,11 @@ pub(crate) fn parse_simple_exec_stmt(
         }
         "stop" => {
             c.pos += 1;
-            let code = if !c.is_eof() && !c.peek().is_some_and(|t| t.kind == TokenKind::Comma) {
-                Some(parse_expr(&mut c)?)
-            } else {
-                None
-            };
-            if c.eat(&TokenKind::Comma) {
-                if c.eat_ident("quiet") {
-                    c.expect(&TokenKind::Assign, "`=` after QUIET")?;
-                    let _ = parse_expr(&mut c)?;
-                } else {
-                    return Err(FortranError::new(
-                        Phase::Parse,
-                        c.cur_span(),
-                        "expected `QUIET=` after `,` in STOP statement",
-                    ));
-                }
-            }
-            StmtKind::Stop {
-                code,
-                is_error: false,
-            }
+            parse_stop_rest(&mut c, false)?
         }
         "error" if c.peek_n(1).is_some_and(|t| t.is_ident("stop")) => {
             c.pos += 2;
-            let code = if !c.is_eof() && !c.peek().is_some_and(|t| t.kind == TokenKind::Comma) {
-                Some(parse_expr(&mut c)?)
-            } else {
-                None
-            };
-            if c.eat(&TokenKind::Comma) {
-                if c.eat_ident("quiet") {
-                    c.expect(&TokenKind::Assign, "`=` after QUIET")?;
-                    let _ = parse_expr(&mut c)?;
-                } else {
-                    return Err(FortranError::new(
-                        Phase::Parse,
-                        c.cur_span(),
-                        "expected `QUIET=` after `,` in ERROR STOP statement",
-                    ));
-                }
-            }
-            StmtKind::Stop {
-                code,
-                is_error: true,
-            }
+            parse_stop_rest(&mut c, true)?
         }
         "pause" => {
             c.pos += 1;
@@ -567,6 +527,33 @@ pub(crate) fn parse_simple_exec_stmt(
     };
     c.expect_eof()?;
     Ok(stmt)
+}
+
+/// The stop code and `QUIET=` of a STOP or ERROR STOP statement (F2018 R1160-R1162).
+fn parse_stop_rest(c: &mut StmtCursor<'_>, is_error: bool) -> Result<StmtKind, FortranError> {
+    let code = if !c.is_eof() && !c.peek().is_some_and(|t| t.kind == TokenKind::Comma) {
+        Some(parse_expr(c)?)
+    } else {
+        None
+    };
+    let mut quiet = None;
+    if c.eat(&TokenKind::Comma) {
+        if !c.eat_ident("quiet") {
+            let stmt = if is_error { "ERROR STOP" } else { "STOP" };
+            return Err(FortranError::new(
+                Phase::Parse,
+                c.cur_span(),
+                format!("expected `QUIET=` after `,` in {stmt} statement"),
+            ));
+        }
+        c.expect(&TokenKind::Assign, "`=` after QUIET")?;
+        quiet = Some(parse_expr(c)?);
+    }
+    Ok(StmtKind::Stop {
+        code,
+        quiet,
+        is_error,
+    })
 }
 
 fn parse_goto_rest(c: &mut StmtCursor<'_>) -> Result<StmtKind, FortranError> {

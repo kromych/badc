@@ -439,6 +439,7 @@ pub enum StmtKind {
     Continue,
     Stop {
         code: Option<Expr>,
+        quiet: Option<Expr>,
         is_error: bool,
     },
     Return {

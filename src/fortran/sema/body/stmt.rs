@@ -187,7 +187,11 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                     labels: labels.clone(),
                 }
             }
-            StmtKind::Stop { code, is_error } => {
+            StmtKind::Stop {
+                code,
+                quiet,
+                is_error,
+            } => {
                 let hcode = code.as_ref().map(|e| {
                     let he = self.lower_expr(e);
                     if is_null_intrinsic(&he)
@@ -202,8 +206,20 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                     }
                     he
                 });
+                let hquiet = quiet.as_ref().map(|e| {
+                    let he = self.lower_expr(e);
+                    if !he.ty.is_scalar() || !he.ty.base.is_logical() {
+                        self.ctx.errors.push(FortranError::new(
+                            Phase::Sema,
+                            e.span,
+                            String::from("QUIET= must be a scalar LOGICAL"),
+                        ));
+                    }
+                    he
+                });
                 HirStmtKind::Stop {
                     code: hcode,
+                    quiet: hquiet,
                     is_error: *is_error,
                 }
             }

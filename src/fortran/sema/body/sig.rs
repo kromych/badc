@@ -452,9 +452,12 @@ pub(super) fn collect_implicit_dummy_procs(
                 | StmtKind::Inquire { controls } => {
                     walk_controls(controls, params, called_fn);
                 }
-                StmtKind::Stop { code: Some(e), .. } | StmtKind::Return { alt: Some(e) } => {
-                    walk_expr(e, params, called_fn);
+                StmtKind::Stop { code, quiet, .. } => {
+                    for e in code.iter().chain(quiet) {
+                        walk_expr(e, params, called_fn);
+                    }
                 }
+                StmtKind::Return { alt: Some(e) } => walk_expr(e, params, called_fn),
                 StmtKind::Allocate {
                     objects,
                     stat,

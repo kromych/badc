@@ -1224,6 +1224,56 @@ end program errunit
     }
 }
 
+/// STOP and ERROR STOP write the stop code unless QUIET= is true, a value known at run time
+/// (F2018 11.4 p2); the exit status does not change.
+#[test]
+fn fortran_quiet_stop_writes_no_stop_code() {
+    let dir = TempDir::new("badc-cli-f90-quiet-stop");
+    let src = dir.join("quiet.f90");
+    std::fs::write(
+        &src,
+        r#"
+program quiet
+  implicit none
+  character(8) :: a
+  call get_command_argument(1, a)
+  if (a == 'error') error stop 'loud', quiet=.true.
+  if (a == 'code') stop 7, quiet=.true.
+  stop 'said', quiet=a == 'quiet'
+end program quiet
+"#,
+    )
+    .unwrap();
+    let bin = exe_path(&dir, "quiet");
+    let out = badc(&dir).arg(&src).arg("-o").arg(&bin).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for (arg, code, said) in [
+        ("", 0, "said\n"),
+        ("quiet", 0, ""),
+        ("error", 1, ""),
+        ("code", 7, ""),
+    ] {
+        let run = Command::new(&bin).arg(arg).output().unwrap();
+        assert_eq!(run.status.code(), Some(code), "{arg}: {run:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout).replace('\r', ""),
+            said,
+            "{arg}"
+        );
+        assert!(run.stderr.is_empty(), "{arg}: {run:?}");
+    }
+    let interp = badc(&dir).arg("--interp").arg(&src).output().unwrap();
+    assert_eq!(interp.status.code(), Some(0), "{interp:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&interp.stdout).replace('\r', ""),
+        "said\n"
+    );
+}
+
 /// The interpreter runs a program's units for every target from any host: the Windows
 /// runtime asks GetFileType whether a sequential WRITE or ENDFILE may cut the file.
 #[test]

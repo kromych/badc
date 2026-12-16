@@ -1349,9 +1349,38 @@ impl<'a> BodyChecker<'a> {
                                 };
                                 let closure_body_needs_hint = match &ie.kind {
                                     ExprKind::Closure { ret, body, .. } => {
+                                        let tail_local_needs_hint = match &body.kind {
+                                            ExprKind::Block { block: cb, .. } => {
+                                                cb.tail.as_deref().is_some_and(|t| {
+                                                    if let ExprKind::Path {
+                                                        segs,
+                                                        parent_ty_args,
+                                                        ty_args,
+                                                    } = &t.kind
+                                                        && segs.len() == 1
+                                                        && parent_ty_args.is_empty()
+                                                        && ty_args.is_empty()
+                                                    {
+                                                        let tname = &segs[0];
+                                                        cb.stmts.iter().any(|s| {
+                                                            matches!(
+                                                                &s.kind,
+                                                                StmtKind::Let { pat, ty: None, init: Some(ini), .. }
+                                                                    if ast_util::pat_binds_name(pat, tname)
+                                                                        && expr_needs_inference_hint(ini)
+                                                            )
+                                                        })
+                                                    } else {
+                                                        false
+                                                    }
+                                                })
+                                            }
+                                            _ => false,
+                                        };
                                         ret.as_ref().is_none_or(|r| type_expr_has_infer(r))
                                             && (expr_needs_inference_hint(body)
-                                                || self.expr_has_unbound_generic_ret(body))
+                                                || self.expr_has_unbound_generic_ret(body)
+                                                || tail_local_needs_hint)
                                     }
                                     _ => true,
                                 };
@@ -6497,6 +6526,83 @@ impl<'a> BodyChecker<'a> {
                                         let seed = self
                                         .partial_type_seed_hint(pt, hint_ty)
                                         .or_else(|| self.infer_partial_collection_block_hint(pt, ie))
+                                        .or_else(|| {
+                                            // Standalone `&[_]` / `&mut [_]` annotation on `match` / `if`
+                                            // (e.g. `let variants: &[_] = match self.variants { Some(ref v) => v, None => &[] };`).
+                                            let TypeExprKind::Ref { mutable: rmut, inner } = &pt.kind
+                                            else {
+                                                return None;
+                                            };
+                                            let TypeExprKind::Slice(elem_te) = &inner.kind else {
+                                                return None;
+                                            };
+                                            if !type_expr_has_infer(elem_te) {
+                                                return None;
+                                            }
+                                            let peel_slice_elem = |this: &mut Self, ej: &Expr| -> Option<TypeId> {
+                                                let is_empty_arr = match &ej.kind {
+                                                    ExprKind::Unary {
+                                                        op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
+                                                        expr,
+                                                    } => matches!(&expr.kind, ExprKind::Array(es) if es.is_empty()),
+                                                    ExprKind::Array(es) => es.is_empty(),
+                                                    _ => false,
+                                                };
+                                                if is_empty_arr {
+                                                    return None;
+                                                }
+                                                let et = this.quick_infer_expr_ty(ej)?;
+                                                let inner = this.sema.types.deref_inner(et).unwrap_or(et);
+                                                let unboxed = this.sema.box_inner_ty(inner).unwrap_or(inner);
+                                                let elem = this.sema.vec_elem_ty(unboxed).or_else(|| {
+                                                    match this.sema.types.get(unboxed) {
+                                                        TypeKind::Slice(e) => Some(*e),
+                                                        TypeKind::Array { elem: e, len } if *len > 0 => Some(*e),
+                                                        _ => None,
+                                                    }
+                                                })?;
+                                                let sl = this.sema.types.intern_slice(elem);
+                                                Some(this.sema.types.intern_ref(*rmut, sl))
+                                            };
+                                            match &ie.kind {
+                                                ExprKind::Match { scrutinee, arms } => {
+                                                    let sty = self.quick_infer_expr_ty(scrutinee);
+                                                    for arm in arms {
+                                                        let body_e = match &arm.body.kind {
+                                                            ExprKind::Block { block, .. } => {
+                                                                match block.tail.as_deref() {
+                                                                    Some(t) => t,
+                                                                    None => continue,
+                                                                }
+                                                            }
+                                                            _ => &arm.body,
+                                                        };
+                                                        let mark = self.hint_env.len();
+                                                        if let Some(st) = sty {
+                                                            self.push_pat_hint_bindings(&arm.pat, st, "");
+                                                        }
+                                                        let found = peel_slice_elem(self, body_e);
+                                                        self.hint_env.truncate(mark);
+                                                        if found.is_some() {
+                                                            return found;
+                                                        }
+                                                    }
+                                                    None
+                                                }
+                                                ExprKind::If { then_blk, else_expr, .. } => {
+                                                    then_blk
+                                                        .tail
+                                                        .as_deref()
+                                                        .and_then(|e| peel_slice_elem(self, e))
+                                                        .or_else(|| {
+                                                            else_expr
+                                                                .as_deref()
+                                                                .and_then(|e| peel_slice_elem(self, e))
+                                                        })
+                                                }
+                                                _ => peel_slice_elem(self, ie),
+                                            }
+                                        })
                                         .or_else(|| {
                                             // Seed partial tuple annotations like `(_, _, &dyn Fn(...))`
                                             // or `(fn(...) -> T, _)` on `match` / `if` expressions by

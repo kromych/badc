@@ -1967,6 +1967,13 @@ pub mod thread {
 
     #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
     pub struct ThreadId(u64);
+    impl ThreadId {
+        #[inline]
+        pub fn as_u64(&self) -> crate::num::NonZeroU64 {
+            let v = if self.0 == 0 { 1 } else { self.0 };
+            unsafe { crate::num::NonZeroU64::new_unchecked(v) }
+        }
+    }
 
     #[derive(Clone, Debug)]
     pub struct Thread {

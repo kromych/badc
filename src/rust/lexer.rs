@@ -116,6 +116,22 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<RustError>> {
                 {
                     let lhs_str = &body[..dot_idx];
                     let rhs_str = &body[dot_idx + 1..];
+                    if rhs_str.is_empty()
+                        && let Ok(lhs) = lhs_str.replace('_', "").parse::<u128>()
+                    {
+                        // Handle `self.0.$method` inside macros, where `rustc_lexer` lexes `0.`
+                        // as a trailing-dot float literal because `$` is not an ident char.
+                        let dot_pos = start + dot_idx;
+                        raw_tokens.push((
+                            TokenKind::IntLit {
+                                value: lhs,
+                                suffix: None,
+                            },
+                            Span::new(start, dot_pos),
+                        ));
+                        raw_tokens.push((TokenKind::Dot, Span::new(dot_pos, end)));
+                        continue;
+                    }
                     if !rhs_str.is_empty()
                         && let (Ok(lhs), Ok(rhs)) = (
                             lhs_str.replace('_', "").parse::<u128>(),

@@ -231,7 +231,11 @@ impl<'a> BodyChecker<'a> {
                 else_expr,
             } => {
                 self.push_scope();
-                let hc = self.check_expr(cond, Some(TY_BOOL));
+                let hc = if expr_contains_let(cond) {
+                    self.check_if_cond_with_then(cond, then_blk, expected)
+                } else {
+                    self.check_expr(cond, Some(TY_BOOL))
+                };
                 let hc = match hc {
                     Ok(c) => c,
                     Err(e) => {

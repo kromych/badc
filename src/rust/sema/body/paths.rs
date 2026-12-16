@@ -856,11 +856,12 @@ impl<'a> BodyChecker<'a> {
                     });
                 let rt = ret_hint?;
                 let rt_inner = this.sema.types.deref_inner(rt).unwrap_or(rt);
+                let eff_gid = this.unwrap_generic_type_alias(gid);
                 if this
                     .sema
                     .mono_type_origin
                     .get(&rt_inner)
-                    .is_some_and(|(og, _)| *og == gid)
+                    .is_some_and(|(og, _)| this.unwrap_generic_type_alias(*og) == eff_gid)
                 {
                     return Some(rt_inner);
                 }
@@ -879,7 +880,7 @@ impl<'a> BodyChecker<'a> {
                         .sema
                         .mono_type_origin
                         .get(&inner)
-                        .is_some_and(|(og, _)| *og == gid)
+                        .is_some_and(|(og, _)| this.unwrap_generic_type_alias(*og) == eff_gid)
                     {
                         return Some(inner);
                     }
@@ -893,9 +894,10 @@ impl<'a> BodyChecker<'a> {
                 && let Some(p0) = first_param_hint
             {
                 let mut cand = p0;
+                let eff_gid = self.unwrap_generic_type_alias(gid);
                 for _ in 0..3 {
                     if let Some((og, _)) = self.sema.mono_type_origin.get(&cand)
-                        && *og == gid
+                        && self.unwrap_generic_type_alias(*og) == eff_gid
                     {
                         matched_ty = Some(cand);
                         break;

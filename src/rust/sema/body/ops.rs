@@ -66,6 +66,39 @@ impl<'a> BodyChecker<'a> {
         })
     }
 
+    pub(super) fn check_if_cond_with_then(
+        &mut self,
+        cond: &Expr,
+        then_blk: &Block,
+        then_expected: Option<TypeId>,
+    ) -> Result<HirExpr, RustError> {
+        match &cond.kind {
+            ExprKind::Let { pat, scrutinee } => {
+                let scrut_exp =
+                    self.infer_let_scrutinee_hint(pat, scrutinee, then_blk, then_expected);
+                self.check_let_expr(pat, scrutinee, scrut_exp, cond.span)
+            }
+            ExprKind::Binary {
+                op: BinOpKind::LogAnd,
+                lhs,
+                rhs,
+            } => {
+                let hl = self.check_log_and_lhs(lhs, rhs)?;
+                let hr = self.check_if_cond_with_then(rhs, then_blk, then_expected)?;
+                Ok(HirExpr {
+                    kind: HirExprKind::Binary {
+                        op: BinOpKind::LogAnd,
+                        lhs: Box::new(hl),
+                        rhs: Box::new(hr),
+                    },
+                    ty: TY_BOOL,
+                    span: cond.span,
+                })
+            }
+            _ => self.check_expr(cond, Some(TY_BOOL)),
+        }
+    }
+
     fn check_log_and_lhs(&mut self, lhs: &Expr, rhs_hint: &Expr) -> Result<HirExpr, RustError> {
         match &lhs.kind {
             ExprKind::Let { pat, scrutinee } => {

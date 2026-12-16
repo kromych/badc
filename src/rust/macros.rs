@@ -9,7 +9,7 @@ use super::diag::{Phase, RustError};
 use super::span::Span;
 use super::token::{Delim, FragGroup, Kw, Token, TokenKind};
 
-pub const MAX_MACRO_DEPTH: usize = 128;
+pub const MAX_MACRO_DEPTH: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FragSpec {
@@ -173,7 +173,7 @@ pub fn parse_macro_rules_body(
         rules.push(MacroRule { matcher, template });
 
         if i < tokens.len() {
-            if tokens[i].kind == TokenKind::Semi {
+            if tokens[i].kind == TokenKind::Semi || tokens[i].kind == TokenKind::Comma {
                 i += 1;
             } else if t_delim != Delim::Brace {
                 return Err(RustError::new(
@@ -189,6 +189,24 @@ pub fn parse_macro_rules_body(
         origin_crate: None,
         local_inner_macros: false,
         rules: alloc::rc::Rc::new(rules),
+        span,
+    })
+}
+
+/// Parse a single-arm declarative macro `macro name(matcher) { transcriber }`.
+pub fn parse_decl_macro_single_arm(
+    name: String,
+    matcher_tokens: &[Token],
+    template_tokens: &[Token],
+    span: Span,
+) -> Result<MacroDef, RustError> {
+    let matcher = parse_matcher(matcher_tokens)?;
+    let template = parse_template(template_tokens)?;
+    Ok(MacroDef {
+        name,
+        origin_crate: None,
+        local_inner_macros: false,
+        rules: alloc::rc::Rc::new(alloc::vec![MacroRule { matcher, template }]),
         span,
     })
 }
@@ -764,6 +782,12 @@ fn match_fragment(
             return Some(end);
         }
         if fg == FragGroup::Ty {
+            if frag == FragSpec::Path {
+                let inner = &tokens[pos + 1..end - 1];
+                if !inner.is_empty() && probe(inner, 0, FragSpec::Path) == Some(inner.len()) {
+                    return Some(end);
+                }
+            }
             return None;
         }
     }

@@ -434,6 +434,24 @@ impl Sema {
                                     is_extern: true,
                                 });
                             }
+                            ItemKind::Struct(s) => {
+                                let ty_id = self.types.push(TypeKind::Struct(alloc::rc::Rc::new(
+                                    StructType {
+                                        name: s.name.clone(),
+                                        is_tuple: false,
+                                        repr: Repr::default(),
+                                        fields: Vec::new(),
+                                        size: 0,
+                                        align: 1,
+                                    },
+                                )));
+                                self.modules[mod_id].types.insert(s.name.clone(), ty_id);
+                                if matches!(eitem.vis, Vis::Private) {
+                                    self.modules[mod_id].private_types.insert(s.name.clone());
+                                } else {
+                                    self.modules[mod_id].private_types.remove(&s.name);
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -1253,7 +1271,11 @@ impl Sema {
             let mut next = Vec::new();
             let mut progress = false;
             for pa in remaining {
-                match self.resolve_type(&pa.ty, pa.mod_id, None) {
+                let prev_tait = self.allow_tait;
+                self.allow_tait = true;
+                let res = self.resolve_type(&pa.ty, pa.mod_id, None);
+                self.allow_tait = prev_tait;
+                match res {
                     Ok(tid) => {
                         if pa.is_priv {
                             self.modules[pa.mod_id]
@@ -1297,7 +1319,11 @@ impl Sema {
     pub(super) fn resolve_type_aliases_finalize(&mut self) {
         let remaining = core::mem::take(&mut self.pending_aliases);
         for pa in remaining {
-            if let Err(e) = self.resolve_type(&pa.ty, pa.mod_id, None) {
+            let prev_tait = self.allow_tait;
+            self.allow_tait = true;
+            let res = self.resolve_type(&pa.ty, pa.mod_id, None);
+            self.allow_tait = prev_tait;
+            if let Err(e) = res {
                 self.errors.push(e);
             } else {
                 let _ = pa.span;
@@ -1665,6 +1691,9 @@ impl Sema {
         let mut remaining = Vec::new();
         let impls = core::mem::take(&mut self.pending_impls);
         for imp in impls {
+            if imp.block.is_negative {
+                continue;
+            }
             if let Some((ref tpath, _)) = imp.block.trait_path {
                 let trait_id = self.resolve_trait_path(tpath, imp.mod_id);
                 self.trait_impls.push(TraitImplTemplate {
@@ -1687,12 +1716,18 @@ impl Sema {
                 remaining.push(imp);
             }
         }
+        // Prioritize specialized (non-default) trait impls ahead of `default` impls.
+        self.trait_impls.sort_by_key(|ti| ti.block.is_default);
         self.pending_impls = remaining;
     }
 
     pub(super) fn resolve_impl_headers(&mut self) {
         let impls = core::mem::take(&mut self.pending_impls);
+        let mut added_trait_impl = false;
         for imp in impls {
+            if imp.block.is_negative {
+                continue;
+            }
             if let Some((ref tpath, _)) = imp.block.trait_path {
                 let trait_id = self.resolve_trait_path(tpath, imp.mod_id);
                 self.trait_impls.push(TraitImplTemplate {
@@ -1702,6 +1737,7 @@ impl Sema {
                     resolved_target: None,
                     block: alloc::rc::Rc::new(imp.block),
                 });
+                added_trait_impl = true;
                 continue;
             }
             if !imp.block.generics.is_empty() {
@@ -1746,6 +1782,8 @@ impl Sema {
                     mod_id: imp.mod_id,
                     file: imp.file,
                     block: alloc::rc::Rc::new(ImplBlock {
+                        is_negative: false,
+                        is_default: false,
                         generics: Vec::new(),
                         where_assoc_bounds: Vec::new(),
                         where_trait_bounds: Vec::new(),
@@ -1756,6 +1794,9 @@ impl Sema {
                     }),
                 });
             }
+        }
+        if added_trait_impl {
+            self.trait_impls.sort_by_key(|ti| ti.block.is_default);
         }
     }
 

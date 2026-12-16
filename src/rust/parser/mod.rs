@@ -632,6 +632,7 @@ pub(crate) struct Parser<'a> {
     pub(crate) proc_macro_aliases: alloc::rc::Rc<BTreeMap<String, Vec<String>>>,
     pub(crate) pending_use_macros: Vec<(UseTree, bool)>,
     pub(crate) macro_depth: usize,
+    pub(crate) macro_recursion_limit: usize,
     pub(crate) skip_macros: bool,
     pub(crate) in_cast_type: bool,
     pub(crate) no_bare_plus_type: bool,
@@ -694,6 +695,7 @@ impl<'a> Parser<'a> {
             proc_macro_aliases: alloc::rc::Rc::new(BTreeMap::new()),
             pending_use_macros: Vec::new(),
             macro_depth: 0,
+            macro_recursion_limit: MAX_MACRO_DEPTH,
             skip_macros: false,
             in_cast_type: false,
             no_bare_plus_type: false,
@@ -821,6 +823,7 @@ impl<'a> Parser<'a> {
             proc_macro_aliases: alloc::rc::Rc::clone(&self.proc_macro_aliases),
             pending_use_macros: Vec::new(),
             macro_depth: depth,
+            macro_recursion_limit: self.macro_recursion_limit,
             skip_macros: self.skip_macros,
             in_cast_type: false,
             no_bare_plus_type: false,
@@ -853,6 +856,7 @@ impl<'a> Parser<'a> {
             proc_macro_aliases: alloc::rc::Rc::clone(&self.proc_macro_aliases),
             pending_use_macros: Vec::new(),
             macro_depth: depth,
+            macro_recursion_limit: self.macro_recursion_limit,
             skip_macros: self.skip_macros,
             in_cast_type: false,
             no_bare_plus_type: false,
@@ -1035,11 +1039,29 @@ impl<'a> Parser<'a> {
         }
         let first = &trimmed[0];
         let last = trimmed.last()?;
+        let lookup_qualified =
+            |crate_macros: &BTreeMap<String, MacroDef>, tail: &[String]| -> Option<MacroDef> {
+                for start in 0..tail.len().saturating_sub(1) {
+                    let q = tail[start..].join("::");
+                    if let Some(def) = crate_macros.get(&q) {
+                        return Some(def.clone());
+                    }
+                }
+                None
+            };
         if first == "crate"
             || first == "self"
             || first == "super"
             || Some(first.as_str()) == self.crate_name
         {
+            if trimmed.len() >= 3
+                && let Some(cname) = self.crate_name
+                && let Some(ext) = self.extern_macros
+                && let Some(crate_macros) = ext.get(cname)
+                && let Some(def) = lookup_qualified(crate_macros, &trimmed[1..])
+            {
+                return Some(def);
+            }
             if let Some(def) = self.lookup_macro(last) {
                 return Some(def);
             }
@@ -1065,6 +1087,11 @@ impl<'a> Parser<'a> {
         if let Some(ext) = self.extern_macros {
             let eff_first = self.crate_aliases.get(first).unwrap_or(first);
             if let Some(crate_macros) = ext.get(eff_first) {
+                if trimmed.len() >= 3
+                    && let Some(def) = lookup_qualified(crate_macros, &trimmed[1..])
+                {
+                    return Some(def);
+                }
                 if let Some(def) = crate_macros.get(last) {
                     return Some(def.clone());
                 }
@@ -1337,7 +1364,7 @@ impl<'a> Parser<'a> {
         arg_tokens: &[Token],
         call_span: Span,
     ) -> Result<Vec<Token>, RustError> {
-        if self.macro_depth >= MAX_MACRO_DEPTH {
+        if self.macro_depth >= self.macro_recursion_limit {
             return Err(RustError::new(
                 Phase::Macro,
                 call_span,
@@ -1464,6 +1491,15 @@ impl<'a> Parser<'a> {
             let a = self.parse_attr(true)?;
             self.expand_cfg_attr(a, &mut attrs);
         }
+        for a in &attrs {
+            if a.path.len() == 1
+                && a.path[0] == "recursion_limit"
+                && let AttrArgs::EqStr(s) = &a.args
+                && let Ok(n) = s.trim().parse::<usize>()
+            {
+                self.macro_recursion_limit = self.macro_recursion_limit.max(n.min(4096));
+            }
+        }
         Ok(attrs)
     }
 
@@ -1550,7 +1586,16 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_attr_body(&mut self) -> Result<(Vec<String>, AttrArgs), RustError> {
+        let mut frag_depth = 0usize;
+        while matches!(self.cur().kind, TokenKind::FragOpen(_)) {
+            self.bump();
+            frag_depth += 1;
+        }
         let (path, _) = self.parse_simple_path()?;
+        while frag_depth > 0 && matches!(self.cur().kind, TokenKind::FragClose(_)) {
+            self.bump();
+            frag_depth -= 1;
+        }
         let args = if self.eat(&TokenKind::Eq) {
             match self.cur().kind.clone() {
                 TokenKind::StrLit(s) | TokenKind::RawStrLit(s, _) => {
@@ -1676,6 +1721,20 @@ impl<'a> Parser<'a> {
     }
 
     pub(crate) fn parse_attr_meta(&mut self) -> Result<AttrMeta, RustError> {
+        let mut frag_depth = 0usize;
+        while matches!(self.cur().kind, TokenKind::FragOpen(_)) {
+            self.bump();
+            frag_depth += 1;
+        }
+        let res = self.parse_attr_meta_inner()?;
+        while frag_depth > 0 && matches!(self.cur().kind, TokenKind::FragClose(_)) {
+            self.bump();
+            frag_depth -= 1;
+        }
+        Ok(res)
+    }
+
+    fn parse_attr_meta_inner(&mut self) -> Result<AttrMeta, RustError> {
         if let TokenKind::IntLit { value, .. } = self.cur().kind {
             self.bump();
             return Ok(AttrMeta::Int(value as i64));

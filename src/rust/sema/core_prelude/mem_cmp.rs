@@ -1,5 +1,9 @@
 pub mod marker {
-    pub trait Sized {}
+    pub trait PointeeSized {}
+    impl<T: ?Sized> PointeeSized for T {}
+    pub trait MetaSized: PointeeSized {}
+    impl<T: ?Sized> MetaSized for T {}
+    pub trait Sized: MetaSized {}
     pub trait Copy {}
     pub trait Send {}
     pub trait Sync {}
@@ -2049,9 +2053,111 @@ pub mod hint {
     #[cold]
     #[inline]
     pub const fn cold_path() {}
+    #[inline]
+    pub const fn likely(b: bool) -> bool { b }
+    #[inline]
+    pub const fn unlikely(b: bool) -> bool { b }
+    #[inline]
+    pub const unsafe fn assert_unchecked(_cond: bool) {}
     pub unsafe fn unreachable_unchecked() -> ! {
         panic!("entered unreachable_unchecked")
     }
     pub fn spin_loop() {}
+}
+
+pub mod intrinsics {
+    #[inline]
+    pub const fn likely(b: bool) -> bool { b }
+    #[inline]
+    pub const fn unlikely(b: bool) -> bool { b }
+    #[cold]
+    #[inline]
+    pub const fn cold_path() {}
+    #[inline]
+    pub const unsafe fn assume(_b: bool) {}
+    #[inline]
+    pub fn black_box<T>(dummy: T) -> T { dummy }
+    #[inline]
+    pub fn abort() -> ! {
+        panic!("intrinsic abort")
+    }
+    #[inline]
+    pub unsafe fn unreachable() -> ! {
+        panic!("entered intrinsics::unreachable")
+    }
+    #[inline]
+    pub const fn select_unpredictable<T>(b: bool, true_val: T, false_val: T) -> T {
+        if b { true_val } else { false_val }
+    }
+    #[inline]
+    pub unsafe fn copy<T>(src: *const T, dst: *mut T, count: usize) {
+        unsafe { crate::ptr::copy(src, dst, count) }
+    }
+    #[inline]
+    pub unsafe fn copy_nonoverlapping<T>(src: *const T, dst: *mut T, count: usize) {
+        unsafe { crate::ptr::copy_nonoverlapping(src, dst, count) }
+    }
+    #[inline]
+    pub unsafe fn write_bytes<T>(dst: *mut T, val: u8, count: usize) {
+        unsafe { crate::ptr::write_bytes(dst, val, count) }
+    }
+    #[inline]
+    pub const fn size_of<T>() -> usize {
+        crate::mem::size_of::<T>()
+    }
+    #[inline]
+    pub const fn align_of<T>() -> usize {
+        crate::mem::align_of::<T>()
+    }
+    #[inline]
+    pub const fn needs_drop<T: ?Sized>() -> bool {
+        crate::mem::needs_drop::<T>()
+    }
+    #[inline]
+    pub const fn forget<T>(arg: T) {
+        crate::mem::forget(arg)
+    }
+    #[inline]
+    pub unsafe fn transmute<Src, Dst>(src: Src) -> Dst {
+        unsafe { crate::mem::transmute::<Src, Dst>(src) }
+    }
+    #[inline]
+    pub unsafe fn transmute_unchecked<Src, Dst>(src: Src) -> Dst {
+        unsafe { crate::mem::transmute::<Src, Dst>(src) }
+    }
+    #[inline]
+    pub const fn type_name<T: ?Sized>() -> &'static str {
+        crate::any::type_name::<T>()
+    }
+    #[inline]
+    pub const fn type_id<T: ?Sized + 'static>() -> u128 {
+        0
+    }
+    #[inline]
+    pub const fn caller_location() -> &'static crate::panic::Location<'static> {
+        crate::panic::Location::caller()
+    }
+    #[inline]
+    pub const fn ptr_guaranteed_cmp<T>(ptr: *const T, other: *const T) -> u8 {
+        if (ptr as usize) == (other as usize) { 1 } else { 0 }
+    }
+    #[inline]
+    pub const unsafe fn unchecked_add<T: crate::ops::Add<Output = T>>(x: T, y: T) -> T { x + y }
+    #[inline]
+    pub const unsafe fn unchecked_sub<T: crate::ops::Sub<Output = T>>(x: T, y: T) -> T { x - y }
+    #[inline]
+    pub const unsafe fn unchecked_mul<T: crate::ops::Mul<Output = T>>(x: T, y: T) -> T { x * y }
+    #[inline]
+    pub const unsafe fn unchecked_div<T: crate::ops::Div<Output = T>>(x: T, y: T) -> T { x / y }
+    #[inline]
+    pub const unsafe fn unchecked_rem<T: crate::ops::Rem<Output = T>>(x: T, y: T) -> T { x % y }
+    #[inline]
+    pub const unsafe fn exact_div<T: crate::ops::Div<Output = T>>(x: T, y: T) -> T { x / y }
+    #[inline]
+    pub const fn wrapping_add<T: crate::ops::Add<Output = T>>(x: T, y: T) -> T { x + y }
+    #[inline]
+    pub const fn wrapping_sub<T: crate::ops::Sub<Output = T>>(x: T, y: T) -> T { x - y }
+    #[inline]
+    pub const fn wrapping_mul<T: crate::ops::Mul<Output = T>>(x: T, y: T) -> T { x * y }
 }
 

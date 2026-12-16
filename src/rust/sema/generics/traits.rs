@@ -2698,7 +2698,10 @@ impl Sema {
                     bind_gat(self, &gat_params, eval_mod, &mut subst);
                 }
                 self.push_subst(subst);
+                let prev_tait = self.allow_tait;
+                self.allow_tait = true;
                 let res = self.resolve_type(&te, eval_mod, Some(concrete_ty));
+                self.allow_tait = prev_tait;
                 self.pop_subst();
                 self.assoc_type_active.pop();
                 if let Ok(tid) = res {
@@ -2903,7 +2906,10 @@ impl Sema {
                     bind_gat(self, &gat_params, eval_mod, &mut subst);
                 }
                 self.push_subst(subst);
+                let prev_tait = self.allow_tait;
+                self.allow_tait = true;
                 let res = self.resolve_type(&te, eval_mod, Some(concrete_ty));
+                self.allow_tait = prev_tait;
                 self.pop_subst();
                 self.assoc_type_active.pop();
                 if let Ok(tid) = res {

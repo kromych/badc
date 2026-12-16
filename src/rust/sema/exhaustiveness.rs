@@ -582,6 +582,33 @@ fn find_witness(
             }
             None
         }
+        TypeKind::Struct(s)
+            if s.fields.len() == 1
+                && matrix
+                    .iter()
+                    .any(|r| r.first().is_some_and(|p| matches!(p.ctor, Ctor::Deref)))
+                && let Some(inner) = types.deref_inner(s.fields[0].ty)
+                && !types.is_unsized(inner) =>
+        {
+            let ctor = Ctor::Deref;
+            let sub_tys = vec![inner];
+            let spec_m = specialize_matrix(types, matrix, &ctor, &sub_tys);
+            let mut spec_q = vec![DeconPat {
+                ctor: Ctor::Wildcard,
+                fields: Vec::new(),
+                ty: inner,
+            }];
+            spec_q.extend_from_slice(q_tail);
+            let mut w = find_witness(types, &spec_m, &spec_q, depth + 1, steps)?;
+            let tail_w = w.split_off(1);
+            let mut out = vec![Witness {
+                ctor,
+                fields: w,
+                ty,
+            }];
+            out.extend(tail_w);
+            Some(out)
+        }
         TypeKind::Struct(s) => {
             let sub_tys: Vec<TypeId> = s.fields.iter().map(|f| f.ty).collect();
             let ctor = Ctor::Product(sub_tys.len());
@@ -951,6 +978,9 @@ fn ctor_field_types(types: &TypeTable, ty: TypeId, ctor: &Ctor) -> Vec<TypeId> {
         },
         Ctor::Deref => match types.get(ty) {
             TypeKind::Ref { inner, .. } => vec![*inner],
+            TypeKind::Struct(s) if s.fields.len() == 1 => {
+                types.deref_inner(s.fields[0].ty).into_iter().collect()
+            }
             _ => Vec::new(),
         },
         _ => Vec::new(),

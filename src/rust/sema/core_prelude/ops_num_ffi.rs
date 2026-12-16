@@ -1275,7 +1275,7 @@ pub mod num {
     pub struct NonZero<T>(T);
     impl<T: ZeroablePrimitive> NonZero<T> {
         #[inline]
-        pub fn new(n: T) -> crate::option::Option<NonZero<T>> {
+        pub const fn new(n: T) -> crate::option::Option<NonZero<T>> {
             if n.__is_zero() {
                 crate::option::Option::None
             } else {
@@ -4743,6 +4743,56 @@ pub mod os {
                 FromRawHandle, FromRawSocket, IntoRawHandle, IntoRawSocket, OwnedHandle,
                 OwnedSocket, RawHandle, RawSocket,
             };
+        }
+    }
+}
+
+pub mod range {
+    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
+    pub struct Range<Idx> {
+        pub start: Idx,
+        pub end: Idx,
+    }
+    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
+    pub struct RangeInclusive<Idx> {
+        pub start: Idx,
+        pub last: Idx,
+    }
+    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
+    pub struct RangeFrom<Idx> {
+        pub start: Idx,
+    }
+    pub use crate::ops::{RangeTo, RangeToInclusive};
+    impl<Idx: crate::cmp::PartialOrd> Range<Idx> {
+        pub fn contains<U: crate::cmp::PartialOrd<Idx>>(&self, item: &U) -> bool
+        where
+            Idx: crate::cmp::PartialOrd<U>,
+        {
+            self.start <= *item && *item < self.end
+        }
+        pub fn is_empty(&self) -> bool {
+            !(self.start < self.end)
+        }
+    }
+    impl<Idx: crate::cmp::PartialOrd> RangeInclusive<Idx> {
+        pub fn contains<U: crate::cmp::PartialOrd<Idx>>(&self, item: &U) -> bool
+        where
+            Idx: crate::cmp::PartialOrd<U>,
+        {
+            self.start <= *item && *item <= self.last
+        }
+        pub fn is_empty(&self) -> bool {
+            !(self.start <= self.last)
+        }
+    }
+    impl<Idx> crate::convert::From<crate::ops::Range<Idx>> for Range<Idx> {
+        fn from(r: crate::ops::Range<Idx>) -> Self {
+            Range { start: r.start, end: r.end }
+        }
+    }
+    impl<Idx> crate::convert::From<Range<Idx>> for crate::ops::Range<Idx> {
+        fn from(r: Range<Idx>) -> Self {
+            crate::ops::Range { start: r.start, end: r.end }
         }
     }
 }

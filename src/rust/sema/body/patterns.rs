@@ -185,6 +185,32 @@ impl<'a> BodyChecker<'a> {
                 });
             }
         }
+        // RFC 3627 / `#![feature(deref_patterns)]`: peel `Box<T>` when matching a
+        // structural/literal pattern directly against `Box<T>`.
+        if let Some(inner) = self.sema.box_inner_ty(ty)
+            && !self.sema.types.is_unsized(inner)
+            && matches!(
+                &pat.kind,
+                PatKind::Struct { .. }
+                    | PatKind::TupleStruct { .. }
+                    | PatKind::Tuple { .. }
+                    | PatKind::Slice { .. }
+                    | PatKind::Lit(_)
+                    | PatKind::Range { .. }
+                    | PatKind::Path(_)
+            )
+            && !matches!(
+                &pat.kind,
+                PatKind::Struct { path, .. } if path.last().map(String::as_str) == Some("Box")
+            )
+        {
+            let sub = self.check_pat_mode(pat, inner, mode)?;
+            return Ok(HirPat {
+                kind: HirPatKind::Deref(Box::new(sub)),
+                ty,
+                span,
+            });
+        }
 
         match &pat.kind {
             PatKind::Wildcard => Ok(HirPat {

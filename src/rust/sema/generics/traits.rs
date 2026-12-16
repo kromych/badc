@@ -2458,10 +2458,34 @@ impl Sema {
         if self.assoc_type_active.len() >= 32 {
             return None;
         }
-        if let TypeKind::DynTrait(dt) = self.types.get(concrete_ty)
-            && let Some(&(_, aty)) = dt.assoc_bindings.iter().find(|(n, _)| n == assoc_name)
-        {
-            return Some(aty);
+        if let TypeKind::DynTrait(dt) = self.types.get(concrete_ty).clone() {
+            if let Some(&(_, aty)) = dt.assoc_bindings.iter().find(|(n, _)| n == assoc_name) {
+                return Some(aty);
+            }
+            let mut visited = alloc::collections::BTreeSet::new();
+            let mut queue = alloc::vec![dt.trait_id];
+            while let Some(tid) = queue.pop() {
+                if !visited.insert(tid) || tid >= self.traits.len() {
+                    continue;
+                }
+                let tmod = self.traits[tid].mod_id;
+                let assocs = self.traits[tid].decl.supertrait_assocs.clone();
+                if let Some((_, ate)) = assocs.iter().find(|(n, _)| n == assoc_name) {
+                    let subst = self.dyn_trait_subst(&dt);
+                    self.push_subst(subst);
+                    let res = self.resolve_type(ate, tmod, Some(concrete_ty)).ok();
+                    self.pop_subst();
+                    if let Some(aty) = res {
+                        return Some(aty);
+                    }
+                }
+                let supers = self.traits[tid].decl.supertraits.clone();
+                for sb in &supers {
+                    if let Some(stid) = self.resolve_trait_path(sb, tmod) {
+                        queue.push(stid.0 as usize);
+                    }
+                }
+            }
         }
         if assoc_name == "Output"
             && let Some(ainfo) = self.async_futures.get(&concrete_ty)

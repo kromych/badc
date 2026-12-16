@@ -4369,3 +4369,168 @@ fn main() -> i32 {
         42,
     );
 }
+
+#[test]
+fn phase24_rustc_bringup_waves7_to_12() {
+    run_rust_both(
+        r#"
+#![feature(
+    macro_metavar_expr,
+    macro_metavar_expr_concat,
+    default_field_values,
+    decl_macro,
+    deref_patterns,
+    gen_blocks,
+    final_associated_functions,
+    macro_derive,
+    const_option_ops,
+    variant_count,
+    new_range_api
+)]
+
+use std::collections::HashMap;
+use std::num::NonZero;
+use std::ops::Deref;
+
+// 1. macro_metavar_expr & macro_metavar_expr_concat with leading-zero preservation.
+macro_rules! mk_codes {
+    ($($num:literal),* $(,)?) => {
+        $(
+            const ${concat(E, $num)}: i32 = $num + ${index()} as i32;
+        )*
+        const CODE_COUNT: usize = ${count($num)};
+        const CODE_LEN: usize = {
+            let mut n = 0usize;
+            $(
+                ${ignore($num)}
+                n = ${len()};
+            )*
+            n
+        };
+    };
+}
+mk_codes!(0001, 0002, 0003);
+
+// 2. Const partial fn(_) cast & NonZero::new in const.
+const FN_PTR: fn(i32) -> i32 = (|x| x + 1) as fn(_) -> _;
+const NZ_SEVEN: NonZero<u32> = NonZero::new(7).unwrap();
+
+// 3. Default field values.
+struct Config {
+    base: i32 = 10,
+    scale: i32 = 3,
+}
+const DEF_CFG: Config = Config { .. };
+
+// 4. decl_macro definition-site import resolution + local macro inside block.
+pub fn magic_seed() -> i32 { 19 }
+mod helpers {
+    use crate::magic_seed;
+    pub macro get_seed() {
+        magic_seed()
+    }
+}
+
+// 5. dyn Trait: Deref supertrait + auto-deref through &dyn Trait.
+trait NamedBox: Deref<Target = str> {
+    fn tag(&self) -> i32;
+}
+struct MyNamed(String);
+impl Deref for MyNamed {
+    type Target = str;
+    fn deref(&self) -> &str { &self.0 }
+}
+impl NamedBox for MyNamed {
+    fn tag(&self) -> i32 { 5 }
+}
+fn inspect_dyn(b: &dyn NamedBox) -> usize {
+    b.len() + (b.tag() as usize)
+}
+
+// 6. deref_patterns through Box<T>.
+enum Node {
+    Leaf(i32),
+    Wrap(Box<Node>),
+}
+fn peel_node(n: &Node) -> i32 {
+    match n {
+        Node::Leaf(v) => *v,
+        Node::Wrap(Node::Leaf(v)) => *v * 10,
+        Node::Wrap(Node::Wrap(Node::Leaf(v))) => *v * 100,
+        _ => -1,
+    }
+}
+
+// 7. final associated function & macro_derive rule header.
+trait FinalBase {
+    final fn fixed(&self) -> i32 { 23 }
+}
+impl FinalBase for i32 {}
+
+macro_rules! MyAttr {
+    derive() ($($t:tt)*) => {};
+}
+
+// 8. variant_count, core::range, gen block / iter! macro.
+enum Color { R, G, B }
+const COLOR_COUNT: usize = core::mem::variant_count::<Color>();
+
+fn gen_sum() -> i32 {
+    let g = gen {
+        yield 4i32;
+        yield 6i32;
+    };
+    g.sum()
+}
+
+fn main() -> i32 {
+    assert_eq!(E0001, 1);
+    assert_eq!(E0002, 3);
+    assert_eq!(E0003, 5);
+    assert_eq!(CODE_COUNT, 3);
+    assert_eq!(CODE_LEN, 3);
+    assert_eq!(FN_PTR(9), 10);
+    assert_eq!(NZ_SEVEN.get(), 7);
+
+    let cfg = Config { base: 20, .. };
+    assert_eq!(cfg.base + cfg.scale + DEF_CFG.base, 33);
+    assert_eq!(helpers::get_seed!(), 19);
+
+    macro local_add($x:expr) { $x + 2 }
+    assert_eq!(local_add!(5), 7);
+
+    let nb = MyNamed(String::from("abcd"));
+    assert_eq!(inspect_dyn(&nb), 9);
+
+    let tree = Node::Wrap(Box::new(Node::Wrap(Box::new(Node::Leaf(3)))));
+    assert_eq!(peel_node(&tree), 300);
+
+    assert_eq!(0i32.fixed(), 23);
+    assert_eq!(COLOR_COUNT, 3);
+    assert_eq!(gen_sum(), 10);
+
+    let r = core::range::Range { start: 1i32, end: 4i32 };
+    assert!(r.contains(&2));
+    assert!(!r.contains(&4));
+
+    assert!([1, 2, 3].iter().eq_by([2, 4, 6].iter(), |a, b| *a * 2 == *b));
+    assert_eq!(b"a\nb".escape_ascii().to_string(), "a\\nb");
+    assert_eq!("hello".floor_char_boundary(3), 3);
+    assert_eq!("hello".ceil_char_boundary(3), 3);
+
+    let mut map: HashMap<i32, i32> = HashMap::new();
+    assert_eq!(*map.try_insert(1, 10).unwrap(), 10);
+    assert!(map.try_insert(1, 20).is_err());
+
+    let mut pairs = 0i32;
+    for &[a, b] in [1i32, 2, 4].array_windows() {
+        pairs += b - a;
+    }
+    assert_eq!(pairs, 3);
+
+    42
+}
+"#,
+        42,
+    );
+}

@@ -1403,6 +1403,21 @@ impl<'a> BodyChecker<'a> {
                             span,
                         },
                         BaseSource::None => {
+                            if let Some((def_expr, def_mod)) = self
+                                .sema
+                                .struct_field_defaults
+                                .get(&(ty, fi.name.clone()))
+                                .cloned()
+                            {
+                                let prev_mod = self.mod_id;
+                                self.mod_id = def_mod;
+                                let val_res = self.check_expr(&def_expr, Some(fi.ty));
+                                self.mod_id = prev_mod;
+                                let hv = val_res?;
+                                let coerced = self.coerce_expr(hv, fi.ty)?;
+                                out_fields.push((idx, coerced));
+                                continue;
+                            }
                             return Err(RustError::new(
                                 Phase::Sema,
                                 span,

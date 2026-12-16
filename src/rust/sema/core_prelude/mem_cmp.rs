@@ -867,6 +867,9 @@ pub mod mem {
     pub const fn align_of<T>() -> usize {
         1
     }
+    pub const fn variant_count<T>() -> usize {
+        0
+    }
     pub fn size_of_val<T>(_val: &T) -> usize {
         0
     }

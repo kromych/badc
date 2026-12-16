@@ -248,7 +248,10 @@ pub fn prescan_exported_macros(
     let mut out = BTreeMap::new();
     let has_export = source.contains("macro_export");
     let has_reexport = source.contains("macro_rules") && source.contains("use ");
-    if !has_export && !has_reexport {
+    let has_decl_macro = source.contains("pub macro ")
+        || source.contains("pub(crate) macro ")
+        || source.contains("pub(super) macro ");
+    if !has_export && !has_reexport && !has_decl_macro {
         return out;
     }
     let Ok(tokens) = lexer::lex(source) else {
@@ -264,6 +267,71 @@ pub fn prescan_exported_macros(
         for (k, v) in prescan_reexported_macros_tokens(&tokens, &line_map, cfg, crate_name) {
             out.entry(k).or_insert(v);
         }
+    }
+    if has_decl_macro {
+        for (k, v) in prescan_decl_macros_tokens(&tokens, &line_map, cfg, crate_name) {
+            out.entry(k).or_insert(v);
+        }
+    }
+    out
+}
+
+fn prescan_decl_macros_tokens(
+    tokens: &[Token],
+    line_map: &LineMap,
+    cfg: &CfgContext,
+    crate_name: Option<&str>,
+) -> BTreeMap<String, MacroDef> {
+    let mut out = BTreeMap::new();
+    let env = ParseEnv {
+        crate_name,
+        ..Default::default()
+    };
+    let mut p = Parser::new_with_env_slice(tokens, "<prescan>", line_map, cfg, &env);
+    while !p.at_eof() {
+        if p.at_kw(Kw::Use) {
+            p.bump();
+            if let Ok(tree) = p.parse_use_tree() {
+                let _ = p.eat(&TokenKind::Semi);
+                p.record_use_imports(&tree);
+            }
+            continue;
+        }
+        if p.at_kw(Kw::Pub) {
+            let start = p.cur().span;
+            let _ = p.parse_vis();
+            if matches!(&p.cur().kind, TokenKind::Ident(s) if s == "macro")
+                && matches!(p.peek(1).kind, TokenKind::Ident(_))
+            {
+                p.bump(); // `macro`
+                if let Ok((name, _)) = p.expect_ident()
+                    && let Ok((first_delim, first_toks, first_span)) = p.parse_delim_group()
+                {
+                    let def_res = if first_delim != Delim::Brace && p.at(&TokenKind::LBrace) {
+                        if let Ok((_, body_toks, body_span)) = p.parse_delim_group() {
+                            macros::parse_decl_macro_single_arm(
+                                name,
+                                &first_toks,
+                                &body_toks,
+                                start.merge(body_span),
+                            )
+                        } else {
+                            continue;
+                        }
+                    } else {
+                        macros::parse_macro_rules_body(name, &first_toks, start.merge(first_span))
+                    };
+                    if let Ok(mut def) = def_res {
+                        def.origin_crate = crate_name.map(String::from);
+                        def.def_imports = alloc::rc::Rc::clone(&p.cur_use_imports);
+                        out.entry(def.name.clone()).or_insert(def);
+                    }
+                }
+                continue;
+            }
+            continue;
+        }
+        p.bump();
     }
     out
 }
@@ -630,12 +698,14 @@ pub(crate) struct Parser<'a> {
     pub(crate) exported_macros: alloc::rc::Rc<BTreeMap<String, MacroDef>>,
     pub(crate) crate_aliases: alloc::rc::Rc<BTreeMap<String, String>>,
     pub(crate) proc_macro_aliases: alloc::rc::Rc<BTreeMap<String, Vec<String>>>,
+    pub(crate) cur_use_imports: alloc::rc::Rc<BTreeMap<String, Vec<String>>>,
     pub(crate) pending_use_macros: Vec<(UseTree, bool)>,
     pub(crate) macro_depth: usize,
     pub(crate) macro_recursion_limit: usize,
     pub(crate) skip_macros: bool,
     pub(crate) in_cast_type: bool,
     pub(crate) no_bare_plus_type: bool,
+    pub(crate) gen_buf_name: Option<String>,
     pub(crate) errors: Vec<RustError>,
     pub(crate) nesting: usize,
 }
@@ -693,12 +763,14 @@ impl<'a> Parser<'a> {
             exported_macros: alloc::rc::Rc::new(BTreeMap::new()),
             crate_aliases: alloc::rc::Rc::new(BTreeMap::new()),
             proc_macro_aliases: alloc::rc::Rc::new(BTreeMap::new()),
+            cur_use_imports: alloc::rc::Rc::new(BTreeMap::new()),
             pending_use_macros: Vec::new(),
             macro_depth: 0,
             macro_recursion_limit: MAX_MACRO_DEPTH,
             skip_macros: false,
             in_cast_type: false,
             no_bare_plus_type: false,
+            gen_buf_name: None,
             errors: Vec::new(),
             nesting: 0,
         }
@@ -821,12 +893,14 @@ impl<'a> Parser<'a> {
             exported_macros: alloc::rc::Rc::clone(&self.exported_macros),
             crate_aliases: alloc::rc::Rc::clone(&self.crate_aliases),
             proc_macro_aliases: alloc::rc::Rc::clone(&self.proc_macro_aliases),
+            cur_use_imports: alloc::rc::Rc::clone(&self.cur_use_imports),
             pending_use_macros: Vec::new(),
             macro_depth: depth,
             macro_recursion_limit: self.macro_recursion_limit,
             skip_macros: self.skip_macros,
             in_cast_type: false,
             no_bare_plus_type: false,
+            gen_buf_name: self.gen_buf_name.clone(),
             errors: Vec::new(),
             nesting: self.nesting,
         }
@@ -854,12 +928,14 @@ impl<'a> Parser<'a> {
             exported_macros: alloc::rc::Rc::clone(&self.exported_macros),
             crate_aliases: alloc::rc::Rc::clone(&self.crate_aliases),
             proc_macro_aliases: alloc::rc::Rc::clone(&self.proc_macro_aliases),
+            cur_use_imports: alloc::rc::Rc::clone(&self.cur_use_imports),
             pending_use_macros: Vec::new(),
             macro_depth: depth,
             macro_recursion_limit: self.macro_recursion_limit,
             skip_macros: self.skip_macros,
             in_cast_type: false,
             no_bare_plus_type: false,
+            gen_buf_name: self.gen_buf_name.clone(),
             errors: Vec::new(),
             nesting: self.nesting,
         }

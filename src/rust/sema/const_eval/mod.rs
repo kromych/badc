@@ -349,14 +349,16 @@ pub(crate) fn decode_const_val(
         return ConstVal::Unit;
     }
     let slice = &bytes[off..off + sz];
-    let reloc_slice = if relocs.len() > 16 {
+    let reloc_slice = if relocs.is_empty() {
+        relocs
+    } else if relocs.len() > 16 {
         let lo = relocs.partition_point(|r| hir_reloc_offset(r) < off);
         let hi = lo + relocs[lo..].partition_point(|r| hir_reloc_offset(r) < off + sz);
         &relocs[lo..hi]
     } else {
         relocs
     };
-    if ty == TY_STR_REF && sz == 16 {
+    if ty == TY_STR_REF && sz == 16 && !reloc_slice.is_empty() {
         let mut lb = [0u8; 8];
         lb.copy_from_slice(&slice[8..16]);
         let len = u64::from_le_bytes(lb) as usize;
@@ -375,10 +377,11 @@ pub(crate) fn decode_const_val(
             }
         }
     }
-    let has_reloc = reloc_slice.iter().any(|r| {
-        let roff = hir_reloc_offset(r);
-        roff >= off && roff < off + sz
-    });
+    let has_reloc = !reloc_slice.is_empty()
+        && reloc_slice.iter().any(|r| {
+            let roff = hir_reloc_offset(r);
+            roff >= off && roff < off + sz
+        });
     match types.get(ty) {
         TypeKind::Bool if !has_reloc => ConstVal::Bool(slice[0] != 0),
         TypeKind::Char if !has_reloc => {

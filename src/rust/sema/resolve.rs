@@ -961,6 +961,52 @@ impl Sema {
         None
     }
 
+    /// Zero-clone lookup for module/inherent `const` items stored in `Sema`.
+    pub(crate) fn resolve_const_path_ref(
+        &self,
+        segs: &[String],
+        mod_id: usize,
+        self_ty: Option<TypeId>,
+    ) -> Option<(&ConstVal, TypeId)> {
+        if segs.is_empty() {
+            return None;
+        }
+        if segs.len() == 1 {
+            let name = &segs[0];
+            if self.lookup_subst_const(name).is_some() {
+                return None;
+            }
+            let mut cur = Some(mod_id);
+            while let Some(m) = cur {
+                if let Some((v, t)) = self.modules[m].consts.get(name) {
+                    return Some((v, *t));
+                }
+                cur = self.modules[m].parent;
+            }
+            return None;
+        }
+        let last = segs.last()?;
+        if let Some(ty) = self.resolve_type_path(&segs[..segs.len() - 1], mod_id, self_ty) {
+            if let Some((v, t)) = self.get_inherent_const(ty, last) {
+                return Some((v, *t));
+            }
+            return None;
+        }
+        if segs.len() == 2
+            && segs[0] == "char"
+            && let Some(cm) = self.core_mod_id
+            && let Some(&cmod) = self.modules[cm].submodules.get("char")
+            && let Some((v, t)) = self.modules[cmod].consts.get(last)
+        {
+            return Some((v, *t));
+        }
+        let target_mod = self.resolve_module_path(&segs[..segs.len() - 1], mod_id)?;
+        self.modules[target_mod]
+            .consts
+            .get(last)
+            .map(|(v, t)| (v, *t))
+    }
+
     pub(crate) fn resolve_const_path(
         &self,
         segs: &[String],

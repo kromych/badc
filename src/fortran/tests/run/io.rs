@@ -1253,6 +1253,7 @@ fn an_unhandled_io_condition_ends_the_program() {
         "read(12, err=9) k",
         "read(12) k",
         "read(13, '(I3)', err=9) k",
+        "read(11, '(A)')\n  read(11, '(I3)', err=9) k",
     ] {
         let src = alloc::format!(
             "program p\n  integer :: k\n  open(11, status='scratch')\n  write(11, '(A)') 'abc'\n  \

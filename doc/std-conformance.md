@@ -473,6 +473,8 @@ bundled header that declares it; `-Wall` reports both.
   code point in a wide one.
 - Binary integer constants `0b...` and `0B...` (C23), with the same suffixes as
   hexadecimal and decimal ones.
+- `<stdckdint.h>` (C23 7.20): `ckd_add`, `ckd_sub`, and `ckd_mul` over the
+  checked-arithmetic builtins, in every dialect, as gcc and clang define them.
 - C23 `[[...]]` attributes; [GCC](#gcc) lists which take effect.
 - `_Thread_local` and the GNU `__thread`, at file and block scope, on every
   target. `--jit` refuses them. A block-scope `static _Thread_local` has one
@@ -625,6 +627,12 @@ stream accepts writes past its size and keeps only `size` bytes of them.
 
 `__builtin_clz(0)` and `__builtin_ctz(0)` return the operand width on every
 target and in the interpreter; gcc leaves them undefined.
+
+The compiler's `<stdarg.h>` also defines `__gnuc_va_list` and `__va_copy`, and
+gives a header that defines `__need___va_list` only `__gnuc_va_list`, as gcc's
+and clang's do. On macOS, `<ptrcheck.h>` is clang's where bounds are not
+checked: each `-fbounds-safety` annotation expands to nothing. `<varargs.h>`
+is not provided; gcc's and clang's reject every use.
 `__builtin_unreachable` becomes a trap instruction, so reaching it aborts.
 `__builtin_has_attribute` is accepted and always yields 0.
 

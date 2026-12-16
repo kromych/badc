@@ -216,8 +216,8 @@ pub(super) const INTRINSIC_HEADERS: &[&str] = &[
 
 /// The rest of the headers that live in the compiler's own include
 /// directory rather than with the C library: C99 4p6's freestanding set,
-/// C11's `<stdalign.h>`, `<stdnoreturn.h>` and `<stdatomic.h>`,
-/// `<mm_malloc.h>` and `<cpuid.h>`. badc's `<tgmath.h>` and `<inttypes.h>`
+/// C11's `<stdalign.h>`, `<stdnoreturn.h>` and `<stdatomic.h>`, C23's
+/// `<stdckdint.h>`, `<mm_malloc.h>`, `<cpuid.h>`, and clang's `<ptrcheck.h>`. badc's `<tgmath.h>` and `<inttypes.h>`
 /// are built on its `<math.h>` and `<stdlib.h>` and stay with the library.
 const COMPILER_HEADERS: &[&str] = &[
     "float.h",
@@ -230,6 +230,8 @@ const COMPILER_HEADERS: &[&str] = &[
     "stddef.h",
     "stdint.h",
     "stdnoreturn.h",
+    "stdckdint.h",
+    "ptrcheck.h",
     "mm_malloc.h",
     "cpuid.h",
 ];
@@ -374,6 +376,8 @@ pub(super) static EMBEDDED_HEADERS: &[(&str, TargetSet, &str)] = &[
     header!("iso646.h", ALL, compiler),
     header!("stdnoreturn.h", ALL, compiler),
     header!("stdatomic.h", ALL, compiler),
+    header!("stdckdint.h", ALL, compiler),
+    header!("ptrcheck.h", MACOS, compiler),
     header!("ctype.h", ALL),
     header!("math.h", ALL),
     header!("tgmath.h", ALL),

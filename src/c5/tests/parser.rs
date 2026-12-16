@@ -8626,3 +8626,85 @@ fn noreturn_is_an_identifier_without_stdnoreturn_h() {
         .compile()
         .expect("the <stdnoreturn.h> macro and the attribute");
 }
+
+/// C23 7.20: `<stdckdint.h>`'s macros store the result wrapped to the type
+/// of `*r` and yield whether the mathematical result does not fit. gcc and
+/// clang define them in every language mode.
+#[test]
+fn stdckdint_h_checks_integer_arithmetic() {
+    let src = "#include <stdckdint.h>\n\
+               int main(void) {\n    \
+               int r; unsigned char u; long long w;\n    \
+               int a = ckd_add(&r, 0x7fffffff, 1) * (r == -0x7fffffff - 1);\n    \
+               int b = ckd_sub(&u, 1, 2) * (u == 255);\n    \
+               int c = !ckd_mul(&w, 1 << 30, 8) * (w == 8589934592LL);\n    \
+               return a + 2 * b + 4 * c + 8 * (__STDC_VERSION_STDCKDINT_H__ == 202311L);\n\
+               }\n";
+    assert_eq!(super::run_str(src), 15);
+}
+
+/// clang's `<ptrcheck.h>` where no bounds are checked: the annotations
+/// expand to nothing, and a forge or conversion to its pointer operand.
+/// It is served on macOS, where clang is the platform compiler; gcc has
+/// none.
+#[test]
+fn ptrcheck_h_annotations_expand_without_bounds_checking() {
+    let src = "#include <ptrcheck.h>\n\
+               struct buf { int n; int *__counted_by(n) p; };\n\
+               static int first(const char *__null_terminated s) { return s[0]; }\n\
+               int main(void) {\n    \
+               int v[2] = { 3, 4 };\n    \
+               struct buf b = { 2, __unsafe_forge_bidi_indexable(int *, v, sizeof v) };\n    \
+               const char *__null_terminated c = __unsafe_null_terminated_from_indexable(\"x\");\n    \
+               return b.p[1] + first(__unsafe_forge_null_terminated(const char *, \"a\")) - 'a' + (c[0] == 'x') + __has_ptrcheck;\n\
+               }\n";
+    use crate::{CompileOptions, Target};
+    let compile = |t| Compiler::with_options(src.into(), t, CompileOptions::default()).compile();
+    compile(Target::MacOSAarch64).expect("<ptrcheck.h> on macOS");
+    let err = compile(Target::LinuxX64)
+        .err()
+        .map(|e| alloc::format!("{e}"));
+    assert!(
+        err.as_deref().is_some_and(|e| e.contains("[B1010]")),
+        "{err:?}"
+    );
+}
+
+/// gcc's and clang's `<stdarg.h>`: `__need___va_list` asks for
+/// `__gnuc_va_list` alone, a later include brings `va_list` and the
+/// macros, and `__va_copy` copies as `va_copy` does.
+#[test]
+fn stdarg_h_gives_gnuc_va_list_alone_on_request() {
+    let src = "#define __need___va_list\n\
+               #include <stdarg.h>\n\
+               #ifdef va_arg\n\
+               #error \"va_arg before the full include\"\n\
+               #endif\n\
+               typedef __gnuc_va_list list;\n\
+               #include <stdarg.h>\n\
+               static int sum(int n, list ap) { int s = 0; while (n--) s += va_arg(ap, int); return s; }\n\
+               static int total(int n, ...) {\n    \
+               va_list ap, aq;\n    \
+               va_start(ap, n);\n    \
+               __va_copy(aq, ap);\n    \
+               int s = sum(n, aq) + sum(n, ap);\n    \
+               va_end(aq);\n    \
+               va_end(ap);\n    \
+               return s;\n\
+               }\n\
+               int main(void) { return total(3, 1, 2, 3); }\n";
+    assert_eq!(super::run_str(src), 12);
+}
+
+/// gcc's and clang's `<varargs.h>` reject the interface before C89 for
+/// `<stdarg.h>`; badc serves none, as for every header its reference
+/// toolchain carries but refuses to compile.
+#[test]
+fn varargs_h_is_not_served() {
+    let src = "#include <varargs.h>\nint main(void) { return 0; }\n";
+    let err = match Compiler::new(src.into()).compile() {
+        Ok(_) => panic!("<varargs.h> compiled"),
+        Err(e) => alloc::format!("{e}"),
+    };
+    assert!(err.contains("[B1010]"), "{err}");
+}

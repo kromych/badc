@@ -78,6 +78,8 @@ stdbool.h	y	y	y	y	y
 iso646.h	y	y	y	y	y
 stdnoreturn.h	y	y	y	y	y
 stdatomic.h	y	y	y	y	y
+stdckdint.h	y	y	y	y	y
+ptrcheck.h	y	-	-	-	-
 ctype.h	y	y	y	y	y
 math.h	y	y	y	y	y
 tgmath.h	y	y	y	y	y

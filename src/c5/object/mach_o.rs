@@ -105,8 +105,6 @@ const N_WEAK_DEF: u16 = 0x0080;
 const EXPORT_SYMBOL_FLAGS_WEAK_DEFINITION: u64 = 0x04;
 const DYNAMIC_LOOKUP_ORDINAL: u8 = 0xFE;
 const EXECUTABLE_ORDINAL: u8 = 0xFF;
-const SECT_INDEX_TEXT: u8 = 1;
-const SECT_INDEX_CONST: u8 = 2;
 /// `n_sect` is one byte and numbers an image's sections from 1
 /// (`<mach-o/nlist.h>`, `MAX_SECT`). The writer's own sections take up to
 /// 17 of the numbers: 11 of code and data, and the 6 of `__DWARF` the
@@ -114,10 +112,11 @@ const SECT_INDEX_CONST: u8 = 2;
 const MAX_SECT: usize = 255;
 const MAX_NAMED_SECTIONS: usize = MAX_SECT - 17;
 /// Family whose region held a named section's bytes, hence the segment it
-/// is declared in: `__TEXT` past `__const`, `__DATA_CONST` past its
-/// `__const`, `__DATA` past `__data` or past `__bss`.
+/// is declared in: `__TEXT` ahead of `__text` or past `__const`,
+/// `__DATA_CONST` past its `__const`, `__DATA` past `__data` or past `__bss`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NamedFamily {
+    Code,
     Const,
     DataConst,
     Data,
@@ -141,6 +140,7 @@ struct NamedOut<'a> {
 /// past the family they ride in.
 #[derive(Clone, Copy, Default)]
 struct NamedCounts {
+    code: u8,
     konst: u8,
     data_const: u8,
     data: u8,
@@ -149,6 +149,8 @@ struct NamedCounts {
 const SG_READ_ONLY: u32 = 0x10;
 
 const S_ATTR_DEBUG: u32 = 0x0200_0000;
+/// A section holding instructions, which debuggers resolve code in.
+const S_ATTR_SOME_INSTRUCTIONS: u32 = 0x0000_0400;
 /// ld64's `__eh_frame` type: `S_COALESCED` and three attributes.
 const S_EH_FRAME_FLAGS: u32 = 0x6800_000B;
 /// `S_INIT_FUNC_OFFSETS`: 32-bit offsets from `__TEXT` to initializer functions.
@@ -553,6 +555,7 @@ fn named_section64(n: &NamedOut<'_>, segname: &str, zerofill: bool) -> Section64
     let flags = match (zerofill, n.literals) {
         (true, _) => S_ZEROFILL,
         (false, Some(size)) => literal_type(size),
+        (false, None) if n.family == NamedFamily::Code => S_ATTR_SOME_INSTRUCTIONS,
         (false, None) => 0,
     };
     section64(
@@ -668,20 +671,24 @@ fn segment(
     out
 }
 
-/// `__TEXT`: `__text`, then `__const` (the read-only data prefix, the
+/// `__TEXT`: the named code sections, `__text`, then `__const` (the read-only data prefix, the
 /// producer fingerprint and the switch tables; no relocated slot, so the
 /// segment's R+X mapping serves it, and no instruction attribute so tools
 /// do not decode it), then the read-only named sections, then optional
 /// trailing metadata (`__unwind_info`, `__eh_frame`, `__init_offsets`).
 fn segment_text(
     place: SegmentPlacement,
+    code: &[&NamedOut<'_>],
     text: SectionPlacement,
     konst: SectionPlacement,
     const_align: u32,
     named: &[&NamedOut<'_>],
     trailing: &[(&str, Option<SectionPlacement>, u32, u32)],
 ) -> Vec<u8> {
-    let mut sections = alloc::vec![
+    let mut sections: Vec<Section64> = (code.iter())
+        .map(|n| named_section64(n, "__TEXT", false))
+        .collect();
+    sections.extend([
         section64(
             "__text",
             "__TEXT",
@@ -689,7 +696,7 @@ fn segment_text(
             text.size,
             text.offset,
             2,
-            0x8000_0400
+            0x8000_0400,
         ),
         section64(
             "__const",
@@ -698,9 +705,9 @@ fn segment_text(
             konst.size,
             konst.offset,
             const_align,
-            0
+            0,
         ),
-    ];
+    ]);
     sections.extend(named.iter().map(|n| named_section64(n, "__TEXT", false)));
     for &(name, sect, align, flags) in trailing {
         if let Some(s) = sect {
@@ -1622,9 +1629,15 @@ struct Layout {
     data_filesize: u64,
     data_vmsize: u64,
     bss_base_vmaddr: u64,
-    /// Section indices: the read-only named run follows `__const`, the
-    /// relro one `__DATA_CONST,__const`, the data one `__data`, the bss one
+    /// The text offset `__text` starts at, past the named code sections the
+    /// link placed ahead of the other code.
+    code_head: u64,
+    /// Section indices: the named code sections are first, then `__text`
+    /// and `__const`; the read-only named run follows `__const`, the relro
+    /// one `__DATA_CONST,__const`, the data one `__data`, the bss one
     /// `__bss`.
+    idx_text: u8,
+    idx_const: u8,
     idx_named_const: u8,
     idx_data_const: u8,
     idx_named_data_const: u8,
@@ -2047,13 +2060,13 @@ pub(super) fn write(program: &Program, build: &Build) -> Result<super::NativeIma
 
 impl<'a> MachOWriter<'a> {
     fn new(program: &'a Program, build: &'a Build) -> Result<Self, C5Error> {
-        if build.named_sections.len() > MAX_NAMED_SECTIONS {
+        let named = build.named_sections.len() + build.named_code_sections.len();
+        if named > MAX_NAMED_SECTIONS {
             return Err(C5Error::hard(
                 Code::LIMIT,
                 format!(
-                    "{} named sections: a Mach-O image numbers at most {MAX_SECT} sections, \
-                     {MAX_NAMED_SECTIONS} of them named",
-                    build.named_sections.len()
+                    "{named} named sections: a Mach-O image numbers at most {MAX_SECT} sections, \
+                     {MAX_NAMED_SECTIONS} of them named"
                 ),
             ));
         }
@@ -2169,6 +2182,7 @@ impl<'a> MachOWriter<'a> {
             .max()
             .unwrap_or(1);
         let counts = NamedCounts {
+            code: build.named_code_sections.len() as u8,
             konst: self.named_count(NamedFamily::Const) as u8,
             data_const: self.named_count(NamedFamily::DataConst) as u8,
             data: self.named_count(NamedFamily::Data) as u8,
@@ -2203,7 +2217,14 @@ impl<'a> MachOWriter<'a> {
         l.unwind_size = self.unwind.unwind_info_size();
         l.eh_frame_size = self.unwind.eh_frame.len() as u64;
         l.init_offsets_size = (self.init_func_offsets.len() * 4) as u64;
-        let text_sections = 2 + l.counts.konst as usize + l.trailing_text_sections() as usize;
+        l.code_head = (build.named_code_sections.iter())
+            .map(|n| n.offset + n.size)
+            .max()
+            .unwrap_or(0);
+        let text_sections = 2
+            + l.counts.code as usize
+            + l.counts.konst as usize
+            + l.trailing_text_sections() as usize;
         let c = &mut self.commands;
         c.text_seg_size = (SEGMENT_COMMAND_64_SIZE + text_sections * SECTION_64_SIZE) as u64;
         c.data_const_seg_size = if l.data_const_present {
@@ -2408,9 +2429,21 @@ impl<'a> MachOWriter<'a> {
                 }
             })
             .collect();
-        self.named_out = named_out;
+        let code = (build.named_code_sections.iter()).map(|n| NamedOut {
+            name: &n.name,
+            family: NamedFamily::Code,
+            literals: None,
+            start: n.offset,
+            size: n.size,
+            addr: self.layout.code_vmaddr_base() + n.offset,
+            fileoff: (self.layout.entry_file_offset + n.offset) as u32,
+            align_log2: n.align.max(1).trailing_zeros(),
+        });
+        self.named_out = code.chain(named_out).collect();
         let l = &mut self.layout;
-        l.idx_named_const = SECT_INDEX_CONST + 1;
+        l.idx_text = 1 + l.counts.code;
+        l.idx_const = l.idx_text + 1;
+        l.idx_named_const = l.idx_const + 1;
         l.idx_data_const = l.idx_named_const + l.counts.konst + l.trailing_text_sections();
         l.idx_named_data_const = l.idx_data_const + 1;
         l.idx_got = if l.data_const_present {
@@ -2458,7 +2491,7 @@ impl<'a> MachOWriter<'a> {
             }
         }
         if off < l.ro_len {
-            SECT_INDEX_CONST
+            l.idx_const
         } else if off < l.relro_total {
             l.idx_data_const
         } else if off < l.program_data_size {
@@ -2470,7 +2503,7 @@ impl<'a> MachOWriter<'a> {
             // that ends there, as an empty init / fini array does.
             self.data_off_sect_index(l.program_data_size - 1)
         } else {
-            SECT_INDEX_CONST
+            l.idx_const
         }
     }
 
@@ -2606,11 +2639,19 @@ impl<'a> MachOWriter<'a> {
         }
         let (strtab, str_indices) = build_strtab(&symbol_names);
         let mut symtab = Vec::with_capacity(NLIST_64_SIZE * symbol_names.len());
+        let code_sections = self.named_in(NamedFamily::Code);
+        let idx_text = self.layout.idx_text;
+        let text_sect = |off: u64| match (code_sections.iter()).position(|n| off < n.start + n.size)
+        {
+            Some(k) if off >= code_sections[k].start => k as u8 + 1,
+            _ => idx_text,
+        };
         let local_offsets =
             (plt_locals.iter().map(|&(_, off)| off)).chain(fn_locals.iter().map(|&(_, off)| off));
         for (i, offset) in local_offsets.enumerate() {
             let n_value = code_vmaddr_base + offset as u64;
-            symtab.extend_from_slice(&nlist_local(str_indices[i], n_value, SECT_INDEX_TEXT));
+            let n_sect = text_sect(offset as u64);
+            symtab.extend_from_slice(&nlist_local(str_indices[i], n_value, n_sect));
         }
         let mut export_trie_entries: Vec<(String, u64, u64)> = Vec::new();
         for (i, exp) in build.exports.iter().enumerate() {
@@ -2628,7 +2669,8 @@ impl<'a> MachOWriter<'a> {
                 )));
             }
             let n_value = code_vmaddr_base + native_off as u64;
-            symtab.extend_from_slice(&nlist_defined(n_strx, n_value, SECT_INDEX_TEXT, false));
+            let n_sect = text_sect(native_off as u64);
+            symtab.extend_from_slice(&nlist_defined(n_strx, n_value, n_sect, false));
             let image_off = n_value - self.layout.text_base();
             export_trie_entries.push((export_disk_names[i].clone(), image_off, 0));
         }
@@ -2637,7 +2679,7 @@ impl<'a> MachOWriter<'a> {
             let n_strx = str_indices[dyn_export_str_base + i];
             let (n_value, n_sect) = match d.section {
                 crate::c5::codegen::DynamicExportSection::Text => {
-                    (code_vmaddr_base + d.offset, SECT_INDEX_TEXT)
+                    (code_vmaddr_base + d.offset, text_sect(d.offset))
                 }
                 crate::c5::codegen::DynamicExportSection::Data => (
                     self.data_off_to_vaddr(d.offset),
@@ -2758,10 +2800,11 @@ impl<'a> MachOWriter<'a> {
         let text_opt = |off, size| (size > 0).then(|| section(l.text_base() + off, size, off));
         let text_segment = segment_text(
             place(l.text_base(), l.text_filesize, 0, l.text_filesize),
+            &self.named_in(NamedFamily::Code),
             section(
-                l.code_vmaddr_base(),
-                build.text.len() as u64,
-                l.entry_file_offset,
+                l.code_vmaddr_base() + l.code_head,
+                build.text.len() as u64 - l.code_head,
+                l.entry_file_offset + l.code_head,
             ),
             section(l.const_vmaddr(), l.const_size, l.const_fileoff),
             l.ro_align.trailing_zeros(),
@@ -3950,6 +3993,71 @@ mod tests {
         assert_eq!(sect, 4, "the __data section it ends");
     }
 
+    /// A named code section is a `__TEXT` section of its own ahead of
+    /// `__text`, flagged as holding instructions, and a function in it takes
+    /// its section index.
+    #[test]
+    fn a_named_code_section_is_a_section_ahead_of_text() {
+        let mut build = tiny_build();
+        build.text = [&build.text[..], &build.text[..]].concat();
+        build.named_code_sections = vec![crate::c5::codegen::NamedSection {
+            name: "__TEXT,__mytext".into(),
+            offset: 0,
+            size: 8,
+            align: 4,
+            bss: false,
+            write: false,
+            literals: None,
+        }];
+        let export = |name: &str, offset| crate::c5::codegen::DynamicExport {
+            name: name.into(),
+            section: super::super::DynamicExportSection::Text,
+            offset,
+            size: 0,
+            is_object: false,
+            weak: false,
+        };
+        build.dynamic_exports = vec![export("in_named", 0), export("in_text", 8)];
+        let bytes = write(&tiny_program(), &build).unwrap().image;
+        let (mut p, mut sects, mut syms) = (32usize, Vec::new(), Vec::new());
+        while p < 32 + read_u32(&bytes, 20) as usize {
+            let cmd = read_u32(&bytes, p);
+            if cmd == LC_SEGMENT_64 {
+                for k in 0..read_u32(&bytes, p + 64) as usize {
+                    let h = &bytes[p + SEGMENT_COMMAND_64_SIZE + k * SECTION_64_SIZE..];
+                    let name =
+                        |at: usize| String::from_utf8_lossy(&h[at..at + 16]).replace('\0', "");
+                    let addr = u64::from_le_bytes(h[32..40].try_into().unwrap());
+                    let size = u64::from_le_bytes(h[40..48].try_into().unwrap());
+                    sects.push((name(16), name(0), addr, size, read_u32(h, 64)));
+                }
+            } else if cmd == LC_SYMTAB {
+                let (symoff, nsyms) = (read_u32(&bytes, p + 8) as usize, read_u32(&bytes, p + 12));
+                let stroff = read_u32(&bytes, p + 16) as usize;
+                for k in 0..nsyms as usize {
+                    let e = symoff + k * NLIST_64_SIZE;
+                    let at = &bytes[stroff + read_u32(&bytes, e) as usize..];
+                    let name = &at[..at.iter().position(|&b| b == 0).unwrap()];
+                    syms.push((String::from_utf8_lossy(name).into_owned(), bytes[e + 5]));
+                }
+            }
+            p += read_u32(&bytes, p + 4) as usize;
+        }
+        let text: Vec<_> = sects.iter().filter(|s| s.0 == "__TEXT").collect();
+        let (named, code) = (text[0], text[1]);
+        assert_eq!(
+            (&named.1[..], &code.1[..]),
+            ("__mytext", "__text"),
+            "{text:?}"
+        );
+        assert_eq!((named.3, named.4), (8, 0x400), "__mytext's size and flags");
+        assert_eq!((named.2 + 8, code.3), (code.2, 8), "__text follows it");
+        assert_eq!(text[2].1, "__const");
+        let sect = |name: &str| syms.iter().find(|s| s.0 == name).map(|s| s.1);
+        assert_eq!(sect("_in_named"), Some(1), "{syms:?}");
+        assert_eq!(sect("_in_text"), Some(2), "{syms:?}");
+    }
+
     #[test]
     fn dynamic_exports_emitted_as_external_defined() {
         // A text, a data and a zero-init global carried as dynamic exports
@@ -4020,7 +4128,7 @@ mod tests {
             .expect("_myfunc export");
         assert_eq!(func.1 & N_EXT, N_EXT, "text export must be external");
         assert_eq!(func.1 & N_SECT, N_SECT, "text export must be N_SECT");
-        assert_eq!(func.2, SECT_INDEX_TEXT, "text export n_sect");
+        assert_eq!(func.2, 1, "text export n_sect");
 
         let data = found
             .iter()

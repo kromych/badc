@@ -2410,8 +2410,9 @@ pub(crate) struct Build {
     /// keyed by its name.
     pub asm_unwind: Vec<(String, UnwindSteps)>,
     /// Named code sections, as offsets in `text`. Only the merged link path
-    /// fills this, and only the PE writer gives each a header; for it each
-    /// one starts on a multiple of the image's section alignment.
+    /// fills this. The PE and Mach-O writers give each a header, and the
+    /// link places them ahead of the other code; for PE each one starts on a
+    /// multiple of the image's section alignment.
     pub named_code_sections: Vec<NamedSection>,
     /// The linked Mach-O inputs' unwind tables; only the merged link path
     /// fills them.

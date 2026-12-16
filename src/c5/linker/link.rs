@@ -2625,10 +2625,13 @@ impl<'a> Link<'a> {
             };
             self.text_map.push(BlobMap::new(0, keep));
         }
-        // A PE image opens the text stream with its named code sections, each
-        // on a section boundary, so the code behind them, the import stubs the
-        // link appends and the writer's entry stub share `.text`.
-        if self.pe_image {
+        // A writer that gives each named code section a header of its own
+        // (PE, Mach-O) opens the text stream with them, so the code behind
+        // them, the import stubs the link appends and a PE entry stub share
+        // the standard code section. A PE image starts each on a section
+        // boundary.
+        let named_code_first = self.pe_image || self.mach_o;
+        if named_code_first {
             group_named_bytes(
                 &mut self.text,
                 objs,
@@ -2640,7 +2643,7 @@ impl<'a> Link<'a> {
                 &self.comdats,
             );
             let last = (named_extents.iter()).rfind(|e| e.sec == NativeSymSection::Text);
-            if last.is_some_and(|e| !self.groups.folded(&e.name)) {
+            if self.pe_image && last.is_some_and(|e| !self.groups.folded(&e.name)) {
                 align_up(&mut self.text, pe_code_section_align(objs) as usize);
             }
         }
@@ -2676,7 +2679,7 @@ impl<'a> Link<'a> {
             self.init_code = self.group_init_fini(".init");
             self.fini_code = self.group_init_fini(".fini");
         }
-        if !self.pe_image {
+        if !named_code_first {
             group_named_bytes(
                 &mut self.text,
                 objs,

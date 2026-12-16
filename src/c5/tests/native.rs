@@ -1247,6 +1247,43 @@ int main(void) {
     assert_eq!(link_run_capture(src, "mach-o-section-specifier").0, 0);
 }
 
+/// A function's `__TEXT,sect` section attribute is a code section of the
+/// image, which `getsectiondata` finds and ld64's bounds delimit, as ld64
+/// lays it out; the other code stays in `__text`.
+#[test]
+fn a_named_code_section_is_a_section_of_the_image() {
+    let src = r#"
+#include <dlfcn.h>
+#include <mach-o/getsect.h>
+#include <string.h>
+extern const struct mach_header_64 _mh_execute_header;
+extern char start[] __asm("section$start$__TEXT$__mytext");
+extern char end[] __asm("section$end$__TEXT$__mytext");
+__attribute__((section("__TEXT,__mytext"))) int f(void) { return 42; }
+__attribute__((section("__TEXT,__mytext"))) int g(void) { return 7; }
+static int within(const void *p, const char *sect) {
+    unsigned long n = 0;
+    const char *at = (const char *)getsectiondata(&_mh_execute_header, "__TEXT", sect, &n);
+    return at && (const char *)p >= at && (const char *)p < at + n;
+}
+int main(void) {
+    unsigned long n = 0;
+    const char *at = (const char *)getsectiondata(&_mh_execute_header, "__TEXT", "__mytext", &n);
+    if (at != start || at + n != end)
+        return 1;
+    if (!within((void *)f, "__mytext") || !within((void *)g, "__mytext"))
+        return 2;
+    if (within((void *)main, "__mytext") || !within((void *)main, "__text"))
+        return 3;
+    Dl_info info;
+    if (!dladdr((void *)g, &info) || !info.dli_sname || strcmp(info.dli_sname, "g"))
+        return 4;
+    return f() + g() == 49 ? 0 : 5;
+}
+"#;
+    assert_eq!(link_run_capture(src, "named-code-section").0, 0);
+}
+
 /// `<os/log.h>` calls its entry point as the SDK's macros do: the format in
 /// `__TEXT,__oslogstring`, a `cstring_literals` section the log reader
 /// finds it in, the arguments laid out, and `__dso_handle`, the image's

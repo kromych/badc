@@ -691,13 +691,17 @@ fn function_table(merged: &MergedNative, pc_to_native: PcMap) -> FunctionTable {
         prologue_native: alloc::collections::BTreeMap::new(),
         pc_to_native,
     };
-    // The `__start_` / `__stop_` bounds the link gives a code section mark
-    // no function.
+    // The `__start_` / `__stop_` or `section$start$` / `section$end$`
+    // bounds the link gives a code section mark no function.
     let bound = |name: &str, sym: &super::link::MergedSymbol| {
+        use crate::c5::mach_o_name::{section_bound, section_pair};
         let bare = (name.strip_prefix("__start_")).or_else(|| name.strip_prefix("__stop_"));
+        let pair = section_bound(name).map(|(seg, sect, _)| (seg, sect));
         sym.kind == STT_NOTYPE
             && sym.size == 0
-            && bare.is_some_and(|b| merged.named_code_sections.iter().any(|n| n.name == b))
+            && (merged.named_code_sections.iter()).any(|n| {
+                bare == Some(&n.name) || pair.is_some_and(|p| section_pair(&n.name) == Some(p))
+            })
     };
     for (name, sym) in &merged.defined {
         if !matches!(sym.section, NativeSymSection::Text) || name.is_empty() || bound(name, sym) {

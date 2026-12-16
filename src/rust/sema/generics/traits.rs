@@ -482,7 +482,7 @@ impl Sema {
                 {
                     return true;
                 }
-            } else if let Some(subst) = self.match_impl_target_with_trait_args(
+            } else if let Some(subst) = self.match_impl_target_with_trait_args_ex(
                 imp_gens,
                 imp_target,
                 concrete_ty,
@@ -490,6 +490,7 @@ impl Sema {
                 imp_targs,
                 trait_arg_tys,
                 imp_mod,
+                trait_arg_tys.is_empty() && !imp_targs.is_empty(),
             ) && self.satisfies_subst_bounds(&subst, imp_gens, imp_mod, depth + 1)
                 && self.satisfies_where_trait_bounds(
                     &subst,
@@ -536,6 +537,7 @@ impl Sema {
                 && matches!(
                     last.as_str(),
                     "Sized"
+                        | "?Sized"
                         | "Copy"
                         | "Clone"
                         | "Send"
@@ -619,7 +621,7 @@ impl Sema {
         mod_id: usize,
         depth: usize,
     ) -> bool {
-        let Some((bounds, bound_args, has_fn_bound)) = generics.iter().find_map(|g| match g {
+        let Some((bounds, bound_args, fn_bound_opt)) = generics.iter().find_map(|g| match g {
             GenericParam::Type {
                 name,
                 trait_bounds,
@@ -629,27 +631,73 @@ impl Sema {
             } if name == pname => Some((
                 trait_bounds.clone(),
                 trait_bound_args.clone(),
-                fn_bound.is_some(),
+                fn_bound.clone(),
             )),
             _ => None,
         }) else {
             return true;
         };
-        if has_fn_bound {
+        if let Some(ref fb) = fn_bound_opt {
             let fn_inner = self
                 .box_inner_ty(concrete_ty)
                 .or_else(|| self.rc_inner_ty(concrete_ty))
                 .or_else(|| self.types.deref_inner(concrete_ty))
                 .unwrap_or(concrete_ty);
-            let is_callable = self.closures.contains_key(&concrete_ty)
-                || self.closures.contains_key(&fn_inner)
-                || matches!(self.types.get(concrete_ty), TypeKind::FnPtr(_))
-                || matches!(self.types.get(fn_inner), TypeKind::FnPtr(_))
-                || matches!(self.types.get(concrete_ty), TypeKind::DynTrait(dt) if dt.fn_sig.is_some())
-                || matches!(self.types.get(fn_inner), TypeKind::DynTrait(dt) if dt.fn_sig.is_some());
-            if !is_callable {
+            let actual_params: Option<Vec<TypeId>> = self
+                .closures
+                .get(&concrete_ty)
+                .or_else(|| self.closures.get(&fn_inner))
+                .map(|ci| ci.params.clone())
+                .or_else(|| match self.types.get(concrete_ty) {
+                    TypeKind::FnPtr(fp) => Some(fp.params.clone()),
+                    TypeKind::DynTrait(dt) => dt.fn_sig.as_ref().map(|(ps, _)| ps.clone()),
+                    _ => None,
+                })
+                .or_else(|| match self.types.get(fn_inner) {
+                    TypeKind::FnPtr(fp) => Some(fp.params.clone()),
+                    TypeKind::DynTrait(dt) => dt.fn_sig.as_ref().map(|(ps, _)| ps.clone()),
+                    _ => None,
+                });
+            let Some(actual_params) = actual_params else {
+                return false;
+            };
+            if actual_params.len() != fb.params.len() {
                 return false;
             }
+            if let Some(s) = subst {
+                self.push_subst(s.clone());
+            }
+            let mut params_ok = true;
+            for (&ap, ep_te) in actual_params.iter().zip(fb.params.iter()) {
+                let mentions_generic = generics.iter().any(|gp| match gp {
+                    GenericParam::Type { name, .. } | GenericParam::Const { name, .. } => {
+                        crate::rust::sema::body::ast_util::type_expr_mentions_ident(ep_te, name)
+                    }
+                });
+                if !mentions_generic
+                    && let Ok(ep_ty) = self.resolve_type(ep_te, mod_id, Some(concrete_ty))
+                    && ap != ep_ty
+                {
+                    params_ok = false;
+                    break;
+                }
+            }
+            if subst.is_some() {
+                self.pop_subst();
+            }
+            if !params_ok {
+                return false;
+            }
+        }
+        if self.types.is_unsized(concrete_ty)
+            && bounds
+                .iter()
+                .any(|b| b.last().map(String::as_str) == Some("Error"))
+            && !bounds
+                .iter()
+                .any(|b| b.last().map(String::as_str) == Some("?Sized"))
+        {
+            return false;
         }
         for bpath in bounds {
             let explicit_args = bound_args
@@ -660,7 +708,15 @@ impl Sema {
             if let Some(last) = bpath.last()
                 && (matches!(
                     last.as_str(),
-                    "Sized" | "Copy" | "Clone" | "Send" | "Sync" | "Unpin" | "Eq" | "TryInto"
+                    "Sized"
+                        | "?Sized"
+                        | "Copy"
+                        | "Clone"
+                        | "Send"
+                        | "Sync"
+                        | "Unpin"
+                        | "Eq"
+                        | "TryInto"
                 ) || (last.as_str() == "Into" && explicit_args.is_empty())
                     || (last.as_str() == "PartialEq" && explicit_args.is_empty()))
             {
@@ -1397,6 +1453,9 @@ impl Sema {
         subst: &mut SubstEnv,
         overwrite_trait_params: bool,
     ) {
+        if overwrite_trait_params && subst.trait_header_bound {
+            return;
+        }
         if !imp_generics.is_empty() {
             self.bind_generic_trait_bound_args(imp_generics, imp_mod, Some(target_ty), subst);
         }
@@ -1411,6 +1470,7 @@ impl Sema {
         let mut extra_consts = Vec::new();
         let mut resolved_targs = Vec::new();
         if !tgenerics.is_empty() {
+            let saved_subst = core::mem::take(&mut self.subst_stack);
             self.push_subst(subst.clone());
             for (i, gp) in tgenerics.iter().enumerate() {
                 match (gp, targs.get(i)) {
@@ -1450,13 +1510,19 @@ impl Sema {
                 }
             }
             self.pop_subst();
+            self.subst_stack = saved_subst;
         }
         if overwrite_trait_params {
+            let bound_any =
+                tgenerics.is_empty() || !extra_types.is_empty() || !extra_consts.is_empty();
             for (k, v) in extra_types {
                 subst.types.insert(k, v);
             }
             for (k, v) in extra_consts {
                 subst.consts.insert(k, v);
+            }
+            if bound_any {
+                subst.trait_header_bound = true;
             }
             if !tgenerics.is_empty() {
                 self.bind_generic_trait_bound_args(&tgenerics, tmod, Some(target_ty), subst);
@@ -1543,6 +1609,109 @@ impl Sema {
         slots
     }
 
+    pub(crate) fn dyn_vtable_slots_for_trait(&self, tid: TraitId) -> Vec<VtableSlot> {
+        if (tid.0 as usize) >= self.traits.len() {
+            return Vec::new();
+        }
+        let mut slots = Vec::new();
+        for stid in self.collect_supertraits(tid) {
+            let tr = &self.traits[stid.0 as usize];
+            for it in &tr.decl.items {
+                if let TraitItem::Fn(f) = it {
+                    let has_dyn_self = match f.params.first() {
+                        Some(FnParam::SelfParam { is_ref: true, .. }) => true,
+                        Some(FnParam::Typed {
+                            pat:
+                                Pat {
+                                    kind: PatKind::Ident { name, .. },
+                                    ..
+                                },
+                            ..
+                        }) => name == "self",
+                        _ => false,
+                    };
+                    if f.generics.is_empty() && has_dyn_self {
+                        slots.push((Some(stid), f.name.clone(), Some((f.clone(), tr.mod_id))));
+                    }
+                }
+            }
+        }
+        slots
+    }
+
+    pub(crate) fn trait_slots_match_prefix(
+        sub_slots: &[VtableSlot],
+        super_slots: &[VtableSlot],
+    ) -> bool {
+        super_slots.len() <= sub_slots.len()
+            && super_slots
+                .iter()
+                .zip(sub_slots.iter())
+                .all(|((ta, na, _), (tb, nb, _))| ta == tb && na == nb)
+    }
+
+    /// Non-prefix (or multi-supertrait) supertraits whose vtable pointers are
+    /// appended after method slots in `dyn Trait`'s vtable for trait upcasting.
+    pub(crate) fn dyn_vtable_upcast_supertraits(&self, tid: TraitId) -> Vec<TraitId> {
+        if (tid.0 as usize) >= self.traits.len() {
+            return Vec::new();
+        }
+        let sub_slots = self.dyn_vtable_slots_for_trait(tid);
+        let mut out = Vec::new();
+        for stid in self.collect_supertraits(tid) {
+            if stid == tid || (stid.0 as usize) >= self.traits.len() {
+                continue;
+            }
+            let st_tr = &self.traits[stid.0 as usize];
+            if st_tr
+                .decl
+                .generics
+                .iter()
+                .any(|g| matches!(g, GenericParam::Type { .. } | GenericParam::Const { .. }))
+            {
+                continue;
+            }
+            let super_slots = self.dyn_vtable_slots_for_trait(stid);
+            if super_slots.is_empty() {
+                continue;
+            }
+            let prefix_ok = Self::trait_slots_match_prefix(&sub_slots, &super_slots)
+                && self.dyn_vtable_upcast_supertraits(stid).is_empty();
+            if !prefix_ok {
+                out.push(stid);
+            }
+        }
+        out
+    }
+
+    /// Word index in `sub_dyn`'s vtable holding the pointer to `super_dyn`'s vtable,
+    /// or `None` if `sub_dyn` does not have an embedded upcast slot for `super_dyn`.
+    pub(crate) fn dyn_upcast_vtable_slot(
+        &self,
+        sub_dyn: TypeId,
+        super_dyn: TypeId,
+    ) -> Option<usize> {
+        let (TypeKind::DynTrait(sdt), TypeKind::DynTrait(tdt)) = (
+            self.types.get(sub_dyn).clone(),
+            self.types.get(super_dyn).clone(),
+        ) else {
+            return None;
+        };
+        if sdt.fn_sig.is_some()
+            || tdt.fn_sig.is_some()
+            || sdt.trait_id >= self.traits.len()
+            || tdt.trait_id >= self.traits.len()
+        {
+            return None;
+        }
+        let sub_tid = TraitId(sdt.trait_id as u32);
+        let super_tid = TraitId(tdt.trait_id as u32);
+        let upcasts = self.dyn_vtable_upcast_supertraits(sub_tid);
+        let pos = upcasts.iter().position(|&id| id == super_tid)?;
+        let method_count = self.dyn_vtable_slots(sub_dyn).len();
+        Some(3 + method_count + pos)
+    }
+
     pub(crate) fn dyn_trait_subst(&self, dt: &DynTraitType) -> SubstEnv {
         let mut subst = SubstEnv::default();
         if dt.trait_id < self.traits.len() {
@@ -1570,6 +1739,28 @@ impl Sema {
         if let Some(&vid) = self.vtable_cache.get(&(concrete_ty, dyn_ty)) {
             return Ok(vid);
         }
+        if !self.vtable_in_progress.insert((concrete_ty, dyn_ty)) {
+            return Err(RustError::new(
+                Phase::Sema,
+                span,
+                format!(
+                    "cyclic supertrait vtable construction for `{}` as `{}`",
+                    self.types.type_name(concrete_ty),
+                    self.types.type_name(dyn_ty)
+                ),
+            ));
+        }
+        let res = self.get_or_create_vtable_inner(concrete_ty, dyn_ty, span);
+        self.vtable_in_progress.remove(&(concrete_ty, dyn_ty));
+        res
+    }
+
+    fn get_or_create_vtable_inner(
+        &mut self,
+        concrete_ty: TypeId,
+        dyn_ty: TypeId,
+        span: Span,
+    ) -> Result<VtableId, RustError> {
         let TypeKind::DynTrait(dt) = self.types.get(dyn_ty).clone() else {
             return Err(RustError::new(
                 Phase::Sema,
@@ -1702,6 +1893,24 @@ impl Sema {
                 methods.push(Some(fid));
             }
         }
+        let mut super_vtables: Vec<Option<VtableId>> = Vec::new();
+        if dt.fn_sig.is_none() && dt.trait_id < self.traits.len() {
+            let upcast_tids = self.dyn_vtable_upcast_supertraits(TraitId(dt.trait_id as u32));
+            for stid in upcast_tids {
+                let sname = self.traits[stid.0 as usize].decl.name.clone();
+                let super_dyn_ty = self.types.intern_dyn_trait(DynTraitType {
+                    trait_id: stid.0 as usize,
+                    name: sname,
+                    type_args: Vec::new(),
+                    assoc_bindings: Vec::new(),
+                    fn_sig: None,
+                });
+                let svid = self
+                    .get_or_create_vtable(concrete_ty, super_dyn_ty, span)
+                    .ok();
+                super_vtables.push(svid);
+            }
+        }
         let vid = VtableId(self.vtables.len() as u32);
         let size = self.types.size_of(concrete_ty);
         let align = self.types.align_of(concrete_ty).max(1);
@@ -1711,6 +1920,7 @@ impl Sema {
             size,
             align,
             methods,
+            super_vtables,
         });
         self.vtable_concrete_tys.push(concrete_ty);
         self.vtable_cache.insert((concrete_ty, dyn_ty), vid);

@@ -531,24 +531,24 @@ pub mod fmt {
             <T as UpperExp>::fmt(*self, f)
         }
     }
-    impl<T> Pointer for *const T {
+    impl<T: ?Sized> Pointer for *const T {
         fn fmt(&self, f: &mut Formatter) -> Result {
-            __write_u64_hex(f, (*self) as usize as u64, true, false, 0, false)
+            __write_u64_hex(f, (*self) as *const () as usize as u64, true, false, 0, false)
         }
     }
-    impl<T> Pointer for *mut T {
+    impl<T: ?Sized> Pointer for *mut T {
         fn fmt(&self, f: &mut Formatter) -> Result {
-            __write_u64_hex(f, (*self) as usize as u64, true, false, 0, false)
+            __write_u64_hex(f, (*self) as *const () as usize as u64, true, false, 0, false)
         }
     }
-    impl<T> Pointer for &T {
+    impl<T: ?Sized> Pointer for &T {
         fn fmt(&self, f: &mut Formatter) -> Result {
-            __write_u64_hex(f, ((*self) as *const T) as usize as u64, true, false, 0, false)
+            __write_u64_hex(f, ((*self) as *const T) as *const () as usize as u64, true, false, 0, false)
         }
     }
-    impl<T> Pointer for &mut T {
+    impl<T: ?Sized> Pointer for &mut T {
         fn fmt(&self, f: &mut Formatter) -> Result {
-            __write_u64_hex(f, ((*self) as *const T) as usize as u64, true, false, 0, false)
+            __write_u64_hex(f, ((*self) as *const T) as *const () as usize as u64, true, false, 0, false)
         }
     }
     pub fn __write_u64_exp<W: Write>(w: &mut W, mut v: u64, neg: bool, upper: bool) -> Result {

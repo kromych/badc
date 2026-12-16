@@ -194,6 +194,29 @@ impl<'a> BodyChecker<'a> {
                         .call_core_helper("array", "map", ty_args, arr_val, args, expected, span)
                         .map(Some);
                 }
+                "each_ref" | "each_mut" if args.is_empty() => {
+                    let is_mut_each = method == "each_mut";
+                    let arr_ref = if is_ref {
+                        recv
+                    } else {
+                        let rt = self.sema.types.intern_ref(is_mut_each, rty);
+                        HirExpr {
+                            kind: HirExprKind::Unary {
+                                op: if is_mut_each {
+                                    UnaryOp::AddrOfMut
+                                } else {
+                                    UnaryOp::AddrOf
+                                },
+                                expr: Box::new(recv),
+                            },
+                            ty: rt,
+                            span,
+                        }
+                    };
+                    return self
+                        .call_core_helper("array", method, ty_args, arr_ref, args, expected, span)
+                        .map(Some);
+                }
                 "as_ptr" | "as_mut_ptr" if args.is_empty() => {
                     let mut_ptr = method == "as_mut_ptr";
                     let ptr_ty = self.sema.types.intern_ptr(mut_ptr, elem);

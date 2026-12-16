@@ -962,6 +962,8 @@ impl<'a> Parser<'a> {
                             assoc_bounds.push((segs.clone(), aname, aty));
                         }
                         traits.push(segs);
+                    } else if segs.last().map(String::as_str) == Some("Sized") {
+                        traits.push(vec![String::from("?Sized")]);
                     }
                 }
             }

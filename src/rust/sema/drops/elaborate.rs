@@ -2215,6 +2215,18 @@ impl<'a> DropElaborator<'a> {
                 span,
             }),
 
+            HirExprKind::DynUpcast {
+                expr: inner,
+                vtable_slot,
+            } => Ok(HirExpr {
+                kind: HirExprKind::DynUpcast {
+                    expr: Box::new(self.elaborate_expr(*inner, extend_scope)?),
+                    vtable_slot,
+                },
+                ty,
+                span,
+            }),
+
             HirExprKind::Transmute(inner) => Ok(HirExpr {
                 kind: HirExprKind::Transmute(Box::new(self.elaborate_expr(*inner, None)?)),
                 ty,

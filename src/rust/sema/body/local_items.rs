@@ -31,6 +31,14 @@ impl<'a> BodyChecker<'a> {
 
     #[inline(never)]
     pub(super) fn prepass_local_items(&mut self, block: &Block) -> Result<(), RustError> {
+        let prev_local_block_span = self.cur_local_block_span;
+        self.cur_local_block_span = block.span;
+        let res = self.prepass_local_items_inner(block);
+        self.cur_local_block_span = prev_local_block_span;
+        res
+    }
+
+    fn prepass_local_items_inner(&mut self, block: &Block) -> Result<(), RustError> {
         let mut flat_items: Vec<&Item> = Vec::new();
         Self::collect_flat_local_items(&block.stmts, &mut flat_items);
         let item_rank = |k: &ItemKind| -> u8 {
@@ -94,6 +102,7 @@ impl<'a> BodyChecker<'a> {
                         && !self.sema.local_item_types.contains_key(&(
                             self.file,
                             self.self_ty,
+                            self.cur_local_block_span,
                             s.span,
                             s.name.clone(),
                         ))
@@ -109,9 +118,16 @@ impl<'a> BodyChecker<'a> {
                                 align: 1,
                             },
                         )));
-                        self.sema
-                            .local_item_types
-                            .insert((self.file, self.self_ty, s.span, s.name.clone()), tid);
+                        self.sema.local_item_types.insert(
+                            (
+                                self.file,
+                                self.self_ty,
+                                self.cur_local_block_span,
+                                s.span,
+                                s.name.clone(),
+                            ),
+                            tid,
+                        );
                         let prev = self.sema.modules[self.mod_id]
                             .types
                             .insert(s.name.clone(), tid);
@@ -159,6 +175,7 @@ impl<'a> BodyChecker<'a> {
                         if self.sema.local_impl_spans.insert((
                             self.file,
                             self.self_ty,
+                            self.cur_local_block_span,
                             imp.span,
                             local_impl_dedup_key(imp),
                         )) {
@@ -539,6 +556,7 @@ impl<'a> BodyChecker<'a> {
                 let ty_id = if let Some(&cached) = self.sema.local_item_types.get(&(
                     self.file,
                     self.self_ty,
+                    self.cur_local_block_span,
                     s.span,
                     s.name.clone(),
                 )) {
@@ -575,9 +593,16 @@ impl<'a> BodyChecker<'a> {
                                 size,
                                 align,
                             })));
-                    self.sema
-                        .local_item_types
-                        .insert((self.file, self.self_ty, s.span, s.name.clone()), tid);
+                    self.sema.local_item_types.insert(
+                        (
+                            self.file,
+                            self.self_ty,
+                            self.cur_local_block_span,
+                            s.span,
+                            s.name.clone(),
+                        ),
+                        tid,
+                    );
                     if crate::rust::sema::has_derive(&item.attrs, "PartialEq")
                         || crate::rust::sema::has_derive(&item.attrs, "Eq")
                     {
@@ -605,6 +630,7 @@ impl<'a> BodyChecker<'a> {
                 let ty_id = if let Some(&cached) = self.sema.local_item_types.get(&(
                     self.file,
                     self.self_ty,
+                    self.cur_local_block_span,
                     e.span,
                     e.name.clone(),
                 )) {
@@ -672,9 +698,16 @@ impl<'a> BodyChecker<'a> {
                             align: lay.align,
                             niche: lay.niche,
                         })));
-                    self.sema
-                        .local_item_types
-                        .insert((self.file, self.self_ty, e.span, e.name.clone()), tid);
+                    self.sema.local_item_types.insert(
+                        (
+                            self.file,
+                            self.self_ty,
+                            self.cur_local_block_span,
+                            e.span,
+                            e.name.clone(),
+                        ),
+                        tid,
+                    );
                     if crate::rust::sema::has_derive(&item.attrs, "PartialEq")
                         || crate::rust::sema::has_derive(&item.attrs, "Eq")
                     {
@@ -702,6 +735,7 @@ impl<'a> BodyChecker<'a> {
                 let ty_id = if let Some(&cached) = self.sema.local_item_types.get(&(
                     self.file,
                     self.self_ty,
+                    self.cur_local_block_span,
                     u.span,
                     u.name.clone(),
                 )) {
@@ -721,9 +755,16 @@ impl<'a> BodyChecker<'a> {
                         size,
                         align,
                     }));
-                    self.sema
-                        .local_item_types
-                        .insert((self.file, self.self_ty, u.span, u.name.clone()), tid);
+                    self.sema.local_item_types.insert(
+                        (
+                            self.file,
+                            self.self_ty,
+                            self.cur_local_block_span,
+                            u.span,
+                            u.name.clone(),
+                        ),
+                        tid,
+                    );
                     if crate::rust::sema::has_derive(&item.attrs, "Clone") {
                         self.sema.synthesize_derives_for(
                             self.mod_id,
@@ -893,6 +934,7 @@ impl<'a> BodyChecker<'a> {
                 if self.sema.local_impl_spans.insert((
                     self.file,
                     self.self_ty,
+                    self.cur_local_block_span,
                     imp.span,
                     local_impl_dedup_key(imp),
                 )) {
@@ -965,6 +1007,7 @@ impl<'a> BodyChecker<'a> {
                 if self.sema.local_impl_spans.insert((
                     self.file,
                     self.self_ty,
+                    self.cur_local_block_span,
                     imp.span,
                     local_impl_dedup_key(imp),
                 )) || resolved_target.is_some_and(|tty| {

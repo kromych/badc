@@ -2541,52 +2541,74 @@ impl<'a> BodyChecker<'a> {
                                         })
                                 };
                             }
-                            if found_trait_m.is_none() {
-                                found_trait_m = self.find_assoc_trait_method_by_args(
+                            let by_args_m = if found_trait_m.is_none() {
+                                self.find_assoc_trait_method_by_args(
                                     parent_ty, fn_name, &arg_tys, None,
-                                );
-                            }
-                            if found_trait_m.is_none()
-                                && let Some(thints) =
-                                    self.ty_trait_bound_hints.get(&parent_ty).cloned()
-                            {
-                                for (btid, bargs) in &thints {
-                                    if found_trait_m.is_some() {
-                                        break;
-                                    }
-                                    if !bargs.is_empty() {
-                                        found_trait_m =
-                                            self.sema.find_trait_impl_method_with_trait_args(
-                                                parent_ty,
-                                                fn_name,
-                                                Some(*btid),
-                                                bargs,
-                                            );
+                                )
+                            } else {
+                                None
+                            };
+                            let by_args_complete =
+                                by_args_m.as_ref().is_some_and(|(imp_idx, subst, ..)| {
+                                    self.sema.trait_impls[*imp_idx].block.generics.iter().all(
+                                        |gp| match gp {
+                                            GenericParam::Type { name, default, .. } => {
+                                                subst.types.contains_key(name) || default.is_some()
+                                            }
+                                            GenericParam::Const { name, default, .. } => {
+                                                subst.consts.contains_key(name) || default.is_some()
+                                            }
+                                        },
+                                    )
+                                });
+                            if by_args_complete {
+                                found_trait_m = by_args_m;
+                            } else {
+                                if found_trait_m.is_none()
+                                    && let Some(thints) =
+                                        self.ty_trait_bound_hints.get(&parent_ty).cloned()
+                                {
+                                    for (btid, bargs) in &thints {
+                                        if found_trait_m.is_some() {
+                                            break;
+                                        }
+                                        if !bargs.is_empty() {
+                                            found_trait_m =
+                                                self.sema.find_trait_impl_method_with_trait_args(
+                                                    parent_ty,
+                                                    fn_name,
+                                                    Some(*btid),
+                                                    bargs,
+                                                );
+                                        }
                                     }
                                 }
-                            }
-                            if found_trait_m.is_none()
-                                && segs.first().map(String::as_str) == Some("Self")
-                                && let Some(self_hints) = self
-                                    .sema
-                                    .subst_stack
-                                    .last()
-                                    .and_then(|s| s.trait_bound_args.get("Self"))
-                                    .cloned()
-                            {
-                                for (btid, bargs) in &self_hints {
-                                    if !bargs.is_empty()
-                                        && let Some(m) =
-                                            self.sema.find_trait_impl_method_with_trait_args(
-                                                parent_ty,
-                                                fn_name,
-                                                Some(*btid),
-                                                bargs,
-                                            )
-                                    {
-                                        found_trait_m = Some(m);
-                                        break;
+                                if found_trait_m.is_none()
+                                    && segs.first().map(String::as_str) == Some("Self")
+                                    && let Some(self_hints) = self
+                                        .sema
+                                        .subst_stack
+                                        .last()
+                                        .and_then(|s| s.trait_bound_args.get("Self"))
+                                        .cloned()
+                                {
+                                    for (btid, bargs) in &self_hints {
+                                        if !bargs.is_empty()
+                                            && let Some(m) =
+                                                self.sema.find_trait_impl_method_with_trait_args(
+                                                    parent_ty,
+                                                    fn_name,
+                                                    Some(*btid),
+                                                    bargs,
+                                                )
+                                        {
+                                            found_trait_m = Some(m);
+                                            break;
+                                        }
                                     }
+                                }
+                                if found_trait_m.is_none() {
+                                    found_trait_m = by_args_m;
                                 }
                             }
                             if found_trait_m.is_none() {
@@ -2762,6 +2784,11 @@ impl<'a> BodyChecker<'a> {
                             if !ret_is_bare_self && !candidate_tys.contains(&exp) {
                                 candidate_tys.push(exp);
                             }
+                        }
+                        if let Some(tok) = self.try_ok_hint
+                            && !candidate_tys.contains(&tok)
+                        {
+                            candidate_tys.push(tok);
                         }
                         if let Some(te) = self.try_err_hint
                             && !candidate_tys.contains(&te)
@@ -3636,7 +3663,8 @@ impl<'a> BodyChecker<'a> {
                                         }
                                     }
                                 }
-                                if let (Some(exp_ty), Some(ret_te)) = (expected, &fdecl.ret)
+                                if !exp_is_dyn_smart_from
+                                    && let (Some(exp_ty), Some(ret_te)) = (expected, &fdecl.ret)
                                     && !crate::rust::sema::type_expr_has_impl_trait(ret_te)
                                 {
                                     let ret_replaced = super::ast_util::replace_self_type_expr(
@@ -4014,7 +4042,11 @@ impl<'a> BodyChecker<'a> {
                                         ty_args,
                                         pass_recv,
                                         pass_args,
-                                        expected,
+                                        if exp_is_dyn_smart_from {
+                                            None
+                                        } else {
+                                            expected
+                                        },
                                         span,
                                     );
                                 }

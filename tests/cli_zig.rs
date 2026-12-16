@@ -1641,6 +1641,64 @@ fn zig_runs_translated_file_scope_compound_literals() {
     assert_eq!(Command::new(&bin).output().unwrap().status.code(), Some(26));
 }
 
+/// Translated compound literals in a function body are objects of their
+/// block, assigned at each evaluation (C17 6.5.2.5p5).
+#[test]
+fn zig_runs_translated_block_scope_compound_literals() {
+    let dir = TempDir::new("badc-cli-zig-c-block-literals");
+    let files = [
+        (
+            "lit.h",
+            "typedef struct P { int x, y; } P;
+             struct Q { P *p; int n; };
+             static inline int sum(const int *a, int n) {
+                 int s = 0;
+                 for (int i = 0; i < n; i++) s += a[i];
+                 return s;
+             }
+             static inline int k(int n) {
+                 int *ip = (int[]){ n, 2, 3 };
+                 P *pp = &(P){ n, 5 };
+                 ip[1] += pp->y;
+                 int t = 0;
+                 for (int i = 0; i < 3; i++)
+                     t += sum((int[]){ i, i, i }, 3);
+                 struct Q *q = &(struct Q){ .p = &(P){ 1, 2 }, .n = 3 };
+                 q->p->y += *(int[]){ 4 };
+                 char *s = (char[4]){ \"ab\" };
+                 s[2] += 1;
+                 return ip[1] + pp->x + t + q->p->y + q->n + s[2] + s[3];
+             }
+",
+        ),
+        (
+            "main.zig",
+            "const c = @import(\"c\");
+             pub fn main() u8 {
+                 return @intCast(c.k(4));
+             }
+",
+        ),
+    ];
+    for (name, text) in files {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let bin = exe_path(&dir, "block_literals");
+    let out = badc()
+        .arg(format!("--zig-dep=c={}", dir.join("lit.h").display()))
+        .arg(dir.join("main.zig"))
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(Command::new(&bin).output().unwrap().status.code(), Some(30));
+}
+
 /// A translated string initializes a member or an element it fills with its
 /// terminator as the array of the member's type (C17 6.7.9p14).
 #[test]

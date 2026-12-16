@@ -107,6 +107,13 @@ struct Body<'b, 'c> {
     /// Whether a compound literal has static storage duration, outside
     /// a function body (C17 6.5.2.5p5).
     statics: bool,
+    /// The declarations a statement needs before it, the variables of its
+    /// compound literals; the blocks of the statements being translated;
+    /// and the names declared so far, which those variables avoid, as they
+    /// enclose the blocks of their statement.
+    hoisted: Vec<S>,
+    scopes: Vec<usize>,
+    names: Vec<String>,
 }
 
 /// The parameter list and the statements of definition `f`. `Err` when a
@@ -130,6 +137,9 @@ pub(super) fn translate<'c>(
         breaks: Vec::new(),
         continued: Vec::new(),
         statics: false,
+        hoisted: Vec::new(),
+        scopes: Vec::new(),
+        names: Vec::new(),
     };
     let mut heads = Vec::new();
     let mut stmts = Vec::new();
@@ -181,6 +191,9 @@ pub(super) fn static_init(t: &mut Tr<'_>, sym: usize, zig_ty: &str) -> Option<(S
         breaks: Vec::new(),
         continued: Vec::new(),
         statics: true,
+        hoisted: Vec::new(),
+        scopes: Vec::new(),
+        names: Vec::new(),
     };
     let mut ty = zig_ty.to_string();
     let td = s.binding.decl_spelling.typedef;
@@ -206,9 +219,21 @@ impl<'c> Body<'_, 'c> {
             proposed = format!("{alias_base}_{}", b.count);
         }
         let alias = if reservation { name } else { &proposed };
+        self.names.push(alias.to_string());
         let entry = (name.to_string(), alias.to_string());
         self.blocks.last_mut().expect("a block").vars.push(entry);
         proposed
+    }
+
+    /// [`Self::declare`] of a name the translation adds, in block `at`.
+    fn declare_at(&mut self, at: usize, base: &str) -> String {
+        let mut name = base.to_string();
+        while self.contains(&name) || self.names.contains(&name) {
+            self.blocks[at].count += 1;
+            name = format!("{base}_{}", self.blocks[at].count);
+        }
+        self.blocks[at].vars.push((base.to_string(), name.clone()));
+        name
     }
 
     fn contains(&self, name: &str) -> bool {
@@ -298,13 +323,27 @@ impl<'c> Body<'_, 'c> {
             | Stmt::While { .. } => {
                 let mut out = Vec::new();
                 self.stmt(&mut out, s)?;
-                out.pop().ok_or(())
+                match out.len() {
+                    1 => out.pop().ok_or(()),
+                    _ => Ok(S::Block(out)),
+                }
             }
             _ => self.block(s),
         }
     }
 
+    /// Statement `s` onto `out`, after the declarations it needs.
     fn stmt(&mut self, out: &mut Vec<S>, s: StmtId) -> R<()> {
+        let (mark, held) = (out.len(), self.hoisted.len());
+        self.scopes.push(self.blocks.len() - 1);
+        let r = self.statement(out, s);
+        self.scopes.pop();
+        let decls = self.hoisted.split_off(held);
+        out.splice(mark..mark, decls);
+        r
+    }
+
+    fn statement(&mut self, out: &mut Vec<S>, s: StmtId) -> R<()> {
         let st = match &self.f.ast.stmts[s as usize] {
             Stmt::ScopeEnd(_) => return Ok(()),
             Stmt::Compound(_) => self.block(s)?,
@@ -1648,9 +1687,7 @@ impl<'c> Body<'_, 'c> {
                 UnOp::Deref if self.t.demoted_to_opaque(ty) => return Err(()),
                 UnOp::Deref => E::Deref(Box::new(self.expr(child, As::With)?)),
                 UnOp::AddrOf => match self.node(child) {
-                    Expr::CompoundLiteral { .. } => {
-                        E::AddrOf(Box::new(self.literal_object(child)?))
-                    }
+                    Expr::CompoundLiteral { .. } => self.literal_address(child)?,
                     _ => E::AddrOf(Box::new(self.expr(child, As::With)?)),
                 },
                 _ => return Err(()),
@@ -1754,9 +1791,15 @@ impl<'c> Body<'_, 'c> {
         a: As,
     ) -> R<E> {
         if len > 0 {
-            let x = E::AddrOf(Box::new(self.literal_object(e)?));
+            let x = self.literal_address(e)?;
             let aligned = E::Builtin("alignCast", alloc::vec![x]);
-            return Ok(E::Builtin("ptrCast", alloc::vec![aligned]));
+            let x = E::Builtin("ptrCast", alloc::vec![aligned]);
+            return Ok(match a {
+                As::With => {
+                    E::Builtin("as", alloc::vec![E::Atom(self.value_ty(e, self.ty(e))?), x])
+                }
+                As::No => x,
+            });
         }
         let (zt, x) = self.literal_value(e, ty, init)?;
         Ok(match a {
@@ -1765,26 +1808,40 @@ impl<'c> Body<'_, 'c> {
         })
     }
 
-    /// Compound literal `e` as the object it designates: of static storage
-    /// duration, a variable; else its value, `@as(T, v)`.
-    fn literal_object(&mut self, e: ExprId) -> R<E> {
-        let &Expr::CompoundLiteral {
-            ty,
-            array_size,
-            ref init,
-            ..
-        } = self.node(e)
-        else {
-            return Err(());
-        };
-        let (zt, x) = match array_size {
-            0 => self.literal_value(e, ty, init)?,
-            _ => self.array_value(e)?,
-        };
-        Ok(match self.statics {
-            true => E::Static(zt, Box::new(x)),
-            false => E::Builtin("as", alloc::vec![E::Atom(zt), x]),
+    /// The address of the object compound literal `e` designates (C17
+    /// 6.5.2.5p5): of static storage duration, a container-level variable;
+    /// of automatic, a variable of the block of the statement it is in,
+    /// which each evaluation assigns.
+    fn literal_address(&mut self, e: ExprId) -> R<E> {
+        if self.statics {
+            let (zt, x) = self.literal_parts(e)?;
+            return Ok(E::AddrOf(Box::new(E::Static(zt, Box::new(x)))));
+        }
+        let at = *self.scopes.last().ok_or(())?;
+        // The value is translated in the labeled block, whose label the
+        // blocks of the literals within it then do not repeat.
+        self.labeled(|b| {
+            let (zt, x) = b.literal_parts(e)?;
+            let name = b.declare_at(at, "compound_literal");
+            b.hoisted
+                .push(S::Var(format!("var {name}: {zt} = "), E::atom("undefined")));
+            let set = E::Assign("=", Box::new(E::Ident(name.clone())), Box::new(x));
+            Ok((alloc::vec![set], E::AddrOf(Box::new(E::Ident(name)))))
         })
+    }
+
+    /// The type and the value of compound literal `e`.
+    fn literal_parts(&mut self, e: ExprId) -> R<(String, E)> {
+        match *self.node(e) {
+            Expr::CompoundLiteral {
+                array_size: 0,
+                ty,
+                ref init,
+                ..
+            } => self.literal_value(e, ty, init),
+            Expr::CompoundLiteral { .. } => self.array_value(e),
+            _ => Err(()),
+        }
     }
 
     /// The type and the value of compound literal `e` of type `ty`, not an
@@ -1849,8 +1906,7 @@ impl<'c> Body<'_, 'c> {
         Ok((zt, td, dims))
     }
 
-    /// Compound literal `e` of an array as the array, `@as([n]T, v)`, with
-    /// a string literal that initializes it as the literal itself.
+    /// Compound literal `e` of an array as the array, `@as([n]T, v)`.
     fn array_literal(&mut self, e: ExprId) -> R<E> {
         let (zt, x) = self.array_value(e)?;
         Ok(E::Builtin("as", alloc::vec![E::Atom(zt), x]))
@@ -1875,18 +1931,10 @@ impl<'c> Body<'_, 'c> {
             LocalInit::Fill { byte: 0, .. } => NONE,
             _ => return Err(()),
         };
-        // Zig's `@as([n]T, "s")` converts the pointer a string is; an object
-        // of static storage duration holds the array, as a member does.
-        let lit = (self.t.record_id(ty).is_none() && dims.len() == 1 && !self.statics)
-            .then(|| self.string_init_literal(elements, 0));
-        let x = match lit.flatten() {
-            Some(lit) => self.string(lit).ok_or(())?,
-            None => {
-                self.array_init((ty, &zt, td), &dims, (elements, unions), (0, false))?
-                    .0
-            }
-        };
-        Ok((zt, x))
+        // A string is spelled as the array it fills, as for a member: Zig's
+        // `@as([n]T, "s")` converts the pointer a string literal is.
+        let x = self.array_init((ty, &zt, td), &dims, (elements, unions), (0, false))?;
+        Ok((zt, x.0))
     }
 
     /// Narrow string literal `e` (Translator.transNarrowStringLiteral).

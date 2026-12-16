@@ -1146,48 +1146,76 @@ fn compound_literals_are_typed_values() {
         &["pub fn c1(arg_k: c_int) callconv(.c) c_int {\n    \
              var k = arg_k;\n    \
              _ = &k;\n    \
-             var p: [*c]c_int = @ptrCast(@alignCast(&@as([2]c_int, [2]c_int{\n        \
-             1,\n        \
-             k,\n    \
-             })));\n    \
+             var compound_literal: [2]c_int = undefined;\n    \
+             var p: [*c]c_int = @ptrCast(@alignCast(blk: {\n        \
+             compound_literal = [2]c_int{\n            \
+             1,\n            \
+             k,\n        \
+             };\n        \
+             break :blk &compound_literal;\n    \
+             }));\n    \
              _ = &p;\n    \
-             var z: [*c]c_int = @ptrCast(@alignCast(&@as([4]c_int, [1]c_int{\n        \
-             0,\n    \
-             } ++ @as([3]c_int, @splat(0)))));\n    \
+             var compound_literal_1: [4]c_int = undefined;\n    \
+             var z: [*c]c_int = @ptrCast(@alignCast(blk: {\n        \
+             compound_literal_1 = [1]c_int{\n            \
+             0,\n        \
+             } ++ @as([3]c_int, @splat(0));\n        \
+             break :blk &compound_literal_1;\n    \
+             }));\n    \
              _ = &z;\n    \
-             var t: [*c]u8 = @ptrCast(@alignCast(&@as([3]u8, \"ab\")));\n    \
+             var compound_literal_2: [3]u8 = undefined;\n    \
+             var t: [*c]u8 = @ptrCast(@alignCast(blk: {\n        \
+             compound_literal_2 = \"ab\"[0..2].* ++ @as([1]u8, @splat(0));\n        \
+             break :blk &compound_literal_2;\n    \
+             }));\n    \
              _ = &t;\n    \
-             var t5: [*c]u8 = @ptrCast(@alignCast(&@as([5]u8, \"ab\")));\n    \
+             var compound_literal_3: [5]u8 = undefined;\n    \
+             var t5: [*c]u8 = @ptrCast(@alignCast(blk: {\n        \
+             compound_literal_3 = \"ab\"[0..2].* ++ @as([3]u8, @splat(0));\n        \
+             break :blk &compound_literal_3;\n    \
+             }));\n    \
              _ = &t5;\n    \
-             var qs: [*c]struct_Q = @ptrCast(@alignCast(&@as([2]struct_Q, [2]struct_Q{\n        \
-             struct_Q{\n            \
-             .n = \"a\"[0..1].* ++ @as([3]u8, @splat(0)),\n            \
-             .v = @import(\"std\").mem.zeroes([2]c_int),\n        \
+             var compound_literal_4: [2]struct_Q = undefined;\n    \
+             var qs: [*c]struct_Q = @ptrCast(@alignCast(blk: {\n        \
+             compound_literal_4 = [2]struct_Q{\n            \
+             struct_Q{\n                \
+             .n = \"a\"[0..1].* ++ @as([3]u8, @splat(0)),\n                \
+             .v = @import(\"std\").mem.zeroes([2]c_int),\n            \
+             },\n            \
+             struct_Q{\n                \
+             .n = \"bc\"[0..2].* ++ @as([2]u8, @splat(0)),\n                \
+             .v = [1]c_int{\n                    \
+             k,\n                \
+             } ++ @as([1]c_int, @splat(0)),\n            \
              },\n        \
-             struct_Q{\n            \
-             .n = \"bc\"[0..2].* ++ @as([2]u8, @splat(0)),\n            \
-             .v = [1]c_int{\n                \
-             k,\n            \
-             } ++ @as([1]c_int, @splat(0)),\n        \
-             },\n    \
-             })));\n    \
+             };\n        \
+             break :blk &compound_literal_4;\n    \
+             }));\n    \
              _ = &qs;\n    \
              var a: struct_P = struct_P{\n        \
              .x = k,\n        \
              .y = 2,\n    \
              };\n    \
              _ = &a;\n    \
-             var b: [*c]struct_P = &@as(struct_P, struct_P{\n        \
-             .x = 3,\n        \
-             .y = 0,\n    \
-             });\n    \
+             var compound_literal_5: struct_P = undefined;\n    \
+             var b: [*c]struct_P = blk: {\n        \
+             compound_literal_5 = struct_P{\n            \
+             .x = 3,\n            \
+             .y = 0,\n        \
+             };\n        \
+             break :blk &compound_literal_5;\n    \
+             };\n    \
              _ = &b;\n    \
              var s: c_int = k;\n    \
              _ = &s;\n    \
-             var u: c_int = use(&@as(struct_P, struct_P{\n        \
-             .x = 0,\n        \
-             .y = k,\n    \
-             }));\n    \
+             var compound_literal_6: struct_P = undefined;\n    \
+             var u: c_int = use(blk: {\n        \
+             compound_literal_6 = struct_P{\n            \
+             .x = 0,\n            \
+             .y = k,\n        \
+             };\n        \
+             break :blk &compound_literal_6;\n    \
+             });\n    \
              _ = &u;\n    \
              var v: c_int = usev(struct_P{\n        \
              .x = 1,\n        \
@@ -1580,16 +1608,23 @@ fn a_compound_literal_is_spelled_with_its_type_name() {
              },\n    \
              };\n\
              }.compound_literal));\n",
-            "    var p: [*c]I = @ptrCast(@alignCast(&@as([2]I, [2]I{\n        \
-             1,\n        \
-             2,\n    \
-             })));\n    \
+            "    var p: [*c]I = @ptrCast(@alignCast(blk: {\n        \
+             compound_literal = [2]I{\n            \
+             1,\n            \
+             2,\n        \
+             };\n        \
+             break :blk &compound_literal;\n    \
+             }));\n    \
              _ = &p;\n    \
-             var r: [*c][3]c_int = @ptrCast(@alignCast(&@as([2]row3, [1]row3{\n        \
-             [1]c_int{\n            \
-             1,\n        \
-             } ++ @as([2]c_int, @splat(0)),\n    \
-             } ++ @as([1]row3, @splat(@import(\"std\").mem.zeroes(row3))))));\n    \
+             var compound_literal_1: [2]row3 = undefined;\n    \
+             var r: [*c][3]c_int = @ptrCast(@alignCast(blk: {\n        \
+             compound_literal_1 = [1]row3{\n            \
+             [1]c_int{\n                \
+             1,\n            \
+             } ++ @as([2]c_int, @splat(0)),\n        \
+             } ++ @as([1]row3, @splat(@import(\"std\").mem.zeroes(row3)));\n        \
+             break :blk &compound_literal_1;\n    \
+             }));\n    \
              _ = &r;\n    \
              var q: QT = QT{\n        \
              .b = 2,\n    \
@@ -1660,6 +1695,50 @@ fn a_file_scope_compound_literal_is_a_static_variable() {
            var compound_literal: [3]u8 = \"ab\"[0..2].* ++ @as([1]u8, @splat(0));\n\
            }.compound_literal));\n\
            pub export var x: c_int = 3;\n",
+        ],
+    );
+}
+
+#[test]
+fn a_block_scope_compound_literal_is_a_variable_of_its_block() {
+    // C17 6.5.2.5p5: in a function body a compound literal has automatic
+    // storage duration in the enclosing block. Its address is that of a
+    // variable declared before the statement, which each evaluation
+    // assigns; Zig's `&@as(T, v)` is the address of a constant.
+    let out = translate(
+        "typedef struct P { int x, y; } P;\n\
+         static inline int k(int n) {\n\
+             P *pp = &(P){ n, 5 };\n\
+             int *ip = (int[]){ n, 2 };\n\
+             return pp->y + ip[1];\n\
+         }\n\
+         static inline int m(void) {\n\
+             return ({ int compound_literal = 1; compound_literal; }) + *&(int){ 2 };\n\
+         }\n",
+    );
+    has(
+        &out,
+        &[
+            "    var compound_literal: P = undefined;\n    \
+             var pp: [*c]P = blk: {\n        \
+             compound_literal = P{\n            \
+             .x = n,\n            \
+             .y = 5,\n        \
+             };\n        \
+             break :blk &compound_literal;\n    \
+             };\n    \
+             _ = &pp;\n    \
+             var compound_literal_1: [2]c_int = undefined;\n    \
+             var ip: [*c]c_int = @ptrCast(@alignCast(blk: {\n        \
+             compound_literal_1 = [2]c_int{\n            \
+             n,\n            \
+             2,\n        \
+             };\n        \
+             break :blk &compound_literal_1;\n    \
+             }));\n",
+            "    var compound_literal_1: c_int = undefined;\n    \
+             return (blk: {\n        \
+             var compound_literal: c_int = 1;\n",
         ],
     );
 }

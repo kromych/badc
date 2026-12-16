@@ -306,7 +306,7 @@ impl<'a> BodyChecker<'a> {
                     let he = self.check_expr(ee, None)?;
                     let uninit_else = core::mem::replace(&mut self.uninit_locals, uninit_before);
                     self.push_scope();
-                    let ht_res = self.check_block(then_blk, Some(he.ty));
+                    let ht_res = self.check_block(then_blk, (he.ty != TY_NEVER).then_some(he.ty));
                     self.pop_scope();
                     let ht = ht_res?;
                     if ht.ty == TY_NEVER && he.ty != TY_NEVER {
@@ -2589,48 +2589,66 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
                 if !handled_complementary_enum {
-                    for arm_idx in arm_order {
-                        let arm = &arms[arm_idx];
-                        self.uninit_locals = uninit_before.clone();
-                        self.push_scope();
-                        let hpat = self.check_pat(&arm.pat, sty)?;
-                        let hguard = match &arm.guard {
-                            Some(g) => {
-                                let hg = self.check_expr(g, Some(TY_BOOL))?;
-                                if hg.ty != TY_BOOL && hg.ty != TY_NEVER {
-                                    self.pop_scope();
-                                    return Err(RustError::new(
-                                        Phase::Sema,
-                                        g.span,
-                                        "match guard must have type `bool`",
-                                    ));
+                    let prev_match_prov_err = self.provisional_result_err;
+                    if self.is_inferring_ret
+                        && self.inferred_ret.is_none()
+                        && self.provisional_result_err.is_none()
+                        && let Some(rt) = res_ty
+                        && let TypeKind::Enum(ret_et) = self.sema.types.get(rt)
+                        && let Some(ev) = ret_et
+                            .variants
+                            .iter()
+                            .find(|v| v.name == "Err" && v.fields.len() == 1)
+                    {
+                        self.provisional_result_err = Some(ev.fields[0].ty);
+                    }
+                    let arm_loop_res = (|| -> Result<(), RustError> {
+                        for arm_idx in arm_order {
+                            let arm = &arms[arm_idx];
+                            self.uninit_locals = uninit_before.clone();
+                            self.push_scope();
+                            let hpat = self.check_pat(&arm.pat, sty)?;
+                            let hguard = match &arm.guard {
+                                Some(g) => {
+                                    let hg = self.check_expr(g, Some(TY_BOOL))?;
+                                    if hg.ty != TY_BOOL && hg.ty != TY_NEVER {
+                                        self.pop_scope();
+                                        return Err(RustError::new(
+                                            Phase::Sema,
+                                            g.span,
+                                            "match guard must have type `bool`",
+                                        ));
+                                    }
+                                    Some(hg)
                                 }
-                                Some(hg)
+                                None => None,
+                            };
+                            let hbody = self.check_expr(&arm.body, res_ty)?;
+                            self.pop_scope();
+                            if hbody.ty != TY_NEVER {
+                                let arm_uninit = self.uninit_locals.clone();
+                                uninit_merged = Some(match uninit_merged.take() {
+                                    None => arm_uninit,
+                                    Some(mut prev) => {
+                                        prev.retain(|id| arm_uninit.contains(id));
+                                        prev
+                                    }
+                                });
                             }
-                            None => None,
-                        };
-                        let hbody = self.check_expr(&arm.body, res_ty)?;
-                        self.pop_scope();
-                        if hbody.ty != TY_NEVER {
-                            let arm_uninit = self.uninit_locals.clone();
-                            uninit_merged = Some(match uninit_merged {
-                                None => arm_uninit,
-                                Some(mut prev) => {
-                                    prev.retain(|id| arm_uninit.contains(id));
-                                    prev
-                                }
+                            if res_ty.is_none() && hbody.ty != TY_NEVER {
+                                res_ty = Some(hbody.ty);
+                            }
+                            hir_arms_slots[arm_idx] = Some(HirMatchArm {
+                                pat: hpat,
+                                guard: hguard,
+                                body: hbody,
+                                span: arm.span,
                             });
                         }
-                        if res_ty.is_none() && hbody.ty != TY_NEVER {
-                            res_ty = Some(hbody.ty);
-                        }
-                        hir_arms_slots[arm_idx] = Some(HirMatchArm {
-                            pat: hpat,
-                            guard: hguard,
-                            body: hbody,
-                            span: arm.span,
-                        });
-                    }
+                        Ok(())
+                    })();
+                    self.provisional_result_err = prev_match_prov_err;
+                    arm_loop_res?;
                 }
                 if let Some(merged) = uninit_merged {
                     self.uninit_locals = merged;
@@ -2883,6 +2901,47 @@ impl<'a> BodyChecker<'a> {
                                     let mark = this.hint_env.len();
                                     if let Some(st) = sty {
                                         this.push_pat_hint_bindings(&arm.pat, st, "");
+                                    } else {
+                                        fn push_concrete_enum_pat_hints(
+                                            this: &mut BodyChecker<'_>,
+                                            p: &Pat,
+                                        ) {
+                                            match &p.kind {
+                                                PatKind::TupleStruct { path, elems, .. }
+                                                    if path.len() >= 2 =>
+                                                {
+                                                    if let Some((ety, vidx)) =
+                                                        this.sema.resolve_enum_variant_path(
+                                                            path,
+                                                            this.mod_id,
+                                                            this.self_ty,
+                                                        )
+                                                        && let TypeKind::Enum(et) =
+                                                            this.sema.types.get(ety).clone()
+                                                        && let Some(v) = et.variants.get(vidx)
+                                                    {
+                                                        for (ep, f) in
+                                                            elems.iter().zip(v.fields.iter())
+                                                        {
+                                                            this.push_pat_hint_bindings(
+                                                                ep, f.ty, "",
+                                                            );
+                                                        }
+                                                    } else {
+                                                        for ep in elems {
+                                                            push_concrete_enum_pat_hints(this, ep);
+                                                        }
+                                                    }
+                                                }
+                                                PatKind::Or(ps) => {
+                                                    for sp in ps {
+                                                        push_concrete_enum_pat_hints(this, sp);
+                                                    }
+                                                }
+                                                _ => {}
+                                            }
+                                        }
+                                        push_concrete_enum_pat_hints(this, &arm.pat);
                                     }
                                     collect_expr_breaks(
                                         this,
@@ -4174,6 +4233,33 @@ impl<'a> BodyChecker<'a> {
                 if self.is_destructuring_lhs(lhs) {
                     return self.check_destructuring_assign(lhs, rhs, span);
                 }
+                if let ExprKind::Unary {
+                    op: UnaryOp::Deref,
+                    expr: ptr_sub,
+                } = &lhs.kind
+                    && (matches!(
+                        &ptr_sub.kind,
+                        ExprKind::MethodCall { method, ty_args, .. }
+                            if matches!(method.as_str(), "cast" | "as_ptr" | "as_mut_ptr")
+                                && ty_args.is_empty()
+                    ) || matches!(
+                        &ptr_sub.kind,
+                        ExprKind::Cast { ty, .. } if type_expr_has_infer(ty)
+                    ))
+                {
+                    let hr = self.check_expr(rhs, None)?;
+                    let hl = self.check_expr(lhs, Some(hr.ty))?;
+                    self.check_assign_mutability(&hl, false, span)?;
+                    let hr = self.coerce_expr(hr, hl.ty)?;
+                    return Ok(HirExpr {
+                        kind: HirExprKind::Assign {
+                            lhs: Box::new(hl),
+                            rhs: Box::new(hr),
+                        },
+                        ty: TY_UNIT,
+                        span,
+                    });
+                }
                 let mut hl = self.check_mut_place_expr(lhs)?;
                 let was_uninit = matches!(
                     hl.kind,
@@ -5372,8 +5458,7 @@ impl<'a> BodyChecker<'a> {
         expected: Option<TypeId>,
         span: Span,
     ) -> Result<HirExpr, RustError> {
-        if let FieldName::Named(fname) = field
-            && fname != "await"
+        if let Some(fname) = super::super::closures::field_name_key(field)
             && let ExprKind::Path {
                 segs,
                 parent_ty_args,
@@ -5383,11 +5468,38 @@ impl<'a> BodyChecker<'a> {
             && parent_ty_args.is_empty()
             && ty_args.is_empty()
             && self.lookup_local(&segs[0]).is_none()
-            && let Some(hcap) = self.emit_captured_field_access(&segs[0], fname, span)
+            && let Some(hcap) = self.emit_captured_field_access(&segs[0], &fname, span)
         {
             return Ok(hcap);
         }
         let hb = if let (
+            Some(exp),
+            FieldName::Named(fname),
+            ExprKind::Range {
+                start,
+                end,
+                inclusive,
+            },
+        ) = (expected, field, &base.kind)
+            && matches!(fname.as_str(), "start" | "end")
+            && matches!(self.sema.types.get(exp), TypeKind::Int(_))
+            && let Some(core_mod) = self.sema.core_mod_id
+            && let Some(&ops_mod) = self.sema.modules[core_mod].submodules.get("ops")
+            && let Some(rname) = match (start.is_some(), end.is_some(), *inclusive) {
+                (true, true, false) => Some("Range"),
+                (true, true, true) => Some("RangeInclusive"),
+                (true, false, false) => Some("RangeFrom"),
+                (false, true, false) => Some("RangeTo"),
+                (false, true, true) => Some("RangeToInclusive"),
+                _ => None,
+            }
+            && let Some(&rgid) = self.sema.modules[ops_mod].generic_types.get(rname)
+            && let Ok(rty) =
+                self.sema
+                    .instantiate_generic_type_mono(rgid, vec![MonoArg::Type(exp)], span)
+        {
+            self.check_expr(base, Some(rty))?
+        } else if let (
             Some(exp),
             FieldName::Index(0),
             ExprKind::MethodCall {
@@ -7093,6 +7205,7 @@ impl<'a> BodyChecker<'a> {
             } else {
                 vec![None; arity]
             };
+            let mut slot_from_branch: Vec<bool> = vec![false; arity];
             let mut any_needs_hint = false;
             for (stmts, tail) in branches {
                 let ExprKind::Tuple(es) = &tail.kind else {
@@ -7147,10 +7260,19 @@ impl<'a> BodyChecker<'a> {
                         let keep_int_seed = matches!(slots[j], Some(st) if st != TY_I32 && this.sema.types.is_int(st))
                             && t == TY_I32
                             && matches!(&e.kind, ExprKind::Path { segs, .. } if segs.len() == 1);
-                        if keep_int_seed {
+                        let keep_vec_int_seed = slots[j]
+                            .and_then(|st| this.sema.vec_elem_ty(st))
+                            .is_some_and(|se| se != TY_I32 && this.sema.types.is_int(se))
+                            && this.sema.vec_elem_ty(t) == Some(TY_I32);
+                        if keep_int_seed || keep_vec_int_seed {
                             any_needs_hint = true;
-                        } else {
+                        } else if !slot_from_branch[j]
+                            || (matches!(slots[j], Some(TY_I32))
+                                && this.sema.types.is_int(t)
+                                && t != TY_I32)
+                        {
                             slots[j] = Some(t);
+                            slot_from_branch[j] = true;
                         }
                     } else if slots[j].is_some()
                         && matches!(&e.kind, ExprKind::Path { segs, .. } if segs.len() == 1)

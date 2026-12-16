@@ -380,11 +380,35 @@ impl<'a> Parser<'a> {
             });
         }
 
-        // Path, tuple struct, struct, range-from-const, macro call, or bare ident binding.
-        if self.is_path_start() {
-            let (mut segs, mut pspan) = self.parse_simple_path()?;
+        // Path, tuple struct, struct, range-from-const, macro call, or bare ident binding
+        // (including `macro_rules!` `$t:ty` fragments like `$t::Variant(...)` or `$t { ... }`).
+        if self.is_path_start() || self.at(&TokenKind::FragOpen(FragGroup::Ty)) {
+            let (mut segs, mut pspan, mut pat_ty_args) =
+                if self.eat(&TokenKind::FragOpen(FragGroup::Ty)) {
+                    let ty = self.parse_type()?;
+                    let close_sp = self.expect(&TokenKind::FragClose(FragGroup::Ty))?;
+                    let TypeExprKind::Path { mut segs, args } = ty.kind else {
+                        return Err(RustError::new(
+                            Phase::Parse,
+                            start.merge(close_sp),
+                            "expected path type fragment in pattern",
+                        ));
+                    };
+                    let mut pspan = start.merge(close_sp);
+                    let mut pat_ty_args = args;
+                    while self.at(&TokenKind::ColonColon) && self.peek(1).kind != TokenKind::Lt {
+                        self.bump();
+                        let (seg, ssp) = self.expect_path_seg()?;
+                        segs.push(seg);
+                        pspan = pspan.merge(ssp);
+                        pat_ty_args.clear();
+                    }
+                    (segs, pspan, pat_ty_args)
+                } else {
+                    let (segs, pspan) = self.parse_simple_path()?;
+                    (segs, pspan, Vec::new())
+                };
             // Optional turbofish inside patterns: `Option::<i32>::Some(x)` or `Pair::<i32> { .. }`.
-            let mut pat_ty_args: Vec<GenericArg> = Vec::new();
             while self.at(&TokenKind::ColonColon) && self.peek(1).kind == TokenKind::Lt {
                 self.bump(); // `::`
                 let gargs = self.parse_type_generic_args()?;

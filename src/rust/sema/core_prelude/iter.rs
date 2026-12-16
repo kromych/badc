@@ -725,6 +725,16 @@ pub mod iter {
         fn extend<T: IntoIterator<Item = A>>(&mut self, iter: T);
     }
 
+    impl<A, B, ExtendA: Extend<A>, ExtendB: Extend<B>> Extend<(A, B)> for (ExtendA, ExtendB) {
+        fn extend<T: IntoIterator<Item = (A, B)>>(&mut self, iter: T) {
+            let mut it = iter.into_iter();
+            while let Option::Some((a, b)) = it.next() {
+                self.0.extend(once(a));
+                self.1.extend(once(b));
+            }
+        }
+    }
+
     pub trait FromIterator<A> {
         fn from_iter<T: IntoIterator<Item = A>>(iter: T) -> Self;
     }
@@ -1715,6 +1725,13 @@ pub mod iter {
         fn size_hint(&self) -> (usize, Option<usize>) {
             let n = if self.inner.is_some() { 1 } else { 0 };
             (n, Option::Some(n))
+        }
+    }
+
+    impl<T> DoubleEndedIterator for Once<T> {
+        #[inline]
+        fn next_back(&mut self) -> Option<T> {
+            self.inner.take()
         }
     }
 

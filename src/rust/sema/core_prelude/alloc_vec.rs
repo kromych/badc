@@ -413,6 +413,18 @@ pub mod boxed {
         }
     }
 
+    impl<T, const N: usize> crate::convert::TryFrom<Box<[T]>> for Box<[T; N]> {
+        type Error = Box<[T]>;
+        fn try_from(boxed_slice: Box<[T]>) -> crate::result::Result<Box<[T; N]>, Box<[T]>> {
+            if boxed_slice.len() == N {
+                let raw = Box::into_raw(boxed_slice) as *mut [T; N];
+                crate::result::Result::Ok(unsafe { Box::from_raw(raw) })
+            } else {
+                crate::result::Result::Err(boxed_slice)
+            }
+        }
+    }
+
     impl crate::convert::From<&str> for Box<str> {
         fn from(s: &str) -> Box<str> {
             let b: Box<[u8]> = <Box<[u8]> as crate::convert::From<&[u8]>>::from(s.as_bytes());

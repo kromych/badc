@@ -176,7 +176,7 @@ impl<'a> Parser<'a> {
                             format!("cannot include file `{path_str}`"),
                         ));
                     };
-                    return self.parse_included_items(&inc_display, &inc_src);
+                    return self.parse_included_items(&inc_display, &inc_src, true);
                 }
                 if let Some(def) = self.lookup_macro_path(&segs) {
                     let expanded = self.expand_user_macro(&def, &arg_toks, full_span)?;
@@ -1602,7 +1602,7 @@ impl<'a> Parser<'a> {
                     .and_then(|loader| loader(&self.mod_prefix, &name, explicit_path.as_deref()))
                 {
                     self.mod_prefix.push(name.clone());
-                    let res = self.parse_included_items(&child_display, &child_src);
+                    let res = self.parse_included_items(&child_display, &child_src, false);
                     self.mod_prefix.pop();
                     let items = res?;
                     return Ok(Item {
@@ -1748,6 +1748,7 @@ impl<'a> Parser<'a> {
         &mut self,
         file_name: &str,
         source: &str,
+        tag_include_dir: bool,
     ) -> Result<Vec<Item>, RustError> {
         let tokens = crate::rust::lexer::lex(source).map_err(|mut es| {
             let mut e = es.remove(0);
@@ -1759,8 +1760,10 @@ impl<'a> Parser<'a> {
         let parent_loader = self.file_loader;
         let nested_loader = |raw: &str| {
             let loader = parent_loader?;
+            let is_win_abs = raw.as_bytes().get(1) == Some(&b':');
             if !raw.starts_with('/')
                 && !raw.starts_with('\\')
+                && !is_win_abs
                 && let Some(dir) = inc_dir
             {
                 let joined = alloc::format!("{dir}/{raw}");
@@ -1770,11 +1773,50 @@ impl<'a> Parser<'a> {
             }
             loader(raw)
         };
+        let parent_mod_loader = self.mod_loader;
+        let nested_mod_loader = |prefix: &[String], mname: &str, explicit_path: Option<&str>| {
+            if tag_include_dir
+                && let Some(dir) = inc_dir
+                && let Some(fl) = parent_loader
+            {
+                let base = if prefix.is_empty() {
+                    String::from(dir)
+                } else {
+                    alloc::format!("{dir}/{}", prefix.join("/"))
+                };
+                if let Some(ep) = explicit_path {
+                    let p1 = alloc::format!("{base}/{ep}");
+                    if let Some(res) = fl(&p1) {
+                        return Some(res);
+                    }
+                    let p2 = alloc::format!("{dir}/{ep}");
+                    if let Some(res) = fl(&p2) {
+                        return Some(res);
+                    }
+                } else {
+                    let c1 = alloc::format!("{base}/{mname}.rs");
+                    if let Some(res) = fl(&c1) {
+                        return Some(res);
+                    }
+                    let c2 = alloc::format!("{base}/{mname}/mod.rs");
+                    if let Some(res) = fl(&c2) {
+                        return Some(res);
+                    }
+                }
+            }
+            parent_mod_loader.and_then(|ml| ml(prefix, mname, explicit_path))
+        };
         let env = super::ParseEnv {
             crate_name: self.crate_name,
             extern_macros: self.extern_macros,
             initial_macros: None,
-            mod_loader: self.mod_loader,
+            mod_loader: if parent_mod_loader.is_some()
+                || (tag_include_dir && parent_loader.is_some())
+            {
+                Some(&nested_mod_loader as super::ModLoaderFn<'_>)
+            } else {
+                None
+            },
             file_loader: parent_loader.map(|_| &nested_loader as super::FileLoaderFn<'_>),
             env_loader: self.env_loader,
             proc_macro_expander: self.proc_macro_expander,
@@ -1785,7 +1827,7 @@ impl<'a> Parser<'a> {
         child.macros = self.macros.clone();
         child.exported_macros = self.exported_macros.clone();
         child.macro_depth = self.macro_depth + 1;
-        let parsed = child.parse_crate().map_err(|mut es| {
+        let mut parsed = child.parse_crate().map_err(|mut es| {
             let mut e = es.remove(0);
             if e.file.is_none() {
                 e.file = Some(String::from(file_name));
@@ -1793,6 +1835,9 @@ impl<'a> Parser<'a> {
             e
         })?;
         self.merge_sub_macros(child);
+        if tag_include_dir && let Some(dir) = inc_dir {
+            tag_mod_include_dir(&mut parsed.items, dir);
+        }
         Ok(parsed.items)
     }
 
@@ -2315,5 +2360,26 @@ fn desugar_arg_impl_trait(
             span,
         },
         other => TypeExpr { kind: other, span },
+    }
+}
+
+fn tag_mod_include_dir(items: &mut [Item], dir: &str) {
+    for item in items {
+        if let ItemKind::Mod { items: sub, .. } = &mut item.kind {
+            let already_tagged = item
+                .attrs
+                .iter()
+                .any(|a| a.path.len() == 1 && a.path[0] == "__badc_include_dir");
+            if !already_tagged {
+                item.attrs.push(Attr {
+                    path: alloc::vec![String::from("__badc_include_dir")],
+                    args: AttrArgs::EqStr(String::from(dir)),
+                    span: item.span,
+                });
+            }
+            if let Some(inner) = sub {
+                tag_mod_include_dir(inner, dir);
+            }
+        }
     }
 }

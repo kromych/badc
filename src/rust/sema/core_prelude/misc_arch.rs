@@ -343,7 +343,7 @@ pub mod task {
         }
     }
 
-    #[derive(Copy, Clone)]
+    #[derive(Copy, Clone, PartialEq, Eq)]
     pub struct RawWakerVTable {
         pub clone: fn(*const ()) -> RawWaker,
         pub wake: fn(*const ()),
@@ -362,7 +362,7 @@ pub mod task {
         }
     }
 
-    #[derive(Copy, Clone)]
+    #[derive(Copy, Clone, PartialEq, Eq)]
     pub struct RawWaker {
         pub data: *const (),
         pub vtable: *const RawWakerVTable,
@@ -953,13 +953,22 @@ pub mod time {
         fn div_assign(&mut self, rhs: u32) { *self = crate::ops::Div::div(*self, rhs); }
     }
 
+    #[cfg(not(target_os = "windows"))]
     #[repr(C)]
     struct __Timespec {
         tv_sec: i64,
         tv_nsec: i64,
     }
+    #[cfg(not(target_os = "windows"))]
     extern "C" {
         fn clock_gettime(clk_id: i32, tp: *mut __Timespec) -> i32;
+    }
+    #[cfg(target_os = "windows")]
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn QueryPerformanceCounter(lpPerformanceCount: *mut i64) -> i32;
+        fn QueryPerformanceFrequency(lpFrequency: *mut i64) -> i32;
+        fn GetSystemTimeAsFileTime(lpSystemTimeAsFileTime: *mut u64);
     }
 
     #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -970,15 +979,36 @@ pub mod time {
 
     impl Instant {
         pub fn now() -> Instant {
-            let mut ts = __Timespec { tv_sec: 0, tv_nsec: 0 };
-            #[cfg(target_os = "macos")]
-            let clk: i32 = 8; // CLOCK_UPTIME_RAW (nanosecond resolution, matches rustc std)
-            #[cfg(not(target_os = "macos"))]
-            let clk: i32 = 1;
-            unsafe { let _ = clock_gettime(clk, &mut ts as *mut __Timespec); }
-            Instant {
-                secs: if ts.tv_sec > 0 { ts.tv_sec as u64 } else { 0 },
-                nanos: if ts.tv_nsec > 0 { ts.tv_nsec as u32 } else { 0 },
+            #[cfg(target_os = "windows")]
+            {
+                let mut ctr: i64 = 0;
+                let mut freq: i64 = 0;
+                unsafe {
+                    let _ = QueryPerformanceCounter(&mut ctr as *mut i64);
+                    let _ = QueryPerformanceFrequency(&mut freq as *mut i64);
+                }
+                if freq <= 0 || ctr <= 0 {
+                    return Instant { secs: 0, nanos: 0 };
+                }
+                let c = ctr as u64;
+                let f = freq as u64;
+                let secs = c / f;
+                let rem = c % f;
+                let nanos = (((rem as u128) * 1_000_000_000u128) / (f as u128)) as u32;
+                return Instant { secs, nanos };
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let mut ts = __Timespec { tv_sec: 0, tv_nsec: 0 };
+                #[cfg(target_os = "macos")]
+                let clk: i32 = 8; // CLOCK_UPTIME_RAW (nanosecond resolution, matches rustc std)
+                #[cfg(not(target_os = "macos"))]
+                let clk: i32 = 1;
+                unsafe { let _ = clock_gettime(clk, &mut ts as *mut __Timespec); }
+                Instant {
+                    secs: if ts.tv_sec > 0 { ts.tv_sec as u64 } else { 0 },
+                    nanos: if ts.tv_nsec > 0 { ts.tv_nsec as u32 } else { 0 },
+                }
             }
         }
         pub fn duration_since(&self, earlier: Instant) -> Duration {
@@ -1081,11 +1111,31 @@ pub mod time {
         }
 
         pub fn now() -> SystemTime {
-            let mut ts = __Timespec { tv_sec: 0, tv_nsec: 0 };
-            unsafe { let _ = clock_gettime(0, &mut ts as *mut __Timespec); }
-            SystemTime {
-                secs: ts.tv_sec as i64,
-                nanos: if ts.tv_nsec > 0 { ts.tv_nsec as u32 } else { 0 },
+            #[cfg(target_os = "windows")]
+            {
+                let mut ft: u64 = 0;
+                unsafe { GetSystemTimeAsFileTime(&mut ft as *mut u64); }
+                let epoch_ticks: i128 = 116_444_736_000_000_000i128;
+                let diff: i128 = (ft as i128) - epoch_ticks;
+                let mut secs = (diff / 10_000_000i128) as i64;
+                let mut rem = (diff % 10_000_000i128) as i64;
+                if rem < 0 {
+                    rem += 10_000_000i64;
+                    secs -= 1;
+                }
+                return SystemTime {
+                    secs,
+                    nanos: (rem as u32) * 100u32,
+                };
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let mut ts = __Timespec { tv_sec: 0, tv_nsec: 0 };
+                unsafe { let _ = clock_gettime(0, &mut ts as *mut __Timespec); }
+                SystemTime {
+                    secs: ts.tv_sec as i64,
+                    nanos: if ts.tv_nsec > 0 { ts.tv_nsec as u32 } else { 0 },
+                }
             }
         }
 

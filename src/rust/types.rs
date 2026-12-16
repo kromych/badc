@@ -720,6 +720,46 @@ impl TypeTable {
         }
     }
 
+    /// For a slice/`str` DST or a custom DST struct ending in `[T]`/`str`,
+    /// returns `(tail_offset_bytes, elem_ty, container_align)`.
+    pub fn dst_slice_tail_layout(&self, mut id: TypeId) -> Option<(u64, TypeId, u64)> {
+        let mut prefix_off: u64 = 0;
+        let outer_align = self.align_of(id).max(1);
+        for _ in 0..17 {
+            match self.get(id) {
+                TypeKind::Slice(elem) => return Some((prefix_off, *elem, outer_align)),
+                TypeKind::Str => return Some((prefix_off, TY_U8, outer_align)),
+                TypeKind::Struct(st) => {
+                    let last = st.fields.last()?;
+                    prefix_off = prefix_off.saturating_add(last.offset);
+                    id = last.ty;
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// For a `dyn Trait` or a custom DST struct ending in `dyn Trait`,
+    /// returns `(prefix_size_bytes, prefix_align)`.
+    pub fn dst_dyn_tail_layout(&self, mut id: TypeId) -> Option<(u64, u64)> {
+        let mut prefix_size: u64 = 0;
+        let mut prefix_align: u64 = 1;
+        for _ in 0..17 {
+            match self.get(id) {
+                TypeKind::DynTrait(_) => return Some((prefix_size, prefix_align)),
+                TypeKind::Struct(st) => {
+                    let last = st.fields.last()?;
+                    prefix_size = prefix_size.saturating_add(last.offset);
+                    prefix_align = prefix_align.max(st.align.max(1));
+                    id = last.ty;
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
     pub fn size_of(&self, id: TypeId) -> u64 {
         match self.get(id) {
             TypeKind::Unit | TypeKind::Never => 0,

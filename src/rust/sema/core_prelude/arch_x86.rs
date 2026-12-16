@@ -612,6 +612,137 @@ pub mod __arch_x86 {
         __w_u32(&mut out, 3, a2);
         __m128i(out)
     }
+    pub unsafe fn _mm_sha1nexte_epu32(a: __m128i, b: __m128i) -> __m128i {
+        let mut out = b.0;
+        let a3 = __r_u32(&a.0, 3).rotate_left(30);
+        let b3 = __r_u32(&b.0, 3);
+        __w_u32(&mut out, 3, a3.wrapping_add(b3));
+        __m128i(out)
+    }
+    pub unsafe fn _mm_sha1msg1_epu32(a: __m128i, b: __m128i) -> __m128i {
+        let w0 = __r_u32(&a.0, 3);
+        let w1 = __r_u32(&a.0, 2);
+        let w2 = __r_u32(&a.0, 1);
+        let w3 = __r_u32(&a.0, 0);
+        let w4 = __r_u32(&b.0, 3);
+        let w5 = __r_u32(&b.0, 2);
+        let mut out = [0u8; 16];
+        __w_u32(&mut out, 3, w2 ^ w0);
+        __w_u32(&mut out, 2, w3 ^ w1);
+        __w_u32(&mut out, 1, w4 ^ w2);
+        __w_u32(&mut out, 0, w5 ^ w3);
+        __m128i(out)
+    }
+    pub unsafe fn _mm_sha1msg2_epu32(a: __m128i, b: __m128i) -> __m128i {
+        let w13 = __r_u32(&b.0, 2);
+        let w14 = __r_u32(&b.0, 1);
+        let w15 = __r_u32(&b.0, 0);
+        let w16 = (__r_u32(&a.0, 3) ^ w13).rotate_left(1);
+        let w17 = (__r_u32(&a.0, 2) ^ w14).rotate_left(1);
+        let w18 = (__r_u32(&a.0, 1) ^ w15).rotate_left(1);
+        let w19 = (__r_u32(&a.0, 0) ^ w16).rotate_left(1);
+        let mut out = [0u8; 16];
+        __w_u32(&mut out, 3, w16);
+        __w_u32(&mut out, 2, w17);
+        __w_u32(&mut out, 1, w18);
+        __w_u32(&mut out, 0, w19);
+        __m128i(out)
+    }
+    pub unsafe fn _mm_sha1rnds4_epu32(a: __m128i, b: __m128i, imm8: i32) -> __m128i {
+        let func = imm8 & 3;
+        let k: u32 = match func {
+            0 => 0x5A82_7999u32,
+            1 => 0x6ED9_EBA1u32,
+            2 => 0x8F1B_BCDCu32,
+            _ => 0xCA62_C1D6u32,
+        };
+        let mut va = __r_u32(&a.0, 3);
+        let mut vb = __r_u32(&a.0, 2);
+        let mut vc = __r_u32(&a.0, 1);
+        let mut vd = __r_u32(&a.0, 0);
+        let mut ve: u32 = 0;
+        let ws = [
+            __r_u32(&b.0, 3),
+            __r_u32(&b.0, 2),
+            __r_u32(&b.0, 1),
+            __r_u32(&b.0, 0),
+        ];
+        let mut i = 0usize;
+        while i < 4 {
+            let f = match func {
+                0 => (vb & vc) ^ (!vb & vd),
+                2 => (vb & vc) ^ (vb & vd) ^ (vc & vd),
+                _ => vb ^ vc ^ vd,
+            };
+            let na = f
+                .wrapping_add(va.rotate_left(5))
+                .wrapping_add(ws[i])
+                .wrapping_add(ve)
+                .wrapping_add(k);
+            ve = vd;
+            vd = vc;
+            vc = vb.rotate_left(30);
+            vb = va;
+            va = na;
+            i += 1;
+        }
+        let mut out = [0u8; 16];
+        __w_u32(&mut out, 3, va);
+        __w_u32(&mut out, 2, vb);
+        __w_u32(&mut out, 1, vc);
+        __w_u32(&mut out, 0, vd);
+        __m128i(out)
+    }
+    pub unsafe fn _bittest(a: *const i32, b: i32) -> u8 {
+        let word = unsafe { *a.offset((b >> 5) as isize) } as u32;
+        ((word >> ((b & 31) as u32)) & 1) as u8
+    }
+    pub unsafe fn _bittest64(a: *const i64, b: i64) -> u8 {
+        let word = unsafe { *a.offset((b >> 6) as isize) } as u64;
+        ((word >> ((b & 63) as u32)) & 1) as u8
+    }
+    pub unsafe fn _bittestandset(a: *mut i32, b: i32) -> u8 {
+        let p = unsafe { a.offset((b >> 5) as isize) };
+        let bit = 1u32 << ((b & 31) as u32);
+        let old = unsafe { *p } as u32;
+        unsafe { *p = (old | bit) as i32; }
+        if (old & bit) != 0 { 1 } else { 0 }
+    }
+    pub unsafe fn _bittestandset64(a: *mut i64, b: i64) -> u8 {
+        let p = unsafe { a.offset((b >> 6) as isize) };
+        let bit = 1u64 << ((b & 63) as u32);
+        let old = unsafe { *p } as u64;
+        unsafe { *p = (old | bit) as i64; }
+        if (old & bit) != 0 { 1 } else { 0 }
+    }
+    pub unsafe fn _bittestandreset(a: *mut i32, b: i32) -> u8 {
+        let p = unsafe { a.offset((b >> 5) as isize) };
+        let bit = 1u32 << ((b & 31) as u32);
+        let old = unsafe { *p } as u32;
+        unsafe { *p = (old & !bit) as i32; }
+        if (old & bit) != 0 { 1 } else { 0 }
+    }
+    pub unsafe fn _bittestandreset64(a: *mut i64, b: i64) -> u8 {
+        let p = unsafe { a.offset((b >> 6) as isize) };
+        let bit = 1u64 << ((b & 63) as u32);
+        let old = unsafe { *p } as u64;
+        unsafe { *p = (old & !bit) as i64; }
+        if (old & bit) != 0 { 1 } else { 0 }
+    }
+    pub unsafe fn _bittestandcomplement(a: *mut i32, b: i32) -> u8 {
+        let p = unsafe { a.offset((b >> 5) as isize) };
+        let bit = 1u32 << ((b & 31) as u32);
+        let old = unsafe { *p } as u32;
+        unsafe { *p = (old ^ bit) as i32; }
+        if (old & bit) != 0 { 1 } else { 0 }
+    }
+    pub unsafe fn _bittestandcomplement64(a: *mut i64, b: i64) -> u8 {
+        let p = unsafe { a.offset((b >> 6) as isize) };
+        let bit = 1u64 << ((b & 63) as u32);
+        let old = unsafe { *p } as u64;
+        unsafe { *p = (old ^ bit) as i64; }
+        if (old & bit) != 0 { 1 } else { 0 }
+    }
     pub unsafe fn _mm_insert_epi64(a: __m128i, i: i64, imm8: i32) -> __m128i {
         let mut out = a.0;
         __w_u64(&mut out, (imm8 & 1) as usize, i as u64);

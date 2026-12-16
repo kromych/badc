@@ -788,7 +788,7 @@ impl<'a> BodyChecker<'a> {
                 {
                     *slot = Some(self.sema.modules[self.mod_id].clone());
                 }
-                let key = (self.file, s.span, s.name.clone());
+                let key = (self.file, self.cur_local_block_span, s.span, s.name.clone());
                 let gid = if let Some(&cached) = self.sema.local_generic_types.get(&key) {
                     cached
                 } else {
@@ -825,7 +825,7 @@ impl<'a> BodyChecker<'a> {
                 {
                     *slot = Some(self.sema.modules[self.mod_id].clone());
                 }
-                let key = (self.file, u.span, u.name.clone());
+                let key = (self.file, self.cur_local_block_span, u.span, u.name.clone());
                 let gid = if let Some(&cached) = self.sema.local_generic_types.get(&key) {
                     cached
                 } else {
@@ -862,7 +862,7 @@ impl<'a> BodyChecker<'a> {
                 {
                     *slot = Some(self.sema.modules[self.mod_id].clone());
                 }
-                let key = (self.file, e.span, e.name.clone());
+                let key = (self.file, self.cur_local_block_span, e.span, e.name.clone());
                 let gid = if let Some(&cached) = self.sema.local_generic_types.get(&key) {
                     cached
                 } else {
@@ -899,7 +899,12 @@ impl<'a> BodyChecker<'a> {
                 {
                     *slot = Some(self.sema.modules[self.mod_id].clone());
                 }
-                let key = (self.file, item.span, name.clone());
+                let key = (
+                    self.file,
+                    self.cur_local_block_span,
+                    item.span,
+                    name.clone(),
+                );
                 let gid = if let Some(&cached) = self.sema.local_generic_types.get(&key) {
                     cached
                 } else {
@@ -1236,10 +1241,18 @@ impl<'a> BodyChecker<'a> {
                                 crate::rust::sema::resolve::attr_str(&eitem.attrs, "link_name")
                                     .map(crate::rust::sema::resolve::normalize_extern_link_name)
                                     .unwrap_or_else(|| ef.name.clone());
-                            let link_lib = crate::rust::sema::resolve::extract_link_lib(
-                                &item.attrs,
-                            )
-                            .or_else(|| crate::rust::sema::resolve::extract_link_lib(&eitem.attrs));
+                            let (link_lib, link_kind) =
+                                match crate::rust::sema::resolve::extract_link_lib_and_kind(
+                                    &item.attrs,
+                                )
+                                .or_else(|| {
+                                    crate::rust::sema::resolve::extract_link_lib_and_kind(
+                                        &eitem.attrs,
+                                    )
+                                }) {
+                                    Some((n, k)) => (Some(n), k),
+                                    None => (None, None),
+                                };
                             let mut params = Vec::with_capacity(ef.params.len());
                             for p in &ef.params {
                                 if let FnParam::Typed { ty, .. } = p {
@@ -1265,6 +1278,7 @@ impl<'a> BodyChecker<'a> {
                                 ret,
                                 is_variadic: ef.is_variadic,
                                 link_lib,
+                                link_kind,
                             });
                             self.sema.modules[self.mod_id]
                                 .extern_fns

@@ -1918,3 +1918,157 @@ pub extern "C" fn _start() -> ! {
         }
     }
 }
+
+#[test]
+fn cli_rust_windows_pe_linkme_trycopy_raw_dylib_and_should_panic() {
+    let dir = TempDir::new("badc-cli-rust-win-pe");
+
+    // 1. Cross-link PE binaries for both windows-x64 and windows-arm64 with:
+    //    - `raw-dylib` System32 DLL imports (`kernel32.dll`)
+    //    - zero-sized `#[link_section]` `.linkme_*$a`/`$b`/`$c` markers
+    //    - custom dot-prefixed `.trycopy` section via inline asm `.pushsection`
+    //    - locally exported `extern "C"` anchor resolution
+    let pe_src = dir.join("win_pe_features.rs");
+    std::fs::write(
+        &pe_src,
+        r#"
+#[link(name = "kernel32.dll", kind = "raw-dylib")]
+extern "system" {
+    fn GetCurrentProcessId() -> u32;
+}
+
+#[no_mangle]
+pub extern "C" fn __win_local_anchor() -> u32 {
+    7
+}
+
+extern "C" {
+    #[link_name = "__win_local_anchor"]
+    fn call_anchor() -> u32;
+}
+
+#[link_section = ".linkme_PROBES$a"]
+static PROBES_START: [u64; 0] = [];
+#[used]
+#[link_section = ".linkme_PROBES$b"]
+static PROBE_ENTRY: u64 = 0x1122_3344_5566_7788;
+#[link_section = ".linkme_PROBES$c"]
+static PROBES_END: [u64; 0] = [];
+
+fn emit_trycopy_entry() {
+    unsafe {
+        core::arch::asm!(
+            "2:",
+            "nop",
+            "3:",
+            ".pushsection .trycopy,\"dr\"\n.balign 4\n.long 2b - .\n.long 3b - .\n.long 0\n.popsection",
+            options(nostack)
+        );
+    }
+}
+
+fn main() {
+    emit_trycopy_entry();
+    let pid = unsafe { GetCurrentProcessId() };
+    let anchor = unsafe { call_anchor() };
+    let start = PROBES_START.as_ptr() as usize;
+    let end = PROBES_END.as_ptr() as usize;
+    if pid == 0 || anchor != 7 || end.wrapping_sub(start) != 8 {
+        std::process::exit(1);
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    for (target, expected_machine) in [("windows-x64", 0x8664u16), ("windows-arm64", 0xaa64u16)] {
+        for (tag, opt_flags) in [("o0", vec!["-O0"]), ("opt", vec!["-O", "--verify-ssa"])] {
+            let exe = dir.join(format!("win_pe_{target}_{tag}.exe"));
+            let out = badc()
+                .arg(format!("--target={target}"))
+                .args(&opt_flags)
+                .arg(&pe_src)
+                .arg("-o")
+                .arg(&exe)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "PE build {target} ({tag}) failed:\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let bytes = std::fs::read(&exe).unwrap();
+            assert!(bytes.len() > 0x200 && &bytes[0..2] == b"MZ");
+            let pe_off = u32::from_le_bytes(bytes[0x3c..0x40].try_into().unwrap()) as usize;
+            assert_eq!(&bytes[pe_off..pe_off + 4], b"PE\0\0");
+            let machine = u16::from_le_bytes(bytes[pe_off + 4..pe_off + 6].try_into().unwrap());
+            assert_eq!(machine, expected_machine);
+            let nsec =
+                u16::from_le_bytes(bytes[pe_off + 6..pe_off + 8].try_into().unwrap()) as usize;
+            let opt_sz =
+                u16::from_le_bytes(bytes[pe_off + 20..pe_off + 22].try_into().unwrap()) as usize;
+            let sec_off = pe_off + 24 + opt_sz;
+            let mut trycopy_vsize = None;
+            let mut linkme_vsize = None;
+            for i in 0..nsec {
+                let off = sec_off + i * 40;
+                let name = &bytes[off..off + 8];
+                let vsize = u32::from_le_bytes(bytes[off + 8..off + 12].try_into().unwrap());
+                if name == b".trycopy" {
+                    trycopy_vsize = Some(vsize);
+                } else if name == b".linkme_" {
+                    linkme_vsize = Some(vsize);
+                }
+            }
+            assert_eq!(
+                trycopy_vsize,
+                Some(12),
+                "expected 12-byte .trycopy PE section for {target} ({tag})"
+            );
+            assert_eq!(
+                linkme_vsize,
+                Some(8),
+                "expected 8-byte .linkme_ PE section (0-byte $a/$c markers) for {target} ({tag})"
+            );
+        }
+    }
+
+    // 2. Cross-link `--rust-test` binary with `#[should_panic]` for both Windows targets.
+    let sp_src = dir.join("win_should_panic.rs");
+    std::fs::write(
+        &sp_src,
+        r#"
+#[test]
+fn passes_normally() {
+    assert_eq!(2 + 2, 4);
+}
+
+#[test]
+#[should_panic]
+fn panics_as_expected() {
+    panic!("expected boom");
+}
+"#,
+    )
+    .unwrap();
+    for target in ["windows-x64", "windows-arm64"] {
+        let exe = dir.join(format!("win_sp_{target}.exe"));
+        let out = badc()
+            .arg("--rust-test")
+            .arg(format!("--target={target}"))
+            .arg("-O")
+            .arg("--verify-ssa")
+            .arg(&sp_src)
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "Windows --rust-test should_panic build {target} failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let bytes = std::fs::read(&exe).unwrap();
+        assert!(bytes.len() > 0x200 && &bytes[0..2] == b"MZ");
+    }
+}

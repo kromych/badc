@@ -797,7 +797,7 @@ fn plan_data_layout(
     // marks dropped padding).
     let mut named_home: alloc::collections::BTreeMap<u64, (usize, u64)> =
         alloc::collections::BTreeMap::new();
-    let mut removals: Vec<(u64, u64, usize)> = Vec::new();
+    let mut removals: Vec<(u64, u64, usize, bool)> = Vec::new();
     for o in named_objs {
         if sizes.len() <= o.entry {
             sizes.resize(o.entry + 1, 0);
@@ -805,16 +805,20 @@ fn plan_data_layout(
         let base = congruent_at(sizes[o.entry], o.val, o.align);
         sizes[o.entry] = base + o.copy;
         named_home.insert(o.val, (o.entry, base));
-        removals.push((o.val, o.val + o.copy, o.entry));
-        if o.extent > o.copy {
-            removals.push((o.val + o.copy, o.val + o.extent, usize::MAX));
+        if o.copy == 0 && o.extent > 0 {
+            removals.push((o.val, o.val + o.extent, o.entry, true));
+        } else {
+            removals.push((o.val, o.val + o.copy, o.entry, false));
+            if o.extent > o.copy {
+                removals.push((o.val + o.copy, o.val + o.extent, usize::MAX, false));
+            }
         }
     }
     for &(lo, hi) in &program.data_pad_ranges {
         let lo = (lo.max(0) as u64).min(unified_len);
         let hi = (hi.max(0) as u64).min(unified_len);
         if lo < hi {
-            removals.push((lo, hi, usize::MAX));
+            removals.push((lo, hi, usize::MAX, false));
         }
     }
     removals.sort_by_key(|&(lo, ..)| lo);
@@ -839,7 +843,7 @@ fn plan_data_layout(
     let mut ri = 0usize;
     while pos < unified_len {
         if ri < removals.len() && removals[ri].0 == pos {
-            let (lo, hi, e) = removals[ri];
+            let (lo, hi, e, is_zst) = removals[ri];
             ri += 1;
             if e == usize::MAX {
                 spans.push(DataSpan {
@@ -848,6 +852,17 @@ fn plan_data_layout(
                     home: last_end,
                     pad: true,
                 });
+            } else if is_zst {
+                let &(entry, base) = named_home
+                    .get(&lo)
+                    .expect("named removal range has a planned base");
+                spans.push(DataSpan {
+                    old_lo: lo,
+                    old_hi: hi,
+                    home: DataHome::Named(entry, base),
+                    pad: true,
+                });
+                last_end = DataHome::Named(entry, base);
             } else {
                 let &(entry, base) = named_home
                     .get(&lo)

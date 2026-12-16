@@ -154,4 +154,9 @@ int __GSHandlerCheck(void *record, void *frame, void *context, void *dispatcher)
     return 1;
 }
 
+// MSVC's `/GS` range-check failure helper (FAST_FAIL_RANGE_CHECK_FAILURE = 8).
+void __report_rangecheckfailure(void) {
+    __fastfail(8);
+}
+
 #endif // _WIN32

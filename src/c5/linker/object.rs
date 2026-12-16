@@ -3007,21 +3007,68 @@ pub(crate) use crate::c5::ident::is_c_identifier;
 pub(crate) use crate::c5::mach_o_name::macho_section_pair;
 pub(crate) use crate::c5::object::eh_frame::EH_FRAME;
 
+/// Custom dot-prefixed section name (e.g. `.trycopy`, `.linkme_WORKERS`),
+/// excluding the standard ELF/COFF/PE sections that merge into fixed families.
+pub(crate) fn is_custom_dot_section(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix('.') else {
+        return false;
+    };
+    is_c_identifier(rest)
+        && !matches!(
+            name,
+            ".text"
+                | ".rdata"
+                | ".rodata"
+                | ".data"
+                | ".bss"
+                | ".tdata"
+                | ".tbss"
+                | ".init"
+                | ".fini"
+                | ".init_array"
+                | ".fini_array"
+                | ".preinit_array"
+                | ".ctors"
+                | ".dtors"
+                | ".eh_frame"
+                | ".eh_frame_hdr"
+                | ".gcc_except_table"
+                | ".pdata"
+                | ".xdata"
+                | ".idata"
+                | ".edata"
+                | ".reloc"
+                | ".rsrc"
+                | ".drectve"
+                | ".debug"
+                | ".llvm_addrsig"
+                | ".tls"
+                | ".got"
+                | ".plt"
+                | ".comment"
+                | ".symtab"
+                | ".strtab"
+                | ".shstrtab"
+        )
+}
+
 /// Whether the merge gathers every unit's contribution to `name` into one
 /// output section: a C-identifier name, which `__start_` / `__stop_` bound,
-/// a COFF grouped section of one, a Mach-O `"__SEG,__sect"` section, and
-/// the unwind table.
+/// a custom dot-prefixed section (such as `.trycopy`), a COFF grouped section
+/// of one, a Mach-O `"__SEG,__sect"` section, and the unwind table.
 pub fn grouped_by_name(name: &str) -> bool {
     is_c_identifier(name)
+        || is_custom_dot_section(name)
         || name == EH_FRAME
         || coff_group_base(name).is_some()
         || macho_section_pair(name).is_some()
 }
 
-/// The C-identifier `base` of a COFF grouped section name `base$suffix`.
+/// The base of a COFF grouped section name `base$suffix` when `base` is a
+/// C-identifier or a custom dot-prefixed section name (such as `.linkme_*`).
 pub fn coff_group_base(name: &str) -> Option<&str> {
     let (base, _) = name.split_once('$')?;
-    is_c_identifier(base).then_some(base)
+    (is_c_identifier(base) || is_custom_dot_section(base)).then_some(base)
 }
 
 /// `.init` / `.fini`: the gABI's process initialization and termination

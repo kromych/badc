@@ -253,12 +253,58 @@ pub(crate) fn find_framework(
     None
 }
 
-/// Resolve Rust `#[link(name = "...", kind = "...")]` directives into `inputs`.
+/// Resolve a Windows system DLL by reading `%SystemRoot%\System32\<stem>.dll`
+/// on Windows hosts (picking up real PE exports such as `WinHvPlatform.dll`,
+/// `virtdisk.dll`, `bcryptprimitives.dll`, and newer `ntdll.dll`/`kernelbase.dll`
+/// APIs) and falling back to badc's bundled `.def` descriptions.
+pub(crate) fn find_windows_system_dll(name: &str, target: Target) -> Option<badc::SharedLibrary> {
+    if target.binary_format() != badc::BinaryFormat::Pe {
+        return None;
+    }
+    let lower = name.to_ascii_lowercase();
+    let stem = lower
+        .strip_suffix(".lib")
+        .or_else(|| lower.strip_suffix(".dll"))
+        .unwrap_or(&lower);
+    let machine = target_machine(target);
+    let mut from_disk: Option<badc::SharedLibrary> = None;
+    let sys_root = std::env::var_os("SystemRoot")
+        .or_else(|| std::env::var_os("WINDIR"))
+        .or_else(|| cfg!(windows).then(|| std::ffi::OsString::from(r"C:\Windows")));
+    if let Some(root) = sys_root {
+        let dll_path = std::path::PathBuf::from(root)
+            .join("System32")
+            .join(format!("{stem}.dll"));
+        if dll_path.is_file()
+            && let Ok(bytes) = std::fs::read(&dll_path)
+            && let Ok(Some(mut lib)) =
+                read_shared_library(&dll_path.to_string_lossy(), &bytes, target)
+        {
+            lib.soname = format!("{stem}.dll");
+            from_disk = Some(lib);
+        }
+    }
+    let bundled = badc::system_dll(stem, machine);
+    match (from_disk, bundled) {
+        (Some(mut disk), Some(b)) => {
+            disk.exports.extend(b.exports);
+            disk.data_exports.extend(b.data_exports);
+            Some(disk)
+        }
+        (Some(disk), None) => Some(disk),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+/// Resolve Rust `#[link(name = "...", kind = "...")]` directives and Windows
+/// `raw-dylib` imports into `inputs`.
 #[cfg(feature = "rust")]
 pub(crate) fn ingest_rust_native_links(
     inputs: &mut Inputs,
     cli: &Cli,
     native_links: &[(String, Option<String>)],
+    raw_dylib_imports: &std::collections::BTreeMap<String, Vec<String>>,
 ) {
     let mut lib_paths: Vec<String> = cli.link.library_paths.clone();
     if let Some(root) = &cli.sysroot {
@@ -270,6 +316,40 @@ pub(crate) fn ingest_rust_native_links(
         lib_paths.push(format!("{sdk}/usr/lib"));
     }
     lib_paths.extend(super::paths::pe_lib_env_paths(cli.target));
+    let is_pe = cli.target.binary_format() == badc::BinaryFormat::Pe;
+    let merge_shared = |inputs: &mut Inputs, lib: badc::SharedLibrary| {
+        if let Some(existing) = inputs
+            .shared_libs
+            .iter_mut()
+            .find(|l| l.soname.eq_ignore_ascii_case(&lib.soname))
+        {
+            existing.exports.extend(lib.exports);
+            existing.data_exports.extend(lib.data_exports);
+            return;
+        }
+        inputs.shared_lib_paths.push(lib.soname.clone());
+        inputs.shared_libs.push(lib);
+        inputs
+            .ordered
+            .push(LinkInput::Shared(inputs.shared_libs.len() - 1));
+    };
+    if is_pe {
+        let machine = target_machine(cli.target);
+        for (dll_name, syms) in raw_dylib_imports {
+            if syms.is_empty() {
+                continue;
+            }
+            let lower = dll_name.to_ascii_lowercase();
+            let soname = if lower.ends_with(".dll") {
+                lower
+            } else {
+                format!("{lower}.dll")
+            };
+            let mut lib = badc::SharedLibrary::described(soname, machine);
+            lib.exports.extend(syms.iter().cloned());
+            merge_shared(inputs, lib);
+        }
+    }
     for (name, kind) in native_links {
         if kind.as_deref() == Some("framework") {
             if cli.target.binary_format() != badc::BinaryFormat::MachO {
@@ -287,6 +367,10 @@ pub(crate) fn ingest_rust_native_links(
                 eprint_diagnostic(format!("badc: error: {e}"));
                 std::process::exit(1);
             }
+        } else if is_pe && kind.as_deref() == Some("raw-dylib") {
+            if let Some(lib) = find_windows_system_dll(name, cli.target) {
+                merge_shared(inputs, lib);
+            }
         } else {
             if !cli.freestanding && badc::c_library_part(name, cli.target) {
                 continue;
@@ -299,6 +383,8 @@ pub(crate) fn ingest_rust_native_links(
                     eprint_diagnostic(format!("badc: error: {e}"));
                     std::process::exit(1);
                 }
+            } else if is_pe && let Some(lib) = find_windows_system_dll(name, cli.target) {
+                merge_shared(inputs, lib);
             }
         }
     }
@@ -816,9 +902,7 @@ impl Inputs {
                 // A Windows system DLL badc describes needs no file: on a host
                 // without the Windows SDK, `-luser32` is its description.
                 None if !in_process
-                    && let Some(lib) = (cli.target.binary_format() == badc::BinaryFormat::Pe)
-                        .then(|| badc::system_dll(&name, target_machine(cli.target)))
-                        .flatten() =>
+                    && let Some(lib) = find_windows_system_dll(&name, cli.target) =>
                 {
                     self.shared_lib_paths.push(lib.soname.clone());
                     self.shared_libs.push(lib);

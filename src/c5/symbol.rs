@@ -159,6 +159,10 @@ pub(crate) struct Symbol {
     /// symbol's bytes go to instead of the default `.text` / `.data` /
     /// `.bss` placement.
     pub section_name: Option<String>,
+    /// True for a zero-sized marker object in a custom `#[link_section]`
+    /// (such as Windows `linkme` `$a`/`$c` sentinels): carves a 0-byte
+    /// entry in `section_name` while discarding its 1-byte `.data` slot.
+    pub is_zero_sized_marker: bool,
 
     /// One bit per parameter whose subobject the body's `__builtin_object_size`
     /// measures; a caller's argument to it carries the subobject's bound.
@@ -1063,6 +1067,7 @@ impl crate::c5::layout::DataOffsets for Symbol {
             visibility: _,
             visibility_stated: _,
             section_name,
+            is_zero_sized_marker: _,
             object_size_params: _,
             call_diagnostic: _,
             patchable_function_entry: _,

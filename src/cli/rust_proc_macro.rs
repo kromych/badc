@@ -95,6 +95,7 @@ pub(crate) struct FuncProcMacroRegistry {
     entries: Vec<ProcMacroEntry>,
     qual: BTreeMap<(String, String), usize>,
     short: BTreeMap<String, usize>,
+    crate_reexports: BTreeMap<(String, String), String>,
     dep_map: DepMap,
     dispatchers: RefCell<BTreeMap<String, Option<PathBuf>>>,
     expansion_cache: RefCell<BTreeMap<(usize, String), String>>,
@@ -106,6 +107,7 @@ impl FuncProcMacroRegistry {
             entries: Vec::new(),
             qual: BTreeMap::new(),
             short: BTreeMap::new(),
+            crate_reexports: BTreeMap::new(),
             dep_map,
             dispatchers: RefCell::new(BTreeMap::new()),
             expansion_cache: RefCell::new(BTreeMap::new()),
@@ -162,6 +164,14 @@ impl FuncProcMacroRegistry {
             }
         }
         for (src_crate, src_item, alias) in reexports {
+            if src_crate.is_empty() {
+                if let Some(al) = alias {
+                    let target = resolve_dep_alias(Some(cname), &src_item, &self.dep_map);
+                    self.crate_reexports
+                        .insert((String::from(cname), al), String::from(target));
+                }
+                continue;
+            }
             let resolved_src = resolve_dep_alias(Some(cname), &src_crate, &self.dep_map);
             if src_item == "*" {
                 let adds: Vec<_> = self
@@ -192,7 +202,7 @@ impl FuncProcMacroRegistry {
             return;
         }
         for _ in 0..3 {
-            let before = self.qual.len();
+            let before = self.qual.len() + self.crate_reexports.len();
             for cname in extern_crates.keys() {
                 let mut reexports: Vec<(String, String, Option<String>)> = Vec::new();
                 for (fid, fc) in file_crates.iter().enumerate() {
@@ -203,6 +213,15 @@ impl FuncProcMacroRegistry {
                     }
                 }
                 for (src_crate, src_item, alias) in reexports {
+                    if src_crate.is_empty() {
+                        if let Some(al) = alias {
+                            let target = resolve_dep_alias(Some(cname), &src_item, &self.dep_map);
+                            self.crate_reexports
+                                .entry((cname.clone(), al))
+                                .or_insert_with(|| String::from(target));
+                        }
+                        continue;
+                    }
                     let resolved_src = resolve_dep_alias(Some(cname), &src_crate, &self.dep_map);
                     if src_item == "*" {
                         let adds: Vec<_> = self
@@ -222,7 +241,7 @@ impl FuncProcMacroRegistry {
                     }
                 }
             }
-            if self.qual.len() == before {
+            if self.qual.len() + self.crate_reexports.len() == before {
                 break;
             }
         }
@@ -255,6 +274,14 @@ impl FuncProcMacroRegistry {
                 .copied()
                 .or_else(|| {
                     let prev = eff_segs.get(eff_segs.len().checked_sub(2)?)?;
+                    if let Some(target_crate) = self
+                        .crate_reexports
+                        .get(&(String::from(first), prev.clone()))
+                        && let Some(&idx) =
+                            self.qual.get(&(target_crate.clone(), String::from(last)))
+                    {
+                        return Some(idx);
+                    }
                     let resolved_prev = resolve_dep_alias(owner, prev, &self.dep_map);
                     self.qual
                         .get(&(String::from(resolved_prev), String::from(last)))
@@ -726,6 +753,9 @@ fn build_lookup_tables(
                 }
             }
             for (src_crate, src_item, alias) in reexports {
+                if src_crate.is_empty() {
+                    continue;
+                }
                 let resolved_src = resolve_dep_alias(Some(cname.as_str()), &src_crate, dep_map);
                 if src_item == "*" {
                     let aqual_add: Vec<_> = attr_qual
@@ -811,6 +841,8 @@ fn collect_use_reexports(
         UseTree::Name { name, alias } => {
             if let Some(first) = prefix.first() {
                 out.push((first.clone(), name.clone(), alias.clone()));
+            } else if alias.is_some() {
+                out.push((String::new(), name.clone(), alias.clone()));
             }
         }
         UseTree::Glob => {
@@ -835,7 +867,7 @@ fn collect_imported_names(items: &[Item]) -> BTreeMap<String, (String, String)> 
         }
     }
     for (src_crate, src_item, alias) in raw {
-        if src_item != "*" {
+        if !src_crate.is_empty() && src_item != "*" {
             let local = alias.unwrap_or_else(|| src_item.clone());
             map.insert(local, (src_crate, src_item));
         }
@@ -854,7 +886,7 @@ fn collect_imported_names_in_stmts(stmts: &[Stmt]) -> BTreeMap<String, (String, 
         }
     }
     for (src_crate, src_item, alias) in raw {
-        if src_item != "*" {
+        if !src_crate.is_empty() && src_item != "*" {
             let local = alias.unwrap_or_else(|| src_item.clone());
             map.insert(local, (src_crate, src_item));
         }
@@ -3706,17 +3738,54 @@ fn compile_or_get_dispatcher(
         }
     }
 
-    let cache_dir = std::env::temp_dir().join("badc_pm_cache");
+    let cache_dir = std::env::var_os("BADC_PROC_MACRO_CACHE")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("badc_pm_cache"));
     let _ = std::fs::create_dir_all(&cache_dir);
-    let bin_path = cache_dir.join(format!("pm_{h:016x}"));
+    let exe_ext = if cfg!(windows) { ".exe" } else { "" };
+    let bin_path = cache_dir.join(format!("pm_{h:016x}{exe_ext}"));
     if bin_path.is_file() {
         return Some(bin_path);
     }
 
     let pid = std::process::id();
     let src_path = cache_dir.join(format!("pm_{h:016x}_{pid}_{job_idx}.rs"));
-    let tmp_bin = cache_dir.join(format!("pm_{h:016x}_{pid}_{job_idx}.tmp"));
+    let tmp_bin = cache_dir.join(format!("pm_{h:016x}_{pid}_{job_idx}.tmp{exe_ext}"));
+    let rsp_path = cache_dir.join(format!("pm_{h:016x}_{pid}_{job_idx}.rsp"));
     std::fs::write(&src_path, driver_src).ok()?;
+
+    let mut rsp_args: Vec<String> = Vec::new();
+    for (cname, cpath) in &cli.front.rust_externs {
+        if dep_crates.contains(cname) {
+            rsp_args.push(String::from("--extern"));
+            rsp_args.push(format!("{cname}={cpath}"));
+        }
+    }
+    for (cname, k, v) in &cli.front.rust_extern_cfgs {
+        if dep_crates.contains(cname) {
+            rsp_args.push(String::from("--extern-cfg"));
+            match v {
+                Some(val) => rsp_args.push(format!("{cname}:{k}=\"{val}\"")),
+                None => rsp_args.push(format!("{cname}:{k}")),
+            }
+        }
+    }
+    for (cname, k, v) in &cli.front.rust_extern_envs {
+        if dep_crates.contains(cname) {
+            rsp_args.push(String::from("--extern-env"));
+            rsp_args.push(format!("{cname}:{k}={v}"));
+        }
+    }
+    for (owner, alias, target) in &cli.front.rust_extern_deps {
+        if !owner.is_empty() && dep_crates.contains(owner) && dep_crates.contains(target) {
+            rsp_args.push(String::from("--extern-dep"));
+            rsp_args.push(format!("{owner}:{alias}={target}"));
+        }
+    }
+    rsp_args.push(src_path.to_string_lossy().into_owned());
+    rsp_args.push(String::from("-o"));
+    rsp_args.push(tmp_bin.to_string_lossy().into_owned());
 
     let mut cmd = Command::new(&exe);
     let next_depth = std::env::var("BADC_PM_DEPTH")
@@ -3725,39 +3794,19 @@ fn compile_or_get_dispatcher(
         .unwrap_or(0)
         + 1;
     cmd.env("BADC_PM_DEPTH", next_depth.to_string());
-    for (cname, cpath) in &cli.front.rust_externs {
-        if dep_crates.contains(cname) {
-            cmd.arg("--extern").arg(format!("{cname}={cpath}"));
-        }
+    let use_rsp = cfg!(windows) || rsp_args.iter().map(String::len).sum::<usize>() > 16_384;
+    if use_rsp {
+        std::fs::write(&rsp_path, rsp_args.join("\n")).ok()?;
+        cmd.arg(format!("@{}", rsp_path.display()));
+    } else {
+        cmd.args(&rsp_args);
     }
-    for (cname, k, v) in &cli.front.rust_extern_cfgs {
-        if dep_crates.contains(cname) {
-            match v {
-                Some(val) => {
-                    cmd.arg("--extern-cfg")
-                        .arg(format!("{cname}:{k}=\"{val}\""));
-                }
-                None => {
-                    cmd.arg("--extern-cfg").arg(format!("{cname}:{k}"));
-                }
-            }
-        }
-    }
-    for (cname, k, v) in &cli.front.rust_extern_envs {
-        if dep_crates.contains(cname) {
-            cmd.arg("--extern-env").arg(format!("{cname}:{k}={v}"));
-        }
-    }
-    for (owner, alias, target) in &cli.front.rust_extern_deps {
-        if !owner.is_empty() && dep_crates.contains(owner) && dep_crates.contains(target) {
-            cmd.arg("--extern-dep")
-                .arg(format!("{owner}:{alias}={target}"));
-        }
-    }
-    cmd.arg(&src_path).arg("-o").arg(&tmp_bin);
 
     let out = cmd.output().ok()?;
     let _ = std::fs::remove_file(&src_path);
+    if use_rsp {
+        let _ = std::fs::remove_file(&rsp_path);
+    }
     if !out.status.success() {
         let _ = std::fs::remove_file(&tmp_bin);
         if std::env::var_os("BADC_PM_DEBUG").is_some() {

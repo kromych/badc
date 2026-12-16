@@ -277,6 +277,12 @@ pub(crate) struct DataObjectExtent {
 /// Measure a defined data global. Returns `None` for a symbol that
 /// reserved no storage.
 pub(crate) fn data_object_extent(sym: &crate::c5::symbol::Symbol) -> Option<DataObjectExtent> {
+    if sym.is_zero_sized_marker && sym.reserved_data_bytes > 0 {
+        return Some(DataObjectExtent {
+            copy: 0,
+            extent: sym.reserved_data_bytes as u64,
+        });
+    }
     let computed = data_object_byte_size(sym);
     let extent = (sym.reserved_data_bytes as u64).max(computed);
     if extent == 0 {

@@ -2770,7 +2770,9 @@ impl<'a> Link<'a> {
         };
         let own = || (named_extents.iter()).filter(|e| !self.groups.folded(&e.name));
         self.named_code_sections = own()
-            .filter(|e| e.sec == NativeSymSection::Text)
+            .filter(|e| {
+                e.sec == NativeSymSection::Text && !super::object::is_custom_dot_section(&e.name)
+            })
             .map(named)
             .collect();
         self.named_sections = own()

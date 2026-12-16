@@ -1443,12 +1443,7 @@ fn pull_default_libraries(
                 Some(path) => std::fs::read(path)
                     .ok()
                     .and_then(|b| read_shared_library(path, &b, cli.target).ok().flatten()),
-                None => {
-                    let stem = name.strip_suffix(".lib").unwrap_or(&name);
-                    (fmt == badc::BinaryFormat::Pe)
-                        .then(|| badc::system_dll(stem, target_machine(cli.target)))
-                        .flatten()
-                }
+                None => super::inputs::find_windows_system_dll(&name, cli.target),
             };
             if let Some(lib) = shared {
                 if fmt == badc::BinaryFormat::Elf {

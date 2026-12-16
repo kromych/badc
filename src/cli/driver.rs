@@ -18,8 +18,49 @@ use super::preprocess::{dump_dependencies, preprocess};
 use super::script_link::run_script_link;
 use super::vm::run_in_process;
 
+fn expand_response_files(args: Vec<String>) -> Vec<String> {
+    fn expand_inner(args: Vec<String>, out: &mut Vec<String>, depth: usize) {
+        let mut iter = args.into_iter();
+        if depth == 0
+            && let Some(argv0) = iter.next()
+        {
+            out.push(argv0);
+        }
+        for arg in iter {
+            if depth < 8
+                && let Some(rsp) = arg.strip_prefix('@')
+                && !rsp.is_empty()
+                && std::path::Path::new(rsp).is_file()
+            {
+                match std::fs::read_to_string(rsp) {
+                    Ok(content) => {
+                        let sub: Vec<String> = content
+                            .lines()
+                            .map(|l| l.trim_end_matches('\r'))
+                            .filter(|l| !l.is_empty())
+                            .map(String::from)
+                            .collect();
+                        expand_inner(sub, out, depth + 1);
+                        continue;
+                    }
+                    Err(e) => {
+                        eprint_diagnostic(format!(
+                            "badc: error: cannot read response file `{rsp}`: {e}"
+                        ));
+                        std::process::exit(1);
+                    }
+                }
+            }
+            out.push(arg);
+        }
+    }
+    let mut out = Vec::with_capacity(args.len());
+    expand_inner(args, &mut out, 0);
+    out
+}
+
 pub(crate) fn run() {
-    let raw: Vec<String> = std::env::args().collect();
+    let raw: Vec<String> = expand_response_files(std::env::args().collect());
 
     // Linker-driver dispatch: invoked as `ld` (argv[0]) or with a
     // leading `--ld`, the remaining arguments follow GNU ld's

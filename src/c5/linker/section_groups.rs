@@ -171,7 +171,11 @@ impl SectionGroups {
 
     /// Whether the output section `name` joins one the writer lays out.
     pub(crate) fn folded(&self, name: &str) -> bool {
-        self.pe && standard(name)
+        if self.pe {
+            standard(name)
+        } else {
+            super::object::is_custom_dot_section(name)
+        }
     }
 
     /// Every unit's grouped `fam` sections by output section, its own ahead

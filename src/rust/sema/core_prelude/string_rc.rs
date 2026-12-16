@@ -1124,6 +1124,12 @@ pub mod rc {
                 }
             }
         }
+        pub fn unwrap_or_clone(this: Rc<T>) -> T where T: crate::clone::Clone {
+            match Rc::try_unwrap(this) {
+                crate::result::Result::Ok(v) => v,
+                crate::result::Result::Err(rc) => crate::clone::Clone::clone(&*rc),
+            }
+        }
     }
 
     impl<T: ?Sized> Rc<T> {
@@ -1879,6 +1885,51 @@ impl<A: crate::fmt::Debug, B: crate::fmt::Debug, C: crate::fmt::Debug> crate::fm
         let _ = crate::fmt::Debug::fmt(&self.1, f);
         let _ = crate::fmt::Write::write_str(f, ", ");
         let _ = crate::fmt::Debug::fmt(&self.2, f);
+        crate::fmt::Write::write_str(f, ")")
+    }
+}
+impl<A: crate::fmt::Debug, B: crate::fmt::Debug, C: crate::fmt::Debug, D: crate::fmt::Debug> crate::fmt::Debug for (A, B, C, D) {
+    fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+        let _ = crate::fmt::Write::write_str(f, "(");
+        let _ = crate::fmt::Debug::fmt(&self.0, f);
+        let _ = crate::fmt::Write::write_str(f, ", ");
+        let _ = crate::fmt::Debug::fmt(&self.1, f);
+        let _ = crate::fmt::Write::write_str(f, ", ");
+        let _ = crate::fmt::Debug::fmt(&self.2, f);
+        let _ = crate::fmt::Write::write_str(f, ", ");
+        let _ = crate::fmt::Debug::fmt(&self.3, f);
+        crate::fmt::Write::write_str(f, ")")
+    }
+}
+impl<A: crate::fmt::Debug, B: crate::fmt::Debug, C: crate::fmt::Debug, D: crate::fmt::Debug, E: crate::fmt::Debug> crate::fmt::Debug for (A, B, C, D, E) {
+    fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+        let _ = crate::fmt::Write::write_str(f, "(");
+        let _ = crate::fmt::Debug::fmt(&self.0, f);
+        let _ = crate::fmt::Write::write_str(f, ", ");
+        let _ = crate::fmt::Debug::fmt(&self.1, f);
+        let _ = crate::fmt::Write::write_str(f, ", ");
+        let _ = crate::fmt::Debug::fmt(&self.2, f);
+        let _ = crate::fmt::Write::write_str(f, ", ");
+        let _ = crate::fmt::Debug::fmt(&self.3, f);
+        let _ = crate::fmt::Write::write_str(f, ", ");
+        let _ = crate::fmt::Debug::fmt(&self.4, f);
+        crate::fmt::Write::write_str(f, ")")
+    }
+}
+impl<A: crate::fmt::Debug, B: crate::fmt::Debug, C: crate::fmt::Debug, D: crate::fmt::Debug, E: crate::fmt::Debug, F: crate::fmt::Debug> crate::fmt::Debug for (A, B, C, D, E, F) {
+    fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+        let _ = crate::fmt::Write::write_str(f, "(");
+        let _ = crate::fmt::Debug::fmt(&self.0, f);
+        let _ = crate::fmt::Write::write_str(f, ", ");
+        let _ = crate::fmt::Debug::fmt(&self.1, f);
+        let _ = crate::fmt::Write::write_str(f, ", ");
+        let _ = crate::fmt::Debug::fmt(&self.2, f);
+        let _ = crate::fmt::Write::write_str(f, ", ");
+        let _ = crate::fmt::Debug::fmt(&self.3, f);
+        let _ = crate::fmt::Write::write_str(f, ", ");
+        let _ = crate::fmt::Debug::fmt(&self.4, f);
+        let _ = crate::fmt::Write::write_str(f, ", ");
+        let _ = crate::fmt::Debug::fmt(&self.5, f);
         crate::fmt::Write::write_str(f, ")")
     }
 }

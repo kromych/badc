@@ -614,26 +614,34 @@ impl TypeTable {
         id
     }
 
-    pub fn is_unsized(&self, id: TypeId) -> bool {
-        self.is_unsized_depth(id, 0)
+    #[inline]
+    pub fn is_unsized(&self, mut id: TypeId) -> bool {
+        for _ in 0..17 {
+            match self.get(id) {
+                TypeKind::Str | TypeKind::Slice(_) | TypeKind::DynTrait(_) => return true,
+                TypeKind::Struct(st) => match st.fields.last() {
+                    Some(f) => id = f.ty,
+                    None => return false,
+                },
+                _ => return false,
+            }
+        }
+        false
     }
 
-    pub fn unsized_tail_is_dyn(&self, id: TypeId) -> bool {
-        self.unsized_tail_is_dyn_depth(id, 0)
-    }
-
-    fn unsized_tail_is_dyn_depth(&self, id: TypeId, depth: usize) -> bool {
-        if depth > 16 {
-            return false;
+    #[inline]
+    pub fn unsized_tail_is_dyn(&self, mut id: TypeId) -> bool {
+        for _ in 0..17 {
+            match self.get(id) {
+                TypeKind::DynTrait(_) => return true,
+                TypeKind::Struct(st) => match st.fields.last() {
+                    Some(f) => id = f.ty,
+                    None => return false,
+                },
+                _ => return false,
+            }
         }
-        match self.get(id) {
-            TypeKind::DynTrait(_) => true,
-            TypeKind::Struct(st) => st
-                .fields
-                .last()
-                .is_some_and(|f| self.unsized_tail_is_dyn_depth(f.ty, depth + 1)),
-            _ => false,
-        }
+        false
     }
 
     /// Unwrap `#[repr(transparent)]` single-non-ZST-field wrappers (structs and
@@ -692,21 +700,8 @@ impl TypeTable {
         id
     }
 
-    fn is_unsized_depth(&self, id: TypeId, depth: usize) -> bool {
-        if depth > 16 {
-            return false;
-        }
-        match self.get(id) {
-            TypeKind::Str | TypeKind::Slice(_) | TypeKind::DynTrait(_) => true,
-            TypeKind::Struct(st) => st
-                .fields
-                .last()
-                .is_some_and(|f| self.is_unsized_depth(f.ty, depth + 1)),
-            _ => false,
-        }
-    }
-
     /// True for fat pointer types (`&[T]`, `&mut [T]`, `&str`, `*const [T]`, `*mut [T]`, `*const str`).
+    #[inline]
     pub fn is_fat_ptr(&self, id: TypeId) -> bool {
         match self.get(id) {
             TypeKind::Ref { inner, .. } | TypeKind::Ptr { inner, .. } => self.is_unsized(*inner),

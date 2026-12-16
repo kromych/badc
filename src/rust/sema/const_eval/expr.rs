@@ -427,7 +427,7 @@ impl Sema {
                         });
                     if let Some(tid) = tid_opt {
                         let last = segs.last().unwrap();
-                        if let Some(cv) = self.inherent_consts.get(&(tid, last.clone())).cloned() {
+                        if let Some(cv) = self.get_inherent_const(tid, last).cloned() {
                             return Ok(cv);
                         }
                         if let Some(cv) = self.resolve_generic_impl_const(tid, last) {
@@ -442,23 +442,7 @@ impl Sema {
                         // Unique inherent const on a specialized instantiation of a generic type
                         // (e.g. `DateTime::UNIX_EPOCH` defined on `impl DateTime<Utc>`).
                         let last = segs.last().unwrap();
-                        let mut found: Option<(ConstVal, TypeId)> = None;
-                        let mut unique = true;
-                        for ((cty, cname), val) in &self.inherent_consts {
-                            if cname == last
-                                && self
-                                    .mono_type_origin
-                                    .get(cty)
-                                    .is_some_and(|(og, _)| *og == gid)
-                            {
-                                if found.is_some() {
-                                    unique = false;
-                                    break;
-                                }
-                                found = Some(val.clone());
-                            }
-                        }
-                        if unique && let Some(cv) = found {
+                        if let Some(cv) = self.lookup_unique_gid_inherent_const(gid, last) {
                             return Ok(cv);
                         }
                     }
@@ -1061,7 +1045,7 @@ impl Sema {
                             return Ok((ConstVal::Int(len as i128), TY_USIZE));
                         }
                     }
-                    if let Some(&fid) = self.inherent_methods.get(&(qt, item.clone()))
+                    if let Some(fid) = self.get_inherent_method(qt, item)
                         && let Some((_, _, fdecl)) = self.const_fns.get(&fid).cloned()
                     {
                         let takes_self =
@@ -1907,8 +1891,7 @@ impl Sema {
                                     .ok()
                             });
                         if let Some(parent_ty) = default_parent
-                            && let Some(&fid) =
-                                self.inherent_methods.get(&(parent_ty, last.clone()))
+                            && let Some(fid) = self.get_inherent_method(parent_ty, last)
                             && self.const_fns.contains_key(&fid)
                         {
                             return self
@@ -2607,10 +2590,9 @@ impl Sema {
                     }
                     res
                 };
-                if let Some(&fid) = self
-                    .inherent_methods
-                    .get(&(rty, method.clone()))
-                    .or_else(|| self.inherent_methods.get(&(base_ty, method.clone())))
+                if let Some(fid) = self
+                    .get_inherent_method(rty, method)
+                    .or_else(|| self.get_inherent_method(base_ty, method))
                     && self.const_fns.contains_key(&fid)
                 {
                     let sp = self

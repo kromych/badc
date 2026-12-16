@@ -826,6 +826,10 @@ impl Sema {
                 if let Some(target_mod) = glob_target
                     && target_mod != mod_id
                 {
+                    let src_len = self.modules[target_mod].total_exported_len();
+                    if self.glob_sync_lens.get(&(mod_id, target_mod, is_pub)) == Some(&src_len) {
+                        return;
+                    }
                     let can_see_priv = self.is_descendant_mod(mod_id, target_mod);
                     let (src, dst) = if target_mod < mod_id {
                         let (l, r) = self.modules.split_at_mut(mod_id);
@@ -912,6 +916,8 @@ impl Sema {
                             *changed = true;
                         }
                     }
+                    self.glob_sync_lens
+                        .insert((mod_id, target_mod, is_pub), src_len);
                 }
             }
             UseTree::Name { name, alias } => {
@@ -1043,7 +1049,7 @@ impl Sema {
                                     .insert(String::from(bind_name), (ty, idx));
                                 *changed = true;
                             }
-                            if let Some(&fid) = self.inherent_methods.get(&(ty, last.clone()))
+                            if let Some(fid) = self.get_inherent_method(ty, last)
                                 && self.modules[mod_id].fns.get(bind_name) != Some(&fid)
                             {
                                 self.modules[mod_id]
@@ -1051,13 +1057,9 @@ impl Sema {
                                     .insert(String::from(bind_name), fid);
                                 *changed = true;
                             }
-                            let cv = self
-                                .inherent_consts
-                                .get(&(ty, last.clone()))
-                                .cloned()
-                                .or_else(|| {
-                                    super::resolve::builtin_type_const(&self.types, ty, last)
-                                });
+                            let cv = self.get_inherent_const(ty, last).cloned().or_else(|| {
+                                super::resolve::builtin_type_const(&self.types, ty, last)
+                            });
                             if let Some(cv) = cv
                                 && !self.modules[mod_id].consts.contains_key(bind_name)
                             {
@@ -1869,8 +1871,7 @@ impl Sema {
                 };
                 match self.eval_const_expr(&decl.init, Some(ty), mod_id, Some(target_ty)) {
                     Ok((cv, _)) => {
-                        self.inherent_consts
-                            .insert((target_ty, decl.name), (cv, ty));
+                        self.insert_inherent_const(target_ty, decl.name, (cv, ty));
                         progress = true;
                     }
                     Err(_) => next.push((mod_id, target_ty, decl)),
@@ -1900,8 +1901,7 @@ impl Sema {
                 match self.eval_const_expr(&pc.decl.init, Some(ty), pc.mod_id, pc.self_ty) {
                     Ok((cv, _)) => {
                         if let Some(st) = pc.self_ty {
-                            self.inherent_consts
-                                .insert((st, pc.decl.name.clone()), (cv, ty));
+                            self.insert_inherent_const(st, pc.decl.name.clone(), (cv, ty));
                         } else {
                             self.modules[pc.mod_id]
                                 .consts
@@ -1939,8 +1939,7 @@ impl Sema {
                 match self.eval_const_expr(&pc.decl.init, Some(ty), pc.mod_id, pc.self_ty) {
                     Ok((cv, _)) => {
                         if let Some(st) = pc.self_ty {
-                            self.inherent_consts
-                                .insert((st, pc.decl.name.clone()), (cv, ty));
+                            self.insert_inherent_const(st, pc.decl.name.clone(), (cv, ty));
                         } else {
                             self.modules[pc.mod_id]
                                 .consts

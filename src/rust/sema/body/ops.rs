@@ -366,10 +366,9 @@ impl<'a> BodyChecker<'a> {
                 let str_ty = hl.ty;
                 let s_lid = self.alloc_local(String::from("__str_add"), str_ty, true, false, span);
                 let s_ref_ty = self.sema.types.intern_ref(true, str_ty);
-                let push_fid = *self
+                let push_fid = self
                     .sema
-                    .inherent_methods
-                    .get(&(str_ty, String::from("push_str")))
+                    .get_inherent_method(str_ty, "push_str")
                     .ok_or_else(|| RustError::new(Phase::Sema, span, "missing String::push_str"))?;
                 return Ok(HirExpr {
                     kind: HirExprKind::Block {

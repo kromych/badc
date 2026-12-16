@@ -14,7 +14,10 @@ use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::*;
 use crate::rust::sema::const_eval::ConstVal;
-use crate::rust::sema::{ImplTargetHead, Sema};
+use crate::rust::sema::{
+    AssocTypeKeyRef, ImplTargetHead, LocalTraitMethodRef, NameHeadRef, Sema, TraitMethodKeyRef,
+    TypeNameRef, TypeTraitArgsRef,
+};
 use crate::rust::span::Span;
 use crate::rust::types::*;
 
@@ -286,9 +289,11 @@ impl Sema {
             }
             self.type_impls_trait_cache.0 = cur_len;
         }
-        let key = (concrete_ty, trait_id, trait_arg_tys.to_vec());
-        if let Some(&cached) = self.type_impls_trait_cache.1.get(&key)
-            && (cached || can_cache_neg)
+        if let Some(&cached) = self.type_impls_trait_cache.1.get(&TypeTraitArgsRef(
+            concrete_ty,
+            trait_id,
+            trait_arg_tys,
+        )) && (cached || can_cache_neg)
         {
             return cached;
         }
@@ -299,7 +304,9 @@ impl Sema {
         let hit = self.trait_depth_limit_hit;
         self.trait_depth_limit_hit = prev_hit || hit;
         if self.trait_impls.len() == cur_len && (res || (!hit && can_cache_neg)) {
-            self.type_impls_trait_cache.1.insert(key, res);
+            self.type_impls_trait_cache
+                .1
+                .insert((concrete_ty, trait_id, trait_arg_tys.to_vec()), res);
         }
         res
     }
@@ -1000,14 +1007,13 @@ impl Sema {
             self.trait_impl_method_cache.1.clear();
             self.trait_impl_method_cache.0 = cur_len;
         }
-        let cache_key = (
+        if let Some(cached) = self.trait_impl_method_cache.1.get(&TraitMethodKeyRef(
             target_ty,
-            String::from(method),
+            method,
             required_trait,
-            trait_arg_tys.to_vec(),
+            trait_arg_tys,
             require_self,
-        );
-        if let Some(cached) = self.trait_impl_method_cache.1.get(&cache_key) {
+        )) {
             let (idx, subst) = cached.as_ref()?;
             let (fdecl, fattrs, fn_mod, fn_file) =
                 self.lookup_trait_impl_or_default_method(&self.trait_impls[*idx], method)?;
@@ -1022,7 +1028,16 @@ impl Sema {
         );
         if self.trait_impls.len() == cur_len {
             let val = res.as_ref().map(|(idx, subst, ..)| (*idx, subst.clone()));
-            self.trait_impl_method_cache.1.insert(cache_key, val);
+            self.trait_impl_method_cache.1.insert(
+                (
+                    target_ty,
+                    String::from(method),
+                    required_trait,
+                    trait_arg_tys.to_vec(),
+                    require_self,
+                ),
+                val,
+            );
         }
         res
     }
@@ -1035,10 +1050,9 @@ impl Sema {
         trait_arg_tys: &[TypeId],
         require_self: bool,
     ) -> Option<(usize, SubstEnv, FnDecl, Vec<Attr>, usize, FileId)> {
-        let mkey = String::from(method);
         let mut concrete_idxs = self
             .trait_impl_concrete_methods
-            .get(&(target_ty, mkey.clone()))
+            .get(&TypeNameRef(target_ty, method))
             .cloned()
             .unwrap_or_default();
         let (unresolved_concrete, blanket_idxs) = self
@@ -1052,18 +1066,18 @@ impl Sema {
         let mut generic_idxs = Vec::new();
         if let Some(v) = self
             .trait_impl_method_by_head
-            .get(&(mkey.clone(), ImplTargetHead::Concrete(target_ty)))
+            .get(&NameHeadRef(method, ImplTargetHead::Concrete(target_ty)))
         {
             generic_idxs.extend_from_slice(v);
         }
         if let Some(sh) = self.secondary_head_for_ty(target_ty)
-            && let Some(v) = self.trait_impl_method_by_head.get(&(mkey.clone(), sh))
+            && let Some(v) = self.trait_impl_method_by_head.get(&NameHeadRef(method, sh))
         {
             generic_idxs.extend_from_slice(v);
         }
         if let Some(v) = self
             .trait_impl_method_by_head
-            .get(&(mkey, ImplTargetHead::Unresolved))
+            .get(&NameHeadRef(method, ImplTargetHead::Unresolved))
         {
             generic_idxs.extend_from_slice(v);
         }
@@ -1834,9 +1848,11 @@ impl Sema {
             let slots = self.dyn_vtable_slots(dyn_ty);
             for (slot_tid, mname, _) in slots {
                 if let Some(stid) = slot_tid
-                    && let Some(&fid) =
-                        self.local_trait_impl_methods
-                            .get(&(concrete_ty, stid, mname.clone()))
+                    && let Some(&fid) = self.local_trait_impl_methods.get(&LocalTraitMethodRef(
+                        concrete_ty,
+                        stid,
+                        &mname,
+                    ))
                 {
                     methods.push(Some(fid));
                     continue;
@@ -2306,14 +2322,12 @@ impl Sema {
                 self.assoc_type_cache.1.clear();
                 self.assoc_type_cache.0 = self.trait_impls.len();
             }
-            let key = (
+            if let Some(&cached) = self.assoc_type_cache.1.get(&AssocTypeKeyRef(
                 concrete_ty,
                 required_trait,
-                trait_arg_tys.to_vec(),
-                String::from(assoc_name),
-            );
-            if let Some(&cached) = self.assoc_type_cache.1.get(&key)
-                && (top_level || cached.is_some())
+                trait_arg_tys,
+                assoc_name,
+            )) && (top_level || cached.is_some())
             {
                 return cached;
             }
@@ -2328,7 +2342,15 @@ impl Sema {
                 span,
             );
             if self.assoc_type_cache.0 == self.trait_impls.len() && (top_level || res.is_some()) {
-                self.assoc_type_cache.1.insert(key, res);
+                self.assoc_type_cache.1.insert(
+                    (
+                        concrete_ty,
+                        required_trait,
+                        trait_arg_tys.to_vec(),
+                        String::from(assoc_name),
+                    ),
+                    res,
+                );
             }
             return res;
         }
@@ -2359,7 +2381,7 @@ impl Sema {
         if self.assoc_type_active.len() >= 32 {
             return None;
         }
-        if let TypeKind::DynTrait(dt) = self.types.get(concrete_ty).clone()
+        if let TypeKind::DynTrait(dt) = self.types.get(concrete_ty)
             && let Some(&(_, aty)) = dt.assoc_bindings.iter().find(|(n, _)| n == assoc_name)
         {
             return Some(aty);
@@ -2394,22 +2416,23 @@ impl Sema {
             }
         };
         self.sync_trait_impl_index();
-        let akey = String::from(assoc_name);
         let mut pass1_idxs = Vec::new();
-        if let Some(v) = self
-            .trait_impl_assoc_by_head
-            .get(&(akey.clone(), ImplTargetHead::Concrete(concrete_ty)))
-        {
+        if let Some(v) = self.trait_impl_assoc_by_head.get(&NameHeadRef(
+            assoc_name,
+            ImplTargetHead::Concrete(concrete_ty),
+        )) {
             pass1_idxs.extend_from_slice(v);
         }
         if let Some(sh) = self.secondary_head_for_ty(concrete_ty)
-            && let Some(v) = self.trait_impl_assoc_by_head.get(&(akey.clone(), sh))
+            && let Some(v) = self
+                .trait_impl_assoc_by_head
+                .get(&NameHeadRef(assoc_name, sh))
         {
             pass1_idxs.extend_from_slice(v);
         }
         if let Some(v) = self
             .trait_impl_assoc_by_head
-            .get(&(akey, ImplTargetHead::Unresolved))
+            .get(&NameHeadRef(assoc_name, ImplTargetHead::Unresolved))
         {
             pass1_idxs.extend_from_slice(v);
         }
@@ -2876,57 +2899,41 @@ impl Sema {
         {
             return Some(cv);
         }
-        if let Some(cv) = self
-            .inherent_consts
-            .get(&(concrete_ty, String::from(const_name)))
-            .cloned()
-        {
+        if let Some(cv) = self.get_inherent_const(concrete_ty, const_name).cloned() {
             return Some(cv);
         }
         if let Some(cv) = self.resolve_generic_impl_const(concrete_ty, const_name) {
             return Some(cv);
         }
-        let mut local_tids: Vec<TraitId> = Vec::new();
-        for &tid in self.modules[mod_id].traits.values() {
-            if !local_tids.contains(&tid)
-                && self.traits[tid.0 as usize]
-                    .decl
-                    .items
-                    .iter()
-                    .any(|it| matches!(it, TraitItem::Const { name, .. } if name == const_name))
-            {
-                local_tids.push(tid);
+        self.sync_traits_method_index();
+        if let Some(all_const_tids) = self.traits_by_const_name.get(const_name).cloned() {
+            let mut local_tids: Vec<TraitId> = Vec::new();
+            for &tid in self.modules[mod_id].traits.values() {
+                if !local_tids.contains(&tid) && all_const_tids.contains(&tid) {
+                    local_tids.push(tid);
+                }
             }
-        }
-        for tid in local_tids {
-            if let Some(cv) =
-                self.resolve_trait_assoc_const(concrete_ty, Some(tid), const_name, expected)
-            {
-                return Some(cv);
+            local_tids.sort_unstable();
+            for tid in local_tids {
+                if let Some(cv) =
+                    self.resolve_trait_assoc_const(concrete_ty, Some(tid), const_name, expected)
+                {
+                    return Some(cv);
+                }
             }
-        }
-        let cur_root = self.modules[mod_id].crate_root;
-        let same_crate_tids: Vec<TraitId> =
-            self.traits
-                .iter()
-                .enumerate()
-                .filter_map(|(i, tr)| {
-                    if self.modules[tr.mod_id].crate_root == cur_root
-                        && tr.decl.items.iter().any(
-                            |it| matches!(it, TraitItem::Const { name, .. } if name == const_name),
-                        )
-                    {
-                        Some(TraitId(i as u32))
-                    } else {
-                        None
-                    }
+            let cur_root = self.modules[mod_id].crate_root;
+            let same_crate_tids: Vec<TraitId> = all_const_tids
+                .into_iter()
+                .filter(|tid| {
+                    self.modules[self.traits[tid.0 as usize].mod_id].crate_root == cur_root
                 })
                 .collect();
-        for tid in same_crate_tids {
-            if let Some(cv) =
-                self.resolve_trait_assoc_const(concrete_ty, Some(tid), const_name, expected)
-            {
-                return Some(cv);
+            for tid in same_crate_tids {
+                if let Some(cv) =
+                    self.resolve_trait_assoc_const(concrete_ty, Some(tid), const_name, expected)
+                {
+                    return Some(cv);
+                }
             }
         }
         self.resolve_trait_assoc_const(concrete_ty, None, const_name, expected)
@@ -2964,11 +2971,7 @@ impl Sema {
             {
                 return Some(cv);
             }
-            if let Some(cv) = self
-                .inherent_consts
-                .get(&(concrete_ty, String::from(const_name)))
-                .cloned()
-            {
+            if let Some(cv) = self.get_inherent_const(concrete_ty, const_name).cloned() {
                 return Some(cv);
             }
             if let Some(cv) = self.resolve_generic_impl_const(concrete_ty, const_name) {
@@ -2976,22 +2979,23 @@ impl Sema {
             }
         }
         self.sync_trait_impl_index();
-        let ckey = String::from(const_name);
         let mut non_blanket_idxs = Vec::new();
-        if let Some(v) = self
-            .trait_impl_const_by_head
-            .get(&(ckey.clone(), ImplTargetHead::Concrete(concrete_ty)))
-        {
+        if let Some(v) = self.trait_impl_const_by_head.get(&NameHeadRef(
+            const_name,
+            ImplTargetHead::Concrete(concrete_ty),
+        )) {
             non_blanket_idxs.extend_from_slice(v);
         }
         if let Some(sh) = self.secondary_head_for_ty(concrete_ty)
-            && let Some(v) = self.trait_impl_const_by_head.get(&(ckey.clone(), sh))
+            && let Some(v) = self
+                .trait_impl_const_by_head
+                .get(&NameHeadRef(const_name, sh))
         {
             non_blanket_idxs.extend_from_slice(v);
         }
         if let Some(v) = self
             .trait_impl_const_by_head
-            .get(&(ckey, ImplTargetHead::Unresolved))
+            .get(&NameHeadRef(const_name, ImplTargetHead::Unresolved))
         {
             non_blanket_idxs.extend_from_slice(v);
         }

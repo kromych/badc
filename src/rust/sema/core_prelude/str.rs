@@ -2843,6 +2843,25 @@ pub mod str {
         }
         ""
     }
+    pub fn trim_ascii_start(s: &str) -> &str {
+        let bytes = s.as_bytes();
+        let mut i: usize = 0;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        &s[i..]
+    }
+    pub fn trim_ascii_end(s: &str) -> &str {
+        let bytes = s.as_bytes();
+        let mut end: usize = bytes.len();
+        while end > 0 && bytes[end - 1].is_ascii_whitespace() {
+            end -= 1;
+        }
+        &s[..end]
+    }
+    pub fn trim_ascii(s: &str) -> &str {
+        trim_ascii_end(trim_ascii_start(s))
+    }
 
     #[derive(Clone)]
     pub struct EscapeDebug {

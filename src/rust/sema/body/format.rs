@@ -135,10 +135,7 @@ impl<'a> BodyChecker<'a> {
         if let Some(core_mod) = self.sema.core_mod_id
             && let Some(&str_mod) = self.sema.modules[core_mod].submodules.get("string")
             && let Some(&str_ty) = self.sema.modules[str_mod].types.get("String")
-            && let Some(&str_new_fid) = self
-                .sema
-                .inherent_methods
-                .get(&(str_ty, String::from("new")))
+            && let Some(str_new_fid) = self.sema.get_inherent_method(str_ty, "new")
         {
             let buf_lid =
                 self.alloc_local(String::from("__print_fmt_buf"), str_ty, true, false, span);
@@ -313,10 +310,7 @@ impl<'a> BodyChecker<'a> {
         if let Some(core_mod) = self.sema.core_mod_id
             && let Some(&str_mod) = self.sema.modules[core_mod].submodules.get("string")
             && let Some(&str_ty) = self.sema.modules[str_mod].types.get("String")
-            && let Some(&str_new_fid) = self
-                .sema
-                .inherent_methods
-                .get(&(str_ty, String::from("new")))
+            && let Some(str_new_fid) = self.sema.get_inherent_method(str_ty, "new")
         {
             let buf_lid =
                 self.alloc_local(String::from("__panic_fmt_buf"), str_ty, true, false, span);
@@ -567,14 +561,8 @@ impl<'a> BodyChecker<'a> {
             // Fall back to `std::io::Write::write_all` (e.g. `write!(file, ...)`).
             if let Some(io_write_tid) = self.sema.core_trait_id("io", "Write")
                 && let Some(str_ty) = self.sema.core_string_ty()
-                && let Some(&str_new_fid) = self
-                    .sema
-                    .inherent_methods
-                    .get(&(str_ty, String::from("new")))
-                && let Some(&str_as_bytes_fid) = self
-                    .sema
-                    .inherent_methods
-                    .get(&(str_ty, String::from("as_bytes")))
+                && let Some(str_new_fid) = self.sema.get_inherent_method(str_ty, "new")
+                && let Some(str_as_bytes_fid) = self.sema.get_inherent_method(str_ty, "as_bytes")
                 && let Some((io_imp_idx, io_imp_subst, io_fdecl, io_fattrs, io_m, io_f)) = self
                     .sema
                     .find_trait_impl_method(w_ty, "write_all", Some(io_write_tid))
@@ -684,14 +672,8 @@ impl<'a> BodyChecker<'a> {
             }
             if matches!(self.sema.types.get(w_ty), TypeKind::DynTrait(_))
                 && let Some(str_ty) = self.sema.core_string_ty()
-                && let Some(&str_new_fid) = self
-                    .sema
-                    .inherent_methods
-                    .get(&(str_ty, String::from("new")))
-                && let Some(&str_as_str_fid) = self
-                    .sema
-                    .inherent_methods
-                    .get(&(str_ty, String::from("as_str")))
+                && let Some(str_new_fid) = self.sema.get_inherent_method(str_ty, "new")
+                && let Some(str_as_str_fid) = self.sema.get_inherent_method(str_ty, "as_str")
                 && let Some((slot_idx, (_, _, _))) = self
                     .sema
                     .dyn_vtable_slots(w_ty)
@@ -1345,14 +1327,9 @@ impl<'a> BodyChecker<'a> {
                             || arg_ty == TY_BOOL);
                     let outer_pad_ctx = if need_outer_pad
                         && let Some(str_ty) = self.sema.core_string_ty()
-                        && let Some(&str_new_fid) = self
-                            .sema
-                            .inherent_methods
-                            .get(&(str_ty, String::from("new")))
-                        && let Some(&str_as_str_fid) = self
-                            .sema
-                            .inherent_methods
-                            .get(&(str_ty, String::from("as_str")))
+                        && let Some(str_new_fid) = self.sema.get_inherent_method(str_ty, "new")
+                        && let Some(str_as_str_fid) =
+                            self.sema.get_inherent_method(str_ty, "as_str")
                     {
                         let pad_buf_lid = self.alloc_local(
                             String::from("__fmt_pad_buf"),

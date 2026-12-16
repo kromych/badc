@@ -17333,3 +17333,27 @@ fn a_runtime_load_of_a_comptime_only_type_is_an_error() {
         );
     }
 }
+
+/// An `else if` chain longer than the parser's nesting depth takes the arm
+/// whose condition holds, as a statement and as an expression. The run is
+/// on a thread with the driver's 64 MiB stack.
+#[test]
+#[cfg(feature = "std")]
+fn an_else_if_chain_longer_than_the_parser_depth_takes_its_arm() {
+    extern crate std;
+    let arms = 300;
+    let stmt: String = (0..arms)
+        .map(|i| format!("if (x == {i}) {{\n        r = {i};\n    }} else "))
+        .collect();
+    let expr: String = (0..arms)
+        .map(|i| format!("if (x == {i}) {i} else "))
+        .collect();
+    let src = format!(
+        "fn stmt(x: u32) u32 {{\n    var r: u32 = 0;\n    {stmt}{{\n        r = 1000;\n    }}\n    \
+         return r;\n}}\nfn expr(x: u32) u32 {{\n    return {expr}1000;\n}}\n\
+         pub fn main() u8 {{\n    return @intCast(stmt(299) - expr(257) + stmt(0) + expr(1000) - 1000);\n}}\n"
+    );
+    let run = move || run_zig_both(&src, 42);
+    let thread = std::thread::Builder::new().stack_size(64 << 20).spawn(run);
+    thread.expect("spawn").join().expect("the chain runs");
+}

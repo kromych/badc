@@ -1996,38 +1996,48 @@ impl Parser {
         Some(cap)
     }
 
+    /// An `if` and the `else if` arms after it. An arm's `if` ends its
+    /// expression, so the arms are parsed in a loop and a chain does not
+    /// count toward the parser's depth; each arm's `else` holds the next.
     fn parse_if(&mut self, start: Span, allow_init: bool) -> ExprId {
-        self.bump(); // 'if'
-        self.expect(&TokenKind::LParen, "'(' after 'if'");
-        let cond = self.parse_expr(true);
-        self.expect(&TokenKind::RParen, "')' after 'if' condition");
-        let capture = self.parse_capture();
-        let then_expr = if allow_init {
-            self.parse_expr_or_assign()
-        } else {
-            self.parse_expr(false)
+        let branch = |p: &mut Self| match allow_init {
+            true => p.parse_expr_or_assign(),
+            false => p.parse_expr(false),
         };
-        let (else_capture, else_expr) = if self.eat(&TokenKind::KwElse) {
-            let ec = self.parse_capture();
-            let ee = if allow_init {
-                self.parse_expr_or_assign()
-            } else {
-                self.parse_expr(false)
+        let mut arms = Vec::new();
+        let mut start = start;
+        let mut else_expr = loop {
+            self.bump(); // 'if'
+            self.expect(&TokenKind::LParen, "'(' after 'if'");
+            let cond = self.parse_expr(true);
+            self.expect(&TokenKind::RParen, "')' after 'if' condition");
+            let capture = self.parse_capture();
+            let then_expr = branch(self);
+            let else_capture = match self.eat(&TokenKind::KwElse) {
+                true => self.parse_capture(),
+                false => {
+                    arms.push((start, cond, capture, then_expr, None));
+                    break None;
+                }
             };
-            (ec, Some(ee))
-        } else {
-            (None, None)
+            arms.push((start, cond, capture, then_expr, else_capture));
+            if *self.peek() != TokenKind::KwIf {
+                break Some(branch(self));
+            }
+            start = self.span();
         };
-        self.alloc_expr(
-            ExprKind::If {
+        let end = self.prev_span();
+        for (start, cond, capture, then_expr, else_capture) in arms.into_iter().rev() {
+            let kind = ExprKind::If {
                 cond,
                 capture,
                 then_expr,
                 else_capture,
                 else_expr,
-            },
-            start.merge(self.prev_span()),
-        )
+            };
+            else_expr = Some(self.alloc_expr(kind, start.merge(end)));
+        }
+        else_expr.expect("an `if` arm")
     }
 
     fn parse_while(&mut self, start: Span, label: Option<Label>, is_inline: bool) -> ExprId {
@@ -2591,6 +2601,35 @@ mod tests {
         ] {
             assert!(astgen_errors(src).is_empty(), "{src}");
         }
+    }
+
+    /// An arm's `if` ends its expression, so an `else if` chain longer than
+    /// the parser's depth parses, each arm's `else` holding the next arm.
+    #[test]
+    fn an_else_if_chain_longer_than_the_parser_depth_parses() {
+        let arms: String = (0..4 * MAX_DEPTH)
+            .map(|i| alloc::format!("if (x == {i}) {i} else "))
+            .collect();
+        let src = alloc::format!("fn f(x: u32) u32 {{\n    return {arms}0;\n}}\n");
+        let ast = parse(&src).expect("the chain parses");
+        let at = src.find("if").expect("an `if`") as u32;
+        let first = (ast.exprs.iter())
+            .position(|e| matches!(e.kind, ExprKind::If { .. }) && e.span.start == at);
+        let (mut arm, mut arms) = (first.map(|i| ExprId(i as u32)), 0);
+        while let Some(id) = arm {
+            let ExprKind::If {
+                cond, else_expr, ..
+            } = ast.expr(id).kind
+            else {
+                break;
+            };
+            let ExprKind::Binary { rhs, .. } = ast.expr(cond).kind else {
+                panic!("arm {arms}: the condition is not a comparison");
+            };
+            assert!(matches!(ast.expr(rhs).kind, ExprKind::IntLit(v) if v == arms as u128));
+            (arm, arms) = (else_expr, arms + 1);
+        }
+        assert_eq!(arms, 4 * MAX_DEPTH);
     }
 
     /// Nesting past the parser's depth is an error, not a stack the parser

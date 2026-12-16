@@ -467,6 +467,9 @@ impl Sema {
                         self.modules[sub_id].traits.insert(t.name.clone(), tid);
                     }
                     ItemKind::Impl(imp) => {
+                        if imp.is_negative {
+                            continue;
+                        }
                         if let Some((tpath, _)) = &imp.trait_path {
                             let trait_id = self.resolve_trait_path(tpath, sub_id);
                             let resolved_target = if imp.generics.is_empty() {
@@ -2220,6 +2223,9 @@ impl Sema {
                         self.modules[active_mod].traits.insert(t.name.clone(), tid);
                     }
                     ItemKind::Impl(imp) => {
+                        if imp.is_negative {
+                            continue;
+                        }
                         if let Some((tpath, _)) = &imp.trait_path {
                             let trait_id = self.resolve_trait_path(tpath, active_mod);
                             let resolved_target = if imp.generics.is_empty() {

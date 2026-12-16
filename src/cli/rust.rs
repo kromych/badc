@@ -190,6 +190,7 @@ fn analyze_rust_sources(
     let mut file_search_dirs: Vec<Option<PathBuf>> = Vec::new();
     let mut file_own_dirs: Vec<Option<PathBuf>> = Vec::new();
     let mut file_crates: Vec<Option<String>> = Vec::new();
+    let mut file_mod_paths: Vec<Vec<String>> = Vec::new();
     let mut file_scope_macros: Vec<BTreeMap<String, MacroDef>> = Vec::new();
     let mut path_to_id: BTreeMap<PathBuf, FileId> = BTreeMap::new();
     let mut path_to_crate: BTreeMap<PathBuf, String> = BTreeMap::new();
@@ -216,6 +217,7 @@ fn analyze_rust_sources(
     file_search_dirs.push(None);
     file_own_dirs.push(None);
     file_crates.push(None);
+    file_mod_paths.push(Vec::new());
     file_scope_macros.push(BTreeMap::new());
 
     struct LoadedRustFile {
@@ -415,6 +417,7 @@ fn analyze_rust_sources(
                        file_search_dirs: &mut Vec<Option<PathBuf>>,
                        file_own_dirs: &mut Vec<Option<PathBuf>>,
                        file_crates: &mut Vec<Option<String>>,
+                       file_mod_paths: &mut Vec<Vec<String>>,
                        file_scope_macros: &mut Vec<BTreeMap<String, MacroDef>>,
                        path_to_id: &mut BTreeMap<PathBuf, FileId>,
                        child_files: &mut BTreeMap<(FileId, String), FileId>,
@@ -448,67 +451,108 @@ fn analyze_rust_sources(
                     }
                 }
             }
-            let mut decls = collect_mod_decls(&files[fid.0 as usize].ast);
-            // Parse `macros` submodules first so `#[macro_export]` macros are available to
-            // sibling submodules regardless of declaration order in the parent module.
-            decls.sort_by_key(|(_, name, _, _)| if name.contains("macro") { 0u8 } else { 1u8 });
+            let decls = collect_mod_decls(&files[fid.0 as usize].ast);
             let Some(base_dir) = file_search_dirs[fid.0 as usize].clone() else {
                 continue;
             };
             let own_dir = file_own_dirs[fid.0 as usize].clone();
             let parent_macros = file_scope_macros[fid.0 as usize].clone();
-            for (inline_prefix, mod_name, path_attr, include_dir) in decls {
-                let search_bases: [Option<PathBuf>; 2] = [
-                    include_dir.as_deref().map(PathBuf::from),
-                    Some(base_dir.clone()),
-                ];
-                let has_explicit_path = path_attr.is_some();
-                let mut found = None;
-                for base_cand in search_bases.into_iter().flatten() {
-                    let mut dir = base_cand.clone();
-                    for seg in &inline_prefix {
-                        dir = dir.join(seg);
-                    }
-                    let cand = if let Some(ep) = path_attr.as_deref() {
-                        let p1 = dir.join(ep);
-                        if p1.is_file() {
-                            Some(p1)
-                        } else {
-                            let p2 = base_cand.join(ep);
-                            if p2.is_file() {
-                                Some(p2)
-                            } else if let Some(od) = own_dir.as_ref() {
-                                let mut odir = od.clone();
-                                for seg in &inline_prefix {
-                                    odir = odir.join(seg);
-                                }
-                                let p3 = odir.join(ep);
-                                if p3.is_file() {
-                                    Some(p3)
+            // Resolve sibling module files upfront and parse macro-defining submodules first
+            // so `#[macro_export]` and `pub(crate) use some_macro;` definitions are available
+            // to sibling submodules regardless of declaration order in the parent module.
+            let mut resolved_decls: Vec<_> = decls
+                .into_iter()
+                .map(|(inline_prefix, mod_name, path_attr, include_dir)| {
+                    let search_bases: [Option<PathBuf>; 2] = [
+                        include_dir.as_deref().map(PathBuf::from),
+                        Some(base_dir.clone()),
+                    ];
+                    let has_explicit_path = path_attr.is_some();
+                    let mut found = None;
+                    for base_cand in search_bases.into_iter().flatten() {
+                        let mut dir = base_cand.clone();
+                        for seg in &inline_prefix {
+                            dir = dir.join(seg);
+                        }
+                        let cand = if let Some(ep) = path_attr.as_deref() {
+                            let p1 = dir.join(ep);
+                            if p1.is_file() {
+                                Some(p1)
+                            } else {
+                                let p2 = base_cand.join(ep);
+                                if p2.is_file() {
+                                    Some(p2)
+                                } else if let Some(od) = own_dir.as_ref() {
+                                    let mut odir = od.clone();
+                                    for seg in &inline_prefix {
+                                        odir = odir.join(seg);
+                                    }
+                                    let p3 = odir.join(ep);
+                                    if p3.is_file() {
+                                        Some(p3)
+                                    } else {
+                                        let p4 = od.join(ep);
+                                        if p4.is_file() { Some(p4) } else { None }
+                                    }
                                 } else {
-                                    let p4 = od.join(ep);
-                                    if p4.is_file() { Some(p4) } else { None }
+                                    None
                                 }
+                            }
+                        } else {
+                            let cand_rs = dir.join(format!("{mod_name}.rs"));
+                            let cand_mod = dir.join(&mod_name).join("mod.rs");
+                            if cand_rs.is_file() {
+                                Some(cand_rs)
+                            } else if cand_mod.is_file() {
+                                Some(cand_mod)
                             } else {
                                 None
                             }
+                        };
+                        if cand.is_some() {
+                            found = cand;
+                            break;
+                        }
+                    }
+                    let priority: u8 = if mod_name.contains("macro") {
+                        0
+                    } else if let Some(ref p) = found
+                        && let Ok(src) = std::fs::read_to_string(p)
+                    {
+                        let defines_mac = src.contains("macro_rules!")
+                            || src.contains("pub macro ")
+                            || src.contains("pub(crate) macro ")
+                            || src.contains("pub(super) macro ");
+                        if defines_mac
+                            && (src.contains("#[macro_export]")
+                                || src.contains("pub(crate) use ")
+                                || src.contains("pub use ")
+                                || src.contains("pub(super) use ")
+                                || src.contains("pub macro ")
+                                || src.contains("pub(crate) macro "))
+                        {
+                            1
+                        } else if defines_mac {
+                            2
+                        } else {
+                            3
                         }
                     } else {
-                        let cand_rs = dir.join(format!("{mod_name}.rs"));
-                        let cand_mod = dir.join(&mod_name).join("mod.rs");
-                        if cand_rs.is_file() {
-                            Some(cand_rs)
-                        } else if cand_mod.is_file() {
-                            Some(cand_mod)
-                        } else {
-                            None
-                        }
+                        3
                     };
-                    if cand.is_some() {
-                        found = cand;
-                        break;
-                    }
-                }
+                    (
+                        priority,
+                        inline_prefix,
+                        mod_name,
+                        path_attr,
+                        has_explicit_path,
+                        found,
+                    )
+                })
+                .collect();
+            resolved_decls.sort_by_key(|(prio, ..)| *prio);
+            for (_, inline_prefix, mod_name, path_attr, has_explicit_path, found) in resolved_decls
+            {
                 if let Some(child_path) = found {
                     let canon =
                         std::fs::canonicalize(&child_path).unwrap_or_else(|_| child_path.clone());
@@ -547,11 +591,27 @@ fn analyze_rust_sources(
                             files,
                             file_crates,
                         );
+                        let mut child_mod_path = file_mod_paths[fid.0 as usize].clone();
+                        child_mod_path.extend(inline_prefix.iter().cloned());
+                        child_mod_path.push(mod_name.clone());
                         if let Some(cname) = eff_crate
                             && !loaded.exported.is_empty()
                         {
                             let entry = extern_macros.entry(String::from(cname)).or_default();
                             for (k, v) in loaded.exported {
+                                for start in 0..child_mod_path.len() {
+                                    let q = format!("{}::{k}", child_mod_path[start..].join("::"));
+                                    entry.insert(q, v.clone());
+                                }
+                                // Also register under parent module path so `pub use child::mac;`
+                                // re-exports resolve uniquely (e.g. `extensions::unicode::key!`).
+                                if child_mod_path.len() >= 2 {
+                                    let parent_path = &child_mod_path[..child_mod_path.len() - 1];
+                                    for start in 0..parent_path.len() {
+                                        let q = format!("{}::{k}", parent_path[start..].join("::"));
+                                        entry.entry(q).or_insert_with(|| v.clone());
+                                    }
+                                }
                                 if parsed_exported.insert((String::from(cname), k.clone())) {
                                     entry.insert(k, v);
                                 } else {
@@ -571,6 +631,7 @@ fn analyze_rust_sources(
                         file_search_dirs.push(loaded.search_dir);
                         file_own_dirs.push(loaded.own_dir);
                         file_crates.push(owning_crate.clone());
+                        file_mod_paths.push(child_mod_path);
                         file_scope_macros.push(loaded.scope_macros);
                         queue.push_back(cid);
                         cid
@@ -690,6 +751,7 @@ fn analyze_rust_sources(
             file_search_dirs.push(loaded.search_dir);
             file_own_dirs.push(loaded.own_dir);
             file_crates.push(Some(crate_name.clone()));
+            file_mod_paths.push(Vec::new());
             file_scope_macros.push(loaded.scope_macros);
             queue.push_back(fid);
             fid
@@ -702,6 +764,7 @@ fn analyze_rust_sources(
             &mut file_search_dirs,
             &mut file_own_dirs,
             &mut file_crates,
+            &mut file_mod_paths,
             &mut file_scope_macros,
             &mut path_to_id,
             &mut child_files,
@@ -798,6 +861,7 @@ fn analyze_rust_sources(
             &mut file_search_dirs,
             &mut file_own_dirs,
             &mut file_crates,
+            &mut file_mod_paths,
             &mut file_scope_macros,
             &mut path_to_id,
             &mut child_files,

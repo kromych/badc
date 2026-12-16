@@ -1968,6 +1968,8 @@ impl<'a> BodyChecker<'a> {
                     trait_id: Some(clone_tid),
                     resolved_target: Some(env_ty),
                     block: alloc::rc::Rc::new(ImplBlock {
+                        is_negative: false,
+                        is_default: false,
                         generics: Vec::new(),
                         where_assoc_bounds: Vec::new(),
                         where_trait_bounds: Vec::new(),

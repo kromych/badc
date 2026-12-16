@@ -1954,6 +1954,29 @@ impl<'a> BodyChecker<'a> {
                 }
             }
             let recv_exp = if recv_exp.is_none()
+                && method == "assume_init"
+                && args.is_empty()
+                && let Some(exp_ty) = eff_expected
+                && !self.sema.types.is_unsized(exp_ty)
+                && let Some(mu_gid) = self.sema.resolve_generic_type_path(
+                    &[
+                        String::new(),
+                        String::from("core"),
+                        String::from("mem"),
+                        String::from("MaybeUninit"),
+                    ],
+                    self.mod_id,
+                )
+                && let Ok(mu_ty) = self.sema.instantiate_generic_type_mono(
+                    mu_gid,
+                    vec![MonoArg::Type(exp_ty)],
+                    span,
+                ) {
+                Some(mu_ty)
+            } else {
+                recv_exp
+            };
+            let recv_exp = if recv_exp.is_none()
                 && method == "contains"
                 && args.len() == 1
                 && matches!(
@@ -9547,6 +9570,28 @@ impl<'a> BodyChecker<'a> {
                             break;
                         }
                     }
+                }
+                if found_tr.is_none()
+                    && matches!(method, "borrow" | "borrow_mut")
+                    && args.is_empty()
+                    && let Some(exp) = expected
+                    && let Some(exp_inner) = self.sema.types.deref_inner(exp)
+                    && let Some(btid) = self.sema.core_trait_id(
+                        "borrow",
+                        if method == "borrow_mut" {
+                            "BorrowMut"
+                        } else {
+                            "Borrow"
+                        },
+                    )
+                {
+                    found_tr = self.sema.find_trait_impl_method_ex(
+                        tr_self,
+                        method,
+                        Some(btid),
+                        &[exp_inner],
+                        true,
+                    );
                 }
                 if found_tr.is_none()
                     && method == "extend"

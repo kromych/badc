@@ -452,6 +452,84 @@ pub mod ops {
 
     impl_range_iter!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize);
 
+    impl crate::iter::Iterator for Range<char> {
+        type Item = char;
+        #[inline]
+        fn next(&mut self) -> crate::option::Option<char> {
+            if self.start < self.end {
+                let c = self.start;
+                let mut n = (c as u32) + 1;
+                if n == 0xD800 {
+                    n = 0xE000;
+                }
+                self.start = crate::char::from_u32(n).unwrap_or(self.end);
+                crate::option::Option::Some(c)
+            } else {
+                crate::option::Option::None
+            }
+        }
+    }
+
+    impl crate::iter::DoubleEndedIterator for Range<char> {
+        #[inline]
+        fn next_back(&mut self) -> crate::option::Option<char> {
+            if self.start < self.end {
+                let mut n = (self.end as u32) - 1;
+                if n == 0xDFFF {
+                    n = 0xD7FF;
+                }
+                let c = crate::char::from_u32(n).unwrap_or(self.start);
+                self.end = c;
+                crate::option::Option::Some(c)
+            } else {
+                crate::option::Option::None
+            }
+        }
+    }
+
+    impl crate::iter::Iterator for RangeInclusive<char> {
+        type Item = char;
+        #[inline]
+        fn next(&mut self) -> crate::option::Option<char> {
+            if self.exhausted || self.start > self.end {
+                self.exhausted = true;
+                return crate::option::Option::None;
+            }
+            let c = self.start;
+            if self.start == self.end {
+                self.exhausted = true;
+            } else {
+                let mut n = (c as u32) + 1;
+                if n == 0xD800 {
+                    n = 0xE000;
+                }
+                self.start = crate::char::from_u32(n).unwrap_or(self.end);
+            }
+            crate::option::Option::Some(c)
+        }
+    }
+
+    impl crate::iter::DoubleEndedIterator for RangeInclusive<char> {
+        #[inline]
+        fn next_back(&mut self) -> crate::option::Option<char> {
+            if self.exhausted || self.start > self.end {
+                self.exhausted = true;
+                return crate::option::Option::None;
+            }
+            let c = self.end;
+            if self.start == self.end {
+                self.exhausted = true;
+            } else {
+                let mut n = (c as u32) - 1;
+                if n == 0xDFFF {
+                    n = 0xD7FF;
+                }
+                self.end = crate::char::from_u32(n).unwrap_or(self.start);
+            }
+            crate::option::Option::Some(c)
+        }
+    }
+
     macro_rules! impl_range_inclusive_exact_size {
         ($($t:ty),*) => {
             $(
@@ -3096,6 +3174,9 @@ pub mod os {
                 fn gid(&mut self, id: u32) -> &mut crate::process::Command;
                 fn arg0<S: crate::convert::AsRef<crate::ffi::OsStr>>(&mut self, arg: S) -> &mut crate::process::Command;
                 fn process_group(&mut self, pgroup: i32) -> &mut crate::process::Command;
+                unsafe fn pre_exec<F>(&mut self, f: F) -> &mut crate::process::Command
+                where
+                    F: crate::ops::FnMut() -> crate::io::Result<()> + crate::marker::Send + crate::marker::Sync + 'static;
                 fn exec(&mut self) -> crate::io::Error;
             }
             impl CommandExt for crate::process::Command {
@@ -3103,6 +3184,12 @@ pub mod os {
                 fn gid(&mut self, id: u32) -> &mut crate::process::Command { self.__set_gid(id) }
                 fn arg0<S: crate::convert::AsRef<crate::ffi::OsStr>>(&mut self, _arg: S) -> &mut crate::process::Command { self }
                 fn process_group(&mut self, _pgroup: i32) -> &mut crate::process::Command { self }
+                unsafe fn pre_exec<F>(&mut self, _f: F) -> &mut crate::process::Command
+                where
+                    F: crate::ops::FnMut() -> crate::io::Result<()> + crate::marker::Send + crate::marker::Sync + 'static,
+                {
+                    self
+                }
                 fn exec(&mut self) -> crate::io::Error { self.__exec() }
             }
             pub trait ExitStatusExt {

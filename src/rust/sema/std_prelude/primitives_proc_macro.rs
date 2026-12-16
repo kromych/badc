@@ -444,6 +444,23 @@ pub mod proc_macro {
         __AVAILABLE.load(crate::sync::atomic::Ordering::Relaxed)
     }
 
+    pub mod tracked {
+        pub fn env_var<K: crate::convert::AsRef<str>>(
+            key: K,
+        ) -> crate::result::Result<crate::string::String, crate::env::VarError> {
+            crate::env::var(key.as_ref())
+        }
+        pub fn path<P: crate::convert::AsRef<str>>(_path: P) {}
+    }
+
+    pub mod tracked_env {
+        pub fn var<K: crate::convert::AsRef<str>>(
+            key: K,
+        ) -> crate::result::Result<crate::string::String, crate::env::VarError> {
+            crate::env::var(key.as_ref())
+        }
+    }
+
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
     pub struct Span {
         pub __id: u32,
@@ -477,6 +494,43 @@ pub mod proc_macro {
     pub enum Spacing {
         Alone,
         Joint,
+    }
+
+    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    pub enum Level {
+        Error,
+        Warning,
+        Note,
+        Help,
+    }
+
+    #[derive(Clone, Debug)]
+    pub struct Diagnostic {
+        level: Level,
+        message: String,
+    }
+    impl Diagnostic {
+        pub fn new<T: crate::convert::Into<String>>(level: Level, message: T) -> Diagnostic {
+            Diagnostic { level, message: message.into() }
+        }
+        pub fn spanned<S, T: crate::convert::Into<String>>(
+            _spans: S,
+            level: Level,
+            message: T,
+        ) -> Diagnostic {
+            Diagnostic { level, message: message.into() }
+        }
+        pub fn level(&self) -> Level { self.level }
+        pub fn message(&self) -> &str { self.message.as_str() }
+        pub fn span_error<S, T: crate::convert::Into<String>>(self, _spans: S, _msg: T) -> Diagnostic { self }
+        pub fn error<T: crate::convert::Into<String>>(self, _msg: T) -> Diagnostic { self }
+        pub fn span_warning<S, T: crate::convert::Into<String>>(self, _spans: S, _msg: T) -> Diagnostic { self }
+        pub fn warning<T: crate::convert::Into<String>>(self, _msg: T) -> Diagnostic { self }
+        pub fn span_note<S, T: crate::convert::Into<String>>(self, _spans: S, _msg: T) -> Diagnostic { self }
+        pub fn note<T: crate::convert::Into<String>>(self, _msg: T) -> Diagnostic { self }
+        pub fn span_help<S, T: crate::convert::Into<String>>(self, _spans: S, _msg: T) -> Diagnostic { self }
+        pub fn help<T: crate::convert::Into<String>>(self, _msg: T) -> Diagnostic { self }
+        pub fn emit(self) {}
     }
 
     #[derive(Clone, Debug)]

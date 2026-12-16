@@ -460,6 +460,8 @@ pub(crate) struct Sema {
     pub(crate) local_impl_spans: BTreeSet<(FileId, Option<TypeId>, Span, Span, String)>,
     pub(crate) derived_partial_eq: BTreeSet<TypeId>,
     pub(crate) derived_clone_impls: BTreeSet<usize>,
+    pub(crate) tait_types: HashSet<TypeId>,
+    pub(crate) allow_tait: bool,
     pub(crate) pending_derives: Vec<PendingDerive>,
 
     pub(crate) generic_types: Vec<GenericTypeTemplate>,
@@ -595,6 +597,8 @@ impl Sema {
             local_impl_spans: BTreeSet::new(),
             derived_partial_eq: BTreeSet::new(),
             derived_clone_impls: BTreeSet::new(),
+            tait_types: HashSet::new(),
+            allow_tait: false,
             pending_derives: Vec::new(),
             generic_types: Vec::new(),
             generic_fns: Vec::new(),

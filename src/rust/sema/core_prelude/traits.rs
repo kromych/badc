@@ -6,6 +6,28 @@ pub mod clone {
         }
     }
 
+    pub unsafe trait TrivialClone: Clone {}
+    unsafe impl TrivialClone for () {}
+    unsafe impl TrivialClone for bool {}
+    unsafe impl TrivialClone for char {}
+    unsafe impl TrivialClone for i8 {}
+    unsafe impl TrivialClone for i16 {}
+    unsafe impl TrivialClone for i32 {}
+    unsafe impl TrivialClone for i64 {}
+    unsafe impl TrivialClone for i128 {}
+    unsafe impl TrivialClone for isize {}
+    unsafe impl TrivialClone for u8 {}
+    unsafe impl TrivialClone for u16 {}
+    unsafe impl TrivialClone for u32 {}
+    unsafe impl TrivialClone for u64 {}
+    unsafe impl TrivialClone for u128 {}
+    unsafe impl TrivialClone for usize {}
+    unsafe impl TrivialClone for f32 {}
+    unsafe impl TrivialClone for f64 {}
+    unsafe impl<T: ?Sized> TrivialClone for &T {}
+    unsafe impl<T: ?Sized> TrivialClone for *const T {}
+    unsafe impl<T: ?Sized> TrivialClone for *mut T {}
+
     impl Clone for () { #[inline] fn clone(&self) -> () { () } }
     macro_rules! impl_clone_tuple {
         ($($t:ident : $i:tt),+) => {

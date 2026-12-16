@@ -263,6 +263,55 @@ impl<'a> BodyChecker<'a> {
             return Ok(coerced);
         }
 
+        // TAIT (`type Alias = impl Trait;`) defining-site coercion: box a concrete value
+        // implementing the trait and unsize to `Box<dyn Trait>`.
+        if self.sema.tait_types.contains(&target)
+            && self.sema.box_inner_ty(src).is_none()
+            && !self.sema.types.is_unsized(src)
+            && let Some(ti) = self.sema.box_inner_ty(target)
+            && let Some(box_gid) = self.sema.core_box_gid()
+            && let Ok(box_src_ty) =
+                self.sema
+                    .instantiate_generic_type_mono(box_gid, vec![MonoArg::Type(src)], span)
+            && let Some((impl_idx, imp_subst, fdecl, fattrs, imp_mod, imp_file)) =
+                self.sema.find_generic_impl_method(box_src_ty, "new")
+        {
+            let impl_generics = self.sema.generic_impls[impl_idx].block.generics.clone();
+            let mut mono_args = Vec::with_capacity(impl_generics.len());
+            for gp in &impl_generics {
+                if let GenericParam::Type { name, .. } = gp
+                    && let Some(&tid) = imp_subst.types.get(name)
+                {
+                    mono_args.push(MonoArg::Type(tid));
+                }
+            }
+            let fid = self.sema.instantiate_mono_fn(
+                MonoFnKey::ImplMethod {
+                    impl_idx,
+                    method_name: String::from("new"),
+                },
+                mono_args,
+                imp_mod,
+                imp_file,
+                Some(box_src_ty),
+                &fdecl,
+                &fattrs,
+                imp_subst,
+                span,
+            )?;
+            let boxed = HirExpr {
+                kind: HirExprKind::CallDirect {
+                    callee: fid,
+                    args: vec![expr.clone()],
+                },
+                ty: box_src_ty,
+                span,
+            };
+            if let Some(coerced) = self.try_coerce_box(boxed, src, target, ti, true, span)? {
+                return Ok(coerced);
+            }
+        }
+
         // `Arc<Concrete>` -> `Arc<dyn Trait>`, `Rc<Concrete>` -> `Rc<dyn Trait>`,
         // `Weak<Concrete>` -> `Weak<dyn Trait>` (and `[T; N]` -> `[T]`).
         if let (Some((sgid, _)), Some((tgid, _))) = (

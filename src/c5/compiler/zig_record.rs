@@ -145,6 +145,13 @@ impl Compiler {
         }
     }
 
+    /// The node just built was written in parentheses.
+    pub(super) fn zig_grouped(&mut self) {
+        if let (Some(_), Some(id)) = (&self.zig, self.ast_acc) {
+            self.ast.grouped.insert(id);
+        }
+    }
+
     /// The member node at the accumulator names entry `idx` of its
     /// record's fields.
     pub(super) fn zig_member(&mut self, idx: usize) {

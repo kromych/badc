@@ -1365,8 +1365,12 @@ impl<'c> Body<'_, 'c> {
         self.conversion_named(x, named.0, named.1, a)
     }
 
-    /// Integer literal `e`'s value; a `sizeof` is a value (Translator.transTypeInfo).
+    /// Integer literal `e`'s value; a `sizeof` is a value (Translator.transTypeInfo),
+    /// and a parenthesized literal an expression (Parser.primaryExpr).
     fn literal(&self, e: ExprId) -> Option<i64> {
+        if self.f.ast.grouped.contains(&e) {
+            return None;
+        }
         match (self.node(e), self.f.ast.spellings.get(&e)) {
             (_, Some(Spelling::SizeofType { .. } | Spelling::SizeofExpr(_))) => None,
             (&Expr::IntLit { val, .. }, _) => Some(val),
@@ -1724,6 +1728,12 @@ impl<'c> Body<'_, 'c> {
     }
 
     fn expr(&mut self, e: ExprId, a: As) -> R<E> {
+        // A parenthesized expression is translated as it is where no type
+        // is coerced (Translator.transExprCoercing).
+        let a = match self.f.ast.grouped.contains(&e) {
+            true => As::With,
+            false => a,
+        };
         match self.f.ast.spellings.get(&e) {
             Some(Spelling::ArrayAddress { .. }) => {
                 return Ok(E::AddrOf(Box::new(self.array_object(e)?.ok_or(())?)));

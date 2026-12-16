@@ -1143,6 +1143,9 @@ pub(crate) struct Ast {
     /// The macro whose replacement list gave a constant, by its node;
     /// recorded for a Zig translation.
     pub literal_macros: alloc::collections::BTreeMap<ExprId, alloc::string::String>,
+    /// The nodes the source wrote in parentheses (C17 6.5.1p5); recorded
+    /// for a Zig translation.
+    pub grouped: alloc::collections::BTreeSet<ExprId>,
     /// The member a member node names, by its position in the fields of
     /// its record, an anonymous member's promoted ones included; recorded
     /// for a Zig translation.

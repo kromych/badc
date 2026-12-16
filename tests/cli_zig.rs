@@ -1641,6 +1641,54 @@ fn zig_runs_translated_file_scope_compound_literals() {
     assert_eq!(Command::new(&bin).output().unwrap().status.code(), Some(26));
 }
 
+/// Translated parenthesized constants convert as C converts them.
+#[test]
+fn zig_runs_translated_parenthesized_constants() {
+    let dir = TempDir::new("badc-cli-zig-c-parenthesized");
+    let files = [
+        (
+            "paren.h",
+            "#define SH(n) (1u << (n))
+             static int g1 = (3);
+             static inline int f(int v) { return v + 1; }
+             static inline int k(unsigned u) {
+                 unsigned a = (3);
+                 long b = (-1);
+                 int y = (5);
+                 y += (7);
+                 if (u == SH(2)) return f((8)) + a + (int)b + y + g1;
+                 return (0);
+             }
+",
+        ),
+        (
+            "main.zig",
+            "const c = @import(\"c\");
+             pub fn main() u8 {
+                 return @intCast(c.k(4) + c.k(5));
+             }
+",
+        ),
+    ];
+    for (name, text) in files {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let bin = exe_path(&dir, "parenthesized");
+    let out = badc()
+        .arg(format!("--zig-dep=c={}", dir.join("paren.h").display()))
+        .arg(dir.join("main.zig"))
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(Command::new(&bin).output().unwrap().status.code(), Some(26));
+}
+
 /// Translated subscripts whose values are constant index as C does.
 #[test]
 fn zig_runs_translated_constant_subscripts() {

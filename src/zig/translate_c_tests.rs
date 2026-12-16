@@ -329,6 +329,33 @@ fn function_definitions_translate_their_bodies() {
     );
 }
 
+/// A parenthesized constant is an expression, not a literal (C17 6.5.1p5):
+/// Aro keeps no value for it where it is converted (Result.saveValue), so
+/// the conversion is written out, and a coerced one keeps its type
+/// (Translator.transExprCoercing).
+#[test]
+fn a_parenthesized_constant_is_not_a_literal() {
+    let out = translate(
+        "#define SH(n) (1u << (n))\nstatic int g1 = (3);\n\
+         static inline int f(int v) { return v + 1; }\n\
+         static inline int k(unsigned u) { unsigned a = (3); long b = (-1); int y = (5); \
+         y += (7); if (u == SH(2)) return f((8)) + a + (int)b + y; return (0); }\n",
+    );
+    has(
+        &out,
+        &[
+            "pub var g1: c_int = @as(c_int, 3);\n",
+            "    var a: c_uint = @bitCast(@as(c_int, @as(c_int, 3)));\n    _ = &a;\n    \
+             var b: c_long = -@as(c_int, 1);\n    _ = &b;\n    var y: c_int = @as(c_int, 5);\n    \
+             _ = &y;\n    y += @as(c_int, 7);\n    \
+             if (u == (@as(c_uint, 1) << @intCast(@as(c_uint, @bitCast(@as(c_int, @as(c_int, 2))))))) \
+             return @bitCast(@as(c_uint, @truncate(((@as(c_uint, @bitCast(@as(c_int, f(@as(c_int, 8))))) +% a) \
+             +% @as(c_uint, @bitCast(@as(c_int, @as(c_int, @truncate(b)))))) +% \
+             @as(c_uint, @bitCast(@as(c_int, y))))));\n    return @as(c_int, 0);\n}\n",
+        ],
+    );
+}
+
 /// A signed subscript is converted through `isize` unless Aro knows its
 /// value and the value is not negative: an integer constant expression
 /// (C17 6.6p6) is indexed as written (Translator.transArrayAccess).

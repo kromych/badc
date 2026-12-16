@@ -4005,6 +4005,7 @@ impl Compiler {
             // `expr(Assign)` leaves `,` to its caller.
             self.parse_comma_operators()?;
             if self.lex.tk == ')' {
+                self.zig_grouped();
                 self.next()?;
             } else {
                 return Err(self.compile_err(Code::SYNTAX, "close paren expected"));

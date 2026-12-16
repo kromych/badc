@@ -77,7 +77,8 @@ fn run<H: Host>(name: &str, args: &[i64], mem: &mut Memory, host: &mut H) -> Res
             }
         }
         "dprintf" | "vdprintf" => {
-            if let (_, Some(e)) = super::stream::write_all(host, arg(name, args, 0)?, &out) {
+            let fd = arg(name, args, 0)?;
+            if let (_, Some(e)) = super::fd::write_all(host, fd, &out, mem.text_mode(fd)) {
                 mem.set_errno(e);
                 return Ok(-1);
             }

@@ -841,6 +841,14 @@ impl SharedBufHost {
     }
 }
 
+/// The standard output a [`SharedBufHost`] took, with CR LF read as LF.
+fn output_text(
+    out: &alloc::rc::Rc<core::cell::RefCell<alloc::vec::Vec<u8>>>,
+) -> alloc::string::String {
+    let text = alloc::string::String::from_utf8(out.borrow().clone()).expect("utf8");
+    text.replace("\r\n", "\n")
+}
+
 impl crate::c5::Host for SharedBufHost {
     fn open(&mut self, _name: &str) -> i64 {
         -1
@@ -996,7 +1004,7 @@ END IoTest.
     let (host, shared_out) = SharedBufHost::new("  -2147483648  -42  4294967295  Hello Z");
     let res = Vm::with_host(prog, host).run().expect("VM run");
     assert_eq!(res, 0);
-    let text = alloc::string::String::from_utf8(shared_out.borrow().clone()).expect("utf8");
+    let text = output_text(&shared_out);
     assert_eq!(text, "M2:-2147483648,  -42,4294967295,100,  FF,Hello:Z\n");
 }
 
@@ -1050,7 +1058,7 @@ END IsoIo.
     let (host, shared_out) = SharedBufHost::new(" -17 9001\n  key rest of line\n999999999999\n");
     let res = Vm::with_host(prog, host).run().expect("VM run");
     assert_eq!(res, 0);
-    let text = alloc::string::String::from_utf8(shared_out.borrow().clone()).expect("utf8");
+    let text = output_text(&shared_out);
     assert_eq!(text, "key=rest of line:9001\n");
 }
 
@@ -1406,10 +1414,7 @@ END UncaughtTrap.
     let (host, out) = SharedBufHost::new("");
     let res = Vm::with_host(prog, host).run().expect("VM run");
     assert_eq!(res as i32, 1);
-    assert_eq!(
-        alloc::string::String::from_utf8(out.borrow().clone()).unwrap(),
-        "FIN"
-    );
+    assert_eq!(output_text(&out), "FIN");
 
     // Disabling runtime checks skips subrange/CASE traps.
     let no_checks_src = "
@@ -1556,7 +1561,7 @@ END RealIoDemo.
     let (host, out) = SharedBufHost::new("  -3.14159  2.5E+02  42.5\nabc\n");
     let res = Vm::with_host(prog, host).run().expect("VM run");
     assert_eq!(res, 0);
-    let text = alloc::string::String::from_utf8(out.borrow().clone()).expect("utf8");
+    let text = output_text(&out);
     assert_eq!(text, "-3.14,-3.142E+00,12.345E+03,0.01,  42.5\n");
 
     let pim_src = "
@@ -1578,7 +1583,7 @@ END PimRealIo.
     let (host, out) = SharedBufHost::new("  12.25\n");
     let res = Vm::with_host(prog, host).run().expect("VM run");
     assert_eq!(res, 0);
-    let text = alloc::string::String::from_utf8(out.borrow().clone()).expect("utf8");
+    let text = output_text(&out);
     assert_eq!(text, "  24.50\n");
 }
 
@@ -2804,10 +2809,7 @@ END TermHaltDemo.
         .run()
         .expect("vm term_halt") as i32;
     assert_eq!(rc, 0);
-    assert_eq!(
-        alloc::string::String::from_utf8(out.borrow().clone()).unwrap(),
-        "B:AAZ\nHALTED"
-    );
+    assert_eq!(output_text(&out), "B:AAZ\nHALTED");
 
     let term_norm_src = "
 MODULE TermNormDemo;
@@ -2826,10 +2828,7 @@ END TermNormDemo.
     let (host2, out2) = SharedBufHost::new("");
     let rc2 = Vm::with_host(nprog, host2).run().expect("vm term_norm") as i32;
     assert_eq!(rc2, 0);
-    assert_eq!(
-        alloc::string::String::from_utf8(out2.borrow().clone()).unwrap(),
-        "RUN:DONE"
-    );
+    assert_eq!(output_text(&out2), "RUN:DONE");
 }
 
 #[test]

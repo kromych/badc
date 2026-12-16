@@ -169,6 +169,14 @@ returns -1 and neither seeks. Output to a stream not opened for it fails at
 once with `EBADF`. `fflush` delivers the host's line-buffered standard
 output.
 
+On Windows a descriptor and its streams are in the Microsoft C runtime's
+text mode, as the standard streams start: a write puts a carriage return
+before each new-line, and a read takes a carriage return and new-line pair
+as a new-line and ends at a CTRL+Z in a file or pipe. A file `fopen` opens
+with `b` in its mode or `_open` with `_O_BINARY`, `tmpfile`'s and
+`mkstemp`'s files, and a descriptor `_setmode` puts in `_O_BINARY` are in
+binary mode. `_setmode` takes no Unicode mode.
+
 `qsort` and `bsearch`, and msvcrt's `qsort_s` and `bsearch_s`, call the
 program's comparison function. `qsort` is glibc's merge sort on Linux and
 Windows, which keeps equal elements in order, and Apple's quicksort on

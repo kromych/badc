@@ -185,6 +185,10 @@ pub(super) struct Memory {
     locale: usize,
     /// The paths of the attributes-only handles `CreateFileA` opened.
     path_handles: alloc::collections::BTreeMap<i64, alloc::string::String>,
+    /// A Windows target's descriptors in binary mode.
+    binary_fds: alloc::collections::BTreeSet<i64>,
+    /// The character a text-mode read took from a pipe past its request.
+    fd_lookahead: alloc::collections::BTreeMap<i64, u8>,
     /// The names of the library functions by binding index: the program's
     /// bindings, then the functions a lookup by name gave an address for.
     pub(super) procs: Vec<alloc::string::String>,
@@ -309,6 +313,8 @@ impl Memory {
             streams: alloc::collections::BTreeMap::new(),
             locale: 0,
             path_handles: alloc::collections::BTreeMap::new(),
+            binary_fds: alloc::collections::BTreeSet::new(),
+            fd_lookahead: alloc::collections::BTreeMap::new(),
             procs: Vec::new(),
             rand: system::Rand::new(Libc::of(target)),
             at_exit: Vec::new(),
@@ -323,8 +329,11 @@ impl Memory {
             let file = (base + i * STDIO_FILE_BYTES) as u64;
             let slot = base + STDIO_SLOTS + i * 8;
             mem.bytes[slot..slot + 8].copy_from_slice(&file.to_le_bytes());
-            mem.streams
-                .insert(host_index_u64(file), stream::Stream::new(i as i64, i > 0));
+            let text = mem.text_mode(i as i64);
+            (mem.streams).insert(
+                host_index_u64(file),
+                stream::Stream::new(i as i64, i > 0, text),
+            );
         }
         mem.stdio = base;
         Ok(mem)
@@ -511,6 +520,32 @@ impl Memory {
         self.bytes[base..base + src.len()].copy_from_slice(src);
         self.bytes[base + src.len()] = 0;
         base
+    }
+
+    /// Whether `fd` is in the Microsoft CRT's text mode.
+    pub(super) fn text_mode(&self, fd: i64) -> bool {
+        self.target.is_windows() && !self.binary_fds.contains(&fd)
+    }
+
+    pub(super) fn closed(&mut self, fd: i64) {
+        self.binary_fds.remove(&fd);
+        self.fd_lookahead.remove(&fd);
+    }
+
+    /// Put the open descriptor `fd` and its streams in text or binary mode.
+    pub(super) fn set_text_mode(&mut self, fd: i64, text: bool) {
+        if fd < 0 {
+            return;
+        }
+        if text {
+            self.binary_fds.remove(&fd);
+        } else {
+            self.binary_fds.insert(fd);
+        }
+        let text = self.text_mode(fd);
+        for s in self.streams.values_mut().filter(|s| s.fd == fd) {
+            s.text = text;
+        }
     }
 
     /// The address of the library function `name`, which `&name` also gives
@@ -3220,6 +3255,12 @@ fn dispatch_callext<H: Host>(
                 )));
             }
             let owned = mem.read_bytes(host_index(buf_addr), n)?.to_vec();
+            if mem.text_mode(fd) {
+                return Ok(match fd::write_all(host, fd, &owned, true) {
+                    (0, Some(e)) => host_written(-i64::from(e), mem),
+                    (done, _) => done as i64,
+                });
+            }
             Ok(host_written(host.write(fd, &owned), mem))
         }
         // `ssize_t read(int fd, void *buf, size_t count)`, and `_read`.
@@ -3241,10 +3282,19 @@ fn dispatch_callext<H: Host>(
             }
             // No more can arrive than the memory past `buf` holds.
             let n = n.min(mem.bytes.len().saturating_sub(host_index(buf_addr)));
+            if mem.text_mode(fd) {
+                return match fd::read_text(mem, host, fd, n) {
+                    Ok(text) => {
+                        mem.write_bytes(host_index(buf_addr), &text)?;
+                        Ok(text.len() as i64)
+                    }
+                    Err(e) => Ok(host_written(e, mem)),
+                };
+            }
             let mut buf = alloc::vec![0u8; n];
             let read_bytes = host.read(fd, &mut buf);
             if read_bytes < 0 {
-                return Ok(read_bytes);
+                return Ok(host_written(read_bytes, mem));
             }
             let actual = host_index(read_bytes).min(n);
             mem.write_bytes(host_index(buf_addr), &buf[..actual])?;
@@ -3291,6 +3341,7 @@ fn dispatch_callext<H: Host>(
                 _ => args[1],
             };
             let at = host.seek(args[0], offset, args[2] as i32);
+            mem.fd_lookahead.remove(&args[0]);
             if at < 0 {
                 mem.set_errno(29);
             }
@@ -3341,6 +3392,7 @@ fn dispatch_callext<H: Host>(
         // `int close(int fd)` -- pure host bridge.
         "close" => {
             let fd = args.first().copied().unwrap_or(-1);
+            mem.closed(fd);
             Ok(host.close(fd))
         }
         // `void *malloc(size_t n)` -- bump-pointer heap. A null pointer

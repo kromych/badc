@@ -2,13 +2,18 @@
 //! with the target's flags, `unlink`, `mkstemp`, `mkostemp`, and
 //! `ftruncate` with msvcrt's `_chsize_s`. The interpreter starts no process,
 //! so `O_CLOEXEC` changes nothing here.
+//!
+//! A Windows target's descriptor not opened or set binary is in the Microsoft
+//! CRT's text mode: a write puts CR before LF, and a read takes CR LF as LF
+//! and ends at CTRL+Z, except on a character device.
 
 use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
 
 use crate::c5::codegen::Target;
 use crate::c5::error::C5Error;
-use crate::c5::host::{Host, OpenHow};
+use crate::c5::host::{Host, OpenHow, S_IFCHR, S_IFMT, StatOf};
 
 use super::Memory;
 
@@ -19,9 +24,114 @@ pub(super) const NAMES: &[&str] = &[
     "mkostemp",
     "ftruncate",
     "_chsize_s",
+    "_setmode",
 ];
 
+/// msvcrt's translation modes: text, binary, and the Unicode ones.
+const O_TEXT: i64 = 0x4000;
+const O_BINARY: i64 = 0x8000;
+const O_UNICODE: i64 = 0x7_0000;
+
+pub(super) const CTRL_Z: u8 = 0x1a;
+
+pub(super) fn is_device<H: Host>(host: &mut H, fd: i64) -> bool {
+    matches!(host.stat(StatOf::Fd(fd)), Ok(st) if st.mode & S_IFMT == S_IFCHR)
+}
+
+/// Write `bytes` to `fd`: the count of `bytes` written whole, and the
+/// `errno` value of a failure.
+pub(super) fn write_all<H: Host>(
+    host: &mut H,
+    fd: i64,
+    bytes: &[u8],
+    text: bool,
+) -> (usize, Option<i32>) {
+    if !text || !bytes.contains(&b'\n') {
+        return super::stream::write_all(host, fd, bytes);
+    }
+    let mut out = Vec::with_capacity(bytes.len() * 2);
+    for &c in bytes {
+        if c == b'\n' {
+            out.push(b'\r');
+        }
+        out.push(c);
+    }
+    let (done, failed) = super::stream::write_all(host, fd, &out);
+    let whole = (bytes.iter())
+        .scan(0, |at, &c| {
+            *at += 1 + usize::from(c == b'\n');
+            Some(*at)
+        })
+        .take_while(|&at| at <= done)
+        .count();
+    (whole, failed)
+}
+
+/// Return `bytes` read from `fd` to it: a file seeks back over them, and a
+/// pipe or device keeps the first for the next read.
+fn unread<H: Host>(mem: &mut Memory, host: &mut H, fd: i64, bytes: &[u8]) {
+    if host.seek(fd, -(bytes.len() as i64), 1) < 0 {
+        mem.fd_lookahead.insert(fd, bytes[0]);
+    }
+}
+
+/// Up to `n` characters from the text-mode descriptor `fd`, or minus the
+/// `errno` value of a failure. A CTRL+Z a pipe met ends each later read.
+pub(super) fn read_text<H: Host>(
+    mem: &mut Memory,
+    host: &mut H,
+    fd: i64,
+    n: usize,
+) -> Result<Vec<u8>, i64> {
+    let mut raw = alloc::vec![0u8; n];
+    let mut got = 0;
+    match mem.fd_lookahead.get(&fd) {
+        Some(&CTRL_Z) => return Ok(Vec::new()),
+        Some(&c) => {
+            raw[0] = c;
+            got = 1;
+            mem.fd_lookahead.remove(&fd);
+        }
+        None => {}
+    }
+    match host.read(fd, &mut raw[got..]) {
+        r if r < 0 && got == 0 => return Err(r),
+        r => got += super::host_index(r.max(0)),
+    }
+    raw.truncate(got);
+    let mut out = Vec::with_capacity(got);
+    let mut i = 0;
+    while let Some(&c) = raw.get(i) {
+        i += 1;
+        match c {
+            CTRL_Z if !is_device(host, fd) => {
+                unread(mem, host, fd, &raw[i - 1..]);
+                break;
+            }
+            b'\r' if raw.get(i) == Some(&b'\n') => {
+                out.push(b'\n');
+                i += 1;
+            }
+            b'\r' if i == raw.len() => {
+                let mut next = [0u8];
+                let peeked = host.read(fd, &mut next) == 1;
+                if peeked && next[0] == b'\n' {
+                    out.push(b'\n');
+                } else {
+                    out.push(b'\r');
+                    if peeked {
+                        unread(mem, host, fd, &next);
+                    }
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    Ok(out)
+}
+
 /// `errno` values, as every target numbers them.
+const EBADF: i64 = 9;
 const EEXIST: i64 = 17;
 const EINVAL: i32 = 22;
 
@@ -94,6 +204,7 @@ fn make_temp<H: Host>(
             return Ok(-1);
         }
         mem.write_checked(at + stem, &name[stem..])?;
+        mem.set_text_mode(fd, false);
         return Ok(fd);
     }
     mem.set_errno(EEXIST as i32);
@@ -111,10 +222,17 @@ pub(super) fn call<H: Host>(
     }
     Some((|| {
         let rc = match name {
-            "open" => match decode(mem.target, arg(name, args, 1)?) {
-                Some(how) => host.open_how(&path(mem, arg(name, args, 0)?)?, how),
-                None => -i64::from(EINVAL),
-            },
+            "open" => {
+                let flags = arg(name, args, 1)?;
+                match decode(mem.target, flags) {
+                    Some(how) => {
+                        let fd = host.open_how(&path(mem, arg(name, args, 0)?)?, how);
+                        mem.set_text_mode(fd, flags & O_BINARY == 0);
+                        fd
+                    }
+                    None => -i64::from(EINVAL),
+                }
+            }
             "unlink" => host.remove(&path(mem, arg(name, args, 0)?)?),
             "mkstemp" | "mkostemp" => {
                 let flags = if name == "mkostemp" {
@@ -129,6 +247,23 @@ pub(super) fn call<H: Host>(
                     ..how
                 };
                 return make_temp(mem, host, arg(name, args, 0)?, how);
+            }
+            "_setmode" => {
+                let (fd, mode) = (arg(name, args, 0)?, arg(name, args, 1)? as i32 as i64);
+                if mode & O_UNICODE != 0 {
+                    return Err(C5Error::Runtime(
+                        "vm_ssa: _setmode: a Unicode translation mode is not interpreted".into(),
+                    ));
+                }
+                if fd < 0 || (fd > 2 && host.stat(StatOf::Fd(fd)).is_err()) {
+                    -EBADF
+                } else if mode != O_TEXT && mode != O_BINARY {
+                    -i64::from(EINVAL)
+                } else {
+                    let old = if mem.text_mode(fd) { O_TEXT } else { O_BINARY };
+                    mem.set_text_mode(fd, mode == O_TEXT);
+                    old
+                }
             }
             "ftruncate" | "_chsize_s" => match arg(name, args, 1)? {
                 len if len < 0 => -i64::from(EINVAL),

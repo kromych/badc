@@ -1883,11 +1883,11 @@ fn interp_writes_to_the_standard_streams() {
         .expect("run badc --interp");
     assert_eq!(
         String::from_utf8_lossy(&out.stderr),
-        "err: fputs\nerr: fprintf 2\n!\nerr: fwrite\n"
+        host_stdout("err: fputs\nerr: fprintf 2\n!\nerr: fwrite\n")
     );
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        "out: fputs\nout: puts\nout: x\n"
+        host_stdout("out: fputs\nout: puts\nout: x\n")
     );
     assert_eq!(out.status.code(), Some(0));
 }
@@ -1983,7 +1983,10 @@ fn interp_abort_ends_the_program_abnormally() {
         .expect("run badc");
     let want = if cfg!(windows) { 3 } else { 134 };
     assert_eq!(out.status.code(), Some(want), "{out:?}");
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "before\n");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        host_stdout("before\n")
+    );
 }
 
 /// Build fixture `name` at -O0 and -O and expect exit 0 from the image `-o`
@@ -2524,7 +2527,11 @@ fn in_process_runs_join_the_on_demand_sources() {
             .expect("run badc");
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(0), "--interp {target}: {err}");
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "3 0\n", "{target}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            target_stdout(target, "3 0\n"),
+            "{target}"
+        );
     }
 }
 
@@ -2567,7 +2574,11 @@ fn interp_takes_the_target_and_jit_only_the_host() {
             .expect("run badc");
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(0), "--interp {spec}: {err}");
-        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{spec}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            target_stdout(&spec, want),
+            "{spec}"
+        );
         let out = Command::new(badc)
             .arg("--jit")
             .arg(&spec)
@@ -2654,7 +2665,7 @@ fn interp_prints_long_double_in_the_target_format() {
         assert_eq!(out.status.code(), Some(0), "--interp {spec}: {err}");
         assert_eq!(
             String::from_utf8_lossy(&out.stdout),
-            format!("{decimal}{hex}"),
+            target_stdout(&spec, &format!("{decimal}{hex}")),
             "{spec}"
         );
     }
@@ -2699,7 +2710,11 @@ fn interp_rounds_and_raises_as_the_target() {
             .expect("run badc");
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(0), "--interp {spec}: {err}");
-        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{spec}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            target_stdout(&spec, &want),
+            "{spec}"
+        );
     }
 }
 
@@ -5997,7 +6012,11 @@ fn interp_printf_writes_a_nan_as_the_target_library_does() {
             "{target}: {}",
             String::from_utf8_lossy(&out.stderr)
         );
-        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{target}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            target_stdout(target, want),
+            "{target}"
+        );
     }
 }
 
@@ -6041,7 +6060,30 @@ fn interp_fixture_runs(
             "{target}: {}",
             String::from_utf8_lossy(&out.stderr)
         );
-        assert_eq!(String::from_utf8_lossy(&out.stdout), *want, "{target}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            target_stdout(target, want),
+            "{target}"
+        );
+    }
+}
+
+/// [`target_stdout`] for the host's target, the one badc compiles for by default.
+fn host_stdout(text: &str) -> String {
+    target_stdout(if cfg!(windows) { "windows" } else { "" }, text)
+}
+
+/// What `text` written to the standard output of a `target` program is: a
+/// Windows target's is in text mode, which writes a carriage return before
+/// each new-line.
+fn target_stdout(target: &str, text: &str) -> String {
+    let windows = target
+        .trim_start_matches("--target=")
+        .starts_with("windows");
+    if windows {
+        text.replace('\n', "\r\n")
+    } else {
+        text.to_string()
     }
 }
 
@@ -6187,17 +6229,20 @@ fn interp_scans_the_standard_input() {
 
 /// Under `--interp` fopen opens a file of the host, the output functions
 /// write to it and the input functions read it back; feof's true value is
-/// msvcrt's `_IOEOF` bit on Windows. The macOS text is the native build's.
+/// msvcrt's `_IOEOF` bit on Windows, where the file is in text mode. The
+/// macOS text is the native build's.
 #[test]
 fn interp_streams_write_and_read_back_a_file() {
     let dir = TempDir::new("badc-interp-streams");
-    let text = |eof: &str| {
+    let text = |at: [u32; 2], eof: &str| {
         format!(
-            "[42 first\n][second][ line\n]xYy[z\n]2 3.5 7 30\n1 [\n] 0 4 [tail] {eof} -1\n\
-             3 [42 fir] t 32\n0 0\n1 1\n"
+            "[42 first\n][second][ line\n]xYy[z\n]2 3.5 7 {}\n1 [\n] 0 4 [tail] {eof} -1\n\
+             3 [42 fir] t {}\n0 0\n1 1\n",
+            at[0], at[1]
         )
     };
-    let (posix, msvcrt) = (text("1"), text("16"));
+    // The positions of msvcrt's text-mode file count the carriage returns.
+    let (posix, msvcrt) = (text([30, 32], "1"), text([33, 36], "16"));
     for (target, want) in [
         ("linux-x64", &posix),
         ("linux-aarch64", &posix),
@@ -6510,7 +6555,10 @@ int main(void) {
     let text = |out: Vec<u8>| String::from_utf8_lossy(&out).replace("\r\n", "\n");
     for target in ["windows-x64", "windows-arm64"] {
         let mut interp = Command::new(env!("CARGO_BIN_EXE_badc"));
-        interp.arg(format!("--target={target}")).arg("--interp").arg(&src);
+        interp
+            .arg(format!("--target={target}"))
+            .arg("--interp")
+            .arg(&src);
         let out = text(output_with_input(&mut interp, b"").0);
         assert_eq!(out, "puts\nthunk\n1 2 3 4 2.5\n", "{target}");
         if windows_host_target() == Some(target) {
@@ -6519,6 +6567,128 @@ int main(void) {
             let native = text(output_with_input(&mut Command::new(&exe), b"").0);
             assert_eq!(native, out, "{target}: the native image");
         }
+    }
+}
+
+/// Under `--interp` a Windows target's descriptors and streams are in the
+/// Microsoft CRT's text mode unless opened with `"b"` or `_O_BINARY` or put in
+/// binary mode by `_setmode`: a write puts a carriage return before each
+/// new-line, and a read takes the pair as a new-line and ends at a CTRL+Z in
+/// a file or pipe. A POSIX target's output is as written. On a Windows host
+/// the native image reads and writes the same bytes.
+#[test]
+fn interp_text_mode_maps_new_lines_for_windows() {
+    let dir = TempDir::new("badc-interp-text-mode");
+    let src = dir.join("text.c");
+    std::fs::write(
+        &src,
+        r#"#include <fcntl.h>
+#include <io.h>
+#include <stdio.h>
+#include <string.h>
+int main(int argc, char **argv) {
+    char buf[64] = {0};
+    if (argc != 2)
+        return 9;
+    printf("out\n");
+    fputs("err\n", stderr);
+    FILE *f = fopen(argv[1], "w");
+    if (!f || fputs("a\nb\n", f) < 0 || fclose(f))
+        return 1;
+    f = fopen(argv[1], "rb");
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    if (n != 6 || memcmp(buf, "a\r\nb\r\n", 6))
+        return 2;
+    f = fopen(argv[1], "r");
+    if (!fgets(buf, sizeof buf, f) || strcmp(buf, "a\n") || fgetc(f) != 'b' || fgetc(f) != '\n' || fgetc(f) != EOF)
+        return 3;
+    fclose(f);
+    f = fopen(argv[1], "wb");
+    fputs("x\r\ny\rz\x1aw", f);
+    fclose(f);
+    f = fopen(argv[1], "r");
+    n = fread(buf, 1, sizeof buf - 1, f);
+    if (n != 5 || memcmp(buf, "x\ny\rz", 5) || !feof(f))
+        return 4;
+    fclose(f);
+    int fd = _open(argv[1], _O_RDONLY);
+    n = _read(fd, buf, sizeof buf);
+    if (n != 5 || memcmp(buf, "x\ny\rz", 5) || _read(fd, buf, sizeof buf) != 0)
+        return 5;
+    if (_setmode(fd, _O_BINARY) != _O_TEXT || _lseek(fd, 0, SEEK_SET) != 0 || _read(fd, buf, sizeof buf) != 8)
+        return 6;
+    _close(fd);
+    fflush(stdout);
+    if (_setmode(_fileno(stdout), _O_BINARY) != _O_TEXT)
+        return 7;
+    printf("bin\n");
+    fflush(stdout);
+    _setmode(_fileno(stdout), _O_TEXT);
+    _write(1, "lo\n", 3);
+    return remove(argv[1]) ? 8 : 0;
+}
+"#,
+    )
+    .expect("write source");
+    let input = dir.join("input.c");
+    std::fs::write(
+        &input,
+        r#"#include <stdio.h>
+int main(void) {
+    char line[32];
+    int a = 0, c, n = 0;
+    if (!fgets(line, sizeof line, stdin))
+        return 1;
+    if (scanf("%d", &a) != 1 || getchar() != '\n')
+        return 2;
+    while ((c = getchar()) != EOF)
+        n++;
+    printf("[%s] %d %d\n", line, a, n);
+    return 0;
+}
+"#,
+    )
+    .expect("write source");
+    let run = |target: &str, args: &[&std::path::Path], stdin: &[u8]| {
+        let mut interp = Command::new(env!("CARGO_BIN_EXE_badc"));
+        interp
+            .arg(format!("--target={target}"))
+            .arg("--interp")
+            .args(args);
+        output_with_input(&mut interp, stdin)
+    };
+    let native = |target: &str, src: &std::path::Path, args: &[&std::path::Path], stdin: &[u8]| {
+        let exe = src.with_extension(format!("{target}.exe"));
+        build_image(target, src, &exe);
+        output_with_input(Command::new(&exe).args(args), stdin)
+    };
+    let typed = b"ab\r\n42\r\nxy\r\x1azz";
+    for target in ["windows-x64", "windows-arm64"] {
+        let file = dir.join(format!("text-{target}"));
+        let (out, err) = run(target, &[&src, &file], b"");
+        assert_eq!(out, b"out\r\nbin\nlo\r\n", "{target}");
+        assert_eq!(err, b"err\r\n", "{target}");
+        let (read, _) = run(target, &[&input], typed);
+        assert_eq!(read, b"[ab\r\n] 42 3\r\n", "{target}");
+        if windows_host_target() == Some(target) {
+            let image = native(target, &src, &[&file], b"");
+            assert_eq!(image, (out, err), "{target}: the native image");
+            assert_eq!(
+                native(target, &input, &[], typed).0,
+                read,
+                "{target}: the native image"
+            );
+        }
+    }
+    let posix = dir.join("posix.c");
+    std::fs::write(
+        &posix,
+        "#include <stdio.h>\nint main(void) { return puts(\"out\") < 0; }\n",
+    )
+    .expect("write source");
+    for target in ["linux-x64", "macos-aarch64"] {
+        assert_eq!(run(target, &[&posix], b"").0, b"out\n", "{target}");
     }
 }
 

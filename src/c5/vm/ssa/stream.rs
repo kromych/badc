@@ -60,6 +60,10 @@ pub(super) struct Stream {
     pub(super) fd: i64,
     /// Characters read from the descriptor or pushed back, next first.
     pending: VecDeque<u8>,
+    /// How many of `pending`'s first characters were pushed back.
+    pushed: usize,
+    /// Whether the descriptor is in the Microsoft CRT's text mode.
+    pub(super) text: bool,
     pub(super) eof: bool,
     pub(super) error: bool,
     /// Whether the stream was opened for output.
@@ -69,10 +73,12 @@ pub(super) struct Stream {
 }
 
 impl Stream {
-    pub(super) fn new(fd: i64, writable: bool) -> Self {
+    pub(super) fn new(fd: i64, writable: bool, text: bool) -> Self {
         Self {
             fd,
             pending: VecDeque::new(),
+            pushed: 0,
+            text,
             eof: false,
             error: false,
             writable,
@@ -81,8 +87,39 @@ impl Stream {
     }
 
     /// The next character; none at end-of-file, which sets the indicator
-    /// that later reads return at (7.19.7.1p2), or on a read error.
+    /// that later reads return at (7.19.7.1p2), or on a read error. In text
+    /// mode CR LF reads as LF, and CTRL+Z ends a file or pipe.
     pub(super) fn getc<H: Host>(&mut self, host: &mut H) -> Option<u8> {
+        if self.pushed > 0 {
+            self.pushed -= 1;
+            return self.pending.pop_front();
+        }
+        let c = self.next(host)?;
+        if !self.text {
+            return Some(c);
+        }
+        match c {
+            b'\r' => match self.next(host) {
+                Some(b'\n') => Some(b'\n'),
+                Some(d) => {
+                    self.pending.push_front(d);
+                    Some(b'\r')
+                }
+                None => {
+                    self.eof = false;
+                    Some(b'\r')
+                }
+            },
+            super::fd::CTRL_Z if !super::fd::is_device(host, self.fd) => {
+                self.pending.push_front(c);
+                self.eof = true;
+                None
+            }
+            c => Some(c),
+        }
+    }
+
+    fn next<H: Host>(&mut self, host: &mut H) -> Option<u8> {
         if let Some(c) = self.pending.pop_front() {
             return Some(c);
         }
@@ -108,8 +145,21 @@ impl Stream {
 
     /// Push `c` back (7.19.7.11), clearing the end-of-file indicator.
     pub(super) fn ungetc(&mut self, c: u8) {
-        self.pending.push_front(c);
+        self.unget(c);
         self.eof = false;
+    }
+
+    fn unget(&mut self, c: u8) {
+        self.pending.push_front(c);
+        self.pushed += 1;
+    }
+
+    /// The bytes of the file read past the stream's position: a new-line
+    /// pushed back in text mode stands for a carriage return and new-line.
+    fn ahead(&self) -> i64 {
+        let pushed = self.pending.iter().take(self.pushed);
+        let pairs = pushed.filter(|&&c| self.text && c == b'\n').count();
+        (self.pending.len() + pairs) as i64
     }
 }
 
@@ -124,7 +174,7 @@ impl<H: Host> Input for StreamInput<'_, H> {
     }
 
     fn unget(&mut self, c: u8) {
-        self.stream.pending.push_front(c);
+        self.stream.unget(c);
     }
 }
 
@@ -182,7 +232,7 @@ pub(super) fn put<H: Host>(
         mem.set_errno(EBADF);
         return Ok(0);
     }
-    let (done, failed) = write_all(host, s.fd, bytes);
+    let (done, failed) = super::fd::write_all(host, s.fd, bytes, s.text);
     if let Some(e) = failed {
         s.error = true;
         s.unflushed = Some(e);
@@ -253,8 +303,8 @@ pub(super) fn call<H: Host>(
 fn open_stream(mem: &mut Memory, fd: i64, writable: bool) -> i64 {
     let file = super::guest_alloc(mem, Some(super::STDIO_FILE_BYTES as u64));
     if file != 0 {
-        mem.streams
-            .insert(super::host_index(file), Stream::new(fd, writable));
+        let text = mem.text_mode(fd);
+        (mem.streams).insert(super::host_index(file), Stream::new(fd, writable, text));
     }
     file
 }
@@ -276,6 +326,7 @@ fn run<H: Host>(name: &str, args: &[i64], mem: &mut Memory, host: &mut H) -> Res
                 mem.set_errno(-fd as i32);
                 return Ok(0);
             }
+            mem.set_text_mode(fd, !mode.contains(&b'b'));
             Ok(open_stream(mem, fd, how.write))
         }
         // POSIX `fdopen`: the descriptor keeps the access it was opened with, and the
@@ -296,6 +347,7 @@ fn run<H: Host>(name: &str, args: &[i64], mem: &mut Memory, host: &mut H) -> Res
                 mem.set_errno(-fd as i32);
                 return Ok(0);
             }
+            mem.set_text_mode(fd, false);
             Ok(open_stream(mem, fd, true))
         }
         "fclose" => {
@@ -303,6 +355,7 @@ fn run<H: Host>(name: &str, args: &[i64], mem: &mut Memory, host: &mut H) -> Res
             let rc = flush(mem, host, name, file)?;
             let s = take(mem, file)?;
             if s.fd > 2 {
+                mem.closed(s.fd);
                 host.close(s.fd);
             }
             Ok(rc)
@@ -485,12 +538,9 @@ fn run<H: Host>(name: &str, args: &[i64], mem: &mut Memory, host: &mut H) -> Res
             };
             let windows = Libc::of(mem.target) == Libc::Ucrt;
             let s = stream(mem, name, file)?;
-            let ahead = if whence == 1 {
-                s.pending.len() as i64
-            } else {
-                0
-            };
+            let ahead = if whence == 1 { s.ahead() } else { 0 };
             s.pending.clear();
+            s.pushed = 0;
             s.eof = false;
             if name == "rewind" {
                 s.error = false;
@@ -512,7 +562,7 @@ fn run<H: Host>(name: &str, args: &[i64], mem: &mut Memory, host: &mut H) -> Res
         }
         "ftell" | "ftello" | "_ftelli64" => {
             let s = stream(mem, name, arg(name, args, 0)?)?;
-            let ahead = s.pending.len() as i64;
+            let ahead = s.ahead();
             let fd = s.fd;
             match host.seek(fd, 0, 1) {
                 p if p < 0 => {

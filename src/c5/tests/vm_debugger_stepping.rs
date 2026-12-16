@@ -55,6 +55,16 @@ fn targets() -> Vec<Target> {
     targets
 }
 
+/// `text` as the target's C library writes it to a text stream: CR before
+/// each LF on Windows.
+fn written(text: &str, target: Target) -> String {
+    if target.is_windows() {
+        text.replace('\n', "\r\n")
+    } else {
+        text.to_string()
+    }
+}
+
 fn compile(src: &str, target: Target) -> crate::Program {
     let opts = CompileOptions::default().with_source_label("main.c");
     Compiler::with_options(src.to_string(), target, opts)
@@ -539,7 +549,7 @@ int main(void) {
 }
 ";
     for target in targets() {
-        assert_eq!(run_c(src, target), (Ok(12), "12\n".to_string()));
+        assert_eq!(run_c(src, target), (Ok(12), written("12\n", target)));
         let mut dbg = debug_c(src, target);
         breakpoints(&mut dbg, &[4, 7, 10]);
         assert_eq!(go(&mut dbg, Continue), paused(Breakpoint, 4, &["first"]));
@@ -549,7 +559,7 @@ int main(void) {
         assert_eq!(dbg.host().stdout, "");
         // The destructor's last line returns to no caller.
         assert_eq!(go(&mut dbg, StepOver), Stop::Exited(12));
-        assert_eq!(dbg.host().stdout, "12\n");
+        assert_eq!(dbg.host().stdout, written("12\n", target));
 
         let mut dbg = debug_c(src, target);
         assert_eq!(go(&mut dbg, StartPaused), paused(Entry, 4, &["first"]));
@@ -610,7 +620,7 @@ int main(void) {
         breakpoints(&mut dbg, &[6]);
         assert_eq!(go(&mut dbg, Continue), Stop::Exited(7));
 
-        let output = "bye\nlate\nfini\n".to_string();
+        let output = written("bye\nlate\nfini\n", target);
         assert_eq!(run_c(in_main, target), (Ok(4), output.clone()));
         let mut dbg = debug_c(in_main, target);
         breakpoints(&mut dbg, &[4, 7, 11]);

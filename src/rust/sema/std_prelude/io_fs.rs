@@ -103,6 +103,10 @@ pub mod io {
                 57 => ErrorKind::NotConnected,
                 60 => ErrorKind::TimedOut,
                 61 => ErrorKind::ConnectionRefused,
+                66 => ErrorKind::DirectoryNotEmpty,
+                28 => ErrorKind::StorageFull,
+                62 => ErrorKind::FilesystemLoop,
+                63 => ErrorKind::InvalidFilename,
                 _ => ErrorKind::Other,
             };
             #[cfg(target_os = "linux")]
@@ -115,7 +119,11 @@ pub mod io {
                 20 => ErrorKind::NotADirectory,
                 21 => ErrorKind::IsADirectory,
                 22 => ErrorKind::InvalidInput,
+                28 => ErrorKind::StorageFull,
                 32 => ErrorKind::BrokenPipe,
+                36 => ErrorKind::InvalidFilename,
+                39 => ErrorKind::DirectoryNotEmpty,
+                40 => ErrorKind::FilesystemLoop,
                 98 => ErrorKind::AddrInUse,
                 99 => ErrorKind::AddrNotAvailable,
                 104 => ErrorKind::ConnectionReset,
@@ -778,6 +786,18 @@ pub mod io {
         }
     }
 
+    impl<S: Seek + ?Sized> Seek for &mut S {
+        fn seek(&mut self, pos: SeekFrom) -> Result<u64> {
+            (**self).seek(pos)
+        }
+    }
+
+    impl<S: Seek + ?Sized> Seek for crate::boxed::Box<S> {
+        fn seek(&mut self, pos: SeekFrom) -> Result<u64> {
+            (**self).seek(pos)
+        }
+    }
+
     impl Write for &mut [u8] {
         fn write(&mut self, buf: &[u8]) -> Result<usize> {
             let n = if self.len() < buf.len() { self.len() } else { buf.len() };
@@ -786,6 +806,8 @@ pub mod io {
                 (*self)[i] = buf[i];
                 i += 1;
             }
+            let cur = crate::mem::replace(self, &mut []);
+            *self = &mut cur[n..];
             CoreResult::Ok(n)
         }
         fn flush(&mut self) -> Result<()> { CoreResult::Ok(()) }
@@ -1218,6 +1240,146 @@ pub mod io {
             writer.write_all(&buf[..n])?;
             total += n as u64;
         }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[derive(Debug)]
+    pub struct PipeReader {
+        fd: i32,
+    }
+    #[cfg(not(target_os = "windows"))]
+    #[derive(Debug)]
+    pub struct PipeWriter {
+        fd: i32,
+    }
+    #[cfg(not(target_os = "windows"))]
+    impl PipeReader {
+        pub fn try_clone(&self) -> Result<PipeReader> {
+            extern "C" { fn dup(fd: i32) -> i32; }
+            let n = unsafe { dup(self.fd) };
+            if n < 0 { CoreResult::Err(Error::last_os_error()) } else { CoreResult::Ok(PipeReader { fd: n }) }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    impl PipeWriter {
+        pub fn try_clone(&self) -> Result<PipeWriter> {
+            extern "C" { fn dup(fd: i32) -> i32; }
+            let n = unsafe { dup(self.fd) };
+            if n < 0 { CoreResult::Err(Error::last_os_error()) } else { CoreResult::Ok(PipeWriter { fd: n }) }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    impl Read for PipeReader {
+        fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
+            extern "C" { fn read(fd: i32, buf: *mut u8, count: usize) -> isize; }
+            let n = unsafe { read(self.fd, buf.as_mut_ptr(), buf.len()) };
+            if n < 0 { CoreResult::Err(Error::last_os_error()) } else { CoreResult::Ok(n as usize) }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    impl Read for &PipeReader {
+        fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
+            extern "C" { fn read(fd: i32, buf: *mut u8, count: usize) -> isize; }
+            let n = unsafe { read(self.fd, buf.as_mut_ptr(), buf.len()) };
+            if n < 0 { CoreResult::Err(Error::last_os_error()) } else { CoreResult::Ok(n as usize) }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    impl Write for PipeWriter {
+        fn write(&mut self, buf: &[u8]) -> Result<usize> {
+            extern "C" { fn write(fd: i32, buf: *const u8, count: usize) -> isize; }
+            let n = unsafe { write(self.fd, buf.as_ptr(), buf.len()) };
+            if n < 0 { CoreResult::Err(Error::last_os_error()) } else { CoreResult::Ok(n as usize) }
+        }
+        fn flush(&mut self) -> Result<()> { CoreResult::Ok(()) }
+    }
+    #[cfg(not(target_os = "windows"))]
+    impl Write for &PipeWriter {
+        fn write(&mut self, buf: &[u8]) -> Result<usize> {
+            extern "C" { fn write(fd: i32, buf: *const u8, count: usize) -> isize; }
+            let n = unsafe { write(self.fd, buf.as_ptr(), buf.len()) };
+            if n < 0 { CoreResult::Err(Error::last_os_error()) } else { CoreResult::Ok(n as usize) }
+        }
+        fn flush(&mut self) -> Result<()> { CoreResult::Ok(()) }
+    }
+    #[cfg(not(target_os = "windows"))]
+    impl crate::ops::Drop for PipeReader {
+        fn drop(&mut self) {
+            extern "C" { fn close(fd: i32) -> i32; }
+            if self.fd >= 0 { unsafe { let _ = close(self.fd); } self.fd = -1; }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    impl crate::ops::Drop for PipeWriter {
+        fn drop(&mut self) {
+            extern "C" { fn close(fd: i32) -> i32; }
+            if self.fd >= 0 { unsafe { let _ = close(self.fd); } self.fd = -1; }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    impl crate::os::fd::AsRawFd for PipeReader {
+        fn as_raw_fd(&self) -> crate::os::fd::RawFd { self.fd }
+    }
+    #[cfg(not(target_os = "windows"))]
+    impl crate::os::fd::AsRawFd for PipeWriter {
+        fn as_raw_fd(&self) -> crate::os::fd::RawFd { self.fd }
+    }
+    #[cfg(not(target_os = "windows"))]
+    impl crate::os::fd::IntoRawFd for PipeReader {
+        fn into_raw_fd(mut self) -> crate::os::fd::RawFd { let fd = self.fd; self.fd = -1; fd }
+    }
+    #[cfg(not(target_os = "windows"))]
+    impl crate::os::fd::IntoRawFd for PipeWriter {
+        fn into_raw_fd(mut self) -> crate::os::fd::RawFd { let fd = self.fd; self.fd = -1; fd }
+    }
+    #[cfg(not(target_os = "windows"))]
+    impl crate::os::fd::FromRawFd for PipeReader {
+        unsafe fn from_raw_fd(fd: crate::os::fd::RawFd) -> PipeReader { PipeReader { fd } }
+    }
+    #[cfg(not(target_os = "windows"))]
+    impl crate::os::fd::FromRawFd for PipeWriter {
+        unsafe fn from_raw_fd(fd: crate::os::fd::RawFd) -> PipeWriter { PipeWriter { fd } }
+    }
+    #[cfg(not(target_os = "windows"))]
+    impl crate::os::fd::AsFd for PipeReader {
+        fn as_fd(&self) -> crate::os::fd::BorrowedFd { unsafe { crate::os::fd::BorrowedFd::borrow_raw(self.fd) } }
+    }
+    #[cfg(not(target_os = "windows"))]
+    impl crate::os::fd::AsFd for PipeWriter {
+        fn as_fd(&self) -> crate::os::fd::BorrowedFd { unsafe { crate::os::fd::BorrowedFd::borrow_raw(self.fd) } }
+    }
+    #[cfg(not(target_os = "windows"))]
+    impl crate::convert::From<crate::os::fd::OwnedFd> for PipeReader {
+        fn from(fd: crate::os::fd::OwnedFd) -> PipeReader {
+            PipeReader { fd: crate::os::fd::IntoRawFd::into_raw_fd(fd) }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    impl crate::convert::From<crate::os::fd::OwnedFd> for PipeWriter {
+        fn from(fd: crate::os::fd::OwnedFd) -> PipeWriter {
+            PipeWriter { fd: crate::os::fd::IntoRawFd::into_raw_fd(fd) }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    impl crate::convert::From<PipeReader> for crate::os::fd::OwnedFd {
+        fn from(p: PipeReader) -> crate::os::fd::OwnedFd {
+            unsafe { crate::os::fd::FromRawFd::from_raw_fd(crate::os::fd::IntoRawFd::into_raw_fd(p)) }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    impl crate::convert::From<PipeWriter> for crate::os::fd::OwnedFd {
+        fn from(p: PipeWriter) -> crate::os::fd::OwnedFd {
+            unsafe { crate::os::fd::FromRawFd::from_raw_fd(crate::os::fd::IntoRawFd::into_raw_fd(p)) }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    pub fn pipe() -> Result<(PipeReader, PipeWriter)> {
+        extern "C" { fn pipe(fds: *mut i32) -> i32; }
+        let mut fds: [i32; 2] = [-1, -1];
+        if unsafe { pipe(fds.as_mut_ptr()) } < 0 {
+            return CoreResult::Err(Error::last_os_error());
+        }
+        CoreResult::Ok((PipeReader { fd: fds[0] }, PipeWriter { fd: fds[1] }))
     }
 
     pub mod prelude {
@@ -2131,6 +2293,14 @@ pub mod fs {
         fn pwrite(fd: i32, buf: *const u8, count: usize, offset: i64) -> isize;
         #[link_name = "stat"]
         fn c_stat(path: *const crate::ffi::c_char, buf: *mut u8) -> i32;
+        #[link_name = "lstat"]
+        fn c_lstat(path: *const crate::ffi::c_char, buf: *mut u8) -> i32;
+        #[link_name = "fstat"]
+        fn c_fstat(fd: i32, buf: *mut u8) -> i32;
+        #[link_name = "open"]
+        fn c_open(path: *const crate::ffi::c_char, flags: i32, ...) -> i32;
+        #[link_name = "close"]
+        fn c_close(fd: i32) -> i32;
     }
 
     pub fn rename<P: crate::convert::AsRef<Path>, Q: crate::convert::AsRef<Path>>(
@@ -2148,7 +2318,7 @@ pub mod fs {
         if unsafe { c_rename(c_from.as_ptr(), c_to.as_ptr()) } == 0 {
             CoreResult::Ok(())
         } else {
-            CoreResult::Err(Error::from(ErrorKind::Other))
+            CoreResult::Err(Error::last_os_error())
         }
     }
 
@@ -2159,7 +2329,7 @@ pub mod fs {
         };
         let res = unsafe { realpath(c_path.as_ptr(), 0 as *mut crate::ffi::c_char) };
         if (res as usize) == 0 {
-            return CoreResult::Err(Error::from(ErrorKind::NotFound));
+            return CoreResult::Err(Error::last_os_error());
         }
         let n = unsafe { strlen(res as *const crate::ffi::c_char) };
         let mut bytes: Vec<u8> = Vec::with_capacity(n);
@@ -2186,7 +2356,7 @@ pub mod fs {
         }
         let n = unsafe { readlink(c_path.as_ptr(), buf.as_mut_ptr(), 4096) };
         if n < 0 {
-            return CoreResult::Err(Error::from(ErrorKind::NotFound));
+            return CoreResult::Err(Error::last_os_error());
         }
         buf.truncate(n as usize);
         let out = String::from_utf8(buf).unwrap_or_else(|_| String::new());
@@ -2208,7 +2378,7 @@ pub mod fs {
         if unsafe { link(c_orig.as_ptr(), c_link.as_ptr()) } == 0 {
             CoreResult::Ok(())
         } else {
-            CoreResult::Err(Error::from(ErrorKind::Other))
+            CoreResult::Err(Error::last_os_error())
         }
     }
 
@@ -2232,7 +2402,7 @@ pub mod fs {
         if unsafe { chmod(c_path.as_ptr(), perm.mode) } == 0 {
             CoreResult::Ok(())
         } else {
-            CoreResult::Err(Error::from(ErrorKind::Other))
+            CoreResult::Err(Error::last_os_error())
         }
     }
 
@@ -2281,11 +2451,102 @@ pub mod fs {
         pub fn modified(&self) -> Result<crate::time::SystemTime> {
             CoreResult::Ok(crate::time::SystemTime::__from_unix(self.mtime_secs, self.mtime_nanos))
         }
-        pub fn permissions(&self) -> Permissions { Permissions { readonly: false, mode: self.mode } }
+        pub fn permissions(&self) -> Permissions { Permissions { readonly: (self.mode & 0o222) == 0, mode: self.mode } }
         pub fn __dev(&self) -> u64 { self.dev }
         pub fn __ino(&self) -> u64 { self.ino }
         pub fn __mode(&self) -> u32 { self.mode }
         pub fn __nlink(&self) -> u64 { self.nlink }
+    }
+
+    fn metadata_from_stat_buf(base: *const u8) -> Metadata {
+        #[cfg(target_os = "macos")]
+        {
+            let st_dev = unsafe { *(base as *const i32) } as u64;
+            let st_mode = unsafe { *(base.add(4) as *const u16) } as u32;
+            let st_nlink = unsafe { *(base.add(6) as *const u16) } as u64;
+            let st_ino = unsafe { *(base.add(8) as *const u64) };
+            let mt_sec = unsafe { *(base.add(48) as *const i64) };
+            let mt_nsec = unsafe { *(base.add(56) as *const i64) };
+            let st_size = unsafe { *(base.add(96) as *const i64) };
+            let ftype = st_mode & 0o170000;
+            return Metadata {
+                is_dir: ftype == 0o040000,
+                is_file: ftype == 0o100000,
+                is_symlink: ftype == 0o120000,
+                mode: st_mode,
+                nlink: st_nlink,
+                len: if st_size > 0 { st_size as u64 } else { 0u64 },
+                dev: st_dev,
+                ino: st_ino,
+                mtime_secs: if mt_sec > 0 { mt_sec as u64 } else { 0u64 },
+                mtime_nanos: if mt_nsec > 0 { mt_nsec as u32 } else { 0u32 },
+            };
+        }
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            let st_dev = unsafe { *(base as *const u64) };
+            let st_ino = unsafe { *(base.add(8) as *const u64) };
+            let st_nlink = unsafe { *(base.add(16) as *const u64) };
+            let st_mode = unsafe { *(base.add(24) as *const u32) };
+            let st_size = unsafe { *(base.add(48) as *const i64) };
+            let mt_sec = unsafe { *(base.add(88) as *const i64) };
+            let mt_nsec = unsafe { *(base.add(96) as *const i64) };
+            let ftype = st_mode & 0o170000;
+            return Metadata {
+                is_dir: ftype == 0o040000,
+                is_file: ftype == 0o100000,
+                is_symlink: ftype == 0o120000,
+                mode: st_mode,
+                nlink: st_nlink,
+                len: if st_size > 0 { st_size as u64 } else { 0u64 },
+                dev: st_dev,
+                ino: st_ino,
+                mtime_secs: if mt_sec > 0 { mt_sec as u64 } else { 0u64 },
+                mtime_nanos: if mt_nsec > 0 { mt_nsec as u32 } else { 0u32 },
+            };
+        }
+        #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+        {
+            let st_dev = unsafe { *(base as *const u64) };
+            let st_ino = unsafe { *(base.add(8) as *const u64) };
+            let st_mode = unsafe { *(base.add(16) as *const u32) };
+            let st_nlink = unsafe { *(base.add(20) as *const u32) } as u64;
+            let st_size = unsafe { *(base.add(48) as *const i64) };
+            let mt_sec = unsafe { *(base.add(88) as *const i64) };
+            let mt_nsec = unsafe { *(base.add(96) as *const i64) };
+            let ftype = st_mode & 0o170000;
+            return Metadata {
+                is_dir: ftype == 0o040000,
+                is_file: ftype == 0o100000,
+                is_symlink: ftype == 0o120000,
+                mode: st_mode,
+                nlink: st_nlink,
+                len: if st_size > 0 { st_size as u64 } else { 0u64 },
+                dev: st_dev,
+                ino: st_ino,
+                mtime_secs: if mt_sec > 0 { mt_sec as u64 } else { 0u64 },
+                mtime_nanos: if mt_nsec > 0 { mt_nsec as u32 } else { 0u32 },
+            };
+        }
+        #[cfg(not(any(
+            target_os = "macos",
+            all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
+        )))]
+        {
+            let _ = base;
+            Metadata {
+                is_dir: false,
+                is_file: true,
+                is_symlink: false,
+                mode: 0o100644,
+                nlink: 1,
+                len: 0u64,
+                dev: 1,
+                ino: 0,
+                mtime_secs: 0,
+                mtime_nanos: 0,
+            }
+        }
     }
 
     pub fn metadata<P: crate::convert::AsRef<Path>>(path: P) -> Result<Metadata> {
@@ -2294,64 +2555,12 @@ pub mod fs {
             CoreResult::Ok(c) => c,
             CoreResult::Err(_) => return CoreResult::Err(Error::from(ErrorKind::InvalidInput)),
         };
-        #[cfg(target_os = "macos")]
-        {
-            let mut st: [u64; 18] = [0u64; 18];
-            let base = st.as_mut_ptr() as *mut u8;
-            if unsafe { c_stat(p_cstr.as_ptr(), base) } != 0 {
-                return CoreResult::Err(Error::from(ErrorKind::NotFound));
-            }
-            let st_dev = unsafe { *(base as *const i32) } as u64;
-            let st_mode = unsafe { *(base.add(4) as *const u16) };
-            let st_nlink = unsafe { *(base.add(6) as *const u16) } as u64;
-            let st_ino = unsafe { *(base.add(8) as *const u64) };
-            let mt_sec = unsafe { *(base.add(48) as *const i64) };
-            let mt_nsec = unsafe { *(base.add(56) as *const i64) };
-            let st_size = unsafe { *(base.add(96) as *const i64) };
-            let ftype = st_mode & 0o170000;
-            return CoreResult::Ok(Metadata {
-                is_dir: ftype == 0o040000,
-                is_file: ftype == 0o100000,
-                is_symlink: ftype == 0o120000,
-                mode: st_mode as u32,
-                nlink: st_nlink,
-                len: if st_size > 0 { st_size as u64 } else { 0u64 },
-                dev: st_dev,
-                ino: st_ino,
-                mtime_secs: if mt_sec > 0 { mt_sec as u64 } else { 0u64 },
-                mtime_nanos: if mt_nsec > 0 { mt_nsec as u32 } else { 0u32 },
-            });
+        let mut st: [u64; 20] = [0u64; 20];
+        let base = st.as_mut_ptr() as *mut u8;
+        if unsafe { c_stat(p_cstr.as_ptr(), base) } != 0 {
+            return CoreResult::Err(Error::last_os_error());
         }
-        #[cfg(not(target_os = "macos"))]
-        {
-            if unsafe { access(p_cstr.as_ptr(), 0) } != 0 {
-                return CoreResult::Err(Error::from(ErrorKind::NotFound));
-            }
-            let mut h: u64 = 14695981039346656037u64;
-            let bs = p_str.as_bytes();
-            let mut i: usize = 0;
-            while i < bs.len() {
-                h ^= bs[i] as u64;
-                h = h.wrapping_mul(1099511628211u64);
-                i += 1;
-            }
-            let d = unsafe { opendir(p_cstr.as_ptr()) };
-            if (d as usize) != 0 {
-                unsafe { let _ = closedir(d); }
-                return CoreResult::Ok(Metadata { is_dir: true, is_file: false, is_symlink: false, mode: 0o040755, nlink: 1, len: 0u64, dev: 1, ino: h, mtime_secs: 0, mtime_nanos: 0 });
-            }
-            let mut sz: u64 = 0;
-            let mode = CString::new("rb").unwrap();
-            let fp = unsafe { fopen(p_cstr.as_ptr(), mode.as_ptr()) };
-            if (fp as usize) != 0 {
-                if unsafe { fseek(fp, 0, 2) } == 0 {
-                    let end = unsafe { ftell(fp) };
-                    if end > 0 { sz = end as u64; }
-                }
-                unsafe { let _ = fclose(fp); }
-            }
-            CoreResult::Ok(Metadata { is_dir: false, is_file: true, is_symlink: false, mode: 0o100644, nlink: 1, len: sz, dev: 1, ino: h, mtime_secs: 0, mtime_nanos: 0 })
-        }
+        CoreResult::Ok(metadata_from_stat_buf(base as *const u8))
     }
 
     pub fn symlink_metadata<P: crate::convert::AsRef<Path>>(path: P) -> Result<Metadata> {
@@ -2359,11 +2568,12 @@ pub mod fs {
             CoreResult::Ok(c) => c,
             CoreResult::Err(_) => return CoreResult::Err(Error::from(ErrorKind::InvalidInput)),
         };
-        let mut probe: [u8; 4] = [0u8; 4];
-        if unsafe { readlink(p_cstr.as_ptr(), probe.as_mut_ptr(), 4) } >= 0 {
-            return CoreResult::Ok(Metadata { is_dir: false, is_file: false, is_symlink: true, mode: 0o120777, nlink: 1, len: 0u64, dev: 1, ino: 0, mtime_secs: 0, mtime_nanos: 0 });
+        let mut st: [u64; 20] = [0u64; 20];
+        let base = st.as_mut_ptr() as *mut u8;
+        if unsafe { c_lstat(p_cstr.as_ptr(), base) } != 0 {
+            return CoreResult::Err(Error::last_os_error());
         }
-        metadata(path)
+        CoreResult::Ok(metadata_from_stat_buf(base as *const u8))
     }
 
     pub struct DirEntry {
@@ -2470,7 +2680,7 @@ pub mod fs {
         };
         let d = unsafe { opendir(p_cstr.as_ptr()) };
         if (d as usize) == 0 {
-            return CoreResult::Err(Error::from(ErrorKind::NotFound));
+            return CoreResult::Err(Error::last_os_error());
         }
         CoreResult::Ok(ReadDir {
             dir: d,
@@ -2703,7 +2913,7 @@ pub mod fs {
             };
             let fp = unsafe { fopen(p_cstr.as_ptr(), m_cstr.as_ptr()) };
             if (fp as usize) == 0 {
-                CoreResult::Err(Error::from(ErrorKind::NotFound))
+                CoreResult::Err(Error::last_os_error())
             } else {
                 CoreResult::Ok(File { fp, path: String::from(p_str) })
             }
@@ -2718,19 +2928,18 @@ pub mod fs {
             OpenOptions::new()
         }
         pub fn metadata(&self) -> Result<Metadata> {
+            if (self.fp as usize) != 0 {
+                let mut st: [u64; 20] = [0u64; 20];
+                let base = st.as_mut_ptr() as *mut u8;
+                if unsafe { c_fstat(fileno(self.fp), base) } == 0 {
+                    return CoreResult::Ok(metadata_from_stat_buf(base as *const u8));
+                }
+                return CoreResult::Err(Error::last_os_error());
+            }
             if !self.path.is_empty() {
                 return metadata(self.path.as_str());
             }
-            let mut sz: u64 = 0;
-            if (self.fp as usize) != 0 {
-                let cur = unsafe { ftell(self.fp) };
-                if unsafe { fseek(self.fp, 0, 2) } == 0 {
-                    let end = unsafe { ftell(self.fp) };
-                    if end > 0 { sz = end as u64; }
-                    if cur >= 0 { let _ = unsafe { fseek(self.fp, cur, 0) }; }
-                }
-            }
-            CoreResult::Ok(Metadata { is_dir: false, is_file: true, is_symlink: false, mode: 0o100644, nlink: 1, len: sz, dev: 1, ino: 0, mtime_secs: 0, mtime_nanos: 0 })
+            CoreResult::Err(Error::from(ErrorKind::InvalidInput))
         }
     }
 
@@ -2753,6 +2962,7 @@ pub mod fs {
     impl Write for File {
         fn write(&mut self, buf: &[u8]) -> Result<usize> {
             let n = unsafe { fwrite(buf.as_ptr(), 1, buf.len(), self.fp) };
+            let _ = unsafe { fflush(self.fp) };
             CoreResult::Ok(n)
         }
         fn flush(&mut self) -> Result<()> {
@@ -2769,10 +2979,10 @@ pub mod fs {
                 SeekFrom::End(n) => (n as isize, 2),
             };
             if unsafe { fseek(self.fp, off, whence) } != 0 {
-                return CoreResult::Err(Error::from(ErrorKind::Other));
+                return CoreResult::Err(Error::last_os_error());
             }
             let cur = unsafe { ftell(self.fp) };
-            if cur < 0 { CoreResult::Err(Error::from(ErrorKind::Other)) } else { CoreResult::Ok(cur as u64) }
+            if cur < 0 { CoreResult::Err(Error::last_os_error()) } else { CoreResult::Ok(cur as u64) }
         }
     }
 
@@ -2786,6 +2996,7 @@ pub mod fs {
     impl Write for &File {
         fn write(&mut self, buf: &[u8]) -> Result<usize> {
             let n = unsafe { fwrite(buf.as_ptr(), 1, buf.len(), self.fp) };
+            let _ = unsafe { fflush(self.fp) };
             CoreResult::Ok(n)
         }
         fn flush(&mut self) -> Result<()> {
@@ -2802,10 +3013,10 @@ pub mod fs {
                 SeekFrom::End(n) => (n as isize, 2),
             };
             if unsafe { fseek(self.fp, off, whence) } != 0 {
-                return CoreResult::Err(Error::from(ErrorKind::Other));
+                return CoreResult::Err(Error::last_os_error());
             }
             let cur = unsafe { ftell(self.fp) };
-            if cur < 0 { CoreResult::Err(Error::from(ErrorKind::Other)) } else { CoreResult::Ok(cur as u64) }
+            if cur < 0 { CoreResult::Err(Error::last_os_error()) } else { CoreResult::Ok(cur as u64) }
         }
     }
 
@@ -2819,6 +3030,7 @@ pub mod fs {
     impl Write for crate::sync::Arc<File> {
         fn write(&mut self, buf: &[u8]) -> Result<usize> {
             let n = unsafe { fwrite(buf.as_ptr(), 1, buf.len(), self.fp) };
+            let _ = unsafe { fflush(self.fp) };
             CoreResult::Ok(n)
         }
         fn flush(&mut self) -> Result<()> {
@@ -2835,10 +3047,10 @@ pub mod fs {
                 SeekFrom::End(n) => (n as isize, 2),
             };
             if unsafe { fseek(self.fp, off, whence) } != 0 {
-                return CoreResult::Err(Error::from(ErrorKind::Other));
+                return CoreResult::Err(Error::last_os_error());
             }
             let cur = unsafe { ftell(self.fp) };
-            if cur < 0 { CoreResult::Err(Error::from(ErrorKind::Other)) } else { CoreResult::Ok(cur as u64) }
+            if cur < 0 { CoreResult::Err(Error::last_os_error()) } else { CoreResult::Ok(cur as u64) }
         }
     }
 
@@ -2851,6 +3063,7 @@ pub mod fs {
         create_: bool,
         create_new_: bool,
         mode_: crate::option::Option<u32>,
+        custom_flags_: i32,
     }
     impl OpenOptions {
         pub fn new() -> OpenOptions {
@@ -2862,12 +3075,15 @@ pub mod fs {
                 create_: false,
                 create_new_: false,
                 mode_: crate::option::Option::None,
+                custom_flags_: 0,
             }
         }
         pub fn __set_mode(&mut self, mode: u32) {
             self.mode_ = crate::option::Option::Some(mode);
         }
-        pub fn __set_custom_flags(&mut self, _flags: i32) {}
+        pub fn __set_custom_flags(&mut self, flags: i32) {
+            self.custom_flags_ = flags;
+        }
         pub fn read(&mut self, read: bool) -> &mut OpenOptions { self.read_ = read; self }
         pub fn write(&mut self, write: bool) -> &mut OpenOptions { self.write_ = write; self }
         pub fn append(&mut self, append: bool) -> &mut OpenOptions { self.append_ = append; self }
@@ -2875,26 +3091,58 @@ pub mod fs {
         pub fn create(&mut self, create: bool) -> &mut OpenOptions { self.create_ = create; self }
         pub fn create_new(&mut self, create_new: bool) -> &mut OpenOptions { self.create_new_ = create_new; self }
         pub fn open<P: crate::convert::AsRef<Path>>(&self, path: P) -> Result<File> {
-            if self.create_new_ && exists(&path) {
-                return CoreResult::Err(Error::from(ErrorKind::AlreadyExists));
+            let p_str = <P as crate::convert::AsRef<Path>>::as_ref(&path).as_str();
+            let p_cstr = match CString::new(p_str.as_bytes()) {
+                CoreResult::Ok(c) => c,
+                CoreResult::Err(_) => return CoreResult::Err(Error::from(ErrorKind::InvalidInput)),
+            };
+            #[cfg(target_os = "macos")]
+            let (o_creat, o_excl, o_trunc, o_append, o_cloexec): (i32, i32, i32, i32, i32) =
+                (0x0200, 0x0800, 0x0400, 0x0008, 0x01000000);
+            #[cfg(not(target_os = "macos"))]
+            let (o_creat, o_excl, o_trunc, o_append, o_cloexec): (i32, i32, i32, i32, i32) =
+                (0o100, 0o200, 0o1000, 0o2000, 0o2000000);
+            let access: i32 = if self.read_ && (self.write_ || self.append_) {
+                2
+            } else if self.write_ || self.append_ {
+                1
+            } else {
+                0
+            };
+            let mut flags: i32 = access | self.custom_flags_ | o_cloexec;
+            if self.create_new_ {
+                flags |= o_creat | o_excl;
+            } else if self.create_ {
+                flags |= o_creat;
+            }
+            if self.truncate_ {
+                flags |= o_trunc;
+            }
+            if self.append_ {
+                flags |= o_append;
+            }
+            let perm: u32 = match self.mode_ {
+                crate::option::Option::Some(m) => m,
+                crate::option::Option::None => 0o666u32,
+            };
+            let fd = unsafe { c_open(p_cstr.as_ptr(), flags, perm) };
+            if fd < 0 {
+                return CoreResult::Err(Error::last_os_error());
             }
             let mode = if self.append_ {
-                if self.read_ { "a+b" } else { "ab" }
-            } else if (self.write_ && self.truncate_) || self.create_new_ {
-                if self.read_ { "w+b" } else { "wb" }
+                if self.read_ { "a+b\0" } else { "ab\0" }
             } else if self.write_ {
-                if self.read_ { "r+b" } else { "wb" }
+                if self.read_ { "r+b\0" } else { "wb\0" }
             } else {
-                "rb"
+                "rb\0"
             };
-            let p_str = <P as crate::convert::AsRef<Path>>::as_ref(&path).as_str();
-            let f = File::open_mode(p_str, mode)?;
-            if let crate::option::Option::Some(m) = self.mode_ {
-                if let CoreResult::Ok(c_path) = CString::new(p_str.as_bytes()) {
-                    unsafe { let _ = chmod(c_path.as_ptr(), m & !0o022u32); }
-                }
+            let fp = unsafe { fdopen(fd, mode.as_ptr() as *const crate::ffi::c_char) };
+            if (fp as usize) == 0 {
+                let err = Error::last_os_error();
+                unsafe { let _ = c_close(fd); }
+                return CoreResult::Err(err);
             }
-            CoreResult::Ok(f)
+            CoreResult::Ok(File { fp, path: String::from(p_str) })
         }
     }
 
@@ -2925,7 +3173,7 @@ pub mod fs {
         if unsafe { remove(c.as_ptr()) } == 0 {
             CoreResult::Ok(())
         } else {
-            CoreResult::Err(Error::from(ErrorKind::NotFound))
+            CoreResult::Err(Error::last_os_error())
         }
     }
 
@@ -2937,7 +3185,7 @@ pub mod fs {
         if unsafe { mkdir(c.as_ptr(), 0o755) } == 0 {
             CoreResult::Ok(())
         } else {
-            CoreResult::Err(Error::from(ErrorKind::Other))
+            CoreResult::Err(Error::last_os_error())
         }
     }
 
@@ -2972,7 +3220,7 @@ pub mod fs {
         if unsafe { rmdir(c.as_ptr()) } == 0 {
             CoreResult::Ok(())
         } else {
-            CoreResult::Err(Error::from(ErrorKind::Other))
+            CoreResult::Err(Error::last_os_error())
         }
     }
 

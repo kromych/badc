@@ -185,22 +185,11 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
             }
-            // Trait object upcast coercion: `&dyn Sub` -> `&dyn Super` when supertrait vtable prefix matches.
+            // Trait object upcast coercion: `&dyn Sub` -> `&dyn Super`.
             if (!tm || sm)
-                && let (TypeKind::DynTrait(sdt), TypeKind::DynTrait(tdt)) = (
-                    self.sema.types.get(si).clone(),
-                    self.sema.types.get(ti).clone(),
-                )
-                && sdt.trait_id != tdt.trait_id
-                && self.can_upcast_dyn_prefix(si, ti)
+                && let Some(up) = self.try_build_dyn_upcast(expr.clone(), si, ti, target, span)
             {
-                return Ok(HirExpr {
-                    kind: HirExprKind::Cast {
-                        expr: Box::new(expr),
-                    },
-                    ty: target,
-                    span,
-                });
+                return Ok(up);
             }
             // `&mut T` -> `&T`.
             if sm && !tm && si == ti {
@@ -457,23 +446,27 @@ impl<'a> BodyChecker<'a> {
             }
         }
 
-        // Raw pointer unsizing to `dyn Trait`: `&T`/`*const T`/`*mut T` -> `*const dyn Trait`/`*mut dyn Trait`.
+        // Raw pointer unsizing / upcasting to `dyn Trait`.
         if let (Some(si), Some(ti)) = (
             self.sema.types.deref_inner(src),
             self.sema.types.deref_inner(target),
         ) && matches!(self.sema.types.get(target), TypeKind::Ptr { .. })
-            && !self.sema.types.is_unsized(si)
             && matches!(self.sema.types.get(ti), TypeKind::DynTrait(_))
         {
-            let vtable = self.sema.get_or_create_vtable(si, ti, span)?;
-            return Ok(HirExpr {
-                kind: HirExprKind::UnsizeToDyn {
-                    expr: Box::new(expr),
-                    vtable,
-                },
-                ty: target,
-                span,
-            });
+            if !self.sema.types.is_unsized(si) {
+                let vtable = self.sema.get_or_create_vtable(si, ti, span)?;
+                return Ok(HirExpr {
+                    kind: HirExprKind::UnsizeToDyn {
+                        expr: Box::new(expr),
+                        vtable,
+                    },
+                    ty: target,
+                    span,
+                });
+            }
+            if let Some(up) = self.try_build_dyn_upcast(expr.clone(), si, ti, target, span) {
+                return Ok(up);
+            }
         }
 
         // `&T` / `&mut T` -> `*const T` / `*mut T`, `&[E; N]` -> `*const [E]`, and `*mut T` -> `*const T`.
@@ -730,33 +723,10 @@ impl<'a> BodyChecker<'a> {
                 ty: df0.ty,
                 span,
             }
-        } else if let (TypeKind::DynTrait(sdt), TypeKind::DynTrait(tdt)) = (
-            self.sema.types.get(src_leaf).clone(),
-            self.sema.types.get(dst_leaf).clone(),
-        ) && sdt.fn_sig.is_none()
-            && tdt.fn_sig.is_none()
-            && (self
-                .sema
-                .collect_supertraits(TraitId(sdt.trait_id as u32))
-                .contains(&TraitId(tdt.trait_id as u32))
-                || (self.sema.traits[sdt.trait_id].decl.items.is_empty()
-                    && self.sema.traits[tdt.trait_id].decl.items.is_empty()
-                    && matches!(
-                        self.sema.traits[sdt.trait_id].decl.name.as_str(),
-                        "Send" | "Sync" | "Unpin"
-                    )
-                    && matches!(
-                        self.sema.traits[tdt.trait_id].decl.name.as_str(),
-                        "Send" | "Sync" | "Unpin"
-                    )))
+        } else if let Some(up) =
+            self.try_build_dyn_upcast(b_ptr.clone(), src_leaf, dst_leaf, df0.ty, span)
         {
-            HirExpr {
-                kind: HirExprKind::Cast {
-                    expr: Box::new(b_ptr),
-                },
-                ty: df0.ty,
-                span,
-            }
+            up
         } else {
             return Ok(None);
         };
@@ -882,33 +852,10 @@ impl<'a> BodyChecker<'a> {
                 ty: dst_ptr_ty,
                 span,
             }
-        } else if let (TypeKind::DynTrait(sdt), TypeKind::DynTrait(tdt)) = (
-            self.sema.types.get(src_inner).clone(),
-            self.sema.types.get(dst_inner).clone(),
-        ) && sdt.fn_sig.is_none()
-            && tdt.fn_sig.is_none()
-            && (self
-                .sema
-                .collect_supertraits(TraitId(sdt.trait_id as u32))
-                .contains(&TraitId(tdt.trait_id as u32))
-                || (self.sema.traits[sdt.trait_id].decl.items.is_empty()
-                    && self.sema.traits[tdt.trait_id].decl.items.is_empty()
-                    && matches!(
-                        self.sema.traits[sdt.trait_id].decl.name.as_str(),
-                        "Send" | "Sync" | "Unpin"
-                    )
-                    && matches!(
-                        self.sema.traits[tdt.trait_id].decl.name.as_str(),
-                        "Send" | "Sync" | "Unpin"
-                    )))
+        } else if let Some(up) =
+            self.try_build_dyn_upcast(b_ptr.clone(), src_leaf, dst_leaf, dst_ptr_ty, span)
         {
-            HirExpr {
-                kind: HirExprKind::Cast {
-                    expr: Box::new(b_ptr),
-                },
-                ty: dst_ptr_ty,
-                span,
-            }
+            up
         } else {
             return Ok(None);
         };
@@ -1883,12 +1830,124 @@ impl<'a> BodyChecker<'a> {
                 }
                 res.ok().map(|(cv, _)| cv)
             }
+            HirExprKind::UnionInit { field_idx, value } => {
+                let TypeKind::Union(ut) = self.sema.types.get(e.ty).clone() else {
+                    return None;
+                };
+                let cv = self.eval_hir_const(value)?;
+                let fi = ut.fields.get(*field_idx)?;
+                let mut bytes = vec![0u8; ut.size as usize];
+                let mut relocs = Vec::new();
+                let fsz = self.sema.types.size_of(fi.ty) as usize;
+                if fsz <= bytes.len() {
+                    cv.encode(&self.sema.types, fi.ty, 0, &mut bytes[..fsz], &mut relocs);
+                }
+                Some(ConstVal::Aggregate { bytes, relocs })
+            }
+            HirExprKind::Block { block, .. } => {
+                if !block.stmts.is_empty() {
+                    return None;
+                }
+                match &block.tail {
+                    Some(t) => self.eval_hir_const(t),
+                    None => Some(ConstVal::Unit),
+                }
+            }
+            HirExprKind::If {
+                cond,
+                then_blk,
+                else_expr,
+            } => match self.eval_hir_const(cond)? {
+                ConstVal::Bool(true) => {
+                    if !then_blk.stmts.is_empty() {
+                        return None;
+                    }
+                    match &then_blk.tail {
+                        Some(t) => self.eval_hir_const(t),
+                        None => Some(ConstVal::Unit),
+                    }
+                }
+                ConstVal::Bool(false) => match else_expr {
+                    Some(ee) => self.eval_hir_const(ee),
+                    None => Some(ConstVal::Unit),
+                },
+                _ => None,
+            },
+            HirExprKind::Binary { op, lhs, rhs } => {
+                let lv = self.eval_hir_const(lhs)?;
+                match (*op, &lv) {
+                    (BinOpKind::LogAnd, ConstVal::Bool(false)) => {
+                        return Some(ConstVal::Bool(false));
+                    }
+                    (BinOpKind::LogOr, ConstVal::Bool(true)) => return Some(ConstVal::Bool(true)),
+                    _ => {}
+                }
+                let rv = self.eval_hir_const(rhs)?;
+                match (lv, rv) {
+                    (ConstVal::Int(a), ConstVal::Int(b)) => {
+                        let signed = self.sema.types.is_signed_int(lhs.ty);
+                        crate::rust::sema::const_eval::eval_int_binop(
+                            *op,
+                            a,
+                            b,
+                            signed,
+                            &self.sema.types,
+                            lhs.ty,
+                            e.span,
+                        )
+                        .ok()
+                        .map(|(cv, _)| cv)
+                    }
+                    (ConstVal::Bool(a), ConstVal::Bool(b)) => Some(ConstVal::Bool(match op {
+                        BinOpKind::LogAnd | BinOpKind::BitAnd => a && b,
+                        BinOpKind::LogOr | BinOpKind::BitOr => a || b,
+                        BinOpKind::BitXor | BinOpKind::Ne => a != b,
+                        BinOpKind::Eq => a == b,
+                        BinOpKind::Lt => !a && b,
+                        BinOpKind::Le => !a || b,
+                        BinOpKind::Gt => a && !b,
+                        BinOpKind::Ge => a || !b,
+                        _ => return None,
+                    })),
+                    (ConstVal::Float(a), ConstVal::Float(b)) => match op {
+                        BinOpKind::Add => Some(ConstVal::Float(a + b)),
+                        BinOpKind::Sub => Some(ConstVal::Float(a - b)),
+                        BinOpKind::Mul => Some(ConstVal::Float(a * b)),
+                        BinOpKind::Div => Some(ConstVal::Float(a / b)),
+                        BinOpKind::Rem => Some(ConstVal::Float(a % b)),
+                        BinOpKind::Eq => Some(ConstVal::Bool(a == b)),
+                        BinOpKind::Ne => Some(ConstVal::Bool(a != b)),
+                        BinOpKind::Lt => Some(ConstVal::Bool(a < b)),
+                        BinOpKind::Le => Some(ConstVal::Bool(a <= b)),
+                        BinOpKind::Gt => Some(ConstVal::Bool(a > b)),
+                        BinOpKind::Ge => Some(ConstVal::Bool(a >= b)),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            }
             HirExprKind::Cast { expr: inner } => {
                 let iv = self.eval_hir_const(inner)?;
-                if self.sema.types.is_int(e.ty)
-                    && let ConstVal::Int(v) = iv
-                {
-                    return Some(ConstVal::Int(v));
+                if self.sema.types.is_int(e.ty) {
+                    let raw = match iv {
+                        ConstVal::Int(v) => v,
+                        ConstVal::Bool(b) => i128::from(b),
+                        ConstVal::Char(c) => i128::from(c),
+                        ConstVal::Float(f) => f as i128,
+                        _ => return None,
+                    };
+                    return Some(ConstVal::Int(crate::rust::sema::const_eval::mask_int(
+                        &self.sema.types,
+                        e.ty,
+                        raw,
+                    )));
+                }
+                if self.sema.types.is_float(e.ty) {
+                    return match iv {
+                        ConstVal::Int(v) => Some(ConstVal::Float(v as f64)),
+                        ConstVal::Float(f) => Some(ConstVal::Float(f)),
+                        _ => None,
+                    };
                 }
                 if matches!(
                     self.sema.types.get(e.ty),
@@ -1908,18 +1967,26 @@ impl<'a> BodyChecker<'a> {
                 op: UnaryOp::Neg,
                 expr: inner,
             } => match self.eval_hir_const(inner)? {
-                ConstVal::Int(v) => Some(ConstVal::Int(v.wrapping_neg())),
+                ConstVal::Int(v) => Some(ConstVal::Int(crate::rust::sema::const_eval::mask_int(
+                    &self.sema.types,
+                    e.ty,
+                    v.wrapping_neg(),
+                ))),
                 ConstVal::Float(f) => Some(ConstVal::Float(-f)),
                 _ => None,
             },
             HirExprKind::Unary {
                 op: UnaryOp::Not,
                 expr: inner,
-            } => match self.eval_hir_const(inner)? {
-                ConstVal::Bool(b) => Some(ConstVal::Bool(!b)),
-                ConstVal::Int(v) => Some(ConstVal::Int(!v)),
-                _ => None,
-            },
+            } => {
+                match self.eval_hir_const(inner)? {
+                    ConstVal::Bool(b) => Some(ConstVal::Bool(!b)),
+                    ConstVal::Int(v) => Some(ConstVal::Int(
+                        crate::rust::sema::const_eval::mask_int(&self.sema.types, e.ty, !v),
+                    )),
+                    _ => None,
+                }
+            }
             _ => None,
         }
     }

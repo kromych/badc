@@ -886,6 +886,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         text.push_str(msg);
         text.push('\n');
         self.emit_write_stderr_bytes(text.as_bytes());
+        if let Some(pc) = self.m.try_unwind_ent_pc {
+            let _ = self
+                .b
+                .call(pc, Vec::new(), 0, false, FpMask::EMPTY, CallConv::Target);
+        }
         let abort_bind = self.m.ensure_c_binding("abort");
         let _ = self
             .b
@@ -1791,6 +1796,25 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.b.store(a8, vt_ptr, StoreKind::I64);
                 IrVal::Addr(addr)
             }
+            HirExprKind::DynUpcast { expr, vtable_slot } => {
+                let v = self.eval_expr(expr);
+                if self.terminated {
+                    return IrVal::Void;
+                }
+                let src_addr = self.materialize_addr(v, expr.ty);
+                let data_ptr = self.b.load(src_addr, LoadKind::I64);
+                let src_vt_addr = self.b.binop_imm(BinOp::Add, src_addr, 8);
+                let old_vt = self.b.load(src_vt_addr, LoadKind::I64);
+                let slot_addr = self
+                    .b
+                    .binop_imm(BinOp::Add, old_vt, (vtable_slot * 8) as i64);
+                let new_vt = self.b.load(slot_addr, LoadKind::I64);
+                let addr = self.alloc_temp_addr(ty);
+                self.b.store(addr, data_ptr, StoreKind::I64);
+                let a8 = self.b.binop_imm(BinOp::Add, addr, 8);
+                self.b.store(a8, new_vt, StoreKind::I64);
+                IrVal::Addr(addr)
+            }
             HirExprKind::Transmute(inner) => {
                 let v = self.eval_expr(inner);
                 if self.terminated || self.types().is_zero_sized(ty) {
@@ -2251,6 +2275,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     }
                 } else {
                     self.emit_write_stderr_bytes(b"panicked\n");
+                }
+                if let Some(pc) = self.m.try_unwind_ent_pc {
+                    let _ = self
+                        .b
+                        .call(pc, Vec::new(), 0, false, FpMask::EMPTY, CallConv::Target);
                 }
                 let abort_bind = self.m.ensure_c_binding("abort");
                 let _ = self

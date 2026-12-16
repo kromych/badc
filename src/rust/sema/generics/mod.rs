@@ -58,6 +58,7 @@ pub(crate) struct SubstEnv {
     pub consts: BTreeMap<String, (i128, TypeId)>,
     pub trait_bound_args: BTreeMap<String, Vec<(TraitId, Vec<TypeId>)>>,
     pub ty_trait_bound_args: BTreeMap<TypeId, Vec<(TraitId, Vec<TypeId>)>>,
+    pub trait_header_bound: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -2948,6 +2949,11 @@ impl Sema {
             Ok(v) => v,
             Err(e) => {
                 self.mono_fns.remove(&cache_key);
+                if self.fn_sigs.len() == fid.0 as usize + 1 {
+                    self.fn_sigs.pop();
+                } else {
+                    self.push_discarded_hir_fn(fid, file, decl.span);
+                }
                 return Err(e);
             }
         };

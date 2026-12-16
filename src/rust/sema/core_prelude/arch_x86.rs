@@ -216,6 +216,27 @@ pub mod __arch_x86 {
     pub unsafe fn _mm_loadu_epi32(mem_addr: *const i32) -> __m128i {
         _mm_loadu_si128(mem_addr as *const __m128i)
     }
+    pub unsafe fn _mm_lddqu_si128(mem_addr: *const __m128i) -> __m128i {
+        _mm_loadu_si128(mem_addr)
+    }
+    pub unsafe fn _mm_max_epu8(a: __m128i, b: __m128i) -> __m128i {
+        let mut out = [0u8; 16];
+        let mut i = 0;
+        while i < 16 {
+            out[i] = if a.0[i] >= b.0[i] { a.0[i] } else { b.0[i] };
+            i += 1;
+        }
+        __m128i(out)
+    }
+    pub unsafe fn _mm_min_epu8(a: __m128i, b: __m128i) -> __m128i {
+        let mut out = [0u8; 16];
+        let mut i = 0;
+        while i < 16 {
+            out[i] = if a.0[i] <= b.0[i] { a.0[i] } else { b.0[i] };
+            i += 1;
+        }
+        __m128i(out)
+    }
     pub unsafe fn _mm_store_si128(mem_addr: *mut __m128i, a: __m128i) {
         _mm_storeu_si128(mem_addr, a);
     }
@@ -491,6 +512,104 @@ pub mod __arch_x86 {
             __w_u64(&mut out, i, v);
             i += 1;
         }
+        __m128i(out)
+    }
+    pub unsafe fn _mm_slli_epi64(a: __m128i, imm8: i32) -> __m128i {
+        let mut out = [0u8; 16];
+        let sh = imm8 as u32;
+        let mut i = 0;
+        while i < 2 {
+            let v = if sh >= 64 { 0 } else { __r_u64(&a.0, i) << sh };
+            __w_u64(&mut out, i, v);
+            i += 1;
+        }
+        __m128i(out)
+    }
+    pub unsafe fn _mm_blend_epi16(a: __m128i, b: __m128i, imm8: i32) -> __m128i {
+        let mut out = [0u8; 16];
+        let mut i = 0;
+        while i < 8 {
+            let v = if ((imm8 >> (i as i32)) & 1) != 0 {
+                __r_u16(&b.0, i)
+            } else {
+                __r_u16(&a.0, i)
+            };
+            __w_u16(&mut out, i, v);
+            i += 1;
+        }
+        __m128i(out)
+    }
+    fn __sha256_s0(x: u32) -> u32 {
+        x.rotate_right(7) ^ x.rotate_right(18) ^ (x >> 3)
+    }
+    fn __sha256_s1(x: u32) -> u32 {
+        x.rotate_right(17) ^ x.rotate_right(19) ^ (x >> 10)
+    }
+    pub unsafe fn _mm_sha256msg1_epu32(a: __m128i, b: __m128i) -> __m128i {
+        let w0 = __r_u32(&a.0, 0);
+        let w1 = __r_u32(&a.0, 1);
+        let w2 = __r_u32(&a.0, 2);
+        let w3 = __r_u32(&a.0, 3);
+        let w4 = __r_u32(&b.0, 0);
+        let mut out = [0u8; 16];
+        __w_u32(&mut out, 0, w0.wrapping_add(__sha256_s0(w1)));
+        __w_u32(&mut out, 1, w1.wrapping_add(__sha256_s0(w2)));
+        __w_u32(&mut out, 2, w2.wrapping_add(__sha256_s0(w3)));
+        __w_u32(&mut out, 3, w3.wrapping_add(__sha256_s0(w4)));
+        __m128i(out)
+    }
+    pub unsafe fn _mm_sha256msg2_epu32(a: __m128i, b: __m128i) -> __m128i {
+        let w14 = __r_u32(&b.0, 2);
+        let w15 = __r_u32(&b.0, 3);
+        let w16 = __r_u32(&a.0, 0).wrapping_add(__sha256_s1(w14));
+        let w17 = __r_u32(&a.0, 1).wrapping_add(__sha256_s1(w15));
+        let w18 = __r_u32(&a.0, 2).wrapping_add(__sha256_s1(w16));
+        let w19 = __r_u32(&a.0, 3).wrapping_add(__sha256_s1(w17));
+        let mut out = [0u8; 16];
+        __w_u32(&mut out, 0, w16);
+        __w_u32(&mut out, 1, w17);
+        __w_u32(&mut out, 2, w18);
+        __w_u32(&mut out, 3, w19);
+        __m128i(out)
+    }
+    pub unsafe fn _mm_sha256rnds2_epu32(a: __m128i, b: __m128i, k: __m128i) -> __m128i {
+        let a0 = __r_u32(&b.0, 3);
+        let b0 = __r_u32(&b.0, 2);
+        let c0 = __r_u32(&a.0, 3);
+        let d0 = __r_u32(&a.0, 2);
+        let e0 = __r_u32(&b.0, 1);
+        let f0 = __r_u32(&b.0, 0);
+        let g0 = __r_u32(&a.0, 1);
+        let h0 = __r_u32(&a.0, 0);
+        let wk0 = __r_u32(&k.0, 0);
+        let wk1 = __r_u32(&k.0, 1);
+        let ch0 = (e0 & f0) ^ (!e0 & g0);
+        let maj0 = (a0 & b0) ^ (a0 & c0) ^ (b0 & c0);
+        let s0_0 = a0.rotate_right(2) ^ a0.rotate_right(13) ^ a0.rotate_right(22);
+        let s1_0 = e0.rotate_right(6) ^ e0.rotate_right(11) ^ e0.rotate_right(25);
+        let t1_0 = h0.wrapping_add(s1_0).wrapping_add(ch0).wrapping_add(wk0);
+        let a1 = t1_0.wrapping_add(s0_0).wrapping_add(maj0);
+        let b1 = a0;
+        let c1 = b0;
+        let d1 = c0;
+        let e1 = d0.wrapping_add(t1_0);
+        let f1 = e0;
+        let g1 = f0;
+        let h1 = g0;
+        let ch1 = (e1 & f1) ^ (!e1 & g1);
+        let maj1 = (a1 & b1) ^ (a1 & c1) ^ (b1 & c1);
+        let s0_1 = a1.rotate_right(2) ^ a1.rotate_right(13) ^ a1.rotate_right(22);
+        let s1_1 = e1.rotate_right(6) ^ e1.rotate_right(11) ^ e1.rotate_right(25);
+        let t1_1 = h1.wrapping_add(s1_1).wrapping_add(ch1).wrapping_add(wk1);
+        let a2 = t1_1.wrapping_add(s0_1).wrapping_add(maj1);
+        let b2 = a1;
+        let e2 = d1.wrapping_add(t1_1);
+        let f2 = e1;
+        let mut out = [0u8; 16];
+        __w_u32(&mut out, 0, f2);
+        __w_u32(&mut out, 1, e2);
+        __w_u32(&mut out, 2, b2);
+        __w_u32(&mut out, 3, a2);
         __m128i(out)
     }
     pub unsafe fn _mm_insert_epi64(a: __m128i, i: i64, imm8: i32) -> __m128i {
@@ -959,6 +1078,27 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
+    pub unsafe fn _mm256_lddqu_si256(mem_addr: *const __m256i) -> __m256i {
+        _mm256_loadu_si256(mem_addr)
+    }
+    pub unsafe fn _mm256_max_epu8(a: __m256i, b: __m256i) -> __m256i {
+        let mut out = [0u8; 32];
+        let mut i = 0;
+        while i < 32 {
+            out[i] = if a.0[i] >= b.0[i] { a.0[i] } else { b.0[i] };
+            i += 1;
+        }
+        __m256i(out)
+    }
+    pub unsafe fn _mm256_min_epu8(a: __m256i, b: __m256i) -> __m256i {
+        let mut out = [0u8; 32];
+        let mut i = 0;
+        while i < 32 {
+            out[i] = if a.0[i] <= b.0[i] { a.0[i] } else { b.0[i] };
+            i += 1;
+        }
+        __m256i(out)
+    }
     pub unsafe fn _mm256_store_si256(mem_addr: *mut __m256i, a: __m256i) {
         _mm256_storeu_si256(mem_addr, a);
     }
@@ -1098,6 +1238,32 @@ pub mod __arch_x86 {
         let mut i = 0;
         while i < 16 { out[i] = a.0[off + i]; i += 1; }
         __m128i(out)
+    }
+    pub unsafe fn _mm256_extractf128_si256(a: __m256i, imm8: i32) -> __m128i {
+        _mm256_extracti128_si256(a, imm8)
+    }
+    pub unsafe fn _mm256_inserti128_si256(a: __m256i, b: __m128i, imm8: i32) -> __m256i {
+        let off = if (imm8 & 1) != 0 { 16 } else { 0 };
+        let mut out = a.0;
+        let mut i = 0;
+        while i < 16 { out[off + i] = b.0[i]; i += 1; }
+        __m256i(out)
+    }
+    pub unsafe fn _mm256_insertf128_si256(a: __m256i, b: __m128i, imm8: i32) -> __m256i {
+        _mm256_inserti128_si256(a, b, imm8)
+    }
+    pub unsafe fn _mm256_set_m128i(hi: __m128i, lo: __m128i) -> __m256i {
+        let mut out = [0u8; 32];
+        let mut i = 0;
+        while i < 16 {
+            out[i] = lo.0[i];
+            out[16 + i] = hi.0[i];
+            i += 1;
+        }
+        __m256i(out)
+    }
+    pub unsafe fn _mm256_setr_m128i(lo: __m128i, hi: __m128i) -> __m256i {
+        _mm256_set_m128i(hi, lo)
     }
     pub unsafe fn _mm256_extract_epi8(a: __m256i, imm8: i32) -> i32 {
         a.0[(imm8 & 31) as usize] as i32
@@ -1320,6 +1486,28 @@ pub mod __arch_x86 {
         while i < 8 {
             let v = if sh >= 32 { 0 } else { __r_u32(&a.0, i) << sh };
             __w_u32(&mut out, i, v);
+            i += 1;
+        }
+        __m256i(out)
+    }
+    pub unsafe fn _mm256_srli_epi64(a: __m256i, imm8: i32) -> __m256i {
+        let mut out = [0u8; 32];
+        let sh = imm8 as u32;
+        let mut i = 0;
+        while i < 4 {
+            let v = if sh >= 64 { 0 } else { __r_u64(&a.0, i) >> sh };
+            __w_u64(&mut out, i, v);
+            i += 1;
+        }
+        __m256i(out)
+    }
+    pub unsafe fn _mm256_slli_epi64(a: __m256i, imm8: i32) -> __m256i {
+        let mut out = [0u8; 32];
+        let sh = imm8 as u32;
+        let mut i = 0;
+        while i < 4 {
+            let v = if sh >= 64 { 0 } else { __r_u64(&a.0, i) << sh };
+            __w_u64(&mut out, i, v);
             i += 1;
         }
         __m256i(out)

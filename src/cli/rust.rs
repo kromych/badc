@@ -4,9 +4,9 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use badc::rust::{
-    CfgContext, CompileOptions, FileId, LineMap, MacroDef, ModuleGraph, ParseEnv, RustError,
-    SourceFile, collect_mod_decls, compile_graph_with_links, parse_with_env,
-    prescan_exported_macros,
+    CfgContext, CompileOptions, FileId, HirProgram, LineMap, LowerOptions, MacroDef, ModuleGraph,
+    ParseEnv, RustError, SourceFile, analyze_graph, collect_mod_decls, lower_to_program,
+    parse_with_env, prescan_exported_macros,
 };
 use badc::{NativeOptions, OnDemandSources, OutputKind, Vm};
 
@@ -63,7 +63,7 @@ pub(crate) fn run_rust(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
     }
 
     if cli.syntax_only {
-        let _ = compile_rust_sources(&cli, &rust_sources, stdin);
+        let _ = analyze_rust_sources(&cli, &rust_sources, stdin);
         return;
     }
 
@@ -122,6 +122,21 @@ fn compile_rust_sources_with_links(
     rust_sources: &[String],
     stdin: &StdinSource,
 ) -> (badc::Program, Vec<(String, Option<String>)>) {
+    let (mut hir, opts) = analyze_rust_sources(cli, rust_sources, stdin);
+    badc::rust::irgen::prune_unreachable_bodies(&mut hir, opts.test_mode);
+    let links = hir.native_links.clone();
+    let lower = LowerOptions {
+        runtime_checks: opts.runtime_checks,
+        test_mode: opts.test_mode,
+    };
+    (lower_to_program(&hir, opts.target, lower), links)
+}
+
+fn analyze_rust_sources(
+    cli: &Cli,
+    rust_sources: &[String],
+    stdin: &StdinSource,
+) -> (HirProgram, CompileOptions) {
     let opts = build_compile_options(cli);
     let cfg = opts.cfg_context();
     let root_path = &rust_sources[0];
@@ -756,10 +771,19 @@ fn compile_rust_sources_with_links(
 
     let mut file_meta: Vec<(String, String, LineMap)> = files
         .iter()
-        .zip(file_texts.iter())
-        .map(|(f, t)| (f.path.clone(), t.clone(), f.line_map.clone()))
+        .zip(file_texts)
+        .map(|(f, t)| (f.path.clone(), t, f.line_map.clone()))
         .collect();
     file_meta.extend(extra_file_meta);
+    drop(file_search_dirs);
+    drop(file_own_dirs);
+    drop(file_crates);
+    drop(file_scope_macros);
+    drop(path_to_id);
+    drop(extern_macros);
+    drop(parsed_exported);
+    drop(dep_map);
+    drop(func_pm);
 
     let mut extern_crate_deps: BTreeMap<(Option<String>, String), String> = BTreeMap::new();
     for (owner, alias, target) in &cli.front.rust_extern_deps {
@@ -778,8 +802,8 @@ fn compile_rust_sources_with_links(
         extern_crate_deps,
     };
 
-    match compile_graph_with_links(graph, &opts) {
-        Ok(res) => res,
+    match analyze_graph(graph, &opts) {
+        Ok(hir) => (hir, opts),
         Err(errs) => {
             print_rust_errors(&errs, &file_meta);
             std::process::exit(1);

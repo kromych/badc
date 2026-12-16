@@ -1067,7 +1067,7 @@ pub mod time {
 
     #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
     pub struct SystemTime {
-        secs: u64,
+        secs: i64,
         nanos: u32,
     }
 
@@ -1077,14 +1077,14 @@ pub mod time {
         pub const UNIX_EPOCH: SystemTime = SystemTime { secs: 0, nanos: 0 };
 
         pub const fn __from_unix(secs: u64, nanos: u32) -> SystemTime {
-            SystemTime { secs, nanos }
+            SystemTime { secs: secs as i64, nanos }
         }
 
         pub fn now() -> SystemTime {
             let mut ts = __Timespec { tv_sec: 0, tv_nsec: 0 };
             unsafe { let _ = clock_gettime(0, &mut ts as *mut __Timespec); }
             SystemTime {
-                secs: if ts.tv_sec > 0 { ts.tv_sec as u64 } else { 0 },
+                secs: ts.tv_sec as i64,
                 nanos: if ts.tv_nsec > 0 { ts.tv_nsec as u32 } else { 0 },
             }
         }
@@ -1092,16 +1092,28 @@ pub mod time {
         pub fn duration_since(&self, earlier: SystemTime) -> crate::result::Result<Duration, SystemTimeError> {
             if self.secs < earlier.secs || (self.secs == earlier.secs && self.nanos < earlier.nanos) {
                 let d = if earlier.nanos >= self.nanos {
-                    Duration { secs: earlier.secs - self.secs, nanos: earlier.nanos - self.nanos }
+                    Duration {
+                        secs: ((earlier.secs as i128) - (self.secs as i128)) as u64,
+                        nanos: earlier.nanos - self.nanos,
+                    }
                 } else {
-                    Duration { secs: earlier.secs - self.secs - 1, nanos: earlier.nanos + 1_000_000_000 - self.nanos }
+                    Duration {
+                        secs: ((earlier.secs as i128) - (self.secs as i128) - 1) as u64,
+                        nanos: earlier.nanos + 1_000_000_000 - self.nanos,
+                    }
                 };
                 return crate::result::Result::Err(SystemTimeError(d));
             }
             if self.nanos >= earlier.nanos {
-                crate::result::Result::Ok(Duration { secs: self.secs - earlier.secs, nanos: self.nanos - earlier.nanos })
+                crate::result::Result::Ok(Duration {
+                    secs: ((self.secs as i128) - (earlier.secs as i128)) as u64,
+                    nanos: self.nanos - earlier.nanos,
+                })
             } else {
-                crate::result::Result::Ok(Duration { secs: self.secs - earlier.secs - 1, nanos: self.nanos + 1_000_000_000 - earlier.nanos })
+                crate::result::Result::Ok(Duration {
+                    secs: ((self.secs as i128) - (earlier.secs as i128) - 1) as u64,
+                    nanos: self.nanos + 1_000_000_000 - earlier.nanos,
+                })
             }
         }
 
@@ -1111,41 +1123,33 @@ pub mod time {
 
         pub fn checked_add(&self, duration: Duration) -> crate::option::Option<SystemTime> {
             let total_nanos = (self.nanos as u64) + (duration.nanos as u64);
-            let carry = total_nanos / 1_000_000_000;
+            let carry = (total_nanos / 1_000_000_000) as i128;
             let nanos = (total_nanos % 1_000_000_000) as u32;
-            match self.secs.checked_add(duration.secs) {
-                crate::option::Option::Some(s) => match s.checked_add(carry) {
-                    crate::option::Option::Some(secs) => {
-                        crate::option::Option::Some(SystemTime { secs, nanos })
-                    }
-                    crate::option::Option::None => crate::option::Option::None,
-                },
-                crate::option::Option::None => crate::option::Option::None,
+            let total_secs = (self.secs as i128) + (duration.secs as i128) + carry;
+            if total_secs >= (i64::MIN as i128) && total_secs <= (i64::MAX as i128) {
+                crate::option::Option::Some(SystemTime {
+                    secs: total_secs as i64,
+                    nanos,
+                })
+            } else {
+                crate::option::Option::None
             }
         }
 
         pub fn checked_sub(&self, duration: Duration) -> crate::option::Option<SystemTime> {
-            if self.nanos >= duration.nanos {
-                match self.secs.checked_sub(duration.secs) {
-                    crate::option::Option::Some(secs) => crate::option::Option::Some(SystemTime {
-                        secs,
-                        nanos: self.nanos - duration.nanos,
-                    }),
-                    crate::option::Option::None => crate::option::Option::None,
-                }
+            let (nanos, borrow) = if self.nanos >= duration.nanos {
+                (self.nanos - duration.nanos, 0i128)
             } else {
-                match self.secs.checked_sub(duration.secs) {
-                    crate::option::Option::Some(s) => match s.checked_sub(1) {
-                        crate::option::Option::Some(secs) => {
-                            crate::option::Option::Some(SystemTime {
-                                secs,
-                                nanos: self.nanos + 1_000_000_000 - duration.nanos,
-                            })
-                        }
-                        crate::option::Option::None => crate::option::Option::None,
-                    },
-                    crate::option::Option::None => crate::option::Option::None,
-                }
+                (self.nanos + 1_000_000_000 - duration.nanos, 1i128)
+            };
+            let total_secs = (self.secs as i128) - (duration.secs as i128) - borrow;
+            if total_secs >= (i64::MIN as i128) && total_secs <= (i64::MAX as i128) {
+                crate::option::Option::Some(SystemTime {
+                    secs: total_secs as i64,
+                    nanos,
+                })
+            } else {
+                crate::option::Option::None
             }
         }
     }
@@ -1462,6 +1466,34 @@ pub mod array {
         unsafe { out.assume_init() }
     }
 
+    pub fn each_ref<'a, T, const N: usize>(arr: &'a [T; N]) -> [&'a T; N] {
+        let src = (arr as *const [T; N]) as *const T;
+        let mut out = crate::mem::MaybeUninit::<[&'a T; N]>::uninit();
+        let dst = out.as_mut_ptr() as *mut &'a T;
+        let mut i: usize = 0;
+        while i < N {
+            unsafe {
+                dst.add(i).write(&*src.add(i));
+            }
+            i += 1;
+        }
+        unsafe { out.assume_init() }
+    }
+
+    pub fn each_mut<'a, T, const N: usize>(arr: &'a mut [T; N]) -> [&'a mut T; N] {
+        let src = (arr as *mut [T; N]) as *mut T;
+        let mut out = crate::mem::MaybeUninit::<[&'a mut T; N]>::uninit();
+        let dst = out.as_mut_ptr() as *mut &'a mut T;
+        let mut i: usize = 0;
+        while i < N {
+            unsafe {
+                dst.add(i).write(&mut *src.add(i));
+            }
+            i += 1;
+        }
+        unsafe { out.assume_init() }
+    }
+
     pub fn from_fn<T, const N: usize, F: FnMut(usize) -> T>(mut cb: F) -> [T; N] {
         let mut arr: [crate::mem::MaybeUninit<T>; N] = unsafe {
             crate::mem::MaybeUninit::<[crate::mem::MaybeUninit<T>; N]>::uninit().assume_init()
@@ -1649,6 +1681,85 @@ pub mod arch {
         #[repr(C, align(16))]
         #[derive(Copy, Clone, Debug)]
         pub struct float64x2_t(pub [f64; 2]);
+        #[repr(C)]
+        #[derive(Copy, Clone, Debug)]
+        pub struct uint8x16x2_t(pub uint8x16_t, pub uint8x16_t);
+        #[repr(C)]
+        #[derive(Copy, Clone, Debug)]
+        pub struct uint8x16x3_t(pub uint8x16_t, pub uint8x16_t, pub uint8x16_t);
+        #[repr(C)]
+        #[derive(Copy, Clone, Debug)]
+        pub struct uint8x16x4_t(pub uint8x16_t, pub uint8x16_t, pub uint8x16_t, pub uint8x16_t);
+        #[repr(C)]
+        #[derive(Copy, Clone, Debug)]
+        pub struct uint8x8x2_t(pub uint8x8_t, pub uint8x8_t);
+        #[repr(C)]
+        #[derive(Copy, Clone, Debug)]
+        pub struct uint8x8x3_t(pub uint8x8_t, pub uint8x8_t, pub uint8x8_t);
+        #[repr(C)]
+        #[derive(Copy, Clone, Debug)]
+        pub struct uint8x8x4_t(pub uint8x8_t, pub uint8x8_t, pub uint8x8_t, pub uint8x8_t);
+        #[repr(C)]
+        #[derive(Copy, Clone, Debug)]
+        pub struct int8x16x2_t(pub int8x16_t, pub int8x16_t);
+        #[repr(C)]
+        #[derive(Copy, Clone, Debug)]
+        pub struct int8x16x3_t(pub int8x16_t, pub int8x16_t, pub int8x16_t);
+        #[repr(C)]
+        #[derive(Copy, Clone, Debug)]
+        pub struct int8x16x4_t(pub int8x16_t, pub int8x16_t, pub int8x16_t, pub int8x16_t);
+        #[repr(C)]
+        #[derive(Copy, Clone, Debug)]
+        pub struct uint16x8x2_t(pub uint16x8_t, pub uint16x8_t);
+        #[repr(C)]
+        #[derive(Copy, Clone, Debug)]
+        pub struct uint16x8x3_t(pub uint16x8_t, pub uint16x8_t, pub uint16x8_t);
+        #[repr(C)]
+        #[derive(Copy, Clone, Debug)]
+        pub struct uint16x8x4_t(pub uint16x8_t, pub uint16x8_t, pub uint16x8_t, pub uint16x8_t);
+        #[repr(C)]
+        #[derive(Copy, Clone, Debug)]
+        pub struct uint32x4x2_t(pub uint32x4_t, pub uint32x4_t);
+        #[repr(C)]
+        #[derive(Copy, Clone, Debug)]
+        pub struct uint32x4x3_t(pub uint32x4_t, pub uint32x4_t, pub uint32x4_t);
+        #[repr(C)]
+        #[derive(Copy, Clone, Debug)]
+        pub struct uint32x4x4_t(pub uint32x4_t, pub uint32x4_t, pub uint32x4_t, pub uint32x4_t);
+        #[repr(C)]
+        #[derive(Copy, Clone, Debug)]
+        pub struct uint64x2x2_t(pub uint64x2_t, pub uint64x2_t);
+        #[repr(C)]
+        #[derive(Copy, Clone, Debug)]
+        pub struct uint64x2x3_t(pub uint64x2_t, pub uint64x2_t, pub uint64x2_t);
+        #[repr(C)]
+        #[derive(Copy, Clone, Debug)]
+        pub struct uint64x2x4_t(pub uint64x2_t, pub uint64x2_t, pub uint64x2_t, pub uint64x2_t);
+
+        pub unsafe fn vld1q_u8_x2(ptr: *const u8) -> uint8x16x2_t {
+            uint8x16x2_t(vld1q_u8(ptr), vld1q_u8(ptr.add(16)))
+        }
+        pub unsafe fn vld1q_u8_x3(ptr: *const u8) -> uint8x16x3_t {
+            uint8x16x3_t(vld1q_u8(ptr), vld1q_u8(ptr.add(16)), vld1q_u8(ptr.add(32)))
+        }
+        pub unsafe fn vld1q_u8_x4(ptr: *const u8) -> uint8x16x4_t {
+            uint8x16x4_t(vld1q_u8(ptr), vld1q_u8(ptr.add(16)), vld1q_u8(ptr.add(32)), vld1q_u8(ptr.add(48)))
+        }
+        pub unsafe fn vst1q_u8_x2(ptr: *mut u8, a: uint8x16x2_t) {
+            vst1q_u8(ptr, a.0);
+            vst1q_u8(ptr.add(16), a.1);
+        }
+        pub unsafe fn vst1q_u8_x3(ptr: *mut u8, a: uint8x16x3_t) {
+            vst1q_u8(ptr, a.0);
+            vst1q_u8(ptr.add(16), a.1);
+            vst1q_u8(ptr.add(32), a.2);
+        }
+        pub unsafe fn vst1q_u8_x4(ptr: *mut u8, a: uint8x16x4_t) {
+            vst1q_u8(ptr, a.0);
+            vst1q_u8(ptr.add(16), a.1);
+            vst1q_u8(ptr.add(32), a.2);
+            vst1q_u8(ptr.add(48), a.3);
+        }
 
         pub unsafe fn vdupq_n_u8(val: u8) -> uint8x16_t {
             uint8x16_t([val; 16])
@@ -1826,6 +1937,79 @@ pub mod arch {
                 i += 1;
             }
             uint64x1_t([v])
+        }
+        pub unsafe fn vld1_u8(ptr: *const u8) -> uint8x8_t {
+            let mut out = [0u8; 8];
+            let mut i: usize = 0;
+            while i < 8 {
+                out[i] = *ptr.add(i);
+                i += 1;
+            }
+            uint8x8_t(out)
+        }
+        pub unsafe fn vst1_u8(ptr: *mut u8, val: uint8x8_t) {
+            let mut i: usize = 0;
+            while i < 8 {
+                *ptr.add(i) = val.0[i];
+                i += 1;
+            }
+        }
+        pub unsafe fn vdup_n_u8(value: u8) -> uint8x8_t {
+            uint8x8_t([value; 8])
+        }
+        pub unsafe fn vceq_u8(a: uint8x8_t, b: uint8x8_t) -> uint8x8_t {
+            let mut out = [0u8; 8];
+            let mut i: usize = 0;
+            while i < 8 {
+                out[i] = if a.0[i] == b.0[i] { 0xFF } else { 0 };
+                i += 1;
+            }
+            uint8x8_t(out)
+        }
+        pub unsafe fn vreinterpret_s8_u8(a: uint8x8_t) -> int8x8_t {
+            let mut out = [0i8; 8];
+            let mut i: usize = 0;
+            while i < 8 {
+                out[i] = a.0[i] as i8;
+                i += 1;
+            }
+            int8x8_t(out)
+        }
+        pub unsafe fn vreinterpret_u8_s8(a: int8x8_t) -> uint8x8_t {
+            let mut out = [0u8; 8];
+            let mut i: usize = 0;
+            while i < 8 {
+                out[i] = a.0[i] as u8;
+                i += 1;
+            }
+            uint8x8_t(out)
+        }
+        pub unsafe fn vcltz_s8(a: int8x8_t) -> uint8x8_t {
+            let mut out = [0u8; 8];
+            let mut i: usize = 0;
+            while i < 8 {
+                out[i] = if a.0[i] < 0 { 0xFF } else { 0 };
+                i += 1;
+            }
+            uint8x8_t(out)
+        }
+        pub unsafe fn vcgez_s8(a: int8x8_t) -> uint8x8_t {
+            let mut out = [0u8; 8];
+            let mut i: usize = 0;
+            while i < 8 {
+                out[i] = if a.0[i] >= 0 { 0xFF } else { 0 };
+                i += 1;
+            }
+            uint8x8_t(out)
+        }
+        pub unsafe fn vorr_u8(a: uint8x8_t, b: uint8x8_t) -> uint8x8_t {
+            let mut out = [0u8; 8];
+            let mut i: usize = 0;
+            while i < 8 {
+                out[i] = a.0[i] | b.0[i];
+                i += 1;
+            }
+            uint8x8_t(out)
         }
         pub fn vreinterpretq_u64_u8(a: uint8x16_t) -> uint64x2_t {
             let mut lo: u64 = 0;
@@ -2875,6 +3059,16 @@ macro_rules! impl_uint_ext {
                 let r = self.wrapping_sub(rhs);
                 (r, self < rhs)
             }
+            pub const fn carrying_add(self, rhs: $t, carry: bool) -> ($t, bool) {
+                let (a, b) = self.overflowing_add(rhs);
+                let (c, d) = a.overflowing_add(carry as $t);
+                (c, b | d)
+            }
+            pub const fn borrowing_sub(self, rhs: $t, borrow: bool) -> ($t, bool) {
+                let (a, b) = self.overflowing_sub(rhs);
+                let (c, d) = a.overflowing_sub(borrow as $t);
+                (c, b | d)
+            }
             pub const fn overflowing_mul(self, rhs: $t) -> ($t, bool) {
                 let r = self.wrapping_mul(rhs);
                 let ov = self != 0 && rhs != 0 && (self > (<$t>::MAX / rhs));
@@ -2941,6 +3135,12 @@ macro_rules! impl_uint_ext {
                 self / rhs
             }
             pub const fn rem_euclid(self, rhs: $t) -> $t {
+                self % rhs
+            }
+            pub const fn wrapping_div_euclid(self, rhs: $t) -> $t {
+                self / rhs
+            }
+            pub const fn wrapping_rem_euclid(self, rhs: $t) -> $t {
                 self % rhs
             }
             pub const fn checked_div_euclid(self, rhs: $t) -> crate::option::Option<$t> {
@@ -3223,6 +3423,16 @@ macro_rules! impl_sint_ext {
                 let ov = (rhs > 0 && r > self) || (rhs < 0 && r < self);
                 (r, ov)
             }
+            pub const fn carrying_add(self, rhs: $t, carry: bool) -> ($t, bool) {
+                let (a, b) = self.overflowing_add(rhs);
+                let (c, d) = a.overflowing_add(carry as $t);
+                (c, b != d)
+            }
+            pub const fn borrowing_sub(self, rhs: $t, borrow: bool) -> ($t, bool) {
+                let (a, b) = self.overflowing_sub(rhs);
+                let (c, d) = a.overflowing_sub(borrow as $t);
+                (c, b != d)
+            }
             pub const fn overflowing_mul(self, rhs: $t) -> ($t, bool) {
                 let r = self.wrapping_mul(rhs);
                 let ov = if self == 0 || rhs == 0 {
@@ -3387,6 +3597,20 @@ macro_rules! impl_sint_ext {
                     if rhs < 0 { r - rhs } else { r + rhs }
                 } else {
                     r
+                }
+            }
+            pub const fn wrapping_div_euclid(self, rhs: $t) -> $t {
+                if self == <$t>::MIN && rhs == -1 {
+                    <$t>::MIN
+                } else {
+                    self.div_euclid(rhs)
+                }
+            }
+            pub const fn wrapping_rem_euclid(self, rhs: $t) -> $t {
+                if self == <$t>::MIN && rhs == -1 {
+                    0
+                } else {
+                    self.rem_euclid(rhs)
                 }
             }
             pub const fn checked_div_euclid(self, rhs: $t) -> crate::option::Option<$t> {

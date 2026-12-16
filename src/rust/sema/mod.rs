@@ -98,6 +98,7 @@ pub(crate) struct ModuleScope {
     pub path_prefix: String,
     pub crate_root: usize,
     pub parent: Option<usize>,
+    pub is_transparent_scope: bool,
     pub submodules: BTreeMap<String, usize>,
     pub types: BTreeMap<String, TypeId>,
     pub consts: BTreeMap<String, (ConstVal, TypeId)>,
@@ -294,10 +295,10 @@ pub(crate) struct Sema {
     pub(crate) deferred_async_consts: Vec<DeferredAsyncConst>,
     pub(crate) deferred_async_const_cache: BTreeMap<(TypeId, String), GlobalId>,
     pub(crate) static_vals: BTreeMap<GlobalId, ConstVal>,
-    pub(crate) local_item_types: BTreeMap<(FileId, Option<TypeId>, Span, String), TypeId>,
+    pub(crate) local_item_types: BTreeMap<(FileId, Option<TypeId>, Span, Span, String), TypeId>,
     pub(crate) local_generic_types: BTreeMap<(FileId, Span, String), GenericTypeId>,
     pub(crate) local_traits: BTreeMap<(FileId, Span, String), TraitId>,
-    pub(crate) local_impl_spans: BTreeSet<(FileId, Option<TypeId>, Span, String)>,
+    pub(crate) local_impl_spans: BTreeSet<(FileId, Option<TypeId>, Span, Span, String)>,
     pub(crate) derived_partial_eq: BTreeSet<TypeId>,
     pub(crate) derived_clone_impls: BTreeSet<usize>,
     pub(crate) pending_derives: Vec<PendingDerive>,
@@ -326,6 +327,7 @@ pub(crate) struct Sema {
     pub(crate) vtables: Vec<HirVtable>,
     pub(crate) vtable_concrete_tys: Vec<TypeId>,
     pub(crate) vtable_cache: BTreeMap<(TypeId, TypeId), VtableId>,
+    pub(crate) vtable_in_progress: BTreeSet<(TypeId, TypeId)>,
     pub(crate) fn_ptr_vtable_shims: BTreeMap<(TypeId, bool), FnId>,
     pub(crate) ctor_fn_cache: BTreeMap<(TypeId, Option<usize>), FnId>,
     pub(crate) drop_trait_id: Option<TraitId>,
@@ -446,6 +448,7 @@ impl Sema {
             vtables: Vec::new(),
             vtable_concrete_tys: Vec::new(),
             vtable_cache: BTreeMap::new(),
+            vtable_in_progress: BTreeSet::new(),
             fn_ptr_vtable_shims: BTreeMap::new(),
             ctor_fn_cache: BTreeMap::new(),
             drop_trait_id: None,
@@ -611,11 +614,11 @@ impl Sema {
         }
 
         for (ext_mod_id, fid) in ext_roots_to_collect {
-            let ext_items = self.files[fid.0 as usize].ast.items.clone();
+            let ext_items = core::mem::take(&mut self.files[fid.0 as usize].ast.items);
             self.collect_module_items(ext_mod_id, fid, &ext_items);
         }
 
-        let root_items = self.files[0].ast.items.clone();
+        let root_items = core::mem::take(&mut self.files[0].ast.items);
         self.collect_module_items(0, FileId(0), &root_items);
 
         // Pass 1: resolve `use` imports (iterative fixed-point for chained uses).
@@ -735,6 +738,12 @@ impl Sema {
             return Err(core::mem::take(&mut self.errors));
         }
 
+        // Release raw parsed AST items before drop elaboration and async finalization.
+        for sf in &mut self.files {
+            sf.ast.items = Vec::new();
+            sf.ast.attrs = Vec::new();
+        }
+
         // Pass 8.5: flatten nested `.await` points in async coroutine bodies before drop elaboration.
         self.flatten_all_async_awaits();
 
@@ -765,6 +774,19 @@ impl Sema {
 
         let mut hir_fns = core::mem::take(&mut self.completed_hir_fns);
         hir_fns.sort_by_key(|f| f.id.0);
+        if hir_fns.len() < self.fn_sigs.len() {
+            let mut present = vec![false; self.fn_sigs.len()];
+            for f in &hir_fns {
+                present[f.id.0 as usize] = true;
+            }
+            for (idx, &has) in present.iter().enumerate() {
+                if !has {
+                    self.push_discarded_hir_fn(FnId(idx as u32), FileId(0), Span::DUMMY);
+                }
+            }
+            hir_fns.extend(core::mem::take(&mut self.completed_hir_fns));
+            hir_fns.sort_by_key(|f| f.id.0);
+        }
         debug_assert!(
             hir_fns
                 .iter()
@@ -884,6 +906,54 @@ impl Sema {
         gid
     }
 
+    pub(crate) fn push_discarded_hir_fn(&mut self, fid: FnId, file: FileId, span: Span) {
+        let sig = &self.fn_sigs[fid.0 as usize];
+        let mut params = Vec::with_capacity(sig.params.len());
+        let mut locals = Vec::with_capacity(sig.params.len());
+        for (i, &pty) in sig.params.iter().enumerate() {
+            let lid = LocalId(i as u32);
+            params.push((lid, pty));
+            locals.push(HirLocal {
+                id: lid,
+                name: format!("__p{i}"),
+                ty: pty,
+                is_mut: false,
+                is_param: true,
+                span,
+            });
+        }
+        self.completed_hir_fns.push(HirFn {
+            id: fid,
+            name: sig.name.clone(),
+            link_name: format!("__rs_discarded_{}", fid.0),
+            is_exported: false,
+            is_c_abi: false,
+            is_inline: false,
+            is_always_inline: false,
+            is_noinline: false,
+            is_cold: false,
+            params,
+            ret: sig.ret,
+            locals,
+            body: HirBlock {
+                stmts: Vec::new(),
+                tail: Some(Box::new(HirExpr {
+                    kind: HirExprKind::Panic {
+                        fmt: Some(String::from("unreachable discarded mono fn")),
+                        args: Vec::new(),
+                    },
+                    ty: TY_NEVER,
+                    span,
+                })),
+                ty: TY_NEVER,
+                span,
+            },
+            async_meta: None,
+            file,
+            span,
+        });
+    }
+
     pub(crate) fn discard_mono_worklist_from(&mut self, wl_snap: usize) {
         if self.mono_worklist.len() <= wl_snap {
             return;
@@ -893,51 +963,7 @@ impl Sema {
             dropped.iter().map(|pf| pf.fn_id).collect();
         self.mono_fns.retain(|_, fid| !dropped_ids.contains(fid));
         for pf in dropped {
-            let sig = &self.fn_sigs[pf.fn_id.0 as usize];
-            let mut params = Vec::with_capacity(sig.params.len());
-            let mut locals = Vec::with_capacity(sig.params.len());
-            for (i, &pty) in sig.params.iter().enumerate() {
-                let lid = LocalId(i as u32);
-                params.push((lid, pty));
-                locals.push(HirLocal {
-                    id: lid,
-                    name: format!("__p{i}"),
-                    ty: pty,
-                    is_mut: false,
-                    is_param: true,
-                    span: pf.decl.span,
-                });
-            }
-            self.completed_hir_fns.push(HirFn {
-                id: pf.fn_id,
-                name: sig.name.clone(),
-                link_name: format!("__rs_discarded_{}", pf.fn_id.0),
-                is_exported: false,
-                is_c_abi: false,
-                is_inline: false,
-                is_always_inline: false,
-                is_noinline: false,
-                is_cold: false,
-                params,
-                ret: sig.ret,
-                locals,
-                body: HirBlock {
-                    stmts: Vec::new(),
-                    tail: Some(Box::new(HirExpr {
-                        kind: HirExprKind::Panic {
-                            fmt: Some(String::from("unreachable discarded mono fn")),
-                            args: Vec::new(),
-                        },
-                        ty: TY_NEVER,
-                        span: pf.decl.span,
-                    })),
-                    ty: TY_NEVER,
-                    span: pf.decl.span,
-                },
-                async_meta: None,
-                file: pf.file,
-                span: pf.decl.span,
-            });
+            self.push_discarded_hir_fn(pf.fn_id, pf.file, pf.decl.span);
         }
     }
 

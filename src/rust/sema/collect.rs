@@ -208,6 +208,11 @@ impl Sema {
                             kind: GenericTypeKind::Alias(ty.clone()),
                         });
                         self.modules[mod_id].generic_types.insert(name.clone(), gid);
+                        if matches!(item.vis, Vis::Private) {
+                            self.modules[mod_id]
+                                .private_generic_types
+                                .insert(name.clone());
+                        }
                     } else {
                         self.pending_aliases.push(PendingTypeAlias {
                             mod_id,
@@ -246,6 +251,7 @@ impl Sema {
                                 path_prefix: prefix,
                                 crate_root,
                                 parent: Some(mod_id),
+                                is_transparent_scope: true,
                                 ..Default::default()
                             });
                             self.collect_module_items(anon_id, file, &block_items);

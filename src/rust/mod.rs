@@ -171,13 +171,16 @@ pub fn compile_graph_with_links(
     graph: ModuleGraph,
     opts: &CompileOptions,
 ) -> Result<CompiledProgramWithLinks, Vec<RustError>> {
-    let hir = analyze_graph(graph, opts)?;
+    let mut hir = analyze_graph(graph, opts)?;
     let lower = LowerOptions {
         runtime_checks: opts.runtime_checks,
         test_mode: opts.test_mode,
     };
-    let links = hir.native_links.clone();
-    Ok((lower_to_program(&hir, opts.target, lower), links))
+    let links = core::mem::take(&mut hir.native_links);
+    Ok((
+        irgen::lower_to_program_consuming(&mut hir, opts.target, lower),
+        links,
+    ))
 }
 
 /// Return the embedded source text for virtual `<core>` / `<std>` diagnostic files.

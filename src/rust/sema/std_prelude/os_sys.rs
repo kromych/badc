@@ -1665,6 +1665,58 @@ pub mod panic {
         }
     }
 
+    #[cfg(unix)]
+    #[repr(C, align(16))]
+    struct __CatchFrame {
+        jmp: [u64; 64],
+        prev: *mut __CatchFrame,
+    }
+    #[cfg(unix)]
+    static mut __BADC_CATCH_FRAME: *mut __CatchFrame = core::ptr::null_mut();
+
+    #[cfg(unix)]
+    #[inline(never)]
+    pub unsafe fn __badc_try_unwind() {
+        unsafe extern "C" {
+            fn _longjmp(env: *mut u8, val: i32) -> !;
+        }
+        let frame = unsafe { __BADC_CATCH_FRAME };
+        if !frame.is_null() {
+            unsafe {
+                _longjmp(frame as *mut u8, 1);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[inline(never)]
+    pub fn catch_unwind<F: FnOnce() -> R, R>(f: F) -> crate::result::Result<R, crate::boxed::Box<dyn crate::any::Any>> {
+        unsafe extern "C" {
+            fn _setjmp(env: *mut u8) -> i32;
+        }
+        let _keep: unsafe fn() = __badc_try_unwind;
+        let _ = _keep;
+        unsafe {
+            let mut frame = __CatchFrame {
+                jmp: [0u64; 64],
+                prev: __BADC_CATCH_FRAME,
+            };
+            let frame_ptr = &mut frame as *mut __CatchFrame;
+            __BADC_CATCH_FRAME = frame_ptr;
+            if _setjmp(frame_ptr as *mut u8) == 0 {
+                let res = f();
+                __BADC_CATCH_FRAME = (*frame_ptr).prev;
+                crate::result::Result::Ok(res)
+            } else {
+                let cur = __BADC_CATCH_FRAME;
+                if !cur.is_null() {
+                    __BADC_CATCH_FRAME = (*cur).prev;
+                }
+                crate::result::Result::Err(crate::boxed::Box::new(()))
+            }
+        }
+    }
+    #[cfg(not(unix))]
     pub fn catch_unwind<F: FnOnce() -> R, R>(f: F) -> crate::result::Result<R, crate::boxed::Box<dyn crate::any::Any>> {
         crate::result::Result::Ok(f())
     }

@@ -204,18 +204,13 @@ impl<'a> Parser<'a> {
         if let ItemKind::Use(tree) = &item.kind {
             self.import_use_macros(tree, !matches!(item.vis, Vis::Private));
         } else if let ItemKind::ExternCrate { name, alias } = &item.kind {
-            if let Some(al) = alias {
+            if let Some(al) = alias
+                && al != "_"
+            {
                 alloc::rc::Rc::make_mut(&mut self.crate_aliases).insert(al.clone(), name.clone());
                 self.replay_pending_use_macros();
             }
-            if has_attr(&item.attrs, "macro_use")
-                && let Some(ext) = self.extern_macros
-                && let Some(crate_macros) = ext.get(name)
-            {
-                for def in crate_macros.values() {
-                    self.define_macro(def.clone());
-                }
-            }
+            self.import_extern_crate_macros(&item.attrs, name);
         }
         if !self.disable_builtin_bitfield
             && let Some(expanded) = self.try_expand_bitfield_struct(&item)?

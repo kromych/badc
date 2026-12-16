@@ -49,6 +49,17 @@ impl Default for LowerOptions {
     }
 }
 
+pub fn prune_unreachable_bodies(hir: &mut HirProgram, test_mode: bool) {
+    let (reach_fn, _) = compute_reachability(hir, test_mode);
+    for f in &mut hir.fns {
+        if !reach_fn[f.id.0 as usize] {
+            f.body.stmts = Vec::new();
+            f.body.tail = None;
+            f.locals = Vec::new();
+        }
+    }
+}
+
 pub fn lower_to_program(hir: &HirProgram, target: Target, opts: LowerOptions) -> Program {
     let mut ctx = ModuleIrGen::new(hir, target, opts);
     ctx.dwarf.populate_struct_fields(&hir.types);
@@ -56,6 +67,48 @@ pub fn lower_to_program(hir: &HirProgram, target: Target, opts: LowerOptions) ->
     ctx.layout_vtables();
     ctx.layout_globals();
     ctx.lower_all_fns();
+    ctx.emit_entry_wrapper();
+    ctx.finish()
+}
+
+type ConsumedFnBody = (HirBlock, Vec<HirLocal>, Option<HirAsyncMeta>);
+
+pub fn lower_to_program_consuming(
+    hir: &mut HirProgram,
+    target: Target,
+    opts: LowerOptions,
+) -> Program {
+    let (reach_fn, reach_ext) = compute_reachability(hir, opts.test_mode);
+    let mut fn_bodies: Vec<Option<ConsumedFnBody>> = Vec::with_capacity(hir.fns.len());
+    for f in &mut hir.fns {
+        if reach_fn[f.id.0 as usize] {
+            let (bty, bspan) = (f.body.ty, f.body.span);
+            let body = core::mem::replace(
+                &mut f.body,
+                HirBlock {
+                    stmts: Vec::new(),
+                    tail: None,
+                    ty: bty,
+                    span: bspan,
+                },
+            );
+            let locals = core::mem::take(&mut f.locals);
+            let async_meta = f.async_meta.take();
+            fn_bodies.push(Some((body, locals, async_meta)));
+        } else {
+            f.body.stmts = Vec::new();
+            f.body.tail = None;
+            f.locals = Vec::new();
+            f.async_meta = None;
+            fn_bodies.push(None);
+        }
+    }
+    let mut ctx = ModuleIrGen::new_with_reachability(hir, target, opts, reach_fn, reach_ext);
+    ctx.dwarf.populate_struct_fields(&hir.types);
+    ctx.predeclare_fns();
+    ctx.layout_vtables();
+    ctx.layout_globals();
+    ctx.lower_all_fns_consuming(&mut fn_bodies);
     ctx.emit_entry_wrapper();
     ctx.finish()
 }
@@ -144,13 +197,24 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) pending_eq_helpers: Vec<(TypeId, usize)>,
     pub(crate) reachable_fns: Vec<bool>,
     pub(crate) reachable_externs: Vec<bool>,
+    pub(crate) try_unwind_ent_pc: Option<usize>,
 }
 
 impl<'a> ModuleIrGen<'a> {
     fn new(hir: &'a HirProgram, target: Target, opts: LowerOptions) -> Self {
+        let (reachable_fns, reachable_externs) = compute_reachability(hir, opts.test_mode);
+        Self::new_with_reachability(hir, target, opts, reachable_fns, reachable_externs)
+    }
+
+    fn new_with_reachability(
+        hir: &'a HirProgram,
+        target: Target,
+        opts: LowerOptions,
+        reachable_fns: Vec<bool>,
+        reachable_externs: Vec<bool>,
+    ) -> Self {
         let dwarf = DwarfBuilder::from_types(&hir.types);
         let line_maps: Vec<LineMap> = hir.debug_sources.iter().map(|(_, lm)| lm.clone()).collect();
-        let (reachable_fns, reachable_externs) = compute_reachability(hir, opts.test_mode);
         Self {
             hir,
             target,
@@ -196,6 +260,7 @@ impl<'a> ModuleIrGen<'a> {
             pending_eq_helpers: Vec::new(),
             reachable_fns,
             reachable_externs,
+            try_unwind_ent_pc: None,
         }
     }
 
@@ -430,14 +495,19 @@ impl<'a> ModuleIrGen<'a> {
     fn layout_vtables(&mut self) {
         let vtables = self.hir.vtables.clone();
         for vt in &vtables {
-            let word_count = 3 + vt.methods.len();
+            let word_count = 3 + vt.methods.len() + vt.super_vtables.len();
             let mut bytes = vec![0u8; word_count * 8];
             // Header: [drop_fn, size, align]
             bytes[8..16].copy_from_slice(&vt.size.to_le_bytes());
             bytes[16..24].copy_from_slice(&vt.align.to_le_bytes());
-            let has_relocs = vt.drop_fn.is_some() || vt.methods.iter().any(Option::is_some);
+            let has_relocs = vt.drop_fn.is_some()
+                || vt.methods.iter().any(Option::is_some)
+                || vt.super_vtables.iter().any(Option::is_some);
             let off = self.alloc_data(&bytes, 8, !has_relocs);
             self.vtable_offsets[vt.id.0 as usize] = off;
+        }
+        for vt in &vtables {
+            let off = self.vtable_offsets[vt.id.0 as usize];
             let mut relocs = Vec::new();
             if let Some(dfid) = vt.drop_fn {
                 relocs.push(HirReloc::Fn {
@@ -450,6 +520,14 @@ impl<'a> ModuleIrGen<'a> {
                     relocs.push(HirReloc::Fn {
                         offset: (3 + i) * 8,
                         target: *fid,
+                    });
+                }
+            }
+            for (j, sv) in vt.super_vtables.iter().enumerate() {
+                if let Some(svid) = sv {
+                    relocs.push(HirReloc::Vtable {
+                        offset: (3 + vt.methods.len() + j) * 8,
+                        target: *svid,
                     });
                 }
             }
@@ -466,6 +544,9 @@ impl<'a> ModuleIrGen<'a> {
             }
             let pc = self.alloc_ent_pc();
             self.fn_ent_pcs.insert(f.id, pc);
+            if f.name == "__badc_try_unwind" {
+                self.try_unwind_ent_pc = Some(pc);
+            }
             let param_tys: Vec<TypeId> = f.params.iter().map(|&(_, t)| t).collect();
             let abi = compute_abi_sig(&self.hir.types, self.target, &param_tys, f.ret);
             self.fn_abis.insert(f.id, abi);
@@ -663,6 +744,29 @@ impl<'a> ModuleIrGen<'a> {
         }
     }
 
+    fn lower_all_fns_consuming(&mut self, fn_bodies: &mut [Option<ConsumedFnBody>]) {
+        for (idx, body_slot) in fn_bodies.iter_mut().enumerate() {
+            let Some((body, locals, async_meta)) = body_slot.take() else {
+                continue;
+            };
+            let mut tmp = self.hir.fns[idx].clone();
+            tmp.body = body;
+            tmp.locals = locals;
+            tmp.async_meta = async_meta;
+            let mut ssa = expr::lower_fn(self, &tmp);
+            ssa.is_inline = tmp.is_inline;
+            ssa.is_always_inline = tmp.is_always_inline;
+            ssa.is_noinline = tmp.is_noinline;
+            ssa.is_internal = !tmp.is_exported;
+            self.ssa_funcs.push(ssa);
+        }
+        while let Some((ty, pc)) = self.pending_eq_helpers.pop() {
+            let mut ssa = cmp::lower_eq_helper(self, ty, pc);
+            ssa.is_internal = true;
+            self.ssa_funcs.push(ssa);
+        }
+    }
+
     fn emit_entry_wrapper(&mut self) {
         if self.test_mode {
             self.emit_test_runner();
@@ -849,6 +953,8 @@ impl<'a> ModuleIrGen<'a> {
 
         let printf_bind = self.ensure_c_binding("printf");
         let fflush_bind = self.ensure_c_binding("fflush");
+        let strcmp_bind = self.ensure_c_binding("strcmp");
+        let strstr_bind = self.ensure_c_binding("strstr");
 
         let tests: Vec<(String, FnId, bool, bool)> = self
             .hir
@@ -883,6 +989,82 @@ impl<'a> ModuleIrGen<'a> {
         let fail_fmt = self.intern_bytes(b"test %s ... FAILED\n", true);
         let fail_panic_fmt = self.intern_bytes(b"test %s - should panic ... FAILED\n", true);
         let sum_fmt = self.intern_bytes(b"test result: ok. %lld passed\n", true);
+        let exact_flag_off = self.intern_bytes(b"--exact", true);
+
+        let argc_slot = b.alloc_synthetic_local();
+        let argv_slot = b.alloc_synthetic_local();
+        let filter_slot = b.alloc_synthetic_local();
+        let exact_slot = b.alloc_synthetic_local();
+        let passed_slot = b.alloc_synthetic_local();
+        let idx_slot = b.alloc_synthetic_local();
+
+        let p_argc = b.param_ref(0, LoadKind::I32);
+        let p_argc64 = b.extend(p_argc, LoadKind::I32);
+        b.store_local(argc_slot, p_argc64, StoreKind::I64);
+        let p_argv = b.param_ref(1, LoadKind::I64);
+        b.store_local(argv_slot, p_argv, StoreKind::I64);
+        let init0 = b.imm(0);
+        b.store_local(filter_slot, init0, StoreKind::I64);
+        b.store_local(exact_slot, init0, StoreKind::I64);
+        b.store_local(passed_slot, init0, StoreKind::I64);
+        let init1 = b.imm(1);
+        b.store_local(idx_slot, init1, StoreKind::I64);
+
+        let bb_arg_hdr = b.new_block();
+        let bb_arg_body = b.new_block();
+        let bb_arg_exact = b.new_block();
+        let bb_arg_nonexact = b.new_block();
+        let bb_arg_set_filter = b.new_block();
+        let bb_arg_step = b.new_block();
+        let bb_arg_done = b.new_block();
+        b.jmp(bb_arg_hdr);
+
+        b.switch_to(bb_arg_hdr);
+        let cur_idx = b.load_local(idx_slot, LoadKind::I64);
+        let cur_argc = b.load_local(argc_slot, LoadKind::I64);
+        let has_more = b.binop(BinOp::Lt, cur_idx, cur_argc);
+        b.branch_nonzero(has_more, bb_arg_body, bb_arg_done);
+
+        b.switch_to(bb_arg_body);
+        let cur_argv = b.load_local(argv_slot, LoadKind::I64);
+        let idx_b = b.load_local(idx_slot, LoadKind::I64);
+        let byte_off = b.binop_imm(BinOp::Shl, idx_b, 3);
+        let arg_elem_ptr = b.binop(BinOp::Add, cur_argv, byte_off);
+        let arg_ptr = b.load(arg_elem_ptr, LoadKind::I64);
+        let exact_lit = b.imm_data(exact_flag_off);
+        let mut cw2 = ArgWidths::default();
+        cw2.set(0, 8);
+        cw2.set(1, 8);
+        let cmp_ex = b.call_ext(strcmp_bind, vec![arg_ptr, exact_lit], FpMask::EMPTY, false);
+        b.set_call_arg_widths(cmp_ex, cw2);
+        let cmp_ex32 = b.extend(cmp_ex, LoadKind::I32);
+        let is_exact_arg = b.binop_imm(BinOp::Eq, cmp_ex32, 0);
+        b.branch_nonzero(is_exact_arg, bb_arg_exact, bb_arg_nonexact);
+
+        b.switch_to(bb_arg_exact);
+        let one_v = b.imm(1);
+        b.store_local(exact_slot, one_v, StoreKind::I64);
+        b.jmp(bb_arg_step);
+
+        b.switch_to(bb_arg_nonexact);
+        let cur_flt = b.load_local(filter_slot, LoadKind::I64);
+        let flt_unset = b.binop_imm(BinOp::Eq, cur_flt, 0);
+        let first_ch = b.load(arg_ptr, LoadKind::U8);
+        let not_dash = b.binop_imm(BinOp::Ne, first_ch, b'-' as i64);
+        let take_flt = b.binop(BinOp::And, flt_unset, not_dash);
+        b.branch_nonzero(take_flt, bb_arg_set_filter, bb_arg_step);
+
+        b.switch_to(bb_arg_set_filter);
+        b.store_local(filter_slot, arg_ptr, StoreKind::I64);
+        b.jmp(bb_arg_step);
+
+        b.switch_to(bb_arg_step);
+        let cur_idx2 = b.load_local(idx_slot, LoadKind::I64);
+        let next_idx = b.binop_imm(BinOp::Add, cur_idx2, 1);
+        b.store_local(idx_slot, next_idx, StoreKind::I64);
+        b.jmp(bb_arg_hdr);
+
+        b.switch_to(bb_arg_done);
 
         let emit_print_and_flush = |b: &mut SsaBuilder, fmt_off: i64, name_off: i64| {
             let f_ptr = b.imm_data(fmt_off);
@@ -900,15 +1082,52 @@ impl<'a> ModuleIrGen<'a> {
             b.set_call_arg_widths(cf, fw);
         };
 
-        let mut passed: i64 = 0;
-
         for (tname, fid, should_panic, ignored) in tests {
             let name_off = self.intern_bytes(tname.as_bytes(), true);
+            let bb_chk_flt = b.new_block();
+            let bb_chk_exact = b.new_block();
+            let bb_chk_sub = b.new_block();
+            let bb_run = b.new_block();
+            let bb_after = b.new_block();
+
+            let flt_v = b.load_local(filter_slot, LoadKind::I64);
+            let has_flt = b.binop_imm(BinOp::Ne, flt_v, 0);
+            b.branch_nonzero(has_flt, bb_chk_flt, bb_run);
+
+            b.switch_to(bb_chk_flt);
+            let ex_v = b.load_local(exact_slot, LoadKind::I64);
+            b.branch_nonzero(ex_v, bb_chk_exact, bb_chk_sub);
+
+            b.switch_to(bb_chk_exact);
+            let tn_ptr1 = b.imm_data(name_off);
+            let flt_v1 = b.load_local(filter_slot, LoadKind::I64);
+            let mut w2 = ArgWidths::default();
+            w2.set(0, 8);
+            w2.set(1, 8);
+            let ceq = b.call_ext(strcmp_bind, vec![tn_ptr1, flt_v1], FpMask::EMPTY, false);
+            b.set_call_arg_widths(ceq, w2);
+            let ceq32 = b.extend(ceq, LoadKind::I32);
+            let exact_ok = b.binop_imm(BinOp::Eq, ceq32, 0);
+            b.branch_nonzero(exact_ok, bb_run, bb_after);
+
+            b.switch_to(bb_chk_sub);
+            let tn_ptr2 = b.imm_data(name_off);
+            let flt_v2 = b.load_local(filter_slot, LoadKind::I64);
+            let sub_p = b.call_ext(strstr_bind, vec![tn_ptr2, flt_v2], FpMask::EMPTY, false);
+            b.set_call_arg_widths(sub_p, w2);
+            let sub_ok = b.binop_imm(BinOp::Ne, sub_p, 0);
+            b.branch_nonzero(sub_ok, bb_run, bb_after);
+
+            b.switch_to(bb_run);
             if ignored {
                 emit_print_and_flush(&mut b, ign_fmt, name_off);
+                b.jmp(bb_after);
+                b.switch_to(bb_after);
                 continue;
             }
-            passed += 1;
+            let cur_p = b.load_local(passed_slot, LoadKind::I64);
+            let inc_p = b.binop_imm(BinOp::Add, cur_p, 1);
+            b.store_local(passed_slot, inc_p, StoreKind::I64);
 
             let tpc = self.fn_ent_pcs[&fid];
             let abi = self.fn_abis[&fid].clone();
@@ -973,7 +1192,6 @@ impl<'a> ModuleIrGen<'a> {
                 let bb_parent = b.new_block();
                 let bb_ok = b.new_block();
                 let bb_fail = b.new_block();
-                let bb_next = b.new_block();
                 b.branch_nonzero(is_child, bb_child, bb_parent);
 
                 b.switch_to(bb_child);
@@ -1009,9 +1227,9 @@ impl<'a> ModuleIrGen<'a> {
 
                 b.switch_to(bb_ok);
                 emit_print_and_flush(&mut b, ok_panic_fmt, name_off);
-                b.jmp(bb_next);
+                b.jmp(bb_after);
 
-                b.switch_to(bb_next);
+                b.switch_to(bb_after);
                 continue;
             }
 
@@ -1028,9 +1246,11 @@ impl<'a> ModuleIrGen<'a> {
                 b.switch_to(bb_ok);
             }
             emit_print_and_flush(&mut b, ok_fmt, name_off);
+            b.jmp(bb_after);
+            b.switch_to(bb_after);
         }
 
-        let tot_v = b.imm(passed);
+        let tot_v = b.load_local(passed_slot, LoadKind::I64);
         let s_ptr = b.imm_data(sum_fmt);
         let mut sw = ArgWidths::default();
         sw.set(0, 8);
@@ -1046,25 +1266,61 @@ impl<'a> ModuleIrGen<'a> {
         self.ssa_funcs.push(b.finish());
     }
 
-    fn finish(self) -> Program {
-        let mut dylib_groups: Vec<(&'static str, &'static str, Vec<Binding>)> = Vec::new();
-        for (lib, binding) in self.bindings {
+    fn finish(mut self) -> Program {
+        type DylibGroup = (&'static str, &'static str, Vec<(usize, Binding)>);
+        let mut dylib_groups: Vec<DylibGroup> = Vec::new();
+        for (old_idx, (lib, binding)) in self.bindings.into_iter().enumerate() {
             let (name, path) = lib.name_and_path(self.target);
             if let Some(group) = dylib_groups.iter_mut().find(|g| g.1 == path) {
-                group.2.push(binding);
+                group.2.push((old_idx, binding));
             } else {
-                dylib_groups.push((name, path, vec![binding]));
+                dylib_groups.push((name, path, vec![(old_idx, binding)]));
             }
         }
+        let mut remap: Vec<i64> = Vec::new();
+        let mut next_idx: i64 = 0;
         let dylibs: Vec<DylibSpec> = dylib_groups
             .into_iter()
-            .map(|(name, path, bindings)| DylibSpec {
-                name: String::from(name),
-                path: String::from(path),
-                bindings,
-                own_header: false,
+            .map(|(name, path, entries)| {
+                let mut bindings = Vec::with_capacity(entries.len());
+                for (old_idx, binding) in entries {
+                    if old_idx >= remap.len() {
+                        remap.resize(old_idx + 1, 0);
+                    }
+                    remap[old_idx] = next_idx;
+                    next_idx += 1;
+                    bindings.push(binding);
+                }
+                DylibSpec {
+                    name: String::from(name),
+                    path: String::from(path),
+                    bindings,
+                    own_header: false,
+                }
             })
             .collect();
+        if remap
+            .iter()
+            .enumerate()
+            .any(|(i, &new_i)| new_i != i as i64)
+        {
+            for f in &mut self.ssa_funcs {
+                for inst in &mut f.insts {
+                    match inst {
+                        crate::c5::ir::Inst::CallExt { binding_idx, .. }
+                        | crate::c5::ir::Inst::ImmExtCode(binding_idx) => {
+                            *binding_idx = remap[*binding_idx as usize];
+                        }
+                        _ => {}
+                    }
+                }
+                for blk in &mut f.blocks {
+                    if let crate::c5::ir::Terminator::TailExt(binding_idx) = &mut blk.terminator {
+                        *binding_idx = remap[*binding_idx as usize];
+                    }
+                }
+            }
+        }
 
         let mut default_libs: Vec<String> = Vec::new();
         for ef in &self.hir.extern_fns {
@@ -1666,6 +1922,7 @@ fn compute_reachability(hir: &HirProgram, test_mode: bool) -> (Vec<bool>, Vec<bo
             HirExprKind::Unary { expr, .. }
             | HirExprKind::Cast { expr }
             | HirExprKind::UnsizeToDyn { expr, .. }
+            | HirExprKind::DynUpcast { expr, .. }
             | HirExprKind::Transmute(expr)
             | HirExprKind::UnionInit { value: expr, .. }
             | HirExprKind::ArrayRepeat { value: expr, .. }

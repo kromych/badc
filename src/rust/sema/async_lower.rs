@@ -1475,12 +1475,14 @@ impl<'a> BodyChecker<'a> {
             hint_env: Vec::new(),
             hint_target_gid: None,
             hint_prefer_slice: false,
+            hint_prefer_int: false,
             ctor_hint_depth: 0,
             deref_active: Vec::new(),
             deferred_empty_vecs: BTreeMap::new(),
             layer_subscriber_hint: None,
             rechecking_deferred_block: false,
             deferred_recheck_closures: BTreeMap::new(),
+            cur_local_block_span: Span::DUMMY,
         };
 
         let hbody = inner_bc.check_block(body, explicit_ret)?;
@@ -2103,13 +2105,14 @@ impl<'a> AwaitFlattener<'a> {
                     ..
                 } = e.kind
                 {
-                    let flat_fut = self.flatten_expr(*into_fut, out);
+                    let mut stmt_hoist = Vec::new();
+                    let flat_fut = self.flatten_expr(*into_fut, &mut stmt_hoist);
                     let idx = self.await_points.len() as u32;
                     self.await_points.push(HirAwaitPoint {
                         fut_ty,
                         drop_fn: None,
                     });
-                    out.push(HirStmt::Expr {
+                    let await_stmt = HirStmt::Expr {
                         expr: HirExpr {
                             kind: HirExprKind::Await {
                                 into_fut: Box::new(flat_fut),
@@ -2123,10 +2126,52 @@ impl<'a> AwaitFlattener<'a> {
                             span: e.span,
                         },
                         span,
-                    });
+                    };
+                    if stmt_hoist.is_empty() {
+                        out.push(await_stmt);
+                    } else {
+                        stmt_hoist.push(await_stmt);
+                        out.push(HirStmt::Expr {
+                            expr: HirExpr {
+                                kind: HirExprKind::Block {
+                                    label_id: None,
+                                    block: HirBlock {
+                                        stmts: stmt_hoist,
+                                        tail: None,
+                                        ty: TY_UNIT,
+                                        span,
+                                    },
+                                },
+                                ty: TY_UNIT,
+                                span,
+                            },
+                            span,
+                        });
+                    }
                 } else {
-                    let fe = self.flatten_stmt_expr(e, out);
-                    out.push(HirStmt::Expr { expr: fe, span });
+                    let mut stmt_hoist = Vec::new();
+                    let fe = self.flatten_stmt_expr(e, &mut stmt_hoist);
+                    if stmt_hoist.is_empty() {
+                        out.push(HirStmt::Expr { expr: fe, span });
+                    } else {
+                        stmt_hoist.push(HirStmt::Expr { expr: fe, span });
+                        out.push(HirStmt::Expr {
+                            expr: HirExpr {
+                                kind: HirExprKind::Block {
+                                    label_id: None,
+                                    block: HirBlock {
+                                        stmts: stmt_hoist,
+                                        tail: None,
+                                        ty: TY_UNIT,
+                                        span,
+                                    },
+                                },
+                                ty: TY_UNIT,
+                                span,
+                            },
+                            span,
+                        });
+                    }
                 }
             }
             other => out.push(other),
@@ -2846,6 +2891,17 @@ impl<'a> AwaitFlattener<'a> {
                     span,
                 }
             }
+            HirExprKind::DynUpcast { expr, vtable_slot } => {
+                let fe = self.flatten_expr(*expr, out);
+                HirExpr {
+                    kind: HirExprKind::DynUpcast {
+                        expr: Box::new(fe),
+                        vtable_slot,
+                    },
+                    ty,
+                    span,
+                }
+            }
             HirExprKind::Transmute(inner) => {
                 let fi = self.flatten_expr(*inner, out);
                 HirExpr {
@@ -3036,13 +3092,354 @@ impl<'a> AwaitFlattener<'a> {
                     }
                 }
             }
-            HirExprKind::Unary {
-                op: UnaryOp::Deref,
-                expr: inner,
-            } => HirExpr {
+            HirExprKind::Unary { op, expr: inner } => HirExpr {
                 kind: HirExprKind::Unary {
-                    op: UnaryOp::Deref,
+                    op,
                     expr: Box::new(self.hoist_rvalue_borrows(*inner, out)),
+                },
+                ty,
+                span,
+            },
+            HirExprKind::Binary { op, lhs, rhs } => HirExpr {
+                kind: HirExprKind::Binary {
+                    op,
+                    lhs: Box::new(self.hoist_rvalue_borrows(*lhs, out)),
+                    rhs: Box::new(self.hoist_rvalue_borrows(*rhs, out)),
+                },
+                ty,
+                span,
+            },
+            HirExprKind::Assign { lhs, rhs } => HirExpr {
+                kind: HirExprKind::Assign {
+                    lhs: Box::new(self.hoist_rvalue_borrows(*lhs, out)),
+                    rhs: Box::new(self.hoist_rvalue_borrows(*rhs, out)),
+                },
+                ty,
+                span,
+            },
+            HirExprKind::CompoundAssign { op, lhs, rhs } => HirExpr {
+                kind: HirExprKind::CompoundAssign {
+                    op,
+                    lhs: Box::new(self.hoist_rvalue_borrows(*lhs, out)),
+                    rhs: Box::new(self.hoist_rvalue_borrows(*rhs, out)),
+                },
+                ty,
+                span,
+            },
+            HirExprKind::Cast { expr: inner } => HirExpr {
+                kind: HirExprKind::Cast {
+                    expr: Box::new(self.hoist_rvalue_borrows(*inner, out)),
+                },
+                ty,
+                span,
+            },
+            HirExprKind::UnsizeToDyn {
+                expr: inner,
+                vtable,
+            } => HirExpr {
+                kind: HirExprKind::UnsizeToDyn {
+                    expr: Box::new(self.hoist_rvalue_borrows(*inner, out)),
+                    vtable,
+                },
+                ty,
+                span,
+            },
+            HirExprKind::DynUpcast {
+                expr: inner,
+                vtable_slot,
+            } => HirExpr {
+                kind: HirExprKind::DynUpcast {
+                    expr: Box::new(self.hoist_rvalue_borrows(*inner, out)),
+                    vtable_slot,
+                },
+                ty,
+                span,
+            },
+            HirExprKind::Transmute(inner) => HirExpr {
+                kind: HirExprKind::Transmute(Box::new(self.hoist_rvalue_borrows(*inner, out))),
+                ty,
+                span,
+            },
+            HirExprKind::DropBoxDyn {
+                ptr: inner,
+                free_mem,
+            } => HirExpr {
+                kind: HirExprKind::DropBoxDyn {
+                    ptr: Box::new(self.hoist_rvalue_borrows(*inner, out)),
+                    free_mem,
+                },
+                ty,
+                span,
+            },
+            HirExprKind::SliceLen(inner) => HirExpr {
+                kind: HirExprKind::SliceLen(Box::new(self.hoist_rvalue_borrows(*inner, out))),
+                ty,
+                span,
+            },
+            HirExprKind::SlicePtr(inner) => HirExpr {
+                kind: HirExprKind::SlicePtr(Box::new(self.hoist_rvalue_borrows(*inner, out))),
+                ty,
+                span,
+            },
+            HirExprKind::MakeSlice { ptr, len } => HirExpr {
+                kind: HirExprKind::MakeSlice {
+                    ptr: Box::new(self.hoist_rvalue_borrows(*ptr, out)),
+                    len: Box::new(self.hoist_rvalue_borrows(*len, out)),
+                },
+                ty,
+                span,
+            },
+            HirExprKind::Slice {
+                base,
+                start,
+                end,
+                inclusive,
+            } => HirExpr {
+                kind: HirExprKind::Slice {
+                    base: Box::new(self.hoist_rvalue_borrows(*base, out)),
+                    start: start.map(|e| Box::new(self.hoist_rvalue_borrows(*e, out))),
+                    end: end.map(|e| Box::new(self.hoist_rvalue_borrows(*e, out))),
+                    inclusive,
+                },
+                ty,
+                span,
+            },
+            HirExprKind::PtrWrite {
+                dst,
+                val,
+                unaligned,
+            } => HirExpr {
+                kind: HirExprKind::PtrWrite {
+                    dst: Box::new(self.hoist_rvalue_borrows(*dst, out)),
+                    val: Box::new(self.hoist_rvalue_borrows(*val, out)),
+                    unaligned,
+                },
+                ty,
+                span,
+            },
+            HirExprKind::AtomicOp {
+                op,
+                order,
+                ptr,
+                val,
+                val2,
+                elem_ty,
+            } => HirExpr {
+                kind: HirExprKind::AtomicOp {
+                    op,
+                    order,
+                    ptr: ptr.map(|e| Box::new(self.hoist_rvalue_borrows(*e, out))),
+                    val: val.map(|e| Box::new(self.hoist_rvalue_borrows(*e, out))),
+                    val2: val2.map(|e| Box::new(self.hoist_rvalue_borrows(*e, out))),
+                    elem_ty,
+                },
+                ty,
+                span,
+            },
+            HirExprKind::UnionInit { field_idx, value } => HirExpr {
+                kind: HirExprKind::UnionInit {
+                    field_idx,
+                    value: Box::new(self.hoist_rvalue_borrows(*value, out)),
+                },
+                ty,
+                span,
+            },
+            HirExprKind::ArrayInit(es) => HirExpr {
+                kind: HirExprKind::ArrayInit(
+                    es.into_iter()
+                        .map(|e| self.hoist_rvalue_borrows(e, out))
+                        .collect(),
+                ),
+                ty,
+                span,
+            },
+            HirExprKind::ArrayRepeat { value, len } => HirExpr {
+                kind: HirExprKind::ArrayRepeat {
+                    value: Box::new(self.hoist_rvalue_borrows(*value, out)),
+                    len,
+                },
+                ty,
+                span,
+            },
+            HirExprKind::CallExtern { callee, args } => HirExpr {
+                kind: HirExprKind::CallExtern {
+                    callee,
+                    args: args
+                        .into_iter()
+                        .map(|a| self.hoist_rvalue_borrows(a, out))
+                        .collect(),
+                },
+                ty,
+                span,
+            },
+            HirExprKind::CallIndirect { callee, args } => HirExpr {
+                kind: HirExprKind::CallIndirect {
+                    callee: Box::new(self.hoist_rvalue_borrows(*callee, out)),
+                    args: args
+                        .into_iter()
+                        .map(|a| self.hoist_rvalue_borrows(a, out))
+                        .collect(),
+                },
+                ty,
+                span,
+            },
+            HirExprKind::DynMethodCall {
+                receiver,
+                slot,
+                args,
+                self_param_ty,
+                param_tys,
+                ret_ty,
+            } => HirExpr {
+                kind: HirExprKind::DynMethodCall {
+                    receiver: Box::new(self.hoist_rvalue_borrows(*receiver, out)),
+                    slot,
+                    args: args
+                        .into_iter()
+                        .map(|a| self.hoist_rvalue_borrows(a, out))
+                        .collect(),
+                    self_param_ty,
+                    param_tys,
+                    ret_ty,
+                },
+                ty,
+                span,
+            },
+            HirExprKind::BuiltinInt { op, lhs, rhs } => HirExpr {
+                kind: HirExprKind::BuiltinInt {
+                    op,
+                    lhs: Box::new(self.hoist_rvalue_borrows(*lhs, out)),
+                    rhs: rhs.map(|e| Box::new(self.hoist_rvalue_borrows(*e, out))),
+                },
+                ty,
+                span,
+            },
+            HirExprKind::BuiltinFloat { op, lhs, rhs } => HirExpr {
+                kind: HirExprKind::BuiltinFloat {
+                    op,
+                    lhs: Box::new(self.hoist_rvalue_borrows(*lhs, out)),
+                    rhs: rhs.map(|e| Box::new(self.hoist_rvalue_borrows(*e, out))),
+                },
+                ty,
+                span,
+            },
+            HirExprKind::FormatPrint {
+                stderr,
+                newline,
+                fmt,
+                args,
+            } => HirExpr {
+                kind: HirExprKind::FormatPrint {
+                    stderr,
+                    newline,
+                    fmt,
+                    args: args
+                        .into_iter()
+                        .map(|a| self.hoist_rvalue_borrows(a, out))
+                        .collect(),
+                },
+                ty,
+                span,
+            },
+            HirExprKind::Panic { fmt, args } => HirExpr {
+                kind: HirExprKind::Panic {
+                    fmt,
+                    args: args
+                        .into_iter()
+                        .map(|a| self.hoist_rvalue_borrows(a, out))
+                        .collect(),
+                },
+                ty,
+                span,
+            },
+            HirExprKind::AssertEq {
+                is_ne,
+                lhs,
+                rhs,
+                msg,
+            } => HirExpr {
+                kind: HirExprKind::AssertEq {
+                    is_ne,
+                    lhs: Box::new(self.hoist_rvalue_borrows(*lhs, out)),
+                    rhs: Box::new(self.hoist_rvalue_borrows(*rhs, out)),
+                    msg,
+                },
+                ty,
+                span,
+            },
+            HirExprKind::Break { label_id, value } => HirExpr {
+                kind: HirExprKind::Break {
+                    label_id,
+                    value: value.map(|v| Box::new(self.hoist_rvalue_borrows(*v, out))),
+                },
+                ty,
+                span,
+            },
+            HirExprKind::Return { value } => HirExpr {
+                kind: HirExprKind::Return {
+                    value: value.map(|v| Box::new(self.hoist_rvalue_borrows(*v, out))),
+                },
+                ty,
+                span,
+            },
+            HirExprKind::Match { scrutinee, arms } => HirExpr {
+                kind: HirExprKind::Match {
+                    scrutinee: Box::new(self.hoist_rvalue_borrows(*scrutinee, out)),
+                    arms: arms
+                        .into_iter()
+                        .map(|arm| {
+                            let guard = arm.guard.map(|g| {
+                                let mut gs = Vec::new();
+                                let gv = self.hoist_rvalue_borrows(g, &mut gs);
+                                if gs.is_empty() {
+                                    gv
+                                } else {
+                                    let gty = gv.ty;
+                                    let gsp = gv.span;
+                                    HirExpr {
+                                        kind: HirExprKind::Block {
+                                            label_id: None,
+                                            block: HirBlock {
+                                                stmts: gs,
+                                                tail: Some(Box::new(gv)),
+                                                ty: gty,
+                                                span: gsp,
+                                            },
+                                        },
+                                        ty: gty,
+                                        span: gsp,
+                                    }
+                                }
+                            });
+                            let mut bs = Vec::new();
+                            let bv = self.hoist_rvalue_borrows(arm.body, &mut bs);
+                            let body = if bs.is_empty() {
+                                bv
+                            } else {
+                                let bty = bv.ty;
+                                let bsp = bv.span;
+                                HirExpr {
+                                    kind: HirExprKind::Block {
+                                        label_id: None,
+                                        block: HirBlock {
+                                            stmts: bs,
+                                            tail: Some(Box::new(bv)),
+                                            ty: bty,
+                                            span: bsp,
+                                        },
+                                    },
+                                    ty: bty,
+                                    span: bsp,
+                                }
+                            };
+                            HirMatchArm {
+                                pat: arm.pat,
+                                guard,
+                                body,
+                                span: arm.span,
+                            }
+                        })
+                        .collect(),
                 },
                 ty,
                 span,
@@ -3263,6 +3660,7 @@ pub(super) fn expr_has_await(e: &HirExpr) -> bool {
             array_ptr: expr, ..
         }
         | HirExprKind::UnsizeToDyn { expr, .. }
+        | HirExprKind::DynUpcast { expr, .. }
         | HirExprKind::Transmute(expr)
         | HirExprKind::DropBoxDyn { ptr: expr, .. }
         | HirExprKind::SliceLen(expr)
@@ -3390,6 +3788,7 @@ fn refresh_expr_field_offsets(e: &mut HirExpr, types: &TypeTable) {
             array_ptr: expr, ..
         }
         | HirExprKind::UnsizeToDyn { expr, .. }
+        | HirExprKind::DynUpcast { expr, .. }
         | HirExprKind::Transmute(expr)
         | HirExprKind::DropBoxDyn { ptr: expr, .. }
         | HirExprKind::SliceLen(expr)
@@ -3682,6 +4081,7 @@ fn compute_async_state_locals(
                     HirExprKind::Unary { expr, .. }
                     | HirExprKind::Cast { expr }
                     | HirExprKind::UnsizeToDyn { expr, .. }
+                    | HirExprKind::DynUpcast { expr, .. }
                     | HirExprKind::Transmute(expr)
                     | HirExprKind::UnionInit { value: expr, .. }
                     | HirExprKind::ArrayRepeat { value: expr, .. }
@@ -3848,6 +4248,7 @@ fn compute_async_state_locals(
                     }
                     HirExprKind::Cast { expr }
                     | HirExprKind::UnsizeToDyn { expr, .. }
+                    | HirExprKind::DynUpcast { expr, .. }
                     | HirExprKind::Transmute(expr)
                     | HirExprKind::UnionInit { value: expr, .. }
                     | HirExprKind::ArrayRepeat { value: expr, .. }

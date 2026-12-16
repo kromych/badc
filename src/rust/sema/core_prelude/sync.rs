@@ -237,6 +237,21 @@ pub mod sync {
             ) -> Result<bool, bool> {
                 self.fetch_update(set_order, fetch_order, f)
             }
+            pub fn update<F: FnMut(bool) -> bool>(
+                &self,
+                set_order: Ordering,
+                fetch_order: Ordering,
+                mut f: F,
+            ) -> bool {
+                let mut prev = self.load(fetch_order);
+                loop {
+                    let next = f(prev);
+                    match self.compare_exchange_weak(prev, next, set_order, fetch_order) {
+                        Result::Ok(v) => return v,
+                        Result::Err(cur) => prev = cur,
+                    }
+                }
+            }
             #[inline]
             pub fn into_inner(self) -> bool {
                 self.v.into_inner()
@@ -441,6 +456,21 @@ pub mod sync {
                     ) -> Result<$ty, $ty> {
                         self.fetch_update(set_order, fetch_order, f)
                     }
+                    pub fn update<F: FnMut($ty) -> $ty>(
+                        &self,
+                        set_order: Ordering,
+                        fetch_order: Ordering,
+                        mut f: F,
+                    ) -> $ty {
+                        let mut prev = self.load(fetch_order);
+                        loop {
+                            let next = f(prev);
+                            match self.compare_exchange_weak(prev, next, set_order, fetch_order) {
+                                Result::Ok(v) => return v,
+                                Result::Err(cur) => prev = cur,
+                            }
+                        }
+                    }
                     #[inline]
                     pub fn into_inner(self) -> $ty {
                         self.v.into_inner()
@@ -606,6 +636,21 @@ pub mod sync {
                             }
                         }
                         crate::option::Option::None => return crate::result::Result::Err(prev),
+                    }
+                }
+            }
+            pub fn update<F: FnMut(*mut T) -> *mut T>(
+                &self,
+                set_order: Ordering,
+                fetch_order: Ordering,
+                mut f: F,
+            ) -> *mut T {
+                let mut prev = self.load(fetch_order);
+                loop {
+                    let next = f(prev);
+                    match self.compare_exchange_weak(prev, next, set_order, fetch_order) {
+                        crate::result::Result::Ok(v) => return v,
+                        crate::result::Result::Err(cur) => prev = cur,
                     }
                 }
             }
@@ -1058,7 +1103,7 @@ pub mod sync {
         }
     }
 
-    impl<T: crate::error::Error + ?Sized> crate::error::Error for Arc<T> {
+    impl<T: crate::error::Error> crate::error::Error for Arc<T> {
         fn source(&self) -> crate::option::Option<&dyn crate::error::Error> {
             unsafe { crate::error::Error::source(&(*self.__arc_ptr).value) }
         }

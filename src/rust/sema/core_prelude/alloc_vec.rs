@@ -102,6 +102,14 @@ pub mod alloc {
                 crate::result::Result::Err(e) => crate::result::Result::Err(e),
             }
         }
+        pub const fn extend_packed(&self, next: Layout) -> crate::result::Result<Layout, LayoutError> {
+            let new_align = if self.align_ > next.align_ { self.align_ } else { next.align_ };
+            let new_size = match self.size_.checked_add(next.size_) {
+                crate::option::Option::Some(v) => v,
+                crate::option::Option::None => return crate::result::Result::Err(LayoutError),
+            };
+            Layout::from_size_align(new_size, new_align)
+        }
         pub const fn repeat(&self, n: usize) -> crate::result::Result<(Layout, usize), LayoutError> {
             let padded = self.pad_to_align();
             let stride = padded.size_;
@@ -483,7 +491,13 @@ pub mod boxed {
         }
     }
 
-    impl<T: crate::error::Error + ?Sized> crate::error::Error for Box<T> {
+    impl<T: ?Sized> crate::fmt::Pointer for Box<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Pointer::fmt(&(self.__ptr as *const ()), f)
+        }
+    }
+
+    impl<T: crate::error::Error> crate::error::Error for Box<T> {
         fn source(&self) -> crate::option::Option<&dyn crate::error::Error> {
             unsafe { crate::error::Error::source(&*self.__ptr) }
         }
@@ -671,7 +685,11 @@ pub mod vec {
 
         #[inline]
         pub fn capacity(&self) -> usize {
-            self.__cap
+            if crate::mem::size_of::<T>() == 0 {
+                usize::MAX
+            } else {
+                self.__cap
+            }
         }
 
         #[inline]
@@ -696,9 +714,10 @@ pub mod vec {
 
         pub fn spare_capacity_mut(&mut self) -> &mut [crate::mem::MaybeUninit<T>] {
             let elem_sz = crate::mem::size_of::<T>();
+            let cap = if elem_sz == 0 { usize::MAX } else { self.__cap };
             let p =
                 ((self.__ptr as usize) + self.__len * elem_sz) as *mut crate::mem::MaybeUninit<T>;
-            unsafe { crate::slice::from_raw_parts_mut(p, self.__cap - self.__len) }
+            unsafe { crate::slice::from_raw_parts_mut(p, cap - self.__len) }
         }
 
         pub fn reserve(&mut self, additional: usize) {

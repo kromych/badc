@@ -227,6 +227,170 @@ impl<'a> BodyChecker<'a> {
         })
     }
 
+    pub(super) fn check_panic_expr(
+        &mut self,
+        fmt: Option<&str>,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<HirExpr, RustError> {
+        let mut hargs = Vec::with_capacity(args.len());
+        for a in args {
+            hargs.push(self.check_expr(a, None)?);
+        }
+        let Some(fmt) = fmt else {
+            return Ok(HirExpr {
+                kind: HirExprKind::Panic {
+                    fmt: None,
+                    args: hargs,
+                },
+                ty: TY_NEVER,
+                span,
+            });
+        };
+        fn is_direct_panic_ty(types: &TypeTable, ty: TypeId) -> bool {
+            if types.is_str_ref(ty) {
+                return true;
+            }
+            match types.get(ty) {
+                TypeKind::Int(_) | TypeKind::Float(_) | TypeKind::Bool | TypeKind::Char => true,
+                TypeKind::Ref { inner, .. } if !types.is_fat_ptr(ty) => {
+                    is_direct_panic_ty(types, *inner)
+                }
+                TypeKind::Ptr { .. } if !types.is_fat_ptr(ty) => true,
+                TypeKind::Struct(st) if st.name == "String" && st.size == 24 => true,
+                _ => false,
+            }
+        }
+        fn fmt_has_complex_spec(fmt: &str) -> bool {
+            let bs = fmt.as_bytes();
+            let mut i = 0;
+            while i < bs.len() {
+                if bs[i] == b'{' {
+                    if i + 1 < bs.len() && bs[i + 1] == b'{' {
+                        i += 2;
+                        continue;
+                    }
+                    let start = i + 1;
+                    while i < bs.len() && bs[i] != b'}' {
+                        i += 1;
+                    }
+                    let spec = &fmt[start..i.min(bs.len())];
+                    if !matches!(spec, "" | ":x" | ":X" | ":p") {
+                        return true;
+                    }
+                    if i < bs.len() {
+                        i += 1;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            false
+        }
+        let all_direct = hargs
+            .iter()
+            .all(|h| is_direct_panic_ty(&self.sema.types, h.ty));
+        if hargs.is_empty() || (all_direct && !fmt_has_complex_spec(fmt)) {
+            return Ok(HirExpr {
+                kind: HirExprKind::Panic {
+                    fmt: Some(String::from(fmt)),
+                    args: hargs,
+                },
+                ty: TY_NEVER,
+                span,
+            });
+        }
+        if let Some(core_mod) = self.sema.core_mod_id
+            && let Some(&str_mod) = self.sema.modules[core_mod].submodules.get("string")
+            && let Some(&str_ty) = self.sema.modules[str_mod].types.get("String")
+            && let Some(&str_new_fid) = self
+                .sema
+                .inherent_methods
+                .get(&(str_ty, String::from("new")))
+        {
+            let buf_lid =
+                self.alloc_local(String::from("__panic_fmt_buf"), str_ty, true, false, span);
+            let buf_ref_mut = self.sema.types.intern_ref(true, str_ty);
+            let fmt_call = self.check_format_write_hir(
+                HirExpr {
+                    kind: HirExprKind::Unary {
+                        op: UnaryOp::AddrOfMut,
+                        expr: Box::new(HirExpr {
+                            kind: HirExprKind::Local(buf_lid),
+                            ty: str_ty,
+                            span,
+                        }),
+                    },
+                    ty: buf_ref_mut,
+                    span,
+                },
+                span,
+                false,
+                fmt,
+                hargs,
+                span,
+            )?;
+            let panic_call = HirExpr {
+                kind: HirExprKind::Panic {
+                    fmt: Some(String::from("{}")),
+                    args: vec![HirExpr {
+                        kind: HirExprKind::Local(buf_lid),
+                        ty: str_ty,
+                        span,
+                    }],
+                },
+                ty: TY_NEVER,
+                span,
+            };
+            return Ok(HirExpr {
+                kind: HirExprKind::Block {
+                    label_id: None,
+                    block: HirBlock {
+                        stmts: vec![
+                            HirStmt::Let {
+                                pat: HirPat {
+                                    kind: HirPatKind::Binding {
+                                        local: buf_lid,
+                                        by_ref: false,
+                                        subpat: None,
+                                    },
+                                    ty: str_ty,
+                                    span,
+                                },
+                                init: Some(HirExpr {
+                                    kind: HirExprKind::CallDirect {
+                                        callee: str_new_fid,
+                                        args: Vec::new(),
+                                    },
+                                    ty: str_ty,
+                                    span,
+                                }),
+                                span,
+                            },
+                            HirStmt::Expr {
+                                expr: fmt_call,
+                                span,
+                            },
+                        ],
+                        tail: Some(Box::new(panic_call)),
+                        ty: TY_NEVER,
+                        span,
+                    },
+                },
+                ty: TY_NEVER,
+                span,
+            });
+        }
+        Ok(HirExpr {
+            kind: HirExprKind::Panic {
+                fmt: Some(String::from(fmt)),
+                args: hargs,
+            },
+            ty: TY_NEVER,
+            span,
+        })
+    }
+
     pub(super) fn check_format_write(
         &mut self,
         target: &Expr,

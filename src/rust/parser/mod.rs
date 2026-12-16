@@ -555,6 +555,9 @@ pub fn parse_with_env(
             }
         }
     }
+    if env.extern_macros.is_some() && source.contains("extern") {
+        p.prescan_extern_crate_items();
+    }
     let ast = p.parse_crate()?;
     let mut scope_macros = p
         .macros
@@ -643,6 +646,98 @@ impl<'a> Parser<'a> {
             errors: Vec::new(),
             nesting: 0,
         }
+    }
+
+    pub(crate) fn import_extern_crate_macros(&mut self, attrs: &[Attr], name: &str) {
+        let Some(ext) = self.extern_macros else {
+            return;
+        };
+        let Some(crate_macros) = ext.get(name) else {
+            return;
+        };
+        for attr in attrs {
+            if attr.path.last().map(String::as_str) != Some("macro_use") {
+                continue;
+            }
+            match &attr.args {
+                AttrArgs::List(items) if !items.is_empty() => {
+                    for meta in items {
+                        if let AttrMeta::Word(mac_name) = meta
+                            && let Some(def) = crate_macros.get(mac_name)
+                        {
+                            self.define_macro(def.clone());
+                        }
+                    }
+                }
+                _ => {
+                    for def in crate_macros.values() {
+                        self.define_macro(def.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    fn prescan_extern_crate_items(&mut self) {
+        let save_pos = self.pos;
+        self.pos = 0;
+        while !self.at_eof() {
+            if self.at(&TokenKind::Pound) && self.peek(1).kind == TokenKind::Bang {
+                self.bump();
+                self.bump();
+                if self.at(&TokenKind::LBracket) {
+                    let _ = self.parse_delim_group();
+                }
+                continue;
+            }
+            let attrs = if self.at(&TokenKind::Pound) && self.peek(1).kind == TokenKind::LBracket {
+                match self.parse_outer_attrs() {
+                    Ok(a) => a,
+                    Err(_) => {
+                        self.bump();
+                        continue;
+                    }
+                }
+            } else {
+                Vec::new()
+            };
+            let enabled = self.cfg.attrs_enabled(&attrs);
+            if self.at_kw(Kw::Pub) {
+                let _ = self.parse_vis();
+            }
+            if self.at_kw(Kw::Extern) && self.peek(1).kind == TokenKind::Kw(Kw::Crate) {
+                self.bump();
+                self.bump();
+                if let Ok((name, _)) = self.expect_ident() {
+                    let mut alias = None;
+                    if self.eat_kw(Kw::As)
+                        && let Ok((al, _)) = self.expect_ident()
+                    {
+                        alias = Some(al);
+                    }
+                    let _ = self.eat(&TokenKind::Semi);
+                    if enabled {
+                        if let Some(al) = alias
+                            && al != "_"
+                        {
+                            alloc::rc::Rc::make_mut(&mut self.crate_aliases)
+                                .insert(al, name.clone());
+                        }
+                        self.import_extern_crate_macros(&attrs, &name);
+                    }
+                }
+                continue;
+            }
+            if matches!(
+                self.cur().kind,
+                TokenKind::LBrace | TokenKind::LParen | TokenKind::LBracket
+            ) {
+                let _ = self.parse_delim_group();
+            } else if attrs.is_empty() {
+                self.bump();
+            }
+        }
+        self.pos = save_pos;
     }
 
     pub(crate) fn sub_parser(&self, mut tokens: Vec<Token>, depth: usize) -> Parser<'a> {
@@ -767,6 +862,12 @@ impl<'a> Parser<'a> {
         }
         let resolved: Vec<String> = if trimmed.len() == 1
             && let Some(target) = self.proc_macro_aliases.get(&trimmed[0])
+        {
+            target.clone()
+        } else if trimmed.len() == 2
+            && (matches!(trimmed[0].as_str(), "crate" | "self" | "super")
+                || self.crate_name.is_some_and(|cn| cn == trimmed[0]))
+            && let Some(target) = self.proc_macro_aliases.get(&trimmed[1])
         {
             target.clone()
         } else if trimmed.len() >= 2

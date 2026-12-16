@@ -533,7 +533,7 @@ pub(crate) fn mask_int(types: &TypeTable, ty: TypeId, v: i128) -> i128 {
     }
 }
 
-fn eval_int_binop(
+pub(crate) fn eval_int_binop(
     op: BinOpKind,
     a: i128,
     b: i128,

@@ -422,33 +422,36 @@ impl Sema {
                             .and_then(|s| s.trait_bound_args.get(&segs[0]))
                             .cloned();
                         if let Some(hints) = bound_hints {
-                            for (btid, btargs) in hints {
-                                if let Some(t) = self
-                                    .resolve_assoc_type_with_args(
+                            for (btid, btargs) in &hints {
+                                if let Some(t) = self.resolve_assoc_type_with_args(
+                                    cur_ty,
+                                    Some(*btid),
+                                    btargs,
+                                    assoc,
+                                    &[],
+                                    mod_id,
+                                    self_ty,
+                                    Span::DUMMY,
+                                ) {
+                                    next_ty = Some(t);
+                                    break;
+                                }
+                            }
+                            if next_ty.is_none() {
+                                for (_, btargs) in &hints {
+                                    if let Some(t) = self.resolve_assoc_type_with_args(
                                         cur_ty,
-                                        Some(btid),
-                                        &btargs,
+                                        None,
+                                        btargs,
                                         assoc,
                                         &[],
                                         mod_id,
                                         self_ty,
                                         Span::DUMMY,
-                                    )
-                                    .or_else(|| {
-                                        self.resolve_assoc_type_with_args(
-                                            cur_ty,
-                                            None,
-                                            &btargs,
-                                            assoc,
-                                            &[],
-                                            mod_id,
-                                            self_ty,
-                                            Span::DUMMY,
-                                        )
-                                    })
-                                {
-                                    next_ty = Some(t);
-                                    break;
+                                    ) {
+                                        next_ty = Some(t);
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -492,10 +495,19 @@ impl Sema {
         while idx < segs.len() {
             let s = &segs[idx];
             if s == "self" {
+                while self.modules[cur].is_transparent_scope {
+                    let Some(p) = self.modules[cur].parent else {
+                        break;
+                    };
+                    cur = p;
+                }
                 idx += 1;
                 continue;
             }
             if s == "super" {
+                while self.modules[cur].is_transparent_scope {
+                    cur = self.modules[cur].parent?;
+                }
                 cur = self.modules[cur].parent?;
                 idx += 1;
                 continue;
@@ -534,6 +546,38 @@ impl Sema {
                 cur = sub;
                 idx += 1;
                 continue;
+            }
+            // Anonymous `const _: () = { ... }` scopes share their enclosing module's
+            // submodules, which take precedence over extern crates of the same name.
+            if idx == 0 && !leading_abs && self.modules[cur].is_transparent_scope {
+                let mut twalk = cur;
+                let mut tfound = None;
+                while self.modules[twalk].is_transparent_scope {
+                    let Some(p) = self.modules[twalk].parent else {
+                        break;
+                    };
+                    if let Some(&sub) = self.modules[p].submodules.get(s) {
+                        tfound = Some(sub);
+                        break;
+                    }
+                    twalk = p;
+                }
+                if let Some(sub) = tfound {
+                    if segs.len() > 1
+                        && let Some(em) = self.resolve_extern_crate(from_mod, s)
+                        && em != sub
+                    {
+                        if let Some(m) = self.resolve_module_path(&segs[1..], sub) {
+                            return Some(m);
+                        }
+                        cur = em;
+                        idx += 1;
+                        continue;
+                    }
+                    cur = sub;
+                    idx += 1;
+                    continue;
+                }
             }
             // Allow resolving a sibling/root module, `core`/`std`/`alloc`, or `--extern` crate at the first segment.
             if idx == 0 {

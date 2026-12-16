@@ -2222,6 +2222,53 @@ pub mod ffi {
                 <S as crate::convert::AsRef<OsStr>>::as_ref(&other).as_encoded_bytes(),
             )
         }
+        pub fn is_ascii(&self) -> bool {
+            self.as_encoded_bytes().is_ascii()
+        }
+        pub fn to_ascii_lowercase(&self) -> OsString {
+            let mut v = self.as_encoded_bytes().to_vec();
+            let mut i: usize = 0;
+            while i < v.len() {
+                if v[i] >= b'A' && v[i] <= b'Z' {
+                    v[i] = v[i] + 32;
+                }
+                i += 1;
+            }
+            OsString {
+                inner: unsafe { crate::string::String::from_utf8_unchecked(v) },
+            }
+        }
+        pub fn to_ascii_uppercase(&self) -> OsString {
+            let mut v = self.as_encoded_bytes().to_vec();
+            let mut i: usize = 0;
+            while i < v.len() {
+                if v[i] >= b'a' && v[i] <= b'z' {
+                    v[i] = v[i] - 32;
+                }
+                i += 1;
+            }
+            OsString {
+                inner: unsafe { crate::string::String::from_utf8_unchecked(v) },
+            }
+        }
+        pub fn make_ascii_lowercase(&mut self) {
+            let mut i: usize = 0;
+            while i < self.inner.len() {
+                if self.inner[i] >= b'A' && self.inner[i] <= b'Z' {
+                    self.inner[i] = self.inner[i] + 32;
+                }
+                i += 1;
+            }
+        }
+        pub fn make_ascii_uppercase(&mut self) {
+            let mut i: usize = 0;
+            while i < self.inner.len() {
+                if self.inner[i] >= b'a' && self.inner[i] <= b'z' {
+                    self.inner[i] = self.inner[i] - 32;
+                }
+                i += 1;
+            }
+        }
     }
     impl crate::cmp::PartialEq for OsStr {
         fn eq(&self, other: &OsStr) -> bool {
@@ -3163,9 +3210,45 @@ pub mod os {
                 crate::result::Result::Ok((buf, (2 + bs.len() + 1) as u32))
             }
 
+            fn build_sockaddr_from_addr(addr: &SocketAddr) -> crate::io::Result<([u8; 106], u32)> {
+                if let crate::option::Option::Some(p) = &addr.path {
+                    return build_sockaddr_un(p.as_path());
+                }
+                if let crate::option::Option::Some(name) = &addr.abstract_name {
+                    let bs = name.as_slice();
+                    if bs.len() >= 103 {
+                        return crate::result::Result::Err(crate::io::Error::from(
+                            crate::io::ErrorKind::InvalidInput,
+                        ));
+                    }
+                    let mut buf = [0u8; 106];
+                    #[cfg(target_os = "macos")]
+                    {
+                        buf[0] = (3 + bs.len()) as u8;
+                        buf[1] = 1;
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        buf[0] = 1;
+                        buf[1] = 0;
+                    }
+                    buf[2] = 0;
+                    let mut i: usize = 0;
+                    while i < bs.len() {
+                        buf[3 + i] = bs[i];
+                        i += 1;
+                    }
+                    return crate::result::Result::Ok((buf, (3 + bs.len()) as u32));
+                }
+                crate::result::Result::Err(crate::io::Error::from(
+                    crate::io::ErrorKind::InvalidInput,
+                ))
+            }
+
             #[derive(Clone, Debug)]
             pub struct SocketAddr {
                 path: crate::option::Option<crate::path::PathBuf>,
+                abstract_name: crate::option::Option<crate::vec::Vec<u8>>,
             }
             impl SocketAddr {
                 pub fn from_pathname<P: crate::convert::AsRef<crate::path::Path>>(
@@ -3177,10 +3260,35 @@ pub mod os {
                                 <P as crate::convert::AsRef<crate::path::Path>>::as_ref(&path).as_str()
                             )
                         ),
+                        abstract_name: crate::option::Option::None,
                     })
                 }
+                pub(crate) fn __unnamed() -> SocketAddr {
+                    SocketAddr {
+                        path: crate::option::Option::None,
+                        abstract_name: crate::option::Option::None,
+                    }
+                }
+                pub(crate) fn __from_abstract(bytes: &[u8]) -> SocketAddr {
+                    let mut v = crate::vec::Vec::new();
+                    let mut i = 0;
+                    while i < bytes.len() {
+                        v.push(bytes[i]);
+                        i += 1;
+                    }
+                    SocketAddr {
+                        path: crate::option::Option::None,
+                        abstract_name: crate::option::Option::Some(v),
+                    }
+                }
+                pub(crate) fn __as_abstract(&self) -> crate::option::Option<&[u8]> {
+                    match &self.abstract_name {
+                        crate::option::Option::Some(v) => crate::option::Option::Some(v.as_slice()),
+                        crate::option::Option::None => crate::option::Option::None,
+                    }
+                }
                 pub fn is_unnamed(&self) -> bool {
-                    self.path.is_none()
+                    self.path.is_none() && self.abstract_name.is_none()
                 }
                 pub fn as_pathname(&self) -> crate::option::Option<&crate::path::Path> {
                     match &self.path {
@@ -3224,10 +3332,10 @@ pub mod os {
                     }
                 }
                 pub fn local_addr(&self) -> crate::io::Result<SocketAddr> {
-                    crate::result::Result::Ok(SocketAddr { path: crate::option::Option::None })
+                    crate::result::Result::Ok(SocketAddr::__unnamed())
                 }
                 pub fn peer_addr(&self) -> crate::io::Result<SocketAddr> {
-                    crate::result::Result::Ok(SocketAddr { path: crate::option::Option::None })
+                    crate::result::Result::Ok(SocketAddr::__unnamed())
                 }
                 pub fn set_nonblocking(&self, nonblocking: bool) -> crate::io::Result<()> {
                     set_fd_nonblocking(self.fd, nonblocking)
@@ -3360,7 +3468,7 @@ pub mod os {
                     if cfd < 0 {
                         return crate::result::Result::Err(crate::io::Error::last_os_error());
                     }
-                    crate::result::Result::Ok((UnixStream { fd: cfd }, SocketAddr { path: crate::option::Option::None }))
+                    crate::result::Result::Ok((UnixStream { fd: cfd }, SocketAddr::__unnamed()))
                 }
                 pub fn try_clone(&self) -> crate::io::Result<UnixListener> {
                     let n = unsafe { dup(self.fd) };
@@ -3371,7 +3479,7 @@ pub mod os {
                     }
                 }
                 pub fn local_addr(&self) -> crate::io::Result<SocketAddr> {
-                    crate::result::Result::Ok(SocketAddr { path: crate::option::Option::None })
+                    crate::result::Result::Ok(SocketAddr::__unnamed())
                 }
                 pub fn set_nonblocking(&self, nonblocking: bool) -> crate::io::Result<()> {
                     set_fd_nonblocking(self.fd, nonblocking)
@@ -3445,6 +3553,19 @@ pub mod os {
                     }
                     crate::result::Result::Ok(UnixDatagram { fd })
                 }
+                pub fn bind_addr(socket_addr: &SocketAddr) -> crate::io::Result<UnixDatagram> {
+                    let (addr, len) = build_sockaddr_from_addr(socket_addr)?;
+                    let fd = unsafe { socket(1, 2, 0) };
+                    if fd < 0 {
+                        return crate::result::Result::Err(crate::io::Error::last_os_error());
+                    }
+                    if unsafe { bind(fd, addr.as_ptr(), len) } < 0 {
+                        let e = crate::io::Error::last_os_error();
+                        unsafe { let _ = close(fd); }
+                        return crate::result::Result::Err(e);
+                    }
+                    crate::result::Result::Ok(UnixDatagram { fd })
+                }
                 pub fn pair() -> crate::io::Result<(UnixDatagram, UnixDatagram)> {
                     let mut sv: [i32; 2] = [-1, -1];
                     if unsafe { socketpair(1, 2, 0, sv.as_mut_ptr()) } < 0 {
@@ -3454,6 +3575,14 @@ pub mod os {
                 }
                 pub fn connect<P: crate::convert::AsRef<crate::path::Path>>(&self, path: P) -> crate::io::Result<()> {
                     let (addr, len) = build_sockaddr_un(<P as crate::convert::AsRef<crate::path::Path>>::as_ref(&path))?;
+                    if unsafe { connect(self.fd, addr.as_ptr(), len) } < 0 {
+                        crate::result::Result::Err(crate::io::Error::last_os_error())
+                    } else {
+                        crate::result::Result::Ok(())
+                    }
+                }
+                pub fn connect_addr(&self, socket_addr: &SocketAddr) -> crate::io::Result<()> {
+                    let (addr, len) = build_sockaddr_from_addr(socket_addr)?;
                     if unsafe { connect(self.fd, addr.as_ptr(), len) } < 0 {
                         crate::result::Result::Err(crate::io::Error::last_os_error())
                     } else {
@@ -3492,7 +3621,7 @@ pub mod os {
                     if n < 0 {
                         crate::result::Result::Err(crate::io::Error::last_os_error())
                     } else {
-                        crate::result::Result::Ok((n as usize, SocketAddr { path: crate::option::Option::None }))
+                        crate::result::Result::Ok((n as usize, SocketAddr::__unnamed()))
                     }
                 }
                 pub fn peek(&self, buf: &mut [u8]) -> crate::io::Result<usize> {
@@ -3510,7 +3639,7 @@ pub mod os {
                     if n < 0 {
                         crate::result::Result::Err(crate::io::Error::last_os_error())
                     } else {
-                        crate::result::Result::Ok((n as usize, SocketAddr { path: crate::option::Option::None }))
+                        crate::result::Result::Ok((n as usize, SocketAddr::__unnamed()))
                     }
                 }
                 pub fn set_read_timeout(&self, _dur: crate::option::Option<crate::time::Duration>) -> crate::io::Result<()> {
@@ -3537,10 +3666,10 @@ pub mod os {
                     }
                 }
                 pub fn local_addr(&self) -> crate::io::Result<SocketAddr> {
-                    crate::result::Result::Ok(SocketAddr { path: crate::option::Option::None })
+                    crate::result::Result::Ok(SocketAddr::__unnamed())
                 }
                 pub fn peer_addr(&self) -> crate::io::Result<SocketAddr> {
-                    crate::result::Result::Ok(SocketAddr { path: crate::option::Option::None })
+                    crate::result::Result::Ok(SocketAddr::__unnamed())
                 }
                 pub fn shutdown(&self, how: crate::net::Shutdown) -> crate::io::Result<()> {
                     let h = match how {
@@ -3657,6 +3786,33 @@ pub mod os {
                 fn st_blksize(&self) -> u64 { 4096 }
                 fn st_blocks(&self) -> u64 { (self.len() + 511) / 512 }
             }
+        }
+        pub mod net {
+            pub trait SocketAddrExt {
+                fn from_abstract_name<N: crate::convert::AsRef<[u8]>>(
+                    name: N,
+                ) -> crate::io::Result<crate::os::unix::net::SocketAddr>;
+                fn as_abstract_name(&self) -> crate::option::Option<&[u8]>;
+            }
+            impl SocketAddrExt for crate::os::unix::net::SocketAddr {
+                fn from_abstract_name<N: crate::convert::AsRef<[u8]>>(
+                    name: N,
+                ) -> crate::io::Result<crate::os::unix::net::SocketAddr> {
+                    crate::result::Result::Ok(
+                        crate::os::unix::net::SocketAddr::__from_abstract(
+                            <N as crate::convert::AsRef<[u8]>>::as_ref(&name),
+                        ),
+                    )
+                }
+                fn as_abstract_name(&self) -> crate::option::Option<&[u8]> {
+                    self.__as_abstract()
+                }
+            }
+        }
+    }
+    pub mod android {
+        pub mod net {
+            pub use crate::os::linux::net::SocketAddrExt;
         }
     }
 }

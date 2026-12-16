@@ -542,6 +542,7 @@ impl Sema {
             HirExprKind::Unary { expr: e, .. }
             | HirExprKind::Cast { expr: e }
             | HirExprKind::UnsizeToDyn { expr: e, .. }
+            | HirExprKind::DynUpcast { expr: e, .. }
             | HirExprKind::Transmute(e)
             | HirExprKind::UnionInit { value: e, .. }
             | HirExprKind::ArrayRepeat { value: e, .. }

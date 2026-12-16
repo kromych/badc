@@ -1271,6 +1271,11 @@ pub mod ptr {
             crate::fmt::Debug::fmt(&(self.pointer as *const u8 as usize), f)
         }
     }
+    impl<T: ?Sized> crate::fmt::Pointer for NonNull<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Pointer::fmt(&(self.pointer as *const u8), f)
+        }
+    }
     impl<T: ?Sized> crate::hash::Hash for NonNull<T> {
         fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
             state.write_usize(self.pointer as *const u8 as usize);

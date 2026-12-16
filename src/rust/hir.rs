@@ -31,6 +31,7 @@ pub struct HirVtable {
     pub size: u64,
     pub align: u64,
     pub methods: Vec<Option<FnId>>,
+    pub super_vtables: Vec<Option<VtableId>>,
 }
 
 #[derive(Debug, Clone)]
@@ -410,6 +411,10 @@ pub enum HirExprKind {
     UnsizeToDyn {
         expr: Box<HirExpr>,
         vtable: VtableId,
+    },
+    DynUpcast {
+        expr: Box<HirExpr>,
+        vtable_slot: usize,
     },
     Transmute(Box<HirExpr>),
     DynMethodCall {

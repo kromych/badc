@@ -2044,19 +2044,7 @@ impl Sema {
                     && let ExprKind::Path { segs, ty_args, .. } = &receiver.kind
                     && ty_args.is_empty()
                 {
-                    let borrowed: Option<(&ConstVal, TypeId)> = if segs.len() == 1 {
-                        self.const_env
-                            .iter()
-                            .rev()
-                            .find_map(|f| f.get(&segs[0]).map(|(v, t)| (v, *t)))
-                    } else {
-                        None
-                    }
-                    .or_else(|| {
-                        let (gid, gty) = self.resolve_static_path(segs, mod_id)?;
-                        let v = self.static_vals.get(&gid)?;
-                        Some((v, gty))
-                    });
+                    let borrowed = self.resolve_borrowed_const_path(segs, mod_id, self_ty);
                     if let Some((rv_ref, rty)) = borrowed {
                         let inner_t = match self.types.get(rty) {
                             TypeKind::Ref { inner, .. } => *inner,
@@ -2794,24 +2782,12 @@ impl Sema {
                     ));
                 }
                 let idx = idx as usize;
-                // Zero-clone fast path when indexing a local or static slice/array directly.
+                // Zero-clone fast path when indexing a local, const, or static slice/array directly.
                 let borrowed_base: Option<(&ConstVal, TypeId)> =
                     if let ExprKind::Path { segs, ty_args, .. } = &base.kind
                         && ty_args.is_empty()
                     {
-                        let from_env = if segs.len() == 1 {
-                            self.const_env
-                                .iter()
-                                .rev()
-                                .find_map(|f| f.get(&segs[0]).map(|(v, t)| (v, *t)))
-                        } else {
-                            None
-                        };
-                        from_env.or_else(|| {
-                            let (gid, gty) = self.resolve_static_path(segs, mod_id)?;
-                            let v = self.static_vals.get(&gid)?;
-                            Some((v, gty))
-                        })
+                        self.resolve_borrowed_const_path(segs, mod_id, self_ty)
                     } else {
                         None
                     };
@@ -3066,6 +3042,11 @@ impl Sema {
                 Ok((val, elem_ty))
             }
             ExprKind::Field { base, field } => {
+                if let Some(res) =
+                    self.try_eval_const_field_borrowed(base, field, mod_id, self_ty, expr.span)?
+                {
+                    return Ok(res);
+                }
                 let (mut bv, mut bty) = self.eval_const_expr(base, None, mod_id, self_ty)?;
                 while let TypeKind::Ref { mutable, inner } = self.types.get(bty).clone() {
                     if self.types.is_fat_ptr(bty) {
@@ -4456,5 +4437,208 @@ impl Sema {
             ExprKind::ByteStrLit(b) => Some(b.len() as u64),
             _ => None,
         }
+    }
+
+    fn resolve_borrowed_const_path(
+        &self,
+        segs: &[String],
+        mod_id: usize,
+        self_ty: Option<TypeId>,
+    ) -> Option<(&ConstVal, TypeId)> {
+        if segs.len() == 1
+            && let Some(hit) = self
+                .const_env
+                .iter()
+                .rev()
+                .find_map(|f| f.get(&segs[0]).map(|(v, t)| (v, *t)))
+        {
+            return Some(hit);
+        }
+        if let Some(hit) = self.resolve_const_path_ref(segs, mod_id, self_ty) {
+            return Some(hit);
+        }
+        let (gid, gty) = self.resolve_static_path(segs, mod_id)?;
+        let v = self.static_vals.get(&gid)?;
+        Some((v, gty))
+    }
+
+    /// Zero-clone projection for `base.f1.f2` and `TABLE[i].f1.f2` on borrowed
+    /// local, `const`, or `static` aggregates/arrays/slices, decoding only the
+    /// final leaf field instead of allocating and dropping intermediate structs.
+    fn try_eval_const_field_borrowed(
+        &mut self,
+        base: &Expr,
+        field: &FieldName,
+        mod_id: usize,
+        self_ty: Option<TypeId>,
+        span: crate::rust::Span,
+    ) -> Result<Option<(ConstVal, TypeId)>, RustError> {
+        let mut fields: Vec<&FieldName> = alloc::vec![field];
+        let mut cur = base;
+        while let ExprKind::Field {
+            base: inner,
+            field: f,
+        } = &cur.kind
+        {
+            fields.push(f);
+            cur = inner;
+        }
+        // Resolve the root `(bytes, relocs, base_off, root_ty)` without cloning.
+        let (arr_idx, root_segs): (Option<usize>, &[String]) = match &cur.kind {
+            ExprKind::Path { segs, ty_args, .. } if ty_args.is_empty() => (None, segs.as_slice()),
+            ExprKind::Index {
+                base: arr_expr,
+                index,
+            } => {
+                let ExprKind::Path { segs, ty_args, .. } = &arr_expr.kind else {
+                    return Ok(None);
+                };
+                if !ty_args.is_empty() {
+                    return Ok(None);
+                }
+                let (iv, _) = self.eval_const_expr(index, Some(TY_USIZE), mod_id, self_ty)?;
+                let idx = iv.as_i128().unwrap_or(-1);
+                if idx < 0 {
+                    return Err(RustError::new(
+                        Phase::Sema,
+                        index.span,
+                        "negative index in constant expression",
+                    ));
+                }
+                (Some(idx as usize), segs.as_slice())
+            }
+            _ => return Ok(None),
+        };
+        let Some((mut bv_ref, mut bty)) =
+            self.resolve_borrowed_const_path(root_segs, mod_id, self_ty)
+        else {
+            return Ok(None);
+        };
+        // Follow thin `LocalRef` indirections without cloning.
+        let mut depth = 0;
+        while let ConstVal::LocalRef { frame, name, .. } = bv_ref {
+            if depth >= 8 || self.types.is_fat_ptr(bty) {
+                return Ok(None);
+            }
+            depth += 1;
+            let Some((lv, lty)) = self.const_env.get(*frame).and_then(|f| f.get(name)) else {
+                return Ok(None);
+            };
+            bv_ref = lv;
+            bty = *lty;
+        }
+        let (bytes, relocs, mut total_off, mut cur_ty): (&[u8], &[HirReloc], usize, TypeId) =
+            if let Some(idx) = arr_idx {
+                let inner_ty = match self.types.get(bty) {
+                    TypeKind::Ref { inner, .. } => *inner,
+                    _ => bty,
+                };
+                match self.types.get(inner_ty) {
+                    TypeKind::Slice(et) => {
+                        let et = *et;
+                        let ConstVal::Aggregate { bytes, relocs } = bv_ref else {
+                            return Ok(None);
+                        };
+                        if bytes.len() < 16 {
+                            return Ok(None);
+                        }
+                        let mut lb = [0u8; 8];
+                        lb.copy_from_slice(&bytes[8..16]);
+                        let len = u64::from_le_bytes(lb) as usize;
+                        let Some(HirReloc::Bytes {
+                            bytes: rb,
+                            sub_relocs,
+                            ..
+                        }) = relocs.first()
+                        else {
+                            return Ok(None);
+                        };
+                        let esz = self.types.size_of(et) as usize;
+                        if idx >= len || (idx + 1) * esz > rb.len() {
+                            return Err(RustError::new(
+                                Phase::Sema,
+                                span,
+                                "slice index out of bounds in constant",
+                            ));
+                        }
+                        (rb.as_slice(), sub_relocs.as_slice(), idx * esz, et)
+                    }
+                    TypeKind::Array { elem, len } => {
+                        if matches!(
+                            self.types.get(bty),
+                            TypeKind::Ref { .. } | TypeKind::Ptr { .. }
+                        ) {
+                            return Ok(None);
+                        }
+                        let elem = *elem;
+                        let len = *len as usize;
+                        let ConstVal::Aggregate { bytes, relocs } = bv_ref else {
+                            return Ok(None);
+                        };
+                        let esz = self.types.size_of(elem) as usize;
+                        if idx >= len || (idx + 1) * esz > bytes.len() {
+                            return Err(RustError::new(
+                                Phase::Sema,
+                                span,
+                                "array index out of bounds in constant",
+                            ));
+                        }
+                        (bytes.as_slice(), relocs.as_slice(), idx * esz, elem)
+                    }
+                    _ => return Ok(None),
+                }
+            } else {
+                if matches!(
+                    self.types.get(bty),
+                    TypeKind::Ref { .. } | TypeKind::Ptr { .. }
+                ) {
+                    return Ok(None);
+                }
+                let ConstVal::Aggregate { bytes, relocs } = bv_ref else {
+                    return Ok(None);
+                };
+                (bytes.as_slice(), relocs.as_slice(), 0usize, bty)
+            };
+        for f in fields.iter().rev() {
+            match self.types.get(cur_ty) {
+                TypeKind::Struct(st) => {
+                    let fi = match f {
+                        FieldName::Named(n) => st.fields.iter().find(|fi| fi.name == *n),
+                        FieldName::Index(i) => {
+                            let s = format!("{i}");
+                            st.fields.iter().find(|fi| fi.name == s)
+                        }
+                    };
+                    let Some(fi) = fi else {
+                        return Ok(None);
+                    };
+                    total_off += fi.offset as usize;
+                    cur_ty = fi.ty;
+                }
+                TypeKind::Union(ut) => {
+                    let FieldName::Named(n) = f else {
+                        return Ok(None);
+                    };
+                    let Some(fi) = ut.fields.iter().find(|fi| fi.name == *n) else {
+                        return Ok(None);
+                    };
+                    cur_ty = fi.ty;
+                }
+                TypeKind::Tuple(tt) => {
+                    let FieldName::Index(i) = f else {
+                        return Ok(None);
+                    };
+                    let idx = *i as usize;
+                    if idx >= tt.elems.len() {
+                        return Ok(None);
+                    }
+                    total_off += tt.offsets[idx] as usize;
+                    cur_ty = tt.elems[idx];
+                }
+                _ => return Ok(None),
+            }
+        }
+        let fv = decode_const_val(&self.types, cur_ty, total_off, bytes, relocs);
+        Ok(Some((fv, cur_ty)))
     }
 }

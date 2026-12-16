@@ -299,7 +299,7 @@ fn a_sources_index_lists_the_names_it_defines() {
 /// define on every target, under each setting the pool compiles it with.
 /// Release-only: it compiles every source 30 times.
 #[test]
-#[cfg(not(debug_assertions))]
+#[cfg_attr(debug_assertions, ignore = "release builds run it")]
 fn each_on_demand_sources_index_lists_the_names_it_defines() {
     let base = || {
         (CompileOptions::default())

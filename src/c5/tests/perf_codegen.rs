@@ -6218,7 +6218,6 @@ long long nested(int rows) {
 /// `large / small` times a round, and the sums compare, so linear work
 /// comes out near that ratio and work quadratic in the input near its
 /// square. The thread's clock leaves out the time spent waiting for a core.
-#[cfg(not(debug_assertions))]
 fn compile_growth(
     source: impl Fn(usize) -> String,
     (small, large): (usize, usize),
@@ -6239,7 +6238,6 @@ fn compile_growth(
 
 /// The tests that time a pass against a larger input; the test runner
 /// runs them apart from the rest, one at a time.
-#[cfg(not(debug_assertions))]
 mod scaling {
     use super::*;
 
@@ -6248,7 +6246,7 @@ mod scaling {
     /// and two in disjoint scopes share storage at `-O`. 4,096 times the
     /// arrays take under 4 times the compile's thread CPU time.
     #[test]
-    #[cfg(not(debug_assertions))]
+    #[cfg_attr(debug_assertions, ignore = "release builds run it")]
     fn a_local_array_costs_the_same_whatever_its_size() {
         use super::super::thread_cpu_time;
         let source = |bytes: usize| {
@@ -6281,7 +6279,7 @@ mod scaling {
     /// per pass, not one each, so eight times the branches take under 24 times
     /// the compile's thread CPU time at `-O`.
     #[test]
-    #[cfg(not(debug_assertions))]
+    #[cfg_attr(debug_assertions, ignore = "release builds run it")]
     fn many_rethreaded_branches_take_one_tape_rewrite() {
         use core::fmt::Write;
         let source = |n: usize| {
@@ -6308,7 +6306,7 @@ mod scaling {
     /// walks the block, where each searched a list as long as the block. Eight
     /// times the locals take under 24 times the compile's thread CPU time.
     #[test]
-    #[cfg(not(debug_assertions))]
+    #[cfg_attr(debug_assertions, ignore = "release builds run it")]
     fn a_wide_block_of_scalars_takes_no_search_per_local() {
         use core::fmt::Write;
         let source = |n: usize| {
@@ -6336,7 +6334,7 @@ mod scaling {
     /// held. Eight times the stores take under 24 times the compile's thread
     /// CPU time at `-O`.
     #[test]
-    #[cfg(not(debug_assertions))]
+    #[cfg_attr(debug_assertions, ignore = "release builds run it")]
     fn many_stores_through_a_pointer_ask_only_of_the_bytes_near_them() {
         use core::fmt::Write;
         let source = |n: usize| {
@@ -6359,7 +6357,7 @@ mod scaling {
     /// set, where each searched every earlier label or target. Eight times
     /// the cases take under 24 times the compile's thread CPU time.
     #[test]
-    #[cfg(not(debug_assertions))]
+    #[cfg_attr(debug_assertions, ignore = "release builds run it")]
     fn a_switch_of_many_cases_takes_no_search_per_case() {
         use core::fmt::Write;
         let source = |n: usize| {
@@ -6381,7 +6379,7 @@ mod scaling {
     /// it. Eight times the operands take under 24 times the compile's thread
     /// CPU time.
     #[test]
-    #[cfg(not(debug_assertions))]
+    #[cfg_attr(debug_assertions, ignore = "release builds run it")]
     fn a_long_logical_chain_folds_each_operand_once() {
         let source = |n: usize| {
             let terms: Vec<String> = (0..n).map(|i| format!("p[{}]", i % 4000)).collect();
@@ -6406,7 +6404,7 @@ mod scaling {
     /// in. Eight times the parts take under 24 times the compile's thread CPU
     /// time.
     #[test]
-    #[cfg(not(debug_assertions))]
+    #[cfg_attr(debug_assertions, ignore = "release builds run it")]
     fn adjacent_string_literals_are_surveyed_once_a_run() {
         let source = |n: usize| {
             let parts: Vec<String> = (0..n)
@@ -6424,7 +6422,7 @@ mod scaling {
     /// link walked the whole chain again. Eight times the links take under 24
     /// times the compile's thread CPU time.
     #[test]
-    #[cfg(not(debug_assertions))]
+    #[cfg_attr(debug_assertions, ignore = "release builds run it")]
     fn a_member_chain_asks_about_each_link_once() {
         let source = |n: usize| {
             format!(
@@ -6447,7 +6445,7 @@ mod scaling {
     /// past each retired loop, so eight times the loops take under 24 times
     /// the compile's thread CPU time at `-O`.
     #[test]
-    #[cfg(not(debug_assertions))]
+    #[cfg_attr(debug_assertions, ignore = "release builds run it")]
     fn many_retired_run_once_loops_take_one_threading_pass() {
         use core::fmt::Write;
         let source = |n: usize| {
@@ -6465,7 +6463,7 @@ mod scaling {
     /// once builds its interference a word of 64 bits at a time and colors
     /// each object through the shorter of its row and the row's complement.
     #[test]
-    #[cfg(not(debug_assertions))]
+    #[cfg_attr(debug_assertions, ignore = "release builds run it")]
     fn slot_coalescing_a_wide_block_is_not_quadratic() {
         let growth = wide_block_growth(
             false,
@@ -6488,7 +6486,7 @@ mod scaling {
     /// The vector-slot promotion of a block with thousands of vector objects
     /// looks each object up rather than scanning every multi-cell object.
     #[test]
-    #[cfg(not(debug_assertions))]
+    #[cfg_attr(debug_assertions, ignore = "release builds run it")]
     fn vector_slots_of_a_wide_block_are_not_quadratic() {
         let growth = wide_block_growth(
             true,
@@ -6510,7 +6508,7 @@ mod scaling {
     /// the compile's thread CPU time at `-O`, and the function returns a
     /// constant.
     #[test]
-    #[cfg(not(debug_assertions))]
+    #[cfg_attr(debug_assertions, ignore = "release builds run it")]
     fn a_chain_of_constant_table_loads_folds_in_one_sweep() {
         use core::fmt::Write;
         let source = |n: usize| {
@@ -6539,7 +6537,7 @@ mod scaling {
     /// eight times the calls take under 24 times the compile's thread CPU time
     /// at `-O0`, where only the mandatory splices run.
     #[test]
-    #[cfg(not(debug_assertions))]
+    #[cfg_attr(debug_assertions, ignore = "release builds run it")]
     fn many_multi_block_splices_compile_in_time_linear_in_their_number() {
         use core::fmt::Write;
         let source = |n: usize| {
@@ -6566,7 +6564,7 @@ mod scaling {
     /// not a pass over the function each, so eight times the updates take
     /// under 24 times the compile's thread CPU time at `-O`.
     #[test]
-    #[cfg(not(debug_assertions))]
+    #[cfg_attr(debug_assertions, ignore = "release builds run it")]
     fn many_convertible_branches_compile_in_time_linear_in_their_number() {
         use core::fmt::Write;
         const N: usize = 3000;
@@ -6774,14 +6772,6 @@ fn a_wide_merge_is_not_walked_for_each_edge() {
 }
 
 /// `n` values a loop rotates in threes and folds; `arrays` does it in memory.
-#[cfg(any(
-    not(debug_assertions),
-    all(
-        target_os = "linux",
-        any(target_arch = "aarch64", target_arch = "x86_64")
-    ),
-    all(target_os = "macos", target_arch = "aarch64"),
-))]
 fn values_carried_around_a_loop(n: usize) -> String {
     let mut s = String::from("static unsigned long carried(const unsigned long *p, int n) {\n");
     for k in 0..n {
@@ -6846,7 +6836,7 @@ fn values_carried_around_a_loop_keep_their_values_out_of_the_graph() {
 /// A loop carrying thousands of values had an edge for each pair (4,000:
 /// 5.46 s, 1.9 GB). Four times the values list at most eight times the pairs.
 #[test]
-#[cfg(not(debug_assertions))]
+#[cfg_attr(debug_assertions, ignore = "release builds run it")]
 fn the_graph_of_a_loop_grows_with_the_values_it_carries() {
     use crate::c5::codegen::ssa::liveness::INTERFERENCE_PAIRS;
     let pairs = |n: usize| {
@@ -6981,7 +6971,6 @@ fn wide_vectors(n: usize) -> String {
 /// How much more thread CPU time `pass` takes over the walked `wide` of
 /// `large` vectors than of `small`, each after `prep`: [`super::cpu_growth`]
 /// of the pass alone, the small one run `large / small` times a round.
-#[cfg(not(debug_assertions))]
 fn wide_block_growth(
     optimize: bool,
     (small, large): (usize, usize),

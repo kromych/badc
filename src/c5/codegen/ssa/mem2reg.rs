@@ -5737,7 +5737,6 @@ mod tests {
 
     /// The tests that time a pass against a larger input; the test runner
     /// runs them apart from the rest, one at a time.
-    #[cfg(not(debug_assertions))]
     mod scaling {
         use super::*;
 
@@ -5748,7 +5747,7 @@ mod tests {
         /// time, where the walk up the tree for each of the merge's
         /// predecessors took 64.
         #[test]
-        #[cfg(not(debug_assertions))]
+        #[cfg_attr(debug_assertions, ignore = "release builds run it")]
         fn dominators_of_a_chain_into_one_merge_take_linear_time() {
             use crate::c5::tests::thread_cpu_time;
             let chain = |n: usize| {

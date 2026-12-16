@@ -553,10 +553,10 @@ fn the_jit_builds_a_units_ssa_once() {
 // ---- Smoke tests, same shapes as src/c5/tests/native_elf.rs but
 //      driven through the JIT loader. ----
 
-// Release-only (see CLAUDE.md): the call is large and its cost is in the
-// emit, which debug builds do not exercise for parity.
-#[cfg(all(not(debug_assertions), target_arch = "aarch64"))]
+// Release-only: the call is large and its cost is in the emit.
+#[cfg(target_arch = "aarch64")]
 #[test]
+#[cfg_attr(debug_assertions, ignore = "release builds run it")]
 fn far_stack_arguments_reach_their_slots() {
     let src = super::far_stack_args_source();
     assert_eq!(jit_exit(&src, &["jit-far-stack-args"]), 42);
@@ -569,7 +569,7 @@ fn far_stack_arguments_reach_their_slots() {
 /// Values past the allocator's graph bound share slots only with values
 /// not live beside them, at -O0 and -O. Release-only: the function is
 /// large and its cost is in the allocation.
-#[cfg(not(debug_assertions))]
+#[cfg_attr(debug_assertions, ignore = "release builds run it")]
 #[test]
 fn crowded_values_keep_their_slots() {
     let src = super::crowded_values_source();

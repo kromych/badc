@@ -9080,7 +9080,6 @@ long f(long a, long b, long c, long d, int n) {
     /// The thread's CPU time for `run` on `reps` copies of `f`, in one
     /// interval: a thread clock that advances in scheduler ticks (15.6 ms
     /// on Windows) reads a short run as zero or a whole tick.
-    #[cfg(not(debug_assertions))]
     fn cpu_cost(
         f: &FunctionSsa,
         reps: u32,
@@ -9095,7 +9094,6 @@ long f(long a, long b, long c, long d, int n) {
     }
 
     /// A function of `n` conditional updates: a chain of `n` diamonds.
-    #[cfg(not(debug_assertions))]
     fn conditional_updates(n: usize) -> String {
         let body: String = (0..n)
             .map(|i| format!("    if (p[{}] > x + {i}) s += {i};\n", i % 64))
@@ -9105,7 +9103,6 @@ long f(long a, long b, long c, long d, int n) {
 
     /// One block of `n` values live at once: loads, then products each
     /// reading two of them, then stores, as scalars or as vectors.
-    #[cfg(not(debug_assertions))]
     fn values_live_at_once(n: usize, vector: bool) -> String {
         let ty = if vector { "v4u" } else { "long" };
         let mut s = String::from("typedef unsigned v4u __attribute__((vector_size(16)));\n");
@@ -9128,7 +9125,6 @@ long f(long a, long b, long c, long d, int n) {
     /// `small` with one of `large`. The tests running beside it only add to
     /// a side's CPU time, through the caches and memory they share, so the
     /// least round of each side is the one they disturbed least.
-    #[cfg(not(debug_assertions))]
     fn assert_scales(
         what: &str,
         (small, large, times): (&FunctionSsa, &FunctionSsa, u32),
@@ -9148,7 +9144,6 @@ long f(long a, long b, long c, long d, int n) {
 
     /// The tests that time a pass against a larger input; the test runner
     /// runs them apart from the rest, one at a time.
-    #[cfg(not(debug_assertions))]
     mod scaling {
         use super::*;
 
@@ -9158,7 +9153,7 @@ long f(long a, long b, long c, long d, int n) {
         /// block up the dominator chain took a hundred alone.
         /// Release-only: the debug assertions' cost is not the allocator's.
         #[test]
-        #[cfg(not(debug_assertions))]
+        #[cfg_attr(debug_assertions, ignore = "release builds run it")]
         fn allocation_time_grows_with_the_blocks_not_their_square() {
             for target in [Target::LinuxX64, Target::LinuxAarch64] {
                 let (small, large) = (
@@ -9181,7 +9176,7 @@ long f(long a, long b, long c, long d, int n) {
         /// graph has no edge per pair. Release-only: the debug assertions' cost
         /// is not the allocator's.
         #[test]
-        #[cfg(not(debug_assertions))]
+        #[cfg_attr(debug_assertions, ignore = "release builds run it")]
         fn allocation_time_grows_with_the_values_live_at_once_not_their_square() {
             for target in [Target::LinuxX64, Target::LinuxAarch64] {
                 for vector in [false, true] {
@@ -9238,7 +9233,7 @@ long f(long a, long b, long c, long d, int n) {
     /// allocation keeping only the scratch pair's holders off it let others
     /// in, and the rounds took 69 times as long.
     #[test]
-    #[cfg(not(debug_assertions))]
+    #[cfg_attr(debug_assertions, ignore = "release builds run it")]
     fn x86_scratch_rounds_are_bounded() {
         let src = values_live_across_a_loop(200);
         let (x86, a64) = (

@@ -1630,7 +1630,6 @@ mod tests {
 
     /// The tests that time the pass against a larger input; the test
     /// runner runs them apart from the rest, one at a time.
-    #[cfg(not(debug_assertions))]
     mod scaling {
         use super::*;
 
@@ -1640,6 +1639,7 @@ mod tests {
         /// pass's thread CPU time, where searching every byte store for each
         /// part of a run and walking each merge's range took 64.
         #[test]
+        #[cfg_attr(debug_assertions, ignore = "release builds run it")]
         fn byte_accesses_merge_in_time_linear_in_their_number() {
             use crate::c5::tests::{cpu_growth, thread_cpu_time};
             // Each shape with an access the pass merges.
@@ -1669,8 +1669,8 @@ mod tests {
                 }
                 (fresh(insts, Terminator::Return(sum)), n as ValueId + 2)
             };
-            let shapes: [(&str, &dyn Fn(usize) -> (FunctionSsa, ValueId)); 2] =
-                [("stores", &stores), ("loads", &loads)];
+            type Shape = dyn Fn(usize) -> (FunctionSsa, ValueId);
+            let shapes: [(&str, &Shape); 2] = [("stores", &stores), ("loads", &loads)];
             for (what, shape) in shapes {
                 let (small, large) = (shape(1000), shape(8000));
                 let cost = |(f, merged): &(FunctionSsa, ValueId), reps: u32| {

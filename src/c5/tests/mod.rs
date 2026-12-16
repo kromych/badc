@@ -1367,7 +1367,7 @@ int main(void) {{
 }
 
 /// The cycles the calling thread has run for.
-#[cfg(all(windows, not(debug_assertions)))]
+#[cfg(windows)]
 fn thread_cycles() -> u64 {
     unsafe extern "system" {
         fn GetCurrentThread() -> *mut core::ffi::c_void;
@@ -1386,7 +1386,7 @@ fn thread_cycles() -> u64 {
 
 /// The rate of [`thread_cycles`]: the most cycles per second of wall time
 /// over a few short spins, as one the scheduler interrupts shows fewer.
-#[cfg(all(windows, not(debug_assertions)))]
+#[cfg(windows)]
 fn cycles_per_second() -> f64 {
     static RATE: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
     *RATE.get_or_init(|| {
@@ -1402,7 +1402,6 @@ fn cycles_per_second() -> f64 {
 }
 
 /// CPU time the calling thread has consumed, which waiting for a core does not advance.
-#[cfg(not(debug_assertions))]
 pub(crate) fn thread_cpu_time() -> core::time::Duration {
     #[cfg(unix)]
     {
@@ -1438,7 +1437,6 @@ pub(crate) fn thread_cpu_time() -> core::time::Duration {
 /// `batch` runs `small` makes. What runs beside a sample only adds to it,
 /// so the least of `rounds` interleaved samples of each side is taken;
 /// the two are printed for a bound that fails.
-#[cfg(not(debug_assertions))]
 pub(crate) fn cpu_growth(
     (rounds, batch): (u32, u32),
     mut small: impl FnMut() -> core::time::Duration,
@@ -1458,7 +1456,6 @@ pub(crate) fn cpu_growth(
 /// does not move the result. The samples are given: a loop timed here
 /// costs a step what the host's frequency scaling makes it cost.
 #[test]
-#[cfg(not(debug_assertions))]
 fn cpu_growth_takes_the_least_sample_of_each_side() {
     let ms = core::time::Duration::from_millis;
     let (mut small, mut large) = ([9, 3, 5, 4].into_iter(), [40, 24, 900, 25].into_iter());

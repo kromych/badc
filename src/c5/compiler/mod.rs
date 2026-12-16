@@ -59,7 +59,7 @@ pub(crate) use diag::Site;
 pub(crate) use emit::SCOPE_UNWIND;
 #[cfg(test)]
 pub(crate) use emit::TOKENS_ADVANCED;
-#[cfg(all(test, not(debug_assertions)))]
+#[cfg(test)]
 pub(crate) use initializer::INIT_BOOKKEEPING;
 pub(crate) use initializer::PendingLabelReloc;
 pub(crate) use type_layout::{

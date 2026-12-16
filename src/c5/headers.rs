@@ -811,7 +811,7 @@ mod tests {
     /// macro's expansion declares has no declarator in the text.
     /// Release-only: it parses each header up to fifteen times.
     #[test]
-    #[cfg(not(debug_assertions))]
+    #[cfg_attr(debug_assertions, ignore = "release builds run it")]
     fn the_header_index_lists_the_declarations_each_header_parses_to() {
         use crate::c5::token::Token;
         use alloc::collections::{BTreeMap, BTreeSet};
@@ -888,7 +888,6 @@ mod tests {
     }
 
     /// The `__badc_*` blocks `body` includes.
-    #[cfg(not(debug_assertions))]
     fn included_blocks(body: &str) -> impl Iterator<Item = &str> {
         body.lines().filter_map(|line| {
             let rest = line.trim_start().strip_prefix('#')?.trim_start();
@@ -904,7 +903,6 @@ mod tests {
 
     /// The identifiers a `(` follows in `body` at file scope, outside
     /// comments and directives.
-    #[cfg(not(debug_assertions))]
     fn declarator_words(body: &str) -> alloc::vec::Vec<String> {
         let (mut code, mut in_comment, mut directive) = (String::new(), false, false);
         for line in body.lines() {

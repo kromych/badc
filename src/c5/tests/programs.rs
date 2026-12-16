@@ -8573,7 +8573,6 @@ fn unused_binding_diagnostics_follow_declaration_order() {
 /// A file-scope brace list of `n` compound-literal elements shaped like a
 /// schema table: nested dict literals with string members. The shape that
 /// exercises the initializer checkpoint/restore machinery per element.
-#[cfg(not(debug_assertions))]
 fn nested_literal_unit(n: usize) -> String {
     let mut s = String::from(
         "typedef struct E E; typedef struct O O;\n\
@@ -8595,7 +8594,7 @@ fn nested_literal_unit(n: usize) -> String {
 }
 
 #[test]
-#[cfg(not(debug_assertions))]
+#[cfg_attr(debug_assertions, ignore = "release builds run it")]
 fn initializer_cost_is_linear_in_element_count() {
     // A brace list of compound-literal elements must cost per element:
     // a roll-back pops only what its parse staged, a conditional parse
@@ -8634,7 +8633,7 @@ fn initializer_cost_is_linear_in_element_count() {
 /// own bytes, by slot. It swept every relocation staged so far, the
 /// square of the row count over the table.
 #[test]
-#[cfg(not(debug_assertions))]
+#[cfg_attr(debug_assertions, ignore = "release builds run it")]
 fn a_braced_member_of_each_row_asks_only_of_its_own_slots() {
     let once = |rows: usize| {
         let mut src =
@@ -8657,7 +8656,6 @@ fn a_braced_member_of_each_row_asks_only_of_its_own_slots() {
 /// One block declaring `n` `__label__` names, each defined and reached
 /// by a `goto`. The shape that exercises the declaration bookkeeping
 /// and the reference resolution together.
-#[cfg(not(debug_assertions))]
 fn local_label_unit(n: usize) -> String {
     let mut s = String::from("int main(void) {\n__label__ L0");
     for i in 1..n {
@@ -8694,7 +8692,6 @@ fn an_asm_label_names_the_symbol_the_interpreter_binds() {
 
 /// The tests that time a pass against a larger input; the test runner
 /// runs them apart from the rest, one at a time.
-#[cfg(not(debug_assertions))]
 mod scaling {
     use super::*;
 
@@ -8702,7 +8699,7 @@ mod scaling {
     /// ordered registry for their allocation: four times the blocks take
     /// under ten times the thread CPU time, where a walk took fifteen.
     #[test]
-    #[cfg(not(debug_assertions))]
+    #[cfg_attr(debug_assertions, ignore = "release builds run it")]
     fn pointer_tracking_finds_an_allocation_without_a_walk() {
         let unit = |n: usize| {
             format!(
@@ -8737,7 +8734,7 @@ mod scaling {
     }
 
     #[test]
-    #[cfg(not(debug_assertions))]
+    #[cfg_attr(debug_assertions, ignore = "release builds run it")]
     fn local_label_parse_cost_is_linear_in_declaration_count() {
         // End-to-end cover for the lookup-count test's property, free of its
         // instrumentation: `__label__` parse costs per name, not per name pair

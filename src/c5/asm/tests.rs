@@ -2750,7 +2750,6 @@ fn file_scope_asm_sink_walks_stay_linear() {
 /// the small one run eight times a round, so linear work comes out near 8
 /// and work quadratic in the labels, the sections or the statements near
 /// 64. Returns the sections walked at the larger size as well.
-#[cfg(not(debug_assertions))]
 fn file_asm_growth(shape: impl Fn(usize) -> alloc::vec::Vec<alloc::string::String>) -> (f64, u64) {
     use crate::c5::tests::thread_cpu_time;
     use core::time::Duration;
@@ -2787,7 +2786,7 @@ fn file_asm_growth(shape: impl Fn(usize) -> alloc::vec::Vec<alloc::string::Strin
 /// scanned the section's labels, each `.section` the blocks before it, and
 /// each `.globl` every section's labels.
 #[test]
-#[cfg(not(debug_assertions))]
+#[cfg_attr(debug_assertions, ignore = "release builds run it")]
 fn labels_and_sections_materialize_in_linear_time() {
     let symbol = |i: usize| {
         alloc::format!(

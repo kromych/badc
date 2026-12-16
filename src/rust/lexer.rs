@@ -126,6 +126,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<RustError>> {
                             TokenKind::IntLit {
                                 value: lhs,
                                 suffix: None,
+                                leading_zeros: 0,
                             },
                             Span::new(start, dot_pos),
                         ));
@@ -143,6 +144,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<RustError>> {
                             TokenKind::IntLit {
                                 value: lhs,
                                 suffix: None,
+                                leading_zeros: 0,
                             },
                             Span::new(start, dot_pos),
                         ));
@@ -151,6 +153,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<RustError>> {
                             TokenKind::IntLit {
                                 value: rhs,
                                 suffix: None,
+                                leading_zeros: 0,
                             },
                             Span::new(dot_pos + 1, end),
                         ));
@@ -377,9 +380,17 @@ fn decode_literal(
                     format!("invalid integer literal `{body}`"),
                 )
             })?;
+            let leading_zeros = if base == Base::Decimal {
+                let lz = cleaned.bytes().take_while(|&b| b == b'0').count();
+                let eff = if value == 0 { lz.saturating_sub(1) } else { lz };
+                eff.min(u8::MAX as usize) as u8
+            } else {
+                0
+            };
             Ok(TokenKind::IntLit {
                 value,
                 suffix: int_suffix,
+                leading_zeros,
             })
         }
         RLit::Float {

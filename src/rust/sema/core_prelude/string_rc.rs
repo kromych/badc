@@ -1510,6 +1510,9 @@ impl char {
     pub fn make_ascii_uppercase(&mut self) {
         *self = self.to_ascii_uppercase();
     }
+    pub const fn eq_ignore_ascii_case(&self, other: &char) -> bool {
+        self.to_ascii_lowercase() == other.to_ascii_lowercase()
+    }
     pub const fn is_whitespace(self) -> bool {
         let b = self as u32;
         if b == 9 || b == 10 || b == 11 || b == 12 || b == 13 || b == 32 { return true; }

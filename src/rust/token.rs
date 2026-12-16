@@ -228,6 +228,7 @@ pub enum TokenKind {
     IntLit {
         value: u128,
         suffix: Option<IntSuffix>,
+        leading_zeros: u8,
     },
     FloatLit {
         value: f64,
@@ -357,10 +358,21 @@ impl TokenKind {
             TokenKind::Kw(k) => String::from(k.as_str()),
             TokenKind::Ident(s) => s.clone(),
             TokenKind::Lifetime(s) => format!("'{s}"),
-            TokenKind::IntLit { value, suffix } => match suffix {
-                Some(sfx) => format!("{value}{}", sfx.as_str()),
-                None => format!("{value}"),
-            },
+            TokenKind::IntLit {
+                value,
+                suffix,
+                leading_zeros,
+            } => {
+                let mut out = String::new();
+                for _ in 0..*leading_zeros {
+                    out.push('0');
+                }
+                match suffix {
+                    Some(sfx) => out.push_str(&format!("{value}{}", sfx.as_str())),
+                    None => out.push_str(&format!("{value}")),
+                }
+                out
+            }
             TokenKind::FloatLit { value, suffix } => match suffix {
                 Some(sfx) => format!("{value}{}", sfx.as_str()),
                 None => format!("{value}"),

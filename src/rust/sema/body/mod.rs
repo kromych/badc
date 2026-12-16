@@ -7238,9 +7238,104 @@ impl<'a> BodyChecker<'a> {
                                         } else {
                                             let prev_ep = self.expected_partial_ty.take();
                                             let prev_te = self.try_err_hint;
-                                            let merged_seed = seed.map(|s| {
+                                            let mut merged_seed = seed.map(|s| {
                                                 self.resolve_partial_type_expr(pt, s).unwrap_or(s)
                                             });
+                                            if merged_seed.is_none()
+                                                && let TypeExprKind::Path {
+                                                    segs: psegs,
+                                                    args: pargs,
+                                                } = &pt.kind
+                                                && pargs.len() == 1
+                                                && let GenericArg::Type(TypeExpr {
+                                                    kind: TypeExprKind::Array(elem_te, len_expr),
+                                                    ..
+                                                }) = &pargs[0]
+                                                && matches!(elem_te.kind, TypeExprKind::Infer)
+                                                && let Some(gid) = self
+                                                    .sema
+                                                    .resolve_generic_type_path(psegs, self.mod_id)
+                                            {
+                                                fn find_push_arg(e: &Expr) -> Option<&Expr> {
+                                                    match &e.kind {
+                                                        ExprKind::Block { block, .. } => {
+                                                            for st in &block.stmts {
+                                                                if let StmtKind::Expr {
+                                                                    expr, ..
+                                                                } = &st.kind
+                                                                    && let Some(a) =
+                                                                        find_push_arg(expr)
+                                                                {
+                                                                    return Some(a);
+                                                                }
+                                                            }
+                                                            block
+                                                                .tail
+                                                                .as_deref()
+                                                                .and_then(find_push_arg)
+                                                        }
+                                                        ExprKind::If {
+                                                            then_blk,
+                                                            else_expr,
+                                                            ..
+                                                        } => then_blk
+                                                            .stmts
+                                                            .iter()
+                                                            .find_map(|st| match &st.kind {
+                                                                StmtKind::Expr { expr, .. } => {
+                                                                    find_push_arg(expr)
+                                                                }
+                                                                _ => None,
+                                                            })
+                                                            .or_else(|| {
+                                                                then_blk
+                                                                    .tail
+                                                                    .as_deref()
+                                                                    .and_then(find_push_arg)
+                                                            })
+                                                            .or_else(|| {
+                                                                else_expr
+                                                                    .as_deref()
+                                                                    .and_then(find_push_arg)
+                                                            }),
+                                                        ExprKind::MethodCall {
+                                                            method,
+                                                            args,
+                                                            ..
+                                                        } if method == "push"
+                                                            && args.len() == 1 =>
+                                                        {
+                                                            Some(&args[0])
+                                                        }
+                                                        _ => None,
+                                                    }
+                                                }
+                                                if let Some(push_arg) = find_push_arg(ie)
+                                                    && let Some(elem_ty) =
+                                                        self.quick_infer_expr_ty(push_arg)
+                                                    && let Ok((cv, _)) = self.sema.eval_const_expr(
+                                                        len_expr,
+                                                        Some(TY_USIZE),
+                                                        self.mod_id,
+                                                        self.self_ty,
+                                                    )
+                                                    && let Some(n) =
+                                                        cv.as_i128().filter(|&v| v >= 0)
+                                                {
+                                                    let arr_ty = self
+                                                        .sema
+                                                        .types
+                                                        .intern_array(elem_ty, n as u64);
+                                                    merged_seed = self
+                                                        .sema
+                                                        .instantiate_generic_type_mono(
+                                                            gid,
+                                                            vec![MonoArg::Type(arr_ty)],
+                                                            ie.span,
+                                                        )
+                                                        .ok();
+                                                }
+                                            }
                                             if merged_seed.is_none() {
                                                 self.expected_partial_ty =
                                                     Some((self.mod_id, pt.clone(), None));

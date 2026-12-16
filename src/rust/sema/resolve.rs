@@ -1275,8 +1275,11 @@ pub(super) fn builtin_type_const(
 ) -> Option<(ConstVal, TypeId)> {
     match types.get(ty) {
         TypeKind::Char => match name {
+            "MIN" => Some((ConstVal::Char(0), TY_CHAR)),
             "MAX" => Some((ConstVal::Char(0x10_FFFF), TY_CHAR)),
             "REPLACEMENT_CHARACTER" => Some((ConstVal::Char(0xFFFD), TY_CHAR)),
+            "MAX_LEN_UTF8" => Some((ConstVal::Int(4), TY_USIZE)),
+            "MAX_LEN_UTF16" => Some((ConstVal::Int(2), TY_USIZE)),
             _ => None,
         },
         TypeKind::Int(k) => match name {

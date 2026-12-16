@@ -813,6 +813,40 @@ impl<'a> Parser<'a> {
                     span,
                 }))
             }
+            "iter" => {
+                let buf_name = alloc::format!("__badc_gen_buf_{}", span.start);
+                let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
+                sub.gen_buf_name = Some(buf_name.clone());
+                let cl = sub.parse_expr()?;
+                if let ExprKind::Closure {
+                    is_move,
+                    params,
+                    ret,
+                    body,
+                } = cl.kind
+                {
+                    let bspan = body.span;
+                    let blk = match body.kind {
+                        ExprKind::Block { block, .. } => block,
+                        _ => Block {
+                            stmts: Vec::new(),
+                            tail: Some(body),
+                            span: bspan,
+                        },
+                    };
+                    let wrapped = self.wrap_gen_body(blk, bspan, buf_name);
+                    return Ok(Some(Expr {
+                        kind: ExprKind::Closure {
+                            is_move,
+                            params,
+                            ret,
+                            body: Box::new(wrapped),
+                        },
+                        span,
+                    }));
+                }
+                Ok(Some(cl))
+            }
             "format_args" => {
                 let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
                 let (fmt, args) = if sub.at_eof() {

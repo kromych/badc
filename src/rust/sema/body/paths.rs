@@ -888,7 +888,17 @@ impl<'a> BodyChecker<'a> {
                 None
             };
             if prefer_ret {
-                matched_ty = try_ret_hint(self);
+                let ret_cand = try_ret_hint(self);
+                let reject_unsized_box_new = segs.last().map(String::as_str) == Some("new")
+                    && first_param_hint.is_some()
+                    && ret_cand.is_some_and(|mt| {
+                        self.sema
+                            .box_inner_ty(mt)
+                            .is_some_and(|bi| self.sema.types.is_unsized(bi))
+                    });
+                if !reject_unsized_box_new {
+                    matched_ty = ret_cand;
+                }
             }
             if matched_ty.is_none()
                 && let Some(p0) = first_param_hint
@@ -910,7 +920,17 @@ impl<'a> BodyChecker<'a> {
                 }
             }
             if matched_ty.is_none() {
-                matched_ty = try_ret_hint(self);
+                let ret_cand = try_ret_hint(self);
+                let reject_unsized_box_new = segs.last().map(String::as_str) == Some("new")
+                    && first_param_hint.is_some()
+                    && ret_cand.is_some_and(|mt| {
+                        self.sema
+                            .box_inner_ty(mt)
+                            .is_some_and(|bi| self.sema.types.is_unsized(bi))
+                    });
+                if !reject_unsized_box_new {
+                    matched_ty = ret_cand;
+                }
             }
             if let Some(p0) = first_param_hint {
                 if matched_ty.is_none()

@@ -25,6 +25,70 @@ impl<'a> BodyChecker<'a> {
         body: &Block,
         span: Span,
     ) -> Result<HirExpr, RustError> {
+        // Infer const generic `N` in `for &[a, b] in slice.array_windows().rev()` from
+        // fixed-length slice/array pattern length when `array_windows()` omits turbofish.
+        let array_win_iter_owned: Option<Expr> = {
+            let mut cur_p = pat;
+            while let PatKind::Ref { inner, .. } = &cur_p.kind {
+                cur_p = inner;
+            }
+            let pat_len = match &cur_p.kind {
+                PatKind::Slice {
+                    prefix,
+                    rest: None,
+                    suffix,
+                } if !prefix.is_empty() || !suffix.is_empty() => {
+                    Some((prefix.len() + suffix.len()) as u128)
+                }
+                _ => None,
+            };
+            fn inject_array_windows_n(e: &Expr, n: u128) -> Option<Expr> {
+                if let ExprKind::MethodCall {
+                    receiver,
+                    method,
+                    ty_args,
+                    args,
+                } = &e.kind
+                {
+                    if method == "array_windows" && ty_args.is_empty() && args.is_empty() {
+                        return Some(Expr {
+                            kind: ExprKind::MethodCall {
+                                receiver: receiver.clone(),
+                                method: method.clone(),
+                                ty_args: vec![GenericArg::Const(Expr {
+                                    kind: ExprKind::IntLit {
+                                        value: n,
+                                        suffix: None,
+                                    },
+                                    span: e.span,
+                                })],
+                                args: Vec::new(),
+                            },
+                            span: e.span,
+                        });
+                    }
+                    if matches!(
+                        method.as_str(),
+                        "rev" | "copied" | "cloned" | "skip" | "take" | "step_by"
+                    ) && let Some(new_recv) = inject_array_windows_n(receiver, n)
+                    {
+                        return Some(Expr {
+                            kind: ExprKind::MethodCall {
+                                receiver: Box::new(new_recv),
+                                method: method.clone(),
+                                ty_args: ty_args.clone(),
+                                args: args.clone(),
+                            },
+                            span: e.span,
+                        });
+                    }
+                }
+                None
+            }
+            pat_len.and_then(|n| inject_array_windows_n(iter, n))
+        };
+        let iter = array_win_iter_owned.as_ref().unwrap_or(iter);
+
         // Case 1: `for pat in start..end` / `for pat in start..=end` / `for pat in start..`.
         if let ExprKind::Range {
             start: Some(lo_ast),

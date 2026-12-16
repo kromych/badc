@@ -460,7 +460,7 @@ impl<'a> Parser<'a> {
         {
             return true;
         }
-        if matches!(&self.peek(idx).kind, TokenKind::Ident(s) if s == "union")
+        if matches!(&self.peek(idx).kind, TokenKind::Ident(s) if s == "union" || s == "macro")
             && matches!(self.peek(idx + 1).kind, TokenKind::Ident(_))
         {
             return true;
@@ -960,6 +960,7 @@ impl<'a> Parser<'a> {
                 if let TokenKind::IntLit {
                     value,
                     suffix: None,
+                    ..
                 } = self.cur().kind
                 {
                     let sp = self.bump().span;
@@ -1326,6 +1327,67 @@ impl<'a> Parser<'a> {
             return Ok(expr);
         }
 
+        // Contextual `gen { ... }` / `gen move { ... }` iterator generator block.
+        if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "gen")
+            && (self.peek(1).kind == TokenKind::LBrace
+                || (self.peek(1).kind == TokenKind::Kw(Kw::Move)
+                    && self.peek(2).kind == TokenKind::LBrace))
+        {
+            self.bump();
+            let _is_move = self.eat_kw(Kw::Move);
+            let buf_name = alloc::format!("__badc_gen_buf_{}", start.start);
+            let prev_gen = self.gen_buf_name.replace(buf_name.clone());
+            let blk_res = self.parse_block();
+            self.gen_buf_name = prev_gen;
+            let blk = blk_res?;
+            let sp = start.merge(blk.span);
+            return Ok(self.wrap_gen_body(blk, sp, buf_name));
+        }
+
+        // Contextual `yield [expr]` inside `gen { ... }` or `std::iter::iter!(...)`.
+        if let Some(buf_name) = self.gen_buf_name.clone()
+            && matches!(&self.cur().kind, TokenKind::Ident(s) if s == "yield")
+            && !matches!(
+                self.peek(1).kind,
+                TokenKind::Dot
+                    | TokenKind::ColonColon
+                    | TokenKind::Colon
+                    | TokenKind::Eq
+                    | TokenKind::LParen
+                    | TokenKind::Bang
+            )
+        {
+            self.bump();
+            let val = if matches!(
+                self.cur().kind,
+                TokenKind::Semi | TokenKind::RBrace | TokenKind::Comma | TokenKind::RParen
+            ) {
+                Expr {
+                    kind: ExprKind::Tuple(Vec::new()),
+                    span: start,
+                }
+            } else {
+                self.parse_expr_with(allow_struct)?
+            };
+            let sp = start.merge(val.span);
+            return Ok(Expr {
+                kind: ExprKind::MethodCall {
+                    receiver: Box::new(Expr {
+                        kind: ExprKind::Path {
+                            segs: vec![buf_name],
+                            parent_ty_args: Vec::new(),
+                            ty_args: Vec::new(),
+                        },
+                        span: start,
+                    }),
+                    method: String::from("push"),
+                    ty_args: Vec::new(),
+                    args: vec![val],
+                },
+                span: sp,
+            });
+        }
+
         // Contextual `async { ... }` / `async move { ... }` block expression, and
         // Edition 2024 `async [move] |...| ...` async closure expression.
         if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "async")
@@ -1403,7 +1465,7 @@ impl<'a> Parser<'a> {
         }
 
         match self.cur().kind.clone() {
-            TokenKind::IntLit { value, suffix } => {
+            TokenKind::IntLit { value, suffix, .. } => {
                 self.bump();
                 Ok(Expr {
                     kind: ExprKind::IntLit { value, suffix },
@@ -2160,6 +2222,7 @@ impl<'a> Parser<'a> {
             let (fname, fspan) = if let TokenKind::IntLit {
                 value,
                 suffix: None,
+                ..
             } = &self.cur().kind
             {
                 let v = *value;
@@ -2283,6 +2346,88 @@ impl<'a> Parser<'a> {
                         | Kw::Const
                 )
         )
+    }
+
+    pub(crate) fn wrap_gen_body(&self, blk: Block, span: Span, buf_name: String) -> Expr {
+        let init_buf = Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(Expr {
+                    kind: ExprKind::Path {
+                        segs: vec![
+                            String::new(),
+                            String::from("core"),
+                            String::from("vec"),
+                            String::from("Vec"),
+                            String::from("new"),
+                        ],
+                        parent_ty_args: Vec::new(),
+                        ty_args: Vec::new(),
+                    },
+                    span,
+                }),
+                args: Vec::new(),
+            },
+            span,
+        };
+        let let_stmt = Stmt {
+            kind: StmtKind::Let {
+                pat: Pat {
+                    kind: PatKind::Ident {
+                        is_mut: true,
+                        by_ref: false,
+                        name: buf_name.clone(),
+                        subpat: None,
+                    },
+                    span,
+                },
+                ty: None,
+                init: Some(init_buf),
+                else_blk: None,
+            },
+            span,
+        };
+        let run_stmt = Stmt {
+            kind: StmtKind::Expr {
+                expr: Expr {
+                    kind: ExprKind::Block {
+                        label: None,
+                        is_unsafe: false,
+                        block: blk,
+                    },
+                    span,
+                },
+                has_semi: true,
+            },
+            span,
+        };
+        let tail = Expr {
+            kind: ExprKind::MethodCall {
+                receiver: Box::new(Expr {
+                    kind: ExprKind::Path {
+                        segs: vec![buf_name],
+                        parent_ty_args: Vec::new(),
+                        ty_args: Vec::new(),
+                    },
+                    span,
+                }),
+                method: String::from("into_iter"),
+                ty_args: Vec::new(),
+                args: Vec::new(),
+            },
+            span,
+        };
+        Expr {
+            kind: ExprKind::Block {
+                label: None,
+                is_unsafe: false,
+                block: Block {
+                    stmts: vec![let_stmt, run_stmt],
+                    tail: Some(Box::new(tail)),
+                    span,
+                },
+            },
+            span,
+        }
     }
 }
 

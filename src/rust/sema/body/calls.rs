@@ -1229,6 +1229,7 @@ impl<'a> BodyChecker<'a> {
                     && (last == "size_of"
                         || last == "align_of"
                         || last == "needs_drop"
+                        || last == "variant_count"
                         || last == "__is_bitwise_clone")
                     && ty_args.len() == 1
                     && args.is_empty()
@@ -1243,6 +1244,17 @@ impl<'a> BodyChecker<'a> {
                         return Ok(HirExpr {
                             kind: HirExprKind::BoolLit(self.sema.type_needs_drop(tid)),
                             ty: TY_BOOL,
+                            span,
+                        });
+                    }
+                    if last == "variant_count" {
+                        let count = match self.sema.types.get(tid) {
+                            TypeKind::Enum(e) => e.variants.len() as i128,
+                            _ => 0,
+                        };
+                        return Ok(HirExpr {
+                            kind: HirExprKind::IntLit(count),
+                            ty: TY_USIZE,
                             span,
                         });
                     }
@@ -2997,6 +3009,26 @@ impl<'a> BodyChecker<'a> {
                         })
                         .collect();
                     let fn_name = segs.last().unwrap();
+                    if args.len() == 1
+                        && ((fn_name == "try_into"
+                            && Some(trait_id) == self.sema.core_trait_id("convert", "TryInto"))
+                            || (fn_name == "into"
+                                && Some(trait_id) == self.sema.core_trait_id("convert", "Into")))
+                    {
+                        let eff_mta = if !parent_ty_args.is_empty() {
+                            parent_ty_args
+                        } else {
+                            ty_args
+                        };
+                        return self.check_method_call(
+                            &args[0],
+                            fn_name,
+                            eff_mta,
+                            &[],
+                            expected,
+                            span,
+                        );
+                    }
                     let (trait_id, trait_decl, trait_mod, tmethod) = {
                         let mut found = None;
                         let mut queue = alloc::collections::VecDeque::new();
@@ -4582,6 +4614,20 @@ impl<'a> BodyChecker<'a> {
             } else {
                 break;
             }
+        }
+        if !matches!(self.sema.types.get(hcallee.ty), TypeKind::FnPtr(_))
+            && let Some((dref_call, target_ty)) =
+                self.try_call_deref_trait(hcallee.clone(), false, callee.span)?
+            && matches!(self.sema.types.get(target_ty), TypeKind::FnPtr(_))
+        {
+            hcallee = HirExpr {
+                kind: HirExprKind::Unary {
+                    op: UnaryOp::Deref,
+                    expr: Box::new(dref_call),
+                },
+                ty: target_ty,
+                span: callee.span,
+            };
         }
         let TypeKind::FnPtr(fp) = self.sema.types.get(hcallee.ty).clone() else {
             return Err(RustError::new(

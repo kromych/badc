@@ -96,6 +96,7 @@ pub(crate) struct FuncProcMacroRegistry {
     qual: BTreeMap<(String, String), usize>,
     short: BTreeMap<String, usize>,
     crate_reexports: BTreeMap<(String, String), String>,
+    dollar_crate: BTreeMap<usize, String>,
     dep_map: DepMap,
     dispatchers: RefCell<BTreeMap<String, Option<PathBuf>>>,
     expansion_cache: RefCell<BTreeMap<(usize, String), String>>,
@@ -108,6 +109,7 @@ impl FuncProcMacroRegistry {
             qual: BTreeMap::new(),
             short: BTreeMap::new(),
             crate_reexports: BTreeMap::new(),
+            dollar_crate: BTreeMap::new(),
             dep_map,
             dispatchers: RefCell::new(BTreeMap::new()),
             expansion_cache: RefCell::new(BTreeMap::new()),
@@ -137,10 +139,12 @@ impl FuncProcMacroRegistry {
         };
         for item in &sf.ast.items {
             if let ItemKind::Fn(fdecl) = &item.kind {
-                let is_fn_pm = item
-                    .attrs
-                    .iter()
-                    .any(|a| a.path.last().map(String::as_str) == Some("proc_macro"));
+                let is_fn_pm = item.attrs.iter().any(|a| {
+                    matches!(
+                        a.path.last().map(String::as_str),
+                        Some("proc_macro" | "proc_macro_hack")
+                    )
+                });
                 if is_fn_pm {
                     let idx = self.entries.len();
                     self.entries.push(ProcMacroEntry {
@@ -156,11 +160,23 @@ impl FuncProcMacroRegistry {
         }
         // Propagate `pub use other_crate::pm;` / `pub use other_crate::*;` across all crate modules.
         let mut reexports: Vec<(String, String, Option<String>)> = Vec::new();
+        let mut hack_reexports: Vec<(String, String, Option<String>)> = Vec::new();
         for (fid, fc) in file_crates.iter().enumerate() {
             if fc.as_deref() == Some(cname)
                 && let Some(csf) = files.get(fid)
             {
                 collect_pub_use_reexports_in_items(&csf.ast.items, &mut reexports);
+                collect_proc_macro_hack_reexports_in_items(&csf.ast.items, &mut hack_reexports);
+            }
+        }
+        for (src_crate, src_item, alias) in hack_reexports {
+            let resolved_src = resolve_dep_alias(Some(cname), &src_crate, &self.dep_map);
+            let exported = alias.unwrap_or_else(|| src_item.clone());
+            if let Some(&idx) = self.qual.get(&(String::from(resolved_src), src_item)) {
+                self.dollar_crate.insert(idx, String::from(cname));
+                self.qual
+                    .insert((String::from(cname), exported.clone()), idx);
+                self.short.entry(exported).or_insert(idx);
             }
         }
         for (src_crate, src_item, alias) in reexports {
@@ -205,11 +221,29 @@ impl FuncProcMacroRegistry {
             let before = self.qual.len() + self.crate_reexports.len();
             for cname in extern_crates.keys() {
                 let mut reexports: Vec<(String, String, Option<String>)> = Vec::new();
+                let mut hack_reexports: Vec<(String, String, Option<String>)> = Vec::new();
                 for (fid, fc) in file_crates.iter().enumerate() {
                     if fc.as_deref() == Some(cname.as_str())
                         && let Some(csf) = files.get(fid)
                     {
                         collect_pub_use_reexports_in_items(&csf.ast.items, &mut reexports);
+                        collect_proc_macro_hack_reexports_in_items(
+                            &csf.ast.items,
+                            &mut hack_reexports,
+                        );
+                    }
+                }
+                for (src_crate, src_item, alias) in hack_reexports {
+                    let resolved_src = resolve_dep_alias(Some(cname), &src_crate, &self.dep_map);
+                    let exported = alias.unwrap_or_else(|| src_item.clone());
+                    if let Some(&idx) = self.qual.get(&(String::from(resolved_src), src_item)) {
+                        self.dollar_crate
+                            .entry(idx)
+                            .or_insert_with(|| cname.clone());
+                        self.qual
+                            .entry((cname.clone(), exported.clone()))
+                            .or_insert(idx);
+                        self.short.entry(exported).or_insert(idx);
                     }
                 }
                 for (src_crate, src_item, alias) in reexports {
@@ -236,7 +270,10 @@ impl FuncProcMacroRegistry {
                     } else {
                         let exported = alias.unwrap_or_else(|| src_item.clone());
                         if let Some(&idx) = self.qual.get(&(String::from(resolved_src), src_item)) {
-                            self.qual.entry((cname.clone(), exported)).or_insert(idx);
+                            self.qual
+                                .entry((cname.clone(), exported.clone()))
+                                .or_insert(idx);
+                            self.short.entry(exported).or_insert(idx);
                         }
                     }
                 }
@@ -314,7 +351,11 @@ impl FuncProcMacroRegistry {
         };
         let req_key = format!("{}::{}", e.pm_crate, e.fn_name);
         let outs = invoke_dispatcher(&bin, &[(req_key, String::new(), String::from(arg_src))])?;
-        let res = outs.into_iter().next()?;
+        let mut res = outs.into_iter().next()?;
+        if let Some(dc) = self.dollar_crate.get(&entry_idx) {
+            let repl = format!("::{dc}");
+            res = res.replace("$ crate", &repl).replace("$crate", &repl);
+        }
         self.expansion_cache
             .borrow_mut()
             .insert(cache_key, res.clone());
@@ -408,6 +449,7 @@ const BUILTIN_ATTRS: &[&str] = &[
     "proc_macro",
     "proc_macro_attribute",
     "proc_macro_derive",
+    "proc_macro_hack",
     "recursion_limit",
     "repr",
     "should_panic",
@@ -681,6 +723,9 @@ fn discover_proc_macros(
             for attr in &item.attrs {
                 let last = attr.path.last().map(String::as_str);
                 if last == Some("proc_macro_attribute") {
+                    if cname == "proc_macro_hack" && fdecl.name == "proc_macro_hack" {
+                        continue;
+                    }
                     pm_crates.insert(cname.clone());
                     entries.push(ProcMacroEntry {
                         pm_crate: cname.clone(),
@@ -804,6 +849,30 @@ fn build_lookup_tables(
     }
 
     (attr_qual, attr_short, derive_qual, derive_short)
+}
+
+fn collect_proc_macro_hack_reexports_in_items(
+    items: &[Item],
+    out: &mut Vec<(String, String, Option<String>)>,
+) {
+    for item in items {
+        match &item.kind {
+            ItemKind::Use(tree)
+                if item
+                    .attrs
+                    .iter()
+                    .any(|a| a.path.last().map(String::as_str) == Some("proc_macro_hack")) =>
+            {
+                collect_use_reexports(&[], tree, out);
+            }
+            ItemKind::Mod {
+                items: Some(inner), ..
+            } => {
+                collect_proc_macro_hack_reexports_in_items(inner, out);
+            }
+            _ => {}
+        }
+    }
 }
 
 fn collect_pub_use_reexports_in_items(

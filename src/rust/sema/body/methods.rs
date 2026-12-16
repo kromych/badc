@@ -93,13 +93,13 @@ impl<'a> BodyChecker<'a> {
         }
     }
 
-    fn peek_deref_target_ty(&mut self, ty: TypeId) -> Option<TypeId> {
+    pub(super) fn peek_deref_target_ty(&mut self, ty: TypeId) -> Option<TypeId> {
         let target_ty = match self.sema.types.get(ty).clone() {
             TypeKind::Ref { inner, .. }
                 if self.sema.types.is_unsized(inner)
                     && !matches!(
                         self.sema.types.get(inner),
-                        TypeKind::Str | TypeKind::Slice(_) | TypeKind::DynTrait(_)
+                        TypeKind::Str | TypeKind::Slice(_)
                     ) =>
             {
                 inner
@@ -3881,6 +3881,20 @@ impl<'a> BodyChecker<'a> {
             recv_exp = Some(vty);
         }
         if recv_exp.is_none()
+            && matches!(method, "iter" | "iter_mut" | "into_iter")
+            && args.is_empty()
+            && matches!(&receiver.kind, ExprKind::Array(es) if es.is_empty())
+            && let Some(exp_ty) = expected
+            && let Some((egid, emargs)) = self.sema.mono_type_origin.get(&exp_ty).cloned()
+            && matches!(
+                self.sema.generic_types[egid.0 as usize].name.as_str(),
+                "SliceIter" | "SliceIterMut" | "ArrayIntoIter" | "Iter" | "IterMut"
+            )
+            && let Some(&MonoArg::Type(elem)) = emargs.first()
+        {
+            recv_exp = Some(self.sema.types.intern_array(elem, 0));
+        }
+        if recv_exp.is_none()
             && method == "into_iter"
             && args.is_empty()
             && let Some(exp_ty) = expected
@@ -6555,6 +6569,14 @@ impl<'a> BodyChecker<'a> {
                 ) || matches!(
                     &receiver.kind,
                     ExprKind::Field { field: FieldName::Named(fnm), .. } if fnm == "await"
+                ) || matches!(
+                    &receiver.kind,
+                    ExprKind::Call { callee, .. }
+                        if matches!(
+                            &callee.kind,
+                            ExprKind::Path { segs, .. }
+                                if segs.last().is_some_and(|s| matches!(s.as_str(), "try_into" | "try_from"))
+                        )
                 )))
             {
                 self.try_ok_hint = Some(ok_ty);

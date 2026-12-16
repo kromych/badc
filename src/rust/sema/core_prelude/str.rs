@@ -691,6 +691,28 @@ pub mod str {
         (bs[index] as i8) >= -64
     }
 
+    pub fn floor_char_boundary(s: &str, index: usize) -> usize {
+        if index >= s.len() {
+            return s.len();
+        }
+        let mut i = index;
+        while i > 0 && !is_char_boundary(s, i) {
+            i -= 1;
+        }
+        i
+    }
+
+    pub fn ceil_char_boundary(s: &str, index: usize) -> usize {
+        if index >= s.len() {
+            return s.len();
+        }
+        let mut i = index;
+        while i < s.len() && !is_char_boundary(s, i) {
+            i += 1;
+        }
+        i
+    }
+
     #[inline]
     pub fn find_char(s: &str, ch: char) -> Option<usize> {
         let cp = ch as u32;

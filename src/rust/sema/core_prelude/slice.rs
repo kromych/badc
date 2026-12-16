@@ -2402,5 +2402,105 @@ pub mod slice {
     ) -> ChunkByMut<T, P> {
         ChunkByMut { slice: s, predicate: pred }
     }
+
+    pub struct EscapeAscii {
+        bytes: &[u8],
+        pos: usize,
+        buf: [u8; 4],
+        buf_pos: usize,
+        buf_len: usize,
+    }
+
+    impl EscapeAscii {
+        fn fill_next(&mut self) {
+            if self.pos >= self.bytes.len() {
+                return;
+            }
+            let b = self.bytes[self.pos];
+            self.pos += 1;
+            self.buf_pos = 0;
+            if b == b'\t' {
+                self.buf[0] = b'\\'; self.buf[1] = b't'; self.buf_len = 2;
+            } else if b == b'\r' {
+                self.buf[0] = b'\\'; self.buf[1] = b'r'; self.buf_len = 2;
+            } else if b == b'\n' {
+                self.buf[0] = b'\\'; self.buf[1] = b'n'; self.buf_len = 2;
+            } else if b == b'\\' {
+                self.buf[0] = b'\\'; self.buf[1] = b'\\'; self.buf_len = 2;
+            } else if b == b'\'' {
+                self.buf[0] = b'\\'; self.buf[1] = b'\''; self.buf_len = 2;
+            } else if b == b'"' {
+                self.buf[0] = b'\\'; self.buf[1] = b'"'; self.buf_len = 2;
+            } else if b >= 0x20 && b <= 0x7e {
+                self.buf[0] = b; self.buf_len = 1;
+            } else {
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                self.buf[0] = b'\\';
+                self.buf[1] = b'x';
+                self.buf[2] = HEX[(b >> 4) as usize];
+                self.buf[3] = HEX[(b & 0xf) as usize];
+                self.buf_len = 4;
+            }
+        }
+    }
+
+    impl crate::iter::Iterator for EscapeAscii {
+        type Item = u8;
+        fn next(&mut self) -> Option<u8> {
+            if self.buf_pos >= self.buf_len {
+                self.fill_next();
+            }
+            if self.buf_pos < self.buf_len {
+                let b = self.buf[self.buf_pos];
+                self.buf_pos += 1;
+                Option::Some(b)
+            } else {
+                Option::None
+            }
+        }
+    }
+
+    impl crate::fmt::Display for EscapeAscii {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            let mut copy = EscapeAscii {
+                bytes: self.bytes,
+                pos: self.pos,
+                buf: self.buf,
+                buf_pos: self.buf_pos,
+                buf_len: self.buf_len,
+            };
+            while let Option::Some(b) = copy.next() {
+                f.write_char(b as char)?;
+            }
+            Result::Ok(())
+        }
+    }
+
+    impl crate::fmt::Debug for EscapeAscii {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Display::fmt(self, f)
+        }
+    }
+
+    impl [u8] {
+        #[inline]
+        pub fn escape_ascii(&self) -> EscapeAscii {
+            EscapeAscii {
+                bytes: self,
+                pos: 0,
+                buf: [0; 4],
+                buf_pos: 0,
+                buf_len: 0,
+            }
+        }
+    }
+
+    impl<const N: usize> [u8; N] {
+        #[inline]
+        pub fn escape_ascii(&self) -> EscapeAscii {
+            let s: &[u8] = self;
+            s.escape_ascii()
+        }
+    }
 }
 

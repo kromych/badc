@@ -799,6 +799,16 @@ pub mod collections {
                 }
             }
         }
+        impl<'a, K: Eq + Hash + crate::marker::Copy, V: crate::marker::Copy, S: BuildHasher>
+            crate::iter::Extend<(&'a K, &'a V)> for HashMap<K, V, S>
+        {
+            fn extend<I: crate::iter::IntoIterator<Item = (&'a K, &'a V)>>(&mut self, iter: I) {
+                let mut it = iter.into_iter();
+                while let Option::Some((k, v)) = it.next() {
+                    let _ = self.insert(*k, *v);
+                }
+            }
+        }
 
         impl<K: Eq + Hash, V, const N: usize> crate::convert::From<[(K, V); N]>
             for HashMap<K, V, RandomState>
@@ -2509,6 +2519,16 @@ pub mod collections {
                 let mut it = iter.into_iter();
                 while let Option::Some((k, v)) = it.next() {
                     let _ = self.insert(k, v);
+                }
+            }
+        }
+        impl<'a, K: Ord + crate::marker::Copy, V: crate::marker::Copy>
+            crate::iter::Extend<(&'a K, &'a V)> for BTreeMap<K, V>
+        {
+            fn extend<I: crate::iter::IntoIterator<Item = (&'a K, &'a V)>>(&mut self, iter: I) {
+                let mut it = iter.into_iter();
+                while let Option::Some((k, v)) = it.next() {
+                    let _ = self.insert(*k, *v);
                 }
             }
         }

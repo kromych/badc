@@ -942,6 +942,26 @@ impl Sema {
             if let Some(cv) = builtin_type_const(&self.types, ty, last) {
                 return Some(cv);
             }
+        } else if let Some(gid) = self.resolve_generic_type_path(&segs[..segs.len() - 1], mod_id) {
+            let mut found: Option<(ConstVal, TypeId)> = None;
+            let mut unique = true;
+            for ((cty, cname), val) in &self.inherent_consts {
+                if cname == last
+                    && self
+                        .mono_type_origin
+                        .get(cty)
+                        .is_some_and(|(og, _)| *og == gid)
+                {
+                    if found.is_some() {
+                        unique = false;
+                        break;
+                    }
+                    found = Some(val.clone());
+                }
+            }
+            if unique && let Some(cv) = found {
+                return Some(cv);
+            }
         }
         if segs.len() == 2
             && segs[0] == "char"

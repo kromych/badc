@@ -605,6 +605,13 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
             }
+            if let Some(sub_ty) = self.layer_subscriber_hint
+                && tpl.decl.generics.len() == 1
+                && let GenericParam::Type { name, .. } = &tpl.decl.generics[0]
+                && !inf_types.contains_key(name)
+            {
+                inf_types.insert(name.clone(), sub_ty);
+            }
             let (subst, mono_args) = self.finalize_generic_bindings(
                 &tpl.name,
                 &tpl.decl.generics,
@@ -1195,10 +1202,20 @@ impl<'a> BodyChecker<'a> {
                         let mut inf_t = BTreeMap::new();
                         let mut inf_c = BTreeMap::new();
                         for (fp, &hp) in tf.params.iter().zip(ps.iter()) {
-                            if let FnParam::Typed { ty, .. } = fp {
-                                self.sema.unify_type_expr(
-                                    ty, hp, &sig_gens, &mut inf_t, &mut inf_c, tr.mod_id, None,
-                                );
+                            match fp {
+                                FnParam::Typed { ty, .. } => {
+                                    self.sema.unify_type_expr(
+                                        ty, hp, &sig_gens, &mut inf_t, &mut inf_c, tr.mod_id, None,
+                                    );
+                                }
+                                FnParam::SelfParam { is_ref, .. } => {
+                                    let st = if *is_ref {
+                                        self.sema.types.deref_inner(hp).unwrap_or(hp)
+                                    } else {
+                                        hp
+                                    };
+                                    inf_t.entry(String::from("Self")).or_insert(st);
+                                }
                             }
                         }
                         if let (Some(ret_te), Some(hr)) = (&tf.ret, r) {

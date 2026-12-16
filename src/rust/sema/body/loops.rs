@@ -2313,9 +2313,16 @@ impl<'a> BodyChecker<'a> {
             {
                 self.try_err_hint = Some(err_v.fields[0].ty);
             }
+            let mut err_inner = inner;
+            while let ExprKind::Block { block, .. } = &err_inner.kind
+                && block.stmts.is_empty()
+                && let Some(t) = block.tail.as_deref()
+            {
+                err_inner = t;
+            }
             let eff_expected = expected.or_else(|| {
                 matches!(
-                    &inner.kind,
+                    &err_inner.kind,
                     ExprKind::Call { callee, args }
                         if args.len() == 1
                             && matches!(
@@ -2350,7 +2357,7 @@ impl<'a> BodyChecker<'a> {
                             })
                         && let Some(res_gid) = self.sema.core_result_gid()
                     {
-                        let err_ty_hint = if let ExprKind::Call { callee, args } = &inner.kind
+                        let err_ty_hint = if let ExprKind::Call { callee, args } = &err_inner.kind
                             && args.len() == 1
                             && let ExprKind::Path { segs, .. } = &callee.kind
                             && segs.last().map(String::as_str) == Some("Err")
@@ -2402,11 +2409,22 @@ impl<'a> BodyChecker<'a> {
                     )
                     && let Some(res_gid) = self.sema.core_result_gid()
                 {
+                    let err_ty_hint = if let ExprKind::Call { callee, args } = &err_inner.kind
+                        && args.len() == 1
+                        && let ExprKind::Path { segs, .. } = &callee.kind
+                        && segs.last().map(String::as_str) == Some("Err")
+                    {
+                        self.quick_infer_expr_ty(&args[0])
+                            .or(self.provisional_result_err)
+                            .unwrap_or(TY_UNIT)
+                    } else {
+                        self.provisional_result_err.unwrap_or(TY_UNIT)
+                    };
                     return self
                         .sema
                         .instantiate_generic_type_mono(
                             res_gid,
-                            vec![MonoArg::Type(ok_ty), MonoArg::Type(TY_UNIT)],
+                            vec![MonoArg::Type(ok_ty), MonoArg::Type(err_ty_hint)],
                             span,
                         )
                         .ok();
@@ -2450,7 +2468,7 @@ impl<'a> BodyChecker<'a> {
             let err_ty = err_info.fields[0].ty;
             let ret_ty =
                 if self.is_inferring_ret && self.inferred_ret.is_none() && self.ret_ty == TY_UNIT {
-                    if (self.provisional_result_ok.is_some()
+                    let base_ret = if (self.provisional_result_ok.is_some()
                         || self.provisional_result_err.is_some())
                         && let Some(rgid) = self.sema.core_result_gid()
                         && let Ok(comb) = self.sema.instantiate_generic_type_mono(
@@ -2460,13 +2478,37 @@ impl<'a> BodyChecker<'a> {
                                 MonoArg::Type(self.provisional_result_err.unwrap_or(err_ty)),
                             ],
                             span,
-                        )
-                    {
-                        self.provisional_try_ret = Some(comb);
+                        ) {
                         comb
                     } else {
-                        self.provisional_try_ret.get_or_insert(ety);
                         ety
+                    };
+                    let want_poll = self.partial_rpit_ret.as_ref().is_some_and(|(_, te, _)| {
+                    matches!(
+                        &te.kind,
+                        TypeExprKind::Path { segs, args }
+                            if args.len() == 1 && segs.last().map(String::as_str) == Some("Poll")
+                    )
+                });
+                    let eff_ret = if want_poll
+                        && let Some(pgid) = self.sema.core_poll_gid()
+                        && let Ok(pty) = self.sema.instantiate_generic_type_mono(
+                            pgid,
+                            vec![MonoArg::Type(base_ret)],
+                            span,
+                        ) {
+                        pty
+                    } else {
+                        base_ret
+                    };
+                    if self.provisional_result_ok.is_some()
+                        || self.provisional_result_err.is_some()
+                        || want_poll
+                    {
+                        self.provisional_try_ret = Some(eff_ret);
+                        eff_ret
+                    } else {
+                        *self.provisional_try_ret.get_or_insert(eff_ret)
                     }
                 } else {
                     self.inferred_ret.unwrap_or(self.ret_ty)

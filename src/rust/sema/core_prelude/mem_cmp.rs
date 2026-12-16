@@ -1403,6 +1403,25 @@ pub mod ptr {
                 pointer: r as *const T,
             }
         }
+        #[inline]
+        pub fn addr(self) -> crate::num::NonZeroUsize {
+            unsafe {
+                crate::num::NonZeroUsize::new_unchecked(self.pointer as *const u8 as usize)
+            }
+        }
+        #[inline]
+        pub fn with_addr(self, addr: crate::num::NonZeroUsize) -> NonNull<T> {
+            NonNull {
+                pointer: self.pointer.with_addr(addr.get()),
+            }
+        }
+        #[inline]
+        pub fn map_addr(
+            self,
+            f: impl crate::ops::FnOnce(crate::num::NonZeroUsize) -> crate::num::NonZeroUsize,
+        ) -> NonNull<T> {
+            self.with_addr(f(self.addr()))
+        }
     }
 
     impl<T> NonNull<[T]> {
@@ -1442,6 +1461,10 @@ pub mod cell {
         #[inline]
         pub const fn get(&self) -> *mut T {
             (&self.value as *const T) as *mut T
+        }
+        #[inline]
+        pub const fn raw_get(this: *const UnsafeCell<T>) -> *mut T {
+            this as *mut T
         }
         #[inline]
         pub fn get_mut(&mut self) -> &mut T {

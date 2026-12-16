@@ -2894,6 +2894,206 @@ impl Sema {
                     rty,
                 )))
             }
+            ("saturating_sub_signed" | "wrapping_sub_signed", 1) if !signed => {
+                let sty = match ik {
+                    IntKind::U8 => TY_I8,
+                    IntKind::U16 => TY_I16,
+                    IntKind::U32 => TY_I32,
+                    IntKind::U64 => TY_I64,
+                    IntKind::U128 => TY_I128,
+                    IntKind::Usize => TY_ISIZE,
+                    _ => rty,
+                };
+                let sb = eval_arg(self, 0, sty)?;
+                let res = if method == "wrapping_sub_signed" {
+                    uv.wrapping_sub(sb as u128) & bit_mask
+                } else {
+                    let smin = -(1i128 << (bits - 1));
+                    let v = if sb == smin {
+                        uv.saturating_add(1u128 << (bits - 1))
+                    } else {
+                        uv.saturating_add_signed(-sb)
+                    };
+                    v.min(bit_mask)
+                };
+                Ok(Some((
+                    ConstVal::Int(mask_int(&self.types, rty, res as i128)),
+                    rty,
+                )))
+            }
+            ("strict_add_signed" | "strict_sub_signed", 1) if !signed => {
+                let sty = match ik {
+                    IntKind::U8 => TY_I8,
+                    IntKind::U16 => TY_I16,
+                    IntKind::U32 => TY_I32,
+                    IntKind::U64 => TY_I64,
+                    IntKind::U128 => TY_I128,
+                    IntKind::Usize => TY_ISIZE,
+                    _ => rty,
+                };
+                let sb = eval_arg(self, 0, sty)?;
+                let (res, ov) = if method == "strict_add_signed" {
+                    let bu = (sb as u128) & bit_mask;
+                    let sum = uv.wrapping_add(bu);
+                    let carry = sum > bit_mask || sum < uv;
+                    (sum & bit_mask, carry != (sb < 0))
+                } else {
+                    let bu = (sb as u128) & bit_mask;
+                    let diff = uv.wrapping_sub(bu) & bit_mask;
+                    let borrow = uv < bu;
+                    (diff, borrow != (sb < 0))
+                };
+                if ov {
+                    return Err(RustError::new(
+                        Phase::Sema,
+                        span,
+                        format!("overflow in constant `{method}`"),
+                    ));
+                }
+                Ok(Some((
+                    ConstVal::Int(mask_int(&self.types, rty, res as i128)),
+                    rty,
+                )))
+            }
+            ("strict_add_unsigned" | "strict_sub_unsigned", 1) if signed => {
+                let uty = match ik {
+                    IntKind::I8 => TY_U8,
+                    IntKind::I16 => TY_U16,
+                    IntKind::I32 => TY_U32,
+                    IntKind::I64 => TY_U64,
+                    IntKind::I128 => TY_U128,
+                    IntKind::Isize => TY_USIZE,
+                    _ => rty,
+                };
+                let b_raw = eval_arg(self, 0, uty)?;
+                let ub = mask_int(&self.types, uty, b_raw) as u128;
+                let (min_v, max_v) = if bits == 128 {
+                    (i128::MIN, i128::MAX)
+                } else {
+                    (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+                };
+                let checked = if method == "strict_add_unsigned" {
+                    iv.checked_add_unsigned(ub)
+                        .filter(|&v| v >= min_v && v <= max_v)
+                } else {
+                    iv.checked_sub_unsigned(ub)
+                        .filter(|&v| v >= min_v && v <= max_v)
+                };
+                let Some(v) = checked else {
+                    return Err(RustError::new(
+                        Phase::Sema,
+                        span,
+                        format!("overflow in constant `{method}`"),
+                    ));
+                };
+                Ok(Some((ConstVal::Int(mask_int(&self.types, rty, v)), rty)))
+            }
+            (
+                "strict_add" | "strict_sub" | "strict_mul" | "strict_div" | "strict_rem"
+                | "strict_shl" | "strict_shr",
+                1,
+            ) => {
+                let (min_v, max_v) = if signed {
+                    if bits == 128 {
+                        (i128::MIN, i128::MAX)
+                    } else {
+                        (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+                    }
+                } else {
+                    (0i128, bit_mask as i128)
+                };
+                let out_val: Option<i128> = match method {
+                    "strict_shl" | "strict_shr" => {
+                        let s = eval_arg(self, 0, TY_U32)? as u32;
+                        if s >= bits {
+                            None
+                        } else if method == "strict_shl" {
+                            Some(mask_int(&self.types, rty, iv.wrapping_shl(s)))
+                        } else if signed {
+                            Some(mask_int(&self.types, rty, iv.wrapping_shr(s)))
+                        } else {
+                            Some(mask_int(&self.types, rty, (uv >> s) as i128))
+                        }
+                    }
+                    _ => {
+                        let b = eval_arg(self, 0, rty)?;
+                        if !signed {
+                            let bu = mask_int(&self.types, rty, b) as u128;
+                            let r = match method {
+                                "strict_add" => uv.checked_add(bu).filter(|&v| v <= bit_mask),
+                                "strict_sub" => uv.checked_sub(bu),
+                                "strict_mul" => uv.checked_mul(bu).filter(|&v| v <= bit_mask),
+                                "strict_div" => uv.checked_div(bu),
+                                "strict_rem" => uv.checked_rem(bu),
+                                _ => None,
+                            };
+                            r.map(|v| mask_int(&self.types, rty, v as i128))
+                        } else {
+                            let r = match method {
+                                "strict_add" => {
+                                    iv.checked_add(b).filter(|&v| v >= min_v && v <= max_v)
+                                }
+                                "strict_sub" => {
+                                    iv.checked_sub(b).filter(|&v| v >= min_v && v <= max_v)
+                                }
+                                "strict_mul" => {
+                                    iv.checked_mul(b).filter(|&v| v >= min_v && v <= max_v)
+                                }
+                                "strict_div" => {
+                                    if b == 0 || (iv == min_v && b == -1) {
+                                        None
+                                    } else {
+                                        iv.checked_div(b)
+                                    }
+                                }
+                                "strict_rem" => {
+                                    if b == 0 || (iv == min_v && b == -1) {
+                                        None
+                                    } else {
+                                        iv.checked_rem(b)
+                                    }
+                                }
+                                _ => None,
+                            };
+                            r.map(|v| mask_int(&self.types, rty, v))
+                        }
+                    }
+                };
+                let Some(v) = out_val else {
+                    return Err(RustError::new(
+                        Phase::Sema,
+                        span,
+                        format!("overflow in constant `{method}`"),
+                    ));
+                };
+                Ok(Some((ConstVal::Int(v), rty)))
+            }
+            ("strict_neg" | "strict_abs", 0) => {
+                let min_v = if bits == 128 {
+                    i128::MIN
+                } else {
+                    -(1i128 << (bits - 1))
+                };
+                let out_val = if method == "strict_neg" {
+                    if signed {
+                        (iv != min_v).then(|| mask_int(&self.types, rty, iv.wrapping_neg()))
+                    } else {
+                        (uv == 0).then_some(0)
+                    }
+                } else if signed {
+                    (iv != min_v).then(|| mask_int(&self.types, rty, iv.abs()))
+                } else {
+                    Some(mask_int(&self.types, rty, iv))
+                };
+                let Some(v) = out_val else {
+                    return Err(RustError::new(
+                        Phase::Sema,
+                        span,
+                        format!("overflow in constant `{method}`"),
+                    ));
+                };
+                Ok(Some((ConstVal::Int(v), rty)))
+            }
             (
                 "checked_add" | "checked_sub" | "checked_mul" | "checked_div" | "checked_rem"
                 | "checked_shl" | "checked_shr",

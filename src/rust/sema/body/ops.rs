@@ -17,6 +17,87 @@ use super::BodyChecker;
 use super::ast_util::{is_bare_none_path, is_untyped_int_expr, is_untyped_num_lit};
 
 impl<'a> BodyChecker<'a> {
+    pub(super) fn check_let_expr(
+        &mut self,
+        pat: &Pat,
+        scrutinee: &Expr,
+        scrut_exp: Option<TypeId>,
+        span: Span,
+    ) -> Result<HirExpr, RustError> {
+        let hs = self.check_expr(scrutinee, scrut_exp)?;
+        let hs = self.maybe_deref_slice_scrutinee(scrutinee, hs);
+        let sty = hs.ty;
+        if sty == TY_NEVER {
+            return Ok(hs);
+        }
+        let hpat = self.check_pat(pat, sty)?;
+        Ok(HirExpr {
+            kind: HirExprKind::Match {
+                scrutinee: Box::new(hs),
+                arms: vec![
+                    HirMatchArm {
+                        pat: hpat,
+                        guard: None,
+                        body: HirExpr {
+                            kind: HirExprKind::BoolLit(true),
+                            ty: TY_BOOL,
+                            span,
+                        },
+                        span,
+                    },
+                    HirMatchArm {
+                        pat: HirPat {
+                            kind: HirPatKind::Wildcard,
+                            ty: sty,
+                            span,
+                        },
+                        guard: None,
+                        body: HirExpr {
+                            kind: HirExprKind::BoolLit(false),
+                            ty: TY_BOOL,
+                            span,
+                        },
+                        span,
+                    },
+                ],
+            },
+            ty: TY_BOOL,
+            span,
+        })
+    }
+
+    fn check_log_and_lhs(&mut self, lhs: &Expr, rhs_hint: &Expr) -> Result<HirExpr, RustError> {
+        match &lhs.kind {
+            ExprKind::Let { pat, scrutinee } => {
+                let rhs_blk = Block {
+                    stmts: Vec::new(),
+                    tail: Some(Box::new(rhs_hint.clone())),
+                    span: rhs_hint.span,
+                };
+                let scrut_exp = self.infer_let_scrutinee_hint(pat, scrutinee, &rhs_blk, None);
+                self.check_let_expr(pat, scrutinee, scrut_exp, lhs.span)
+            }
+            ExprKind::Binary {
+                op: BinOpKind::LogAnd,
+                lhs: ll,
+                rhs: lr,
+            } if matches!(lr.kind, ExprKind::Let { .. }) => {
+                let hl = self.check_log_and_lhs(ll, lr)?;
+                let hr = self.check_log_and_lhs(lr, rhs_hint)?;
+                Ok(HirExpr {
+                    kind: HirExprKind::Binary {
+                        op: BinOpKind::LogAnd,
+                        lhs: Box::new(hl),
+                        rhs: Box::new(hr),
+                    },
+                    ty: TY_BOOL,
+                    span: lhs.span,
+                })
+            }
+            _ => self.check_expr(lhs, Some(TY_BOOL)),
+        }
+    }
+
     pub(super) fn check_binary_expr(
         &mut self,
         op: BinOpKind,
@@ -26,7 +107,11 @@ impl<'a> BodyChecker<'a> {
         span: Span,
     ) -> Result<HirExpr, RustError> {
         if matches!(op, BinOpKind::LogAnd | BinOpKind::LogOr) {
-            let hl = self.check_expr(lhs, Some(TY_BOOL))?;
+            let hl = if op == BinOpKind::LogAnd {
+                self.check_log_and_lhs(lhs, rhs)?
+            } else {
+                self.check_expr(lhs, Some(TY_BOOL))?
+            };
             let hr = self.check_expr(rhs, Some(TY_BOOL))?;
             return Ok(HirExpr {
                 kind: HirExprKind::Binary {
@@ -379,7 +464,7 @@ impl<'a> BodyChecker<'a> {
                 (hl_c, hr_c)
             } else if is_cmp
                 && hl.ty != hr.ty
-                && matches!(
+                && (matches!(
                     self.sema
                         .types
                         .get(self.sema.types.deref_inner(hl.ty).unwrap_or(hl.ty)),
@@ -389,7 +474,17 @@ impl<'a> BodyChecker<'a> {
                         | TypeKind::Array { .. }
                         | TypeKind::Slice(_)
                         | TypeKind::Str
-                )
+                ) || matches!(
+                    self.sema
+                        .types
+                        .get(self.sema.types.deref_inner(hr.ty).unwrap_or(hr.ty)),
+                    TypeKind::Struct(_)
+                        | TypeKind::Union(_)
+                        | TypeKind::Enum(_)
+                        | TypeKind::Array { .. }
+                        | TypeKind::Slice(_)
+                        | TypeKind::Str
+                ))
                 && let Some(call) = self.try_dispatch_cmp_trait(op, hl.clone(), hr.clone(), span)?
             {
                 return Ok(call);

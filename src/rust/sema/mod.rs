@@ -47,6 +47,7 @@ pub struct SourceFile {
 pub struct SemaConfig {
     pub target: Target,
     pub test_mode: bool,
+    pub freestanding: bool,
     pub child_files: BTreeMap<(FileId, String), FileId>,
     pub extern_crates: BTreeMap<String, FileId>,
     pub extern_crate_deps: BTreeMap<(Option<String>, String), String>,
@@ -57,6 +58,7 @@ impl Default for SemaConfig {
         Self {
             target: Target::host(),
             test_mode: false,
+            freestanding: false,
             child_files: BTreeMap::new(),
             extern_crates: BTreeMap::new(),
             extern_crate_deps: BTreeMap::new(),
@@ -181,6 +183,16 @@ pub(super) struct PendingExternFn {
     decl: FnDecl,
     attrs: Vec<Attr>,
     block_attrs: Vec<Attr>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct PendingGlobalAsm {
+    pub(super) mod_id: usize,
+    pub(super) file: FileId,
+    pub(super) templates: Vec<String>,
+    pub(super) operands: Vec<AsmOperandSpec>,
+    pub(super) options: AsmOptions,
+    pub(super) span: Span,
 }
 
 #[derive(Debug, Clone)]
@@ -349,6 +361,11 @@ pub(crate) struct Sema {
     pending_extern_fns: Vec<PendingExternFn>,
     pending_impls: Vec<PendingImpl>,
     pending_uses: Vec<PendingUse>,
+    pending_global_asms: Vec<PendingGlobalAsm>,
+    pub(crate) panic_handler: Option<FnId>,
+    pub(crate) global_allocator_static: Option<GlobalId>,
+    pub(crate) global_allocator: Option<HirGlobalAllocator>,
+    pub(crate) file_asm: Vec<HirGlobalAsm>,
     next_label_id: u32,
 }
 
@@ -469,6 +486,11 @@ impl Sema {
             pending_extern_fns: Vec::new(),
             pending_impls: Vec::new(),
             pending_uses: Vec::new(),
+            pending_global_asms: Vec::new(),
+            panic_handler: None,
+            global_allocator_static: None,
+            global_allocator: None,
+            file_asm: Vec::new(),
             next_label_id: 1,
         }
     }
@@ -681,6 +703,16 @@ impl Sema {
 
         // Re-run `use` imports so imported `static` items get their resolved types.
         self.resolve_uses();
+        if self.entry_fn.is_none()
+            && let Some(&fid) = self.modules[0].fns.get("main")
+            && self.fn_sigs[fid.0 as usize].params.is_empty()
+        {
+            self.entry_fn = Some(fid);
+        }
+
+        // Lower module-level `core::arch::global_asm!` items after consts/statics/fns resolve.
+        self.lower_global_asms();
+        self.resolve_global_allocator();
 
         if !self.errors.is_empty() {
             return Err(core::mem::take(&mut self.errors));
@@ -822,6 +854,9 @@ impl Sema {
             globals: core::mem::take(&mut self.globals),
             vtables: core::mem::take(&mut self.vtables),
             entry_fn: self.entry_fn,
+            panic_handler: self.panic_handler,
+            global_allocator: self.global_allocator,
+            file_asm: core::mem::take(&mut self.file_asm),
             tests: core::mem::take(&mut self.tests),
             debug_sources,
             native_links: core::mem::take(&mut self.native_links),

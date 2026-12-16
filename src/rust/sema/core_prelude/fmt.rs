@@ -989,11 +989,7 @@ pub mod fmt {
             }
         }
         if alt {
-            if upper {
-                w.write_str("0X")?;
-            } else {
-                w.write_str("0x")?;
-            }
+            w.write_str("0x")?;
         }
         if zero_pad {
             while pad > 0 {
@@ -1041,11 +1037,7 @@ pub mod fmt {
             }
         }
         if alt {
-            if upper {
-                w.write_str("0X")?;
-            } else {
-                w.write_str("0x")?;
-            }
+            w.write_str("0x")?;
         }
         if zero_pad {
             while pad > 0 {

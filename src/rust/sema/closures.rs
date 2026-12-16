@@ -324,6 +324,7 @@ impl<'a> BodyChecker<'a> {
         // 1. Determine expected parameter and return types from:
         //    (a) explicit `expected: fn(P...) -> R`, or
         //    (b) `self.expected_closure_sig` (from generic `Fn(...)` bound or RPIT return).
+        let mut consumed_rpit_inner = false;
         let (exp_params, exp_ret): (Vec<TypeId>, Option<TypeId>) = if let Some(exp_ty) = expected
             && let TypeKind::FnPtr(fp) = self.sema.types.get(exp_ty).clone()
         {
@@ -430,6 +431,7 @@ impl<'a> BodyChecker<'a> {
         } else if let Some((ps, r)) = self.rpit_inner_fn_sig.clone()
             && ps.len() == params.len()
         {
+            consumed_rpit_inner = true;
             (ps, r)
         } else {
             (Vec::new(), None)
@@ -844,6 +846,32 @@ impl<'a> BodyChecker<'a> {
                 }
             })
         };
+        let tail_ok_err_ty = if explicit_ret.is_none() && self.provisional_result_err.is_none() {
+            let mut tail = body;
+            while let ExprKind::Block { block, .. } = &tail.kind {
+                if let Some(t) = block.tail.as_deref() {
+                    tail = t;
+                } else {
+                    break;
+                }
+            }
+            if let ExprKind::Call { callee, args } = &tail.kind
+                && args.len() == 1
+                && let ExprKind::Path { segs, ty_args, .. } = &callee.kind
+                && segs.last().map(String::as_str) == Some("Ok")
+                && ty_args.len() == 2
+                && let GenericArg::Type(err_te) = &ty_args[1]
+                && !super::body::type_expr_has_infer(err_te)
+            {
+                self.sema
+                    .resolve_type(err_te, self.mod_id, self.self_ty)
+                    .ok()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let mut inner_bc = BodyChecker {
             sema: self.sema,
             mod_id: self.mod_id,
@@ -864,7 +892,7 @@ impl<'a> BodyChecker<'a> {
                 .flatten(),
             provisional_result_err: explicit_ret
                 .is_none()
-                .then_some(self.provisional_result_err)
+                .then_some(self.provisional_result_err.or(tail_ok_err_ty))
                 .flatten(),
             partial_rpit_ret: closure_partial_ret,
             rpit_sig: None,
@@ -876,7 +904,11 @@ impl<'a> BodyChecker<'a> {
                 .flatten(),
             expected_closure_sig: None,
             expected_closure_iter_item: None,
-            rpit_inner_fn_sig: self.rpit_inner_fn_sig.clone(),
+            rpit_inner_fn_sig: if consumed_rpit_inner {
+                None
+            } else {
+                self.rpit_inner_fn_sig.clone()
+            },
             expected_closure_partial_ret: None,
             expected_partial_ty: None,
             pending_arg0_hint: None,
@@ -2772,7 +2804,7 @@ impl<'a> BodyChecker<'a> {
             | ExprKind::CStrLit(_)
             | ExprKind::OffsetOf { .. }
             | ExprKind::Continue { .. }
-            | ExprKind::NakedAsm(_) => {}
+            | ExprKind::NakedAsm { .. } => {}
         }
     }
 }

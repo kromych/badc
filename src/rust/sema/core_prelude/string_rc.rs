@@ -139,6 +139,9 @@ pub mod borrow {
     impl<T: crate::clone::Clone> crate::convert::From<crate::vec::Vec<T>> for Cow<[T]> {
         fn from(v: crate::vec::Vec<T>) -> Cow<[T]> { Cow::Owned(v) }
     }
+    impl<T: crate::clone::Clone> crate::convert::From<&crate::vec::Vec<T>> for Cow<[T]> {
+        fn from(v: &crate::vec::Vec<T>) -> Cow<[T]> { Cow::Borrowed(v.as_slice()) }
+    }
     impl<B: ToOwned + ?Sized> crate::convert::AsRef<B> for Cow<B>
     where
         <B as ToOwned>::Owned: Borrow<B>,
@@ -155,6 +158,9 @@ pub mod borrow {
     }
     impl crate::convert::From<crate::string::String> for Cow<str> {
         fn from(s: crate::string::String) -> Cow<str> { Cow::Owned(s) }
+    }
+    impl crate::convert::From<&crate::string::String> for Cow<str> {
+        fn from(s: &crate::string::String) -> Cow<str> { Cow::Borrowed(s.as_str()) }
     }
     impl crate::default::Default for Cow<str> {
         fn default() -> Cow<str> { Cow::Borrowed("") }

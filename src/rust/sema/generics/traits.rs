@@ -1468,6 +1468,8 @@ impl Sema {
         };
         let mut extra_types = Vec::new();
         let mut extra_consts = Vec::new();
+        let mut unresolved_trait_types = Vec::new();
+        let mut unresolved_trait_consts = Vec::new();
         let mut resolved_targs = Vec::new();
         if !tgenerics.is_empty() {
             let saved_subst = core::mem::take(&mut self.subst_stack);
@@ -1478,6 +1480,8 @@ impl Sema {
                         if let Ok(resolved) = self.resolve_type(te, imp_mod, Some(target_ty)) {
                             extra_types.push((name.clone(), resolved));
                             resolved_targs.push(resolved);
+                        } else if overwrite_trait_params {
+                            unresolved_trait_types.push(name.clone());
                         }
                     }
                     (
@@ -1491,6 +1495,8 @@ impl Sema {
                         if let Ok(resolved) = self.resolve_type(dte, tmod, Some(target_ty)) {
                             extra_types.push((name.clone(), resolved));
                             resolved_targs.push(resolved);
+                        } else if overwrite_trait_params {
+                            unresolved_trait_types.push(name.clone());
                         }
                     }
                     (GenericParam::Const { name, ty, .. }, Some(arg)) => {
@@ -1504,6 +1510,8 @@ impl Sema {
                             )
                         {
                             extra_consts.push((name.clone(), (v, cty)));
+                        } else if overwrite_trait_params {
+                            unresolved_trait_consts.push(name.clone());
                         }
                     }
                     _ => {}
@@ -1515,6 +1523,12 @@ impl Sema {
         if overwrite_trait_params {
             let bound_any =
                 tgenerics.is_empty() || !extra_types.is_empty() || !extra_consts.is_empty();
+            for k in unresolved_trait_types {
+                subst.types.remove(&k);
+            }
+            for k in unresolved_trait_consts {
+                subst.consts.remove(&k);
+            }
             for (k, v) in extra_types {
                 subst.types.insert(k, v);
             }

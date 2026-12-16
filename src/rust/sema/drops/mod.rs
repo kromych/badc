@@ -360,6 +360,73 @@ impl Sema {
         Ok(Some(fid))
     }
 
+    pub(crate) fn resolve_global_allocator(&mut self) {
+        let Some(gid) = self.global_allocator_static else {
+            return;
+        };
+        let Some(cm) = self.core_mod_id else {
+            return;
+        };
+        let Some(&am) = self.modules[cm].submodules.get("alloc") else {
+            return;
+        };
+        let Some(&ga_tid) = self.modules[am].traits.get("GlobalAlloc") else {
+            return;
+        };
+        let ty = self.globals[gid.0 as usize].ty;
+        if let Some(&sys_ty) = self.modules[am].types.get("System")
+            && ty == sys_ty
+        {
+            return;
+        }
+        let mut resolve_method = |mname: &str| -> Option<FnId> {
+            let (impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file) =
+                self.find_trait_impl_method(ty, mname, Some(ga_tid))?;
+            let impl_generics = self.trait_impls[impl_idx].block.generics.clone();
+            let mut mono_args = Vec::with_capacity(impl_generics.len());
+            for gp in &impl_generics {
+                match gp {
+                    GenericParam::Type { name, .. } => {
+                        if let Some(&tid) = impl_subst.types.get(name) {
+                            mono_args.push(MonoArg::Type(tid));
+                        }
+                    }
+                    GenericParam::Const { name, .. } => {
+                        if let Some(&(val, _)) = impl_subst.consts.get(name) {
+                            mono_args.push(MonoArg::Const(val));
+                        }
+                    }
+                }
+            }
+            self.instantiate_mono_fn(
+                MonoFnKey::TraitMethod {
+                    impl_idx,
+                    method_name: String::from(mname),
+                },
+                mono_args,
+                fn_mod,
+                fn_file,
+                Some(ty),
+                &fdecl,
+                &fattrs,
+                impl_subst,
+                Span::DUMMY,
+            )
+            .ok()
+        };
+        let Some(alloc_fn) = resolve_method("alloc") else {
+            return;
+        };
+        let Some(dealloc_fn) = resolve_method("dealloc") else {
+            return;
+        };
+        self.global_allocator = Some(HirGlobalAllocator {
+            global: gid,
+            alloc_fn,
+            dealloc_fn,
+        });
+    }
+
     pub(super) fn resolve_core_alloc_free(&self) -> Option<ExternFnId> {
         let cm = self.core_mod_id?;
         let &am = self.modules[cm].submodules.get("alloc")?;

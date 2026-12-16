@@ -4750,6 +4750,31 @@ impl<'a> BodyChecker<'a> {
             }
         }
 
+        if tpl.generics.iter().any(|gp| match gp {
+            GenericParam::Type { name, default, .. } => {
+                !inf_types.contains_key(name) && default.is_none()
+            }
+            GenericParam::Const { name, default, .. } => {
+                !inf_consts.contains_key(name) && default.is_none()
+            }
+        }) {
+            for (tf, ha_opt) in tfs.iter().zip(checked.iter()) {
+                if let Some(ha) = ha_opt
+                    && ha.ty == TY_NEVER
+                {
+                    self.sema.unify_type_expr_allow_never(
+                        &tf.ty,
+                        ha.ty,
+                        &tpl.generics,
+                        &mut inf_types,
+                        &mut inf_consts,
+                        tpl.mod_id,
+                        None,
+                    );
+                }
+            }
+        }
+
         let (_, mono_args) = self.finalize_generic_bindings(
             &tpl.name,
             &tpl.generics,
@@ -5110,6 +5135,31 @@ impl<'a> BodyChecker<'a> {
                 &mut inf_consts,
                 tpl.mod_id,
             );
+        }
+
+        if tpl.generics.iter().any(|gp| match gp {
+            GenericParam::Type { name, default, .. } => {
+                !inf_types.contains_key(name) && default.is_none()
+            }
+            GenericParam::Const { name, default, .. } => {
+                !inf_consts.contains_key(name) && default.is_none()
+            }
+        }) {
+            for (tf, ha_opt) in tfs.iter().zip(checked.iter()) {
+                if let Some(ha) = ha_opt
+                    && ha.ty == TY_NEVER
+                {
+                    self.sema.unify_type_expr_allow_never(
+                        &tf.ty,
+                        ha.ty,
+                        &tpl.generics,
+                        &mut inf_types,
+                        &mut inf_consts,
+                        tpl.mod_id,
+                        None,
+                    );
+                }
+            }
         }
 
         let (_, mono_args) = self.finalize_generic_bindings(

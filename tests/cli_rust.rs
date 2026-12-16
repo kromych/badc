@@ -1815,3 +1815,106 @@ fn main() {
         );
     }
 }
+
+#[test]
+fn cli_rust_reexported_use_as_main_and_freestanding_extern_asm() {
+    let dir = TempDir::new("badc-cli-rust-phase22");
+
+    // 1. Re-exported `use path::to::fn as main;` entry point returning `Result<(), &str>`.
+    let use_main_src = dir.join("use_as_main.rs");
+    std::fs::write(
+        &use_main_src,
+        r#"
+mod entry {
+    pub fn real_main() -> Result<(), &'static str> {
+        println!("USE_AS_MAIN_PASS");
+        Ok(())
+    }
+}
+
+use entry::real_main as main;
+"#,
+    )
+    .unwrap();
+    for (tag, flags) in [("o0", vec!["-O0"]), ("opt", vec!["-O", "--verify-ssa"])] {
+        let bin = exe_path(&dir, &format!("use_as_main_{tag}"));
+        let out = badc()
+            .args(&flags)
+            .arg(&use_main_src)
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "use_as_main build ({tag}) failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let run = Command::new(&bin).output().unwrap();
+        assert!(
+            run.status.success(),
+            "use_as_main run ({tag}) failed (rc={:?}):\nstdout={}\nstderr={}",
+            run.status.code(),
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&run.stdout).contains("USE_AS_MAIN_PASS"),
+            "unexpected stdout ({tag}): {}",
+            String::from_utf8_lossy(&run.stdout)
+        );
+    }
+
+    // 2. Freestanding bare-metal ELF `.o` emission with `.extern` in `global_asm!`
+    //    for both Linux x86_64 and Linux aarch64 (used by openhcl_boot and sidecar).
+    let fs_src = dir.join("freestanding_boot.rs");
+    std::fs::write(
+        &fs_src,
+        r#"
+#![no_std]
+
+core::arch::global_asm!(
+    ".extern __boot_ext_sym",
+    ".globl _boot_stub",
+    "_boot_stub:",
+    "nop",
+);
+
+#[panic_handler]
+fn panic(_info: &core::panic::PanicInfo) -> ! {
+    loop {}
+}
+
+#[no_mangle]
+pub extern "C" fn _start() -> ! {
+    loop {}
+}
+"#,
+    )
+    .unwrap();
+    for target in ["linux-x64", "linux-aarch64"] {
+        for (tag, opt_flags) in [("o0", vec!["-O0"]), ("opt", vec!["-O", "--verify-ssa"])] {
+            let obj = dir.join(format!("boot_{target}_{tag}.o"));
+            let out = badc()
+                .arg("-c")
+                .arg("--freestanding")
+                .arg(format!("--target={target}"))
+                .args(&opt_flags)
+                .arg(&fs_src)
+                .arg("-o")
+                .arg(&obj)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "freestanding {target} ({tag}) failed:\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let bytes = std::fs::read(&obj).unwrap();
+            assert!(
+                bytes.len() > 64 && &bytes[0..4] == b"\x7fELF",
+                "expected ELF object for {target} ({tag})"
+            );
+        }
+    }
+}

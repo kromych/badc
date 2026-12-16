@@ -478,5 +478,34 @@ Structured in topological order so foundational IR-shape and lifetime fixes unlo
 - [x] **Full Phase 21 Verification Gate**:
   - `cargo fmt --check`, Clippy (`--locked --all-features --all-targets -- -D warnings` and `--locked --no-default-features -- -D warnings`), `57/57` `rust::` tests (`test_phase21_cloud_hypervisor_vmm_regressions`), `19/19` `cli_rust` tests (`cli_rust_variadic_fcntl_nonblocking_sockets`), `6,092/6,092` C library tests, ASCII check clean.
 
+### Phase 22: Native Linux `x86_64` & `aarch64` OpenVMM, OpenHCL, and Bit-Exact IGVM Bring-Up
+
+- [x] **OpenVMM Full Native Build, KVM Linux Guest Boot, & Unit Test Suite on Both Linux Architectures**:
+  - **Linux `x86_64` (`xps-8930.local`)** and **Linux `aarch64` (`krom2.local`)**: built and linked the complete `openvmm` binary at BOTH `-O0` and `-O --verify-ssa`, booted a real `/dev/kvm` Linux guest (`BADC_KVM_BOOT_OK`, clean `PowerOff`, `rc=0`) in both `--single-process` and multi-process modes.
+  - **OpenVMM workspace unit tests (`27` crates, `badc --rust-test` at `-O0` & `-O --verify-ssa`)**: **`26 / 27`** crates pass 100% on both hosts; `guestmem` passes **`40 / 40`** non-unwind tests on `x86_64` and **`25 / 25`** 16K-page-compatible non-unwind tests on `aarch64`.
+- [x] **OpenHCL Components & Unit Tests on Both Linux Architectures (`-O0` & `-O --verify-ssa`)**:
+  - **`igvmfilegen`**: built, linked, and verified at `-O0` (`176.2s`, `40.1M` bin, `121` crates on `x86_64`; `120` crates on `aarch64`) and `-O --verify-ssa` (`154.4s`, `33.8M` bin on `x86_64`).
+  - **`openhcl_boot`** (bare-metal static-PIE ELF, `minimal_rt`): built and static-PIE linked (`0` undefined symbols) at `-O0` and `-O --verify-ssa` on both `x86_64` and `aarch64`.
+  - **`sidecar`** (bare-metal static-PIE ELF, `minimal_rt`, `x86_64`-only, `24` crates): built and static-PIE linked (`0` undefined symbols) at `-O0` and `-O --verify-ssa`.
+  - **`openvmm_hcl`** (full VTL2 paravisor linked with TPM 2.0 C static libraries, vendored OpenSSL, mimalloc, and Underhill):
+    - `x86_64` (`388` crates): `-O0` (`343.2s`, `133.2M` bin) & `-O --verify-ssa` (`666.3s`, `81.6M` bin), plus runtime smoke (`underhill-crash` / `underhill-dump`) PASS.
+    - `aarch64` (`391` crates): `-O0` (`145.4s`, `123.8M` bin) & `-O --verify-ssa` (`344.5s`, `66.6M` bin), plus runtime smoke (`underhill-crash` / `underhill-dump`) PASS.
+  - **OpenHCL library unit tests (`8` crates, `57` tests each, `-O0` & `-O --verify-ssa`)**: **100% PASS on BOTH hosts** (`sidecar_defs`, `hcl` `2/2`, `product_policy` `25/25`, `openhcl_attestation_protocol` `1/1`, `openhcl_dma_manager`, `underhill_config` `11/11`, `build_info` `12/12`, `host_fdt_parser` `6/6`).
+- [x] **Bit-for-Bit IGVM & Multi-Platform CVM Verification (`badc -O0` == `badc -O --verify-ssa` == upstream `rustc`)**:
+  - **`krom2.local` (`aarch64`)**:
+    - `openhcl-aarch64-dev.igvm` (`47M`, SHA-256 `dc5bb708b1dd22ffb6e68578918e464f62ead58ee966e3fdcfb7065b30f87d2e`) + `.igvm.map` (`1.8K`), bundling `badc`-compiled `openhcl_boot_opt` and `openvmm_hcl_opt` initrd (`dump_o0 == dump_opt`, all `PageData` entries match `rustc`).
+    - `uefi-aarch64.igvm` (`5.3M`, SHA-256 `de8f91d159cc182d9150ea337e6fdabd42dfbc1811db3ec31323343fcae4c0b8`) + `.igvm.map` (`246B`), `2,084` `PageData` entries match `rustc`.
+  - **`xps-8930.local` (`x86_64`)**:
+    - System `OVMF.igvm` (`2.2M`): `dump_o0 == dump_opt`, all `1,102` `PageData` entries match `rustc`.
+    - `openhcl-x64-direct-dev.igvm` (`83M`, SHA-256 `271e5baa5d041d1470c01467c7c87cceb432ebb789c68e0f4ea867d873ae7da5`) + `.igvm.map` (`2.0K`), bundling `badc`-compiled `openhcl_boot_opt`, `sidecar_opt`, `openvmm_hcl_opt` initrd, and `badc`-compiled Linux 7.3.3 `vmlinux` (`44,550` `PageData` entries match `rustc`).
+    - `openhcl-x64-cvm-direct.igvm` (multi-platform AMD SEV-SNP + Intel TDX + VBS CVM, `69M`, SHA-256 `42d80644f6c95c59cbde41d0aa8f81894ecd117168eca9fd1b6deaaf57b3ade1`) + `.igvm.map` + all 7 sibling measurement/metadata artifacts **100% bit-for-bit identical** to upstream `rustc` (`-snp.json` `544dfd2c...`, `-snp.cbor` `d8ec8631...`, `-snp.idblock` `7a9e31a3...`, `-tdx.json` `c26005fc...`, `-tdx.cbor` `80a577b8...`, `-vbs.json` `198527e5...`, `-vbs.cbor` `14317d32...`, plus all `119,817` `PageData` entries).
+- [x] **Key Compiler, Runtime, Freestanding, & Trait-Dispatch Fixes**:
+  - **Associated-Type Trait Bound Retention (`serde_json` `Compound::end`)**: Retained plain trait bounds (including assoc-type bindings like `SerializeSeq<Ok = Self::Ok, Error = Self::Error>`) on `TraitItem::Type` (`src/rust/parser/item.rs`) and propagated lexically scoped `infer_assoc_ret_trait_bounds` onto `let` bindings (`src/rust/sema/body/mod.rs`), fixing `serde_json::ser::Compound::end` dispatching `SerializeMap::end` (`}`) instead of `SerializeSeq::end` (`]`) on JSON arrays in CVM JSON metadata.
+  - **Freestanding / Bare-Metal Support**: Added `--freestanding` mode, `#[global_allocator]` / `#[panic_handler]` wiring, module-level `global_asm!` / `naked_asm!` lowering (`src/rust/sema/body/asm.rs`, `src/rust/irgen/alloc_fs.rs`), and `.extern` directive handling (`src/c5/asm/directive.rs`) for `openhcl_boot` and `sidecar`.
+  - **Re-Exported Entry Points & Formatting**: Recognized root-module re-exported `use path::to::fn as main;` (`src/rust/sema/mod.rs`, `openvmm_hcl`), fixed `{:#X}` alternate UpperHex prefix (`"0x"` instead of `"0X"`, `src/rust/sema/core_prelude/fmt.rs`), and handled diverging `!` (`TY_NEVER`) arguments cleanly inside `check_format_write_hir` (`src/rust/sema/body/format.rs`).
+  - **Generics, Trait Dispatch, & Const-Eval**: Added nested-reference Deref coercion during generic inference (`src/rust/sema/generics/mod.rs`), cleared unresolved impl params while preserving `trait_header_bound` in `bind_trait_impl_header_type_args_ex` (`src/rust/sema/generics/traits.rs`), added two-pass `unify_type_expr_allow_never` in `combine_2param_exprs` and unbound-generic-arm filtering in `match` pre-scan (`src/rust/sema/body/expr.rs`), added `try_err_hint` propagation across struct-field `?` (`src/rust/sema/body/mod.rs`), guarded identity `From<T> for T` `.into()` hints on non-generic types with explicit `From` impls plus `ExprKind::Loop` `has_concrete_some` (`src/rust/sema/body/infer_scan.rs`), and added `strict_*` and `*_sub_signed` / `overflowing_add_signed` integer methods to const-eval and `core_prelude`.
+- [x] **Full Phase 22 Verification Gate**:
+  - `cargo fmt --check` clean, `0` Clippy warnings under both `--locked --all-targets --all-features -- -D warnings` and `--locked --no-default-features -- -D warnings`, **`58/58`** `rust::` tests (`test_phase22_linux_openvmm_openhcl_regressions`), **`20/20`** `cli_rust` tests (`cli_rust_reexported_use_as_main_and_freestanding_extern_asm`), **`6,092/6,092`** C library tests, ASCII check clean across all modified files, and remote Linux hosts cleaned up.
+
 
 

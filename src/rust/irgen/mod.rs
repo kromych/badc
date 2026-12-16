@@ -1,6 +1,7 @@
 //! Lowering concrete Rust HIR directly onto `badc::c5::program::Program` SSA IR.
 
 pub mod abi;
+mod alloc_fs;
 mod builtins;
 mod call;
 mod cmp;
@@ -38,6 +39,8 @@ use self::dwarf::DwarfBuilder;
 pub struct LowerOptions {
     pub runtime_checks: bool,
     pub test_mode: bool,
+    pub freestanding: bool,
+    pub no_fp_regs: bool,
 }
 
 impl Default for LowerOptions {
@@ -45,14 +48,16 @@ impl Default for LowerOptions {
         Self {
             runtime_checks: true,
             test_mode: false,
+            freestanding: false,
+            no_fp_regs: false,
         }
     }
 }
 
-pub fn prune_unreachable_bodies(hir: &mut HirProgram, test_mode: bool) {
-    let (reach_fn, _) = compute_reachability(hir, test_mode);
+pub fn prune_unreachable_bodies(hir: &mut HirProgram, test_mode: bool, freestanding: bool) {
+    let reach = compute_reachability(hir, test_mode, freestanding);
     for f in &mut hir.fns {
-        if !reach_fn[f.id.0 as usize] {
+        if !reach.fns[f.id.0 as usize] {
             f.body.stmts = Vec::new();
             f.body.tail = None;
             f.locals = Vec::new();
@@ -66,6 +71,7 @@ pub fn lower_to_program(hir: &HirProgram, target: Target, opts: LowerOptions) ->
     ctx.predeclare_fns();
     ctx.layout_vtables();
     ctx.layout_globals();
+    ctx.emit_freestanding_alloc_fns();
     ctx.lower_all_fns();
     ctx.emit_entry_wrapper();
     ctx.finish()
@@ -78,10 +84,10 @@ pub fn lower_to_program_consuming(
     target: Target,
     opts: LowerOptions,
 ) -> Program {
-    let (reach_fn, reach_ext) = compute_reachability(hir, opts.test_mode);
+    let reach = compute_reachability(hir, opts.test_mode, opts.freestanding);
     let mut fn_bodies: Vec<Option<ConsumedFnBody>> = Vec::with_capacity(hir.fns.len());
     for f in &mut hir.fns {
-        if reach_fn[f.id.0 as usize] {
+        if reach.fns[f.id.0 as usize] {
             let (bty, bspan) = (f.body.ty, f.body.span);
             let body = core::mem::replace(
                 &mut f.body,
@@ -103,11 +109,12 @@ pub fn lower_to_program_consuming(
             fn_bodies.push(None);
         }
     }
-    let mut ctx = ModuleIrGen::new_with_reachability(hir, target, opts, reach_fn, reach_ext);
+    let mut ctx = ModuleIrGen::new_with_reachability(hir, target, opts, reach);
     ctx.dwarf.populate_struct_fields(&hir.types);
     ctx.predeclare_fns();
     ctx.layout_vtables();
     ctx.layout_globals();
+    ctx.emit_freestanding_alloc_fns();
     ctx.lower_all_fns_consuming(&mut fn_bodies);
     ctx.emit_entry_wrapper();
     ctx.finish()
@@ -157,6 +164,8 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) target: Target,
     pub(crate) runtime_checks: bool,
     pub(crate) test_mode: bool,
+    pub(crate) freestanding: bool,
+    pub(crate) no_fp_regs: bool,
     pub(crate) dwarf: DwarfBuilder,
     pub(crate) line_maps: Vec<LineMap>,
     pub(crate) data: Vec<u8>,
@@ -197,21 +206,25 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) pending_eq_helpers: Vec<(TypeId, usize)>,
     pub(crate) reachable_fns: Vec<bool>,
     pub(crate) reachable_externs: Vec<bool>,
+    pub(crate) reachable_globals: Vec<bool>,
+    pub(crate) reachable_vtables: Vec<bool>,
+    pub(crate) asm_sym_fns: alloc::collections::BTreeSet<FnId>,
+    pub(crate) asm_sym_globals: alloc::collections::BTreeSet<GlobalId>,
     pub(crate) try_unwind_ent_pc: Option<usize>,
+    pub(crate) freestanding_alloc_pcs: Option<alloc_fs::FreestandingAllocPcs>,
 }
 
 impl<'a> ModuleIrGen<'a> {
     fn new(hir: &'a HirProgram, target: Target, opts: LowerOptions) -> Self {
-        let (reachable_fns, reachable_externs) = compute_reachability(hir, opts.test_mode);
-        Self::new_with_reachability(hir, target, opts, reachable_fns, reachable_externs)
+        let reach = compute_reachability(hir, opts.test_mode, opts.freestanding);
+        Self::new_with_reachability(hir, target, opts, reach)
     }
 
     fn new_with_reachability(
         hir: &'a HirProgram,
         target: Target,
         opts: LowerOptions,
-        reachable_fns: Vec<bool>,
-        reachable_externs: Vec<bool>,
+        reach: Reachability,
     ) -> Self {
         let dwarf = DwarfBuilder::from_types(&hir.types);
         let line_maps: Vec<LineMap> = hir.debug_sources.iter().map(|(_, lm)| lm.clone()).collect();
@@ -220,6 +233,8 @@ impl<'a> ModuleIrGen<'a> {
             target,
             runtime_checks: opts.runtime_checks,
             test_mode: opts.test_mode,
+            freestanding: opts.freestanding,
+            no_fp_regs: opts.no_fp_regs,
             dwarf,
             line_maps,
             data: vec![0u8; crate::c5::layout::DATA_GUARD],
@@ -258,9 +273,14 @@ impl<'a> ModuleIrGen<'a> {
             variables: Vec::new(),
             eq_helper_pcs: BTreeMap::new(),
             pending_eq_helpers: Vec::new(),
-            reachable_fns,
-            reachable_externs,
+            reachable_fns: reach.fns,
+            reachable_externs: reach.externs,
+            reachable_globals: reach.globals,
+            reachable_vtables: reach.vtables,
+            asm_sym_fns: reach.asm_sym_fns,
+            asm_sym_globals: reach.asm_sym_globals,
             try_unwind_ent_pc: None,
+            freestanding_alloc_pcs: None,
         }
     }
 
@@ -495,6 +515,9 @@ impl<'a> ModuleIrGen<'a> {
     fn layout_vtables(&mut self) {
         let vtables = self.hir.vtables.clone();
         for vt in &vtables {
+            if !self.reachable_vtables[vt.id.0 as usize] {
+                continue;
+            }
             let word_count = 3 + vt.methods.len() + vt.super_vtables.len();
             let mut bytes = vec![0u8; word_count * 8];
             // Header: [drop_fn, size, align]
@@ -507,6 +530,9 @@ impl<'a> ModuleIrGen<'a> {
             self.vtable_offsets[vt.id.0 as usize] = off;
         }
         for vt in &vtables {
+            if !self.reachable_vtables[vt.id.0 as usize] {
+                continue;
+            }
             let off = self.vtable_offsets[vt.id.0 as usize];
             let mut relocs = Vec::new();
             if let Some(dfid) = vt.drop_fn {
@@ -556,13 +582,14 @@ impl<'a> ModuleIrGen<'a> {
             sym.val = pc as i64;
             sym.defined_here = true;
             sym.type_ = self.dwarf.object_type(&self.hir.types, f.ret).tag;
-            sym.linkage = if f.is_exported {
+            let export_fn = f.is_exported || self.asm_sym_fns.contains(&f.id);
+            sym.linkage = if export_fn {
                 Linkage::External
             } else {
                 Linkage::Internal
             };
             self.symbols.push(sym);
-            if f.is_exported {
+            if export_fn {
                 self.exports.push(ExportedFunction {
                     name: f.link_name.clone(),
                     ent_pc: pc,
@@ -570,12 +597,18 @@ impl<'a> ModuleIrGen<'a> {
             }
         }
 
+        self.predeclare_freestanding_alloc();
+
         for ef in &self.hir.extern_fns {
             if !self.reachable_externs[ef.id.0 as usize] {
                 continue;
             }
             let abi = compute_abi_sig(&self.hir.types, self.target, &ef.params, ef.ret);
             self.extern_fn_abis.insert(ef.id, abi);
+            if let Some(fs_pc) = self.freestanding_alloc_pc_for(&ef.link_name) {
+                self.extern_fn_pcs.insert(ef.id, fs_pc);
+                continue;
+            }
             if is_known_libc_fn(self.target, &ef.link_name) || is_known_libm_fn(&ef.link_name) {
                 let bidx =
                     self.ensure_c_binding_typed(&ef.link_name, &ef.params, ef.ret, ef.is_variadic);
@@ -623,6 +656,9 @@ impl<'a> ModuleIrGen<'a> {
         for idx in order {
             let g = &self.hir.globals[idx];
             let i = g.id.0 as usize;
+            if !g.is_extern && !self.reachable_globals[i] {
+                continue;
+            }
             let sz = self.hir.types.size_of(g.ty).max(1) as usize;
             let al = self.hir.types.align_of(g.ty).max(1) as usize;
             if g.is_extern {
@@ -692,14 +728,15 @@ impl<'a> ModuleIrGen<'a> {
             sym.is_thread_local = g.is_thread_local;
             sym.storage_is_const = is_const;
             sym.section_name = g.link_section.clone();
-            sym.linkage = if g.is_exported {
+            let export_glo = g.is_exported || self.asm_sym_globals.contains(&g.id);
+            sym.linkage = if export_glo {
                 Linkage::External
             } else {
                 Linkage::Internal
             };
             self.symbols.push(sym);
             self.global_sym_indices[i] = Some(sym_idx);
-            if g.is_exported {
+            if export_glo {
                 self.exported_objects.push(g.link_name.clone());
             }
         }
@@ -1352,10 +1389,22 @@ impl<'a> ModuleIrGen<'a> {
             None
         };
 
+        let asm_comments = if self.target.is_aarch64() {
+            crate::c5::asm::AsmComments::A64
+        } else {
+            crate::c5::asm::AsmComments::X86
+        };
+        let file_asm: Vec<String> = self
+            .hir
+            .file_asm
+            .iter()
+            .map(|a| crate::c5::asm::prepare_file_asm_text(&a.template, asm_comments).text)
+            .collect();
+
         Program {
             target: self.target,
             data: self.data,
-            file_asm: Vec::new(),
+            file_asm,
             asm_weak_names: Vec::new(),
             asm_global_names: Vec::new(),
             asm_visibility: Vec::new(),
@@ -1408,9 +1457,9 @@ impl<'a> ModuleIrGen<'a> {
             default_libs,
             linker_directives: Vec::new(),
             auto_includes: Vec::new(),
-            freestanding: false,
+            freestanding: self.freestanding,
             x86_features: crate::c5::X86Features::NONE,
-            no_fp_regs: false,
+            no_fp_regs: self.no_fp_regs,
             strlen_folds: false,
             subsystem: None,
             finished_functions: Vec::new(),
@@ -1738,190 +1787,129 @@ fn is_known_libc_fn(target: Target, name: &str) -> bool {
     false
 }
 
-fn compute_reachability(hir: &HirProgram, test_mode: bool) -> (Vec<bool>, Vec<bool>) {
-    let mut reach_fn = vec![false; hir.fns.len()];
-    let mut reach_ext = vec![false; hir.extern_fns.len()];
-    let mut reach_glo = vec![false; hir.globals.len()];
-    let mut fn_queue: Vec<FnId> = Vec::new();
-    let mut glo_queue: Vec<GlobalId> = Vec::new();
+struct Reachability {
+    fns: Vec<bool>,
+    externs: Vec<bool>,
+    globals: Vec<bool>,
+    vtables: Vec<bool>,
+    asm_sym_fns: alloc::collections::BTreeSet<FnId>,
+    asm_sym_globals: alloc::collections::BTreeSet<GlobalId>,
+}
 
-    let is_builtin_file = |fid: crate::rust::FileId| -> bool {
-        hir.debug_sources
-            .get(fid.0 as usize)
-            .is_some_and(|(name, _)| name == "<core>" || name == "<std>")
-    };
+struct ReachState {
+    fns: Vec<bool>,
+    externs: Vec<bool>,
+    globals: Vec<bool>,
+    vtables: Vec<bool>,
+    asm_sym_fns: alloc::collections::BTreeSet<FnId>,
+    asm_sym_globals: alloc::collections::BTreeSet<GlobalId>,
+    fn_queue: Vec<FnId>,
+    glo_queue: Vec<GlobalId>,
+    vt_queue: Vec<VtableId>,
+}
 
-    let mark_fn = |fid: FnId, rf: &mut [bool], q: &mut Vec<FnId>| {
+impl ReachState {
+    fn mark_fn(&mut self, fid: FnId) {
         let idx = fid.0 as usize;
-        if idx < rf.len() && !rf[idx] {
-            rf[idx] = true;
-            q.push(fid);
+        if idx < self.fns.len() && !self.fns[idx] {
+            self.fns[idx] = true;
+            self.fn_queue.push(fid);
         }
-    };
-    let mark_glo = |gid: GlobalId, rg: &mut [bool], q: &mut Vec<GlobalId>| {
+    }
+
+    fn mark_ext(&mut self, eid: ExternFnId) {
+        let idx = eid.0 as usize;
+        if idx < self.externs.len() {
+            self.externs[idx] = true;
+        }
+    }
+
+    fn mark_glo(&mut self, gid: GlobalId) {
         let idx = gid.0 as usize;
-        if idx < rg.len() && !rg[idx] {
-            rg[idx] = true;
-            q.push(gid);
-        }
-    };
-
-    if let Some(ef) = hir.entry_fn {
-        mark_fn(ef, &mut reach_fn, &mut fn_queue);
-    }
-    if test_mode {
-        for t in &hir.tests {
-            mark_fn(t.fn_id, &mut reach_fn, &mut fn_queue);
-        }
-    }
-    let is_lib = hir.entry_fn.is_none() && !test_mode;
-    for f in &hir.fns {
-        if f.is_exported || (is_lib && !is_builtin_file(f.file)) {
-            mark_fn(f.id, &mut reach_fn, &mut fn_queue);
-        }
-    }
-    for vt in &hir.vtables {
-        if let Some(df) = vt.drop_fn {
-            mark_fn(df, &mut reach_fn, &mut fn_queue);
-        }
-        for fid in vt.methods.iter().flatten() {
-            mark_fn(*fid, &mut reach_fn, &mut fn_queue);
-        }
-    }
-    for g in &hir.globals {
-        if g.is_exported || g.is_used || g.link_section.is_some() || !is_builtin_file(g.file) {
-            mark_glo(g.id, &mut reach_glo, &mut glo_queue);
+        if idx < self.globals.len() && !self.globals[idx] {
+            self.globals[idx] = true;
+            self.glo_queue.push(gid);
         }
     }
 
-    fn visit_relocs(
-        relocs: &[HirReloc],
-        reach_fn: &mut [bool],
-        reach_ext: &mut [bool],
-        reach_glo: &mut [bool],
-        fn_q: &mut Vec<FnId>,
-        glo_q: &mut Vec<GlobalId>,
-    ) {
+    fn mark_vt(&mut self, vid: VtableId) {
+        let idx = vid.0 as usize;
+        if idx < self.vtables.len() && !self.vtables[idx] {
+            self.vtables[idx] = true;
+            self.vt_queue.push(vid);
+        }
+    }
+
+    fn visit_relocs(&mut self, relocs: &[HirReloc]) {
         for r in relocs {
             match r {
-                HirReloc::Fn { target, .. } => {
-                    let i = target.0 as usize;
-                    if i < reach_fn.len() && !reach_fn[i] {
-                        reach_fn[i] = true;
-                        fn_q.push(*target);
-                    }
-                }
-                HirReloc::ExternFn { target, .. } => {
-                    let i = target.0 as usize;
-                    if i < reach_ext.len() {
-                        reach_ext[i] = true;
-                    }
-                }
-                HirReloc::Global { target, .. } => {
-                    let i = target.0 as usize;
-                    if i < reach_glo.len() && !reach_glo[i] {
-                        reach_glo[i] = true;
-                        glo_q.push(*target);
-                    }
-                }
-                HirReloc::Bytes { sub_relocs, .. } => {
-                    visit_relocs(sub_relocs, reach_fn, reach_ext, reach_glo, fn_q, glo_q);
-                }
-                HirReloc::Vtable { .. } => {}
+                HirReloc::Fn { target, .. } => self.mark_fn(*target),
+                HirReloc::ExternFn { target, .. } => self.mark_ext(*target),
+                HirReloc::Global { target, .. } => self.mark_glo(*target),
+                HirReloc::Bytes { sub_relocs, .. } => self.visit_relocs(sub_relocs),
+                HirReloc::Vtable { target, .. } => self.mark_vt(*target),
             }
         }
     }
 
-    fn visit_block(
-        blk: &crate::rust::hir::HirBlock,
-        rf: &mut [bool],
-        re: &mut [bool],
-        rg: &mut [bool],
-        fq: &mut Vec<FnId>,
-        gq: &mut Vec<GlobalId>,
-    ) {
+    fn visit_block(&mut self, blk: &crate::rust::hir::HirBlock) {
         for st in &blk.stmts {
             match st {
                 crate::rust::hir::HirStmt::Let { init, .. } => {
                     if let Some(e) = init {
-                        visit_expr(e, rf, re, rg, fq, gq);
+                        self.visit_expr(e);
                     }
                 }
-                crate::rust::hir::HirStmt::Expr { expr, .. } => {
-                    visit_expr(expr, rf, re, rg, fq, gq);
-                }
+                crate::rust::hir::HirStmt::Expr { expr, .. } => self.visit_expr(expr),
                 crate::rust::hir::HirStmt::StorageDead { .. } => {}
             }
         }
         if let Some(t) = &blk.tail {
-            visit_expr(t, rf, re, rg, fq, gq);
+            self.visit_expr(t);
         }
     }
 
-    fn visit_expr(
-        e: &crate::rust::hir::HirExpr,
-        rf: &mut [bool],
-        re: &mut [bool],
-        rg: &mut [bool],
-        fq: &mut Vec<FnId>,
-        gq: &mut Vec<GlobalId>,
-    ) {
+    fn visit_expr(&mut self, e: &crate::rust::hir::HirExpr) {
         use crate::rust::hir::HirExprKind;
         match &e.kind {
-            HirExprKind::FnRef(fid) => {
-                let i = fid.0 as usize;
-                if i < rf.len() && !rf[i] {
-                    rf[i] = true;
-                    fq.push(*fid);
-                }
-            }
-            HirExprKind::ExternFnRef(eid) => {
-                let i = eid.0 as usize;
-                if i < re.len() {
-                    re[i] = true;
-                }
-            }
-            HirExprKind::Global(gid) => {
-                let i = gid.0 as usize;
-                if i < rg.len() && !rg[i] {
-                    rg[i] = true;
-                    gq.push(*gid);
-                }
-            }
-            HirExprKind::ConstBytes { relocs, .. } => {
-                visit_relocs(relocs, rf, re, rg, fq, gq);
-            }
+            HirExprKind::FnRef(fid) => self.mark_fn(*fid),
+            HirExprKind::ExternFnRef(eid) => self.mark_ext(*eid),
+            HirExprKind::Global(gid) => self.mark_glo(*gid),
+            HirExprKind::ConstBytes { relocs, .. } => self.visit_relocs(relocs),
             HirExprKind::Block { block, .. } | HirExprKind::Loop { body: block, .. } => {
-                visit_block(block, rf, re, rg, fq, gq);
+                self.visit_block(block);
             }
             HirExprKind::If {
                 cond,
                 then_blk,
                 else_expr,
             } => {
-                visit_expr(cond, rf, re, rg, fq, gq);
-                visit_block(then_blk, rf, re, rg, fq, gq);
+                self.visit_expr(cond);
+                self.visit_block(then_blk);
                 if let Some(ee) = else_expr {
-                    visit_expr(ee, rf, re, rg, fq, gq);
+                    self.visit_expr(ee);
                 }
             }
             HirExprKind::Match { scrutinee, arms } => {
-                visit_expr(scrutinee, rf, re, rg, fq, gq);
+                self.visit_expr(scrutinee);
                 for a in arms {
                     if let Some(g) = &a.guard {
-                        visit_expr(g, rf, re, rg, fq, gq);
+                        self.visit_expr(g);
                     }
-                    visit_expr(&a.body, rf, re, rg, fq, gq);
+                    self.visit_expr(&a.body);
                 }
             }
             HirExprKind::Break { value, .. } | HirExprKind::Return { value } => {
                 if let Some(v) = value {
-                    visit_expr(v, rf, re, rg, fq, gq);
+                    self.visit_expr(v);
                 }
+            }
+            HirExprKind::UnsizeToDyn { expr, vtable } => {
+                self.mark_vt(*vtable);
+                self.visit_expr(expr);
             }
             HirExprKind::Unary { expr, .. }
             | HirExprKind::Cast { expr }
-            | HirExprKind::UnsizeToDyn { expr, .. }
             | HirExprKind::DynUpcast { expr, .. }
             | HirExprKind::Transmute(expr)
             | HirExprKind::UnionInit { value: expr, .. }
@@ -1933,7 +1921,7 @@ fn compute_reachability(hir: &HirProgram, test_mode: bool) -> (Vec<bool>, Vec<bo
             }
             | HirExprKind::DropBoxDyn { ptr: expr, .. }
             | HirExprKind::SliceLen(expr)
-            | HirExprKind::SlicePtr(expr) => visit_expr(expr, rf, re, rg, fq, gq),
+            | HirExprKind::SlicePtr(expr) => self.visit_expr(expr),
             HirExprKind::Binary { lhs, rhs, .. }
             | HirExprKind::Assign { lhs, rhs }
             | HirExprKind::CompoundAssign { lhs, rhs, .. }
@@ -1946,54 +1934,47 @@ fn compute_reachability(hir: &HirProgram, test_mode: bool) -> (Vec<bool>, Vec<bo
                 dst: lhs, val: rhs, ..
             }
             | HirExprKind::AssertEq { lhs, rhs, .. } => {
-                visit_expr(lhs, rf, re, rg, fq, gq);
-                visit_expr(rhs, rf, re, rg, fq, gq);
+                self.visit_expr(lhs);
+                self.visit_expr(rhs);
             }
             HirExprKind::AtomicOp { ptr, val, val2, .. } => {
                 if let Some(p) = ptr {
-                    visit_expr(p, rf, re, rg, fq, gq);
+                    self.visit_expr(p);
                 }
                 if let Some(v) = val {
-                    visit_expr(v, rf, re, rg, fq, gq);
+                    self.visit_expr(v);
                 }
                 if let Some(v2) = val2 {
-                    visit_expr(v2, rf, re, rg, fq, gq);
+                    self.visit_expr(v2);
                 }
             }
             HirExprKind::CallDirect { callee, args } => {
-                let i = callee.0 as usize;
-                if i < rf.len() && !rf[i] {
-                    rf[i] = true;
-                    fq.push(*callee);
-                }
+                self.mark_fn(*callee);
                 for a in args {
-                    visit_expr(a, rf, re, rg, fq, gq);
+                    self.visit_expr(a);
                 }
             }
             HirExprKind::CallExtern { callee, args } => {
-                let i = callee.0 as usize;
-                if i < re.len() {
-                    re[i] = true;
-                }
+                self.mark_ext(*callee);
                 for a in args {
-                    visit_expr(a, rf, re, rg, fq, gq);
+                    self.visit_expr(a);
                 }
             }
             HirExprKind::CallIndirect { callee, args } => {
-                visit_expr(callee, rf, re, rg, fq, gq);
+                self.visit_expr(callee);
                 for a in args {
-                    visit_expr(a, rf, re, rg, fq, gq);
+                    self.visit_expr(a);
                 }
             }
             HirExprKind::DynMethodCall { receiver, args, .. } => {
-                visit_expr(receiver, rf, re, rg, fq, gq);
+                self.visit_expr(receiver);
                 for a in args {
-                    visit_expr(a, rf, re, rg, fq, gq);
+                    self.visit_expr(a);
                 }
             }
             HirExprKind::StructInit { fields } | HirExprKind::EnumInit { fields, .. } => {
                 for (_, fe) in fields {
-                    visit_expr(fe, rf, re, rg, fq, gq);
+                    self.visit_expr(fe);
                 }
             }
             HirExprKind::TupleInit(es)
@@ -2001,37 +1982,33 @@ fn compute_reachability(hir: &HirProgram, test_mode: bool) -> (Vec<bool>, Vec<bo
             | HirExprKind::FormatPrint { args: es, .. }
             | HirExprKind::Panic { args: es, .. } => {
                 for x in es {
-                    visit_expr(x, rf, re, rg, fq, gq);
+                    self.visit_expr(x);
                 }
             }
             HirExprKind::Slice {
                 base, start, end, ..
             } => {
-                visit_expr(base, rf, re, rg, fq, gq);
+                self.visit_expr(base);
                 if let Some(s) = start {
-                    visit_expr(s, rf, re, rg, fq, gq);
+                    self.visit_expr(s);
                 }
                 if let Some(en) = end {
-                    visit_expr(en, rf, re, rg, fq, gq);
+                    self.visit_expr(en);
                 }
             }
             HirExprKind::BuiltinInt { lhs, rhs, .. }
             | HirExprKind::BuiltinFloat { lhs, rhs, .. } => {
-                visit_expr(lhs, rf, re, rg, fq, gq);
+                self.visit_expr(lhs);
                 if let Some(r) = rhs {
-                    visit_expr(r, rf, re, rg, fq, gq);
+                    self.visit_expr(r);
                 }
             }
             HirExprKind::Await {
                 into_fut, poll_fn, ..
             } => {
-                visit_expr(into_fut, rf, re, rg, fq, gq);
+                self.visit_expr(into_fut);
                 if let Some(fid) = poll_fn {
-                    let i = fid.0 as usize;
-                    if i < rf.len() && !rf[i] {
-                        rf[i] = true;
-                        fq.push(*fid);
-                    }
+                    self.mark_fn(*fid);
                 }
             }
             HirExprKind::InlineAsm {
@@ -2043,37 +2020,43 @@ fn compute_reachability(hir: &HirProgram, test_mode: bool) -> (Vec<bool>, Vec<bo
             } => {
                 for op in operands {
                     match op {
-                        HirAsmOperand::In { expr, .. } => visit_expr(expr, rf, re, rg, fq, gq),
-                        HirAsmOperand::Out { place: Some(p), .. } => {
-                            visit_expr(p, rf, re, rg, fq, gq);
-                        }
+                        HirAsmOperand::In { expr, .. } => self.visit_expr(expr),
+                        HirAsmOperand::Out { place: Some(p), .. } => self.visit_expr(p),
                         HirAsmOperand::Out { place: None, .. } => {}
                         HirAsmOperand::InOut {
                             in_expr, out_place, ..
                         } => {
-                            visit_expr(in_expr, rf, re, rg, fq, gq);
+                            self.visit_expr(in_expr);
                             if let Some(p) = out_place {
-                                visit_expr(p, rf, re, rg, fq, gq);
+                                self.visit_expr(p);
                             }
                         }
                     }
                 }
                 for blk in labels {
-                    visit_block(blk, rf, re, rg, fq, gq);
+                    self.visit_block(blk);
                 }
                 for &fid in sym_fns {
-                    let i = fid.0 as usize;
-                    if i < rf.len() && !rf[i] {
-                        rf[i] = true;
-                        fq.push(fid);
-                    }
+                    self.asm_sym_fns.insert(fid);
+                    self.mark_fn(fid);
                 }
                 for &gid in sym_globals {
-                    let i = gid.0 as usize;
-                    if i < rg.len() && !rg[i] {
-                        rg[i] = true;
-                        gq.push(gid);
-                    }
+                    self.asm_sym_globals.insert(gid);
+                    self.mark_glo(gid);
+                }
+            }
+            HirExprKind::NakedAsm {
+                sym_fns,
+                sym_globals,
+                ..
+            } => {
+                for &fid in sym_fns {
+                    self.asm_sym_fns.insert(fid);
+                    self.mark_fn(fid);
+                }
+                for &gid in sym_globals {
+                    self.asm_sym_globals.insert(gid);
+                    self.mark_glo(gid);
                 }
             }
             HirExprKind::Unit
@@ -2087,44 +2070,116 @@ fn compute_reachability(hir: &HirProgram, test_mode: bool) -> (Vec<bool>, Vec<bo
             | HirExprKind::ByteStrLit(_)
             | HirExprKind::CStrLit(_)
             | HirExprKind::Local(_)
-            | HirExprKind::Continue { .. }
-            | HirExprKind::NakedAsm(_) => {}
+            | HirExprKind::Continue { .. } => {}
+        }
+    }
+}
+
+fn compute_reachability(hir: &HirProgram, test_mode: bool, freestanding: bool) -> Reachability {
+    let mut st = ReachState {
+        fns: vec![false; hir.fns.len()],
+        externs: vec![false; hir.extern_fns.len()],
+        globals: vec![false; hir.globals.len()],
+        vtables: vec![false; hir.vtables.len()],
+        asm_sym_fns: alloc::collections::BTreeSet::new(),
+        asm_sym_globals: alloc::collections::BTreeSet::new(),
+        fn_queue: Vec::new(),
+        glo_queue: Vec::new(),
+        vt_queue: Vec::new(),
+    };
+
+    let is_builtin_file = |fid: crate::rust::FileId| -> bool {
+        hir.debug_sources
+            .get(fid.0 as usize)
+            .is_some_and(|(name, _)| name == "<core>" || name == "<std>")
+    };
+
+    if let Some(ef) = hir.entry_fn {
+        st.mark_fn(ef);
+    }
+    if test_mode {
+        for t in &hir.tests {
+            st.mark_fn(t.fn_id);
+        }
+    }
+    if let Some(ph) = hir.panic_handler {
+        st.mark_fn(ph);
+    }
+    if freestanding && let Some(ga) = hir.global_allocator {
+        st.mark_glo(ga.global);
+        st.mark_fn(ga.alloc_fn);
+        st.mark_fn(ga.dealloc_fn);
+    }
+    for ga in &hir.file_asm {
+        for &fid in &ga.sym_fns {
+            st.asm_sym_fns.insert(fid);
+            st.mark_fn(fid);
+        }
+        for &gid in &ga.sym_globals {
+            st.asm_sym_globals.insert(gid);
+            st.mark_glo(gid);
+        }
+    }
+    let is_lib =
+        hir.entry_fn.is_none() && !test_mode && !freestanding && hir.panic_handler.is_none();
+    for f in &hir.fns {
+        if f.is_exported || (is_lib && !is_builtin_file(f.file)) {
+            st.mark_fn(f.id);
+        }
+    }
+    if is_lib {
+        for vt in &hir.vtables {
+            st.mark_vt(vt.id);
+        }
+    }
+    for g in &hir.globals {
+        if g.is_exported
+            || g.is_used
+            || g.link_section.is_some()
+            || (is_lib && !is_builtin_file(g.file))
+        {
+            st.mark_glo(g.id);
         }
     }
 
-    while !fn_queue.is_empty() || !glo_queue.is_empty() {
-        while let Some(fid) = fn_queue.pop() {
+    while !st.fn_queue.is_empty() || !st.glo_queue.is_empty() || !st.vt_queue.is_empty() {
+        while let Some(fid) = st.fn_queue.pop() {
             let hfn = &hir.fns[fid.0 as usize];
             if let Some(meta) = &hfn.async_meta {
-                mark_fn(meta.drop_fn, &mut reach_fn, &mut fn_queue);
+                st.mark_fn(meta.drop_fn);
                 for ap in &meta.await_points {
                     if let Some(df) = ap.drop_fn {
-                        mark_fn(df, &mut reach_fn, &mut fn_queue);
+                        st.mark_fn(df);
                     }
                 }
             }
-            visit_block(
-                &hfn.body,
-                &mut reach_fn,
-                &mut reach_ext,
-                &mut reach_glo,
-                &mut fn_queue,
-                &mut glo_queue,
-            );
+            st.visit_block(&hfn.body);
         }
-        while let Some(gid) = glo_queue.pop() {
+        while let Some(gid) = st.glo_queue.pop() {
             if let HirGlobalInit::Bytes { relocs, .. } = &hir.globals[gid.0 as usize].init {
-                visit_relocs(
-                    relocs,
-                    &mut reach_fn,
-                    &mut reach_ext,
-                    &mut reach_glo,
-                    &mut fn_queue,
-                    &mut glo_queue,
-                );
+                st.visit_relocs(relocs);
+            }
+        }
+        while let Some(vid) = st.vt_queue.pop() {
+            let vt = &hir.vtables[vid.0 as usize];
+            if let Some(df) = vt.drop_fn {
+                st.mark_fn(df);
+            }
+            for fid in vt.methods.iter().flatten() {
+                st.mark_fn(*fid);
+            }
+            for svid in vt.super_vtables.iter().flatten() {
+                st.mark_vt(*svid);
             }
         }
     }
 
-    (reach_fn, reach_ext)
+    Reachability {
+        fns: st.fns,
+        externs: st.externs,
+        globals: st.globals,
+        vtables: st.vtables,
+        asm_sym_fns: st.asm_sym_fns,
+        asm_sym_globals: st.asm_sym_globals,
+    }
 }

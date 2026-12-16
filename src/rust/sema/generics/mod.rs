@@ -747,6 +747,29 @@ impl Sema {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub(crate) fn unify_type_expr_allow_never(
+        &mut self,
+        pat: &TypeExpr,
+        concrete: TypeId,
+        generics: &[GenericParam],
+        inferred_types: &mut BTreeMap<String, TypeId>,
+        inferred_consts: &mut BTreeMap<String, (i128, TypeId)>,
+        tpl_mod: usize,
+        tpl_self: Option<TypeId>,
+    ) {
+        self.unify_type_expr_inner(
+            pat,
+            concrete,
+            generics,
+            inferred_types,
+            inferred_consts,
+            tpl_mod,
+            tpl_self,
+            true,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn unify_type_expr_inner(
         &mut self,
         pat: &TypeExpr,
@@ -1134,7 +1157,10 @@ impl Sema {
                     }
                 }
             }
-            TypeExprKind::Ref { inner: p_in, .. } => {
+            TypeExprKind::Ref {
+                mutable: p_mut,
+                inner: p_in,
+            } => {
                 if let TypeKind::Ref { inner: c_in, .. } = self.types.get(concrete).clone() {
                     // Allow `&[T]` pattern to unify against `&[E; N]` unsized coercion!
                     if let (TypeExprKind::Slice(p_elem), TypeKind::Array { elem: c_elem, .. }) =
@@ -1160,11 +1186,26 @@ impl Sema {
                             tpl_mod,
                             tpl_self,
                         );
-                        // Also allow smart-pointer Deref coercion during inference
-                        // (e.g. `&Rc<Cell<T>>` / `&Box<T>` unified against `&Cell<U>` / `&U`).
+                        // Also allow smart-pointer and nested-ref Deref coercion during inference
+                        // (e.g. `&Rc<Cell<T>>` / `&Box<T>` / `&mut &mut Serializer<W, F>` unified
+                        // against `&Cell<U>` / `&U` / `&mut Serializer<W, F>`).
                         if inferred_types.len() + inferred_consts.len() == before
-                            && let Some(dt) =
-                                self.rc_inner_ty(c_in).or_else(|| self.box_inner_ty(c_in))
+                            && let Some(dt) = self
+                                .rc_inner_ty(c_in)
+                                .or_else(|| self.box_inner_ty(c_in))
+                                .or_else(|| {
+                                    if !matches!(p_in.kind, TypeExprKind::Ref { .. })
+                                        && let TypeKind::Ref {
+                                            mutable: c2_mut,
+                                            inner: dt,
+                                        } = self.types.get(c_in).clone()
+                                        && (!*p_mut || c2_mut)
+                                    {
+                                        Some(dt)
+                                    } else {
+                                        None
+                                    }
+                                })
                         {
                             self.unify_type_expr(
                                 p_in,

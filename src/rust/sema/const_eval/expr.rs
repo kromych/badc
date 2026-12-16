@@ -2039,6 +2039,15 @@ impl Sema {
                             };
                         }
                     }
+                    // Unevaluated `const S: &[T] = &[e0, e1, ...];` whose `.len()` is needed
+                    // during struct layout before element const-fns are collected.
+                    if let Some(len) = self.pending_const_array_len(segs, mod_id) {
+                        return if method == "len" {
+                            Ok((ConstVal::Int(len as i128), TY_USIZE))
+                        } else {
+                            Ok((ConstVal::Bool(len == 0), TY_BOOL))
+                        };
+                    }
                 }
                 let (rv, rty) = match self.eval_const_expr(receiver, None, mod_id, self_ty) {
                     Ok(pair) => pair,
@@ -4347,5 +4356,53 @@ impl Sema {
             .consts
             .insert(pc_decl.name.clone(), (cv.clone(), cty));
         Some((cv, cty))
+    }
+
+    fn pending_const_array_len(&mut self, segs: &[String], mod_id: usize) -> Option<u64> {
+        if segs.is_empty() || self.pending_consts.is_empty() {
+            return None;
+        }
+        let name = segs.last()?.as_str();
+        let mut search_mods: Vec<usize> = Vec::new();
+        if segs.len() == 1 {
+            let mut cur = Some(mod_id);
+            while let Some(m) = cur {
+                search_mods.push(m);
+                cur = self.modules[m].parent;
+            }
+        } else {
+            let target_mod = self.resolve_module_path(&segs[..segs.len() - 1], mod_id)?;
+            search_mods.push(target_mod);
+            for &sub in self.modules[target_mod].submodules.values() {
+                search_mods.push(sub);
+            }
+        }
+        let found = self.pending_consts.iter().find(|pc| {
+            pc.self_ty.is_none() && pc.decl.name == name && search_mods.contains(&pc.mod_id)
+        })?;
+        let pc_mod = found.mod_id;
+        let init = found.decl.init.clone();
+        let inner = match &init.kind {
+            ExprKind::Unary {
+                op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
+                expr,
+            } => expr.as_ref(),
+            _ => &init,
+        };
+        match &inner.kind {
+            ExprKind::Array(elems) => Some(elems.len() as u64),
+            ExprKind::ArrayRepeat { count, .. } => {
+                let (v, _) = self
+                    .eval_const_expr(count, Some(TY_USIZE), pc_mod, None)
+                    .ok()?;
+                match v {
+                    ConstVal::Int(n) if n >= 0 => Some(n as u64),
+                    _ => None,
+                }
+            }
+            ExprKind::StrLit(s) => Some(s.len() as u64),
+            ExprKind::ByteStrLit(b) => Some(b.len() as u64),
+            _ => None,
+        }
     }
 }

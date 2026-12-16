@@ -229,20 +229,6 @@ pub mod boxed {
             }
         }
 
-        pub fn into_raw(b: Box<T>) -> *mut T {
-            let p = b.__ptr;
-            crate::mem::forget(b);
-            p
-        }
-
-        pub unsafe fn from_raw(raw: *mut T) -> Box<T> {
-            Box { __ptr: raw }
-        }
-
-        pub fn leak(b: Box<T>) -> &mut T {
-            unsafe { &mut *Box::into_raw(b) }
-        }
-
         pub fn pin(x: T) -> crate::pin::Pin<Box<T>> {
             crate::pin::Pin::new(Box::new(x))
         }
@@ -293,6 +279,20 @@ pub mod boxed {
     }
 
     impl<T: ?Sized> Box<T> {
+        pub fn into_raw(b: Box<T>) -> *mut T {
+            let p = b.__ptr;
+            crate::mem::forget(b);
+            p
+        }
+
+        pub unsafe fn from_raw(raw: *mut T) -> Box<T> {
+            Box { __ptr: raw }
+        }
+
+        pub fn leak(b: Box<T>) -> &mut T {
+            unsafe { &mut *Box::into_raw(b) }
+        }
+
         pub fn into_pin(boxed: Box<T>) -> crate::pin::Pin<Box<T>> {
             unsafe { crate::pin::Pin::new_unchecked(boxed) }
         }

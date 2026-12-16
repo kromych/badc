@@ -54,7 +54,7 @@ impl<'a> BodyChecker<'a> {
                 ItemKind::Fn(_) | ItemKind::ExternBlock(_) => 5,
                 ItemKind::Const(_) => 6,
                 ItemKind::Static(_) => 7,
-                ItemKind::MacroDef(_) => 8,
+                ItemKind::MacroDef(_) | ItemKind::GlobalAsm { .. } => 8,
             }
         };
         let local_wl_start = self.sema.mono_worklist.len();

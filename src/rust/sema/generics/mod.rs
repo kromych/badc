@@ -522,6 +522,12 @@ impl Sema {
                             for nf in nfs {
                                 let ft = self.resolve_type(&nf.ty, tpl.mod_id, Some(ty_id))?;
                                 flist.push((nf.name.clone(), ft));
+                                if let Some(def) = &nf.default {
+                                    self.struct_field_defaults.insert(
+                                        (ty_id, nf.name.clone()),
+                                        (def.clone(), tpl.mod_id),
+                                    );
+                                }
                             }
                         }
                     }

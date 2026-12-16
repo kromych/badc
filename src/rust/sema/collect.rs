@@ -1366,6 +1366,12 @@ impl Sema {
                         for nf in nfs {
                             if let Ok(ft) = self.resolve_type(&nf.ty, ps.mod_id, Some(ps.ty_id)) {
                                 flist.push((nf.name.clone(), ft));
+                                if let Some(def) = &nf.default {
+                                    self.struct_field_defaults.insert(
+                                        (ps.ty_id, nf.name.clone()),
+                                        (def.clone(), ps.mod_id),
+                                    );
+                                }
                             } else {
                                 ok = false;
                                 break;

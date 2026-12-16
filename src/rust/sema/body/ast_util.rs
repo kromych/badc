@@ -407,6 +407,16 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
                     _ => false,
                 }
             }
+            let has_concrete_arm = arms.iter().any(|a| {
+                !arm_is_diverging(&a.body)
+                    && !is_bare_none_path(&a.body)
+                    && !is_untyped_int_expr(&a.body)
+                    && !is_untyped_float_expr(&a.body)
+                    && !expr_needs_inference_hint(&a.body)
+            });
+            if has_concrete_arm {
+                return false;
+            }
             for a in arms {
                 if arm_is_diverging(&a.body) {
                     continue;
@@ -489,6 +499,9 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
                 && ty_args
                     .iter()
                     .any(|ga| matches!(ga, GenericArg::Type(t) if type_expr_has_infer(t))))
+            || (matches!(method.as_str(), "iter" | "iter_mut" | "into_iter")
+                && args.is_empty()
+                && matches!(&receiver.kind, ExprKind::Array(es) if es.is_empty()))
             || (matches!(
                 method.as_str(),
                 "unwrap"

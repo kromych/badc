@@ -1258,6 +1258,9 @@ fn prescan_dir_exported_macros(
             {
                 if src.contains("macro_export")
                     || (src.contains("macro_rules") && src.contains("use "))
+                    || src.contains("pub macro ")
+                    || src.contains("pub(crate) macro ")
+                    || src.contains("pub(super) macro ")
                 {
                     let found = prescan_exported_macros(&src, cfg, crate_name);
                     for (k, v) in found {

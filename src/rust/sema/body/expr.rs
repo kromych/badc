@@ -24,6 +24,58 @@ use super::ast_util::{
 use super::{BodyChecker, LoopCtx};
 
 impl<'a> BodyChecker<'a> {
+    fn unify_ref_deref_branch(&mut self, t1: TypeId, t2: TypeId) -> Option<TypeId> {
+        let (
+            TypeKind::Ref {
+                mutable: m1,
+                inner: i1,
+            },
+            TypeKind::Ref {
+                mutable: m2,
+                inner: i2,
+            },
+        ) = (
+            self.sema.types.get(t1).clone(),
+            self.sema.types.get(t2).clone(),
+        )
+        else {
+            return None;
+        };
+        let mut reaches = |src: TypeId, dst: TypeId| -> bool {
+            let mut cur = src;
+            for _ in 0..5 {
+                if cur == dst {
+                    return true;
+                }
+                let next = if let Some(bi) = self.sema.box_inner_ty(cur) {
+                    Some(bi)
+                } else if let Some(ri) = self.sema.rc_inner_ty(cur) {
+                    Some(ri)
+                } else if self.sema.is_string_ty(cur) {
+                    Some(TY_STR)
+                } else if let Some(ve) = self.sema.vec_elem_ty(cur) {
+                    Some(self.sema.types.intern_slice(ve))
+                } else if let TypeKind::Array { elem, .. } = self.sema.types.get(cur) {
+                    Some(self.sema.types.intern_slice(*elem))
+                } else {
+                    self.peek_deref_target_ty(cur)
+                };
+                match next {
+                    Some(n) if n != cur => cur = n,
+                    _ => break,
+                }
+            }
+            cur == dst
+        };
+        if reaches(i1, i2) {
+            return Some(self.sema.types.intern_ref(m1 && m2, i2));
+        }
+        if reaches(i2, i1) {
+            return Some(self.sema.types.intern_ref(m1 && m2, i1));
+        }
+        None
+    }
+
     pub(in crate::rust::sema) fn check_expr(
         &mut self,
         expr: &Expr,
@@ -288,32 +340,79 @@ impl<'a> BodyChecker<'a> {
                                 )
                     )
                 });
-                if expected.is_none()
-                    && !expr_contains_let(cond)
-                    && let Some(ee) = else_expr
-                    && (then_is_bare_result
-                        || then_blk.tail.as_deref().is_some_and(|t| {
-                            expr_needs_inference_hint(t) || self.expr_has_unbound_generic_ret(t)
-                        }))
-                    && !(is_untyped_int_expr(ee)
-                        || is_untyped_float_expr(ee)
-                        || super::ast_util::expr_has_untyped_num_lit(ee)
-                        || is_bare_none_path(ee)
-                        || expr_first_branch_has_bare_none(ee)
-                        || (expr_needs_inference_hint(ee)
-                            && !matches!(&ee.kind, ExprKind::Path { .. })
-                            && !then_has_bare_none
-                            && !then_is_bare_result
-                            && self.quick_infer_expr_ty(ee).is_none())
-                        || (!then_is_bare_result
-                            && !then_has_bare_none
-                            && self.expr_has_unbound_generic_ret(ee)))
-                {
+                let mut expr_all_branches_need_hint_rec = |e: &Expr| -> bool {
+                    fn go(e: &Expr) -> bool {
+                        match &e.kind {
+                            ExprKind::Block { block, .. } => block.tail.as_deref().is_some_and(go),
+                            ExprKind::If {
+                                then_blk,
+                                else_expr,
+                                ..
+                            }
+                            | ExprKind::IfLet {
+                                then_blk,
+                                else_expr,
+                                ..
+                            } => {
+                                then_blk.tail.as_deref().is_some_and(go)
+                                    && else_expr.as_deref().is_none_or(go)
+                            }
+                            _ => expr_needs_inference_hint(e),
+                        }
+                    }
+                    go(e)
+                };
+                let then_all_need_hint = then_blk
+                    .tail
+                    .as_deref()
+                    .is_some_and(&mut expr_all_branches_need_hint_rec);
+                let else_all_need_hint = else_expr
+                    .as_deref()
+                    .is_some_and(&mut expr_all_branches_need_hint_rec);
+                let check_else_first = expected.is_none()
+                    && else_expr.is_some()
+                    && (then_all_need_hint
+                        && !else_all_need_hint
+                        && !is_untyped_int_expr(else_expr.as_deref().unwrap())
+                        && !is_untyped_float_expr(else_expr.as_deref().unwrap())
+                        || (!expr_contains_let(cond)
+                            && (then_is_bare_result
+                                || then_blk.tail.as_deref().is_some_and(|t| {
+                                    expr_needs_inference_hint(t)
+                                        || self.expr_has_unbound_generic_ret(t)
+                                }))
+                            && !(is_untyped_int_expr(else_expr.as_deref().unwrap())
+                                || is_untyped_float_expr(else_expr.as_deref().unwrap())
+                                || super::ast_util::expr_has_untyped_num_lit(
+                                    else_expr.as_deref().unwrap(),
+                                )
+                                || is_bare_none_path(else_expr.as_deref().unwrap())
+                                || expr_first_branch_has_bare_none(
+                                    else_expr.as_deref().unwrap(),
+                                )
+                                || (expr_needs_inference_hint(else_expr.as_deref().unwrap())
+                                    && !matches!(
+                                        &else_expr.as_deref().unwrap().kind,
+                                        ExprKind::Path { .. }
+                                    )
+                                    && !then_has_bare_none
+                                    && !then_is_bare_result
+                                    && self
+                                        .quick_infer_expr_ty(else_expr.as_deref().unwrap())
+                                        .is_none())
+                                || (!then_is_bare_result
+                                    && !then_has_bare_none
+                                    && self.expr_has_unbound_generic_ret(
+                                        else_expr.as_deref().unwrap(),
+                                    )))));
+                if check_else_first && let Some(ee) = else_expr {
                     let uninit_before = self.uninit_locals.clone();
+                    let saved_cond_locals = core::mem::take(self.scopes.last_mut().unwrap());
                     self.pop_scope();
                     let he = self.check_expr(ee, None)?;
                     let uninit_else = core::mem::replace(&mut self.uninit_locals, uninit_before);
                     self.push_scope();
+                    *self.scopes.last_mut().unwrap() = saved_cond_locals;
                     let ht_res = self.check_block(then_blk, (he.ty != TY_NEVER).then_some(he.ty));
                     self.pop_scope();
                     let ht = ht_res?;
@@ -379,7 +478,12 @@ impl<'a> BodyChecker<'a> {
                                     let sl = self.sema.types.intern_slice(e1);
                                     ty = self.sema.types.intern_ref(m1 && m2, sl);
                                 }
-                                _ => {}
+                                _ => {
+                                    if let Some(unified) = self.unify_ref_deref_branch(ht.ty, he.ty)
+                                    {
+                                        ty = unified;
+                                    }
+                                }
                             },
                             _ => {}
                         }
@@ -434,16 +538,15 @@ impl<'a> BodyChecker<'a> {
                                         mutable: true,
                                         inner: hi,
                                     },
-                                ) | (
-                                    TypeKind::Ref {
-                                        mutable: false,
-                                        inner: ei,
-                                    },
-                                    TypeKind::Ref {
-                                        mutable: true,
-                                        inner: hi,
-                                    },
                                 ) if ei == hi
+                            )
+                            || matches!(
+                                (self.sema.types.get(exp), self.sema.types.get(ht.ty)),
+                                (TypeKind::Ref { mutable: false, .. }, TypeKind::Ref { .. })
+                                    | (
+                                        TypeKind::Ref { mutable: true, .. },
+                                        TypeKind::Ref { mutable: true, .. }
+                                    )
                             )
                     });
                     let exp_else = if prefer_expected {
@@ -528,7 +631,12 @@ impl<'a> BodyChecker<'a> {
                                     let sl = self.sema.types.intern_slice(e1);
                                     ty = self.sema.types.intern_ref(m1 && m2, sl);
                                 }
-                                _ => {}
+                                _ => {
+                                    if let Some(unified) = self.unify_ref_deref_branch(ht.ty, he.ty)
+                                    {
+                                        ty = unified;
+                                    }
+                                }
                             },
                             _ => {}
                         }
@@ -614,72 +722,133 @@ impl<'a> BodyChecker<'a> {
                     expected = Some(ee_ty);
                 }
                 let uninit_before = self.uninit_locals.clone();
-                let ht = self.check_block_inner(then_blk, expected)?;
-                self.pop_scope();
-                let (else_body, ty) = if let Some(ee) = else_expr {
-                    let uninit_then = core::mem::replace(&mut self.uninit_locals, uninit_before);
-                    let prefer_expected = expected.is_some_and(|exp| {
-                        self.is_coercive_branch_expected(exp)
-                            || matches!(
-                                (self.sema.types.get(exp), self.sema.types.get(ht.ty)),
-                                (
-                                    TypeKind::Ptr {
-                                        mutable: false,
-                                        inner: ei,
-                                    },
-                                    TypeKind::Ptr {
-                                        mutable: true,
-                                        inner: hi,
-                                    },
-                                ) | (
-                                    TypeKind::Ref {
-                                        mutable: false,
-                                        inner: ei,
-                                    },
-                                    TypeKind::Ref {
-                                        mutable: true,
-                                        inner: hi,
-                                    },
-                                ) if ei == hi
-                            )
-                    });
-                    let exp_else = if prefer_expected {
-                        expected
-                    } else if ht.ty != TY_NEVER {
-                        Some(ht.ty)
-                    } else {
-                        expected
-                    };
-                    let he = self.check_expr(ee, exp_else)?;
-                    if ht.ty != TY_NEVER && he.ty == TY_NEVER {
-                        self.uninit_locals = uninit_then;
+                let mut iflet_all_need_hint = |e: &Expr| -> bool {
+                    fn go(e: &Expr) -> bool {
+                        match &e.kind {
+                            ExprKind::Block { block, .. } => block.tail.as_deref().is_some_and(go),
+                            ExprKind::If {
+                                then_blk,
+                                else_expr,
+                                ..
+                            }
+                            | ExprKind::IfLet {
+                                then_blk,
+                                else_expr,
+                                ..
+                            } => {
+                                then_blk.tail.as_deref().is_some_and(go)
+                                    && else_expr.as_deref().is_none_or(go)
+                            }
+                            _ => expr_needs_inference_hint(e),
+                        }
+                    }
+                    go(e)
+                };
+                let (ht, else_body, ty) = if expected.is_none()
+                    && let Some(ee) = else_expr
+                    && then_blk
+                        .tail
+                        .as_deref()
+                        .is_some_and(&mut iflet_all_need_hint)
+                    && !iflet_all_need_hint(ee)
+                    && !is_untyped_int_expr(ee)
+                    && !is_untyped_float_expr(ee)
+                {
+                    let saved_pat_locals = core::mem::take(self.scopes.last_mut().unwrap());
+                    self.pop_scope();
+                    let he = self.check_expr(ee, None)?;
+                    let uninit_else = core::mem::replace(&mut self.uninit_locals, uninit_before);
+                    self.push_scope();
+                    *self.scopes.last_mut().unwrap() = saved_pat_locals;
+                    let ht_res =
+                        self.check_block_inner(then_blk, (he.ty != TY_NEVER).then_some(he.ty));
+                    self.pop_scope();
+                    let ht = ht_res?;
+                    if ht.ty == TY_NEVER && he.ty != TY_NEVER {
+                        self.uninit_locals = uninit_else;
                     } else if ht.ty != TY_NEVER && he.ty != TY_NEVER {
-                        self.uninit_locals.retain(|id| uninit_then.contains(id));
+                        self.uninit_locals.retain(|id| uninit_else.contains(id));
                     }
-                    let ty = if prefer_expected
-                        && ht.ty != he.ty
-                        && ht.ty != TY_NEVER
-                        && he.ty != TY_NEVER
-                    {
-                        expected.unwrap()
-                    } else {
-                        unify_branch_types(ht.ty, he.ty)
-                    };
-                    (self.coerce_expr(he, ty)?, ty)
+                    let ty = unify_branch_types(ht.ty, he.ty);
+                    let he = self.coerce_expr(he, ty)?;
+                    (ht, he, ty)
                 } else {
-                    if ht.ty == TY_NEVER {
-                        self.uninit_locals = uninit_before;
+                    let ht = self.check_block_inner(then_blk, expected)?;
+                    self.pop_scope();
+                    let (else_body, ty) = if let Some(ee) = else_expr {
+                        let uninit_then =
+                            core::mem::replace(&mut self.uninit_locals, uninit_before);
+                        let prefer_expected = expected.is_some_and(|exp| {
+                            self.is_coercive_branch_expected(exp)
+                                || matches!(
+                                    (self.sema.types.get(exp), self.sema.types.get(ht.ty)),
+                                    (
+                                        TypeKind::Ptr {
+                                            mutable: false,
+                                            inner: ei,
+                                        },
+                                        TypeKind::Ptr {
+                                            mutable: true,
+                                            inner: hi,
+                                        },
+                                    ) if ei == hi
+                                )
+                                || matches!(
+                                    (self.sema.types.get(exp), self.sema.types.get(ht.ty)),
+                                    (TypeKind::Ref { mutable: false, .. }, TypeKind::Ref { .. })
+                                        | (
+                                            TypeKind::Ref { mutable: true, .. },
+                                            TypeKind::Ref { mutable: true, .. }
+                                        )
+                                )
+                        });
+                        let exp_else = if prefer_expected {
+                            expected
+                        } else if ht.ty != TY_NEVER {
+                            Some(ht.ty)
+                        } else {
+                            expected
+                        };
+                        let he = self.check_expr(ee, exp_else)?;
+                        if ht.ty != TY_NEVER && he.ty == TY_NEVER {
+                            self.uninit_locals = uninit_then;
+                        } else if ht.ty != TY_NEVER && he.ty != TY_NEVER {
+                            self.uninit_locals.retain(|id| uninit_then.contains(id));
+                        }
+                        let mut ty = if prefer_expected
+                            && ht.ty != he.ty
+                            && ht.ty != TY_NEVER
+                            && he.ty != TY_NEVER
+                        {
+                            expected.unwrap()
+                        } else {
+                            unify_branch_types(ht.ty, he.ty)
+                        };
+                        if expected.is_none()
+                            && ht.ty != he.ty
+                            && ht.ty != TY_NEVER
+                            && he.ty != TY_NEVER
+                            && let Some(unified) = self.unify_ref_deref_branch(ht.ty, he.ty)
+                        {
+                            ty = unified;
+                        }
+                        (self.coerce_expr(he, ty)?, ty)
                     } else {
-                        self.uninit_locals.retain(|id| uninit_before.contains(id));
-                    }
-                    (
-                        HirExpr {
-                            kind: HirExprKind::Unit,
-                            ty: TY_UNIT,
-                            span,
-                        },
-                        TY_UNIT,
-                    )
+                        if ht.ty == TY_NEVER {
+                            self.uninit_locals = uninit_before;
+                        } else {
+                            self.uninit_locals.retain(|id| uninit_before.contains(id));
+                        }
+                        (
+                            HirExpr {
+                                kind: HirExprKind::Unit,
+                                ty: TY_UNIT,
+                                span,
+                            },
+                            TY_UNIT,
+                        )
+                    };
+                    (ht, else_body, ty)
                 };
                 let ht_coerced = if else_expr.is_some() {
                     self.coerce_block(ht, ty)?

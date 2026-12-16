@@ -461,6 +461,7 @@ pub(crate) struct Sema {
     pub(crate) derived_partial_eq: BTreeSet<TypeId>,
     pub(crate) derived_clone_impls: BTreeSet<usize>,
     pub(crate) tait_types: HashSet<TypeId>,
+    pub(crate) struct_field_defaults: HashMap<(TypeId, String), (Expr, usize)>,
     pub(crate) allow_tait: bool,
     pub(crate) pending_derives: Vec<PendingDerive>,
 
@@ -598,6 +599,7 @@ impl Sema {
             derived_partial_eq: BTreeSet::new(),
             derived_clone_impls: BTreeSet::new(),
             tait_types: HashSet::new(),
+            struct_field_defaults: HashMap::new(),
             allow_tait: false,
             pending_derives: Vec::new(),
             generic_types: Vec::new(),

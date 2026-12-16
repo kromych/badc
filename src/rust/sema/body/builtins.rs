@@ -634,6 +634,8 @@ impl<'a> BodyChecker<'a> {
                 | "matches"
                 | "is_ascii"
                 | "is_char_boundary"
+                | "floor_char_boundary"
+                | "ceil_char_boundary"
                 | "eq_ignore_ascii_case"
                 | "repeat"
                 | "replace"
@@ -682,11 +684,9 @@ impl<'a> BodyChecker<'a> {
                         && arg0_ty.is_some_and(|t| {
                             self.sema.types.is_str_ref(t)
                                 || self.sema.is_string_ty(t)
-                                || self
-                                    .sema
-                                    .types
-                                    .deref_inner(t)
-                                    .is_some_and(|i| self.sema.is_string_ty(i))
+                                || self.sema.types.deref_inner(t).is_some_and(|i| {
+                                    self.sema.types.is_str_ref(i) || self.sema.is_string_ty(i)
+                                })
                         });
                     let helper_name = if matches!(
                         norm_method,

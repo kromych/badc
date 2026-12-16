@@ -412,17 +412,36 @@ pub mod collections {
                 }
             }
 
-            pub fn entry(&mut self, key: K) -> Entry<K, V, S> {
+            fn __vacant_insert(raw: *mut u8, key: K, value: V) -> &mut V {
+                unsafe {
+                    let m = &mut *(raw as *mut HashMap<K, V, S>);
+                    let _ = m.insert(key, value);
+                    let idx = m.entries.len() - 1;
+                    &mut m.entries[idx].1
+                }
+            }
+
+            pub fn entry(&mut self, key: K) -> Entry<K, V> {
                 match self.find_entry(&key) {
                     Option::Some((idx, slot)) => Entry::Occupied(OccupiedEntry {
-                        map: self as *mut HashMap<K, V, S>,
+                        entries: &mut self.entries as *mut Vec<(K, V)>,
+                        hashes: &mut self.hashes as *mut Vec<u64>,
+                        buckets: &mut self.buckets as *mut Vec<usize>,
                         idx,
                         slot,
                     }),
                     Option::None => Entry::Vacant(VacantEntry {
-                        map: self as *mut HashMap<K, V, S>,
+                        map: self as *mut HashMap<K, V, S> as *mut u8,
+                        insert_fn: HashMap::<K, V, S>::__vacant_insert,
                         key,
                     }),
+                }
+            }
+
+            pub fn try_insert(&mut self, key: K, value: V) -> Result<&mut V, OccupiedError<K, V>> {
+                match self.entry(key) {
+                    Entry::Occupied(entry) => Result::Err(OccupiedError { entry, value }),
+                    Entry::Vacant(entry) => Result::Ok(entry.insert(value)),
                 }
             }
         }
@@ -440,44 +459,48 @@ pub mod collections {
             }
         }
 
-        pub struct OccupiedEntry<K, V, S = RandomState> {
-            map: *mut HashMap<K, V, S>,
+        pub struct OccupiedEntry<K, V> {
+            entries: *mut Vec<(K, V)>,
+            hashes: *mut Vec<u64>,
+            buckets: *mut Vec<usize>,
             idx: usize,
             slot: usize,
         }
 
-        impl<K, V, S> OccupiedEntry<K, V, S> {
+        impl<K, V> OccupiedEntry<K, V> {
             pub fn key(&self) -> &K {
-                unsafe { &(*self.map).entries[self.idx].0 }
+                unsafe { &(*self.entries)[self.idx].0 }
             }
             pub fn get(&self) -> &V {
-                unsafe { &(*self.map).entries[self.idx].1 }
+                unsafe { &(*self.entries)[self.idx].1 }
             }
             pub fn get_mut(&mut self) -> &mut V {
-                unsafe { &mut (*self.map).entries[self.idx].1 }
+                unsafe { &mut (*self.entries)[self.idx].1 }
             }
             pub fn into_mut(self) -> &mut V {
-                unsafe { &mut (*self.map).entries[self.idx].1 }
+                unsafe { &mut (*self.entries)[self.idx].1 }
             }
             pub fn insert(&mut self, value: V) -> V {
-                unsafe { crate::mem::replace(&mut (*self.map).entries[self.idx].1, value) }
+                unsafe { crate::mem::replace(&mut (*self.entries)[self.idx].1, value) }
             }
             pub fn remove_entry(self) -> (K, V) {
                 unsafe {
-                    let m = &mut *self.map;
-                    m.buckets[self.slot] = TOMBSTONE;
-                    let last = m.entries.len() - 1;
-                    let removed = m.entries.swap_remove(self.idx);
-                    let _ = m.hashes.swap_remove(self.idx);
+                    let entries = &mut *self.entries;
+                    let hashes = &mut *self.hashes;
+                    let buckets = &mut *self.buckets;
+                    buckets[self.slot] = TOMBSTONE;
+                    let last = entries.len() - 1;
+                    let removed = entries.swap_remove(self.idx);
+                    let _ = hashes.swap_remove(self.idx);
                     if self.idx != last {
-                        let moved_h = m.hashes[self.idx];
-                        let bcap = m.buckets.len();
+                        let moved_h = hashes[self.idx];
+                        let bcap = buckets.len();
                         let mask = bcap - 1;
                         let mut s = (moved_h as usize) & mask;
                         let mut probes: usize = 0;
                         while probes < bcap {
-                            if m.buckets[s] == last + 1 {
-                                m.buckets[s] = self.idx + 1;
+                            if buckets[s] == last + 1 {
+                                buckets[s] = self.idx + 1;
                                 break;
                             }
                             s = (s + 1) & mask;
@@ -492,12 +515,13 @@ pub mod collections {
             }
         }
 
-        pub struct VacantEntry<K, V, S = RandomState> {
-            map: *mut HashMap<K, V, S>,
+        pub struct VacantEntry<K, V> {
+            map: *mut u8,
+            insert_fn: fn(*mut u8, K, V) -> &mut V,
             key: K,
         }
 
-        impl<K: Eq + Hash, V, S: BuildHasher> VacantEntry<K, V, S> {
+        impl<K, V> VacantEntry<K, V> {
             pub fn key(&self) -> &K {
                 &self.key
             }
@@ -505,21 +529,21 @@ pub mod collections {
                 self.key
             }
             pub fn insert(self, value: V) -> &mut V {
-                unsafe {
-                    let m = &mut *self.map;
-                    let _ = m.insert(self.key, value);
-                    let idx = m.entries.len() - 1;
-                    &mut m.entries[idx].1
-                }
+                (self.insert_fn)(self.map, self.key, value)
             }
         }
 
-        pub enum Entry<K, V, S = RandomState> {
-            Occupied(OccupiedEntry<K, V, S>),
-            Vacant(VacantEntry<K, V, S>),
+        pub struct OccupiedError<K, V> {
+            pub entry: OccupiedEntry<K, V>,
+            pub value: V,
         }
 
-        impl<K: Eq + Hash, V, S: BuildHasher> Entry<K, V, S> {
+        pub enum Entry<K, V> {
+            Occupied(OccupiedEntry<K, V>),
+            Vacant(VacantEntry<K, V>),
+        }
+
+        impl<K, V> Entry<K, V> {
             pub fn or_insert(self, default: V) -> &mut V {
                 match self {
                     Entry::Occupied(e) => e.into_mut(),
@@ -550,7 +574,7 @@ pub mod collections {
                     Entry::Vacant(e) => e.insert(V::default()),
                 }
             }
-            pub fn and_modify<F: FnOnce(&mut V)>(mut self, f: F) -> Entry<K, V, S> {
+            pub fn and_modify<F: FnOnce(&mut V)>(mut self, f: F) -> Entry<K, V> {
                 match &mut self {
                     Entry::Occupied(e) => f(e.get_mut()),
                     Entry::Vacant(_) => {}

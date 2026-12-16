@@ -261,7 +261,7 @@ pub mod option {
         }
 
         #[inline]
-        pub fn or(self, optb: Option<T>) -> Option<T> {
+        pub const fn or(self, optb: Option<T>) -> Option<T> {
             match self {
                 Option::Some(v) => Option::Some(v),
                 Option::None => optb,

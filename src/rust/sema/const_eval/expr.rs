@@ -1102,10 +1102,13 @@ impl Sema {
                         );
                     }
                 }
-                // Handle `size_of::<T>()`, `align_of::<T>()`, `needs_drop::<T>()`.
+                // Handle `size_of::<T>()`, `align_of::<T>()`, `needs_drop::<T>()`, `variant_count::<T>()`.
                 if let ExprKind::Path { segs, ty_args, .. } = &callee.kind
                     && let Some(last) = segs.last()
-                    && (last == "size_of" || last == "align_of" || last == "needs_drop")
+                    && (last == "size_of"
+                        || last == "align_of"
+                        || last == "needs_drop"
+                        || last == "variant_count")
                     && ty_args.len() == 1
                     && args.is_empty()
                 {
@@ -1120,6 +1123,13 @@ impl Sema {
                     }
                     if last == "needs_drop" {
                         return Ok((ConstVal::Bool(self.type_needs_drop(tid)), TY_BOOL));
+                    }
+                    if last == "variant_count" {
+                        let count = match self.types.get(tid) {
+                            TypeKind::Enum(e) => e.variants.len() as i128,
+                            _ => 0,
+                        };
+                        return Ok((ConstVal::Int(count), TY_USIZE));
                     }
                     if !self.async_layouts_finalized && self.type_contains_async_future(tid) {
                         self.const_eval_touched_async = true;
@@ -1191,6 +1201,118 @@ impl Sema {
                         }
                     };
                     return Ok((ConstVal::Int(result as i128), TY_USIZE));
+                }
+                // Handle `core::num::NonZero::new(n)` in const context.
+                if let ExprKind::Path {
+                    segs,
+                    parent_ty_args,
+                    ..
+                } = &callee.kind
+                    && segs.len() >= 2
+                    && segs.last().map(String::as_str) == Some("new")
+                    && segs[segs.len() - 2] == "NonZero"
+                    && args.len() == 1
+                {
+                    let inner_hint = if let Some(ga) = parent_ty_args.first() {
+                        self.eval_generic_type_arg(ga, mod_id, self_ty, expr.span)
+                            .ok()
+                    } else {
+                        expected_ty.and_then(|et| {
+                            let TypeKind::Enum(en) = self.types.get(et) else {
+                                return None;
+                            };
+                            let some_ty = en
+                                .variants
+                                .iter()
+                                .find(|v| v.name == "Some" && v.fields.len() == 1)?
+                                .fields[0]
+                                .ty;
+                            let TypeKind::Struct(st) = self.types.get(some_ty) else {
+                                return None;
+                            };
+                            st.fields.first().map(|f| f.ty)
+                        })
+                    };
+                    let (cv, arg_ty) =
+                        self.eval_const_expr(&args[0], inner_hint, mod_id, self_ty)?;
+                    if let Some(iv) = cv.as_i128() {
+                        let opt_ty_opt = expected_ty
+                            .filter(|&et| matches!(self.types.get(et), TypeKind::Enum(_)))
+                            .or_else(|| {
+                                let nz_gid = self.resolve_generic_type_path(
+                                    &[
+                                        String::from("core"),
+                                        String::from("num"),
+                                        String::from("NonZero"),
+                                    ],
+                                    mod_id,
+                                )?;
+                                let nz_ty = self
+                                    .instantiate_generic_type_mono(
+                                        nz_gid,
+                                        vec![crate::rust::sema::MonoArg::Type(arg_ty)],
+                                        expr.span,
+                                    )
+                                    .ok()?;
+                                let opt_gid = self.core_option_gid()?;
+                                self.instantiate_generic_type_mono(
+                                    opt_gid,
+                                    vec![crate::rust::sema::MonoArg::Type(nz_ty)],
+                                    expr.span,
+                                )
+                                .ok()
+                            });
+                        if let Some(opt_ty) = opt_ty_opt
+                            && let TypeKind::Enum(en) = self.types.get(opt_ty).clone()
+                        {
+                            let sz = self.types.size_of(opt_ty) as usize;
+                            let mut bytes = vec![0u8; sz];
+                            let mut relocs = Vec::new();
+                            if iv == 0 {
+                                if let Some(none_idx) = en
+                                    .variants
+                                    .iter()
+                                    .position(|v| v.name == "None" && v.fields.is_empty())
+                                {
+                                    super::encode_enum_tag_or_niche(
+                                        &self.types,
+                                        &en,
+                                        none_idx,
+                                        0,
+                                        &mut bytes,
+                                        &mut relocs,
+                                    );
+                                    return Ok((ConstVal::Aggregate { bytes, relocs }, opt_ty));
+                                }
+                            } else if let Some(some_idx) = en
+                                .variants
+                                .iter()
+                                .position(|v| v.name == "Some" && v.fields.len() == 1)
+                            {
+                                let f = &en.variants[some_idx].fields[0];
+                                let foff = f.offset as usize;
+                                let fsz = self.types.size_of(f.ty) as usize;
+                                super::encode_enum_tag_or_niche(
+                                    &self.types,
+                                    &en,
+                                    some_idx,
+                                    0,
+                                    &mut bytes,
+                                    &mut relocs,
+                                );
+                                if foff + fsz <= bytes.len() {
+                                    ConstVal::Int(iv).encode(
+                                        &self.types,
+                                        arg_ty,
+                                        foff,
+                                        &mut bytes[foff..foff + fsz],
+                                        &mut relocs,
+                                    );
+                                }
+                                return Ok((ConstVal::Aggregate { bytes, relocs }, opt_ty));
+                            }
+                        }
+                    }
                 }
                 // Handle `core::mem::transmute` in const context.
                 if let ExprKind::Path { segs, ty_args, .. } = &callee.kind
@@ -2101,6 +2223,9 @@ impl Sema {
                         }
                     }
                 };
+                if method == "__is_zero" && args.is_empty() {
+                    return Ok((ConstVal::Bool(rv.as_i128() == Some(0)), TY_BOOL));
+                }
                 if matches!(rv, ConstVal::UntypedNone) && args.is_empty() {
                     if method == "is_some" {
                         return Ok((ConstVal::Bool(false), TY_BOOL));
@@ -3501,36 +3626,108 @@ impl Sema {
                 }
             }
             ExprKind::Cast { expr: inner, ty } => {
-                let (cv, src_ty) = self.eval_const_expr(inner, None, mod_id, self_ty)?;
-                let target_ty = match &ty.kind {
-                    TypeExprKind::Infer => expected_ty.unwrap_or(src_ty),
-                    TypeExprKind::Ptr { mutable, inner: pi }
-                        if matches!(pi.kind, TypeExprKind::Infer)
-                            || matches!(
-                                &pi.kind,
-                                TypeExprKind::Slice(el) if matches!(el.kind, TypeExprKind::Infer)
-                            ) =>
-                    {
-                        let pointee = expected_ty
-                            .and_then(|t| self.types.deref_inner(t))
-                            .or_else(|| self.types.deref_inner(src_ty))
-                            .unwrap_or(src_ty);
-                        self.types.intern_ptr(*mutable, pointee)
+                let resolve_fn_ptr_with_hint =
+                    |sema: &mut Self, hint: Option<TypeId>| -> Result<Option<TypeId>, RustError> {
+                        let TypeExprKind::FnPtr {
+                            params,
+                            ret,
+                            abi,
+                            is_variadic,
+                        } = &ty.kind
+                        else {
+                            return Ok(None);
+                        };
+                        let hint_fp = hint.and_then(|t| match sema.types.get(t) {
+                            TypeKind::FnPtr(fp) if fp.params.len() == params.len() => {
+                                Some(fp.clone())
+                            }
+                            _ => None,
+                        });
+                        let mut ptys = Vec::with_capacity(params.len());
+                        for (idx, p) in params.iter().enumerate() {
+                            if matches!(p.kind, TypeExprKind::Infer) {
+                                if let Some(ht) = hint_fp.as_ref().and_then(|fp| fp.params.get(idx))
+                                {
+                                    ptys.push(*ht);
+                                } else {
+                                    return Ok(None);
+                                }
+                            } else {
+                                ptys.push(sema.resolve_type(p, mod_id, self_ty)?);
+                            }
+                        }
+                        let rty = match ret {
+                            Some(r) if matches!(r.kind, TypeExprKind::Infer) => {
+                                if let Some(fp) = &hint_fp {
+                                    fp.ret
+                                } else {
+                                    return Ok(None);
+                                }
+                            }
+                            Some(r) => sema.resolve_type(r, mod_id, self_ty)?,
+                            None => TY_UNIT,
+                        };
+                        Ok(Some(sema.types.intern_fn_ptr(FnPtrType {
+                            params: ptys,
+                            ret: rty,
+                            is_c_abi: abi.as_deref().is_some_and(|a| a != "Rust"),
+                            is_variadic: *is_variadic,
+                        })))
+                    };
+                let pre_target_ty = match &ty.kind {
+                    TypeExprKind::Infer => expected_ty,
+                    TypeExprKind::FnPtr { .. } => resolve_fn_ptr_with_hint(self, expected_ty)?,
+                    _ => None,
+                };
+                let inner_exp = pre_target_ty.filter(|&t| {
+                    matches!(self.types.get(t), TypeKind::FnPtr(_))
+                        && matches!(inner.kind, ExprKind::Closure { .. } | ExprKind::Path { .. })
+                });
+                let (cv, src_ty) = self.eval_const_expr(inner, inner_exp, mod_id, self_ty)?;
+                let target_ty = if let Some(pt) = pre_target_ty {
+                    pt
+                } else {
+                    match &ty.kind {
+                        TypeExprKind::Infer => expected_ty.unwrap_or(src_ty),
+                        TypeExprKind::FnPtr { .. } => {
+                            if let Some(ft) =
+                                resolve_fn_ptr_with_hint(self, expected_ty.or(Some(src_ty)))?
+                            {
+                                ft
+                            } else {
+                                self.resolve_type(ty, mod_id, self_ty)?
+                            }
+                        }
+                        TypeExprKind::Ptr { mutable, inner: pi }
+                            if matches!(pi.kind, TypeExprKind::Infer)
+                                || matches!(
+                                    &pi.kind,
+                                    TypeExprKind::Slice(el)
+                                        if matches!(el.kind, TypeExprKind::Infer)
+                                ) =>
+                        {
+                            let pointee = expected_ty
+                                .and_then(|t| self.types.deref_inner(t))
+                                .or_else(|| self.types.deref_inner(src_ty))
+                                .unwrap_or(src_ty);
+                            self.types.intern_ptr(*mutable, pointee)
+                        }
+                        TypeExprKind::Ref { mutable, inner: ri }
+                            if matches!(ri.kind, TypeExprKind::Infer)
+                                || matches!(
+                                    &ri.kind,
+                                    TypeExprKind::Slice(el)
+                                        if matches!(el.kind, TypeExprKind::Infer)
+                                ) =>
+                        {
+                            let pointee = expected_ty
+                                .and_then(|t| self.types.deref_inner(t))
+                                .or_else(|| self.types.deref_inner(src_ty))
+                                .unwrap_or(src_ty);
+                            self.types.intern_ref(*mutable, pointee)
+                        }
+                        _ => self.resolve_type(ty, mod_id, self_ty)?,
                     }
-                    TypeExprKind::Ref { mutable, inner: ri }
-                        if matches!(ri.kind, TypeExprKind::Infer)
-                            || matches!(
-                                &ri.kind,
-                                TypeExprKind::Slice(el) if matches!(el.kind, TypeExprKind::Infer)
-                            ) =>
-                    {
-                        let pointee = expected_ty
-                            .and_then(|t| self.types.deref_inner(t))
-                            .or_else(|| self.types.deref_inner(src_ty))
-                            .unwrap_or(src_ty);
-                        self.types.intern_ref(*mutable, pointee)
-                    }
-                    _ => self.resolve_type(ty, mod_id, self_ty)?,
                 };
                 let out = match (cv, self.types.get(target_ty)) {
                     (ConstVal::Int(v), TypeKind::Int(_)) => {
@@ -3867,6 +4064,38 @@ impl Sema {
                             &mut bytes[off..off + fsz],
                             &mut relocs,
                         );
+                    }
+                    if base.is_none() {
+                        for fi in &s.fields {
+                            if fields.iter().any(|(fn_, _)| fn_ == &fi.name) {
+                                continue;
+                            }
+                            if let Some((def_expr, def_mod)) = self
+                                .struct_field_defaults
+                                .get(&(struct_ty, fi.name.clone()))
+                                .cloned()
+                            {
+                                let (cv, cv_ty) = self.eval_const_expr(
+                                    &def_expr,
+                                    Some(fi.ty),
+                                    def_mod,
+                                    Some(struct_ty),
+                                )?;
+                                let (cv, _) =
+                                    self.coerce_const_unsized(cv, cv_ty, fi.ty, def_expr.span)?;
+                                let off = fi.offset as usize;
+                                let fsz = self.types.size_of(fi.ty) as usize;
+                                if off + fsz <= bytes.len() {
+                                    cv.encode(
+                                        &self.types,
+                                        fi.ty,
+                                        off,
+                                        &mut bytes[off..off + fsz],
+                                        &mut relocs,
+                                    );
+                                }
+                            }
+                        }
                     }
                     return Ok((ConstVal::Aggregate { bytes, relocs }, struct_ty));
                 }

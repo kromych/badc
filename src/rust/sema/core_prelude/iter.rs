@@ -80,6 +80,26 @@ pub mod iter {
             Enumerate { iter: self, count: 0 }
         }
 
+        fn eq_by<I, F>(mut self, other: I, mut eq: F) -> bool
+        where
+            Self: Sized,
+            I: IntoIterator,
+            F: FnMut(Self::Item, I::Item) -> bool,
+        {
+            let mut other = other.into_iter();
+            loop {
+                match (self.next(), other.next()) {
+                    (Option::Some(a), Option::Some(b)) => {
+                        if !eq(a, b) {
+                            return false;
+                        }
+                    }
+                    (Option::None, Option::None) => return true,
+                    _ => return false,
+                }
+            }
+        }
+
         #[inline]
         fn zip<U: IntoIterator>(self, other: U) -> Zip<Self, U::IntoIter> {
             Zip { a: self, b: other.into_iter() }

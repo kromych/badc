@@ -1131,7 +1131,7 @@ impl<'a> Parser<'a> {
             });
         }
         match self.cur().kind.clone() {
-            TokenKind::IntLit { value, suffix } => {
+            TokenKind::IntLit { value, suffix, .. } => {
                 self.bump();
                 Ok(Expr {
                     kind: ExprKind::IntLit { value, suffix },

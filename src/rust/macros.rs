@@ -83,10 +83,31 @@ pub enum MatcherItem {
 }
 
 #[derive(Debug, Clone)]
+pub enum ConcatArg {
+    Ident(String),
+    Literal(String),
+    MetaVar(String, Span),
+}
+
+#[derive(Debug, Clone)]
+pub enum MetaVarExpr {
+    Ignore(String),
+    Index(usize),
+    Len(usize),
+    Count(String, Option<usize>),
+    Concat { args: Vec<ConcatArg>, as_str: bool },
+}
+
+#[derive(Debug, Clone)]
 pub enum TemplateItem {
     Token(Token),
     Group(Delim, Span, Vec<TemplateItem>),
     MetaVar(String, TokenKind, Span),
+    MetaVarExpr {
+        expr: MetaVarExpr,
+        raw: Vec<Token>,
+        span: Span,
+    },
     Repeat {
         items: Vec<TemplateItem>,
         sep: Option<Token>,
@@ -106,6 +127,7 @@ pub struct MacroDef {
     pub name: String,
     pub origin_crate: Option<String>,
     pub local_inner_macros: bool,
+    pub def_imports: alloc::rc::Rc<BTreeMap<String, Vec<String>>>,
     pub rules: alloc::rc::Rc<Vec<MacroRule>>,
     pub span: Span,
 }
@@ -128,6 +150,18 @@ pub fn parse_macro_rules_body(
     let mut rules = Vec::new();
     let mut i = 0;
     while i < tokens.len() {
+        // `#![feature(macro_derive)]` / `#![feature(macro_attr)]`: optional
+        // `derive(...)` or `attr(...)` rule header before the matcher delimiters.
+        if matches!(&tokens[i].kind, TokenKind::Ident(s) if s == "derive" || s == "attr")
+            && i + 1 < tokens.len()
+            && let Some(hdr_delim) = tokens[i + 1].kind.is_open_delim()
+        {
+            let (_, after_hdr) = slice_balanced(tokens, i + 1, hdr_delim)?;
+            i = after_hdr;
+            if i >= tokens.len() {
+                break;
+            }
+        }
         let Some(open_delim) = tokens[i].kind.is_open_delim() else {
             return Err(RustError::new(
                 Phase::Macro,
@@ -188,6 +222,7 @@ pub fn parse_macro_rules_body(
         name,
         origin_crate: None,
         local_inner_macros: false,
+        def_imports: alloc::rc::Rc::new(BTreeMap::new()),
         rules: alloc::rc::Rc::new(rules),
         span,
     })
@@ -206,6 +241,7 @@ pub fn parse_decl_macro_single_arm(
         name,
         origin_crate: None,
         local_inner_macros: false,
+        def_imports: alloc::rc::Rc::new(BTreeMap::new()),
         rules: alloc::rc::Rc::new(alloc::vec![MacroRule { matcher, template }]),
         span,
     })
@@ -428,6 +464,18 @@ fn parse_template(tokens: &[Token]) -> Result<Vec<TemplateItem>, RustError> {
                 });
                 continue;
             }
+            if tokens[i].kind == TokenKind::LBrace {
+                let (inner, next_i) = slice_balanced(tokens, i, Delim::Brace)?;
+                let mspan = dspan.merge(tokens[next_i - 1].span);
+                let expr = parse_metavar_expr(inner, mspan)?;
+                items.push(TemplateItem::MetaVarExpr {
+                    expr,
+                    raw: inner.to_vec(),
+                    span: mspan,
+                });
+                i = next_i;
+                continue;
+            }
             let (name, raw_kind) = match &tokens[i].kind {
                 TokenKind::Ident(s) => (s.clone(), tokens[i].kind.clone()),
                 TokenKind::Kw(k) => (String::from(k.as_str()), tokens[i].kind.clone()),
@@ -460,6 +508,233 @@ fn parse_template(tokens: &[Token]) -> Result<Vec<TemplateItem>, RustError> {
         i += 1;
     }
     Ok(items)
+}
+
+fn parse_metavar_name_arg(tokens: &[Token], span: Span) -> Result<(String, usize), RustError> {
+    let mut pos = 0;
+    if pos < tokens.len() && tokens[pos].kind == TokenKind::Dollar {
+        pos += 1;
+    }
+    if pos >= tokens.len() {
+        return Err(RustError::new(
+            Phase::Macro,
+            span,
+            "expected metavariable name in metavariable expression",
+        ));
+    }
+    let name = match &tokens[pos].kind {
+        TokenKind::Ident(s) => s.clone(),
+        TokenKind::Kw(k) => String::from(k.as_str()),
+        _ => {
+            return Err(RustError::new(
+                Phase::Macro,
+                tokens[pos].span,
+                "expected identifier in metavariable expression",
+            ));
+        }
+    };
+    Ok((name, pos + 1))
+}
+
+fn parse_metavar_expr(inner: &[Token], span: Span) -> Result<MetaVarExpr, RustError> {
+    if inner.len() < 2 {
+        return Err(RustError::new(
+            Phase::Macro,
+            span,
+            "expected metavariable expression inside `${...}`",
+        ));
+    }
+    let op = match &inner[0].kind {
+        TokenKind::Ident(s) => s.as_str(),
+        TokenKind::Kw(k) => k.as_str(),
+        _ => {
+            return Err(RustError::new(
+                Phase::Macro,
+                inner[0].span,
+                "expected metavariable expression name after `${`",
+            ));
+        }
+    };
+    if inner[1].kind != TokenKind::LParen {
+        return Err(RustError::new(
+            Phase::Macro,
+            inner[1].span,
+            format!("expected `(` after `${{{op}`"),
+        ));
+    }
+    let (args_toks, after_paren) = slice_balanced(inner, 1, Delim::Paren)?;
+    if after_paren != inner.len() {
+        return Err(RustError::new(
+            Phase::Macro,
+            inner[after_paren].span,
+            "unexpected trailing tokens in metavariable expression",
+        ));
+    }
+    match op {
+        "ignore" => {
+            let (name, mut pos) = parse_metavar_name_arg(args_toks, span)?;
+            if pos < args_toks.len() && args_toks[pos].kind == TokenKind::Comma {
+                pos += 1;
+            }
+            if pos != args_toks.len() {
+                return Err(RustError::new(
+                    Phase::Macro,
+                    args_toks[pos].span,
+                    "unexpected trailing tokens in `${ignore(...)}`",
+                ));
+            }
+            Ok(MetaVarExpr::Ignore(name))
+        }
+        "index" | "len" => {
+            let depth = if args_toks.is_empty() {
+                0usize
+            } else {
+                let mut pos = 0;
+                let d = match &args_toks[pos].kind {
+                    TokenKind::IntLit {
+                        value,
+                        suffix: None,
+                        ..
+                    } => *value as usize,
+                    _ => {
+                        return Err(RustError::new(
+                            Phase::Macro,
+                            args_toks[pos].span,
+                            format!("expected unsigned integer depth in `${{{op}(...)}}`"),
+                        ));
+                    }
+                };
+                pos += 1;
+                if pos < args_toks.len() && args_toks[pos].kind == TokenKind::Comma {
+                    pos += 1;
+                }
+                if pos != args_toks.len() {
+                    return Err(RustError::new(
+                        Phase::Macro,
+                        args_toks[pos].span,
+                        format!("unexpected trailing tokens in `${{{op}(...)}}`"),
+                    ));
+                }
+                d
+            };
+            if op == "index" {
+                Ok(MetaVarExpr::Index(depth))
+            } else {
+                Ok(MetaVarExpr::Len(depth))
+            }
+        }
+        "count" => {
+            let (name, mut pos) = parse_metavar_name_arg(args_toks, span)?;
+            let mut depth = None;
+            if pos < args_toks.len() && args_toks[pos].kind == TokenKind::Comma {
+                pos += 1;
+                if pos < args_toks.len() {
+                    match &args_toks[pos].kind {
+                        TokenKind::IntLit {
+                            value,
+                            suffix: None,
+                            ..
+                        } => {
+                            depth = Some(*value as usize);
+                            pos += 1;
+                        }
+                        _ => {
+                            return Err(RustError::new(
+                                Phase::Macro,
+                                args_toks[pos].span,
+                                "expected unsigned integer depth in `${count(...)}`",
+                            ));
+                        }
+                    }
+                    if pos < args_toks.len() && args_toks[pos].kind == TokenKind::Comma {
+                        pos += 1;
+                    }
+                }
+            }
+            if pos != args_toks.len() {
+                return Err(RustError::new(
+                    Phase::Macro,
+                    args_toks[pos].span,
+                    "unexpected trailing tokens in `${count(...)}`",
+                ));
+            }
+            Ok(MetaVarExpr::Count(name, depth))
+        }
+        "concat" | "concat_str" => {
+            let mut args = Vec::new();
+            let mut pos = 0;
+            while pos < args_toks.len() {
+                let arg = if args_toks[pos].kind == TokenKind::Dollar {
+                    let dspan = args_toks[pos].span;
+                    pos += 1;
+                    if pos >= args_toks.len() {
+                        return Err(RustError::new(
+                            Phase::Macro,
+                            dspan,
+                            "expected metavariable name after `$` in `${concat(...)}`",
+                        ));
+                    }
+                    let name = match &args_toks[pos].kind {
+                        TokenKind::Ident(s) => s.clone(),
+                        TokenKind::Kw(k) => String::from(k.as_str()),
+                        _ => {
+                            return Err(RustError::new(
+                                Phase::Macro,
+                                args_toks[pos].span,
+                                "expected metavariable name after `$` in `${concat(...)}`",
+                            ));
+                        }
+                    };
+                    let mspan = dspan.merge(args_toks[pos].span);
+                    pos += 1;
+                    ConcatArg::MetaVar(name, mspan)
+                } else {
+                    let tok = &args_toks[pos];
+                    let a = match &tok.kind {
+                        TokenKind::Ident(s) => ConcatArg::Ident(s.clone()),
+                        TokenKind::Kw(k) => ConcatArg::Ident(String::from(k.as_str())),
+                        TokenKind::StrLit(s) | TokenKind::RawStrLit(s, _) => {
+                            ConcatArg::Literal(s.clone())
+                        }
+                        TokenKind::CharLit(c) => ConcatArg::Literal(format!("{c}")),
+                        TokenKind::IntLit { suffix: None, .. } => {
+                            ConcatArg::Literal(tok.to_source_string())
+                        }
+                        _ => {
+                            return Err(RustError::new(
+                                Phase::Macro,
+                                tok.span,
+                                "unsupported argument in `${concat(...)}`",
+                            ));
+                        }
+                    };
+                    pos += 1;
+                    a
+                };
+                args.push(arg);
+                if pos < args_toks.len() {
+                    if args_toks[pos].kind == TokenKind::Comma {
+                        pos += 1;
+                    } else {
+                        return Err(RustError::new(
+                            Phase::Macro,
+                            args_toks[pos].span,
+                            "expected `,` in `${concat(...)}`",
+                        ));
+                    }
+                }
+            }
+            Ok(MetaVarExpr::Concat {
+                args,
+                as_str: op == "concat_str",
+            })
+        }
+        _ => Err(RustError::new(
+            Phase::Macro,
+            inner[0].span,
+            format!("unknown metavariable expression `{op}`"),
+        )),
+    }
 }
 
 /// Callback that probes whether `tokens[pos..]` starts with a valid fragment
@@ -501,7 +776,9 @@ pub fn expand_macro_in_crate(
                 &rule.template,
                 &bindings,
                 &[],
+                &[],
                 effective_origin,
+                &def.def_imports,
                 false,
                 false,
                 call_span,
@@ -1105,7 +1382,7 @@ fn exclude_format_interpolated_idents(
             TemplateItem::Group(_, _, sub) | TemplateItem::Repeat { items: sub, .. } => {
                 exclude_format_interpolated_idents(sub, vars);
             }
-            TemplateItem::MetaVar(_, _, _) => {}
+            TemplateItem::MetaVar(_, _, _) | TemplateItem::MetaVarExpr { .. } => {}
         }
     }
 }
@@ -1336,7 +1613,7 @@ fn collect_hygiene_items(
             TemplateItem::Group(_, _, sub) | TemplateItem::Repeat { items: sub, .. } => {
                 collect_hygiene_items(sub, caller_bound, labels, vars);
             }
-            TemplateItem::MetaVar(..) => {}
+            TemplateItem::MetaVar(..) | TemplateItem::MetaVarExpr { .. } => {}
         }
         i += 1;
     }
@@ -1385,7 +1662,7 @@ fn collect_macro_arrow_hyg_vars(
                 TemplateItem::Group(_, _, sub) | TemplateItem::Repeat { items: sub, .. } => {
                     gather_plain_idents(sub, out);
                 }
-                TemplateItem::MetaVar(..) => {}
+                TemplateItem::MetaVar(..) | TemplateItem::MetaVarExpr { .. } => {}
             }
         }
     }
@@ -1559,7 +1836,7 @@ fn exclude_colon_bound_idents(
             TemplateItem::Repeat { items: sub, .. } => {
                 exclude_colon_bound_idents(sub, vars);
             }
-            TemplateItem::MetaVar(..) => {}
+            TemplateItem::MetaVar(..) | TemplateItem::MetaVarExpr { .. } => {}
         }
     }
 }
@@ -1569,7 +1846,9 @@ fn transcribe_seq(
     template: &[TemplateItem],
     bindings: &Bindings,
     indices: &[usize],
+    counts: &[usize],
     origin_crate: Option<&str>,
+    def_imports: &BTreeMap<String, Vec<String>>,
     in_nested_macro_rules: bool,
     in_fn_params: bool,
     call_span: Span,
@@ -1582,6 +1861,67 @@ fn transcribe_seq(
             TemplateItem::Token(tok) => {
                 if tok.kind == TokenKind::Kw(Kw::Fn) {
                     next_fn_param_idx = fn_param_group_index(template, ti);
+                }
+                if !def_imports.is_empty()
+                    && let TokenKind::Ident(ident_name) = &tok.kind
+                    && let Some(imp_path) = def_imports.get(ident_name)
+                    && !imp_path.is_empty()
+                {
+                    let prev_tok = ti.checked_sub(1).and_then(|p| match &template[p] {
+                        TemplateItem::Token(pt) => Some(&pt.kind),
+                        _ => None,
+                    });
+                    let next_item = template.get(ti + 1);
+                    let blocked_prev = matches!(
+                        prev_tok,
+                        Some(
+                            TokenKind::Dot
+                                | TokenKind::ColonColon
+                                | TokenKind::At
+                                | TokenKind::Kw(
+                                    Kw::Fn
+                                        | Kw::Struct
+                                        | Kw::Enum
+                                        | Kw::Type
+                                        | Kw::Trait
+                                        | Kw::Mod
+                                        | Kw::Const
+                                        | Kw::Static
+                                        | Kw::Let
+                                        | Kw::Mut
+                                        | Kw::Ref
+                                )
+                        )
+                    );
+                    let is_path_or_call = matches!(
+                        next_item,
+                        Some(TemplateItem::Token(nt))
+                            if matches!(nt.kind, TokenKind::ColonColon | TokenKind::Bang | TokenKind::Lt)
+                    ) || matches!(
+                        next_item,
+                        Some(TemplateItem::Group(Delim::Paren | Delim::Brace, _, _))
+                    );
+                    if !blocked_prev && is_path_or_call {
+                        for (pi, seg) in imp_path.iter().enumerate() {
+                            if pi == 0 && seg == "crate" {
+                                if let Some(cname) = origin_crate {
+                                    out.push(Token::new(TokenKind::ColonColon, call_span));
+                                    out.push(Token::new(
+                                        TokenKind::Ident(String::from(cname)),
+                                        call_span,
+                                    ));
+                                } else {
+                                    out.push(Token::new(TokenKind::Kw(Kw::Crate), call_span));
+                                }
+                            } else {
+                                if pi > 0 {
+                                    out.push(Token::new(TokenKind::ColonColon, call_span));
+                                }
+                                out.push(Token::new(TokenKind::Ident(seg.clone()), call_span));
+                            }
+                        }
+                        continue;
+                    }
                 }
                 let kind = if hygiene.exp_id != 0 {
                     match &tok.kind {
@@ -1682,7 +2022,9 @@ fn transcribe_seq(
                     sub,
                     bindings,
                     indices,
+                    counts,
                     origin_crate,
+                    def_imports,
                     in_nested_macro_rules || is_macro_rules_body,
                     is_fn_params,
                     call_span,
@@ -1726,6 +2068,151 @@ fn transcribe_seq(
                     out.extend(toks.iter().cloned());
                 }
             }
+            TemplateItem::MetaVarExpr { expr, raw, span } => {
+                let emit_raw = |out: &mut Vec<Token>| {
+                    out.push(Token::new(TokenKind::Dollar, call_span));
+                    out.push(Token::new(TokenKind::LBrace, call_span));
+                    for rt in raw {
+                        let mut t = Token::new(rt.kind.clone(), call_span);
+                        t.is_raw = rt.is_raw;
+                        out.push(t);
+                    }
+                    out.push(Token::new(TokenKind::RBrace, call_span));
+                };
+                match expr {
+                    MetaVarExpr::Ignore(name) => {
+                        if !bindings.contains_key(name) {
+                            emit_raw(out);
+                        }
+                    }
+                    MetaVarExpr::Index(depth) => {
+                        if let Some(pos) = indices.len().checked_sub(1 + *depth) {
+                            out.push(Token::new(
+                                TokenKind::IntLit {
+                                    value: indices[pos] as u128,
+                                    suffix: None,
+                                    leading_zeros: 0,
+                                },
+                                call_span,
+                            ));
+                        } else if in_nested_macro_rules {
+                            emit_raw(out);
+                        } else {
+                            return Err(RustError::new(
+                                Phase::Macro,
+                                *span,
+                                "metavariable expression `${index(...)}` depth exceeds repetition nesting",
+                            ));
+                        }
+                    }
+                    MetaVarExpr::Len(depth) => {
+                        if let Some(pos) = counts.len().checked_sub(1 + *depth) {
+                            out.push(Token::new(
+                                TokenKind::IntLit {
+                                    value: counts[pos] as u128,
+                                    suffix: None,
+                                    leading_zeros: 0,
+                                },
+                                call_span,
+                            ));
+                        } else if in_nested_macro_rules {
+                            emit_raw(out);
+                        } else {
+                            return Err(RustError::new(
+                                Phase::Macro,
+                                *span,
+                                "metavariable expression `${len(...)}` depth exceeds repetition nesting",
+                            ));
+                        }
+                    }
+                    MetaVarExpr::Count(name, depth) => {
+                        let Some(mut b) = bindings.get(name) else {
+                            emit_raw(out);
+                            continue;
+                        };
+                        for &idx in indices {
+                            match b {
+                                Binding::Seq(elems) => {
+                                    if let Some(sub) = elems.get(idx) {
+                                        b = sub;
+                                    } else {
+                                        break;
+                                    }
+                                }
+                                Binding::Single { .. } => break,
+                            }
+                        }
+                        let n = count_binding_at_depth(b, *depth);
+                        out.push(Token::new(
+                            TokenKind::IntLit {
+                                value: n as u128,
+                                suffix: None,
+                                leading_zeros: 0,
+                            },
+                            call_span,
+                        ));
+                    }
+                    MetaVarExpr::Concat { args, as_str } => {
+                        let has_unbound = args.iter().any(
+                            |a| matches!(a, ConcatArg::MetaVar(n, _) if !bindings.contains_key(n)),
+                        );
+                        if has_unbound {
+                            emit_raw(out);
+                            continue;
+                        }
+                        let mut buf = String::new();
+                        for arg in args {
+                            match arg {
+                                ConcatArg::Ident(s) | ConcatArg::Literal(s) => buf.push_str(s),
+                                ConcatArg::MetaVar(name, mspan) => {
+                                    let b = bindings.get(name).unwrap();
+                                    let (toks, _) = lookup_binding(b, indices, name, *mspan)?;
+                                    let meaningful: Vec<&Token> = toks
+                                        .iter()
+                                        .filter(|t| {
+                                            !matches!(
+                                                t.kind,
+                                                TokenKind::FragOpen(_) | TokenKind::FragClose(_)
+                                            )
+                                        })
+                                        .collect();
+                                    if meaningful.len() != 1 {
+                                        return Err(RustError::new(
+                                            Phase::Macro,
+                                            *mspan,
+                                            "metavariable in `${concat(...)}` must expand to a single identifier or literal",
+                                        ));
+                                    }
+                                    let tok = meaningful[0];
+                                    match &tok.kind {
+                                        TokenKind::Ident(s) => buf.push_str(s),
+                                        TokenKind::Kw(k) => buf.push_str(k.as_str()),
+                                        TokenKind::StrLit(s) | TokenKind::RawStrLit(s, _) => {
+                                            buf.push_str(s);
+                                        }
+                                        TokenKind::CharLit(c) => buf.push(*c),
+                                        TokenKind::IntLit { suffix: None, .. } => {
+                                            buf.push_str(&tok.to_source_string());
+                                        }
+                                        _ => {
+                                            return Err(RustError::new(
+                                                Phase::Macro,
+                                                *mspan,
+                                                "unsupported metavariable token in `${concat(...)}`",
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if *as_str {
+                            out.push(Token::new(TokenKind::StrLit(buf), call_span));
+                        } else {
+                            out.push(Token::new(TokenKind::Ident(buf), call_span));
+                        }
+                    }
+                }
+            }
             TemplateItem::Repeat {
                 items,
                 sep,
@@ -1740,7 +2227,9 @@ fn transcribe_seq(
                         items,
                         bindings,
                         indices,
+                        counts,
                         origin_crate,
+                        def_imports,
                         in_nested_macro_rules,
                         in_fn_params,
                         call_span,
@@ -1761,6 +2250,8 @@ fn transcribe_seq(
                 };
                 let mut next_indices = indices.to_vec();
                 next_indices.push(0);
+                let mut next_counts = counts.to_vec();
+                next_counts.push(count);
                 for k in 0..count {
                     if k > 0
                         && let Some(sep_tok) = sep
@@ -1772,7 +2263,9 @@ fn transcribe_seq(
                         items,
                         bindings,
                         &next_indices,
+                        &next_counts,
                         origin_crate,
+                        def_imports,
                         in_nested_macro_rules,
                         in_fn_params,
                         call_span,
@@ -1870,6 +2363,18 @@ fn resolve_repeat_count(
     Ok(found)
 }
 
+fn count_binding_at_depth(b: &Binding, depth: Option<usize>) -> usize {
+    match (b, depth) {
+        (Binding::Single { .. }, _) => 1,
+        (Binding::Seq(elems), None) => elems.iter().map(|e| count_binding_at_depth(e, None)).sum(),
+        (Binding::Seq(elems), Some(0)) => elems.len(),
+        (Binding::Seq(elems), Some(d)) => elems
+            .iter()
+            .map(|e| count_binding_at_depth(e, Some(d - 1)))
+            .sum(),
+    }
+}
+
 fn collect_template_vars(items: &[TemplateItem], out: &mut Vec<String>) {
     for it in items {
         match it {
@@ -1878,6 +2383,23 @@ fn collect_template_vars(items: &[TemplateItem], out: &mut Vec<String>) {
                     out.push(name.clone());
                 }
             }
+            TemplateItem::MetaVarExpr { expr, .. } => match expr {
+                MetaVarExpr::Ignore(name) => {
+                    if !out.contains(name) {
+                        out.push(name.clone());
+                    }
+                }
+                MetaVarExpr::Concat { args, .. } => {
+                    for arg in args {
+                        if let ConcatArg::MetaVar(name, _) = arg
+                            && !out.contains(name)
+                        {
+                            out.push(name.clone());
+                        }
+                    }
+                }
+                MetaVarExpr::Index(_) | MetaVarExpr::Len(_) | MetaVarExpr::Count(..) => {}
+            },
             TemplateItem::Group(_, _, sub) | TemplateItem::Repeat { items: sub, .. } => {
                 collect_template_vars(sub, out);
             }

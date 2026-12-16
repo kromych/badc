@@ -138,6 +138,7 @@ impl<'a> Parser<'a> {
                 (full_span, def)
             };
             def.origin_crate = self.crate_name.map(String::from);
+            def.def_imports = alloc::rc::Rc::clone(&self.cur_use_imports);
             if self.cfg.attrs_enabled(&attrs) {
                 self.define_macro(def.clone());
                 if vis != Vis::Private {
@@ -476,6 +477,9 @@ impl<'a> Parser<'a> {
             self.bump();
             let tree = self.parse_use_tree()?;
             let end = self.expect(&TokenKind::Semi)?;
+            if self.cfg.attrs_enabled(&attrs) {
+                self.record_use_imports(&tree);
+            }
             if vis != Vis::Private && self.cfg.attrs_enabled(&attrs) {
                 self.register_pub_use_macros(&tree);
             }
@@ -562,6 +566,9 @@ impl<'a> Parser<'a> {
 
     pub(super) fn parse_fn_decl(&mut self, is_extern_item: bool) -> Result<FnDecl, RustError> {
         let start = self.cur().span;
+        if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "final") {
+            self.bump();
+        }
         let is_const = self.eat_kw(Kw::Const);
         let is_async = if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "async") {
             self.bump();
@@ -850,13 +857,21 @@ impl<'a> Parser<'a> {
             let (name, _) = self.expect_ident()?;
             self.expect(&TokenKind::Colon)?;
             let ty = self.parse_type()?;
-            let fend = ty.span;
+            let mut fend = ty.span;
+            let default = if self.eat(&TokenKind::Eq) {
+                let d = self.parse_expr()?;
+                fend = d.span;
+                Some(d)
+            } else {
+                None
+            };
             if self.cfg.attrs_enabled(&attrs) {
                 fields.push(FieldDecl {
                     attrs,
                     vis,
                     name,
                     ty,
+                    default,
                     span: fstart.merge(fend),
                 });
             }
@@ -1871,6 +1886,60 @@ impl<'a> Parser<'a> {
         })
     }
 
+    pub(super) fn record_use_imports(&mut self, tree: &UseTree) {
+        fn collect(
+            prefix: &[String],
+            tree: &UseTree,
+            out: &mut alloc::collections::BTreeMap<String, Vec<String>>,
+        ) {
+            match tree {
+                UseTree::Path { prefix: seg, rest } => {
+                    let mut p = prefix.to_vec();
+                    if !seg.is_empty() {
+                        p.push(seg.clone());
+                    }
+                    collect(&p, rest, out);
+                }
+                UseTree::Group(list) => {
+                    for t in list {
+                        collect(prefix, t, out);
+                    }
+                }
+                UseTree::Name { name, alias } => {
+                    if prefix.is_empty()
+                        || matches!(prefix[0].as_str(), "self" | "super")
+                        || name == "_"
+                    {
+                        return;
+                    }
+                    let mut full = prefix.to_vec();
+                    let local = if name == "self" {
+                        alias
+                            .as_ref()
+                            .or_else(|| full.last())
+                            .cloned()
+                            .unwrap_or_default()
+                    } else {
+                        full.push(name.clone());
+                        alias.as_ref().unwrap_or(name).clone()
+                    };
+                    if !local.is_empty() && local != "_" {
+                        out.insert(local, full);
+                    }
+                }
+                UseTree::Glob => {}
+            }
+        }
+        let mut added = alloc::collections::BTreeMap::new();
+        collect(&[], tree, &mut added);
+        if !added.is_empty() {
+            let map = alloc::rc::Rc::make_mut(&mut self.cur_use_imports);
+            for (k, v) in added {
+                map.insert(k, v);
+            }
+        }
+    }
+
     fn register_pub_use_macros(&mut self, tree: &UseTree) {
         match tree {
             UseTree::Path { rest, .. } => self.register_pub_use_macros(rest),
@@ -2218,6 +2287,7 @@ impl<'a> Parser<'a> {
                         name: String::from(local_name),
                         origin_crate: None,
                         local_inner_macros: false,
+                        def_imports: alloc::rc::Rc::new(alloc::collections::BTreeMap::new()),
                         rules: alloc::rc::Rc::new(alloc::vec![MacroRule {
                             matcher: alloc::vec![MatcherItem::Repeat {
                                 items: alloc::vec![MatcherItem::MetaVar {
@@ -2272,7 +2342,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_use_tree(&mut self) -> Result<UseTree, RustError> {
+    pub(super) fn parse_use_tree(&mut self) -> Result<UseTree, RustError> {
         let leading_abs = self.eat(&TokenKind::ColonColon);
         let tree = self.parse_use_tree_inner()?;
         if leading_abs {

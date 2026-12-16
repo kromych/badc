@@ -2068,7 +2068,7 @@ impl<'a> BodyChecker<'a> {
             } if self.sema.types.is_unsized(inner)
                 && !matches!(
                     self.sema.types.get(inner),
-                    TypeKind::Str | TypeKind::Slice(_) | TypeKind::DynTrait(_)
+                    TypeKind::Str | TypeKind::Slice(_)
                 ) =>
             {
                 (inner, mutable && rmut && place_mut)
@@ -2086,6 +2086,62 @@ impl<'a> BodyChecker<'a> {
             }
         };
         if self.deref_active.contains(&target_ty) || self.deref_active.len() >= 8 {
+            return Ok(None);
+        }
+        if matches!(self.sema.types.get(target_ty), TypeKind::DynTrait(_)) {
+            let dyn_ref = if self.sema.types.deref_inner(recv.ty) == Some(target_ty) {
+                recv.clone()
+            } else {
+                match &recv.kind {
+                    HirExprKind::Unary {
+                        op: UnaryOp::Deref,
+                        expr: inner,
+                    } if self.sema.types.deref_inner(inner.ty) == Some(target_ty) => {
+                        (**inner).clone()
+                    }
+                    _ => HirExpr {
+                        kind: HirExprKind::Unary {
+                            op: if allow_mut {
+                                UnaryOp::AddrOfMut
+                            } else {
+                                UnaryOp::AddrOf
+                            },
+                            expr: Box::new(recv.clone()),
+                        },
+                        ty: self.sema.types.intern_ref(allow_mut, target_ty),
+                        span,
+                    },
+                }
+            };
+            if allow_mut
+                && let Some(dmtid) = self.sema.core_trait_id("ops", "DerefMut")
+                && let Some(call) = self.try_emit_dyn_method_call(
+                    &dyn_ref,
+                    dyn_ref.clone(),
+                    target_ty,
+                    Some(dmtid),
+                    "deref_mut",
+                    &[],
+                    span,
+                )?
+                && let Some(deref_target) = self.sema.types.deref_inner(call.ty)
+            {
+                return Ok(Some((call, deref_target)));
+            }
+            if let Some(dtid) = self.sema.core_trait_id("ops", "Deref")
+                && let Some(call) = self.try_emit_dyn_method_call(
+                    &dyn_ref,
+                    dyn_ref.clone(),
+                    target_ty,
+                    Some(dtid),
+                    "deref",
+                    &[],
+                    span,
+                )?
+                && let Some(deref_target) = self.sema.types.deref_inner(call.ty)
+            {
+                return Ok(Some((call, deref_target)));
+            }
             return Ok(None);
         }
         if allow_mut

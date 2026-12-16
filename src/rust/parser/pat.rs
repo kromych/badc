@@ -561,6 +561,7 @@ impl<'a> Parser<'a> {
                         && let TokenKind::IntLit {
                             value,
                             suffix: None,
+                            ..
                         } = self.cur().kind
                     {
                         let sp = self.cur().span;
@@ -655,7 +656,7 @@ impl<'a> Parser<'a> {
             false
         };
         let pat = match self.cur().kind.clone() {
-            TokenKind::IntLit { value, suffix } => {
+            TokenKind::IntLit { value, suffix, .. } => {
                 self.bump();
                 LitPat::Int { neg, value, suffix }
             }

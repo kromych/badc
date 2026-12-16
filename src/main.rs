@@ -1,4 +1,6 @@
 mod cli;
+#[cfg(target_os = "windows")]
+mod win_alloc;
 
 fn main() {
     restore_sigpipe();

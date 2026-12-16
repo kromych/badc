@@ -1078,6 +1078,9 @@ pub mod rc {
             crate::mem::forget(this);
             p
         }
+        pub fn pin(value: T) -> crate::pin::Pin<Rc<T>> {
+            crate::pin::Pin { pointer: Rc::new(value) }
+        }
         pub fn as_ptr(this: &Rc<T>) -> *const T {
             unsafe { &(*this.__rc_ptr).value as *const T }
         }

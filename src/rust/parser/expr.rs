@@ -1074,6 +1074,21 @@ impl<'a> Parser<'a> {
                 )
             {
                 let full_span = pspan.merge(grp_span);
+                let trimmed_len = if segs.first().is_some_and(String::is_empty) {
+                    segs.len().saturating_sub(1)
+                } else {
+                    segs.len()
+                };
+                if trimmed_len >= 3
+                    && let Some(expanded) =
+                        self.try_expand_func_proc_macro(&segs, &arg_toks, full_span)?
+                {
+                    if expanded.is_empty() {
+                        return Ok(None);
+                    }
+                    let mut sub = self.sub_parser(expanded, self.macro_depth + 1);
+                    return sub.parse_cfg_elem_expr();
+                }
                 if let Some(def) = self.lookup_macro_path(&segs) {
                     let expanded = self.expand_user_macro(&def, &arg_toks, full_span)?;
                     if expanded.is_empty() {
@@ -1110,6 +1125,115 @@ impl<'a> Parser<'a> {
             let e = self.parse_expr()?;
             self.expect(&TokenKind::FragClose(FragGroup::Expr))?;
             return Ok(e);
+        }
+
+        // Synthetic invisible fragment wrapper from `macro_rules!` `$t:ty` in expression position
+        // (e.g. `$t::new()`, `$t::Variant { ... }`, `$t { ... }`, or path `$t`).
+        if self.eat(&TokenKind::FragOpen(FragGroup::Ty)) {
+            let ty = self.parse_type()?;
+            let close_sp = self.expect(&TokenKind::FragClose(FragGroup::Ty))?;
+            if self.at(&TokenKind::ColonColon) && matches!(self.peek(1).kind, TokenKind::Ident(_)) {
+                self.bump();
+                let (item, mut end) = self.expect_ident()?;
+                let mut ty_args = Vec::new();
+                if self.at(&TokenKind::ColonColon)
+                    && matches!(self.peek(1).kind, TokenKind::Lt | TokenKind::Shl)
+                {
+                    ty_args = self.parse_turbofish()?;
+                    end = self.tokens[self.pos.saturating_sub(1)].span;
+                }
+                let mut expr = Expr {
+                    kind: ExprKind::QualifiedPath {
+                        self_ty: Box::new(ty),
+                        trait_path: None,
+                        trait_args: Vec::new(),
+                        item,
+                        ty_args,
+                    },
+                    span: start.merge(end),
+                };
+                while self.at(&TokenKind::ColonColon)
+                    && matches!(self.peek(1).kind, TokenKind::Ident(_))
+                {
+                    self.bump();
+                    let (next_item, nend) = self.expect_ident()?;
+                    let mut next_ty_args = Vec::new();
+                    end = nend;
+                    if self.at(&TokenKind::ColonColon)
+                        && matches!(self.peek(1).kind, TokenKind::Lt | TokenKind::Shl)
+                    {
+                        next_ty_args = self.parse_turbofish()?;
+                        end = self.tokens[self.pos.saturating_sub(1)].span;
+                    }
+                    let prev_span = expr.span;
+                    let prev_as_ty = match expr.kind {
+                        ExprKind::QualifiedPath {
+                            self_ty,
+                            trait_path,
+                            trait_args,
+                            item: assoc,
+                            ty_args,
+                        } => TypeExpr {
+                            kind: TypeExprKind::Qualified {
+                                self_ty,
+                                trait_path,
+                                trait_args,
+                                assoc,
+                                args: ty_args,
+                            },
+                            span: prev_span,
+                        },
+                        _ => unreachable!(),
+                    };
+                    expr = Expr {
+                        kind: ExprKind::QualifiedPath {
+                            self_ty: Box::new(prev_as_ty),
+                            trait_path: None,
+                            trait_args: Vec::new(),
+                            item: next_item,
+                            ty_args: next_ty_args,
+                        },
+                        span: start.merge(end),
+                    };
+                }
+                if allow_struct
+                    && self.at(&TokenKind::LBrace)
+                    && self.looks_like_struct_lit()
+                    && let ExprKind::QualifiedPath {
+                        self_ty,
+                        trait_path: None,
+                        item,
+                        ty_args,
+                        ..
+                    } = &expr.kind
+                    && let TypeExprKind::Path { segs, args } = &self_ty.kind
+                    && ty_args.is_empty()
+                {
+                    let mut path = segs.clone();
+                    path.push(item.clone());
+                    let s_ty_args = args.clone();
+                    return self.parse_struct_lit_after_path(path, s_ty_args, Vec::new(), start);
+                }
+                return Ok(expr);
+            }
+            if let TypeExprKind::Path { segs, args } = ty.kind {
+                if allow_struct && self.at(&TokenKind::LBrace) && self.looks_like_struct_lit() {
+                    return self.parse_struct_lit_after_path(segs, args, Vec::new(), start);
+                }
+                return Ok(Expr {
+                    kind: ExprKind::Path {
+                        segs,
+                        parent_ty_args: Vec::new(),
+                        ty_args: args,
+                    },
+                    span: start.merge(close_sp),
+                });
+            }
+            return Err(RustError::new(
+                Phase::Parse,
+                start.merge(close_sp),
+                "expected `::` after type fragment in expression position",
+            ));
         }
 
         // Optional outer attributes on expressions (e.g. `#[allow(...)] { ... }`).
@@ -1904,6 +2028,24 @@ impl<'a> Parser<'a> {
                     span: full_span,
                 });
             }
+            let trimmed_len = if segs.first().is_some_and(String::is_empty) {
+                segs.len().saturating_sub(1)
+            } else {
+                segs.len()
+            };
+            if trimmed_len >= 3
+                && let Some(expanded) =
+                    self.try_expand_func_proc_macro(&segs, &arg_toks, full_span)?
+            {
+                if expanded.is_empty() {
+                    return Ok(Expr {
+                        kind: ExprKind::Tuple(Vec::new()),
+                        span: full_span,
+                    });
+                }
+                let mut sub = self.sub_parser(expanded, self.macro_depth + 1);
+                return sub.parse_expr();
+            }
             if let Some(def) = self.lookup_macro_path(&segs) {
                 let expanded = self.expand_user_macro(&def, &arg_toks, full_span)?;
                 if expanded.is_empty() {
@@ -1983,63 +2125,7 @@ impl<'a> Parser<'a> {
 
         // Struct / struct-variant literal `Point { x: 1, y, ..base }` or `Pair::<i32> { a: 1, b: 2 }`.
         if allow_struct && self.at(&TokenKind::LBrace) && self.looks_like_struct_lit() {
-            self.bump(); // `{`
-            let mut fields = Vec::new();
-            let mut base = None;
-            while !self.at(&TokenKind::RBrace) && !self.at_eof() {
-                let fattrs = self.parse_outer_attrs()?;
-                if self.eat(&TokenKind::DotDot) {
-                    if !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Comma) {
-                        base = Some(Box::new(self.parse_expr()?));
-                    }
-                    let _ = self.eat(&TokenKind::Comma);
-                    break;
-                }
-                let (fname, fspan) = if let TokenKind::IntLit {
-                    value,
-                    suffix: None,
-                } = &self.cur().kind
-                {
-                    let v = *value;
-                    let sp = self.bump().span;
-                    (format!("{v}"), sp)
-                } else {
-                    self.expect_ident()?
-                };
-                let val = if self.eat(&TokenKind::Colon) {
-                    self.parse_expr()?
-                } else {
-                    Expr {
-                        kind: ExprKind::Path {
-                            segs: vec![fname.clone()],
-                            parent_ty_args: Vec::new(),
-                            ty_args: Vec::new(),
-                        },
-                        span: fspan,
-                    }
-                };
-                if self.cfg.attrs_enabled(&fattrs) {
-                    fields.push((fname, val));
-                }
-                if !self.eat(&TokenKind::Comma) {
-                    break;
-                }
-            }
-            let end = self.expect(&TokenKind::RBrace)?;
-            let lit_ty_args = if !parent_ty_args.is_empty() {
-                parent_ty_args
-            } else {
-                ty_args
-            };
-            return Ok(Expr {
-                kind: ExprKind::StructLit {
-                    path: segs,
-                    ty_args: lit_ty_args,
-                    fields,
-                    base,
-                },
-                span: pspan.merge(end),
-            });
+            return self.parse_struct_lit_after_path(segs, parent_ty_args, ty_args, pspan);
         }
 
         Ok(Expr {
@@ -2049,6 +2135,72 @@ impl<'a> Parser<'a> {
                 ty_args,
             },
             span: pspan,
+        })
+    }
+
+    fn parse_struct_lit_after_path(
+        &mut self,
+        segs: Vec<String>,
+        parent_ty_args: Vec<GenericArg>,
+        ty_args: Vec<GenericArg>,
+        pspan: Span,
+    ) -> Result<Expr, RustError> {
+        self.bump(); // `{`
+        let mut fields = Vec::new();
+        let mut base = None;
+        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
+            let fattrs = self.parse_outer_attrs()?;
+            if self.eat(&TokenKind::DotDot) {
+                if !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Comma) {
+                    base = Some(Box::new(self.parse_expr()?));
+                }
+                let _ = self.eat(&TokenKind::Comma);
+                break;
+            }
+            let (fname, fspan) = if let TokenKind::IntLit {
+                value,
+                suffix: None,
+            } = &self.cur().kind
+            {
+                let v = *value;
+                let sp = self.bump().span;
+                (format!("{v}"), sp)
+            } else {
+                self.expect_ident()?
+            };
+            let val = if self.eat(&TokenKind::Colon) {
+                self.parse_expr()?
+            } else {
+                Expr {
+                    kind: ExprKind::Path {
+                        segs: vec![fname.clone()],
+                        parent_ty_args: Vec::new(),
+                        ty_args: Vec::new(),
+                    },
+                    span: fspan,
+                }
+            };
+            if self.cfg.attrs_enabled(&fattrs) {
+                fields.push((fname, val));
+            }
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        let end = self.expect(&TokenKind::RBrace)?;
+        let lit_ty_args = if !parent_ty_args.is_empty() {
+            parent_ty_args
+        } else {
+            ty_args
+        };
+        Ok(Expr {
+            kind: ExprKind::StructLit {
+                path: segs,
+                ty_args: lit_ty_args,
+                fields,
+                base,
+            },
+            span: pspan.merge(end),
         })
     }
 
@@ -2110,7 +2262,7 @@ impl<'a> Parser<'a> {
                 | TokenKind::OrOr
                 | TokenKind::DotDot
                 | TokenKind::DotDotEq
-                | TokenKind::FragOpen(FragGroup::Expr)
+                | TokenKind::FragOpen(FragGroup::Expr | FragGroup::Ty)
                 | TokenKind::Kw(
                     Kw::True
                         | Kw::False

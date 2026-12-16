@@ -1584,7 +1584,10 @@ impl<'a> BodyChecker<'a> {
                 relocs: relocs.clone(),
             }),
             HirExprKind::Field {
-                base, field_idx, ..
+                base,
+                field_idx,
+                offset,
+                ..
             } => match &base.kind {
                 HirExprKind::TupleInit(elems) => {
                     elems.get(*field_idx).and_then(|el| self.eval_hir_const(el))
@@ -1593,21 +1596,95 @@ impl<'a> BodyChecker<'a> {
                     .iter()
                     .find(|(idx, _)| idx == field_idx)
                     .and_then(|(_, fe)| self.eval_hir_const(fe)),
-                _ => None,
+                _ => {
+                    let bv = self.eval_hir_const(base)?;
+                    let ConstVal::Aggregate { bytes, relocs } = bv else {
+                        return None;
+                    };
+                    let off = *offset as usize;
+                    let sz = self.sema.types.size_of(e.ty) as usize;
+                    if sz == 0 {
+                        return Some(ConstVal::Unit);
+                    }
+                    if off + sz > bytes.len() {
+                        return None;
+                    }
+                    Some(crate::rust::sema::const_eval::decode_const_val(
+                        &self.sema.types,
+                        e.ty,
+                        off,
+                        &bytes,
+                        &relocs,
+                    ))
+                }
             },
+            HirExprKind::UnionField { base, .. } => {
+                let bv = self.eval_hir_const(base)?;
+                let ConstVal::Aggregate { bytes, relocs } = bv else {
+                    return None;
+                };
+                let sz = self.sema.types.size_of(e.ty) as usize;
+                if sz == 0 {
+                    return Some(ConstVal::Unit);
+                }
+                if sz > bytes.len() {
+                    return None;
+                }
+                Some(crate::rust::sema::const_eval::decode_const_val(
+                    &self.sema.types,
+                    e.ty,
+                    0,
+                    &bytes,
+                    &relocs,
+                ))
+            }
             HirExprKind::Index { base, index } => {
-                let HirExprKind::IntLit(idx) = index.kind else {
+                let ConstVal::Int(idx) = self.eval_hir_const(index)? else {
                     return None;
                 };
                 if idx < 0 {
                     return None;
                 }
-                let HirExprKind::ArrayInit(elems) = &base.kind else {
-                    return None;
-                };
-                elems
-                    .get(idx as usize)
-                    .and_then(|el| self.eval_hir_const(el))
+                match &base.kind {
+                    HirExprKind::ArrayInit(elems) => elems
+                        .get(idx as usize)
+                        .and_then(|el| self.eval_hir_const(el)),
+                    HirExprKind::ArrayRepeat { value, len } => {
+                        if (idx as u64) < *len {
+                            self.eval_hir_const(value)
+                        } else {
+                            None
+                        }
+                    }
+                    _ => {
+                        let TypeKind::Array { elem, len } = self.sema.types.get(base.ty).clone()
+                        else {
+                            return None;
+                        };
+                        if (idx as u64) >= len {
+                            return None;
+                        }
+                        let ConstVal::Aggregate { bytes, relocs } = self.eval_hir_const(base)?
+                        else {
+                            return None;
+                        };
+                        let esz = self.sema.types.size_of(elem) as usize;
+                        if esz == 0 {
+                            return Some(ConstVal::Unit);
+                        }
+                        let off = (idx as usize).checked_mul(esz)?;
+                        if off + esz > bytes.len() {
+                            return None;
+                        }
+                        Some(crate::rust::sema::const_eval::decode_const_val(
+                            &self.sema.types,
+                            elem,
+                            off,
+                            &bytes,
+                            &relocs,
+                        ))
+                    }
+                }
             }
             HirExprKind::TupleInit(elems) => {
                 let TypeKind::Tuple(tt) = self.sema.types.get(e.ty).clone() else {
@@ -1661,6 +1738,15 @@ impl<'a> BodyChecker<'a> {
                 let cv = self.eval_hir_const(value)?;
                 let esz = self.sema.types.size_of(elem) as usize;
                 let total = self.sema.types.size_of(e.ty) as usize;
+                if esz == 0 {
+                    return Some(ConstVal::Aggregate {
+                        bytes: Vec::new(),
+                        relocs: Vec::new(),
+                    });
+                }
+                if total > (4 << 20) {
+                    return None;
+                }
                 let mut bytes = vec![0u8; total];
                 let mut relocs = Vec::new();
                 for i in 0..(*len as usize) {
@@ -1791,6 +1877,89 @@ impl<'a> BodyChecker<'a> {
                 );
                 bytes[8..16].copy_from_slice(&(*len).to_le_bytes());
                 Some(ConstVal::Aggregate { bytes, relocs })
+            }
+            HirExprKind::MakeSlice { ptr, len } => {
+                let ptr_cv = self.eval_hir_const(ptr)?;
+                let ConstVal::Int(n) = self.eval_hir_const(len)? else {
+                    return None;
+                };
+                let mut bytes = vec![0u8; 16];
+                let mut relocs = Vec::new();
+                ptr_cv.encode(&self.sema.types, ptr.ty, 0, &mut bytes[..8], &mut relocs);
+                bytes[8..16].copy_from_slice(&(n as u64).to_le_bytes());
+                Some(ConstVal::Aggregate { bytes, relocs })
+            }
+            HirExprKind::UnsizeToDyn { expr, vtable } => {
+                let ptr_cv = self.eval_hir_const(expr)?;
+                let mut bytes = vec![0u8; 16];
+                let mut relocs = Vec::new();
+                ptr_cv.encode(&self.sema.types, expr.ty, 0, &mut bytes[..8], &mut relocs);
+                relocs.push(HirReloc::Vtable {
+                    offset: 8,
+                    target: *vtable,
+                });
+                Some(ConstVal::Aggregate { bytes, relocs })
+            }
+            HirExprKind::Transmute(inner) => {
+                let iv = self.eval_hir_const(inner)?;
+                let isz = self.sema.types.size_of(inner.ty) as usize;
+                let osz = self.sema.types.size_of(e.ty) as usize;
+                if isz != osz {
+                    return None;
+                }
+                if osz == 0 {
+                    return Some(ConstVal::Unit);
+                }
+                let mut bytes = vec![0u8; isz];
+                let mut relocs = Vec::new();
+                iv.encode(&self.sema.types, inner.ty, 0, &mut bytes, &mut relocs);
+                Some(crate::rust::sema::const_eval::decode_const_val(
+                    &self.sema.types,
+                    e.ty,
+                    0,
+                    &bytes,
+                    &relocs,
+                ))
+            }
+            HirExprKind::Unary {
+                op: UnaryOp::Deref,
+                expr: inner,
+            } => {
+                let ConstVal::Aggregate { relocs, .. } = self.eval_hir_const(inner)? else {
+                    return None;
+                };
+                if relocs.len() != 1 {
+                    return None;
+                }
+                let HirReloc::Bytes {
+                    offset: 0,
+                    bytes: target_bytes,
+                    addend,
+                    mutable: false,
+                    sub_relocs,
+                    ..
+                } = &relocs[0]
+                else {
+                    return None;
+                };
+                if *addend < 0 {
+                    return None;
+                }
+                let off = *addend as usize;
+                let sz = self.sema.types.size_of(e.ty) as usize;
+                if sz == 0 {
+                    return Some(ConstVal::Unit);
+                }
+                if off + sz > target_bytes.len() {
+                    return None;
+                }
+                Some(crate::rust::sema::const_eval::decode_const_val(
+                    &self.sema.types,
+                    e.ty,
+                    off,
+                    target_bytes,
+                    sub_relocs,
+                ))
             }
             HirExprKind::SizeOf(tid) => {
                 if !self.sema.async_layouts_finalized && self.sema.type_contains_async_future(*tid)

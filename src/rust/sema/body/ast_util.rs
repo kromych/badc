@@ -18,7 +18,13 @@ pub(super) fn is_bare_none_path(e: &Expr) -> bool {
             parent_ty_args.is_empty()
                 && ty_args.is_empty()
                 && segs.last().map(String::as_str) == Some("None")
-                && (segs.len() == 1 || segs[segs.len() - 2] == "Option")
+                && (segs.len() == 1
+                    || segs[segs.len() - 2] == "Option"
+                    || segs[segs.len() - 2].starts_with("__")
+                    || matches!(
+                        segs[segs.len() - 2].as_str(),
+                        "prelude" | "v1" | "rust_2018" | "rust_2021" | "rust_2024"
+                    ))
         }
         ExprKind::Block { block, .. } => {
             block.stmts.is_empty() && block.tail.as_deref().is_some_and(is_bare_none_path)

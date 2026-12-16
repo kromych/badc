@@ -628,20 +628,24 @@ impl Sema {
         mod_id: usize,
         depth: usize,
     ) -> bool {
-        let Some((bounds, bound_args, fn_bound_opt)) = generics.iter().find_map(|g| match g {
-            GenericParam::Type {
-                name,
-                trait_bounds,
-                trait_bound_args,
-                fn_bound,
-                ..
-            } if name == pname => Some((
-                trait_bounds.clone(),
-                trait_bound_args.clone(),
-                fn_bound.clone(),
-            )),
-            _ => None,
-        }) else {
+        let Some((bounds, bound_args, assoc_bounds, fn_bound_opt)) =
+            generics.iter().find_map(|g| match g {
+                GenericParam::Type {
+                    name,
+                    trait_bounds,
+                    trait_bound_args,
+                    assoc_bounds,
+                    fn_bound,
+                    ..
+                } if name == pname => Some((
+                    trait_bounds.clone(),
+                    trait_bound_args.clone(),
+                    assoc_bounds.clone(),
+                    fn_bound.clone(),
+                )),
+                _ => None,
+            })
+        else {
             return true;
         };
         if let Some(ref fb) = fn_bound_opt {
@@ -797,6 +801,79 @@ impl Sema {
             }
             if !self.type_implements_trait_depth(concrete_ty, btid, &arg_tys, depth) {
                 return false;
+            }
+        }
+        if !assoc_bounds.is_empty() {
+            let mut local_subst = subst.cloned().unwrap_or_default();
+            local_subst.types.insert(String::from(pname), concrete_ty);
+            for (tpath, aname, rhs_te) in &assoc_bounds {
+                let mentions_unbound = generics.iter().any(|gp| match gp {
+                    GenericParam::Type { name, .. } => {
+                        !local_subst.types.contains_key(name)
+                            && crate::rust::sema::body::ast_util::type_expr_mentions_ident(
+                                rhs_te, name,
+                            )
+                    }
+                    GenericParam::Const { name, .. } => {
+                        !local_subst.consts.contains_key(name)
+                            && crate::rust::sema::body::ast_util::type_expr_mentions_ident(
+                                rhs_te, name,
+                            )
+                    }
+                });
+                if mentions_unbound {
+                    continue;
+                }
+                self.push_subst(local_subst.clone());
+                let exp_res = self.resolve_type(rhs_te, mod_id, Some(concrete_ty));
+                self.pop_subst();
+                let Ok(exp_ty) = exp_res else {
+                    continue;
+                };
+                let req_tid = self.resolve_trait_path(tpath, mod_id);
+                let explicit_args = bound_args
+                    .iter()
+                    .find(|(tp, _)| tp == tpath)
+                    .map(|(_, gargs)| gargs.as_slice())
+                    .unwrap_or(&[]);
+                let mut assoc_trait_arg_tys = Vec::new();
+                if !explicit_args.is_empty() {
+                    let tr_gens = req_tid
+                        .map(|tid| self.traits[tid.0 as usize].decl.generics.clone())
+                        .unwrap_or_default();
+                    self.push_subst(local_subst.clone());
+                    let mut ok_all = true;
+                    for (gidx, ga) in explicit_args.iter().enumerate() {
+                        if matches!(tr_gens.get(gidx), Some(GenericParam::Const { .. })) {
+                            continue;
+                        }
+                        if let GenericArg::Type(te) = ga {
+                            if let Ok(t) = self.resolve_type(te, mod_id, Some(concrete_ty)) {
+                                assoc_trait_arg_tys.push(t);
+                            } else {
+                                ok_all = false;
+                                break;
+                            }
+                        }
+                    }
+                    self.pop_subst();
+                    if !ok_all {
+                        continue;
+                    }
+                }
+                if let Some(actual_ty) = self.resolve_assoc_type_with_args(
+                    concrete_ty,
+                    req_tid,
+                    &assoc_trait_arg_tys,
+                    aname,
+                    &[],
+                    mod_id,
+                    Some(concrete_ty),
+                    Span::DUMMY,
+                ) && actual_ty != exp_ty
+                {
+                    return false;
+                }
             }
         }
         true
@@ -2666,7 +2743,12 @@ impl Sema {
             let Some(pname) = blanket_target_param(imp_gens, imp_target) else {
                 continue;
             };
-            if self.satisfies_param_bounds(concrete_ty, pname, imp_gens, None, imp_mod, 1) {
+            self.assoc_type_active
+                .push((concrete_ty, idx, String::from(assoc_name)));
+            let sat_ok =
+                self.satisfies_param_bounds(concrete_ty, pname, imp_gens, None, imp_mod, 1);
+            self.assoc_type_active.pop();
+            if sat_ok {
                 let mut subst = if !trait_arg_tys.is_empty() {
                     self.assoc_type_active
                         .push((concrete_ty, idx, String::from(assoc_name)));

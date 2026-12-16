@@ -339,7 +339,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 w.set(pos, wb);
                 all_args.push(v);
             }
-            let snp = self.m.ensure_c_binding("snprintf");
+            let snp_name = if self.m.target.is_windows() {
+                "_snprintf"
+            } else {
+                "snprintf"
+            };
+            let snp = self.m.ensure_c_binding(snp_name);
             let n = self
                 .b
                 .call_ext(snp, all_args.clone(), fp_mask.clone(), false);

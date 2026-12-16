@@ -3867,3 +3867,207 @@ fn main() -> i32 {
         42,
     );
 }
+
+#[test]
+fn test_phase23_windows_openvmm_regressions() {
+    run_rust_both(
+        r#"
+use std::ops::RangeInclusive;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+// 1. Macro `:ty` opacity inside const / cast / generic positions.
+macro_rules! make_typed_val {
+    ($t:ty, $v:expr) => {{
+        let x: $t = ($v) as $t;
+        x
+    }};
+}
+
+// 2. Rvalue static promotion through `Field` on `ConstBytes` (`(Port::ADDR.0)..=(Port::DATA.0)`).
+#[derive(Copy, Clone)]
+struct Port(u16);
+impl Port {
+    const ADDR: Port = Port(0x70);
+    const DATA: Port = Port(0x71);
+}
+#[inline(never)]
+fn get_static_port_regions() -> &'static [(&'static str, RangeInclusive<u16>)] {
+    &[("io", (Port::ADDR.0)..=(Port::DATA.0))]
+}
+#[inline(never)]
+fn clobber_stack(seed: u64) -> u64 {
+    let mut buf = [seed; 64];
+    for i in 0..64 {
+        buf[i] = buf[i].wrapping_mul(6364136223846793005).wrapping_add(i as u64);
+    }
+    buf[63]
+}
+
+// 3. Tuple-struct `FieldName::Index` (`.0`) move capture inside non-`move` closure (no double-free).
+static CLOCK_DROPS: AtomicUsize = AtomicUsize::new(0);
+trait LocalClock {
+    fn tick(&self) -> u64;
+}
+struct TrackedClock(u64);
+impl LocalClock for TrackedClock {
+    fn tick(&self) -> u64 {
+        self.0
+    }
+}
+impl Drop for TrackedClock {
+    fn drop(&mut self) {
+        CLOCK_DROPS.fetch_add(1, Ordering::SeqCst);
+    }
+}
+struct ResolvedClock(Box<dyn LocalClock>);
+struct DeviceWithClock {
+    clock: Box<dyn LocalClock>,
+}
+fn add_device<F: FnOnce() -> DeviceWithClock>(f: F) -> DeviceWithClock {
+    f()
+}
+
+// 4. Unsized `dyn Trait` filtering in `Vec::new()` constructor inference + deferred-vec recheck.
+trait BusDevice {
+    fn id(&self) -> u32;
+}
+struct BusDevImpl(u32);
+impl BusDevice for BusDevImpl {
+    fn id(&self) -> u32 {
+        self.0
+    }
+}
+fn collect_bus_devs() -> Vec<Arc<BusDevImpl>> {
+    let mut devs = Vec::new();
+    let probe = devs.len();
+    assert_eq!(probe, 0);
+    devs.push(Arc::new(BusDevImpl(11)));
+    devs.push(Arc::new(BusDevImpl(31)));
+    devs
+}
+
+// 5. Local-exported extern fn resolving directly to locally defined `#[no_mangle] extern "C" fn`.
+#[no_mangle]
+pub extern "C" fn __phase23_local_export_anchor(x: u32) -> u32 {
+    x + 5
+}
+extern "C" {
+    #[link_name = "__phase23_local_export_anchor"]
+    fn call_local_anchor(x: u32) -> u32;
+}
+
+// 6. Reused closure calling a monomorphized function inside a rechecked deferred-empty-vec block.
+fn mono_add<T: Copy + core::ops::Add<Output = T>>(a: T, b: T) -> T {
+    a + b
+}
+fn run_rechecked_closure_mono(flag: bool) -> i32 {
+    let mut items = Vec::new();
+    let _before = items.len();
+    let bias: i32 = 10;
+    if flag {
+        let f = move |x: i32| mono_add(x, bias);
+        items.push(Box::new(f) as Box<dyn Fn(i32) -> i32>);
+    }
+    (items[0])(32)
+}
+
+// 7. Custom DST struct `size_of_val`, `align_of_val`, `size_of_val_raw`, `align_of_val_raw`
+//    (used by OpenVMM `HeaderVec` / Windows ALPC `RecvMessageBuffer::total_byte_capacity`).
+#[repr(C)]
+struct HeaderSlice<H, T: ?Sized> {
+    head: H,
+    tail: T,
+}
+#[repr(C)]
+struct PortHdr {
+    words: [u64; 5],
+}
+#[repr(C)]
+struct SmallHead {
+    tag: u8,
+}
+#[repr(C)]
+struct DynWrap<T: ?Sized> {
+    tag: u8,
+    inner: T,
+}
+trait DummyDyn {
+    fn v(&self) -> u64;
+}
+impl DummyDyn for u64 {
+    fn v(&self) -> u64 { *self }
+}
+impl DummyDyn for u8 {
+    fn v(&self) -> u64 { *self as u64 }
+}
+
+fn main() -> i32 {
+    assert_eq!(make_typed_val!(u16, 0x1234), 0x1234u16);
+
+    let regions = get_static_port_regions();
+    assert_ne!(clobber_stack(0xdead_beef), 0);
+    assert_eq!(regions.len(), 1);
+    assert_eq!(regions[0].0, "io");
+    assert_eq!(*regions[0].1.start(), 0x70);
+    assert_eq!(*regions[0].1.end(), 0x71);
+
+    CLOCK_DROPS.store(0, Ordering::SeqCst);
+    {
+        let dev = {
+            let resolved = ResolvedClock(Box::new(TrackedClock(99)));
+            add_device(|| DeviceWithClock { clock: resolved.0 })
+        };
+        assert_eq!(CLOCK_DROPS.load(Ordering::SeqCst), 0);
+        assert_eq!(dev.clock.tick(), 99);
+    }
+    assert_eq!(CLOCK_DROPS.load(Ordering::SeqCst), 1);
+
+    let devs = collect_bus_devs();
+    assert_eq!(devs.len(), 2);
+    assert_eq!(devs[0].id() + devs[1].id(), 42);
+
+    let mut chunks = [[1u8, 2, 3, 4], [5, 6, 7, 8]];
+    assert_eq!(chunks.as_flattened(), &[1u8, 2, 3, 4, 5, 6, 7, 8]);
+    chunks.as_flattened_mut()[7] = 9;
+    assert_eq!(chunks[1][3], 9);
+
+    assert_eq!(unsafe { call_local_anchor(37) }, 42);
+    assert_eq!(run_rechecked_closure_mono(true), 42);
+
+    let hs_fixed = HeaderSlice { head: PortHdr { words: [0; 5] }, tail: [0u8; 5] };
+    let hs_dst: &HeaderSlice<PortHdr, [u8]> = &hs_fixed;
+    assert_eq!(core::mem::size_of_val(hs_dst), 48);
+    assert_eq!(core::mem::align_of_val(hs_dst), 8);
+    assert_eq!(unsafe { core::mem::size_of_val_raw(hs_dst as *const _) }, 48);
+    assert_eq!(unsafe { core::mem::align_of_val_raw(hs_dst as *const _) }, 8);
+
+    let hs_raw = core::ptr::slice_from_raw_parts(&hs_fixed.head as *const PortHdr, 4096)
+        as *const HeaderSlice<PortHdr, [u8]>;
+    assert_eq!(unsafe { core::mem::size_of_val_raw(hs_raw) }, 40 + 4096);
+
+    let sh_fixed = HeaderSlice { head: SmallHead { tag: 1 }, tail: [10u32, 20, 30] };
+    let sh_dst: &HeaderSlice<SmallHead, [u32]> = &sh_fixed;
+    assert_eq!(core::mem::size_of_val(sh_dst), 16);
+    assert_eq!(core::mem::align_of_val(sh_dst), 4);
+
+    let dw_u64 = DynWrap { tag: 1, inner: 77u64 };
+    let dw_dyn_u64: &DynWrap<dyn DummyDyn> = &dw_u64;
+    assert_eq!(core::mem::size_of_val(dw_dyn_u64), 16);
+    assert_eq!(core::mem::align_of_val(dw_dyn_u64), 8);
+
+    let dw_u8 = DynWrap { tag: 1, inner: 9u8 };
+    let dw_dyn_u8: &DynWrap<dyn DummyDyn> = &dw_u8;
+    assert_eq!(core::mem::size_of_val(dw_dyn_u8), 2);
+    assert_eq!(core::mem::align_of_val(dw_dyn_u8), 1);
+
+    // 8. ZST `[(); usize::MAX]` promotion / const-eval must not loop `usize::MAX` times.
+    let huge_zst: &[()] = &[(); usize::MAX];
+    assert_eq!(huge_zst.len(), usize::MAX);
+
+    42
+}
+"#,
+        42,
+    );
+}

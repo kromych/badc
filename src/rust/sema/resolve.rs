@@ -101,7 +101,20 @@ impl Sema {
                     Some(r) => self.resolve_type(r, mod_id, self_ty)?,
                     None => TY_UNIT,
                 };
-                let is_c_abi = abi.as_deref().is_some_and(|a| a == "C" || a == "system");
+                let is_c_abi = abi.as_deref().is_some_and(|a| {
+                    matches!(
+                        a,
+                        "C" | "C-unwind"
+                            | "system"
+                            | "system-unwind"
+                            | "stdcall"
+                            | "stdcall-unwind"
+                            | "win64"
+                            | "win64-unwind"
+                            | "fastcall"
+                            | "sysv64"
+                    )
+                });
                 Ok(self.types.intern_fn_ptr(FnPtrType {
                     params: ptys,
                     ret: rty,
@@ -723,14 +736,14 @@ impl Sema {
             if let Some(tid) = self.lookup_subst_type(name) {
                 return Some(tid);
             }
-            if let Some(prim) = primitive_type(name) {
-                return Some(prim);
-            }
             if let Some(&tid) = self.modules[mod_id].types.get(name) {
                 return Some(tid);
             }
             if self.modules[mod_id].generic_types.contains_key(name) {
                 return None;
+            }
+            if let Some(prim) = primitive_type(name) {
+                return Some(prim);
             }
             if let Some(pm) = self.prelude_mod_id
                 && let Some(&tid) = self.modules[pm].types.get(name)
@@ -1040,7 +1053,9 @@ impl Sema {
                 if let Some(&fid) = self.modules[m].fns.get(name) {
                     return Some(fid);
                 }
-                if self.modules[m].generic_fns.contains_key(name) {
+                if self.modules[m].generic_fns.contains_key(name)
+                    || self.modules[m].extern_fns.contains_key(name)
+                {
                     return None;
                 }
                 cur = self.modules[m].parent;
@@ -1094,7 +1109,7 @@ impl Sema {
     }
 }
 
-fn primitive_type(name: &str) -> Option<TypeId> {
+pub(in crate::rust::sema) fn primitive_type(name: &str) -> Option<TypeId> {
     Some(match name {
         "bool" => TY_BOOL,
         "char" => TY_CHAR,
@@ -1426,8 +1441,8 @@ pub(super) fn parse_inline_attrs(attrs: &[Attr]) -> (bool, bool, bool) {
     (inline, always, never)
 }
 
-pub(super) fn extract_link_lib(attrs: &[Attr]) -> Option<String> {
-    extract_link_attrs(attrs).into_iter().next().map(|(n, _)| n)
+pub(super) fn extract_link_lib_and_kind(attrs: &[Attr]) -> Option<(String, Option<String>)> {
+    extract_link_attrs(attrs).into_iter().next()
 }
 
 pub(super) fn extract_link_attrs(attrs: &[Attr]) -> Vec<(String, Option<String>)> {

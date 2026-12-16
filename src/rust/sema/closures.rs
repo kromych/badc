@@ -1076,6 +1076,131 @@ impl<'a> BodyChecker<'a> {
                             e.span,
                         )
                         .ok()
+                } else if let ExprKind::If {
+                    then_blk,
+                    else_expr: Some(ee),
+                    ..
+                } = &e.kind
+                    && let Some(poll_gid) = ibc.sema.core_poll_gid()
+                {
+                    let is_pending = |x: &Expr| -> bool {
+                        let mut c = x;
+                        while let ExprKind::Block { block: b, .. } = &c.kind {
+                            if let Some(t) = b.tail.as_deref() {
+                                c = t;
+                            } else {
+                                break;
+                            }
+                        }
+                        matches!(
+                            &c.kind,
+                            ExprKind::Path { segs, .. }
+                                if segs.last().map(String::as_str) == Some("Pending")
+                        )
+                    };
+                    let resolve_into_poll_inner = |ibc: &mut BodyChecker<'_>,
+                                                   x: &Expr|
+                     -> Option<TypeId> {
+                        let mut c = x;
+                        while let ExprKind::Block { block: b, .. } = &c.kind {
+                            if let Some(t) = b.tail.as_deref() {
+                                c = t;
+                            } else {
+                                break;
+                            }
+                        }
+                        let inner = match &c.kind {
+                            ExprKind::MethodCall {
+                                receiver,
+                                method,
+                                args,
+                                ty_args,
+                            } if method == "into" && args.is_empty() && ty_args.is_empty() => {
+                                receiver.as_ref()
+                            }
+                            ExprKind::Call { callee, args }
+                                if args.len() == 1
+                                    && matches!(
+                                        &callee.kind,
+                                        ExprKind::Path { segs, .. }
+                                            if segs.last().map(String::as_str) == Some("Ready")
+                                    ) =>
+                            {
+                                &args[0]
+                            }
+                            _ => return None,
+                        };
+                        if let Some(t) = ibc.quick_infer_expr_ty(inner) {
+                            return Some(t);
+                        }
+                        if let ExprKind::Call { callee, args } = &inner.kind
+                            && args.len() == 1
+                            && let ExprKind::QualifiedPath {
+                                self_ty: qself,
+                                trait_path: None,
+                                item,
+                                ..
+                            } = &callee.kind
+                            && matches!(item.as_str(), "Ok" | "Err")
+                            && let TypeExprKind::Path { segs, args: pargs } = &qself.kind
+                            && pargs.len() == 2
+                            && let Some(rgid) = ibc
+                                .sema
+                                .resolve_generic_type_path(segs, ibc.mod_id)
+                                .map(|g| ibc.unwrap_generic_type_alias(g))
+                            && Some(rgid) == ibc.sema.core_result_gid()
+                        {
+                            let arg_ty = ibc.quick_infer_expr_ty(&args[0])?;
+                            let (ok_ty, err_ty) = if item == "Ok" {
+                                let GenericArg::Type(err_te) = &pargs[1] else {
+                                    return None;
+                                };
+                                let et = ibc
+                                    .sema
+                                    .resolve_type(err_te, ibc.mod_id, ibc.self_ty)
+                                    .ok()?;
+                                (arg_ty, et)
+                            } else {
+                                let GenericArg::Type(ok_te) = &pargs[0] else {
+                                    return None;
+                                };
+                                let ot =
+                                    ibc.sema.resolve_type(ok_te, ibc.mod_id, ibc.self_ty).ok()?;
+                                (ot, arg_ty)
+                            };
+                            return ibc
+                                .sema
+                                .instantiate_generic_type_mono(
+                                    rgid,
+                                    vec![
+                                        super::generics::MonoArg::Type(ok_ty),
+                                        super::generics::MonoArg::Type(err_ty),
+                                    ],
+                                    inner.span,
+                                )
+                                .ok();
+                        }
+                        None
+                    };
+                    let other_inner = if is_pending(ee) {
+                        then_blk
+                            .tail
+                            .as_deref()
+                            .and_then(|t| resolve_into_poll_inner(ibc, t))
+                    } else if then_blk.tail.as_deref().is_some_and(is_pending) {
+                        resolve_into_poll_inner(ibc, ee)
+                    } else {
+                        None
+                    };
+                    other_inner.and_then(|it| {
+                        ibc.sema
+                            .instantiate_generic_type_mono(
+                                poll_gid,
+                                vec![super::generics::MonoArg::Type(it)],
+                                e.span,
+                            )
+                            .ok()
+                    })
                 } else {
                     None
                 }
@@ -2125,10 +2250,10 @@ impl<'a> BodyChecker<'a> {
         }
     }
 
-    fn field_chain_ty(&self, var: &str, fields: &[&str]) -> Option<TypeId> {
+    fn field_chain_ty(&self, var: &str, fields: &[String]) -> Option<TypeId> {
         let (mut ty, rest) = if let Some(vty) = self.capturable_var_ty(var) {
             (vty, fields)
-        } else if let Some((&first, tail)) = fields.split_first()
+        } else if let Some((first, tail)) = fields.split_first()
             && self.lookup_local(var).is_none()
             && let Some(fty) = self.capturable_field_ty(var, first)
         {
@@ -2136,11 +2261,15 @@ impl<'a> BodyChecker<'a> {
         } else {
             return None;
         };
-        for &fname in rest {
+        for fname in rest {
             match self.sema.types.get(ty) {
                 TypeKind::Struct(st) => {
-                    let fi = st.fields.iter().find(|f| f.name == fname)?;
+                    let fi = st.fields.iter().find(|f| f.name == *fname)?;
                     ty = fi.ty;
+                }
+                TypeKind::Tuple(tt) => {
+                    let idx: usize = fname.parse().ok()?;
+                    ty = *tt.elems.get(idx)?;
                 }
                 _ => return None,
             }
@@ -2184,7 +2313,7 @@ impl<'a> BodyChecker<'a> {
             && self.sema.type_is_non_copy_for_capture(leaf_ty)
         {
             self.record_capture(vname, 2, bound, out, indices);
-            Self::record_field_mode(bound, vname, chain[0], 2, field_modes);
+            Self::record_field_mode(bound, vname, &chain[0], 2, field_modes);
         }
     }
 
@@ -2200,7 +2329,7 @@ impl<'a> BodyChecker<'a> {
             self.record_capture(root, 1, bound, out, indices);
         }
         if let Some((vname, first_field)) = root_var_and_first_field(expr) {
-            Self::record_field_mode(bound, vname, first_field, 1, field_modes);
+            Self::record_field_mode(bound, vname, &first_field, 1, field_modes);
         }
     }
 
@@ -2540,14 +2669,14 @@ impl<'a> BodyChecker<'a> {
             ExprKind::Field { base: inner, field } => {
                 if matches!(field, FieldName::Named(n) if n == "await") {
                     self.record_move_expr_capture(inner, bound, out, indices, field_modes);
-                } else if let FieldName::Named(fname) = field
+                } else if let Some(fname) = field_name_key(field)
                     && let Some(vname) = bare_ident_expr(inner)
                     && !bound.iter().any(|s| s.contains(vname))
                     && (self.has_capturable_var(vname)
                         || (self.lookup_local(vname).is_none()
-                            && self.has_capturable_field(vname, fname)))
+                            && self.has_capturable_field(vname, &fname)))
                 {
-                    Self::record_field_mode(bound, vname, fname, 0, field_modes);
+                    Self::record_field_mode(bound, vname, &fname, 0, field_modes);
                 }
                 self.scan_expr_captures(inner, bound, out, indices, field_modes);
             }
@@ -2569,7 +2698,7 @@ impl<'a> BodyChecker<'a> {
                 {
                     let mode = if ci.consumes_env { 2 } else { 1 };
                     self.record_capture(vname, mode, bound, out, indices);
-                    Self::record_field_mode(bound, vname, chain[0], mode, field_modes);
+                    Self::record_field_mode(bound, vname, &chain[0], mode, field_modes);
                 }
                 self.scan_expr_captures(callee, bound, out, indices, field_modes);
                 for a in args {
@@ -2595,16 +2724,16 @@ impl<'a> BodyChecker<'a> {
                     && self.sema.type_is_non_copy_for_capture(rty)
                 {
                     self.record_capture(vname, 2, bound, out, indices);
-                    Self::record_field_mode(bound, vname, chain[0], 2, field_modes);
+                    Self::record_field_mode(bound, vname, &chain[0], 2, field_modes);
                 } else if let Some(root) = root_place_ident(receiver)
                     && self.is_capturable_var_mut(root)
                 {
                     self.record_mut_place_capture(receiver, bound, out, indices, field_modes);
                 } else if let Some((vname, first_field)) = root_var_and_first_field(receiver)
                     && self.lookup_local(vname).is_none()
-                    && self.is_capturable_field_mut(vname, first_field)
+                    && self.is_capturable_field_mut(vname, &first_field)
                 {
-                    Self::record_field_mode(bound, vname, first_field, 1, field_modes);
+                    Self::record_field_mode(bound, vname, &first_field, 1, field_modes);
                 }
                 self.scan_expr_captures(receiver, bound, out, indices, field_modes);
                 for a in args {
@@ -2655,9 +2784,9 @@ impl<'a> BodyChecker<'a> {
                     self.record_mut_place_capture(target, bound, out, indices, field_modes);
                 } else if let Some((vname, first_field)) = root_var_and_first_field(target)
                     && self.lookup_local(vname).is_none()
-                    && self.is_capturable_field_mut(vname, first_field)
+                    && self.is_capturable_field_mut(vname, &first_field)
                 {
-                    Self::record_field_mode(bound, vname, first_field, 1, field_modes);
+                    Self::record_field_mode(bound, vname, &first_field, 1, field_modes);
                 }
                 self.scan_expr_captures(target, bound, out, indices, field_modes);
                 for a in args {
@@ -2809,14 +2938,20 @@ impl<'a> BodyChecker<'a> {
     }
 }
 
-fn field_chain_expr(expr: &Expr) -> Option<(&str, Vec<&str>)> {
+pub(super) fn field_name_key(field: &FieldName) -> Option<String> {
+    match field {
+        FieldName::Named(n) if n != "await" => Some(n.clone()),
+        FieldName::Named(_) => None,
+        FieldName::Index(i) => Some(i.to_string()),
+    }
+}
+
+fn field_chain_expr(expr: &Expr) -> Option<(&str, Vec<String>)> {
     let mut fields = Vec::new();
     let mut cur = expr;
     while let ExprKind::Field { base, field } = &cur.kind {
-        let FieldName::Named(fname) = field else {
-            return None;
-        };
-        fields.push(fname.as_str());
+        let fname = field_name_key(field)?;
+        fields.push(fname);
         cur = base;
     }
     if fields.is_empty() {
@@ -2827,15 +2962,15 @@ fn field_chain_expr(expr: &Expr) -> Option<(&str, Vec<&str>)> {
     Some((vname, fields))
 }
 
-fn root_var_and_first_field(expr: &Expr) -> Option<(&str, &str)> {
+fn root_var_and_first_field(expr: &Expr) -> Option<(&str, String)> {
     let mut cur = expr;
     loop {
         match &cur.kind {
             ExprKind::Field { base, field } => {
-                if let FieldName::Named(fname) = field
+                if let Some(fname) = field_name_key(field)
                     && let Some(vname) = bare_ident_expr(base)
                 {
-                    return Some((vname, fname.as_str()));
+                    return Some((vname, fname));
                 }
                 cur = base;
             }
@@ -3190,8 +3325,7 @@ pub(super) fn collect_field_capture_uses(
             }
         }
         ExprKind::Field { base, field } => {
-            if let FieldName::Named(fname) = field
-                && fname != "await"
+            if let Some(fname) = field_name_key(field)
                 && let ExprKind::Path {
                     segs,
                     parent_ty_args,
@@ -3203,8 +3337,8 @@ pub(super) fn collect_field_capture_uses(
                 && !is_bound(&segs[0], bound)
             {
                 let entry = fields.entry(segs[0].clone()).or_default();
-                if !entry.contains(fname) {
-                    entry.push(fname.clone());
+                if !entry.contains(&fname) {
+                    entry.push(fname);
                 }
                 return;
             }

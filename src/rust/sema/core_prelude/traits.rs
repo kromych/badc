@@ -129,6 +129,8 @@ pub mod default {
     impl Default for &str { fn default() -> &str { "" } }
     impl<T> Default for &[T] { fn default() -> &[T] { &[] } }
     impl<T> Default for &mut [T] { fn default() -> &mut [T] { &mut [] } }
+    impl<T> Default for *const T { fn default() -> *const T { 0 as *const T } }
+    impl<T> Default for *mut T { fn default() -> *mut T { 0 as *mut T } }
     impl<T> Default for crate::option::Option<T> {
         fn default() -> crate::option::Option<T> {
             crate::option::Option::None

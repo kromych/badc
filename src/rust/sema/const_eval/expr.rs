@@ -1131,6 +1131,67 @@ impl Sema {
                     };
                     return Ok((ConstVal::Int(val as i128), TY_USIZE));
                 }
+                // Handle `size_of_val(val)` and `align_of_val(val)` in const context.
+                if let ExprKind::Path { segs, ty_args, .. } = &callee.kind
+                    && let Some(last) = segs.last()
+                    && (last == "size_of_val" || last == "align_of_val")
+                    && ty_args.len() <= 1
+                    && args.len() == 1
+                {
+                    let (val, arg_ty) = self.eval_const_expr(&args[0], None, mod_id, self_ty)?;
+                    let pointee = self.types.deref_inner(arg_ty).unwrap_or(arg_ty);
+                    if !self.async_layouts_finalized && self.type_contains_async_future(pointee) {
+                        self.const_eval_touched_async = true;
+                    }
+                    let result = if last == "align_of_val" {
+                        match self.types.get(pointee) {
+                            TypeKind::Str => 1,
+                            TypeKind::Slice(elem) => self.types.align_of(*elem).max(1),
+                            _ => {
+                                if !self.is_const_layout_known(pointee) {
+                                    return Err(RustError::new(
+                                        Phase::Sema,
+                                        expr.span,
+                                        "type layout not yet resolved in preliminary const evaluation",
+                                    ));
+                                }
+                                self.types.align_of(pointee)
+                            }
+                        }
+                    } else {
+                        match self.types.get(pointee).clone() {
+                            TypeKind::Str => match &val {
+                                ConstVal::Str(s) => s.len() as u64,
+                                ConstVal::Bytes(b) => b.len() as u64,
+                                ConstVal::Aggregate { bytes, .. } if bytes.len() >= 16 => {
+                                    u64::from_le_bytes(bytes[8..16].try_into().unwrap())
+                                }
+                                _ => 0,
+                            },
+                            TypeKind::Slice(elem) => {
+                                let esz = self.types.size_of(elem);
+                                match &val {
+                                    ConstVal::Bytes(b) => b.len() as u64,
+                                    ConstVal::Aggregate { bytes, .. } if bytes.len() >= 16 => {
+                                        u64::from_le_bytes(bytes[8..16].try_into().unwrap()) * esz
+                                    }
+                                    _ => 0,
+                                }
+                            }
+                            _ => {
+                                if !self.is_const_layout_known(pointee) {
+                                    return Err(RustError::new(
+                                        Phase::Sema,
+                                        expr.span,
+                                        "type layout not yet resolved in preliminary const evaluation",
+                                    ));
+                                }
+                                self.types.size_of(pointee)
+                            }
+                        }
+                    };
+                    return Ok((ConstVal::Int(result as i128), TY_USIZE));
+                }
                 // Handle `core::mem::transmute` in const context.
                 if let ExprKind::Path { segs, ty_args, .. } = &callee.kind
                     && segs.last().is_some_and(|s| s == "transmute")
@@ -3657,6 +3718,15 @@ impl Sema {
                 let len = cnt_v.as_i128().unwrap_or(0).max(0) as u64;
                 let arr_ty = self.types.intern_array(ety, len);
                 let esz = self.types.size_of(ety) as usize;
+                if esz == 0 {
+                    return Ok((
+                        ConstVal::Aggregate {
+                            bytes: Vec::new(),
+                            relocs: Vec::new(),
+                        },
+                        arr_ty,
+                    ));
+                }
                 let total = esz.saturating_mul(len as usize);
                 let mut bytes = vec![0u8; total];
                 let mut relocs = Vec::new();

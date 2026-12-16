@@ -209,20 +209,24 @@ pub fn builtin_source(name: &str) -> Option<&'static str> {
     }
 }
 
+/// External `mod` declaration discovered in a parsed AST.
+pub type ModDeclInfo = (Vec<String>, String, Option<String>, Option<String>);
+
 /// Collect external `mod name;` declarations from a parsed crate (including
 /// function-local `#[path = "..."] mod name;` declarations).
-/// Each entry is `(inline_mod_prefix, external_mod_name, optional_path_attr)`.
-pub fn collect_mod_decls(ast: &ast::Crate) -> Vec<(Vec<String>, String, Option<String>)> {
+/// Each entry is `(inline_mod_prefix, external_mod_name, optional_path_attr, optional_include_dir)`.
+pub fn collect_mod_decls(ast: &ast::Crate) -> Vec<ModDeclInfo> {
     let mut out = Vec::new();
     let mut prefix = Vec::new();
-    collect_mod_decls_in_items(&ast.items, &mut prefix, &mut out);
+    collect_mod_decls_in_items(&ast.items, &mut prefix, None, &mut out);
     out
 }
 
 fn collect_mod_decls_in_items(
     items: &[ast::Item],
     prefix: &mut Vec<String>,
-    out: &mut Vec<(Vec<String>, String, Option<String>)>,
+    cur_inc_dir: Option<&str>,
+    out: &mut Vec<ModDeclInfo>,
 ) {
     for item in items {
         match &item.kind {
@@ -237,27 +241,43 @@ fn collect_mod_decls_in_items(
                         None
                     }
                 });
+                let inc_attr = item.attrs.iter().find_map(|a| {
+                    if a.path.len() == 1
+                        && a.path[0] == "__badc_include_dir"
+                        && let ast::AttrArgs::EqStr(s) = &a.args
+                    {
+                        Some(s.as_str())
+                    } else {
+                        None
+                    }
+                });
+                let eff_inc = inc_attr.or(cur_inc_dir);
                 match sub {
                     Some(inner) => {
                         prefix.push(path_attr.unwrap_or_else(|| name.clone()));
-                        collect_mod_decls_in_items(inner, prefix, out);
+                        collect_mod_decls_in_items(inner, prefix, eff_inc, out);
                         prefix.pop();
                     }
                     None => {
-                        out.push((prefix.clone(), name.clone(), path_attr));
+                        out.push((
+                            prefix.clone(),
+                            name.clone(),
+                            path_attr,
+                            eff_inc.map(String::from),
+                        ));
                     }
                 }
             }
             ast::ItemKind::Fn(f) => {
                 if let Some(body) = &f.body {
-                    collect_mod_decls_in_block(body, prefix, out);
+                    collect_mod_decls_in_block(body, prefix, cur_inc_dir, out);
                 }
             }
             ast::ItemKind::Impl(imp) => {
-                collect_mod_decls_in_items(&imp.items, prefix, out);
+                collect_mod_decls_in_items(&imp.items, prefix, cur_inc_dir, out);
             }
             ast::ItemKind::Const(c) => {
-                collect_mod_decls_in_expr(&c.init, prefix, out);
+                collect_mod_decls_in_expr(&c.init, prefix, cur_inc_dir, out);
             }
             _ => {}
         }
@@ -267,67 +287,75 @@ fn collect_mod_decls_in_items(
 fn collect_mod_decls_in_block(
     block: &ast::Block,
     prefix: &mut Vec<String>,
-    out: &mut Vec<(Vec<String>, String, Option<String>)>,
+    cur_inc_dir: Option<&str>,
+    out: &mut Vec<ModDeclInfo>,
 ) {
     for stmt in &block.stmts {
         match &stmt.kind {
             ast::StmtKind::Item(item) => {
-                collect_mod_decls_in_items(core::slice::from_ref(item), prefix, out);
+                collect_mod_decls_in_items(core::slice::from_ref(item), prefix, cur_inc_dir, out);
             }
             ast::StmtKind::Let { init, else_blk, .. } => {
                 if let Some(e) = init {
-                    collect_mod_decls_in_expr(e, prefix, out);
+                    collect_mod_decls_in_expr(e, prefix, cur_inc_dir, out);
                 }
                 if let Some(eb) = else_blk {
-                    collect_mod_decls_in_block(eb, prefix, out);
+                    collect_mod_decls_in_block(eb, prefix, cur_inc_dir, out);
                 }
             }
-            ast::StmtKind::Expr { expr, .. } => collect_mod_decls_in_expr(expr, prefix, out),
+            ast::StmtKind::Expr { expr, .. } => {
+                collect_mod_decls_in_expr(expr, prefix, cur_inc_dir, out);
+            }
         }
     }
     if let Some(tail) = &block.tail {
-        collect_mod_decls_in_expr(tail, prefix, out);
+        collect_mod_decls_in_expr(tail, prefix, cur_inc_dir, out);
     }
 }
 
 fn collect_mod_decls_in_expr(
     expr: &ast::Expr,
     prefix: &mut Vec<String>,
-    out: &mut Vec<(Vec<String>, String, Option<String>)>,
+    cur_inc_dir: Option<&str>,
+    out: &mut Vec<ModDeclInfo>,
 ) {
     match &expr.kind {
         ast::ExprKind::Block { block, .. }
         | ast::ExprKind::ConstBlock(block)
         | ast::ExprKind::Loop { body: block, .. } => {
-            collect_mod_decls_in_block(block, prefix, out);
+            collect_mod_decls_in_block(block, prefix, cur_inc_dir, out);
         }
         ast::ExprKind::If {
             cond,
             then_blk,
             else_expr,
         } => {
-            collect_mod_decls_in_expr(cond, prefix, out);
-            collect_mod_decls_in_block(then_blk, prefix, out);
+            collect_mod_decls_in_expr(cond, prefix, cur_inc_dir, out);
+            collect_mod_decls_in_block(then_blk, prefix, cur_inc_dir, out);
             if let Some(e) = else_expr {
-                collect_mod_decls_in_expr(e, prefix, out);
+                collect_mod_decls_in_expr(e, prefix, cur_inc_dir, out);
             }
         }
         ast::ExprKind::While { cond, body, .. } => {
-            collect_mod_decls_in_expr(cond, prefix, out);
-            collect_mod_decls_in_block(body, prefix, out);
+            collect_mod_decls_in_expr(cond, prefix, cur_inc_dir, out);
+            collect_mod_decls_in_block(body, prefix, cur_inc_dir, out);
         }
         ast::ExprKind::For { iter, body, .. } => {
-            collect_mod_decls_in_expr(iter, prefix, out);
-            collect_mod_decls_in_block(body, prefix, out);
+            collect_mod_decls_in_expr(iter, prefix, cur_inc_dir, out);
+            collect_mod_decls_in_block(body, prefix, cur_inc_dir, out);
         }
         ast::ExprKind::Match { scrutinee, arms } => {
-            collect_mod_decls_in_expr(scrutinee, prefix, out);
+            collect_mod_decls_in_expr(scrutinee, prefix, cur_inc_dir, out);
             for arm in arms {
-                collect_mod_decls_in_expr(&arm.body, prefix, out);
+                collect_mod_decls_in_expr(&arm.body, prefix, cur_inc_dir, out);
             }
         }
-        ast::ExprKind::Closure { body, .. } => collect_mod_decls_in_expr(body, prefix, out),
-        ast::ExprKind::Async { body, .. } => collect_mod_decls_in_block(body, prefix, out),
+        ast::ExprKind::Closure { body, .. } => {
+            collect_mod_decls_in_expr(body, prefix, cur_inc_dir, out);
+        }
+        ast::ExprKind::Async { body, .. } => {
+            collect_mod_decls_in_block(body, prefix, cur_inc_dir, out);
+        }
         _ => {}
     }
 }

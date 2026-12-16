@@ -793,6 +793,12 @@ pub mod sync {
         fn sched_yield() -> i32;
         fn usleep(usec: u32) -> i32;
     }
+    #[cfg(target_os = "windows")]
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SwitchToThread() -> i32;
+        fn Sleep(dwMilliseconds: u32);
+    }
 
     #[cold]
     #[inline(never)]
@@ -803,12 +809,12 @@ pub mod sync {
             #[cfg(not(target_os = "windows"))]
             unsafe { let _ = sched_yield(); }
             #[cfg(target_os = "windows")]
-            crate::hint::spin_loop();
+            unsafe { let _ = SwitchToThread(); }
         } else {
             #[cfg(not(target_os = "windows"))]
             unsafe { let _ = usleep(50); }
             #[cfg(target_os = "windows")]
-            crate::hint::spin_loop();
+            unsafe { Sleep(1); }
         }
     }
 
@@ -893,6 +899,9 @@ pub mod sync {
         }
         pub fn new_uninit() -> Arc<crate::mem::MaybeUninit<T>> {
             Arc::new(crate::mem::MaybeUninit::uninit())
+        }
+        pub fn pin(value: T) -> crate::pin::Pin<Arc<T>> {
+            crate::pin::Pin { pointer: Arc::new(value) }
         }
         pub fn into_raw(this: Arc<T>) -> *const T {
             let p = unsafe { &(*this.__arc_ptr).value as *const T };

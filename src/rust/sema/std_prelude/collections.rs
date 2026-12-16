@@ -1933,6 +1933,23 @@ pub mod collections {
             }
         }
 
+        pub struct RangeMut<K, V> {
+            inner: IterMut<K, V>,
+        }
+        impl<K, V> crate::iter::Iterator for RangeMut<K, V> {
+            type Item = (&K, &mut V);
+            #[inline]
+            fn next(&mut self) -> Option<(&K, &mut V)> {
+                self.inner.next()
+            }
+        }
+        impl<K, V> crate::iter::DoubleEndedIterator for RangeMut<K, V> {
+            #[inline]
+            fn next_back(&mut self) -> Option<(&K, &mut V)> {
+                self.inner.next_back()
+            }
+        }
+
         impl<K: Ord, V> BTreeMap<K, V> {
             fn search_path<Q: Ord>(
                 &self,
@@ -2357,6 +2374,19 @@ pub mod collections {
                     }
                 }
                 Range { inner: it }
+            }
+
+            pub fn range_mut<T: Ord, R: crate::ops::RangeBounds<T>>(
+                &mut self,
+                range: R,
+            ) -> RangeMut<K, V>
+            where
+                K: Borrow<T>,
+            {
+                let r = self.range(range);
+                RangeMut {
+                    inner: IterMut { inner: r.inner },
+                }
             }
         }
 

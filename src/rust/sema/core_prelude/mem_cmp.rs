@@ -34,6 +34,7 @@ pub mod marker {
     impl<T: ?Sized> crate::hash::Hash for PhantomData<T> {
         fn hash<H: crate::hash::Hasher>(&self, _state: &mut H) {}
     }
+    #[derive(Copy, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
     pub struct PhantomPinned;
 }
 
@@ -883,6 +884,9 @@ pub mod mem {
     pub unsafe fn zeroed<T>() -> T {
         panic!("zeroed intrinsic")
     }
+    pub unsafe fn uninitialized<T>() -> T {
+        unsafe { zeroed() }
+    }
     pub unsafe fn transmute<T, U>(_e: T) -> U {
         panic!("transmute intrinsic")
     }
@@ -1476,6 +1480,13 @@ pub mod cell {
         }
     }
 
+    impl<T> crate::convert::From<T> for UnsafeCell<T> {
+        #[inline]
+        fn from(t: T) -> UnsafeCell<T> {
+            UnsafeCell::new(t)
+        }
+    }
+
     impl<T: crate::default::Default> crate::default::Default for UnsafeCell<T> {
         fn default() -> UnsafeCell<T> {
             UnsafeCell::new(T::default())
@@ -1565,6 +1576,12 @@ pub mod cell {
     impl<T: crate::marker::Copy> crate::clone::Clone for Cell<T> {
         fn clone(&self) -> Cell<T> {
             Cell::new(self.get())
+        }
+    }
+    impl<T> crate::convert::From<T> for Cell<T> {
+        #[inline]
+        fn from(t: T) -> Cell<T> {
+            Cell::new(t)
         }
     }
     impl<T: crate::default::Default> crate::default::Default for Cell<T> {
@@ -1681,6 +1698,12 @@ pub mod cell {
     }
     impl crate::error::Error for BorrowMutError {}
 
+    impl<T> crate::convert::From<T> for RefCell<T> {
+        #[inline]
+        fn from(t: T) -> RefCell<T> {
+            RefCell::new(t)
+        }
+    }
     impl<T> RefCell<T> {
         #[inline]
         pub const fn new(value: T) -> RefCell<T> {
@@ -1866,6 +1889,7 @@ pub mod cell {
 }
 
 pub mod pin {
+    #[derive(Copy, Clone)]
     #[repr(transparent)]
     pub struct Pin<P> {
         pub pointer: P,

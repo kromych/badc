@@ -370,7 +370,7 @@ impl<'a> ModuleIrGen<'a> {
         let (is_var, fix) = match name {
             "printf" => (true, 1),
             "fprintf" | "sprintf" | "fcntl" | "ioctl" | "open" => (true, 2),
-            "snprintf" | "openat" => (true, 3),
+            "snprintf" | "_snprintf" | "openat" => (true, 3),
             _ => (is_variadic, fixed_args),
         };
         let idx = self.bindings.len() as i64;
@@ -564,6 +564,7 @@ impl<'a> ModuleIrGen<'a> {
     }
 
     fn predeclare_fns(&mut self) {
+        let mut exported_fn_pcs: BTreeMap<&str, usize> = BTreeMap::new();
         for f in &self.hir.fns {
             if !self.reachable_fns[f.id.0 as usize] {
                 continue;
@@ -590,6 +591,7 @@ impl<'a> ModuleIrGen<'a> {
             };
             self.symbols.push(sym);
             if export_fn {
+                exported_fn_pcs.entry(f.link_name.as_str()).or_insert(pc);
                 self.exports.push(ExportedFunction {
                     name: f.link_name.clone(),
                     ent_pc: pc,
@@ -605,6 +607,10 @@ impl<'a> ModuleIrGen<'a> {
             }
             let abi = compute_abi_sig(&self.hir.types, self.target, &ef.params, ef.ret);
             self.extern_fn_abis.insert(ef.id, abi);
+            if let Some(&local_pc) = exported_fn_pcs.get(ef.link_name.as_str()) {
+                self.extern_fn_pcs.insert(ef.id, local_pc);
+                continue;
+            }
             if let Some(fs_pc) = self.freestanding_alloc_pc_for(&ef.link_name) {
                 self.extern_fn_pcs.insert(ef.id, fs_pc);
                 continue;
@@ -659,7 +665,10 @@ impl<'a> ModuleIrGen<'a> {
             if !g.is_extern && !self.reachable_globals[i] {
                 continue;
             }
-            let sz = self.hir.types.size_of(g.ty).max(1) as usize;
+            let raw_sz = self.hir.types.size_of(g.ty) as usize;
+            let is_zst_marker =
+                !g.is_extern && !g.is_thread_local && g.link_section.is_some() && raw_sz == 0;
+            let sz = raw_sz.max(1);
             let al = self.hir.types.align_of(g.ty).max(1) as usize;
             if g.is_extern {
                 let sym_idx = self.symbols.len() as u32;
@@ -721,7 +730,13 @@ impl<'a> ModuleIrGen<'a> {
             self.dwarf
                 .object_type(&self.hir.types, g.ty)
                 .apply_to_symbol(&mut sym);
-            sym.data_byte_size = sz as i64;
+            if is_zst_marker {
+                sym.data_byte_size = 0;
+                sym.reserved_data_bytes = 1;
+                sym.is_zero_sized_marker = true;
+            } else {
+                sym.data_byte_size = sz as i64;
+            }
             sym.data_align = al as i64;
             sym.defined_here = true;
             sym.has_initializer = true;
@@ -1010,6 +1025,20 @@ impl<'a> ModuleIrGen<'a> {
         } else {
             None
         };
+        let use_win_spawn = self.target.is_windows() && tests.iter().any(|t| t.2 && !t.3);
+        let win_spawn_binds = if use_win_spawn {
+            Some((
+                self.ensure_c_binding("GetModuleFileNameA"),
+                self.ensure_c_binding("CreateProcessA"),
+                self.ensure_c_binding("WaitForSingleObject"),
+                self.ensure_c_binding("GetExitCodeProcess"),
+                self.ensure_c_binding("CloseHandle"),
+                self.ensure_c_binding("sprintf"),
+                self.ensure_c_binding("memset"),
+            ))
+        } else {
+            None
+        };
 
         let mut b = SsaBuilder::new(wrapper_pc, 2, false);
         b.set_name(String::from("main"));
@@ -1027,6 +1056,16 @@ impl<'a> ModuleIrGen<'a> {
         let fail_panic_fmt = self.intern_bytes(b"test %s - should panic ... FAILED\n", true);
         let sum_fmt = self.intern_bytes(b"test result: ok. %lld passed\n", true);
         let exact_flag_off = self.intern_bytes(b"--exact", true);
+        let sp_flag_off = if use_win_spawn {
+            self.intern_bytes(b"--__badc_sp", true)
+        } else {
+            0
+        };
+        let sp_cmd_fmt = if use_win_spawn {
+            self.intern_bytes(b"\"%s\" --__badc_sp %s", true)
+        } else {
+            0
+        };
 
         let argc_slot = b.alloc_synthetic_local();
         let argv_slot = b.alloc_synthetic_local();
@@ -1034,6 +1073,11 @@ impl<'a> ModuleIrGen<'a> {
         let exact_slot = b.alloc_synthetic_local();
         let passed_slot = b.alloc_synthetic_local();
         let idx_slot = b.alloc_synthetic_local();
+        let sp_child_slot = if use_win_spawn {
+            Some(b.alloc_synthetic_local())
+        } else {
+            None
+        };
 
         let p_argc = b.param_ref(0, LoadKind::I32);
         let p_argc64 = b.extend(p_argc, LoadKind::I32);
@@ -1044,6 +1088,9 @@ impl<'a> ModuleIrGen<'a> {
         b.store_local(filter_slot, init0, StoreKind::I64);
         b.store_local(exact_slot, init0, StoreKind::I64);
         b.store_local(passed_slot, init0, StoreKind::I64);
+        if let Some(sps) = sp_child_slot {
+            b.store_local(sps, init0, StoreKind::I64);
+        }
         let init1 = b.imm(1);
         b.store_local(idx_slot, init1, StoreKind::I64);
 
@@ -1054,7 +1101,37 @@ impl<'a> ModuleIrGen<'a> {
         let bb_arg_set_filter = b.new_block();
         let bb_arg_step = b.new_block();
         let bb_arg_done = b.new_block();
-        b.jmp(bb_arg_hdr);
+
+        if let Some(sps) = sp_child_slot {
+            let bb_sp_chk = b.new_block();
+            let bb_sp_set = b.new_block();
+            let ac0 = b.load_local(argc_slot, LoadKind::I64);
+            let ge3 = b.binop_imm(BinOp::Ge, ac0, 3);
+            b.branch_nonzero(ge3, bb_sp_chk, bb_arg_hdr);
+
+            b.switch_to(bb_sp_chk);
+            let av0 = b.load_local(argv_slot, LoadKind::I64);
+            let a1_ptr = b.binop_imm(BinOp::Add, av0, 8);
+            let a1 = b.load(a1_ptr, LoadKind::I64);
+            let sp_lit = b.imm_data(sp_flag_off);
+            let mut spw = ArgWidths::default();
+            spw.set(0, 8);
+            spw.set(1, 8);
+            let sp_cmp = b.call_ext(strcmp_bind, vec![a1, sp_lit], FpMask::EMPTY, false);
+            b.set_call_arg_widths(sp_cmp, spw);
+            let sp_cmp32 = b.extend(sp_cmp, LoadKind::I32);
+            let is_sp = b.binop_imm(BinOp::Eq, sp_cmp32, 0);
+            b.branch_nonzero(is_sp, bb_sp_set, bb_arg_hdr);
+
+            b.switch_to(bb_sp_set);
+            let av1 = b.load_local(argv_slot, LoadKind::I64);
+            let a2_ptr = b.binop_imm(BinOp::Add, av1, 16);
+            let a2 = b.load(a2_ptr, LoadKind::I64);
+            b.store_local(sps, a2, StoreKind::I64);
+            b.jmp(bb_arg_done);
+        } else {
+            b.jmp(bb_arg_hdr);
+        }
 
         b.switch_to(bb_arg_hdr);
         let cur_idx = b.load_local(idx_slot, LoadKind::I64);
@@ -1126,6 +1203,64 @@ impl<'a> ModuleIrGen<'a> {
             let bb_chk_sub = b.new_block();
             let bb_run = b.new_block();
             let bb_after = b.new_block();
+
+            if let Some(sps) = sp_child_slot {
+                let bb_normal_flt = b.new_block();
+                let sp_v = b.load_local(sps, LoadKind::I64);
+                let in_sp = b.binop_imm(BinOp::Ne, sp_v, 0);
+                if should_panic && !ignored {
+                    let bb_sp_match = b.new_block();
+                    let bb_sp_exec = b.new_block();
+                    b.branch_nonzero(in_sp, bb_sp_match, bb_normal_flt);
+
+                    b.switch_to(bb_sp_match);
+                    let tn_sp = b.imm_data(name_off);
+                    let sp_v2 = b.load_local(sps, LoadKind::I64);
+                    let mut w2 = ArgWidths::default();
+                    w2.set(0, 8);
+                    w2.set(1, 8);
+                    let cmp_sp = b.call_ext(strcmp_bind, vec![tn_sp, sp_v2], FpMask::EMPTY, false);
+                    b.set_call_arg_widths(cmp_sp, w2);
+                    let cmp_sp32 = b.extend(cmp_sp, LoadKind::I32);
+                    let sp_ok = b.binop_imm(BinOp::Eq, cmp_sp32, 0);
+                    b.branch_nonzero(sp_ok, bb_sp_exec, bb_after);
+
+                    b.switch_to(bb_sp_exec);
+                    let tpc_sp = self.fn_ent_pcs[&fid];
+                    let abi_sp = self.fn_abis[&fid].clone();
+                    let ret_ty_sp = self
+                        .hir
+                        .fns
+                        .iter()
+                        .find(|f| f.id == fid)
+                        .map(|f| f.ret)
+                        .unwrap_or(TY_UNIT);
+                    let mut sp_args = Vec::new();
+                    let mut sp_widths = ArgWidths::default();
+                    if abi_sp.ret_abi.is_out_ptr() {
+                        let sz = self.hir.types.size_of(ret_ty_sp).max(1) as i64;
+                        let al = self.hir.types.align_of(ret_ty_sp).max(1) as i64;
+                        let slot = b.alloc_synthetic_struct(sz, al);
+                        sp_args.push(b.local_addr(slot));
+                        sp_widths.set(0, 8);
+                    }
+                    let fc = sp_args.len();
+                    let cv = b.call(
+                        tpc_sp,
+                        sp_args,
+                        fc,
+                        abi_sp.ret_is_fp,
+                        abi_sp.fp_mask,
+                        CallConv::Target,
+                    );
+                    b.set_call_arg_widths(cv, sp_widths);
+                    let zret = b.imm(0);
+                    b.return_(zret);
+                } else {
+                    b.branch_nonzero(in_sp, bb_after, bb_normal_flt);
+                }
+                b.switch_to(bb_normal_flt);
+            }
 
             let flt_v = b.load_local(filter_slot, LoadKind::I64);
             let has_flt = b.binop_imm(BinOp::Ne, flt_v, 0);
@@ -1255,6 +1390,161 @@ impl<'a> ModuleIrGen<'a> {
                 b.set_call_arg_widths(cw, ww);
                 let status = b.load_local(status_slot, LoadKind::I32);
                 let did_panic = b.binop_imm(BinOp::Ne, status, 0);
+                b.branch_nonzero(did_panic, bb_ok, bb_fail);
+
+                b.switch_to(bb_fail);
+                emit_print_and_flush(&mut b, fail_panic_fmt, name_off);
+                let one = b.imm(1);
+                b.return_(one);
+
+                b.switch_to(bb_ok);
+                emit_print_and_flush(&mut b, ok_panic_fmt, name_off);
+                b.jmp(bb_after);
+
+                b.switch_to(bb_after);
+                continue;
+            }
+
+            if should_panic
+                && let Some((
+                    get_mod_bind,
+                    create_proc_bind,
+                    wait_bind,
+                    get_exit_bind,
+                    close_bind,
+                    sprintf_bind,
+                    memset_bind,
+                )) = win_spawn_binds
+            {
+                let zero = b.imm(0);
+                let mut fw = ArgWidths::default();
+                fw.set(0, 8);
+                let cf = b.call_ext(fflush_bind, vec![zero], FpMask::EMPTY, false);
+                b.set_call_arg_widths(cf, fw);
+
+                let exe_slot = b.alloc_synthetic_struct(512, 8);
+                let cmd_slot = b.alloc_synthetic_struct(1024, 8);
+                let si_slot = b.alloc_synthetic_struct(104, 8);
+                let pi_slot = b.alloc_synthetic_struct(24, 8);
+                let code_slot = b.alloc_synthetic_local();
+
+                let exe_addr = b.local_addr(exe_slot);
+                let mut gmw = ArgWidths::default();
+                gmw.set(0, 8);
+                gmw.set(1, 8);
+                gmw.set(2, 4);
+                let z0 = b.imm(0);
+                let sz512 = b.imm(512);
+                let gm = b.call_ext(
+                    get_mod_bind,
+                    vec![z0, exe_addr, sz512],
+                    FpMask::EMPTY,
+                    false,
+                );
+                b.set_call_arg_widths(gm, gmw);
+
+                let cmd_addr = b.local_addr(cmd_slot);
+                let fmt_p = b.imm_data(sp_cmd_fmt);
+                let exe_addr2 = b.local_addr(exe_slot);
+                let tn_p = b.imm_data(name_off);
+                let mut sw = ArgWidths::default();
+                sw.set(0, 8);
+                sw.set(1, 8);
+                sw.set(2, 8);
+                sw.set(3, 8);
+                let spc = b.call_ext(
+                    sprintf_bind,
+                    vec![cmd_addr, fmt_p, exe_addr2, tn_p],
+                    FpMask::EMPTY,
+                    false,
+                );
+                b.set_call_arg_widths(spc, sw);
+                b.set_call_variadic(spc, 2);
+
+                let mut mw = ArgWidths::default();
+                mw.set(0, 8);
+                mw.set(1, 4);
+                mw.set(2, 8);
+                let si_addr = b.local_addr(si_slot);
+                let z1 = b.imm(0);
+                let sz104 = b.imm(104);
+                let ms1 = b.call_ext(memset_bind, vec![si_addr, z1, sz104], FpMask::EMPTY, false);
+                b.set_call_arg_widths(ms1, mw);
+                let si_addr2 = b.local_addr(si_slot);
+                let cb104 = b.imm(104);
+                b.store(si_addr2, cb104, StoreKind::I32);
+
+                let pi_addr = b.local_addr(pi_slot);
+                let z2 = b.imm(0);
+                let sz24 = b.imm(24);
+                let ms2 = b.call_ext(memset_bind, vec![pi_addr, z2, sz24], FpMask::EMPTY, false);
+                b.set_call_arg_widths(ms2, mw);
+
+                let z3 = b.imm(0);
+                b.store_local(code_slot, z3, StoreKind::I32);
+
+                let exe_addr3 = b.local_addr(exe_slot);
+                let cmd_addr2 = b.local_addr(cmd_slot);
+                let si_addr3 = b.local_addr(si_slot);
+                let pi_addr2 = b.local_addr(pi_slot);
+                let z_p = b.imm(0);
+                let z_i = b.imm(0);
+                let mut cpw = ArgWidths::default();
+                cpw.set(0, 8);
+                cpw.set(1, 8);
+                cpw.set(2, 8);
+                cpw.set(3, 8);
+                cpw.set(4, 4);
+                cpw.set(5, 4);
+                cpw.set(6, 8);
+                cpw.set(7, 8);
+                cpw.set(8, 8);
+                cpw.set(9, 8);
+                let cp_ok = b.call_ext(
+                    create_proc_bind,
+                    vec![
+                        exe_addr3, cmd_addr2, z_p, z_p, z_i, z_i, z_p, z_p, si_addr3, pi_addr2,
+                    ],
+                    FpMask::EMPTY,
+                    false,
+                );
+                b.set_call_arg_widths(cp_ok, cpw);
+                let cp_ok32 = b.extend(cp_ok, LoadKind::I32);
+                let spawned = b.binop_imm(BinOp::Ne, cp_ok32, 0);
+
+                let bb_wait = b.new_block();
+                let bb_ok = b.new_block();
+                let bb_fail = b.new_block();
+                b.branch_nonzero(spawned, bb_wait, bb_fail);
+
+                b.switch_to(bb_wait);
+                let pi_p = b.local_addr(pi_slot);
+                let hproc = b.load(pi_p, LoadKind::I64);
+                let pi_t = b.binop_imm(BinOp::Add, pi_p, 8);
+                let hthread = b.load(pi_t, LoadKind::I64);
+                let inf = b.imm(-1);
+                let mut ww = ArgWidths::default();
+                ww.set(0, 8);
+                ww.set(1, 4);
+                let wcall = b.call_ext(wait_bind, vec![hproc, inf], FpMask::EMPTY, false);
+                b.set_call_arg_widths(wcall, ww);
+
+                let code_addr = b.local_addr(code_slot);
+                let mut ew = ArgWidths::default();
+                ew.set(0, 8);
+                ew.set(1, 8);
+                let ge = b.call_ext(get_exit_bind, vec![hproc, code_addr], FpMask::EMPTY, false);
+                b.set_call_arg_widths(ge, ew);
+
+                let mut clw = ArgWidths::default();
+                clw.set(0, 8);
+                let cl1 = b.call_ext(close_bind, vec![hthread], FpMask::EMPTY, false);
+                b.set_call_arg_widths(cl1, clw);
+                let cl2 = b.call_ext(close_bind, vec![hproc], FpMask::EMPTY, false);
+                b.set_call_arg_widths(cl2, clw);
+
+                let exit_code = b.load_local(code_slot, LoadKind::I32);
+                let did_panic = b.binop_imm(BinOp::Ne, exit_code, 0);
                 b.branch_nonzero(did_panic, bb_ok, bb_fail);
 
                 b.switch_to(bb_fail);
@@ -1722,6 +2012,7 @@ fn is_known_libc_fn(target: Target, name: &str) -> bool {
             | "printf"
             | "fprintf"
             | "snprintf"
+            | "_snprintf"
             | "sprintf"
             | "puts"
             | "putchar"

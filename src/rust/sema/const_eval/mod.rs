@@ -337,7 +337,7 @@ pub(super) fn shift_hir_reloc(r: &HirReloc, delta: isize) -> HirReloc {
     c
 }
 
-fn decode_const_val(
+pub(crate) fn decode_const_val(
     types: &TypeTable,
     ty: TypeId,
     off: usize,
@@ -375,12 +375,16 @@ fn decode_const_val(
             }
         }
     }
+    let has_reloc = reloc_slice.iter().any(|r| {
+        let roff = hir_reloc_offset(r);
+        roff >= off && roff < off + sz
+    });
     match types.get(ty) {
-        TypeKind::Bool => ConstVal::Bool(slice[0] != 0),
-        TypeKind::Char => {
+        TypeKind::Bool if !has_reloc => ConstVal::Bool(slice[0] != 0),
+        TypeKind::Char if !has_reloc => {
             ConstVal::Char(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
         }
-        TypeKind::Int(k) => {
+        TypeKind::Int(k) if !has_reloc => {
             let v: i128 = match k {
                 IntKind::I8 => i128::from(slice[0] as i8),
                 IntKind::U8 => i128::from(slice[0]),
@@ -410,12 +414,12 @@ fn decode_const_val(
             };
             ConstVal::Int(v)
         }
-        TypeKind::Float(FloatKind::F32) => {
+        TypeKind::Float(FloatKind::F32) if !has_reloc => {
             let mut a = [0u8; 4];
             a.copy_from_slice(slice);
             ConstVal::Float(f64::from(f32::from_bits(u32::from_le_bytes(a))))
         }
-        TypeKind::Float(FloatKind::F64) => {
+        TypeKind::Float(FloatKind::F64) if !has_reloc => {
             let mut a = [0u8; 8];
             a.copy_from_slice(slice);
             ConstVal::Float(f64::from_bits(u64::from_le_bytes(a)))

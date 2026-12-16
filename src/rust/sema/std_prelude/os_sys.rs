@@ -11,12 +11,35 @@ pub mod env {
     #[no_mangle]
     pub static mut __badc_rs_argv: *const *const u8 = 0 as *const *const u8;
 
+    #[cfg(not(windows))]
     extern "C" {
         fn getenv(name: *const crate::ffi::c_char) -> *const crate::ffi::c_char;
         fn setenv(name: *const crate::ffi::c_char, value: *const crate::ffi::c_char, overwrite: i32) -> i32;
         fn unsetenv(name: *const crate::ffi::c_char) -> i32;
         fn getcwd(buf: *mut crate::ffi::c_char, size: usize) -> *mut crate::ffi::c_char;
         fn chdir(path: *const crate::ffi::c_char) -> i32;
+    }
+    #[cfg(windows)]
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetEnvironmentVariableA(
+            lpName: *const crate::ffi::c_char,
+            lpBuffer: *mut crate::ffi::c_char,
+            nSize: u32,
+        ) -> u32;
+        fn SetEnvironmentVariableA(
+            lpName: *const crate::ffi::c_char,
+            lpValue: *const crate::ffi::c_char,
+        ) -> i32;
+        fn GetCurrentDirectoryA(nBufferLength: u32, lpBuffer: *mut crate::ffi::c_char) -> u32;
+        fn SetCurrentDirectoryA(lpPathName: *const crate::ffi::c_char) -> i32;
+        fn GetModuleFileNameA(
+            hModule: *mut u8,
+            lpFilename: *mut crate::ffi::c_char,
+            nSize: u32,
+        ) -> u32;
+        fn GetTempPathA(nBufferLength: u32, lpBuffer: *mut crate::ffi::c_char) -> u32;
+        fn GetLastError() -> u32;
     }
 
     #[derive(Clone, PartialEq, Eq, Debug)]
@@ -42,14 +65,51 @@ pub mod env {
             Result::Ok(c) => c,
             Result::Err(_) => return Result::Err(VarError::NotPresent),
         };
-        let p = unsafe { getenv(c.as_ptr()) };
-        if (p as usize) == 0 {
-            return Result::Err(VarError::NotPresent);
+        #[cfg(windows)]
+        {
+            let mut buf = crate::vec::Vec::<u8>::with_capacity(256);
+            let mut cap: usize = 256;
+            loop {
+                buf.clear();
+                let mut i: usize = 0;
+                while i < cap {
+                    buf.push(0);
+                    i += 1;
+                }
+                let n = unsafe {
+                    GetEnvironmentVariableA(
+                        c.as_ptr(),
+                        buf.as_mut_ptr() as *mut crate::ffi::c_char,
+                        cap as u32,
+                    )
+                } as usize;
+                if n == 0 {
+                    if unsafe { GetLastError() } == 203 {
+                        return Result::Err(VarError::NotPresent);
+                    }
+                    return Result::Ok(String::new());
+                }
+                if n < cap {
+                    buf.truncate(n);
+                    return match String::from_utf8(buf) {
+                        Result::Ok(s) => Result::Ok(s),
+                        Result::Err(_) => Result::Err(VarError::NotUnicode(OsString::new())),
+                    };
+                }
+                cap = n + 1;
+            }
         }
-        let cs = unsafe { CStr::from_ptr(p) };
-        match cs.to_str() {
-            Result::Ok(s) => Result::Ok(String::from(s)),
-            Result::Err(_) => Result::Err(VarError::NotUnicode(OsString::new())),
+        #[cfg(not(windows))]
+        {
+            let p = unsafe { getenv(c.as_ptr()) };
+            if (p as usize) == 0 {
+                return Result::Err(VarError::NotPresent);
+            }
+            let cs = unsafe { CStr::from_ptr(p) };
+            match cs.to_str() {
+                Result::Ok(s) => Result::Ok(String::from(s)),
+                Result::Err(_) => Result::Err(VarError::NotUnicode(OsString::new())),
+            }
         }
     }
 
@@ -61,7 +121,11 @@ pub mod env {
     }
 
     pub fn home_dir() -> Option<PathBuf> {
-        match var_os("HOME") {
+        #[cfg(windows)]
+        let key = "USERPROFILE";
+        #[cfg(not(windows))]
+        let key = "HOME";
+        match var_os(key) {
             Option::Some(h) => Option::Some(PathBuf::from(h)),
             Option::None => Option::None,
         }
@@ -83,6 +147,9 @@ pub mod env {
         if let Result::Ok(k) = CString::new(ks.as_bytes())
             && let Result::Ok(v) = CString::new(vs.as_bytes())
         {
+            #[cfg(windows)]
+            unsafe { let _ = SetEnvironmentVariableA(k.as_ptr(), v.as_ptr()); }
+            #[cfg(not(windows))]
             unsafe { let _ = setenv(k.as_ptr(), v.as_ptr(), 1); }
         }
     }
@@ -92,20 +159,38 @@ pub mod env {
             .to_str()
             .unwrap_or("");
         if let Result::Ok(k) = CString::new(ks.as_bytes()) {
+            #[cfg(windows)]
+            unsafe { let _ = SetEnvironmentVariableA(k.as_ptr(), 0 as *const crate::ffi::c_char); }
+            #[cfg(not(windows))]
             unsafe { let _ = unsetenv(k.as_ptr()); }
         }
     }
 
     pub fn current_dir() -> IoResult<PathBuf> {
-        let mut buf = [0u8; 1024];
-        let p = unsafe { getcwd(buf.as_mut_ptr() as *mut crate::ffi::c_char, 1024) };
-        if (p as usize) == 0 {
-            return Result::Err(Error::from(ErrorKind::Other));
+        #[cfg(windows)]
+        {
+            let mut buf = [0u8; 4096];
+            let n = unsafe {
+                GetCurrentDirectoryA(4096, buf.as_mut_ptr() as *mut crate::ffi::c_char)
+            } as usize;
+            if n == 0 || n >= 4096 {
+                return Result::Err(Error::last_os_error());
+            }
+            let s = String::from_utf8_lossy(&buf[..n]).into_owned();
+            return Result::Ok(PathBuf::from(s));
         }
-        let cs = unsafe { CStr::from_ptr(p as *const crate::ffi::c_char) };
-        match cs.to_str() {
-            Result::Ok(s) => Result::Ok(PathBuf::from(s)),
-            Result::Err(_) => Result::Err(Error::from(ErrorKind::InvalidData)),
+        #[cfg(not(windows))]
+        {
+            let mut buf = [0u8; 1024];
+            let p = unsafe { getcwd(buf.as_mut_ptr() as *mut crate::ffi::c_char, 1024) };
+            if (p as usize) == 0 {
+                return Result::Err(Error::from(ErrorKind::Other));
+            }
+            let cs = unsafe { CStr::from_ptr(p as *const crate::ffi::c_char) };
+            match cs.to_str() {
+                Result::Ok(s) => Result::Ok(PathBuf::from(s)),
+                Result::Err(_) => Result::Err(Error::from(ErrorKind::InvalidData)),
+            }
         }
     }
 
@@ -115,24 +200,61 @@ pub mod env {
             Result::Ok(c) => c,
             Result::Err(_) => return Result::Err(Error::from(ErrorKind::InvalidInput)),
         };
-        if unsafe { chdir(cs.as_ptr()) } == 0 {
-            Result::Ok(())
-        } else {
-            Result::Err(Error::last_os_error())
+        #[cfg(windows)]
+        {
+            if unsafe { SetCurrentDirectoryA(cs.as_ptr()) } != 0 {
+                Result::Ok(())
+            } else {
+                Result::Err(Error::last_os_error())
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            if unsafe { chdir(cs.as_ptr()) } == 0 {
+                Result::Ok(())
+            } else {
+                Result::Err(Error::last_os_error())
+            }
         }
     }
 
     pub fn temp_dir() -> PathBuf {
-        match var("TMPDIR") {
-            Result::Ok(s) => PathBuf::from(s.as_str()),
-            Result::Err(_) => PathBuf::from("/tmp"),
+        #[cfg(windows)]
+        {
+            let mut buf = [0u8; 1024];
+            let n = unsafe { GetTempPathA(1024, buf.as_mut_ptr() as *mut crate::ffi::c_char) } as usize;
+            if n > 0 && n < 1024 {
+                return PathBuf::from(String::from_utf8_lossy(&buf[..n]).into_owned());
+            }
+            return PathBuf::from("C:\\Windows\\Temp");
+        }
+        #[cfg(not(windows))]
+        {
+            match var("TMPDIR") {
+                Result::Ok(s) => PathBuf::from(s.as_str()),
+                Result::Err(_) => PathBuf::from("/tmp"),
+            }
         }
     }
 
     pub fn current_exe() -> IoResult<PathBuf> {
-        match args().next() {
-            Option::Some(s) => Result::Ok(PathBuf::from(s.as_str())),
-            Option::None => Result::Err(Error::from(ErrorKind::NotFound)),
+        #[cfg(windows)]
+        {
+            let mut buf = [0u8; 4096];
+            let n = unsafe {
+                GetModuleFileNameA(0 as *mut u8, buf.as_mut_ptr() as *mut crate::ffi::c_char, 4096)
+            } as usize;
+            if n == 0 || n >= 4096 {
+                return Result::Err(Error::last_os_error());
+            }
+            return Result::Ok(PathBuf::from(String::from_utf8_lossy(&buf[..n]).into_owned()));
+        }
+        #[cfg(not(windows))]
+        {
+            match args().next() {
+                Option::Some(s) => Result::Ok(PathBuf::from(s.as_str())),
+                Option::None => Result::Err(Error::from(ErrorKind::NotFound)),
+            }
         }
     }
 
@@ -248,8 +370,12 @@ pub mod env {
     pub fn split_paths<T: crate::convert::AsRef<crate::ffi::OsStr>>(unparsed: &T) -> SplitPaths {
         let s = <T as crate::convert::AsRef<crate::ffi::OsStr>>::as_ref(unparsed).to_str().unwrap_or("");
         let mut items: crate::vec::Vec<PathBuf> = crate::vec::Vec::new();
+        #[cfg(windows)]
+        let sep = ';';
+        #[cfg(not(windows))]
+        let sep = ':';
         if !s.is_empty() {
-            let mut it = s.split(':');
+            let mut it = s.split(sep);
             while let Option::Some(part) = it.next() {
                 items.push(PathBuf::from(part));
             }
@@ -275,6 +401,9 @@ pub mod env {
         #[cfg(windows)]
         pub const FAMILY: &str = "windows";
 
+        #[cfg(windows)]
+        pub const DLL_PREFIX: &str = "";
+        #[cfg(not(windows))]
         pub const DLL_PREFIX: &str = "lib";
         #[cfg(target_os = "macos")]
         pub const DLL_SUFFIX: &str = ".dylib";
@@ -282,7 +411,13 @@ pub mod env {
         pub const DLL_SUFFIX: &str = ".so";
         #[cfg(target_os = "windows")]
         pub const DLL_SUFFIX: &str = ".dll";
+        #[cfg(windows)]
+        pub const EXE_SUFFIX: &str = ".exe";
+        #[cfg(not(windows))]
         pub const EXE_SUFFIX: &str = "";
+        #[cfg(windows)]
+        pub const EXE_EXTENSION: &str = "exe";
+        #[cfg(not(windows))]
         pub const EXE_EXTENSION: &str = "";
     }
 }
@@ -299,9 +434,12 @@ pub mod process {
     extern "C" {
         #[link_name = "exit"]
         fn c_exit(status: i32) -> !;
-        fn _exit(status: i32) -> !;
         #[link_name = "abort"]
         fn c_abort() -> !;
+    }
+    #[cfg(not(windows))]
+    extern "C" {
+        fn _exit(status: i32) -> !;
         fn getpid() -> i32;
         fn fork() -> i32;
         fn execvp(file: *const crate::ffi::c_char, argv: *const *const crate::ffi::c_char) -> i32;
@@ -318,6 +456,59 @@ pub mod process {
         fn unsetenv(name: *const crate::ffi::c_char) -> i32;
         fn chdir(path: *const crate::ffi::c_char) -> i32;
     }
+    #[cfg(windows)]
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcessId() -> u32;
+        fn TerminateProcess(hProcess: *mut u8, uExitCode: u32) -> i32;
+        fn WaitForSingleObject(hHandle: *mut u8, dwMilliseconds: u32) -> u32;
+        fn GetExitCodeProcess(hProcess: *mut u8, lpExitCode: *mut u32) -> i32;
+        fn CloseHandle(hObject: *mut u8) -> i32;
+        fn CreatePipe(
+            hReadPipe: *mut *mut u8,
+            hWritePipe: *mut *mut u8,
+            lpPipeAttributes: *mut u8,
+            nSize: u32,
+        ) -> i32;
+        fn SetHandleInformation(hObject: *mut u8, dwMask: u32, dwFlags: u32) -> i32;
+        fn GetStdHandle(nStdHandle: u32) -> *mut u8;
+        fn ReadFile(
+            hFile: *mut u8,
+            lpBuffer: *mut u8,
+            nNumberOfBytesToRead: u32,
+            lpNumberOfBytesRead: *mut u32,
+            lpOverlapped: *mut u8,
+        ) -> i32;
+        fn WriteFile(
+            hFile: *mut u8,
+            lpBuffer: *const u8,
+            nNumberOfBytesToWrite: u32,
+            lpNumberOfBytesWritten: *mut u32,
+            lpOverlapped: *mut u8,
+        ) -> i32;
+        fn CreateFileA(
+            lpFileName: *const crate::ffi::c_char,
+            dwDesiredAccess: u32,
+            dwShareMode: u32,
+            lpSecurityAttributes: *mut u8,
+            dwCreationDisposition: u32,
+            dwFlagsAndAttributes: u32,
+            hTemplateFile: *mut u8,
+        ) -> *mut u8;
+        fn CreateProcessA(
+            lpApplicationName: *const crate::ffi::c_char,
+            lpCommandLine: *mut crate::ffi::c_char,
+            lpProcessAttributes: *mut u8,
+            lpThreadAttributes: *mut u8,
+            bInheritHandles: i32,
+            dwCreationFlags: u32,
+            lpEnvironment: *mut u8,
+            lpCurrentDirectory: *const crate::ffi::c_char,
+            lpStartupInfo: *mut u8,
+            lpProcessInformation: *mut u8,
+        ) -> i32;
+        fn GetLastError() -> u32;
+    }
 
     pub fn exit(code: i32) -> ! {
         unsafe { c_exit(code) }
@@ -326,7 +517,10 @@ pub mod process {
         unsafe { c_abort() }
     }
     pub fn id() -> u32 {
-        unsafe { getpid() as u32 }
+        #[cfg(windows)]
+        { unsafe { GetCurrentProcessId() } }
+        #[cfg(not(windows))]
+        { unsafe { getpid() as u32 } }
     }
 
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -367,10 +561,15 @@ pub mod process {
         pub fn __raw(&self) -> i32 { self.raw }
         pub fn success(&self) -> bool { self.raw == 0 }
         pub fn code(&self) -> Option<i32> {
-            if (self.raw & 0x7f) == 0 {
-                Option::Some((self.raw >> 8) & 0xff)
-            } else {
-                Option::None
+            #[cfg(windows)]
+            { Option::Some(self.raw) }
+            #[cfg(not(windows))]
+            {
+                if (self.raw & 0x7f) == 0 {
+                    Option::Some((self.raw >> 8) & 0xff)
+                } else {
+                    Option::None
+                }
             }
         }
     }
@@ -393,11 +592,34 @@ pub mod process {
     pub struct Stdio {
         mode: u8,
         fd: i32,
+        #[cfg(windows)]
+        handle: *mut u8,
     }
     impl Stdio {
-        pub fn inherit() -> Stdio { Stdio { mode: 0, fd: -1 } }
-        pub fn piped() -> Stdio { Stdio { mode: 1, fd: -1 } }
-        pub fn null() -> Stdio { Stdio { mode: 2, fd: -1 } }
+        pub fn inherit() -> Stdio {
+            Stdio {
+                mode: 0,
+                fd: -1,
+                #[cfg(windows)]
+                handle: 0 as *mut u8,
+            }
+        }
+        pub fn piped() -> Stdio {
+            Stdio {
+                mode: 1,
+                fd: -1,
+                #[cfg(windows)]
+                handle: 0 as *mut u8,
+            }
+        }
+        pub fn null() -> Stdio {
+            Stdio {
+                mode: 2,
+                fd: -1,
+                #[cfg(windows)]
+                handle: 0 as *mut u8,
+            }
+        }
     }
     #[cfg(not(target_os = "windows"))]
     impl crate::convert::From<crate::io::PipeReader> for Stdio {
@@ -423,86 +645,177 @@ pub mod process {
             Stdio { mode: 3, fd: crate::os::fd::IntoRawFd::into_raw_fd(fd) }
         }
     }
+    #[cfg(target_os = "windows")]
+    impl crate::convert::From<crate::io::PipeReader> for Stdio {
+        fn from(r: crate::io::PipeReader) -> Stdio {
+            Stdio { mode: 3, fd: -1, handle: crate::os::windows::io::IntoRawHandle::into_raw_handle(r) as *mut u8 }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    impl crate::convert::From<crate::io::PipeWriter> for Stdio {
+        fn from(w: crate::io::PipeWriter) -> Stdio {
+            Stdio { mode: 3, fd: -1, handle: crate::os::windows::io::IntoRawHandle::into_raw_handle(w) as *mut u8 }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    impl crate::convert::From<crate::fs::File> for Stdio {
+        fn from(f: crate::fs::File) -> Stdio {
+            Stdio { mode: 3, fd: -1, handle: f.__into_raw_handle() }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    impl crate::convert::From<crate::os::windows::io::OwnedHandle> for Stdio {
+        fn from(h: crate::os::windows::io::OwnedHandle) -> Stdio {
+            Stdio { mode: 3, fd: -1, handle: crate::os::windows::io::IntoRawHandle::into_raw_handle(h) as *mut u8 }
+        }
+    }
     impl crate::convert::From<ChildStdin> for Stdio {
-        fn from(c: ChildStdin) -> Stdio { Stdio { mode: 3, fd: c.fd } }
+        fn from(mut c: ChildStdin) -> Stdio {
+            #[cfg(windows)]
+            { let h = c.handle; c.handle = 0 as *mut u8; Stdio { mode: 3, fd: -1, handle: h } }
+            #[cfg(not(windows))]
+            { let fd = c.fd; c.fd = -1; Stdio { mode: 3, fd } }
+        }
     }
     impl crate::convert::From<ChildStdout> for Stdio {
-        fn from(c: ChildStdout) -> Stdio { Stdio { mode: 3, fd: c.fd } }
+        fn from(mut c: ChildStdout) -> Stdio {
+            #[cfg(windows)]
+            { let h = c.handle; c.handle = 0 as *mut u8; Stdio { mode: 3, fd: -1, handle: h } }
+            #[cfg(not(windows))]
+            { let fd = c.fd; c.fd = -1; Stdio { mode: 3, fd } }
+        }
     }
     impl crate::convert::From<ChildStderr> for Stdio {
-        fn from(c: ChildStderr) -> Stdio { Stdio { mode: 3, fd: c.fd } }
+        fn from(mut c: ChildStderr) -> Stdio {
+            #[cfg(windows)]
+            { let h = c.handle; c.handle = 0 as *mut u8; Stdio { mode: 3, fd: -1, handle: h } }
+            #[cfg(not(windows))]
+            { let fd = c.fd; c.fd = -1; Stdio { mode: 3, fd } }
+        }
     }
 
     pub struct ChildStdin {
         fd: i32,
+        #[cfg(windows)]
+        handle: *mut u8,
     }
     impl crate::io::Write for ChildStdin {
         fn write(&mut self, buf: &[u8]) -> IoResult<usize> {
-            if self.fd < 0 {
-                return Result::Ok(buf.len());
+            #[cfg(windows)]
+            {
+                if (self.handle as usize) == 0 || (self.handle as isize) == -1 { return Result::Ok(buf.len()); }
+                let to_write = if buf.len() > 0x7FFF_FFFFusize { 0x7FFF_FFFFu32 } else { buf.len() as u32 };
+                let mut written: u32 = 0;
+                if unsafe { WriteFile(self.handle, buf.as_ptr(), to_write, &mut written as *mut u32, 0 as *mut u8) } == 0 {
+                    return Result::Err(Error::last_os_error());
+                }
+                return Result::Ok(written as usize);
             }
-            let n = unsafe { c_write(self.fd, buf.as_ptr(), buf.len()) };
-            if n < 0 {
-                Result::Err(Error::from(ErrorKind::Other))
-            } else {
-                Result::Ok(n as usize)
+            #[cfg(not(windows))]
+            {
+                if self.fd < 0 { return Result::Ok(buf.len()); }
+                let n = unsafe { c_write(self.fd, buf.as_ptr(), buf.len()) };
+                if n < 0 { Result::Err(Error::from(ErrorKind::Other)) } else { Result::Ok(n as usize) }
             }
         }
         fn flush(&mut self) -> IoResult<()> { Result::Ok(()) }
     }
     impl crate::ops::Drop for ChildStdin {
         fn drop(&mut self) {
-            if self.fd >= 0 {
-                unsafe { let _ = close(self.fd); }
-                self.fd = -1;
+            #[cfg(windows)]
+            {
+                if (self.handle as usize) != 0 && (self.handle as isize) != -1 {
+                    unsafe { let _ = CloseHandle(self.handle); }
+                    self.handle = 0 as *mut u8;
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                if self.fd >= 0 { unsafe { let _ = close(self.fd); } self.fd = -1; }
             }
         }
     }
     pub struct ChildStdout {
         fd: i32,
+        #[cfg(windows)]
+        handle: *mut u8,
     }
     impl crate::io::Read for ChildStdout {
         fn read(&mut self, buf: &mut [u8]) -> IoResult<usize> {
-            if self.fd < 0 {
-                return Result::Ok(0);
+            #[cfg(windows)]
+            {
+                if (self.handle as usize) == 0 || (self.handle as isize) == -1 { return Result::Ok(0); }
+                let to_read = if buf.len() > 0x7FFF_FFFFusize { 0x7FFF_FFFFu32 } else { buf.len() as u32 };
+                let mut nread: u32 = 0;
+                if unsafe { ReadFile(self.handle, buf.as_mut_ptr(), to_read, &mut nread as *mut u32, 0 as *mut u8) } == 0 {
+                    let err = unsafe { GetLastError() };
+                    if err == 109 { return Result::Ok(0); }
+                    return Result::Err(Error::from_raw_os_error(err as i32));
+                }
+                return Result::Ok(nread as usize);
             }
-            let n = unsafe { read(self.fd, buf.as_mut_ptr(), buf.len()) };
-            if n < 0 {
-                Result::Err(Error::from(ErrorKind::Other))
-            } else {
-                Result::Ok(n as usize)
+            #[cfg(not(windows))]
+            {
+                if self.fd < 0 { return Result::Ok(0); }
+                let n = unsafe { read(self.fd, buf.as_mut_ptr(), buf.len()) };
+                if n < 0 { Result::Err(Error::from(ErrorKind::Other)) } else { Result::Ok(n as usize) }
             }
         }
     }
     impl crate::ops::Drop for ChildStdout {
         fn drop(&mut self) {
-            if self.fd >= 0 {
-                unsafe { let _ = close(self.fd); }
-                self.fd = -1;
+            #[cfg(windows)]
+            {
+                if (self.handle as usize) != 0 && (self.handle as isize) != -1 {
+                    unsafe { let _ = CloseHandle(self.handle); }
+                    self.handle = 0 as *mut u8;
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                if self.fd >= 0 { unsafe { let _ = close(self.fd); } self.fd = -1; }
             }
         }
     }
     pub struct ChildStderr {
         fd: i32,
+        #[cfg(windows)]
+        handle: *mut u8,
     }
     impl crate::io::Read for ChildStderr {
         fn read(&mut self, buf: &mut [u8]) -> IoResult<usize> {
-            if self.fd < 0 {
-                return Result::Ok(0);
+            #[cfg(windows)]
+            {
+                if (self.handle as usize) == 0 || (self.handle as isize) == -1 { return Result::Ok(0); }
+                let to_read = if buf.len() > 0x7FFF_FFFFusize { 0x7FFF_FFFFu32 } else { buf.len() as u32 };
+                let mut nread: u32 = 0;
+                if unsafe { ReadFile(self.handle, buf.as_mut_ptr(), to_read, &mut nread as *mut u32, 0 as *mut u8) } == 0 {
+                    let err = unsafe { GetLastError() };
+                    if err == 109 { return Result::Ok(0); }
+                    return Result::Err(Error::from_raw_os_error(err as i32));
+                }
+                return Result::Ok(nread as usize);
             }
-            let n = unsafe { read(self.fd, buf.as_mut_ptr(), buf.len()) };
-            if n < 0 {
-                Result::Err(Error::from(ErrorKind::Other))
-            } else {
-                Result::Ok(n as usize)
+            #[cfg(not(windows))]
+            {
+                if self.fd < 0 { return Result::Ok(0); }
+                let n = unsafe { read(self.fd, buf.as_mut_ptr(), buf.len()) };
+                if n < 0 { Result::Err(Error::from(ErrorKind::Other)) } else { Result::Ok(n as usize) }
             }
         }
     }
     impl crate::ops::Drop for ChildStderr {
         fn drop(&mut self) {
-            if self.fd >= 0 {
-                unsafe { let _ = close(self.fd); }
-                self.fd = -1;
+            #[cfg(windows)]
+            {
+                if (self.handle as usize) != 0 && (self.handle as isize) != -1 {
+                    unsafe { let _ = CloseHandle(self.handle); }
+                    self.handle = 0 as *mut u8;
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                if self.fd >= 0 { unsafe { let _ = close(self.fd); } self.fd = -1; }
             }
         }
     }
@@ -512,7 +825,18 @@ pub mod process {
         pub stdout: crate::option::Option<ChildStdout>,
         pub stderr: crate::option::Option<ChildStderr>,
         pid: i32,
+        #[cfg(windows)]
+        h_process: *mut u8,
         exited: crate::option::Option<ExitStatus>,
+    }
+    #[cfg(windows)]
+    impl crate::ops::Drop for Child {
+        fn drop(&mut self) {
+            if (self.h_process as usize) != 0 && (self.h_process as isize) != -1 {
+                unsafe { let _ = CloseHandle(self.h_process); }
+                self.h_process = 0 as *mut u8;
+            }
+        }
     }
     impl Child {
         pub fn id(&self) -> u32 { self.pid as u32 }
@@ -520,46 +844,108 @@ pub mod process {
             if self.exited.is_some() {
                 return Result::Ok(());
             }
-            if self.pid > 0 {
-                unsafe { let _ = kill(self.pid, 9); }
+            #[cfg(windows)]
+            {
+                if (self.h_process as usize) != 0 && (self.h_process as isize) != -1 {
+                    if unsafe { TerminateProcess(self.h_process, 1) } == 0 {
+                        return Result::Err(Error::last_os_error());
+                    }
+                }
+                return Result::Ok(());
             }
-            Result::Ok(())
+            #[cfg(not(windows))]
+            {
+                if self.pid > 0 {
+                    unsafe { let _ = kill(self.pid, 9); }
+                }
+                Result::Ok(())
+            }
         }
         pub fn wait(&mut self) -> IoResult<ExitStatus> {
             if let crate::option::Option::Some(st) = self.exited {
                 return Result::Ok(st);
             }
-            let mut raw: i32 = 0;
-            let r = unsafe { waitpid(self.pid, &mut raw, 0) };
-            if r < 0 {
-                return Result::Err(Error::from(ErrorKind::Other));
+            #[cfg(windows)]
+            {
+                if (self.h_process as usize) == 0 || (self.h_process as isize) == -1 {
+                    return Result::Err(Error::from(ErrorKind::InvalidInput));
+                }
+                let _ = unsafe { WaitForSingleObject(self.h_process, 0xFFFF_FFFFu32) };
+                let mut code: u32 = 0;
+                if unsafe { GetExitCodeProcess(self.h_process, &mut code as *mut u32) } == 0 {
+                    return Result::Err(Error::last_os_error());
+                }
+                let st = ExitStatus { raw: code as i32 };
+                self.exited = crate::option::Option::Some(st);
+                return Result::Ok(st);
             }
-            let st = ExitStatus { raw };
-            self.exited = crate::option::Option::Some(st);
-            Result::Ok(st)
+            #[cfg(not(windows))]
+            {
+                let mut raw: i32 = 0;
+                let r = unsafe { waitpid(self.pid, &mut raw, 0) };
+                if r < 0 {
+                    return Result::Err(Error::from(ErrorKind::Other));
+                }
+                let st = ExitStatus { raw };
+                self.exited = crate::option::Option::Some(st);
+                Result::Ok(st)
+            }
         }
         pub fn try_wait(&mut self) -> IoResult<crate::option::Option<ExitStatus>> {
             if let crate::option::Option::Some(st) = self.exited {
                 return Result::Ok(crate::option::Option::Some(st));
             }
-            let mut raw: i32 = 0;
-            let r = unsafe { waitpid(self.pid, &mut raw, 1) };
-            if r < 0 {
-                return Result::Err(Error::from(ErrorKind::Other));
+            #[cfg(windows)]
+            {
+                if (self.h_process as usize) == 0 || (self.h_process as isize) == -1 {
+                    return Result::Err(Error::from(ErrorKind::InvalidInput));
+                }
+                let w = unsafe { WaitForSingleObject(self.h_process, 0) };
+                if w == 0x102u32 {
+                    return Result::Ok(crate::option::Option::None);
+                }
+                if w != 0 {
+                    return Result::Err(Error::last_os_error());
+                }
+                let mut code: u32 = 0;
+                if unsafe { GetExitCodeProcess(self.h_process, &mut code as *mut u32) } == 0 {
+                    return Result::Err(Error::last_os_error());
+                }
+                let st = ExitStatus { raw: code as i32 };
+                self.exited = crate::option::Option::Some(st);
+                return Result::Ok(crate::option::Option::Some(st));
             }
-            if r == 0 {
-                return Result::Ok(crate::option::Option::None);
+            #[cfg(not(windows))]
+            {
+                let mut raw: i32 = 0;
+                let r = unsafe { waitpid(self.pid, &mut raw, 1) };
+                if r < 0 {
+                    return Result::Err(Error::from(ErrorKind::Other));
+                }
+                if r == 0 {
+                    return Result::Ok(crate::option::Option::None);
+                }
+                let st = ExitStatus { raw };
+                self.exited = crate::option::Option::Some(st);
+                Result::Ok(crate::option::Option::Some(st))
             }
-            let st = ExitStatus { raw };
-            self.exited = crate::option::Option::Some(st);
-            Result::Ok(crate::option::Option::Some(st))
         }
         pub fn wait_with_output(mut self) -> IoResult<Output> {
+            let mut stdout: Vec<u8> = Vec::new();
+            let mut stderr: Vec<u8> = Vec::new();
+            let _ = self.stdin.take();
+            if let crate::option::Option::Some(mut out) = self.stdout.take() {
+                let _ = crate::io::Read::read_to_end(&mut out, &mut stdout);
+            }
+            if let crate::option::Option::Some(mut err) = self.stderr.take() {
+                let _ = crate::io::Read::read_to_end(&mut err, &mut stderr);
+            }
             let st = self.wait()?;
-            Result::Ok(Output { status: st, stdout: Vec::new(), stderr: Vec::new() })
+            Result::Ok(Output { status: st, stdout, stderr })
         }
     }
 
+    #[cfg(not(windows))]
     fn read_fd_all(fd: i32) -> Vec<u8> {
         let mut out: Vec<u8> = Vec::new();
         let mut buf: [u8; 512] = [0; 512];
@@ -577,6 +963,38 @@ pub mod process {
         out
     }
 
+    #[cfg(windows)]
+    fn __win_push_quoted_arg(out: &mut String, arg: &str) {
+        let needs_quotes = arg.is_empty() || arg.as_bytes().iter().any(|&b| b == b' ' || b == b'\t' || b == b'"');
+        if !needs_quotes {
+            out.push_str(arg);
+            return;
+        }
+        out.push('"');
+        let bs = arg.as_bytes();
+        let mut i: usize = 0;
+        let mut slashes: usize = 0;
+        while i < bs.len() {
+            if bs[i] == b'\\' {
+                slashes += 1;
+            } else if bs[i] == b'"' {
+                let mut k: usize = 0;
+                while k < slashes * 2 + 1 { out.push('\\'); k += 1; }
+                out.push('"');
+                slashes = 0;
+            } else {
+                let mut k: usize = 0;
+                while k < slashes { out.push('\\'); k += 1; }
+                slashes = 0;
+                out.push(bs[i] as char);
+            }
+            i += 1;
+        }
+        let mut k: usize = 0;
+        while k < slashes * 2 { out.push('\\'); k += 1; }
+        out.push('"');
+    }
+
     pub struct Command {
         program: String,
         args: Vec<String>,
@@ -588,6 +1006,12 @@ pub mod process {
         stdin_fd: i32,
         stdout_fd: i32,
         stderr_fd: i32,
+        #[cfg(windows)]
+        stdin_handle: *mut u8,
+        #[cfg(windows)]
+        stdout_handle: *mut u8,
+        #[cfg(windows)]
+        stderr_handle: *mut u8,
         uid: crate::option::Option<u32>,
         gid: crate::option::Option<u32>,
     }
@@ -617,6 +1041,12 @@ pub mod process {
                 stdin_fd: -1,
                 stdout_fd: -1,
                 stderr_fd: -1,
+                #[cfg(windows)]
+                stdin_handle: 0 as *mut u8,
+                #[cfg(windows)]
+                stdout_handle: 0 as *mut u8,
+                #[cfg(windows)]
+                stderr_handle: 0 as *mut u8,
                 uid: crate::option::Option::None,
                 gid: crate::option::Option::None,
             }
@@ -702,22 +1132,29 @@ pub mod process {
             let s: Stdio = cfg.into();
             self.stdin_cfg = s.mode;
             self.stdin_fd = s.fd;
+            #[cfg(windows)]
+            { self.stdin_handle = s.handle; }
             self
         }
         pub fn stdout<T: crate::convert::Into<Stdio>>(&mut self, cfg: T) -> &mut Command {
             let s: Stdio = cfg.into();
             self.stdout_cfg = s.mode;
             self.stdout_fd = s.fd;
+            #[cfg(windows)]
+            { self.stdout_handle = s.handle; }
             self
         }
         pub fn stderr<T: crate::convert::Into<Stdio>>(&mut self, cfg: T) -> &mut Command {
             let s: Stdio = cfg.into();
             self.stderr_cfg = s.mode;
             self.stderr_fd = s.fd;
+            #[cfg(windows)]
+            { self.stderr_handle = s.handle; }
             self
         }
         pub fn __set_uid(&mut self, id: u32) -> &mut Command { self.uid = crate::option::Option::Some(id); self }
         pub fn __set_gid(&mut self, id: u32) -> &mut Command { self.gid = crate::option::Option::Some(id); self }
+        #[cfg(not(windows))]
         pub fn __exec(&mut self) -> Error {
             extern "C" {
                 fn setgid(gid: u32) -> i32;
@@ -760,6 +1197,11 @@ pub mod process {
             }
             Error::last_os_error()
         }
+        #[cfg(windows)]
+        pub fn __exec(&mut self) -> Error {
+            Error::from(ErrorKind::Unsupported)
+        }
+        #[cfg(not(windows))]
         fn spawn_inner(&mut self, in_pipe: i32, out_pipe: i32, err_pipe: i32, close_in: i32, close_out: i32, close_err: i32) -> IoResult<i32> {
             let mut cstrings: Vec<CString> = Vec::new();
             let prog_c = match CString::new(self.program.as_bytes()) {
@@ -878,96 +1320,255 @@ pub mod process {
             child.wait()
         }
         pub fn spawn(&mut self) -> IoResult<Child> {
-            let mut in_fds: [i32; 2] = [-1, -1];
-            let mut out_fds: [i32; 2] = [-1, -1];
-            let mut err_fds: [i32; 2] = [-1, -1];
-            if self.stdin_cfg == 1 && unsafe { pipe(in_fds.as_mut_ptr()) } != 0 {
-                return Result::Err(Error::from(ErrorKind::Other));
-            }
-            if self.stdout_cfg == 1 && unsafe { pipe(out_fds.as_mut_ptr()) } != 0 {
-                unsafe {
-                    if in_fds[0] >= 0 { let _ = close(in_fds[0]); }
-                    if in_fds[1] >= 0 { let _ = close(in_fds[1]); }
+            #[cfg(windows)]
+            {
+                let mut cmdline = String::new();
+                __win_push_quoted_arg(&mut cmdline, self.program.as_str());
+                let mut i: usize = 0;
+                while i < self.args.len() {
+                    cmdline.push(' ');
+                    __win_push_quoted_arg(&mut cmdline, self.args[i].as_str());
+                    i += 1;
                 }
-                return Result::Err(Error::from(ErrorKind::Other));
-            }
-            if self.stderr_cfg == 1 && unsafe { pipe(err_fds.as_mut_ptr()) } != 0 {
-                unsafe {
-                    if in_fds[0] >= 0 { let _ = close(in_fds[0]); }
-                    if in_fds[1] >= 0 { let _ = close(in_fds[1]); }
-                    if out_fds[0] >= 0 { let _ = close(out_fds[0]); }
-                    if out_fds[1] >= 0 { let _ = close(out_fds[1]); }
+                let mut cmd_bytes: Vec<u8> = Vec::with_capacity(cmdline.len() + 1);
+                cmd_bytes.extend_from_slice(cmdline.as_bytes());
+                cmd_bytes.push(0);
+                let cwd_c: crate::option::Option<CString> = match &self.cwd {
+                    crate::option::Option::Some(d) => match CString::new(d.as_bytes()) {
+                        Result::Ok(c) => crate::option::Option::Some(c),
+                        Result::Err(_) => return Result::Err(Error::from(ErrorKind::InvalidInput)),
+                    },
+                    crate::option::Option::None => crate::option::Option::None,
+                };
+                let mut sa = [0u8; 24];
+                sa[0] = 24;
+                sa[16] = 1;
+                let mut in_r: *mut u8 = 0 as *mut u8;
+                let mut in_w: *mut u8 = 0 as *mut u8;
+                let mut out_r: *mut u8 = 0 as *mut u8;
+                let mut out_w: *mut u8 = 0 as *mut u8;
+                let mut err_r: *mut u8 = 0 as *mut u8;
+                let mut err_w: *mut u8 = 0 as *mut u8;
+                let mut nul_handles: Vec<*mut u8> = Vec::new();
+                let need_std = self.stdin_cfg != 0 || self.stdout_cfg != 0 || self.stderr_cfg != 0;
+                let h_in: *mut u8 = if self.stdin_cfg == 1 {
+                    if unsafe { CreatePipe(&mut in_r, &mut in_w, sa.as_mut_ptr(), 0) } == 0 {
+                        return Result::Err(Error::last_os_error());
+                    }
+                    unsafe { let _ = SetHandleInformation(in_w, 1, 0); }
+                    in_r
+                } else if self.stdin_cfg == 2 {
+                    let h = unsafe { CreateFileA(b"NUL\0".as_ptr() as *const crate::ffi::c_char, 0x8000_0000u32, 7, sa.as_mut_ptr(), 3, 0x80, 0 as *mut u8) };
+                    nul_handles.push(h);
+                    h
+                } else if self.stdin_cfg == 3 {
+                    unsafe { let _ = SetHandleInformation(self.stdin_handle, 1, 1); }
+                    self.stdin_handle
+                } else {
+                    unsafe { GetStdHandle(0xFFFF_FFF6u32) }
+                };
+                let h_out: *mut u8 = if self.stdout_cfg == 1 {
+                    if unsafe { CreatePipe(&mut out_r, &mut out_w, sa.as_mut_ptr(), 0) } == 0 {
+                        return Result::Err(Error::last_os_error());
+                    }
+                    unsafe { let _ = SetHandleInformation(out_r, 1, 0); }
+                    out_w
+                } else if self.stdout_cfg == 2 {
+                    let h = unsafe { CreateFileA(b"NUL\0".as_ptr() as *const crate::ffi::c_char, 0x4000_0000u32, 7, sa.as_mut_ptr(), 3, 0x80, 0 as *mut u8) };
+                    nul_handles.push(h);
+                    h
+                } else if self.stdout_cfg == 3 {
+                    unsafe { let _ = SetHandleInformation(self.stdout_handle, 1, 1); }
+                    self.stdout_handle
+                } else {
+                    unsafe { GetStdHandle(0xFFFF_FFF5u32) }
+                };
+                let h_err: *mut u8 = if self.stderr_cfg == 1 {
+                    if unsafe { CreatePipe(&mut err_r, &mut err_w, sa.as_mut_ptr(), 0) } == 0 {
+                        return Result::Err(Error::last_os_error());
+                    }
+                    unsafe { let _ = SetHandleInformation(err_r, 1, 0); }
+                    err_w
+                } else if self.stderr_cfg == 2 {
+                    let h = unsafe { CreateFileA(b"NUL\0".as_ptr() as *const crate::ffi::c_char, 0x4000_0000u32, 7, sa.as_mut_ptr(), 3, 0x80, 0 as *mut u8) };
+                    nul_handles.push(h);
+                    h
+                } else if self.stderr_cfg == 3 {
+                    unsafe { let _ = SetHandleInformation(self.stderr_handle, 1, 1); }
+                    self.stderr_handle
+                } else {
+                    unsafe { GetStdHandle(0xFFFF_FFF4u32) }
+                };
+                let mut si = [0u8; 104];
+                si[0] = 104;
+                if need_std {
+                    let fl = 0x0000_0100u32.to_le_bytes();
+                    si[60] = fl[0]; si[61] = fl[1]; si[62] = fl[2]; si[63] = fl[3];
+                    unsafe {
+                        *(si.as_mut_ptr().add(80) as *mut *mut u8) = h_in;
+                        *(si.as_mut_ptr().add(88) as *mut *mut u8) = h_out;
+                        *(si.as_mut_ptr().add(96) as *mut *mut u8) = h_err;
+                    }
                 }
-                return Result::Err(Error::from(ErrorKind::Other));
+                let mut pi = [0u8; 24];
+                let cwd_ptr = match &cwd_c {
+                    crate::option::Option::Some(c) => c.as_ptr(),
+                    crate::option::Option::None => 0 as *const crate::ffi::c_char,
+                };
+                let ok = unsafe {
+                    CreateProcessA(
+                        0 as *const crate::ffi::c_char,
+                        cmd_bytes.as_mut_ptr() as *mut crate::ffi::c_char,
+                        0 as *mut u8,
+                        0 as *mut u8,
+                        if need_std { 1 } else { 0 },
+                        0,
+                        0 as *mut u8,
+                        cwd_ptr,
+                        si.as_mut_ptr(),
+                        pi.as_mut_ptr(),
+                    )
+                };
+                unsafe {
+                    if (in_r as usize) != 0 { let _ = CloseHandle(in_r); }
+                    if (out_w as usize) != 0 { let _ = CloseHandle(out_w); }
+                    if (err_w as usize) != 0 { let _ = CloseHandle(err_w); }
+                    for nh in &nul_handles {
+                        if (*nh as usize) != 0 && (*nh as isize) != -1 { let _ = CloseHandle(*nh); }
+                    }
+                    if self.stdin_cfg == 3 && (self.stdin_handle as usize) != 0 { let _ = CloseHandle(self.stdin_handle); self.stdin_handle = 0 as *mut u8; }
+                    if self.stdout_cfg == 3 && (self.stdout_handle as usize) != 0 { let _ = CloseHandle(self.stdout_handle); self.stdout_handle = 0 as *mut u8; }
+                    if self.stderr_cfg == 3 && (self.stderr_handle as usize) != 0 { let _ = CloseHandle(self.stderr_handle); self.stderr_handle = 0 as *mut u8; }
+                }
+                if ok == 0 {
+                    let err = Error::last_os_error();
+                    unsafe {
+                        if (in_w as usize) != 0 { let _ = CloseHandle(in_w); }
+                        if (out_r as usize) != 0 { let _ = CloseHandle(out_r); }
+                        if (err_r as usize) != 0 { let _ = CloseHandle(err_r); }
+                    }
+                    return Result::Err(err);
+                }
+                let h_proc = unsafe { *(pi.as_ptr() as *const *mut u8) };
+                let h_thr = unsafe { *(pi.as_ptr().add(8) as *const *mut u8) };
+                let pid = u32::from_le_bytes([pi[16], pi[17], pi[18], pi[19]]) as i32;
+                if (h_thr as usize) != 0 { unsafe { let _ = CloseHandle(h_thr); } }
+                return Result::Ok(Child {
+                    stdin: if (in_w as usize) != 0 { crate::option::Option::Some(ChildStdin { fd: -1, handle: in_w }) } else { crate::option::Option::None },
+                    stdout: if (out_r as usize) != 0 { crate::option::Option::Some(ChildStdout { fd: -1, handle: out_r }) } else { crate::option::Option::None },
+                    stderr: if (err_r as usize) != 0 { crate::option::Option::Some(ChildStderr { fd: -1, handle: err_r }) } else { crate::option::Option::None },
+                    pid,
+                    h_process: h_proc,
+                    exited: crate::option::Option::None,
+                });
             }
-            let pid = match self.spawn_inner(in_fds[0], out_fds[1], err_fds[1], in_fds[1], out_fds[0], err_fds[0]) {
-                Result::Ok(p) => p,
-                Result::Err(e) => {
+            #[cfg(not(windows))]
+            {
+                let mut in_fds: [i32; 2] = [-1, -1];
+                let mut out_fds: [i32; 2] = [-1, -1];
+                let mut err_fds: [i32; 2] = [-1, -1];
+                if self.stdin_cfg == 1 && unsafe { pipe(in_fds.as_mut_ptr()) } != 0 {
+                    return Result::Err(Error::from(ErrorKind::Other));
+                }
+                if self.stdout_cfg == 1 && unsafe { pipe(out_fds.as_mut_ptr()) } != 0 {
+                    unsafe {
+                        if in_fds[0] >= 0 { let _ = close(in_fds[0]); }
+                        if in_fds[1] >= 0 { let _ = close(in_fds[1]); }
+                    }
+                    return Result::Err(Error::from(ErrorKind::Other));
+                }
+                if self.stderr_cfg == 1 && unsafe { pipe(err_fds.as_mut_ptr()) } != 0 {
                     unsafe {
                         if in_fds[0] >= 0 { let _ = close(in_fds[0]); }
                         if in_fds[1] >= 0 { let _ = close(in_fds[1]); }
                         if out_fds[0] >= 0 { let _ = close(out_fds[0]); }
                         if out_fds[1] >= 0 { let _ = close(out_fds[1]); }
-                        if err_fds[0] >= 0 { let _ = close(err_fds[0]); }
-                        if err_fds[1] >= 0 { let _ = close(err_fds[1]); }
                     }
-                    return Result::Err(e);
+                    return Result::Err(Error::from(ErrorKind::Other));
                 }
-            };
-            unsafe {
-                if in_fds[0] >= 0 { let _ = close(in_fds[0]); }
-                if out_fds[1] >= 0 { let _ = close(out_fds[1]); }
-                if err_fds[1] >= 0 { let _ = close(err_fds[1]); }
-                if self.stdin_cfg == 3 && self.stdin_fd >= 0 { let _ = close(self.stdin_fd); self.stdin_fd = -1; }
-                if self.stdout_cfg == 3 && self.stdout_fd >= 0 { let _ = close(self.stdout_fd); self.stdout_fd = -1; }
-                if self.stderr_cfg == 3 && self.stderr_fd >= 0 { let _ = close(self.stderr_fd); self.stderr_fd = -1; }
+                let pid = match self.spawn_inner(in_fds[0], out_fds[1], err_fds[1], in_fds[1], out_fds[0], err_fds[0]) {
+                    Result::Ok(p) => p,
+                    Result::Err(e) => {
+                        unsafe {
+                            if in_fds[0] >= 0 { let _ = close(in_fds[0]); }
+                            if in_fds[1] >= 0 { let _ = close(in_fds[1]); }
+                            if out_fds[0] >= 0 { let _ = close(out_fds[0]); }
+                            if out_fds[1] >= 0 { let _ = close(out_fds[1]); }
+                            if err_fds[0] >= 0 { let _ = close(err_fds[0]); }
+                            if err_fds[1] >= 0 { let _ = close(err_fds[1]); }
+                        }
+                        return Result::Err(e);
+                    }
+                };
+                unsafe {
+                    if in_fds[0] >= 0 { let _ = close(in_fds[0]); }
+                    if out_fds[1] >= 0 { let _ = close(out_fds[1]); }
+                    if err_fds[1] >= 0 { let _ = close(err_fds[1]); }
+                    if self.stdin_cfg == 3 && self.stdin_fd >= 0 { let _ = close(self.stdin_fd); self.stdin_fd = -1; }
+                    if self.stdout_cfg == 3 && self.stdout_fd >= 0 { let _ = close(self.stdout_fd); self.stdout_fd = -1; }
+                    if self.stderr_cfg == 3 && self.stderr_fd >= 0 { let _ = close(self.stderr_fd); self.stderr_fd = -1; }
+                }
+                Result::Ok(Child {
+                    stdin: if in_fds[1] >= 0 { crate::option::Option::Some(ChildStdin { fd: in_fds[1] }) } else { crate::option::Option::None },
+                    stdout: if out_fds[0] >= 0 { crate::option::Option::Some(ChildStdout { fd: out_fds[0] }) } else { crate::option::Option::None },
+                    stderr: if err_fds[0] >= 0 { crate::option::Option::Some(ChildStderr { fd: err_fds[0] }) } else { crate::option::Option::None },
+                    pid,
+                    exited: crate::option::Option::None,
+                })
             }
-            Result::Ok(Child {
-                stdin: if in_fds[1] >= 0 { crate::option::Option::Some(ChildStdin { fd: in_fds[1] }) } else { crate::option::Option::None },
-                stdout: if out_fds[0] >= 0 { crate::option::Option::Some(ChildStdout { fd: out_fds[0] }) } else { crate::option::Option::None },
-                stderr: if err_fds[0] >= 0 { crate::option::Option::Some(ChildStderr { fd: err_fds[0] }) } else { crate::option::Option::None },
-                pid,
-                exited: crate::option::Option::None,
-            })
         }
         pub fn output(&mut self) -> IoResult<Output> {
-            let mut out_fds: [i32; 2] = [-1, -1];
-            let mut err_fds: [i32; 2] = [-1, -1];
-            if unsafe { pipe(out_fds.as_mut_ptr()) } != 0 {
-                return Result::Err(Error::from(ErrorKind::Other));
+            #[cfg(windows)]
+            {
+                let prev_out = self.stdout_cfg;
+                let prev_err = self.stderr_cfg;
+                self.stdout_cfg = 1;
+                self.stderr_cfg = 1;
+                let res = self.spawn();
+                self.stdout_cfg = prev_out;
+                self.stderr_cfg = prev_err;
+                return res?.wait_with_output();
             }
-            if unsafe { pipe(err_fds.as_mut_ptr()) } != 0 {
-                unsafe {
-                    let _ = close(out_fds[0]);
-                    let _ = close(out_fds[1]);
+            #[cfg(not(windows))]
+            {
+                let mut out_fds: [i32; 2] = [-1, -1];
+                let mut err_fds: [i32; 2] = [-1, -1];
+                if unsafe { pipe(out_fds.as_mut_ptr()) } != 0 {
+                    return Result::Err(Error::from(ErrorKind::Other));
                 }
-                return Result::Err(Error::from(ErrorKind::Other));
-            }
-            let pid = match self.spawn_inner(-1, out_fds[1], err_fds[1], -1, out_fds[0], err_fds[0]) {
-                Result::Ok(p) => p,
-                Result::Err(e) => {
+                if unsafe { pipe(err_fds.as_mut_ptr()) } != 0 {
                     unsafe {
                         let _ = close(out_fds[0]);
                         let _ = close(out_fds[1]);
-                        let _ = close(err_fds[0]);
-                        let _ = close(err_fds[1]);
                     }
-                    return Result::Err(e);
+                    return Result::Err(Error::from(ErrorKind::Other));
                 }
-            };
-            unsafe {
-                let _ = close(out_fds[1]);
-                let _ = close(err_fds[1]);
+                let pid = match self.spawn_inner(-1, out_fds[1], err_fds[1], -1, out_fds[0], err_fds[0]) {
+                    Result::Ok(p) => p,
+                    Result::Err(e) => {
+                        unsafe {
+                            let _ = close(out_fds[0]);
+                            let _ = close(out_fds[1]);
+                            let _ = close(err_fds[0]);
+                            let _ = close(err_fds[1]);
+                        }
+                        return Result::Err(e);
+                    }
+                };
+                unsafe {
+                    let _ = close(out_fds[1]);
+                    let _ = close(err_fds[1]);
+                }
+                let stdout = read_fd_all(out_fds[0]);
+                let stderr = read_fd_all(err_fds[0]);
+                unsafe {
+                    let _ = close(out_fds[0]);
+                    let _ = close(err_fds[0]);
+                }
+                let mut raw: i32 = 0;
+                let _ = unsafe { waitpid(pid, &mut raw, 0) };
+                Result::Ok(Output { status: ExitStatus { raw }, stdout, stderr })
             }
-            let stdout = read_fd_all(out_fds[0]);
-            let stderr = read_fd_all(err_fds[0]);
-            unsafe {
-                let _ = close(out_fds[0]);
-                let _ = close(err_fds[0]);
-            }
-            let mut raw: i32 = 0;
-            let _ = unsafe { waitpid(pid, &mut raw, 0) };
-            Result::Ok(Output { status: ExitStatus { raw }, stdout, stderr })
         }
     }
 
@@ -1086,6 +1687,7 @@ pub mod thread {
     #[cfg(not(target_os = "macos"))]
     type __PthreadKey = u32;
 
+    #[cfg(not(target_os = "windows"))]
     extern "C" {
         fn usleep(usec: u32) -> i32;
         fn sched_yield() -> i32;
@@ -1106,6 +1708,27 @@ pub mod thread {
         fn pthread_join(thread: u64, retval: *mut *mut u8) -> i32;
         fn pthread_detach(thread: u64) -> i32;
     }
+    #[cfg(target_os = "windows")]
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn Sleep(dwMilliseconds: u32);
+        fn SwitchToThread() -> i32;
+        fn GetCurrentThreadId() -> u32;
+        fn GetSystemInfo(lpSystemInfo: *mut u8);
+        fn FlsAlloc(lpCallback: extern "system" fn(*mut u8)) -> u32;
+        fn FlsGetValue(dwFlsIndex: u32) -> *mut u8;
+        fn FlsSetValue(dwFlsIndex: u32, lpFlsData: *mut u8) -> i32;
+        fn CreateThread(
+            lpThreadAttributes: *mut u8,
+            dwStackSize: usize,
+            lpStartAddress: extern "system" fn(*mut u8) -> u32,
+            lpParameter: *mut u8,
+            dwCreationFlags: u32,
+            lpThreadId: *mut u32,
+        ) -> *mut u8;
+        fn WaitForSingleObject(hHandle: *mut u8, dwMilliseconds: u32) -> u32;
+        fn CloseHandle(hObject: *mut u8) -> i32;
+    }
 
     static __MT_ACTIVE: crate::sync::atomic::AtomicBool =
         crate::sync::atomic::AtomicBool::new(false);
@@ -1113,10 +1736,17 @@ pub mod thread {
         crate::sync::atomic::AtomicU64::new(0);
 
     #[inline]
-    fn __mark_multithreaded() {
+    fn __current_os_tid() -> u64 {
+        #[cfg(target_os = "windows")]
+        { unsafe { GetCurrentThreadId() as u64 } }
         #[cfg(not(target_os = "windows"))]
+        { unsafe { pthread_self() } }
+    }
+
+    #[inline]
+    fn __mark_multithreaded() {
         if !__MT_ACTIVE.load(crate::sync::atomic::Ordering::Acquire) {
-            let me = unsafe { pthread_self() };
+            let me = __current_os_tid();
             let _ = __MT_MAIN_TID.compare_exchange(
                 0,
                 me,
@@ -1143,7 +1773,14 @@ pub mod thread {
         }
     }
 
+    #[cfg(not(target_os = "windows"))]
     extern "C" fn __tls_dtor<T>(raw: *mut u8) {
+        if (raw as usize) != 0 {
+            let _b: crate::boxed::Box<T> = unsafe { crate::boxed::Box::from_raw(raw as *mut T) };
+        }
+    }
+    #[cfg(target_os = "windows")]
+    extern "system" fn __tls_dtor_win<T>(raw: *mut u8) {
         if (raw as usize) != 0 {
             let _b: crate::boxed::Box<T> = unsafe { crate::boxed::Box::from_raw(raw as *mut T) };
         }
@@ -1161,66 +1798,66 @@ pub mod thread {
     #[cold]
     #[inline(never)]
     fn __tls_get_or_init_mt_slow<T>(cell: &__TlsCell, init: fn() -> T) -> *const T {
-        #[cfg(not(target_os = "windows"))]
-        {
-            if cell.key_state.load(crate::sync::atomic::Ordering::Acquire) != 2 {
-                if cell
-                    .key_state
-                    .compare_exchange(
-                        0,
-                        1,
-                        crate::sync::atomic::Ordering::AcqRel,
-                        crate::sync::atomic::Ordering::Acquire,
-                    )
-                    .is_ok()
-                {
+        if cell.key_state.load(crate::sync::atomic::Ordering::Acquire) != 2 {
+            if cell
+                .key_state
+                .compare_exchange(
+                    0,
+                    1,
+                    crate::sync::atomic::Ordering::AcqRel,
+                    crate::sync::atomic::Ordering::Acquire,
+                )
+                .is_ok()
+            {
+                #[cfg(not(target_os = "windows"))]
+                let key_u: usize = {
                     let mut key: __PthreadKey = 0;
                     let dtor: extern "C" fn(*mut u8) = __tls_dtor::<T>;
-                    unsafe {
-                        let _ = pthread_key_create(&mut key as *mut __PthreadKey, dtor);
-                    }
-                    cell.key_val
-                        .store(key as usize, crate::sync::atomic::Ordering::Release);
-                    cell.key_state
-                        .store(2, crate::sync::atomic::Ordering::Release);
-                } else {
-                    while cell.key_state.load(crate::sync::atomic::Ordering::Acquire) != 2 {
-                        crate::hint::spin_loop();
-                    }
+                    unsafe { let _ = pthread_key_create(&mut key as *mut __PthreadKey, dtor); }
+                    key as usize
+                };
+                #[cfg(target_os = "windows")]
+                let key_u: usize = {
+                    let dtor: extern "system" fn(*mut u8) = __tls_dtor_win::<T>;
+                    (unsafe { FlsAlloc(dtor) }) as usize
+                };
+                cell.key_val
+                    .store(key_u, crate::sync::atomic::Ordering::Release);
+                cell.key_state
+                    .store(2, crate::sync::atomic::Ordering::Release);
+            } else {
+                while cell.key_state.load(crate::sync::atomic::Ordering::Acquire) != 2 {
+                    crate::hint::spin_loop();
                 }
             }
-            let key = cell.key_val.load(crate::sync::atomic::Ordering::Relaxed) as __PthreadKey;
-            let cur = unsafe { pthread_getspecific(key) };
-            if (cur as usize) != 0 {
-                return cur as *const T;
-            }
-            let raw: *mut u8 = if unsafe { pthread_self() }
-                == __MT_MAIN_TID.load(crate::sync::atomic::Ordering::Acquire)
-            {
-                let adopted = cell
-                    .main_slot
-                    .swap(0, crate::sync::atomic::Ordering::AcqRel);
-                if adopted != 0 {
-                    adopted as *mut u8
-                } else {
-                    crate::boxed::Box::into_raw(crate::boxed::Box::new(init())) as *mut u8
-                }
+        }
+        let key_u = cell.key_val.load(crate::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(target_os = "windows"))]
+        let cur = unsafe { pthread_getspecific(key_u as __PthreadKey) };
+        #[cfg(target_os = "windows")]
+        let cur = unsafe { FlsGetValue(key_u as u32) };
+        if (cur as usize) != 0 {
+            return cur as *const T;
+        }
+        let raw: *mut u8 = if __current_os_tid()
+            == __MT_MAIN_TID.load(crate::sync::atomic::Ordering::Acquire)
+        {
+            let adopted = cell
+                .main_slot
+                .swap(0, crate::sync::atomic::Ordering::AcqRel);
+            if adopted != 0 {
+                adopted as *mut u8
             } else {
                 crate::boxed::Box::into_raw(crate::boxed::Box::new(init())) as *mut u8
-            };
-            unsafe {
-                let _ = pthread_setspecific(key, raw as *const u8);
             }
-            raw as *const T
-        }
+        } else {
+            crate::boxed::Box::into_raw(crate::boxed::Box::new(init())) as *mut u8
+        };
+        #[cfg(not(target_os = "windows"))]
+        unsafe { let _ = pthread_setspecific(key_u as __PthreadKey, raw as *const u8); }
         #[cfg(target_os = "windows")]
-        {
-            let p = cell.main_slot.load(crate::sync::atomic::Ordering::Relaxed);
-            if p != 0 {
-                return p as *const T;
-            }
-            __tls_init_single(cell, init)
-        }
+        unsafe { let _ = FlsSetValue(key_u as u32, raw); }
+        raw as *const T
     }
 
     #[inline]
@@ -1232,10 +1869,12 @@ pub mod thread {
             }
             return __tls_init_single(cell, init);
         }
-        #[cfg(not(target_os = "windows"))]
         if cell.key_state.load(crate::sync::atomic::Ordering::Acquire) == 2 {
-            let key = cell.key_val.load(crate::sync::atomic::Ordering::Relaxed) as __PthreadKey;
-            let cur = unsafe { pthread_getspecific(key) };
+            let key_u = cell.key_val.load(crate::sync::atomic::Ordering::Relaxed);
+            #[cfg(not(target_os = "windows"))]
+            let cur = unsafe { pthread_getspecific(key_u as __PthreadKey) };
+            #[cfg(target_os = "windows")]
+            let cur = unsafe { FlsGetValue(key_u as u32) };
             if (cur as usize) != 0 {
                 return cur as *const T;
             }
@@ -1244,13 +1883,24 @@ pub mod thread {
     }
 
     pub fn available_parallelism() -> crate::io::Result<crate::num::NonZeroUsize> {
-        #[cfg(target_os = "macos")]
-        let sc_name: i32 = 58;
-        #[cfg(not(target_os = "macos"))]
-        let sc_name: i32 = 84;
-        let n = unsafe { sysconf(sc_name) };
-        let count: usize = if n > 0 { n as usize } else { 1usize };
-        CoreResult::Ok(crate::num::NonZeroUsize::new(count).unwrap())
+        #[cfg(target_os = "windows")]
+        {
+            let mut si = [0u8; 48];
+            unsafe { GetSystemInfo(si.as_mut_ptr()); }
+            let n = u32::from_le_bytes([si[32], si[33], si[34], si[35]]) as usize;
+            let count = if n > 0 { n } else { 1usize };
+            return CoreResult::Ok(crate::num::NonZeroUsize::new(count).unwrap());
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            #[cfg(target_os = "macos")]
+            let sc_name: i32 = 58;
+            #[cfg(not(target_os = "macos"))]
+            let sc_name: i32 = 84;
+            let n = unsafe { sysconf(sc_name) };
+            let count: usize = if n > 0 { n as usize } else { 1usize };
+            CoreResult::Ok(crate::num::NonZeroUsize::new(count).unwrap())
+        }
     }
 
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -1346,15 +1996,7 @@ pub mod thread {
         let is_main = if !__MT_ACTIVE.load(crate::sync::atomic::Ordering::Relaxed) {
             true
         } else {
-            #[cfg(not(target_os = "windows"))]
-            {
-                unsafe { pthread_self() }
-                    == __MT_MAIN_TID.load(crate::sync::atomic::Ordering::Acquire)
-            }
-            #[cfg(target_os = "windows")]
-            {
-                true
-            }
+            __current_os_tid() == __MT_MAIN_TID.load(crate::sync::atomic::Ordering::Acquire)
         };
         let th = if is_main {
             Thread { id: ThreadId(1), name: Option::Some(String::from("main")) }
@@ -1376,6 +2018,7 @@ pub mod thread {
         detach_state: crate::sync::atomic::AtomicU8,
     }
 
+    #[cfg(not(target_os = "windows"))]
     extern "C" fn __thread_entry<F: FnOnce() -> T, T>(arg: *mut u8) -> *mut u8 {
         let state = unsafe { &mut *(arg as *mut __ThreadState<F, T>) };
         __set_current_thread(state.thread.clone());
@@ -1394,8 +2037,57 @@ pub mod thread {
         0 as *mut u8
     }
 
+    #[cfg(target_os = "windows")]
+    extern "system" fn __thread_entry_win<F: FnOnce() -> T, T>(arg: *mut u8) -> u32 {
+        let state = unsafe { &mut *(arg as *mut __ThreadState<F, T>) };
+        __set_current_thread(state.thread.clone());
+        if let Option::Some(f) = state.func.take() {
+            state.result = Option::Some(f());
+        }
+        if state
+            .detach_state
+            .swap(2, crate::sync::atomic::Ordering::AcqRel)
+            == 1
+        {
+            let _drop_box: crate::boxed::Box<__ThreadState<F, T>> = unsafe {
+                crate::boxed::Box::from_raw(arg as *mut __ThreadState<F, T>)
+            };
+        }
+        0
+    }
+
+    fn __os_join(tid: u64) {
+        #[cfg(target_os = "windows")]
+        unsafe {
+            let h = tid as usize as *mut u8;
+            if (h as usize) != 0 {
+                let _ = WaitForSingleObject(h, 0xFFFF_FFFFu32);
+                let _ = CloseHandle(h);
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        unsafe {
+            let mut rv: *mut u8 = 0 as *mut u8;
+            let _ = pthread_join(tid, &mut rv as *mut *mut u8);
+        }
+    }
+
+    fn __os_detach(tid: u64) {
+        #[cfg(target_os = "windows")]
+        unsafe {
+            let h = tid as usize as *mut u8;
+            if (h as usize) != 0 {
+                let _ = CloseHandle(h);
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        unsafe {
+            let _ = pthread_detach(tid);
+        }
+    }
+
     fn __thread_detach<F, T>(tid: u64, raw: *mut u8) {
-        unsafe { let _ = pthread_detach(tid); }
+        __os_detach(tid);
         let state = unsafe { &*(raw as *const __ThreadState<F, T>) };
         if state
             .detach_state
@@ -1409,12 +2101,61 @@ pub mod thread {
     }
 
     fn __thread_take<F, T>(tid: u64, raw: *mut u8) -> T {
-        let mut rv: *mut u8 = 0 as *mut u8;
-        unsafe { let _ = pthread_join(tid, &mut rv as *mut *mut u8); }
+        __os_join(tid);
         let mut b: crate::boxed::Box<__ThreadState<F, T>> = unsafe {
             crate::boxed::Box::from_raw(raw as *mut __ThreadState<F, T>)
         };
         b.result.take().unwrap()
+    }
+
+    fn __os_spawn_raw<F: FnOnce() -> T, T>(sz: usize, raw: *mut u8) -> crate::io::Result<u64> {
+        #[cfg(target_os = "windows")]
+        {
+            let entry: extern "system" fn(*mut u8) -> u32 = __thread_entry_win::<F, T>;
+            let mut tid_out: u32 = 0;
+            let h = unsafe {
+                CreateThread(
+                    0 as *mut u8,
+                    sz,
+                    entry,
+                    raw,
+                    0,
+                    &mut tid_out as *mut u32,
+                )
+            };
+            if (h as usize) == 0 {
+                return CoreResult::Err(crate::io::Error::last_os_error());
+            }
+            return CoreResult::Ok(h as usize as u64);
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let mut attr: [u64; 16] = [0u64; 16];
+            let rc_init = unsafe { pthread_attr_init(attr.as_mut_ptr() as *mut u8) };
+            if rc_init != 0 {
+                return CoreResult::Err(crate::io::Error::from_raw_os_error(rc_init));
+            }
+            let rc_sz = unsafe { pthread_attr_setstacksize(attr.as_mut_ptr() as *mut u8, sz) };
+            if rc_sz != 0 {
+                unsafe { let _ = pthread_attr_destroy(attr.as_mut_ptr() as *mut u8); }
+                return CoreResult::Err(crate::io::Error::from_raw_os_error(rc_sz));
+            }
+            let mut tid: u64 = 0;
+            let entry: extern "C" fn(*mut u8) -> *mut u8 = __thread_entry::<F, T>;
+            let rc_cr = unsafe {
+                pthread_create(
+                    &mut tid as *mut u64,
+                    attr.as_ptr() as *const u8,
+                    entry,
+                    raw,
+                )
+            };
+            unsafe { let _ = pthread_attr_destroy(attr.as_mut_ptr() as *mut u8); }
+            if rc_cr != 0 {
+                return CoreResult::Err(crate::io::Error::from_raw_os_error(rc_cr));
+            }
+            CoreResult::Ok(tid)
+        }
     }
 
     fn __thread_take_state<F, T>(raw: *mut u8) -> T {
@@ -1493,16 +2234,6 @@ pub mod thread {
             } else {
                 (req_stack + 16383) & !16383usize
             };
-            let mut attr: [u64; 16] = [0u64; 16];
-            let rc_init = unsafe { pthread_attr_init(attr.as_mut_ptr() as *mut u8) };
-            if rc_init != 0 {
-                return CoreResult::Err(crate::io::Error::from_raw_os_error(rc_init));
-            }
-            let rc_sz = unsafe { pthread_attr_setstacksize(attr.as_mut_ptr() as *mut u8, sz) };
-            if rc_sz != 0 {
-                unsafe { let _ = pthread_attr_destroy(attr.as_mut_ptr() as *mut u8); }
-                return CoreResult::Err(crate::io::Error::from_raw_os_error(rc_sz));
-            }
             let thread = Thread { id: __next_thread_id(), name: self.name };
             let boxed = crate::boxed::Box::new(__ThreadState::<F, T> {
                 func: Option::Some(f),
@@ -1511,23 +2242,15 @@ pub mod thread {
                 detach_state: crate::sync::atomic::AtomicU8::new(0),
             });
             let raw = crate::boxed::Box::into_raw(boxed) as *mut u8;
-            let mut tid: u64 = 0;
-            let entry: extern "C" fn(*mut u8) -> *mut u8 = __thread_entry::<F, T>;
-            let rc_cr = unsafe {
-                pthread_create(
-                    &mut tid as *mut u64,
-                    attr.as_ptr() as *const u8,
-                    entry,
-                    raw,
-                )
+            let tid = match __os_spawn_raw::<F, T>(sz, raw) {
+                CoreResult::Ok(t) => t,
+                CoreResult::Err(e) => {
+                    let _drop_back: crate::boxed::Box<__ThreadState<F, T>> = unsafe {
+                        crate::boxed::Box::from_raw(raw as *mut __ThreadState<F, T>)
+                    };
+                    return CoreResult::Err(e);
+                }
             };
-            unsafe { let _ = pthread_attr_destroy(attr.as_mut_ptr() as *mut u8); }
-            if rc_cr != 0 {
-                let _drop_back: crate::boxed::Box<__ThreadState<F, T>> = unsafe {
-                    crate::boxed::Box::from_raw(raw as *mut __ThreadState<F, T>)
-                };
-                return CoreResult::Err(crate::io::Error::from_raw_os_error(rc_cr));
-            }
             let take: fn(u64, *mut u8) -> T = __thread_take::<F, T>;
             let detach: fn(u64, *mut u8) = __thread_detach::<F, T>;
             CoreResult::Ok(JoinHandle {
@@ -1556,16 +2279,6 @@ pub mod thread {
             } else {
                 (req_stack + 16383) & !16383usize
             };
-            let mut attr: [u64; 16] = [0u64; 16];
-            let rc_init = unsafe { pthread_attr_init(attr.as_mut_ptr() as *mut u8) };
-            if rc_init != 0 {
-                return CoreResult::Err(crate::io::Error::from_raw_os_error(rc_init));
-            }
-            let rc_sz = unsafe { pthread_attr_setstacksize(attr.as_mut_ptr() as *mut u8, sz) };
-            if rc_sz != 0 {
-                unsafe { let _ = pthread_attr_destroy(attr.as_mut_ptr() as *mut u8); }
-                return CoreResult::Err(crate::io::Error::from_raw_os_error(rc_sz));
-            }
             let thread = Thread { id: __next_thread_id(), name: self.name };
             let boxed = crate::boxed::Box::new(__ThreadState::<F, T> {
                 func: Option::Some(f),
@@ -1574,23 +2287,15 @@ pub mod thread {
                 detach_state: crate::sync::atomic::AtomicU8::new(0),
             });
             let raw = crate::boxed::Box::into_raw(boxed) as *mut u8;
-            let mut tid: u64 = 0;
-            let entry: extern "C" fn(*mut u8) -> *mut u8 = __thread_entry::<F, T>;
-            let rc_cr = unsafe {
-                pthread_create(
-                    &mut tid as *mut u64,
-                    attr.as_ptr() as *const u8,
-                    entry,
-                    raw,
-                )
+            let tid = match __os_spawn_raw::<F, T>(sz, raw) {
+                CoreResult::Ok(t) => t,
+                CoreResult::Err(e) => {
+                    let _drop_back: crate::boxed::Box<__ThreadState<F, T>> = unsafe {
+                        crate::boxed::Box::from_raw(raw as *mut __ThreadState<F, T>)
+                    };
+                    return CoreResult::Err(e);
+                }
             };
-            unsafe { let _ = pthread_attr_destroy(attr.as_mut_ptr() as *mut u8); }
-            if rc_cr != 0 {
-                let _drop_back: crate::boxed::Box<__ThreadState<F, T>> = unsafe {
-                    crate::boxed::Box::from_raw(raw as *mut __ThreadState<F, T>)
-                };
-                return CoreResult::Err(crate::io::Error::from_raw_os_error(rc_cr));
-            }
             let drop_fn: fn(*mut u8) = __thread_drop_state::<F, T>;
             let take_fn: fn(*mut u8) -> T = __thread_take_state::<F, T>;
             let task = crate::boxed::Box::into_raw(crate::boxed::Box::new(__ScopedTask {
@@ -1617,8 +2322,7 @@ pub mod thread {
             unsafe {
                 let t = &mut *self.task;
                 if !t.joined.swap(true, crate::sync::atomic::Ordering::AcqRel) {
-                    let mut rv: *mut u8 = 0 as *mut u8;
-                    let _ = pthread_join(t.tid, &mut rv as *mut *mut u8);
+                    __os_join(t.tid);
                 }
                 let raw = t.raw_state;
                 t.raw_state = 0 as *mut u8;
@@ -1660,8 +2364,7 @@ pub mod thread {
                 unsafe {
                     let t = &mut *tp;
                     if !t.joined.swap(true, crate::sync::atomic::Ordering::AcqRel) {
-                        let mut rv: *mut u8 = 0 as *mut u8;
-                        let _ = pthread_join(t.tid, &mut rv as *mut *mut u8);
+                        __os_join(t.tid);
                         if (t.raw_state as usize) != 0 {
                             let raw = t.raw_state;
                             t.raw_state = 0 as *mut u8;
@@ -1682,6 +2385,8 @@ pub mod thread {
     }
     pub fn panicking() -> bool { false }
     pub fn yield_now() {
+        #[cfg(target_os = "windows")]
+        unsafe { let _ = SwitchToThread(); }
         #[cfg(not(target_os = "windows"))]
         unsafe { let _ = sched_yield(); }
     }
@@ -1690,10 +2395,24 @@ pub mod thread {
         sleep(dur);
     }
     pub fn sleep(dur: Duration) {
-        let us = (dur.as_secs() * 1_000_000) + ((dur.subsec_nanos() / 1_000) as u64);
-        if us > 0 {
-            let clamped = if us > (u32::MAX as u64) { u32::MAX } else { us as u32 };
-            unsafe { let _ = usleep(clamped); }
+        #[cfg(target_os = "windows")]
+        {
+            let mut ms = dur.as_secs().saturating_mul(1000).saturating_add((dur.subsec_nanos() / 1_000_000) as u64);
+            if ms == 0 && (dur.as_secs() > 0 || dur.subsec_nanos() > 0) {
+                ms = 1;
+            }
+            if ms > 0 {
+                let clamped = if ms > (u32::MAX as u64) { u32::MAX } else { ms as u32 };
+                unsafe { Sleep(clamped); }
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let us = (dur.as_secs() * 1_000_000) + ((dur.subsec_nanos() / 1_000) as u64);
+            if us > 0 {
+                let clamped = if us > (u32::MAX as u64) { u32::MAX } else { us as u32 };
+                unsafe { let _ = usleep(clamped); }
+            }
         }
     }
     pub fn sleep_ms(ms: u32) {
@@ -2392,6 +3111,7 @@ pub mod net {
         }
     }
 
+    #[cfg(not(windows))]
     extern "C" {
         fn socket(domain: i32, ty: i32, protocol: i32) -> i32;
         fn bind(fd: i32, addr: *const u8, addrlen: u32) -> i32;
@@ -2412,37 +3132,262 @@ pub mod net {
         fn dup(fd: i32) -> i32;
         fn fcntl(fd: i32, cmd: i32, ...) -> i32;
     }
+    #[cfg(windows)]
+    #[link(name = "ws2_32")]
+    extern "system" {
+        fn WSAStartup(wVersionRequested: u16, lpWSAData: *mut u8) -> i32;
+        fn WSAGetLastError() -> i32;
+        #[link_name = "socket"]
+        fn wsa_socket(domain: i32, ty: i32, protocol: i32) -> usize;
+        #[link_name = "bind"]
+        fn wsa_bind(s: usize, addr: *const u8, addrlen: i32) -> i32;
+        #[link_name = "listen"]
+        fn wsa_listen(s: usize, backlog: i32) -> i32;
+        #[link_name = "accept"]
+        fn wsa_accept(s: usize, addr: *mut u8, addrlen: *mut i32) -> usize;
+        #[link_name = "connect"]
+        fn wsa_connect(s: usize, addr: *const u8, addrlen: i32) -> i32;
+        #[link_name = "recv"]
+        fn wsa_recv(s: usize, buf: *mut u8, len: i32, flags: i32) -> i32;
+        #[link_name = "send"]
+        fn wsa_send(s: usize, buf: *const u8, len: i32, flags: i32) -> i32;
+        #[link_name = "recvfrom"]
+        fn wsa_recvfrom(s: usize, buf: *mut u8, len: i32, flags: i32, addr: *mut u8, addrlen: *mut i32) -> i32;
+        #[link_name = "sendto"]
+        fn wsa_sendto(s: usize, buf: *const u8, len: i32, flags: i32, addr: *const u8, addrlen: i32) -> i32;
+        #[link_name = "getsockname"]
+        fn wsa_getsockname(s: usize, addr: *mut u8, addrlen: *mut i32) -> i32;
+        #[link_name = "getpeername"]
+        fn wsa_getpeername(s: usize, addr: *mut u8, addrlen: *mut i32) -> i32;
+        #[link_name = "setsockopt"]
+        fn wsa_setsockopt(s: usize, level: i32, optname: i32, optval: *const u8, optlen: i32) -> i32;
+        #[link_name = "shutdown"]
+        fn wsa_shutdown(s: usize, how: i32) -> i32;
+        fn closesocket(s: usize) -> i32;
+        fn ioctlsocket(s: usize, cmd: i32, argp: *mut u32) -> i32;
+        fn WSADuplicateSocketW(s: usize, dwProcessId: u32, lpProtocolInfo: *mut u8) -> i32;
+        fn WSASocketW(af: i32, ty: i32, protocol: i32, lpProtocolInfo: *mut u8, g: u32, dwFlags: u32) -> usize;
+    }
+    #[cfg(windows)]
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcessId() -> u32;
+    }
+
+    #[cfg(windows)]
+    static __WSA_INIT: crate::sync::atomic::AtomicBool = crate::sync::atomic::AtomicBool::new(false);
+    #[cfg(windows)]
+    fn __wsa_ensure_init() {
+        if !__WSA_INIT.load(crate::sync::atomic::Ordering::Acquire) {
+            let mut data = [0u8; 408];
+            let _ = unsafe { WSAStartup(0x0202u16, data.as_mut_ptr()) };
+            __WSA_INIT.store(true, crate::sync::atomic::Ordering::Release);
+        }
+    }
+
+    #[cfg(windows)]
+    type RawNetSock = usize;
+    #[cfg(not(windows))]
+    type RawNetSock = i32;
+
+    #[cfg(windows)]
+    const INVALID_NET_SOCK: RawNetSock = !0usize;
+    #[cfg(not(windows))]
+    const INVALID_NET_SOCK: RawNetSock = -1i32;
+
+    fn net_last_error() -> crate::io::Error {
+        #[cfg(windows)]
+        { crate::io::Error::from_raw_os_error(unsafe { WSAGetLastError() }) }
+        #[cfg(not(windows))]
+        { crate::io::Error::last_os_error() }
+    }
+
+    fn net_open(fam: i32, ty: i32, proto: i32) -> RawNetSock {
+        #[cfg(windows)]
+        { __wsa_ensure_init(); unsafe { wsa_socket(fam, ty, proto) } }
+        #[cfg(not(windows))]
+        { unsafe { socket(fam, ty, proto) } }
+    }
+    fn net_is_valid(s: RawNetSock) -> bool {
+        #[cfg(windows)]
+        { s != !0usize }
+        #[cfg(not(windows))]
+        { s >= 0 }
+    }
+    fn net_close(s: RawNetSock) {
+        #[cfg(windows)]
+        unsafe { let _ = closesocket(s); }
+        #[cfg(not(windows))]
+        unsafe { let _ = close(s); }
+    }
+    fn net_bind(s: RawNetSock, addr: *const u8, len: u32) -> i32 {
+        #[cfg(windows)]
+        { unsafe { wsa_bind(s, addr, len as i32) } }
+        #[cfg(not(windows))]
+        { unsafe { bind(s, addr, len) } }
+    }
+    fn net_listen(s: RawNetSock, backlog: i32) -> i32 {
+        #[cfg(windows)]
+        { unsafe { wsa_listen(s, backlog) } }
+        #[cfg(not(windows))]
+        { unsafe { listen(s, backlog) } }
+    }
+    fn net_accept(s: RawNetSock, addr: *mut u8, len: &mut u32) -> RawNetSock {
+        #[cfg(windows)]
+        {
+            let mut l: i32 = *len as i32;
+            let r = unsafe { wsa_accept(s, addr, &mut l as *mut i32) };
+            *len = l as u32;
+            r
+        }
+        #[cfg(not(windows))]
+        { unsafe { accept(s, addr, len as *mut u32) } }
+    }
+    fn net_connect(s: RawNetSock, addr: *const u8, len: u32) -> i32 {
+        #[cfg(windows)]
+        { unsafe { wsa_connect(s, addr, len as i32) } }
+        #[cfg(not(windows))]
+        { unsafe { connect(s, addr, len) } }
+    }
+    fn net_recv(s: RawNetSock, buf: *mut u8, len: usize, flags: i32) -> isize {
+        #[cfg(windows)]
+        {
+            let n = if len > 0x7FFF_FFFFusize { 0x7FFF_FFFFi32 } else { len as i32 };
+            unsafe { wsa_recv(s, buf, n, flags) as isize }
+        }
+        #[cfg(not(windows))]
+        { unsafe { recv(s, buf, len, flags) } }
+    }
+    fn net_send(s: RawNetSock, buf: *const u8, len: usize, flags: i32) -> isize {
+        #[cfg(windows)]
+        {
+            let n = if len > 0x7FFF_FFFFusize { 0x7FFF_FFFFi32 } else { len as i32 };
+            unsafe { wsa_send(s, buf, n, flags) as isize }
+        }
+        #[cfg(not(windows))]
+        { unsafe { send(s, buf, len, flags) } }
+    }
+    fn net_recvfrom(s: RawNetSock, buf: *mut u8, len: usize, flags: i32, addr: *mut u8, alen: &mut u32) -> isize {
+        #[cfg(windows)]
+        {
+            let n = if len > 0x7FFF_FFFFusize { 0x7FFF_FFFFi32 } else { len as i32 };
+            let mut l: i32 = *alen as i32;
+            let r = unsafe { wsa_recvfrom(s, buf, n, flags, addr, &mut l as *mut i32) as isize };
+            *alen = l as u32;
+            r
+        }
+        #[cfg(not(windows))]
+        { unsafe { recvfrom(s, buf, len, flags, addr, alen as *mut u32) } }
+    }
+    fn net_sendto(s: RawNetSock, buf: *const u8, len: usize, flags: i32, addr: *const u8, alen: u32) -> isize {
+        #[cfg(windows)]
+        {
+            let n = if len > 0x7FFF_FFFFusize { 0x7FFF_FFFFi32 } else { len as i32 };
+            unsafe { wsa_sendto(s, buf, n, flags, addr, alen as i32) as isize }
+        }
+        #[cfg(not(windows))]
+        { unsafe { sendto(s, buf, len, flags, addr, alen) } }
+    }
+    fn net_getsockname(s: RawNetSock, addr: *mut u8, len: &mut u32) -> i32 {
+        #[cfg(windows)]
+        {
+            let mut l: i32 = *len as i32;
+            let r = unsafe { wsa_getsockname(s, addr, &mut l as *mut i32) };
+            *len = l as u32;
+            r
+        }
+        #[cfg(not(windows))]
+        { unsafe { getsockname(s, addr, len as *mut u32) } }
+    }
+    fn net_getpeername(s: RawNetSock, addr: *mut u8, len: &mut u32) -> i32 {
+        #[cfg(windows)]
+        {
+            let mut l: i32 = *len as i32;
+            let r = unsafe { wsa_getpeername(s, addr, &mut l as *mut i32) };
+            *len = l as u32;
+            r
+        }
+        #[cfg(not(windows))]
+        { unsafe { getpeername(s, addr, len as *mut u32) } }
+    }
+    fn net_setsockopt(s: RawNetSock, level: i32, optname: i32, optval: *const u8, optlen: u32) -> i32 {
+        #[cfg(windows)]
+        { unsafe { wsa_setsockopt(s, level, optname, optval, optlen as i32) } }
+        #[cfg(not(windows))]
+        { unsafe { setsockopt(s, level, optname, optval, optlen) } }
+    }
+    fn net_shutdown(s: RawNetSock, how: i32) -> i32 {
+        #[cfg(windows)]
+        { unsafe { wsa_shutdown(s, how) } }
+        #[cfg(not(windows))]
+        { unsafe { shutdown(s, how) } }
+    }
+    fn net_dup(s: RawNetSock) -> crate::io::Result<RawNetSock> {
+        #[cfg(windows)]
+        {
+            let mut info = [0u8; 628];
+            let pid = unsafe { GetCurrentProcessId() };
+            if unsafe { WSADuplicateSocketW(s, pid, info.as_mut_ptr()) } != 0 {
+                return crate::result::Result::Err(net_last_error());
+            }
+            let ns = unsafe { WSASocketW(-1, -1, -1, info.as_mut_ptr(), 0, 1) };
+            if ns == !0usize {
+                crate::result::Result::Err(net_last_error())
+            } else {
+                crate::result::Result::Ok(ns)
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let n = unsafe { dup(s) };
+            if n < 0 { crate::result::Result::Err(net_last_error()) } else { crate::result::Result::Ok(n) }
+        }
+    }
 
     #[cfg(target_os = "macos")]
     const AF_INET6_VAL: i32 = 30;
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    const AF_INET6_VAL: i32 = 23;
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     const AF_INET6_VAL: i32 = 10;
 
     #[cfg(target_os = "macos")]
     const O_NONBLOCK_NET: i32 = 0x0004;
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     const O_NONBLOCK_NET: i32 = 0x0800;
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     const SOL_SOCKET_VAL: i32 = 0xffff;
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     const SOL_SOCKET_VAL: i32 = 1;
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     const SO_REUSEADDR_VAL: i32 = 4;
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     const SO_REUSEADDR_VAL: i32 = 2;
 
-    fn set_net_nonblocking(fd: i32, nonblocking: bool) -> crate::io::Result<()> {
-        let flags = unsafe { fcntl(fd, 3, 0) };
-        if flags < 0 {
-            return crate::result::Result::Err(crate::io::Error::last_os_error());
+    fn set_net_nonblocking(fd: RawNetSock, nonblocking: bool) -> crate::io::Result<()> {
+        #[cfg(windows)]
+        {
+            let mut mode: u32 = if nonblocking { 1 } else { 0 };
+            if unsafe { ioctlsocket(fd, 0x8004_667Eu32 as i32, &mut mode as *mut u32) } != 0 {
+                crate::result::Result::Err(net_last_error())
+            } else {
+                crate::result::Result::Ok(())
+            }
         }
-        let next = if nonblocking { flags | O_NONBLOCK_NET } else { flags & !O_NONBLOCK_NET };
-        if unsafe { fcntl(fd, 4, next) } < 0 {
-            crate::result::Result::Err(crate::io::Error::last_os_error())
-        } else {
-            crate::result::Result::Ok(())
+        #[cfg(not(windows))]
+        {
+            let flags = unsafe { fcntl(fd, 3, 0) };
+            if flags < 0 {
+                return crate::result::Result::Err(crate::io::Error::last_os_error());
+            }
+            let next = if nonblocking { flags | O_NONBLOCK_NET } else { flags & !O_NONBLOCK_NET };
+            if unsafe { fcntl(fd, 4, next) } < 0 {
+                crate::result::Result::Err(crate::io::Error::last_os_error())
+            } else {
+                crate::result::Result::Ok(())
+            }
         }
     }
 
@@ -2499,24 +3444,30 @@ pub mod net {
 
     #[derive(Debug)]
     pub struct TcpStream {
-        fd: i32,
+        fd: RawNetSock,
     }
     impl TcpStream {
+        #[cfg(windows)]
+        pub fn __as_raw_socket(&self) -> usize { self.fd }
+        #[cfg(windows)]
+        pub fn __into_raw_socket(mut self) -> usize { let s = self.fd; self.fd = INVALID_NET_SOCK; s }
+        #[cfg(windows)]
+        pub unsafe fn __from_raw_socket(sock: usize) -> TcpStream { TcpStream { fd: sock } }
         pub fn connect<A: ToSocketAddrs>(addr: A) -> crate::io::Result<TcpStream> {
             let mut it = addr.to_socket_addrs()?;
             let mut last_err = crate::io::Error::from(crate::io::ErrorKind::InvalidInput);
             while let crate::option::Option::Some(sa) = it.next() {
                 let (fam, buf, len) = encode_sockaddr(sa);
-                let fd = unsafe { socket(fam, 1, 0) };
-                if fd < 0 {
-                    last_err = crate::io::Error::last_os_error();
+                let fd = net_open(fam, 1, 0);
+                if !net_is_valid(fd) {
+                    last_err = net_last_error();
                     continue;
                 }
-                if unsafe { connect(fd, buf.as_ptr(), len) } == 0 {
+                if net_connect(fd, buf.as_ptr(), len) == 0 {
                     return crate::result::Result::Ok(TcpStream { fd });
                 }
-                last_err = crate::io::Error::last_os_error();
-                unsafe { let _ = close(fd); }
+                last_err = net_last_error();
+                net_close(fd);
             }
             crate::result::Result::Err(last_err)
         }
@@ -2526,39 +3477,34 @@ pub mod net {
         pub fn peer_addr(&self) -> crate::io::Result<SocketAddr> {
             let mut buf = [0u8; 28];
             let mut len: u32 = 28;
-            if unsafe { getpeername(self.fd, buf.as_mut_ptr(), &mut len as *mut u32) } < 0 {
-                return crate::result::Result::Err(crate::io::Error::last_os_error());
+            if net_getpeername(self.fd, buf.as_mut_ptr(), &mut len) < 0 {
+                return crate::result::Result::Err(net_last_error());
             }
             crate::result::Result::Ok(decode_sockaddr(&buf))
         }
         pub fn local_addr(&self) -> crate::io::Result<SocketAddr> {
             let mut buf = [0u8; 28];
             let mut len: u32 = 28;
-            if unsafe { getsockname(self.fd, buf.as_mut_ptr(), &mut len as *mut u32) } < 0 {
-                return crate::result::Result::Err(crate::io::Error::last_os_error());
+            if net_getsockname(self.fd, buf.as_mut_ptr(), &mut len) < 0 {
+                return crate::result::Result::Err(net_last_error());
             }
             crate::result::Result::Ok(decode_sockaddr(&buf))
         }
         pub fn shutdown(&self, how: Shutdown) -> crate::io::Result<()> {
             let h = match how { Shutdown::Read => 0, Shutdown::Write => 1, Shutdown::Both => 2 };
-            if unsafe { shutdown(self.fd, h) } < 0 {
-                crate::result::Result::Err(crate::io::Error::last_os_error())
+            if net_shutdown(self.fd, h) < 0 {
+                crate::result::Result::Err(net_last_error())
             } else {
                 crate::result::Result::Ok(())
             }
         }
         pub fn try_clone(&self) -> crate::io::Result<TcpStream> {
-            let n = unsafe { dup(self.fd) };
-            if n < 0 {
-                crate::result::Result::Err(crate::io::Error::last_os_error())
-            } else {
-                crate::result::Result::Ok(TcpStream { fd: n })
-            }
+            crate::result::Result::Ok(TcpStream { fd: net_dup(self.fd)? })
         }
         pub fn set_nodelay(&self, nodelay: bool) -> crate::io::Result<()> {
             let v: i32 = if nodelay { 1 } else { 0 };
-            if unsafe { setsockopt(self.fd, 6, 1, (&v as *const i32) as *const u8, 4) } < 0 {
-                crate::result::Result::Err(crate::io::Error::last_os_error())
+            if net_setsockopt(self.fd, 6, 1, (&v as *const i32) as *const u8, 4) < 0 {
+                crate::result::Result::Err(net_last_error())
             } else {
                 crate::result::Result::Ok(())
             }
@@ -2582,8 +3528,8 @@ pub mod net {
             crate::result::Result::Ok(crate::option::Option::None)
         }
         pub fn peek(&self, buf: &mut [u8]) -> crate::io::Result<usize> {
-            let n = unsafe { recv(self.fd, buf.as_mut_ptr(), buf.len(), 2) };
-            if n < 0 { crate::result::Result::Err(crate::io::Error::last_os_error()) } else { crate::result::Result::Ok(n as usize) }
+            let n = net_recv(self.fd, buf.as_mut_ptr(), buf.len(), 2);
+            if n < 0 { crate::result::Result::Err(net_last_error()) } else { crate::result::Result::Ok(n as usize) }
         }
         pub fn take_error(&self) -> crate::io::Result<crate::option::Option<crate::io::Error>> {
             crate::result::Result::Ok(crate::option::Option::None)
@@ -2591,53 +3537,59 @@ pub mod net {
     }
     impl crate::ops::Drop for TcpStream {
         fn drop(&mut self) {
-            if self.fd >= 0 { unsafe { let _ = close(self.fd); } self.fd = -1; }
+            if net_is_valid(self.fd) { net_close(self.fd); self.fd = INVALID_NET_SOCK; }
         }
     }
     impl crate::io::Read for TcpStream {
         fn read(&mut self, buf: &mut [u8]) -> crate::io::Result<usize> {
-            let n = unsafe { read(self.fd, buf.as_mut_ptr(), buf.len()) };
-            if n < 0 { crate::result::Result::Err(crate::io::Error::last_os_error()) } else { crate::result::Result::Ok(n as usize) }
+            let n = net_recv(self.fd, buf.as_mut_ptr(), buf.len(), 0);
+            if n < 0 { crate::result::Result::Err(net_last_error()) } else { crate::result::Result::Ok(n as usize) }
         }
     }
     impl crate::io::Read for &TcpStream {
         fn read(&mut self, buf: &mut [u8]) -> crate::io::Result<usize> {
-            let n = unsafe { read(self.fd, buf.as_mut_ptr(), buf.len()) };
-            if n < 0 { crate::result::Result::Err(crate::io::Error::last_os_error()) } else { crate::result::Result::Ok(n as usize) }
+            let n = net_recv(self.fd, buf.as_mut_ptr(), buf.len(), 0);
+            if n < 0 { crate::result::Result::Err(net_last_error()) } else { crate::result::Result::Ok(n as usize) }
         }
     }
     impl crate::io::Write for TcpStream {
         fn write(&mut self, buf: &[u8]) -> crate::io::Result<usize> {
-            let n = unsafe { write(self.fd, buf.as_ptr(), buf.len()) };
-            if n < 0 { crate::result::Result::Err(crate::io::Error::last_os_error()) } else { crate::result::Result::Ok(n as usize) }
+            let n = net_send(self.fd, buf.as_ptr(), buf.len(), 0);
+            if n < 0 { crate::result::Result::Err(net_last_error()) } else { crate::result::Result::Ok(n as usize) }
         }
         fn flush(&mut self) -> crate::io::Result<()> { crate::result::Result::Ok(()) }
     }
     impl crate::io::Write for &TcpStream {
         fn write(&mut self, buf: &[u8]) -> crate::io::Result<usize> {
-            let n = unsafe { write(self.fd, buf.as_ptr(), buf.len()) };
-            if n < 0 { crate::result::Result::Err(crate::io::Error::last_os_error()) } else { crate::result::Result::Ok(n as usize) }
+            let n = net_send(self.fd, buf.as_ptr(), buf.len(), 0);
+            if n < 0 { crate::result::Result::Err(net_last_error()) } else { crate::result::Result::Ok(n as usize) }
         }
         fn flush(&mut self) -> crate::io::Result<()> { crate::result::Result::Ok(()) }
     }
+    #[cfg(not(windows))]
     impl crate::os::fd::AsRawFd for TcpStream {
         fn as_raw_fd(&self) -> crate::os::fd::RawFd { self.fd }
     }
+    #[cfg(not(windows))]
     impl crate::os::fd::IntoRawFd for TcpStream {
         fn into_raw_fd(mut self) -> crate::os::fd::RawFd { let fd = self.fd; self.fd = -1; fd }
     }
+    #[cfg(not(windows))]
     impl crate::os::fd::FromRawFd for TcpStream {
         unsafe fn from_raw_fd(fd: crate::os::fd::RawFd) -> TcpStream { TcpStream { fd } }
     }
+    #[cfg(not(windows))]
     impl crate::os::fd::AsFd for TcpStream {
         fn as_fd(&self) -> crate::os::fd::BorrowedFd<'_> { unsafe { crate::os::fd::BorrowedFd::borrow_raw(self.fd) } }
     }
+    #[cfg(not(windows))]
     impl crate::convert::From<crate::os::fd::OwnedFd> for TcpStream {
         fn from(fd: crate::os::fd::OwnedFd) -> TcpStream {
             use crate::os::fd::IntoRawFd;
             TcpStream { fd: fd.into_raw_fd() }
         }
     }
+    #[cfg(not(windows))]
     impl crate::convert::From<TcpStream> for crate::os::fd::OwnedFd {
         fn from(s: TcpStream) -> crate::os::fd::OwnedFd {
             use crate::os::fd::{FromRawFd, IntoRawFd};
@@ -2647,49 +3599,54 @@ pub mod net {
 
     #[derive(Debug)]
     pub struct TcpListener {
-        fd: i32,
+        fd: RawNetSock,
     }
     impl TcpListener {
+        #[cfg(windows)]
+        pub fn __as_raw_socket(&self) -> usize { self.fd }
+        #[cfg(windows)]
+        pub fn __into_raw_socket(mut self) -> usize { let s = self.fd; self.fd = INVALID_NET_SOCK; s }
+        #[cfg(windows)]
+        pub unsafe fn __from_raw_socket(sock: usize) -> TcpListener { TcpListener { fd: sock } }
         pub fn bind<A: ToSocketAddrs>(addr: A) -> crate::io::Result<TcpListener> {
             let mut it = addr.to_socket_addrs()?;
             let mut last_err = crate::io::Error::from(crate::io::ErrorKind::InvalidInput);
             while let crate::option::Option::Some(sa) = it.next() {
                 let (fam, buf, len) = encode_sockaddr(sa);
-                let fd = unsafe { socket(fam, 1, 0) };
-                if fd < 0 {
-                    last_err = crate::io::Error::last_os_error();
+                let fd = net_open(fam, 1, 0);
+                if !net_is_valid(fd) {
+                    last_err = net_last_error();
                     continue;
                 }
                 let one: i32 = 1;
-                unsafe { let _ = setsockopt(fd, SOL_SOCKET_VAL, SO_REUSEADDR_VAL, (&one as *const i32) as *const u8, 4); }
-                if unsafe { bind(fd, buf.as_ptr(), len) } == 0 && unsafe { listen(fd, 128) } == 0 {
+                let _ = net_setsockopt(fd, SOL_SOCKET_VAL, SO_REUSEADDR_VAL, (&one as *const i32) as *const u8, 4);
+                if net_bind(fd, buf.as_ptr(), len) == 0 && net_listen(fd, 128) == 0 {
                     return crate::result::Result::Ok(TcpListener { fd });
                 }
-                last_err = crate::io::Error::last_os_error();
-                unsafe { let _ = close(fd); }
+                last_err = net_last_error();
+                net_close(fd);
             }
             crate::result::Result::Err(last_err)
         }
         pub fn local_addr(&self) -> crate::io::Result<SocketAddr> {
             let mut buf = [0u8; 28];
             let mut len: u32 = 28;
-            if unsafe { getsockname(self.fd, buf.as_mut_ptr(), &mut len as *mut u32) } < 0 {
-                return crate::result::Result::Err(crate::io::Error::last_os_error());
+            if net_getsockname(self.fd, buf.as_mut_ptr(), &mut len) < 0 {
+                return crate::result::Result::Err(net_last_error());
             }
             crate::result::Result::Ok(decode_sockaddr(&buf))
         }
         pub fn accept(&self) -> crate::io::Result<(TcpStream, SocketAddr)> {
             let mut buf = [0u8; 28];
             let mut len: u32 = 28;
-            let cfd = unsafe { accept(self.fd, buf.as_mut_ptr(), &mut len as *mut u32) };
-            if cfd < 0 {
-                return crate::result::Result::Err(crate::io::Error::last_os_error());
+            let cfd = net_accept(self.fd, buf.as_mut_ptr(), &mut len);
+            if !net_is_valid(cfd) {
+                return crate::result::Result::Err(net_last_error());
             }
             crate::result::Result::Ok((TcpStream { fd: cfd }, decode_sockaddr(&buf)))
         }
         pub fn try_clone(&self) -> crate::io::Result<TcpListener> {
-            let n = unsafe { dup(self.fd) };
-            if n < 0 { crate::result::Result::Err(crate::io::Error::last_os_error()) } else { crate::result::Result::Ok(TcpListener { fd: n }) }
+            crate::result::Result::Ok(TcpListener { fd: net_dup(self.fd)? })
         }
         pub fn set_ttl(&self, _ttl: u32) -> crate::io::Result<()> { crate::result::Result::Ok(()) }
         pub fn ttl(&self) -> crate::io::Result<u32> { crate::result::Result::Ok(64) }
@@ -2702,27 +3659,33 @@ pub mod net {
     }
     impl crate::ops::Drop for TcpListener {
         fn drop(&mut self) {
-            if self.fd >= 0 { unsafe { let _ = close(self.fd); } self.fd = -1; }
+            if net_is_valid(self.fd) { net_close(self.fd); self.fd = INVALID_NET_SOCK; }
         }
     }
+    #[cfg(not(windows))]
     impl crate::os::fd::AsRawFd for TcpListener {
         fn as_raw_fd(&self) -> crate::os::fd::RawFd { self.fd }
     }
+    #[cfg(not(windows))]
     impl crate::os::fd::IntoRawFd for TcpListener {
         fn into_raw_fd(mut self) -> crate::os::fd::RawFd { let fd = self.fd; self.fd = -1; fd }
     }
+    #[cfg(not(windows))]
     impl crate::os::fd::FromRawFd for TcpListener {
         unsafe fn from_raw_fd(fd: crate::os::fd::RawFd) -> TcpListener { TcpListener { fd } }
     }
+    #[cfg(not(windows))]
     impl crate::os::fd::AsFd for TcpListener {
         fn as_fd(&self) -> crate::os::fd::BorrowedFd<'_> { unsafe { crate::os::fd::BorrowedFd::borrow_raw(self.fd) } }
     }
+    #[cfg(not(windows))]
     impl crate::convert::From<crate::os::fd::OwnedFd> for TcpListener {
         fn from(fd: crate::os::fd::OwnedFd) -> TcpListener {
             use crate::os::fd::IntoRawFd;
             TcpListener { fd: fd.into_raw_fd() }
         }
     }
+    #[cfg(not(windows))]
     impl crate::convert::From<TcpListener> for crate::os::fd::OwnedFd {
         fn from(s: TcpListener) -> crate::os::fd::OwnedFd {
             use crate::os::fd::{FromRawFd, IntoRawFd};
@@ -2732,24 +3695,30 @@ pub mod net {
 
     #[derive(Debug)]
     pub struct UdpSocket {
-        fd: i32,
+        fd: RawNetSock,
     }
     impl UdpSocket {
+        #[cfg(windows)]
+        pub fn __as_raw_socket(&self) -> usize { self.fd }
+        #[cfg(windows)]
+        pub fn __into_raw_socket(mut self) -> usize { let s = self.fd; self.fd = INVALID_NET_SOCK; s }
+        #[cfg(windows)]
+        pub unsafe fn __from_raw_socket(sock: usize) -> UdpSocket { UdpSocket { fd: sock } }
         pub fn bind<A: ToSocketAddrs>(addr: A) -> crate::io::Result<UdpSocket> {
             let mut it = addr.to_socket_addrs()?;
             let mut last_err = crate::io::Error::from(crate::io::ErrorKind::InvalidInput);
             while let crate::option::Option::Some(sa) = it.next() {
                 let (fam, buf, len) = encode_sockaddr(sa);
-                let fd = unsafe { socket(fam, 2, 0) };
-                if fd < 0 {
-                    last_err = crate::io::Error::last_os_error();
+                let fd = net_open(fam, 2, 0);
+                if !net_is_valid(fd) {
+                    last_err = net_last_error();
                     continue;
                 }
-                if unsafe { bind(fd, buf.as_ptr(), len) } == 0 {
+                if net_bind(fd, buf.as_ptr(), len) == 0 {
                     return crate::result::Result::Ok(UdpSocket { fd });
                 }
-                last_err = crate::io::Error::last_os_error();
-                unsafe { let _ = close(fd); }
+                last_err = net_last_error();
+                net_close(fd);
             }
             crate::result::Result::Err(last_err)
         }
@@ -2758,20 +3727,20 @@ pub mod net {
             let mut last_err = crate::io::Error::from(crate::io::ErrorKind::InvalidInput);
             while let crate::option::Option::Some(sa) = it.next() {
                 let (_fam, buf, len) = encode_sockaddr(sa);
-                if unsafe { connect(self.fd, buf.as_ptr(), len) } == 0 {
+                if net_connect(self.fd, buf.as_ptr(), len) == 0 {
                     return crate::result::Result::Ok(());
                 }
-                last_err = crate::io::Error::last_os_error();
+                last_err = net_last_error();
             }
             crate::result::Result::Err(last_err)
         }
         pub fn send(&self, buf: &[u8]) -> crate::io::Result<usize> {
-            let n = unsafe { send(self.fd, buf.as_ptr(), buf.len(), 0) };
-            if n < 0 { crate::result::Result::Err(crate::io::Error::last_os_error()) } else { crate::result::Result::Ok(n as usize) }
+            let n = net_send(self.fd, buf.as_ptr(), buf.len(), 0);
+            if n < 0 { crate::result::Result::Err(net_last_error()) } else { crate::result::Result::Ok(n as usize) }
         }
         pub fn recv(&self, buf: &mut [u8]) -> crate::io::Result<usize> {
-            let n = unsafe { recv(self.fd, buf.as_mut_ptr(), buf.len(), 0) };
-            if n < 0 { crate::result::Result::Err(crate::io::Error::last_os_error()) } else { crate::result::Result::Ok(n as usize) }
+            let n = net_recv(self.fd, buf.as_mut_ptr(), buf.len(), 0);
+            if n < 0 { crate::result::Result::Err(net_last_error()) } else { crate::result::Result::Ok(n as usize) }
         }
         pub fn send_to<A: ToSocketAddrs>(&self, buf: &[u8], addr: A) -> crate::io::Result<usize> {
             let mut it = addr.to_socket_addrs()?;
@@ -2779,29 +3748,29 @@ pub mod net {
                 return crate::result::Result::Err(crate::io::Error::from(crate::io::ErrorKind::InvalidInput));
             };
             let (_fam, abuf, alen) = encode_sockaddr(sa);
-            let n = unsafe { sendto(self.fd, buf.as_ptr(), buf.len(), 0, abuf.as_ptr(), alen) };
-            if n < 0 { crate::result::Result::Err(crate::io::Error::last_os_error()) } else { crate::result::Result::Ok(n as usize) }
+            let n = net_sendto(self.fd, buf.as_ptr(), buf.len(), 0, abuf.as_ptr(), alen);
+            if n < 0 { crate::result::Result::Err(net_last_error()) } else { crate::result::Result::Ok(n as usize) }
         }
         pub fn recv_from(&self, buf: &mut [u8]) -> crate::io::Result<(usize, SocketAddr)> {
             let mut abuf = [0u8; 28];
             let mut alen: u32 = 28;
-            let n = unsafe { recvfrom(self.fd, buf.as_mut_ptr(), buf.len(), 0, abuf.as_mut_ptr(), &mut alen as *mut u32) };
+            let n = net_recvfrom(self.fd, buf.as_mut_ptr(), buf.len(), 0, abuf.as_mut_ptr(), &mut alen);
             if n < 0 {
-                crate::result::Result::Err(crate::io::Error::last_os_error())
+                crate::result::Result::Err(net_last_error())
             } else {
                 crate::result::Result::Ok((n as usize, decode_sockaddr(&abuf)))
             }
         }
         pub fn peek(&self, buf: &mut [u8]) -> crate::io::Result<usize> {
-            let n = unsafe { recv(self.fd, buf.as_mut_ptr(), buf.len(), 2) };
-            if n < 0 { crate::result::Result::Err(crate::io::Error::last_os_error()) } else { crate::result::Result::Ok(n as usize) }
+            let n = net_recv(self.fd, buf.as_mut_ptr(), buf.len(), 2);
+            if n < 0 { crate::result::Result::Err(net_last_error()) } else { crate::result::Result::Ok(n as usize) }
         }
         pub fn peek_from(&self, buf: &mut [u8]) -> crate::io::Result<(usize, SocketAddr)> {
             let mut abuf = [0u8; 28];
             let mut alen: u32 = 28;
-            let n = unsafe { recvfrom(self.fd, buf.as_mut_ptr(), buf.len(), 2, abuf.as_mut_ptr(), &mut alen as *mut u32) };
+            let n = net_recvfrom(self.fd, buf.as_mut_ptr(), buf.len(), 2, abuf.as_mut_ptr(), &mut alen);
             if n < 0 {
-                crate::result::Result::Err(crate::io::Error::last_os_error())
+                crate::result::Result::Err(net_last_error())
             } else {
                 crate::result::Result::Ok((n as usize, decode_sockaddr(&abuf)))
             }
@@ -2809,22 +3778,21 @@ pub mod net {
         pub fn local_addr(&self) -> crate::io::Result<SocketAddr> {
             let mut buf = [0u8; 28];
             let mut len: u32 = 28;
-            if unsafe { getsockname(self.fd, buf.as_mut_ptr(), &mut len as *mut u32) } < 0 {
-                return crate::result::Result::Err(crate::io::Error::last_os_error());
+            if net_getsockname(self.fd, buf.as_mut_ptr(), &mut len) < 0 {
+                return crate::result::Result::Err(net_last_error());
             }
             crate::result::Result::Ok(decode_sockaddr(&buf))
         }
         pub fn peer_addr(&self) -> crate::io::Result<SocketAddr> {
             let mut buf = [0u8; 28];
             let mut len: u32 = 28;
-            if unsafe { getpeername(self.fd, buf.as_mut_ptr(), &mut len as *mut u32) } < 0 {
-                return crate::result::Result::Err(crate::io::Error::last_os_error());
+            if net_getpeername(self.fd, buf.as_mut_ptr(), &mut len) < 0 {
+                return crate::result::Result::Err(net_last_error());
             }
             crate::result::Result::Ok(decode_sockaddr(&buf))
         }
         pub fn try_clone(&self) -> crate::io::Result<UdpSocket> {
-            let n = unsafe { dup(self.fd) };
-            if n < 0 { crate::result::Result::Err(crate::io::Error::last_os_error()) } else { crate::result::Result::Ok(UdpSocket { fd: n }) }
+            crate::result::Result::Ok(UdpSocket { fd: net_dup(self.fd)? })
         }
         pub fn set_nonblocking(&self, nonblocking: bool) -> crate::io::Result<()> {
             set_net_nonblocking(self.fd, nonblocking)
@@ -2855,27 +3823,33 @@ pub mod net {
     }
     impl crate::ops::Drop for UdpSocket {
         fn drop(&mut self) {
-            if self.fd >= 0 { unsafe { let _ = close(self.fd); } self.fd = -1; }
+            if net_is_valid(self.fd) { net_close(self.fd); self.fd = INVALID_NET_SOCK; }
         }
     }
+    #[cfg(not(windows))]
     impl crate::os::fd::AsRawFd for UdpSocket {
         fn as_raw_fd(&self) -> crate::os::fd::RawFd { self.fd }
     }
+    #[cfg(not(windows))]
     impl crate::os::fd::IntoRawFd for UdpSocket {
         fn into_raw_fd(mut self) -> crate::os::fd::RawFd { let fd = self.fd; self.fd = -1; fd }
     }
+    #[cfg(not(windows))]
     impl crate::os::fd::FromRawFd for UdpSocket {
         unsafe fn from_raw_fd(fd: crate::os::fd::RawFd) -> UdpSocket { UdpSocket { fd } }
     }
+    #[cfg(not(windows))]
     impl crate::os::fd::AsFd for UdpSocket {
         fn as_fd(&self) -> crate::os::fd::BorrowedFd<'_> { unsafe { crate::os::fd::BorrowedFd::borrow_raw(self.fd) } }
     }
+    #[cfg(not(windows))]
     impl crate::convert::From<crate::os::fd::OwnedFd> for UdpSocket {
         fn from(fd: crate::os::fd::OwnedFd) -> UdpSocket {
             use crate::os::fd::IntoRawFd;
             UdpSocket { fd: fd.into_raw_fd() }
         }
     }
+    #[cfg(not(windows))]
     impl crate::convert::From<UdpSocket> for crate::os::fd::OwnedFd {
         fn from(s: UdpSocket) -> crate::os::fd::OwnedFd {
             use crate::os::fd::{FromRawFd, IntoRawFd};

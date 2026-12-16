@@ -2,6 +2,10 @@ pub mod fmt {
     use crate::result::Result as CoreResult;
 
     extern "C" {
+        #[cfg(not(windows))]
+        fn snprintf(s: *mut u8, n: usize, fmt: *const u8, ...) -> i32;
+        #[cfg(windows)]
+        #[link_name = "_snprintf"]
         fn snprintf(s: *mut u8, n: usize, fmt: *const u8, ...) -> i32;
         fn malloc(size: usize) -> *mut u8;
         fn free(ptr: *mut u8);
@@ -1203,26 +1207,30 @@ pub mod fmt {
         let trim_frac = prec < 0;
         let mut stack_buf: [u8; 128] = [0u8; 128];
         let n = unsafe { snprintf(stack_buf.as_mut_ptr(), 128, fmt_c, use_prec, val) };
-        if n < 0 {
-            return CoreResult::Ok(());
+        if n >= 0 && (n as usize) < 128 {
+            return __write_rust_exp_bytes(w, &stack_buf[..(n as usize)], trim_frac);
         }
-        let need = n as usize;
-        if need < 128 {
-            return __write_rust_exp_bytes(w, &stack_buf[..need], trim_frac);
+        let mut cap: usize = if n >= 0 { (n as usize) + 1 } else { 512 };
+        while cap <= 65536 {
+            let heap = unsafe { malloc(cap) };
+            if (heap as usize) == 0 {
+                return CoreResult::Ok(());
+            }
+            let n2 = unsafe { snprintf(heap, cap, fmt_c, use_prec, val) };
+            if n2 >= 0 && (n2 as usize) < cap {
+                let sl = unsafe { crate::slice::from_raw_parts(heap as *const u8, n2 as usize) };
+                let res = __write_rust_exp_bytes(w, sl, trim_frac);
+                unsafe { free(heap) };
+                return res;
+            }
+            unsafe { free(heap) };
+            cap = if n2 >= 0 && (n2 as usize) + 1 > cap {
+                (n2 as usize) + 1
+            } else {
+                cap * 2
+            };
         }
-        let heap = unsafe { malloc(need + 1) };
-        if (heap as usize) == 0 {
-            return CoreResult::Ok(());
-        }
-        let n2 = unsafe { snprintf(heap, need + 1, fmt_c, use_prec, val) };
-        let res = if n2 > 0 {
-            let sl = unsafe { crate::slice::from_raw_parts(heap as *const u8, n2 as usize) };
-            __write_rust_exp_bytes(w, sl, trim_frac)
-        } else {
-            CoreResult::Ok(())
-        };
-        unsafe { free(heap) };
-        res
+        CoreResult::Ok(())
     }
 
     pub fn __write_f64<W: Write>(w: &mut W, mut val: f64, prec: i32) -> Result {
@@ -1242,28 +1250,33 @@ pub mod fmt {
             let fmt_c = b"%.*f\0".as_ptr();
             let mut stack_buf: [u8; 128] = [0u8; 128];
             let n = unsafe { snprintf(stack_buf.as_mut_ptr(), 128, fmt_c, prec, val) };
-            if n < 0 {
-                return CoreResult::Ok(());
-            }
-            let need = n as usize;
-            if need < 128 {
-                let s = unsafe { crate::str::from_utf8_unchecked(&stack_buf[..need]) };
+            if n >= 0 && (n as usize) < 128 {
+                let s = unsafe { crate::str::from_utf8_unchecked(&stack_buf[..(n as usize)]) };
                 return w.write_str(s);
             }
-            let heap = unsafe { malloc(need + 1) };
-            if (heap as usize) == 0 {
-                return CoreResult::Ok(());
+            let mut cap: usize = if n >= 0 { (n as usize) + 1 } else { 512 };
+            while cap <= 65536 {
+                let heap = unsafe { malloc(cap) };
+                if (heap as usize) == 0 {
+                    return CoreResult::Ok(());
+                }
+                let n2 = unsafe { snprintf(heap, cap, fmt_c, prec, val) };
+                if n2 >= 0 && (n2 as usize) < cap {
+                    let sl =
+                        unsafe { crate::slice::from_raw_parts(heap as *const u8, n2 as usize) };
+                    let s = unsafe { crate::str::from_utf8_unchecked(sl) };
+                    let res = w.write_str(s);
+                    unsafe { free(heap) };
+                    return res;
+                }
+                unsafe { free(heap) };
+                cap = if n2 >= 0 && (n2 as usize) + 1 > cap {
+                    (n2 as usize) + 1
+                } else {
+                    cap * 2
+                };
             }
-            let n2 = unsafe { snprintf(heap, need + 1, fmt_c, prec, val) };
-            let res = if n2 > 0 {
-                let sl = unsafe { crate::slice::from_raw_parts(heap as *const u8, n2 as usize) };
-                let s = unsafe { crate::str::from_utf8_unchecked(sl) };
-                w.write_str(s)
-            } else {
-                CoreResult::Ok(())
-            };
-            unsafe { free(heap) };
-            return res;
+            return CoreResult::Ok(());
         }
         if val >= 1.0e18 {
             let mut exp10: usize = 0;

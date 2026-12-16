@@ -93,6 +93,7 @@ pub(crate) struct ExternFnSig {
     pub ret: TypeId,
     pub is_variadic: bool,
     pub link_lib: Option<String>,
+    pub link_kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -114,6 +115,7 @@ pub(crate) struct ModuleScope {
     pub traits: HashMap<String, TraitId>,
     pub private_consts: HashSet<String>,
     pub private_submodules: HashSet<String>,
+    pub private_types: HashSet<String>,
     pub private_generic_types: HashSet<String>,
 }
 
@@ -163,6 +165,7 @@ pub(super) struct PendingTypeAlias {
     mod_id: usize,
     name: String,
     ty: TypeExpr,
+    is_priv: bool,
     span: Span,
 }
 
@@ -452,7 +455,7 @@ pub(crate) struct Sema {
     pub(crate) deferred_async_const_cache: BTreeMap<(TypeId, String), GlobalId>,
     pub(crate) static_vals: BTreeMap<GlobalId, ConstVal>,
     pub(crate) local_item_types: BTreeMap<(FileId, Option<TypeId>, Span, Span, String), TypeId>,
-    pub(crate) local_generic_types: BTreeMap<(FileId, Span, String), GenericTypeId>,
+    pub(crate) local_generic_types: BTreeMap<(FileId, Span, Span, String), GenericTypeId>,
     pub(crate) local_traits: BTreeMap<(FileId, Span, String), TraitId>,
     pub(crate) local_impl_spans: BTreeSet<(FileId, Option<TypeId>, Span, Span, String)>,
     pub(crate) derived_partial_eq: BTreeSet<TypeId>,
@@ -472,6 +475,7 @@ pub(crate) struct Sema {
     pub(crate) mono_type_origin: HashMap<TypeId, (GenericTypeId, Vec<MonoArg>)>,
     pub(crate) mono_fns: HashMap<(MonoFnKey, Vec<MonoArg>), FnId>,
     pub(crate) mono_worklist: VecDeque<PendingFn>,
+    pub(crate) discarded_pending_fns: BTreeMap<FnId, PendingFn>,
     pub(crate) pending_rpit_fns: BTreeMap<FnId, PendingFn>,
     pub(crate) completed_hir_fns: Vec<HirFn>,
     pub(crate) closures: BTreeMap<TypeId, ClosureInfo>,
@@ -605,6 +609,7 @@ impl Sema {
             mono_type_origin: HashMap::new(),
             mono_fns: HashMap::new(),
             mono_worklist: VecDeque::new(),
+            discarded_pending_fns: BTreeMap::new(),
             pending_rpit_fns: BTreeMap::new(),
             completed_hir_fns: Vec::new(),
             closures: BTreeMap::new(),
@@ -875,22 +880,23 @@ impl Sema {
         // and struct-layout resolution.
         self.register_trait_impls();
 
-        // Pass 1c: preliminarily evaluate simple module-level `const` items (e.g.
-        // `const ALPHABET_LEN: usize = 64`) so `[T; CONST]` works in struct layouts.
-        self.resolve_consts_prelim();
-        self.resolve_uses();
-
-        // Pass 2: resolve type aliases (interleaved with prelim consts; aliases that
-        // depend on struct layouts or const methods finish during Pass 3).
+        // Pass 1c: resolve simple type aliases before evaluating prelim consts so
+        // module-local type aliases (e.g. `type HRESULT = i32;`) shadow ancestor
+        // imports when const types are resolved.
         self.resolve_type_aliases_prelim();
 
-        // Pass 2b: evaluate module-level `const` items whose types depend on
-        // resolved type aliases (e.g. `const IFNAMSIZ: c_int = 16`), plus early
-        // inherent `const` items (e.g. `impl S { const ENABLE: bool = ...; }`)
-        // that struct field arrays may reference via `Self::ENABLE` in Pass 3.
+        // Pass 2: preliminarily evaluate simple module-level `const` items (e.g.
+        // `const ALPHABET_LEN: usize = 64`) so `[T; CONST]` works in struct layouts,
+        // plus any remaining type aliases that depended on those consts.
         self.resolve_impl_consts_prelim();
         self.resolve_consts_prelim();
         self.resolve_uses();
+        if !self.pending_aliases.is_empty() {
+            self.resolve_type_aliases_prelim();
+            self.resolve_impl_consts_prelim();
+            self.resolve_consts_prelim();
+            self.resolve_uses();
+        }
 
         // Pass 3: resolve struct, union, and enum layouts (iterative to support
         // structs/enums containing other value structs/enums in any declaration order).
@@ -993,6 +999,7 @@ impl Sema {
         if !self.errors.is_empty() {
             return Err(core::mem::take(&mut self.errors));
         }
+        self.flush_discarded_pending_fns();
 
         // Release raw parsed AST items before drop elaboration and async finalization.
         for sf in &mut self.files {
@@ -1028,6 +1035,7 @@ impl Sema {
             }
         }
 
+        self.flush_discarded_pending_fns();
         let mut hir_fns = core::mem::take(&mut self.completed_hir_fns);
         hir_fns.sort_by_key(|f| f.id.0);
         if hir_fns.len() < self.fn_sigs.len() {
@@ -1062,6 +1070,7 @@ impl Sema {
                 ret: e.ret,
                 is_variadic: e.is_variadic,
                 link_lib: e.link_lib.clone(),
+                link_kind: e.link_kind.clone(),
             })
             .collect();
 
@@ -1221,8 +1230,548 @@ impl Sema {
         let dropped_ids: alloc::collections::BTreeSet<FnId> =
             dropped.iter().map(|pf| pf.fn_id).collect();
         self.mono_fns.retain(|_, fid| !dropped_ids.contains(fid));
+        self.drop_glue_cache
+            .retain(|_, fid| !dropped_ids.contains(fid));
+        self.ctor_fn_cache
+            .retain(|_, fid| !dropped_ids.contains(fid));
+        self.fn_ptr_vtable_shims
+            .retain(|_, fid| !dropped_ids.contains(fid));
+        self.local_trait_impl_methods
+            .retain(|_, fid| !dropped_ids.contains(fid));
+        for fid in &dropped_ids {
+            self.pending_rpit_fns.remove(fid);
+        }
+        let vtables = &self.vtables;
+        self.vtable_cache.retain(|_, vid| {
+            let Some(vt) = vtables.get(vid.0 as usize) else {
+                return false;
+            };
+            let drop_bad = vt.drop_fn.is_some_and(|f| dropped_ids.contains(&f));
+            let method_bad = vt
+                .methods
+                .iter()
+                .any(|m| m.is_some_and(|f| dropped_ids.contains(&f)));
+            !drop_bad && !method_bad
+        });
         for pf in dropped {
+            self.discarded_pending_fns.insert(pf.fn_id, pf);
+        }
+    }
+
+    pub(crate) fn flush_discarded_pending_fns(&mut self) {
+        let remaining = core::mem::take(&mut self.discarded_pending_fns);
+        for (_, pf) in remaining {
             self.push_discarded_hir_fn(pf.fn_id, pf.file, pf.decl.span);
+        }
+    }
+
+    /// Re-enqueue any previously discarded monomorphized functions that are
+    /// transitively reachable from the surviving pass-2 HIR of a rechecked
+    /// block (for example via closures or async futures reused across passes).
+    pub(crate) fn resurrect_discarded_fns_in_block(
+        &mut self,
+        stmts: &[HirStmt],
+        tail: Option<&HirExpr>,
+    ) {
+        if self.discarded_pending_fns.is_empty() {
+            return;
+        }
+        let future_tid = self.core_future_trait_id();
+        let drop_tid = self.drop_trait_id();
+
+        struct Resurrector<'a> {
+            sema: &'a Sema,
+            future_tid: Option<TraitId>,
+            drop_tid: Option<TraitId>,
+            visited_tys: BTreeSet<TypeId>,
+            visited_vtables: BTreeSet<VtableId>,
+            visited_globals: BTreeSet<GlobalId>,
+            visited_fns: BTreeSet<FnId>,
+            fn_queue: VecDeque<FnId>,
+        }
+
+        impl<'a> Resurrector<'a> {
+            fn enqueue_fn(&mut self, fid: FnId) {
+                if self.visited_fns.insert(fid) {
+                    self.fn_queue.push_back(fid);
+                }
+            }
+
+            fn visit_type(&mut self, ty: TypeId) {
+                if !self.visited_tys.insert(ty) {
+                    return;
+                }
+                if let Some(cinfo) = self.sema.closures.get(&ty) {
+                    self.enqueue_fn(cinfo.call_fn);
+                    if let Some(p) = cinfo.plain_fn {
+                        self.enqueue_fn(p);
+                    }
+                }
+                if self.sema.async_futures.contains_key(&ty) {
+                    if let Some(ftid) = self.future_tid
+                        && let Some(&fid) = self.sema.local_trait_impl_methods.get(&(
+                            ty,
+                            ftid,
+                            String::from("poll"),
+                        ))
+                    {
+                        self.enqueue_fn(fid);
+                    }
+                    if let Some(dtid) = self.drop_tid
+                        && let Some(&fid) = self.sema.local_trait_impl_methods.get(&(
+                            ty,
+                            dtid,
+                            String::from("drop"),
+                        ))
+                    {
+                        self.enqueue_fn(fid);
+                    }
+                }
+                match self.sema.types.get(ty) {
+                    TypeKind::Ref { inner, .. }
+                    | TypeKind::Ptr { inner, .. }
+                    | TypeKind::Slice(inner)
+                    | TypeKind::Array { elem: inner, .. } => {
+                        let inner = *inner;
+                        self.visit_type(inner);
+                    }
+                    TypeKind::Tuple(tup) => {
+                        let elems = tup.elems.clone();
+                        for e in elems {
+                            self.visit_type(e);
+                        }
+                    }
+                    TypeKind::Struct(st) => {
+                        let fields: Vec<TypeId> = st.fields.iter().map(|f| f.ty).collect();
+                        for fty in fields {
+                            self.visit_type(fty);
+                        }
+                    }
+                    TypeKind::Union(un) => {
+                        let fields: Vec<TypeId> = un.fields.iter().map(|f| f.ty).collect();
+                        for fty in fields {
+                            self.visit_type(fty);
+                        }
+                    }
+                    TypeKind::Enum(en) => {
+                        let fields: Vec<TypeId> = en
+                            .variants
+                            .iter()
+                            .flat_map(|v| v.fields.iter().map(|f| f.ty))
+                            .collect();
+                        for fty in fields {
+                            self.visit_type(fty);
+                        }
+                    }
+                    TypeKind::FnPtr(fp) => {
+                        let params = fp.params.clone();
+                        let ret = fp.ret;
+                        for p in params {
+                            self.visit_type(p);
+                        }
+                        self.visit_type(ret);
+                    }
+                    _ => {}
+                }
+            }
+
+            fn visit_vtable(&mut self, vid: VtableId) {
+                if !self.visited_vtables.insert(vid) {
+                    return;
+                }
+                if let Some(&cty) = self.sema.vtable_concrete_tys.get(vid.0 as usize) {
+                    self.visit_type(cty);
+                }
+                if let Some(vt) = self.sema.vtables.get(vid.0 as usize) {
+                    if let Some(df) = vt.drop_fn {
+                        self.enqueue_fn(df);
+                    }
+                    for &m in &vt.methods {
+                        if let Some(mf) = m {
+                            self.enqueue_fn(mf);
+                        }
+                    }
+                    for &sv in &vt.super_vtables {
+                        if let Some(svid) = sv {
+                            self.visit_vtable(svid);
+                        }
+                    }
+                }
+            }
+
+            fn visit_relocs(&mut self, relocs: &[HirReloc]) {
+                for r in relocs {
+                    match r {
+                        HirReloc::Fn { target, .. } => self.enqueue_fn(*target),
+                        HirReloc::Vtable { target, .. } => self.visit_vtable(*target),
+                        HirReloc::Global { target, .. } => self.visit_global(*target),
+                        HirReloc::Bytes { sub_relocs, .. } => self.visit_relocs(sub_relocs),
+                        HirReloc::ExternFn { .. } => {}
+                    }
+                }
+            }
+
+            fn visit_global(&mut self, gid: GlobalId) {
+                if !self.visited_globals.insert(gid) {
+                    return;
+                }
+                if let Some(g) = self.sema.globals.get(gid.0 as usize) {
+                    self.visit_type(g.ty);
+                    if let HirGlobalInit::Bytes { relocs, .. } = &g.init {
+                        self.visit_relocs(relocs);
+                    }
+                }
+            }
+
+            fn visit_pat(&mut self, pat: &HirPat) {
+                self.visit_type(pat.ty);
+                match &pat.kind {
+                    HirPatKind::Binding { subpat, .. } => {
+                        if let Some(sp) = subpat {
+                            self.visit_pat(sp);
+                        }
+                    }
+                    HirPatKind::EnumVariant { fields, .. } | HirPatKind::Struct { fields } => {
+                        for (_, p) in fields {
+                            self.visit_pat(p);
+                        }
+                    }
+                    HirPatKind::Tuple { elems } | HirPatKind::Array { elems } => {
+                        for (_, p) in elems {
+                            self.visit_pat(p);
+                        }
+                    }
+                    HirPatKind::Slice { prefix, suffix, .. } => {
+                        for p in prefix {
+                            self.visit_pat(p);
+                        }
+                        for p in suffix {
+                            self.visit_pat(p);
+                        }
+                    }
+                    HirPatKind::Deref(p) => self.visit_pat(p),
+                    HirPatKind::Or(ps) => {
+                        for p in ps {
+                            self.visit_pat(p);
+                        }
+                    }
+                    HirPatKind::Wildcard
+                    | HirPatKind::IntLit(_)
+                    | HirPatKind::FloatLit(_)
+                    | HirPatKind::BoolLit(_)
+                    | HirPatKind::StrLit(_)
+                    | HirPatKind::ByteStrLit(_)
+                    | HirPatKind::IntRange { .. }
+                    | HirPatKind::FloatRange { .. } => {}
+                }
+            }
+
+            fn visit_stmt(&mut self, stmt: &HirStmt) {
+                match stmt {
+                    HirStmt::Let { pat, init, .. } => {
+                        self.visit_pat(pat);
+                        if let Some(e) = init {
+                            self.visit_expr(e);
+                        }
+                    }
+                    HirStmt::Expr { expr, .. } => self.visit_expr(expr),
+                    HirStmt::StorageDead { .. } => {}
+                }
+            }
+
+            fn visit_block(&mut self, blk: &HirBlock) {
+                self.visit_type(blk.ty);
+                for s in &blk.stmts {
+                    self.visit_stmt(s);
+                }
+                if let Some(t) = &blk.tail {
+                    self.visit_expr(t);
+                }
+            }
+
+            fn visit_expr(&mut self, expr: &HirExpr) {
+                self.visit_type(expr.ty);
+                match &expr.kind {
+                    HirExprKind::Unit
+                    | HirExprKind::IntLit(_)
+                    | HirExprKind::FloatLit(_)
+                    | HirExprKind::BoolLit(_)
+                    | HirExprKind::CharLit(_)
+                    | HirExprKind::StrLit(_)
+                    | HirExprKind::ByteStrLit(_)
+                    | HirExprKind::CStrLit(_)
+                    | HirExprKind::Local(_)
+                    | HirExprKind::ExternFnRef(_)
+                    | HirExprKind::Continue { .. } => {}
+                    HirExprKind::SizeOf(t) | HirExprKind::AlignOf(t) => self.visit_type(*t),
+                    HirExprKind::Global(gid) => self.visit_global(*gid),
+                    HirExprKind::FnRef(fid) => self.enqueue_fn(*fid),
+                    HirExprKind::ConstBytes { relocs, .. } => self.visit_relocs(relocs),
+                    HirExprKind::Block { block, .. } | HirExprKind::Loop { body: block, .. } => {
+                        self.visit_block(block);
+                    }
+                    HirExprKind::If {
+                        cond,
+                        then_blk,
+                        else_expr,
+                    } => {
+                        self.visit_expr(cond);
+                        self.visit_block(then_blk);
+                        if let Some(e) = else_expr {
+                            self.visit_expr(e);
+                        }
+                    }
+                    HirExprKind::Match { scrutinee, arms } => {
+                        self.visit_expr(scrutinee);
+                        for arm in arms {
+                            self.visit_pat(&arm.pat);
+                            if let Some(g) = &arm.guard {
+                                self.visit_expr(g);
+                            }
+                            self.visit_expr(&arm.body);
+                        }
+                    }
+                    HirExprKind::Break { value, .. } | HirExprKind::Return { value } => {
+                        if let Some(v) = value {
+                            self.visit_expr(v);
+                        }
+                    }
+                    HirExprKind::Unary { expr: e, .. }
+                    | HirExprKind::Cast { expr: e }
+                    | HirExprKind::DynUpcast { expr: e, .. }
+                    | HirExprKind::Transmute(e)
+                    | HirExprKind::UnionInit { value: e, .. }
+                    | HirExprKind::ArrayRepeat { value: e, .. }
+                    | HirExprKind::Field { base: e, .. }
+                    | HirExprKind::UnionField { base: e, .. }
+                    | HirExprKind::ArrayToSlice { array_ptr: e, .. }
+                    | HirExprKind::DropBoxDyn { ptr: e, .. }
+                    | HirExprKind::SliceLen(e)
+                    | HirExprKind::SlicePtr(e) => self.visit_expr(e),
+                    HirExprKind::Binary { lhs, rhs, .. }
+                    | HirExprKind::Assign { lhs, rhs }
+                    | HirExprKind::CompoundAssign { lhs, rhs, .. }
+                    | HirExprKind::Index {
+                        base: lhs,
+                        index: rhs,
+                    }
+                    | HirExprKind::MakeSlice { ptr: lhs, len: rhs }
+                    | HirExprKind::PtrWrite {
+                        dst: lhs, val: rhs, ..
+                    }
+                    | HirExprKind::AssertEq { lhs, rhs, .. } => {
+                        self.visit_expr(lhs);
+                        self.visit_expr(rhs);
+                    }
+                    HirExprKind::CallDirect { callee, args } => {
+                        self.enqueue_fn(*callee);
+                        for a in args {
+                            self.visit_expr(a);
+                        }
+                    }
+                    HirExprKind::CallExtern { args, .. }
+                    | HirExprKind::TupleInit(args)
+                    | HirExprKind::ArrayInit(args)
+                    | HirExprKind::FormatPrint { args, .. }
+                    | HirExprKind::Panic { args, .. } => {
+                        for a in args {
+                            self.visit_expr(a);
+                        }
+                    }
+                    HirExprKind::CallIndirect { callee, args } => {
+                        self.visit_expr(callee);
+                        for a in args {
+                            self.visit_expr(a);
+                        }
+                    }
+                    HirExprKind::UnsizeToDyn { expr: e, vtable } => {
+                        self.visit_expr(e);
+                        self.visit_vtable(*vtable);
+                    }
+                    HirExprKind::DynMethodCall {
+                        receiver,
+                        args,
+                        self_param_ty,
+                        param_tys,
+                        ret_ty,
+                        ..
+                    } => {
+                        self.visit_expr(receiver);
+                        for a in args {
+                            self.visit_expr(a);
+                        }
+                        self.visit_type(*self_param_ty);
+                        for &p in param_tys {
+                            self.visit_type(p);
+                        }
+                        self.visit_type(*ret_ty);
+                    }
+                    HirExprKind::StructInit { fields } | HirExprKind::EnumInit { fields, .. } => {
+                        for (_, e) in fields {
+                            self.visit_expr(e);
+                        }
+                    }
+                    HirExprKind::Slice {
+                        base, start, end, ..
+                    } => {
+                        self.visit_expr(base);
+                        if let Some(s) = start {
+                            self.visit_expr(s);
+                        }
+                        if let Some(e) = end {
+                            self.visit_expr(e);
+                        }
+                    }
+                    HirExprKind::AtomicOp {
+                        ptr,
+                        val,
+                        val2,
+                        elem_ty,
+                        ..
+                    } => {
+                        if let Some(p) = ptr {
+                            self.visit_expr(p);
+                        }
+                        if let Some(v) = val {
+                            self.visit_expr(v);
+                        }
+                        if let Some(v2) = val2 {
+                            self.visit_expr(v2);
+                        }
+                        self.visit_type(*elem_ty);
+                    }
+                    HirExprKind::Await {
+                        into_fut,
+                        fut_ty,
+                        poll_fn,
+                        poll_ret_ty,
+                        ..
+                    } => {
+                        self.visit_expr(into_fut);
+                        self.visit_type(*fut_ty);
+                        self.visit_type(*poll_ret_ty);
+                        if let Some(f) = poll_fn {
+                            self.enqueue_fn(*f);
+                        }
+                    }
+                    HirExprKind::BuiltinInt { lhs, rhs, .. }
+                    | HirExprKind::BuiltinFloat { lhs, rhs, .. } => {
+                        self.visit_expr(lhs);
+                        if let Some(r) = rhs {
+                            self.visit_expr(r);
+                        }
+                    }
+                    HirExprKind::NakedAsm {
+                        sym_fns,
+                        sym_globals,
+                        ..
+                    } => {
+                        for &f in sym_fns {
+                            self.enqueue_fn(f);
+                        }
+                        for &g in sym_globals {
+                            self.visit_global(g);
+                        }
+                    }
+                    HirExprKind::InlineAsm {
+                        operands,
+                        labels,
+                        sym_fns,
+                        sym_globals,
+                        ..
+                    } => {
+                        for op in operands {
+                            match op {
+                                HirAsmOperand::In { expr: e, .. } => self.visit_expr(e),
+                                HirAsmOperand::Out { place, ty, .. } => {
+                                    self.visit_type(*ty);
+                                    if let Some(p) = place {
+                                        self.visit_expr(p);
+                                    }
+                                }
+                                HirAsmOperand::InOut {
+                                    in_expr,
+                                    out_place,
+                                    ty,
+                                    ..
+                                } => {
+                                    self.visit_type(*ty);
+                                    self.visit_expr(in_expr);
+                                    if let Some(p) = out_place {
+                                        self.visit_expr(p);
+                                    }
+                                }
+                            }
+                        }
+                        for lbl in labels {
+                            self.visit_block(lbl);
+                        }
+                        for &f in sym_fns {
+                            self.enqueue_fn(f);
+                        }
+                        for &g in sym_globals {
+                            self.visit_global(g);
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut hir_by_id: HashMap<FnId, usize> =
+            HashMap::with_capacity(self.completed_hir_fns.len());
+        for (idx, hf) in self.completed_hir_fns.iter().enumerate() {
+            hir_by_id.insert(hf.id, idx);
+        }
+
+        let to_resurrect: Vec<FnId> = {
+            let mut r = Resurrector {
+                sema: self,
+                future_tid,
+                drop_tid,
+                visited_tys: BTreeSet::new(),
+                visited_vtables: BTreeSet::new(),
+                visited_globals: BTreeSet::new(),
+                visited_fns: BTreeSet::new(),
+                fn_queue: VecDeque::new(),
+            };
+            for s in stmts {
+                r.visit_stmt(s);
+            }
+            if let Some(t) = tail {
+                r.visit_expr(t);
+            }
+            let mut resurrected = Vec::new();
+            while let Some(fid) = r.fn_queue.pop_front() {
+                if self.discarded_pending_fns.contains_key(&fid) {
+                    resurrected.push(fid);
+                } else if let Some(&idx) = hir_by_id.get(&fid) {
+                    let hf = &self.completed_hir_fns[idx];
+                    r.visit_type(hf.ret);
+                    for loc in &hf.locals {
+                        r.visit_type(loc.ty);
+                    }
+                    if let Some(am) = &hf.async_meta {
+                        r.enqueue_fn(am.drop_fn);
+                        r.visit_type(am.state_ty);
+                        r.visit_type(am.poll_enum_ty);
+                        r.visit_type(am.output_ty);
+                        for ap in &am.await_points {
+                            r.visit_type(ap.fut_ty);
+                            if let Some(df) = ap.drop_fn {
+                                r.enqueue_fn(df);
+                            }
+                        }
+                    }
+                    r.visit_block(&hf.body);
+                }
+            }
+            resurrected
+        };
+
+        for fid in to_resurrect {
+            if let Some(pf) = self.discarded_pending_fns.remove(&fid) {
+                self.mono_worklist.push_back(pf);
+            }
         }
     }
 

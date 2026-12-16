@@ -7108,6 +7108,30 @@ impl<'a> BodyChecker<'a> {
                 {
                     return Some(sig);
                 }
+                if matches!(method.as_str(), "unwrap_or" | "unwrap_or_else")
+                    && args.len() == 1
+                    && let ExprKind::Call { callee, .. } = &receiver.kind
+                    && is_var_path(callee, name)
+                    && let Some(ogid) = self.sema.core_option_gid()
+                {
+                    let val_ty = if method == "unwrap_or" {
+                        self.quick_infer_expr_ty(&args[0])
+                    } else if let ExprKind::Closure { body, .. } = &args[0].kind {
+                        self.quick_infer_expr_ty(body)
+                    } else {
+                        None
+                    };
+                    if let Some(vt) = val_ty
+                        && !self.sema.types.is_unsized(vt)
+                        && let Ok(opt_ty) = self.sema.instantiate_generic_type_mono(
+                            ogid,
+                            vec![MonoArg::Type(vt)],
+                            expr.span,
+                        )
+                    {
+                        return Some((Vec::new(), Some(opt_ty)));
+                    }
+                }
                 if is_var_path(receiver, name)
                     && let Some(sig) =
                         self.blanket_fn_trait_method_closure_hint(method, args.len(), expected)

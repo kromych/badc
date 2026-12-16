@@ -122,6 +122,96 @@ impl Sema {
                     is_variadic: *is_variadic,
                 }))
             }
+            TypeExprKind::ImplFn(fb) if self.allow_tait => {
+                let mut ptys = Vec::with_capacity(fb.params.len());
+                for p in &fb.params {
+                    ptys.push(self.resolve_type(p, mod_id, self_ty)?);
+                }
+                let rty = match &fb.ret {
+                    Some(r) => self.resolve_type(r, mod_id, self_ty)?,
+                    None => TY_UNIT,
+                };
+                let dyn_ty = self.types.intern_dyn_trait(DynTraitType {
+                    trait_id: usize::MAX,
+                    name: String::from("FnMut"),
+                    type_args: Vec::new(),
+                    assoc_bindings: Vec::new(),
+                    fn_sig: Some((ptys, rty)),
+                });
+                let box_gid = self.core_box_gid().ok_or_else(|| {
+                    RustError::new(Phase::Sema, ty.span, "core::boxed::Box not found for TAIT")
+                })?;
+                let box_ty = self.instantiate_generic_type_mono(
+                    box_gid,
+                    alloc::vec![MonoArg::Type(dyn_ty)],
+                    ty.span,
+                )?;
+                self.tait_types.insert(box_ty);
+                Ok(box_ty)
+            }
+            TypeExprKind::ImplTrait {
+                bounds,
+                bound_args,
+                assoc_bounds,
+            } if self.allow_tait => {
+                let is_marker = |p: &[String]| {
+                    matches!(
+                        p.last().map(String::as_str),
+                        Some(
+                            "Send"
+                                | "Sync"
+                                | "Unpin"
+                                | "Sized"
+                                | "MetaSized"
+                                | "PointeeSized"
+                                | "Copy"
+                                | "Clone"
+                                | "DynSend"
+                                | "DynSync"
+                        )
+                    )
+                };
+                let primary_path = bounds
+                    .iter()
+                    .find(|p| !is_marker(p))
+                    .or_else(|| bounds.first())
+                    .cloned()
+                    .unwrap_or_else(|| alloc::vec![String::from("Any")]);
+                let trait_id = self
+                    .resolve_trait_path(&primary_path, mod_id)
+                    .map(|tid| tid.0 as usize)
+                    .unwrap_or(usize::MAX - 1);
+                let mut type_args = Vec::new();
+                if let Some((_, gargs)) = bound_args.iter().find(|(bp, _)| bp == &primary_path) {
+                    for ga in gargs {
+                        if let GenericArg::Type(te) = ga {
+                            type_args.push(self.resolve_type(te, mod_id, self_ty)?);
+                        }
+                    }
+                }
+                let mut resolved_assocs = Vec::new();
+                for (_, aname, ate) in assoc_bounds {
+                    let aty = self.resolve_type(ate, mod_id, self_ty)?;
+                    resolved_assocs.push((aname.clone(), aty));
+                }
+                let dyn_ty = self.types.intern_dyn_trait(DynTraitType {
+                    trait_id,
+                    name: primary_path.join("::"),
+                    type_args,
+                    assoc_bindings: resolved_assocs,
+                    fn_sig: None,
+                });
+                let box_gid = self.core_box_gid().ok_or_else(|| {
+                    RustError::new(Phase::Sema, ty.span, "core::boxed::Box not found for TAIT")
+                })?;
+                let box_ty = self.instantiate_generic_type_mono(
+                    box_gid,
+                    alloc::vec![MonoArg::Type(dyn_ty)],
+                    ty.span,
+                )?;
+                self.tait_types.insert(box_ty);
+                Ok(box_ty)
+            }
             TypeExprKind::ImplFn(_) | TypeExprKind::ImplTrait { .. } => Err(RustError::new(
                 Phase::Sema,
                 ty.span,

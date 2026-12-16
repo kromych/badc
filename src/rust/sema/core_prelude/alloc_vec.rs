@@ -205,6 +205,198 @@ pub mod alloc {
             unsafe { dealloc(ptr, layout) }
         }
     }
+
+    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    pub struct AllocError;
+    impl crate::fmt::Display for AllocError {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Write::write_str(f, "memory allocation failed")
+        }
+    }
+    impl crate::error::Error for AllocError {}
+
+    pub unsafe trait Allocator {
+        fn allocate(
+            &self,
+            layout: Layout,
+        ) -> crate::result::Result<crate::ptr::NonNull<[u8]>, AllocError>;
+        fn allocate_zeroed(
+            &self,
+            layout: Layout,
+        ) -> crate::result::Result<crate::ptr::NonNull<[u8]>, AllocError> {
+            let ptr = self.allocate(layout)?;
+            unsafe {
+                if layout.size() > 0 {
+                    memset(ptr.as_ptr() as *mut u8, 0, layout.size());
+                }
+            }
+            crate::result::Result::Ok(ptr)
+        }
+        unsafe fn deallocate(&self, ptr: crate::ptr::NonNull<u8>, layout: Layout);
+        unsafe fn grow(
+            &self,
+            ptr: crate::ptr::NonNull<u8>,
+            old_layout: Layout,
+            new_layout: Layout,
+        ) -> crate::result::Result<crate::ptr::NonNull<[u8]>, AllocError> {
+            let new_ptr = self.allocate(new_layout)?;
+            unsafe {
+                if old_layout.size() > 0 {
+                    memcpy(
+                        new_ptr.as_ptr() as *mut u8,
+                        ptr.as_ptr() as *const u8,
+                        old_layout.size(),
+                    );
+                    self.deallocate(ptr, old_layout);
+                }
+            }
+            crate::result::Result::Ok(new_ptr)
+        }
+        unsafe fn grow_zeroed(
+            &self,
+            ptr: crate::ptr::NonNull<u8>,
+            old_layout: Layout,
+            new_layout: Layout,
+        ) -> crate::result::Result<crate::ptr::NonNull<[u8]>, AllocError> {
+            let new_ptr = self.allocate_zeroed(new_layout)?;
+            unsafe {
+                if old_layout.size() > 0 {
+                    memcpy(
+                        new_ptr.as_ptr() as *mut u8,
+                        ptr.as_ptr() as *const u8,
+                        old_layout.size(),
+                    );
+                    self.deallocate(ptr, old_layout);
+                }
+            }
+            crate::result::Result::Ok(new_ptr)
+        }
+        unsafe fn shrink(
+            &self,
+            ptr: crate::ptr::NonNull<u8>,
+            old_layout: Layout,
+            new_layout: Layout,
+        ) -> crate::result::Result<crate::ptr::NonNull<[u8]>, AllocError> {
+            let new_ptr = self.allocate(new_layout)?;
+            unsafe {
+                if new_layout.size() > 0 {
+                    memcpy(
+                        new_ptr.as_ptr() as *mut u8,
+                        ptr.as_ptr() as *const u8,
+                        new_layout.size(),
+                    );
+                }
+                if old_layout.size() > 0 {
+                    self.deallocate(ptr, old_layout);
+                }
+            }
+            crate::result::Result::Ok(new_ptr)
+        }
+        #[inline]
+        fn by_ref(&self) -> &Self {
+            self
+        }
+    }
+
+    unsafe impl<A: Allocator + ?Sized> Allocator for &A {
+        fn allocate(
+            &self,
+            layout: Layout,
+        ) -> crate::result::Result<crate::ptr::NonNull<[u8]>, AllocError> {
+            (**self).allocate(layout)
+        }
+        fn allocate_zeroed(
+            &self,
+            layout: Layout,
+        ) -> crate::result::Result<crate::ptr::NonNull<[u8]>, AllocError> {
+            (**self).allocate_zeroed(layout)
+        }
+        unsafe fn deallocate(&self, ptr: crate::ptr::NonNull<u8>, layout: Layout) {
+            unsafe { (**self).deallocate(ptr, layout) }
+        }
+        unsafe fn grow(
+            &self,
+            ptr: crate::ptr::NonNull<u8>,
+            old_layout: Layout,
+            new_layout: Layout,
+        ) -> crate::result::Result<crate::ptr::NonNull<[u8]>, AllocError> {
+            unsafe { (**self).grow(ptr, old_layout, new_layout) }
+        }
+        unsafe fn grow_zeroed(
+            &self,
+            ptr: crate::ptr::NonNull<u8>,
+            old_layout: Layout,
+            new_layout: Layout,
+        ) -> crate::result::Result<crate::ptr::NonNull<[u8]>, AllocError> {
+            unsafe { (**self).grow_zeroed(ptr, old_layout, new_layout) }
+        }
+        unsafe fn shrink(
+            &self,
+            ptr: crate::ptr::NonNull<u8>,
+            old_layout: Layout,
+            new_layout: Layout,
+        ) -> crate::result::Result<crate::ptr::NonNull<[u8]>, AllocError> {
+            unsafe { (**self).shrink(ptr, old_layout, new_layout) }
+        }
+    }
+
+    #[derive(Copy, Clone, Default, Debug)]
+    pub struct Global;
+
+    unsafe impl Allocator for Global {
+        #[inline]
+        fn allocate(
+            &self,
+            layout: Layout,
+        ) -> crate::result::Result<crate::ptr::NonNull<[u8]>, AllocError> {
+            if layout.size() == 0 {
+                let d = layout.dangling().as_ptr();
+                return crate::result::Result::Ok(unsafe {
+                    crate::ptr::NonNull::new_unchecked(crate::ptr::slice_from_raw_parts_mut(d, 0))
+                });
+            }
+            let p = unsafe { alloc(layout) };
+            if p.is_null() {
+                crate::result::Result::Err(AllocError)
+            } else {
+                crate::result::Result::Ok(unsafe {
+                    crate::ptr::NonNull::new_unchecked(crate::ptr::slice_from_raw_parts_mut(
+                        p,
+                        layout.size(),
+                    ))
+                })
+            }
+        }
+        #[inline]
+        fn allocate_zeroed(
+            &self,
+            layout: Layout,
+        ) -> crate::result::Result<crate::ptr::NonNull<[u8]>, AllocError> {
+            if layout.size() == 0 {
+                let d = layout.dangling().as_ptr();
+                return crate::result::Result::Ok(unsafe {
+                    crate::ptr::NonNull::new_unchecked(crate::ptr::slice_from_raw_parts_mut(d, 0))
+                });
+            }
+            let p = unsafe { alloc_zeroed(layout) };
+            if p.is_null() {
+                crate::result::Result::Err(AllocError)
+            } else {
+                crate::result::Result::Ok(unsafe {
+                    crate::ptr::NonNull::new_unchecked(crate::ptr::slice_from_raw_parts_mut(
+                        p,
+                        layout.size(),
+                    ))
+                })
+            }
+        }
+        #[inline]
+        unsafe fn deallocate(&self, ptr: crate::ptr::NonNull<u8>, layout: Layout) {
+            if layout.size() != 0 {
+                unsafe { dealloc(ptr.as_ptr(), layout) };
+            }
+        }
+    }
 }
 
 pub mod boxed {
@@ -285,6 +477,14 @@ pub mod boxed {
             p
         }
 
+        pub fn into_non_null(b: Box<T>) -> crate::ptr::NonNull<T> {
+            unsafe { crate::ptr::NonNull::new_unchecked(Box::into_raw(b)) }
+        }
+
+        pub unsafe fn from_non_null(ptr: crate::ptr::NonNull<T>) -> Box<T> {
+            unsafe { Box::from_raw(ptr.as_ptr()) }
+        }
+
         pub unsafe fn from_raw(raw: *mut T) -> Box<T> {
             Box { __ptr: raw }
         }
@@ -295,6 +495,14 @@ pub mod boxed {
 
         pub fn into_pin(boxed: Box<T>) -> crate::pin::Pin<Box<T>> {
             unsafe { crate::pin::Pin::new_unchecked(boxed) }
+        }
+    }
+
+    impl Box<str> {
+        #[inline]
+        pub fn into_boxed_bytes(self) -> Box<[u8]> {
+            let raw = Box::into_raw(self) as *mut [u8];
+            unsafe { Box::from_raw(raw) }
         }
     }
 

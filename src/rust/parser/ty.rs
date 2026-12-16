@@ -442,6 +442,11 @@ impl<'a> Parser<'a> {
                     let mut sub = self.sub_parser(selected, self.macro_depth + 1);
                     return sub.parse_type();
                 }
+                if segs.last().map(String::as_str) == Some("pattern_type") {
+                    // `#![feature(pattern_types)]`: `pattern_type!(BaseTy is pat)` -> `BaseTy`.
+                    let mut sub = self.sub_parser(arg_toks, self.macro_depth + 1);
+                    return sub.parse_type();
+                }
                 if let Some(def) = self.lookup_macro_path(&segs) {
                     let expanded = self.expand_user_macro(&def, &arg_toks, full_span)?;
                     let mut sub = self.sub_parser_for_macro(expanded, &def);

@@ -113,6 +113,47 @@ impl<'a> Parser<'a> {
             return Ok(Vec::new());
         }
 
+        // Declarative macro 2.0 (`#![feature(decl_macro)]`):
+        // `pub macro name(pat) { body }` or `pub macro name { (pat) => { body }, ... }`.
+        if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "macro")
+            && matches!(self.peek(1).kind, TokenKind::Ident(_))
+            && matches!(
+                self.peek(2).kind,
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace
+            )
+        {
+            self.bump(); // `macro`
+            let (name, _) = self.expect_ident()?;
+            let (first_delim, first_toks, first_span) = self.parse_delim_group()?;
+            let (full_span, mut def) = if first_delim != Delim::Brace || self.at(&TokenKind::LBrace)
+            {
+                let (_, body_toks, body_span) = self.parse_delim_group()?;
+                let full_span = start.merge(body_span);
+                let def =
+                    macros::parse_decl_macro_single_arm(name, &first_toks, &body_toks, full_span)?;
+                (full_span, def)
+            } else {
+                let full_span = start.merge(first_span);
+                let def = macros::parse_macro_rules_body(name, &first_toks, full_span)?;
+                (full_span, def)
+            };
+            def.origin_crate = self.crate_name.map(String::from);
+            if self.cfg.attrs_enabled(&attrs) {
+                self.define_macro(def.clone());
+                if vis != Vis::Private {
+                    alloc::rc::Rc::make_mut(&mut self.exported_macros)
+                        .insert(def.name.clone(), def.clone());
+                }
+                return Ok(alloc::vec![Item {
+                    attrs,
+                    vis,
+                    kind: ItemKind::MacroDef(def),
+                    span: full_span,
+                }]);
+            }
+            return Ok(Vec::new());
+        }
+
         // Top-level macro invocation: `ident!(...)` or path-qualified `a::b::mac!{...}`.
         if self.is_path_start() {
             let save = self.pos;
@@ -272,6 +313,16 @@ impl<'a> Parser<'a> {
         vis: Vis,
         start: Span,
     ) -> Result<Item, RustError> {
+        // Specialization (`#![feature(min_specialization)]`): contextual `default` prefix
+        // on `impl`, `fn`, `const`, or `type` items.
+        let is_default_item = matches!(&self.cur().kind, TokenKind::Ident(s) if s == "default")
+            && (matches!(
+                self.peek(1).kind,
+                TokenKind::Kw(Kw::Impl | Kw::Unsafe | Kw::Fn | Kw::Const | Kw::Type | Kw::Extern)
+            ) || matches!(&self.peek(1).kind, TokenKind::Ident(s2) if s2 == "async"));
+        if is_default_item {
+            self.bump();
+        }
         if self.at_kw(Kw::Struct) {
             let decl = self.parse_struct_decl()?;
             let span = start.merge(decl.span);
@@ -330,7 +381,15 @@ impl<'a> Parser<'a> {
                 span,
             });
         }
-        if self.at_kw(Kw::Const) && !self.is_fn_start() {
+        let is_const_trait = self.at_kw(Kw::Const)
+            && (self.peek(1).kind == TokenKind::Kw(Kw::Trait)
+                || (self.peek(1).kind == TokenKind::Kw(Kw::Unsafe)
+                    && self.peek(2).kind == TokenKind::Kw(Kw::Trait)));
+        let is_const_impl = self.at_kw(Kw::Const)
+            && (self.peek(1).kind == TokenKind::Kw(Kw::Impl)
+                || (self.peek(1).kind == TokenKind::Kw(Kw::Unsafe)
+                    && self.peek(2).kind == TokenKind::Kw(Kw::Impl)));
+        if self.at_kw(Kw::Const) && !self.is_fn_start() && !is_const_trait && !is_const_impl {
             let decl = self.parse_const_decl()?;
             let span = start.merge(decl.span);
             return Ok(Item {
@@ -340,10 +399,23 @@ impl<'a> Parser<'a> {
                 span,
             });
         }
-        if self.at_kw(Kw::Trait)
-            || (self.at_kw(Kw::Unsafe) && self.peek(1).kind == TokenKind::Kw(Kw::Trait))
-        {
+        let is_trait_start = self.at_kw(Kw::Trait)
+            || is_const_trait
+            || (matches!(&self.cur().kind, TokenKind::Ident(s) if s == "auto")
+                && self.peek(1).kind == TokenKind::Kw(Kw::Trait))
+            || (self.at_kw(Kw::Unsafe)
+                && (self.peek(1).kind == TokenKind::Kw(Kw::Trait)
+                    || (matches!(&self.peek(1).kind, TokenKind::Ident(s) if s == "auto")
+                        && self.peek(2).kind == TokenKind::Kw(Kw::Trait))
+                    || (self.peek(1).kind == TokenKind::Kw(Kw::Const)
+                        && self.peek(2).kind == TokenKind::Kw(Kw::Trait))));
+        if is_trait_start {
+            let _ = self.eat_kw(Kw::Const);
             let _ = self.eat_kw(Kw::Unsafe);
+            let _ = self.eat_kw(Kw::Const);
+            if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "auto") {
+                self.bump();
+            }
             let decl = self.parse_trait_decl()?;
             let span = start.merge(decl.span);
             return Ok(Item {
@@ -354,10 +426,19 @@ impl<'a> Parser<'a> {
             });
         }
         if self.at_kw(Kw::Impl)
-            || (self.at_kw(Kw::Unsafe) && self.peek(1).kind == TokenKind::Kw(Kw::Impl))
+            || is_const_impl
+            || (self.at_kw(Kw::Unsafe)
+                && (self.peek(1).kind == TokenKind::Kw(Kw::Impl)
+                    || (self.peek(1).kind == TokenKind::Kw(Kw::Const)
+                        && self.peek(2).kind == TokenKind::Kw(Kw::Impl))))
         {
+            let _ = self.eat_kw(Kw::Const);
             let _ = self.eat_kw(Kw::Unsafe);
-            let decl = self.parse_impl_block()?;
+            let _ = self.eat_kw(Kw::Const);
+            let mut decl = self.parse_impl_block()?;
+            if is_default_item {
+                decl.is_default = true;
+            }
             let span = start.merge(decl.span);
             return Ok(Item {
                 attrs,
@@ -1035,6 +1116,23 @@ impl<'a> Parser<'a> {
                         span,
                     });
                 }
+            } else if self.at_kw(Kw::Type) {
+                self.bump();
+                let (name, _) = self.expect_ident()?;
+                let end = self.expect(&TokenKind::Semi)?;
+                if enabled {
+                    items.push(Item {
+                        attrs,
+                        vis,
+                        kind: ItemKind::Struct(StructDecl {
+                            name,
+                            generics: Vec::new(),
+                            kind: StructKind::Unit,
+                            span: istart.merge(end),
+                        }),
+                        span: istart.merge(end),
+                    });
+                }
             } else {
                 let fdecl = self.parse_fn_decl(true)?;
                 let span = istart.merge(fdecl.span);
@@ -1226,6 +1324,19 @@ impl<'a> Parser<'a> {
     fn parse_impl_block(&mut self) -> Result<ImplBlock, RustError> {
         let start = self.expect_kw(Kw::Impl)?;
         let mut generics = self.parse_generic_params()?;
+        // `#![feature(const_trait_impl)]`: optional `const` / `[const]` trait impl qualifier.
+        if self.at_kw(Kw::Const) {
+            self.bump();
+        } else if self.at(&TokenKind::LBracket)
+            && self.peek(1).kind == TokenKind::Kw(Kw::Const)
+            && self.peek(2).kind == TokenKind::RBracket
+        {
+            self.bump();
+            self.bump();
+            self.bump();
+        }
+        // `#![feature(negative_impls)]`: `impl !Trait for Ty {}`.
+        let is_negative = self.eat(&TokenKind::Bang);
         let first_ty = self.parse_type()?;
         let (trait_path, target) = if self.eat_kw(Kw::For) {
             let tp = match first_ty.kind {
@@ -1247,6 +1358,8 @@ impl<'a> Parser<'a> {
         if self.skip_macros && self.at(&TokenKind::LBrace) {
             let end = self.skip_balanced_braces()?;
             return Ok(ImplBlock {
+                is_negative,
+                is_default: false,
                 generics,
                 where_assoc_bounds,
                 where_trait_bounds,
@@ -1259,11 +1372,23 @@ impl<'a> Parser<'a> {
         self.expect(&TokenKind::LBrace)?;
         let _ = self.parse_inner_attrs()?;
         let mut items = Vec::new();
+        let mut has_default_item = false;
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
-            items.extend(self.parse_items_or_macro()?);
+            // Detect `default fn` / `default const` / `default type` (including inside macros
+            // like `hashbrown`'s `default_fn!`) so specialization prioritizes non-default impls.
+            let look_start = self.pos;
+            let parsed = self.parse_items_or_macro()?;
+            if self.tokens[look_start..self.pos].iter().any(
+                |t| matches!(&t.kind, TokenKind::Ident(s) if s == "default" || s == "default_fn"),
+            ) {
+                has_default_item = true;
+            }
+            items.extend(parsed);
         }
         let end = self.expect(&TokenKind::RBrace)?;
         Ok(ImplBlock {
+            is_negative,
+            is_default: has_default_item,
             generics,
             where_assoc_bounds,
             where_trait_bounds,
@@ -1627,6 +1752,8 @@ impl<'a> Parser<'a> {
                 attrs: Vec::new(),
                 vis: Vis::Private,
                 kind: ItemKind::Impl(ImplBlock {
+                    is_negative: false,
+                    is_default: false,
                     generics: Vec::new(),
                     where_assoc_bounds: Vec::new(),
                     where_trait_bounds: Vec::new(),
@@ -1898,6 +2025,7 @@ impl<'a> Parser<'a> {
         child.macros = self.macros.clone();
         child.exported_macros = self.exported_macros.clone();
         child.macro_depth = self.macro_depth + 1;
+        child.macro_recursion_limit = self.macro_recursion_limit;
         let mut parsed = child.parse_crate().map_err(|mut es| {
             let mut e = es.remove(0);
             if e.file.is_none() {
@@ -1974,7 +2102,10 @@ impl<'a> Parser<'a> {
                     && let Some(crate_macros) =
                         ext.get(self.crate_aliases.get(first).unwrap_or(first))
                 {
-                    for def in crate_macros.values() {
+                    for (k, def) in crate_macros {
+                        if k.contains("::") {
+                            continue;
+                        }
                         self.define_macro(def.clone());
                         if is_pub {
                             alloc::rc::Rc::make_mut(&mut self.exported_macros)

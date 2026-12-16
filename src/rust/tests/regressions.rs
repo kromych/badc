@@ -4236,3 +4236,136 @@ fn main() -> i32 {
         42,
     );
 }
+
+#[test]
+fn phase24_rustc_bringup_waves1_to_6() {
+    run_rust_both(
+        r#"
+use core::borrow::Borrow;
+
+// 1. decl_macro: single-arm and multi-arm.
+pub macro add_one($x:expr) {
+    $x + 1
+}
+
+pub macro choose {
+    (a) => { 10i32 },
+    (b, $v:expr) => { $v * 2 },
+}
+
+// 2. min_specialization, negative_impls, auto trait, extern_types, const_trait_impl.
+trait Describe {
+    fn code(&self) -> i32;
+}
+default impl<T> Describe for T {
+    default fn code(&self) -> i32 { 1 }
+}
+impl Describe for i32 {
+    fn code(&self) -> i32 { 7 }
+}
+
+unsafe auto trait SendLike {}
+struct NoSendLike;
+impl !SendLike for NoSendLike {}
+
+extern "C" {
+    pub type OpaqueHandle;
+}
+
+trait TagVal {
+    fn tag(&self) -> i32;
+}
+struct Tagged(i32);
+impl const TagVal for Tagged {
+    fn tag(&self) -> i32 { self.0 }
+}
+
+// 3. pattern_type! built-in type macro.
+type SmallU32 = core::pat::pattern_type!(u32 is 0..=255);
+
+// 4. TAIT & impl_trait_in_assoc_type.
+trait MakeSeq {
+    type Seq: Iterator<Item = i32>;
+    fn make(&self) -> Self::Seq;
+}
+struct Counter(i32);
+impl MakeSeq for Counter {
+    type Seq = impl Iterator<Item = i32>;
+    fn make(&self) -> Self::Seq {
+        (self.0..self.0 + 3).map(|x| x * 2)
+    }
+}
+
+// 5. Equivalent/Borrow<Q> bound disambiguation with PartialEq::eq(self, key.borrow()).
+trait Equiv2<K: ?Sized> {
+    fn equiv2(&self, key: &K) -> bool;
+}
+impl<Q: ?Sized + Eq, K: ?Sized + Borrow<Q>> Equiv2<K> for Q {
+    fn equiv2(&self, key: &K) -> bool {
+        PartialEq::eq(self, key.borrow())
+    }
+}
+
+fn check_if_let_chain(flag: bool, s: &str) -> i32 {
+    if flag && let Ok(n) = s.parse() {
+        let out: i32 = n;
+        out + 1
+    } else {
+        0
+    }
+}
+
+fn closure_unwrap_or_hint(flag: bool) -> i32 {
+    let pick = || {
+        let mut out = None;
+        if flag {
+            out = Some(11);
+        }
+        out
+    };
+    pick().unwrap_or(5)
+}
+
+fn main() -> i32 {
+    assert_eq!(add_one!(5), 6);
+    assert_eq!(choose!(a), 10);
+    assert_eq!(choose!(b, 4), 8);
+
+    assert_eq!(99i32.code(), 7);
+    assert_eq!(true.code(), 1);
+    assert_eq!(Tagged(13).tag(), 13);
+
+    let _ptr: *const OpaqueHandle = core::ptr::null();
+    let small: SmallU32 = 12;
+    assert_eq!(small, 12u32);
+
+    let seq_sum: i32 = Counter(1).make().sum();
+    assert_eq!(seq_sum, 2 + 4 + 6);
+
+    let chars: Vec<char> = ('a'..='d').rev().collect();
+    assert_eq!(chars, vec!['d', 'c', 'b', 'a']);
+
+    let ascii = b"rust".as_ascii().unwrap();
+    assert_eq!(ascii.as_str(), "rust");
+    assert_eq!(ascii[0].to_u8(), b'r');
+
+    let owned = String::from("hello");
+    assert!("hello".equiv2(&owned));
+    assert!(!"world".equiv2(&owned));
+
+    assert_eq!(check_if_let_chain(true, "41"), 42);
+    assert_eq!(check_if_let_chain(false, "41"), 0);
+
+    let boxed_slice: Box<[i32]> = vec![1, 2, 3].into_boxed_slice();
+    let s: &[_] = &boxed_slice;
+    assert_eq!(s.len(), 3);
+
+    assert_eq!(closure_unwrap_or_hint(true), 11);
+    assert_eq!(closure_unwrap_or_hint(false), 5);
+
+    42
+}
+"#,
+        42,
+    );
+}

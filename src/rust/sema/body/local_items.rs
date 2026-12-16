@@ -999,6 +999,9 @@ impl<'a> BodyChecker<'a> {
                     .insert(t.name.clone(), tid);
             }
             ItemKind::Impl(imp) if imp.trait_path.is_some() => {
+                if imp.is_negative {
+                    return Ok(());
+                }
                 let tpath = &imp.trait_path.as_ref().unwrap().0;
                 let trait_id = self.sema.resolve_trait_path(tpath, self.mod_id);
                 let resolved_target = if imp.generics.is_empty() {

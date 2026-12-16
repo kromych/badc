@@ -3837,4 +3837,7 @@ pub mod prelude {
     pub mod rust_2021 {
         pub use super::*;
     }
+    pub mod rust_2024 {
+        pub use super::*;
+    }
 }

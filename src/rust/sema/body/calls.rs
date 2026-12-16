@@ -661,13 +661,29 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
                 if all_ok {
-                    found_qtrait = self
-                        .find_assoc_trait_method_by_args(concrete, item, &arg_tys, req_trait)
-                        .or_else(|| {
-                            self.sema.find_trait_impl_method_with_trait_args(
-                                concrete, item, req_trait, &arg_tys,
-                            )
-                        });
+                    if item == "extend"
+                        && arg_tys.len() == 2
+                        && let Some(ii_tid) = self.sema.core_trait_id("iter", "IntoIterator")
+                        && let Some(item_ty) =
+                            self.sema
+                                .resolve_assoc_type(arg_tys[1], Some(ii_tid), "Item")
+                    {
+                        found_qtrait = self.sema.find_trait_impl_method_with_trait_args(
+                            concrete,
+                            item,
+                            req_trait,
+                            &[item_ty],
+                        );
+                    }
+                    if found_qtrait.is_none() {
+                        found_qtrait = self
+                            .find_assoc_trait_method_by_args(concrete, item, &arg_tys, req_trait)
+                            .or_else(|| {
+                                self.sema.find_trait_impl_method_with_trait_args(
+                                    concrete, item, req_trait, &arg_tys,
+                                )
+                            });
+                    }
                 }
             }
             if found_qtrait.is_none() {
@@ -2332,7 +2348,16 @@ impl<'a> BodyChecker<'a> {
                     // must resolve exclusively against trait impls even after monomorphization.
                     let is_type_param =
                         segs.len() == 2 && self.sema.lookup_subst_type(&segs[0]).is_some();
+                    let is_str_trait_assoc =
+                        matches!(self.sema.types.get(parent_ty), TypeKind::Str)
+                            && self
+                                .sema
+                                .find_trait_impl_method(parent_ty, fn_name, None)
+                                .is_some_and(|(_, _, fdecl, _, _, _)| {
+                                    !matches!(fdecl.params.first(), Some(FnParam::SelfParam { .. }))
+                                });
                     if !is_type_param
+                        && !is_str_trait_assoc
                         && matches!(self.sema.types.get(parent_ty), TypeKind::Str)
                         && !args.is_empty()
                     {
@@ -3434,10 +3459,32 @@ impl<'a> BodyChecker<'a> {
                             candidate_tys.insert(0, self_cand);
                         }
                         if inferred_trait_args.is_empty() && !trait_decl.generics.is_empty() {
+                            let mut def_sub = SubstEnv::default();
+                            for (k, &v) in &inf_types {
+                                def_sub.types.insert(k.clone(), v);
+                            }
+                            let self_cand = inf_types.get("Self").copied().or_else(|| {
+                                candidate_tys
+                                    .first()
+                                    .map(|&ct| self.sema.types.deref_inner(ct).unwrap_or(ct))
+                            });
                             for gp in &trait_decl.generics {
-                                if let GenericParam::Type { name, .. } = gp {
+                                if let GenericParam::Type { name, default, .. } = gp {
                                     if let Some(&t) = inf_types.get(name) {
                                         inferred_trait_args.push(t);
+                                    } else if let Some(def_te) = default {
+                                        self.sema.push_subst(def_sub.clone());
+                                        let dt = self
+                                            .sema
+                                            .resolve_type(def_te, trait_mod, self_cand)
+                                            .ok();
+                                        self.sema.pop_subst();
+                                        if let Some(t) = dt {
+                                            def_sub.types.insert(name.clone(), t);
+                                            inferred_trait_args.push(t);
+                                        } else {
+                                            break;
+                                        }
                                     } else {
                                         break;
                                     }

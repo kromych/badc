@@ -1288,6 +1288,16 @@ impl crate::convert::TryFrom<char> for u8 {
         }
     }
 }
+impl crate::convert::TryFrom<u8> for bool {
+    type Error = crate::num::TryFromIntError;
+    fn try_from(v: u8) -> crate::result::Result<bool, crate::num::TryFromIntError> {
+        match v {
+            0 => crate::result::Result::Ok(false),
+            1 => crate::result::Result::Ok(true),
+            _ => crate::result::Result::Err(crate::num::TryFromIntError),
+        }
+    }
+}
 impl crate::convert::TryFrom<u32> for char {
     type Error = crate::char::CharTryFromError;
     fn try_from(v: u32) -> crate::result::Result<char, crate::char::CharTryFromError> {
@@ -3003,6 +3013,43 @@ macro_rules! impl_uint_ext {
                     crate::option::Option::None => if rhs < 0 { 0 } else { <$t>::MAX },
                 }
             }
+            pub const fn overflowing_add_signed(self, rhs: $s) -> ($t, bool) {
+                let (res, overflowed) = self.overflowing_add(rhs as $t);
+                (res, overflowed != (rhs < 0))
+            }
+            pub const fn strict_add_signed(self, rhs: $s) -> $t {
+                match self.checked_add_signed(rhs) {
+                    crate::option::Option::Some(v) => v,
+                    crate::option::Option::None => panic!("attempt to add with overflow"),
+                }
+            }
+            pub const fn wrapping_sub_signed(self, rhs: $s) -> $t {
+                self.wrapping_sub(rhs as $t)
+            }
+            pub const fn checked_sub_signed(self, rhs: $s) -> crate::option::Option<$t> {
+                let (res, overflowed) = self.overflowing_sub(rhs as $t);
+                if overflowed == (rhs < 0) {
+                    crate::option::Option::Some(res)
+                } else {
+                    crate::option::Option::None
+                }
+            }
+            pub const fn overflowing_sub_signed(self, rhs: $s) -> ($t, bool) {
+                let (res, overflowed) = self.overflowing_sub(rhs as $t);
+                (res, overflowed != (rhs < 0))
+            }
+            pub const fn saturating_sub_signed(self, rhs: $s) -> $t {
+                match self.checked_sub_signed(rhs) {
+                    crate::option::Option::Some(v) => v,
+                    crate::option::Option::None => if rhs < 0 { <$t>::MAX } else { 0 },
+                }
+            }
+            pub const fn strict_sub_signed(self, rhs: $s) -> $t {
+                match self.checked_sub_signed(rhs) {
+                    crate::option::Option::Some(v) => v,
+                    crate::option::Option::None => panic!("attempt to subtract with overflow"),
+                }
+            }
             pub const fn next_multiple_of(self, rhs: $t) -> $t {
                 let r = self % rhs;
                 if r == 0 { self } else { self + (rhs - r) }
@@ -3360,6 +3407,18 @@ macro_rules! impl_sint_ext {
                     crate::option::Option::None => <$t>::MIN,
                 }
             }
+            pub const fn strict_add_unsigned(self, rhs: $u) -> $t {
+                match self.checked_add_unsigned(rhs) {
+                    crate::option::Option::Some(v) => v,
+                    crate::option::Option::None => panic!("attempt to add with overflow"),
+                }
+            }
+            pub const fn strict_sub_unsigned(self, rhs: $u) -> $t {
+                match self.checked_sub_unsigned(rhs) {
+                    crate::option::Option::Some(v) => v,
+                    crate::option::Option::None => panic!("attempt to subtract with overflow"),
+                }
+            }
             pub const fn next_multiple_of(self, rhs: $t) -> $t {
                 let r = self % rhs;
                 if r == 0 {
@@ -3672,6 +3731,30 @@ impl_sint_ext!(i32, u32, 32, 4);
 impl_sint_ext!(i64, u64, 64, 8);
 impl_sint_ext!(isize, usize, 64, 8);
 impl_sint_ext!(i128, u128, 128, 16);
+
+macro_rules! impl_uint_widening_mul {
+    ($t:ty, $wide:ty, $bits:expr) => {
+        impl $t {
+            pub const fn widening_mul(self, rhs: $t) -> ($t, $t) {
+                let wide = (self as $wide) * (rhs as $wide);
+                (wide as $t, (wide >> $bits) as $t)
+            }
+            pub const fn carrying_mul(self, rhs: $t, carry: $t) -> ($t, $t) {
+                let wide = (self as $wide) * (rhs as $wide) + (carry as $wide);
+                (wide as $t, (wide >> $bits) as $t)
+            }
+            pub const fn carrying_mul_add(self, rhs: $t, carry: $t, add: $t) -> ($t, $t) {
+                let wide = (self as $wide) * (rhs as $wide) + (carry as $wide) + (add as $wide);
+                (wide as $t, (wide >> $bits) as $t)
+            }
+        }
+    };
+}
+impl_uint_widening_mul!(u8, u16, 8);
+impl_uint_widening_mul!(u16, u32, 16);
+impl_uint_widening_mul!(u32, u64, 32);
+impl_uint_widening_mul!(u64, u128, 64);
+impl_uint_widening_mul!(usize, u128, 64);
 
 pub mod prelude {
     pub use crate::borrow::ToOwned;

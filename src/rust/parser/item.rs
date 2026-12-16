@@ -132,6 +132,28 @@ impl<'a> Parser<'a> {
                 {
                     return self.expand_thread_local_macro(arg_toks, full_span);
                 }
+                if Self::is_builtin_macro_path(&segs) && mname == "global_asm" {
+                    let asm_expr = self.parse_asm_macro(arg_toks, full_span)?;
+                    if let ExprKind::InlineAsm {
+                        templates,
+                        operands,
+                        options,
+                        ..
+                    } = asm_expr.kind
+                    {
+                        return Ok(alloc::vec![Item {
+                            attrs,
+                            vis,
+                            kind: ItemKind::GlobalAsm {
+                                templates,
+                                operands,
+                                options,
+                            },
+                            span: full_span,
+                        }]);
+                    }
+                    return Ok(Vec::new());
+                }
                 if Self::is_builtin_macro_path(&segs) && mname == "include" {
                     let mut path_sub = self.sub_parser(arg_toks, self.macro_depth + 1);
                     let path_expr = path_sub.parse_expr()?;
@@ -1095,7 +1117,12 @@ impl<'a> Parser<'a> {
                 let (tname, _) = self.expect_ident()?;
                 let _ = self.parse_generic_params()?;
                 let trait_bound_args = if self.eat(&TokenKind::Colon) {
-                    let (_, _, targs, _) = self.parse_bounds()?;
+                    let (_, traits, mut targs, _) = self.parse_bounds()?;
+                    for tpath in traits {
+                        if !targs.iter().any(|(p, _)| p == &tpath) {
+                            targs.push((tpath, Vec::new()));
+                        }
+                    }
                     targs
                 } else {
                     Vec::new()

@@ -2186,6 +2186,28 @@ pub mod ffi {
         inner: [u8],
     }
 
+    pub mod os_str {
+        pub struct Display {
+            pub(crate) inner: &super::OsStr,
+        }
+        impl crate::fmt::Display for Display {
+            fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+                match self.inner.to_string_lossy() {
+                    crate::borrow::Cow::Borrowed(s) => crate::fmt::Write::write_str(f, s),
+                    crate::borrow::Cow::Owned(s) => crate::fmt::Write::write_str(f, s.as_str()),
+                }
+            }
+        }
+        impl crate::fmt::Debug for Display {
+            fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+                match self.inner.to_string_lossy() {
+                    crate::borrow::Cow::Borrowed(s) => crate::fmt::Debug::fmt(&s, f),
+                    crate::borrow::Cow::Owned(s) => crate::fmt::Debug::fmt(&s.as_str(), f),
+                }
+            }
+        }
+    }
+
     impl OsStr {
         pub fn new<S: crate::convert::AsRef<OsStr>>(s: &S) -> &OsStr {
             <S as crate::convert::AsRef<OsStr>>::as_ref(s)
@@ -2204,6 +2226,9 @@ pub mod ffi {
         }
         pub fn to_string_lossy(&self) -> crate::borrow::Cow<str> {
             crate::string::String::from_utf8_lossy(self.as_encoded_bytes())
+        }
+        pub fn display(&self) -> os_str::Display {
+            os_str::Display { inner: self }
         }
         pub fn to_os_string(&self) -> OsString {
             OsString {

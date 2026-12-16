@@ -99,7 +99,9 @@ fn build_compile_options(cli: &Cli) -> CompileOptions {
         .with_target(cli.target)
         .with_runtime_checks(!cli.front.rust_no_checks)
         .with_test_mode(cli.front.rust_test)
-        .with_debug_assertions(!cli.front.optimize);
+        .with_debug_assertions(!cli.front.optimize)
+        .with_freestanding(cli.front.freestanding || cli.freestanding)
+        .with_no_fp_regs(cli.codegen.no_fp_regs);
     for (k, v) in &cli.front.rust_cfgs {
         match v {
             Some(val) => {
@@ -123,11 +125,13 @@ fn compile_rust_sources_with_links(
     stdin: &StdinSource,
 ) -> (badc::Program, Vec<(String, Option<String>)>) {
     let (mut hir, opts) = analyze_rust_sources(cli, rust_sources, stdin);
-    badc::rust::irgen::prune_unreachable_bodies(&mut hir, opts.test_mode);
+    badc::rust::irgen::prune_unreachable_bodies(&mut hir, opts.test_mode, opts.freestanding);
     let links = hir.native_links.clone();
     let lower = LowerOptions {
         runtime_checks: opts.runtime_checks,
         test_mode: opts.test_mode,
+        freestanding: opts.freestanding,
+        no_fp_regs: opts.no_fp_regs,
     };
     (lower_to_program(&hir, opts.target, lower), links)
 }

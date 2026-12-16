@@ -315,8 +315,10 @@ enum AstStep {
     StmtItem(usize),
     BlockTail,
     ExprBlock,
+    ExprIfCond,
     ExprIfThen,
     ExprIfElse,
+    ExprMatchScrutinee,
     ExprMatchArm(usize),
     ExprLoopBody,
     ExprCallArg(usize),
@@ -325,6 +327,14 @@ enum AstStep {
     ExprClosureBody,
     ExprAsyncBody,
     ExprUnary,
+    ExprFieldBase,
+    ExprBinaryLhs,
+    ExprBinaryRhs,
+    ExprTupleElem(usize),
+    ExprArrayElem(usize),
+    ExprReturnVal,
+    ExprBreakVal,
+    ExprLetScrutinee,
     ExprAssignRhs,
 }
 
@@ -1250,15 +1260,15 @@ fn collect_attr_calls_in_expr(
             ast_path.pop();
         }
         ExprKind::If {
+            cond,
             then_blk,
             else_expr,
-            ..
-        }
-        | ExprKind::IfLet {
-            then_blk,
-            else_expr,
-            ..
         } => {
+            ast_path.push(AstStep::ExprIfCond);
+            collect_attr_calls_in_expr(
+                fid, owner, cond, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
+            );
+            ast_path.pop();
             ast_path.push(AstStep::ExprIfThen);
             collect_attr_calls_in_block(
                 fid, owner, then_blk, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
@@ -1272,7 +1282,36 @@ fn collect_attr_calls_in_expr(
                 ast_path.pop();
             }
         }
-        ExprKind::Match { arms, .. } => {
+        ExprKind::IfLet {
+            scrutinee,
+            then_blk,
+            else_expr,
+            ..
+        } => {
+            ast_path.push(AstStep::ExprLetScrutinee);
+            collect_attr_calls_in_expr(
+                fid, owner, scrutinee, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
+            );
+            ast_path.pop();
+            ast_path.push(AstStep::ExprIfThen);
+            collect_attr_calls_in_block(
+                fid, owner, then_blk, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
+            );
+            ast_path.pop();
+            if let Some(ee) = else_expr {
+                ast_path.push(AstStep::ExprIfElse);
+                collect_attr_calls_in_expr(
+                    fid, owner, ee, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
+                );
+                ast_path.pop();
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            ast_path.push(AstStep::ExprMatchScrutinee);
+            collect_attr_calls_in_expr(
+                fid, owner, scrutinee, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
+            );
+            ast_path.pop();
             for (ai, arm) in arms.iter().enumerate() {
                 ast_path.push(AstStep::ExprMatchArm(ai));
                 collect_attr_calls_in_expr(
@@ -1338,6 +1377,64 @@ fn collect_attr_calls_in_expr(
             );
             ast_path.pop();
         }
+        ExprKind::Field { base, .. } => {
+            ast_path.push(AstStep::ExprFieldBase);
+            collect_attr_calls_in_expr(
+                fid, owner, base, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
+            );
+            ast_path.pop();
+        }
+        ExprKind::Binary { lhs, rhs, .. } => {
+            ast_path.push(AstStep::ExprBinaryLhs);
+            collect_attr_calls_in_expr(
+                fid, owner, lhs, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
+            );
+            ast_path.pop();
+            ast_path.push(AstStep::ExprBinaryRhs);
+            collect_attr_calls_in_expr(
+                fid, owner, rhs, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
+            );
+            ast_path.pop();
+        }
+        ExprKind::Tuple(elems) => {
+            for (ei, el) in elems.iter().enumerate() {
+                ast_path.push(AstStep::ExprTupleElem(ei));
+                collect_attr_calls_in_expr(
+                    fid, owner, el, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
+                );
+                ast_path.pop();
+            }
+        }
+        ExprKind::Array(elems) => {
+            for (ei, el) in elems.iter().enumerate() {
+                ast_path.push(AstStep::ExprArrayElem(ei));
+                collect_attr_calls_in_expr(
+                    fid, owner, el, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
+                );
+                ast_path.pop();
+            }
+        }
+        ExprKind::Return { value: Some(v) } => {
+            ast_path.push(AstStep::ExprReturnVal);
+            collect_attr_calls_in_expr(
+                fid, owner, v, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
+            );
+            ast_path.pop();
+        }
+        ExprKind::Break { value: Some(v), .. } => {
+            ast_path.push(AstStep::ExprBreakVal);
+            collect_attr_calls_in_expr(
+                fid, owner, v, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
+            );
+            ast_path.pop();
+        }
+        ExprKind::Let { scrutinee, .. } => {
+            ast_path.push(AstStep::ExprLetScrutinee);
+            collect_attr_calls_in_expr(
+                fid, owner, scrutinee, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
+            );
+            ast_path.pop();
+        }
         ExprKind::Assign { rhs, .. } | ExprKind::CompoundAssign { rhs, .. } => {
             ast_path.push(AstStep::ExprAssignRhs);
             collect_attr_calls_in_expr(
@@ -1394,18 +1491,24 @@ fn try_collect_derive_item(
         .and_then(|nm| pass1_slices.get(&(fid, ast_path.to_vec(), String::from(nm))))
         .map(String::as_str);
     let synth_slice;
+    let mut used_src_slice = false;
     let body_slice_opt = if let Some(ov) = override_slice {
         Some(ov)
     } else if let Some(vs) = valid_item_slice(src, item)
         && !vs.contains("#[cfg(")
         && !vs.contains("#[cfg_attr(")
     {
+        used_src_slice = true;
         Some(vs)
     } else {
         synth_slice = render_adt_for_derive(item);
-        synth_slice
-            .as_deref()
-            .or_else(|| valid_item_slice(src, item))
+        synth_slice.as_deref().or_else(|| {
+            let vs = valid_item_slice(src, item);
+            if vs.is_some() {
+                used_src_slice = true;
+            }
+            vs
+        })
     };
     if matches!(
         item.kind,
@@ -1455,7 +1558,7 @@ fn try_collect_derive_item(
                 .attrs
                 .iter()
                 .any(|a| a.path.len() == 1 && a.path[0] == "doc");
-            let mut item_src = if override_slice.is_none() && !has_doc_attr {
+            let mut item_src = if used_src_slice && !has_doc_attr {
                 extract_preceding_doc_comments(src, item.span.start as usize)
             } else {
                 String::new()
@@ -1782,15 +1885,25 @@ fn collect_derive_calls_in_expr(
             ast_path.pop();
         }
         ExprKind::If {
+            cond,
             then_blk,
             else_expr,
-            ..
-        }
-        | ExprKind::IfLet {
-            then_blk,
-            else_expr,
-            ..
         } => {
+            ast_path.push(AstStep::ExprIfCond);
+            collect_derive_calls_in_expr(
+                fid,
+                owner,
+                cond,
+                src,
+                pass1_slices,
+                imported,
+                dep_map,
+                derive_qual,
+                derive_short,
+                ast_path,
+                out,
+            );
+            ast_path.pop();
             ast_path.push(AstStep::ExprIfThen);
             collect_derive_calls_in_block(
                 fid,
@@ -1824,7 +1937,76 @@ fn collect_derive_calls_in_expr(
                 ast_path.pop();
             }
         }
-        ExprKind::Match { arms, .. } => {
+        ExprKind::IfLet {
+            scrutinee,
+            then_blk,
+            else_expr,
+            ..
+        } => {
+            ast_path.push(AstStep::ExprLetScrutinee);
+            collect_derive_calls_in_expr(
+                fid,
+                owner,
+                scrutinee,
+                src,
+                pass1_slices,
+                imported,
+                dep_map,
+                derive_qual,
+                derive_short,
+                ast_path,
+                out,
+            );
+            ast_path.pop();
+            ast_path.push(AstStep::ExprIfThen);
+            collect_derive_calls_in_block(
+                fid,
+                owner,
+                then_blk,
+                src,
+                pass1_slices,
+                imported,
+                dep_map,
+                derive_qual,
+                derive_short,
+                ast_path,
+                out,
+            );
+            ast_path.pop();
+            if let Some(ee) = else_expr {
+                ast_path.push(AstStep::ExprIfElse);
+                collect_derive_calls_in_expr(
+                    fid,
+                    owner,
+                    ee,
+                    src,
+                    pass1_slices,
+                    imported,
+                    dep_map,
+                    derive_qual,
+                    derive_short,
+                    ast_path,
+                    out,
+                );
+                ast_path.pop();
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            ast_path.push(AstStep::ExprMatchScrutinee);
+            collect_derive_calls_in_expr(
+                fid,
+                owner,
+                scrutinee,
+                src,
+                pass1_slices,
+                imported,
+                dep_map,
+                derive_qual,
+                derive_short,
+                ast_path,
+                out,
+            );
+            ast_path.pop();
             for (ai, arm) in arms.iter().enumerate() {
                 ast_path.push(AstStep::ExprMatchArm(ai));
                 collect_derive_calls_in_expr(
@@ -1958,6 +2140,144 @@ fn collect_derive_calls_in_expr(
                 fid,
                 owner,
                 inner,
+                src,
+                pass1_slices,
+                imported,
+                dep_map,
+                derive_qual,
+                derive_short,
+                ast_path,
+                out,
+            );
+            ast_path.pop();
+        }
+        ExprKind::Field { base, .. } => {
+            ast_path.push(AstStep::ExprFieldBase);
+            collect_derive_calls_in_expr(
+                fid,
+                owner,
+                base,
+                src,
+                pass1_slices,
+                imported,
+                dep_map,
+                derive_qual,
+                derive_short,
+                ast_path,
+                out,
+            );
+            ast_path.pop();
+        }
+        ExprKind::Binary { lhs, rhs, .. } => {
+            ast_path.push(AstStep::ExprBinaryLhs);
+            collect_derive_calls_in_expr(
+                fid,
+                owner,
+                lhs,
+                src,
+                pass1_slices,
+                imported,
+                dep_map,
+                derive_qual,
+                derive_short,
+                ast_path,
+                out,
+            );
+            ast_path.pop();
+            ast_path.push(AstStep::ExprBinaryRhs);
+            collect_derive_calls_in_expr(
+                fid,
+                owner,
+                rhs,
+                src,
+                pass1_slices,
+                imported,
+                dep_map,
+                derive_qual,
+                derive_short,
+                ast_path,
+                out,
+            );
+            ast_path.pop();
+        }
+        ExprKind::Tuple(elems) => {
+            for (ei, el) in elems.iter().enumerate() {
+                ast_path.push(AstStep::ExprTupleElem(ei));
+                collect_derive_calls_in_expr(
+                    fid,
+                    owner,
+                    el,
+                    src,
+                    pass1_slices,
+                    imported,
+                    dep_map,
+                    derive_qual,
+                    derive_short,
+                    ast_path,
+                    out,
+                );
+                ast_path.pop();
+            }
+        }
+        ExprKind::Array(elems) => {
+            for (ei, el) in elems.iter().enumerate() {
+                ast_path.push(AstStep::ExprArrayElem(ei));
+                collect_derive_calls_in_expr(
+                    fid,
+                    owner,
+                    el,
+                    src,
+                    pass1_slices,
+                    imported,
+                    dep_map,
+                    derive_qual,
+                    derive_short,
+                    ast_path,
+                    out,
+                );
+                ast_path.pop();
+            }
+        }
+        ExprKind::Return { value: Some(v) } => {
+            ast_path.push(AstStep::ExprReturnVal);
+            collect_derive_calls_in_expr(
+                fid,
+                owner,
+                v,
+                src,
+                pass1_slices,
+                imported,
+                dep_map,
+                derive_qual,
+                derive_short,
+                ast_path,
+                out,
+            );
+            ast_path.pop();
+        }
+        ExprKind::Break { value: Some(v), .. } => {
+            ast_path.push(AstStep::ExprBreakVal);
+            collect_derive_calls_in_expr(
+                fid,
+                owner,
+                v,
+                src,
+                pass1_slices,
+                imported,
+                dep_map,
+                derive_qual,
+                derive_short,
+                ast_path,
+                out,
+            );
+            ast_path.pop();
+        }
+        ExprKind::Let { scrutinee, .. } => {
+            ast_path.push(AstStep::ExprLetScrutinee);
+            collect_derive_calls_in_expr(
+                fid,
+                owner,
+                scrutinee,
                 src,
                 pass1_slices,
                 imported,
@@ -3886,6 +4206,10 @@ fn resolve_target_mut<'a>(
                 ExprKind::Block { block, .. } | ExprKind::ConstBlock(block) => Cursor::Block(block),
                 _ => return None,
             },
+            (Cursor::Expr(expr), AstStep::ExprIfCond) => match &mut expr.kind {
+                ExprKind::If { cond, .. } => Cursor::Expr(cond),
+                _ => return None,
+            },
             (Cursor::Expr(expr), AstStep::ExprIfThen) => match &mut expr.kind {
                 ExprKind::If { then_blk, .. } | ExprKind::IfLet { then_blk, .. } => {
                     Cursor::Block(then_blk)
@@ -3901,6 +4225,10 @@ fn resolve_target_mut<'a>(
                     else_expr: Some(ee),
                     ..
                 } => Cursor::Expr(ee),
+                _ => return None,
+            },
+            (Cursor::Expr(expr), AstStep::ExprMatchScrutinee) => match &mut expr.kind {
+                ExprKind::Match { scrutinee, .. } => Cursor::Expr(scrutinee),
                 _ => return None,
             },
             (Cursor::Expr(expr), AstStep::ExprMatchArm(ai)) => match &mut expr.kind {
@@ -3938,6 +4266,40 @@ fn resolve_target_mut<'a>(
                 ExprKind::Unary { expr: inner, .. }
                 | ExprKind::Try(inner)
                 | ExprKind::Cast { expr: inner, .. } => Cursor::Expr(inner),
+                _ => return None,
+            },
+            (Cursor::Expr(expr), AstStep::ExprFieldBase) => match &mut expr.kind {
+                ExprKind::Field { base, .. } => Cursor::Expr(base),
+                _ => return None,
+            },
+            (Cursor::Expr(expr), AstStep::ExprBinaryLhs) => match &mut expr.kind {
+                ExprKind::Binary { lhs, .. } => Cursor::Expr(lhs),
+                _ => return None,
+            },
+            (Cursor::Expr(expr), AstStep::ExprBinaryRhs) => match &mut expr.kind {
+                ExprKind::Binary { rhs, .. } => Cursor::Expr(rhs),
+                _ => return None,
+            },
+            (Cursor::Expr(expr), AstStep::ExprTupleElem(ei)) => match &mut expr.kind {
+                ExprKind::Tuple(elems) => Cursor::Expr(elems.get_mut(*ei)?),
+                _ => return None,
+            },
+            (Cursor::Expr(expr), AstStep::ExprArrayElem(ei)) => match &mut expr.kind {
+                ExprKind::Array(elems) => Cursor::Expr(elems.get_mut(*ei)?),
+                _ => return None,
+            },
+            (Cursor::Expr(expr), AstStep::ExprReturnVal) => match &mut expr.kind {
+                ExprKind::Return { value: Some(v) } => Cursor::Expr(v),
+                _ => return None,
+            },
+            (Cursor::Expr(expr), AstStep::ExprBreakVal) => match &mut expr.kind {
+                ExprKind::Break { value: Some(v), .. } => Cursor::Expr(v),
+                _ => return None,
+            },
+            (Cursor::Expr(expr), AstStep::ExprLetScrutinee) => match &mut expr.kind {
+                ExprKind::IfLet { scrutinee, .. } | ExprKind::Let { scrutinee, .. } => {
+                    Cursor::Expr(scrutinee)
+                }
                 _ => return None,
             },
             (Cursor::Expr(expr), AstStep::ExprAssignRhs) => match &mut expr.kind {

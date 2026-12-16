@@ -186,33 +186,25 @@ impl<'a> Parser<'a> {
                 }))
             }
             "naked_asm" => {
-                let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
-                let mut lines: Vec<String> = Vec::new();
-                while !sub.at_eof() {
-                    if matches!(&sub.cur().kind, TokenKind::Ident(id) if id == "options")
-                        && sub.peek(1).kind == TokenKind::LParen
-                    {
-                        sub.bump();
-                        let _ = sub.parse_delim_group()?;
-                    } else if let TokenKind::StrLit(s) | TokenKind::RawStrLit(s, _) =
-                        &sub.cur().kind
-                    {
-                        lines.push(s.clone());
-                        sub.bump();
-                    } else {
-                        let e = sub.parse_expr()?;
-                        if let ExprKind::StrLit(s) = e.kind {
-                            lines.push(s);
-                        }
-                    }
-                    if !sub.eat(&TokenKind::Comma) {
-                        break;
-                    }
+                let asm_expr = self.parse_asm_macro(arg_tokens, span)?;
+                if let ExprKind::InlineAsm {
+                    templates,
+                    operands,
+                    options,
+                    ..
+                } = asm_expr.kind
+                {
+                    Ok(Some(Expr {
+                        kind: ExprKind::NakedAsm {
+                            templates,
+                            operands,
+                            options,
+                        },
+                        span,
+                    }))
+                } else {
+                    Ok(None)
                 }
-                Ok(Some(Expr {
-                    kind: ExprKind::NakedAsm(lines.join("\n")),
-                    span,
-                }))
             }
             "asm" => self.parse_asm_macro(arg_tokens, span).map(Some),
             "compile_error" => {
@@ -1635,7 +1627,11 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_asm_macro(&mut self, arg_tokens: Vec<Token>, span: Span) -> Result<Expr, RustError> {
+    pub(super) fn parse_asm_macro(
+        &mut self,
+        arg_tokens: Vec<Token>,
+        span: Span,
+    ) -> Result<Expr, RustError> {
         let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
         let mut templates: Vec<String> = Vec::new();
         let mut operands: Vec<AsmOperandSpec> = Vec::new();

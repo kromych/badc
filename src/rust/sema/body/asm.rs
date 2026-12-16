@@ -154,7 +154,7 @@ impl<'a> BodyChecker<'a> {
                 AsmOperandKind::Const(expr) => {
                     let (cval, _) =
                         self.sema
-                            .eval_const_expr(expr, self.self_ty, self.mod_id, None)?;
+                            .eval_const_expr(expr, None, self.mod_id, self.self_ty)?;
                     let val: i128 = match cval {
                         ConstVal::Int(v) => v,
                         ConstVal::Bool(b) => i128::from(b),
@@ -249,6 +249,140 @@ impl<'a> BodyChecker<'a> {
             ty,
             span,
         })
+    }
+
+    pub(super) fn check_naked_asm(
+        &mut self,
+        templates: &[String],
+        operands: &[AsmOperandSpec],
+        options: &AsmOptions,
+        span: Span,
+    ) -> Result<HirExpr, RustError> {
+        let target = self.sema.config.target;
+        let is_aarch64 = target.is_aarch64();
+        let format = target.binary_format();
+
+        let mut sym_fns: Vec<FnId> = Vec::new();
+        let mut sym_globals: Vec<GlobalId> = Vec::new();
+        let mut rust_targets: Vec<RustOpTarget> = Vec::with_capacity(operands.len());
+        let mut named_map: BTreeMap<String, usize> = BTreeMap::new();
+
+        for (rust_idx, op) in operands.iter().enumerate() {
+            if let Some(name) = &op.name {
+                named_map.insert(name.clone(), rust_idx);
+            }
+            match &op.kind {
+                AsmOperandKind::Const(expr) => {
+                    let (cval, _) =
+                        self.sema
+                            .eval_const_expr(expr, None, self.mod_id, self.self_ty)?;
+                    let val: i128 = match cval {
+                        ConstVal::Int(v) => v,
+                        ConstVal::Bool(b) => i128::from(b),
+                        ConstVal::Char(c) => i128::from(c),
+                        _ => {
+                            return Err(RustError::new(
+                                Phase::Sema,
+                                op.span,
+                                "naked_asm!: `const` operand must evaluate to an integer constant",
+                            ));
+                        }
+                    };
+                    rust_targets.push(RustOpTarget::Const(val));
+                }
+                AsmOperandKind::Sym { path, ty_args } => {
+                    let sym_expr = self.check_path_expr(path, &[], ty_args, None, op.span)?;
+                    let raw_name = match sym_expr.kind {
+                        HirExprKind::FnRef(fid) => {
+                            sym_fns.push(fid);
+                            self.sema.fn_sigs[fid.0 as usize].link_name.clone()
+                        }
+                        HirExprKind::ExternFnRef(efid) => {
+                            self.sema.extern_fns[efid.0 as usize].link_name.clone()
+                        }
+                        HirExprKind::Global(gid) => {
+                            sym_globals.push(gid);
+                            self.sema.globals[gid.0 as usize].link_name.clone()
+                        }
+                        _ => {
+                            return Err(RustError::new(
+                                Phase::Sema,
+                                op.span,
+                                format!(
+                                    "naked_asm!: `sym {}` must resolve to a function or static",
+                                    path.join("::")
+                                ),
+                            ));
+                        }
+                    };
+                    let spelled =
+                        crate::c5::asm::asm_symbol_spelling(format, &raw_name).into_owned();
+                    rust_targets.push(RustOpTarget::Sym(spelled));
+                }
+                _ => {
+                    return Err(RustError::new(
+                        Phase::Sema,
+                        op.span,
+                        "naked_asm!: only `const` and `sym` operands are allowed",
+                    ));
+                }
+            }
+        }
+
+        let raw_template = templates.join("\n");
+        let translated = translate_rust_asm_template(
+            &raw_template,
+            &rust_targets,
+            &named_map,
+            0,
+            is_aarch64,
+            true,
+            options,
+            span,
+        )?;
+        Ok(HirExpr {
+            kind: HirExprKind::NakedAsm {
+                template: translated,
+                sym_fns,
+                sym_globals,
+            },
+            ty: TY_NEVER,
+            span,
+        })
+    }
+}
+
+impl super::super::Sema {
+    pub(crate) fn lower_global_asms(&mut self) {
+        let pending = core::mem::take(&mut self.pending_global_asms);
+        for item in pending {
+            let fpath = self.files[item.file.0 as usize].path.clone();
+            let mut bc = BodyChecker::new_minimal(self, item.mod_id, item.file);
+            match bc.check_naked_asm(&item.templates, &item.operands, &item.options, item.span) {
+                Ok(HirExpr {
+                    kind:
+                        HirExprKind::NakedAsm {
+                            template,
+                            sym_fns,
+                            sym_globals,
+                        },
+                    ..
+                }) => {
+                    self.file_asm.push(HirGlobalAsm {
+                        template,
+                        sym_fns,
+                        sym_globals,
+                    });
+                }
+                Ok(_) => {}
+                Err(mut e) => {
+                    if e.file.is_none() {
+                        e.file = Some(fpath);
+                    }
+                    self.errors.push(e);
+                }
+            }
+        }
     }
 }
 

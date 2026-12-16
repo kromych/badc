@@ -15,8 +15,8 @@ use super::resolve::{
 };
 use super::{
     ExternFnSig, FieldList, FnSig, ModuleScope, PendingConst, PendingEnum, PendingExternFn,
-    PendingFn, PendingImpl, PendingStatic, PendingStruct, PendingTypeAlias, PendingUnion,
-    PendingUse, Sema, VariantSpec,
+    PendingFn, PendingGlobalAsm, PendingImpl, PendingStatic, PendingStruct, PendingTypeAlias,
+    PendingUnion, PendingUse, Sema, VariantSpec,
 };
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
@@ -305,6 +305,9 @@ impl Sema {
                         decl: s.clone(),
                         is_extern: false,
                     });
+                    if has_attr(&item.attrs, "global_allocator") {
+                        self.global_allocator_static = Some(gid);
+                    }
                 }
                 ItemKind::Fn(f) => {
                     if !f.generics.is_empty() {
@@ -322,6 +325,9 @@ impl Sema {
                         self.modules[mod_id].fns.insert(f.name.clone(), fid);
                         if mod_id == 0 && f.name == "main" {
                             self.entry_fn = Some(fid);
+                        }
+                        if has_attr(&item.attrs, "panic_handler") {
+                            self.panic_handler = Some(fid);
                         }
                         if is_test_attr(&item.attrs) {
                             let tname = if self.modules[mod_id].path_prefix.is_empty() {
@@ -546,6 +552,20 @@ impl Sema {
                     });
                 }
                 ItemKind::MacroDef(_) => {}
+                ItemKind::GlobalAsm {
+                    templates,
+                    operands,
+                    options,
+                } => {
+                    self.pending_global_asms.push(PendingGlobalAsm {
+                        mod_id,
+                        file,
+                        templates: templates.clone(),
+                        operands: operands.clone(),
+                        options: options.clone(),
+                        span: item.span,
+                    });
+                }
             }
         }
     }

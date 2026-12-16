@@ -35,6 +35,20 @@ pub struct HirVtable {
 }
 
 #[derive(Debug, Clone)]
+pub struct HirGlobalAsm {
+    pub template: String,
+    pub sym_fns: Vec<FnId>,
+    pub sym_globals: Vec<GlobalId>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct HirGlobalAllocator {
+    pub global: GlobalId,
+    pub alloc_fn: FnId,
+    pub dealloc_fn: FnId,
+}
+
+#[derive(Debug, Clone)]
 pub struct HirProgram {
     pub types: TypeTable,
     pub fns: Vec<HirFn>,
@@ -42,6 +56,9 @@ pub struct HirProgram {
     pub globals: Vec<HirGlobal>,
     pub vtables: Vec<HirVtable>,
     pub entry_fn: Option<FnId>,
+    pub panic_handler: Option<FnId>,
+    pub global_allocator: Option<HirGlobalAllocator>,
+    pub file_asm: Vec<HirGlobalAsm>,
     pub tests: Vec<HirTest>,
     pub debug_sources: Vec<(String, LineMap)>,
     pub native_links: Vec<(String, Option<String>)>,
@@ -530,7 +547,11 @@ pub enum HirExprKind {
         rhs: Box<HirExpr>,
         msg: Option<String>,
     },
-    NakedAsm(String),
+    NakedAsm {
+        template: String,
+        sym_fns: Vec<FnId>,
+        sym_globals: Vec<GlobalId>,
+    },
     InlineAsm {
         template: String,
         operands: Vec<HirAsmOperand>,

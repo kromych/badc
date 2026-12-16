@@ -1419,6 +1419,35 @@ impl<'a> BodyChecker<'a> {
             }
         }
 
+        let tail_ok_err_ty = if explicit_ret.is_none() && self.provisional_result_err.is_none() {
+            let mut tail_opt = body.tail.as_deref();
+            while let Some(Expr {
+                kind: ExprKind::Block { block, .. },
+                ..
+            }) = tail_opt
+            {
+                tail_opt = block.tail.as_deref();
+            }
+            if let Some(Expr {
+                kind: ExprKind::Call { callee, args },
+                ..
+            }) = tail_opt
+                && args.len() == 1
+                && let ExprKind::Path { segs, ty_args, .. } = &callee.kind
+                && segs.last().map(String::as_str) == Some("Ok")
+                && ty_args.len() == 2
+                && let GenericArg::Type(err_te) = &ty_args[1]
+                && !super::body::type_expr_has_infer(err_te)
+            {
+                self.sema
+                    .resolve_type(err_te, self.mod_id, self.self_ty)
+                    .ok()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let mut inner_bc = BodyChecker {
             sema: self.sema,
             mod_id: self.mod_id,
@@ -1435,7 +1464,7 @@ impl<'a> BodyChecker<'a> {
                 .flatten(),
             provisional_result_err: explicit_ret
                 .is_none()
-                .then_some(self.provisional_result_err)
+                .then_some(self.provisional_result_err.or(tail_ok_err_ty))
                 .flatten(),
             partial_rpit_ret: None,
             rpit_sig: None,
@@ -1489,7 +1518,7 @@ impl<'a> BodyChecker<'a> {
         let out_ty = match explicit_ret {
             Some(rt) => rt,
             None => inner_bc.inferred_ret.unwrap_or(if hbody.ty == TY_NEVER {
-                inner_bc.provisional_try_ret.unwrap_or(TY_UNIT)
+                inner_bc.provisional_try_ret.unwrap_or(TY_NEVER)
             } else {
                 hbody.ty
             }),
@@ -4171,7 +4200,7 @@ fn compute_async_state_locals(
                     | HirExprKind::ExternFnRef(_)
                     | HirExprKind::ConstBytes { .. }
                     | HirExprKind::Continue { .. }
-                    | HirExprKind::NakedAsm(_) => false,
+                    | HirExprKind::NakedAsm { .. } => false,
                 }
             }
 
@@ -4372,7 +4401,7 @@ fn compute_async_state_locals(
                     | HirExprKind::ExternFnRef(_)
                     | HirExprKind::ConstBytes { .. }
                     | HirExprKind::Continue { .. }
-                    | HirExprKind::NakedAsm(_) => {}
+                    | HirExprKind::NakedAsm { .. } => {}
                 }
             }
         }

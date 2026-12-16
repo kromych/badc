@@ -81,6 +81,11 @@ pub enum ItemKind {
     },
     Use(UseTree),
     MacroDef(MacroDef),
+    GlobalAsm {
+        templates: Vec<String>,
+        operands: Vec<AsmOperandSpec>,
+        options: AsmOptions,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -676,7 +681,11 @@ pub enum ExprKind {
         ty: Box<TypeExpr>,
         fields: Vec<FieldName>,
     },
-    NakedAsm(String),
+    NakedAsm {
+        templates: Vec<String>,
+        operands: Vec<AsmOperandSpec>,
+        options: AsmOptions,
+    },
     InlineAsm {
         templates: Vec<String>,
         operands: Vec<AsmOperandSpec>,

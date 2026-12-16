@@ -346,9 +346,13 @@ pub(crate) static O0: &[Pass] = &[
         name: "passes::narrow::mark_compares",
         when: |cx, _| !cx.probe(),
         run: |_, funcs| {
-            super::parallel::for_each_mut(funcs, |func| {
-                passes::narrow::mark_compares(func, false);
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |func| {
+                    passes::narrow::mark_compares(func, false);
+                },
+            );
         },
     },
     Pass {
@@ -365,9 +369,13 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::factor_gotos::run",
         when: walked,
         run: |_, funcs| {
-            super::parallel::for_each_mut(funcs, |f| {
-                passes::factor_gotos::run(core::slice::from_mut(f));
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    passes::factor_gotos::run(core::slice::from_mut(f));
+                },
+            );
         },
     },
     // A parameter the caller already copied for the callee is used in
@@ -376,8 +384,11 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::owned_params::run",
         when: walked,
         run: |cx, funcs| {
-            let results =
-                super::parallel::map_mut(funcs, |f| (f.ent_pc, passes::owned_params::run(f)));
+            let results = super::parallel::map_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| (f.ent_pc, passes::owned_params::run(f)),
+            );
             for (ent_pc, freed) in results {
                 cx.free_slots(ent_pc, freed);
             }
@@ -393,29 +404,40 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::simd_values::run",
         when: walked,
         run: |_, funcs| {
-            super::parallel::for_each_mut(funcs, |f| {
-                passes::simd_values::run(core::slice::from_mut(f));
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    passes::simd_values::run(core::slice::from_mut(f));
+                },
+            );
         },
     },
     Pass {
         name: "ssa::vector_slots::run",
         when: walked,
         run: |_, funcs| {
-            super::parallel::for_each_mut(funcs, |f| {
-                if !f.has_seh() {
-                    super::vector_slots::run(f);
-                    super::asm_outputs::run(f);
-                }
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    if !f.has_seh() {
+                        super::vector_slots::run(f);
+                        super::asm_outputs::run(f);
+                    }
+                },
+            );
         },
     },
     Pass {
         name: "ssa::sve_objects::run",
         when: walked,
         run: |cx, funcs| {
-            let results =
-                super::parallel::map_mut(funcs, |f| (f.ent_pc, super::sve_objects::run(f)));
+            let results = super::parallel::map_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| (f.ent_pc, super::sve_objects::run(f)),
+            );
             for (ent_pc, promoted) in results {
                 cx.free_slots(ent_pc, promoted);
             }
@@ -427,13 +449,17 @@ pub(crate) static O: &[Pass] = &[
         name: "ssa::mem2reg::run",
         when: walked,
         run: |cx, funcs| {
-            let results = super::parallel::map_mut(funcs, |f| {
-                if f.has_seh() {
-                    (f.ent_pc, Vec::new())
-                } else {
-                    (f.ent_pc, super::mem2reg::run(f))
-                }
-            });
+            let results = super::parallel::map_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    if f.has_seh() {
+                        (f.ent_pc, Vec::new())
+                    } else {
+                        (f.ent_pc, super::mem2reg::run(f))
+                    }
+                },
+            );
             for (ent_pc, promoted) in results {
                 cx.free_slots(ent_pc, promoted);
             }
@@ -451,9 +477,13 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::simplify_branches::pre_inline",
         when: walked,
         run: |_, funcs| {
-            super::parallel::for_each_mut(funcs, |f| {
-                passes::simplify_branches::run(core::slice::from_mut(f));
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    passes::simplify_branches::run(core::slice::from_mut(f));
+                },
+            );
         },
     },
     // Unroll constant-trip loops after mem2reg (the loop-carried
@@ -466,9 +496,13 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::unroll::run",
         when: |cx, _| cx.walked && cx.native.unroll_loops,
         run: |_, funcs| {
-            super::parallel::for_each_mut(funcs, |f| {
-                passes::unroll::run(core::slice::from_mut(f));
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    passes::unroll::run(core::slice::from_mut(f));
+                },
+            );
         },
     },
     // Merge byte-at-a-time memory idioms after the unroll, which
@@ -482,9 +516,13 @@ pub(crate) static O: &[Pass] = &[
         run: |cx, funcs| {
             let le = cx.target.is_little_endian();
             let sa = cx.native.strict_align;
-            super::parallel::for_each_mut(funcs, |f| {
-                passes::byteload::run(core::slice::from_mut(f), le, sa);
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    passes::byteload::run(core::slice::from_mut(f), le, sa);
+                },
+            );
         },
     },
     // Seed a parameter every call site of an internal function
@@ -512,10 +550,13 @@ pub(crate) static O: &[Pass] = &[
         run: |cx, funcs| {
             cx.inline(funcs, true);
             if cx.native.inline_cap > 0 {
-                cx.post_inline_sizes =
-                    super::parallel::map_mut(funcs, |f| (f.ent_pc, inline::emitted_inst_count(f)))
-                        .into_iter()
-                        .collect();
+                cx.post_inline_sizes = super::parallel::map_mut_weighted(
+                    funcs,
+                    |f| f.insts.len(),
+                    |f| (f.ent_pc, inline::emitted_inst_count(f)),
+                )
+                .into_iter()
+                .collect();
             }
         },
     },
@@ -525,9 +566,13 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::tailrec::run",
         when: walked,
         run: |_, funcs| {
-            super::parallel::for_each_mut(funcs, |f| {
-                passes::tailrec::run(core::slice::from_mut(f));
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    passes::tailrec::run(core::slice::from_mut(f));
+                },
+            );
         },
     },
     // A small self-recursive body, its tail calls now loops, goes into
@@ -565,9 +610,13 @@ pub(crate) static O: &[Pass] = &[
         when: walked,
         run: |cx, funcs| {
             let sa = cx.native.strict_align;
-            super::parallel::for_each_mut(funcs, |f| {
-                passes::struct_return_reg::run(core::slice::from_mut(f), sa);
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    passes::struct_return_reg::run(core::slice::from_mut(f), sa);
+                },
+            );
         },
     },
     // Constant folding over the post-inline tape: `Extend(Imm)` /
@@ -579,9 +628,13 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::constfold::run",
         when: walked,
         run: |_, funcs| {
-            super::parallel::for_each_mut(funcs, |f| {
-                passes::constfold::run(core::slice::from_mut(f));
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    passes::constfold::run(core::slice::from_mut(f));
+                },
+            );
         },
     },
     // Re-run mem2reg on callers the inliner spliced into. A relocated
@@ -594,13 +647,17 @@ pub(crate) static O: &[Pass] = &[
         name: "ssa::mem2reg::run post-inline",
         when: walked,
         run: |cx, funcs| {
-            let results = super::parallel::map_mut(funcs, |f| {
-                if f.did_inline {
-                    (f.ent_pc, promote_one(f))
-                } else {
-                    (f.ent_pc, Vec::new())
-                }
-            });
+            let results = super::parallel::map_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    if f.did_inline {
+                        (f.ent_pc, promote_one(f))
+                    } else {
+                        (f.ent_pc, Vec::new())
+                    }
+                },
+            );
             for (ent_pc, promoted) in results {
                 cx.free_slots(ent_pc, promoted);
             }
@@ -613,9 +670,13 @@ pub(crate) static O: &[Pass] = &[
         when: walked,
         run: |cx, funcs| {
             let target = cx.target;
-            super::parallel::for_each_mut(funcs, |f| {
-                passes::agg_parts::run(core::slice::from_mut(f), target);
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    passes::agg_parts::run(core::slice::from_mut(f), target);
+                },
+            );
         },
     },
     // A vector parameter or result the parts carry leaves its object
@@ -624,13 +685,17 @@ pub(crate) static O: &[Pass] = &[
         name: "ssa::mem2reg::run vector parts",
         when: walked,
         run: |cx, funcs| {
-            let results = super::parallel::map_mut(funcs, |f| {
-                if !f.has_seh() && carries_vector_parts(f) {
-                    (f.ent_pc, promote_one(f))
-                } else {
-                    (f.ent_pc, Vec::new())
-                }
-            });
+            let results = super::parallel::map_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    if !f.has_seh() && carries_vector_parts(f) {
+                        (f.ent_pc, promote_one(f))
+                    } else {
+                        (f.ent_pc, Vec::new())
+                    }
+                },
+            );
             for (ent_pc, promoted) in results {
                 cx.free_slots(ent_pc, promoted);
             }
@@ -643,10 +708,14 @@ pub(crate) static O: &[Pass] = &[
         when: walked,
         run: |cx, funcs| {
             let max = if cx.target.is_x86_64() { 32 } else { 16 };
-            super::parallel::for_each_mut(funcs, |f| {
-                super::vector_slots::form_splats(f, max);
-                super::vector_slots::form_parts(f);
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    super::vector_slots::form_splats(f, max);
+                    super::vector_slots::form_parts(f);
+                },
+            );
         },
     },
     // Lane accesses of ymm / zmm values become part accesses once the
@@ -655,7 +724,11 @@ pub(crate) static O: &[Pass] = &[
         name: "ssa::vector_slots::split_wide_lanes",
         when: walked,
         run: |_, funcs| {
-            super::parallel::for_each_mut(funcs, super::vector_slots::split_wide_lanes);
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                super::vector_slots::split_wide_lanes,
+            );
         },
     },
     // Split address-taken local aggregates into per-field slots and
@@ -678,13 +751,17 @@ pub(crate) static O: &[Pass] = &[
             } else {
                 Default::default()
             };
-            let results = super::parallel::map_mut(funcs, |f| {
-                if f.has_seh() {
-                    (f.ent_pc, Vec::new())
-                } else {
-                    (f.ent_pc, passes::sroa::run(f, budget, &footprints))
-                }
-            });
+            let results = super::parallel::map_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    if f.has_seh() {
+                        (f.ent_pc, Vec::new())
+                    } else {
+                        (f.ent_pc, passes::sroa::run(f, budget, &footprints))
+                    }
+                },
+            );
             for (ent_pc, promoted) in results {
                 cx.free_slots(ent_pc, promoted);
             }
@@ -698,9 +775,13 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::copy_elide::run",
         when: walked,
         run: |_, funcs| {
-            super::parallel::for_each_mut(funcs, |f| {
-                passes::copy_elide::run(core::slice::from_mut(f));
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    passes::copy_elide::run(core::slice::from_mut(f));
+                },
+            );
         },
     },
     // Fold constants promoted by post-inline mem2reg and sroa before the
@@ -710,9 +791,13 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::constfold::post_sroa",
         when: walked,
         run: |_, funcs| {
-            super::parallel::for_each_mut(funcs, |f| {
-                super::settled::unless_settled(f, "constfold", &[], passes::constfold::run_one);
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    super::settled::unless_settled(f, "constfold", &[], passes::constfold::run_one);
+                },
+            );
         },
     },
     // Rotate idiom recognition: collapses `(x >> c) | (x << (W -
@@ -723,9 +808,13 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::rotate::run",
         when: walked,
         run: |_, funcs| {
-            super::parallel::for_each_mut(funcs, |f| {
-                passes::rotate::run(core::slice::from_mut(f));
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    passes::rotate::run(core::slice::from_mut(f));
+                },
+            );
         },
     },
     // A byte reversal spelled with shifts and masks, the rotates it
@@ -734,9 +823,13 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::bswap::run",
         when: walked,
         run: |_, funcs| {
-            super::parallel::for_each_mut(funcs, |f| {
-                passes::bswap::run(core::slice::from_mut(f));
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    passes::bswap::run(core::slice::from_mut(f));
+                },
+            );
         },
     },
     // Fused multiply-add contraction (C99 6.5p8). Runs after the
@@ -748,9 +841,13 @@ pub(crate) static O: &[Pass] = &[
         when: walked,
         run: |cx, funcs| {
             let fast = cx.program.fp_contract_fast;
-            super::parallel::for_each_mut(funcs, |f| {
-                passes::fma::run(core::slice::from_mut(f), fast);
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    passes::fma::run(core::slice::from_mut(f), fast);
+                },
+            );
         },
     },
     // Prove a null comparison of a const array's relocated pointer
@@ -822,9 +919,13 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::split_crit_edges::run",
         when: always,
         run: |_, funcs| {
-            super::parallel::for_each_mut(funcs, |f| {
-                passes::split_crit_edges::run(core::slice::from_mut(f));
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    passes::split_crit_edges::run(core::slice::from_mut(f));
+                },
+            );
         },
     },
     Pass {
@@ -841,9 +942,13 @@ pub(crate) static O: &[Pass] = &[
         when: always,
         run: |cx, funcs| {
             let param_ranges = &cx.param_ranges;
-            super::parallel::for_each_mut(funcs, |f| {
-                passes::divmod_const::run(core::slice::from_mut(f), param_ranges);
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    passes::divmod_const::run(core::slice::from_mut(f), param_ranges);
+                },
+            );
         },
     },
     // 4x partial unrolling of small exact-multiple counted loops, now that
@@ -864,9 +969,13 @@ pub(crate) static O: &[Pass] = &[
                     BTreeSet::new()
                 }
             };
-            super::parallel::for_each_mut(funcs, |f| {
-                passes::unroll::run_partial(core::slice::from_mut(f), &keep);
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    passes::unroll::run_partial(core::slice::from_mut(f), &keep);
+                },
+            );
         },
     },
     // Indexed addressing: fold `base + index*scale` into the load /
@@ -878,9 +987,13 @@ pub(crate) static O: &[Pass] = &[
         when: always,
         run: |cx, funcs| {
             let target = cx.target;
-            super::parallel::for_each_mut(funcs, |f| {
-                passes::index_fold::run_for_target(core::slice::from_mut(f), target);
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    passes::index_fold::run_for_target(core::slice::from_mut(f), target);
+                },
+            );
         },
     },
     // Dominator-scoped CSE of pure arithmetic and address values.
@@ -892,9 +1005,13 @@ pub(crate) static O: &[Pass] = &[
         when: always,
         run: |cx, funcs| {
             let caps = super::reg_alloc::bank_capacity(cx.target, cx.native.fixed_regs);
-            super::parallel::for_each_mut(funcs, |f| {
-                passes::cse::run(core::slice::from_mut(f), caps);
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    passes::cse::run(core::slice::from_mut(f), caps);
+                },
+            );
         },
     },
     // Fold a frame address into each access through it at a constant
@@ -906,9 +1023,13 @@ pub(crate) static O: &[Pass] = &[
         when: always,
         run: |cx, funcs| {
             let sa = cx.native.strict_align;
-            super::parallel::for_each_mut(funcs, |f| {
-                passes::index_fold::fold_slot_addresses(core::slice::from_mut(f), sa);
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    passes::index_fold::fold_slot_addresses(core::slice::from_mut(f), sa);
+                },
+            );
         },
     },
     // Rebuild the single modulo where the builder's split quotient
@@ -918,9 +1039,13 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::divmod_pair::run",
         when: always,
         run: |_, funcs| {
-            super::parallel::for_each_mut(funcs, |f| {
-                passes::divmod_pair::run(core::slice::from_mut(f));
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    passes::divmod_pair::run(core::slice::from_mut(f));
+                },
+            );
         },
     },
     // Store-to-load and load-to-load forwarding within a block. Runs
@@ -935,14 +1060,18 @@ pub(crate) static O: &[Pass] = &[
         run: |cx, funcs| {
             let summaries = super::alias::CallSummaries::compute(funcs, cx.program, cx.objects);
             let objects = cx.objects;
-            super::parallel::for_each_mut(funcs, |f| {
-                passes::store_forward::run_with_summaries(
-                    core::slice::from_mut(f),
-                    objects,
-                    &summaries,
-                );
-                passes::store_forward::drop_overwritten_stores(f, false);
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    passes::store_forward::run_with_summaries(
+                        core::slice::from_mut(f),
+                        objects,
+                        &summaries,
+                    );
+                    passes::store_forward::drop_overwritten_stores(f, false);
+                },
+            );
         },
     },
     // Again once the forwarding has made one value of a word the source
@@ -951,10 +1080,14 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::rotate::run forwarded",
         when: always,
         run: |_, funcs| {
-            super::parallel::for_each_mut(funcs, |f| {
-                passes::rotate::run(core::slice::from_mut(f));
-                passes::bswap::run(core::slice::from_mut(f));
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    passes::rotate::run(core::slice::from_mut(f));
+                    passes::bswap::run(core::slice::from_mut(f));
+                },
+            );
         },
     },
     // The stores the forwarding left to slots nothing reads go; the
@@ -963,8 +1096,11 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::dead_slot_stores::run",
         when: always,
         run: |cx, funcs| {
-            let results =
-                super::parallel::map_mut(funcs, |f| (f.ent_pc, passes::dead_slot_stores::run(f)));
+            let results = super::parallel::map_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| (f.ent_pc, passes::dead_slot_stores::run(f)),
+            );
             for (ent_pc, freed) in results {
                 cx.free_slots(ent_pc, freed);
             }
@@ -977,9 +1113,13 @@ pub(crate) static O: &[Pass] = &[
         run: |cx, funcs| {
             let le = cx.target.is_little_endian();
             let sa = cx.native.strict_align;
-            super::parallel::for_each_mut(funcs, |f| {
-                passes::merge_stores::run(core::slice::from_mut(f), le, sa);
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    passes::merge_stores::run(core::slice::from_mut(f), le, sa);
+                },
+            );
         },
     },
     // A frame slot's store a later one overwrites goes once the merges
@@ -989,9 +1129,13 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::store_forward::drop_overwritten_stores slots",
         when: always,
         run: |_, funcs| {
-            super::parallel::for_each_mut(funcs, |f| {
-                passes::store_forward::drop_overwritten_stores(f, true);
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    passes::store_forward::drop_overwritten_stores(f, true);
+                },
+            );
         },
     },
     // The merges above can leave an operation reading one value twice,
@@ -1000,9 +1144,13 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::simplify_branches::run_late",
         when: always,
         run: |_, funcs| {
-            super::parallel::for_each_mut(funcs, |f| {
-                passes::simplify_branches::run_late(core::slice::from_mut(f));
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    passes::simplify_branches::run_late(core::slice::from_mut(f));
+                },
+            );
         },
     },
     // Short branches that only choose values become selects.
@@ -1011,9 +1159,13 @@ pub(crate) static O: &[Pass] = &[
         when: always,
         run: |cx, funcs| {
             let target = cx.target;
-            super::parallel::for_each_mut(funcs, |f| {
-                passes::if_convert::run(core::slice::from_mut(f), target);
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    passes::if_convert::run(core::slice::from_mut(f), target);
+                },
+            );
         },
     },
     Pass {
@@ -1022,9 +1174,13 @@ pub(crate) static O: &[Pass] = &[
         run: |cx, funcs| {
             let opts = cx.vec_opts();
             let objects = cx.objects;
-            super::parallel::for_each_mut(funcs, |f| {
-                passes::vectorize::run(core::slice::from_mut(f), opts, objects);
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    passes::vectorize::run(core::slice::from_mut(f), opts, objects);
+                },
+            );
         },
     },
     // Replace read `Inst::Undef` values with zero before target passes and
@@ -1033,25 +1189,33 @@ pub(crate) static O: &[Pass] = &[
         name: "ssa::mem2reg::zero_read_undefs",
         when: always,
         run: |_, funcs| {
-            super::parallel::for_each_mut(funcs, |f| {
-                if super::mem2reg::zero_read_undefs(f) {
-                    passes::simplify_branches::run_late(core::slice::from_mut(f));
-                }
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    if super::mem2reg::zero_read_undefs(f) {
+                        passes::simplify_branches::run_late(core::slice::from_mut(f));
+                    }
+                },
+            );
         },
     },
     Pass {
         name: "passes::drop_redundant_extend::run_late",
         when: always,
         run: |_, funcs| {
-            super::parallel::for_each_mut(funcs, |f| {
-                super::settled::unless_settled(
-                    f,
-                    "drop_redundant_extend_late",
-                    &[],
-                    passes::drop_redundant_extend::run_late_one,
-                );
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    super::settled::unless_settled(
+                        f,
+                        "drop_redundant_extend_late",
+                        &[],
+                        passes::drop_redundant_extend::run_late_one,
+                    );
+                },
+            );
         },
     },
 ];
@@ -1079,9 +1243,13 @@ pub(crate) static O_LAST: &[Pass] = &[
         run: |cx, funcs| {
             let tags = super::emit_common::callee_return_tags(cx.program, funcs);
             let target = cx.target;
-            super::parallel::for_each_mut(funcs, |f| {
-                passes::return_call::run(core::slice::from_mut(f), &tags, target);
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    passes::return_call::run(core::slice::from_mut(f), &tags, target);
+                },
+            );
         },
     },
     // An access past a pointer's step reads through the stepped value.
@@ -1090,9 +1258,13 @@ pub(crate) static O_LAST: &[Pass] = &[
         when: always,
         run: |cx, funcs| {
             let target = cx.target;
-            super::parallel::for_each_mut(funcs, |f| {
-                passes::index_fold::rebase_on_steps_for_target(f, target);
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    passes::index_fold::rebase_on_steps_for_target(f, target);
+                },
+            );
         },
     },
     // Block layout: fallthrough chains, loop rotation to
@@ -1103,9 +1275,13 @@ pub(crate) static O_LAST: &[Pass] = &[
         name: "passes::layout::run",
         when: always,
         run: |_, funcs| {
-            super::parallel::for_each_mut(funcs, |f| {
-                passes::layout::run(core::slice::from_mut(f));
-            });
+            super::parallel::for_each_mut_weighted(
+                funcs,
+                |f| f.insts.len(),
+                |f| {
+                    passes::layout::run(core::slice::from_mut(f));
+                },
+            );
         },
     },
 ];
@@ -1195,15 +1371,19 @@ fn ipsccp(cx: &mut Cx<'_>, funcs: &mut Funcs) {
                 .map(|f| f.ent_pc)
                 .collect();
             if !inlined.is_empty() {
-                let results = super::parallel::map_mut(funcs, |f| {
-                    if inlined.contains(&f.ent_pc) && !f.has_seh() {
-                        let promoted = promote_one(f);
-                        passes::constfold::run_one(f);
-                        (f.ent_pc, promoted)
-                    } else {
-                        (f.ent_pc, Vec::new())
-                    }
-                });
+                let results = super::parallel::map_mut_weighted(
+                    funcs,
+                    |f| f.insts.len(),
+                    |f| {
+                        if inlined.contains(&f.ent_pc) && !f.has_seh() {
+                            let promoted = promote_one(f);
+                            passes::constfold::run_one(f);
+                            (f.ent_pc, promoted)
+                        } else {
+                            (f.ent_pc, Vec::new())
+                        }
+                    },
+                );
                 for (ent_pc, promoted) in results {
                     cx.free_slots(ent_pc, promoted);
                 }

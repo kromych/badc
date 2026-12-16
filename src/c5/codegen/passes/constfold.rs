@@ -392,6 +392,13 @@ pub(crate) fn fold_constant_rows_with(func: &mut FunctionSsa, load: ConstLoad) -
 /// lanes, the one after it the high half as an 8-byte constant, and the
 /// last inserts that over the low one. Equal halves are one splat.
 fn fold_constant_halves(func: &mut FunctionSsa) -> bool {
+    if !func
+        .insts
+        .iter()
+        .any(|i| matches!(i, Inst::VecInsert { bytes: 16, .. }))
+    {
+        return false;
+    }
     let mut uses = vec![0u32; func.insts.len()];
     for inst in &func.insts {
         inst.for_each_operand(|v| {
@@ -534,6 +541,13 @@ const LANE_DEPTH: u32 = 64;
 /// no other reader: every byte is written, so the zero is undefined and the
 /// low insert needs no clearing of the bytes above its lane.
 fn blank_under_pairs(func: &mut FunctionSsa) -> bool {
+    if !func
+        .insts
+        .iter()
+        .any(|i| matches!(i, Inst::VecInsert { .. }))
+    {
+        return false;
+    }
     let mut uses = vec![0u32; func.insts.len()];
     let mut count = |v: ValueId| {
         if let Some(u) = uses.get_mut(v as usize) {
@@ -904,15 +918,20 @@ fn apply_redirects(func: &mut FunctionSsa, redirect: &[Option<ValueId>]) -> bool
 
 fn forward_identities(func: &mut FunctionSsa) -> bool {
     let n = func.insts.len();
-    let redirect: Vec<Option<ValueId>> = (0..n)
-        .map(|i| {
-            forwarded_operand(func, i)
-                .or_else(|| double_negate_operand(func, i))
-                .or_else(|| select_arm(func, i))
-                .or_else(|| vector_identity(func, i))
-        })
-        .collect();
-    if !redirect.iter().any(Option::is_some) {
+    let mut redirect: Vec<Option<ValueId>> = Vec::new();
+    for i in 0..n {
+        if let Some(t) = forwarded_operand(func, i)
+            .or_else(|| double_negate_operand(func, i))
+            .or_else(|| select_arm(func, i))
+            .or_else(|| vector_identity(func, i))
+        {
+            if redirect.is_empty() {
+                redirect = vec![None; n];
+            }
+            redirect[i] = Some(t);
+        }
+    }
+    if redirect.is_empty() {
         return false;
     }
     apply_redirects(func, &redirect)

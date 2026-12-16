@@ -149,6 +149,21 @@ pub(crate) fn run(funcs: &mut [FunctionSsa]) {
 }
 
 fn run_one(func: &mut FunctionSsa) {
+    let has_byte_mover = func.insts.iter().any(|i| {
+        matches!(
+            i,
+            Inst::BinopI {
+                op: BinOp::Shl | BinOp::Shru | BinOp::Shr | BinOp::Ror | BinOp::Ror32,
+                ..
+            } | Inst::Binop {
+                op: BinOp::Shl | BinOp::Shru | BinOp::Shr | BinOp::Ror | BinOp::Ror32,
+                ..
+            } | Inst::Bswap { .. }
+        )
+    });
+    if !has_byte_mover {
+        return;
+    }
     let n = func.insts.len();
     let mut known: Vec<Bytes> = Vec::with_capacity(n);
     let mut rewrites: Vec<(ValueId, ValueId, u8)> = Vec::new();

@@ -233,7 +233,7 @@ impl Numbering {
 fn value_numbers(func: &FunctionSsa) -> Numbering {
     let insts = func.insts.as_slice();
     let mut canon: Vec<ValueId> = (0..insts.len() as ValueId).collect();
-    let mut table: HashMap<Key, ValueId> = HashMap::new();
+    let mut table: HashMap<Key, ValueId> = HashMap::with_capacity(insts.len() / 2);
     for i in 0..insts.len() {
         let c = |v: ValueId| canon.get(v as usize).copied().unwrap_or(v);
         // A 32-bit compare or division is another function of its operands.
@@ -258,10 +258,10 @@ fn value_numbers(func: &FunctionSsa) -> Numbering {
             }
             _ => continue,
         };
-        match table.get(&key) {
-            Some(&first) => canon[i] = first,
-            None => {
-                table.insert(key, i as ValueId);
+        match table.entry(key) {
+            hashbrown::hash_map::Entry::Occupied(e) => canon[i] = *e.get(),
+            hashbrown::hash_map::Entry::Vacant(e) => {
+                e.insert(i as ValueId);
             }
         }
     }
@@ -528,6 +528,9 @@ pub(crate) fn extend_range(kind: LoadKind) -> Option<Range> {
 /// dominator-tree walk can drop a subtree's facts on the way back up.
 #[derive(Default)]
 struct Facts {
+    /// Fast direct-indexed table for `opaque_key(v)` (`key.0 == 0`), avoiding
+    /// `HashMap` lookups and allocations for plain SSA value facts.
+    opaque: Vec<Range>,
     live: HashMap<Key, Range>,
     undo: Vec<(Key, Option<Range>)>,
     /// Every load key holding a bound, possibly repeated and possibly
@@ -538,13 +541,58 @@ struct Facts {
 }
 
 impl Facts {
+    fn with_values(n: usize) -> Self {
+        Self {
+            opaque: alloc::vec![UNIVERSE; n],
+            live: HashMap::new(),
+            undo: Vec::new(),
+            bounded_loads: Vec::new(),
+            wipe_visits: 0,
+        }
+    }
+
     fn get(&self, key: Key) -> Range {
+        if key.0 == 0
+            && let Some(&r) = self.opaque.get(key.1 as usize)
+        {
+            return r;
+        }
         self.live.get(&key).copied().unwrap_or(UNIVERSE)
     }
 
     fn set(&mut self, key: Key, r: Range) {
-        let prev = self.live.insert(key, r);
-        self.undo.push((key, prev));
+        if key.0 == 0
+            && let Some(slot) = self.opaque.get_mut(key.1 as usize)
+        {
+            let prev = *slot;
+            if prev == r {
+                return;
+            }
+            *slot = r;
+            self.undo.push((key, Some(prev)));
+            return;
+        }
+        if r == UNIVERSE {
+            let Some(prev) = self.live.remove(&key) else {
+                return;
+            };
+            self.undo.push((key, Some(prev)));
+            return;
+        }
+        match self.live.entry(key) {
+            hashbrown::hash_map::Entry::Occupied(mut e) => {
+                let prev = *e.get();
+                if prev == r {
+                    return;
+                }
+                e.insert(r);
+                self.undo.push((key, Some(prev)));
+            }
+            hashbrown::hash_map::Entry::Vacant(e) => {
+                e.insert(r);
+                self.undo.push((key, None));
+            }
+        }
         self.note_bound(key, r);
     }
 
@@ -568,6 +616,12 @@ impl Facts {
     fn rewind(&mut self, mark: usize) {
         while self.undo.len() > mark {
             let (key, prev) = self.undo.pop().expect("mark is a prior length");
+            if key.0 == 0
+                && let Some(slot) = self.opaque.get_mut(key.1 as usize)
+            {
+                *slot = prev.unwrap_or(UNIVERSE);
+                continue;
+            }
             match prev {
                 Some(r) => {
                     self.live.insert(key, r);
@@ -1258,9 +1312,11 @@ fn edge_bounds(
 /// The branch bounds in force per block, for the range of a value as a
 /// reader in that block sees it.
 struct Guards {
-    /// Per canonical value: `(block the bound holds from, bound)`. The
-    /// bound holds in every block that one dominates.
-    on: hashbrown::HashMap<ValueId, Vec<(BlockId, Bound)>>,
+    /// Per canonical value: index into `lists` (`u32::MAX` when unguarded).
+    /// Left empty when the function has no guards.
+    index: Vec<u32>,
+    /// `(tin[from], tout[from], bound)` lists indexed by `index[c]`.
+    lists: Vec<Vec<(u32, u32, Bound)>>,
     /// Dominator-tree entry / exit stamps; `u32::MAX` off the tree.
     tin: Vec<u32>,
     tout: Vec<u32>,
@@ -1332,15 +1388,19 @@ impl Guards {
         params: &[Range],
     ) -> Self {
         let n = func.blocks.len();
+        let n_insts = func.insts.len();
         let (tin, tout) = dom_stamps(idom);
-        let mut on: hashbrown::HashMap<ValueId, Vec<(BlockId, Bound)>> = Default::default();
+        let mut index: Vec<u32> = Vec::new();
+        let mut lists: Vec<Vec<(u32, u32, Bound)>> = Vec::new();
         for b in 0..n as BlockId {
             let Some(p) = sole_pred(graph, b) else {
                 continue;
             };
-            if tin[b as usize] == u32::MAX {
+            let b_in = tin[b as usize];
+            if b_in == u32::MAX {
                 continue;
             }
+            let b_out = tout[b as usize];
             let Some((cond, holds)) = edge_condition(func, p, b) else {
                 continue;
             };
@@ -1350,27 +1410,50 @@ impl Guards {
                 .copied()
                 .unwrap_or(false);
             edge_bounds(func, numbers, params, cond, holds, low_word, |v, bound| {
-                let list = on.entry(v).or_default();
+                let vi = v as usize;
+                if vi >= n_insts {
+                    return;
+                }
+                if index.is_empty() {
+                    index = alloc::vec![u32::MAX; n_insts];
+                }
+                let slot = index[vi];
+                let list = if slot == u32::MAX {
+                    let id = lists.len() as u32;
+                    index[vi] = id;
+                    lists.push(Vec::new());
+                    &mut lists[id as usize]
+                } else {
+                    &mut lists[slot as usize]
+                };
                 if list.len() < MAX_GUARDS {
-                    list.push((b, bound));
+                    list.push((b_in, b_out, bound));
                 }
             });
         }
-        Guards { on, tin, tout }
+        Guards {
+            index,
+            lists,
+            tin,
+            tout,
+        }
     }
 
     /// `r`, the range of canonical value `c`, as a reader in block `b`
     /// sees it.
     fn narrow(&self, b: BlockId, c: ValueId, mut r: Range) -> Range {
-        let Some(list) = self.on.get(&c) else {
+        let Some(&slot) = self.index.get(c as usize) else {
             return r;
         };
+        if slot == u32::MAX {
+            return r;
+        }
         let (Some(&at), Some(&until)) = (self.tin.get(b as usize), self.tout.get(b as usize))
         else {
             return r;
         };
-        for &(from, bound) in list {
-            if self.tin[from as usize] <= at && until <= self.tout[from as usize] {
+        for &(from_in, from_out, bound) in &self.lists[slot as usize] {
+            if from_in <= at && until <= from_out {
                 r = bound.narrow(r);
             }
         }
@@ -1380,22 +1463,27 @@ impl Guards {
     /// Whether a dominating guard proves canonical value `c` is non-zero at
     /// `width` bytes (4 = low 32 bits, 8 = full 64 bits).
     fn proves_nonzero(&self, b: BlockId, c: ValueId, width: u8, def_range: Range) -> bool {
-        let Some(list) = self.on.get(&c) else {
+        let Some(&slot) = self.index.get(c as usize) else {
             return false;
         };
+        if slot == u32::MAX {
+            return false;
+        }
         let (Some(&at), Some(&until)) = (self.tin.get(b as usize), self.tout.get(b as usize))
         else {
             return false;
         };
-        list.iter().any(|&(from, bound)| {
-            self.tin[from as usize] <= at
-                && until <= self.tout[from as usize]
-                && bound.excludes_zero()
-                && (width == 8
-                    || bound.width != Width::Full
-                    || def_range.fits(LoadKind::I32)
-                    || def_range.high_word_clear())
-        })
+        self.lists[slot as usize]
+            .iter()
+            .any(|&(from_in, from_out, bound)| {
+                from_in <= at
+                    && until <= from_out
+                    && bound.excludes_zero()
+                    && (width == 8
+                        || bound.width != Width::Full
+                        || def_range.fits(LoadKind::I32)
+                        || def_range.high_word_clear())
+            })
     }
 }
 
@@ -2112,7 +2200,7 @@ fn fold(func: &mut FunctionSsa, params: &[Range]) -> bool {
             children[d as usize].push(b as BlockId);
         }
     }
-    let mut facts = Facts::default();
+    let mut facts = Facts::with_values(func.insts.len());
     let mut folded: Vec<(u32, i64)> = Vec::new();
     // Divisions [`unsigned_form`] applies to.
     let mut unsigned: Vec<ValueId> = Vec::new();

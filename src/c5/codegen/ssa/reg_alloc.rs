@@ -2738,6 +2738,7 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
         stack_load,
         fp_literals,
     };
+    let members = class_members(&node_of);
     let input = RoundInput {
         func,
         target,
@@ -2761,6 +2762,7 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
         calls_after_def: &calls_after_def,
         classes: &classes,
         node_of: &node_of,
+        members: (&members.0, &members.1),
         apart: &apart,
         asm_live: &asm_live,
         crossings: &crossings,
@@ -2772,6 +2774,7 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
         loops: &loops,
         density_weights: core::cell::OnceCell::new(),
         use_density: core::cell::Cell::new(None),
+        color_scratch: core::cell::RefCell::new(ColorScratch::default()),
     };
     let rounds = core::cell::Cell::new(0usize);
     let alloc = scratch_rounds(func, target, &depths, |off: &[bool]| {
@@ -2810,6 +2813,7 @@ struct RoundInput<'a> {
     calls_after_def: &'a Vec<bool>,
     classes: &'a super::phi_class::PhiClasses,
     node_of: &'a Vec<u32>,
+    members: (&'a [u32], &'a [ValueId]),
     apart: &'a Vec<Vec<u32>>,
     asm_live: &'a Vec<AsmSite>,
     crossings: &'a Vec<(u32, Vec<u32>)>,
@@ -2821,6 +2825,7 @@ struct RoundInput<'a> {
     loops: &'a Option<super::loop_saves::LoopSaves<'a>>,
     density_weights: core::cell::OnceCell<Vec<u64>>,
     use_density: core::cell::Cell<Option<bool>>,
+    color_scratch: core::cell::RefCell<ColorScratch>,
 }
 
 impl RoundInput<'_> {
@@ -2848,6 +2853,7 @@ impl RoundInput<'_> {
             calls_after_def,
             classes,
             node_of,
+            members,
             apart,
             asm_live,
             crossings,
@@ -2859,6 +2865,7 @@ impl RoundInput<'_> {
             loops,
             ref density_weights,
             ref use_density,
+            ref color_scratch,
             ..
         } = *self;
         #[cfg(test)]
@@ -2880,9 +2887,11 @@ impl RoundInput<'_> {
             }
         }
         let color_with = |node_cons: &[Option<NodeConstraints>], order_weights: &[u64]| {
-            color_graph(
+            let mut scratch = color_scratch.borrow_mut();
+            color_graph_impl(
                 value_interference,
                 node_of,
+                members,
                 node_cons,
                 banks,
                 max_gpr,
@@ -2891,6 +2900,7 @@ impl RoundInput<'_> {
                 order_weights,
                 apart,
                 loops.as_ref(),
+                &mut scratch,
             )
         };
         // Decide once per function between use-weight and live-extent density
@@ -5297,6 +5307,18 @@ fn class_members(node_of: &[ValueId]) -> (Vec<u32>, Vec<ValueId>) {
 /// relation over individual values, and a node's conflicts are its
 /// members' rows mapped through `node_of`.
 #[allow(clippy::too_many_arguments)]
+#[derive(Default)]
+struct ColorScratch {
+    slot_used: Vec<u32>,
+    holder_seen: Vec<u32>,
+    holders: Vec<(u8, ValueId)>,
+    state: Vec<u32>,
+    order: Vec<usize>,
+    stamp: u32,
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn color_graph(
     interference: &super::liveness::Interference,
     node_of: &[ValueId],
@@ -5309,6 +5331,39 @@ pub(crate) fn color_graph(
     apart: &[Vec<ValueId>],
     loops: Option<&super::loop_saves::LoopSaves<'_>>,
 ) -> Coloring {
+    let members = class_members(node_of);
+    let mut scratch = ColorScratch::default();
+    color_graph_impl(
+        interference,
+        node_of,
+        (&members.0, &members.1),
+        constraints,
+        banks,
+        max_gpr,
+        max_fpr,
+        no_slot_share,
+        weights,
+        apart,
+        loops,
+        &mut scratch,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn color_graph_impl(
+    interference: &super::liveness::Interference,
+    node_of: &[ValueId],
+    (memb_off, memb_val): (&[u32], &[ValueId]),
+    constraints: &[Option<NodeConstraints>],
+    banks: &RegBanks,
+    max_gpr: usize,
+    max_fpr: usize,
+    no_slot_share: bool,
+    weights: &[u64],
+    apart: &[Vec<ValueId>],
+    loops: Option<&super::loop_saves::LoopSaves<'_>>,
+    scratch: &mut ColorScratch,
+) -> Coloring {
     let n = node_of.len();
     let mut color: Vec<Place> = vec![Place::None; n];
     let mut saved: Vec<bool> = vec![false; n];
@@ -5320,150 +5375,176 @@ pub(crate) fn color_graph(
     // Coloring order: highest spill priority first, so the lowest-density
     // or coldest values are left without a register when a bank fills. The
     // id tie-break is a total order, keeping the output host-independent.
-    let mut order: Vec<usize> = (0..n).collect();
+    let order = &mut scratch.order;
+    order.clear();
+    order.extend((0..n).filter(|&i| constraints[i].is_some()));
     if !weights.is_empty() {
-        order.sort_by(|&a, &b| weights[b].cmp(&weights[a]).then(a.cmp(&b)));
+        order.sort_unstable_by(|&a, &b| weights[b].cmp(&weights[a]).then(a.cmp(&b)));
+    }
+    // Compact 4-byte per-node coloring state for cache-hot neighbor scans:
+    //   tag 0: uncolored; low byte = hint (0..63 int, 64..127 fp, 0xFF none)
+    //   tag 1: IntReg(r)
+    //   tag 2: FpReg(r)
+    //   tag 3: Spill(slot) with units in bits 26..30 and slot in bits 0..26
+    let state = &mut scratch.state;
+    state.clear();
+    state.reserve(n.saturating_sub(state.capacity()));
+    for c_opt in constraints.iter().take(n) {
+        let code = match c_opt {
+            Some(c) => match c.hint {
+                Some(h) => (u32::from(c.is_fp) << 6) | u32::from(h),
+                None => 0xff,
+            },
+            None => 0xff,
+        };
+        state.push(code);
     }
     // Per-slot "stamp" marking which slots interfering neighbors hold,
-    // refreshed per node by bumping `stamp` instead of clearing. Slot
-    // indices are bounded by `spill_count <= 2n`, so `2n + 2` entries suffice.
-    // This keeps the free-slot search O(spill_count) per node rather than
-    // O(spill_count * neighbors): the membership test is an array read,
-    // not a linear scan of the neighbor list.
-    let mut slot_used: Vec<u32> = vec![0u32; 2 * n + 2];
-    let mut holder_seen: Vec<u32> = vec![0u32; n];
-    let mut holders: Vec<(u8, ValueId)> = Vec::new();
-    let mut stamp: u32 = 0;
-    // `interference` is over individual values, so a node's neighboring
-    // nodes are its members' neighbors mapped through `node_of`. Members
-    // by root, CSR, so the walk is one pass over the node's own rows
-    // rather than a second graph built over the roots.
-    let (memb_off, memb_val) = class_members(node_of);
-    for &node in &order {
+    // refreshed per node by bumping `stamp` instead of clearing.
+    let slot_need = 2 * n + 2;
+    if scratch.slot_used.len() < slot_need {
+        scratch.slot_used.resize(slot_need, 0);
+    }
+    if scratch.holder_seen.len() < n {
+        scratch.holder_seen.resize(n, 0);
+    }
+    if scratch.stamp >= u32::MAX - order.len() as u32 - 2 {
+        scratch.slot_used.fill(0);
+        scratch.holder_seen.fill(0);
+        scratch.stamp = 0;
+    }
+    let slot_used = &mut scratch.slot_used;
+    let holder_seen = &mut scratch.holder_seen;
+    let holders = &mut scratch.holders;
+    let mut stamp = scratch.stamp;
+
+    // Precompute bank masks once for the whole function.
+    let gpr_callee_base = &banks.callee_gprs[..banks.callee_gprs.len().min(max_gpr)];
+    let gpr_caller_base = &banks.caller_gprs[..banks.caller_gprs.len().min(max_gpr)];
+    let fpr_callee_base = &banks.callee_fprs[..banks.callee_fprs.len().min(max_fpr)];
+    let fpr_caller_base = &banks.caller_fprs[..banks.caller_fprs.len().min(max_fpr)];
+    let gpr_callee_mask = gpr_callee_base.iter().fold(0u64, |m, &r| m | (1u64 << r));
+    let gpr_caller_mask = gpr_caller_base.iter().fold(0u64, |m, &r| m | (1u64 << r));
+    let fpr_callee_mask = fpr_callee_base.iter().fold(0u64, |m, &r| m | (1u64 << r));
+    let fpr_caller_mask = fpr_caller_base.iter().fold(0u64, |m, &r| m | (1u64 << r));
+    let low64 = banks.callee_fpr_low64_only;
+
+    for &node in order.iter() {
         let Some(c) = constraints[node] else {
             continue;
         };
         stamp += 1;
-        let mut forbidden: [bool; 64] = [false; 64];
+        // Registers excluded by interfering neighbors plus `c.forbid`
+        // (incoming argument registers of later same-bank `ParamRef`s).
+        let mut forbidden: u64 = c.forbid;
         // The hints of interfering neighbors still to be colored: a node
         // that cannot take its own hint leaves those registers to them.
         let mut hinted: u64 = 0;
+        let fp_tag: u32 = if c.is_fp { 2 } else { 1 };
+        let hint_fp_bit: u32 = if c.is_fp { 64 } else { 0 };
         // A spill slot is 8 bytes shared by both banks (a 128-bit value holds
         // two), so a slot an interfering neighbor holds is off-limits.
         for &m in &memb_val[memb_off[node] as usize..memb_off[node + 1] as usize] {
             for &nb in interference.neighbors(m) {
-                let root = node_of[nb as usize];
-                if root as usize == node {
+                let root = node_of[nb as usize] as usize;
+                if root == node {
                     continue;
                 }
-                match color[root as usize] {
-                    Place::IntReg(r) if !c.is_fp => forbidden[r as usize] = true,
-                    Place::FpReg(r) if c.is_fp => forbidden[r as usize] = true,
-                    Place::Spill(s) => {
-                        let units = constraints[root as usize].map_or(1, |nc| nc.wide.units());
-                        for u in s..s + units {
-                            slot_used[u as usize] = stamp;
-                        }
+                let st = state[root];
+                let tag = st >> 30;
+                if tag == fp_tag {
+                    forbidden |= 1u64 << (st & 63);
+                } else if tag == 3 {
+                    let s = st & 0x03ff_ffff;
+                    let units = (st >> 26) & 0xf;
+                    for u in s..s + units {
+                        slot_used[u as usize] = stamp;
                     }
-                    Place::None => {
-                        if let Some(oc) = constraints[root as usize]
-                            && oc.is_fp == c.is_fp
-                            && let Some(h) = oc.hint
-                        {
-                            hinted |= 1 << h;
-                        }
-                    }
-                    _ => {}
+                } else if tag == 0 && (st & 0xc0) == hint_fp_bit {
+                    hinted |= 1u64 << (st & 63);
                 }
-            }
-        }
-        // Registers excluded beyond interference: the incoming argument
-        // registers of later same-bank `ParamRef`s whose values are still
-        // live at this node's definition. The forbid mask is in this
-        // node's bank (set only for matching `is_fp`).
-        for r in 0..64u8 {
-            if (c.forbid >> r) & 1 != 0 {
-                forbidden[r as usize] = true;
             }
         }
         // What only the calls the node crosses rule out, which a save
         // around each of them gives back.
         let unsaved = forbidden;
-        for r in 0..64u8 {
-            if (c.call_forbid >> r) & 1 != 0 {
-                forbidden[r as usize] = true;
-            }
-        }
-        // Bank size cap: BADC_MAX_GPR / BADC_MAX_FPR truncate each bank
-        // to raise register pressure across the suite. Off (usize::MAX)
-        // by default. The first `max` entries of each bank are kept so a
-        // single value still has a non-empty palette to spill out of.
-        let cap = if c.is_fp { max_fpr } else { max_gpr };
-        let (callee_full, caller_full) = if c.is_fp {
-            (&banks.callee_fprs[..], &banks.caller_fprs[..])
-        } else {
-            (&banks.callee_gprs[..], &banks.caller_gprs[..])
-        };
+        forbidden |= c.call_forbid;
         // A callee-saved register of a low64-only convention keeps just
         // its low 64 bits across a call, so a 128-bit value live across
         // one spills; Win64 saves the whole xmm register and takes it, but
         // no convention keeps a ymm register's upper half.
-        let low64 = banks.callee_fpr_low64_only;
-        let callee = if c.is_fp
-            && c.must_callee
-            && (c.wide >= VecWidth::V256 || (c.wide == VecWidth::V128 && low64))
-        {
-            &callee_full[..0]
+        let (callee, callee_mask, caller, caller_mask) = if c.is_fp {
+            if c.must_callee && (c.wide >= VecWidth::V256 || (c.wide == VecWidth::V128 && low64)) {
+                (
+                    &fpr_callee_base[..0],
+                    0u64,
+                    fpr_caller_base,
+                    fpr_caller_mask,
+                )
+            } else {
+                (
+                    fpr_callee_base,
+                    fpr_callee_mask,
+                    fpr_caller_base,
+                    fpr_caller_mask,
+                )
+            }
         } else {
-            &callee_full[..callee_full.len().min(cap)]
+            (
+                gpr_callee_base,
+                gpr_callee_mask,
+                gpr_caller_base,
+                gpr_caller_mask,
+            )
         };
-        let caller = &caller_full[..caller_full.len().min(cap)];
-        let free = |r: u8| !forbidden[r as usize];
+        let free = |r: u8| (forbidden >> r) & 1 == 0;
         // A callee-saved register another node holds: the prologue saves it
         // once, so this node takes it at no further cost.
-        let open = |r: &u8| free(*r) && (opened[usize::from(c.is_fp)] >> *r) & 1 != 0;
+        let open_mask = opened[usize::from(c.is_fp)] & !forbidden;
+        let open = |r: &u8| (open_mask >> *r) & 1 != 0;
         let mut avoid = c.avoid | hinted;
         for &o in apart.get(node).map_or(&[][..], Vec::as_slice) {
-            match (color[o as usize], constraints[o as usize]) {
-                (Place::IntReg(r), _) if !c.is_fp => avoid |= 1 << r,
-                (Place::FpReg(r), _) if c.is_fp => avoid |= 1 << r,
-                (Place::None, Some(oc)) if oc.is_fp == c.is_fp => {
-                    avoid |= oc.hint.map_or(0, |h| 1 << h);
-                }
-                _ => {}
+            let st = state[o as usize];
+            let tag = st >> 30;
+            if tag == fp_tag || (tag == 0 && (st & 0xc0) == hint_fp_bit) {
+                avoid |= 1u64 << (st & 63);
             }
         }
-        let legal =
-            |r: u8| free(r) && (callee.contains(&r) || (!c.must_callee && caller.contains(&r)));
+        let legal_mask = !forbidden & (callee_mask | if c.must_callee { 0 } else { caller_mask });
+        let legal = |r: u8| (legal_mask >> r) & 1 != 0;
         let hint = c.hint.filter(|&h| legal(h));
         let followed = c.follow.iter().flatten().fold(0u64, |m, &o| {
-            let r = match (color[o as usize], constraints[o as usize]) {
-                (Place::IntReg(r), _) if !c.is_fp => Some(r),
-                (Place::FpReg(r), _) if c.is_fp => Some(r),
-                (Place::None, Some(oc)) if oc.is_fp == c.is_fp => oc.hint,
-                _ => None,
+            let st = state[o as usize];
+            let tag = st >> 30;
+            let r = if tag == fp_tag || (tag == 0 && (st & 0xc0) == hint_fp_bit) {
+                Some((st & 63) as u8)
+            } else {
+                None
             };
             r.filter(|&r| legal(r) && (avoid >> r) & 1 == 0)
-                .map_or(m, |r| m | 1 << r)
+                .map_or(m, |r| m | (1u64 << r))
         });
-        let follow = caller
-            .iter()
-            .chain(callee)
-            .copied()
-            .find(|&r| (followed >> r) & 1 != 0);
+        let follow = if followed != 0 {
+            caller
+                .iter()
+                .chain(callee)
+                .copied()
+                .find(|&r| (followed >> r) & 1 != 0)
+        } else {
+            None
+        };
+        let kept_mask = !forbidden & !avoid;
         let pick = hint
             .filter(|&h| (c.avoid >> h) & 1 == 0)
             .or(follow)
             .or_else(|| {
-                let kept = |r: &u8| free(*r) && (avoid >> *r) & 1 == 0;
-                (!c.must_callee)
-                    .then(|| caller.iter().copied().find(kept))
+                (!c.must_callee && (caller_mask & kept_mask) != 0)
+                    .then(|| caller.iter().copied().find(|&r| (kept_mask >> r) & 1 != 0))
                     .flatten()
             })
             .or_else(|| {
-                let kept = |r: &u8| free(*r) && (avoid >> *r) & 1 == 0;
-                (c.loop_avoid != 0)
-                    .then(|| callee.iter().copied().find(kept))
+                (c.loop_avoid != 0 && (callee_mask & kept_mask) != 0)
+                    .then(|| callee.iter().copied().find(|&r| (kept_mask >> r) & 1 != 0))
                     .flatten()
             })
             .or(hint)
@@ -5476,7 +5557,7 @@ pub(crate) fn color_graph(
                     let saves = c.save_cost > 0
                         && c.save_cost < banks.open_cost
                         && c.save_cost < c.spill_cost
-                        && caller.iter().any(|&r| !unsaved[r as usize]);
+                        && (caller_mask & !unsaved) != 0;
                     callee.iter().copied().find(open).or_else(|| {
                         (!saves && (c.spill_cost == 0 || c.spill_cost >= banks.open_cost))
                             .then(|| callee.iter().copied().find(|&r| free(r)))
@@ -5501,7 +5582,11 @@ pub(crate) fn color_graph(
             // Its own hint first -- a parameter stays in its argument
             // register -- unless an instruction it lives across writes it,
             // then one no neighbor is hinted to, then any.
-            let savable = |r: &u8| caller.contains(r) && !unsaved[*r as usize];
+            let savable_mask = caller_mask & !unsaved;
+            if savable_mask == 0 {
+                return None;
+            }
+            let savable = |r: &u8| (savable_mask >> *r) & 1 != 0;
             let r = (c.hint.filter(|h| savable(h) && (c.avoid >> h) & 1 == 0))
                 .or_else(|| {
                     caller
@@ -5526,11 +5611,11 @@ pub(crate) fn color_graph(
             for &m in &memb_val[memb_off[node] as usize..memb_off[node + 1] as usize] {
                 for &nb in interference.neighbors(m) {
                     let root = node_of[nb as usize];
-                    let r = match color[root as usize] {
-                        Place::IntReg(r) if !c.is_fp => r,
-                        Place::FpReg(r) if c.is_fp => r,
-                        _ => continue,
-                    };
+                    let st = state[root as usize];
+                    if (st >> 30) != fp_tag {
+                        continue;
+                    }
+                    let r = (st & 63) as u8;
                     if root as usize != node && holder_seen[root as usize] != stamp {
                         holder_seen[root as usize] = stamp;
                         holders.push((r, root));
@@ -5547,6 +5632,7 @@ pub(crate) fn color_graph(
                 }
             }
             let mut best: Option<(u64, u32, u8)> = None;
+            let base_blocked = c.forbid | c.call_forbid;
             for l in info.chain(inner) {
                 let limit = if info.is_loop(l) {
                     c.spill_cost
@@ -5554,15 +5640,12 @@ pub(crate) fn color_graph(
                     c.level_cost
                 };
                 let mut cost = base;
-                let mut blocked = [false; 64];
-                for (r, b) in blocked.iter_mut().enumerate() {
-                    *b = ((c.forbid | c.call_forbid) >> r) & 1 != 0;
-                }
-                for &(r, root) in &holders {
+                let mut blocked: u64 = base_blocked;
+                for &(r, root) in holders.iter() {
                     // A value saved around calls stores and reloads its
                     // register at each, also inside the region.
                     if saved[root as usize] {
-                        blocked[r as usize] = true;
+                        blocked |= 1u64 << r;
                         continue;
                     }
                     if around(&loop_saved, root, l) {
@@ -5570,13 +5653,13 @@ pub(crate) fn color_graph(
                     }
                     match info.through(l, root) {
                         Some(t) => cost[r as usize] = cost[r as usize].saturating_add(t.cost),
-                        None => blocked[r as usize] = true,
+                        None => blocked |= 1u64 << r,
                     }
                 }
                 let found = (caller.iter().filter(|_| !c.must_callee))
                     .chain(callee)
                     .copied()
-                    .filter(|&r| !blocked[r as usize])
+                    .filter(|&r| (blocked >> r) & 1 == 0)
                     .min_by_key(|&r| cost[r as usize])
                     .filter(|&r| cost[r as usize] < limit);
                 if let Some(r) = found
@@ -5594,30 +5677,21 @@ pub(crate) fn color_graph(
             }
             Some(r)
         });
-        if let Some(r) = pick.filter(|r| callee.contains(r)) {
+        if let Some(r) = pick
+            && (callee_mask >> r) & 1 != 0
+        {
             opened[usize::from(c.is_fp)] |= 1 << r;
         }
-        color[node] = match pick {
-            Some(r) if c.is_fp => Place::FpReg(r),
-            Some(r) => Place::IntReg(r),
+        match pick {
+            Some(r) if c.is_fp => {
+                color[node] = Place::FpReg(r);
+                state[node] = (2u32 << 30) | u32::from(r);
+            }
+            Some(r) => {
+                color[node] = Place::IntReg(r);
+                state[node] = (1u32 << 30) | u32::from(r);
+            }
             None => {
-                // Reuse the lowest existing slot held by no interfering
-                // neighbor; allocate a fresh slot only when every one
-                // collides. Two values share a slot only when no
-                // interference edge joins them -- i.e. they are never
-                // simultaneously live -- so the slot holds at most one
-                // live value at any point. Edges are bidirectional, so a
-                // later-colored value that interferes excludes this
-                // slot, preserving distinct storage for live ranges that
-                // overlap.
-                //
-                // `no_slot_share` (the caller invokes a returns-twice
-                // function): liveness no longer bounds slot lifetime. A
-                // value dead on the first-return path is still read
-                // after the second return -- C99 7.13.2.1p3 for setjmp,
-                // and under vfork the child's writes land on the
-                // parent's shared stack -- so every value gets a
-                // dedicated slot.
                 let units = c.wide.units();
                 let slot_free = |s: u32| {
                     (s..s + units).all(|u| u >= spill_count || slot_used[u as usize] != stamp)
@@ -5629,10 +5703,16 @@ pub(crate) fn color_graph(
                 }
                 .unwrap_or(spill_count);
                 spill_count = spill_count.max(slot + units);
-                Place::Spill(slot)
+                if (spill_count as usize) >= slot_used.len() {
+                    slot_used.resize((spill_count as usize) + 8, 0);
+                }
+                debug_assert!(slot < (1 << 26));
+                color[node] = Place::Spill(slot);
+                state[node] = (3u32 << 30) | (units << 26) | (slot & 0x03ff_ffff);
             }
-        };
+        }
     }
+    scratch.stamp = stamp;
 
     let mut places: Vec<Place> = vec![Place::None; n];
     for v in 0..n {
@@ -6663,7 +6743,7 @@ fn crowded_values(
 /// phi and an income whose spans keep clear are one unit with one slot. A
 /// unit takes the slot of one whose span ended before its own begins, so
 /// the frame grows with the crowded values live at once; a caller of a
-/// returns-twice function shares no slot, as in [`color_graph`].
+/// returns-twice function shares no slot, as in [`color_graph_impl`].
 fn place_crowded(
     func: &FunctionSsa,
     liveness: &super::liveness::Liveness,

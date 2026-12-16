@@ -348,14 +348,25 @@ pub(crate) fn run(funcs: &mut [FunctionSsa]) {
                 rewrites.push((idx, x, by, BinOp::Ror32));
             }
         }
-        let mut uses = alloc::vec![0u32; n];
-        func.insts.iter().for_each(|inst| {
-            inst.for_each_operand(|v| {
-                if let Some(u) = uses.get_mut(v as usize) {
-                    *u += 1;
-                }
-            })
-        });
+        if rewrites.is_empty() {
+            continue;
+        }
+        let needs_uses = rewrites
+            .iter()
+            .any(|(_, _, by, op)| matches!((*op, by), (BinOp::Ror32, RotateBy::Val(_))));
+        let uses = if needs_uses {
+            let mut u = alloc::vec![0u32; n];
+            func.insts.iter().for_each(|inst| {
+                inst.for_each_operand(|v| {
+                    if let Some(c) = u.get_mut(v as usize) {
+                        *c += 1;
+                    }
+                })
+            });
+            u
+        } else {
+            Vec::new()
+        };
         for (idx, x, by, op) in rewrites {
             let by = match (op, by) {
                 (BinOp::Ror32, RotateBy::Val(c)) => RotateBy::Val(negate_count(func, &uses, c)),

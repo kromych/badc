@@ -120,152 +120,157 @@ const FOOTPRINT_ROUNDS: usize = 32;
 type InheritEdge = ((usize, usize), (usize, usize), i64);
 
 pub(crate) fn param_footprints(funcs: &[FunctionSsa]) -> FootprintMap {
-    let per_func = crate::c5::codegen::ssa::parallel::map_slice(funcs, |func| {
-        if func.n_params == 0 || func.is_variadic || func.is_naked {
-            return (Vec::new(), Vec::new());
-        }
-        let n = func.insts.len();
-        let mut state: Vec<u8> = alloc::vec![0u8; n];
-        let mut resolved: Vec<Option<(i64, i64)>> = alloc::vec![None; n];
-        for v in 0..n {
-            resolve_base(&func.insts, v as ValueId, &mut state, &mut resolved, true);
-        }
-        let np = func.n_params;
-        let mut fps: Vec<Option<ParamFootprint>> = alloc::vec![Some(ParamFootprint::default()); np];
-        for (fp, agg) in fps.iter_mut().zip(&func.param_aggs) {
-            if agg.is_some() {
-                *fp = None;
+    let per_func = crate::c5::codegen::ssa::parallel::map_slice_weighted(
+        funcs,
+        |f| f.insts.len(),
+        |func| {
+            if func.n_params == 0 || func.is_variadic || func.is_naked {
+                return (Vec::new(), Vec::new());
             }
-        }
-        let mut used: Vec<bool> = alloc::vec![false; n];
-        let mark = |v: ValueId, used: &mut Vec<bool>| {
-            if let Some(u) = used.get_mut(v as usize) {
-                *u = true;
+            let n = func.insts.len();
+            let mut state: Vec<u8> = alloc::vec![0u8; n];
+            let mut resolved: Vec<Option<(i64, i64)>> = alloc::vec![None; n];
+            for v in 0..n {
+                resolve_base(&func.insts, v as ValueId, &mut state, &mut resolved, true);
             }
-        };
-        for inst in &func.insts {
-            for_each_operand(inst, |v| mark(v, &mut used));
-        }
-        for block in &func.blocks {
-            let mut term = block.terminator;
-            term.for_each_operand_mut(|v| mark(*v, &mut used));
-        }
-        for (i, inst) in func.insts.iter().enumerate() {
-            let cell = match inst {
-                Inst::LocalAddr(s) => *s,
-                Inst::LoadLocal { off, volatile, .. } if used[i] || *volatile => *off,
-                _ => continue,
+            let np = func.n_params;
+            let mut fps: Vec<Option<ParamFootprint>> =
+                alloc::vec![Some(ParamFootprint::default()); np];
+            for (fp, agg) in fps.iter_mut().zip(&func.param_aggs) {
+                if agg.is_some() {
+                    *fp = None;
+                }
+            }
+            let mut used: Vec<bool> = alloc::vec![false; n];
+            let mark = |v: ValueId, used: &mut Vec<bool>| {
+                if let Some(u) = used.get_mut(v as usize) {
+                    *u = true;
+                }
             };
-            if cell >= 2
-                && let Some(slot) = fps.get_mut((cell - 2) as usize)
-            {
-                *slot = None;
+            for inst in &func.insts {
+                for_each_operand(inst, |v| mark(v, &mut used));
             }
-        }
-        let at = |v: ValueId| -> Option<(i64, i64)> {
-            resolved
-                .get(v as usize)
-                .copied()
-                .flatten()
-                .filter(|&(p, _)| (p as usize) < np)
-        };
-        let mut f_edges: Vec<InheritEdge> = Vec::new();
-        for (i, inst) in func.insts.iter().enumerate() {
-            match inst {
-                Inst::BinopI {
-                    op: BinOp::Add | BinOp::Sub,
-                    ..
+            for block in &func.blocks {
+                let mut term = block.terminator;
+                term.for_each_operand_mut(|v| mark(*v, &mut used));
+            }
+            for (i, inst) in func.insts.iter().enumerate() {
+                let cell = match inst {
+                    Inst::LocalAddr(s) => *s,
+                    Inst::LoadLocal { off, volatile, .. } if used[i] || *volatile => *off,
+                    _ => continue,
+                };
+                if cell >= 2
+                    && let Some(slot) = fps.get_mut((cell - 2) as usize)
+                {
+                    *slot = None;
                 }
-                | Inst::Binop {
-                    op: BinOp::Add | BinOp::Sub,
-                    ..
-                } if resolved[i].is_some() => {}
-                Inst::ParamRef { .. } => {}
-                Inst::Load {
-                    addr, disp, kind, ..
-                } => {
-                    if let Some((p, off)) = at(*addr) {
-                        add_range(
-                            &mut fps[p as usize],
-                            false,
-                            off + *disp as i64,
-                            i64::from(kind.bytes()),
-                        );
-                    }
-                }
-                Inst::Store {
-                    addr,
-                    disp,
-                    value,
-                    kind,
-                    ..
-                } => {
-                    if let Some((p, off)) = at(*addr) {
-                        add_range(
-                            &mut fps[p as usize],
-                            true,
-                            off + *disp as i64,
-                            i64::from(kind.object_bytes()),
-                        );
-                    }
-                    if let Some((p, _)) = at(*value) {
-                        fps[p as usize] = None;
-                    }
-                }
-                Inst::Mcpy { dst, src, size, .. } => {
-                    if let Some((p, off)) = at(*dst) {
-                        add_range(&mut fps[p as usize], true, off, *size);
-                    }
-                    if let Some((p, off)) = at(*src) {
-                        add_range(&mut fps[p as usize], false, off, *size);
-                    }
-                }
-                Inst::Mzero { dst, size, .. } => {
-                    if let Some((p, off)) = at(*dst) {
-                        add_range(&mut fps[p as usize], true, off, *size);
-                    }
-                }
-                Inst::Call {
-                    target_pc, call, ..
-                } => {
-                    let CallOperands {
-                        arg_aggs,
-                        args,
-                        fixed_args,
+            }
+            let at = |v: ValueId| -> Option<(i64, i64)> {
+                resolved
+                    .get(v as usize)
+                    .copied()
+                    .flatten()
+                    .filter(|&(p, _)| (p as usize) < np)
+            };
+            let mut f_edges: Vec<InheritEdge> = Vec::new();
+            for (i, inst) in func.insts.iter().enumerate() {
+                match inst {
+                    Inst::BinopI {
+                        op: BinOp::Add | BinOp::Sub,
                         ..
-                    } = &**call;
-                    for (j, &a) in args.iter().enumerate() {
-                        if let Some((p, off)) = at(a) {
-                            if j < *fixed_args && !matches!(arg_aggs.get(j), Some(Some(_))) {
-                                f_edges.push(((func.ent_pc, p as usize), (*target_pc, j), off));
-                            } else {
-                                fps[p as usize] = None;
+                    }
+                    | Inst::Binop {
+                        op: BinOp::Add | BinOp::Sub,
+                        ..
+                    } if resolved[i].is_some() => {}
+                    Inst::ParamRef { .. } => {}
+                    Inst::Load {
+                        addr, disp, kind, ..
+                    } => {
+                        if let Some((p, off)) = at(*addr) {
+                            add_range(
+                                &mut fps[p as usize],
+                                false,
+                                off + *disp as i64,
+                                i64::from(kind.bytes()),
+                            );
+                        }
+                    }
+                    Inst::Store {
+                        addr,
+                        disp,
+                        value,
+                        kind,
+                        ..
+                    } => {
+                        if let Some((p, off)) = at(*addr) {
+                            add_range(
+                                &mut fps[p as usize],
+                                true,
+                                off + *disp as i64,
+                                i64::from(kind.object_bytes()),
+                            );
+                        }
+                        if let Some((p, _)) = at(*value) {
+                            fps[p as usize] = None;
+                        }
+                    }
+                    Inst::Mcpy { dst, src, size, .. } => {
+                        if let Some((p, off)) = at(*dst) {
+                            add_range(&mut fps[p as usize], true, off, *size);
+                        }
+                        if let Some((p, off)) = at(*src) {
+                            add_range(&mut fps[p as usize], false, off, *size);
+                        }
+                    }
+                    Inst::Mzero { dst, size, .. } => {
+                        if let Some((p, off)) = at(*dst) {
+                            add_range(&mut fps[p as usize], true, off, *size);
+                        }
+                    }
+                    Inst::Call {
+                        target_pc, call, ..
+                    } => {
+                        let CallOperands {
+                            arg_aggs,
+                            args,
+                            fixed_args,
+                            ..
+                        } = &**call;
+                        for (j, &a) in args.iter().enumerate() {
+                            if let Some((p, off)) = at(a) {
+                                if j < *fixed_args && !matches!(arg_aggs.get(j), Some(Some(_))) {
+                                    f_edges.push(((func.ent_pc, p as usize), (*target_pc, j), off));
+                                } else {
+                                    fps[p as usize] = None;
+                                }
                             }
                         }
                     }
+                    other => for_each_operand(other, |v| {
+                        if let Some((p, _)) = at(v) {
+                            fps[p as usize] = None;
+                        }
+                    }),
                 }
-                other => for_each_operand(other, |v| {
-                    if let Some((p, _)) = at(v) {
+            }
+            for block in &func.blocks {
+                let mut term = block.terminator;
+                term.for_each_operand_mut(|v| {
+                    if let Some((p, _)) = at(*v) {
                         fps[p as usize] = None;
                     }
-                }),
+                });
             }
-        }
-        for block in &func.blocks {
-            let mut term = block.terminator;
-            term.for_each_operand_mut(|v| {
-                if let Some((p, _)) = at(*v) {
-                    fps[p as usize] = None;
-                }
-            });
-        }
-        let entries: Vec<((usize, usize), Option<ParamFootprint>)> = fps
-            .into_iter()
-            .enumerate()
-            .map(|(i, fp)| ((func.ent_pc, i), fp))
-            .collect();
-        (entries, f_edges)
-    });
+            let entries: Vec<((usize, usize), Option<ParamFootprint>)> = fps
+                .into_iter()
+                .enumerate()
+                .map(|(i, fp)| ((func.ent_pc, i), fp))
+                .collect();
+            (entries, f_edges)
+        },
+    );
     let mut local: BTreeMap<(usize, usize), Option<ParamFootprint>> = BTreeMap::new();
     let mut edges: Vec<InheritEdge> = Vec::new();
     for (entries, f_edges) in per_func {

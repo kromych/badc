@@ -575,6 +575,21 @@ fn call_graph_sccs(funcs: &[FunctionSsa]) -> CallGraphSccs {
 ///
 /// The `ImmCode` keeps its definition; with no use left it is
 /// dead-pure and the emit drops it.
+fn devirt_succ_row(f: &FunctionSsa, idx_of: &HashMap<usize, usize>) -> Vec<usize> {
+    let mut out: Vec<usize> = f
+        .insts
+        .iter()
+        .filter_map(|i| match i {
+            Inst::Call { target_pc, .. } => idx_of.get(target_pc).copied(),
+            _ => None,
+        })
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
 fn devirtualize_indirect_calls(
     funcs: &mut [FunctionSsa],
     sp_tainted: &BTreeSet<usize>,
@@ -582,6 +597,8 @@ fn devirtualize_indirect_calls(
     code_syms: &BTreeMap<u32, usize>,
     extern_fns: &BTreeMap<usize, ExternFnTarget>,
     only_funcs: Option<&[usize]>,
+    shared_idx_of: Option<&HashMap<usize, usize>>,
+    shared_succ: Option<&mut Option<Vec<Vec<usize>>>>,
 ) -> Vec<usize> {
     // Fast pre-scan: skip building the global call-graph maps when no candidate
     // function contains a `CallIndirect` targeting an `ImmCode`.
@@ -614,14 +631,25 @@ fn devirtualize_indirect_calls(
     if cand_funcs.is_empty() {
         return Vec::new();
     }
-    let idx_of: HashMap<usize, usize> = funcs
-        .iter()
-        .enumerate()
-        .map(|(i, f)| (f.ent_pc, i))
-        .collect();
+    let owned_idx_of;
+    let idx_of: &HashMap<usize, usize> = match shared_idx_of {
+        Some(m) => m,
+        None => {
+            owned_idx_of = funcs
+                .iter()
+                .enumerate()
+                .map(|(i, f)| (f.ent_pc, i))
+                .collect();
+            &owned_idx_of
+        }
+    };
     // Direct-call adjacency by function index, built lazily on first in-unit
     // target and extended as rewrites land.
-    let mut succ_opt: Option<Vec<Vec<usize>>> = None;
+    let mut local_succ_opt: Option<Vec<Vec<usize>>> = None;
+    let succ_slot: &mut Option<Vec<Vec<usize>>> = match shared_succ {
+        Some(slot) => slot,
+        None => &mut local_succ_opt,
+    };
     let reach_set = |succ: &[Vec<usize>], from: usize| -> Vec<bool> {
         let mut seen = vec![false; succ.len()];
         let mut work = vec![from];
@@ -698,20 +726,12 @@ fn devirtualize_indirect_calls(
             {
                 continue;
             }
-            let succ = succ_opt.get_or_insert_with(|| {
-                crate::c5::codegen::ssa::parallel::map_slice(funcs, |f| {
-                    let mut out: Vec<usize> = f
-                        .insts
-                        .iter()
-                        .filter_map(|i| match i {
-                            Inst::Call { target_pc, .. } => idx_of.get(target_pc).copied(),
-                            _ => None,
-                        })
-                        .collect();
-                    out.sort_unstable();
-                    out.dedup();
-                    out
-                })
+            let succ = succ_slot.get_or_insert_with(|| {
+                crate::c5::codegen::ssa::parallel::map_slice_weighted(
+                    funcs,
+                    |f| f.insts.len(),
+                    |f| devirt_succ_row(f, idx_of),
+                )
             });
             let reach = reach_set(succ, ki);
             if reach[fi] || recorded.iter().any(|&r| reach[r]) {
@@ -726,7 +746,7 @@ fn devirtualize_indirect_calls(
             };
             funcs[fi].insts[ci] = Inst::Call { target_pc, call };
             if let Some(ki) = ki
-                && let Some(succ) = succ_opt.as_mut()
+                && let Some(succ) = succ_slot.as_mut()
                 && !succ[fi].contains(&ki)
             {
                 succ[fi].push(ki);
@@ -4713,7 +4733,16 @@ pub(crate) fn run(
     // the tape before candidacy is evaluated; the sweep is independent of
     // the splicing below, so it runs even with inlining disabled.
     let sp_tainted = crate::c5::ir::sp_asm_reachers(funcs);
-    devirtualize_indirect_calls(funcs, &sp_tainted, &[], code_syms, extern_fns, None);
+    devirtualize_indirect_calls(
+        funcs,
+        &sp_tainted,
+        &[],
+        code_syms,
+        extern_fns,
+        None,
+        None,
+        None,
+    );
     let any_mandatory = funcs.iter().any(|f| f.is_always_inline);
     if funcs.is_empty() || (cap == 0 && !any_mandatory) {
         #[cfg(feature = "codegen_test")]
@@ -4761,13 +4790,17 @@ pub(crate) fn run(
         (targets, self_sites, recursive)
     };
     let orig_locals: Vec<i64> = funcs.iter().map(|f| f.locals).collect();
-    let initial = crate::c5::codegen::ssa::parallel::map_mut(funcs, |f| {
-        let live = live_inst_mask(f);
-        let cells = lasting_cells(f, &live, true, 0);
-        let emitted = emitted_over(f, &live);
-        let (targets, self_sites, rec) = extract_call_targets(f);
-        (cells, emitted, targets, self_sites, rec)
-    });
+    let initial = crate::c5::codegen::ssa::parallel::map_mut_weighted(
+        funcs,
+        |f| f.insts.len(),
+        |f| {
+            let live = live_inst_mask(f);
+            let cells = lasting_cells(f, &live, true, 0);
+            let emitted = emitted_over(f, &live);
+            let (targets, self_sites, rec) = extract_call_targets(f);
+            (cells, emitted, targets, self_sites, rec)
+        },
+    );
     let mut own_cells: Vec<i64> = Vec::with_capacity(funcs.len());
     let mut orig_insts: Vec<usize> = Vec::with_capacity(funcs.len());
     let mut cur_emitted: Vec<Option<usize>> = Vec::with_capacity(funcs.len());
@@ -4832,6 +4865,7 @@ pub(crate) fn run(
     let mut cached_facts: Vec<Option<CalleeFacts>> = (0..funcs.len()).map(|_| None).collect();
     let mut cached_bodies: Vec<Option<FunctionSsa>> = alloc::vec![None; funcs.len()];
     let mut pending_devirt: Vec<usize> = Vec::new();
+    let mut devirt_succ: Option<Vec<Vec<usize>>> = None;
     for phase in [Phase::Size, Phase::CalledOnce, Phase::Specialized] {
         let cap = match phase {
             Phase::Size => size_cap,
@@ -4860,6 +4894,8 @@ pub(crate) fn run(
                     code_syms,
                     extern_fns,
                     Some(&to_scan),
+                    Some(&idx_of),
+                    Some(&mut devirt_succ),
                 ) {
                     verdicts[fi] = None;
                     cleaned_est[fi] = None;
@@ -5226,6 +5262,11 @@ pub(crate) fn run(
                 is_recursive[fi] = rec;
                 prev_modified.insert(fi);
             }
+            if let Some(succ) = devirt_succ.as_mut() {
+                for &fi in &modified_in_round {
+                    succ[fi] = devirt_succ_row(&funcs[fi], &idx_of);
+                }
+            }
             pending_devirt = modified_in_round;
             let _ = iter;
         }
@@ -5239,6 +5280,8 @@ pub(crate) fn run(
             code_syms,
             extern_fns,
             Some(&pending_devirt),
+            Some(&idx_of),
+            Some(&mut devirt_succ),
         );
     }
     // Report each inline request the pass could not honor. The scan
@@ -5537,7 +5580,17 @@ pub(crate) fn devirtualize(
     extern_fns: &BTreeMap<usize, ExternFnTarget>,
 ) -> bool {
     let sp_tainted = crate::c5::ir::sp_asm_reachers(funcs);
-    !devirtualize_indirect_calls(funcs, &sp_tainted, &[], code_syms, extern_fns, None).is_empty()
+    !devirtualize_indirect_calls(
+        funcs,
+        &sp_tainted,
+        &[],
+        code_syms,
+        extern_fns,
+        None,
+        None,
+        None,
+    )
+    .is_empty()
 }
 
 /// Which inline request a report covers: `always_inline` /
@@ -8543,7 +8596,8 @@ mod tests {
             .iter()
             .map(|f| regions.get(&f.ent_pc).cloned())
             .collect();
-        !devirtualize_indirect_calls(funcs, &sp, &region_vec, syms, extern_fns, None).is_empty()
+        !devirtualize_indirect_calls(funcs, &sp, &region_vec, syms, extern_fns, None, None, None)
+            .is_empty()
     }
 
     /// The pair rewrites into the direct call; the guards each hold it

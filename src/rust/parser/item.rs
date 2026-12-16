@@ -42,6 +42,23 @@ impl<'a> Parser<'a> {
         Ok(Crate { attrs, items })
     }
 
+    /// Skip a balanced `{ ... }` block without constructing AST nodes (used
+    /// for `#[cfg(...)]`-disabled item bodies).
+    fn skip_balanced_braces(&mut self) -> Result<Span, RustError> {
+        let start = self.expect(&TokenKind::LBrace)?;
+        let mut depth: usize = 1;
+        while depth > 0 && !self.at_eof() {
+            match self.cur().kind {
+                TokenKind::LBrace => depth += 1,
+                TokenKind::RBrace => depth -= 1,
+                _ => {}
+            }
+            self.bump();
+        }
+        let end = self.tokens[self.pos.saturating_sub(1)].span;
+        Ok(start.merge(end))
+    }
+
     /// Parse one item, or a macro invocation expanding to zero or more items.
     pub(crate) fn parse_items_or_macro(&mut self) -> Result<Vec<Item>, RustError> {
         let attrs = self.parse_outer_attrs()?;
@@ -614,6 +631,16 @@ impl<'a> Parser<'a> {
         let (body, end) = if is_extern_item || self.at(&TokenKind::Semi) {
             let end = self.expect(&TokenKind::Semi)?;
             (None, end)
+        } else if self.skip_macros && self.at(&TokenKind::LBrace) {
+            let span = self.skip_balanced_braces()?;
+            (
+                Some(Block {
+                    stmts: Vec::new(),
+                    tail: None,
+                    span,
+                }),
+                span,
+            )
         } else {
             let blk = self.parse_block()?;
             let end = blk.span;
@@ -906,6 +933,14 @@ impl<'a> Parser<'a> {
         } else {
             Some(String::from("C"))
         };
+        if self.skip_macros && self.at(&TokenKind::LBrace) {
+            let end = self.skip_balanced_braces()?;
+            return Ok(ExternBlock {
+                abi,
+                items: Vec::new(),
+                span: start.merge(end),
+            });
+        }
         self.expect(&TokenKind::LBrace)?;
         let _ = self.parse_inner_attrs()?;
         let mut items = Vec::new();
@@ -1032,6 +1067,18 @@ impl<'a> Parser<'a> {
             (Vec::new(), Vec::new(), Vec::new())
         };
         self.parse_where_clause(&mut generics)?;
+        if self.skip_macros && self.at(&TokenKind::LBrace) {
+            let end = self.skip_balanced_braces()?;
+            return Ok(TraitDecl {
+                name,
+                generics,
+                supertraits,
+                supertrait_bound_args,
+                supertrait_assocs,
+                items: Vec::new(),
+                span: start.merge(end),
+            });
+        }
         self.expect(&TokenKind::LBrace)?;
         let _ = self.parse_inner_attrs()?;
         let mut items = Vec::new();
@@ -1197,6 +1244,18 @@ impl<'a> Parser<'a> {
             (None, first_ty)
         };
         let (where_assoc_bounds, where_trait_bounds) = self.parse_where_clause(&mut generics)?;
+        if self.skip_macros && self.at(&TokenKind::LBrace) {
+            let end = self.skip_balanced_braces()?;
+            return Ok(ImplBlock {
+                generics,
+                where_assoc_bounds,
+                where_trait_bounds,
+                trait_path,
+                target,
+                items: Vec::new(),
+                span: start.merge(end),
+            });
+        }
         self.expect(&TokenKind::LBrace)?;
         let _ = self.parse_inner_attrs()?;
         let mut items = Vec::new();
@@ -1620,6 +1679,18 @@ impl<'a> Parser<'a> {
                 attrs,
                 vis,
                 kind: ItemKind::Mod { name, items: None },
+                span: start.merge(end),
+            });
+        }
+        if self.skip_macros && self.at(&TokenKind::LBrace) {
+            let end = self.skip_balanced_braces()?;
+            return Ok(Item {
+                attrs,
+                vis,
+                kind: ItemKind::Mod {
+                    name,
+                    items: Some(Vec::new()),
+                },
                 span: start.merge(end),
             });
         }

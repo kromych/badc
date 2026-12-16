@@ -84,7 +84,12 @@ fn kinds(op: &AsmOperand) -> (LoadKind, LoadKind, StoreKind) {
 }
 
 pub(crate) fn run(func: &mut FunctionSsa) {
-    if !super::vector_slots::applies(func) {
+    if !super::vector_slots::applies(func)
+        || !func
+            .insts
+            .iter()
+            .any(|i| matches!(i, Inst::InlineAsm { .. }))
+    {
         return;
     }
     let n = func.insts.len();

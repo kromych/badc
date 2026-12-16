@@ -858,8 +858,13 @@ impl Liveness {
     #[allow(dead_code)]
     pub(crate) fn interference(&self, func: &FunctionSsa, node_of: &[ValueId]) -> Interference {
         let n = func.insts.len();
-        // Edges packed (low << 32) | high: one-word sort + dedup.
-        let mut pairs: Vec<u64> = Vec::new();
+        // Store forward spans `(di, start, end)` into a flat `u32` destination
+        // buffer and tally degrees during the sweep so we avoid an 8-byte pair
+        // buffer, eliminate the degree-counting pass, and memcpy forward rows.
+        let mut fwd_dst: Vec<ValueId> = Vec::new();
+        let mut spans: Vec<(ValueId, u32, u32)> = Vec::new();
+        let mut cap = alloc::vec![0u32; n + 1];
+        let mut span_hits = alloc::vec![0u32; n];
         let mut live = LiveNodeSet::new(n, track_occupancy(func, func.blocks.len()));
         for (b, blk) in func.blocks.iter().enumerate() {
             live.clear();
@@ -882,11 +887,19 @@ impl Liveness {
                 let inst = &func.insts[idx as usize];
                 if super::reg_alloc::produces_value(inst) {
                     let di = node_of[idx as usize];
-                    if di != NO_VALUE {
+                    if di != NO_VALUE && !live.nodes.is_empty() {
+                        let start = fwd_dst.len() as u32;
                         for &nd in &live.nodes {
                             if nd != di {
-                                pairs.push(((di.min(nd) as u64) << 32) | di.max(nd) as u64);
+                                fwd_dst.push(nd);
+                                cap[nd as usize + 1] += 1;
                             }
+                        }
+                        let end = fwd_dst.len() as u32;
+                        if end > start {
+                            cap[di as usize + 1] += end - start;
+                            span_hits[di as usize] = span_hits[di as usize].saturating_add(1);
+                            spans.push((di, start, end));
                         }
                     }
                     live.remove(idx, node_of);
@@ -908,19 +921,27 @@ impl Liveness {
             }
             for idx in blk.inst_range.start..phi_end {
                 let di = node_of[idx as usize];
-                if di == NO_VALUE {
+                if di == NO_VALUE || live.nodes.is_empty() {
                     continue;
                 }
+                let start = fwd_dst.len() as u32;
                 for &nd in &live.nodes {
                     if nd != di {
-                        pairs.push(((di.min(nd) as u64) << 32) | di.max(nd) as u64);
+                        fwd_dst.push(nd);
+                        cap[nd as usize + 1] += 1;
                     }
+                }
+                let end = fwd_dst.len() as u32;
+                if end > start {
+                    cap[di as usize + 1] += end - start;
+                    span_hits[di as usize] = span_hits[di as usize].saturating_add(1);
+                    spans.push((di, start, end));
                 }
             }
         }
         #[cfg(test)]
-        INTERFERENCE_PAIRS.with(|c| c.set(c.get() + pairs.len() as u64));
-        Interference::from_pairs(n, pairs)
+        INTERFERENCE_PAIRS.with(|c| c.set(c.get() + fwd_dst.len() as u64));
+        Interference::from_spans(n, &spans, &fwd_dst, cap, &span_hits)
     }
 
     /// The values to take out of a graph of `bound` values live at once:
@@ -1548,6 +1569,68 @@ impl Interference {
     /// a pair list can carry (an edge whose two definition points each see
     /// the other value live). Compaction runs in place -- the write cursor
     /// never passes the row being read -- so no second edge buffer exists.
+    fn from_spans(
+        n: usize,
+        spans: &[(ValueId, u32, u32)],
+        fwd_dst: &[ValueId],
+        mut cap: Vec<u32>,
+        span_hits: &[u32],
+    ) -> Self {
+        let mut fwd_deg = alloc::vec![0u32; n];
+        for &(di, start, end) in spans {
+            fwd_deg[di as usize] += end - start;
+        }
+        for i in 0..n {
+            cap[i + 1] += cap[i];
+        }
+        let mut cursor: Vec<u32> = cap[..n].to_vec();
+        let mut edges = alloc::vec![0 as ValueId; cap[n] as usize];
+        for &(di, start, end) in spans {
+            let slice = &fwd_dst[start as usize..end as usize];
+            let dst = cursor[di as usize] as usize;
+            edges[dst..dst + slice.len()].copy_from_slice(slice);
+            cursor[di as usize] += slice.len() as u32;
+            for &nd in slice {
+                let c = &mut cursor[nd as usize];
+                edges[*c as usize] = di;
+                *c += 1;
+            }
+        }
+        let mut offsets = alloc::vec![0u32; n + 1];
+        let mut seen = alloc::vec![u32::MAX; n];
+        let mut w = 0u32;
+        for a in 0..n {
+            offsets[a] = w;
+            let row_start = cap[a];
+            let row_end = cap[a + 1];
+            let row_len = row_end - row_start;
+            if row_len == 0 {
+                continue;
+            }
+            // A row contributed solely by a single `live.nodes` set (which is
+            // already deduplicated) needs no `seen` stamp checks.
+            if row_len == 1 || (span_hits[a] == 1 && fwd_deg[a] == row_len) {
+                if w != row_start {
+                    edges.copy_within(row_start as usize..row_end as usize, w as usize);
+                }
+                w += row_len;
+                continue;
+            }
+            for i in row_start..row_end {
+                let nb = edges[i as usize];
+                if seen[nb as usize] != a as u32 {
+                    seen[nb as usize] = a as u32;
+                    edges[w as usize] = nb;
+                    w += 1;
+                }
+            }
+        }
+        offsets[n] = w;
+        edges.truncate(w as usize);
+        Self { offsets, edges }
+    }
+
+    #[cfg(test)]
     fn from_pairs(n: usize, pairs: Vec<u64>) -> Self {
         let unpack = |p: u64| ((p >> 32) as usize, (p & 0xffff_ffff) as usize);
         let mut cap = alloc::vec![0u32; n + 1];

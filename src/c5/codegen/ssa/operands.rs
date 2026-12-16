@@ -58,10 +58,18 @@ fn count_uses(func: &FunctionSsa) -> Vec<u32> {
     // deaths feed the list too, so a round follows only a round in which
     // a phi died, and a function with no phis takes none.
     let mut killed: Vec<bool> = vec![false; n];
-    let phis: Vec<usize> = (0..n)
-        .filter(|&i| matches!(func.insts[i], Inst::Phi { .. }))
-        .collect();
-    let mut dying: Vec<usize> = (0..n).filter(|&i| counts[i] == 0).collect();
+    let mut phis: Vec<usize> = Vec::new();
+    let mut dying: Vec<usize> = Vec::new();
+    for (i, inst) in func.insts.iter().enumerate() {
+        if matches!(inst, Inst::Phi { .. }) {
+            phis.push(i);
+        }
+        if counts[i] == 0 && func.is_pure(inst) {
+            dying.push(i);
+        }
+    }
+    let mut live: Vec<bool> = Vec::new();
+    let mut work: Vec<usize> = Vec::new();
     loop {
         while let Some(i) = dying.pop() {
             let inst = &func.insts[i];
@@ -71,12 +79,16 @@ fn count_uses(func: &FunctionSsa) -> Vec<u32> {
             killed[i] = true;
             for_each_operand(inst, |op| {
                 decrement(&mut counts, op);
-                if op != NO_VALUE && (op as usize) < n && counts[op as usize] == 0 {
+                if op != NO_VALUE
+                    && (op as usize) < n
+                    && counts[op as usize] == 0
+                    && func.is_pure(&func.insts[op as usize])
+                {
                     dying.push(op as usize);
                 }
             });
         }
-        if phis.is_empty() {
+        if phis.is_empty() || phis.iter().all(|&i| killed[i]) {
             break;
         }
         // Phi liveness: a phi read by a non-phi instruction or a
@@ -84,8 +96,12 @@ fn count_uses(func: &FunctionSsa) -> Vec<u32> {
         // backward along the phi edges, so a phi read only by dead
         // phis dies -- a cycle of phis reading only one another dies
         // as a whole.
-        let mut live: Vec<bool> = vec![false; n];
-        let mut work: Vec<usize> = Vec::new();
+        if live.is_empty() {
+            live = vec![false; n];
+        } else {
+            live.fill(false);
+        }
+        work.clear();
         let seed = |live: &mut Vec<bool>, work: &mut Vec<usize>, v: ValueId| {
             if v != NO_VALUE
                 && (v as usize) < n

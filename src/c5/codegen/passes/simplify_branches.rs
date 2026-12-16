@@ -111,28 +111,32 @@ pub(crate) fn run_with_const_data_on(
 ) {
     let cd = super::const_global_fold::ConstData::build(program);
     let facts = super::constfold::addr_facts(program);
-    crate::c5::codegen::ssa::parallel::for_each_mut(funcs, |func| {
-        if !pick(func) {
-            return;
-        }
-        let ranges = param_ranges
-            .get(&func.ent_pc)
-            .map_or(&[][..], |r| r.as_slice());
-        run_one(
-            func,
-            &Opts {
-                const_data: Some(&cd),
-                addr_facts: Some(&facts),
-                resolve_constant_p,
-                fold_selects: true,
-                implied_ranges: true,
-                const_stores: true,
-                param_ranges: ranges,
-                merge_blocks: true,
-                converge_arms: true,
-            },
-        );
-    });
+    crate::c5::codegen::ssa::parallel::for_each_mut_weighted(
+        funcs,
+        |f| f.insts.len(),
+        |func| {
+            if !pick(func) {
+                return;
+            }
+            let ranges = param_ranges
+                .get(&func.ent_pc)
+                .map_or(&[][..], |r| r.as_slice());
+            run_one(
+                func,
+                &Opts {
+                    const_data: Some(&cd),
+                    addr_facts: Some(&facts),
+                    resolve_constant_p,
+                    fold_selects: true,
+                    implied_ranges: true,
+                    const_stores: true,
+                    param_ranges: ranges,
+                    merge_blocks: true,
+                    converge_arms: true,
+                },
+            );
+        },
+    );
 }
 
 /// The fold of what the value numbering and the forwarding leave: an

@@ -1550,10 +1550,11 @@ pub(super) fn type_expr_mentions_ident_directly(te: &TypeExpr, ident: &str) -> b
     match &te.kind {
         TypeExprKind::Path { segs, args } => {
             (segs.len() == 1 && segs[0] == ident)
-                || args.iter().any(|a| match a {
-                    GenericArg::Type(t) => type_expr_mentions_ident_directly(t, ident),
-                    GenericArg::Const(ce) => is_var_path(ce, ident),
-                })
+                || (!(segs.len() >= 2 && segs[0].chars().next().is_some_and(char::is_uppercase))
+                    && args.iter().any(|a| match a {
+                        GenericArg::Type(t) => type_expr_mentions_ident_directly(t, ident),
+                        GenericArg::Const(ce) => is_var_path(ce, ident),
+                    }))
         }
         TypeExprKind::Ref { inner, .. }
         | TypeExprKind::Ptr { inner, .. }

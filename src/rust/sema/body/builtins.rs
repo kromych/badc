@@ -444,6 +444,53 @@ impl<'a> BodyChecker<'a> {
                 | "repeat"
                 | "to_vec"
                 | "join" => {
+                    if method == "iter" && args.is_empty() && (!is_ref || !is_mut) {
+                        let ref_arr_ty = if is_ref {
+                            rty
+                        } else {
+                            self.sema.types.intern_ref(false, rty)
+                        };
+                        let mut in_scope_iter_trait = false;
+                        let mut cur_m = Some(self.mod_id);
+                        while let Some(mid) = cur_m {
+                            let tids: Vec<_> =
+                                self.sema.modules[mid].traits.values().copied().collect();
+                            for tid in tids {
+                                if self.sema.traits[tid.0 as usize]
+                                    .decl
+                                    .items
+                                    .iter()
+                                    .any(|it| {
+                                        matches!(
+                                            it,
+                                            TraitItem::Fn(f)
+                                                if f.name == "iter" && f.params.len() == 1
+                                        )
+                                    })
+                                    && self
+                                        .sema
+                                        .find_trait_impl_method_ex(
+                                            ref_arr_ty,
+                                            "iter",
+                                            Some(tid),
+                                            &[],
+                                            true,
+                                        )
+                                        .is_some()
+                                {
+                                    in_scope_iter_trait = true;
+                                    break;
+                                }
+                            }
+                            if in_scope_iter_trait || !self.sema.modules[mid].is_transparent_scope {
+                                break;
+                            }
+                            cur_m = self.sema.modules[mid].parent;
+                        }
+                        if in_scope_iter_trait {
+                            return Ok(None);
+                        }
+                    }
                     let sl = self.sema.types.intern_slice(elem);
                     let sl_ref = self.sema.types.intern_ref(false, sl);
                     let arr_ptr = if is_ref {
@@ -627,6 +674,7 @@ impl<'a> BodyChecker<'a> {
                 | "ends_with"
                 | "strip_prefix"
                 | "strip_suffix"
+                | "strip_circumfix"
                 | "trim_prefix"
                 | "trim_suffix"
                 | "split"
@@ -896,6 +944,11 @@ impl<'a> BodyChecker<'a> {
                         } else {
                             norm_method
                         }
+                    } else if norm_method == "strip_circumfix"
+                        && args.len() == 2
+                        && arg0_ty == Some(TY_CHAR)
+                    {
+                        "strip_circumfix_char"
                     } else if norm_method == "replace"
                         && args.len() == 2
                         && arg0_ty == Some(TY_CHAR)

@@ -169,6 +169,13 @@ pub mod str {
         }
     }
 
+    pub fn strip_circumfix(s: &str, prefix: &str, suffix: &str) -> Option<&str> {
+        match strip_prefix(s, prefix) {
+            Option::Some(rest) => strip_suffix(rest, suffix),
+            Option::None => Option::None,
+        }
+    }
+
     pub fn trim_prefix(s: &str, pat: &str) -> &str {
         match strip_prefix(s, pat) {
             Option::Some(rest) => rest,
@@ -861,6 +868,13 @@ pub mod str {
         match ci.next_back() {
             Option::Some((idx, c)) if c == ch => Option::Some(&s[..idx]),
             _ => Option::None,
+        }
+    }
+
+    pub fn strip_circumfix_char(s: &str, prefix: char, suffix: char) -> Option<&str> {
+        match strip_prefix_char(s, prefix) {
+            Option::Some(rest) => strip_suffix_char(rest, suffix),
+            Option::None => Option::None,
         }
     }
 

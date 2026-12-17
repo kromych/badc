@@ -426,6 +426,32 @@ pub mod iter {
             Option::Some(acc)
         }
 
+        fn try_reduce<R, F>(
+            &mut self,
+            mut f: F,
+        ) -> <<R as crate::ops::Try>::Residual as crate::ops::Residual<Option<Self::Item>>>::TryType
+        where
+            F: FnMut(Self::Item, Self::Item) -> R,
+            R: crate::ops::Try<Output = Self::Item>,
+            R::Residual: crate::ops::Residual<Option<Self::Item>>,
+            <<R as crate::ops::Try>::Residual as crate::ops::Residual<Option<Self::Item>>>::TryType:
+                crate::ops::Try<Output = Option<Self::Item>, Residual = R::Residual>,
+        {
+            let mut acc = match self.next() {
+                Option::Some(v) => v,
+                Option::None => return crate::ops::Try::from_output(Option::None),
+            };
+            while let Option::Some(x) = self.next() {
+                match crate::ops::Try::branch(f(acc, x)) {
+                    crate::ops::ControlFlow::Continue(v) => acc = v,
+                    crate::ops::ControlFlow::Break(r) => {
+                        return crate::ops::FromResidual::from_residual(r);
+                    }
+                }
+            }
+            crate::ops::Try::from_output(Option::Some(acc))
+        }
+
         #[inline]
         fn find_map<B, F: FnMut(Self::Item) -> Option<B>>(&mut self, mut f: F) -> Option<B> {
             while let Option::Some(x) = self.next() {
@@ -1556,6 +1582,12 @@ pub mod iter {
         pub b: B,
         pub a_done: bool,
         pub b_done: bool,
+    }
+
+    impl<A, B> crate::fmt::Debug for Chain<A, B> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            f.write_str("Chain")
+        }
     }
 
     pub struct TakeWhile<I, P> {

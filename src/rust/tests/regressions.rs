@@ -5347,3 +5347,304 @@ fn main() -> i32 {
         42,
     );
 }
+
+#[test]
+fn test_wave50_rustc_trait_solver_regressions() {
+    run_rust_both(
+        r#"
+use std::collections::HashMap;
+use std::ops::ControlFlow::{Break, Continue};
+
+pub trait Interner: Copy {
+    type Ty: Copy + Into<Self::Term> + Into<Self::GenericArg>;
+    type Term: Copy;
+    type GenericArg: Copy;
+    type Predicate: Copy;
+    type Clause: Copy;
+}
+
+pub trait SolverDelegate {
+    type Interner: Interner;
+}
+
+pub trait Upcast<I, T> {
+    fn upcast(self, cx: I) -> T;
+}
+
+#[derive(Copy, Clone)]
+pub struct Goal<I, P> {
+    pub cx: I,
+    pub pred: P,
+}
+
+impl<I: Copy, P> Goal<I, P> {
+    pub fn with<Q>(self, cx: I, p: impl Upcast<I, Q>) -> Goal<I, Q> {
+        Goal { cx, pred: p.upcast(cx) }
+    }
+}
+
+#[derive(Copy, Clone)]
+pub enum GoalSource {
+    ImplWhereBound,
+}
+
+#[derive(Copy, Clone)]
+pub struct TraitRef<I>(pub I, pub u32);
+
+impl<I: Interner> Upcast<I, I::Predicate> for TraitRef<I>
+where
+    I::Predicate: From<u32>,
+{
+    fn upcast(self, _: I) -> I::Predicate {
+        I::Predicate::from(self.1)
+    }
+}
+
+impl<I: Interner, P> Upcast<I, P> for P {
+    fn upcast(self, _: I) -> P {
+        self
+    }
+}
+
+pub struct Alias<I: Interner, K>(pub I, pub K, pub u32);
+#[derive(Copy, Clone)]
+pub struct AliasTermKind<I>(pub I);
+#[derive(Copy, Clone)]
+pub struct AliasTyKind<I>(pub I);
+pub type AliasTy<I> = Alias<I, AliasTyKind<I>>;
+pub type AliasTerm<I> = Alias<I, AliasTermKind<I>>;
+
+impl<I: Interner> AliasTy<I> {
+    pub fn new(cx: I, kind: AliasTyKind<I>, _args: impl IntoIterator<Item: Into<I::GenericArg>>) -> AliasTy<I> {
+        Alias(cx, kind, 1)
+    }
+}
+
+impl<I: Interner> AliasTerm<I> {
+    pub fn new(cx: I, kind: AliasTermKind<I>, _args: impl IntoIterator<Item: Into<I::GenericArg>>) -> AliasTerm<I> {
+        Alias(cx, kind, 2)
+    }
+}
+
+pub struct ProjectionClause<I: Interner> {
+    pub projection_term: AliasTerm<I>,
+    pub term: I::Term,
+}
+
+impl<I: Interner> Upcast<I, I::Clause> for ProjectionClause<I>
+where
+    I::Clause: From<u32>,
+{
+    fn upcast(self, _: I) -> I::Clause {
+        I::Clause::from(self.projection_term.2)
+    }
+}
+
+pub struct EvalCtxt<D>(pub D);
+
+pub struct ReplaceProjectionWith<'a, I: Interner, D: SolverDelegate<Interner = I>> {
+    pub ecx: &'a mut EvalCtxt<D>,
+    pub mapping: &'a HashMap<u32, Vec<I::Term>>,
+}
+
+trait GoalKind<D, I = <D as SolverDelegate>::Interner>: Sized
+where
+    D: SolverDelegate<Interner = I>,
+    I: Interner,
+{
+    fn collect_reqs(
+        _ecx: &mut EvalCtxt<D>,
+        reqs: impl IntoIterator<Item = (GoalSource, Goal<I, I::Predicate>)>,
+    ) -> usize {
+        reqs.into_iter().count()
+    }
+
+    fn run_goal(
+        ecx: &mut EvalCtxt<D>,
+        cx: I,
+        goal: Goal<I, Self>,
+        tr: TraitRef<I>,
+        nested: Vec<I::Predicate>,
+    ) -> usize
+    where
+        I::Predicate: From<u32>;
+}
+
+#[derive(Copy, Clone)]
+struct TraitGoal<I>(I);
+
+impl<D, I> GoalKind<D> for TraitGoal<I>
+where
+    D: SolverDelegate<Interner = I>,
+    I: Interner,
+{
+    fn run_goal(
+        ecx: &mut EvalCtxt<D>,
+        cx: I,
+        goal: Goal<I, Self>,
+        tr: TraitRef<I>,
+        nested: Vec<I::Predicate>,
+    ) -> usize
+    where
+        I::Predicate: From<u32>,
+    {
+        let mut map: HashMap<_, Vec<_>> = HashMap::default();
+        let _folder = ReplaceProjectionWith { ecx, mapping: &map };
+        let _ = &mut map;
+        Self::collect_reqs(
+            ecx,
+            [goal.with(cx, tr)]
+                .into_iter()
+                .chain(nested.into_iter().map(|pred| goal.with(cx, pred)))
+                .map(|goal| (GoalSource::ImplWhereBound, goal)),
+        )
+    }
+}
+
+fn build_projection<I: Interner>(
+    cx: I,
+    k: AliasTermKind<I>,
+    t1: I::Ty,
+    t2: I::Ty,
+    mode: u32,
+) -> I::Clause
+where
+    I::Clause: From<u32>,
+{
+    let (projection_term, term) = if mode == 0 {
+        (AliasTerm::new(cx, k, [t1]), t1.into())
+    } else if mode == 1 {
+        (AliasTerm::new(cx, k, [t1]), t1.into())
+    } else if mode == 2 {
+        (AliasTerm::new(cx, k, [t2]), t2.into())
+    } else {
+        panic!("bad mode")
+    };
+    let pred = ProjectionClause { projection_term, term }.upcast(cx);
+    pred
+}
+
+pub enum Reason<T> {
+    BitIncompat,
+    Other(T),
+}
+
+pub enum Answer<R, T> {
+    Yes,
+    No(Reason<T>),
+    If(R),
+}
+
+impl<R, T> Answer<R, T> {
+    fn and(self, rhs: Answer<R, T>) -> Answer<R, T> {
+        match (self, rhs) {
+            (Answer::Yes, other) | (other, Answer::Yes) => other,
+            (lhs, _) => lhs,
+        }
+    }
+    fn or(self, rhs: Answer<R, T>) -> Answer<R, T> {
+        match (self, rhs) {
+            (Answer::Yes, _) | (_, Answer::Yes) => Answer::Yes,
+            (_, rhs) => rhs,
+        }
+    }
+}
+
+enum Quantifier {
+    ThereExists,
+    ForAll,
+}
+
+impl Quantifier {
+    fn apply<R, T, I>(&self, iter: I) -> Answer<R, T>
+    where
+        I: IntoIterator<Item = Answer<R, T>>,
+    {
+        let (init, try_fold_f): (_, fn(_, _) -> _) = match self {
+            Self::ThereExists => (Answer::No(Reason::BitIncompat), |accum: Answer<R, T>, next| {
+                match accum.or(next) {
+                    Answer::Yes => Break(Answer::Yes),
+                    maybe => Continue(maybe),
+                }
+            }),
+            Self::ForAll => (Answer::Yes, |accum: Answer<R, T>, next| {
+                let answer = accum.and(next);
+                match answer {
+                    Answer::No(_) => Break(answer),
+                    maybe => Continue(maybe),
+                }
+            }),
+        };
+        let (Continue(result) | Break(result)) = iter.into_iter().try_fold(init, try_fold_f);
+        result
+    }
+}
+
+#[derive(Copy, Clone)]
+struct Ctx;
+#[derive(Copy, Clone)]
+struct MyTy(u32);
+#[derive(Copy, Clone)]
+struct MyTerm(u32);
+#[derive(Copy, Clone)]
+struct MyArg(u32);
+#[derive(Copy, Clone)]
+struct MyPred(u32);
+#[derive(Copy, Clone)]
+struct MyClause(u32);
+
+impl From<MyTy> for MyTerm {
+    fn from(t: MyTy) -> Self { Self(t.0) }
+}
+impl From<MyTy> for MyArg {
+    fn from(t: MyTy) -> Self { Self(t.0) }
+}
+impl From<u32> for MyPred {
+    fn from(x: u32) -> Self { Self(x) }
+}
+impl From<u32> for MyClause {
+    fn from(x: u32) -> Self { Self(x) }
+}
+impl Interner for Ctx {
+    type Ty = MyTy;
+    type Term = MyTerm;
+    type GenericArg = MyArg;
+    type Predicate = MyPred;
+    type Clause = MyClause;
+}
+
+struct Del;
+impl SolverDelegate for Del {
+    type Interner = Ctx;
+}
+
+fn main() -> i32 {
+    let mut ecx = EvalCtxt(Del);
+    let n = <TraitGoal<Ctx> as GoalKind<Del>>::run_goal(
+        &mut ecx,
+        Ctx,
+        Goal { cx: Ctx, pred: TraitGoal(Ctx) },
+        TraitRef(Ctx, 1),
+        vec![MyPred(2), MyPred(3)],
+    );
+    assert_eq!(n, 3);
+
+    let c = build_projection(Ctx, AliasTermKind(Ctx), MyTy(10), MyTy(20), 2);
+    assert_eq!(c.0, 2);
+
+    let mut args: Vec<MyArg> = Vec::new();
+    let opt_ty: Option<MyTy> = Some(MyTy(7));
+    args.extend([MyArg(1)].into_iter().chain(opt_ty.map(|t| t.into())));
+    assert_eq!(args.len(), 2);
+    assert_eq!(args[1].0, 7);
+
+    let items: Vec<Answer<u32, u64>> = vec![Answer::No(Reason::BitIncompat), Answer::Yes];
+    let ans = Quantifier::ThereExists.apply(items.into_iter().map(|x| x));
+    assert!(matches!(ans, Answer::Yes));
+
+    42
+}
+"#,
+        42,
+    );
+}

@@ -1487,6 +1487,7 @@ impl<'a> BodyChecker<'a> {
             param_into_hints: self.param_into_hints.clone(),
             param_trait_bound_hints: self.param_trait_bound_hints.clone(),
             type_param_trait_bounds: self.type_param_trait_bounds.clone(),
+            assoc_ty_param_bounds: self.assoc_ty_param_bounds.clone(),
             ty_trait_bound_hints: self.ty_trait_bound_hints.clone(),
             type_param_vars: self.type_param_vars.clone(),
             locals: inner_locals,

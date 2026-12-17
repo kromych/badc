@@ -464,21 +464,24 @@ impl<'a> BodyChecker<'a> {
                     if let Some(&et) = exp_params.get(i) {
                         self.resolve_partial_type_expr(te, et)?
                     } else if let PatKind::Ident { name, .. } = &cp.pat.kind
-                        && let Some(inferred) = self.scan_expr_for_var_hint(name, body)
-                    {
-                        let eff_inf = if let TypeExprKind::Ref { mutable, .. } = &te.kind
-                            && !matches!(self.sema.types.get(inferred), TypeKind::Ref { .. })
-                        {
-                            self.sema.types.intern_ref(*mutable, inferred)
-                        } else {
-                            inferred
-                        };
-                        self.resolve_partial_type_expr(te, eff_inf)?
-                    } else if let PatKind::Ident { name, .. } = &cp.pat.kind
                         && let Some(inferred) =
                             self.infer_partial_closure_param_from_body(name, te, body)
                     {
                         inferred
+                    } else if let PatKind::Ident { name, .. } = &cp.pat.kind
+                        && let Some(inferred) = self.scan_expr_for_var_hint(name, body)
+                        && let Ok(resolved) = {
+                            let eff_inf = if let TypeExprKind::Ref { mutable, .. } = &te.kind
+                                && !matches!(self.sema.types.get(inferred), TypeKind::Ref { .. })
+                            {
+                                self.sema.types.intern_ref(*mutable, inferred)
+                            } else {
+                                inferred
+                            };
+                            self.resolve_partial_type_expr(te, eff_inf)
+                        }
+                    {
+                        resolved
                     } else {
                         self.sema.resolve_type(te, self.mod_id, self.self_ty)?
                     }
@@ -501,6 +504,21 @@ impl<'a> BodyChecker<'a> {
                 && let Some(inferred) = self.scan_expr_for_var_hint(name, body)
             {
                 inferred
+            } else if let PatKind::Struct { path, ty_args, .. } = &cp.pat.kind
+                && let Some(sty) = if !ty_args.is_empty() {
+                    let te = TypeExpr {
+                        kind: TypeExprKind::Path {
+                            segs: path.clone(),
+                            args: ty_args.clone(),
+                        },
+                        span: cp.span,
+                    };
+                    self.sema.resolve_type(&te, self.mod_id, self.self_ty).ok()
+                } else {
+                    self.sema.resolve_type_path(path, self.mod_id, self.self_ty)
+                }
+            {
+                sty
             } else if let PatKind::Tuple {
                 elems: pelems,
                 rest_pos: None,
@@ -944,6 +962,7 @@ impl<'a> BodyChecker<'a> {
             param_into_hints: self.param_into_hints.clone(),
             param_trait_bound_hints: self.param_trait_bound_hints.clone(),
             type_param_trait_bounds: self.type_param_trait_bounds.clone(),
+            assoc_ty_param_bounds: self.assoc_ty_param_bounds.clone(),
             ty_trait_bound_hints: self.ty_trait_bound_hints.clone(),
             type_param_vars: self.type_param_vars.clone(),
             locals: Vec::new(),
@@ -1077,8 +1096,11 @@ impl<'a> BodyChecker<'a> {
             }) || b.tail.as_deref().is_some_and(expr_has_return)
         }
         let mut explicit_ret = explicit_ret;
-        let infer_tail_opt = |ibc: &mut BodyChecker<'_>, e: &Expr| -> Option<TypeId> {
-            ibc.quick_infer_expr_ty(e).or_else(|| {
+        let infer_tail_opt =
+            |ibc: &mut BodyChecker<'_>, e: &Expr| -> Option<TypeId> {
+                ibc.quick_infer_expr_ty(e)
+                .filter(|&t| t != TY_NEVER)
+                .or_else(|| {
                 if let ExprKind::Call { callee, args } = &e.kind
                     && args.len() == 1
                     && let ExprKind::Path {
@@ -1228,7 +1250,7 @@ impl<'a> BodyChecker<'a> {
                     None
                 }
             })
-        };
+            };
         if explicit_ret.is_none()
             && let ExprKind::Block { block, .. } = &body.kind
             && let Some(tail) = block.tail.as_deref()
@@ -1623,7 +1645,9 @@ impl<'a> BodyChecker<'a> {
                 }
             });
             inner_bc.hint_env.truncate(mark);
-            if let Some(pt) = pre_tail {
+            if let Some(pt) = pre_tail
+                && pt != TY_NEVER
+            {
                 explicit_ret = Some(pt);
                 inner_bc.ret_ty = pt;
                 inner_bc.is_inferring_ret = false;
@@ -1790,7 +1814,9 @@ impl<'a> BodyChecker<'a> {
                     _ => infer_tail_opt(&mut inner_bc, &arm.body),
                 };
                 inner_bc.hint_env.truncate(mark);
-                if let Some(pt) = cand {
+                if let Some(pt) = cand
+                    && pt != TY_NEVER
+                {
                     explicit_ret = Some(pt);
                     inner_bc.ret_ty = pt;
                     inner_bc.is_inferring_ret = false;

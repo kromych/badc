@@ -736,6 +736,20 @@ impl Sema {
                     .is_some_and(|p| matches!(p, FnParam::SelfParam { .. }))
             {
                 type_param_vars.insert(String::from("self"));
+                if let Some(ref s) = pf.subst {
+                    let entry = param_trait_bound_hints
+                        .entry(String::from("self"))
+                        .or_default();
+                    for key in [st_gname.as_str(), "Self"] {
+                        if let Some(hints) = s.trait_bound_args.get(key) {
+                            for h in hints {
+                                if !entry.contains(h) {
+                                    entry.push(h.clone());
+                                }
+                            }
+                        }
+                    }
+                }
                 if let Some(btids) = type_param_trait_bounds.get(st_gname) {
                     let entry = param_trait_bound_hints
                         .entry(String::from("self"))
@@ -1174,6 +1188,25 @@ impl Sema {
                     if let Some(st) = pf.self_ty {
                         let entry = ty_trait_bound_hints.entry(st).or_default();
                         for h in hints {
+                            if !entry.contains(h) {
+                                entry.push(h.clone());
+                            }
+                        }
+                    }
+                    if type_param_vars.contains("self")
+                        && pf
+                            .decl
+                            .params
+                            .first()
+                            .is_some_and(|p| matches!(p, FnParam::SelfParam { .. }))
+                    {
+                        let entry = param_trait_bound_hints
+                            .entry(String::from("self"))
+                            .or_default();
+                        for h in hints {
+                            if !h.1.is_empty() {
+                                entry.retain(|(t, a)| !(*t == h.0 && a.is_empty()));
+                            }
                             if !entry.contains(h) {
                                 entry.push(h.clone());
                             }
@@ -5284,21 +5317,123 @@ impl<'a> BodyChecker<'a> {
                                             self.push_pat_hint_bindings(subp, et, "");
                                         }
                                     }
-                                } else if let ExprKind::If { then_blk, .. }
-                                | ExprKind::IfLet { then_blk, .. } = &ie.kind
+                                } else if let ExprKind::If { cond, then_blk, .. } = &ie.kind
                                     && let Some(Expr {
                                         kind: ExprKind::Tuple(es),
                                         ..
                                     }) = then_blk.tail.as_deref()
                                     && es.len() == elems.len()
                                 {
-                                    for (j, (subp, e)) in elems.iter().zip(es.iter()).enumerate() {
+                                    let then_mark = self.hint_env.len();
+                                    if ast_util::expr_contains_let(cond) {
+                                        self.push_cond_let_bindings(cond, "");
+                                    }
+                                    for st in &then_blk.stmts {
+                                        if let StmtKind::Let { pat, ty, init, .. } = &st.kind {
+                                            let bty = ty
+                                                .as_ref()
+                                                .filter(|te| !type_expr_has_infer(te))
+                                                .and_then(|te| {
+                                                    self.sema
+                                                        .resolve_type(te, self.mod_id, self.self_ty)
+                                                        .ok()
+                                                })
+                                                .or_else(|| {
+                                                    init.as_ref()
+                                                        .and_then(|ie| self.quick_infer_expr_ty(ie))
+                                                });
+                                            if let Some(bt) = bty {
+                                                self.push_pat_hint_bindings(pat, bt, "");
+                                            } else {
+                                                self.push_pat_shadow_none(pat, "");
+                                            }
+                                        }
+                                    }
+                                    let mut inferred_then = vec![None; es.len()];
+                                    for (j, e) in es.iter().enumerate() {
                                         if (!expr_needs_inference_hint(e)
                                             || matches!(&e.kind, ExprKind::Call { args, .. } if !args.is_empty()))
                                             && !is_untyped_int_expr(e)
                                             && !is_untyped_float_expr(e)
-                                            && let Some(et) = self.quick_infer_expr_ty(e)
                                         {
+                                            inferred_then[j] = self.quick_infer_expr_ty(e);
+                                        }
+                                    }
+                                    self.hint_env.truncate(then_mark);
+                                    for (j, (subp, et_opt)) in
+                                        elems.iter().zip(inferred_then).enumerate()
+                                    {
+                                        if let Some(et) = et_opt {
+                                            self.push_pat_hint_bindings(subp, et, "");
+                                            let is_arr_ref =
+                                                self.sema.types.deref_inner(et).is_some_and(
+                                                    |inner| {
+                                                        matches!(
+                                                            self.sema.types.get(inner),
+                                                            TypeKind::Array { .. }
+                                                        )
+                                                    },
+                                                );
+                                            if et != TY_NEVER && !is_arr_ref {
+                                                from_inits[j] = Some(et);
+                                            }
+                                        }
+                                    }
+                                } else if let ExprKind::IfLet {
+                                    pat: ilpat,
+                                    scrutinee,
+                                    then_blk,
+                                    ..
+                                } = &ie.kind
+                                    && let Some(Expr {
+                                        kind: ExprKind::Tuple(es),
+                                        ..
+                                    }) = then_blk.tail.as_deref()
+                                    && es.len() == elems.len()
+                                {
+                                    let sty = self.quick_infer_expr_ty(scrutinee);
+                                    let then_mark = self.hint_env.len();
+                                    if let Some(st) = sty {
+                                        self.push_pat_hint_bindings(ilpat, st, "");
+                                    } else {
+                                        self.push_pat_shadow_none(ilpat, "");
+                                    }
+                                    for st in &then_blk.stmts {
+                                        if let StmtKind::Let { pat, ty, init, .. } = &st.kind {
+                                            let bty = ty
+                                                .as_ref()
+                                                .filter(|te| !type_expr_has_infer(te))
+                                                .and_then(|te| {
+                                                    self.sema
+                                                        .resolve_type(te, self.mod_id, self.self_ty)
+                                                        .ok()
+                                                })
+                                                .or_else(|| {
+                                                    init.as_ref()
+                                                        .and_then(|ie| self.quick_infer_expr_ty(ie))
+                                                });
+                                            if let Some(bt) = bty {
+                                                self.push_pat_hint_bindings(pat, bt, "");
+                                            } else {
+                                                self.push_pat_shadow_none(pat, "");
+                                            }
+                                        }
+                                    }
+                                    let mut inferred_then = vec![None; es.len()];
+                                    for (j, e) in es.iter().enumerate() {
+                                        if (!expr_needs_inference_hint(e)
+                                            || matches!(&e.kind, ExprKind::Call { args, .. } if !args.is_empty()))
+                                            && !is_untyped_int_expr(e)
+                                            && !is_untyped_float_expr(e)
+                                        {
+                                            inferred_then[j] = self.quick_infer_expr_ty(e);
+                                        }
+                                    }
+                                    self.hint_env.truncate(then_mark);
+                                    for (j, (subp, et_opt)) in
+                                        elems.iter().zip(inferred_then).enumerate()
+                                    {
+                                        if let Some(et) = et_opt {
                                             self.push_pat_hint_bindings(subp, et, "");
                                             let is_arr_ref =
                                                 self.sema.types.deref_inner(et).is_some_and(
@@ -6535,9 +6670,19 @@ impl<'a> BodyChecker<'a> {
                                                 }
                                             }
                                             for (j, ej) in es.iter().enumerate() {
+                                                let is_typed_vec_block = matches!(
+                                                    &ej.kind,
+                                                    ExprKind::Block { block: vb, .. }
+                                                        if vb.tail.as_deref().is_some_and(|t| {
+                                                            is_var_path(t, "__v")
+                                                                || is_var_path(t, "__vec_lit")
+                                                                || is_var_path(t, "__vec_buf")
+                                                        })
+                                                ) && !ast_util::expr_has_untyped_num_lit(ej);
                                                 if !is_untyped_int_expr(ej)
                                                     && !is_untyped_float_expr(ej)
-                                                    && !expr_needs_inference_hint(ej)
+                                                    && (!expr_needs_inference_hint(ej)
+                                                        || is_typed_vec_block)
                                                     && let Some(et) = self.quick_infer_expr_ty(ej)
                                                     && !self.sema.types.is_unsized(et)
                                                 {
@@ -9222,20 +9367,65 @@ impl<'a> BodyChecker<'a> {
                                                     else_expr,
                                                     ..
                                                 } => {
-                                                    let branches = [
-                                                        then_blk.tail.as_deref(),
-                                                        else_expr.as_deref(),
-                                                    ];
-                                                    for br in branches.into_iter().flatten() {
-                                                        let body_e = match &br.kind {
+                                                    let branches: [Option<(&[Stmt], &Expr)>; 2] = [
+                                                        then_blk.tail.as_deref().map(|t| {
+                                                            (then_blk.stmts.as_slice(), t)
+                                                        }),
+                                                        else_expr.as_deref().and_then(|ee| match &ee.kind {
                                                             ExprKind::Block { block, .. } => {
-                                                                match block.tail.as_deref() {
-                                                                    Some(t) => t,
-                                                                    None => continue,
+                                                                block.tail.as_deref().map(|t| {
+                                                                    (block.stmts.as_slice(), t)
+                                                                })
+                                                            }
+                                                            _ => Some((&[][..], ee)),
+                                                        }),
+                                                    ];
+                                                    for (bstmts, body_e) in
+                                                        branches.into_iter().flatten()
+                                                    {
+                                                        let bmark = self.hint_env.len();
+                                                        for st in bstmts {
+                                                            if let StmtKind::Let {
+                                                                pat,
+                                                                ty,
+                                                                init,
+                                                                ..
+                                                            } = &st.kind
+                                                            {
+                                                                let bty = ty
+                                                                    .as_ref()
+                                                                    .filter(|te| {
+                                                                        !type_expr_has_infer(te)
+                                                                    })
+                                                                    .and_then(|te| {
+                                                                        self.sema
+                                                                            .resolve_type(
+                                                                                te,
+                                                                                self.mod_id,
+                                                                                self.self_ty,
+                                                                            )
+                                                                            .ok()
+                                                                    })
+                                                                    .or_else(|| {
+                                                                        init.as_ref().and_then(
+                                                                            |ie| {
+                                                                                self.quick_infer_expr_ty(
+                                                                                    ie,
+                                                                                )
+                                                                            },
+                                                                        )
+                                                                    });
+                                                                if let Some(bt) = bty {
+                                                                    self.push_pat_hint_bindings(
+                                                                        pat, bt, "",
+                                                                    );
+                                                                } else {
+                                                                    self.push_pat_shadow_none(
+                                                                        pat, "",
+                                                                    );
                                                                 }
                                                             }
-                                                            _ => br,
-                                                        };
+                                                        }
                                                         if let ExprKind::Tuple(es) = &body_e.kind
                                                             && es.len() == slots.len()
                                                         {
@@ -9248,6 +9438,7 @@ impl<'a> BodyChecker<'a> {
                                                                 }
                                                             }
                                                         }
+                                                        self.hint_env.truncate(bmark);
                                                     }
                                                 }
                                                 ExprKind::IfLet {
@@ -9260,6 +9451,44 @@ impl<'a> BodyChecker<'a> {
                                                     let mark = self.hint_env.len();
                                                     if let Some(st) = sty {
                                                         self.push_pat_hint_bindings(ilpat, st, "");
+                                                    } else {
+                                                        self.push_pat_shadow_none(ilpat, "");
+                                                    }
+                                                    for st in &then_blk.stmts {
+                                                        if let StmtKind::Let {
+                                                            pat,
+                                                            ty,
+                                                            init,
+                                                            ..
+                                                        } = &st.kind
+                                                        {
+                                                            let bty = ty
+                                                                .as_ref()
+                                                                .filter(|te| {
+                                                                    !type_expr_has_infer(te)
+                                                                })
+                                                                .and_then(|te| {
+                                                                    self.sema
+                                                                        .resolve_type(
+                                                                            te,
+                                                                            self.mod_id,
+                                                                            self.self_ty,
+                                                                        )
+                                                                        .ok()
+                                                                })
+                                                                .or_else(|| {
+                                                                    init.as_ref().and_then(|ie| {
+                                                                        self.quick_infer_expr_ty(ie)
+                                                                    })
+                                                                });
+                                                            if let Some(bt) = bty {
+                                                                self.push_pat_hint_bindings(
+                                                                    pat, bt, "",
+                                                                );
+                                                            } else {
+                                                                self.push_pat_shadow_none(pat, "");
+                                                            }
+                                                        }
                                                     }
                                                     if let Some(te) = then_blk.tail.as_deref()
                                                         && let ExprKind::Tuple(es) = &te.kind
@@ -9276,8 +9505,46 @@ impl<'a> BodyChecker<'a> {
                                                     }
                                                     self.hint_env.truncate(mark);
                                                     if let Some(ee) = else_expr.as_deref() {
+                                                        let emark = self.hint_env.len();
                                                         let body_e = match &ee.kind {
                                                             ExprKind::Block { block, .. } => {
+                                                                for st in &block.stmts {
+                                                                    if let StmtKind::Let {
+                                                                        pat,
+                                                                        ty,
+                                                                        init,
+                                                                        ..
+                                                                    } = &st.kind
+                                                                    {
+                                                                        let bty = ty
+                                                                            .as_ref()
+                                                                            .filter(|te| {
+                                                                                !type_expr_has_infer(
+                                                                                    te,
+                                                                                )
+                                                                            })
+                                                                            .and_then(|te| {
+                                                                                self.sema
+                                                                                    .resolve_type(
+                                                                                        te,
+                                                                                        self.mod_id,
+                                                                                        self.self_ty,
+                                                                                    )
+                                                                                    .ok()
+                                                                            })
+                                                                            .or_else(|| {
+                                                                                init.as_ref()
+                                                                                    .and_then(|ie| {
+                                                                                        self.quick_infer_expr_ty(ie)
+                                                                                    })
+                                                                            });
+                                                                        if let Some(bt) = bty {
+                                                                            self.push_pat_hint_bindings(pat, bt, "");
+                                                                        } else {
+                                                                            self.push_pat_shadow_none(pat, "");
+                                                                        }
+                                                                    }
+                                                                }
                                                                 block.tail.as_deref()
                                                             }
                                                             _ => Some(ee),
@@ -9297,6 +9564,7 @@ impl<'a> BodyChecker<'a> {
                                                                 }
                                                             }
                                                         }
+                                                        self.hint_env.truncate(emark);
                                                     }
                                                 }
                                                 _ => {}

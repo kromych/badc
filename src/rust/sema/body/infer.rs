@@ -4069,10 +4069,32 @@ impl<'a> BodyChecker<'a> {
                 }
                 let mark = self.hint_env.len();
                 for p in params {
-                    if let Some(te) = &p.ty
-                        && let Ok(pt) = self.sema.resolve_type(te, self.mod_id, self.self_ty)
-                    {
+                    let pt = p
+                        .ty
+                        .as_ref()
+                        .filter(|te| !type_expr_has_infer(te))
+                        .and_then(|te| self.sema.resolve_type(te, self.mod_id, self.self_ty).ok())
+                        .or_else(|| {
+                            if let PatKind::Ident {
+                                name: pname,
+                                subpat: None,
+                                ..
+                            } = &p.pat.kind
+                                && pname != var
+                                && self.ctor_hint_depth < 4
+                            {
+                                self.ctor_hint_depth += 1;
+                                let h = self.scan_expr_for_var_hint(pname, body);
+                                self.ctor_hint_depth -= 1;
+                                h
+                            } else {
+                                None
+                            }
+                        });
+                    if let Some(pt) = pt {
                         self.push_pat_hint_bindings(&p.pat, pt, var);
+                    } else {
+                        self.push_pat_shadow_none(&p.pat, var);
                     }
                 }
                 let res = self.scan_expr_for_method_args(
@@ -5452,6 +5474,63 @@ impl<'a> BodyChecker<'a> {
                 }
             }
         }
+        if let ExprKind::Path {
+            segs,
+            parent_ty_args,
+            ty_args,
+        } = &init.kind
+            && parent_ty_args.is_empty()
+            && ty_args.is_empty()
+            && segs.len() >= 2
+            && let Some((egid, _)) = self
+                .sema
+                .resolve_generic_enum_variant_path(segs, self.mod_id)
+            && self.ctor_hint_depth < 4
+        {
+            let prev_tgid = self.hint_target_gid.replace(egid);
+            self.ctor_hint_depth += 1;
+            let h = self.scan_stmts_for_var_hint(name, rem_stmts, tail, block_expected);
+            self.ctor_hint_depth -= 1;
+            self.hint_target_gid = prev_tgid;
+            if let Some(t) = h {
+                return Some(t);
+            }
+        }
+        if let ExprKind::MethodCall {
+            receiver,
+            method,
+            ty_args,
+            ..
+        } = &init.kind
+            && ty_args.is_empty()
+            && self.ctor_hint_depth < 4
+            && let Some(raw_rty) = self.quick_infer_expr_ty(receiver)
+        {
+            let rty = self.sema.types.deref_inner(raw_rty).unwrap_or(raw_rty);
+            let ret_gid = self
+                .sema
+                .find_generic_impl_method(rty, method)
+                .or_else(|| self.sema.find_trait_impl_method(rty, method, None))
+                .and_then(|(_, _, fdecl, _, fn_mod, _)| {
+                    if fdecl.generics.is_empty() {
+                        return None;
+                    }
+                    let TypeExprKind::Path { segs, .. } = &fdecl.ret.as_ref()?.kind else {
+                        return None;
+                    };
+                    self.sema.resolve_generic_type_path(segs, fn_mod)
+                });
+            if let Some(rgid) = ret_gid {
+                let prev_tgid = self.hint_target_gid.replace(rgid);
+                self.ctor_hint_depth += 1;
+                let h = self.scan_stmts_for_var_hint(name, rem_stmts, tail, block_expected);
+                self.ctor_hint_depth -= 1;
+                self.hint_target_gid = prev_tgid;
+                if let Some(t) = h {
+                    return Some(t);
+                }
+            }
+        }
         let ExprKind::Call {
             callee,
             args: call_args,
@@ -5974,6 +6053,16 @@ impl<'a> BodyChecker<'a> {
                     cur = nt;
                 }
             }
+            if idx_ty.is_none()
+                && ctor == "from_fn_n"
+                && call_args.len() == 2
+                && let ExprKind::Closure { params, .. } = &call_args[0].kind
+                && params.len() == 1
+                && let Some(pty) = &params[0].ty
+                && !type_expr_has_infer(pty)
+            {
+                idx_ty = self.sema.resolve_type(pty, self.mod_id, self.self_ty).ok();
+            }
             if idx_ty.is_none() {
                 idx_ty = self.scan_stmts_for_index_key_ty(name, rem_stmts, tail, default_nums);
             }
@@ -6005,7 +6094,476 @@ impl<'a> BodyChecker<'a> {
                 {
                     let mark = self.hint_env.len();
                     self.push_pat_hint_bindings(&params[0].pat, it, name);
-                    let r = self.quick_infer_expr_ty_ex(body, default_nums);
+                    let r = self.quick_infer_expr_ty_ex(body, default_nums).or_else(|| {
+                        // Nested `IndexVec::from_fn_n(|bb| IndexVec::from_elem_n(v, n), ...)`:
+                        // infer inner index & elem types from `name[i0][i1]` usage.
+                        let ExprKind::Call {
+                            callee: ic,
+                            args: ia,
+                        } = &body.kind
+                        else {
+                            return None;
+                        };
+                        let ExprKind::Path {
+                            segs: isegs,
+                            parent_ty_args: ipta,
+                            ty_args: ita,
+                        } = &ic.kind
+                        else {
+                            return None;
+                        };
+                        if isegs.len() < 2
+                            || !ipta.is_empty()
+                            || !ita.is_empty()
+                            || ia.len() != 2
+                            || !matches!(
+                                isegs.last().map(String::as_str),
+                                Some("from_elem" | "from_elem_n")
+                            )
+                        {
+                            return None;
+                        }
+                        let igid = self
+                            .sema
+                            .resolve_generic_type_path(&isegs[..isegs.len() - 1], self.mod_id)
+                            .map(|g| self.unwrap_generic_type_alias(g))?;
+                        if self.sema.generic_types[igid.0 as usize].name != "IndexVec" {
+                            return None;
+                        }
+                        let inner_elem_direct = (!super::expr_needs_inference_hint(&ia[0]))
+                            .then(|| self.quick_infer_expr_ty_ex(&ia[0], default_nums))
+                            .flatten();
+                        let mut inner_idx: Option<TypeId> = None;
+                        let mut inner_val: Option<TypeId> = inner_elem_direct;
+                        fn scan_dbl_expr(
+                            this: &mut BodyChecker<'_>,
+                            name: &str,
+                            e: &Expr,
+                            default_nums: bool,
+                            inner_idx: &mut Option<TypeId>,
+                            inner_val: &mut Option<TypeId>,
+                        ) {
+                            match &e.kind {
+                                ExprKind::Index { base, index } => {
+                                    if let ExprKind::Index { base: b0, .. } = &base.kind
+                                        && is_var_path(b0, name)
+                                        && inner_idx.is_none()
+                                    {
+                                        *inner_idx =
+                                            this.quick_infer_expr_ty_ex(index, default_nums);
+                                    }
+                                    scan_dbl_expr(
+                                        this,
+                                        name,
+                                        base,
+                                        default_nums,
+                                        inner_idx,
+                                        inner_val,
+                                    );
+                                    scan_dbl_expr(
+                                        this,
+                                        name,
+                                        index,
+                                        default_nums,
+                                        inner_idx,
+                                        inner_val,
+                                    );
+                                }
+                                ExprKind::Assign { lhs, rhs }
+                                | ExprKind::CompoundAssign { lhs, rhs, .. } => {
+                                    if let ExprKind::Index { base, index } = &lhs.kind
+                                        && let ExprKind::Index { base: b0, .. } = &base.kind
+                                        && is_var_path(b0, name)
+                                    {
+                                        if inner_idx.is_none() {
+                                            *inner_idx =
+                                                this.quick_infer_expr_ty_ex(index, default_nums);
+                                        }
+                                        if inner_val.is_none()
+                                            && !super::expr_needs_inference_hint(rhs)
+                                        {
+                                            *inner_val =
+                                                this.quick_infer_expr_ty_ex(rhs, default_nums);
+                                        }
+                                    }
+                                    scan_dbl_expr(
+                                        this,
+                                        name,
+                                        lhs,
+                                        default_nums,
+                                        inner_idx,
+                                        inner_val,
+                                    );
+                                    scan_dbl_expr(
+                                        this,
+                                        name,
+                                        rhs,
+                                        default_nums,
+                                        inner_idx,
+                                        inner_val,
+                                    );
+                                }
+                                ExprKind::Binary { lhs, rhs, .. } => {
+                                    scan_dbl_expr(
+                                        this,
+                                        name,
+                                        lhs,
+                                        default_nums,
+                                        inner_idx,
+                                        inner_val,
+                                    );
+                                    scan_dbl_expr(
+                                        this,
+                                        name,
+                                        rhs,
+                                        default_nums,
+                                        inner_idx,
+                                        inner_val,
+                                    );
+                                }
+                                ExprKind::Unary { expr: x, .. }
+                                | ExprKind::Try(x)
+                                | ExprKind::Cast { expr: x, .. }
+                                | ExprKind::Field { base: x, .. }
+                                | ExprKind::Return { value: Some(x) }
+                                | ExprKind::Break { value: Some(x), .. } => {
+                                    scan_dbl_expr(
+                                        this,
+                                        name,
+                                        x,
+                                        default_nums,
+                                        inner_idx,
+                                        inner_val,
+                                    );
+                                }
+                                ExprKind::Call { callee, args } => {
+                                    scan_dbl_expr(
+                                        this,
+                                        name,
+                                        callee,
+                                        default_nums,
+                                        inner_idx,
+                                        inner_val,
+                                    );
+                                    for a in args {
+                                        scan_dbl_expr(
+                                            this,
+                                            name,
+                                            a,
+                                            default_nums,
+                                            inner_idx,
+                                            inner_val,
+                                        );
+                                    }
+                                }
+                                ExprKind::MethodCall { receiver, args, .. } => {
+                                    scan_dbl_expr(
+                                        this,
+                                        name,
+                                        receiver,
+                                        default_nums,
+                                        inner_idx,
+                                        inner_val,
+                                    );
+                                    for a in args {
+                                        scan_dbl_expr(
+                                            this,
+                                            name,
+                                            a,
+                                            default_nums,
+                                            inner_idx,
+                                            inner_val,
+                                        );
+                                    }
+                                }
+                                ExprKind::Block { block, .. }
+                                | ExprKind::Loop { body: block, .. } => {
+                                    scan_dbl_stmts(
+                                        this,
+                                        name,
+                                        &block.stmts,
+                                        block.tail.as_deref(),
+                                        default_nums,
+                                        inner_idx,
+                                        inner_val,
+                                    );
+                                }
+                                ExprKind::If {
+                                    cond,
+                                    then_blk,
+                                    else_expr,
+                                } => {
+                                    scan_dbl_expr(
+                                        this,
+                                        name,
+                                        cond,
+                                        default_nums,
+                                        inner_idx,
+                                        inner_val,
+                                    );
+                                    scan_dbl_stmts(
+                                        this,
+                                        name,
+                                        &then_blk.stmts,
+                                        then_blk.tail.as_deref(),
+                                        default_nums,
+                                        inner_idx,
+                                        inner_val,
+                                    );
+                                    if let Some(ee) = else_expr {
+                                        scan_dbl_expr(
+                                            this,
+                                            name,
+                                            ee,
+                                            default_nums,
+                                            inner_idx,
+                                            inner_val,
+                                        );
+                                    }
+                                }
+                                ExprKind::IfLet {
+                                    pat,
+                                    scrutinee,
+                                    then_blk,
+                                    else_expr,
+                                } => {
+                                    let m = this.hint_env.len();
+                                    if let Some(st) =
+                                        this.quick_infer_expr_ty_ex(scrutinee, default_nums)
+                                    {
+                                        this.push_pat_hint_bindings(pat, st, name);
+                                    }
+                                    scan_dbl_stmts(
+                                        this,
+                                        name,
+                                        &then_blk.stmts,
+                                        then_blk.tail.as_deref(),
+                                        default_nums,
+                                        inner_idx,
+                                        inner_val,
+                                    );
+                                    this.hint_env.truncate(m);
+                                    if let Some(ee) = else_expr {
+                                        scan_dbl_expr(
+                                            this,
+                                            name,
+                                            ee,
+                                            default_nums,
+                                            inner_idx,
+                                            inner_val,
+                                        );
+                                    }
+                                }
+                                ExprKind::While { cond, body, .. } => {
+                                    scan_dbl_expr(
+                                        this,
+                                        name,
+                                        cond,
+                                        default_nums,
+                                        inner_idx,
+                                        inner_val,
+                                    );
+                                    scan_dbl_stmts(
+                                        this,
+                                        name,
+                                        &body.stmts,
+                                        body.tail.as_deref(),
+                                        default_nums,
+                                        inner_idx,
+                                        inner_val,
+                                    );
+                                }
+                                ExprKind::WhileLet {
+                                    pat,
+                                    scrutinee,
+                                    body,
+                                    ..
+                                } => {
+                                    let m = this.hint_env.len();
+                                    if let Some(st) =
+                                        this.quick_infer_expr_ty_ex(scrutinee, default_nums)
+                                    {
+                                        this.push_pat_hint_bindings(pat, st, name);
+                                    }
+                                    scan_dbl_stmts(
+                                        this,
+                                        name,
+                                        &body.stmts,
+                                        body.tail.as_deref(),
+                                        default_nums,
+                                        inner_idx,
+                                        inner_val,
+                                    );
+                                    this.hint_env.truncate(m);
+                                }
+                                ExprKind::For {
+                                    pat, iter, body, ..
+                                } => {
+                                    let m = this.hint_env.len();
+                                    if let Some(et) =
+                                        this.infer_for_iter_elem_ty(iter, default_nums)
+                                    {
+                                        this.push_pat_hint_bindings(pat, et, name);
+                                    }
+                                    scan_dbl_stmts(
+                                        this,
+                                        name,
+                                        &body.stmts,
+                                        body.tail.as_deref(),
+                                        default_nums,
+                                        inner_idx,
+                                        inner_val,
+                                    );
+                                    this.hint_env.truncate(m);
+                                }
+                                ExprKind::Match { scrutinee, arms } => {
+                                    scan_dbl_expr(
+                                        this,
+                                        name,
+                                        scrutinee,
+                                        default_nums,
+                                        inner_idx,
+                                        inner_val,
+                                    );
+                                    let sty = this.quick_infer_expr_ty_ex(scrutinee, default_nums);
+                                    for a in arms {
+                                        let m = this.hint_env.len();
+                                        if let Some(st) = sty {
+                                            this.push_pat_hint_bindings(&a.pat, st, name);
+                                        }
+                                        scan_dbl_expr(
+                                            this,
+                                            name,
+                                            &a.body,
+                                            default_nums,
+                                            inner_idx,
+                                            inner_val,
+                                        );
+                                        this.hint_env.truncate(m);
+                                    }
+                                }
+                                ExprKind::Closure { body, .. } => {
+                                    scan_dbl_expr(
+                                        this,
+                                        name,
+                                        body,
+                                        default_nums,
+                                        inner_idx,
+                                        inner_val,
+                                    );
+                                }
+                                ExprKind::Tuple(es) | ExprKind::Array(es) => {
+                                    for x in es {
+                                        scan_dbl_expr(
+                                            this,
+                                            name,
+                                            x,
+                                            default_nums,
+                                            inner_idx,
+                                            inner_val,
+                                        );
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        fn scan_dbl_stmts(
+                            this: &mut BodyChecker<'_>,
+                            name: &str,
+                            stmts: &[Stmt],
+                            tail: Option<&Expr>,
+                            default_nums: bool,
+                            inner_idx: &mut Option<TypeId>,
+                            inner_val: &mut Option<TypeId>,
+                        ) {
+                            let m = this.hint_env.len();
+                            for st in stmts {
+                                match &st.kind {
+                                    StmtKind::Expr { expr, .. } => {
+                                        scan_dbl_expr(
+                                            this,
+                                            name,
+                                            expr,
+                                            default_nums,
+                                            inner_idx,
+                                            inner_val,
+                                        );
+                                    }
+                                    StmtKind::Let {
+                                        pat,
+                                        ty,
+                                        init,
+                                        else_blk,
+                                    } => {
+                                        if let Some(ie) = init {
+                                            scan_dbl_expr(
+                                                this,
+                                                name,
+                                                ie,
+                                                default_nums,
+                                                inner_idx,
+                                                inner_val,
+                                            );
+                                        }
+                                        if let Some(eb) = else_blk {
+                                            scan_dbl_stmts(
+                                                this,
+                                                name,
+                                                &eb.stmts,
+                                                eb.tail.as_deref(),
+                                                default_nums,
+                                                inner_idx,
+                                                inner_val,
+                                            );
+                                        }
+                                        let bty = ty
+                                            .as_ref()
+                                            .filter(|te| !type_expr_has_infer(te))
+                                            .and_then(|te| {
+                                                this.sema
+                                                    .resolve_type(te, this.mod_id, this.self_ty)
+                                                    .ok()
+                                            })
+                                            .or_else(|| {
+                                                init.as_ref().and_then(|ie| {
+                                                    this.quick_infer_expr_ty_ex(ie, default_nums)
+                                                })
+                                            });
+                                        if let Some(bt) = bty {
+                                            this.push_pat_hint_bindings(pat, bt, name);
+                                        }
+                                    }
+                                    StmtKind::Item(_) => {}
+                                }
+                                if inner_idx.is_some() && inner_val.is_some() {
+                                    break;
+                                }
+                            }
+                            if (inner_idx.is_none() || inner_val.is_none())
+                                && let Some(t) = tail
+                            {
+                                scan_dbl_expr(this, name, t, default_nums, inner_idx, inner_val);
+                            }
+                            this.hint_env.truncate(m);
+                        }
+                        scan_dbl_stmts(
+                            self,
+                            name,
+                            rem_stmts,
+                            tail,
+                            default_nums,
+                            &mut inner_idx,
+                            &mut inner_val,
+                        );
+                        let (i_idx, i_val) = (inner_idx?, inner_val?);
+                        self.sema
+                            .instantiate_generic_type_mono(
+                                igid,
+                                vec![MonoArg::Type(i_idx), MonoArg::Type(i_val)],
+                                body.span,
+                            )
+                            .ok()
+                    });
                     self.hint_env.truncate(mark);
                     r
                 } else {
@@ -8024,7 +8582,10 @@ impl<'a> BodyChecker<'a> {
                 let last_name = segs.last().map(String::as_str).unwrap_or("");
                 let is_known_ctor = last_name == "new"
                     || last_name.starts_with("new_")
+                    || last_name == "default"
                     || last_name == "with_capacity"
+                    || last_name.starts_with("from_elem")
+                    || last_name.starts_with("from_fn")
                     || last_name == "load"
                     || last_name == "open"
                     || last_name == "from_reader"
@@ -8060,6 +8621,14 @@ impl<'a> BodyChecker<'a> {
                 }
                 None
             }
+            ExprKind::Path {
+                segs,
+                parent_ty_args,
+                ty_args,
+            } if parent_ty_args.is_empty() && ty_args.is_empty() && segs.len() >= 2 => self
+                .sema
+                .resolve_generic_enum_variant_path(segs, self.mod_id)
+                .map(|(gid, _)| gid),
             _ => None,
         }
     }
@@ -10606,7 +11175,14 @@ impl<'a> BodyChecker<'a> {
                 }
                 let rty_opt = self.quick_infer_expr_ty(receiver);
                 for (i, a) in args.iter().enumerate() {
-                    if is_var_path(a, name)
+                    let a_inner = match &a.kind {
+                        ExprKind::Unary {
+                            op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
+                            expr: inner,
+                        } => inner.as_ref(),
+                        _ => a,
+                    };
+                    if is_var_path(a_inner, name)
                         && let Some(rty) = rty_opt
                         && let Some(sig) = self.method_param_closure_hint(rty, method, i)
                     {
@@ -13201,6 +13777,42 @@ impl<'a> BodyChecker<'a> {
                         )
                     {
                         return Some(vt);
+                    }
+                    if is_none_lit
+                        && matches!(
+                            method.as_str(),
+                            "get_or_insert" | "get_or_insert_with" | "insert" | "replace"
+                        )
+                        && args.len() == 1
+                        && let ExprKind::Index { base, .. } = &receiver.kind
+                        && is_var_path(base, name)
+                        && let Some(ogid) = this.sema.core_option_gid()
+                    {
+                        let inner_ty = if method == "get_or_insert_with" {
+                            match &args[0].kind {
+                                ExprKind::Closure { body, .. } => {
+                                    this.quick_infer_expr_ty_ex(body, default_nums)
+                                }
+                                _ => this
+                                    .quick_infer_expr_ty_ex(&args[0], default_nums)
+                                    .and_then(|ft| match this.sema.types.get(ft) {
+                                        TypeKind::FnPtr(fp) => Some(fp.ret),
+                                        _ => None,
+                                    }),
+                            }
+                        } else {
+                            this.quick_infer_expr_ty_ex(&args[0], default_nums)
+                        };
+                        if let Some(et) = inner_ty
+                            && !this.sema.types.is_unsized(et)
+                            && let Ok(ot) = this.sema.instantiate_generic_type_mono(
+                                ogid,
+                                vec![MonoArg::Type(et)],
+                                expr.span,
+                            )
+                        {
+                            return Some(ot);
+                        }
                     }
                     if let Some(raw_sgid) = set_ctor_raw_gid
                         && method == "insert"

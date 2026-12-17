@@ -105,6 +105,48 @@ pub(super) fn is_untyped_int_expr(e: &Expr) -> bool {
                     .iter()
                     .all(|a| is_untyped_int_expr(&a.body) || expr_diverges_simple(&a.body))
         }
+        ExprKind::MethodCall {
+            receiver,
+            method,
+            ty_args,
+            args,
+        } if ty_args.is_empty()
+            && ((method == "unwrap_or"
+                && args.len() == 1
+                && is_untyped_int_expr(&args[0])
+                && matches!(
+                    &receiver.kind,
+                    ExprKind::MethodCall {
+                        method: rm,
+                        args: rargs,
+                        ty_args: rta,
+                        ..
+                    } if rm == "map"
+                        && rta.is_empty()
+                        && rargs.len() == 1
+                        && matches!(
+                            &rargs[0].kind,
+                            ExprKind::Closure {
+                                body,
+                                ret: None,
+                                ..
+                            } if is_untyped_int_expr(body)
+                        )
+                ))
+                || (method == "map_or"
+                    && args.len() == 2
+                    && is_untyped_int_expr(&args[0])
+                    && matches!(
+                        &args[1].kind,
+                        ExprKind::Closure {
+                            body,
+                            ret: None,
+                            ..
+                        } if is_untyped_int_expr(body)
+                    ))) =>
+        {
+            true
+        }
         _ => false,
     }
 }
@@ -393,7 +435,8 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
                 match &e.kind {
                     ExprKind::Return { .. }
                     | ExprKind::Break { value: None, .. }
-                    | ExprKind::Continue { .. } => true,
+                    | ExprKind::Continue { .. }
+                    | ExprKind::Panic { .. } => true,
                     ExprKind::Block { block, .. } => {
                         if let Some(t) = block.tail.as_deref() {
                             arm_is_diverging(t)

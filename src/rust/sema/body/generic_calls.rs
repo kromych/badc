@@ -3135,6 +3135,15 @@ impl<'a> BodyChecker<'a> {
                     let unwrapped_gid = self.unwrap_generic_type_alias(gid);
                     let is_res_or_opt = Some(unwrapped_gid) == self.sema.core_result_gid()
                         || Some(unwrapped_gid) == self.sema.core_option_gid();
+                    let is_try_wrapper = is_res_or_opt
+                        || self
+                            .sema
+                            .core_trait_id("ops", "Try")
+                            .is_some_and(|try_tid| {
+                                self.sema
+                                    .resolve_assoc_type(item_ty, Some(try_tid), "Output")
+                                    .is_some()
+                            });
                     if !(is_res_or_opt && expected.is_some()) {
                         let mut margs: Option<Vec<MonoArg>> = None;
                         if pargs.len() == 1 {
@@ -3158,7 +3167,7 @@ impl<'a> BodyChecker<'a> {
                                 }))
                             ) {
                                 self.sema.types.intern_slice(item_ty)
-                            } else if is_res_or_opt
+                            } else if is_try_wrapper
                                 && let Some((igid, imargs)) =
                                     self.sema.mono_type_origin.get(&item_ty).cloned()
                                 && igid == unwrapped_gid
@@ -4236,12 +4245,11 @@ impl<'a> BodyChecker<'a> {
                     .map(|g| self.unwrap_generic_type_alias(g))
                 && (Some(rgid) == self.sema.core_result_gid()
                     || (self.try_ok_hint.is_some()
-                        && Some(rgid) == self.sema.core_option_gid()
                         && self
                             .sema
                             .mono_type_origin
                             .get(&self.ret_ty)
-                            .is_some_and(|(og, _)| Some(*og) == self.sema.core_option_gid())))
+                            .is_some_and(|(og, _)| self.unwrap_generic_type_alias(*og) == rgid)))
             {
                 let allow_unify = self.try_ok_hint.is_some()
                     || (matches!(
@@ -11284,12 +11292,11 @@ impl<'a> BodyChecker<'a> {
                     .resolve_generic_type_path(segs, unify_mod)
                     .map(|g| self.unwrap_generic_type_alias(g))
                 && (Some(rgid) == self.sema.core_result_gid()
-                    || (Some(rgid) == self.sema.core_option_gid()
-                        && self
-                            .sema
-                            .mono_type_origin
-                            .get(&self.ret_ty)
-                            .is_some_and(|(og, _)| Some(*og) == self.sema.core_option_gid())))
+                    || self
+                        .sema
+                        .mono_type_origin
+                        .get(&self.ret_ty)
+                        .is_some_and(|(og, _)| self.unwrap_generic_type_alias(*og) == rgid))
             {
                 let prev_t = inf_types.len();
                 let prev_c = inf_consts.len();
@@ -11870,8 +11877,91 @@ impl<'a> BodyChecker<'a> {
                 });
             let saved = self.expected_closure_sig.take();
             let saved_rfo = self.arg_future_output.take();
+            let saved_prok = self.provisional_result_ok;
+            let saved_prer = self.provisional_result_err;
+            let fn_bound_opt: Option<&FnBound> = match &match &pte.kind {
+                TypeExprKind::Ref { inner, .. } => inner.as_ref(),
+                _ => pte,
+            }
+            .kind
+            {
+                TypeExprKind::ImplFn(fb) => Some(fb),
+                TypeExprKind::Path { segs, args } if segs.len() == 1 && args.is_empty() => {
+                    all_generics
+                        .iter()
+                        .find_map(|gp| match gp {
+                            GenericParam::Type {
+                                name,
+                                fn_bound: Some(fb),
+                                ..
+                            } if name == &segs[0] => Some(fb),
+                            _ => None,
+                        })
+                        .or_else(|| {
+                            fdecl
+                                .where_trait_bounds
+                                .iter()
+                                .chain(imp.block.where_trait_bounds.iter())
+                                .find_map(|(lhs, tp, ta)| {
+                                    if tp.len() == 1
+                                        && tp[0] == "__fn_bound"
+                                        && matches!(
+                                            &lhs.kind,
+                                            TypeExprKind::Path { segs: ls, args: la }
+                                                if ls.len() == 1 && la.is_empty() && ls[0] == segs[0]
+                                        )
+                                        && let Some(GenericArg::Type(TypeExpr {
+                                            kind: TypeExprKind::ImplFn(fb),
+                                            ..
+                                        })) = ta.first()
+                                    {
+                                        Some(fb)
+                                    } else {
+                                        None
+                                    }
+                                })
+                        })
+                }
+                _ => None,
+            };
+            if let Some(fb) = fn_bound_opt
+                && let Some(ret_te) = fb.ret.as_deref()
+                && let TypeExprKind::Path {
+                    segs: rsegs,
+                    args: rargs,
+                } = &ret_te.kind
+                && rsegs.last().map(String::as_str) == Some("Result")
+                && rargs.len() == 2
+            {
+                if let GenericArg::Type(ok_te) = &rargs[0]
+                    && let Some(ok_ty) = self.try_resolve_under(
+                        ok_te,
+                        imp.mod_id,
+                        None,
+                        None,
+                        &inf_types,
+                        &inf_consts,
+                    )
+                {
+                    self.provisional_result_ok = Some(ok_ty);
+                }
+                if let GenericArg::Type(err_te) = &rargs[1]
+                    && let Some(err_ty) = self.try_resolve_under(
+                        err_te,
+                        imp.mod_id,
+                        None,
+                        None,
+                        &inf_types,
+                        &inf_consts,
+                    )
+                {
+                    self.provisional_result_err = Some(err_ty);
+                }
+            }
             self.expected_closure_sig = csig.or_else(|| box_dyn_fn_sig.clone());
             let ha_res = self.check_expr(a, exp_hint);
+            self.provisional_result_ok = saved_prok;
+            self.provisional_result_err = saved_prer;
             self.arg_future_output = saved_rfo;
             self.expected_closure_sig = saved;
             let ha = ha_res?;

@@ -1622,6 +1622,34 @@ pub mod array {
         unsafe { out.assume_init() }
     }
 
+    pub fn try_map<T, U, R, Out, const N: usize, F: FnMut(T) -> R>(
+        arr: [T; N],
+        mut f: F,
+    ) -> Out
+    where
+        R: crate::ops::Try<Output = U>,
+        Out: crate::ops::Try<Output = [U; N]> + crate::ops::FromResidual<R::Residual>,
+    {
+        let mut md = crate::mem::ManuallyDrop::new(arr);
+        let src = (&mut md as *mut crate::mem::ManuallyDrop<[T; N]>) as *const T;
+        let mut out = crate::mem::MaybeUninit::<[U; N]>::uninit();
+        let dst = out.as_mut_ptr() as *mut U;
+        let mut i: usize = 0;
+        while i < N {
+            let v = unsafe { crate::ptr::read(src.add(i)) };
+            match crate::ops::Try::branch(f(v)) {
+                crate::ops::ControlFlow::Continue(val) => unsafe {
+                    dst.add(i).write(val);
+                },
+                crate::ops::ControlFlow::Break(res) => {
+                    return crate::ops::FromResidual::from_residual(res);
+                }
+            }
+            i += 1;
+        }
+        crate::ops::Try::from_output(unsafe { out.assume_init() })
+    }
+
     pub fn each_ref<'a, T, const N: usize>(arr: &'a [T; N]) -> [&'a T; N] {
         let src = (arr as *const [T; N]) as *const T;
         let mut out = crate::mem::MaybeUninit::<[&'a T; N]>::uninit();
@@ -3368,6 +3396,18 @@ macro_rules! impl_uint_ext {
                 let ov = self != 0 && rhs != 0 && (self > (<$t>::MAX / rhs));
                 (r, ov)
             }
+            pub const fn overflowing_div(self, rhs: $t) -> ($t, bool) {
+                (self / rhs, false)
+            }
+            pub const fn overflowing_rem(self, rhs: $t) -> ($t, bool) {
+                (self % rhs, false)
+            }
+            pub const fn overflowing_div_euclid(self, rhs: $t) -> ($t, bool) {
+                (self / rhs, false)
+            }
+            pub const fn overflowing_rem_euclid(self, rhs: $t) -> ($t, bool) {
+                (self % rhs, false)
+            }
             pub const fn overflowing_neg(self) -> ($t, bool) {
                 (self.wrapping_neg(), self != 0)
             }
@@ -3376,6 +3416,12 @@ macro_rules! impl_uint_ext {
             }
             pub const fn overflowing_shr(self, rhs: u32) -> ($t, bool) {
                 (self.wrapping_shr(rhs), rhs >= <$t>::BITS)
+            }
+            pub const fn unbounded_shl(self, rhs: u32) -> $t {
+                if rhs < <$t>::BITS { self << rhs } else { 0 }
+            }
+            pub const fn unbounded_shr(self, rhs: u32) -> $t {
+                if rhs < <$t>::BITS { self >> rhs } else { 0 }
             }
             pub const fn pow(self, mut exp: u32) -> $t {
                 let mut base = self;
@@ -3750,6 +3796,34 @@ macro_rules! impl_sint_ext {
                 };
                 (r, ov)
             }
+            pub const fn overflowing_div(self, rhs: $t) -> ($t, bool) {
+                if self == <$t>::MIN && rhs == -1 {
+                    (<$t>::MIN, true)
+                } else {
+                    (self / rhs, false)
+                }
+            }
+            pub const fn overflowing_rem(self, rhs: $t) -> ($t, bool) {
+                if self == <$t>::MIN && rhs == -1 {
+                    (0, true)
+                } else {
+                    (self % rhs, false)
+                }
+            }
+            pub const fn overflowing_div_euclid(self, rhs: $t) -> ($t, bool) {
+                if self == <$t>::MIN && rhs == -1 {
+                    (<$t>::MIN, true)
+                } else {
+                    (self.div_euclid(rhs), false)
+                }
+            }
+            pub const fn overflowing_rem_euclid(self, rhs: $t) -> ($t, bool) {
+                if self == <$t>::MIN && rhs == -1 {
+                    (0, true)
+                } else {
+                    (self.rem_euclid(rhs), false)
+                }
+            }
             pub const fn overflowing_neg(self) -> ($t, bool) {
                 (self.wrapping_neg(), self == <$t>::MIN)
             }
@@ -3758,6 +3832,12 @@ macro_rules! impl_sint_ext {
             }
             pub const fn overflowing_shr(self, rhs: u32) -> ($t, bool) {
                 (self.wrapping_shr(rhs), rhs >= <$t>::BITS)
+            }
+            pub const fn unbounded_shl(self, rhs: u32) -> $t {
+                if rhs < <$t>::BITS { self << rhs } else { 0 }
+            }
+            pub const fn unbounded_shr(self, rhs: u32) -> $t {
+                if rhs < <$t>::BITS { self >> rhs } else if self < 0 { -1 } else { 0 }
             }
             pub const fn checked_div(self, rhs: $t) -> crate::option::Option<$t> {
                 if rhs == 0 || (self == <$t>::MIN && rhs == -1) {

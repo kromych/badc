@@ -2113,24 +2113,50 @@ impl<'a> BodyChecker<'a> {
         }
         if ty_args.is_empty() && self.sema.types.is_int(concrete) {
             let builtin_sig: Option<(Vec<TypeId>, TypeId)> = match mname {
-                "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "saturating_add"
-                | "saturating_sub" | "min" | "max" => Some((vec![concrete, concrete], concrete)),
-                "rotate_left" | "rotate_right" => Some((vec![concrete, TY_U32], concrete)),
+                "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_div"
+                | "wrapping_rem" | "saturating_add" | "saturating_sub" | "saturating_mul"
+                | "saturating_div" | "min" | "max" => Some((vec![concrete, concrete], concrete)),
+                "rotate_left" | "rotate_right" | "unbounded_shl" | "unbounded_shr" => {
+                    Some((vec![concrete, TY_U32], concrete))
+                }
                 "wrapping_neg" | "abs" | "swap_bytes" => Some((vec![concrete], concrete)),
                 "count_ones" | "leading_zeros" | "trailing_zeros" => Some((vec![concrete], TY_U32)),
+                "overflowing_add"
+                | "overflowing_sub"
+                | "overflowing_mul"
+                | "overflowing_div"
+                | "overflowing_rem"
+                | "overflowing_div_euclid"
+                | "overflowing_rem_euclid" => Some((
+                    vec![concrete, concrete],
+                    self.sema.types.intern_tuple(vec![concrete, TY_BOOL]),
+                )),
+                "overflowing_shl" | "overflowing_shr" => Some((
+                    vec![concrete, TY_U32],
+                    self.sema.types.intern_tuple(vec![concrete, TY_BOOL]),
+                )),
+                "overflowing_neg" => Some((
+                    vec![concrete],
+                    self.sema.types.intern_tuple(vec![concrete, TY_BOOL]),
+                )),
                 "to_le_bytes" | "to_be_bytes" | "to_ne_bytes" => {
                     let nb = self.sema.types.size_of(concrete);
                     Some((vec![concrete], self.sema.types.intern_array(TY_U8, nb)))
                 }
-                "checked_add" | "checked_sub" => self
-                    .sema
-                    .core_option_gid()
-                    .and_then(|og| {
-                        self.sema
-                            .instantiate_generic_type_mono(og, vec![MonoArg::Type(concrete)], span)
-                            .ok()
-                    })
-                    .map(|ot| (vec![concrete, concrete], ot)),
+                "checked_add" | "checked_sub" | "checked_mul" | "checked_div" | "checked_rem" => {
+                    self.sema
+                        .core_option_gid()
+                        .and_then(|og| {
+                            self.sema
+                                .instantiate_generic_type_mono(
+                                    og,
+                                    vec![MonoArg::Type(concrete)],
+                                    span,
+                                )
+                                .ok()
+                        })
+                        .map(|ot| (vec![concrete, concrete], ot))
+                }
                 _ => None,
             };
             if let Some((ps, ret_ty)) = builtin_sig {

@@ -135,14 +135,23 @@ impl<'a> BodyChecker<'a> {
                 let et = es.iter().find_map(|e| self.infer_destructuring_lhs_ty(e))?;
                 Some(self.sema.types.intern_array(et, es.len() as u64))
             }
-            ExprKind::StructLit { path, .. } => self
-                .sema
-                .resolve_type_path(path, self.mod_id, self.self_ty)
-                .or_else(|| {
+            ExprKind::StructLit { path, ty_args, .. } => {
+                if !ty_args.is_empty()
+                    && let Some(gid) = self.sema.resolve_generic_type_path(path, self.mod_id)
+                {
                     self.sema
-                        .resolve_enum_variant_path(path, self.mod_id, self.self_ty)
-                        .map(|(et, _)| et)
-                }),
+                        .instantiate_generic_type(gid, ty_args, self.mod_id, self.self_ty, lhs.span)
+                        .ok()
+                } else {
+                    self.sema
+                        .resolve_type_path(path, self.mod_id, self.self_ty)
+                        .or_else(|| {
+                            self.sema
+                                .resolve_enum_variant_path(path, self.mod_id, self.self_ty)
+                                .map(|(et, _)| et)
+                        })
+                }
+            }
             ExprKind::Call { callee, .. } => {
                 if let ExprKind::Path { segs, .. } = &callee.kind {
                     self.sema

@@ -787,7 +787,7 @@ pub mod io {
         }
     }
 
-    impl<W: Write> Write for &mut W {
+    impl<W: Write + ?Sized> Write for &mut W {
         fn write(&mut self, buf: &[u8]) -> Result<usize> {
             (**self).write(buf)
         }
@@ -802,7 +802,7 @@ pub mod io {
         }
     }
 
-    impl<R: Read> Read for &mut R {
+    impl<R: Read + ?Sized> Read for &mut R {
         fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
             (**self).read(buf)
         }
@@ -970,13 +970,13 @@ pub mod io {
         fn flush(&mut self) -> Result<()> { CoreResult::Ok(()) }
     }
 
-    impl<R: Read> Read for &mut R {
+    impl<R: Read + ?Sized> Read for &mut R {
         fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
             (**self).read(buf)
         }
     }
 
-    impl<W: Write> Write for &mut W {
+    impl<W: Write + ?Sized> Write for &mut W {
         fn write(&mut self, buf: &[u8]) -> Result<usize> {
             (**self).write(buf)
         }
@@ -4023,8 +4023,14 @@ pub mod fs {
         pub fn open<P: crate::convert::AsRef<Path>>(path: P) -> Result<File> {
             OpenOptions::new().read(true).open(path)
         }
+        pub fn open_buffered<P: crate::convert::AsRef<Path>>(path: P) -> Result<crate::io::BufReader<File>> {
+            CoreResult::Ok(crate::io::BufReader::new(File::open(path)?))
+        }
         pub fn create<P: crate::convert::AsRef<Path>>(path: P) -> Result<File> {
             OpenOptions::new().write(true).create(true).truncate(true).open(path)
+        }
+        pub fn create_buffered<P: crate::convert::AsRef<Path>>(path: P) -> Result<crate::io::BufWriter<File>> {
+            CoreResult::Ok(crate::io::BufWriter::new(File::create(path)?))
         }
         pub fn options() -> OpenOptions {
             OpenOptions::new()

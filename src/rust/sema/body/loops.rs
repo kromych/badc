@@ -2661,6 +2661,9 @@ impl<'a> BodyChecker<'a> {
         let he = he_res?;
         let ety = he.ty;
         let TypeKind::Enum(et) = self.sema.types.get(ety).clone() else {
+            if let Some(desugared) = self.try_desugar_ops_try(&he, span)? {
+                return Ok(desugared);
+            }
             return Err(RustError::new(
                 Phase::Sema,
                 span,
@@ -2732,6 +2735,9 @@ impl<'a> BodyChecker<'a> {
                     self.inferred_ret.unwrap_or(self.ret_ty)
                 };
             let TypeKind::Enum(ret_et) = self.sema.types.get(ret_ty).clone() else {
+                if let Some(desugared) = self.try_desugar_ops_try(&he, span)? {
+                    return Ok(desugared);
+                }
                 return Err(RustError::new(
                     Phase::Sema,
                     span,
@@ -2813,6 +2819,9 @@ impl<'a> BodyChecker<'a> {
                     ));
                 }
             } else {
+                if let Some(desugared) = self.try_desugar_ops_try(&he, span)? {
+                    return Ok(desugared);
+                }
                 return Err(RustError::new(
                     Phase::Sema,
                     span,
@@ -3597,6 +3606,10 @@ impl<'a> BodyChecker<'a> {
             }
         }
 
+        if let Some(desugared) = self.try_desugar_ops_try(&he, span)? {
+            return Ok(desugared);
+        }
+
         Err(RustError::new(
             Phase::Sema,
             span,
@@ -3605,6 +3618,222 @@ impl<'a> BodyChecker<'a> {
                 self.sema.types.type_name(ety)
             ),
         ))
+    }
+
+    fn try_desugar_ops_try(
+        &mut self,
+        he: &HirExpr,
+        span: Span,
+    ) -> Result<Option<HirExpr>, RustError> {
+        let Some(cm) = self.sema.core_mod_id else {
+            return Ok(None);
+        };
+        let Some(&ops_mod) = self.sema.modules[cm].submodules.get("ops") else {
+            return Ok(None);
+        };
+        let Some(&try_tid) = self.sema.modules[ops_mod].traits.get("Try") else {
+            return Ok(None);
+        };
+        let Some(&fr_tid) = self.sema.modules[ops_mod].traits.get("FromResidual") else {
+            return Ok(None);
+        };
+        let ety = he.ty;
+        let Some((br_impl_idx, br_subst, br_fdecl, br_fattrs, br_mod, br_file)) = self
+            .sema
+            .find_trait_impl_method(ety, "branch", Some(try_tid))
+        else {
+            return Ok(None);
+        };
+        let br_impl_gens = self.sema.trait_impls[br_impl_idx].block.generics.clone();
+        let branch_call = self.call_generic_fn_or_method(
+            MonoFnKey::TraitMethod {
+                impl_idx: br_impl_idx,
+                method_name: String::from("branch"),
+            },
+            br_mod,
+            br_file,
+            Some(ety),
+            &br_impl_gens,
+            Some(&br_subst),
+            &br_fdecl,
+            &br_fattrs,
+            &[],
+            Some((he.clone(), span)),
+            &[],
+            None,
+            span,
+        )?;
+        let cf_ty = branch_call.ty;
+        let TypeKind::Enum(cf_et) = self.sema.types.get(cf_ty).clone() else {
+            return Ok(None);
+        };
+        let Some((cont_idx, cont_info)) = cf_et
+            .variants
+            .iter()
+            .enumerate()
+            .find(|(_, v)| v.name == "Continue" && v.fields.len() == 1)
+        else {
+            return Ok(None);
+        };
+        let Some((brk_idx, brk_info)) = cf_et
+            .variants
+            .iter()
+            .enumerate()
+            .find(|(_, v)| v.name == "Break" && v.fields.len() == 1)
+        else {
+            return Ok(None);
+        };
+        let out_ty = cont_info.fields[0].ty;
+        let res_ty = brk_info.fields[0].ty;
+        let ret_ty =
+            if self.is_inferring_ret && self.inferred_ret.is_none() && self.ret_ty == TY_UNIT {
+                self.provisional_try_ret.get_or_insert(ety);
+                ety
+            } else {
+                self.inferred_ret.unwrap_or(self.ret_ty)
+            };
+        let Some((fr_impl_idx, fr_subst, fr_fdecl, fr_fattrs, fr_mod, fr_file)) = self
+            .sema
+            .find_trait_impl_method_with_trait_args(
+                ret_ty,
+                "from_residual",
+                Some(fr_tid),
+                &[res_ty],
+            )
+            .or_else(|| {
+                self.sema
+                    .find_trait_impl_method(ret_ty, "from_residual", Some(fr_tid))
+            })
+        else {
+            return Ok(None);
+        };
+        let fr_impl_gens = self.sema.trait_impls[fr_impl_idx].block.generics.clone();
+        let mut fr_mono_args = Vec::new();
+        for gp in &fr_impl_gens {
+            match gp {
+                GenericParam::Type { name, .. } => {
+                    if let Some(&t) = fr_subst.types.get(name) {
+                        fr_mono_args.push(MonoArg::Type(t));
+                    }
+                }
+                GenericParam::Const { name, .. } => {
+                    if let Some(&(v, _)) = fr_subst.consts.get(name) {
+                        fr_mono_args.push(MonoArg::Const(v));
+                    }
+                }
+            }
+        }
+        let fr_fid = self.sema.instantiate_mono_fn(
+            MonoFnKey::TraitMethod {
+                impl_idx: fr_impl_idx,
+                method_name: String::from("from_residual"),
+            },
+            fr_mono_args,
+            fr_mod,
+            fr_file,
+            Some(ret_ty),
+            &fr_fdecl,
+            &fr_fattrs,
+            fr_subst,
+            span,
+        )?;
+        let fr_sig = self.sema.fn_sigs[fr_fid.0 as usize].clone();
+        if fr_sig.params.len() != 1 {
+            return Ok(None);
+        }
+        let cont_lid = self.alloc_local(String::from("__try_cont"), out_ty, false, false, span);
+        let brk_lid = self.alloc_local(String::from("__try_brk"), res_ty, false, false, span);
+        let brk_local = HirExpr {
+            kind: HirExprKind::Local(brk_lid),
+            ty: res_ty,
+            span,
+        };
+        let coerced_res = self.coerce_expr(brk_local, fr_sig.params[0])?;
+        let fr_call = HirExpr {
+            kind: HirExprKind::CallDirect {
+                callee: fr_fid,
+                args: vec![coerced_res],
+            },
+            ty: fr_sig.ret,
+            span,
+        };
+        let ret_brk = HirExpr {
+            kind: if let Some(lid) = self.try_block_label {
+                HirExprKind::Break {
+                    label_id: lid,
+                    value: Some(Box::new(fr_call)),
+                }
+            } else {
+                HirExprKind::Return {
+                    value: Some(Box::new(fr_call)),
+                }
+            },
+            ty: TY_NEVER,
+            span,
+        };
+        Ok(Some(HirExpr {
+            kind: HirExprKind::Match {
+                scrutinee: Box::new(branch_call),
+                arms: vec![
+                    HirMatchArm {
+                        pat: HirPat {
+                            kind: HirPatKind::EnumVariant {
+                                variant_idx: cont_idx,
+                                discriminant: cont_info.discriminant,
+                                fields: vec![(
+                                    0,
+                                    HirPat {
+                                        kind: HirPatKind::Binding {
+                                            local: cont_lid,
+                                            by_ref: false,
+                                            subpat: None,
+                                        },
+                                        ty: out_ty,
+                                        span,
+                                    },
+                                )],
+                            },
+                            ty: cf_ty,
+                            span,
+                        },
+                        guard: None,
+                        body: HirExpr {
+                            kind: HirExprKind::Local(cont_lid),
+                            ty: out_ty,
+                            span,
+                        },
+                        span,
+                    },
+                    HirMatchArm {
+                        pat: HirPat {
+                            kind: HirPatKind::EnumVariant {
+                                variant_idx: brk_idx,
+                                discriminant: brk_info.discriminant,
+                                fields: vec![(
+                                    0,
+                                    HirPat {
+                                        kind: HirPatKind::Binding {
+                                            local: brk_lid,
+                                            by_ref: false,
+                                            subpat: None,
+                                        },
+                                        ty: res_ty,
+                                        span,
+                                    },
+                                )],
+                            },
+                            ty: cf_ty,
+                            span,
+                        },
+                        guard: None,
+                        body: ret_brk,
+                        span,
+                    },
+                ],
+            },
+            ty: out_ty,
+            span,
+        }))
     }
 
     fn infer_generic_enum_from_target(&mut self, expr: &Expr, target_ty: TypeId) -> Option<TypeId> {

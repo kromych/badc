@@ -2672,7 +2672,7 @@ impl Sema {
             }
             ExprKind::Loop { label, body } => loop {
                 *steps += 1;
-                if *steps > 200_000 {
+                if *steps > MAX_CONST_STEPS {
                     return Err(RustError::new(
                         Phase::Sema,
                         expr.span,

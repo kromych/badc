@@ -60,7 +60,7 @@ pub mod fmt {
         f.write_str("<fn>")
     }
 
-    impl<W: Write> Write for &mut W {
+    impl<W: Write + ?Sized> Write for &mut W {
         fn write_str(&mut self, s: &str) -> Result {
             <W as Write>::write_str(*self, s)
         }
@@ -97,6 +97,39 @@ pub mod fmt {
                     let _ = f.write_str(name);
                     let _ = f.write_str(": ");
                     let _ = value.fmt(f);
+                }
+            }
+            self
+        }
+        pub fn field_with<F: crate::ops::Fn(&mut Formatter) -> Result>(
+            &mut self,
+            name: &str,
+            value_fn: F,
+        ) -> &mut DebugStruct {
+            unsafe {
+                let f = &mut *self.fmt;
+                if f.__alt {
+                    if !self.has_fields {
+                        let _ = f.write_str(" {\n");
+                        self.has_fields = true;
+                    }
+                    f.__indent += 4;
+                    let _ = f.__write_indent();
+                    let _ = f.write_str(name);
+                    let _ = f.write_str(": ");
+                    let _ = value_fn(f);
+                    f.__indent -= 4;
+                    let _ = f.write_str(",\n");
+                } else {
+                    if self.has_fields {
+                        let _ = f.write_str(", ");
+                    } else {
+                        let _ = f.write_str(" { ");
+                        self.has_fields = true;
+                    }
+                    let _ = f.write_str(name);
+                    let _ = f.write_str(": ");
+                    let _ = value_fn(f);
                 }
             }
             self
@@ -164,6 +197,34 @@ pub mod fmt {
                         self.has_fields = true;
                     }
                     let _ = value.fmt(f);
+                }
+            }
+            self
+        }
+        pub fn field_with<F: crate::ops::Fn(&mut Formatter) -> Result>(
+            &mut self,
+            value_fn: F,
+        ) -> &mut DebugTuple {
+            unsafe {
+                let f = &mut *self.fmt;
+                if f.__alt {
+                    if !self.has_fields {
+                        let _ = f.write_str("(\n");
+                        self.has_fields = true;
+                    }
+                    f.__indent += 4;
+                    let _ = f.__write_indent();
+                    let _ = value_fn(f);
+                    f.__indent -= 4;
+                    let _ = f.write_str(",\n");
+                } else {
+                    if self.has_fields {
+                        let _ = f.write_str(", ");
+                    } else {
+                        let _ = f.write_str("(");
+                        self.has_fields = true;
+                    }
+                    let _ = value_fn(f);
                 }
             }
             self
@@ -238,6 +299,33 @@ pub mod fmt {
             }
             self
         }
+        pub fn entry_with<F: crate::ops::Fn(&mut Formatter) -> Result>(
+            &mut self,
+            value_fn: F,
+        ) -> &mut DebugList {
+            unsafe {
+                let f = &mut *self.fmt;
+                if f.__alt {
+                    if !self.has_fields {
+                        let _ = f.write_str("\n");
+                        self.has_fields = true;
+                    }
+                    f.__indent += 4;
+                    let _ = f.__write_indent();
+                    let _ = value_fn(f);
+                    f.__indent -= 4;
+                    let _ = f.write_str(",\n");
+                } else {
+                    if self.has_fields {
+                        let _ = f.write_str(", ");
+                    } else {
+                        self.has_fields = true;
+                    }
+                    let _ = value_fn(f);
+                }
+            }
+            self
+        }
         pub fn finish(&mut self) -> Result {
             unsafe {
                 let f = &mut *self.fmt;
@@ -289,6 +377,90 @@ pub mod fmt {
             }
             self
         }
+        pub fn key(&mut self, key: &dyn Debug) -> &mut DebugMap {
+            unsafe {
+                let f = &mut *self.fmt;
+                if f.__alt {
+                    if !self.has_fields {
+                        let _ = f.write_str("\n");
+                        self.has_fields = true;
+                    }
+                    f.__indent += 4;
+                    let _ = f.__write_indent();
+                    let _ = key.fmt(f);
+                    let _ = f.write_str(": ");
+                    f.__indent -= 4;
+                } else {
+                    if self.has_fields {
+                        let _ = f.write_str(", ");
+                    } else {
+                        self.has_fields = true;
+                    }
+                    let _ = key.fmt(f);
+                    let _ = f.write_str(": ");
+                }
+            }
+            self
+        }
+        pub fn value(&mut self, value: &dyn Debug) -> &mut DebugMap {
+            unsafe {
+                let f = &mut *self.fmt;
+                if f.__alt {
+                    f.__indent += 4;
+                    let _ = value.fmt(f);
+                    f.__indent -= 4;
+                    let _ = f.write_str(",\n");
+                } else {
+                    let _ = value.fmt(f);
+                }
+            }
+            self
+        }
+        pub fn key_with<F: crate::ops::Fn(&mut Formatter) -> Result>(
+            &mut self,
+            key_fn: F,
+        ) -> &mut DebugMap {
+            unsafe {
+                let f = &mut *self.fmt;
+                if f.__alt {
+                    if !self.has_fields {
+                        let _ = f.write_str("\n");
+                        self.has_fields = true;
+                    }
+                    f.__indent += 4;
+                    let _ = f.__write_indent();
+                    let _ = key_fn(f);
+                    let _ = f.write_str(": ");
+                    f.__indent -= 4;
+                } else {
+                    if self.has_fields {
+                        let _ = f.write_str(", ");
+                    } else {
+                        self.has_fields = true;
+                    }
+                    let _ = key_fn(f);
+                    let _ = f.write_str(": ");
+                }
+            }
+            self
+        }
+        pub fn value_with<F: crate::ops::Fn(&mut Formatter) -> Result>(
+            &mut self,
+            value_fn: F,
+        ) -> &mut DebugMap {
+            unsafe {
+                let f = &mut *self.fmt;
+                if f.__alt {
+                    f.__indent += 4;
+                    let _ = value_fn(f);
+                    f.__indent -= 4;
+                    let _ = f.write_str(",\n");
+                } else {
+                    let _ = value_fn(f);
+                }
+            }
+            self
+        }
         pub fn finish(&mut self) -> Result {
             unsafe {
                 let f = &mut *self.fmt;
@@ -333,6 +505,33 @@ pub mod fmt {
         pub fn entries<D: Debug, I: crate::iter::IntoIterator<Item = D>>(&mut self, entries: I) -> &mut DebugSet {
             for entry in entries {
                 self.entry(&entry);
+            }
+            self
+        }
+        pub fn entry_with<F: crate::ops::Fn(&mut Formatter) -> Result>(
+            &mut self,
+            value_fn: F,
+        ) -> &mut DebugSet {
+            unsafe {
+                let f = &mut *self.fmt;
+                if f.__alt {
+                    if !self.has_fields {
+                        let _ = f.write_str("\n");
+                        self.has_fields = true;
+                    }
+                    f.__indent += 4;
+                    let _ = f.__write_indent();
+                    let _ = value_fn(f);
+                    f.__indent -= 4;
+                    let _ = f.write_str(",\n");
+                } else {
+                    if self.has_fields {
+                        let _ = f.write_str(", ");
+                    } else {
+                        self.has_fields = true;
+                    }
+                    let _ = value_fn(f);
+                }
             }
             self
         }
@@ -553,6 +752,16 @@ pub mod fmt {
     impl<T: ?Sized> Pointer for &mut T {
         fn fmt(&self, f: &mut Formatter) -> Result {
             __write_u64_hex(f, ((*self) as *const T) as *const () as usize as u64, true, false, 0, false)
+        }
+    }
+    impl Debug for ! {
+        fn fmt(&self, _f: &mut Formatter) -> Result {
+            match *self {}
+        }
+    }
+    impl Display for ! {
+        fn fmt(&self, _f: &mut Formatter) -> Result {
+            match *self {}
         }
     }
     pub fn __write_u64_exp<W: Write>(w: &mut W, mut v: u64, neg: bool, upper: bool) -> Result {

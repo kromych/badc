@@ -80,7 +80,7 @@ pub mod clone {
         }
     }
     impl Clone for &str { #[inline] fn clone(&self) -> &str { *self } }
-    impl<T> Clone for &T { #[inline] fn clone(&self) -> &T { *self } }
+    impl<T: ?Sized> Clone for &T { #[inline] fn clone(&self) -> &T { *self } }
     impl<T: ?Sized> Clone for *const T { #[inline] fn clone(&self) -> *const T { *self } }
     impl<T: ?Sized> Clone for *mut T { #[inline] fn clone(&self) -> *mut T { *self } }
     impl<T> Clone for crate::marker::PhantomData<T> { #[inline] fn clone(&self) -> crate::marker::PhantomData<T> { crate::marker::PhantomData } }

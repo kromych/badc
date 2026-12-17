@@ -482,18 +482,34 @@ impl<'a> BodyChecker<'a> {
         // (e.g. `impl fmt::Write for &BootLogger`), keep `&T` as `w_ty` and pass `&mut (&T)`
         // rather than stripping the reference to `T`.
         let io_write_tid_pre = self.sema.core_trait_id("io", "Write");
-        let direct_ref_write = matches!(
-            self.sema.types.get(htarget.ty),
-            TypeKind::Ref { mutable: false, .. }
-        ) && (self
-            .sema
-            .find_trait_impl_method(htarget.ty, "write_str", Some(write_tid))
-            .is_some()
-            || io_write_tid_pre.is_some_and(|iwt| {
-                self.sema
-                    .find_trait_impl_method(htarget.ty, "write_all", Some(iwt))
+        let direct_ref_write =
+            if let TypeKind::Ref { mutable, inner } = *self.sema.types.get(htarget.ty) {
+                let self_impls = self
+                    .sema
+                    .find_trait_impl_method(htarget.ty, "write_str", Some(write_tid))
                     .is_some()
-            }));
+                    || io_write_tid_pre.is_some_and(|iwt| {
+                        self.sema
+                            .find_trait_impl_method(htarget.ty, "write_all", Some(iwt))
+                            .is_some()
+                    });
+                if !self_impls {
+                    false
+                } else if !mutable {
+                    true
+                } else {
+                    self.sema
+                        .find_trait_impl_method(inner, "write_str", Some(write_tid))
+                        .is_none()
+                        && io_write_tid_pre.is_none_or(|iwt| {
+                            self.sema
+                                .find_trait_impl_method(inner, "write_all", Some(iwt))
+                                .is_none()
+                        })
+                }
+            } else {
+                false
+            };
         if !direct_ref_write {
             // Unwrap nested references `&mut (&mut W)` down to a single `&mut W`.
             while let TypeKind::Ref { inner, .. } = self.sema.types.get(htarget.ty).clone()
@@ -1151,7 +1167,56 @@ impl<'a> BodyChecker<'a> {
                         }
                     };
                     let arg_span = raw_ha.span;
-                    let ha = self.auto_deref_all(raw_ha);
+                    let fmt_tid = if spec.debug {
+                        Some(debug_tid)
+                    } else if spec.hex_lo {
+                        lower_hex_tid
+                    } else if spec.hex_hi {
+                        upper_hex_tid
+                    } else if spec.octal {
+                        octal_tid
+                    } else if spec.binary {
+                        binary_tid
+                    } else if spec.exp_lo {
+                        lower_exp_tid
+                    } else if spec.exp_hi {
+                        upper_exp_tid
+                    } else {
+                        Some(display_tid)
+                    };
+                    let ha = if spec.pointer {
+                        raw_ha
+                    } else {
+                        let mut cur = raw_ha;
+                        while let TypeKind::Ref { inner, .. } = *self.sema.types.get(cur.ty) {
+                            if self.sema.types.is_unsized(inner) {
+                                break;
+                            }
+                            if !matches!(self.sema.types.get(inner), TypeKind::Ref { .. })
+                                && fmt_tid.is_some_and(|tid| {
+                                    self.sema
+                                        .find_trait_impl_method(cur.ty, "fmt", Some(tid))
+                                        .is_some()
+                                        && self
+                                            .sema
+                                            .find_trait_impl_method(inner, "fmt", Some(tid))
+                                            .is_none()
+                                })
+                            {
+                                break;
+                            }
+                            let cspan = cur.span;
+                            cur = HirExpr {
+                                kind: HirExprKind::Unary {
+                                    op: UnaryOp::Deref,
+                                    expr: Box::new(cur),
+                                },
+                                ty: inner,
+                                span: cspan,
+                            };
+                        }
+                        cur
+                    };
                     let arg_ty = ha.ty;
                     if arg_ty == TY_NEVER {
                         push_try_step(self, ha);

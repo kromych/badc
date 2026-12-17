@@ -215,7 +215,7 @@ impl Sema {
                 ItemKind::TypeAlias { name, generics, ty } => {
                     // Resolve TAIT (`pub type Foo<T> = Outer<impl Trait>;`) using any same-module
                     // `#[define_opaque(Foo)]` function's concrete return constructor type args.
-                    let eff_ty = if super::type_expr_has_impl_trait(ty) {
+                    let (eff_ty, is_opaque_tait) = if super::type_expr_has_impl_trait(ty) {
                         fn replace_first_impl_trait(te: &TypeExpr, repl: &TypeExpr) -> TypeExpr {
                             match &te.kind {
                                 TypeExprKind::ImplTrait { .. } | TypeExprKind::ImplFn(_) => {
@@ -313,21 +313,26 @@ impl Sema {
                             None
                         }
                         if let Some(repl) = find_define_opaque_arg(items, name, ty) {
-                            replace_first_impl_trait(ty, &repl)
+                            (replace_first_impl_trait(ty, &repl), true)
                         } else {
-                            ty.clone()
+                            (ty.clone(), false)
                         }
                     } else {
-                        ty.clone()
+                        (ty.clone(), false)
                     };
                     if !generics.is_empty() {
                         let gid = GenericTypeId(self.generic_types.len() as u32);
+                        let kind = if is_opaque_tait {
+                            GenericTypeKind::OpaqueAlias(eff_ty)
+                        } else {
+                            GenericTypeKind::Alias(eff_ty)
+                        };
                         self.generic_types.push(GenericTypeTemplate {
                             mod_id,
                             name: name.clone(),
                             generics: generics.clone(),
                             repr: Repr::default(),
-                            kind: GenericTypeKind::Alias(eff_ty),
+                            kind,
                         });
                         self.modules[mod_id].generic_types.insert(name.clone(), gid);
                         if matches!(item.vis, Vis::Private) {

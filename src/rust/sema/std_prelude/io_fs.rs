@@ -453,6 +453,135 @@ pub mod io {
         Current(i64),
     }
 
+    pub struct BorrowedBuf<'data> {
+        buf: &'data mut [crate::mem::MaybeUninit<u8>],
+        filled: usize,
+        init: usize,
+    }
+
+    pub struct BorrowedCursor<'a> {
+        buf: &'a mut BorrowedBuf<'a>,
+        start: usize,
+    }
+
+    impl<'data> BorrowedBuf<'data> {
+        #[inline]
+        pub fn capacity(&self) -> usize {
+            self.buf.len()
+        }
+        #[inline]
+        pub fn len(&self) -> usize {
+            self.filled
+        }
+        #[inline]
+        pub fn init_len(&self) -> usize {
+            self.init
+        }
+        #[inline]
+        pub fn filled(&self) -> &[u8] {
+            unsafe {
+                crate::slice::from_raw_parts(self.buf.as_ptr() as *const u8, self.filled)
+            }
+        }
+        #[inline]
+        pub fn unfilled<'a>(&'a mut self) -> BorrowedCursor<'a> {
+            let start = self.filled;
+            BorrowedCursor {
+                buf: unsafe { crate::mem::transmute::<&mut BorrowedBuf<'data>, &'a mut BorrowedBuf<'a>>(self) },
+                start,
+            }
+        }
+        #[inline]
+        pub fn clear(&mut self) -> &mut Self {
+            self.filled = 0;
+            self
+        }
+    }
+
+    impl<'data> crate::convert::From<&'data mut [crate::mem::MaybeUninit<u8>]> for BorrowedBuf<'data> {
+        #[inline]
+        fn from(buf: &'data mut [crate::mem::MaybeUninit<u8>]) -> BorrowedBuf<'data> {
+            BorrowedBuf { buf, filled: 0, init: 0 }
+        }
+    }
+
+    impl<'data> crate::convert::From<&'data mut [u8]> for BorrowedBuf<'data> {
+        #[inline]
+        fn from(slice: &'data mut [u8]) -> BorrowedBuf<'data> {
+            let len = slice.len();
+            let mu = unsafe {
+                crate::slice::from_raw_parts_mut(slice.as_mut_ptr() as *mut crate::mem::MaybeUninit<u8>, len)
+            };
+            BorrowedBuf { buf: mu, filled: 0, init: len }
+        }
+    }
+
+    impl<'a> BorrowedCursor<'a> {
+        #[inline]
+        pub fn reborrow<'b>(&'b mut self) -> BorrowedCursor<'b> {
+            BorrowedCursor {
+                buf: unsafe { crate::mem::transmute::<&mut BorrowedBuf<'a>, &'b mut BorrowedBuf<'b>>(self.buf) },
+                start: self.start,
+            }
+        }
+        #[inline]
+        pub fn capacity(&self) -> usize {
+            self.buf.buf.len() - self.buf.filled
+        }
+        #[inline]
+        pub fn written(&self) -> usize {
+            self.buf.filled - self.start
+        }
+        #[inline]
+        pub fn ensure_init(&mut self) -> &mut Self {
+            if self.buf.init < self.buf.buf.len() {
+                let ptr = self.buf.buf.as_mut_ptr() as *mut u8;
+                let rem = self.buf.buf.len() - self.buf.init;
+                unsafe {
+                    crate::ptr::write_bytes(ptr.add(self.buf.init), 0, rem);
+                }
+                self.buf.init = self.buf.buf.len();
+            }
+            self
+        }
+        #[inline]
+        pub fn init_mut(&mut self) -> &mut [u8] {
+            let len = self.buf.init - self.buf.filled;
+            unsafe {
+                crate::slice::from_raw_parts_mut(
+                    (self.buf.buf.as_mut_ptr() as *mut u8).add(self.buf.filled),
+                    len,
+                )
+            }
+        }
+        #[inline]
+        pub fn as_mut(&mut self) -> &mut [crate::mem::MaybeUninit<u8>] {
+            &mut self.buf.buf[self.buf.filled..]
+        }
+        #[inline]
+        pub fn advance(&mut self, n: usize) -> &mut Self {
+            self.buf.filled += n;
+            if self.buf.filled > self.buf.init {
+                self.buf.init = self.buf.filled;
+            }
+            self
+        }
+        #[inline]
+        pub fn append(&mut self, slice: &[u8]) {
+            let n = slice.len();
+            if n > 0 {
+                unsafe {
+                    crate::ptr::copy_nonoverlapping(
+                        slice.as_ptr(),
+                        (self.buf.buf.as_mut_ptr() as *mut u8).add(self.buf.filled),
+                        n,
+                    );
+                }
+                self.advance(n);
+            }
+        }
+    }
+
     pub trait Read {
         fn read(&mut self, buf: &mut [u8]) -> Result<usize>;
 
@@ -507,6 +636,28 @@ pub mod io {
                         buf = rest;
                     }
                     CoreResult::Err(e) => return CoreResult::Err(e),
+                }
+            }
+            CoreResult::Ok(())
+        }
+
+        fn read_buf(&mut self, mut cursor: BorrowedCursor<'_>) -> Result<()> {
+            let cap = cursor.capacity();
+            if cap == 0 {
+                return CoreResult::Ok(());
+            }
+            cursor.ensure_init();
+            let n = self.read(cursor.init_mut())?;
+            cursor.advance(n);
+            CoreResult::Ok(())
+        }
+
+        fn read_buf_exact(&mut self, mut cursor: BorrowedCursor<'_>) -> Result<()> {
+            while cursor.capacity() > 0 {
+                let prev = cursor.written();
+                self.read_buf(cursor.reborrow())?;
+                if cursor.written() == prev {
+                    return CoreResult::Err(Error::from(ErrorKind::UnexpectedEof));
                 }
             }
             CoreResult::Ok(())
@@ -3467,6 +3618,14 @@ pub mod fs {
     impl crate::convert::From<Error> for TryLockError {
         fn from(e: Error) -> TryLockError {
             TryLockError::Error(e)
+        }
+    }
+    impl crate::convert::From<TryLockError> for Error {
+        fn from(e: TryLockError) -> Error {
+            match e {
+                TryLockError::Error(err) => err,
+                TryLockError::WouldBlock => Error::from(ErrorKind::WouldBlock),
+            }
         }
     }
 

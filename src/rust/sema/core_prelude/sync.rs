@@ -900,6 +900,44 @@ pub mod sync {
         pub fn new_uninit() -> Arc<crate::mem::MaybeUninit<T>> {
             Arc::new(crate::mem::MaybeUninit::uninit())
         }
+        pub fn new_uninit_slice(len: usize) -> Arc<[crate::mem::MaybeUninit<T>]> {
+            let elem_size = crate::mem::size_of::<T>();
+            let elem_align = crate::mem::align_of::<T>();
+            let min_hdr = 2 * crate::mem::size_of::<usize>();
+            let header = if elem_align > min_hdr { elem_align } else { min_hdr };
+            let raw = unsafe {
+                crate::alloc::alloc(crate::alloc::Layout::from_size_align_unchecked(
+                    header + len * elem_size,
+                    header,
+                ))
+            };
+            unsafe {
+                *(raw as *mut usize) = 1;
+                *((raw as usize + crate::mem::size_of::<usize>()) as *mut usize) = 1;
+                let fat = crate::ptr::slice_from_raw_parts(
+                    raw as *const crate::mem::MaybeUninit<T>,
+                    len,
+                );
+                Arc {
+                    __arc_ptr: crate::mem::transmute::<
+                        *const [crate::mem::MaybeUninit<T>],
+                        *mut ArcInner<[crate::mem::MaybeUninit<T>]>,
+                    >(fat),
+                }
+            }
+        }
+        pub fn new_zeroed_slice(len: usize) -> Arc<[crate::mem::MaybeUninit<T>]> {
+            let mut a = Arc::<T>::new_uninit_slice(len);
+            let elem_size = crate::mem::size_of::<T>();
+            if len > 0 && elem_size > 0 {
+                if let crate::option::Option::Some(sl) = Arc::get_mut(&mut a) {
+                    unsafe {
+                        crate::ptr::write_bytes(sl.as_mut_ptr() as *mut u8, 0, len * elem_size);
+                    }
+                }
+            }
+            a
+        }
         pub fn pin(value: T) -> crate::pin::Pin<Arc<T>> {
             crate::pin::Pin { pointer: Arc::new(value) }
         }
@@ -1096,6 +1134,21 @@ pub mod sync {
     impl<T> Arc<crate::mem::MaybeUninit<T>> {
         pub unsafe fn assume_init(self) -> Arc<T> {
             unsafe { Arc::from_raw(Arc::into_raw(self) as *const T) }
+        }
+    }
+
+    impl<T> Arc<[crate::mem::MaybeUninit<T>]> {
+        pub unsafe fn assume_init(self) -> Arc<[T]> {
+            let ptr = self.__arc_ptr;
+            crate::mem::forget(self);
+            Arc {
+                __arc_ptr: unsafe {
+                    crate::mem::transmute::<
+                        *mut ArcInner<[crate::mem::MaybeUninit<T>]>,
+                        *mut ArcInner<[T]>,
+                    >(ptr)
+                },
+            }
         }
     }
 

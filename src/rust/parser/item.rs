@@ -1168,6 +1168,25 @@ impl<'a> Parser<'a> {
         let start = self.expect_kw(Kw::Trait)?;
         let (name, _) = self.expect_ident()?;
         let mut generics = self.parse_generic_params()?;
+        if self.eat(&TokenKind::Eq) {
+            let (_, supertraits, supertrait_bound_args, assoc_bounds) = self.parse_bounds()?;
+            let supertrait_assocs = assoc_bounds
+                .into_iter()
+                .map(|(_, aname, ate)| (aname, ate))
+                .collect();
+            self.parse_where_clause(&mut generics)?;
+            let end = self.expect(&TokenKind::Semi)?;
+            return Ok(TraitDecl {
+                name,
+                generics,
+                supertraits,
+                supertrait_bound_args,
+                supertrait_assocs,
+                items: Vec::new(),
+                is_alias: true,
+                span: start.merge(end),
+            });
+        }
         let (supertraits, supertrait_bound_args, supertrait_assocs) = if self.eat(&TokenKind::Colon)
         {
             let (_, bounds, bound_args, assoc_bounds) = self.parse_bounds()?;
@@ -1189,6 +1208,7 @@ impl<'a> Parser<'a> {
                 supertrait_bound_args,
                 supertrait_assocs,
                 items: Vec::new(),
+                is_alias: false,
                 span: start.merge(end),
             });
         }
@@ -1204,6 +1224,7 @@ impl<'a> Parser<'a> {
             supertrait_bound_args,
             supertrait_assocs,
             items,
+            is_alias: false,
             span: start.merge(end),
         })
     }

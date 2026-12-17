@@ -617,7 +617,14 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
                     && ty_args.is_empty()
                     && segs.last().is_some_and(|s| match s.as_str() {
                         "Ok" | "Err" | "default" | "null" | "null_mut" | "zeroed"
-                        | "transmute" | "uninit" => true,
+                        | "transmute" | "uninit" | "try_into" | "into" => true,
+                        "try_from" | "from" => matches!(
+                            segs.len()
+                                .checked_sub(2)
+                                .and_then(|i| segs.get(i))
+                                .map(String::as_str),
+                            Some("From" | "TryFrom")
+                        ),
                         "new" | "with_capacity" => !matches!(
                             segs.len()
                                 .checked_sub(2)
@@ -1125,6 +1132,7 @@ pub(super) fn stmts_have_var_and_method(
             ExprKind::Block { block, .. }
             | ExprKind::Loop { body: block, .. }
             | ExprKind::Async { body: block, .. }
+            | ExprKind::TryBlock { body: block, .. }
             | ExprKind::ConstBlock(block) => {
                 scan_stmts(
                     &block.stmts,

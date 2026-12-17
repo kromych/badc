@@ -896,12 +896,7 @@ fn match_seq(
             }
         }
     }
-    while pos < tokens.len()
-        && matches!(
-            tokens[pos].kind,
-            TokenKind::FragOpen(_) | TokenKind::FragClose(_)
-        )
-    {
+    while pos < tokens.len() && matches!(tokens[pos].kind, TokenKind::FragClose(_)) {
         pos += 1;
     }
     Some(pos)
@@ -1866,6 +1861,7 @@ fn transcribe_seq(
                     && let TokenKind::Ident(ident_name) = &tok.kind
                     && let Some(imp_path) = def_imports.get(ident_name)
                     && !imp_path.is_empty()
+                    && !matches!(imp_path[0].as_str(), "self" | "super")
                 {
                     let prev_tok = ti.checked_sub(1).and_then(|p| match &template[p] {
                         TemplateItem::Token(pt) => Some(&pt.kind),
@@ -1893,14 +1889,26 @@ fn transcribe_seq(
                                 )
                         )
                     );
-                    let is_path_or_call = matches!(
-                        next_item,
-                        Some(TemplateItem::Token(nt))
-                            if matches!(nt.kind, TokenKind::ColonColon | TokenKind::Bang | TokenKind::Lt)
-                    ) || matches!(
-                        next_item,
-                        Some(TemplateItem::Group(Delim::Paren | Delim::Brace, _, _))
-                    );
+                    let is_camel_type = ident_name.len() > 1
+                        && ident_name
+                            .bytes()
+                            .next()
+                            .is_some_and(|b| b.is_ascii_uppercase())
+                        && ident_name.bytes().any(|b| b.is_ascii_lowercase())
+                        && !matches!(
+                            next_item,
+                            Some(TemplateItem::Token(nt)) if matches!(nt.kind, TokenKind::Colon)
+                        );
+                    let is_path_or_call = is_camel_type
+                        || matches!(
+                            next_item,
+                            Some(TemplateItem::Token(nt))
+                                if matches!(nt.kind, TokenKind::ColonColon | TokenKind::Bang | TokenKind::Lt)
+                        )
+                        || matches!(
+                            next_item,
+                            Some(TemplateItem::Group(Delim::Paren | Delim::Brace, _, _))
+                        );
                     if !blocked_prev && is_path_or_call {
                         for (pi, seg) in imp_path.iter().enumerate() {
                             if pi == 0 && seg == "crate" {

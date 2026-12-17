@@ -9,7 +9,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::generics::TraitImplTemplate;
-use super::{Sema, has_derive};
+use super::{Sema, has_derive, has_derive_const};
 use crate::rust::FileId;
 use crate::rust::ast::*;
 use crate::rust::span::Span;
@@ -1236,7 +1236,7 @@ impl Sema {
                 where_assoc_bounds: Vec::new(),
                 where_trait_bounds: Vec::new(),
                 is_unsafe: false,
-                is_const: false,
+                is_const: has_derive_const(attrs, "Clone"),
                 abi: None,
                 params: vec![self_ref_param()],
                 is_variadic: false,
@@ -1269,7 +1269,7 @@ impl Sema {
                 where_assoc_bounds: Vec::new(),
                 where_trait_bounds: Vec::new(),
                 is_unsafe: false,
-                is_const: false,
+                is_const: has_derive_const(attrs, "Default"),
                 abi: None,
                 params: Vec::new(),
                 is_variadic: false,
@@ -1296,7 +1296,7 @@ impl Sema {
                 where_assoc_bounds: Vec::new(),
                 where_trait_bounds: Vec::new(),
                 is_unsafe: false,
-                is_const: false,
+                is_const: has_derive_const(attrs, "PartialEq"),
                 abi: None,
                 params: vec![self_ref_param(), other_ref_param()],
                 is_variadic: false,
@@ -1327,7 +1327,7 @@ impl Sema {
                 where_assoc_bounds: Vec::new(),
                 where_trait_bounds: Vec::new(),
                 is_unsafe: false,
-                is_const: false,
+                is_const: has_derive_const(attrs, "PartialOrd"),
                 abi: None,
                 params: vec![self_ref_param(), other_ref_param()],
                 is_variadic: false,
@@ -1364,7 +1364,7 @@ impl Sema {
                 where_assoc_bounds: Vec::new(),
                 where_trait_bounds: Vec::new(),
                 is_unsafe: false,
-                is_const: false,
+                is_const: has_derive_const(attrs, "Ord"),
                 abi: None,
                 params: vec![self_ref_param(), other_ref_param()],
                 is_variadic: false,

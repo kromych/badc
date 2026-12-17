@@ -1202,6 +1202,41 @@ impl<'a> Parser<'a> {
                 }
                 return None;
             }
+            // Imported module/alias prefix via `use other_crate::sub::{self, ...}` or
+            // `use other_crate::sub as alias;` (e.g. `ty::print::with_no_trimmed_paths!`
+            // or `ast_visit::walk_list!`).
+            if let Some(imported) = self.cur_use_imports.get(first) {
+                let imp_trim: &[String] = if imported.first().is_some_and(String::is_empty) {
+                    &imported[1..]
+                } else {
+                    imported.as_slice()
+                };
+                if let Some(imp_first) = imp_trim.first() {
+                    let eff_imp = self.crate_aliases.get(imp_first).unwrap_or(imp_first);
+                    if let Some(crate_macros) = ext.get(eff_imp) {
+                        let mut full_tail =
+                            Vec::with_capacity(imp_trim.len() - 1 + trimmed.len() - 1);
+                        full_tail.extend(imp_trim[1..].iter().cloned());
+                        full_tail.extend(trimmed[1..].iter().cloned());
+                        if full_tail.len() >= 2
+                            && let Some(def) = lookup_qualified(crate_macros, &full_tail)
+                        {
+                            return Some(def);
+                        }
+                        if let Some(def) = crate_macros.get(last) {
+                            return Some(def.clone());
+                        }
+                    }
+                }
+            }
+            // Cross-crate qualified submodule macro path (e.g. `ty::print::with_no_trimmed_paths!`).
+            if trimmed.len() >= 2 {
+                for crate_macros in ext.values() {
+                    if let Some(def) = lookup_qualified(crate_macros, trimmed) {
+                        return Some(def);
+                    }
+                }
+            }
             // Re-exported crate macro paths such as `::syn::__private::quote::quote!`.
             for mid in trimmed[1..trimmed.len() - 1].iter().rev() {
                 let eff_mid = self.crate_aliases.get(mid).unwrap_or(mid);
@@ -1741,13 +1776,17 @@ impl<'a> Parser<'a> {
                         | "cfg_attr"
                         | "repr"
                         | "derive"
+                        | "derive_const"
                         | "link"
                         | "inline"
                         | "macro_export"
                         | "proc_macro_derive"
                 ) || (!self.disable_builtin_bitfield
                     && matches!(path[0].as_str(), "bitfield" | "bits"))))
-                || path.last().map(String::as_str) == Some("derive")
+                || matches!(
+                    path.last().map(String::as_str),
+                    Some("derive" | "derive_const")
+                )
                 || (!self.disable_builtin_bitfield
                     && path.last().map(String::as_str) == Some("bitfield"));
             if needs_structured {
@@ -1956,6 +1995,8 @@ impl<'a> Parser<'a> {
                     | "cfg_attr"
                     | "repr"
                     | "derive"
+                    | "derive_const"
+                    | "proc_macro_derive"
                     | "link"
                     | "inline"
                     | "packed"

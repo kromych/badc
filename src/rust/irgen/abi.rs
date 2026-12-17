@@ -309,7 +309,9 @@ fn flatten_type_fields(
         TypeKind::Enum(e) => {
             if !e.has_payload {
                 flatten_type_fields(types, e.tag_ty, base_off, checked, depth + 1, out);
-            } else if let Some(niche) = e.niche {
+            } else if let Some(niche) = e.niche
+                && niche.payload_ty != crate::rust::types::TY_UNIT
+            {
                 flatten_type_fields(types, niche.payload_ty, base_off, checked, depth + 1, out);
             } else if e.repr.is_transparent && e.variants.len() == 1 && e.payload_offset == 0 {
                 for f in &e.variants[0].fields {

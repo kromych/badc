@@ -259,6 +259,7 @@ pub enum TraitItem {
     Fn(FnDecl),
     Type {
         name: String,
+        generics: Vec<GenericParam>,
         trait_bound_args: Vec<(Vec<String>, Vec<GenericArg>)>,
         default: Option<TypeExpr>,
         span: Span,

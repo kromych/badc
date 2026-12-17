@@ -436,6 +436,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         self.b.switch_to(bb_ok);
                     }
                     if !fields.is_empty() {
+                        let enum_is_agg = self.types().is_aggregate(ty);
+                        let base_addr = if enum_is_agg {
+                            Some(src_addr.unwrap_or_else(|| self.materialize_addr(val, ty)))
+                        } else {
+                            None
+                        };
                         for (fidx, fpat) in fields {
                             let fi = &vfields[*fidx];
                             if self.types().is_zero_sized(fi.ty) {
@@ -446,16 +452,18 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                                     fpat,
                                     fail_bb,
                                 );
-                            } else if self.types().is_aggregate(fi.ty) {
-                                let base_addr =
-                                    src_addr.unwrap_or_else(|| self.materialize_addr(val, ty));
-                                self.emit_pat_with_addr(
-                                    IrVal::Addr(base_addr),
-                                    Some(base_addr),
-                                    fi.ty,
-                                    fpat,
-                                    fail_bb,
-                                );
+                            } else if let Some(baddr) = base_addr {
+                                let faddr = if fi.offset == 0 {
+                                    baddr
+                                } else {
+                                    self.b.binop_imm(BinOp::Add, baddr, fi.offset as i64)
+                                };
+                                let fv = if self.types().is_aggregate(fi.ty) {
+                                    IrVal::Addr(faddr)
+                                } else {
+                                    self.load_irval_from_addr(faddr, fi.ty, false)
+                                };
+                                self.emit_pat_with_addr(fv, Some(faddr), fi.ty, fpat, fail_bb);
                             } else {
                                 let sv = self.as_scalar(val, fi.ty);
                                 self.emit_pat_with_addr(

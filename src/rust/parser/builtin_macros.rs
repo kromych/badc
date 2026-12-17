@@ -1969,7 +1969,12 @@ fn parse_fmt_args(sub: &mut Parser<'_>) -> Result<(String, Vec<Expr>), RustError
     let mut pos_args: Vec<Expr> = Vec::new();
     let mut named_args: BTreeMap<String, Expr> = BTreeMap::new();
     while sub.eat(&TokenKind::Comma) && !sub.at_eof() {
-        if let TokenKind::Ident(n) = sub.cur().kind.clone()
+        let named_key = match &sub.cur().kind {
+            TokenKind::Ident(n) => Some(n.clone()),
+            TokenKind::Kw(k) => Some(String::from(k.as_str())),
+            _ => None,
+        };
+        if let Some(n) = named_key
             && sub.peek(1).kind == TokenKind::Eq
         {
             sub.bump();

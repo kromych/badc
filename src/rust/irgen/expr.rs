@@ -2746,13 +2746,46 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
         if let Some(niche) = niche {
             if variant_idx == niche.none_idx {
-                for (_, fe) in fields {
-                    let _ = self.eval_expr(fe);
-                    if self.terminated {
-                        return IrVal::Void;
+                if !self.types().is_aggregate(ty) {
+                    for (_, fe) in fields {
+                        let _ = self.eval_expr(fe);
+                        if self.terminated {
+                            return IrVal::Void;
+                        }
+                    }
+                    return self.emit_niche_none_val(ty, niche, dst);
+                }
+                let res = self.emit_niche_none_val(ty, niche, dst);
+                if let IrVal::Addr(addr) = res {
+                    for (fidx, fe) in fields {
+                        let fi = &vfields[*fidx];
+                        if self.types().is_zero_sized(fi.ty) {
+                            let _ = self.eval_expr(fe);
+                            if self.terminated {
+                                return IrVal::Void;
+                            }
+                        } else {
+                            let faddr = if fi.offset == 0 {
+                                addr
+                            } else {
+                                self.b.binop_imm(BinOp::Add, addr, fi.offset as i64)
+                            };
+                            if self.types().is_aggregate(fi.ty) {
+                                let _ = self.eval_expr_into(fe, Some(AggDst::FreshAddr(faddr)));
+                                if self.terminated {
+                                    return IrVal::Void;
+                                }
+                            } else {
+                                let fv = self.eval_expr(fe);
+                                if self.terminated {
+                                    return IrVal::Void;
+                                }
+                                self.store_irval_to_addr(faddr, fv, fi.ty, false);
+                            }
+                        }
                     }
                 }
-                return self.emit_niche_none_val(ty, niche, dst);
+                return res;
             }
             debug_assert_eq!(variant_idx, niche.some_idx);
             if !self.types().is_aggregate(ty) {
@@ -2773,7 +2806,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 Some(d) => self.agg_dst_addr(d),
                 None => self.alloc_temp_addr(ty),
             };
-            if size as u64 > self.types().size_of(niche.payload_ty) {
+            let need_zero =
+                niche.payload_ty == TY_UNIT || size as u64 > self.types().size_of(niche.payload_ty);
+            if need_zero {
                 self.b.mzero(addr, size, align);
             }
             for (fidx, fe) in fields {
@@ -2783,17 +2818,24 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     if self.terminated {
                         return IrVal::Void;
                     }
-                } else if self.types().is_aggregate(fi.ty) {
-                    let _ = self.eval_expr_into(fe, Some(AggDst::FreshAddr(addr)));
-                    if self.terminated {
-                        return IrVal::Void;
-                    }
                 } else {
-                    let fv = self.eval_expr(fe);
-                    if self.terminated {
-                        return IrVal::Void;
+                    let faddr = if fi.offset == 0 {
+                        addr
+                    } else {
+                        self.b.binop_imm(BinOp::Add, addr, fi.offset as i64)
+                    };
+                    if self.types().is_aggregate(fi.ty) {
+                        let _ = self.eval_expr_into(fe, Some(AggDst::FreshAddr(faddr)));
+                        if self.terminated {
+                            return IrVal::Void;
+                        }
+                    } else {
+                        let fv = self.eval_expr(fe);
+                        if self.terminated {
+                            return IrVal::Void;
+                        }
+                        self.store_irval_to_addr(faddr, fv, fi.ty, false);
                     }
-                    self.store_irval_to_addr(addr, fv, fi.ty, false);
                 }
             }
             return IrVal::Addr(addr);

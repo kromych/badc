@@ -7179,6 +7179,136 @@ impl<'a> BodyChecker<'a> {
             }
         {
             self.check_expr(base, Some(tup_exp))?
+        } else if let (
+            Some(exp),
+            FieldName::Named(fname),
+            ExprKind::MethodCall {
+                receiver: m_recv,
+                method: m_name,
+                ty_args: m_ta,
+                args: m_args,
+            },
+        ) = (expected, field, &base.kind)
+            && m_ta.is_empty()
+            && let Some(struct_exp) = {
+                let mut b_hints: Vec<(TraitId, Vec<TypeId>)> = Vec::new();
+                if let ExprKind::Path {
+                    segs,
+                    parent_ty_args,
+                    ty_args,
+                } = &m_recv.kind
+                    && segs.len() == 1
+                    && parent_ty_args.is_empty()
+                    && ty_args.is_empty()
+                    && let Some(v) = self.param_trait_bound_hints.get(&segs[0])
+                {
+                    b_hints.extend(v.iter().cloned());
+                }
+                if b_hints.is_empty()
+                    && let Some(raw_rty) = self.quick_infer_expr_ty(m_recv)
+                {
+                    let mut cur = raw_rty;
+                    loop {
+                        if let Some(v) = self.ty_trait_bound_hints.get(&cur) {
+                            b_hints.extend(v.iter().cloned());
+                        }
+                        if let Some(inner) = self.sema.types.deref_inner(cur) {
+                            cur = inner;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                let mut out: Option<TypeId> = None;
+                for (btid, bargs) in &b_hints {
+                    if bargs.len() != 1 || bargs[0] != exp {
+                        continue;
+                    }
+                    let (tmod, tdecl) = {
+                        let tr = &self.sema.traits[btid.0 as usize];
+                        (tr.mod_id, tr.decl.clone())
+                    };
+                    let Some(GenericParam::Type { name: g0, .. }) = tdecl.generics.first() else {
+                        continue;
+                    };
+                    let Some(TraitItem::Fn(tf)) = tdecl.items.iter().find(|it| {
+                        matches!(
+                            it,
+                            TraitItem::Fn(f)
+                                if f.name == *m_name && f.params.len() == m_args.len() + 1
+                        )
+                    }) else {
+                        continue;
+                    };
+                    let Some(TypeExpr {
+                        kind:
+                            TypeExprKind::Path {
+                                segs: rsegs,
+                                args: rargs,
+                            },
+                        ..
+                    }) = tf.ret.as_ref()
+                    else {
+                        continue;
+                    };
+                    let Some(raw_sgid) = self.sema.resolve_generic_type_path(rsegs, tmod) else {
+                        continue;
+                    };
+                    let sgid = self.unwrap_generic_type_alias(raw_sgid);
+                    let stpl = self.sema.generic_types[sgid.0 as usize].clone();
+                    let GenericTypeKind::Struct(sd) = &stpl.kind else {
+                        continue;
+                    };
+                    let StructKind::Named(sfs) = &sd.kind else {
+                        continue;
+                    };
+                    let Some(fdecl) = sfs.iter().find(|f| f.name == *fname) else {
+                        continue;
+                    };
+                    let r_mentions_g0 = rargs.iter().any(|ga| {
+                        matches!(
+                            ga,
+                            GenericArg::Type(TypeExpr {
+                                kind: TypeExprKind::Path { segs, args },
+                                ..
+                            }) if segs.len() == 1 && args.is_empty() && segs[0] == *g0
+                        )
+                    });
+                    if !r_mentions_g0 {
+                        continue;
+                    }
+                    let mut inf_t = BTreeMap::new();
+                    let mut inf_c = BTreeMap::new();
+                    self.sema.unify_type_expr(
+                        &fdecl.ty,
+                        exp,
+                        &stpl.generics,
+                        &mut inf_t,
+                        &mut inf_c,
+                        stpl.mod_id,
+                        None,
+                    );
+                    if inf_t.is_empty() && inf_c.is_empty() {
+                        continue;
+                    }
+                    if let Ok((_, margs)) = self.finalize_generic_bindings(
+                        &stpl.name,
+                        &stpl.generics,
+                        &inf_t,
+                        &inf_c,
+                        stpl.mod_id,
+                        span,
+                    ) && let Ok(inst) =
+                        self.sema.instantiate_generic_type_mono(sgid, margs, span)
+                    {
+                        out = Some(inst);
+                        break;
+                    }
+                }
+                out
+            }
+        {
+            self.check_expr(base, Some(struct_exp))?
         } else if let (Some(exp), FieldName::Named(fname), ExprKind::Call { callee, .. }) =
             (expected, field, &base.kind)
             && let ExprKind::Path {
@@ -8299,7 +8429,10 @@ impl<'a> BodyChecker<'a> {
             .filter(|(_, e)| {
                 !matches!(
                     e.kind,
-                    ExprKind::Return { .. } | ExprKind::Break { .. } | ExprKind::Continue { .. }
+                    ExprKind::Return { .. }
+                        | ExprKind::Break { .. }
+                        | ExprKind::Continue { .. }
+                        | ExprKind::Panic { .. }
                 )
             })
             .collect();

@@ -2459,6 +2459,39 @@ pub mod slice {
         Result::Ok(unsafe { crate::ptr::read(ptr) })
     }
 
+    pub fn get_disjoint_mut_indices<T, const N: usize>(
+        s: &mut [T],
+        indices: [usize; N],
+    ) -> Result<[&mut T; N], GetDisjointMutError> {
+        let slen = s.len();
+        let mut i: usize = 0;
+        while i < N {
+            if indices[i] >= slen {
+                return Result::Err(GetDisjointMutError::IndexOutOfBounds);
+            }
+            let mut j: usize = 0;
+            while j < i {
+                if indices[i] == indices[j] {
+                    return Result::Err(GetDisjointMutError::OverlappingIndices);
+                }
+                j += 1;
+            }
+            i += 1;
+        }
+        let base = s.as_mut_ptr();
+        let mut out: [crate::mem::MaybeUninit<&mut T>; N] = unsafe {
+            crate::mem::MaybeUninit::uninit().assume_init()
+        };
+        let mut k: usize = 0;
+        while k < N {
+            let elem_ref = unsafe { &mut *base.add(indices[k]) };
+            out[k] = crate::mem::MaybeUninit::new(elem_ref);
+            k += 1;
+        }
+        let ptr = (&out as *const [crate::mem::MaybeUninit<&mut T>; N]) as *const [&mut T; N];
+        Result::Ok(unsafe { crate::ptr::read(ptr) })
+    }
+
     pub struct ChunkByMut<T, P> {
         slice: &mut [T],
         predicate: P,

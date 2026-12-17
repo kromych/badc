@@ -921,7 +921,14 @@ impl Sema {
             let mut changed = false;
             for u in &uses {
                 prefix.clear();
-                self.apply_use_tree_inner(u.mod_id, &mut prefix, &u.tree, u.is_pub, &mut changed);
+                self.apply_use_tree_inner(
+                    u.mod_id,
+                    &mut prefix,
+                    &u.tree,
+                    u.is_pub,
+                    false,
+                    &mut changed,
+                );
             }
             if !changed {
                 break;
@@ -933,7 +940,7 @@ impl Sema {
     pub(super) fn apply_use_tree(&mut self, mod_id: usize, prefix: &[String], tree: &UseTree) {
         let mut buf = prefix.to_vec();
         let mut changed = false;
-        self.apply_use_tree_inner(mod_id, &mut buf, tree, false, &mut changed);
+        self.apply_use_tree_inner(mod_id, &mut buf, tree, false, true, &mut changed);
     }
 
     fn apply_use_tree_inner(
@@ -942,17 +949,18 @@ impl Sema {
         prefix: &mut Vec<String>,
         tree: &UseTree,
         is_pub: bool,
+        overwrite_glob: bool,
         changed: &mut bool,
     ) {
         match tree {
             UseTree::Path { prefix: seg, rest } => {
                 prefix.push(seg.clone());
-                self.apply_use_tree_inner(mod_id, prefix, rest, is_pub, changed);
+                self.apply_use_tree_inner(mod_id, prefix, rest, is_pub, overwrite_glob, changed);
                 prefix.pop();
             }
             UseTree::Group(list) => {
                 for sub in list {
-                    self.apply_use_tree_inner(mod_id, prefix, sub, is_pub, changed);
+                    self.apply_use_tree_inner(mod_id, prefix, sub, is_pub, overwrite_glob, changed);
                 }
             }
             UseTree::Glob => {
@@ -962,7 +970,12 @@ impl Sema {
                 {
                     let evs = &mut self.modules[mod_id].enum_variants;
                     for (vi, v) in e.variants.iter().enumerate() {
-                        if evs.get(&v.name) != Some(&(ty, vi)) {
+                        if overwrite_glob {
+                            if evs.get(&v.name) != Some(&(ty, vi)) {
+                                evs.insert(v.name.clone(), (ty, vi));
+                                *changed = true;
+                            }
+                        } else if !evs.contains_key(&v.name) {
                             evs.insert(v.name.clone(), (ty, vi));
                             *changed = true;
                         }
@@ -975,7 +988,12 @@ impl Sema {
                 {
                     let gevs = &mut self.modules[mod_id].generic_enum_variants;
                     for (vi, v) in ed.variants.iter().enumerate() {
-                        if gevs.get(&v.name) != Some(&(gid, vi)) {
+                        if overwrite_glob {
+                            if gevs.get(&v.name) != Some(&(gid, vi)) {
+                                gevs.insert(v.name.clone(), (gid, vi));
+                                *changed = true;
+                            }
+                        } else if !gevs.contains_key(&v.name) {
                             gevs.insert(v.name.clone(), (gid, vi));
                             *changed = true;
                         }

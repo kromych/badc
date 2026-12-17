@@ -4124,6 +4124,19 @@ impl<'a> BodyChecker<'a> {
                             None
                         })
                     };
+                    let all_params_have_defaults = {
+                        let gens = &self.sema.generic_types[eff_gid.0 as usize].generics;
+                        !gens.is_empty()
+                            && gens.iter().all(|gp| {
+                                matches!(
+                                    gp,
+                                    GenericParam::Type {
+                                        default: Some(_),
+                                        ..
+                                    }
+                                )
+                            })
+                    };
                     if let Some(exp) = cand_exp {
                         let mut found_trait_m = None;
                         let has_untyped_closure_arg = args.iter().any(|a| {
@@ -4135,6 +4148,7 @@ impl<'a> BodyChecker<'a> {
                                         .any(|p| p.ty.as_ref().is_none_or(type_expr_has_infer))
                             )
                         });
+                        let mut skip_untyped_from_fallback = false;
                         if !args.is_empty() && !has_untyped_closure_arg {
                             let mut arg_tys = Vec::with_capacity(args.len());
                             let mut all_ok = true;
@@ -4150,9 +4164,16 @@ impl<'a> BodyChecker<'a> {
                                 found_trait_m = self.sema.find_trait_impl_method_with_trait_args(
                                     exp, fn_name, None, &arg_tys,
                                 );
+                                if found_trait_m.is_none()
+                                    && fn_name == "from"
+                                    && all_params_have_defaults
+                                    && parent_ty_args.is_empty()
+                                {
+                                    skip_untyped_from_fallback = true;
+                                }
                             }
                         }
-                        if found_trait_m.is_none() {
+                        if found_trait_m.is_none() && !skip_untyped_from_fallback {
                             found_trait_m = self.sema.find_trait_impl_method(exp, fn_name, None);
                         }
                         if let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) =
@@ -4184,19 +4205,6 @@ impl<'a> BodyChecker<'a> {
                     // e.g. `VecDeque::from([1, 2, 3])`, `BinaryHeap::from(v)`,
                     // `Format::default()` (all params have defaults), or
                     // `Arc::new_cyclic_builder()` with expected return type.
-                    let all_params_have_defaults = {
-                        let gens = &self.sema.generic_types[eff_gid.0 as usize].generics;
-                        !gens.is_empty()
-                            && gens.iter().all(|gp| {
-                                matches!(
-                                    gp,
-                                    GenericParam::Type {
-                                        default: Some(_),
-                                        ..
-                                    }
-                                )
-                            })
-                    };
                     if !args.is_empty() || expected.is_some() || all_params_have_defaults {
                         let mut checked_hargs = Vec::with_capacity(args.len());
                         let mut arg_tys = Vec::with_capacity(args.len());
@@ -5347,6 +5355,18 @@ impl<'a> BodyChecker<'a> {
                 } else {
                     None
                 };
+                let clear_outer_result_prov = Some(gid) == self.sema.core_result_gid()
+                    && matches!(variant.name.as_str(), "Ok" | "Err");
+                let saved_prok_enum = if clear_outer_result_prov {
+                    self.provisional_result_ok.take()
+                } else {
+                    None
+                };
+                let saved_proe_enum = if clear_outer_result_prov {
+                    self.provisional_result_err.take()
+                } else {
+                    None
+                };
                 let ha_res = if let Some(item_ty) = iter_item_hint {
                     self.check_iter_expr_with_item_hint(a, item_ty)
                 } else if hint.is_none()
@@ -5372,6 +5392,10 @@ impl<'a> BodyChecker<'a> {
                 } else {
                     self.check_expr(a, hint)
                 };
+                if clear_outer_result_prov {
+                    self.provisional_result_ok = saved_prok_enum;
+                    self.provisional_result_err = saved_proe_enum;
+                }
                 if saved_try_ok_enum.is_some() {
                     self.try_ok_hint = saved_try_ok_enum.take();
                 }

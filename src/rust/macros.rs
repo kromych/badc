@@ -2239,7 +2239,17 @@ fn transcribe_seq(
                             next_item,
                             Some(TemplateItem::Token(nt)) if matches!(nt.kind, TokenKind::Colon)
                         );
+                    let is_screaming_const = ident_name.len() > 1
+                        && ident_name
+                            .bytes()
+                            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+                        && ident_name.bytes().any(|b| b.is_ascii_uppercase())
+                        && !matches!(
+                            next_item,
+                            Some(TemplateItem::Token(nt)) if matches!(nt.kind, TokenKind::Colon)
+                        );
                     let is_path_or_call = is_camel_type
+                        || is_screaming_const
                         || matches!(
                             next_item,
                             Some(TemplateItem::Token(nt))

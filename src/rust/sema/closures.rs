@@ -1394,7 +1394,10 @@ impl<'a> BodyChecker<'a> {
             && let ExprKind::Block { block, .. } = &body.kind
             && let Some(tail) = block.tail.as_deref()
             && (block_has_return(block)
-                || matches!(tail.kind, ExprKind::If { .. } | ExprKind::IfLet { .. }))
+                || matches!(
+                    tail.kind,
+                    ExprKind::If { .. } | ExprKind::IfLet { .. } | ExprKind::Match { .. }
+                ))
         {
             let mark = inner_bc.hint_env.len();
             for st in &block.stmts {
@@ -1537,6 +1540,65 @@ impl<'a> BodyChecker<'a> {
                 let mut ret_exprs = Vec::new();
                 collect_block_returns(block, None, &mut ret_exprs);
                 collect_tail_leaves(tail, None, &mut ret_exprs);
+                let stmt_hint_mark = inner_bc.hint_env.len();
+                let mut map_err_nested_err: Option<TypeId> = None;
+                for s in &block.stmts {
+                    if let StmtKind::Let {
+                        pat,
+                        init: Some(ie),
+                        ..
+                    } = &s.kind
+                    {
+                        if let ExprKind::Try(inner) = &ie.kind {
+                            if let ExprKind::MethodCall {
+                                receiver,
+                                method,
+                                args: margs,
+                                ..
+                            } = &inner.kind
+                                && method == "map_err"
+                                && margs.len() == 1
+                                && matches!(
+                                    &margs[0].kind,
+                                    ExprKind::Path {
+                                        segs,
+                                        parent_ty_args,
+                                        ty_args,
+                                    } if parent_ty_args.is_empty()
+                                        && ty_args.is_empty()
+                                        && segs.last().map(String::as_str) == Some("Err")
+                                )
+                                && let Some(rt) = inner_bc.quick_infer_expr_ty(receiver)
+                                && let TypeKind::Enum(et) = inner_bc.sema.types.get(rt).clone()
+                            {
+                                if let Some(okv) = et
+                                    .variants
+                                    .iter()
+                                    .find(|v| v.name == "Ok" && v.fields.len() == 1)
+                                {
+                                    inner_bc.push_pat_hint_bindings(pat, okv.fields[0].ty, "");
+                                }
+                                if map_err_nested_err.is_none()
+                                    && let Some(errv) = et
+                                        .variants
+                                        .iter()
+                                        .find(|v| v.name == "Err" && v.fields.len() == 1)
+                                {
+                                    map_err_nested_err = Some(errv.fields[0].ty);
+                                }
+                            } else if let Some(it) = inner_bc.quick_infer_expr_ty(inner)
+                                && let TypeKind::Enum(et) = inner_bc.sema.types.get(it).clone()
+                                && let Some(okv) = et.variants.iter().find(|v| {
+                                    matches!(v.name.as_str(), "Ok" | "Some") && v.fields.len() == 1
+                                })
+                            {
+                                inner_bc.push_pat_hint_bindings(pat, okv.fields[0].ty, "");
+                            }
+                        } else if let Some(t) = inner_bc.quick_infer_expr_ty(ie) {
+                            inner_bc.push_pat_hint_bindings(pat, t, "");
+                        }
+                    }
+                }
                 let mut ok_ty: Option<TypeId> = None;
                 let mut err_ty: Option<TypeId> = None;
                 let mut wrap_option = false;
@@ -1581,9 +1643,46 @@ impl<'a> BodyChecker<'a> {
                                 }
                             }
                             Some("Err") if err_ty.is_none() => {
-                                err_ty = inner_bc.quick_infer_expr_ty(&args[0]).or_else(|| {
-                                    inner_bc.check_expr(&args[0], None).ok().map(|h| h.ty)
-                                });
+                                if let Some(nested_err) = map_err_nested_err
+                                    && let ExprKind::Call {
+                                        callee: ic,
+                                        args: iargs,
+                                    } = &args[0].kind
+                                    && iargs.len() == 1
+                                    && matches!(
+                                        &ic.kind,
+                                        ExprKind::Path {
+                                            segs: isegs,
+                                            parent_ty_args: ipta,
+                                            ty_args: ita,
+                                        } if ipta.is_empty()
+                                            && ita.is_empty()
+                                            && isegs.last().map(String::as_str) == Some("Ok")
+                                    )
+                                    && let Some(iok) = inner_bc.quick_infer_expr_ty(&iargs[0])
+                                    && let Some(res_gid) = inner_bc.sema.core_result_gid()
+                                {
+                                    err_ty = inner_bc
+                                        .sema
+                                        .instantiate_generic_type_mono(
+                                            res_gid,
+                                            vec![
+                                                super::generics::MonoArg::Type(iok),
+                                                super::generics::MonoArg::Type(nested_err),
+                                            ],
+                                            args[0].span,
+                                        )
+                                        .ok();
+                                }
+                                if err_ty.is_none() {
+                                    let saved_prok = inner_bc.provisional_result_ok.take();
+                                    let saved_proe = inner_bc.provisional_result_err.take();
+                                    err_ty = inner_bc.quick_infer_expr_ty(&args[0]).or_else(|| {
+                                        inner_bc.check_expr(&args[0], None).ok().map(|h| h.ty)
+                                    });
+                                    inner_bc.provisional_result_ok = saved_prok;
+                                    inner_bc.provisional_result_err = saved_proe;
+                                }
                                 if err_ty.is_some() && in_some {
                                     wrap_option = true;
                                 }
@@ -1593,6 +1692,7 @@ impl<'a> BodyChecker<'a> {
                         inner_bc.hint_env.truncate(pmark);
                     }
                 }
+                inner_bc.hint_env.truncate(stmt_hint_mark);
                 if ok_ty.is_none() {
                     ok_ty = inner_bc.provisional_result_ok;
                 }
@@ -2189,7 +2289,7 @@ impl<'a> BodyChecker<'a> {
                 consumes_env,
             },
         );
-        if !self.deferred_empty_vecs.is_empty() {
+        if !self.deferred_empty_vecs.is_empty() || self.is_inferring_ret {
             self.deferred_recheck_closures.insert(recheck_key, env_ty);
         }
         // Closures without `&mut` captures automatically implement `Clone`.

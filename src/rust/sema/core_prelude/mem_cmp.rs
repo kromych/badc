@@ -1242,8 +1242,8 @@ pub mod ptr {
     #[inline]
     pub unsafe fn replace<T>(dst: *mut T, src: T) -> T {
         unsafe {
-            let old = read(dst);
-            write(dst, src);
+            let old = read::<T>(dst);
+            write::<T>(dst, src);
             old
         }
     }
@@ -1254,8 +1254,8 @@ pub mod ptr {
         }
         unsafe {
             let tmp = crate::mem::ManuallyDrop::new(*x);
-            crate::ptr::write(x, *y);
-            crate::ptr::write(y, crate::mem::ManuallyDrop::into_inner(tmp));
+            crate::ptr::write::<T>(x, *y);
+            crate::ptr::write::<T>(y, crate::mem::ManuallyDrop::into_inner(tmp));
         }
     }
     #[inline]

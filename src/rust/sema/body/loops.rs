@@ -2651,8 +2651,10 @@ impl<'a> BodyChecker<'a> {
                 None
             })
         };
-        if inner_exp.is_none() && expected.is_some() && self.try_ok_hint.is_none() {
+        if inner_exp.is_none() {
             self.try_ok_hint = expected;
+        } else {
+            self.try_ok_hint = None;
         }
         let mut err_yeet_inner = inner;
         while let ExprKind::Block { block, .. } = &err_yeet_inner.kind

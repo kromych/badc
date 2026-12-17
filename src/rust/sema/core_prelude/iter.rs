@@ -253,6 +253,61 @@ pub mod iter {
         }
 
         #[inline]
+        fn is_sorted(mut self) -> bool
+        where
+            Self::Item: crate::cmp::PartialOrd,
+        {
+            let mut last = match self.next() {
+                Option::Some(v) => v,
+                Option::None => return true,
+            };
+            while let Option::Some(curr) = self.next() {
+                if !(last <= curr) {
+                    return false;
+                }
+                last = curr;
+            }
+            true
+        }
+
+        #[inline]
+        fn is_sorted_by<F: FnMut(&Self::Item, &Self::Item) -> bool>(
+            mut self,
+            mut compare: F,
+        ) -> bool {
+            let mut last = match self.next() {
+                Option::Some(v) => v,
+                Option::None => return true,
+            };
+            while let Option::Some(curr) = self.next() {
+                if !compare(&last, &curr) {
+                    return false;
+                }
+                last = curr;
+            }
+            true
+        }
+
+        #[inline]
+        fn is_sorted_by_key<F: FnMut(Self::Item) -> K, K: crate::cmp::PartialOrd>(
+            mut self,
+            mut f: F,
+        ) -> bool {
+            let mut last = match self.next() {
+                Option::Some(v) => f(v),
+                Option::None => return true,
+            };
+            while let Option::Some(curr) = self.next() {
+                let k = f(curr);
+                if !(last <= k) {
+                    return false;
+                }
+                last = k;
+            }
+            true
+        }
+
+        #[inline]
         fn find<P: FnMut(&Self::Item) -> bool>(&mut self, mut predicate: P) -> Option<Self::Item> {
             while let Option::Some(x) = self.next() {
                 if predicate(&x) {

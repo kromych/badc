@@ -852,6 +852,61 @@ impl<'a> BodyChecker<'a> {
                 inf_types.insert(gname.clone(), ct);
             }
         }
+        if let crate::rust::sema::generics::GenericTypeKind::Enum(ed) = &tpl.kind
+            && let ExprKind::Match { scrutinee, arms } = &body.kind
+            && is_var_path(scrutinee, name)
+        {
+            for arm in arms {
+                if let PatKind::TupleStruct { path, elems, .. } = &arm.pat.kind
+                    && let Some(vname) = path.last()
+                    && let Some(var) = ed.variants.iter().find(|v| v.name == *vname)
+                    && let StructKind::Tuple(tfs) = &var.kind
+                    && tfs.len() == elems.len()
+                {
+                    for (ep, tf) in elems.iter().zip(tfs.iter()) {
+                        if let PatKind::Ident {
+                            name: bname,
+                            subpat: None,
+                            ..
+                        } = &ep.kind
+                            && let Some(bt) = self.scan_expr_for_var_hint(bname, &arm.body)
+                        {
+                            self.sema.unify_type_expr(
+                                &tf.ty,
+                                bt,
+                                &tpl.generics,
+                                &mut inf_types,
+                                &mut inf_consts,
+                                tpl.mod_id,
+                                None,
+                            );
+                        }
+                    }
+                }
+            }
+            if tpl.generics.iter().all(|gp| match gp {
+                GenericParam::Type { name: gn, .. } => inf_types.contains_key(gn),
+                GenericParam::Const { name: gn, .. } => inf_consts.contains_key(gn),
+            }) {
+                let mut margs = Vec::with_capacity(tpl.generics.len());
+                for gp in &tpl.generics {
+                    match gp {
+                        GenericParam::Type { name: gn, .. } => {
+                            margs.push(MonoArg::Type(inf_types[gn]));
+                        }
+                        GenericParam::Const { name: gn, .. } => {
+                            margs.push(MonoArg::Const(inf_consts[gn].0));
+                        }
+                    }
+                }
+                if let Ok(mut ty) = self.sema.instantiate_generic_type_mono(gid, margs, te.span) {
+                    for &m in ref_muts.iter().rev() {
+                        ty = self.sema.types.intern_ref(m, ty);
+                    }
+                    return Some(ty);
+                }
+            }
+        }
         let mut impl_methods: Vec<(Vec<GenericParam>, usize, String, Vec<TypeExpr>)> = Vec::new();
         self.sema.sync_generic_impl_index();
         let cand_gis = self
@@ -2317,8 +2372,16 @@ impl<'a> BodyChecker<'a> {
                 // Check if `name` is passed as an arg to a method whose param has an
                 // `IntoIterator<Item = T>` or `Iterator<Item = T>` bound (e.g.
                 // `ocx.register_obligations(obligations)`).
-                if let Some(arg_idx) = args.iter().position(|a| is_var_path(a, name))
-                    && let Some(rty) = self.quick_infer_expr_ty(receiver)
+                if let Some(arg_idx) = args.iter().position(|a| {
+                    let inner = match &a.kind {
+                        ExprKind::Unary {
+                            op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
+                            expr,
+                        } => expr.as_ref(),
+                        _ => a,
+                    };
+                    is_var_path(inner, name)
+                }) && let Some(rty) = self.quick_infer_expr_ty(receiver)
                 {
                     let base_rty = self.sema.types.deref_inner(rty).unwrap_or(rty);
                     let found_m = self
@@ -5607,10 +5670,21 @@ impl<'a> BodyChecker<'a> {
             && type_arity == 2
             && matches!(
                 ctor,
-                "new" | "with_capacity" | "default" | "from_elem" | "from_elem_n" | "from_fn_n"
+                "new"
+                    | "with_capacity"
+                    | "default"
+                    | "from_elem"
+                    | "from_elem_n"
+                    | "from_fn_n"
+                    | "from_raw"
             )
         {
-            let mut idx_ty: Option<TypeId> = None;
+            let mut idx_ty: Option<TypeId> = match parent_ty_args.first() {
+                Some(GenericArg::Type(te)) if !type_expr_has_infer(te) => {
+                    self.sema.resolve_type(te, self.mod_id, self.self_ty).ok()
+                }
+                _ => None,
+            };
             if ctor == "from_elem"
                 && call_args.len() == 2
                 && let Some(u_ty) = self.quick_infer_expr_ty_ex(&call_args[1], default_nums)
@@ -5666,6 +5740,9 @@ impl<'a> BodyChecker<'a> {
                 } else {
                     None
                 }
+            } else if ctor == "from_raw" && call_args.len() == 1 {
+                self.quick_infer_expr_ty_ex(&call_args[0], default_nums)
+                    .and_then(|vt| self.sema.vec_elem_ty(vt))
             } else {
                 self.scan_stmts_for_method_args(name, &["push"], 1, rem_stmts, tail, default_nums)
                     .map(|ts| ts[0])
@@ -8649,6 +8726,7 @@ impl<'a> BodyChecker<'a> {
                 None
             }
             ExprKind::Block { block, .. }
+            | ExprKind::TryBlock { body: block, .. }
             | ExprKind::Loop { body: block, .. }
             | ExprKind::While { body: block, .. }
             | ExprKind::WhileLet { body: block, .. }
@@ -9430,7 +9508,30 @@ impl<'a> BodyChecker<'a> {
                             found = Some(match found {
                                 None => sig,
                                 Some((fp, fr)) => {
-                                    (if sig.0.is_empty() { fp } else { sig.0 }, sig.1.or(fr))
+                                    let merged_params = if fp.is_empty() {
+                                        sig.0
+                                    } else if fp.len() == sig.0.len() {
+                                        fp.iter()
+                                            .zip(sig.0.iter())
+                                            .map(|(&a, &b)| {
+                                                if a == TY_I32
+                                                    && b != TY_I32
+                                                    && self.sema.types.is_int(b)
+                                                {
+                                                    b
+                                                } else if let Some(u) =
+                                                    self.unify_ref_deref_branch(a, b)
+                                                {
+                                                    u
+                                                } else {
+                                                    a
+                                                }
+                                            })
+                                            .collect()
+                                    } else {
+                                        fp
+                                    };
+                                    (merged_params, fr.or(sig.1))
                                 }
                             });
                         }
@@ -9456,7 +9557,30 @@ impl<'a> BodyChecker<'a> {
                             found = Some(match found {
                                 None => sig,
                                 Some((fp, fr)) => {
-                                    (if sig.0.is_empty() { fp } else { sig.0 }, sig.1.or(fr))
+                                    let merged_params = if fp.is_empty() {
+                                        sig.0
+                                    } else if fp.len() == sig.0.len() {
+                                        fp.iter()
+                                            .zip(sig.0.iter())
+                                            .map(|(&a, &b)| {
+                                                if a == TY_I32
+                                                    && b != TY_I32
+                                                    && self.sema.types.is_int(b)
+                                                {
+                                                    b
+                                                } else if let Some(u) =
+                                                    self.unify_ref_deref_branch(a, b)
+                                                {
+                                                    u
+                                                } else {
+                                                    a
+                                                }
+                                            })
+                                            .collect()
+                                    } else {
+                                        fp
+                                    };
+                                    (merged_params, fr.or(sig.1))
                                 }
                             });
                         }
@@ -10041,6 +10165,7 @@ impl<'a> BodyChecker<'a> {
                     return Some(sig);
                 }
                 let sty = self.quick_infer_expr_ty(scrutinee);
+                let mut merged: Option<(Vec<TypeId>, Option<TypeId>)> = None;
                 for arm in arms {
                     let mark = self.hint_env.len();
                     if let Some(st) = sty {
@@ -10050,13 +10175,46 @@ impl<'a> BodyChecker<'a> {
                         .guard
                         .as_ref()
                         .and_then(|g| self.scan_expr_for_closure_sig(name, g, Some(TY_BOOL)))
-                        .or_else(|| self.scan_expr_for_closure_sig(name, &arm.body, expected));
+                        .or_else(|| {
+                            if let Some(g) = &arm.guard {
+                                self.push_cond_let_bindings(g, name);
+                            }
+                            self.scan_expr_for_closure_sig(name, &arm.body, expected)
+                        });
                     self.hint_env.truncate(mark);
                     if let Some(sig) = res {
-                        return Some(sig);
+                        merged = Some(match merged {
+                            None => sig,
+                            Some((fp, fr)) => {
+                                let merged_params = if fp.is_empty() {
+                                    sig.0
+                                } else if fp.len() == sig.0.len() {
+                                    fp.iter()
+                                        .zip(sig.0.iter())
+                                        .map(|(&a, &b)| {
+                                            if a == TY_I32
+                                                && b != TY_I32
+                                                && self.sema.types.is_int(b)
+                                            {
+                                                b
+                                            } else if let Some(u) =
+                                                self.unify_ref_deref_branch(a, b)
+                                            {
+                                                u
+                                            } else {
+                                                a
+                                            }
+                                        })
+                                        .collect()
+                                } else {
+                                    fp
+                                };
+                                (merged_params, fr.or(sig.1))
+                            }
+                        });
                     }
                 }
-                None
+                merged
             }
             ExprKind::FormatPrint { args, .. } | ExprKind::Panic { args, .. } => {
                 for a in args {
@@ -12175,12 +12333,27 @@ impl<'a> BodyChecker<'a> {
                 }),
                 ExprKind::Match { scrutinee, arms } => {
                     scan_expr(this, name, scrutinee, default_nums).or_else(|| {
+                        let sty = this.quick_infer_expr_ty_ex(scrutinee, default_nums);
                         arms.iter().find_map(|a| {
                             if pat_binds_name(&a.pat, name) {
-                                None
-                            } else {
-                                scan_expr(this, name, &a.body, default_nums)
+                                return None;
                             }
+                            let mark = this.hint_env.len();
+                            if let Some(st) = sty {
+                                this.push_pat_hint_bindings(&a.pat, st, name);
+                            }
+                            let res = a
+                                .guard
+                                .as_ref()
+                                .and_then(|g| scan_expr(this, name, g, default_nums))
+                                .or_else(|| {
+                                    if let Some(g) = &a.guard {
+                                        this.push_cond_let_bindings(g, name);
+                                    }
+                                    scan_expr(this, name, &a.body, default_nums)
+                                });
+                            this.hint_env.truncate(mark);
+                            res
                         })
                     })
                 }

@@ -1204,7 +1204,7 @@ impl HygieneRenames {
         let mut caller_bound = alloc::collections::BTreeSet::new();
         collect_caller_bound_idents(template, bindings, &mut caller_bound);
         collect_hygiene_items(template, &caller_bound, &mut labels, &mut vars);
-        exclude_colon_bound_idents(template, &mut vars);
+        exclude_colon_bound_idents(template, &caller_bound, &mut vars);
         exclude_format_interpolated_idents(template, &mut vars);
         exclude_outer_shadowed_idents(template, &mut vars);
         let exp_id = if labels.is_empty() && vars.is_empty() {
@@ -1281,6 +1281,24 @@ fn collect_caller_bound_idents(
                     if let Some(TemplateItem::MetaVar(name, _, _)) = items.get(j)
                         && let Some(b) = bindings.get(name)
                     {
+                        collect_binding_idents(b, out);
+                    }
+                }
+                TemplateItem::MetaVar(name, _, _)
+                    if matches!(
+                        items.get(i + 1),
+                        Some(TemplateItem::Token(nt))
+                            if matches!(
+                                nt.kind,
+                                TokenKind::Eq
+                                    | TokenKind::OrEq
+                                    | TokenKind::PlusEq
+                                    | TokenKind::MinusEq
+                                    | TokenKind::AndEq
+                            )
+                    ) =>
+                {
+                    if let Some(b) = bindings.get(name) {
                         collect_binding_idents(b, out);
                     }
                 }
@@ -1490,7 +1508,11 @@ fn exclude_outer_shadowed_idents(
                                         )
                                     {
                                         declared.insert(v.clone());
-                                    } else if let TemplateItem::Group(Delim::Paren, _, inner) = ait
+                                    } else if let TemplateItem::Group(
+                                        Delim::Paren | Delim::Brace,
+                                        _,
+                                        inner,
+                                    ) = ait
                                         && matches!(
                                             arm_items.get(aidx + 1),
                                             Some(TemplateItem::Token(n))
@@ -2034,7 +2056,7 @@ fn collect_match_arm_hyg_vars(
             vars.insert(v.clone());
         }
         if in_pat
-            && let TemplateItem::Group(Delim::Paren, _, inner) = it
+            && let TemplateItem::Group(Delim::Paren | Delim::Brace, _, inner) = it
             && matches!(
                 arm_items.get(idx + 1),
                 Some(TemplateItem::Token(n))
@@ -2067,6 +2089,7 @@ fn collect_match_arm_hyg_vars(
 
 fn exclude_colon_bound_idents(
     items: &[TemplateItem],
+    caller_bound: &alloc::collections::BTreeSet<String>,
     vars: &mut alloc::collections::BTreeSet<String>,
 ) {
     if vars.is_empty() {
@@ -2098,19 +2121,34 @@ fn exclude_colon_bound_idents(
                 if *delim == Delim::Paren && next_fn_param_idx == Some(ti) {
                     continue;
                 }
-                // Exclude struct-literal shorthand fields such as `UniformFloat { low, scale }`.
+                // Exclude struct-literal shorthand fields such as `UniformFloat { low, scale }`
+                // or `AttributeKind::$name { span, .. }`.
                 let looks_like_struct_lit = *delim == Delim::Brace
-                    && matches!(
+                    && (matches!(
                         ti.checked_sub(1).and_then(|p| items.get(p)),
                         Some(TemplateItem::Token(pt))
                             if matches!(&pt.kind, TokenKind::Ident(s) if s.as_bytes().first().is_some_and(|b| b.is_ascii_uppercase()))
                                 || matches!(&pt.kind, TokenKind::Kw(Kw::SelfUpper) | TokenKind::Gt)
-                    );
+                    ) || (ti >= 2
+                        && matches!(items.get(ti - 1), Some(TemplateItem::MetaVar(..)))
+                        && matches!(
+                            items.get(ti - 2),
+                            Some(TemplateItem::Token(pt)) if pt.kind == TokenKind::ColonColon
+                        )));
+                let is_match_pat_brace = matches!(
+                    items.get(ti + 1),
+                    Some(TemplateItem::Token(nt))
+                        if matches!(
+                            nt.kind,
+                            TokenKind::FatArrow | TokenKind::Kw(Kw::If) | TokenKind::Or
+                        )
+                );
                 if looks_like_struct_lit {
                     for (si, sit) in sub.iter().enumerate() {
                         if let TemplateItem::Token(st) = sit
                             && let TokenKind::Ident(v) = &st.kind
                             && vars.contains(v)
+                            && !(is_match_pat_brace && caller_bound.contains(v))
                         {
                             let prev_ok = si == 0
                                 || matches!(
@@ -2128,10 +2166,10 @@ fn exclude_colon_bound_idents(
                         }
                     }
                 }
-                exclude_colon_bound_idents(sub, vars);
+                exclude_colon_bound_idents(sub, caller_bound, vars);
             }
             TemplateItem::Repeat { items: sub, .. } => {
-                exclude_colon_bound_idents(sub, vars);
+                exclude_colon_bound_idents(sub, caller_bound, vars);
             }
             TemplateItem::MetaVar(..) | TemplateItem::MetaVarExpr { .. } => {}
         }
@@ -2327,9 +2365,71 @@ fn transcribe_seq(
                     Delim::Bracket => (TokenKind::LBracket, TokenKind::RBracket),
                     Delim::Brace => (TokenKind::LBrace, TokenKind::RBrace),
                 };
+                let is_struct_pat_brace = *delim == Delim::Brace
+                    && hygiene.exp_id != 0
+                    && !hygiene.vars.is_empty()
+                    && !is_attr_bracket
+                    && matches!(
+                        ti.checked_sub(1).and_then(|p| template.get(p)),
+                        Some(TemplateItem::Token(pt))
+                            if matches!(&pt.kind, TokenKind::Ident(s) if s.as_bytes().first().is_some_and(|b| b.is_ascii_uppercase()))
+                                || matches!(&pt.kind, TokenKind::Kw(Kw::SelfUpper) | TokenKind::Gt)
+                    )
+                    && matches!(
+                        template.get(ti + 1),
+                        Some(TemplateItem::Token(nt))
+                            if matches!(
+                                nt.kind,
+                                TokenKind::FatArrow | TokenKind::Kw(Kw::If) | TokenKind::Or
+                            )
+                    );
+                let expanded_struct_pat_sub: Option<Vec<TemplateItem>> = if is_struct_pat_brace
+                    && sub.iter().enumerate().any(|(si, sit)| {
+                        matches!(sit, TemplateItem::Token(st) if matches!(&st.kind, TokenKind::Ident(v) if hygiene.vars.contains(v)))
+                            && (si == 0
+                                || matches!(
+                                    sub.get(si - 1),
+                                    Some(TemplateItem::Token(pt)) if pt.kind == TokenKind::Comma
+                                ))
+                            && (si + 1 == sub.len()
+                                || matches!(
+                                    sub.get(si + 1),
+                                    Some(TemplateItem::Token(nt)) if nt.kind == TokenKind::Comma
+                                ))
+                    }) {
+                    let mut rewritten = Vec::with_capacity(sub.len() + 4);
+                    for (si, sit) in sub.iter().enumerate() {
+                        if let TemplateItem::Token(st) = sit
+                            && let TokenKind::Ident(v) = &st.kind
+                            && hygiene.vars.contains(v)
+                            && (si == 0
+                                || matches!(
+                                    sub.get(si - 1),
+                                    Some(TemplateItem::Token(pt)) if pt.kind == TokenKind::Comma
+                                ))
+                            && (si + 1 == sub.len()
+                                || matches!(
+                                    sub.get(si + 1),
+                                    Some(TemplateItem::Token(nt)) if nt.kind == TokenKind::Comma
+                                ))
+                        {
+                            rewritten.push(sit.clone());
+                            rewritten.push(TemplateItem::Token(Token::new(
+                                TokenKind::Colon,
+                                st.span,
+                            )));
+                            rewritten.push(sit.clone());
+                        } else {
+                            rewritten.push(sit.clone());
+                        }
+                    }
+                    Some(rewritten)
+                } else {
+                    None
+                };
                 out.push(Token::new(open, call_span));
                 transcribe_seq(
-                    sub,
+                    expanded_struct_pat_sub.as_deref().unwrap_or(sub),
                     bindings,
                     indices,
                     counts,

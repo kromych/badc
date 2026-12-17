@@ -508,6 +508,11 @@ pub mod collections {
             idx: usize,
             slot: usize,
         }
+        impl<K: core::fmt::Debug, V: core::fmt::Debug> core::fmt::Debug for OccupiedEntry<K, V> {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                f.write_str("OccupiedEntry")
+            }
+        }
 
         impl<K, V> OccupiedEntry<K, V> {
             pub fn key(&self) -> &K {
@@ -1095,6 +1100,11 @@ pub mod collections {
 
         pub struct OccupiedEntry<T> {
             inner: super::hash_map::OccupiedEntry<T, ()>,
+        }
+        impl<T: core::fmt::Debug> core::fmt::Debug for OccupiedEntry<T> {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                f.write_str("OccupiedEntry")
+            }
         }
         impl<T> OccupiedEntry<T> {
             pub fn get(&self) -> &T {
@@ -2578,6 +2588,11 @@ pub mod collections {
             map: *mut BTreeMap<K, V>,
             path: [(*mut BTreeNode<K, V>, usize); BTREE_MAX_DEPTH],
             depth: u8,
+        }
+        impl<K: core::fmt::Debug, V: core::fmt::Debug> core::fmt::Debug for OccupiedEntry<K, V> {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                f.write_str("OccupiedEntry")
+            }
         }
         impl<K, V> OccupiedEntry<K, V> {
             pub fn key(&self) -> &K {

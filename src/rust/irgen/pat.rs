@@ -579,6 +579,46 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         let a = src_addr.unwrap_or_else(|| self.materialize_addr(val, ty));
                         (a, self.b.imm(len as i64), elem)
                     }
+                    TypeKind::Struct(st) => {
+                        let a = src_addr.unwrap_or_else(|| self.materialize_addr(val, ty));
+                        if st.fields.len() == 1
+                            && let Some(elem) = self.types().fat_ptr_elem(st.fields[0].ty)
+                        {
+                            let off = st.fields[0].offset as i64;
+                            let base = if off == 0 {
+                                a
+                            } else {
+                                self.b.binop_imm(BinOp::Add, a, off)
+                            };
+                            let p = self.b.load(base, LoadKind::I64);
+                            let la = self.b.binop_imm(BinOp::Add, base, 8);
+                            let l = self.b.load(la, LoadKind::I64);
+                            (p, l, elem)
+                        } else if let (Some(pf), Some(lf)) = (
+                            st.fields.iter().find(|f| f.name == "__ptr"),
+                            st.fields.iter().find(|f| f.name == "__len"),
+                        ) && let Some(elem) = self.types().deref_inner(pf.ty)
+                        {
+                            let pa = if pf.offset == 0 {
+                                a
+                            } else {
+                                self.b.binop_imm(BinOp::Add, a, pf.offset as i64)
+                            };
+                            let la = if lf.offset == 0 {
+                                a
+                            } else {
+                                self.b.binop_imm(BinOp::Add, a, lf.offset as i64)
+                            };
+                            let p = self.b.load(pa, LoadKind::I64);
+                            let l = self.b.load(la, LoadKind::I64);
+                            (p, l, elem)
+                        } else {
+                            let p = self.b.load(a, LoadKind::I64);
+                            let la = self.b.binop_imm(BinOp::Add, a, 8);
+                            let l = self.b.load(la, LoadKind::I64);
+                            (p, l, TY_U8)
+                        }
+                    }
                     _ => {
                         let a = src_addr.unwrap_or_else(|| self.materialize_addr(val, ty));
                         let p = self.b.load(a, LoadKind::I64);

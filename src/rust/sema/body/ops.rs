@@ -170,10 +170,36 @@ impl<'a> BodyChecker<'a> {
 
         // If `lhs` is an unsuffixed integer/float literal or unannotated `None` and `rhs` has a concrete
         // type (or `expected` provides one), infer symmetrically so `0 < n` and `None == opt` work!
-        let lhs_is_untyped =
-            is_untyped_num_lit(lhs) || is_untyped_int_expr(lhs) || is_bare_none_path(lhs);
-        let rhs_is_untyped =
-            is_untyped_num_lit(rhs) || is_untyped_int_expr(rhs) || is_bare_none_path(rhs);
+        fn is_ctor_with_untyped(e: &Expr) -> bool {
+            let ExprKind::Call { callee, args } = &e.kind else {
+                return false;
+            };
+            if args.len() != 1 {
+                return false;
+            }
+            let ExprKind::Path {
+                segs,
+                parent_ty_args,
+                ty_args,
+            } = &callee.kind
+            else {
+                return false;
+            };
+            parent_ty_args.is_empty()
+                && ty_args.is_empty()
+                && matches!(segs.last().map(String::as_str), Some("Some" | "Ok" | "Err"))
+                && (is_untyped_num_lit(&args[0])
+                    || is_untyped_int_expr(&args[0])
+                    || is_bare_none_path(&args[0]))
+        }
+        let lhs_is_untyped = is_untyped_num_lit(lhs)
+            || is_untyped_int_expr(lhs)
+            || is_bare_none_path(lhs)
+            || (is_cmp && is_ctor_with_untyped(lhs));
+        let rhs_is_untyped = is_untyped_num_lit(rhs)
+            || is_untyped_int_expr(rhs)
+            || is_bare_none_path(rhs)
+            || (is_cmp && is_ctor_with_untyped(rhs));
         let exp_is_num_or_bool =
             expected.is_some_and(|t| self.sema.types.is_numeric(t) || t == TY_BOOL);
         fn is_ok_ctor_call(e: &Expr) -> Option<&Expr> {

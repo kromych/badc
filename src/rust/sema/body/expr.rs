@@ -2406,10 +2406,6 @@ impl<'a> BodyChecker<'a> {
                         ) = (&alts[0].kind, &alts[1].kind)
                         && e0.len() == 1
                         && e1.len() == 1
-                        && matches!(
-                            (p0.last().map(String::as_str), p1.last().map(String::as_str),),
-                            (Some("Ok"), Some("Err")) | (Some("Err"), Some("Ok"))
-                        )
                         && let (
                             PatKind::Ident {
                                 name: n0,
@@ -2424,11 +2420,29 @@ impl<'a> BodyChecker<'a> {
                         ) = (&e0[0].kind, &e1[0].kind)
                         && n0 == n1
                         && super::ast_util::is_var_path(&arms[0].body, n0)
-                        && let Some(res_gid) = self.sema.core_result_gid()
-                    {
+                        && let Some(target_gid) =
+                            match (p0.last().map(String::as_str), p1.last().map(String::as_str)) {
+                                (Some("Ok"), Some("Err")) | (Some("Err"), Some("Ok")) => {
+                                    self.sema.core_result_gid()
+                                }
+                                (Some("Break"), Some("Continue"))
+                                | (Some("Continue"), Some("Break")) => self
+                                    .sema
+                                    .core_mod_id
+                                    .and_then(|cm| {
+                                        self.sema.modules[cm].submodules.get("ops").copied()
+                                    })
+                                    .and_then(|om| {
+                                        self.sema.modules[om]
+                                            .generic_types
+                                            .get("ControlFlow")
+                                            .copied()
+                                    }),
+                                _ => None,
+                            } {
                         self.sema
                             .instantiate_generic_type_mono(
-                                res_gid,
+                                target_gid,
                                 vec![MonoArg::Type(exp_ty), MonoArg::Type(exp_ty)],
                                 scrutinee.span,
                             )
@@ -4032,7 +4046,9 @@ impl<'a> BodyChecker<'a> {
                                     Some(fut_out),
                                     v.span,
                                 )?;
-                                self.inferred_ret.get_or_insert(e.ty);
+                                if e.ty != TY_NEVER {
+                                    self.inferred_ret.get_or_insert(e.ty);
+                                }
                                 Some(Box::new(e))
                             } else if self.inferred_ret.is_none() && is_bare_none_path(v) {
                                 let prov = self
@@ -4062,7 +4078,9 @@ impl<'a> BodyChecker<'a> {
                                     Some(Box::new(e))
                                 } else {
                                     let e = self.check_expr(v, None)?;
-                                    self.inferred_ret = Some(e.ty);
+                                    if e.ty != TY_NEVER {
+                                        self.inferred_ret = Some(e.ty);
+                                    }
                                     Some(Box::new(e))
                                 }
                             } else if self.inferred_ret.is_none()
@@ -4163,7 +4181,9 @@ impl<'a> BodyChecker<'a> {
                                     Some(Box::new(e))
                                 } else {
                                     let e = self.check_expr(v, None)?;
-                                    self.inferred_ret = Some(e.ty);
+                                    if e.ty != TY_NEVER {
+                                        self.inferred_ret = Some(e.ty);
+                                    }
                                     Some(Box::new(e))
                                 }
                             } else if self.inferred_ret.is_none()
@@ -4385,7 +4405,9 @@ impl<'a> BodyChecker<'a> {
                                 let target = match self.inferred_ret {
                                     Some(t) => t,
                                     None => {
-                                        self.inferred_ret = Some(e.ty);
+                                        if e.ty != TY_NEVER {
+                                            self.inferred_ret = Some(e.ty);
+                                        }
                                         e.ty
                                     }
                                 };
@@ -5815,6 +5837,24 @@ impl<'a> BodyChecker<'a> {
                 };
                 // Check non-`Bound::Unbounded` tuple elements first so `(Bound::Excluded(i), Bound::Unbounded)`
                 // can infer `Bound<T>` for the sibling `Unbounded` variant.
+                let partial_tup: Option<(usize, Vec<TypeExpr>, Option<SubstEnv>)> =
+                    if exp_elems.is_none() {
+                        self.expected_partial_ty
+                            .clone()
+                            .or_else(|| {
+                                (self.scopes.len() <= 2)
+                                    .then(|| self.partial_rpit_ret.clone())
+                                    .flatten()
+                            })
+                            .and_then(|(m, te, sub)| match te.kind {
+                                TypeExprKind::Tuple(pts) if pts.len() == elems.len() => {
+                                    Some((m, pts, sub))
+                                }
+                                _ => None,
+                            })
+                    } else {
+                        None
+                    };
                 let mut sibling_bound_ty: Option<TypeId> = None;
                 for pass in [false, true] {
                     for (i, e) in elems.iter().enumerate() {
@@ -5828,7 +5868,23 @@ impl<'a> BodyChecker<'a> {
                         } else {
                             None
                         });
-                        let he = self.check_expr(e, et)?;
+                        let prev_ep = if et.is_none()
+                            && let Some((pm, ref pts, ref psub)) = partial_tup
+                            && !matches!(pts[i].kind, TypeExprKind::Infer)
+                        {
+                            Some(self.expected_partial_ty.replace((
+                                pm,
+                                pts[i].clone(),
+                                psub.clone(),
+                            )))
+                        } else {
+                            None
+                        };
+                        let he_res = self.check_expr(e, et);
+                        if let Some(prev) = prev_ep {
+                            self.expected_partial_ty = prev;
+                        }
+                        let he = he_res?;
                         let he = if let Some(t) = et {
                             self.coerce_expr(he, t)?
                         } else {
@@ -7728,6 +7784,7 @@ impl<'a> BodyChecker<'a> {
                         | "VecDeque"
                         | "BinaryHeap"
                         | "IndexSet"
+                        | "UnordSet"
                         | "BTreeMap"
                         | "HashMap"
                         | "IndexMap"
@@ -8056,6 +8113,7 @@ impl<'a> BodyChecker<'a> {
                             | "VecDeque"
                             | "BinaryHeap"
                             | "IndexSet"
+                            | "UnordSet"
                             | "BTreeMap"
                             | "HashMap"
                             | "IndexMap"

@@ -1570,7 +1570,7 @@ impl Sema {
             let imp_mod = self.generic_impls[idx].mod_id;
             let imp_file = self.generic_impls[idx].file;
             let block = Rc::clone(&self.generic_impls[idx].block);
-            if let Some(subst) = self.match_impl_target_with_trait_args_where(
+            if let Some(mut subst) = self.match_impl_target_with_trait_args_where(
                 &block.generics,
                 &block.target,
                 target_ty,
@@ -1582,6 +1582,20 @@ impl Sema {
                 imp_mod,
                 false,
             ) {
+                self.bind_generic_trait_bound_args(
+                    &block.generics,
+                    imp_mod,
+                    Some(target_ty),
+                    &mut subst,
+                );
+                if !block.where_trait_bounds.is_empty() {
+                    self.bind_where_trait_bound_args(
+                        &block.where_trait_bounds,
+                        imp_mod,
+                        Some(target_ty),
+                        &mut subst,
+                    );
+                }
                 let item = &block.items[item_idx];
                 if let ItemKind::Fn(f) = &item.kind {
                     if self.generic_impls.len() == cur_len {
@@ -1766,7 +1780,7 @@ impl Sema {
                 let saved = core::mem::take(&mut self.subst_stack);
                 let cand = resolve_imp_args(self, imp_targs, imp_mod);
                 self.subst_stack = saved;
-                if !cand.is_empty() {
+                if cand.iter().any(Option::is_some) {
                     if !any_match {
                         merged = Some(cand);
                         any_match = true;
@@ -1798,7 +1812,7 @@ impl Sema {
                     let saved = core::mem::take(&mut self.subst_stack);
                     let cand = resolve_imp_args(self, imp_targs, imp_mod);
                     self.subst_stack = saved;
-                    if !cand.is_empty() {
+                    if cand.iter().any(Option::is_some) {
                         if !any_match {
                             merged = Some(cand);
                             any_match = true;
@@ -1860,7 +1874,7 @@ impl Sema {
                 });
                 let cand = resolve_imp_args(self, imp_targs, imp_mod);
                 self.pop_subst();
-                if !cand.is_empty() {
+                if cand.iter().any(Option::is_some) {
                     if !any_match {
                         merged = Some(cand);
                         any_match = true;

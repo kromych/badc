@@ -137,8 +137,18 @@ impl<'a> BodyChecker<'a> {
                     }) {
                         ty_ref_depth <= ref_depth_of(&self.sema.types, cty)
                     } else {
-                        self.resolve_pat_enum_variant(core::slice::from_ref(name), inner)
-                            .is_none()
+                        let is_unit_struct = matches!(
+                            self.sema.types.get(inner),
+                            TypeKind::Struct(st) if st.fields.is_empty()
+                        ) && self.sema.resolve_type_path(
+                            core::slice::from_ref(name),
+                            self.mod_id,
+                            self.self_ty,
+                        ) == Some(inner);
+                        !is_unit_struct
+                            && self
+                                .resolve_pat_enum_variant(core::slice::from_ref(name), inner)
+                                .is_none()
                     }
                 }
                 PatKind::Ident { subpat: None, .. } => true,
@@ -242,6 +252,21 @@ impl<'a> BodyChecker<'a> {
                                 discriminant: disc,
                                 fields: Vec::new(),
                             },
+                            ty,
+                            span,
+                        });
+                    }
+                    if matches!(
+                        self.sema.types.get(ty),
+                        TypeKind::Struct(st) if st.fields.is_empty()
+                    ) && self.sema.resolve_type_path(
+                        core::slice::from_ref(name),
+                        self.mod_id,
+                        self.self_ty,
+                    ) == Some(ty)
+                    {
+                        return Ok(HirPat {
+                            kind: HirPatKind::Struct { fields: Vec::new() },
                             ty,
                             span,
                         });

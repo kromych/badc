@@ -1613,6 +1613,9 @@ impl Sema {
                         if let Ok(resolved) = self.resolve_type(te, imp_mod, Some(target_ty)) {
                             extra_types.push((name.clone(), resolved));
                             resolved_targs.push(resolved);
+                            if let Some(top) = self.subst_stack.last_mut() {
+                                top.types.insert(name.clone(), resolved);
+                            }
                         } else if overwrite_trait_params {
                             unresolved_trait_types.push(name.clone());
                         }
@@ -1625,9 +1628,59 @@ impl Sema {
                         },
                         None,
                     ) => {
-                        if let Ok(resolved) = self.resolve_type(dte, tmod, Some(target_ty)) {
+                        let resolved_def = self
+                            .resolve_type(dte, tmod, Some(target_ty))
+                            .ok()
+                            .or_else(|| {
+                                // Default like `I = <D as SolverDelegate>::Interner` when `D` is
+                                // not yet bound in `subst`: check `imp_generics` assoc bounds
+                                // (`D: SolverDelegate<Interner = I>`) where `I` is already bound.
+                                if let TypeExprKind::Qualified {
+                                    self_ty: qself,
+                                    trait_path: qtp,
+                                    assoc: qassoc,
+                                    ..
+                                } = &dte.kind
+                                    && let TypeExprKind::Path {
+                                        segs: qsegs,
+                                        args: qargs,
+                                    } = &qself.kind
+                                    && qsegs.len() == 1
+                                    && qargs.is_empty()
+                                {
+                                    let want_tlast = qtp.as_ref().and_then(|p| p.last());
+                                    for igp in imp_generics {
+                                        if let GenericParam::Type {
+                                            name: iname,
+                                            assoc_bounds,
+                                            ..
+                                        } = igp
+                                            && *iname == qsegs[0]
+                                        {
+                                            for (atp, aname, ate) in assoc_bounds {
+                                                if aname == qassoc
+                                                    && want_tlast
+                                                        .is_none_or(|w| atp.last() == Some(w))
+                                                    && let Ok(rt) = self.resolve_type(
+                                                        ate,
+                                                        imp_mod,
+                                                        Some(target_ty),
+                                                    )
+                                                {
+                                                    return Some(rt);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                None
+                            });
+                        if let Some(resolved) = resolved_def {
                             extra_types.push((name.clone(), resolved));
                             resolved_targs.push(resolved);
+                            if let Some(top) = self.subst_stack.last_mut() {
+                                top.types.insert(name.clone(), resolved);
+                            }
                         } else if overwrite_trait_params {
                             unresolved_trait_types.push(name.clone());
                         }

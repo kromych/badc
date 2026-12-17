@@ -210,6 +210,11 @@ pub mod cmp {
     impl PartialOrd for () { fn partial_cmp(&self, _other: &()) -> Option<Ordering> { Option::Some(Ordering::Equal) } }
     impl Ord for () { fn cmp(&self, _other: &()) -> Ordering { Ordering::Equal } }
 
+    impl PartialEq for ! { fn eq(&self, _other: &!) -> bool { match *self {} } }
+    impl Eq for ! {}
+    impl PartialOrd for ! { fn partial_cmp(&self, _other: &!) -> Option<Ordering> { match *self {} } }
+    impl Ord for ! { fn cmp(&self, _other: &!) -> Ordering { match *self {} } }
+
     impl PartialEq for f32 { fn eq(&self, other: &f32) -> bool { *self == *other } }
     impl PartialOrd for f32 {
         fn partial_cmp(&self, other: &f32) -> Option<Ordering> {

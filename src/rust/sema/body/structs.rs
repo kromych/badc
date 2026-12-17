@@ -762,6 +762,30 @@ impl<'a> BodyChecker<'a> {
         extra_field_hint: Option<(&str, TypeId)>,
         span: Span,
     ) -> Result<HirExpr, RustError> {
+        self.check_struct_lit_inner(
+            path,
+            ty_args,
+            fields,
+            base,
+            expected,
+            extra_field_hint,
+            &[],
+            span,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_struct_lit_inner(
+        &mut self,
+        path: &[String],
+        ty_args: &[GenericArg],
+        fields: &[(String, Expr)],
+        base: Option<&Expr>,
+        expected: Option<TypeId>,
+        extra_field_hint: Option<(&str, TypeId)>,
+        seed_ty_args: &[(usize, TypeId)],
+        span: Span,
+    ) -> Result<HirExpr, RustError> {
         // 1. Concrete struct or union literal (unless shadowed by a local enum struct variant
         //    whose fields match, e.g. `use ParseState::*; Level { level_start }`).
         if ty_args.is_empty()
@@ -935,6 +959,11 @@ impl<'a> BodyChecker<'a> {
                 &mut inf_consts,
                 tpl.mod_id,
             );
+            for &(idx, sty) in seed_ty_args {
+                if let Some(GenericParam::Type { name, .. }) = tpl.generics.get(idx) {
+                    inf_types.entry(name.clone()).or_insert(sty);
+                }
+            }
             if let Some((hfield, hty)) = extra_field_hint
                 && let Some(nf) = decl_fields.iter().find(|f| f.name == hfield)
             {
@@ -964,12 +993,29 @@ impl<'a> BodyChecker<'a> {
                 None
             };
 
+            let mut struct_bound_subst = SubstEnv::default();
+            if !tpl.generics.is_empty() {
+                self.sema.bind_generic_trait_bound_args(
+                    &tpl.generics,
+                    tpl.mod_id,
+                    None,
+                    &mut struct_bound_subst,
+                );
+            }
+            let struct_base_subst =
+                (!struct_bound_subst.trait_bound_args.is_empty()).then_some(&struct_bound_subst);
+
             let mut checked_fields: BTreeMap<String, HirExpr> = BTreeMap::new();
             for pass_deferred in [false, true] {
                 for (fname, fexpr) in fields {
                     let is_deferred = is_untyped_num_lit(fexpr)
                         || expr_needs_inference_hint(fexpr)
-                        || matches!(fexpr.kind, ExprKind::Closure { .. });
+                        || matches!(fexpr.kind, ExprKind::Closure { .. })
+                        || matches!(
+                            &fexpr.kind,
+                            ExprKind::StructLit { fields: ifs, .. }
+                                if ifs.iter().any(|(_, ie)| expr_needs_inference_hint(ie))
+                        );
                     if is_deferred != pass_deferred {
                         continue;
                     }
@@ -1018,7 +1064,7 @@ impl<'a> BodyChecker<'a> {
                             &nf.ty,
                             tpl.mod_id,
                             None,
-                            None,
+                            struct_base_subst,
                             &inf_types,
                             &inf_consts,
                         )
@@ -1280,7 +1326,7 @@ impl<'a> BodyChecker<'a> {
                                         &nf.ty,
                                         tpl.mod_id,
                                         None,
-                                        None,
+                                        struct_base_subst,
                                         &inf_types,
                                         &inf_consts,
                                     );
@@ -1344,13 +1390,100 @@ impl<'a> BodyChecker<'a> {
                                 &nf.ty,
                                 tpl.mod_id,
                                 None,
-                                None,
+                                struct_base_subst,
                                 &def_types,
                                 &def_consts,
                             );
                         }
                     }
-                    let hf = self.check_expr(fexpr, hint)?;
+                    let hf = if hint.is_none()
+                        && let ExprKind::StructLit {
+                            path: fpath,
+                            ty_args: fta,
+                            fields: ffields,
+                            base: fbase,
+                        } = &fexpr.kind
+                        && fta.is_empty()
+                        && let TypeExprKind::Path {
+                            segs: nf_segs,
+                            args: nf_args,
+                        } = &nf.ty.kind
+                        && !nf_args.is_empty()
+                        && let Some(nf_gid) = self
+                            .sema
+                            .resolve_generic_type_path(nf_segs, tpl.mod_id)
+                            .map(|g| self.unwrap_generic_type_alias(g))
+                        && self
+                            .sema
+                            .resolve_generic_type_path(fpath, self.mod_id)
+                            .map(|g| self.unwrap_generic_type_alias(g))
+                            == Some(nf_gid)
+                    {
+                        fn has_unbound_in_tpl(
+                            te: &TypeExpr,
+                            gens: &[GenericParam],
+                            inf_t: &BTreeMap<String, TypeId>,
+                        ) -> bool {
+                            match &te.kind {
+                                TypeExprKind::Path { segs, args } => {
+                                    (segs.len() == 1
+                                        && args.is_empty()
+                                        && !inf_t.contains_key(&segs[0])
+                                        && gens.iter().any(|gp| {
+                                            matches!(gp, GenericParam::Type { name, .. } if name == &segs[0])
+                                        }))
+                                        || args.iter().any(|ga| match ga {
+                                            GenericArg::Type(t) => {
+                                                has_unbound_in_tpl(t, gens, inf_t)
+                                            }
+                                            GenericArg::Const(_) => false,
+                                        })
+                                }
+                                TypeExprKind::Ref { inner, .. }
+                                | TypeExprKind::Ptr { inner, .. }
+                                | TypeExprKind::Slice(inner)
+                                | TypeExprKind::Array(inner, _) => {
+                                    has_unbound_in_tpl(inner, gens, inf_t)
+                                }
+                                TypeExprKind::Tuple(es) => {
+                                    es.iter().any(|e| has_unbound_in_tpl(e, gens, inf_t))
+                                }
+                                _ => false,
+                            }
+                        }
+                        let mut nested_seed = Vec::new();
+                        for (idx, ga) in nf_args.iter().enumerate() {
+                            if let GenericArg::Type(ate) = ga
+                                && !has_unbound_in_tpl(ate, &tpl.generics, &inf_types)
+                                && let Some(sty) = self.try_resolve_under(
+                                    ate,
+                                    tpl.mod_id,
+                                    None,
+                                    struct_base_subst,
+                                    &inf_types,
+                                    &inf_consts,
+                                )
+                            {
+                                nested_seed.push((idx, sty));
+                            }
+                        }
+                        if !nested_seed.is_empty() {
+                            self.check_struct_lit_inner(
+                                fpath,
+                                fta,
+                                ffields,
+                                fbase.as_deref(),
+                                None,
+                                None,
+                                &nested_seed,
+                                fexpr.span,
+                            )?
+                        } else {
+                            self.check_expr(fexpr, hint)?
+                        }
+                    } else {
+                        self.check_expr(fexpr, hint)?
+                    };
                     self.sema.unify_type_expr(
                         &nf.ty,
                         hf.ty,
@@ -1485,6 +1618,23 @@ impl<'a> BodyChecker<'a> {
                 &mut inf_consts,
                 tpl.mod_id,
             );
+            for &(idx, sty) in seed_ty_args {
+                if let Some(GenericParam::Type { name, .. }) = tpl.generics.get(idx) {
+                    inf_types.entry(name.clone()).or_insert(sty);
+                }
+            }
+            let mut struct_bound_subst = SubstEnv::default();
+            if !tpl.generics.is_empty() {
+                self.sema.bind_generic_trait_bound_args(
+                    &tpl.generics,
+                    tpl.mod_id,
+                    None,
+                    &mut struct_bound_subst,
+                );
+            }
+            let struct_base_subst =
+                (!struct_bound_subst.trait_bound_args.is_empty()).then_some(&struct_bound_subst);
+
             let mut checked_fields: BTreeMap<String, HirExpr> = BTreeMap::new();
             for pass_untyped in [false, true] {
                 for (fname, fexpr) in fields {
@@ -1502,7 +1652,14 @@ impl<'a> BodyChecker<'a> {
                         ));
                     };
                     let hint = self
-                        .try_resolve_under(nf_ty, tpl.mod_id, None, None, &inf_types, &inf_consts)
+                        .try_resolve_under(
+                            nf_ty,
+                            tpl.mod_id,
+                            None,
+                            struct_base_subst,
+                            &inf_types,
+                            &inf_consts,
+                        )
                         .or_else(|| {
                             self.unsized_slice_field_hint(
                                 nf_ty,
@@ -1514,7 +1671,94 @@ impl<'a> BodyChecker<'a> {
                                 &inf_consts,
                             )
                         });
-                    let hf = self.check_expr(fexpr, hint)?;
+                    let hf = if hint.is_none()
+                        && let ExprKind::StructLit {
+                            path: fpath,
+                            ty_args: fta,
+                            fields: ffields,
+                            base: fbase,
+                        } = &fexpr.kind
+                        && fta.is_empty()
+                        && let TypeExprKind::Path {
+                            segs: nf_segs,
+                            args: nf_args,
+                        } = &nf_ty.kind
+                        && !nf_args.is_empty()
+                        && let Some(nf_gid) = self
+                            .sema
+                            .resolve_generic_type_path(nf_segs, tpl.mod_id)
+                            .map(|g| self.unwrap_generic_type_alias(g))
+                        && self
+                            .sema
+                            .resolve_generic_type_path(fpath, self.mod_id)
+                            .map(|g| self.unwrap_generic_type_alias(g))
+                            == Some(nf_gid)
+                    {
+                        fn has_unbound_in_tpl(
+                            te: &TypeExpr,
+                            gens: &[GenericParam],
+                            inf_t: &BTreeMap<String, TypeId>,
+                        ) -> bool {
+                            match &te.kind {
+                                TypeExprKind::Path { segs, args } => {
+                                    (segs.len() == 1
+                                        && args.is_empty()
+                                        && !inf_t.contains_key(&segs[0])
+                                        && gens.iter().any(|gp| {
+                                            matches!(gp, GenericParam::Type { name, .. } if name == &segs[0])
+                                        }))
+                                        || args.iter().any(|ga| match ga {
+                                            GenericArg::Type(t) => {
+                                                has_unbound_in_tpl(t, gens, inf_t)
+                                            }
+                                            GenericArg::Const(_) => false,
+                                        })
+                                }
+                                TypeExprKind::Ref { inner, .. }
+                                | TypeExprKind::Ptr { inner, .. }
+                                | TypeExprKind::Slice(inner)
+                                | TypeExprKind::Array(inner, _) => {
+                                    has_unbound_in_tpl(inner, gens, inf_t)
+                                }
+                                TypeExprKind::Tuple(es) => {
+                                    es.iter().any(|e| has_unbound_in_tpl(e, gens, inf_t))
+                                }
+                                _ => false,
+                            }
+                        }
+                        let mut nested_seed = Vec::new();
+                        for (idx, ga) in nf_args.iter().enumerate() {
+                            if let GenericArg::Type(ate) = ga
+                                && !has_unbound_in_tpl(ate, &tpl.generics, &inf_types)
+                                && let Some(sty) = self.try_resolve_under(
+                                    ate,
+                                    tpl.mod_id,
+                                    None,
+                                    struct_base_subst,
+                                    &inf_types,
+                                    &inf_consts,
+                                )
+                            {
+                                nested_seed.push((idx, sty));
+                            }
+                        }
+                        if !nested_seed.is_empty() {
+                            self.check_struct_lit_inner(
+                                fpath,
+                                fta,
+                                ffields,
+                                fbase.as_deref(),
+                                None,
+                                None,
+                                &nested_seed,
+                                fexpr.span,
+                            )?
+                        } else {
+                            self.check_expr(fexpr, hint)?
+                        }
+                    } else {
+                        self.check_expr(fexpr, hint)?
+                    };
                     self.sema.unify_type_expr(
                         nf_ty,
                         hf.ty,

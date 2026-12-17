@@ -1008,6 +1008,12 @@ pub mod collections {
         }
 
         impl<T: Eq + Hash, S: BuildHasher> HashSet<T, S> {
+            pub fn entry(&mut self, value: T) -> Entry<T> {
+                match self.map.entry(value) {
+                    super::hash_map::Entry::Occupied(inner) => Entry::Occupied(OccupiedEntry { inner }),
+                    super::hash_map::Entry::Vacant(inner) => Entry::Vacant(VacantEntry { inner }),
+                }
+            }
             pub fn insert(&mut self, value: T) -> bool {
                 self.map.insert(value, ()).is_none()
             }
@@ -1084,6 +1090,55 @@ pub mod collections {
                     a: self.difference(other),
                     b: other.difference(self),
                 }
+            }
+        }
+
+        pub struct OccupiedEntry<T> {
+            inner: super::hash_map::OccupiedEntry<T, ()>,
+        }
+        impl<T> OccupiedEntry<T> {
+            pub fn get(&self) -> &T {
+                self.inner.key()
+            }
+            pub fn remove(self) -> T {
+                self.inner.remove_entry().0
+            }
+        }
+
+        pub struct VacantEntry<T> {
+            inner: super::hash_map::VacantEntry<T, ()>,
+        }
+        impl<T> VacantEntry<T> {
+            pub fn get(&self) -> &T {
+                self.inner.key()
+            }
+            pub fn into_value(self) -> T {
+                self.inner.into_key()
+            }
+            pub fn insert(self) {
+                let _ = self.inner.insert(());
+            }
+        }
+
+        pub enum Entry<T> {
+            Occupied(OccupiedEntry<T>),
+            Vacant(VacantEntry<T>),
+        }
+        impl<T> Entry<T> {
+            pub fn get(&self) -> &T {
+                match self {
+                    Entry::Occupied(e) => e.get(),
+                    Entry::Vacant(e) => e.get(),
+                }
+            }
+            pub fn insert(self) {
+                match self {
+                    Entry::Occupied(_) => {}
+                    Entry::Vacant(e) => e.insert(),
+                }
+            }
+            pub fn or_insert(self) {
+                self.insert();
             }
         }
 

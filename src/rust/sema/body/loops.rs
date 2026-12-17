@@ -2652,6 +2652,90 @@ impl<'a> BodyChecker<'a> {
         if inner_exp.is_none() && expected.is_some() && self.try_ok_hint.is_none() {
             self.try_ok_hint = expected;
         }
+        let mut err_yeet_inner = inner;
+        while let ExprKind::Block { block, .. } = &err_yeet_inner.kind
+            && block.stmts.is_empty()
+            && let Some(t) = block.tail.as_deref()
+        {
+            err_yeet_inner = t;
+        }
+        if let ExprKind::Call { callee, args } = &err_yeet_inner.kind
+            && args.len() == 1
+            && matches!(&args[0].kind, ExprKind::Tuple(es) if es.is_empty())
+            && let ExprKind::Path {
+                segs,
+                parent_ty_args,
+                ty_args,
+            } = &callee.kind
+            && parent_ty_args.is_empty()
+            && ty_args.is_empty()
+            && segs.last().map(String::as_str) == Some("Err")
+            && segs.len() == 5
+            && segs[0].is_empty()
+            && segs[1] == "core"
+            && segs[2] == "result"
+            && segs[3] == "Result"
+        {
+            let eff_ret_ty = if self.is_inferring_ret && self.ret_ty == TY_UNIT {
+                self.provisional_try_ret.or(self.inferred_ret)
+            } else {
+                Some(self.ret_ty)
+            };
+            if let Some(rt) = eff_ret_ty
+                && let TypeKind::Enum(ret_et) = self.sema.types.get(rt).clone()
+                && let Some((r_none_idx, r_none_disc)) = ret_et
+                    .variants
+                    .iter()
+                    .enumerate()
+                    .find(|(_, v)| v.name == "None" && v.fields.is_empty())
+                    .map(|(i, v)| (i, v.discriminant))
+            {
+                let ret_val = HirExpr {
+                    kind: HirExprKind::EnumInit {
+                        variant_idx: r_none_idx,
+                        discriminant: r_none_disc,
+                        fields: Vec::new(),
+                    },
+                    ty: rt,
+                    span,
+                };
+                let early = if let Some(lbl) = self.try_block_label {
+                    HirExpr {
+                        kind: HirExprKind::Break {
+                            label_id: lbl,
+                            value: Some(Box::new(ret_val)),
+                        },
+                        ty: TY_NEVER,
+                        span,
+                    }
+                } else {
+                    HirExpr {
+                        kind: HirExprKind::Return {
+                            value: Some(Box::new(ret_val)),
+                        },
+                        ty: TY_NEVER,
+                        span,
+                    }
+                };
+                self.try_ok_hint = prev_try_ok;
+                self.try_err_hint = prev_try_err;
+                if set_try_csig {
+                    self.expected_closure_sig = saved_try_csig;
+                }
+                return Ok(early);
+            }
+        }
+        let inner_exp = if inner_exp.is_none()
+            && super::ast_util::is_bare_none_path(inner)
+            && let Some(ogid) = self.sema.core_option_gid()
+            && let Ok(opt_unit) =
+                self.sema
+                    .instantiate_generic_type_mono(ogid, vec![MonoArg::Type(TY_UNIT)], span)
+        {
+            Some(opt_unit)
+        } else {
+            inner_exp
+        };
         let he_res = self.check_expr(inner, inner_exp);
         self.try_ok_hint = prev_try_ok;
         self.try_err_hint = prev_try_err;

@@ -200,6 +200,48 @@ impl<'a> BodyChecker<'a> {
                         .call_core_helper("array", "map", ty_args, arr_val, args, expected, span)
                         .map(Some);
                 }
+                "try_map" if args.len() == 1 => {
+                    let arr_val = if is_ref {
+                        HirExpr {
+                            kind: HirExprKind::Unary {
+                                op: UnaryOp::Deref,
+                                expr: Box::new(recv),
+                            },
+                            ty: self.sema.types.intern_array(elem, len),
+                            span,
+                        }
+                    } else {
+                        recv
+                    };
+                    let eff_exp = expected.or_else(|| {
+                        let r_ty = match &args[0].kind {
+                            ExprKind::Closure { params, body, .. } if params.len() == 1 => {
+                                let mark = self.hint_env.len();
+                                self.push_pat_hint_bindings(&params[0].pat, elem, "");
+                                let bt = self.quick_infer_expr_ty(body);
+                                self.hint_env.truncate(mark);
+                                bt
+                            }
+                            _ => None,
+                        }?;
+                        let try_tid = self.sema.core_trait_id("ops", "Try")?;
+                        let out_elem =
+                            self.sema
+                                .resolve_assoc_type(r_ty, Some(try_tid), "Output")?;
+                        let (rgid, mut rmargs) = self.sema.mono_type_origin.get(&r_ty)?.clone();
+                        let out_arr = self.sema.types.intern_array(out_elem, len);
+                        let pos = rmargs
+                            .iter()
+                            .position(|ma| matches!(ma, MonoArg::Type(t) if *t == out_elem))?;
+                        rmargs[pos] = MonoArg::Type(out_arr);
+                        self.sema
+                            .instantiate_generic_type_mono(rgid, rmargs, span)
+                            .ok()
+                    });
+                    return self
+                        .call_core_helper("array", "try_map", ty_args, arr_val, args, eff_exp, span)
+                        .map(Some);
+                }
                 "each_ref" | "each_mut" if args.is_empty() => {
                     let is_mut_each = method == "each_mut";
                     let arr_ref = if is_ref {
@@ -363,6 +405,41 @@ impl<'a> BodyChecker<'a> {
                         )?
                     {
                         return Ok(Some(ranged));
+                    }
+                    if method == "get_disjoint_mut" && args.len() == 1 {
+                        let is_usize_arr = match &args[0].kind {
+                            ExprKind::Array(es) if !es.is_empty() => es.iter().all(|e| {
+                                !matches!(e.kind, ExprKind::Range { .. })
+                                    && self
+                                        .quick_infer_expr_ty(e)
+                                        .is_none_or(|t| self.sema.types.is_int(t))
+                            }),
+                            ExprKind::ArrayRepeat { value, .. } => {
+                                !matches!(value.kind, ExprKind::Range { .. })
+                                    && self
+                                        .quick_infer_expr_ty(value)
+                                        .is_none_or(|t| self.sema.types.is_int(t))
+                            }
+                            _ => self.quick_infer_expr_ty(&args[0]).is_some_and(|at| {
+                                matches!(
+                                    self.sema.types.get(at),
+                                    TypeKind::Array { elem: TY_USIZE, .. }
+                                )
+                            }),
+                        };
+                        if is_usize_arr {
+                            return self
+                                .call_core_helper(
+                                    "slice",
+                                    "get_disjoint_mut_indices",
+                                    ty_args,
+                                    sl_expr,
+                                    args,
+                                    expected,
+                                    span,
+                                )
+                                .map(Some);
+                        }
                     }
                     return self
                         .call_core_helper("slice", method, ty_args, sl_expr, args, expected, span)
@@ -1108,6 +1185,41 @@ impl<'a> BodyChecker<'a> {
                         )?
                     {
                         return Ok(Some(ranged));
+                    }
+                    if method == "get_disjoint_mut" && args.len() == 1 {
+                        let is_usize_arr = match &args[0].kind {
+                            ExprKind::Array(es) if !es.is_empty() => es.iter().all(|e| {
+                                !matches!(e.kind, ExprKind::Range { .. })
+                                    && self
+                                        .quick_infer_expr_ty(e)
+                                        .is_none_or(|t| self.sema.types.is_int(t))
+                            }),
+                            ExprKind::ArrayRepeat { value, .. } => {
+                                !matches!(value.kind, ExprKind::Range { .. })
+                                    && self
+                                        .quick_infer_expr_ty(value)
+                                        .is_none_or(|t| self.sema.types.is_int(t))
+                            }
+                            _ => self.quick_infer_expr_ty(&args[0]).is_some_and(|at| {
+                                matches!(
+                                    self.sema.types.get(at),
+                                    TypeKind::Array { elem: TY_USIZE, .. }
+                                )
+                            }),
+                        };
+                        if is_usize_arr {
+                            return self
+                                .call_core_helper(
+                                    "slice",
+                                    "get_disjoint_mut_indices",
+                                    ty_args,
+                                    sl_expr,
+                                    args,
+                                    expected,
+                                    span,
+                                )
+                                .map(Some);
+                        }
                     }
                     return self
                         .call_core_helper("slice", method, ty_args, sl_expr, args, expected, span)

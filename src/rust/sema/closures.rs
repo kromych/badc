@@ -908,6 +908,20 @@ impl<'a> BodyChecker<'a> {
         } else {
             None
         };
+        let body_is_unit_loop = explicit_ret.is_none() && {
+            let mut cur = body;
+            while let ExprKind::Block { block, .. } = &cur.kind {
+                if let Some(t) = block.tail.as_deref() {
+                    cur = t;
+                } else {
+                    break;
+                }
+            }
+            matches!(
+                cur.kind,
+                ExprKind::For { .. } | ExprKind::While { .. } | ExprKind::WhileLet { .. }
+            )
+        };
         let mut inner_bc = BodyChecker {
             sema: self.sema,
             mod_id: self.mod_id,
@@ -919,7 +933,8 @@ impl<'a> BodyChecker<'a> {
             } else {
                 explicit_ret.unwrap_or(TY_UNIT)
             },
-            is_inferring_ret: explicit_ret.is_none() || explicit_ret_is_unsized,
+            is_inferring_ret: (explicit_ret.is_none() && !body_is_unit_loop)
+                || explicit_ret_is_unsized,
             rpit_needs_recheck: false,
             inferred_ret: None,
             provisional_try_ret: None,

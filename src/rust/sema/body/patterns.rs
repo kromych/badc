@@ -595,7 +595,9 @@ impl<'a> BodyChecker<'a> {
                 elems,
                 rest_pos,
             } => {
-                if let Some((enum_ty, v_idx)) = self.resolve_pat_enum_variant(path, ty) {
+                if let Some((enum_ty, v_idx)) = self.resolve_pat_enum_variant(path, ty)
+                    && (enum_ty == ty || self.resolve_pat_struct(path, ty) != Some(ty))
+                {
                     if enum_ty != ty {
                         return Err(RustError::new(
                             Phase::Sema,
@@ -656,7 +658,9 @@ impl<'a> BodyChecker<'a> {
                 fields,
                 rest: _,
             } => {
-                if let Some((enum_ty, v_idx)) = self.resolve_pat_enum_variant(path, ty) {
+                if let Some((enum_ty, v_idx)) = self.resolve_pat_enum_variant(path, ty)
+                    && (enum_ty == ty || self.resolve_pat_struct(path, ty) != Some(ty))
+                {
                     if enum_ty != ty {
                         return Err(RustError::new(
                             Phase::Sema,
@@ -855,13 +859,27 @@ impl<'a> BodyChecker<'a> {
                         span,
                     });
                 }
-                if let Some(elem) = self.sema.types.fat_ptr_elem(ty).or_else(|| {
-                    if let TypeKind::Slice(e) = self.sema.types.get(ty) {
-                        Some(*e)
-                    } else {
-                        None
-                    }
-                }) {
+                let deref_slice_elem = self
+                    .sema
+                    .box_inner_ty(ty)
+                    .and_then(|bi| match self.sema.types.get(bi) {
+                        TypeKind::Slice(e) => Some(*e),
+                        _ => None,
+                    })
+                    .or_else(|| self.sema.vec_elem_ty(ty));
+                if let Some(elem) = self
+                    .sema
+                    .types
+                    .fat_ptr_elem(ty)
+                    .or_else(|| {
+                        if let TypeKind::Slice(e) = self.sema.types.get(ty) {
+                            Some(*e)
+                        } else {
+                            None
+                        }
+                    })
+                    .or(deref_slice_elem)
+                {
                     let elem_mode = match self.sema.types.get(ty) {
                         TypeKind::Ref { mutable, .. } => mode.enter_ref(*mutable),
                         _ => mode,
@@ -873,6 +891,9 @@ impl<'a> BodyChecker<'a> {
                     let rest_binding = if let Some(Some(bname)) = rest {
                         let rty = if matches!(self.sema.types.get(ty), TypeKind::Slice(_)) {
                             self.sema.types.intern_ref(mode == PatBindMode::RefMut, ty)
+                        } else if deref_slice_elem.is_some() {
+                            let sl = self.sema.types.intern_slice(elem);
+                            self.sema.types.intern_ref(mode == PatBindMode::RefMut, sl)
                         } else {
                             ty
                         };

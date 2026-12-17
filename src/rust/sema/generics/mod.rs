@@ -1480,7 +1480,12 @@ impl Sema {
         for idx in self.generic_impl_index_len..cur_len {
             let imp_mod = self.generic_impls[idx].mod_id;
             let target_gid = match &self.generic_impls[idx].block.target.kind {
-                TypeExprKind::Path { segs, .. } => self.resolve_generic_type_path(segs, imp_mod),
+                TypeExprKind::Path { segs, .. } => {
+                    self.resolve_generic_type_path(segs, imp_mod).or_else(|| {
+                        self.resolve_type_path(segs, imp_mod, None)
+                            .and_then(|tid| self.mono_type_origin.get(&tid).map(|&(g, _)| g))
+                    })
+                }
                 _ => None,
             };
             let unwrapped_gid = target_gid.map(|g| self.unwrap_generic_type_alias(g));
@@ -1651,7 +1656,11 @@ impl Sema {
                 self.push_subst(subst.clone());
                 let res = (|| -> Result<(ConstVal, TypeId), RustError> {
                     let cty = self.resolve_type(&cdecl.ty, imp_mod, Some(target_ty))?;
-                    self.eval_const_expr(&cdecl.init, Some(cty), imp_mod, Some(target_ty))
+                    match self.eval_const_expr(&cdecl.init, Some(cty), imp_mod, Some(target_ty)) {
+                        Ok(v) => Ok(v),
+                        Err(_) if cty == TY_UNIT => Ok((ConstVal::Unit, TY_UNIT)),
+                        Err(e) => Err(e),
+                    }
                 })();
                 self.pop_subst();
                 let touched = self.const_eval_touched_async;

@@ -682,6 +682,31 @@ impl<'a> BodyChecker<'a> {
                         span,
                     });
                 }
+            } else if let HirExprKind::Block {
+                label_id,
+                block:
+                    HirBlock {
+                        stmts,
+                        tail: Some(tail),
+                        span: blk_span,
+                        ..
+                    },
+            } = expr.kind.clone()
+                && let Ok(coerced_tail) = self.coerce_expr(*tail, target)
+            {
+                return Ok(HirExpr {
+                    kind: HirExprKind::Block {
+                        label_id,
+                        block: HirBlock {
+                            stmts,
+                            tail: Some(Box::new(coerced_tail)),
+                            ty: target,
+                            span: blk_span,
+                        },
+                    },
+                    ty: target,
+                    span,
+                });
             } else if is_cheap_hir_place(&expr) {
                 let mut coerced = Vec::with_capacity(st.elems.len());
                 let mut ok = true;
@@ -711,6 +736,68 @@ impl<'a> BodyChecker<'a> {
                         span,
                     });
                 }
+            } else {
+                let saved_locals_len = self.locals.len();
+                let tmp_lid =
+                    self.alloc_local(String::from("__tup_coerce"), src, false, false, span);
+                let tmp_expr = HirExpr {
+                    kind: HirExprKind::Local(tmp_lid),
+                    ty: src,
+                    span,
+                };
+                let mut coerced = Vec::with_capacity(st.elems.len());
+                let mut ok = true;
+                for (i, (&se, &te)) in st.elems.iter().zip(tt.elems.iter()).enumerate() {
+                    let fe = HirExpr {
+                        kind: HirExprKind::Field {
+                            base: Box::new(tmp_expr.clone()),
+                            field_idx: i,
+                            offset: st.offsets[i],
+                            is_packed: false,
+                        },
+                        ty: se,
+                        span,
+                    };
+                    match self.coerce_expr(fe, te) {
+                        Ok(ce) => coerced.push(ce),
+                        Err(_) => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if ok {
+                    return Ok(HirExpr {
+                        kind: HirExprKind::Block {
+                            label_id: None,
+                            block: HirBlock {
+                                stmts: vec![HirStmt::Let {
+                                    pat: HirPat {
+                                        kind: HirPatKind::Binding {
+                                            local: tmp_lid,
+                                            by_ref: false,
+                                            subpat: None,
+                                        },
+                                        ty: src,
+                                        span,
+                                    },
+                                    init: Some(expr),
+                                    span,
+                                }],
+                                tail: Some(Box::new(HirExpr {
+                                    kind: HirExprKind::TupleInit(coerced),
+                                    ty: target,
+                                    span,
+                                })),
+                                ty: target,
+                                span,
+                            },
+                        },
+                        ty: target,
+                        span,
+                    });
+                }
+                self.locals.truncate(saved_locals_len);
             }
         }
 

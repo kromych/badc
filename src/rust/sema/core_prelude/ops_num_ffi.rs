@@ -339,6 +339,28 @@ pub mod ops {
                 ControlFlow::Break(_) => crate::option::Option::None,
             }
         }
+        #[inline]
+        pub fn map_break<T, F: crate::ops::FnOnce(B) -> T>(self, f: F) -> ControlFlow<T, C> {
+            match self {
+                ControlFlow::Continue(c) => ControlFlow::Continue(c),
+                ControlFlow::Break(b) => ControlFlow::Break(f(b)),
+            }
+        }
+        #[inline]
+        pub fn map_continue<T, F: crate::ops::FnOnce(C) -> T>(self, f: F) -> ControlFlow<B, T> {
+            match self {
+                ControlFlow::Continue(c) => ControlFlow::Continue(f(c)),
+                ControlFlow::Break(b) => ControlFlow::Break(b),
+            }
+        }
+    }
+    impl<T> ControlFlow<T, T> {
+        #[inline]
+        pub fn into_value(self) -> T {
+            match self {
+                ControlFlow::Continue(x) | ControlFlow::Break(x) => x,
+            }
+        }
     }
 
     pub struct Yeet<T>(pub T);
@@ -435,6 +457,10 @@ pub mod ops {
 
     impl<O, E> Residual<O> for crate::result::Result<crate::convert::Infallible, E> {
         type TryType = crate::result::Result<O, E>;
+    }
+
+    impl<B, O> Residual<O> for ControlFlow<B, crate::convert::Infallible> {
+        type TryType = ControlFlow<B, O>;
     }
 
     impl<B, O> Residual<O> for ControlFlow<B, crate::convert::Infallible> {
@@ -1906,6 +1932,12 @@ impl bool {
     }
     pub fn partial_cmp(&self, other: &bool) -> crate::option::Option<crate::cmp::Ordering> {
         crate::option::Option::Some(self.cmp(other))
+    }
+    pub fn ok_or<E>(self, err: E) -> crate::result::Result<(), E> {
+        if self { crate::result::Result::Ok(()) } else { crate::result::Result::Err(err) }
+    }
+    pub fn ok_or_else<E, F: crate::ops::FnOnce() -> E>(self, err: F) -> crate::result::Result<(), E> {
+        if self { crate::result::Result::Ok(()) } else { crate::result::Result::Err(err()) }
     }
 }
 impl char {
@@ -4868,7 +4900,29 @@ pub mod range {
     pub struct RangeFrom<Idx> {
         pub start: Idx,
     }
-    pub use crate::ops::{RangeTo, RangeToInclusive};
+    pub use crate::ops::RangeTo;
+    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
+    pub struct RangeToInclusive<Idx> {
+        pub last: Idx,
+    }
+    impl<Idx: crate::cmp::PartialOrd> RangeToInclusive<Idx> {
+        pub fn contains<U: crate::cmp::PartialOrd<Idx>>(&self, item: &U) -> bool
+        where
+            Idx: crate::cmp::PartialOrd<U>,
+        {
+            *item <= self.last
+        }
+    }
+    impl<Idx> crate::convert::From<crate::ops::RangeToInclusive<Idx>> for RangeToInclusive<Idx> {
+        fn from(r: crate::ops::RangeToInclusive<Idx>) -> Self {
+            Self { last: r.end }
+        }
+    }
+    impl<Idx> crate::convert::From<RangeToInclusive<Idx>> for crate::ops::RangeToInclusive<Idx> {
+        fn from(r: RangeToInclusive<Idx>) -> Self {
+            Self { end: r.last }
+        }
+    }
     impl<Idx: crate::cmp::PartialOrd> Range<Idx> {
         pub fn contains<U: crate::cmp::PartialOrd<Idx>>(&self, item: &U) -> bool
         where

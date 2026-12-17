@@ -5648,3 +5648,222 @@ fn main() -> i32 {
         42,
     );
 }
+
+#[test]
+fn test_phase24_wave51_rustc_midtier_regressions() {
+    run_rust_both(
+        r#"
+#![feature(deref_patterns, iterator_try_collect, new_range_api, try_blocks)]
+
+use core::cell::RefCell;
+use core::marker::PhantomData;
+use core::ops::{ControlFlow, Deref};
+use core::range::RangeToInclusive;
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct Tag(u32);
+
+struct IndexVec<I, T> {
+    raw: Vec<T>,
+    _m: PhantomData<I>,
+}
+
+impl<I, T> IndexVec<I, T> {
+    fn new() -> Self {
+        Self { raw: Vec::new(), _m: PhantomData }
+    }
+    fn with_capacity(n: usize) -> Self {
+        Self { raw: Vec::with_capacity(n), _m: PhantomData }
+    }
+    fn push(&mut self, v: T) {
+        self.raw.push(v);
+    }
+    fn len(&self) -> usize {
+        self.raw.len()
+    }
+}
+
+impl<I, T> FromIterator<T> for IndexVec<I, T> {
+    fn from_iter<It: IntoIterator<Item = T>>(iter: It) -> Self {
+        Self { raw: iter.into_iter().collect(), _m: PhantomData }
+    }
+}
+
+struct DerefWrap<T>(Vec<T>);
+impl<T> Deref for DerefWrap<T> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
+        &self.raw_slice()
+    }
+}
+impl<T> DerefWrap<T> {
+    fn raw_slice(&self) -> &[T] {
+        &self.0
+    }
+}
+
+trait Score {
+    fn score(&self) -> i32;
+}
+struct Item(i32);
+impl Score for Item {
+    fn score(&self) -> i32 {
+        self.0
+    }
+}
+
+fn check_nested_ref_lub<'a>(flag: bool, a: &'a &'a DerefWrap<i32>, b: &'a [i32]) -> &'a [i32] {
+    if flag { a } else { b }
+}
+
+fn check_try_collect() -> Result<IndexVec<Tag, IndexVec<u32, i32>>, &'static str> {
+    let groups: &[&[i32]] = &[&[1, 2], &[3, 4]];
+    let out = groups
+        .iter()
+        .map(|g| g.iter().map(|&x| Ok::<i32, &'static str>(x * 2)).try_collect::<IndexVec<_, _>>())
+        .try_collect::<IndexVec<Tag, _>>()?;
+    Ok(out)
+}
+
+fn check_result_idxvec_collect() -> Result<IndexVec<Tag, i32>, &'static str> {
+    let vals: &[i32] = &[5, 6];
+    let out = vals
+        .iter()
+        .map(|&x| Ok::<i32, &'static str>(x + 1))
+        .collect::<Result<IndexVec<Tag, _>, _>>()?;
+    Ok(out)
+}
+
+fn check_tuple_block_coercion(flag: bool) -> (Box<dyn Score>, i32) {
+    if flag {
+        let b = Box::new(Item(7));
+        (b, 1)
+    } else {
+        (Box::new(Item(9)), 2)
+    }
+}
+
+fn check_guard_shadow_and_err_assign(opt: Option<u32>, xs: &[u32]) -> i32 {
+    let mut picked = None;
+    match xs {
+        [a] if let Some(opt) = opt => {
+            picked = Some((opt, *a));
+        }
+        _ => {}
+    }
+
+    struct LocalErr;
+    let mut acc = if xs.is_empty() { Err(LocalErr) } else { Ok(None) };
+    for &x in xs {
+        if let Ok(cur) = acc {
+            if let Some(prev) = cur {
+                if prev != x {
+                    acc = Err(LocalErr);
+                }
+            } else {
+                acc = Ok(Some(x));
+            }
+        }
+    }
+    let a_val = match acc {
+        Ok(Some(v)) => v as i32,
+        _ => 0,
+    };
+    let p_val = match picked {
+        Some((p, q)) => (p + q) as i32,
+        None => 0,
+    };
+    a_val + p_val
+}
+
+fn check_try_block_deferred_init(v: Option<i32>) -> i32 {
+    let slot;
+    let res: Option<i32> = try {
+        slot = v?;
+        slot + 10
+    };
+    res.unwrap_or(0)
+}
+
+fn check_closure_ref_deref_merge(a: Option<Box<i32>>, b: &[i32]) -> i32 {
+    let mut sum = 0;
+    let mut visit = |p: &_, acc: &mut i32| {
+        *acc += *p;
+    };
+    match 0u32 {
+        0 => {
+            if let Some(r) = a.as_ref() {
+                visit(r, &mut sum);
+            }
+        }
+        _ => {
+            for r in b.iter() {
+                visit(r, &mut sum);
+            }
+        }
+    }
+    sum
+}
+
+macro_rules! assign_status {
+    ($st:ident = $v:expr) => {
+        $st = $v;
+    };
+}
+
+fn main() -> i32 {
+    let r = RangeToInclusive { last: 9u128 };
+    assert_eq!(r.last, 9);
+
+    let cf: ControlFlow<i32, i32> = ControlFlow::Continue(4);
+    assert_eq!(cf.map_continue(|x| x + 1).into_value(), 5);
+    assert_eq!(true.ok_or(7i32), Ok(()));
+    assert_eq!(false.ok_or_else(|| 7i32), Err(7i32));
+
+    let rc = RefCell::new(3i32);
+    let old = rc.replace_with(|v| *v + 4);
+    assert_eq!(old, 3);
+    assert_eq!(*rc.borrow(), 7);
+
+    let bx: Box<[i32]> = vec![10, 20].into_boxed_slice();
+    let bsum = match bx {
+        [x, y] => x + y,
+        _ => 0,
+    };
+    assert_eq!(bsum, 30);
+
+    let w = DerefWrap(vec![1, 2, 3]);
+    let wr = &w;
+    let sl = check_nested_ref_lub(true, &wr, &[9]);
+    assert_eq!(sl.len(), 3);
+
+    let nested = check_try_collect().unwrap();
+    assert_eq!(nested.len(), 2);
+    assert_eq!(nested.raw[1].raw[1], 8);
+
+    let flat = check_result_idxvec_collect().unwrap();
+    assert_eq!(flat.raw[0], 6);
+
+    let mut vinfo = IndexVec::<Tag, _>::with_capacity(2);
+    vinfo.push(11u32);
+    assert_eq!(vinfo.raw[0], 11);
+
+    let (sc, n) = check_tuple_block_coercion(true);
+    assert_eq!(sc.score() + n, 8);
+
+    assert_eq!(check_guard_shadow_and_err_assign(Some(5), &[4]), 13);
+
+    let cnt: Option<u64> = Some(0);
+    assert!(Some(0) == cnt);
+
+    assert_eq!(check_try_block_deferred_init(Some(12)), 22);
+    assert_eq!(check_closure_ref_deref_merge(Some(Box::new(3)), &[4, 5]), 3);
+
+    let mut st = 0i32;
+    assign_status!(st = 42);
+    st
+}
+"#,
+        42,
+    );
+}

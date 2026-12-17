@@ -383,6 +383,38 @@ pub mod env {
         SplitPaths { items, idx: 0 }
     }
 
+    #[derive(Debug, Clone)]
+    pub struct JoinPathsError {
+        _priv: (),
+    }
+    impl crate::fmt::Display for JoinPathsError {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            f.write_str("failed to join paths")
+        }
+    }
+    impl crate::error::Error for JoinPathsError {}
+
+    pub fn join_paths<I, T>(paths: I) -> crate::result::Result<crate::ffi::OsString, JoinPathsError>
+    where
+        I: crate::iter::IntoIterator<Item = T>,
+        T: crate::convert::AsRef<crate::ffi::OsStr>,
+    {
+        #[cfg(windows)]
+        let sep = ";";
+        #[cfg(not(windows))]
+        let sep = ":";
+        let mut out = crate::string::String::new();
+        let mut first = true;
+        for p in paths {
+            if !first {
+                out.push_str(sep);
+            }
+            first = false;
+            out.push_str(p.as_ref().to_str().unwrap_or(""));
+        }
+        crate::result::Result::Ok(crate::ffi::OsString::from(out))
+    }
+
     pub mod consts {
         #[cfg(target_os = "macos")]
         pub const OS: &str = "macos";

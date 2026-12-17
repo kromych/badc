@@ -2101,6 +2101,7 @@ impl<'a> BodyChecker<'a> {
                 self.provisional_try_ret = None;
                 let locals_snap = self.locals.len();
                 let wl_snap = self.sema.mono_worklist.len();
+                let uninit_snap = self.uninit_locals.clone();
                 let hblk = self.check_block(body, None)?;
                 let prov = self.provisional_try_ret.or(self.inferred_ret);
                 let body_ty = if hblk.ty == TY_NEVER {
@@ -2146,6 +2147,7 @@ impl<'a> BodyChecker<'a> {
                 if prov.is_some_and(|pt| pt != final_ty) {
                     self.locals.truncate(locals_snap);
                     self.sema.mono_worklist.truncate(wl_snap);
+                    self.uninit_locals = uninit_snap;
                     self.ret_ty = final_ty;
                     self.is_inferring_ret = false;
                     self.inferred_ret = None;
@@ -2215,7 +2217,7 @@ impl<'a> BodyChecker<'a> {
                     method.as_str(),
                     "map_err" | "ok_or" | "ok_or_else" | "context" | "with_context" | "optional" | "ok"
                 )
-                || (method == "collect"
+                || (matches!(method.as_str(), "collect" | "try_collect")
                     && !ty_args.is_empty()
                     && ty_args.iter().any(|ga| {
                         matches!(
@@ -2733,6 +2735,38 @@ impl<'a> BodyChecker<'a> {
                     .instantiate_generic_type_mono(ogid, vec![MonoArg::Type(TY_UNIT)], span)
         {
             Some(opt_unit)
+        } else if inner_exp.is_none()
+            && let ExprKind::Call { callee, args } = &err_yeet_inner.kind
+            && args.len() == 1
+            && let ExprKind::Path {
+                segs,
+                parent_ty_args,
+                ty_args,
+            } = &callee.kind
+            && parent_ty_args.is_empty()
+            && ty_args.is_empty()
+            && segs.last().map(String::as_str) == Some("Err")
+            && segs.len() == 5
+            && segs[0].is_empty()
+            && segs[1] == "core"
+            && segs[2] == "result"
+            && segs[3] == "Result"
+            && let Some(rgid) = self.sema.core_result_gid()
+            && let Some(infallible_ty) = self
+                .sema
+                .core_mod_id
+                .and_then(|cm| self.sema.modules[cm].submodules.get("convert").copied())
+                .and_then(|cvm| self.sema.modules[cvm].types.get("Infallible").copied())
+            && let Some(err_ty) = self
+                .quick_infer_expr_ty(&args[0])
+                .or_else(|| self.check_expr(&args[0], None).ok().map(|h| h.ty))
+            && let Ok(yeet_res_ty) = self.sema.instantiate_generic_type_mono(
+                rgid,
+                vec![MonoArg::Type(infallible_ty), MonoArg::Type(err_ty)],
+                span,
+            )
+        {
+            Some(yeet_res_ty)
         } else {
             inner_exp
         };
@@ -3855,6 +3889,29 @@ impl<'a> BodyChecker<'a> {
             ty: TY_NEVER,
             span,
         };
+        let out_is_uninhabited =
+            matches!(self.sema.types.get(out_ty), TypeKind::Enum(e) if e.variants.is_empty());
+        let match_ty = if out_is_uninhabited { TY_NEVER } else { out_ty };
+        let cont_body = if out_is_uninhabited {
+            HirExpr {
+                kind: HirExprKind::Match {
+                    scrutinee: Box::new(HirExpr {
+                        kind: HirExprKind::Local(cont_lid),
+                        ty: out_ty,
+                        span,
+                    }),
+                    arms: Vec::new(),
+                },
+                ty: TY_NEVER,
+                span,
+            }
+        } else {
+            HirExpr {
+                kind: HirExprKind::Local(cont_lid),
+                ty: out_ty,
+                span,
+            }
+        };
         Ok(Some(HirExpr {
             kind: HirExprKind::Match {
                 scrutinee: Box::new(branch_call),
@@ -3881,11 +3938,7 @@ impl<'a> BodyChecker<'a> {
                             span,
                         },
                         guard: None,
-                        body: HirExpr {
-                            kind: HirExprKind::Local(cont_lid),
-                            ty: out_ty,
-                            span,
-                        },
+                        body: cont_body,
                         span,
                     },
                     HirMatchArm {
@@ -3915,7 +3968,7 @@ impl<'a> BodyChecker<'a> {
                     },
                 ],
             },
-            ty: out_ty,
+            ty: match_ty,
             span,
         }))
     }

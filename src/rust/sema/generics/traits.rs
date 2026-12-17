@@ -136,7 +136,10 @@ impl Sema {
                     match &tpl.kind {
                         super::GenericTypeKind::Struct(_)
                         | super::GenericTypeKind::Enum(_)
-                        | super::GenericTypeKind::Union(_) => return ImplTargetHead::Generic(gid),
+                        | super::GenericTypeKind::Union(_)
+                        | super::GenericTypeKind::OpaqueAlias(_) => {
+                            return ImplTargetHead::Generic(gid);
+                        }
                         super::GenericTypeKind::Alias(rhs_te) => {
                             let h = self.classify_type_expr_head(
                                 rhs_te,
@@ -330,6 +333,14 @@ impl Sema {
             };
             let mut all_ok = true;
             for sp in &supers {
+                if let Some(last) = sp.last()
+                    && matches!(
+                        last.as_str(),
+                        "Sized" | "?Sized" | "Copy" | "Clone" | "Send" | "Sync" | "Unpin" | "Eq"
+                    )
+                {
+                    continue;
+                }
                 if let Some(stid) = self.resolve_trait_path(sp, tmod)
                     && !self.type_implements_trait_depth(concrete_ty, stid, &[], depth + 1)
                 {
@@ -532,6 +543,11 @@ impl Sema {
             {
                 return true;
             }
+        }
+        if let Some(&underlying) = self.opaque_alias_underlying.get(&concrete_ty)
+            && self.type_implements_trait_depth(underlying, trait_id, trait_arg_tys, depth + 1)
+        {
+            return true;
         }
         false
     }
@@ -1666,15 +1682,22 @@ impl Sema {
                 subst.consts.entry(k).or_insert(v);
             }
         }
-        let self_entry = subst
-            .trait_bound_args
-            .entry(String::from("Self"))
-            .or_default();
-        if !self_entry
+        let expected_type_args = targs
             .iter()
-            .any(|(t, a)| *t == tid && *a == resolved_targs)
-        {
-            self_entry.push((tid, resolved_targs));
+            .filter(|ga| matches!(ga, GenericArg::Type(_)))
+            .count();
+        if resolved_targs.len() >= expected_type_args {
+            let self_entry = subst
+                .trait_bound_args
+                .entry(String::from("Self"))
+                .or_default();
+            self_entry.retain(|(t, a)| *t != tid || a.len() >= resolved_targs.len());
+            if !self_entry
+                .iter()
+                .any(|(t, a)| *t == tid && *a == resolved_targs)
+            {
+                self_entry.push((tid, resolved_targs));
+            }
         }
     }
 

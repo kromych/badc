@@ -5010,3 +5010,190 @@ fn main() -> i32 {
         42,
     );
 }
+
+#[test]
+fn phase24_rustc_bringup_waves23_to_37() {
+    run_rust_both(
+        r#"
+use std::ops::ControlFlow;
+
+trait Visitor<'a> {
+    type Result;
+}
+trait Visitable<'a, V: Visitor<'a>> {
+    type Extra: Copy;
+    fn visit(&'a self, v: &mut V, extra: Self::Extra) -> V::Result;
+}
+struct MiniVec<T>(Option<T>);
+struct MiniIter<'a, T>(Option<&'a T>);
+impl<'a, T> Iterator for MiniIter<'a, T> {
+    type Item = &'a T;
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.take()
+    }
+}
+impl<'a, T> IntoIterator for &'a MiniVec<T> {
+    type Item = &'a T;
+    type IntoIter = MiniIter<'a, T>;
+    fn into_iter(self) -> MiniIter<'a, T> {
+        MiniIter(self.0.as_ref())
+    }
+}
+impl<'a, V: Visitor<'a>, T> Visitable<'a, V> for Option<T>
+where
+    T: Visitable<'a, V>,
+{
+    type Extra = T::Extra;
+    fn visit(&'a self, v: &mut V, extra: Self::Extra) -> V::Result {
+        if let Some(this) = self {
+            return this.visit(v, extra);
+        }
+        panic!()
+    }
+}
+impl<'a, V: Visitor<'a>> Visitable<'a, V> for u32 {
+    type Extra = ();
+    fn visit(&'a self, _v: &mut V, _extra: Self::Extra) -> V::Result {
+        panic!()
+    }
+}
+impl<'a, V: Visitor<'a>, T1, T2> Visitable<'a, V> for (T1, T2)
+where
+    T1: Visitable<'a, V, Extra = ()>,
+    T2: Visitable<'a, V, Extra = ()>,
+{
+    type Extra = ();
+    fn visit(&'a self, _v: &mut V, _extra: Self::Extra) -> V::Result {
+        panic!()
+    }
+}
+impl<'a, V: Visitor<'a>, T> Visitable<'a, V> for MiniVec<(u32, u32)>
+where
+    &'a MiniVec<(u32, u32)>: IntoIterator<Item = &'a T>,
+    T: 'a + Visitable<'a, V>,
+{
+    type Extra = <T as Visitable<'a, V>>::Extra;
+    fn visit(&'a self, v: &mut V, extra: Self::Extra) -> V::Result {
+        for i in self {
+            let _ = i.visit(v, extra);
+        }
+        panic!()
+    }
+}
+struct EmptyV;
+impl<'a> Visitor<'a> for EmptyV {
+    type Result = ();
+}
+
+trait Interner {}
+struct Ctx;
+impl Interner for Ctx {}
+trait TypeVisitor<I: Interner> {
+    type Result;
+}
+trait TypeVisitable<I: Interner> {
+    fn visit_with<V: TypeVisitor<I>>(&self, visitor: &mut V) -> V::Result;
+}
+struct SpanMark(u32);
+impl<I: Interner> TypeVisitable<I> for SpanMark {
+    fn visit_with<V: TypeVisitor<I>>(&self, _visitor: &mut V) -> V::Result {
+        panic!()
+    }
+}
+struct FlagVisitor;
+impl<I: Interner> TypeVisitor<I> for FlagVisitor {
+    type Result = ControlFlow<u32, ()>;
+}
+fn forward_visit<I: Interner, V: TypeVisitor<I>>(s: &SpanMark, v: &mut V) -> V::Result {
+    s.visit_with(v)
+}
+
+struct Holder<T, const A: bool, const B: bool>(T);
+type HolderAlias<T, const A: bool, const B: bool> = Holder<T, A, B>;
+impl<T, const A: bool, const B: bool> Holder<T, A, B> {
+    fn new(v: T) -> Self {
+        Holder(v)
+    }
+}
+fn make_holder<const A: bool, const B: bool>(v: u32) -> u32 {
+    let h = HolderAlias::<_, A, B>::new(v);
+    h.0 + if A { 1 } else { 0 } + if B { 2 } else { 0 }
+}
+
+trait FixedEnc {
+    type ByteArray;
+    fn from_bytes(b: &Self::ByteArray) -> Self;
+}
+impl FixedEnc for u32 {
+    type ByteArray = [u8; 4];
+    fn from_bytes(b: &[u8; 4]) -> Self {
+        u32::from_le_bytes(*b)
+    }
+}
+fn decode_fixed<T: FixedEnc<ByteArray = [u8; 4]>>(bytes: &[u8]) -> T {
+    if let Ok(fixed) = bytes.try_into() {
+        FixedEnc::from_bytes(fixed)
+    } else {
+        let fixed = [0u8; 4];
+        FixedEnc::from_bytes(&fixed)
+    }
+}
+
+trait ProcessSlice<T> {
+    fn process<F: FnOnce() -> u32>(self, fallback: F) -> u32;
+}
+impl ProcessSlice<u32> for &[u32] {
+    fn process<F: FnOnce() -> u32>(self, fallback: F) -> u32 {
+        if self.is_empty() { fallback() } else { self[0] }
+    }
+}
+
+fn check_let_chain(x: Option<u32>) -> Result<u32, ()> {
+    if let Some(x) = x && x > 0 {
+        Ok(x)
+    } else {
+        Err(())
+    }
+}
+
+fn main() -> i32 {
+    if false {
+        let x: Option<MiniVec<(u32, u32)>> = None;
+        let mut v = EmptyV;
+        Visitable::visit(&x, &mut v, ());
+        let mut fv = FlagVisitor;
+        let _cf: ControlFlow<u32, ()> = forward_visit::<Ctx, FlagVisitor>(&SpanMark(1), &mut fv);
+    }
+
+    assert_eq!(make_holder::<true, false>(10), 11);
+    assert_eq!(decode_fixed::<u32>(&[7, 0, 0, 0]), 7);
+
+    let data: &[u32] = &[12, 34];
+    let value = if false { &[] as &[_] } else { data };
+    assert_eq!(value.process(|| 99), 12);
+
+    assert_eq!(check_let_chain(Some(5)), Ok(5));
+    assert_eq!(check_let_chain(Some(0)), Err(()));
+
+    let chained: Vec<u32> = [1u32, 2].into_iter().chain(None).collect();
+    assert_eq!(chained, vec![1, 2]);
+    assert_eq!("abc".bytes().len(), 3);
+
+    let mut n = 0u32;
+    let from_fn_sum: u32 = std::iter::from_fn(|| {
+        if n < 3 {
+            n += 1;
+            Some(n)
+        } else {
+            None
+        }
+    })
+    .sum();
+    assert_eq!(from_fn_sum, 6);
+
+    42
+}
+"#,
+        42,
+    );
+}

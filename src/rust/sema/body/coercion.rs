@@ -45,6 +45,51 @@ impl<'a> BodyChecker<'a> {
             return Ok(expr);
         }
         let span = expr.span;
+        // Nominal generic TAIT (`#[define_opaque]`): transparently wrap/unwrap between
+        // the opaque alias wrapper struct and its underlying concrete type.
+        if self.sema.opaque_alias_underlying.get(&target) == Some(&src) {
+            return Ok(HirExpr {
+                kind: HirExprKind::StructInit {
+                    fields: vec![(0, expr)],
+                },
+                ty: target,
+                span,
+            });
+        }
+        if self.sema.opaque_alias_underlying.get(&src) == Some(&target) {
+            return Ok(HirExpr {
+                kind: HirExprKind::Field {
+                    base: Box::new(expr),
+                    field_idx: 0,
+                    offset: 0,
+                    is_packed: false,
+                },
+                ty: target,
+                span,
+            });
+        }
+        if let (
+            TypeKind::Ref {
+                mutable: sm,
+                inner: si,
+            },
+            TypeKind::Ref {
+                mutable: tm,
+                inner: ti,
+            },
+        ) = (
+            self.sema.types.get(src).clone(),
+            self.sema.types.get(target).clone(),
+        ) && (sm || !tm)
+            && (self.sema.opaque_alias_underlying.get(&ti) == Some(&si)
+                || self.sema.opaque_alias_underlying.get(&si) == Some(&ti))
+        {
+            return Ok(HirExpr {
+                kind: HirExprKind::Transmute(Box::new(expr)),
+                ty: target,
+                span,
+            });
+        }
         let mut deferred_vtable_err: Option<RustError> = None;
 
         // Non-capturing closure -> `fn(...) -> ...` function pointer coercion.

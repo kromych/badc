@@ -200,7 +200,31 @@ impl<'a> BodyChecker<'a> {
                 None
             }
         }
-        let (hl, hr) = if is_cmp
+        fn is_ok_as_deref_call(e: &Expr) -> bool {
+            if let ExprKind::MethodCall {
+                receiver,
+                method,
+                ty_args,
+                args,
+            } = &e.kind
+                && matches!(method.as_str(), "as_deref" | "as_deref_mut")
+                && ty_args.is_empty()
+                && args.is_empty()
+            {
+                is_ok_ctor_call(receiver).is_some()
+            } else {
+                false
+            }
+        }
+        let (hl, hr) = if is_cmp && !lhs_is_untyped && is_ok_as_deref_call(rhs) {
+            let hl = self.check_expr(lhs, None)?;
+            let hr = self.check_expr(rhs, Some(hl.ty))?;
+            (hl, hr)
+        } else if is_cmp && !rhs_is_untyped && is_ok_as_deref_call(lhs) {
+            let hr = self.check_expr(rhs, None)?;
+            let hl = self.check_expr(lhs, Some(hr.ty))?;
+            (hl, hr)
+        } else if is_cmp
             && let Some(ok_arg) = is_ok_ctor_call(lhs)
             && self.expr_has_unbound_generic_ret(rhs)
             && let Some(ok_ty) = self.quick_infer_expr_ty(ok_arg)
@@ -244,9 +268,89 @@ impl<'a> BodyChecker<'a> {
                     span: rhs.span,
                 };
             }
-            let hl = self.check_expr(lhs, Some(hr.ty))?;
-            let hl = self.coerce_expr(hl, hr.ty)?;
-            (hl, hr)
+            let mut l_exp_for_trait: Option<TypeId> = None;
+            if !is_cmp
+                && !self.sema.types.is_numeric(hr.ty)
+                && hr.ty != TY_BOOL
+                && (super::ast_util::is_untyped_int_expr(lhs)
+                    || super::ast_util::is_untyped_float_expr(lhs))
+            {
+                let want_int = super::ast_util::is_untyped_int_expr(lhs);
+                let trait_name = match op {
+                    BinOpKind::Add => Some("Add"),
+                    BinOpKind::Sub => Some("Sub"),
+                    BinOpKind::Mul => Some("Mul"),
+                    BinOpKind::Div => Some("Div"),
+                    BinOpKind::Rem => Some("Rem"),
+                    BinOpKind::BitAnd => Some("BitAnd"),
+                    BinOpKind::BitOr => Some("BitOr"),
+                    BinOpKind::BitXor => Some("BitXor"),
+                    _ => None,
+                };
+                let mut uniq_num: Option<TypeId> = None;
+                let mut multi = false;
+                if let Some(tname) = trait_name
+                    && let Some(tid) = self.resolve_core_ops_trait(tname)
+                {
+                    self.sema.sync_trait_impl_index();
+                    if let Some(t_impls) = self.sema.trait_impls_by_trait.get(&tid).cloned() {
+                        for idx in t_impls {
+                            let imp_ref = &self.sema.trait_impls[idx];
+                            let imp_mod = imp_ref.mod_id;
+                            let block = alloc::rc::Rc::clone(&imp_ref.block);
+                            if !block.generics.is_empty() {
+                                continue;
+                            }
+                            let Some((_, ref imp_targs)) = block.trait_path else {
+                                continue;
+                            };
+                            let Ok(lhs_ty) = self.sema.resolve_type(&block.target, imp_mod, None)
+                            else {
+                                continue;
+                            };
+                            let kind_ok = if want_int {
+                                self.sema.types.is_int(lhs_ty)
+                            } else {
+                                self.sema.types.is_float(lhs_ty)
+                            };
+                            if !kind_ok {
+                                continue;
+                            }
+                            let rhs_ty = if let Some(GenericArg::Type(rte)) = imp_targs.first() {
+                                self.sema.resolve_type(rte, imp_mod, Some(lhs_ty)).ok()
+                            } else {
+                                Some(lhs_ty)
+                            };
+                            if rhs_ty == Some(hr.ty) {
+                                if let Some(prev) = uniq_num {
+                                    if prev != lhs_ty {
+                                        multi = true;
+                                        break;
+                                    }
+                                } else {
+                                    uniq_num = Some(lhs_ty);
+                                }
+                            }
+                        }
+                    }
+                }
+                if !multi {
+                    l_exp_for_trait = uniq_num;
+                }
+            }
+            if let Some(lt) = l_exp_for_trait {
+                let hl = self.check_expr(lhs, Some(lt))?;
+                if let Some(call) =
+                    self.try_dispatch_binary_op_trait(op, hl.clone(), hr.clone(), span)?
+                {
+                    return Ok(call);
+                }
+                (hl, hr)
+            } else {
+                let hl = self.check_expr(lhs, Some(hr.ty))?;
+                let hl = self.coerce_expr(hl, hr.ty)?;
+                (hl, hr)
+            }
         } else {
             let l_exp = if is_cmp {
                 if let ExprKind::MethodCall { method, args, .. } = &lhs.kind
@@ -1891,7 +1995,19 @@ impl<'a> BodyChecker<'a> {
         if found.is_none() {
             found = self
                 .sema
-                .find_trait_impl_method(target_ty, method_name, Some(tid));
+                .find_trait_impl_method(target_ty, method_name, Some(tid))
+                .filter(|(impl_idx, impl_subst, ..)| {
+                    self.sema.trait_impls[*impl_idx]
+                        .block
+                        .generics
+                        .iter()
+                        .all(|gp| match gp {
+                            GenericParam::Type { name, .. } => impl_subst.types.contains_key(name),
+                            GenericParam::Const { name, .. } => {
+                                impl_subst.consts.contains_key(name)
+                            }
+                        })
+                });
         }
         let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) = found else {
             // Try derefing slice-backed containers (e.g. `Vec<T>` -> `[T]` for `impl Index<PatternID> for [T]`).

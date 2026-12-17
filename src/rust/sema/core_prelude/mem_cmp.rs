@@ -45,7 +45,7 @@ pub mod marker {
 pub mod cmp {
     use crate::option::Option;
 
-    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
     #[repr(i8)]
     pub enum Ordering {
         Less = -1,
@@ -953,14 +953,14 @@ pub mod mem {
             }
         }
     }
-    impl<T> crate::ops::Deref for ManuallyDrop<T> {
+    impl<T: ?Sized> crate::ops::Deref for ManuallyDrop<T> {
         type Target = T;
         #[inline(always)]
         fn deref(&self) -> &T {
             &self.__md_value
         }
     }
-    impl<T> crate::ops::DerefMut for ManuallyDrop<T> {
+    impl<T: ?Sized> crate::ops::DerefMut for ManuallyDrop<T> {
         #[inline(always)]
         fn deref_mut(&mut self) -> &mut T {
             &mut self.__md_value
@@ -995,6 +995,13 @@ pub mod mem {
     #[repr(transparent)]
     pub struct MaybeUninit<T> {
         value: T,
+    }
+    impl<T: crate::marker::Copy> crate::marker::Copy for MaybeUninit<T> {}
+    impl<T: crate::marker::Copy> crate::clone::Clone for MaybeUninit<T> {
+        #[inline]
+        fn clone(&self) -> MaybeUninit<T> {
+            *self
+        }
     }
 
     impl<T> MaybeUninit<T> {
@@ -1650,7 +1657,7 @@ pub mod cell {
         }
     }
 
-    impl<T> crate::ops::Deref for Ref<T> {
+    impl<T: ?Sized> crate::ops::Deref for Ref<T> {
         type Target = T;
         fn deref(&self) -> &T { unsafe { &*self.value } }
     }
@@ -1689,11 +1696,11 @@ pub mod cell {
             }
         }
     }
-    impl<T> crate::ops::Deref for RefMut<T> {
+    impl<T: ?Sized> crate::ops::Deref for RefMut<T> {
         type Target = T;
         fn deref(&self) -> &T { unsafe { &*self.value } }
     }
-    impl<T> crate::ops::DerefMut for RefMut<T> {
+    impl<T: ?Sized> crate::ops::DerefMut for RefMut<T> {
         fn deref_mut(&mut self) -> &mut T { unsafe { &mut *self.value } }
     }
     impl<T: crate::fmt::Debug> crate::fmt::Debug for RefMut<T> {
@@ -2186,5 +2193,7 @@ pub mod intrinsics {
     pub const fn wrapping_sub<T: crate::ops::Sub<Output = T>>(x: T, y: T) -> T { x - y }
     #[inline]
     pub const fn wrapping_mul<T: crate::ops::Mul<Output = T>>(x: T, y: T) -> T { x * y }
+    #[inline]
+    pub const fn discriminant_value<T>(_v: &T) -> isize { 0 }
 }
 

@@ -383,14 +383,21 @@ fn deconstruct_all(pat: &HirPat, types: &TypeTable) -> Vec<DeconPat> {
                 })
                 .collect()
         }
-        HirPatKind::Deref(inner) => deconstruct_all(inner, types)
-            .into_iter()
-            .map(|sub| DeconPat {
-                ctor: Ctor::Deref,
-                fields: vec![sub],
-                ty,
-            })
-            .collect(),
+        HirPatKind::Deref(inner) => {
+            if let TypeKind::Ref { inner: r_in, .. } = types.get(ty)
+                && matches!(types.get(*r_in), TypeKind::Slice(_))
+            {
+                return deconstruct_all(inner, types);
+            }
+            deconstruct_all(inner, types)
+                .into_iter()
+                .map(|sub| DeconPat {
+                    ctor: Ctor::Deref,
+                    fields: vec![sub],
+                    ty,
+                })
+                .collect()
+        }
         HirPatKind::FloatLit(_) | HirPatKind::StrLit(_) | HirPatKind::ByteStrLit(_) => {
             vec![DeconPat {
                 ctor: Ctor::Opaque,

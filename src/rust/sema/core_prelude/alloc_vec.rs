@@ -32,6 +32,15 @@ pub mod alloc {
     impl crate::error::Error for TryReserveError {}
 
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    pub struct AllocError;
+    impl crate::fmt::Display for AllocError {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Write::write_str(f, "memory allocation failed")
+        }
+    }
+    impl crate::error::Error for AllocError {}
+
+    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
     pub struct Layout {
         size_: usize,
         align_: usize,
@@ -454,6 +463,48 @@ pub mod boxed {
             }
             v.into_boxed_slice()
         }
+
+        pub fn try_new_uninit() -> crate::result::Result<Box<crate::mem::MaybeUninit<T>>, crate::alloc::AllocError> {
+            crate::result::Result::Ok(Box::<T>::new_uninit())
+        }
+
+        pub fn try_new_zeroed() -> crate::result::Result<Box<crate::mem::MaybeUninit<T>>, crate::alloc::AllocError> {
+            crate::result::Result::Ok(Box::<T>::new_zeroed())
+        }
+
+        pub fn try_new_uninit_slice(
+            len: usize,
+        ) -> crate::result::Result<Box<[crate::mem::MaybeUninit<T>]>, crate::alloc::AllocError> {
+            crate::result::Result::Ok(Box::<T>::new_uninit_slice(len))
+        }
+
+        pub fn try_new_zeroed_slice(
+            len: usize,
+        ) -> crate::result::Result<Box<[crate::mem::MaybeUninit<T>]>, crate::alloc::AllocError> {
+            crate::result::Result::Ok(Box::<T>::new_zeroed_slice(len))
+        }
+    }
+
+    impl<T> Box<[T]> {
+        pub fn new_uninit_slice(len: usize) -> Box<[crate::mem::MaybeUninit<T>]> {
+            Box::<T>::new_uninit_slice(len)
+        }
+
+        pub fn new_zeroed_slice(len: usize) -> Box<[crate::mem::MaybeUninit<T>]> {
+            Box::<T>::new_zeroed_slice(len)
+        }
+
+        pub fn try_new_uninit_slice(
+            len: usize,
+        ) -> crate::result::Result<Box<[crate::mem::MaybeUninit<T>]>, crate::alloc::AllocError> {
+            crate::result::Result::Ok(Box::<T>::new_uninit_slice(len))
+        }
+
+        pub fn try_new_zeroed_slice(
+            len: usize,
+        ) -> crate::result::Result<Box<[crate::mem::MaybeUninit<T>]>, crate::alloc::AllocError> {
+            crate::result::Result::Ok(Box::<T>::new_zeroed_slice(len))
+        }
     }
 
     impl<T> Box<crate::mem::MaybeUninit<T>> {
@@ -621,6 +672,24 @@ pub mod boxed {
         }
     }
 
+    impl<T: crate::clone::Clone> crate::convert::From<crate::borrow::Cow<[T]>> for Box<[T]> {
+        fn from(c: crate::borrow::Cow<[T]>) -> Box<[T]> {
+            match c {
+                crate::borrow::Cow::Borrowed(s) => <Box<[T]> as crate::convert::From<&[T]>>::from(s),
+                crate::borrow::Cow::Owned(v) => v.into_boxed_slice(),
+            }
+        }
+    }
+
+    impl crate::convert::From<crate::borrow::Cow<str>> for Box<str> {
+        fn from(c: crate::borrow::Cow<str>) -> Box<str> {
+            match c {
+                crate::borrow::Cow::Borrowed(s) => <Box<str> as crate::convert::From<&str>>::from(s),
+                crate::borrow::Cow::Owned(s) => s.into_boxed_str(),
+            }
+        }
+    }
+
     impl<T, const N: usize> crate::convert::TryFrom<Box<[T]>> for Box<[T; N]> {
         type Error = Box<[T]>;
         fn try_from(boxed_slice: Box<[T]>) -> crate::result::Result<Box<[T; N]>, Box<[T]>> {
@@ -664,7 +733,7 @@ pub mod boxed {
         }
     }
 
-    impl<T> crate::ops::Drop for Box<T> {
+    impl<T: ?Sized> crate::ops::Drop for Box<T> {
         fn drop(&mut self) {
             unsafe {
                 crate::ptr::drop_in_place(self.__ptr);
@@ -717,7 +786,7 @@ pub mod boxed {
         }
     }
 
-    impl<T: crate::error::Error> crate::error::Error for Box<T> {
+    impl<T: ?Sized + crate::error::Error> crate::error::Error for Box<T> {
         fn source(&self) -> crate::option::Option<&dyn crate::error::Error> {
             unsafe { crate::error::Error::source(&*self.__ptr) }
         }
@@ -1873,6 +1942,20 @@ pub mod vec {
         #[inline]
         fn deref_mut(&mut self) -> &mut [T] {
             self.as_mut_slice()
+        }
+    }
+
+    impl<T> crate::convert::AsRef<Vec<T>> for Vec<T> {
+        #[inline]
+        fn as_ref(&self) -> &Vec<T> {
+            self
+        }
+    }
+
+    impl<T> crate::convert::AsMut<Vec<T>> for Vec<T> {
+        #[inline]
+        fn as_mut(&mut self) -> &mut Vec<T> {
+            self
         }
     }
 

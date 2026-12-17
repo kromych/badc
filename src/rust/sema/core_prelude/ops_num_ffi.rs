@@ -341,44 +341,90 @@ pub mod ops {
         }
     }
 
-    pub trait Try {
+    pub struct Yeet<T>(pub T);
+
+    pub trait FromResidual<R = <Self as Try>::Residual> {
+        fn from_residual(residual: R) -> Self;
+    }
+
+    pub trait Residual<O> {
+        type TryType;
+    }
+
+    pub trait Try: FromResidual {
         type Output;
         type Residual;
         fn from_output(output: Self::Output) -> Self;
-        fn from_residual(residual: Self::Residual) -> Self;
         fn branch(self) -> ControlFlow<Self::Residual, Self::Output>;
+    }
+
+    impl<T> FromResidual<crate::option::Option<crate::convert::Infallible>> for crate::option::Option<T> {
+        #[inline]
+        fn from_residual(_r: crate::option::Option<crate::convert::Infallible>) -> crate::option::Option<T> {
+            crate::option::Option::None
+        }
     }
 
     impl<T> Try for crate::option::Option<T> {
         type Output = T;
-        type Residual = ();
+        type Residual = crate::option::Option<crate::convert::Infallible>;
         fn from_output(output: T) -> crate::option::Option<T> {
             crate::option::Option::Some(output)
         }
-        fn from_residual(_r: ()) -> crate::option::Option<T> {
-            crate::option::Option::None
-        }
-        fn branch(self) -> ControlFlow<(), T> {
+        fn branch(self) -> ControlFlow<crate::option::Option<crate::convert::Infallible>, T> {
             match self {
                 crate::option::Option::Some(v) => ControlFlow::Continue(v),
-                crate::option::Option::None => ControlFlow::Break(()),
+                crate::option::Option::None => ControlFlow::Break(crate::option::Option::None),
+            }
+        }
+    }
+
+    impl<T, E, F: crate::convert::From<E>> FromResidual<crate::result::Result<crate::convert::Infallible, E>> for crate::result::Result<T, F> {
+        #[inline]
+        fn from_residual(r: crate::result::Result<crate::convert::Infallible, E>) -> crate::result::Result<T, F> {
+            match r {
+                crate::result::Result::Err(e) => crate::result::Result::Err(crate::convert::From::from(e)),
+                crate::result::Result::Ok(inf) => match inf {},
             }
         }
     }
 
     impl<T, E> Try for crate::result::Result<T, E> {
         type Output = T;
-        type Residual = E;
+        type Residual = crate::result::Result<crate::convert::Infallible, E>;
         fn from_output(output: T) -> crate::result::Result<T, E> {
             crate::result::Result::Ok(output)
         }
-        fn from_residual(r: E) -> crate::result::Result<T, E> {
-            crate::result::Result::Err(r)
-        }
-        fn branch(self) -> ControlFlow<E, T> {
+        fn branch(self) -> ControlFlow<crate::result::Result<crate::convert::Infallible, E>, T> {
             match self {
                 crate::result::Result::Ok(v) => ControlFlow::Continue(v),
-                crate::result::Result::Err(e) => ControlFlow::Break(e),
+                crate::result::Result::Err(e) => ControlFlow::Break(crate::result::Result::Err(e)),
+            }
+        }
+    }
+
+    impl<B, C> FromResidual<ControlFlow<B, crate::convert::Infallible>> for ControlFlow<B, C> {
+        #[inline]
+        fn from_residual(r: ControlFlow<B, crate::convert::Infallible>) -> ControlFlow<B, C> {
+            match r {
+                ControlFlow::Break(b) => ControlFlow::Break(b),
+                ControlFlow::Continue(inf) => match inf {},
+            }
+        }
+    }
+
+    impl<B, C> Try for ControlFlow<B, C> {
+        type Output = C;
+        type Residual = ControlFlow<B, crate::convert::Infallible>;
+        #[inline]
+        fn from_output(output: C) -> ControlFlow<B, C> {
+            ControlFlow::Continue(output)
+        }
+        #[inline]
+        fn branch(self) -> ControlFlow<ControlFlow<B, crate::convert::Infallible>, C> {
+            match self {
+                ControlFlow::Continue(c) => ControlFlow::Continue(c),
+                ControlFlow::Break(b) => ControlFlow::Break(ControlFlow::Break(b)),
             }
         }
     }
@@ -555,6 +601,85 @@ pub mod ops {
         }
     }
 
+    impl<A: crate::iter::Step> crate::iter::Iterator for Range<A> {
+        type Item = A;
+        #[inline]
+        fn next(&mut self) -> crate::option::Option<A> {
+            if self.start < self.end {
+                let n = crate::iter::Step::forward_checked(self.start.clone(), 1)?;
+                let v = crate::mem::replace(&mut self.start, n);
+                crate::option::Option::Some(v)
+            } else {
+                crate::option::Option::None
+            }
+        }
+        #[inline]
+        fn size_hint(&self) -> (usize, crate::option::Option<usize>) {
+            crate::iter::Step::steps_between(&self.start, &self.end)
+        }
+    }
+    impl<A: crate::iter::Step> crate::iter::DoubleEndedIterator for Range<A> {
+        #[inline]
+        fn next_back(&mut self) -> crate::option::Option<A> {
+            if self.start < self.end {
+                let n = crate::iter::Step::backward_checked(self.end.clone(), 1)?;
+                self.end = n.clone();
+                crate::option::Option::Some(n)
+            } else {
+                crate::option::Option::None
+            }
+        }
+    }
+    impl<A: crate::iter::Step> crate::iter::Iterator for RangeFrom<A> {
+        type Item = A;
+        #[inline]
+        fn next(&mut self) -> crate::option::Option<A> {
+            let n = crate::iter::Step::forward(self.start.clone(), 1);
+            crate::option::Option::Some(crate::mem::replace(&mut self.start, n))
+        }
+    }
+    impl<A: crate::iter::Step> crate::iter::Iterator for RangeInclusive<A> {
+        type Item = A;
+        #[inline]
+        fn next(&mut self) -> crate::option::Option<A> {
+            if self.exhausted || self.start > self.end {
+                self.exhausted = true;
+                return crate::option::Option::None;
+            }
+            let v = self.start.clone();
+            if self.start == self.end {
+                self.exhausted = true;
+            } else if let crate::option::Option::Some(n) =
+                crate::iter::Step::forward_checked(self.start.clone(), 1)
+            {
+                self.start = n;
+            } else {
+                self.exhausted = true;
+            }
+            crate::option::Option::Some(v)
+        }
+    }
+    impl<A: crate::iter::Step> crate::iter::DoubleEndedIterator for RangeInclusive<A> {
+        #[inline]
+        fn next_back(&mut self) -> crate::option::Option<A> {
+            if self.exhausted || self.start > self.end {
+                self.exhausted = true;
+                return crate::option::Option::None;
+            }
+            let v = self.end.clone();
+            if self.start == self.end {
+                self.exhausted = true;
+            } else if let crate::option::Option::Some(n) =
+                crate::iter::Step::backward_checked(self.end.clone(), 1)
+            {
+                self.end = n;
+            } else {
+                self.exhausted = true;
+            }
+            crate::option::Option::Some(v)
+        }
+    }
+
     macro_rules! impl_range_inclusive_exact_size {
         ($($t:ty),*) => {
             $(
@@ -574,17 +699,17 @@ pub mod ops {
 
     impl_range_inclusive_exact_size!(i8, i16, i32, u8, u16, u32);
 
-    impl<T> Deref for &T {
+    impl<T: ?Sized> Deref for &T {
         type Target = T;
         #[inline]
         fn deref(&self) -> &T { *self }
     }
-    impl<T> Deref for &mut T {
+    impl<T: ?Sized> Deref for &mut T {
         type Target = T;
         #[inline]
         fn deref(&self) -> &T { *self }
     }
-    impl<T> DerefMut for &mut T {
+    impl<T: ?Sized> DerefMut for &mut T {
         #[inline]
         fn deref_mut(&mut self) -> &mut T { *self }
     }
@@ -648,6 +773,15 @@ pub mod ops {
                 Bound::Unbounded => true,
             };
             ok_start && ok_end
+        }
+        fn is_empty(&self) -> bool where T: crate::cmp::PartialOrd {
+            match (self.start_bound(), self.end_bound()) {
+                (Bound::Unbounded, _) | (_, Bound::Unbounded) => false,
+                (Bound::Included(s), Bound::Excluded(e))
+                | (Bound::Excluded(s), Bound::Included(e))
+                | (Bound::Excluded(s), Bound::Excluded(e)) => !(*s < *e),
+                (Bound::Included(s), Bound::Included(e)) => !(*s <= *e),
+            }
         }
     }
     impl<T> RangeBounds<T> for Range<T> {
@@ -1155,132 +1289,6 @@ pub mod num {
     #[repr(transparent)]
     pub struct Saturating<T>(pub T);
 
-    macro_rules! __impl_nonzero_unsigned {
-        ($(($name:ident, $inner:ty)),* $(,)?) => {$(
-            #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-            #[repr(transparent)]
-            pub struct $name($inner);
-            impl $name {
-                pub const MIN: $name = $name(1);
-                pub const MAX: $name = $name(<$inner>::MAX);
-                pub const fn new(n: $inner) -> crate::option::Option<$name> {
-                    if n == 0 { crate::option::Option::None } else { crate::option::Option::Some($name(n)) }
-                }
-                pub const unsafe fn new_unchecked(n: $inner) -> $name { $name(n) }
-                pub const fn get(self) -> $inner { self.0 }
-                pub const fn leading_zeros(self) -> u32 { self.0.leading_zeros() }
-                pub const fn trailing_zeros(self) -> u32 { self.0.trailing_zeros() }
-                pub const fn is_power_of_two(self) -> bool { self.0.is_power_of_two() }
-            }
-            impl crate::fmt::Display for $name {
-                fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-                    crate::fmt::Display::fmt(&self.0, f)
-                }
-            }
-            impl crate::fmt::Debug for $name {
-                fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-                    crate::fmt::Debug::fmt(&self.0, f)
-                }
-            }
-            impl crate::convert::TryFrom<$inner> for $name {
-                type Error = TryFromIntError;
-                fn try_from(value: $inner) -> Result<$name, TryFromIntError> {
-                    match $name::new(value) {
-                        crate::option::Option::Some(nz) => Result::Ok(nz),
-                        crate::option::Option::None => Result::Err(TryFromIntError),
-                    }
-                }
-            }
-            impl crate::convert::From<$name> for $inner {
-                fn from(value: $name) -> $inner { value.0 }
-            }
-            impl crate::ops::Div<$name> for $inner {
-                type Output = $inner;
-                fn div(self, other: $name) -> $inner { self / other.0 }
-            }
-            impl crate::ops::Rem<$name> for $inner {
-                type Output = $inner;
-                fn rem(self, other: $name) -> $inner { self % other.0 }
-            }
-            impl crate::str::FromStr for $name {
-                type Err = ParseIntError;
-                fn from_str(s: &str) -> Result<$name, ParseIntError> {
-                    let v = <$inner as crate::str::FromStr>::from_str(s)?;
-                    match $name::new(v) {
-                        crate::option::Option::Some(nz) => Result::Ok(nz),
-                        crate::option::Option::None => Result::Err(ParseIntError { kind: IntErrorKind::Zero }),
-                    }
-                }
-            }
-        )*};
-    }
-    macro_rules! __impl_nonzero_signed {
-        ($(($name:ident, $inner:ty)),* $(,)?) => {$(
-            #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-            #[repr(transparent)]
-            pub struct $name($inner);
-            impl $name {
-                pub const MIN: $name = $name(<$inner>::MIN);
-                pub const MAX: $name = $name(<$inner>::MAX);
-                pub const fn new(n: $inner) -> crate::option::Option<$name> {
-                    if n == 0 { crate::option::Option::None } else { crate::option::Option::Some($name(n)) }
-                }
-                pub const unsafe fn new_unchecked(n: $inner) -> $name { $name(n) }
-                pub const fn get(self) -> $inner { self.0 }
-                pub const fn leading_zeros(self) -> u32 { self.0.leading_zeros() }
-                pub const fn trailing_zeros(self) -> u32 { self.0.trailing_zeros() }
-            }
-            impl crate::fmt::Display for $name {
-                fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-                    crate::fmt::Display::fmt(&self.0, f)
-                }
-            }
-            impl crate::fmt::Debug for $name {
-                fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-                    crate::fmt::Debug::fmt(&self.0, f)
-                }
-            }
-            impl crate::convert::TryFrom<$inner> for $name {
-                type Error = TryFromIntError;
-                fn try_from(value: $inner) -> Result<$name, TryFromIntError> {
-                    match $name::new(value) {
-                        crate::option::Option::Some(nz) => Result::Ok(nz),
-                        crate::option::Option::None => Result::Err(TryFromIntError),
-                    }
-                }
-            }
-            impl crate::convert::From<$name> for $inner {
-                fn from(value: $name) -> $inner { value.0 }
-            }
-            impl crate::str::FromStr for $name {
-                type Err = ParseIntError;
-                fn from_str(s: &str) -> Result<$name, ParseIntError> {
-                    let v = <$inner as crate::str::FromStr>::from_str(s)?;
-                    match $name::new(v) {
-                        crate::option::Option::Some(nz) => Result::Ok(nz),
-                        crate::option::Option::None => Result::Err(ParseIntError { kind: IntErrorKind::Zero }),
-                    }
-                }
-            }
-        )*};
-    }
-    __impl_nonzero_unsigned!(
-        (NonZeroU8, u8),
-        (NonZeroU16, u16),
-        (NonZeroU32, u32),
-        (NonZeroU64, u64),
-        (NonZeroU128, u128),
-        (NonZeroUsize, usize),
-    );
-    __impl_nonzero_signed!(
-        (NonZeroI8, i8),
-        (NonZeroI16, i16),
-        (NonZeroI32, i32),
-        (NonZeroI64, i64),
-        (NonZeroI128, i128),
-        (NonZeroIsize, isize),
-    );
-
     #[doc(hidden)]
     pub trait ZeroablePrimitive: crate::marker::Copy {
         fn __is_zero(self) -> bool;
@@ -1332,6 +1340,7 @@ pub mod num {
     }
     macro_rules! __impl_generic_nonzero_unsigned {
         ($(($alias:ident, $inner:ty)),* $(,)?) => {$(
+            pub type $alias = NonZero<$inner>;
             impl NonZero<$inner> {
                 pub const MIN: NonZero<$inner> = NonZero(1);
                 pub const MAX: NonZero<$inner> = NonZero(<$inner>::MAX);
@@ -1348,17 +1357,6 @@ pub mod num {
                     NonZero(self.0.saturating_add(other))
                 }
             }
-            impl $alias {
-                pub const fn checked_add(self, other: $inner) -> crate::option::Option<$alias> {
-                    match self.get().checked_add(other) {
-                        crate::option::Option::Some(v) => crate::option::Option::Some(unsafe { $alias::new_unchecked(v) }),
-                        crate::option::Option::None => crate::option::Option::None,
-                    }
-                }
-                pub const fn saturating_add(self, other: $inner) -> $alias {
-                    unsafe { $alias::new_unchecked(self.get().saturating_add(other)) }
-                }
-            }
             impl crate::convert::TryFrom<$inner> for NonZero<$inner> {
                 type Error = TryFromIntError;
                 fn try_from(value: $inner) -> Result<NonZero<$inner>, TryFromIntError> {
@@ -1367,12 +1365,6 @@ pub mod num {
             }
             impl crate::convert::From<NonZero<$inner>> for $inner {
                 fn from(value: NonZero<$inner>) -> $inner { value.0 }
-            }
-            impl crate::convert::From<$alias> for NonZero<$inner> {
-                fn from(value: $alias) -> NonZero<$inner> { NonZero(value.get()) }
-            }
-            impl crate::convert::From<NonZero<$inner>> for $alias {
-                fn from(value: NonZero<$inner>) -> $alias { unsafe { $alias::new_unchecked(value.0) } }
             }
             impl crate::str::FromStr for NonZero<$inner> {
                 type Err = ParseIntError;
@@ -1384,16 +1376,6 @@ pub mod num {
                     }
                 }
             }
-            impl crate::str::FromStr for $alias {
-                type Err = ParseIntError;
-                fn from_str(s: &str) -> Result<$alias, ParseIntError> {
-                    match <$inner as crate::str::FromStr>::from_str(s) {
-                        Result::Ok(0) => Result::Err(ParseIntError { kind: IntErrorKind::Zero }),
-                        Result::Ok(v) => Result::Ok(unsafe { $alias::new_unchecked(v) }),
-                        Result::Err(e) => Result::Err(e),
-                    }
-                }
-            }
             impl crate::ops::Div<NonZero<$inner>> for $inner {
                 type Output = $inner;
                 fn div(self, other: NonZero<$inner>) -> $inner { self / other.0 }
@@ -1401,6 +1383,39 @@ pub mod num {
             impl crate::ops::Rem<NonZero<$inner>> for $inner {
                 type Output = $inner;
                 fn rem(self, other: NonZero<$inner>) -> $inner { self % other.0 }
+            }
+            impl crate::ops::BitOr<$inner> for NonZero<$inner> {
+                type Output = NonZero<$inner>;
+                #[inline]
+                fn bitor(self, rhs: $inner) -> NonZero<$inner> {
+                    NonZero(self.0 | rhs)
+                }
+            }
+            impl crate::ops::BitOr<NonZero<$inner>> for $inner {
+                type Output = NonZero<$inner>;
+                #[inline]
+                fn bitor(self, rhs: NonZero<$inner>) -> NonZero<$inner> {
+                    NonZero(self | rhs.0)
+                }
+            }
+            impl crate::ops::BitOr<NonZero<$inner>> for NonZero<$inner> {
+                type Output = NonZero<$inner>;
+                #[inline]
+                fn bitor(self, rhs: NonZero<$inner>) -> NonZero<$inner> {
+                    NonZero(self.0 | rhs.0)
+                }
+            }
+            impl crate::ops::BitOrAssign<$inner> for NonZero<$inner> {
+                #[inline]
+                fn bitor_assign(&mut self, rhs: $inner) {
+                    self.0 |= rhs;
+                }
+            }
+            impl crate::ops::BitOrAssign<NonZero<$inner>> for NonZero<$inner> {
+                #[inline]
+                fn bitor_assign(&mut self, rhs: NonZero<$inner>) {
+                    self.0 |= rhs.0;
+                }
             }
         )*};
     }
@@ -1414,6 +1429,7 @@ pub mod num {
     );
     macro_rules! __impl_generic_nonzero_signed {
         ($(($alias:ident, $inner:ty)),* $(,)?) => {$(
+            pub type $alias = NonZero<$inner>;
             impl NonZero<$inner> {
                 pub const MIN: NonZero<$inner> = NonZero(<$inner>::MIN);
                 pub const MAX: NonZero<$inner> = NonZero(<$inner>::MAX);
@@ -1429,28 +1445,12 @@ pub mod num {
             impl crate::convert::From<NonZero<$inner>> for $inner {
                 fn from(value: NonZero<$inner>) -> $inner { value.0 }
             }
-            impl crate::convert::From<$alias> for NonZero<$inner> {
-                fn from(value: $alias) -> NonZero<$inner> { NonZero(value.get()) }
-            }
-            impl crate::convert::From<NonZero<$inner>> for $alias {
-                fn from(value: NonZero<$inner>) -> $alias { unsafe { $alias::new_unchecked(value.0) } }
-            }
             impl crate::str::FromStr for NonZero<$inner> {
                 type Err = ParseIntError;
                 fn from_str(s: &str) -> Result<NonZero<$inner>, ParseIntError> {
                     match <$inner as crate::str::FromStr>::from_str(s) {
                         Result::Ok(0) => Result::Err(ParseIntError { kind: IntErrorKind::Zero }),
                         Result::Ok(v) => Result::Ok(NonZero(v)),
-                        Result::Err(e) => Result::Err(e),
-                    }
-                }
-            }
-            impl crate::str::FromStr for $alias {
-                type Err = ParseIntError;
-                fn from_str(s: &str) -> Result<$alias, ParseIntError> {
-                    match <$inner as crate::str::FromStr>::from_str(s) {
-                        Result::Ok(0) => Result::Err(ParseIntError { kind: IntErrorKind::Zero }),
-                        Result::Ok(v) => Result::Ok(unsafe { $alias::new_unchecked(v) }),
                         Result::Err(e) => Result::Err(e),
                     }
                 }

@@ -1265,6 +1265,10 @@ fn analyze_rust_sources(
         extern_crate_deps.insert((owner_key, alias.clone()), target.clone());
     }
 
+    if let Some(ref cname) = cli.front.rust_crate_name {
+        extern_crates.entry(cname.clone()).or_insert(FileId(0));
+    }
+
     let graph = ModuleGraph {
         files,
         child_files,

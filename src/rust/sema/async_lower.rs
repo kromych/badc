@@ -1467,6 +1467,7 @@ impl<'a> BodyChecker<'a> {
                 .is_none()
                 .then_some(self.provisional_result_err.or(tail_ok_err_ty))
                 .flatten(),
+            provisional_either_arm: None,
             partial_rpit_ret: None,
             rpit_sig: None,
             rpit_iter_item: None,

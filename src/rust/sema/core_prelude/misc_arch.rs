@@ -554,16 +554,7 @@ pub mod future {
         }
     }
 
-    impl<F: Future> Future for &mut F {
-        type Output = F::Output;
-        #[inline]
-        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
-            let inner = unsafe { Pin::new_unchecked(*self.get_unchecked_mut()) };
-            Future::poll(inner, cx)
-        }
-    }
-
-    impl<F: Future> Future for Pin<&mut F> {
+    impl<F: Future + ?Sized> Future for Pin<&mut F> {
         type Output = F::Output;
         #[inline]
         fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
@@ -572,7 +563,7 @@ pub mod future {
         }
     }
 
-    impl<F: Future> Future for Pin<crate::boxed::Box<F>> {
+    impl<F: Future + ?Sized> Future for Pin<crate::boxed::Box<F>> {
         type Output = F::Output;
         #[inline]
         fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
@@ -1486,7 +1477,26 @@ pub mod error {
     }
     impl Error for crate::string::String {}
     impl Error for &str {}
+    #[derive(Copy, Clone, Debug)]
+    pub struct Source<'a> {
+        current: crate::option::Option<&'a dyn Error>,
+    }
+    impl<'a> crate::iter::Iterator for Source<'a> {
+        type Item = &'a dyn Error;
+        fn next(&mut self) -> crate::option::Option<&'a dyn Error> {
+            let cur = self.current;
+            if let crate::option::Option::Some(err) = cur {
+                self.current = err.source();
+            }
+            cur
+        }
+    }
     impl dyn Error {
+        pub fn sources(&self) -> Source<'_> {
+            Source {
+                current: crate::option::Option::Some(self),
+            }
+        }
         pub fn is<T: Error>(&self) -> bool {
             self.__type_id() == crate::any::TypeId::of::<T>()
         }
@@ -1518,6 +1528,13 @@ pub mod array {
         }
     }
     impl crate::error::Error for TryFromSliceError {}
+
+    pub fn from_ref<T>(s: &T) -> &[T; 1] {
+        unsafe { &*(s as *const T as *const [T; 1]) }
+    }
+    pub fn from_mut<T>(s: &mut T) -> &mut [T; 1] {
+        unsafe { &mut *(s as *mut T as *mut [T; 1]) }
+    }
 
     impl<T: crate::marker::Copy, const N: usize> crate::convert::TryFrom<&[T]> for [T; N] {
         type Error = TryFromSliceError;

@@ -496,6 +496,7 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
                 | "bp_as_rchunks"
                 | "sum"
                 | "product"
+                | "finish"
         ) && ty_args.is_empty()
             && args.is_empty())
             || (method == "collect"
@@ -681,36 +682,96 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
                         Some("from" | "try_from" | "into" | "try_into" | "default" | "new")
                     )))
         }
-        ExprKind::Block { block, .. } => block.tail.as_deref().is_some_and(|t| {
-            is_var_path(t, "__v")
-                || is_var_path(t, "__vec_lit")
-                || is_var_path(t, "__vec_buf")
-                || expr_needs_inference_hint(t)
-                || (if let ExprKind::Path {
-                    segs,
-                    parent_ty_args,
-                    ty_args,
-                } = &t.kind
-                    && segs.len() == 1
-                    && parent_ty_args.is_empty()
-                    && ty_args.is_empty()
-                {
-                    let vname = &segs[0];
-                    block.stmts.iter().any(|st| {
-                        matches!(
-                            &st.kind,
-                            StmtKind::Let {
-                                pat: Pat { kind: PatKind::Ident { name, .. }, .. },
-                                ty: None,
-                                init: Some(ie),
-                                ..
-                            } if name == vname && expr_needs_inference_hint(ie)
-                        )
+        ExprKind::Block { label, block, .. } => {
+            if let Some(lbl) = label {
+                fn has_concrete_labeled_break(e: &Expr, lbl: &str) -> bool {
+                    match &e.kind {
+                        ExprKind::Break {
+                            label: Some(bl),
+                            value: Some(v),
+                        } if bl == lbl => !expr_needs_inference_hint(v),
+                        ExprKind::Block { block, .. } => {
+                            block_has_concrete_labeled_break(block, lbl)
+                        }
+                        ExprKind::If {
+                            then_blk,
+                            else_expr,
+                            ..
+                        }
+                        | ExprKind::IfLet {
+                            then_blk,
+                            else_expr,
+                            ..
+                        } => {
+                            block_has_concrete_labeled_break(then_blk, lbl)
+                                || else_expr
+                                    .as_deref()
+                                    .is_some_and(|ee| has_concrete_labeled_break(ee, lbl))
+                        }
+                        ExprKind::Match { arms, .. } => arms
+                            .iter()
+                            .any(|a| has_concrete_labeled_break(&a.body, lbl)),
+                        ExprKind::Loop { body, .. }
+                        | ExprKind::While { body, .. }
+                        | ExprKind::WhileLet { body, .. }
+                        | ExprKind::For { body, .. } => block_has_concrete_labeled_break(body, lbl),
+                        _ => false,
+                    }
+                }
+                fn block_has_concrete_labeled_break(block: &Block, lbl: &str) -> bool {
+                    block.stmts.iter().any(|st| match &st.kind {
+                        StmtKind::Expr { expr, .. } => has_concrete_labeled_break(expr, lbl),
+                        StmtKind::Let {
+                            init: Some(ie),
+                            else_blk,
+                            ..
+                        } => {
+                            has_concrete_labeled_break(ie, lbl)
+                                || else_blk
+                                    .as_ref()
+                                    .is_some_and(|eb| block_has_concrete_labeled_break(eb, lbl))
+                        }
+                        _ => false,
+                    }) || block
+                        .tail
+                        .as_deref()
+                        .is_some_and(|t| has_concrete_labeled_break(t, lbl))
+                }
+                if block_has_concrete_labeled_break(block, lbl) {
+                    return false;
+                }
+            }
+            block.tail.as_deref().is_some_and(|t| {
+                is_var_path(t, "__v")
+                    || is_var_path(t, "__vec_lit")
+                    || is_var_path(t, "__vec_buf")
+                    || expr_needs_inference_hint(t)
+                    || (if let ExprKind::Path {
+                        segs,
+                        parent_ty_args,
+                        ty_args,
+                    } = &t.kind
+                        && segs.len() == 1
+                        && parent_ty_args.is_empty()
+                        && ty_args.is_empty()
+                    {
+                        let vname = &segs[0];
+                        block.stmts.iter().any(|st| {
+                            matches!(
+                                &st.kind,
+                                StmtKind::Let {
+                                    pat: Pat { kind: PatKind::Ident { name, .. }, .. },
+                                    ty: None,
+                                    init: Some(ie),
+                                    ..
+                                } if name == vname && expr_needs_inference_hint(ie)
+                            )
+                        })
+                    } else {
+                        false
                     })
-                } else {
-                    false
-                })
-        }),
+            })
+        }
         ExprKind::StructLit { fields, .. } => {
             fields.iter().any(|(_, e)| expr_needs_inference_hint(e))
         }

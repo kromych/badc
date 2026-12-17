@@ -1594,6 +1594,17 @@ fn exclude_outer_shadowed_idents(
                         i = j;
                         continue;
                     }
+                    TokenKind::Bang => {
+                        if let Some(TemplateItem::Group(_, _, call_args)) = items.get(i + 1) {
+                            let mut arrow_vars = alloc::collections::BTreeSet::new();
+                            collect_macro_arrow_hyg_vars(call_args, &mut arrow_vars);
+                            for v in arrow_vars {
+                                if vars.contains(&v) {
+                                    declared.insert(v);
+                                }
+                            }
+                        }
+                    }
                     TokenKind::Or => {
                         // Closure parameter list `|a, b|`
                         let mut j = i + 1;

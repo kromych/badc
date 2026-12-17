@@ -720,6 +720,16 @@ impl<'a> Parser<'a> {
                     }
                 }
                 if !matched_param {
+                    if let Some(bound) = fb {
+                        extra_trait_bounds.push((
+                            ty.clone(),
+                            vec![String::from("__fn_bound")],
+                            vec![GenericArg::Type(TypeExpr {
+                                kind: TypeExprKind::ImplFn(bound),
+                                span: ty.span,
+                            })],
+                        ));
+                    }
                     for (tpath, aname, ate) in abounds {
                         extra_assoc_bounds.push((ty.clone(), tpath, aname, ate));
                     }
@@ -884,12 +894,22 @@ impl<'a> Parser<'a> {
                 self.bump();
                 let aty = self.parse_type()?;
                 assocs.push((aname, aty));
-            } else if matches!(self.cur().kind, TokenKind::Ident(_))
+            } else if let TokenKind::Ident(aname) = self.cur().kind.clone()
                 && self.peek(1).kind == TokenKind::Colon
             {
                 self.bump();
                 self.bump();
-                let _ = self.parse_bounds()?;
+                let (_, _, tbargs, _) = self.parse_bounds()?;
+                for (tpath, targs) in tbargs {
+                    if let Some(tlast) = tpath.last() {
+                        if let Some(GenericArg::Type(a0)) = targs.first() {
+                            assocs.push((format!("{aname}::{tlast}"), a0.clone()));
+                        }
+                        if let Some(GenericArg::Type(a1)) = targs.get(1) {
+                            assocs.push((format!("{aname}::{tlast}::target"), a1.clone()));
+                        }
+                    }
+                }
             } else if matches!(
                 self.cur().kind,
                 TokenKind::LBrace
@@ -914,7 +934,17 @@ impl<'a> Parser<'a> {
                     && segs.len() == 1
                     && self.eat(&TokenKind::Colon)
                 {
-                    let _ = self.parse_bounds()?;
+                    let (_, _, tbargs, _) = self.parse_bounds()?;
+                    for (tpath, targs) in tbargs {
+                        if let Some(tlast) = tpath.last() {
+                            if let Some(GenericArg::Type(a0)) = targs.first() {
+                                assocs.push((format!("{}::{tlast}", segs[0]), a0.clone()));
+                            }
+                            if let Some(GenericArg::Type(a1)) = targs.get(1) {
+                                assocs.push((format!("{}::{tlast}::target", segs[0]), a1.clone()));
+                            }
+                        }
+                    }
                 } else {
                     args.push(GenericArg::Type(ty));
                 }

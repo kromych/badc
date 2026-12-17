@@ -297,6 +297,17 @@ impl<'a> BodyChecker<'a> {
                             );
                         }
                     }
+                    if let (Some(ret_te), Some(exp_ty)) = (&tm.ret, expected) {
+                        self.sema.unify_type_expr(
+                            ret_te,
+                            exp_ty,
+                            &gens,
+                            &mut inf_t,
+                            &mut inf_c,
+                            tmod,
+                            Some(concrete),
+                        );
+                    }
                     resolved_trait_args.clear();
                     for (gp, ga) in tdecl.generics.iter().zip(trait_args.iter()) {
                         let GenericArg::Type(te) = ga else {
@@ -526,6 +537,7 @@ impl<'a> BodyChecker<'a> {
                         .get(&(concrete, tid, item.clone()))
             {
                 if let Some((h0, _)) = inferred_self_recv.clone() {
+                    self.sema.ensure_rpit_fn_checked(fid)?;
                     let sig = self.sema.fn_sigs[fid.0 as usize].clone();
                     if sig.params.len() == 1 + call_args.len() {
                         let mut hargs = Vec::with_capacity(sig.params.len());
@@ -1784,7 +1796,10 @@ impl<'a> BodyChecker<'a> {
                         span,
                     });
                 }
-                if is_core_mem_or_ptr_path && last == "zeroed" && args.is_empty() {
+                if is_core_mem_or_ptr_path
+                    && matches!(last.as_str(), "zeroed" | "conjure_zst")
+                    && args.is_empty()
+                {
                     let tid = if ty_args.len() == 1 {
                         Some(self.sema.eval_generic_type_arg(
                             &ty_args[0],
@@ -3619,7 +3634,10 @@ impl<'a> BodyChecker<'a> {
                                 }
                             }
                         }
-                        if !inf_types.contains_key("Self") {
+                        if !inf_types
+                            .get("Self")
+                            .is_some_and(|&s| self.sema.type_implements_trait(s, trait_id))
+                        {
                             for gp in &trait_decl.generics {
                                 if let GenericParam::Type {
                                     name, assoc_bounds, ..
@@ -3643,7 +3661,9 @@ impl<'a> BodyChecker<'a> {
                                             break;
                                         }
                                     }
-                                    if inf_types.contains_key("Self") {
+                                    if inf_types.get("Self").is_some_and(|&s| {
+                                        self.sema.type_implements_trait(s, trait_id)
+                                    }) {
                                         break;
                                     }
                                 }
@@ -3737,6 +3757,7 @@ impl<'a> BodyChecker<'a> {
                                 trait_id,
                                 fn_name.clone(),
                             )) {
+                                self.sema.ensure_rpit_fn_checked(fid)?;
                                 let sig = self.sema.fn_sigs[fid.0 as usize].clone();
                                 if sig.params.len() == args.len() {
                                     let mut hargs = Vec::with_capacity(args.len());
@@ -5048,7 +5069,18 @@ impl<'a> BodyChecker<'a> {
                     continue;
                 }
                 let mut hint =
-                    self.try_resolve_under(&tf.ty, tpl.mod_id, None, None, &inf_types, &inf_consts);
+                    if type_expr_has_unbound_generic_param(&tf.ty, &tpl.generics, &inf_types) {
+                        None
+                    } else {
+                        self.try_resolve_under(
+                            &tf.ty,
+                            tpl.mod_id,
+                            None,
+                            None,
+                            &inf_types,
+                            &inf_consts,
+                        )
+                    };
                 // Bound-driven element hint for `struct Package<T: AsRef<[u8]>>(pub T)` called
                 // with `Package(vec![0, 0])` or `Package([0, 0])`.
                 if hint.is_none()
@@ -5218,6 +5250,24 @@ impl<'a> BodyChecker<'a> {
                 &mut inf_types,
                 &mut inf_consts,
                 tpl.mod_id,
+            );
+        }
+        if expected.is_none()
+            && let Some((pe_gid, prev_vidx, prev_ty)) = self.provisional_either_arm
+            && pe_gid == gid
+            && let GenericTypeKind::Enum(ref edecl) = tpl.kind
+            && let Some(prev_var) = edecl.variants.get(prev_vidx)
+            && let StructKind::Tuple(ref prev_tfs) = prev_var.kind
+            && let Some(prev_tf) = prev_tfs.first()
+        {
+            self.sema.unify_type_expr(
+                &prev_tf.ty,
+                prev_ty,
+                &tpl.generics,
+                &mut inf_types,
+                &mut inf_consts,
+                tpl.mod_id,
+                None,
             );
         }
 
@@ -5525,7 +5575,18 @@ impl<'a> BodyChecker<'a> {
                     continue;
                 }
                 let mut hint =
-                    self.try_resolve_under(&tf.ty, tpl.mod_id, None, None, &inf_types, &inf_consts);
+                    if type_expr_has_unbound_generic_param(&tf.ty, &tpl.generics, &inf_types) {
+                        None
+                    } else {
+                        self.try_resolve_under(
+                            &tf.ty,
+                            tpl.mod_id,
+                            None,
+                            None,
+                            &inf_types,
+                            &inf_consts,
+                        )
+                    };
                 // Bound-driven element hint for `struct Package<T: AsRef<[u8]>>(pub T)` called
                 // with `Package(vec![0, 0])` or `Package([0, 0])`.
                 if hint.is_none()
@@ -5691,6 +5752,24 @@ impl<'a> BodyChecker<'a> {
                 &mut inf_types,
                 &mut inf_consts,
                 tpl.mod_id,
+            );
+        }
+        if expected.is_none()
+            && let Some((pe_gid, prev_vidx, prev_ty)) = self.provisional_either_arm
+            && pe_gid == gid
+            && let GenericTypeKind::Enum(ref edecl) = tpl.kind
+            && let Some(prev_var) = edecl.variants.get(prev_vidx)
+            && let StructKind::Tuple(ref prev_tfs) = prev_var.kind
+            && let Some(prev_tf) = prev_tfs.first()
+        {
+            self.sema.unify_type_expr(
+                &prev_tf.ty,
+                prev_ty,
+                &tpl.generics,
+                &mut inf_types,
+                &mut inf_consts,
+                tpl.mod_id,
+                None,
             );
         }
 
@@ -5994,8 +6073,12 @@ impl<'a> BodyChecker<'a> {
                             Some(&subst),
                             &inf_t,
                             &inf_c,
-                        ) && rpty != aty
-                        {
+                        ) {
+                            if rpty != aty {
+                                ok = false;
+                                break;
+                            }
+                        } else if all_gens.is_empty() {
                             ok = false;
                             break;
                         }
@@ -6208,4 +6291,33 @@ fn parse_atomic_intrinsic(name: &str) -> Option<(HirAtomicOp, HirMemOrder)> {
         _ => return None,
     };
     Some((op, ord))
+}
+
+fn type_expr_has_unbound_generic_param(
+    te: &TypeExpr,
+    gens: &[GenericParam],
+    inf_t: &BTreeMap<String, TypeId>,
+) -> bool {
+    match &te.kind {
+        TypeExprKind::Path { segs, args } => {
+            (segs.len() == 1
+                && args.is_empty()
+                && !inf_t.contains_key(&segs[0])
+                && gens
+                    .iter()
+                    .any(|gp| matches!(gp, GenericParam::Type { name, .. } if name == &segs[0])))
+                || args.iter().any(|ga| match ga {
+                    GenericArg::Type(t) => type_expr_has_unbound_generic_param(t, gens, inf_t),
+                    GenericArg::Const(_) => false,
+                })
+        }
+        TypeExprKind::Ref { inner, .. }
+        | TypeExprKind::Ptr { inner, .. }
+        | TypeExprKind::Slice(inner)
+        | TypeExprKind::Array(inner, _) => type_expr_has_unbound_generic_param(inner, gens, inf_t),
+        TypeExprKind::Tuple(es) => es
+            .iter()
+            .any(|e| type_expr_has_unbound_generic_param(e, gens, inf_t)),
+        _ => false,
+    }
 }

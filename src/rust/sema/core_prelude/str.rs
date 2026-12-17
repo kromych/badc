@@ -169,6 +169,76 @@ pub mod str {
         }
     }
 
+    pub fn trim_prefix(s: &str, pat: &str) -> &str {
+        match strip_prefix(s, pat) {
+            Option::Some(rest) => rest,
+            Option::None => s,
+        }
+    }
+
+    pub fn trim_suffix(s: &str, pat: &str) -> &str {
+        match strip_suffix(s, pat) {
+            Option::Some(rest) => rest,
+            Option::None => s,
+        }
+    }
+
+    pub fn trim_prefix_char(s: &str, ch: char) -> &str {
+        match strip_prefix_char(s, ch) {
+            Option::Some(rest) => rest,
+            Option::None => s,
+        }
+    }
+
+    pub fn trim_suffix_char(s: &str, ch: char) -> &str {
+        match strip_suffix_char(s, ch) {
+            Option::Some(rest) => rest,
+            Option::None => s,
+        }
+    }
+
+    pub fn trim_prefix_fn<F: FnMut(char) -> bool>(s: &str, f: F) -> &str {
+        match strip_prefix_fn(s, f) {
+            Option::Some(rest) => rest,
+            Option::None => s,
+        }
+    }
+
+    pub fn trim_suffix_fn<F: FnMut(char) -> bool>(s: &str, f: F) -> &str {
+        match strip_suffix_fn(s, f) {
+            Option::Some(rest) => rest,
+            Option::None => s,
+        }
+    }
+
+    pub fn trim_prefix_char_slice(s: &str, pat: &[char]) -> &str {
+        match strip_prefix_char_slice(s, pat) {
+            Option::Some(rest) => rest,
+            Option::None => s,
+        }
+    }
+
+    pub fn trim_suffix_char_slice(s: &str, pat: &[char]) -> &str {
+        match strip_suffix_char_slice(s, pat) {
+            Option::Some(rest) => rest,
+            Option::None => s,
+        }
+    }
+
+    pub fn trim_prefix_char_arr<const N: usize>(s: &str, pat: [char; N]) -> &str {
+        match strip_prefix_char_arr(s, pat) {
+            Option::Some(rest) => rest,
+            Option::None => s,
+        }
+    }
+
+    pub fn trim_suffix_char_arr<const N: usize>(s: &str, pat: [char; N]) -> &str {
+        match strip_suffix_char_arr(s, pat) {
+            Option::Some(rest) => rest,
+            Option::None => s,
+        }
+    }
+
     pub struct SplitChar {
         pub s: &str,
         pub sep: u8,

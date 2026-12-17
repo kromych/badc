@@ -840,8 +840,22 @@ impl Sema {
                     };
                     param_tys.push(pty);
                 }
-                FnParam::Typed { ty, .. } => {
-                    param_tys.push(self.resolve_type(ty, mod_id, self_ty)?);
+                FnParam::Typed { pat, ty, .. } => {
+                    let pt = self.resolve_type(ty, mod_id, self_ty)?;
+                    if param_tys.is_empty()
+                        && self_param.is_none()
+                        && matches!(&pat.kind, PatKind::Ident { name, .. } if name == "self")
+                        && let Some(st) = self_ty
+                    {
+                        if pt == st {
+                            self_param = Some((false, false));
+                        } else if let TypeKind::Ref { mutable, inner } = *self.types.get(pt)
+                            && inner == st
+                        {
+                            self_param = Some((true, mutable));
+                        }
+                    }
+                    param_tys.push(pt);
                 }
             }
         }
@@ -1965,10 +1979,28 @@ impl Sema {
                         };
                         param_tys.push(pty);
                     }
-                    FnParam::Typed { ty, .. } => match self.resolve_type(ty, mod_id, self_ty) {
-                        Ok(pt) => param_tys.push(pt),
-                        Err(e) => self.errors.push(e),
-                    },
+                    FnParam::Typed { pat, ty, .. } => {
+                        match self.resolve_type(ty, mod_id, self_ty) {
+                            Ok(pt) => {
+                                if param_tys.is_empty()
+                                    && self_param.is_none()
+                                    && matches!(&pat.kind, PatKind::Ident { name, .. } if name == "self")
+                                    && let Some(st) = self_ty
+                                {
+                                    if pt == st {
+                                        self_param = Some((false, false));
+                                    } else if let TypeKind::Ref { mutable, inner } =
+                                        *self.types.get(pt)
+                                        && inner == st
+                                    {
+                                        self_param = Some((true, mutable));
+                                    }
+                                }
+                                param_tys.push(pt);
+                            }
+                            Err(e) => self.errors.push(e),
+                        }
+                    }
                 }
             }
             let (ret_ty, rpit_sig, is_rpit) = match &decl.ret {

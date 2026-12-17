@@ -911,6 +911,9 @@ pub mod mem {
     pub unsafe fn zeroed<T>() -> T {
         panic!("zeroed intrinsic")
     }
+    pub const unsafe fn conjure_zst<T>() -> T {
+        panic!("conjure_zst intrinsic")
+    }
     pub unsafe fn uninitialized<T>() -> T {
         unsafe { zeroed() }
     }
@@ -1001,6 +1004,11 @@ pub mod mem {
         #[inline]
         fn clone(&self) -> MaybeUninit<T> {
             *self
+        }
+    }
+    impl<T> crate::fmt::Debug for MaybeUninit<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            f.write_str("MaybeUninit")
         }
     }
 
@@ -1862,6 +1870,17 @@ pub mod cell {
                 self.init_cold(f)
             }
         }
+        #[inline]
+        pub fn get_mut_or_init<F: FnOnce() -> T>(&mut self, f: F) -> &mut T {
+            let slot = self.inner.get_mut();
+            if slot.is_none() {
+                *slot = crate::option::Option::Some(f());
+            }
+            match slot {
+                crate::option::Option::Some(v) => v,
+                crate::option::Option::None => unreachable!(),
+            }
+        }
         pub fn get_or_try_init<F: FnOnce() -> crate::result::Result<T, E>, E>(
             &self,
             f: F,
@@ -1920,6 +1939,76 @@ pub mod cell {
             let mut d = f.debug_tuple("OnceCell");
             if let crate::option::Option::Some(v) = self.get() {
                 d.field(v);
+            }
+            d.finish()
+        }
+    }
+
+    pub struct LazyCell<T, F = fn() -> T> {
+        val: UnsafeCell<crate::option::Option<T>>,
+        init: UnsafeCell<crate::option::Option<F>>,
+    }
+
+    impl<T, F: FnOnce() -> T> LazyCell<T, F> {
+        #[inline]
+        pub const fn new(f: F) -> LazyCell<T, F> {
+            LazyCell {
+                val: UnsafeCell::new(crate::option::Option::None),
+                init: UnsafeCell::new(crate::option::Option::Some(f)),
+            }
+        }
+
+        #[inline]
+        pub fn force(this: &LazyCell<T, F>) -> &T {
+            unsafe {
+                let slot = &mut *this.val.get();
+                if slot.is_none() {
+                    let f = (*this.init.get()).take().unwrap();
+                    *slot = crate::option::Option::Some(f());
+                }
+                match slot {
+                    crate::option::Option::Some(v) => v,
+                    crate::option::Option::None => unreachable!(),
+                }
+            }
+        }
+
+        #[inline]
+        pub fn force_mut(this: &mut LazyCell<T, F>) -> &mut T {
+            let slot = this.val.get_mut();
+            if slot.is_none() {
+                let f = this.init.get_mut().take().unwrap();
+                *slot = crate::option::Option::Some(f());
+            }
+            match slot {
+                crate::option::Option::Some(v) => v,
+                crate::option::Option::None => unreachable!(),
+            }
+        }
+    }
+
+    impl<T, F: FnOnce() -> T> crate::ops::Deref for LazyCell<T, F> {
+        type Target = T;
+        #[inline]
+        fn deref(&self) -> &T {
+            LazyCell::force(self)
+        }
+    }
+
+    impl<T, F: FnOnce() -> T> crate::ops::DerefMut for LazyCell<T, F> {
+        #[inline]
+        fn deref_mut(&mut self) -> &mut T {
+            LazyCell::force_mut(self)
+        }
+    }
+
+    impl<T: crate::fmt::Debug, F> crate::fmt::Debug for LazyCell<T, F> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            let mut d = f.debug_tuple("LazyCell");
+            unsafe {
+                if let crate::option::Option::Some(v) = &*self.val.get() {
+                    d.field(v);
+                }
             }
             d.finish()
         }

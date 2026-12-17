@@ -456,6 +456,19 @@ impl Sema {
                     };
                     let v = &e.variants[v_idx];
                     if !v.fields.is_empty() {
+                        if v.is_tuple
+                            && let Some(exp) = expected_ty
+                            && matches!(self.types.get(exp), TypeKind::FnPtr(_))
+                            && let Some((fid, fp_ty)) = self.synthesize_tuple_ctor_fn_id(
+                                enum_ty,
+                                Some(v_idx),
+                                crate::rust::FileId(0),
+                                expr.span,
+                            )
+                            && fp_ty == exp
+                        {
+                            return Ok((ConstVal::FnRef(fid), exp));
+                        }
                         return Err(RustError::new(
                             Phase::Sema,
                             expr.span,
@@ -635,6 +648,63 @@ impl Sema {
                         is_variadic: ef.is_variadic,
                     });
                     return Ok((ConstVal::ExternFnRef(eid), fp_ty));
+                }
+                // Tuple enum variant or tuple struct constructor used as a `fn(...) -> ...` value
+                // in const/static context (e.g. `const CREATE: fn(Span) -> AttributeKind = AttributeKind::NonExhaustive;`).
+                if let Some(exp) = expected_ty
+                    && let TypeKind::FnPtr(fp) = self.types.get(exp).clone()
+                {
+                    if let Some((enum_ty, v_idx)) =
+                        self.resolve_enum_variant_path(segs, mod_id, self_ty)
+                        && let Some((fid, fp_ty)) = self.synthesize_tuple_ctor_fn_id(
+                            enum_ty,
+                            Some(v_idx),
+                            crate::rust::FileId(0),
+                            expr.span,
+                        )
+                        && fp_ty == exp
+                    {
+                        return Ok((ConstVal::FnRef(fid), exp));
+                    }
+                    if let Some(st_ty) = self.resolve_type_path(segs, mod_id, self_ty)
+                        && let Some((fid, fp_ty)) = self.synthesize_tuple_ctor_fn_id(
+                            st_ty,
+                            None,
+                            crate::rust::FileId(0),
+                            expr.span,
+                        )
+                        && fp_ty == exp
+                    {
+                        return Ok((ConstVal::FnRef(fid), exp));
+                    }
+                    if segs.len() >= 2
+                        && let Some((egid, v_idx)) =
+                            self.resolve_generic_enum_variant_path(segs, mod_id)
+                        && let Some(orig_gid) = self.mono_type_origin.get(&fp.ret).map(|(g, _)| *g)
+                        && self.unwrap_generic_type_alias(egid) == orig_gid
+                        && let Some((fid, fp_ty)) = self.synthesize_tuple_ctor_fn_id(
+                            fp.ret,
+                            Some(v_idx),
+                            crate::rust::FileId(0),
+                            expr.span,
+                        )
+                        && fp_ty == exp
+                    {
+                        return Ok((ConstVal::FnRef(fid), exp));
+                    }
+                    if let Some(sgid) = self.resolve_generic_type_path(segs, mod_id)
+                        && let Some(orig_gid) = self.mono_type_origin.get(&fp.ret).map(|(g, _)| *g)
+                        && self.unwrap_generic_type_alias(sgid) == orig_gid
+                        && let Some((fid, fp_ty)) = self.synthesize_tuple_ctor_fn_id(
+                            fp.ret,
+                            None,
+                            crate::rust::FileId(0),
+                            expr.span,
+                        )
+                        && fp_ty == exp
+                    {
+                        return Ok((ConstVal::FnRef(fid), exp));
+                    }
                 }
                 // Trait method or associated function passed as a `fn(...) -> ...` value in
                 // const/static context (e.g. `static X: Lazy<T> = Lazy::new(Default::default)`).
@@ -1384,9 +1454,11 @@ impl Sema {
                         return Ok((out, dst));
                     }
                 }
-                // Handle `core::mem::zeroed::<T>()` in const context (e.g. `MaybeUninit::uninit()`).
+                // Handle `core::mem::zeroed::<T>()` / `conjure_zst::<T>()` in const context.
                 if let ExprKind::Path { segs, ty_args, .. } = &callee.kind
-                    && segs.last().is_some_and(|s| s == "zeroed")
+                    && segs
+                        .last()
+                        .is_some_and(|s| s == "zeroed" || s == "conjure_zst")
                     && args.is_empty()
                 {
                     let tid = if ty_args.len() == 1 {

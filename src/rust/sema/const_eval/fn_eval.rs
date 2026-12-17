@@ -1085,7 +1085,7 @@ impl Sema {
         }
     }
 
-    fn const_place_ty(&self, lhs: &Expr) -> Option<TypeId> {
+    fn const_place_ty(&mut self, lhs: &Expr) -> Option<TypeId> {
         match &lhs.kind {
             ExprKind::Path { segs, .. } if segs.len() == 1 => {
                 let ty = self
@@ -1094,6 +1094,13 @@ impl Sema {
                     .rev()
                     .find_map(|f| f.get(&segs[0]).map(|(_, t)| *t))?;
                 if ty == TY_UNIT { None } else { Some(ty) }
+            }
+            ExprKind::Tuple(elems) => {
+                let mut etys = Vec::with_capacity(elems.len());
+                for e in elems {
+                    etys.push(self.const_place_ty(e)?);
+                }
+                Some(self.types.intern_tuple(etys))
             }
             ExprKind::Unary {
                 op: UnaryOp::Deref,
@@ -2557,13 +2564,21 @@ impl Sema {
             ExprKind::Continue { label } => Ok(ConstControl::Continue(label.clone())),
             ExprKind::Assign { lhs, rhs } => {
                 let place_ty = self.const_place_ty(lhs);
-                let (rv, rt) = self.eval_const_expr(rhs, place_ty, mod_id, self_ty)?;
+                let (rv, rt) =
+                    match self.eval_const_stmt_expr(rhs, place_ty, mod_id, self_ty, steps)? {
+                        ConstControl::Value(v, t) => (v, t),
+                        ctrl => return Ok(ctrl),
+                    };
                 self.write_const_place(lhs, rv, rt, mod_id, self_ty)?;
                 Ok(ConstControl::Value(ConstVal::Unit, TY_UNIT))
             }
             ExprKind::CompoundAssign { op, lhs, rhs } => {
                 let (lv, lty) = self.eval_const_expr(lhs, None, mod_id, self_ty)?;
-                let (rv, _) = self.eval_const_expr(rhs, Some(lty), mod_id, self_ty)?;
+                let (rv, _) =
+                    match self.eval_const_stmt_expr(rhs, Some(lty), mod_id, self_ty, steps)? {
+                        ConstControl::Value(v, t) => (v, t),
+                        ctrl => return Ok(ctrl),
+                    };
                 if let (ConstVal::Int(a), ConstVal::Int(b)) = (lv, rv) {
                     let signed = self.types.is_signed_int(lty);
                     let (nv, nty) = eval_int_binop(*op, a, b, signed, &self.types, lty, expr.span)?;

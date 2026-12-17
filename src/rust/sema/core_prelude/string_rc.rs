@@ -665,6 +665,18 @@ pub mod string {
                 }
             }
         }
+        pub fn from_utf8_lossy_owned(v: crate::vec::Vec<u8>) -> String {
+            match String::from_utf8(v) {
+                crate::result::Result::Ok(s) => s,
+                crate::result::Result::Err(e) => {
+                    let bytes = e.into_bytes();
+                    match String::from_utf8_lossy(bytes.as_slice()) {
+                        crate::borrow::Cow::Borrowed(s) => String::from(s),
+                        crate::borrow::Cow::Owned(s) => s,
+                    }
+                }
+            }
+        }
 
         pub fn pop(&mut self) -> Option<char> {
             let mut end = self.vec.__len;

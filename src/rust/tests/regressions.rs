@@ -5197,3 +5197,153 @@ fn main() -> i32 {
         42,
     );
 }
+
+#[test]
+fn phase24_rustc_bringup_waves38_to_49() {
+    run_rust_both(
+        r#"
+use std::ops::Index;
+use std::path::{Path, PathBuf};
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum ValueMatch {
+    Bool(bool),
+    Num(u64),
+    Other,
+}
+
+fn parse_match(s: &str) -> ValueMatch {
+    s.parse::<bool>()
+        .map(ValueMatch::Bool)
+        .or_else(|_| s.parse::<u64>().map(ValueMatch::Num))
+        .unwrap_or_else(|_| ValueMatch::Other)
+}
+
+fn reify_zst<R, F: Fn(u32) -> R + Copy>(_f: F) -> fn(u32) -> R {
+    const {
+        assert!(core::mem::size_of::<F>() == 0);
+    }
+    fn wrapper<R, F: Fn(u32) -> R + Copy>(x: u32) -> R {
+        let f = unsafe { core::mem::conjure_zst::<F>() };
+        f(x)
+    }
+    wrapper::<R, F>
+}
+
+fn inc_one(x: u32) -> u32 {
+    x + 1
+}
+
+fn resolve_into_path(path: impl Into<PathBuf>) -> PathBuf {
+    let path = path.into();
+    if path.is_absolute() {
+        path
+    } else {
+        let mut base = PathBuf::from("/tmp");
+        base.push(path);
+        base
+    }
+}
+
+fn pick_dir(opt: &Option<PathBuf>) -> usize {
+    let dir = if let Some(d) = opt {
+        d
+    } else {
+        Path::new(".")
+    };
+    dir.as_os_str().len()
+}
+
+struct Frame<G, S, A> {
+    node: G,
+    successors: Option<S>,
+    ann: A,
+}
+
+fn partial_vec_frame<G: Copy>(initial: G) -> usize {
+    let mut stack: Vec<Frame<G, _, _>> = vec![Frame {
+        node: initial,
+        successors: None,
+        ann: (),
+    }];
+    if let Some(f) = stack.last_mut() {
+        f.successors.get_or_insert(vec![initial]);
+    }
+    stack[0].successors.as_ref().map_or(0, |v| v.len())
+}
+
+trait IdxLike: Copy {
+    fn new(v: usize) -> Self;
+    fn index(self) -> usize;
+}
+impl IdxLike for u32 {
+    fn new(v: usize) -> Self { v as u32 }
+    fn index(self) -> usize { self as usize }
+}
+
+struct MixedBitSet<T>(Vec<T>);
+impl<T> MixedBitSet<T> {
+    fn new_empty(_size: usize) -> Self { Self(Vec::new()) }
+    fn insert(&mut self, v: T) { self.0.push(v); }
+}
+
+fn fill_bitset<T: IdxLike>(n: usize) -> usize {
+    let mut set = MixedBitSet::new_empty(n);
+    for i in (0..n).map(T::new) {
+        set.insert(i);
+    }
+    set.0.len()
+}
+
+fn local_from_does_not_hijack_u32_from(b: u8) -> u32 {
+    struct LocalRank(u32);
+    impl From<LocalRank> for u32 {
+        fn from(r: LocalRank) -> u32 { r.0 }
+    }
+    let _r = u32::from(LocalRank(7));
+    u32::from(b)
+}
+
+struct DualIndex(u32);
+impl Index<core::ops::RangeFull> for DualIndex {
+    type Output = [u32];
+    fn index(&self, _: core::ops::RangeFull) -> &[u32] { &[] }
+}
+impl Index<&u32> for DualIndex {
+    type Output = u32;
+    fn index(&self, _: &u32) -> &u32 { &self.0 }
+}
+
+fn main() -> i32 {
+    assert_eq!(parse_match("true"), ValueMatch::Bool(true));
+    assert_eq!(parse_match("7"), ValueMatch::Num(7));
+    assert_eq!(parse_match("nope"), ValueMatch::Other);
+
+    let fp = reify_zst(inc_one);
+    assert_eq!(fp(41), 42);
+
+    let p = resolve_into_path(Path::new("rel"));
+    assert_eq!(p.to_str(), Some("/tmp/rel"));
+    assert_eq!(pick_dir(&None), 1);
+    assert_eq!(pick_dir(&Some(PathBuf::from("abcd"))), 4);
+
+    assert_eq!(partial_vec_frame(9u8), 1);
+    assert_eq!(fill_bitset::<u32>(5), 5);
+    assert_eq!(local_from_does_not_hijack_u32_from(19), 19);
+
+    assert_eq!("hello_world".trim_prefix("hello_"), "world");
+    assert_eq!("hello_world".trim_suffix("_world"), "hello");
+    let chained: Vec<u32> = core::iter::chain([1u32, 2], [3u32, 4]).collect();
+    assert_eq!(chained, vec![1, 2, 3, 4]);
+
+    let di = DualIndex(55);
+    let k = 0u32;
+    let vals: Vec<u32> = [&k].into_iter().map(|kk| di[kk]).collect();
+    assert_eq!(vals, vec![55]);
+
+    42
+}
+"#,
+        42,
+    );
+}

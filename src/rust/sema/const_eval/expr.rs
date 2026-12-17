@@ -2436,6 +2436,9 @@ impl Sema {
                         TypeKind::Array { elem, .. } | TypeKind::Slice(elem) => Some(elem),
                         TypeKind::Str => Some(TY_U8),
                         TypeKind::Struct(st) if st.name == "CStr" => Some(TY_I8),
+                        TypeKind::Ptr { inner, .. } if matches!(rv, ConstVal::CStr(_)) => {
+                            Some(inner)
+                        }
                         _ => None,
                     };
                     if let Some(el) = elem_ty {

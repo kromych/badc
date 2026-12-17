@@ -67,6 +67,8 @@ pub(super) fn is_mut_slice_or_str_method(method: &str) -> bool {
             | "rchunks_mut"
             | "rchunks_exact_mut"
             | "as_chunks_mut"
+            | "split_first_chunk_mut"
+            | "split_last_chunk_mut"
             | "as_flattened_mut"
             | "as_array_mut"
             | "as_mut_array"
@@ -314,6 +316,8 @@ impl<'a> BodyChecker<'a> {
                 | "rchunks_mut"
                 | "rchunks_exact_mut"
                 | "as_chunks_mut"
+                | "split_first_chunk_mut"
+                | "split_last_chunk_mut"
                 | "as_flattened_mut"
                 | "as_array_mut"
                 | "as_mut_array"
@@ -421,6 +425,8 @@ impl<'a> BodyChecker<'a> {
                 | "partition_point"
                 | "first_chunk"
                 | "last_chunk"
+                | "split_first_chunk"
+                | "split_last_chunk"
                 | "split"
                 | "rsplit"
                 | "splitn"
@@ -1000,6 +1006,8 @@ impl<'a> BodyChecker<'a> {
                 | "rchunks_mut"
                 | "rchunks_exact_mut"
                 | "as_chunks_mut"
+                | "split_first_chunk_mut"
+                | "split_last_chunk_mut"
                 | "as_flattened_mut"
                 | "as_array_mut"
                 | "as_mut_array"
@@ -1086,6 +1094,8 @@ impl<'a> BodyChecker<'a> {
                 | "partition_point"
                 | "first_chunk"
                 | "last_chunk"
+                | "split_first_chunk"
+                | "split_last_chunk"
                 | "split"
                 | "rsplit"
                 | "splitn"
@@ -2851,7 +2861,13 @@ impl<'a> BodyChecker<'a> {
         span: Span,
     ) -> Result<HirExpr, RustError> {
         let base_exp = if let Some(exp_ty) = expected {
-            let slice_inner = self.sema.types.deref_inner(exp_ty).unwrap_or(exp_ty);
+            let mut slice_inner = exp_ty;
+            while let Some(d) = self.sema.types.deref_inner(slice_inner) {
+                if d == slice_inner {
+                    break;
+                }
+                slice_inner = d;
+            }
             if let TypeKind::Slice(elem) = self.sema.types.get(slice_inner).clone() {
                 match &base.kind {
                     ExprKind::Array(es) => {

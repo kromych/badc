@@ -251,6 +251,7 @@ pub struct TraitDecl {
     pub supertrait_assocs: Vec<(String, TypeExpr)>,
     pub items: Vec<TraitItem>,
     pub is_alias: bool,
+    pub is_auto: bool,
     pub span: Span,
 }
 

@@ -456,6 +456,12 @@ pub mod option {
             IntoIter { val: self }
         }
     }
+    impl<T: crate::iter::IntoIterator> Option<T> {
+        #[inline]
+        pub fn into_flat_iter(self) -> crate::iter::Flatten<IntoIter<T>> {
+            crate::iter::Iterator::flatten(IntoIter { val: self })
+        }
+    }
     impl<T> crate::iter::IntoIterator for &Option<T> {
         type Item = &T;
         type IntoIter = Iter<T>;

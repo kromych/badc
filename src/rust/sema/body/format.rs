@@ -776,6 +776,129 @@ impl<'a> BodyChecker<'a> {
                     span,
                 });
             }
+            if matches!(self.sema.types.get(w_ty), TypeKind::DynTrait(_))
+                && let Some(io_write_tid) = self.sema.core_trait_id("io", "Write")
+                && let Some(str_ty) = self.sema.core_string_ty()
+                && let Some(str_new_fid) = self.sema.get_inherent_method(str_ty, "new")
+                && let Some(str_as_bytes_fid) = self.sema.get_inherent_method(str_ty, "as_bytes")
+                && let Some(res_gid) = self.sema.core_result_gid()
+                && let Some(io_err_ty) = self.sema.resolve_type_path(
+                    &[
+                        String::new(),
+                        String::from("std"),
+                        String::from("io"),
+                        String::from("Error"),
+                    ],
+                    self.mod_id,
+                    None,
+                )
+                && let Ok(io_res_ty) = self.sema.instantiate_generic_type_mono(
+                    res_gid,
+                    vec![MonoArg::Type(TY_UNIT), MonoArg::Type(io_err_ty)],
+                    span,
+                )
+                && let Some((slot_idx, (_, _, _))) = self
+                    .sema
+                    .dyn_vtable_slots(w_ty)
+                    .into_iter()
+                    .enumerate()
+                    .find(|(_, (st, mname, _))| *st == Some(io_write_tid) && mname == "write_all")
+            {
+                let buf_lid =
+                    self.alloc_local(String::from("__dyn_io_buf"), str_ty, true, false, span);
+                let buf_ref_mut = self.sema.types.intern_ref(true, str_ty);
+                let buf_ref_immut = self.sema.types.intern_ref(false, str_ty);
+                let u8_slice = self.sema.types.intern_slice(TY_U8);
+                let u8_slice_ref = self.sema.types.intern_ref(false, u8_slice);
+                let fmt_call = self.check_format_write_hir(
+                    HirExpr {
+                        kind: HirExprKind::Unary {
+                            op: UnaryOp::AddrOfMut,
+                            expr: Box::new(HirExpr {
+                                kind: HirExprKind::Local(buf_lid),
+                                ty: str_ty,
+                                span,
+                            }),
+                        },
+                        ty: buf_ref_mut,
+                        span,
+                    },
+                    target_span,
+                    newline,
+                    fmt,
+                    checked_args,
+                    span,
+                )?;
+                let as_bytes_call = HirExpr {
+                    kind: HirExprKind::CallDirect {
+                        callee: str_as_bytes_fid,
+                        args: vec![HirExpr {
+                            kind: HirExprKind::Unary {
+                                op: UnaryOp::AddrOf,
+                                expr: Box::new(HirExpr {
+                                    kind: HirExprKind::Local(buf_lid),
+                                    ty: str_ty,
+                                    span,
+                                }),
+                            },
+                            ty: buf_ref_immut,
+                            span,
+                        }],
+                    },
+                    ty: u8_slice_ref,
+                    span,
+                };
+                let dyn_write_call = HirExpr {
+                    kind: HirExprKind::DynMethodCall {
+                        receiver: Box::new(w_init),
+                        slot: slot_idx,
+                        args: vec![as_bytes_call],
+                        self_param_ty: TY_USIZE,
+                        param_tys: vec![u8_slice_ref],
+                        ret_ty: io_res_ty,
+                    },
+                    ty: io_res_ty,
+                    span,
+                };
+                return Ok(HirExpr {
+                    kind: HirExprKind::Block {
+                        label_id: None,
+                        block: HirBlock {
+                            stmts: vec![
+                                HirStmt::Let {
+                                    pat: HirPat {
+                                        kind: HirPatKind::Binding {
+                                            local: buf_lid,
+                                            by_ref: false,
+                                            subpat: None,
+                                        },
+                                        ty: str_ty,
+                                        span,
+                                    },
+                                    init: Some(HirExpr {
+                                        kind: HirExprKind::CallDirect {
+                                            callee: str_new_fid,
+                                            args: Vec::new(),
+                                        },
+                                        ty: str_ty,
+                                        span,
+                                    }),
+                                    span,
+                                },
+                                HirStmt::Expr {
+                                    expr: fmt_call,
+                                    span,
+                                },
+                            ],
+                            tail: Some(Box::new(dyn_write_call)),
+                            ty: io_res_ty,
+                            span,
+                        },
+                    },
+                    ty: io_res_ty,
+                    span,
+                });
+            }
             if let Some(dm_tid) = self.sema.core_trait_id("ops", "DerefMut")
                 && let Some((dm_imp_idx, dm_imp_subst, dm_fdecl, dm_fattrs, dm_mod, dm_file)) = self
                     .sema

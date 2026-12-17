@@ -678,6 +678,26 @@ pub fn parse_with_env(
     })
 }
 
+/// Best-effort harvest of exported macros from a file that may reference macros
+/// not yet in scope (used to break parent<->child Macro 2.0 cycles).
+pub fn harvest_exported_macros_with_env(
+    source: &str,
+    file_name: &str,
+    cfg: &CfgContext,
+    env: &ParseEnv<'_>,
+) -> BTreeMap<String, MacroDef> {
+    let Ok(tokens) = lexer::lex(source) else {
+        return BTreeMap::new();
+    };
+    let line_map = LineMap::new(source);
+    let mut p = Parser::new_with_env(tokens, file_name, &line_map, cfg, env);
+    if env.extern_macros.is_some() && source.contains("extern") {
+        p.prescan_extern_crate_items();
+    }
+    let _ = p.parse_crate();
+    alloc::rc::Rc::unwrap_or_clone(p.exported_macros)
+}
+
 pub(crate) struct Parser<'a> {
     pub(crate) tokens: Cow<'a, [Token]>,
     pub(crate) eof_tok: Token,
@@ -1200,9 +1220,13 @@ impl<'a> Parser<'a> {
         if let Some(cname) = self.crate_name
             && let Some(ext) = self.extern_macros
             && let Some(crate_macros) = ext.get(cname)
-            && let Some(def) = crate_macros.get(last)
         {
-            return Some(def.clone());
+            if let Some(def) = lookup_qualified(crate_macros, trimmed) {
+                return Some(def);
+            }
+            if let Some(def) = crate_macros.get(last) {
+                return Some(def.clone());
+            }
         }
         None
     }

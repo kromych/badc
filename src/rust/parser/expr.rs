@@ -1327,6 +1327,90 @@ impl<'a> Parser<'a> {
             return Ok(expr);
         }
 
+        // Contextual `try { ... }` and `try bikeshed <Ty> { ... }` blocks (`#![feature(try_blocks)]`).
+        if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "try")
+            && (self.peek(1).kind == TokenKind::LBrace
+                || matches!(&self.peek(1).kind, TokenKind::Ident(b) if b == "bikeshed"))
+        {
+            self.bump();
+            let ty = if matches!(&self.cur().kind, TokenKind::Ident(b) if b == "bikeshed") {
+                self.bump();
+                Some(Box::new(self.parse_type()?))
+            } else {
+                None
+            };
+            let body = self.parse_block()?;
+            let sp = start.merge(body.span);
+            return Ok(Expr {
+                kind: ExprKind::TryBlock { ty, body },
+                span: sp,
+            });
+        }
+
+        // Contextual `do yeet [expr]` (`#![feature(yeet_expr)]`).
+        if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "do")
+            && matches!(&self.peek(1).kind, TokenKind::Ident(y) if y == "yeet")
+        {
+            self.bump();
+            let yeet_tok = self.bump();
+            if matches!(
+                self.cur().kind,
+                TokenKind::Semi
+                    | TokenKind::RBrace
+                    | TokenKind::Comma
+                    | TokenKind::RParen
+                    | TokenKind::RBracket
+                    | TokenKind::FatArrow
+            ) {
+                let sp = start.merge(yeet_tok.span);
+                return Ok(Expr {
+                    kind: ExprKind::Try(Box::new(Expr {
+                        kind: ExprKind::Path {
+                            segs: alloc::vec![
+                                String::new(),
+                                String::from("core"),
+                                String::from("option"),
+                                String::from("Option"),
+                                String::from("None"),
+                            ],
+                            parent_ty_args: alloc::vec![GenericArg::Type(TypeExpr {
+                                kind: TypeExprKind::Tuple(Vec::new()),
+                                span: sp,
+                            })],
+                            ty_args: Vec::new(),
+                        },
+                        span: sp,
+                    })),
+                    span: sp,
+                });
+            }
+            let val = self.parse_expr_with(allow_struct)?;
+            let sp = start.merge(val.span);
+            return Ok(Expr {
+                kind: ExprKind::Try(Box::new(Expr {
+                    kind: ExprKind::Call {
+                        callee: Box::new(Expr {
+                            kind: ExprKind::Path {
+                                segs: alloc::vec![
+                                    String::new(),
+                                    String::from("core"),
+                                    String::from("result"),
+                                    String::from("Result"),
+                                    String::from("Err"),
+                                ],
+                                parent_ty_args: Vec::new(),
+                                ty_args: Vec::new(),
+                            },
+                            span: sp,
+                        }),
+                        args: alloc::vec![val],
+                    },
+                    span: sp,
+                })),
+                span: sp,
+            });
+        }
+
         // Contextual `gen { ... }` / `gen move { ... }` iterator generator block.
         if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "gen")
             && (self.peek(1).kind == TokenKind::LBrace

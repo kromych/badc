@@ -1479,6 +1479,8 @@ impl<'a> BodyChecker<'a> {
             pending_arg0_hint: None,
             try_ok_hint: None,
             try_err_hint: None,
+            try_block_label: None,
+            outer_fn_ret_ty: None,
             param_into_hints: self.param_into_hints.clone(),
             param_trait_bound_hints: self.param_trait_bound_hints.clone(),
             type_param_trait_bounds: self.type_param_trait_bounds.clone(),

@@ -686,6 +686,12 @@ impl<'a> BodyChecker<'a> {
                         .then_some(cur)
                 });
                 if let Some(recv_ty) = matched_recv
+                    && !(mname == "new"
+                        && !exp_params.is_empty()
+                        && self
+                            .sema
+                            .box_inner_ty(recv_ty)
+                            .is_some_and(|bi| self.sema.types.is_unsized(bi)))
                     && let Some((imp_idx, imp_subst, fdecl, fattrs, fn_mod, fn_file)) =
                         self.sema.find_generic_impl_method(recv_ty, mname)
                     && fdecl.generics.is_empty()
@@ -1826,15 +1832,33 @@ impl<'a> BodyChecker<'a> {
                     {
                         continue;
                     }
-                    let Some(subst) = this.sema.match_impl_target_with_trait_args(
-                        &imp_gens,
-                        &imp_target,
-                        concrete,
-                        imp_tid,
-                        &imp_targs,
-                        &[],
-                        imp_mod,
-                    ) else {
+                    let Some(subst) = this
+                        .sema
+                        .match_impl_target_with_trait_args(
+                            &imp_gens,
+                            &imp_target,
+                            concrete,
+                            imp_tid,
+                            &imp_targs,
+                            &[],
+                            imp_mod,
+                        )
+                        .or_else(|| {
+                            let hr = hint_r?;
+                            if imp_targs.len() != 1 {
+                                return None;
+                            }
+                            this.sema.match_impl_target_with_trait_args(
+                                &imp_gens,
+                                &imp_target,
+                                concrete,
+                                imp_tid,
+                                &imp_targs,
+                                &[hr],
+                                imp_mod,
+                            )
+                        })
+                    else {
                         continue;
                     };
                     if !this

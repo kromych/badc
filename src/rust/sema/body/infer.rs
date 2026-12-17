@@ -5818,8 +5818,12 @@ impl<'a> BodyChecker<'a> {
             PatKind::Ident {
                 name, subpat: None, ..
             } => self
-                .infer_local_hint(name, rem, tail, expected)
+                .infer_direct_concrete_assign(name, rem, tail)
                 .filter(|&t| !self.sema.types.is_unsized(t))
+                .or_else(|| {
+                    self.infer_local_hint(name, rem, tail, expected)
+                        .filter(|&t| !self.sema.types.is_unsized(t))
+                })
                 .or_else(|| {
                     self.infer_untyped_assign_fallback(name, rem, tail)
                         .filter(|&t| !self.sema.types.is_unsized(t))
@@ -6212,6 +6216,102 @@ impl<'a> BodyChecker<'a> {
                 }
                 None
             }
+            _ => None,
+        }
+    }
+
+    fn infer_direct_concrete_assign(
+        &mut self,
+        name: &str,
+        stmts: &[Stmt],
+        tail: Option<&Expr>,
+    ) -> Option<TypeId> {
+        for st in stmts {
+            match &st.kind {
+                StmtKind::Expr { expr, .. } => {
+                    if let Some(t) = self.scan_expr_direct_concrete_assign(name, expr) {
+                        return Some(t);
+                    }
+                }
+                StmtKind::Let { pat, init, .. } => {
+                    if let Some(ie) = init
+                        && let Some(t) = self.scan_expr_direct_concrete_assign(name, ie)
+                    {
+                        return Some(t);
+                    }
+                    if pat_binds_name(pat, name) {
+                        return None;
+                    }
+                }
+                StmtKind::Item(_) => {}
+            }
+        }
+        tail.and_then(|e| self.scan_expr_direct_concrete_assign(name, e))
+    }
+
+    fn scan_expr_direct_concrete_assign(&mut self, name: &str, expr: &Expr) -> Option<TypeId> {
+        match &expr.kind {
+            ExprKind::Assign { lhs, rhs } if is_var_path(lhs, name) => {
+                if !is_untyped_int_expr(rhs)
+                    && !is_untyped_float_expr(rhs)
+                    && !super::expr_needs_inference_hint(rhs)
+                    && !self.expr_has_unbound_generic_ret(rhs)
+                    && let Some(t) = self.quick_infer_expr_ty(rhs)
+                {
+                    return Some(t);
+                }
+                None
+            }
+            ExprKind::Block { block, .. }
+            | ExprKind::Loop { body: block, .. }
+            | ExprKind::While { body: block, .. }
+            | ExprKind::WhileLet { body: block, .. }
+            | ExprKind::For { body: block, .. } => {
+                self.infer_direct_concrete_assign(name, &block.stmts, block.tail.as_deref())
+            }
+            ExprKind::If {
+                cond,
+                then_blk,
+                else_expr,
+            } => self
+                .scan_expr_direct_concrete_assign(name, cond)
+                .or_else(|| {
+                    self.infer_direct_concrete_assign(
+                        name,
+                        &then_blk.stmts,
+                        then_blk.tail.as_deref(),
+                    )
+                })
+                .or_else(|| {
+                    else_expr
+                        .as_deref()
+                        .and_then(|e| self.scan_expr_direct_concrete_assign(name, e))
+                }),
+            ExprKind::IfLet {
+                scrutinee,
+                then_blk,
+                else_expr,
+                ..
+            } => self
+                .scan_expr_direct_concrete_assign(name, scrutinee)
+                .or_else(|| {
+                    self.infer_direct_concrete_assign(
+                        name,
+                        &then_blk.stmts,
+                        then_blk.tail.as_deref(),
+                    )
+                })
+                .or_else(|| {
+                    else_expr
+                        .as_deref()
+                        .and_then(|e| self.scan_expr_direct_concrete_assign(name, e))
+                }),
+            ExprKind::Match { scrutinee, arms } => self
+                .scan_expr_direct_concrete_assign(name, scrutinee)
+                .or_else(|| {
+                    arms.iter()
+                        .find_map(|a| self.scan_expr_direct_concrete_assign(name, &a.body))
+                }),
             _ => None,
         }
     }

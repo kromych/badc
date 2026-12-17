@@ -4149,12 +4149,15 @@ impl<'a> BodyChecker<'a> {
                             )
                         });
                         let mut skip_untyped_from_fallback = false;
+                        let mut checked_hargs_exp: Option<Vec<HirExpr>> = None;
                         if !args.is_empty() && !has_untyped_closure_arg {
+                            let mut checked_hargs = Vec::with_capacity(args.len());
                             let mut arg_tys = Vec::with_capacity(args.len());
                             let mut all_ok = true;
                             for a in args {
                                 if let Ok(ha) = self.check_expr(a, None) {
                                     arg_tys.push(ha.ty);
+                                    checked_hargs.push(ha);
                                 } else {
                                     all_ok = false;
                                     break;
@@ -4164,6 +4167,9 @@ impl<'a> BodyChecker<'a> {
                                 found_trait_m = self.sema.find_trait_impl_method_with_trait_args(
                                     exp, fn_name, None, &arg_tys,
                                 );
+                                if found_trait_m.is_some() {
+                                    checked_hargs_exp = Some(checked_hargs);
+                                }
                                 if found_trait_m.is_none()
                                     && fn_name == "from"
                                     && all_params_have_defaults
@@ -4176,11 +4182,79 @@ impl<'a> BodyChecker<'a> {
                         if found_trait_m.is_none() && !skip_untyped_from_fallback {
                             found_trait_m = self.sema.find_trait_impl_method(exp, fn_name, None);
                         }
-                        if let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) =
+                        if let Some((impl_idx, mut impl_subst, fdecl, fattrs, fn_mod, fn_file)) =
                             found_trait_m
                         {
                             let impl_generics =
                                 self.sema.trait_impls[impl_idx].block.generics.clone();
+                            if fdecl.generics.is_empty()
+                                && ty_args.is_empty()
+                                && let Some(checked_hargs) = checked_hargs_exp
+                                && checked_hargs.len() == fdecl.params.len()
+                            {
+                                let imp_clone = self.sema.trait_impls[impl_idx].clone();
+                                self.sema.bind_trait_impl_type_args(
+                                    &imp_clone,
+                                    exp,
+                                    &mut impl_subst,
+                                );
+                                let mut mono_args = Vec::with_capacity(impl_generics.len());
+                                let mut bound_all = true;
+                                for gp in &impl_generics {
+                                    match gp {
+                                        GenericParam::Type { name, .. } => {
+                                            if let Some(&tid) = impl_subst.types.get(name) {
+                                                mono_args.push(MonoArg::Type(tid));
+                                            } else {
+                                                bound_all = false;
+                                                break;
+                                            }
+                                        }
+                                        GenericParam::Const { name, .. } => {
+                                            if let Some(&(val, _)) = impl_subst.consts.get(name) {
+                                                mono_args.push(MonoArg::Const(val));
+                                            } else {
+                                                bound_all = false;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                if bound_all {
+                                    let fid = self.sema.instantiate_mono_fn(
+                                        MonoFnKey::TraitMethod {
+                                            impl_idx,
+                                            method_name: fn_name.clone(),
+                                        },
+                                        mono_args,
+                                        fn_mod,
+                                        fn_file,
+                                        Some(exp),
+                                        &fdecl,
+                                        &fattrs,
+                                        impl_subst,
+                                        span,
+                                    )?;
+                                    self.sema.ensure_rpit_fn_checked(fid)?;
+                                    let ret_ty = self.sema.fn_sigs[fid.0 as usize].ret;
+                                    let sig_params =
+                                        self.sema.fn_sigs[fid.0 as usize].params.clone();
+                                    let mut coerced_hargs = Vec::with_capacity(checked_hargs.len());
+                                    for (ha, &pty) in
+                                        checked_hargs.into_iter().zip(sig_params.iter())
+                                    {
+                                        coerced_hargs.push(self.coerce_expr(ha, pty)?);
+                                    }
+                                    return Ok(HirExpr {
+                                        kind: HirExprKind::CallDirect {
+                                            callee: fid,
+                                            args: coerced_hargs,
+                                        },
+                                        ty: ret_ty,
+                                        span,
+                                    });
+                                }
+                            }
                             return self.call_generic_fn_or_method(
                                 MonoFnKey::TraitMethod {
                                     impl_idx,
@@ -4257,7 +4331,7 @@ impl<'a> BodyChecker<'a> {
                                         .instantiate_generic_type_mono(eff_gid, def_args, span)
                                     && let Some((
                                         impl_idx,
-                                        impl_subst,
+                                        mut impl_subst,
                                         fdecl,
                                         fattrs,
                                         fn_mod,
@@ -4268,6 +4342,76 @@ impl<'a> BodyChecker<'a> {
                                 {
                                     let impl_generics =
                                         self.sema.trait_impls[impl_idx].block.generics.clone();
+                                    if fdecl.generics.is_empty()
+                                        && ty_args.is_empty()
+                                        && checked_hargs.len() == fdecl.params.len()
+                                    {
+                                        let imp_clone = self.sema.trait_impls[impl_idx].clone();
+                                        self.sema.bind_trait_impl_type_args(
+                                            &imp_clone,
+                                            def_ty,
+                                            &mut impl_subst,
+                                        );
+                                        let mut mono_args = Vec::with_capacity(impl_generics.len());
+                                        let mut bound_all = true;
+                                        for gp in &impl_generics {
+                                            match gp {
+                                                GenericParam::Type { name, .. } => {
+                                                    if let Some(&tid) = impl_subst.types.get(name) {
+                                                        mono_args.push(MonoArg::Type(tid));
+                                                    } else {
+                                                        bound_all = false;
+                                                        break;
+                                                    }
+                                                }
+                                                GenericParam::Const { name, .. } => {
+                                                    if let Some(&(val, _)) =
+                                                        impl_subst.consts.get(name)
+                                                    {
+                                                        mono_args.push(MonoArg::Const(val));
+                                                    } else {
+                                                        bound_all = false;
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if bound_all {
+                                            let fid = self.sema.instantiate_mono_fn(
+                                                MonoFnKey::TraitMethod {
+                                                    impl_idx,
+                                                    method_name: fn_name.clone(),
+                                                },
+                                                mono_args,
+                                                fn_mod,
+                                                fn_file,
+                                                Some(def_ty),
+                                                &fdecl,
+                                                &fattrs,
+                                                impl_subst,
+                                                span,
+                                            )?;
+                                            self.sema.ensure_rpit_fn_checked(fid)?;
+                                            let ret_ty = self.sema.fn_sigs[fid.0 as usize].ret;
+                                            let sig_params =
+                                                self.sema.fn_sigs[fid.0 as usize].params.clone();
+                                            let mut coerced_hargs =
+                                                Vec::with_capacity(checked_hargs.len());
+                                            for (ha, &pty) in
+                                                checked_hargs.into_iter().zip(sig_params.iter())
+                                            {
+                                                coerced_hargs.push(self.coerce_expr(ha, pty)?);
+                                            }
+                                            return Ok(HirExpr {
+                                                kind: HirExprKind::CallDirect {
+                                                    callee: fid,
+                                                    args: coerced_hargs,
+                                                },
+                                                ty: ret_ty,
+                                                span,
+                                            });
+                                        }
+                                    }
                                     return self.call_generic_fn_or_method(
                                         MonoFnKey::TraitMethod {
                                             impl_idx,

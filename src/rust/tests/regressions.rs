@@ -5867,3 +5867,175 @@ fn main() -> i32 {
         42,
     );
 }
+
+#[test]
+fn test_rustc_mir_transform_and_hir_analysis_inference() {
+    run_rust_both(
+        r#"
+use std::collections::VecDeque;
+use core::marker::PhantomData;
+use core::ops::Deref;
+
+#[derive(Copy, Clone)]
+struct Ctx;
+#[derive(Copy, Clone)]
+struct Clause(i32);
+#[derive(Copy, Clone)]
+struct Pred(i32);
+
+trait UpcastFrom<I, T> {
+    fn upcast_from(from: T, cx: I) -> Self;
+}
+trait Upcast<I, T> {
+    fn upcast(self, cx: I) -> T;
+}
+impl<I, T, U: UpcastFrom<I, T>> Upcast<I, U> for T {
+    fn upcast(self, cx: I) -> U {
+        U::upcast_from(self, cx)
+    }
+}
+impl UpcastFrom<Ctx, Clause> for Pred {
+    fn upcast_from(c: Clause, _: Ctx) -> Self {
+        Pred(c.0)
+    }
+}
+impl UpcastFrom<Ctx, Clause> for Clause {
+    fn upcast_from(c: Clause, _: Ctx) -> Self {
+        c
+    }
+}
+
+struct Oblig<O> {
+    pred: O,
+}
+impl<O> Oblig<O> {
+    fn new(cx: Ctx, p: impl Upcast<Ctx, O>) -> Oblig<O> {
+        Oblig { pred: p.upcast(cx) }
+    }
+}
+type PredOblig = Oblig<Pred>;
+
+trait Elab<I> {}
+impl Elab<Ctx> for PredOblig {}
+impl Elab<Ctx> for Clause {}
+
+struct ElabIter<I, O> {
+    items: Vec<O>,
+    idx: usize,
+    _m: PhantomData<I>,
+}
+impl<I, O: Elab<I>> Iterator for ElabIter<I, O> {
+    type Item = O;
+    fn next(&mut self) -> Option<O> {
+        if self.idx < self.items.len() {
+            let v = core::mem::replace(&mut self.items[self.idx], unsafe { core::mem::zeroed() });
+            self.idx += 1;
+            Some(v)
+        } else {
+            None
+        }
+    }
+}
+fn elaborate<I, O: Elab<I>>(_cx: I, obs: impl IntoIterator<Item = O>) -> ElabIter<I, O> {
+    ElabIter {
+        items: obs.into_iter().collect(),
+        idx: 0,
+        _m: PhantomData,
+    }
+}
+
+struct InnerCtxt;
+impl InnerCtxt {
+    fn register_obligations(&self, obs: impl IntoIterator<Item = PredOblig>) -> i32 {
+        let mut s = 0;
+        for o in obs {
+            s += o.pred.0;
+        }
+        s
+    }
+}
+struct OuterCtxt(InnerCtxt);
+impl Deref for OuterCtxt {
+    type Target = InnerCtxt;
+    fn deref(&self) -> &InnerCtxt {
+        &self.0
+    }
+}
+
+#[derive(Clone)]
+struct SmallBuf<A> {
+    val: i32,
+    _m: PhantomData<A>,
+}
+impl<A> SmallBuf<A> {
+    fn new() -> Self {
+        SmallBuf { val: 0, _m: PhantomData }
+    }
+    fn push(&mut self, v: i32) {
+        self.val += v;
+    }
+}
+
+fn check_queue_pat_scan(xs: impl IntoIterator<Item = (i32, i32)>) -> Vec<(i32, SmallBuf<[i32; 1]>)> {
+    let mut out = vec![];
+    let mut q: VecDeque<_> = xs
+        .into_iter()
+        .map(|(k, v)| {
+            (k, {
+                let mut b = SmallBuf::new();
+                b.push(v);
+                b
+            })
+        })
+        .collect();
+    while let Some((k, spans)) = q.pop_front() {
+        if false {
+            q.extend([(0, 1)].into_iter().map(|(nk, nv)| {
+                let mut spans = spans.clone();
+                spans.push(nv);
+                (nk, spans)
+            }));
+        } else {
+            out.push((k, spans));
+        }
+    }
+    out
+}
+
+fn main() -> i32 {
+    let cx = Ctx;
+    let ocx = OuterCtxt(InnerCtxt);
+    let clauses = [Clause(10), Clause(15)];
+
+    let fm_obs: Vec<_> = clauses
+        .iter()
+        .copied()
+        .filter_map(|c| Some(c).map(|c2| Oblig::new(cx, c2)))
+        .collect();
+    let el_obs: Vec<_> = elaborate(cx, clauses.iter().copied().map(|c| Oblig::new(cx, c))).collect();
+    let mut ext = None;
+    if false {
+        ext = Some(Oblig::new(cx, Clause(1)));
+    }
+    let all: Vec<_> = el_obs.into_iter().chain(fm_obs).chain(ext).collect();
+    let sum = ocx.register_obligations(all);
+
+    let qres = check_queue_pat_scan([(1, 2), (3, 5)]);
+    let qsum = qres[0].1.val + qres[1].1.val;
+
+    struct Wrap(i32);
+    let raw_boxes = vec![Box::new(10i32), Box::new(20i32)];
+    let mapped_wraps: Vec<Wrap> = raw_boxes
+        .iter()
+        .map(|item| {
+            let item = Wrap(**item + 1);
+            item
+        })
+        .collect();
+    let msum = mapped_wraps[0].0 + mapped_wraps[1].0;
+    if sum == 50 && qsum == 7 && msum == 32 { 42 } else { 1 }
+}
+"#,
+        42,
+    );
+}

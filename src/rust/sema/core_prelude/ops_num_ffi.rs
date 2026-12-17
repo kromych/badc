@@ -2068,6 +2068,7 @@ pub mod ffi {
     }
     impl NulError {
         pub fn nul_position(&self) -> usize { self.pos }
+        pub fn into_vec(self) -> crate::vec::Vec<u8> { crate::vec::Vec::new() }
     }
     impl crate::fmt::Display for NulError {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
@@ -2075,6 +2076,21 @@ pub mod ffi {
         }
     }
     impl crate::error::Error for NulError {}
+
+    #[derive(Clone, PartialEq, Eq, Debug)]
+    pub struct FromVecWithNulError {
+        data: crate::vec::Vec<u8>,
+    }
+    impl FromVecWithNulError {
+        pub fn into_bytes(self) -> crate::vec::Vec<u8> { self.data }
+        pub fn as_bytes(&self) -> &[u8] { self.data.as_slice() }
+    }
+    impl crate::fmt::Display for FromVecWithNulError {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Write::write_str(f, "data provided does not contain a trailing nul byte")
+        }
+    }
+    impl crate::error::Error for FromVecWithNulError {}
 
     #[repr(transparent)]
     pub struct CStr {
@@ -2203,11 +2219,14 @@ pub mod ffi {
             v.push(0);
             CString { inner: v }
         }
-        pub fn from_vec_with_nul(v: crate::vec::Vec<u8>) -> crate::result::Result<CString, NulError> {
+        pub fn from_vec_with_nul(v: crate::vec::Vec<u8>) -> crate::result::Result<CString, FromVecWithNulError> {
+            if v.is_empty() || v[v.len() - 1] != 0 {
+                return crate::result::Result::Err(FromVecWithNulError { data: v });
+            }
             let mut i: usize = 0;
             while i + 1 < v.len() {
                 if v[i] == 0 {
-                    return crate::result::Result::Err(NulError { pos: i });
+                    return crate::result::Result::Err(FromVecWithNulError { data: v });
                 }
                 i += 1;
             }
@@ -2633,6 +2652,9 @@ pub mod ffi {
         pub fn len(&self) -> usize { self.inner.len() }
         pub fn is_empty(&self) -> bool { self.inner.is_empty() }
         pub fn clear(&mut self) { self.inner.clear(); }
+        pub unsafe fn from_encoded_bytes_unchecked(bytes: crate::vec::Vec<u8>) -> OsString {
+            OsString { inner: unsafe { crate::string::String::from_utf8_unchecked(bytes) } }
+        }
     }
     impl crate::convert::AsRef<OsStr> for OsString {
         fn as_ref(&self) -> &OsStr { self.as_os_str() }

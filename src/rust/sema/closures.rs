@@ -909,6 +909,126 @@ impl<'a> BodyChecker<'a> {
             None
         };
         let body_is_unit_loop = explicit_ret.is_none() && {
+            fn is_from_residual_call(e: &Expr) -> bool {
+                match &e.kind {
+                    ExprKind::Call { callee, .. } => match &callee.kind {
+                        ExprKind::Path { segs, .. } => {
+                            segs.last().map(String::as_str) == Some("from_residual")
+                        }
+                        ExprKind::QualifiedPath { item, .. } => item == "from_residual",
+                        _ => false,
+                    },
+                    ExprKind::Block { block, .. } => {
+                        block.tail.as_deref().is_some_and(is_from_residual_call)
+                    }
+                    _ => false,
+                }
+            }
+            fn expr_has_value_return_or_try(e: &Expr) -> bool {
+                match &e.kind {
+                    ExprKind::Closure { .. } | ExprKind::Async { .. } => false,
+                    ExprKind::Try(_) => true,
+                    ExprKind::Return { value: Some(v) } => {
+                        !matches!(&v.kind, ExprKind::Tuple(es) if es.is_empty())
+                            && !is_from_residual_call(v)
+                    }
+                    ExprKind::Return { value: None } => false,
+                    ExprKind::Block { block, .. }
+                    | ExprKind::ConstBlock(block)
+                    | ExprKind::Loop { body: block, .. } => block_has_value_return_or_try(block),
+                    ExprKind::While { cond, body, .. } => {
+                        expr_has_value_return_or_try(cond) || block_has_value_return_or_try(body)
+                    }
+                    ExprKind::WhileLet {
+                        scrutinee, body, ..
+                    } => {
+                        expr_has_value_return_or_try(scrutinee)
+                            || block_has_value_return_or_try(body)
+                    }
+                    ExprKind::For { iter, body, .. } => {
+                        expr_has_value_return_or_try(iter) || block_has_value_return_or_try(body)
+                    }
+                    ExprKind::If {
+                        cond,
+                        then_blk,
+                        else_expr,
+                    } => {
+                        expr_has_value_return_or_try(cond)
+                            || block_has_value_return_or_try(then_blk)
+                            || else_expr
+                                .as_deref()
+                                .is_some_and(expr_has_value_return_or_try)
+                    }
+                    ExprKind::IfLet {
+                        scrutinee,
+                        then_blk,
+                        else_expr,
+                        ..
+                    } => {
+                        expr_has_value_return_or_try(scrutinee)
+                            || block_has_value_return_or_try(then_blk)
+                            || else_expr
+                                .as_deref()
+                                .is_some_and(expr_has_value_return_or_try)
+                    }
+                    ExprKind::Match { scrutinee, arms } => {
+                        expr_has_value_return_or_try(scrutinee)
+                            || arms.iter().any(|a| {
+                                a.guard.as_ref().is_some_and(expr_has_value_return_or_try)
+                                    || expr_has_value_return_or_try(&a.body)
+                            })
+                    }
+                    ExprKind::Call { callee, args } => {
+                        expr_has_value_return_or_try(callee)
+                            || args.iter().any(expr_has_value_return_or_try)
+                    }
+                    ExprKind::MethodCall { receiver, args, .. } => {
+                        expr_has_value_return_or_try(receiver)
+                            || args.iter().any(expr_has_value_return_or_try)
+                    }
+                    ExprKind::Binary { lhs, rhs, .. }
+                    | ExprKind::Assign { lhs, rhs }
+                    | ExprKind::CompoundAssign { lhs, rhs, .. }
+                    | ExprKind::Index {
+                        base: lhs,
+                        index: rhs,
+                    } => expr_has_value_return_or_try(lhs) || expr_has_value_return_or_try(rhs),
+                    ExprKind::Unary { expr: inner, .. }
+                    | ExprKind::Cast { expr: inner, .. }
+                    | ExprKind::Field { base: inner, .. }
+                    | ExprKind::Let {
+                        scrutinee: inner, ..
+                    } => expr_has_value_return_or_try(inner),
+                    ExprKind::Break { value, .. } => {
+                        value.as_deref().is_some_and(expr_has_value_return_or_try)
+                    }
+                    ExprKind::Tuple(es) | ExprKind::Array(es) => {
+                        es.iter().any(expr_has_value_return_or_try)
+                    }
+                    ExprKind::ArrayRepeat { value, .. } => expr_has_value_return_or_try(value),
+                    ExprKind::StructLit { fields, base, .. } => {
+                        fields
+                            .iter()
+                            .any(|(_, fv)| expr_has_value_return_or_try(fv))
+                            || base.as_deref().is_some_and(expr_has_value_return_or_try)
+                    }
+                    ExprKind::Range { start, end, .. } => {
+                        start.as_deref().is_some_and(expr_has_value_return_or_try)
+                            || end.as_deref().is_some_and(expr_has_value_return_or_try)
+                    }
+                    _ => false,
+                }
+            }
+            fn block_has_value_return_or_try(b: &Block) -> bool {
+                b.stmts.iter().any(|s| match &s.kind {
+                    StmtKind::Let { init, else_blk, .. } => {
+                        init.as_ref().is_some_and(expr_has_value_return_or_try)
+                            || else_blk.as_ref().is_some_and(block_has_value_return_or_try)
+                    }
+                    StmtKind::Expr { expr, .. } => expr_has_value_return_or_try(expr),
+                    StmtKind::Item(_) => false,
+                }) || b.tail.as_deref().is_some_and(expr_has_value_return_or_try)
+            }
             let mut cur = body;
             while let ExprKind::Block { block, .. } = &cur.kind {
                 if let Some(t) = block.tail.as_deref() {
@@ -920,6 +1040,10 @@ impl<'a> BodyChecker<'a> {
             matches!(
                 cur.kind,
                 ExprKind::For { .. } | ExprKind::While { .. } | ExprKind::WhileLet { .. }
+            ) || matches!(
+                &cur.kind,
+                ExprKind::Block { block, .. }
+                    if block.tail.is_none() && !block_has_value_return_or_try(block)
             )
         };
         let mut inner_bc = BodyChecker {
@@ -2773,8 +2897,10 @@ impl<'a> BodyChecker<'a> {
                 then_blk,
                 else_expr,
             } => {
+                bound.push(BTreeSet::new());
                 self.scan_expr_captures(cond, bound, out, indices, field_modes);
                 self.scan_block_captures(then_blk, bound, out, indices, field_modes);
+                bound.pop();
                 if let Some(ee) = else_expr {
                     self.scan_expr_captures(ee, bound, out, indices, field_modes);
                 }
@@ -2807,8 +2933,10 @@ impl<'a> BodyChecker<'a> {
                 }
             }
             ExprKind::While { cond, body, .. } => {
+                bound.push(BTreeSet::new());
                 self.scan_expr_captures(cond, bound, out, indices, field_modes);
                 self.scan_block_captures(body, bound, out, indices, field_modes);
+                bound.pop();
             }
             ExprKind::WhileLet {
                 pat,
@@ -3558,8 +3686,10 @@ pub(super) fn collect_field_capture_uses(
             then_blk,
             else_expr,
         } => {
+            bound.push(BTreeSet::new());
             collect_field_capture_uses(cond, bound, whole, fields);
             collect_block_field_capture_uses(then_blk, bound, whole, fields);
+            bound.pop();
             if let Some(ee) = else_expr {
                 collect_field_capture_uses(ee, bound, whole, fields);
             }
@@ -3586,8 +3716,10 @@ pub(super) fn collect_field_capture_uses(
             }
         }
         ExprKind::While { cond, body, .. } => {
+            bound.push(BTreeSet::new());
             collect_field_capture_uses(cond, bound, whole, fields);
             collect_block_field_capture_uses(body, bound, whole, fields);
+            bound.pop();
         }
         ExprKind::WhileLet {
             pat,

@@ -2691,7 +2691,10 @@ impl<'a> BodyChecker<'a> {
                             && let ExprKind::Tuple(es) = &args[0].kind
                             && !es.is_empty()
                             && es.iter().any(|e| {
-                                is_untyped_int_expr(e) || super::ast_util::is_untyped_float_expr(e)
+                                is_untyped_int_expr(e)
+                                    || super::ast_util::is_untyped_float_expr(e)
+                                    || super::ast_util::expr_needs_inference_hint(e)
+                                    || self.expr_has_unbound_generic_ret(e)
                             })
                             && let Some(from_tid) = self.sema.core_trait_id("convert", "From")
                         {
@@ -3132,6 +3135,31 @@ impl<'a> BodyChecker<'a> {
                             || (fn_name == "into"
                                 && Some(trait_id) == self.sema.core_trait_id("convert", "Into")))
                     {
+                        if !parent_ty_args.is_empty() && explicit_trait_args.len() == 1 {
+                            let target_ty = explicit_trait_args[0];
+                            if fn_name == "try_into" {
+                                let saved_try_ok = self.try_ok_hint;
+                                self.try_ok_hint = Some(target_ty);
+                                let res = self.check_method_call(
+                                    &args[0],
+                                    fn_name,
+                                    ty_args,
+                                    &[],
+                                    expected,
+                                    span,
+                                );
+                                self.try_ok_hint = saved_try_ok;
+                                return res;
+                            }
+                            return self.check_method_call(
+                                &args[0],
+                                fn_name,
+                                ty_args,
+                                &[],
+                                Some(target_ty),
+                                span,
+                            );
+                        }
                         let eff_mta = if !parent_ty_args.is_empty() {
                             parent_ty_args
                         } else {
@@ -4066,10 +4094,9 @@ impl<'a> BodyChecker<'a> {
                     } else {
                         expected.or(self.try_ok_hint).and_then(|exp| {
                             let matches_gid = |t: TypeId| {
-                                self.sema
-                                    .mono_type_origin
-                                    .get(&t)
-                                    .is_some_and(|(og, _)| *og == eff_gid)
+                                self.sema.mono_type_origin.get(&t).is_some_and(|(og, _)| {
+                                    self.unwrap_generic_type_alias(*og) == eff_gid
+                                })
                             };
                             if matches_gid(exp) {
                                 return Some(exp);

@@ -391,7 +391,19 @@ impl<'a> BodyChecker<'a> {
                     None
                 }
             } else {
-                expected.filter(|&t| self.sema.types.is_numeric(t) || t == TY_BOOL)
+                expected
+                    .filter(|&t| self.sema.types.is_numeric(t) || t == TY_BOOL)
+                    .or_else(|| {
+                        if !is_shift
+                            && let ExprKind::MethodCall { method, args, .. } = &lhs.kind
+                            && args.is_empty()
+                            && method == "into"
+                        {
+                            self.quick_infer_expr_ty(rhs)
+                        } else {
+                            None
+                        }
+                    })
             };
             let mut hl = self.check_expr(lhs, l_exp)?;
             if !is_cmp

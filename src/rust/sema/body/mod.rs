@@ -4572,7 +4572,36 @@ impl<'a> BodyChecker<'a> {
                                     {
                                         hint_ty = Some(vty);
                                     }
+                                    let ie_core_is_zero_arg = {
+                                        let mut cur = ie;
+                                        for _ in 0..4 {
+                                            match &cur.kind {
+                                                ExprKind::Try(inner) => cur = inner.as_ref(),
+                                                ExprKind::MethodCall {
+                                                    receiver,
+                                                    method,
+                                                    args,
+                                                    ..
+                                                } if args.is_empty()
+                                                    && matches!(
+                                                        method.as_str(),
+                                                        "ok" | "unwrap" | "expect"
+                                                    ) =>
+                                                {
+                                                    cur = receiver.as_ref();
+                                                }
+                                                _ => break,
+                                            }
+                                        }
+                                        !matches!(
+                                            &cur.kind,
+                                            ExprKind::Call { args, .. }
+                                                | ExprKind::MethodCall { args, .. }
+                                                if !args.is_empty()
+                                        )
+                                    };
                                     if hint_ty.is_none()
+                                        && ie_core_is_zero_arg
                                         && let Some(TypeExpr {
                                             kind:
                                                 TypeExprKind::Path {
@@ -10061,6 +10090,7 @@ impl<'a> BodyChecker<'a> {
                                                 0,
                                             )?
                                         } else if seed.is_none()
+                                            && !matches!(ie.kind, ExprKind::Block { .. })
                                             && let Some(ih) = iter_item_hint
                                         {
                                             self.check_iter_expr_with_item_hint(ie, ih)?
@@ -10326,6 +10356,26 @@ impl<'a> BodyChecker<'a> {
                                                 pts[slot_idx].clone(),
                                                 ep_sub,
                                             ));
+                                            let r = self.check_expr(ie, None);
+                                            self.expected_partial_ty = prev_ep;
+                                            r?
+                                        } else if ann_ty.is_none()
+                                            && hint_ty.is_none()
+                                            && let PatKind::Ident {
+                                                name, subpat: None, ..
+                                            } = &pat.kind
+                                            && block
+                                                .tail
+                                                .as_deref()
+                                                .is_some_and(|t| is_var_path(t, name))
+                                            && let Some(ep) =
+                                                self.expected_partial_ty.clone().or_else(|| {
+                                                    (self.scopes.len() <= 2)
+                                                        .then(|| self.partial_rpit_ret.clone())
+                                                        .flatten()
+                                                })
+                                        {
+                                            let prev_ep = self.expected_partial_ty.replace(ep);
                                             let r = self.check_expr(ie, None);
                                             self.expected_partial_ty = prev_ep;
                                             r?

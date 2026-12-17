@@ -1338,6 +1338,26 @@ pub mod num {
                 pub const fn leading_zeros(self) -> u32 { self.0.leading_zeros() }
                 pub const fn trailing_zeros(self) -> u32 { self.0.trailing_zeros() }
                 pub const fn is_power_of_two(self) -> bool { self.0.is_power_of_two() }
+                pub const fn checked_add(self, other: $inner) -> crate::option::Option<NonZero<$inner>> {
+                    match self.0.checked_add(other) {
+                        crate::option::Option::Some(v) => crate::option::Option::Some(NonZero(v)),
+                        crate::option::Option::None => crate::option::Option::None,
+                    }
+                }
+                pub const fn saturating_add(self, other: $inner) -> NonZero<$inner> {
+                    NonZero(self.0.saturating_add(other))
+                }
+            }
+            impl $alias {
+                pub const fn checked_add(self, other: $inner) -> crate::option::Option<$alias> {
+                    match self.get().checked_add(other) {
+                        crate::option::Option::Some(v) => crate::option::Option::Some(unsafe { $alias::new_unchecked(v) }),
+                        crate::option::Option::None => crate::option::Option::None,
+                    }
+                }
+                pub const fn saturating_add(self, other: $inner) -> $alias {
+                    unsafe { $alias::new_unchecked(self.get().saturating_add(other)) }
+                }
             }
             impl crate::convert::TryFrom<$inner> for NonZero<$inner> {
                 type Error = TryFromIntError;
@@ -1353,6 +1373,26 @@ pub mod num {
             }
             impl crate::convert::From<NonZero<$inner>> for $alias {
                 fn from(value: NonZero<$inner>) -> $alias { unsafe { $alias::new_unchecked(value.0) } }
+            }
+            impl crate::str::FromStr for NonZero<$inner> {
+                type Err = ParseIntError;
+                fn from_str(s: &str) -> Result<NonZero<$inner>, ParseIntError> {
+                    match <$inner as crate::str::FromStr>::from_str(s) {
+                        Result::Ok(0) => Result::Err(ParseIntError { kind: IntErrorKind::Zero }),
+                        Result::Ok(v) => Result::Ok(NonZero(v)),
+                        Result::Err(e) => Result::Err(e),
+                    }
+                }
+            }
+            impl crate::str::FromStr for $alias {
+                type Err = ParseIntError;
+                fn from_str(s: &str) -> Result<$alias, ParseIntError> {
+                    match <$inner as crate::str::FromStr>::from_str(s) {
+                        Result::Ok(0) => Result::Err(ParseIntError { kind: IntErrorKind::Zero }),
+                        Result::Ok(v) => Result::Ok(unsafe { $alias::new_unchecked(v) }),
+                        Result::Err(e) => Result::Err(e),
+                    }
+                }
             }
             impl crate::ops::Div<NonZero<$inner>> for $inner {
                 type Output = $inner;
@@ -1394,6 +1434,26 @@ pub mod num {
             }
             impl crate::convert::From<NonZero<$inner>> for $alias {
                 fn from(value: NonZero<$inner>) -> $alias { unsafe { $alias::new_unchecked(value.0) } }
+            }
+            impl crate::str::FromStr for NonZero<$inner> {
+                type Err = ParseIntError;
+                fn from_str(s: &str) -> Result<NonZero<$inner>, ParseIntError> {
+                    match <$inner as crate::str::FromStr>::from_str(s) {
+                        Result::Ok(0) => Result::Err(ParseIntError { kind: IntErrorKind::Zero }),
+                        Result::Ok(v) => Result::Ok(NonZero(v)),
+                        Result::Err(e) => Result::Err(e),
+                    }
+                }
+            }
+            impl crate::str::FromStr for $alias {
+                type Err = ParseIntError;
+                fn from_str(s: &str) -> Result<$alias, ParseIntError> {
+                    match <$inner as crate::str::FromStr>::from_str(s) {
+                        Result::Ok(0) => Result::Err(ParseIntError { kind: IntErrorKind::Zero }),
+                        Result::Ok(v) => Result::Ok(unsafe { $alias::new_unchecked(v) }),
+                        Result::Err(e) => Result::Err(e),
+                    }
+                }
             }
         )*};
     }

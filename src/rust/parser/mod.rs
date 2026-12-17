@@ -288,8 +288,23 @@ fn prescan_decl_macros_tokens(
         ..Default::default()
     };
     let mut p = Parser::new_with_env_slice(tokens, "<prescan>", line_map, cfg, &env);
+    let mut pending_non_opaque = false;
     while !p.at_eof() {
+        if p.at(&TokenKind::Pound) && p.peek(1).kind == TokenKind::LBracket {
+            if let Ok(attrs) = p.parse_outer_attrs() {
+                if attrs.iter().any(|a| {
+                    a.path.last().map(String::as_str) == Some("rustc_macro_transparency")
+                        && matches!(&a.args, AttrArgs::EqStr(s) if s == "semiopaque" || s == "transparent")
+                }) {
+                    pending_non_opaque = true;
+                }
+            } else {
+                p.bump();
+            }
+            continue;
+        }
         if p.at_kw(Kw::Use) {
+            pending_non_opaque = false;
             p.bump();
             if let Ok(tree) = p.parse_use_tree() {
                 let _ = p.eat(&TokenKind::Semi);
@@ -298,6 +313,7 @@ fn prescan_decl_macros_tokens(
             continue;
         }
         if p.at_kw(Kw::Pub) {
+            let is_non_opaque = core::mem::take(&mut pending_non_opaque);
             let start = p.cur().span;
             let _ = p.parse_vis();
             if matches!(&p.cur().kind, TokenKind::Ident(s) if s == "macro")
@@ -323,7 +339,9 @@ fn prescan_decl_macros_tokens(
                     };
                     if let Ok(mut def) = def_res {
                         def.origin_crate = crate_name.map(String::from);
-                        def.def_imports = alloc::rc::Rc::clone(&p.cur_use_imports);
+                        if !is_non_opaque {
+                            def.def_imports = alloc::rc::Rc::clone(&p.cur_use_imports);
+                        }
                         out.entry(def.name.clone()).or_insert(def);
                     }
                 }
@@ -331,6 +349,7 @@ fn prescan_decl_macros_tokens(
             }
             continue;
         }
+        pending_non_opaque = false;
         p.bump();
     }
     out

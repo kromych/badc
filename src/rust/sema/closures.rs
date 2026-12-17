@@ -884,6 +884,7 @@ impl<'a> BodyChecker<'a> {
                 explicit_ret.unwrap_or(TY_UNIT)
             },
             is_inferring_ret: explicit_ret.is_none() || explicit_ret_is_unsized,
+            rpit_needs_recheck: false,
             inferred_ret: None,
             provisional_try_ret: None,
             provisional_result_ok: explicit_ret

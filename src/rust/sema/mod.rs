@@ -1940,6 +1940,7 @@ fn is_sema_relevant_attr(a: &Attr) -> bool {
             "repr"
                 | "derive"
                 | "derive_const"
+                | "define_opaque"
                 | "no_mangle"
                 | "export_name"
                 | "thread_local"

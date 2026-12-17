@@ -127,6 +127,7 @@ pub struct MacroDef {
     pub name: String,
     pub origin_crate: Option<String>,
     pub local_inner_macros: bool,
+    pub is_macro_derive: bool,
     pub def_imports: alloc::rc::Rc<BTreeMap<String, Vec<String>>>,
     pub rules: alloc::rc::Rc<Vec<MacroRule>>,
     pub span: Span,
@@ -148,6 +149,7 @@ pub fn parse_macro_rules_body(
     span: Span,
 ) -> Result<MacroDef, RustError> {
     let mut rules = Vec::new();
+    let mut is_macro_derive = false;
     let mut i = 0;
     while i < tokens.len() {
         // `#![feature(macro_derive)]` / `#![feature(macro_attr)]`: optional
@@ -156,6 +158,9 @@ pub fn parse_macro_rules_body(
             && i + 1 < tokens.len()
             && let Some(hdr_delim) = tokens[i + 1].kind.is_open_delim()
         {
+            if matches!(&tokens[i].kind, TokenKind::Ident(s) if s == "derive") {
+                is_macro_derive = true;
+            }
             let (_, after_hdr) = slice_balanced(tokens, i + 1, hdr_delim)?;
             i = after_hdr;
             if i >= tokens.len() {
@@ -222,6 +227,7 @@ pub fn parse_macro_rules_body(
         name,
         origin_crate: None,
         local_inner_macros: false,
+        is_macro_derive,
         def_imports: alloc::rc::Rc::new(BTreeMap::new()),
         rules: alloc::rc::Rc::new(rules),
         span,
@@ -241,6 +247,7 @@ pub fn parse_decl_macro_single_arm(
         name,
         origin_crate: None,
         local_inner_macros: false,
+        is_macro_derive: false,
         def_imports: alloc::rc::Rc::new(BTreeMap::new()),
         rules: alloc::rc::Rc::new(alloc::vec![MacroRule { matcher, template }]),
         span,
@@ -1199,6 +1206,7 @@ impl HygieneRenames {
         collect_hygiene_items(template, &caller_bound, &mut labels, &mut vars);
         exclude_colon_bound_idents(template, &mut vars);
         exclude_format_interpolated_idents(template, &mut vars);
+        exclude_outer_shadowed_idents(template, &mut vars);
         let exp_id = if labels.is_empty() && vars.is_empty() {
             0
         } else {
@@ -1379,6 +1387,154 @@ fn exclude_format_interpolated_idents(
             }
             TemplateItem::MetaVar(_, _, _) | TemplateItem::MetaVarExpr { .. } => {}
         }
+    }
+}
+
+/// If a macro uses an outer variable `x` before shadowing it with `let x = ...`
+/// (including inside the RHS of `let x = x[0];`), exclude `x` from hygiene
+/// renaming so the pre-shadow references still resolve to the outer binding.
+fn exclude_outer_shadowed_idents(
+    template: &[TemplateItem],
+    vars: &mut alloc::collections::BTreeSet<String>,
+) {
+    if vars.is_empty() {
+        return;
+    }
+    let mut declared = alloc::collections::BTreeSet::new();
+    let mut shadowed = alloc::collections::BTreeSet::new();
+    fn scan(
+        items: &[TemplateItem],
+        vars: &alloc::collections::BTreeSet<String>,
+        declared: &mut alloc::collections::BTreeSet<String>,
+        shadowed: &mut alloc::collections::BTreeSet<String>,
+    ) {
+        let mut i = 0usize;
+        let mut pending_let: Option<String> = None;
+        while i < items.len() {
+            match &items[i] {
+                TemplateItem::Token(t) => match &t.kind {
+                    TokenKind::Semi => {
+                        if let Some(v) = pending_let.take() {
+                            declared.insert(v);
+                        }
+                    }
+                    TokenKind::Kw(Kw::Let) => {
+                        let mut j = i + 1;
+                        if matches!(items.get(j), Some(TemplateItem::Token(m)) if m.kind == TokenKind::Kw(Kw::Mut))
+                        {
+                            j += 1;
+                        }
+                        if let Some(TemplateItem::Token(id)) = items.get(j)
+                            && let TokenKind::Ident(v) = &id.kind
+                            && vars.contains(v)
+                        {
+                            pending_let = Some(v.clone());
+                            i = j + 1;
+                            continue;
+                        }
+                    }
+                    TokenKind::Kw(Kw::For) => {
+                        if let Some(TemplateItem::Token(id)) = items.get(i + 1)
+                            && let TokenKind::Ident(v) = &id.kind
+                            && vars.contains(v)
+                            && matches!(items.get(i + 2), Some(TemplateItem::Token(k)) if k.kind == TokenKind::Kw(Kw::In))
+                        {
+                            // Mark loop var declared only after the iterator expression is scanned;
+                            // `in` expression ends at the `{ ... }` body group.
+                            let mut j = i + 3;
+                            while j < items.len() {
+                                if matches!(items[j], TemplateItem::Group(Delim::Brace, _, _)) {
+                                    break;
+                                }
+                                scan(&items[j..j + 1], vars, declared, shadowed);
+                                j += 1;
+                            }
+                            declared.insert(v.clone());
+                            if let Some(TemplateItem::Group(Delim::Brace, _, sub)) = items.get(j) {
+                                scan(sub, vars, declared, shadowed);
+                                i = j + 1;
+                                continue;
+                            }
+                            i = j;
+                            continue;
+                        }
+                    }
+                    TokenKind::Or => {
+                        // Closure parameter list `|a, b|`
+                        let mut j = i + 1;
+                        let mut found_end = None;
+                        while j < items.len() {
+                            if let TemplateItem::Token(pt) = &items[j] {
+                                if pt.kind == TokenKind::Or {
+                                    found_end = Some(j);
+                                    break;
+                                }
+                                if matches!(pt.kind, TokenKind::Semi | TokenKind::FatArrow) {
+                                    break;
+                                }
+                            }
+                            j += 1;
+                        }
+                        if let Some(end_pipe) = found_end {
+                            for pitem in &items[i + 1..end_pipe] {
+                                if let TemplateItem::Token(pt) = pitem
+                                    && let TokenKind::Ident(v) = &pt.kind
+                                    && vars.contains(v)
+                                {
+                                    declared.insert(v.clone());
+                                }
+                            }
+                            i = end_pipe + 1;
+                            continue;
+                        }
+                    }
+                    TokenKind::Ident(v) if vars.contains(v) && !declared.contains(v) => {
+                        let prev_tok = i.checked_sub(1).and_then(|p| match &items[p] {
+                            TemplateItem::Token(pt) => Some(&pt.kind),
+                            _ => None,
+                        });
+                        let next_tok = items.get(i + 1).and_then(|n| match n {
+                            TemplateItem::Token(nt) => Some(&nt.kind),
+                            _ => None,
+                        });
+                        let not_val_use =
+                            matches!(
+                                prev_tok,
+                                Some(
+                                    TokenKind::Dot
+                                        | TokenKind::ColonColon
+                                        | TokenKind::Kw(
+                                            Kw::Fn
+                                                | Kw::Struct
+                                                | Kw::Enum
+                                                | Kw::Type
+                                                | Kw::Trait
+                                                | Kw::Mod
+                                                | Kw::Const
+                                                | Kw::Static
+                                        )
+                                )
+                            ) || matches!(next_tok, Some(TokenKind::Colon | TokenKind::ColonColon));
+                        if !not_val_use {
+                            shadowed.insert(v.clone());
+                        }
+                    }
+                    _ => {}
+                },
+                TemplateItem::Group(_, _, sub) | TemplateItem::Repeat { items: sub, .. } => {
+                    scan(sub, vars, declared, shadowed);
+                }
+                TemplateItem::MetaVar(..) | TemplateItem::MetaVarExpr { .. } => {}
+            }
+            i += 1;
+        }
+        if let Some(v) = pending_let {
+            declared.insert(v);
+        }
+    }
+    scan(template, vars, &mut declared, &mut shadowed);
+    for v in shadowed {
+        vars.remove(&v);
     }
 }
 

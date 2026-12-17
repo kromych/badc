@@ -3509,6 +3509,21 @@ impl<'a> BodyChecker<'a> {
                                     Some(Box::new(e))
                                 }
                             } else if self.inferred_ret.is_none()
+                                && let ExprKind::Call { callee, args } = &v.kind
+                                && args.len() == 1
+                                && is_bare_none_path(&args[0])
+                                && let ExprKind::Path {
+                                    segs,
+                                    parent_ty_args,
+                                    ty_args,
+                                } = &callee.kind
+                                && parent_ty_args.is_empty()
+                                && ty_args.is_empty()
+                                && segs.last().map(String::as_str) == Some("Ok")
+                            {
+                                self.rpit_needs_recheck = true;
+                                None
+                            } else if self.inferred_ret.is_none()
                                 && (self.provisional_try_ret.is_none()
                                     || self.provisional_result_ok.is_some())
                                 && let ExprKind::Call { callee, args } = &v.kind
@@ -3585,6 +3600,7 @@ impl<'a> BodyChecker<'a> {
                                         self.inferred_ret = Some(pt);
                                     } else {
                                         self.provisional_try_ret.get_or_insert(pt);
+                                        self.rpit_needs_recheck = true;
                                     }
                                     let e = self.check_expr(v, Some(pt))?;
                                     Some(Box::new(e))

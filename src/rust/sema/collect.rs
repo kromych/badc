@@ -213,6 +213,113 @@ impl Sema {
                     }
                 }
                 ItemKind::TypeAlias { name, generics, ty } => {
+                    // Resolve TAIT (`pub type Foo<T> = Outer<impl Trait>;`) using any same-module
+                    // `#[define_opaque(Foo)]` function's concrete return constructor type args.
+                    let eff_ty = if super::type_expr_has_impl_trait(ty) {
+                        fn replace_first_impl_trait(te: &TypeExpr, repl: &TypeExpr) -> TypeExpr {
+                            match &te.kind {
+                                TypeExprKind::ImplTrait { .. } | TypeExprKind::ImplFn(_) => {
+                                    repl.clone()
+                                }
+                                TypeExprKind::Path { segs, args } => TypeExpr {
+                                    kind: TypeExprKind::Path {
+                                        segs: segs.clone(),
+                                        args: args
+                                            .iter()
+                                            .map(|ga| match ga {
+                                                GenericArg::Type(t) => GenericArg::Type(
+                                                    replace_first_impl_trait(t, repl),
+                                                ),
+                                                GenericArg::Const(e) => {
+                                                    GenericArg::Const(e.clone())
+                                                }
+                                            })
+                                            .collect(),
+                                    },
+                                    span: te.span,
+                                },
+                                TypeExprKind::Ref { mutable, inner } => TypeExpr {
+                                    kind: TypeExprKind::Ref {
+                                        mutable: *mutable,
+                                        inner: alloc::boxed::Box::new(replace_first_impl_trait(
+                                            inner, repl,
+                                        )),
+                                    },
+                                    span: te.span,
+                                },
+                                TypeExprKind::Tuple(es) => TypeExpr {
+                                    kind: TypeExprKind::Tuple(
+                                        es.iter()
+                                            .map(|e| replace_first_impl_trait(e, repl))
+                                            .collect(),
+                                    ),
+                                    span: te.span,
+                                },
+                                _ => te.clone(),
+                            }
+                        }
+                        fn find_define_opaque_arg(
+                            items: &[Item],
+                            alias_name: &str,
+                            alias_ty: &TypeExpr,
+                        ) -> Option<TypeExpr> {
+                            let outer_last = match &alias_ty.kind {
+                                TypeExprKind::Path { segs, args } if args.len() == 1 => {
+                                    segs.last().map(String::as_str)
+                                }
+                                _ => None,
+                            };
+                            for it in items {
+                                let ItemKind::Fn(f) = &it.kind else {
+                                    continue;
+                                };
+                                let defines = it.attrs.iter().any(|a| {
+                                    a.path.last().map(String::as_str) == Some("define_opaque")
+                                        && match &a.args {
+                                            AttrArgs::List(ms) => ms
+                                                .iter()
+                                                .any(|m| matches!(m, AttrMeta::Word(w) if w == alias_name)),
+                                            AttrArgs::Raw(r) => {
+                                                r.split(',').any(|s| s.trim() == alias_name)
+                                            }
+                                            _ => false,
+                                        }
+                                });
+                                if !defines {
+                                    continue;
+                                }
+                                let Some(body) = &f.body else {
+                                    continue;
+                                };
+                                if let Some(tail) = body.tail.as_deref()
+                                    && let ExprKind::StructLit { path, ty_args, .. } = &tail.kind
+                                    && outer_last.is_some()
+                                    && path.last().map(String::as_str) == outer_last
+                                    && let Some(GenericArg::Type(concrete_te)) = ty_args.first()
+                                {
+                                    return Some(concrete_te.clone());
+                                }
+                                for st in &body.stmts {
+                                    if let StmtKind::Let { ty: Some(lte), .. } = &st.kind
+                                        && let TypeExprKind::Path { segs, args } = &lte.kind
+                                        && outer_last.is_some()
+                                        && segs.last().map(String::as_str) == outer_last
+                                        && let Some(GenericArg::Type(concrete_te)) = args.first()
+                                    {
+                                        return Some(concrete_te.clone());
+                                    }
+                                }
+                            }
+                            None
+                        }
+                        if let Some(repl) = find_define_opaque_arg(items, name, ty) {
+                            replace_first_impl_trait(ty, &repl)
+                        } else {
+                            ty.clone()
+                        }
+                    } else {
+                        ty.clone()
+                    };
                     if !generics.is_empty() {
                         let gid = GenericTypeId(self.generic_types.len() as u32);
                         self.generic_types.push(GenericTypeTemplate {
@@ -220,7 +327,7 @@ impl Sema {
                             name: name.clone(),
                             generics: generics.clone(),
                             repr: Repr::default(),
-                            kind: GenericTypeKind::Alias(ty.clone()),
+                            kind: GenericTypeKind::Alias(eff_ty),
                         });
                         self.modules[mod_id].generic_types.insert(name.clone(), gid);
                         if matches!(item.vis, Vis::Private) {
@@ -232,7 +339,7 @@ impl Sema {
                         self.pending_aliases.push(PendingTypeAlias {
                             mod_id,
                             name: name.clone(),
-                            ty: ty.clone(),
+                            ty: eff_ty,
                             is_priv: matches!(item.vis, Vis::Private),
                             span: item.span,
                         });

@@ -249,6 +249,9 @@ impl Sema {
             self.trait_depth_limit_hit = true;
             return false;
         }
+        if trait_arg_tys.is_empty() && self.traits[trait_id.0 as usize].decl.is_auto {
+            return true;
+        }
         let cur_len = self.trait_impls.len();
         let can_cache_neg = self.assoc_type_active.is_empty();
         if trait_arg_tys.is_empty() {
@@ -601,6 +604,9 @@ impl Sema {
             let Some(btid) = self.resolve_trait_path(bpath, mod_id) else {
                 continue;
             };
+            if explicit_args.is_empty() && self.traits[btid.0 as usize].decl.is_auto {
+                continue;
+            }
             let saved = core::mem::take(&mut self.subst_stack);
             self.subst_stack.push(subst.clone());
             let lhs_res = self.resolve_type(lhs_te, mod_id, self_ty);

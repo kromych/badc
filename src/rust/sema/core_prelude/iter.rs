@@ -304,6 +304,17 @@ pub mod iter {
             Peekable { iter: self, peeked: Option::None }
         }
 
+        fn intersperse(self, separator: Self::Item) -> Intersperse<Self>
+        where
+            Self::Item: crate::clone::Clone,
+        {
+            Intersperse {
+                iter: self.peekable(),
+                separator,
+                needs_sep: false,
+            }
+        }
+
         fn cycle(self) -> Cycle<Self>
         where
             Self: crate::clone::Clone,
@@ -669,6 +680,28 @@ pub mod iter {
         }
     }
 
+    pub struct Intersperse<I: Iterator> {
+        pub iter: Peekable<I>,
+        pub separator: I::Item,
+        pub needs_sep: bool,
+    }
+
+    impl<I: Iterator> Iterator for Intersperse<I>
+    where
+        I::Item: crate::clone::Clone,
+    {
+        type Item = I::Item;
+        fn next(&mut self) -> Option<I::Item> {
+            if self.needs_sep && self.iter.peek().is_some() {
+                self.needs_sep = false;
+                Option::Some(crate::clone::Clone::clone(&self.separator))
+            } else {
+                self.needs_sep = true;
+                self.iter.next()
+            }
+        }
+    }
+
     pub trait IntoIterator {
         type Item;
         type IntoIter;
@@ -743,6 +776,9 @@ pub mod iter {
 
     pub trait Extend<A> {
         fn extend<T: IntoIterator<Item = A>>(&mut self, iter: T);
+        fn extend_one(&mut self, item: A) {
+            self.extend(once(item));
+        }
     }
 
     impl<A, B, ExtendA: Extend<A>, ExtendB: Extend<B>> Extend<(A, B)> for (ExtendA, ExtendB) {
@@ -1651,6 +1687,7 @@ pub mod iter {
         }
     }
 
+    #[derive(crate::clone::Clone)]
     pub struct Fuse<I> {
         pub iter: I,
         pub done: bool,

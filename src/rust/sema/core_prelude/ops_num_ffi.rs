@@ -429,6 +429,18 @@ pub mod ops {
         }
     }
 
+    impl<O> Residual<O> for crate::option::Option<crate::convert::Infallible> {
+        type TryType = crate::option::Option<O>;
+    }
+
+    impl<O, E> Residual<O> for crate::result::Result<crate::convert::Infallible, E> {
+        type TryType = crate::result::Result<O, E>;
+    }
+
+    impl<B, O> Residual<O> for ControlFlow<B, crate::convert::Infallible> {
+        type TryType = ControlFlow<B, O>;
+    }
+
     macro_rules! impl_range_iter {
         ($($t:ty),*) => {
             $(

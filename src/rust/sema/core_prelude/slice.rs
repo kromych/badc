@@ -1600,12 +1600,29 @@ pub mod slice {
         }
     }
 
+    pub fn first_chunk_mut<T, const N: usize>(s: &mut [T]) -> Option<&mut [T; N]> {
+        if s.len() < N {
+            Option::None
+        } else {
+            unsafe { Option::Some(&mut *(s.as_mut_ptr() as *mut [T; N])) }
+        }
+    }
+
     pub fn last_chunk<T, const N: usize>(s: &[T]) -> Option<&[T; N]> {
         if s.len() < N {
             Option::None
         } else {
             let off = s.len() - N;
             unsafe { Option::Some(&*(s.as_ptr().add(off) as *const [T; N])) }
+        }
+    }
+
+    pub fn last_chunk_mut<T, const N: usize>(s: &mut [T]) -> Option<&mut [T; N]> {
+        if s.len() < N {
+            Option::None
+        } else {
+            let off = s.len() - N;
+            unsafe { Option::Some(&mut *(s.as_mut_ptr().add(off) as *mut [T; N])) }
         }
     }
 

@@ -70,6 +70,7 @@ pub(crate) enum GenericTypeKind {
     Enum(EnumDecl),
     Union(UnionDecl),
     Alias(TypeExpr),
+    OpaqueAlias(TypeExpr),
 }
 
 #[derive(Debug, Clone)]
@@ -494,6 +495,33 @@ impl Sema {
                 let tid = resolved?;
                 self.mono_types.insert(cache_key, tid);
                 Ok(tid)
+            }
+            GenericTypeKind::OpaqueAlias(target_ty) => {
+                self.push_subst(subst);
+                let resolved = self.resolve_type(target_ty, tpl.mod_id, None);
+                self.pop_subst();
+                let underlying = resolved?;
+                let repr = Repr {
+                    is_transparent: true,
+                    ..Repr::default()
+                };
+                let (fields, size, align) = self.types.layout_fields_with_tail_pin(
+                    &[(String::from("0"), underlying)],
+                    repr,
+                    false,
+                );
+                let ty_id = self.types.push(TypeKind::Struct(Rc::new(StructType {
+                    name: inst_name,
+                    is_tuple: true,
+                    repr,
+                    fields,
+                    size,
+                    align,
+                })));
+                self.mono_types.insert(cache_key, ty_id);
+                self.mono_type_origin.insert(ty_id, (gid, mono_args));
+                self.opaque_alias_underlying.insert(ty_id, underlying);
+                Ok(ty_id)
             }
             GenericTypeKind::Struct(sd) => {
                 let ty_id = self.types.push(TypeKind::Struct(Rc::new(StructType {
@@ -1571,6 +1599,12 @@ impl Sema {
         target_ty: TypeId,
         const_name: &str,
     ) -> Option<(ConstVal, TypeId)> {
+        if let Some(cached) = self
+            .generic_impl_const_cache
+            .get(&(target_ty, String::from(const_name)))
+        {
+            return Some(cached.clone());
+        }
         self.sync_generic_impl_index();
         let cands = self.generic_impl_const_index.get(const_name)?.clone();
         for (idx, item_idx) in cands {
@@ -1604,6 +1638,8 @@ impl Sema {
                         );
                         return Some((ConstVal::DeferredGlobal(gid), cty));
                     }
+                    self.generic_impl_const_cache
+                        .insert((target_ty, String::from(const_name)), (cv.clone(), cty));
                     return Some((cv, cty));
                 }
             }
@@ -1788,6 +1824,13 @@ impl Sema {
                 ok
             };
             if target_ok {
+                self.deduce_assoc_bounds_with_self(
+                    &block.generics,
+                    imp_mod,
+                    Some(concrete_ty),
+                    &mut inf_t,
+                    &mut inf_c,
+                );
                 let imp_targs = block
                     .trait_path
                     .as_ref()
@@ -2291,8 +2334,28 @@ impl Sema {
         let mut subst = SubstEnv::default();
         for gp in impl_generics {
             match gp {
-                GenericParam::Type { name, .. } => {
+                GenericParam::Type {
+                    name, trait_bounds, ..
+                } => {
                     if let Some(&tid) = inf_types.get(name) {
+                        if self.types.is_unsized(tid) {
+                            let allows_unsized = trait_bounds
+                                .iter()
+                                .any(|b| b.last().map(String::as_str) == Some("?Sized"))
+                                || where_trait_bounds.iter().any(|(lhs, tp, _)| {
+                                    tp.last().map(String::as_str) == Some("?Sized")
+                                        && matches!(
+                                            &lhs.kind,
+                                            TypeExprKind::Path { segs, args }
+                                                if segs.len() == 1
+                                                    && args.is_empty()
+                                                    && &segs[0] == name
+                                        )
+                                });
+                            if !allows_unsized {
+                                return None;
+                            }
+                        }
                         subst.types.insert(name.clone(), tid);
                     } else if !allow_unbound_trait_params {
                         return None;
@@ -2367,6 +2430,63 @@ impl Sema {
 
     /// Find a generic `impl` targeting a generic type template `gid` that defines an
     /// associated function `fn_name` (used for unannotated `Pair::new(1, 2)` calls).
+    pub(crate) fn find_generic_impl_for_type_template_prefilled(
+        &mut self,
+        gid: GenericTypeId,
+        fn_name: &str,
+        prefilled: &[Option<MonoArg>],
+    ) -> Option<(usize, GenericImplTemplate, FnDecl, Vec<Attr>)> {
+        if prefilled.iter().all(Option::is_none) {
+            return self.find_generic_impl_for_type_template(gid, fn_name);
+        }
+        self.sync_generic_impl_index();
+        let cands = self
+            .generic_impl_by_gid_method
+            .get(&GidNameRef(gid, fn_name))?
+            .clone();
+        for (idx, item_idx) in cands {
+            let imp = self.generic_impls[idx].clone();
+            let Some(it) = imp.block.items.get(item_idx) else {
+                continue;
+            };
+            let ItemKind::Fn(f) = &it.kind else {
+                continue;
+            };
+            if f.name != fn_name {
+                continue;
+            }
+            let TypeExprKind::Path { args: targs, .. } = &imp.block.target.kind else {
+                continue;
+            };
+            let mut compat = true;
+            let saved = core::mem::take(&mut self.subst_stack);
+            for (targ, pf) in targs.iter().zip(prefilled.iter()) {
+                if let (GenericArg::Type(te), Some(MonoArg::Type(expected_t))) = (targ, pf) {
+                    let is_param = match &te.kind {
+                        TypeExprKind::Path { segs, args } if segs.len() == 1 && args.is_empty() => {
+                            imp.block.generics.iter().any(|gp| {
+                                matches!(gp, GenericParam::Type { name, .. } if name == &segs[0])
+                            })
+                        }
+                        _ => false,
+                    };
+                    if !is_param
+                        && let Ok(resolved_t) = self.resolve_type(te, imp.mod_id, None)
+                        && resolved_t != *expected_t
+                    {
+                        compat = false;
+                        break;
+                    }
+                }
+            }
+            self.subst_stack = saved;
+            if compat {
+                return Some((idx, imp.clone(), f.clone(), it.attrs.clone()));
+            }
+        }
+        self.find_generic_impl_for_type_template(gid, fn_name)
+    }
+
     pub(crate) fn find_generic_impl_for_type_template(
         &self,
         gid: GenericTypeId,
@@ -2765,10 +2885,16 @@ impl Sema {
                     }
                     self.bind_generic_trait_bound_args(&tr_gens, tr_mod, self_ty, &mut subst);
                 }
-                let existing_targs = subst
-                    .trait_bound_args
-                    .get("Self")
-                    .and_then(|v| v.iter().find(|(t, _)| *t == tid).map(|(_, a)| a.clone()));
+                let expected_targs = ti.block.trait_path.as_ref().map_or(0, |(_, a)| {
+                    a.iter()
+                        .filter(|ga| matches!(ga, GenericArg::Type(_)))
+                        .count()
+                });
+                let existing_targs = subst.trait_bound_args.get("Self").and_then(|v| {
+                    v.iter()
+                        .find(|(t, a)| *t == tid && a.len() >= expected_targs)
+                        .map(|(_, a)| a.clone())
+                });
                 let resolved_targs = if let Some(existing) = existing_targs {
                     existing
                 } else {
@@ -2853,6 +2979,7 @@ impl Sema {
                     .entry(String::from("Self"))
                     .or_default();
                 for pair in to_add {
+                    entry.retain(|(t, a)| *t != pair.0 || a.len() >= pair.1.len());
                     if !entry.contains(&pair) {
                         entry.push(pair);
                     }
@@ -2917,6 +3044,96 @@ impl Sema {
             needs_rpit_body: false,
         });
         self.mono_fns.insert(cache_key.clone(), fid);
+        // Record associated-type trait bounds on the return type (e.g. `fn inputs(self) -> I::FnInputTys`
+        // where `I: Interner` and `type FnInputTys: SliceLike`, or `fn sig_as_fn_ptr_ty(self) -> I::Ty`
+        // where `type Ty: inherent::Ty`) so downstream method resolution prefers the trait method
+        // over concrete inherent methods on the underlying representation (e.g. `&[Ty]::get`, `Ty::kind`).
+        if let Some(TypeExpr {
+            kind: TypeExprKind::Path { segs, args: rargs },
+            ..
+        }) = &decl.ret
+            && rargs.is_empty()
+            && segs.len() == 2
+            && let Some(&owner_ty) = subst.types.get(&segs[0])
+        {
+            let mut owner_bounds: Vec<(Vec<Vec<String>>, usize)> = Vec::new();
+            for gp in &decl.generics {
+                if let GenericParam::Type {
+                    name, trait_bounds, ..
+                } = gp
+                    && name == &segs[0]
+                    && !trait_bounds.is_empty()
+                {
+                    owner_bounds.push((trait_bounds.clone(), mod_id));
+                }
+            }
+            if let MonoFnKey::ImplMethod { impl_idx, .. } = &cache_key.0
+                && let Some(gi) = self.generic_impls.get(*impl_idx)
+            {
+                for gp in &gi.block.generics {
+                    if let GenericParam::Type {
+                        name, trait_bounds, ..
+                    } = gp
+                        && name == &segs[0]
+                        && !trait_bounds.is_empty()
+                    {
+                        owner_bounds.push((trait_bounds.clone(), gi.mod_id));
+                    }
+                }
+            } else if let MonoFnKey::TraitMethod { impl_idx, .. } = &cache_key.0
+                && let Some(ti) = self.trait_impls.get(*impl_idx)
+            {
+                for gp in &ti.block.generics {
+                    if let GenericParam::Type {
+                        name, trait_bounds, ..
+                    } = gp
+                        && name == &segs[0]
+                        && !trait_bounds.is_empty()
+                    {
+                        owner_bounds.push((trait_bounds.clone(), ti.mod_id));
+                    }
+                }
+            }
+            let aname = &segs[1];
+            let mut owner_tids = Vec::new();
+            let mut ret_tids = Vec::new();
+            for (tbounds, bmod) in owner_bounds {
+                for bp in &tbounds {
+                    if let Some(tid) = self.resolve_trait_path(bp, bmod) {
+                        for stid in self.collect_supertraits(tid) {
+                            if !owner_tids.contains(&stid) {
+                                owner_tids.push(stid);
+                            }
+                            let tr = self.traits[stid.0 as usize].clone();
+                            for it in &tr.decl.items {
+                                if let TraitItem::Type {
+                                    name: tname,
+                                    trait_bound_args,
+                                    ..
+                                } = it
+                                    && tname == aname
+                                {
+                                    for (abp, _) in trait_bound_args {
+                                        if let Some(atid) = self.resolve_trait_path(abp, tr.mod_id)
+                                        {
+                                            for sup in self.collect_supertraits(atid) {
+                                                if !ret_tids.contains(&sup) {
+                                                    ret_tids.push(sup);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !ret_tids.is_empty() && !owner_tids.is_empty() {
+                self.fn_ret_assoc_bounds
+                    .insert(fid, (owner_ty, owner_tids, ret_tids));
+            }
+        }
 
         struct ResolvedMonoSig {
             self_param: Option<(bool, bool)>,

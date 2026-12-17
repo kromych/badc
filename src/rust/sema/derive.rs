@@ -34,9 +34,14 @@ pub(crate) struct PendingDerive {
 const D: Span = Span::DUMMY;
 
 fn path_expr(segs: &[&str]) -> Expr {
+    let mut full = Vec::with_capacity(segs.len() + 1);
+    if segs.first() == Some(&"core") {
+        full.push(String::new());
+    }
+    full.extend(segs.iter().map(|&s| String::from(s)));
     Expr {
         kind: ExprKind::Path {
-            segs: segs.iter().map(|&s| String::from(s)).collect(),
+            segs: full,
             parent_ty_args: Vec::new(),
             ty_args: Vec::new(),
         },
@@ -45,9 +50,14 @@ fn path_expr(segs: &[&str]) -> Expr {
 }
 
 fn path_ty(segs: &[&str]) -> TypeExpr {
+    let mut full = Vec::with_capacity(segs.len() + 1);
+    if segs.first() == Some(&"core") {
+        full.push(String::new());
+    }
+    full.extend(segs.iter().map(|&s| String::from(s)));
     TypeExpr {
         kind: TypeExprKind::Path {
-            segs: segs.iter().map(|&s| String::from(s)).collect(),
+            segs: full,
             args: Vec::new(),
         },
         span: D,
@@ -735,6 +745,7 @@ fn chain_cmp_pairs(pairs: Vec<(Expr, Expr)>, is_partial: bool) -> Expr {
         Pat {
             kind: PatKind::TupleStruct {
                 path: vec![
+                    String::new(),
                     String::from("core"),
                     String::from("option"),
                     String::from("Option"),
@@ -742,6 +753,7 @@ fn chain_cmp_pairs(pairs: Vec<(Expr, Expr)>, is_partial: bool) -> Expr {
                 ],
                 elems: vec![Pat {
                     kind: PatKind::Path(vec![
+                        String::new(),
                         String::from("core"),
                         String::from("cmp"),
                         String::from("Ordering"),
@@ -756,6 +768,7 @@ fn chain_cmp_pairs(pairs: Vec<(Expr, Expr)>, is_partial: bool) -> Expr {
     } else {
         Pat {
             kind: PatKind::Path(vec![
+                String::new(),
                 String::from("core"),
                 String::from("cmp"),
                 String::from("Ordering"),
@@ -1108,6 +1121,11 @@ impl Sema {
                     return;
                 }
             }
+            let mut stored_tpath = Vec::with_capacity(tpath_vec.len() + 1);
+            if trait_path.first() == Some(&"core") {
+                stored_tpath.push(String::new());
+            }
+            stored_tpath.extend(tpath_vec);
             this.trait_impls.push(TraitImplTemplate {
                 mod_id,
                 file,
@@ -1119,7 +1137,7 @@ impl Sema {
                     generics: impl_gens.clone(),
                     where_assoc_bounds: Vec::new(),
                     where_trait_bounds: Vec::new(),
-                    trait_path: Some((tpath_vec, Vec::new())),
+                    trait_path: Some((stored_tpath, Vec::new())),
                     target: target_ty_expr.clone(),
                     items,
                     span: D,
@@ -1334,6 +1352,7 @@ impl Sema {
                 ret: Some(TypeExpr {
                     kind: TypeExprKind::Path {
                         segs: vec![
+                            String::new(),
                             String::from("core"),
                             String::from("option"),
                             String::from("Option"),
@@ -1390,6 +1409,7 @@ impl Sema {
                 generics: vec![GenericParam::Type {
                     name: String::from("__H"),
                     trait_bounds: vec![vec![
+                        String::new(),
                         String::from("core"),
                         String::from("hash"),
                         String::from("Hasher"),

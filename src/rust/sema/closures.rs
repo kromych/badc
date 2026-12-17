@@ -460,10 +460,23 @@ impl<'a> BodyChecker<'a> {
             let pty = if let Some(te) = &cp.ty
                 && !matches!(te.kind, TypeExprKind::Infer)
             {
-                if super::body::type_expr_has_infer(te)
-                    && let Some(&et) = exp_params.get(i)
-                {
-                    self.resolve_partial_type_expr(te, et)?
+                if super::body::type_expr_has_infer(te) {
+                    if let Some(&et) = exp_params.get(i) {
+                        self.resolve_partial_type_expr(te, et)?
+                    } else if let PatKind::Ident { name, .. } = &cp.pat.kind
+                        && let Some(inferred) = self.scan_expr_for_var_hint(name, body)
+                    {
+                        let eff_inf = if let TypeExprKind::Ref { mutable, .. } = &te.kind
+                            && !matches!(self.sema.types.get(inferred), TypeKind::Ref { .. })
+                        {
+                            self.sema.types.intern_ref(*mutable, inferred)
+                        } else {
+                            inferred
+                        };
+                        self.resolve_partial_type_expr(te, eff_inf)?
+                    } else {
+                        self.sema.resolve_type(te, self.mod_id, self.self_ty)?
+                    }
                 } else {
                     self.sema.resolve_type(te, self.mod_id, self.self_ty)?
                 }
@@ -895,6 +908,7 @@ impl<'a> BodyChecker<'a> {
                 .is_none()
                 .then_some(self.provisional_result_err.or(tail_ok_err_ty))
                 .flatten(),
+            provisional_either_arm: None,
             partial_rpit_ret: closure_partial_ret,
             rpit_sig: None,
             rpit_iter_item: None,
@@ -981,9 +995,9 @@ impl<'a> BodyChecker<'a> {
             match &cp.pat.kind {
                 PatKind::Ident {
                     is_mut,
+                    by_ref: false,
                     name,
                     subpat: None,
-                    ..
                 } => {
                     let lid = inner_bc.alloc_local(name.clone(), pty, *is_mut, true, cp.span);
                     inner_bc.bind_local(name.clone(), lid);
@@ -994,7 +1008,7 @@ impl<'a> BodyChecker<'a> {
                     fn_params.push((lid, pty));
                 }
                 _ => {
-                    let lid = inner_bc.alloc_local(format!("__arg{i}"), pty, false, true, cp.span);
+                    let lid = inner_bc.alloc_local(format!("__arg{i}"), pty, true, true, cp.span);
                     fn_params.push((lid, pty));
                     let hpat = inner_bc.check_pat(&cp.pat, pty)?;
                     param_stmts.push(HirStmt::Let {

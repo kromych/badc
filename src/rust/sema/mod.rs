@@ -474,10 +474,13 @@ pub(crate) struct Sema {
     pub(crate) generic_impl_by_gid_method: HashMap<(GenericTypeId, String), Vec<(usize, usize)>>,
     pub(crate) generic_impls_by_gid: HashMap<GenericTypeId, Vec<usize>>,
     pub(crate) generic_impl_const_index: HashMap<String, Vec<(usize, usize)>>,
+    pub(crate) generic_impl_const_cache: HashMap<(TypeId, String), (ConstVal, TypeId)>,
     pub(crate) generic_impl_index_len: usize,
     pub(crate) generic_impl_method_cache: GenericMethodCache,
     pub(crate) mono_types: HashMap<(GenericTypeId, Vec<MonoArg>), TypeId>,
     pub(crate) mono_type_origin: HashMap<TypeId, (GenericTypeId, Vec<MonoArg>)>,
+    pub(crate) opaque_alias_underlying: HashMap<TypeId, TypeId>,
+    pub(crate) fn_ret_assoc_bounds: HashMap<FnId, (TypeId, Vec<TraitId>, Vec<TraitId>)>,
     pub(crate) mono_fns: HashMap<(MonoFnKey, Vec<MonoArg>), FnId>,
     pub(crate) mono_worklist: VecDeque<PendingFn>,
     pub(crate) discarded_pending_fns: BTreeMap<FnId, PendingFn>,
@@ -611,10 +614,13 @@ impl Sema {
             generic_impl_by_gid_method: HashMap::new(),
             generic_impls_by_gid: HashMap::new(),
             generic_impl_const_index: HashMap::new(),
+            generic_impl_const_cache: HashMap::new(),
             generic_impl_index_len: 0,
             generic_impl_method_cache: (0, HashMap::new()),
             mono_types: HashMap::new(),
             mono_type_origin: HashMap::new(),
+            opaque_alias_underlying: HashMap::new(),
+            fn_ret_assoc_bounds: HashMap::new(),
             mono_fns: HashMap::new(),
             mono_worklist: VecDeque::new(),
             discarded_pending_fns: BTreeMap::new(),
@@ -823,6 +829,10 @@ impl Sema {
         let mut ext_fid_to_mod: BTreeMap<FileId, usize> = BTreeMap::new();
         let mut ext_roots_to_collect: Vec<(usize, FileId)> = Vec::new();
         for (cname, fid) in ext_list {
+            if fid == FileId(0) {
+                self.extern_crates.entry(cname).or_insert(0);
+                continue;
+            }
             if cname == "std" {
                 self.has_extern_std = true;
             } else if cname == "alloc" {
@@ -911,6 +921,40 @@ impl Sema {
         self.resolve_type_layouts();
         self.layouts_resolved = true;
         self.needs_drop_cache.clear();
+        self.assoc_type_cache.1.clear();
+        // Refresh any nominal generic TAIT (`OpaqueAlias`) instantiated before layouts
+        // stabilized (e.g. `Erased<Option<&OsStr>>` whose `size_of::<Option<&OsStr>>()`
+        // requires `OsStr`'s unsized tail layout to be finalized first).
+        let opaque_ids: Vec<TypeId> = self.opaque_alias_underlying.keys().copied().collect();
+        for ty_id in opaque_ids {
+            if let Some((gid, mono_args)) = self.mono_type_origin.get(&ty_id).cloned()
+                && let tpl = self.generic_types[gid.0 as usize].clone()
+                && let generics::GenericTypeKind::OpaqueAlias(target_ty) = &tpl.kind
+                && let Ok(subst) = self.build_subst_env(&tpl.generics, &mono_args, tpl.mod_id)
+            {
+                self.push_subst(subst);
+                let resolved = self.resolve_type(target_ty, tpl.mod_id, None);
+                self.pop_subst();
+                if let Ok(new_underlying) = resolved {
+                    self.opaque_alias_underlying.insert(ty_id, new_underlying);
+                    let repr = Repr {
+                        is_transparent: true,
+                        ..Repr::default()
+                    };
+                    let (fields, size, align) = self.types.layout_fields_with_tail_pin(
+                        &[(String::from("0"), new_underlying)],
+                        repr,
+                        false,
+                    );
+                    if let TypeKind::Struct(st) = self.types.get_mut(ty_id) {
+                        let st = Rc::make_mut(st);
+                        st.fields = fields;
+                        st.size = size;
+                        st.align = align;
+                    }
+                }
+            }
+        }
 
         // Re-run `use` imports now that enum variants are populated (for `use Color::*;`).
         self.resolve_uses();

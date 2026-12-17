@@ -1165,7 +1165,7 @@ pub mod sync {
         }
     }
 
-    impl<T: crate::error::Error> crate::error::Error for Arc<T> {
+    impl<T: ?Sized + crate::error::Error> crate::error::Error for Arc<T> {
         fn source(&self) -> crate::option::Option<&dyn crate::error::Error> {
             unsafe { crate::error::Error::source(&(*self.__arc_ptr).value) }
         }
@@ -1450,20 +1450,20 @@ pub mod sync {
         __lock: *const atomic::AtomicU32,
         __ptr: *mut T,
     }
-    impl<T> crate::ops::Drop for MutexGuard<T> {
+    impl<T: ?Sized> crate::ops::Drop for MutexGuard<T> {
         #[inline]
         fn drop(&mut self) {
             unsafe { __unlock_u32(&*self.__lock); }
         }
     }
-    impl<T> crate::ops::Deref for MutexGuard<T> {
+    impl<T: ?Sized> crate::ops::Deref for MutexGuard<T> {
         type Target = T;
         #[inline]
         fn deref(&self) -> &T {
             unsafe { &*self.__ptr }
         }
     }
-    impl<T> crate::ops::DerefMut for MutexGuard<T> {
+    impl<T: ?Sized> crate::ops::DerefMut for MutexGuard<T> {
         #[inline]
         fn deref_mut(&mut self) -> &mut T {
             unsafe { &mut *self.__ptr }
@@ -1559,13 +1559,13 @@ pub mod sync {
         __state: *const atomic::AtomicUsize,
         __ptr: *const T,
     }
-    impl<T> crate::ops::Drop for RwLockReadGuard<T> {
+    impl<T: ?Sized> crate::ops::Drop for RwLockReadGuard<T> {
         #[inline]
         fn drop(&mut self) {
             unsafe { (*self.__state).fetch_sub(1, atomic::Ordering::Release); }
         }
     }
-    impl<T> crate::ops::Deref for RwLockReadGuard<T> {
+    impl<T: ?Sized> crate::ops::Deref for RwLockReadGuard<T> {
         type Target = T;
         #[inline]
         fn deref(&self) -> &T {
@@ -1582,20 +1582,20 @@ pub mod sync {
         __state: *const atomic::AtomicUsize,
         __ptr: *mut T,
     }
-    impl<T> crate::ops::Drop for RwLockWriteGuard<T> {
+    impl<T: ?Sized> crate::ops::Drop for RwLockWriteGuard<T> {
         #[inline]
         fn drop(&mut self) {
             unsafe { (*self.__state).store(0, atomic::Ordering::Release); }
         }
     }
-    impl<T> crate::ops::Deref for RwLockWriteGuard<T> {
+    impl<T: ?Sized> crate::ops::Deref for RwLockWriteGuard<T> {
         type Target = T;
         #[inline]
         fn deref(&self) -> &T {
             unsafe { &*self.__ptr }
         }
     }
-    impl<T> crate::ops::DerefMut for RwLockWriteGuard<T> {
+    impl<T: ?Sized> crate::ops::DerefMut for RwLockWriteGuard<T> {
         #[inline]
         fn deref_mut(&mut self) -> &mut T {
             unsafe { &mut *self.__ptr }

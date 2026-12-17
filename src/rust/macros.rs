@@ -1459,6 +1459,141 @@ fn exclude_outer_shadowed_idents(
                             continue;
                         }
                     }
+                    TokenKind::Kw(Kw::Match) => {
+                        // Scan match scrutinee up to the `{ ... }` arm list, then record
+                        // match-arm pattern bindings as declared before scanning each arm body.
+                        let mut j = i + 1;
+                        while j < items.len() {
+                            if matches!(items[j], TemplateItem::Group(Delim::Brace, _, _)) {
+                                break;
+                            }
+                            scan(&items[j..j + 1], vars, declared, shadowed);
+                            j += 1;
+                        }
+                        if let Some(TemplateItem::Group(Delim::Brace, _, arm_items)) = items.get(j)
+                        {
+                            let mut at_arm_start = true;
+                            let mut in_pat = true;
+                            for (aidx, ait) in arm_items.iter().enumerate() {
+                                if in_pat {
+                                    if at_arm_start
+                                        && let TemplateItem::Token(at) = ait
+                                        && let TokenKind::Ident(v) = &at.kind
+                                        && vars.contains(v)
+                                        && matches!(
+                                            arm_items.get(aidx + 1),
+                                            Some(TemplateItem::Token(n))
+                                                if matches!(
+                                                    n.kind,
+                                                    TokenKind::FatArrow | TokenKind::Kw(Kw::If)
+                                                )
+                                        )
+                                    {
+                                        declared.insert(v.clone());
+                                    } else if let TemplateItem::Group(Delim::Paren, _, inner) = ait
+                                        && matches!(
+                                            arm_items.get(aidx + 1),
+                                            Some(TemplateItem::Token(n))
+                                                if matches!(
+                                                    n.kind,
+                                                    TokenKind::FatArrow
+                                                        | TokenKind::Kw(Kw::If)
+                                                        | TokenKind::Or
+                                                )
+                                        )
+                                    {
+                                        fn mark_pat_paren_declared(
+                                            sub: &[TemplateItem],
+                                            vars: &alloc::collections::BTreeSet<String>,
+                                            declared: &mut alloc::collections::BTreeSet<String>,
+                                        ) {
+                                            for (pi, pit) in sub.iter().enumerate() {
+                                                match pit {
+                                                    TemplateItem::Token(pt) => {
+                                                        if let TokenKind::Ident(v) = &pt.kind
+                                                            && vars.contains(v)
+                                                        {
+                                                            let prev_blk = pi
+                                                                .checked_sub(1)
+                                                                .and_then(|p| sub.get(p))
+                                                                .is_some_and(|p| {
+                                                                    matches!(
+                                                                        p,
+                                                                        TemplateItem::Token(t)
+                                                                            if matches!(
+                                                                                t.kind,
+                                                                                TokenKind::ColonColon
+                                                                                    | TokenKind::Dot
+                                                                            )
+                                                                    )
+                                                                });
+                                                            let next_blk = sub
+                                                                .get(pi + 1)
+                                                                .is_some_and(|n| {
+                                                                    matches!(
+                                                                        n,
+                                                                        TemplateItem::Token(t)
+                                                                            if matches!(
+                                                                                t.kind,
+                                                                                TokenKind::ColonColon
+                                                                                    | TokenKind::Bang
+                                                                                    | TokenKind::Colon
+                                                                            )
+                                                                    ) || matches!(
+                                                                        n,
+                                                                        TemplateItem::Group(
+                                                                            Delim::Paren
+                                                                                | Delim::Brace,
+                                                                            _,
+                                                                            _
+                                                                        )
+                                                                    )
+                                                                });
+                                                            if !prev_blk && !next_blk {
+                                                                declared.insert(v.clone());
+                                                            }
+                                                        }
+                                                    }
+                                                    TemplateItem::Group(Delim::Paren, _, s) => {
+                                                        mark_pat_paren_declared(s, vars, declared);
+                                                    }
+                                                    _ => {}
+                                                }
+                                            }
+                                        }
+                                        mark_pat_paren_declared(inner, vars, declared);
+                                    }
+                                } else {
+                                    scan(&arm_items[aidx..aidx + 1], vars, declared, shadowed);
+                                }
+                                match ait {
+                                    TemplateItem::Token(t) if t.kind == TokenKind::FatArrow => {
+                                        in_pat = false;
+                                        at_arm_start = false;
+                                    }
+                                    TemplateItem::Token(t)
+                                        if matches!(t.kind, TokenKind::Comma | TokenKind::Or) =>
+                                    {
+                                        if t.kind == TokenKind::Comma {
+                                            in_pat = true;
+                                        }
+                                        at_arm_start = true;
+                                    }
+                                    TemplateItem::Group(Delim::Brace, _, _) if !in_pat => {
+                                        in_pat = true;
+                                        at_arm_start = true;
+                                    }
+                                    _ => {
+                                        at_arm_start = false;
+                                    }
+                                }
+                            }
+                            i = j + 1;
+                            continue;
+                        }
+                        i = j;
+                        continue;
+                    }
                     TokenKind::Or => {
                         // Closure parameter list `|a, b|`
                         let mut j = i + 1;

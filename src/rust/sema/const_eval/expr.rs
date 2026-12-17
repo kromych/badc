@@ -1202,7 +1202,7 @@ impl Sema {
                     };
                     return Ok((ConstVal::Int(result as i128), TY_USIZE));
                 }
-                // Handle `core::num::NonZero::new(n)` in const context.
+                // Handle `core::num::NonZero::new(n)` / `NonZeroU*::new(n)` in const context.
                 if let ExprKind::Path {
                     segs,
                     parent_ty_args,
@@ -1210,10 +1210,42 @@ impl Sema {
                 } = &callee.kind
                     && segs.len() >= 2
                     && segs.last().map(String::as_str) == Some("new")
-                    && segs[segs.len() - 2] == "NonZero"
+                    && matches!(
+                        segs[segs.len() - 2].as_str(),
+                        "NonZero"
+                            | "NonZeroU8"
+                            | "NonZeroU16"
+                            | "NonZeroU32"
+                            | "NonZeroU64"
+                            | "NonZeroU128"
+                            | "NonZeroUsize"
+                            | "NonZeroI8"
+                            | "NonZeroI16"
+                            | "NonZeroI32"
+                            | "NonZeroI64"
+                            | "NonZeroI128"
+                            | "NonZeroIsize"
+                    )
                     && args.len() == 1
                 {
-                    let inner_hint = if let Some(ga) = parent_ty_args.first() {
+                    let alias_inner_hint = match segs[segs.len() - 2].as_str() {
+                        "NonZeroU8" => Some(TY_U8),
+                        "NonZeroU16" => Some(TY_U16),
+                        "NonZeroU32" => Some(TY_U32),
+                        "NonZeroU64" => Some(TY_U64),
+                        "NonZeroU128" => Some(TY_U128),
+                        "NonZeroUsize" => Some(TY_USIZE),
+                        "NonZeroI8" => Some(TY_I8),
+                        "NonZeroI16" => Some(TY_I16),
+                        "NonZeroI32" => Some(TY_I32),
+                        "NonZeroI64" => Some(TY_I64),
+                        "NonZeroI128" => Some(TY_I128),
+                        "NonZeroIsize" => Some(TY_ISIZE),
+                        _ => None,
+                    };
+                    let inner_hint = if let Some(ah) = alias_inner_hint {
+                        Some(ah)
+                    } else if let Some(ga) = parent_ty_args.first() {
                         self.eval_generic_type_arg(ga, mod_id, self_ty, expr.span)
                             .ok()
                     } else {
@@ -1485,11 +1517,15 @@ impl Sema {
                     let _ = parent_ty_args;
                     // Primitive `from_le_bytes` / `from_be_bytes` / `from_ne_bytes`.
                     if args.len() == 1
-                        && segs.last().map(String::as_str) == Some("from_utf8_unchecked")
+                        && matches!(
+                            segs.last().map(String::as_str),
+                            Some("from_utf8_unchecked" | "from_utf8")
+                        )
                         && (segs.len() == 1
                             || segs.get(segs.len().wrapping_sub(2)).map(String::as_str)
                                 == Some("str"))
                     {
+                        let is_checked = segs.last().map(String::as_str) == Some("from_utf8");
                         let u8_slice = self.types.intern_slice(TY_U8);
                         let u8_sref = self.types.intern_ref(false, u8_slice);
                         let (av, aty) =
@@ -1539,10 +1575,101 @@ impl Sema {
                             }
                             _ => None,
                         };
-                        if let Some(bytes) = extracted
-                            && let Ok(s) = core::str::from_utf8(&bytes)
-                        {
-                            return Ok((ConstVal::Str(String::from(s)), TY_STR_REF));
+                        if let Some(bytes) = extracted {
+                            if !is_checked {
+                                if let Ok(s) = core::str::from_utf8(&bytes) {
+                                    return Ok((ConstVal::Str(String::from(s)), TY_STR_REF));
+                                }
+                            } else if let Some(res_gid) = self.core_result_gid()
+                                && let Some(cm) = self.core_mod_id
+                                && let Some(&str_mod) = self.modules[cm].submodules.get("str")
+                                && let Some(&utf8_err_ty) =
+                                    self.modules[str_mod].types.get("Utf8Error")
+                                && let Ok(res_ty) = self.instantiate_generic_type_mono(
+                                    res_gid,
+                                    vec![
+                                        crate::rust::sema::generics::MonoArg::Type(TY_STR_REF),
+                                        crate::rust::sema::generics::MonoArg::Type(utf8_err_ty),
+                                    ],
+                                    expr.span,
+                                )
+                                && self.is_const_layout_known(res_ty)
+                                && let TypeKind::Enum(e) = self.types.get(res_ty).clone()
+                            {
+                                let (v_idx, payload_cv, payload_ty) =
+                                    match core::str::from_utf8(&bytes) {
+                                        Ok(s) => {
+                                            let vi = e.variants.iter().position(|v| {
+                                                v.name == "Ok" && v.fields.len() == 1
+                                            });
+                                            (vi, ConstVal::Str(String::from(s)), TY_STR_REF)
+                                        }
+                                        Err(err) => {
+                                            let vi = e.variants.iter().position(|v| {
+                                                v.name == "Err" && v.fields.len() == 1
+                                            });
+                                            let esz = self.types.size_of(utf8_err_ty) as usize;
+                                            let mut eb = vec![0u8; esz];
+                                            let mut er = Vec::new();
+                                            if let TypeKind::Struct(st) =
+                                                self.types.get(utf8_err_ty).clone()
+                                                && let Some(f0) = st.fields.first()
+                                            {
+                                                let off = f0.offset as usize;
+                                                let fsz = self.types.size_of(f0.ty) as usize;
+                                                if off + fsz <= eb.len() {
+                                                    ConstVal::Int(err.valid_up_to() as i128)
+                                                        .encode(
+                                                            &self.types,
+                                                            f0.ty,
+                                                            off,
+                                                            &mut eb[off..off + fsz],
+                                                            &mut er,
+                                                        );
+                                                }
+                                            }
+                                            (
+                                                vi,
+                                                ConstVal::Aggregate {
+                                                    bytes: eb,
+                                                    relocs: er,
+                                                },
+                                                utf8_err_ty,
+                                            )
+                                        }
+                                    };
+                                if let Some(vi) = v_idx {
+                                    let fi = &e.variants[vi].fields[0];
+                                    let mut rbytes = vec![0u8; e.size as usize];
+                                    let mut rrelocs = Vec::new();
+                                    encode_enum_tag_or_niche(
+                                        &self.types,
+                                        &e,
+                                        vi,
+                                        0,
+                                        &mut rbytes,
+                                        &mut rrelocs,
+                                    );
+                                    let off = (e.payload_offset + fi.offset) as usize;
+                                    let fsz = self.types.size_of(payload_ty) as usize;
+                                    if off + fsz <= rbytes.len() {
+                                        payload_cv.encode(
+                                            &self.types,
+                                            payload_ty,
+                                            off,
+                                            &mut rbytes[off..off + fsz],
+                                            &mut rrelocs,
+                                        );
+                                        return Ok((
+                                            ConstVal::Aggregate {
+                                                bytes: rbytes,
+                                                relocs: rrelocs,
+                                            },
+                                            res_ty,
+                                        ));
+                                    }
+                                }
+                            }
                         }
                     }
                     if segs.len() == 2

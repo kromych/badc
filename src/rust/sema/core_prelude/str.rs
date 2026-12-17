@@ -269,11 +269,21 @@ pub mod str {
         fn next(&mut self) -> Option<u8> {
             Bytes::next(self)
         }
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            let n = self.end - self.idx;
+            (n, Option::Some(n))
+        }
     }
 
     impl crate::iter::DoubleEndedIterator for Bytes {
         fn next_back(&mut self) -> Option<u8> {
             Bytes::next_back(self)
+        }
+    }
+
+    impl crate::iter::ExactSizeIterator for Bytes {
+        fn len(&self) -> usize {
+            self.end - self.idx
         }
     }
 

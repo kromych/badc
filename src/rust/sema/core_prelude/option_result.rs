@@ -860,5 +860,25 @@ pub mod result {
             }
         }
     }
+
+    impl<T> Result<T, !> {
+        #[inline]
+        pub fn into_ok(self) -> T {
+            match self {
+                Result::Ok(v) => v,
+                Result::Err(e) => match e {},
+            }
+        }
+    }
+
+    impl<E> Result<!, E> {
+        #[inline]
+        pub fn into_err(self) -> E {
+            match self {
+                Result::Ok(v) => match v {},
+                Result::Err(e) => e,
+            }
+        }
+    }
 }
 

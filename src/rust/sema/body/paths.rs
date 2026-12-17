@@ -189,6 +189,91 @@ impl<'a> BodyChecker<'a> {
             {
                 return Ok(self.const_val_to_hir(&cv, cty, span));
             }
+            // Type-parameter-independent associated const on an uninstantiated generic type
+            // (e.g. `CoroutineArgs::RESERVED_VARIANTS` where `impl<I> CoroutineArgs<I> { const RESERVED_VARIANTS: usize = 3; }`).
+            let cname = segs.last().unwrap();
+            let found_const = {
+                let mut found = None;
+                for imp in &self.sema.generic_impls {
+                    let TypeExprKind::Path { segs: tsegs, .. } = &imp.block.target.kind else {
+                        continue;
+                    };
+                    if self
+                        .sema
+                        .resolve_generic_type_path(tsegs, imp.mod_id)
+                        .map(|g| self.sema.unwrap_generic_type_alias(g))
+                        != Some(eff_gid)
+                    {
+                        continue;
+                    }
+                    for it in &imp.block.items {
+                        if let ItemKind::Const(cdecl) = &it.kind
+                            && cdecl.name == *cname
+                        {
+                            found = Some((imp.mod_id, cdecl.ty.clone(), cdecl.init.clone()));
+                            break;
+                        }
+                    }
+                    if found.is_some() {
+                        break;
+                    }
+                }
+                found
+            };
+            if let Some((imp_mod, cty_te, cinit)) = found_const {
+                let saved = core::mem::take(&mut self.sema.subst_stack);
+                let res = self
+                    .sema
+                    .resolve_type(&cty_te, imp_mod, None)
+                    .and_then(|cty| {
+                        self.sema
+                            .eval_const_expr(&cinit, Some(cty), imp_mod, None)
+                            .map(|(cv, _)| (cv, cty))
+                    });
+                self.sema.subst_stack = saved;
+                if let Ok((cv, cty)) = res {
+                    return Ok(self.const_val_to_hir(&cv, cty, span));
+                }
+            }
+            // Associated const from a concrete trait impl targeting a specific instantiation of
+            // `eff_gid` (e.g. `#[extension(pub trait CoroutineArgsExt)] impl ty::CoroutineArgs<TyCtxt>
+            // { const RESERVED_VARIANTS: usize = 3; }` accessed as `CoroutineArgs::RESERVED_VARIANTS`).
+            self.sema.sync_trait_impl_index();
+            let trait_cands = self
+                .sema
+                .trait_impl_const_index
+                .get(cname.as_str())
+                .map(|(non_blanket, _)| non_blanket.clone())
+                .unwrap_or_default();
+            for imp_idx in trait_cands {
+                let target_ty = {
+                    let imp = &self.sema.trait_impls[imp_idx];
+                    if let Some(rt) = imp.resolved_target {
+                        Some(rt)
+                    } else if imp.block.generics.is_empty() {
+                        let imp_mod = imp.mod_id;
+                        let target_te = imp.block.target.clone();
+                        let saved = core::mem::take(&mut self.sema.subst_stack);
+                        let rt = self.sema.resolve_type(&target_te, imp_mod, None).ok();
+                        self.sema.subst_stack = saved;
+                        rt
+                    } else {
+                        None
+                    }
+                };
+                if let Some(rt) = target_ty
+                    && self
+                        .sema
+                        .mono_type_origin
+                        .get(&rt)
+                        .is_some_and(|(og, _)| self.sema.unwrap_generic_type_alias(*og) == eff_gid)
+                    && let Some((cv, cty)) =
+                        self.sema
+                            .resolve_trait_assoc_const_in_mod(rt, cname, expected, self.mod_id)
+                {
+                    return Ok(self.const_val_to_hir(&cv, cty, span));
+                }
+            }
         }
         // Associated const accessed via trait path (e.g. `BitFlagNum::ONE` where `Self`
         // comes from `expected` or `self.self_ty`).
@@ -2745,7 +2830,18 @@ impl<'a> BodyChecker<'a> {
         let trait_method_match = if prefer_trait_over_inherent {
             bound_hint_match.or_else(|| {
                 if let Some(rt) = req_trait {
-                    self.sema.find_trait_impl_method(concrete, item, Some(rt))
+                    if !resolved_targs.is_empty() {
+                        self.sema
+                            .find_trait_impl_method_with_trait_args(
+                                concrete,
+                                item,
+                                Some(rt),
+                                &resolved_targs,
+                            )
+                            .or_else(|| self.sema.find_trait_impl_method(concrete, item, Some(rt)))
+                    } else {
+                        self.sema.find_trait_impl_method(concrete, item, Some(rt))
+                    }
                 } else {
                     let in_scope: Vec<TraitId> = self.sema.modules[self.mod_id]
                         .traits
@@ -2870,7 +2966,7 @@ impl<'a> BodyChecker<'a> {
                 });
             }
         }
-        if let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) = self
+        if let Some((impl_idx, mut impl_subst, fdecl, fattrs, fn_mod, fn_file)) = self
             .ty_trait_bound_hints
             .get(&concrete)
             .cloned()
@@ -2895,8 +2991,57 @@ impl<'a> BodyChecker<'a> {
                     }
                 })
             })
+            .or_else(|| {
+                if !resolved_targs.is_empty() {
+                    self.sema.find_trait_impl_method_with_trait_args(
+                        concrete,
+                        item,
+                        req_trait,
+                        &resolved_targs,
+                    )
+                } else {
+                    None
+                }
+            })
             .or_else(|| self.sema.find_trait_impl_method(concrete, item, req_trait))
         {
+            if let Some((ref exp_ps, exp_ret)) = fn_hint {
+                let impl_gens = self.sema.trait_impls[impl_idx].block.generics.clone();
+                let has_unbound_impl_gp = impl_gens.iter().any(|gp| match gp {
+                    GenericParam::Type { name, .. } => !impl_subst.types.contains_key(name),
+                    GenericParam::Const { name, .. } => !impl_subst.consts.contains_key(name),
+                });
+                if has_unbound_impl_gp {
+                    let mut inf_t = impl_subst.types.clone();
+                    let mut inf_c = impl_subst.consts.clone();
+                    for (fp, &ep) in fdecl.params.iter().zip(exp_ps.iter()) {
+                        if let FnParam::Typed { ty: pte, .. } = fp {
+                            self.sema.unify_type_expr(
+                                pte,
+                                ep,
+                                &impl_gens,
+                                &mut inf_t,
+                                &mut inf_c,
+                                fn_mod,
+                                Some(concrete),
+                            );
+                        }
+                    }
+                    if let (Some(ret_te), Some(er)) = (&fdecl.ret, exp_ret) {
+                        self.sema.unify_type_expr(
+                            ret_te,
+                            er,
+                            &impl_gens,
+                            &mut inf_t,
+                            &mut inf_c,
+                            fn_mod,
+                            Some(concrete),
+                        );
+                    }
+                    impl_subst.types = inf_t;
+                    impl_subst.consts = inf_c;
+                }
+            }
             if fdecl.generics.is_empty() {
                 let fid = self.instantiate_trait_method_direct(
                     impl_idx, impl_subst, &fdecl, &fattrs, fn_mod, fn_file, concrete, item, span,

@@ -75,11 +75,12 @@ impl<'a> BodyChecker<'a> {
             return Some(st_ty);
         }
         if let Some(gid) = self.sema.resolve_generic_type_path(segs, self.mod_id)
+            && let eff_gid = self.unwrap_generic_type_alias(gid)
             && self
                 .sema
                 .mono_type_origin
                 .get(&expected_ty)
-                .is_some_and(|(og, _)| *og == gid)
+                .is_some_and(|(og, _)| *og == eff_gid)
         {
             return Some(expected_ty);
         }

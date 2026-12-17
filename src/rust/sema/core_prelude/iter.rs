@@ -161,7 +161,7 @@ pub mod iter {
             while let Option::Some(x) = self.next() {
                 match crate::ops::Try::branch(f(init, x)) {
                     crate::ops::ControlFlow::Continue(v) => init = v,
-                    crate::ops::ControlFlow::Break(r) => return crate::ops::Try::from_residual(r),
+                    crate::ops::ControlFlow::Break(r) => return crate::ops::FromResidual::from_residual(r),
                 }
             }
             crate::ops::Try::from_output(init)
@@ -174,33 +174,20 @@ pub mod iter {
             }
         }
 
-        fn try_for_each<E, F: FnMut(Self::Item) -> crate::result::Result<(), E>>(
-            &mut self,
-            mut f: F,
-        ) -> crate::result::Result<(), E> {
+        fn try_for_each<F, R>(&mut self, mut f: F) -> R
+        where
+            F: FnMut(Self::Item) -> R,
+            R: crate::ops::Try<Output = ()>,
+        {
             while let Option::Some(x) = self.next() {
-                match f(x) {
-                    crate::result::Result::Ok(()) => {}
-                    crate::result::Result::Err(e) => return crate::result::Result::Err(e),
-                }
-            }
-            crate::result::Result::Ok(())
-        }
-
-        fn try_fold<B, E, F: FnMut(B, Self::Item) -> crate::result::Result<B, E>>(
-            &mut self,
-            mut acc: B,
-            mut f: F,
-        ) -> crate::result::Result<B, E> {
-            while let Option::Some(x) = self.next() {
-                match f(acc, x) {
-                    crate::result::Result::Ok(next) => {
-                        acc = next;
+                match crate::ops::Try::branch(f(x)) {
+                    crate::ops::ControlFlow::Continue(()) => {}
+                    crate::ops::ControlFlow::Break(r) => {
+                        return crate::ops::FromResidual::from_residual(r);
                     }
-                    crate::result::Result::Err(e) => return crate::result::Result::Err(e),
                 }
             }
-            crate::result::Result::Ok(acc)
+            crate::ops::Try::from_output(())
         }
 
         #[inline]
@@ -766,8 +753,11 @@ pub mod iter {
             let (lower, _) = self.size_hint();
             lower
         }
+        fn is_empty(&self) -> bool {
+            self.len() == 0
+        }
     }
-    impl<I: ExactSizeIterator> ExactSizeIterator for &mut I {
+    impl<I: ExactSizeIterator + ?Sized> ExactSizeIterator for &mut I {
         fn len(&self) -> usize {
             <I as ExactSizeIterator>::len(*self)
         }
@@ -966,6 +956,30 @@ pub mod iter {
                 }
             }
             Option::Some(<U as Product<T>>::product(items.into_iter()))
+        }
+    }
+    impl<T, U: Sum<T>, E> Sum<crate::result::Result<T, E>> for crate::result::Result<U, E> {
+        fn sum<I: Iterator<Item = crate::result::Result<T, E>>>(mut iter: I) -> crate::result::Result<U, E> {
+            let mut items: crate::vec::Vec<T> = crate::vec::Vec::new();
+            while let Option::Some(x) = iter.next() {
+                match x {
+                    crate::result::Result::Ok(v) => items.push(v),
+                    crate::result::Result::Err(e) => return crate::result::Result::Err(e),
+                }
+            }
+            crate::result::Result::Ok(<U as Sum<T>>::sum(items.into_iter()))
+        }
+    }
+    impl<T, U: Product<T>, E> Product<crate::result::Result<T, E>> for crate::result::Result<U, E> {
+        fn product<I: Iterator<Item = crate::result::Result<T, E>>>(mut iter: I) -> crate::result::Result<U, E> {
+            let mut items: crate::vec::Vec<T> = crate::vec::Vec::new();
+            while let Option::Some(x) = iter.next() {
+                match x {
+                    crate::result::Result::Ok(v) => items.push(v),
+                    crate::result::Result::Err(e) => return crate::result::Result::Err(e),
+                }
+            }
+            crate::result::Result::Ok(<U as Product<T>>::product(items.into_iter()))
         }
     }
 
@@ -1187,6 +1201,17 @@ pub mod iter {
         #[inline]
         fn next(&mut self) -> Option<B> {
             while let Option::Some(x) = self.iter.next() {
+                if let Option::Some(y) = (self.f)(x) {
+                    return Option::Some(y);
+                }
+            }
+            Option::None
+        }
+    }
+    impl<I: DoubleEndedIterator, F: FnMut(I::Item) -> Option<B>, B> DoubleEndedIterator for FilterMap<I, F> {
+        #[inline]
+        fn next_back(&mut self) -> Option<B> {
+            while let Option::Some(x) = self.iter.next_back() {
                 if let Option::Some(y) = (self.f)(x) {
                     return Option::Some(y);
                 }
@@ -1591,7 +1616,7 @@ pub mod iter {
         }
     }
 
-    impl<I: Iterator> Iterator for &mut I {
+    impl<I: Iterator + ?Sized> Iterator for &mut I {
         type Item = I::Item;
         #[inline]
         fn next(&mut self) -> Option<I::Item> {
@@ -1603,7 +1628,7 @@ pub mod iter {
         }
     }
 
-    impl<I: DoubleEndedIterator> DoubleEndedIterator for &mut I {
+    impl<I: DoubleEndedIterator + ?Sized> DoubleEndedIterator for &mut I {
         #[inline]
         fn next_back(&mut self) -> Option<I::Item> {
             (**self).next_back()
@@ -1928,6 +1953,110 @@ pub mod iter {
             Option::Some((self.repeater)())
         }
     }
+
+    pub trait Step: crate::clone::Clone + crate::cmp::PartialOrd + crate::marker::Sized {
+        fn steps_between(start: &Self, end: &Self) -> (usize, Option<usize>);
+        fn forward_checked(start: Self, count: usize) -> Option<Self>;
+        fn backward_checked(start: Self, count: usize) -> Option<Self>;
+        fn forward_overflowing(start: Self, count: usize) -> (Self, bool) {
+            match Self::forward_checked(start.clone(), count) {
+                Option::Some(v) => (v, false),
+                Option::None => (start, true),
+            }
+        }
+        fn forward(start: Self, count: usize) -> Self {
+            Self::forward_checked(start, count).expect("Step::forward overflow")
+        }
+        unsafe fn forward_unchecked(start: Self, count: usize) -> Self {
+            Self::forward(start, count)
+        }
+        fn backward_overflowing(start: Self, count: usize) -> (Self, bool) {
+            match Self::backward_checked(start.clone(), count) {
+                Option::Some(v) => (v, false),
+                Option::None => (start, true),
+            }
+        }
+        fn backward(start: Self, count: usize) -> Self {
+            Self::backward_checked(start, count).expect("Step::backward overflow")
+        }
+        unsafe fn backward_unchecked(start: Self, count: usize) -> Self {
+            Self::backward(start, count)
+        }
+    }
+    macro_rules! __impl_step_unsigned {
+        ($($t:ty),* $(,)?) => {$(
+            impl Step for $t {
+                #[inline]
+                fn steps_between(start: &$t, end: &$t) -> (usize, Option<usize>) {
+                    if *start <= *end {
+                        let diff = (*end - *start) as u128;
+                        if diff <= (usize::MAX as u128) {
+                            (diff as usize, Option::Some(diff as usize))
+                        } else {
+                            (usize::MAX, Option::None)
+                        }
+                    } else {
+                        (0, Option::Some(0))
+                    }
+                }
+                #[inline]
+                fn forward_checked(start: $t, count: usize) -> Option<$t> {
+                    if (count as u128) <= (<$t>::MAX as u128) {
+                        start.checked_add(count as $t)
+                    } else {
+                        Option::None
+                    }
+                }
+                #[inline]
+                fn backward_checked(start: $t, count: usize) -> Option<$t> {
+                    if (count as u128) <= (<$t>::MAX as u128) {
+                        start.checked_sub(count as $t)
+                    } else {
+                        Option::None
+                    }
+                }
+            }
+        )*};
+    }
+    macro_rules! __impl_step_signed {
+        ($($t:ty),* $(,)?) => {$(
+            impl Step for $t {
+                #[inline]
+                fn steps_between(start: &$t, end: &$t) -> (usize, Option<usize>) {
+                    if *start <= *end {
+                        let diff = ((*end as i128) - (*start as i128)) as u128;
+                        if diff <= (usize::MAX as u128) {
+                            (diff as usize, Option::Some(diff as usize))
+                        } else {
+                            (usize::MAX, Option::None)
+                        }
+                    } else {
+                        (0, Option::Some(0))
+                    }
+                }
+                #[inline]
+                fn forward_checked(start: $t, count: usize) -> Option<$t> {
+                    let res = (start as i128) + (count as i128);
+                    if res >= (<$t>::MIN as i128) && res <= (<$t>::MAX as i128) {
+                        Option::Some(res as $t)
+                    } else {
+                        Option::None
+                    }
+                }
+                #[inline]
+                fn backward_checked(start: $t, count: usize) -> Option<$t> {
+                    let res = (start as i128) - (count as i128);
+                    if res >= (<$t>::MIN as i128) && res <= (<$t>::MAX as i128) {
+                        Option::Some(res as $t)
+                    } else {
+                        Option::None
+                    }
+                }
+            }
+        )*};
+    }
+    __impl_step_unsigned!(u8, u16, u32, u64, u128, usize);
+    __impl_step_signed!(i8, i16, i32, i64, i128, isize);
 
     pub fn repeat_with<A, F: FnMut() -> A>(repeater: F) -> RepeatWith<F> {
         RepeatWith { repeater }

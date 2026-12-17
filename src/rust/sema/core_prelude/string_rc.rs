@@ -75,12 +75,12 @@ pub mod borrow {
         }
     }
 
-    pub enum Cow<B: ToOwned> {
+    pub enum Cow<B: ToOwned + ?Sized> {
         Borrowed(&B),
         Owned(<B as ToOwned>::Owned),
     }
 
-    impl<B: ToOwned> Cow<B> {
+    impl<B: ToOwned + ?Sized> Cow<B> {
         pub fn is_borrowed(&self) -> bool {
             matches!(self, Cow::Borrowed(_))
         }
@@ -108,7 +108,7 @@ pub mod borrow {
         }
     }
 
-    impl<B: ToOwned> crate::ops::Deref for Cow<B>
+    impl<B: ToOwned + ?Sized> crate::ops::Deref for Cow<B>
     where
         <B as ToOwned>::Owned: Borrow<B>,
     {
@@ -121,7 +121,7 @@ pub mod borrow {
         }
     }
 
-    impl<B: ToOwned> crate::clone::Clone for Cow<B>
+    impl<B: ToOwned + ?Sized> crate::clone::Clone for Cow<B>
     where
         <B as ToOwned>::Owned: crate::clone::Clone,
     {
@@ -1119,6 +1119,18 @@ pub mod rc {
         pub fn pin(value: T) -> crate::pin::Pin<Rc<T>> {
             crate::pin::Pin { pointer: Rc::new(value) }
         }
+        pub fn new_uninit() -> Rc<crate::mem::MaybeUninit<T>> {
+            Rc::new(crate::mem::MaybeUninit::<T>::uninit())
+        }
+        pub fn new_zeroed() -> Rc<crate::mem::MaybeUninit<T>> {
+            Rc::new(crate::mem::MaybeUninit::<T>::zeroed())
+        }
+        pub fn try_new_uninit() -> crate::result::Result<Rc<crate::mem::MaybeUninit<T>>, crate::alloc::AllocError> {
+            crate::result::Result::Ok(Rc::<T>::new_uninit())
+        }
+        pub fn try_new_zeroed() -> crate::result::Result<Rc<crate::mem::MaybeUninit<T>>, crate::alloc::AllocError> {
+            crate::result::Result::Ok(Rc::<T>::new_zeroed())
+        }
         pub fn as_ptr(this: &Rc<T>) -> *const T {
             unsafe { &(*this.__rc_ptr).value as *const T }
         }
@@ -1170,6 +1182,14 @@ pub mod rc {
                 crate::result::Result::Ok(v) => v,
                 crate::result::Result::Err(rc) => crate::clone::Clone::clone(&*rc),
             }
+        }
+    }
+
+    impl<T> Rc<crate::mem::MaybeUninit<T>> {
+        pub unsafe fn assume_init(self) -> Rc<T> {
+            let p = self.__rc_ptr as *mut RcInner<T>;
+            crate::mem::forget(self);
+            Rc { __rc_ptr: p }
         }
     }
 
@@ -1253,7 +1273,7 @@ pub mod rc {
         }
     }
 
-    impl<T: crate::error::Error> crate::error::Error for Rc<T> {
+    impl<T: ?Sized + crate::error::Error> crate::error::Error for Rc<T> {
         fn source(&self) -> crate::option::Option<&dyn crate::error::Error> {
             unsafe { crate::error::Error::source(&(*self.__rc_ptr).value) }
         }
@@ -1837,60 +1857,60 @@ impl<T> crate::fmt::Debug for crate::marker::PhantomData<T> {
         crate::fmt::Write::write_str(f, "PhantomData")
     }
 }
-impl<T> crate::fmt::Debug for *const T {
+impl<T: ?Sized> crate::fmt::Debug for *const T {
     fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
         crate::fmt::__write_u64_hex(f, (*self as *const u8) as usize as u64, true, false, 0, false)
     }
 }
-impl<T> crate::fmt::Debug for *mut T {
+impl<T: ?Sized> crate::fmt::Debug for *mut T {
     fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
         crate::fmt::__write_u64_hex(f, (*self as *const u8) as usize as u64, true, false, 0, false)
     }
 }
-impl<T> crate::cmp::PartialEq for *const T {
-    fn eq(&self, other: &*const T) -> bool { (*self as usize) == (*other as usize) }
+impl<T: ?Sized> crate::cmp::PartialEq for *const T {
+    fn eq(&self, other: &*const T) -> bool { (*self as *const u8 as usize) == (*other as *const u8 as usize) }
 }
-impl<T> crate::cmp::Eq for *const T {}
-impl<T> crate::cmp::PartialOrd for *const T {
+impl<T: ?Sized> crate::cmp::Eq for *const T {}
+impl<T: ?Sized> crate::cmp::PartialOrd for *const T {
     fn partial_cmp(&self, other: &*const T) -> crate::option::Option<crate::cmp::Ordering> {
         crate::option::Option::Some(crate::cmp::Ord::cmp(self, other))
     }
 }
-impl<T> crate::cmp::Ord for *const T {
+impl<T: ?Sized> crate::cmp::Ord for *const T {
     fn cmp(&self, other: &*const T) -> crate::cmp::Ordering {
-        let a = *self as usize;
-        let b = *other as usize;
+        let a = *self as *const u8 as usize;
+        let b = *other as *const u8 as usize;
         if a < b { crate::cmp::Ordering::Less }
         else if a > b { crate::cmp::Ordering::Greater }
         else { crate::cmp::Ordering::Equal }
     }
 }
-impl<T> crate::hash::Hash for *const T {
+impl<T: ?Sized> crate::hash::Hash for *const T {
     fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
-        state.write_usize(*self as usize);
+        state.write_usize(*self as *const u8 as usize);
     }
 }
-impl<T> crate::cmp::PartialEq for *mut T {
-    fn eq(&self, other: &*mut T) -> bool { (*self as usize) == (*other as usize) }
+impl<T: ?Sized> crate::cmp::PartialEq for *mut T {
+    fn eq(&self, other: &*mut T) -> bool { (*self as *const u8 as usize) == (*other as *const u8 as usize) }
 }
-impl<T> crate::cmp::Eq for *mut T {}
-impl<T> crate::cmp::PartialOrd for *mut T {
+impl<T: ?Sized> crate::cmp::Eq for *mut T {}
+impl<T: ?Sized> crate::cmp::PartialOrd for *mut T {
     fn partial_cmp(&self, other: &*mut T) -> crate::option::Option<crate::cmp::Ordering> {
         crate::option::Option::Some(crate::cmp::Ord::cmp(self, other))
     }
 }
-impl<T> crate::cmp::Ord for *mut T {
+impl<T: ?Sized> crate::cmp::Ord for *mut T {
     fn cmp(&self, other: &*mut T) -> crate::cmp::Ordering {
-        let a = *self as usize;
-        let b = *other as usize;
+        let a = *self as *const u8 as usize;
+        let b = *other as *const u8 as usize;
         if a < b { crate::cmp::Ordering::Less }
         else if a > b { crate::cmp::Ordering::Greater }
         else { crate::cmp::Ordering::Equal }
     }
 }
-impl<T> crate::hash::Hash for *mut T {
+impl<T: ?Sized> crate::hash::Hash for *mut T {
     fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
-        state.write_usize(*self as usize);
+        state.write_usize(*self as *const u8 as usize);
     }
 }
 #[doc(hidden)]

@@ -279,6 +279,41 @@ pub mod collections {
                 }
             }
 
+            pub fn get_disjoint_mut<Q: Hash + Eq, const N: usize>(
+                &mut self,
+                ks: [&Q; N],
+            ) -> [Option<&mut V>; N]
+            where
+                K: Borrow<Q>,
+            {
+                let mut out = crate::mem::MaybeUninit::<[Option<&mut V>; N]>::uninit();
+                let dst = out.as_mut_ptr() as *mut Option<&mut V>;
+                let mut i: usize = 0;
+                while i < N {
+                    let val = match self.find_entry(ks[i]) {
+                        Option::Some((idx, _)) => {
+                            let mut j: usize = 0;
+                            while j < i {
+                                if let Option::Some((prev_idx, _)) = self.find_entry(ks[j]) {
+                                    if prev_idx == idx {
+                                        panic!("HashMap::get_disjoint_mut: duplicate keys");
+                                    }
+                                }
+                                j += 1;
+                            }
+                            let ptr = unsafe { self.entries.as_mut_ptr().add(idx) };
+                            Option::Some(unsafe { &mut (*ptr).1 })
+                        }
+                        Option::None => Option::None,
+                    };
+                    unsafe {
+                        crate::ptr::write(dst.add(i), val);
+                    }
+                    i += 1;
+                }
+                unsafe { out.assume_init() }
+            }
+
             #[inline]
             pub fn contains_key<Q: Hash + Eq>(&self, k: &Q) -> bool
             where
@@ -616,6 +651,15 @@ pub mod collections {
                     Option::None
                 }
             }
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                let rem = self.entries.len() - self.idx;
+                (rem, Option::Some(rem))
+            }
+        }
+        impl<K, V> crate::iter::ExactSizeIterator for Iter<K, V> {
+            fn len(&self) -> usize {
+                self.entries.len() - self.idx
+            }
         }
 
         pub struct IterMut<K, V> {
@@ -635,6 +679,15 @@ pub mod collections {
                 } else {
                     Option::None
                 }
+            }
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                let rem = self.len - self.idx;
+                (rem, Option::Some(rem))
+            }
+        }
+        impl<K, V> crate::iter::ExactSizeIterator for IterMut<K, V> {
+            fn len(&self) -> usize {
+                self.len - self.idx
             }
         }
 
@@ -658,6 +711,15 @@ pub mod collections {
                     Option::None
                 }
             }
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                let rem = self.entries.len() - self.idx;
+                (rem, Option::Some(rem))
+            }
+        }
+        impl<K, V> crate::iter::ExactSizeIterator for Keys<K, V> {
+            fn len(&self) -> usize {
+                self.entries.len() - self.idx
+            }
         }
 
         pub struct Values<K, V> {
@@ -680,6 +742,15 @@ pub mod collections {
                     Option::None
                 }
             }
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                let rem = self.entries.len() - self.idx;
+                (rem, Option::Some(rem))
+            }
+        }
+        impl<K, V> crate::iter::ExactSizeIterator for Values<K, V> {
+            fn len(&self) -> usize {
+                self.entries.len() - self.idx
+            }
         }
 
         pub struct ValuesMut<K, V> {
@@ -699,6 +770,15 @@ pub mod collections {
                 } else {
                     Option::None
                 }
+            }
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                let rem = self.len - self.idx;
+                (rem, Option::Some(rem))
+            }
+        }
+        impl<K, V> crate::iter::ExactSizeIterator for ValuesMut<K, V> {
+            fn len(&self) -> usize {
+                self.len - self.idx
             }
         }
 
@@ -722,6 +802,11 @@ pub mod collections {
                 }
             }
         }
+        impl<K, V> crate::iter::ExactSizeIterator for IntoKeys<K, V> {
+            fn len(&self) -> usize {
+                self.inner.len()
+            }
+        }
 
         pub struct IntoValues<K, V> {
             inner: crate::vec::VecIntoIter<(K, V)>,
@@ -741,6 +826,11 @@ pub mod collections {
                     Option::Some((_, v)) => Option::Some(v),
                     Option::None => Option::None,
                 }
+            }
+        }
+        impl<K, V> crate::iter::ExactSizeIterator for IntoValues<K, V> {
+            fn len(&self) -> usize {
+                self.inner.len()
             }
         }
 
@@ -854,7 +944,7 @@ pub mod collections {
             }
         }
 
-        impl<K: Eq + Hash, V, S: BuildHasher, Q: Hash + Eq> crate::ops::Index<&Q> for HashMap<K, V, S>
+        impl<K: Eq + Hash, V, S: BuildHasher, Q: Hash + Eq + ?Sized> crate::ops::Index<&Q> for HashMap<K, V, S>
         where
             K: Borrow<Q>,
         {
@@ -1089,6 +1179,14 @@ pub mod collections {
                     Option::Some((k, _)) => Option::Some(k),
                     Option::None => Option::None,
                 }
+            }
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                self.inner.size_hint()
+            }
+        }
+        impl<T> crate::iter::ExactSizeIterator for IntoIter<T> {
+            fn len(&self) -> usize {
+                self.inner.len()
             }
         }
         impl<T, S> crate::iter::IntoIterator for HashSet<T, S> {
@@ -2622,7 +2720,7 @@ pub mod collections {
             }
         }
         impl<K: Eq, V: Eq> Eq for BTreeMap<K, V> {}
-        impl<K: Ord, V, Q: Ord> crate::ops::Index<&Q> for BTreeMap<K, V>
+        impl<K: Ord, V, Q: Ord + ?Sized> crate::ops::Index<&Q> for BTreeMap<K, V>
         where
             K: Borrow<Q>,
         {
@@ -3326,6 +3424,38 @@ pub mod collections {
                     let b = crate::ptr::read(pj);
                     crate::ptr::write(pi, b);
                     crate::ptr::write(pj, a);
+                }
+            }
+
+            pub fn rotate_left(&mut self, mid: usize) {
+                if mid > self.len {
+                    panic!("VecDeque::rotate_left out of bounds");
+                }
+                if self.len <= 1 || mid == 0 || mid == self.len {
+                    return;
+                }
+                let mut i: usize = 0;
+                while i < mid {
+                    if let Option::Some(v) = self.pop_front() {
+                        self.push_back(v);
+                    }
+                    i += 1;
+                }
+            }
+
+            pub fn rotate_right(&mut self, k: usize) {
+                if k > self.len {
+                    panic!("VecDeque::rotate_right out of bounds");
+                }
+                if self.len <= 1 || k == 0 || k == self.len {
+                    return;
+                }
+                let mut i: usize = 0;
+                while i < k {
+                    if let Option::Some(v) = self.pop_back() {
+                        self.push_front(v);
+                    }
+                    i += 1;
                 }
             }
 

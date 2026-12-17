@@ -1006,7 +1006,14 @@ impl Sema {
                             .map(|&(sgid, _)| (sgid, self.globals[sgid.0 as usize].ty));
                         let ev = self.modules[tm].enum_variants.get(last).copied();
                         let gev = self.modules[tm].generic_enum_variants.get(last).copied();
-                        let sub_m = self.modules[tm].submodules.get(last).copied();
+                        let same_crate =
+                            self.modules[tm].crate_root == self.modules[mod_id].crate_root;
+                        let sub_m =
+                            if same_crate || !self.modules[tm].private_submodules.contains(last) {
+                                self.modules[tm].submodules.get(last).copied()
+                            } else {
+                                None
+                            };
                         let dst = &mut self.modules[mod_id];
                         if let Some(v) = ty {
                             if dst.types.get(bind_name) != Some(&v) {
@@ -1088,11 +1095,18 @@ impl Sema {
                             dst.generic_enum_variants.insert(String::from(bind_name), v);
                             *changed = true;
                         }
-                        if let Some(v) = sub_m
-                            && dst.submodules.get(bind_name) != Some(&v)
-                        {
-                            dst.submodules.insert(String::from(bind_name), v);
-                            *changed = true;
+                        if let Some(v) = sub_m {
+                            if dst.submodules.get(bind_name) != Some(&v) {
+                                dst.submodules.insert(String::from(bind_name), v);
+                                if !is_pub {
+                                    dst.private_submodules.insert(String::from(bind_name));
+                                } else {
+                                    dst.private_submodules.remove(bind_name);
+                                }
+                                *changed = true;
+                            } else if is_pub && dst.private_submodules.remove(bind_name) {
+                                *changed = true;
+                            }
                         }
                     } else {
                         // Parent path is not a module; check enum/generic-enum variants,

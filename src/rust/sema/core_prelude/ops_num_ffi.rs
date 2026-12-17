@@ -316,6 +316,31 @@ pub mod ops {
         Break(B),
     }
 
+    impl<B, C> ControlFlow<B, C> {
+        #[inline]
+        pub fn is_break(&self) -> bool {
+            matches!(self, ControlFlow::Break(_))
+        }
+        #[inline]
+        pub fn is_continue(&self) -> bool {
+            matches!(self, ControlFlow::Continue(_))
+        }
+        #[inline]
+        pub fn break_value(self) -> crate::option::Option<B> {
+            match self {
+                ControlFlow::Break(b) => crate::option::Option::Some(b),
+                ControlFlow::Continue(_) => crate::option::Option::None,
+            }
+        }
+        #[inline]
+        pub fn continue_value(self) -> crate::option::Option<C> {
+            match self {
+                ControlFlow::Continue(c) => crate::option::Option::Some(c),
+                ControlFlow::Break(_) => crate::option::Option::None,
+            }
+        }
+    }
+
     pub trait Try {
         type Output;
         type Residual;

@@ -433,10 +433,10 @@ impl<'a> Parser<'a> {
                     || (self.peek(1).kind == TokenKind::Kw(Kw::Const)
                         && self.peek(2).kind == TokenKind::Kw(Kw::Impl))))
         {
-            let _ = self.eat_kw(Kw::Const);
+            let c1 = self.eat_kw(Kw::Const);
             let _ = self.eat_kw(Kw::Unsafe);
-            let _ = self.eat_kw(Kw::Const);
-            let mut decl = self.parse_impl_block()?;
+            let c2 = self.eat_kw(Kw::Const);
+            let mut decl = self.parse_impl_block(c1 || c2)?;
             if is_default_item {
                 decl.is_default = true;
             }
@@ -1296,7 +1296,7 @@ impl<'a> Parser<'a> {
             if self.at_kw(Kw::Type) {
                 let tstart = self.bump().span;
                 let (tname, _) = self.expect_ident()?;
-                let _ = self.parse_generic_params()?;
+                let generics = self.parse_generic_params()?;
                 let trait_bound_args = if self.eat(&TokenKind::Colon) {
                     let (_, traits, mut targs, _) = self.parse_bounds()?;
                     for tpath in traits {
@@ -1319,6 +1319,7 @@ impl<'a> Parser<'a> {
                 if enabled {
                     items.push(TraitItem::Type {
                         name: tname,
+                        generics,
                         trait_bound_args,
                         default,
                         span: tstart.merge(tend),
@@ -1357,16 +1358,18 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn parse_impl_block(&mut self) -> Result<ImplBlock, RustError> {
+    fn parse_impl_block(&mut self, mut is_const_impl: bool) -> Result<ImplBlock, RustError> {
         let start = self.expect_kw(Kw::Impl)?;
         let mut generics = self.parse_generic_params()?;
         // `#![feature(const_trait_impl)]`: optional `const` / `[const]` trait impl qualifier.
         if self.at_kw(Kw::Const) {
+            is_const_impl = true;
             self.bump();
         } else if self.at(&TokenKind::LBracket)
             && self.peek(1).kind == TokenKind::Kw(Kw::Const)
             && self.peek(2).kind == TokenKind::RBracket
         {
+            is_const_impl = true;
             self.bump();
             self.bump();
             self.bump();
@@ -1413,7 +1416,14 @@ impl<'a> Parser<'a> {
             // Detect `default fn` / `default const` / `default type` (including inside macros
             // like `hashbrown`'s `default_fn!`) so specialization prioritizes non-default impls.
             let look_start = self.pos;
-            let parsed = self.parse_items_or_macro()?;
+            let mut parsed = self.parse_items_or_macro()?;
+            if is_const_impl {
+                for item in &mut parsed {
+                    if let ItemKind::Fn(f) = &mut item.kind {
+                        f.is_const = true;
+                    }
+                }
+            }
             if self.tokens[look_start..self.pos].iter().any(
                 |t| matches!(&t.kind, TokenKind::Ident(s) if s == "default" || s == "default_fn"),
             ) {
@@ -1927,10 +1937,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 UseTree::Name { name, alias } => {
-                    if prefix.is_empty()
-                        || matches!(prefix[0].as_str(), "self" | "super")
-                        || name == "_"
-                    {
+                    if prefix.is_empty() || name == "_" {
                         return;
                     }
                     let mut full = prefix.to_vec();
@@ -2377,6 +2384,12 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_use_tree_inner(&mut self) -> Result<UseTree, RustError> {
+        while matches!(
+            self.cur().kind,
+            TokenKind::FragOpen(_) | TokenKind::FragClose(_)
+        ) {
+            self.bump();
+        }
         let _ = self.eat(&TokenKind::ColonColon);
         if self.eat(&TokenKind::Star) {
             return Ok(UseTree::Glob);
@@ -2393,6 +2406,12 @@ impl<'a> Parser<'a> {
             return Ok(UseTree::Group(list));
         }
         let (seg, _) = self.expect_path_seg()?;
+        while matches!(
+            self.cur().kind,
+            TokenKind::FragOpen(_) | TokenKind::FragClose(_)
+        ) {
+            self.bump();
+        }
         if self.eat(&TokenKind::ColonColon) {
             let rest = self.parse_use_tree_inner()?;
             Ok(UseTree::Path {

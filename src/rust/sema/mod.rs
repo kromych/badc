@@ -33,7 +33,9 @@ use const_eval::ConstVal;
 use derive::PendingDerive;
 use generics::*;
 use resolve::{compute_link_name, has_attr, parse_inline_attrs, parse_repr_attrs};
-pub(crate) use resolve::{has_derive, strip_impl_trait_to_infer, type_expr_has_impl_trait};
+pub(crate) use resolve::{
+    has_derive, has_derive_const, strip_impl_trait_to_infer, type_expr_has_impl_trait,
+};
 
 #[derive(Debug, Clone)]
 pub struct SourceFile {
@@ -1937,6 +1939,7 @@ fn is_sema_relevant_attr(a: &Attr) -> bool {
             a.path[0].as_str(),
             "repr"
                 | "derive"
+                | "derive_const"
                 | "no_mangle"
                 | "export_name"
                 | "thread_local"
@@ -1955,7 +1958,7 @@ fn is_sema_relevant_attr(a: &Attr) -> bool {
         )
     } else {
         match a.path.last().map(String::as_str) {
-            Some("derive") => true,
+            Some("derive" | "derive_const") => true,
             Some("test") => a.path.iter().any(|s| s == "prelude"),
             _ => false,
         }

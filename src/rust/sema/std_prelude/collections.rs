@@ -211,6 +211,13 @@ pub mod collections {
                 self.buckets = table;
             }
 
+            pub fn reserve(&mut self, additional: usize) {
+                let needed = self.entries.len().saturating_add(additional);
+                if needed * 2 > self.buckets.len() {
+                    self.rehash(needed.saturating_mul(2).max(8));
+                }
+            }
+
             fn find_entry<Q: Hash + Eq>(&self, key: &Q) -> Option<(usize, usize)>
             where
                 K: Borrow<Q>,
@@ -2835,6 +2842,12 @@ pub mod collections {
             pub fn insert(&mut self, value: T) -> bool { self.map.insert(value, ()).is_none() }
             pub fn contains<Q: Ord>(&self, value: &Q) -> bool where T: Borrow<Q> {
                 self.map.contains_key(value)
+            }
+            pub fn get<Q: Ord>(&self, value: &Q) -> Option<&T> where T: Borrow<Q> {
+                match self.map.get_key_value(value) {
+                    Option::Some((k, _)) => Option::Some(k),
+                    Option::None => Option::None,
+                }
             }
             pub fn remove<Q: Ord>(&mut self, value: &Q) -> bool where T: Borrow<Q> {
                 self.map.remove(value).is_some()

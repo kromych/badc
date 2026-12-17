@@ -481,23 +481,54 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     self.b.switch_to(bb_same_tag);
                     self.b.branch_nonzero(l_none, bb_both_none, bb_both_some);
                     self.b.switch_to(bb_both_none);
+                    for fi in &et.variants[niche.none_idx].fields {
+                        if self.types().is_zero_sized(fi.ty) {
+                            continue;
+                        }
+                        let lfa = if fi.offset == 0 {
+                            la
+                        } else {
+                            self.b.binop_imm(BinOp::Add, la, fi.offset as i64)
+                        };
+                        let rfa = if fi.offset == 0 {
+                            ra
+                        } else {
+                            self.b.binop_imm(BinOp::Add, ra, fi.offset as i64)
+                        };
+                        let lv = self.load_irval_from_addr(lfa, fi.ty, false);
+                        let rv = self.load_irval_from_addr(rfa, fi.ty, false);
+                        let feq = self.emit_structural_eq(lv, rv, fi.ty);
+                        let bb_next = self.b.new_block();
+                        self.b.branch_nonzero(feq, bb_next, bb_done);
+                        self.b.switch_to(bb_next);
+                    }
                     let one = self.b.imm(1);
                     self.b.store_local(res_slot, one, StoreKind::I8);
                     self.b.jmp(bb_done);
                     self.b.switch_to(bb_both_some);
-                    if let Some(fi) = et.variants[niche.some_idx]
-                        .fields
-                        .iter()
-                        .find(|f| !self.types().is_zero_sized(f.ty))
-                    {
-                        let lv = self.load_irval_from_addr(la, fi.ty, false);
-                        let rv = self.load_irval_from_addr(ra, fi.ty, false);
+                    for fi in &et.variants[niche.some_idx].fields {
+                        if self.types().is_zero_sized(fi.ty) {
+                            continue;
+                        }
+                        let lfa = if fi.offset == 0 {
+                            la
+                        } else {
+                            self.b.binop_imm(BinOp::Add, la, fi.offset as i64)
+                        };
+                        let rfa = if fi.offset == 0 {
+                            ra
+                        } else {
+                            self.b.binop_imm(BinOp::Add, ra, fi.offset as i64)
+                        };
+                        let lv = self.load_irval_from_addr(lfa, fi.ty, false);
+                        let rv = self.load_irval_from_addr(rfa, fi.ty, false);
                         let feq = self.emit_structural_eq(lv, rv, fi.ty);
-                        self.b.store_local(res_slot, feq, StoreKind::I8);
-                    } else {
-                        let one2 = self.b.imm(1);
-                        self.b.store_local(res_slot, one2, StoreKind::I8);
+                        let bb_next = self.b.new_block();
+                        self.b.branch_nonzero(feq, bb_next, bb_done);
+                        self.b.switch_to(bb_next);
                     }
+                    let one2 = self.b.imm(1);
+                    self.b.store_local(res_slot, one2, StoreKind::I8);
                     self.b.jmp(bb_done);
                     self.b.switch_to(bb_done);
                     return self.b.load_local(res_slot, LoadKind::U8);
@@ -932,31 +963,65 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     let t_eq = self.b.binop(BinOp::Eq, l_some, r_some);
                     let bb_same = self.b.new_block();
                     let bb_both_some = self.b.new_block();
+                    let bb_both_none = self.b.new_block();
                     let bb_done = self.b.new_block();
                     self.b.branch_nonzero(t_eq, bb_same, bb_done);
                     self.b.switch_to(bb_same);
-                    self.b.branch_nonzero(l_some, bb_both_some, bb_done);
-                    self.b.switch_to(bb_both_some);
-                    if let Some(fi) = et.variants[niche.some_idx]
-                        .fields
-                        .iter()
-                        .find(|f| !self.types().is_zero_sized(f.ty))
-                    {
-                        let (lv, rv) = if self.types().is_aggregate(fi.ty) {
-                            (
-                                IrVal::Addr(self.materialize_addr(lhs, ty)),
-                                IrVal::Addr(self.materialize_addr(rhs, ty)),
-                            )
-                        } else {
-                            (
-                                IrVal::Scalar(self.as_scalar(lhs, fi.ty)),
-                                IrVal::Scalar(self.as_scalar(rhs, fi.ty)),
-                            )
-                        };
-                        let fc = self.emit_partial_cmp_code(lv, rv, fi.ty);
-                        self.b.store_local(res_slot, fc, StoreKind::I8);
+                    self.b.branch_nonzero(l_some, bb_both_some, bb_both_none);
+                    let enum_is_agg = self.types().is_aggregate(ty);
+                    for (bb_var, vidx) in [
+                        (bb_both_some, niche.some_idx),
+                        (bb_both_none, niche.none_idx),
+                    ] {
+                        self.b.switch_to(bb_var);
+                        let has_non_zst = et.variants[vidx]
+                            .fields
+                            .iter()
+                            .any(|f| !self.types().is_zero_sized(f.ty));
+                        if has_non_zst {
+                            let (la_opt, ra_opt) = if enum_is_agg {
+                                (
+                                    Some(self.materialize_addr(lhs, ty)),
+                                    Some(self.materialize_addr(rhs, ty)),
+                                )
+                            } else {
+                                (None, None)
+                            };
+                            for fi in &et.variants[vidx].fields {
+                                if self.types().is_zero_sized(fi.ty) {
+                                    continue;
+                                }
+                                let (lv, rv) = if let (Some(la), Some(ra)) = (la_opt, ra_opt) {
+                                    let lfa = if fi.offset == 0 {
+                                        la
+                                    } else {
+                                        self.b.binop_imm(BinOp::Add, la, fi.offset as i64)
+                                    };
+                                    let rfa = if fi.offset == 0 {
+                                        ra
+                                    } else {
+                                        self.b.binop_imm(BinOp::Add, ra, fi.offset as i64)
+                                    };
+                                    (
+                                        self.load_irval_from_addr(lfa, fi.ty, false),
+                                        self.load_irval_from_addr(rfa, fi.ty, false),
+                                    )
+                                } else {
+                                    (
+                                        IrVal::Scalar(self.as_scalar(lhs, fi.ty)),
+                                        IrVal::Scalar(self.as_scalar(rhs, fi.ty)),
+                                    )
+                                };
+                                let fc = self.emit_partial_cmp_code(lv, rv, fi.ty);
+                                self.b.store_local(res_slot, fc, StoreKind::I8);
+                                let nz = self.b.binop_imm(BinOp::Ne, fc, 0);
+                                let bb_next = self.b.new_block();
+                                self.b.branch_nonzero(nz, bb_done, bb_next);
+                                self.b.switch_to(bb_next);
+                            }
+                        }
+                        self.b.jmp(bb_done);
                     }
-                    self.b.jmp(bb_done);
                     self.b.switch_to(bb_done);
                     return self.b.load_local(res_slot, LoadKind::I8);
                 }

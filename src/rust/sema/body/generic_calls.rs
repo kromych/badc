@@ -4947,6 +4947,19 @@ impl<'a> BodyChecker<'a> {
                         }
                     }
                 }
+                let eff_ret_exp = decl.ret.as_ref().and_then(|rt| {
+                    if let Some(exp) = expected {
+                        return Some((rt, exp));
+                    }
+                    let ok_ty = self.try_ok_hint?;
+                    if let TypeExprKind::Path { segs, args } = &rt.kind
+                        && matches!(segs.last().map(String::as_str), Some("Result" | "Option"))
+                        && let Some(GenericArg::Type(ok_te)) = args.first()
+                    {
+                        return Some((ok_te, ok_ty));
+                    }
+                    None
+                });
                 let arg_csig = self.closure_hint_for_param(
                     pte,
                     &decl.generics,
@@ -4955,7 +4968,7 @@ impl<'a> BodyChecker<'a> {
                     eff_impl_subst,
                     &inf_types,
                     &inf_consts,
-                    decl.ret.as_ref().zip(expected),
+                    eff_ret_exp,
                 );
                 let saved_csig = self.expected_closure_sig.take();
                 let merged_csig = match (arg_csig, &saved_csig) {
@@ -6196,6 +6209,19 @@ impl<'a> BodyChecker<'a> {
                         }
                         None
                     });
+                let eff_ret_exp = decl.ret.as_ref().and_then(|rt| {
+                    if let Some(exp) = expected {
+                        return Some((rt, exp));
+                    }
+                    let ok_ty = self.try_ok_hint?;
+                    if let TypeExprKind::Path { segs, args } = &rt.kind
+                        && matches!(segs.last().map(String::as_str), Some("Result" | "Option"))
+                        && let Some(GenericArg::Type(ok_te)) = args.first()
+                    {
+                        return Some((ok_te, ok_ty));
+                    }
+                    None
+                });
                 let csig = self.closure_hint_for_param(
                     pte,
                     &decl.generics,
@@ -6204,7 +6230,7 @@ impl<'a> BodyChecker<'a> {
                     eff_impl_subst,
                     &inf_types,
                     &inf_consts,
-                    decl.ret.as_ref().zip(expected),
+                    eff_ret_exp,
                 );
                 let partial_ret = if csig.as_ref().is_some_and(|(_, r)| r.is_none()) {
                     let unwrapped = match &pte.kind {

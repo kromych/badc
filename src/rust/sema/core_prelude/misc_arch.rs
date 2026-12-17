@@ -1376,7 +1376,86 @@ impl crate::convert::From<char> for u32 {
     fn from(c: char) -> u32 { c as u32 }
 }
 
+#[repr(transparent)]
+#[derive(Copy, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct f16(u16);
+impl f16 {
+    #[inline]
+    pub const fn from_bits(v: u16) -> f16 { f16(v) }
+    #[inline]
+    pub const fn to_bits(self) -> u16 { self.0 }
+    pub fn to_f32(self) -> f32 {
+        let bits = self.0 as u32;
+        let sign = (bits & 0x8000) << 16;
+        let exp = (bits >> 10) & 0x1F;
+        let frac = bits & 0x03FF;
+        let f32_bits = if exp == 0 {
+            if frac == 0 {
+                sign
+            } else {
+                let mut e: u32 = 127 - 14;
+                let mut m = frac;
+                while (m & 0x0400) == 0 {
+                    m <<= 1;
+                    e -= 1;
+                }
+                m &= 0x03FF;
+                sign | (e << 23) | (m << 13)
+            }
+        } else if exp == 31 {
+            sign | 0x7F80_0000 | (frac << 13)
+        } else {
+            sign | ((exp + (127 - 15)) << 23) | (frac << 13)
+        };
+        f32::from_bits(f32_bits)
+    }
+    pub fn from_f32(v: f32) -> f16 {
+        let bits = v.to_bits();
+        let sign = ((bits >> 16) & 0x8000) as u16;
+        let exp = ((bits >> 23) & 0xFF) as i32;
+        let frac = bits & 0x007F_FFFF;
+        if exp == 255 {
+            if frac == 0 {
+                return f16(sign | 0x7C00);
+            }
+            return f16(sign | 0x7E00 | ((frac >> 13) as u16));
+        }
+        let new_exp = exp - 127 + 15;
+        if new_exp >= 31 {
+            return f16(sign | 0x7C00);
+        }
+        if new_exp <= 0 {
+            if new_exp < -10 {
+                return f16(sign);
+            }
+            let mant = (frac | 0x0080_0000) >> (14 - new_exp);
+            return f16(sign | (mant as u16));
+        }
+        f16(sign | ((new_exp as u16) << 10) | ((frac >> 13) as u16))
+    }
+}
+impl crate::str::FromStr for f16 {
+    type Err = crate::num::ParseFloatError;
+    fn from_str(s: &str) -> crate::result::Result<f16, crate::num::ParseFloatError> {
+        match <f32 as crate::str::FromStr>::from_str(s) {
+            crate::result::Result::Ok(v) => crate::result::Result::Ok(f16::from_f32(v)),
+            crate::result::Result::Err(e) => crate::result::Result::Err(e),
+        }
+    }
+}
+impl crate::fmt::Debug for f16 {
+    fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+        crate::fmt::Debug::fmt(&self.to_f32(), f)
+    }
+}
+impl crate::fmt::Display for f16 {
+    fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+        crate::fmt::Display::fmt(&self.to_f32(), f)
+    }
+}
+
 pub mod primitive {
+    pub use crate::f16;
     pub type bool = bool;
     pub type char = char;
     pub type f32 = f32;
@@ -1948,6 +2027,24 @@ pub mod arch {
             let mut i: usize = 0;
             while i < 16 {
                 out[i] = a.0[i] >> (n as u32);
+                i += 1;
+            }
+            uint8x16_t(out)
+        }
+        pub unsafe fn vsriq_n_u8(a: uint8x16_t, b: uint8x16_t, n: i32) -> uint8x16_t {
+            let mut out = [0u8; 16];
+            let mask: u8 = if n <= 0 {
+                0
+            } else if n >= 8 {
+                0xff
+            } else {
+                0xffu8 << ((8 - n) as u32)
+            };
+            let shift: u32 = if n < 0 { 0 } else { n as u32 };
+            let mut i: usize = 0;
+            while i < 16 {
+                let lo = if shift >= 8 { 0u8 } else { b.0[i] >> shift };
+                out[i] = (a.0[i] & mask) | lo;
                 i += 1;
             }
             uint8x16_t(out)
@@ -3890,6 +3987,7 @@ impl_uint_widening_mul!(u64, u128, 64);
 impl_uint_widening_mul!(usize, u128, 64);
 
 pub mod prelude {
+    pub use crate::f16;
     pub use crate::borrow::ToOwned;
     pub use crate::boxed::Box;
     pub use crate::clone::Clone;

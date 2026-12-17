@@ -2094,6 +2094,30 @@ impl<'a> BodyChecker<'a> {
                     }
                     exp_ty
                 });
+                let effective_expected = effective_expected.filter(|&exp_ty| {
+                    let is_opt_exp = self
+                        .sema
+                        .mono_type_origin
+                        .get(&exp_ty)
+                        .is_some_and(|&(og, _)| Some(og) == self.sema.core_option_gid());
+                    if is_opt_exp || arms.is_empty() {
+                        return true;
+                    }
+                    let all_opt_arms = arms.iter().all(|a| {
+                        is_bare_none_path(&a.body)
+                            || matches!(
+                                &a.body.kind,
+                                ExprKind::Call { callee, args }
+                                    if args.len() == 1
+                                        && matches!(
+                                            &callee.kind,
+                                            ExprKind::Path { segs, .. }
+                                                if segs.last().map(String::as_str) == Some("Some")
+                                        )
+                            )
+                    });
+                    !all_opt_arms
+                });
                 let mut res_ty: Option<TypeId> = effective_expected.or_else(|| {
                     for a in arms {
                         if is_untyped_arm_expr(&a.body)

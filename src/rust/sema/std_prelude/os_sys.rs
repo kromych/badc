@@ -2544,6 +2544,9 @@ pub mod panic {
         pub fn location(&self) -> crate::option::Option<&Location> {
             crate::option::Option::None
         }
+        pub fn can_unwind(&self) -> bool {
+            true
+        }
         pub fn message(&self) -> &'static str {
             if self.__msg.is_empty() { "panicked" } else { self.__msg }
         }

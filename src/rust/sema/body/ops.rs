@@ -1477,6 +1477,23 @@ impl<'a> BodyChecker<'a> {
             }
         }
         if let ExprKind::Index { base, index } = &lhs.kind
+            && let ExprKind::Range {
+                start,
+                end,
+                inclusive,
+            } = &index.kind
+        {
+            return self.check_slice_expr(
+                base,
+                start.as_deref(),
+                end.as_deref(),
+                *inclusive,
+                true,
+                None,
+                lhs.span,
+            );
+        }
+        if let ExprKind::Index { base, index } = &lhs.kind
             && !matches!(index.kind, ExprKind::Range { .. })
         {
             let hb = self.check_mut_place_expr(base)?;

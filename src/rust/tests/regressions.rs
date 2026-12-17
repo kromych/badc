@@ -4677,3 +4677,139 @@ fn main() -> i32 {
         42,
     );
 }
+
+#[test]
+fn phase24_rustc_bringup_waves16_to_18() {
+    run_rust_both(
+        r#"
+use std::collections::{BTreeSet, HashMap};
+use std::mem::size_of;
+use std::ops::ControlFlow;
+
+// 1. const impl Default + #[derive_const(Default)] enum with #[default].
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive_const(Default)]
+enum Mode {
+    Fast,
+    #[default]
+    Balanced,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct Cfg {
+    flags: u32,
+    mode: Mode,
+}
+
+const impl Default for Cfg {
+    fn default() -> Self {
+        Self { flags: 7, mode: Mode::default() }
+    }
+}
+
+const DEFAULT_CFG: Cfg = Cfg::default();
+
+// 2. Multi-field struct niche + 2-variant enum with non-empty niche-tagged variant.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Pair<'a> {
+    id: u64,
+    r: &'a u8,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Args<'a> {
+    base: &'a u8,
+    extra: Option<Pair<'a>>,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Kind<'a> {
+    Small(&'a u8),
+    Big(u64, Args<'a>),
+}
+
+const _: () = {
+    assert!(size_of::<Option<Pair<'static>>>() == 16);
+    assert!(size_of::<Args<'static>>() == 24);
+    assert!(size_of::<Kind<'static>>() == 32);
+};
+
+// 3. Default GAT on trait.
+trait KeyLike {
+    type Cache<V> = Vec<V>;
+}
+struct SimpleKey;
+impl KeyLike for SimpleKey {}
+
+fn use_default_gat<K: KeyLike>(v: i32) -> K::Cache<i32>
+where
+    K::Cache<i32>: Default,
+{
+    let _ = v;
+    Default::default()
+}
+
+fn main() -> i32 {
+    // Verify const impl + derive_const.
+    assert_eq!(DEFAULT_CFG.flags, 7);
+    assert_eq!(DEFAULT_CFG.mode, Mode::Balanced);
+
+    // Verify niche-packed 2-variant enum construction, pattern matching, Eq, and Ord.
+    static A: u8 = 10;
+    static B: u8 = 20;
+    let k1 = Kind::Small(&A);
+    let k2 = Kind::Small(&B);
+    let k3 = Kind::Big(1, Args { base: &A, extra: None });
+    let k4 = Kind::Big(1, Args { base: &A, extra: Some(Pair { id: 9, r: &B }) });
+    assert!(k1 == Kind::Small(&A));
+    assert!(k1 != k2);
+    assert!(k1 != k3);
+    assert!(k3 != k4);
+    assert!(k1 < k3);
+    assert!(k3 < k4);
+    let v1 = match k1 {
+        Kind::Small(p) => *p as u64,
+        Kind::Big(n, _) => n,
+    };
+    let v4 = match k4 {
+        Kind::Small(p) => *p as u64,
+        Kind::Big(n, args) => n + args.extra.unwrap().id + *args.extra.unwrap().r as u64,
+    };
+    assert_eq!(v1, 10);
+    assert_eq!(v4, 30);
+
+    // Verify f16 IEEE-754 binary16 round-trip.
+    let h = f16::from_f32(1.5);
+    assert_eq!(h.to_bits(), 0x3e00u16);
+    assert_eq!(f16::from_bits(0x3e00u16).to_f32(), 1.5f32);
+
+    // Verify mutable range-slice indexing (`table[next..][huff] = val`).
+    let mut table = [0u32; 6];
+    let slice: &mut [u32] = &mut table;
+    slice[2..][3] = 99;
+    assert_eq!(table[5], 99);
+
+    // Verify keyword format arg, BTreeSet::get, HashMap::reserve, ControlFlow, default GAT.
+    let s = format!("{trait}", trait = "rust");
+    assert_eq!(s.as_str(), "rust");
+    let mut set = BTreeSet::new();
+    set.insert(11i32);
+    assert_eq!(set.get(&11), Some(&11));
+    assert_eq!(set.get(&12), None);
+    let mut map: HashMap<u32, u32> = HashMap::new();
+    map.reserve(16);
+    map.insert(1, 2);
+    assert_eq!(map.get(&1), Some(&2));
+    let cf: ControlFlow<i32, i32> = ControlFlow::Break(5);
+    assert!(cf.is_break());
+    assert!(!cf.is_continue());
+    assert_eq!(cf.break_value(), Some(5));
+    let c: Vec<i32> = use_default_gat::<SimpleKey>(1);
+    assert!(c.is_empty());
+
+    42
+}
+"#,
+        42,
+    );
+}

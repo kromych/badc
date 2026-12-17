@@ -1570,9 +1570,18 @@ impl Sema {
             let imp_mod = self.generic_impls[idx].mod_id;
             let imp_file = self.generic_impls[idx].file;
             let block = Rc::clone(&self.generic_impls[idx].block);
-            if let Some(subst) =
-                self.match_impl_target(&block.generics, &block.target, target_ty, imp_mod)
-            {
+            if let Some(subst) = self.match_impl_target_with_trait_args_where(
+                &block.generics,
+                &block.target,
+                target_ty,
+                None,
+                &[],
+                &[],
+                &block.where_assoc_bounds,
+                &block.where_trait_bounds,
+                imp_mod,
+                false,
+            ) {
                 let item = &block.items[item_idx];
                 if let ItemKind::Fn(f) = &item.kind {
                     if self.generic_impls.len() == cur_len {
@@ -1610,9 +1619,18 @@ impl Sema {
         for (idx, item_idx) in cands {
             let imp_mod = self.generic_impls[idx].mod_id;
             let block = Rc::clone(&self.generic_impls[idx].block);
-            if let Some(subst) =
-                self.match_impl_target(&block.generics, &block.target, target_ty, imp_mod)
-                && let ItemKind::Const(cdecl) = &block.items[item_idx].kind
+            if let Some(subst) = self.match_impl_target_with_trait_args_where(
+                &block.generics,
+                &block.target,
+                target_ty,
+                None,
+                &[],
+                &[],
+                &block.where_assoc_bounds,
+                &block.where_trait_bounds,
+                imp_mod,
+                false,
+            ) && let ItemKind::Const(cdecl) = &block.items[item_idx].kind
             {
                 let prev_touched = self.const_eval_touched_async;
                 self.const_eval_touched_async = false;
@@ -3134,6 +3152,112 @@ impl Sema {
                     .insert(fid, (owner_ty, owner_tids, ret_tids));
             }
         }
+        if !self.fn_ret_assoc_bounds.contains_key(&fid)
+            && let MonoFnKey::TraitMethod {
+                impl_idx,
+                method_name,
+            } = &cache_key.0
+            && let Some(owner_ty) = self_ty
+            && let Some(ti) = self.trait_impls.get(*impl_idx)
+            && let Some(tr_tid) = ti.trait_id
+        {
+            let owner_tids = self.collect_supertraits(tr_tid);
+            let mut tr_ret_and_mod: Option<(TypeExpr, usize, TraitId)> = None;
+            for &stid in &owner_tids {
+                let tr = &self.traits[stid.0 as usize];
+                if let Some(tf) = tr.decl.items.iter().find_map(|it| match it {
+                    TraitItem::Fn(f) if f.name == *method_name => Some(f),
+                    _ => None,
+                }) && let Some(rt) = &tf.ret
+                {
+                    tr_ret_and_mod = Some((rt.clone(), tr.mod_id, stid));
+                    break;
+                }
+            }
+            if let Some((tr_ret, tr_mod, def_tid)) = tr_ret_and_mod {
+                let mut ret_tids = Vec::new();
+                let add_assoc_bounds = |btid: TraitId, aname: &str, out: &mut Vec<TraitId>| {
+                    for stid in self.collect_supertraits(btid) {
+                        let tr = self.traits[stid.0 as usize].clone();
+                        for it in &tr.decl.items {
+                            if let TraitItem::Type {
+                                name: tname,
+                                trait_bound_args,
+                                ..
+                            } = it
+                                && tname == aname
+                            {
+                                for (abp, _) in trait_bound_args {
+                                    if let Some(atid) = self.resolve_trait_path(abp, tr.mod_id) {
+                                        for sup in self.collect_supertraits(atid) {
+                                            if !out.contains(&sup) {
+                                                out.push(sup);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                };
+                match &tr_ret.kind {
+                    TypeExprKind::Qualified {
+                        trait_path: Some(qtp),
+                        assoc,
+                        ..
+                    } => {
+                        if let Some(qtid) = self.resolve_trait_path(qtp, tr_mod) {
+                            add_assoc_bounds(qtid, assoc, &mut ret_tids);
+                        }
+                    }
+                    TypeExprKind::Path { segs, args } if args.is_empty() && segs.len() == 2 => {
+                        if segs[0] == "Self" {
+                            add_assoc_bounds(def_tid, &segs[1], &mut ret_tids);
+                        } else {
+                            let tr_gens = self.traits[def_tid.0 as usize].decl.generics.clone();
+                            for gp in &tr_gens {
+                                if let GenericParam::Type {
+                                    name, trait_bounds, ..
+                                } = gp
+                                    && name == &segs[0]
+                                {
+                                    for bp in trait_bounds {
+                                        if let Some(btid) = self.resolve_trait_path(bp, tr_mod) {
+                                            add_assoc_bounds(btid, &segs[1], &mut ret_tids);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    TypeExprKind::Path { segs, args } if args.is_empty() && segs.len() == 1 => {
+                        let tr_gens = self.traits[def_tid.0 as usize].decl.generics.clone();
+                        for gp in &tr_gens {
+                            if let GenericParam::Type {
+                                name, trait_bounds, ..
+                            } = gp
+                                && name == &segs[0]
+                            {
+                                for bp in trait_bounds {
+                                    if let Some(btid) = self.resolve_trait_path(bp, tr_mod) {
+                                        for sup in self.collect_supertraits(btid) {
+                                            if !ret_tids.contains(&sup) {
+                                                ret_tids.push(sup);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                if !ret_tids.is_empty() && !owner_tids.is_empty() {
+                    self.fn_ret_assoc_bounds
+                        .insert(fid, (owner_ty, owner_tids, ret_tids));
+                }
+            }
+        }
 
         struct ResolvedMonoSig {
             self_param: Option<(bool, bool)>,
@@ -3168,8 +3292,21 @@ impl Sema {
                         };
                         param_tys.push(pty);
                     }
-                    FnParam::Typed { ty, .. } => {
+                    FnParam::Typed { pat, ty, .. } => {
                         let pt = self.resolve_type(ty, mod_id, self_ty)?;
+                        if param_tys.is_empty()
+                            && self_param.is_none()
+                            && matches!(&pat.kind, PatKind::Ident { name, .. } if name == "self")
+                            && let Some(st) = self_ty
+                        {
+                            if pt == st {
+                                self_param = Some((false, false));
+                            } else if let TypeKind::Ref { mutable, inner } = *self.types.get(pt)
+                                && inner == st
+                            {
+                                self_param = Some((true, mutable));
+                            }
+                        }
                         param_tys.push(pt);
                     }
                 }
@@ -3299,7 +3436,7 @@ impl Sema {
         let fpath = self.files[pf.file.0 as usize].path.clone();
         let subst = pf.subst.clone().unwrap_or_default();
         self.push_subst(subst);
-        let res = self.check_fn_body(pf);
+        let res = self.check_fn_body(pf.clone());
         self.pop_subst();
         let hf = match res {
             Ok(hf) => hf,
@@ -3307,6 +3444,8 @@ impl Sema {
                 if e.file.is_none() {
                     e.file = Some(fpath);
                 }
+                self.pending_rpit_fns.insert(fid, pf);
+                self.fn_sigs[fid.0 as usize].needs_rpit_body = true;
                 return Err(e);
             }
         };

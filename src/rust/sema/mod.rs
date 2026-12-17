@@ -487,6 +487,7 @@ pub(crate) struct Sema {
     pub(crate) pending_rpit_fns: BTreeMap<FnId, PendingFn>,
     pub(crate) completed_hir_fns: Vec<HirFn>,
     pub(crate) closures: BTreeMap<TypeId, ClosureInfo>,
+    pub(crate) fn_def_zst_types: BTreeMap<FnId, TypeId>,
     pub(crate) next_closure_id: usize,
     pub(crate) async_futures: BTreeMap<TypeId, async_lower::AsyncFutureInfo>,
     pub(crate) async_cancel_drops:
@@ -627,6 +628,7 @@ impl Sema {
             pending_rpit_fns: BTreeMap::new(),
             completed_hir_fns: Vec::new(),
             closures: BTreeMap::new(),
+            fn_def_zst_types: BTreeMap::new(),
             next_closure_id: 0,
             async_futures: BTreeMap::new(),
             async_cancel_drops: BTreeMap::new(),
@@ -1041,6 +1043,8 @@ impl Sema {
             let next_rpit = self.pending_rpit_fns.keys().next().copied();
             if let Some(fid) = next_rpit {
                 if let Err(e) = self.ensure_rpit_fn_checked(fid) {
+                    self.pending_rpit_fns.remove(&fid);
+                    self.fn_sigs[fid.0 as usize].needs_rpit_body = false;
                     self.errors.push(e);
                 }
             } else {
@@ -1834,7 +1838,7 @@ impl Sema {
         fn_name: &str,
         subst: Option<&SubstEnv>,
     ) {
-        if (fpath == "<core>" || fpath == "<std>")
+        if (fpath == "<core>" || fpath == "<std>" || fpath.contains("/.cargo/registry/"))
             && let Some(s) = subst
         {
             let mut ctx = String::new();

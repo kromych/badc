@@ -4156,6 +4156,7 @@ fn run_and_splice(
             };
             let penv = ParseEnv {
                 crate_name,
+                mod_prefix: &[],
                 extern_macros: Some(eff_ext_macros),
                 initial_macros: Some(eff_local_macros),
                 mod_loader: None,

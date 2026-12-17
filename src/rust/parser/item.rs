@@ -158,8 +158,7 @@ impl<'a> Parser<'a> {
             if self.cfg.attrs_enabled(&attrs) {
                 self.define_macro(def.clone());
                 if vis != Vis::Private {
-                    alloc::rc::Rc::make_mut(&mut self.exported_macros)
-                        .insert(def.name.clone(), def.clone());
+                    self.insert_exported_macro(def.name.clone(), def.clone());
                 }
                 return Ok(alloc::vec![Item {
                     attrs,
@@ -2073,8 +2072,7 @@ impl<'a> Parser<'a> {
                 let export_name = alias.as_ref().unwrap_or(name).clone();
                 if let Some(mut def) = self.lookup_macro(name) {
                     def.name = export_name.clone();
-                    alloc::rc::Rc::make_mut(&mut self.exported_macros)
-                        .insert(export_name.clone(), def.clone());
+                    self.insert_exported_macro(export_name.clone(), def.clone());
                     if let Some(root) = self.macros.first_mut() {
                         alloc::rc::Rc::make_mut(root)
                             .entry(export_name)
@@ -2196,6 +2194,7 @@ impl<'a> Parser<'a> {
         };
         let env = super::ParseEnv {
             crate_name: self.crate_name,
+            mod_prefix: &[],
             extern_macros: self.extern_macros,
             initial_macros: None,
             mod_loader: if parent_mod_loader.is_some()
@@ -2211,6 +2210,7 @@ impl<'a> Parser<'a> {
             disable_builtin_bitfield: self.disable_builtin_bitfield,
         };
         let mut child = Parser::new_with_env(tokens, file_name, &line_map, self.cfg, &env);
+        child.file_mod_prefix = self.file_mod_prefix.clone();
         child.mod_prefix = self.mod_prefix.clone();
         child.macros = self.macros.clone();
         child.exported_macros = self.exported_macros.clone();
@@ -2333,8 +2333,7 @@ impl<'a> Parser<'a> {
                             def.name = al.clone();
                             self.define_macro(def.clone());
                             if is_pub {
-                                alloc::rc::Rc::make_mut(&mut self.exported_macros)
-                                    .insert(def.name.clone(), def);
+                                self.insert_exported_macro(def.name.clone(), def);
                             }
                             return true;
                         }
@@ -2350,8 +2349,7 @@ impl<'a> Parser<'a> {
                     def.name = String::from(local_name);
                     self.define_macro(def.clone());
                     if is_pub {
-                        alloc::rc::Rc::make_mut(&mut self.exported_macros)
-                            .insert(def.name.clone(), def);
+                        self.insert_exported_macro(def.name.clone(), def);
                     }
                     true
                 } else if alias.is_some()
@@ -2445,8 +2443,7 @@ impl<'a> Parser<'a> {
                     };
                     self.define_macro(def.clone());
                     if is_pub {
-                        alloc::rc::Rc::make_mut(&mut self.exported_macros)
-                            .insert(def.name.clone(), def);
+                        self.insert_exported_macro(def.name.clone(), def);
                     }
                     true
                 } else {

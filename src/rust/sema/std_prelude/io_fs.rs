@@ -1925,11 +1925,61 @@ pub mod path {
     }
 
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    pub enum Prefix<'a> {
+        Verbatim(&'a OsStr),
+        VerbatimUNC(&'a OsStr, &'a OsStr),
+        VerbatimDisk(u8),
+        DeviceNS(&'a OsStr),
+        UNC(&'a OsStr, &'a OsStr),
+        Disk(u8),
+    }
+
+    impl<'a> Prefix<'a> {
+        pub fn is_verbatim(&self) -> bool {
+            matches!(
+                *self,
+                Prefix::Verbatim(_) | Prefix::VerbatimDisk(_) | Prefix::VerbatimUNC(..)
+            )
+        }
+    }
+
+    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
     pub struct PrefixComponent<'a> {
         raw: &'a OsStr,
     }
 
     impl<'a> PrefixComponent<'a> {
+        pub fn kind(&self) -> Prefix<'a> {
+            let s = self.raw.to_str().unwrap_or("");
+            if let Some(rest) = s.strip_prefix("\\\\?\\") {
+                if let Some(unc) = rest.strip_prefix("UNC\\") {
+                    if let Some((srv, sh)) = unc.split_once('\\') {
+                        return Prefix::VerbatimUNC(OsStr::new(srv), OsStr::new(sh));
+                    }
+                    return Prefix::VerbatimUNC(OsStr::new(unc), OsStr::new(""));
+                }
+                let b = rest.as_bytes();
+                if b.len() >= 2 && b[1] == b':' {
+                    return Prefix::VerbatimDisk(b[0].to_ascii_uppercase());
+                }
+                return Prefix::Verbatim(OsStr::new(rest));
+            }
+            if let Some(rest) = s.strip_prefix("\\\\.\\") {
+                return Prefix::DeviceNS(OsStr::new(rest));
+            }
+            if let Some(rest) = s.strip_prefix("\\\\") {
+                if let Some((srv, sh)) = rest.split_once('\\') {
+                    return Prefix::UNC(OsStr::new(srv), OsStr::new(sh));
+                }
+                return Prefix::UNC(OsStr::new(rest), OsStr::new(""));
+            }
+            let b = s.as_bytes();
+            if b.len() >= 2 && b[1] == b':' {
+                return Prefix::Disk(b[0].to_ascii_uppercase());
+            }
+            Prefix::Verbatim(self.raw)
+        }
+
         pub fn as_os_str(&self) -> &'a OsStr {
             self.raw
         }
@@ -1942,6 +1992,18 @@ pub mod path {
         CurDir,
         ParentDir,
         Normal(&'a OsStr),
+    }
+
+    impl<'a> crate::convert::AsRef<OsStr> for Component<'a> {
+        fn as_ref(&self) -> &OsStr {
+            self.as_os_str()
+        }
+    }
+
+    impl<'a> crate::convert::AsRef<Path> for Component<'a> {
+        fn as_ref(&self) -> &Path {
+            Path::new(self.as_os_str())
+        }
     }
 
     impl<'a> Component<'a> {

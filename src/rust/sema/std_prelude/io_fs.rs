@@ -1183,6 +1183,20 @@ pub mod io {
             self.pos = if self.pos + amt < self.cap { self.pos + amt } else { self.cap };
         }
     }
+    impl<R: Seek> Seek for BufReader<R> {
+        fn seek(&mut self, pos: SeekFrom) -> Result<u64> {
+            let eff_pos = match pos {
+                SeekFrom::Current(n) => {
+                    let rem = (self.cap - self.pos) as i64;
+                    SeekFrom::Current(n - rem)
+                }
+                other => other,
+            };
+            self.pos = 0;
+            self.cap = 0;
+            self.inner.seek(eff_pos)
+        }
+    }
 
     pub struct BufWriter<W: Write> {
         inner: W,
@@ -4093,6 +4107,9 @@ pub mod fs {
         }
         pub fn create<P: crate::convert::AsRef<Path>>(path: P) -> Result<File> {
             OpenOptions::new().write(true).create(true).truncate(true).open(path)
+        }
+        pub fn create_new<P: crate::convert::AsRef<Path>>(path: P) -> Result<File> {
+            OpenOptions::new().write(true).create_new(true).open(path)
         }
         pub fn create_buffered<P: crate::convert::AsRef<Path>>(path: P) -> Result<crate::io::BufWriter<File>> {
             CoreResult::Ok(crate::io::BufWriter::new(File::create(path)?))

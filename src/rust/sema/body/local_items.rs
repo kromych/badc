@@ -284,7 +284,7 @@ impl<'a> BodyChecker<'a> {
                     if rank == 5
                         && let Some(ti_idx) = pre_reg_trait_impls[si]
                         && let ItemKind::Impl(imp) = &item.kind
-                        && let Some((ref tpath, _)) = imp.trait_path
+                        && let Some((ref tpath, ref targs)) = imp.trait_path
                     {
                         let trait_id = self.sema.resolve_trait_path(tpath, self.mod_id);
                         let resolved_target = if imp.generics.is_empty() {
@@ -303,10 +303,12 @@ impl<'a> BodyChecker<'a> {
                                         self.sema.clear_trait_impl_indices();
                                     }
                                 }
-                            } else if !self.sema.trait_impls.iter().any(|existing| {
-                                existing.trait_id == trait_id
-                                    && existing.resolved_target == Some(target_ty)
-                            }) {
+                            } else if !targs.is_empty()
+                                || !self.sema.trait_impls.iter().any(|existing| {
+                                    existing.trait_id == trait_id
+                                        && existing.resolved_target == Some(target_ty)
+                                })
+                            {
                                 self.sema.trait_impls.push(
                                     crate::rust::sema::generics::TraitImplTemplate {
                                         mod_id: self.mod_id,
@@ -317,28 +319,30 @@ impl<'a> BodyChecker<'a> {
                                     },
                                 );
                             }
-                            for sub in &imp.items {
-                                if let ItemKind::Fn(f) = &sub.kind
-                                    && f.generics.is_empty()
-                                {
-                                    let fid = self.sema.register_local_fn(
-                                        self.mod_id,
-                                        self.file,
-                                        Some(target_ty),
-                                        f,
-                                        &sub.attrs,
-                                    )?;
-                                    if let Some(tid) = trait_id {
-                                        self.sema
-                                            .local_trait_impl_methods
-                                            .insert((target_ty, tid, f.name.clone()), fid);
-                                        self.sema.needs_drop_cache.clear();
+                            if targs.is_empty() {
+                                for sub in &imp.items {
+                                    if let ItemKind::Fn(f) = &sub.kind
+                                        && f.generics.is_empty()
+                                    {
+                                        let fid = self.sema.register_local_fn(
+                                            self.mod_id,
+                                            self.file,
+                                            Some(target_ty),
+                                            f,
+                                            &sub.attrs,
+                                        )?;
+                                        if let Some(tid) = trait_id {
+                                            self.sema
+                                                .local_trait_impl_methods
+                                                .insert((target_ty, tid, f.name.clone()), fid);
+                                            self.sema.needs_drop_cache.clear();
+                                        }
+                                        self.sema.insert_inherent_method_if_vacant(
+                                            target_ty,
+                                            f.name.clone(),
+                                            fid,
+                                        );
                                     }
-                                    self.sema.insert_inherent_method_if_vacant(
-                                        target_ty,
-                                        f.name.clone(),
-                                        fid,
-                                    );
                                 }
                             }
                         }
@@ -368,6 +372,12 @@ impl<'a> BodyChecker<'a> {
                                     let ft =
                                         self.sema.resolve_type(&nf.ty, self.mod_id, Some(tid))?;
                                     flist.push((nf.name.clone(), ft));
+                                    if let Some(def) = &nf.default {
+                                        self.sema.struct_field_defaults.insert(
+                                            (tid, nf.name.clone()),
+                                            (def.clone(), self.mod_id),
+                                        );
+                                    }
                                 }
                             }
                         }
@@ -602,6 +612,15 @@ impl<'a> BodyChecker<'a> {
                         ),
                         tid,
                     );
+                    if let StructKind::Named(nfs) = &s.kind {
+                        for nf in nfs {
+                            if let Some(def) = &nf.default {
+                                self.sema
+                                    .struct_field_defaults
+                                    .insert((tid, nf.name.clone()), (def.clone(), self.mod_id));
+                            }
+                        }
+                    }
                     if crate::rust::sema::has_derive(&item.attrs, "PartialEq")
                         || crate::rust::sema::has_derive(&item.attrs, "Eq")
                     {
@@ -955,6 +974,7 @@ impl<'a> BodyChecker<'a> {
                 let target_ty = self
                     .sema
                     .resolve_type(&imp.target, self.mod_id, self.self_ty)?;
+                let mut has_generic_fn = false;
                 for sub in &imp.items {
                     match &sub.kind {
                         ItemKind::Fn(f) if f.generics.is_empty() => {
@@ -968,9 +988,29 @@ impl<'a> BodyChecker<'a> {
                             self.sema
                                 .insert_inherent_method(target_ty, f.name.clone(), fid);
                         }
+                        ItemKind::Fn(_) => {
+                            has_generic_fn = true;
+                        }
                         ItemKind::Const(_) => {}
                         _ => {}
                     }
+                }
+                if has_generic_fn
+                    && self.sema.local_impl_spans.insert((
+                        self.file,
+                        self.self_ty,
+                        self.cur_local_block_span,
+                        imp.span,
+                        local_impl_dedup_key(imp),
+                    ))
+                {
+                    self.sema.generic_impls.push(
+                        crate::rust::sema::generics::GenericImplTemplate {
+                            mod_id: self.mod_id,
+                            file: self.file,
+                            block: alloc::rc::Rc::new(imp.clone()),
+                        },
+                    );
                 }
             }
             ItemKind::Trait(t) => {
@@ -1032,7 +1072,9 @@ impl<'a> BodyChecker<'a> {
                             block: alloc::rc::Rc::new(imp.clone()),
                         });
                 }
-                if let Some(target_ty) = resolved_target {
+                if let Some(target_ty) = resolved_target
+                    && imp.trait_path.as_ref().is_none_or(|(_, ta)| ta.is_empty())
+                {
                     for sub in &imp.items {
                         if let ItemKind::Fn(f) = &sub.kind
                             && f.generics.is_empty()

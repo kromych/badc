@@ -459,6 +459,8 @@ impl Sema {
             let next_rpit = self.pending_rpit_fns.keys().next().copied();
             if let Some(fid) = next_rpit {
                 if let Err(e) = self.ensure_rpit_fn_checked(fid) {
+                    self.pending_rpit_fns.remove(&fid);
+                    self.fn_sigs[fid.0 as usize].needs_rpit_body = false;
                     self.errors.push(e);
                 }
             } else {

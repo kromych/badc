@@ -474,6 +474,11 @@ impl<'a> BodyChecker<'a> {
                             inferred
                         };
                         self.resolve_partial_type_expr(te, eff_inf)?
+                    } else if let PatKind::Ident { name, .. } = &cp.pat.kind
+                        && let Some(inferred) =
+                            self.infer_partial_closure_param_from_body(name, te, body)
+                    {
+                        inferred
                     } else {
                         self.sema.resolve_type(te, self.mod_id, self.self_ty)?
                     }
@@ -909,6 +914,7 @@ impl<'a> BodyChecker<'a> {
                 .then_some(self.provisional_result_err.or(tail_ok_err_ty))
                 .flatten(),
             provisional_either_arm: None,
+            closure_known_param_hints: Vec::new(),
             partial_rpit_ret: closure_partial_ret,
             rpit_sig: None,
             rpit_iter_item: None,
@@ -1634,30 +1640,152 @@ impl<'a> BodyChecker<'a> {
                 }
                 let cand = match &arm.body.kind {
                     ExprKind::Block { block, .. } => {
+                        let mut ret_cand = None;
                         for st in &block.stmts {
-                            if let StmtKind::Let { pat, ty, init, .. } = &st.kind {
-                                let bty = ty
-                                    .as_ref()
-                                    .filter(|te| !super::body::type_expr_has_infer(te))
-                                    .and_then(|te| {
-                                        inner_bc
-                                            .sema
-                                            .resolve_type(te, inner_bc.mod_id, inner_bc.self_ty)
-                                            .ok()
-                                    })
-                                    .or_else(|| {
-                                        init.as_ref()
-                                            .and_then(|ie| inner_bc.quick_infer_expr_ty(ie))
-                                    });
-                                if let Some(bt) = bty {
-                                    inner_bc.push_pat_hint_bindings(pat, bt, "");
+                            match &st.kind {
+                                StmtKind::Let { pat, ty, init, .. } => {
+                                    let bty = ty
+                                        .as_ref()
+                                        .filter(|te| !super::body::type_expr_has_infer(te))
+                                        .and_then(|te| {
+                                            inner_bc
+                                                .sema
+                                                .resolve_type(te, inner_bc.mod_id, inner_bc.self_ty)
+                                                .ok()
+                                        })
+                                        .or_else(|| {
+                                            init.as_ref()
+                                                .and_then(|ie| inner_bc.quick_infer_expr_ty(ie))
+                                        });
+                                    if let Some(bt) = bty {
+                                        inner_bc.push_pat_hint_bindings(pat, bt, "");
+                                    }
                                 }
+                                StmtKind::Expr { expr, .. } if ret_cand.is_none() => {
+                                    fn scan_ret_expr(
+                                        bc: &mut BodyChecker<'_>,
+                                        e: &Expr,
+                                        f: &dyn Fn(&mut BodyChecker<'_>, &Expr) -> Option<TypeId>,
+                                    ) -> Option<TypeId> {
+                                        match &e.kind {
+                                            ExprKind::Return { value: Some(v) } => f(bc, v),
+                                            ExprKind::If {
+                                                then_blk,
+                                                else_expr,
+                                                ..
+                                            }
+                                            | ExprKind::IfLet {
+                                                then_blk,
+                                                else_expr,
+                                                ..
+                                            } => then_blk
+                                                .stmts
+                                                .iter()
+                                                .find_map(|s| match &s.kind {
+                                                    StmtKind::Expr { expr, .. } => {
+                                                        scan_ret_expr(bc, expr, f)
+                                                    }
+                                                    _ => None,
+                                                })
+                                                .or_else(|| {
+                                                    then_blk
+                                                        .tail
+                                                        .as_deref()
+                                                        .and_then(|t| scan_ret_expr(bc, t, f))
+                                                })
+                                                .or_else(|| {
+                                                    else_expr
+                                                        .as_deref()
+                                                        .and_then(|ee| scan_ret_expr(bc, ee, f))
+                                                }),
+                                            ExprKind::Block { block, .. } => block
+                                                .stmts
+                                                .iter()
+                                                .find_map(|s| match &s.kind {
+                                                    StmtKind::Expr { expr, .. } => {
+                                                        scan_ret_expr(bc, expr, f)
+                                                    }
+                                                    _ => None,
+                                                })
+                                                .or_else(|| {
+                                                    block
+                                                        .tail
+                                                        .as_deref()
+                                                        .and_then(|t| scan_ret_expr(bc, t, f))
+                                                }),
+                                            _ => None,
+                                        }
+                                    }
+                                    // Also collect `let` bindings inside `if ... { let x = ...; return Some(...); }`
+                                    if let ExprKind::If {
+                                        then_blk,
+                                        else_expr,
+                                        ..
+                                    } = &expr.kind
+                                    {
+                                        let m2 = inner_bc.hint_env.len();
+                                        for s2 in &then_blk.stmts {
+                                            if let StmtKind::Let { pat, ty, init, .. } = &s2.kind {
+                                                let bty = ty
+                                                    .as_ref()
+                                                    .filter(|te| {
+                                                        !super::body::type_expr_has_infer(te)
+                                                    })
+                                                    .and_then(|te| {
+                                                        inner_bc
+                                                            .sema
+                                                            .resolve_type(
+                                                                te,
+                                                                inner_bc.mod_id,
+                                                                inner_bc.self_ty,
+                                                            )
+                                                            .ok()
+                                                    })
+                                                    .or_else(|| {
+                                                        init.as_ref().and_then(|ie| {
+                                                            inner_bc.quick_infer_expr_ty(ie)
+                                                        })
+                                                    });
+                                                if let Some(bt) = bty {
+                                                    inner_bc.push_pat_hint_bindings(pat, bt, "");
+                                                }
+                                            } else if let StmtKind::Expr { expr: e2, .. } = &s2.kind
+                                                && ret_cand.is_none()
+                                            {
+                                                ret_cand = scan_ret_expr(
+                                                    &mut inner_bc,
+                                                    e2,
+                                                    &infer_tail_opt,
+                                                );
+                                            }
+                                        }
+                                        if ret_cand.is_none()
+                                            && let Some(t2) = then_blk.tail.as_deref()
+                                        {
+                                            ret_cand =
+                                                scan_ret_expr(&mut inner_bc, t2, &infer_tail_opt);
+                                        }
+                                        inner_bc.hint_env.truncate(m2);
+                                        if ret_cand.is_none()
+                                            && let Some(ee) = else_expr.as_deref()
+                                        {
+                                            ret_cand =
+                                                scan_ret_expr(&mut inner_bc, ee, &infer_tail_opt);
+                                        }
+                                    } else {
+                                        ret_cand =
+                                            scan_ret_expr(&mut inner_bc, expr, &infer_tail_opt);
+                                    }
+                                }
+                                _ => {}
                             }
                         }
-                        block
-                            .tail
-                            .as_deref()
-                            .and_then(|t| infer_tail_opt(&mut inner_bc, t))
+                        ret_cand.or_else(|| {
+                            block
+                                .tail
+                                .as_deref()
+                                .and_then(|t| infer_tail_opt(&mut inner_bc, t))
+                        })
                     }
                     _ => infer_tail_opt(&mut inner_bc, &arm.body),
                 };
@@ -1691,6 +1819,22 @@ impl<'a> BodyChecker<'a> {
         let mut hbody = inner_bc.coerce_expr(hbody, ret_ty)?;
         if inner_bc.provisional_try_ret.is_some() {
             patch_provisional_try_returns(&mut hbody, ret_ty, &inner_bc.sema.types);
+        }
+        if let Some((egid, prev_idx, _)) = inner_bc.provisional_either_arm
+            && inner_bc
+                .sema
+                .mono_type_origin
+                .get(&ret_ty)
+                .is_some_and(|&(g, _)| g == egid)
+            && let TypeKind::Enum(et) = inner_bc.sema.types.get(ret_ty).clone()
+            && let Some(variant) = et.variants.get(prev_idx)
+        {
+            super::body::patch_provisional_either_expr(
+                &mut hbody,
+                ret_ty,
+                prev_idx,
+                variant.discriminant,
+            );
         }
 
         let hir_block = HirBlock {

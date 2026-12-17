@@ -1119,6 +1119,17 @@ pub mod slice {
         unsafe { from_raw_parts_mut(dst.as_mut_ptr() as *mut T, len) }
     }
 
+    pub unsafe fn assume_init_drop<T>(s: &mut [crate::mem::MaybeUninit<T>]) {
+        let len = s.len();
+        let mut i: usize = 0;
+        while i < len {
+            unsafe {
+                crate::ptr::drop_in_place(s[i].as_mut_ptr());
+            }
+            i += 1;
+        }
+    }
+
     pub fn split_off<T, R: crate::ops::RangeBounds<usize>>(
         this: &mut &[T],
         range: R,

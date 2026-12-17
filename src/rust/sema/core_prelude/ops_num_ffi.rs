@@ -2291,6 +2291,11 @@ pub mod ffi {
             (*s).to_owned()
         }
     }
+    impl crate::convert::From<&CStr> for CString {
+        fn from(s: &CStr) -> CString {
+            s.to_owned()
+        }
+    }
     impl crate::convert::From<&CStr> for crate::sync::Arc<CStr> {
         fn from(s: &CStr) -> crate::sync::Arc<CStr> {
             let bs = s.to_bytes_with_nul();

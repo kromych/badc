@@ -238,6 +238,21 @@ pub mod iter {
         }
 
         #[inline]
+        fn is_partitioned<P: FnMut(Self::Item) -> bool>(mut self, mut predicate: P) -> bool {
+            while let Option::Some(x) = self.next() {
+                if !predicate(x) {
+                    while let Option::Some(y) = self.next() {
+                        if predicate(y) {
+                            return false;
+                        }
+                    }
+                    return true;
+                }
+            }
+            true
+        }
+
+        #[inline]
         fn find<P: FnMut(&Self::Item) -> bool>(&mut self, mut predicate: P) -> Option<Self::Item> {
             while let Option::Some(x) = self.next() {
                 if predicate(&x) {
@@ -1346,6 +1361,18 @@ pub mod iter {
         Zip {
             a: a.into_iter(),
             b: b.into_iter(),
+        }
+    }
+
+    pub fn chain<A: IntoIterator, B: IntoIterator<Item = A::Item>>(
+        a: A,
+        b: B,
+    ) -> Chain<A::IntoIter, B::IntoIter> {
+        Chain {
+            a: a.into_iter(),
+            b: b.into_iter(),
+            a_done: false,
+            b_done: false,
         }
     }
 

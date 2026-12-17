@@ -2561,8 +2561,26 @@ impl<'a> BodyChecker<'a> {
         variant_idx: Option<usize>,
         span: Span,
     ) -> Option<HirExpr> {
-        let (ctor_name, param_tys, body_expr) = match (variant_idx, self.sema.types.get(ty).clone())
-        {
+        let (fid, fp_ty) =
+            self.sema
+                .synthesize_tuple_ctor_fn_id(ty, variant_idx, self.file, span)?;
+        Some(HirExpr {
+            kind: HirExprKind::FnRef(fid),
+            ty: fp_ty,
+            span,
+        })
+    }
+}
+
+impl crate::rust::sema::Sema {
+    pub(crate) fn synthesize_tuple_ctor_fn_id(
+        &mut self,
+        ty: TypeId,
+        variant_idx: Option<usize>,
+        file: FileId,
+        span: Span,
+    ) -> Option<(FnId, TypeId)> {
+        let (ctor_name, param_tys, body_expr) = match (variant_idx, self.types.get(ty).clone()) {
             (Some(v_idx), TypeKind::Enum(e)) => {
                 let v = &e.variants[v_idx];
                 if !v.is_tuple || v.fields.is_empty() {
@@ -2624,10 +2642,10 @@ impl<'a> BodyChecker<'a> {
             }
             _ => return None,
         };
-        let fid = if let Some(&cached) = self.sema.ctor_fn_cache.get(&(ty, variant_idx)) {
+        let fid = if let Some(&cached) = self.ctor_fn_cache.get(&(ty, variant_idx)) {
             cached
         } else {
-            let fid = FnId(self.sema.fn_sigs.len() as u32);
+            let fid = FnId(self.fn_sigs.len() as u32);
             let link_name = format!("__rs_ctor_fn_{}", fid.0);
             let mut locals = Vec::with_capacity(param_tys.len());
             let mut params = Vec::with_capacity(param_tys.len());
@@ -2643,7 +2661,7 @@ impl<'a> BodyChecker<'a> {
                 });
                 params.push((lid, pt));
             }
-            self.sema.fn_sigs.push(crate::rust::sema::FnSig {
+            self.fn_sigs.push(crate::rust::sema::FnSig {
                 name: ctor_name.clone(),
                 link_name: link_name.clone(),
                 is_exported: false,
@@ -2659,7 +2677,7 @@ impl<'a> BodyChecker<'a> {
                 is_rpit: false,
                 needs_rpit_body: false,
             });
-            self.sema.completed_hir_fns.push(HirFn {
+            self.completed_hir_fns.push(HirFn {
                 id: fid,
                 name: ctor_name,
                 link_name,
@@ -2679,25 +2697,23 @@ impl<'a> BodyChecker<'a> {
                     span,
                 },
                 async_meta: None,
-                file: self.file,
+                file,
                 span,
             });
-            self.sema.ctor_fn_cache.insert((ty, variant_idx), fid);
+            self.ctor_fn_cache.insert((ty, variant_idx), fid);
             fid
         };
-        let fp_ty = self.sema.types.intern_fn_ptr(FnPtrType {
+        let fp_ty = self.types.intern_fn_ptr(FnPtrType {
             params: param_tys,
             ret: ty,
             is_c_abi: false,
             is_variadic: false,
         });
-        Some(HirExpr {
-            kind: HirExprKind::FnRef(fid),
-            ty: fp_ty,
-            span,
-        })
+        Some((fid, fp_ty))
     }
+}
 
+impl<'a> BodyChecker<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn check_qualified_path_expr(
         &mut self,

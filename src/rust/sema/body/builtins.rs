@@ -26,6 +26,7 @@ pub(super) fn is_mut_slice_or_str_method(method: &str) -> bool {
             | "clone_from_slice"
             | "write_copy_of_slice"
             | "write_clone_of_slice"
+            | "assume_init_drop"
             | "swap_with_slice"
             | "copy_within"
             | "fill"
@@ -287,6 +288,7 @@ impl<'a> BodyChecker<'a> {
                 | "clone_from_slice"
                 | "write_copy_of_slice"
                 | "write_clone_of_slice"
+                | "assume_init_drop"
                 | "copy_within"
                 | "fill"
                 | "fill_with"
@@ -498,6 +500,7 @@ impl<'a> BodyChecker<'a> {
                         | "clone_from_slice"
                         | "write_copy_of_slice"
                         | "write_clone_of_slice"
+                        | "assume_init_drop"
                         | "copy_within"
                         | "fill"
                         | "fill_with"
@@ -624,6 +627,8 @@ impl<'a> BodyChecker<'a> {
                 | "ends_with"
                 | "strip_prefix"
                 | "strip_suffix"
+                | "trim_prefix"
+                | "trim_suffix"
                 | "split"
                 | "rsplit"
                 | "splitn"
@@ -708,6 +713,8 @@ impl<'a> BodyChecker<'a> {
                             | "ends_with"
                             | "strip_prefix"
                             | "strip_suffix"
+                            | "trim_prefix"
+                            | "trim_suffix"
                             | "trim_start_matches"
                             | "trim_end_matches"
                             | "trim_matches"
@@ -730,6 +737,8 @@ impl<'a> BodyChecker<'a> {
                             "ends_with" => "ends_with_fn",
                             "strip_prefix" => "strip_prefix_fn",
                             "strip_suffix" => "strip_suffix_fn",
+                            "trim_prefix" => "trim_prefix_fn",
+                            "trim_suffix" => "trim_suffix_fn",
                             "trim_start_matches" => "trim_start_matches_fn",
                             "trim_end_matches" => "trim_end_matches_fn",
                             "trim_matches" => "trim_matches_fn",
@@ -750,6 +759,8 @@ impl<'a> BodyChecker<'a> {
                             | "ends_with"
                             | "strip_prefix"
                             | "strip_suffix"
+                            | "trim_prefix"
+                            | "trim_suffix"
                             | "trim_start_matches"
                             | "trim_end_matches"
                             | "trim_matches"
@@ -776,6 +787,10 @@ impl<'a> BodyChecker<'a> {
                             ("strip_prefix", false) => "strip_prefix_char_slice",
                             ("strip_suffix", true) => "strip_suffix_char_arr",
                             ("strip_suffix", false) => "strip_suffix_char_slice",
+                            ("trim_prefix", true) => "trim_prefix_char_arr",
+                            ("trim_prefix", false) => "trim_prefix_char_slice",
+                            ("trim_suffix", true) => "trim_suffix_char_arr",
+                            ("trim_suffix", false) => "trim_suffix_char_slice",
                             ("trim_start_matches", true) => "trim_start_matches_char_arr",
                             ("trim_start_matches", false) => "trim_start_matches_char_slice",
                             ("trim_end_matches", true) => "trim_end_matches_char_arr",
@@ -807,6 +822,8 @@ impl<'a> BodyChecker<'a> {
                             | "ends_with"
                             | "strip_prefix"
                             | "strip_suffix"
+                            | "trim_prefix"
+                            | "trim_suffix"
                             | "trim_start_matches"
                             | "trim_end_matches"
                             | "trim_matches"
@@ -826,6 +843,8 @@ impl<'a> BodyChecker<'a> {
                             "ends_with" => "ends_with_char",
                             "strip_prefix" => "strip_prefix_char",
                             "strip_suffix" => "strip_suffix_char",
+                            "trim_prefix" => "trim_prefix_char",
+                            "trim_suffix" => "trim_suffix_char",
                             "trim_start_matches" => "trim_start_matches_char",
                             "trim_end_matches" => "trim_end_matches_char",
                             "trim_matches" => "trim_matches_char",
@@ -979,6 +998,7 @@ impl<'a> BodyChecker<'a> {
                 | "clone_from_slice"
                 | "write_copy_of_slice"
                 | "write_clone_of_slice"
+                | "assume_init_drop"
                 | "copy_within"
                 | "fill"
                 | "fill_with"

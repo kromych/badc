@@ -197,6 +197,8 @@ pub type ProcMacroExpanderFn<'a> = &'a dyn Fn(&[String], &str) -> Option<String>
 pub struct ParseEnv<'a> {
     /// Name of the crate currently being parsed (used as `origin_crate` on `#[macro_export]`).
     pub crate_name: Option<&'a str>,
+    /// Module path prefix of the file currently being parsed (e.g. `["shared", "tzif"]`).
+    pub mod_prefix: &'a [String],
     /// Exported macros from already-parsed `--extern` crates: `crate_name -> (macro_name -> MacroDef)`.
     pub extern_macros: Option<&'a BTreeMap<String, BTreeMap<String, MacroDef>>>,
     /// Textual macros inherited from a parent module file (for child `mod foo;` files).
@@ -731,6 +733,7 @@ pub(crate) struct Parser<'a> {
     pub(crate) env_loader: Option<EnvLoaderFn<'a>>,
     pub(crate) proc_macro_expander: Option<ProcMacroExpanderFn<'a>>,
     pub(crate) disable_builtin_bitfield: bool,
+    pub(crate) file_mod_prefix: Vec<String>,
     pub(crate) mod_prefix: Vec<String>,
     pub(crate) active_macro_origin_crate: Option<String>,
     pub(crate) macros: Vec<alloc::rc::Rc<BTreeMap<String, MacroDef>>>,
@@ -794,6 +797,7 @@ impl<'a> Parser<'a> {
             env_loader: env.env_loader,
             proc_macro_expander: env.proc_macro_expander,
             disable_builtin_bitfield: env.disable_builtin_bitfield,
+            file_mod_prefix: env.mod_prefix.to_vec(),
             mod_prefix: Vec::new(),
             active_macro_origin_crate: None,
             macros: vec![alloc::rc::Rc::new(
@@ -926,6 +930,7 @@ impl<'a> Parser<'a> {
             env_loader: self.env_loader,
             proc_macro_expander: self.proc_macro_expander,
             disable_builtin_bitfield: self.disable_builtin_bitfield,
+            file_mod_prefix: self.file_mod_prefix.clone(),
             mod_prefix: self.mod_prefix.clone(),
             active_macro_origin_crate: self.active_macro_origin_crate.clone(),
             macros: self.macros.clone(),
@@ -961,6 +966,7 @@ impl<'a> Parser<'a> {
             env_loader: self.env_loader,
             proc_macro_expander: self.proc_macro_expander,
             disable_builtin_bitfield: self.disable_builtin_bitfield,
+            file_mod_prefix: self.file_mod_prefix.clone(),
             mod_prefix: self.mod_prefix.clone(),
             active_macro_origin_crate: self.active_macro_origin_crate.clone(),
             macros: self.macros.clone(),
@@ -1123,6 +1129,22 @@ impl<'a> Parser<'a> {
 
     /// Look up a macro by simple or qualified path (e.g. `foo`, `crate::foo`,
     /// `::bitflags::__impl_public_bitflags`, `serde_core::forward_to_deserialize_any`).
+    pub(crate) fn full_mod_prefix(&self) -> Vec<String> {
+        let mut out = self.file_mod_prefix.clone();
+        out.extend(self.mod_prefix.iter().cloned());
+        out
+    }
+
+    pub(crate) fn insert_exported_macro(&mut self, name: String, def: MacroDef) {
+        let full_mp = self.full_mod_prefix();
+        let exp = alloc::rc::Rc::make_mut(&mut self.exported_macros);
+        if !full_mp.is_empty() {
+            let qkey = alloc::format!("{}::{}", full_mp.join("::"), name);
+            exp.insert(qkey, def.clone());
+        }
+        exp.insert(name, def);
+    }
+
     pub(crate) fn lookup_macro_path(&self, segs: &[String]) -> Option<MacroDef> {
         let trimmed: &[String] = if segs.first().is_some_and(String::is_empty) {
             &segs[1..]
@@ -1169,6 +1191,41 @@ impl<'a> Parser<'a> {
             || first == "super"
             || Some(first.as_str()) == self.crate_name
         {
+            let full_mp = self.full_mod_prefix();
+            let resolved: Vec<String> =
+                if first == "crate" || Some(first.as_str()) == self.crate_name {
+                    trimmed[1..].to_vec()
+                } else if first == "self" {
+                    let mut r = full_mp;
+                    r.extend_from_slice(&trimmed[1..]);
+                    r
+                } else {
+                    let mut super_cnt = 0usize;
+                    while super_cnt < trimmed.len() && trimmed[super_cnt] == "super" {
+                        super_cnt += 1;
+                    }
+                    let keep = full_mp.len().saturating_sub(super_cnt);
+                    let mut r = full_mp[..keep].to_vec();
+                    r.extend_from_slice(&trimmed[super_cnt..]);
+                    r
+                };
+            if resolved.len() >= 2 {
+                let qkey = resolved.join("::");
+                if let Some(def) = self.exported_macros.get(&qkey) {
+                    return Some(def.clone());
+                }
+                if let Some(cname) = self.crate_name
+                    && let Some(ext) = self.extern_macros
+                    && let Some(crate_macros) = ext.get(cname)
+                {
+                    if let Some(def) = crate_macros.get(&qkey) {
+                        return Some(def.clone());
+                    }
+                    if let Some(def) = lookup_qualified(crate_macros, &resolved) {
+                        return Some(def);
+                    }
+                }
+            }
             if trimmed.len() >= 3
                 && let Some(cname) = self.crate_name
                 && let Some(ext) = self.extern_macros
@@ -1198,6 +1255,23 @@ impl<'a> Parser<'a> {
                 }
             }
             return None;
+        }
+        {
+            let mut rel = self.full_mod_prefix();
+            rel.extend_from_slice(trimmed);
+            if rel.len() >= 2 {
+                let qkey = rel.join("::");
+                if let Some(def) = self.exported_macros.get(&qkey) {
+                    return Some(def.clone());
+                }
+                if let Some(cname) = self.crate_name
+                    && let Some(ext) = self.extern_macros
+                    && let Some(crate_macros) = ext.get(cname)
+                    && let Some(def) = crate_macros.get(&qkey)
+                {
+                    return Some(def.clone());
+                }
+            }
         }
         if let Some(ext) = self.extern_macros {
             let eff_first = self.crate_aliases.get(first).unwrap_or(first);

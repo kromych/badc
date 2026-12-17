@@ -137,6 +137,14 @@ pub mod option {
         }
 
         #[inline]
+        pub fn map_or_default<U: crate::default::Default, F: FnOnce(T) -> U>(self, f: F) -> U {
+            match self {
+                Option::Some(v) => f(v),
+                Option::None => U::default(),
+            }
+        }
+
+        #[inline]
         pub fn and<U>(self, optb: Option<U>) -> Option<U> {
             match self {
                 Option::Some(_) => optb,
@@ -694,6 +702,13 @@ pub mod result {
             match self {
                 Result::Ok(v) => f(v),
                 Result::Err(e) => default(e),
+            }
+        }
+
+        pub fn map_or_default<U: crate::default::Default, F: FnOnce(T) -> U>(self, f: F) -> U {
+            match self {
+                Result::Ok(v) => f(v),
+                Result::Err(_) => U::default(),
             }
         }
 

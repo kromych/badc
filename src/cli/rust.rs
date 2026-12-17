@@ -272,6 +272,7 @@ fn analyze_rust_sources(
         |path_str: &str,
          use_parent_dir: bool,
          crate_name: Option<&str>,
+         mod_prefix: &[String],
          is_extern: bool,
          ext_macros: &BTreeMap<String, BTreeMap<String, MacroDef>>,
          initial_macros: Option<&BTreeMap<String, MacroDef>>,
@@ -377,6 +378,7 @@ fn analyze_rust_sources(
             };
             let env = ParseEnv {
                 crate_name,
+                mod_prefix,
                 extern_macros: Some(eff_ext_macros),
                 initial_macros,
                 mod_loader: Some(&mod_loader),
@@ -464,6 +466,7 @@ fn analyze_rust_sources(
             path_str,
             use_parent_dir,
             crate_name,
+            &[],
             is_extern,
             ext_macros,
             initial_macros,
@@ -661,10 +664,14 @@ fn analyze_rust_sources(
                                 };
                                 &eff_macros_owned
                             };
+                            let mut child_mod_path_pre = file_mod_paths[fid.0 as usize].clone();
+                            child_mod_path_pre.extend(inline_prefix.iter().cloned());
+                            child_mod_path_pre.push(mod_name.clone());
                             let mut loaded = match try_parse_source_file(
                                 &child_path.to_string_lossy(),
                                 has_explicit_path,
                                 eff_crate,
+                                &child_mod_path_pre,
                                 owning_crate.is_some(),
                                 extern_macros,
                                 Some(eff_macros),
@@ -708,20 +715,30 @@ fn analyze_rust_sources(
                                 let entry = extern_macros.entry(String::from(cname)).or_default();
                                 for (k, mut v) in loaded.exported {
                                     canonicalize_macro_def_imports(&mut v, &child_mod_path);
-                                    for start in 0..child_mod_path.len() {
-                                        let q =
-                                            format!("{}::{k}", child_mod_path[start..].join("::"));
-                                        entry.insert(q, v.clone());
-                                    }
-                                    // Also register under parent module path so `pub use child::mac;`
-                                    // re-exports resolve uniquely (e.g. `extensions::unicode::key!`).
-                                    if child_mod_path.len() >= 2 {
-                                        let parent_path =
-                                            &child_mod_path[..child_mod_path.len() - 1];
-                                        for start in 0..parent_path.len() {
-                                            let q =
-                                                format!("{}::{k}", parent_path[start..].join("::"));
-                                            entry.entry(q).or_insert_with(|| v.clone());
+                                    if !k.contains("::") {
+                                        for start in 0..child_mod_path.len() {
+                                            let q = format!(
+                                                "{}::{k}",
+                                                child_mod_path[start..].join("::")
+                                            );
+                                            if start == 0 {
+                                                entry.insert(q, v.clone());
+                                            } else {
+                                                entry.entry(q).or_insert_with(|| v.clone());
+                                            }
+                                        }
+                                        // Also register under parent module path so `pub use child::mac;`
+                                        // re-exports resolve uniquely (e.g. `extensions::unicode::key!`).
+                                        if child_mod_path.len() >= 2 {
+                                            let parent_path =
+                                                &child_mod_path[..child_mod_path.len() - 1];
+                                            for start in 0..parent_path.len() {
+                                                let q = format!(
+                                                    "{}::{k}",
+                                                    parent_path[start..].join("::")
+                                                );
+                                                entry.entry(q).or_insert_with(|| v.clone());
+                                            }
                                         }
                                     }
                                     if parsed_exported.insert((String::from(cname), k.clone())) {
@@ -795,10 +812,14 @@ fn analyze_rust_sources(
                     };
                     &eff_macros_owned
                 };
+                let mut child_mod_path_pre = file_mod_paths[fid.0 as usize].clone();
+                child_mod_path_pre.extend(inline_prefix.iter().cloned());
+                child_mod_path_pre.push(mod_name.clone());
                 match try_parse_source_file(
                     &child_path.to_string_lossy(),
                     has_explicit_path,
                     eff_crate,
+                    &child_mod_path_pre,
                     owning_crate.is_some(),
                     extern_macros,
                     Some(eff_macros),
@@ -822,15 +843,24 @@ fn analyze_rust_sources(
                             let entry = extern_macros.entry(String::from(cname)).or_default();
                             for (k, mut v) in loaded.exported {
                                 canonicalize_macro_def_imports(&mut v, &child_mod_path);
-                                for start in 0..child_mod_path.len() {
-                                    let q = format!("{}::{k}", child_mod_path[start..].join("::"));
-                                    entry.insert(q, v.clone());
-                                }
-                                if child_mod_path.len() >= 2 {
-                                    let parent_path = &child_mod_path[..child_mod_path.len() - 1];
-                                    for start in 0..parent_path.len() {
-                                        let q = format!("{}::{k}", parent_path[start..].join("::"));
-                                        entry.entry(q).or_insert_with(|| v.clone());
+                                if !k.contains("::") {
+                                    for start in 0..child_mod_path.len() {
+                                        let q =
+                                            format!("{}::{k}", child_mod_path[start..].join("::"));
+                                        if start == 0 {
+                                            entry.insert(q, v.clone());
+                                        } else {
+                                            entry.entry(q).or_insert_with(|| v.clone());
+                                        }
+                                    }
+                                    if child_mod_path.len() >= 2 {
+                                        let parent_path =
+                                            &child_mod_path[..child_mod_path.len() - 1];
+                                        for start in 0..parent_path.len() {
+                                            let q =
+                                                format!("{}::{k}", parent_path[start..].join("::"));
+                                            entry.entry(q).or_insert_with(|| v.clone());
+                                        }
                                     }
                                 }
                                 if parsed_exported.insert((String::from(cname), k.clone())) {
@@ -1632,6 +1662,10 @@ fn prescan_dir_exported_macros(
                     let found = prescan_exported_macros(&src, cfg, crate_name);
                     for (k, mut v) in found {
                         canonicalize_macro_def_imports(&mut v, &mp);
+                        if !mp.is_empty() {
+                            let qkey = format!("{}::{}", mp.join("::"), k);
+                            target.entry(qkey).or_insert_with(|| v.clone());
+                        }
                         target.entry(k).or_insert(v);
                     }
                 }

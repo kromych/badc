@@ -1675,6 +1675,10 @@ pub mod vec {
             self.__len = write;
         }
 
+        pub fn dedup_by_key<F: FnMut(&mut T) -> K, K: crate::cmp::PartialEq>(&mut self, mut key: F) {
+            self.dedup_by(|a, b| key(a) == key(b));
+        }
+
         pub fn dedup(&mut self) where T: crate::cmp::PartialEq {
             if self.__len <= 1 {
                 return;

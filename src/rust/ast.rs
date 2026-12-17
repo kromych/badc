@@ -250,6 +250,7 @@ pub struct TraitDecl {
     pub supertrait_bound_args: Vec<(Vec<String>, Vec<GenericArg>)>,
     pub supertrait_assocs: Vec<(String, TypeExpr)>,
     pub items: Vec<TraitItem>,
+    pub is_alias: bool,
     pub span: Span,
 }
 
@@ -670,6 +671,10 @@ pub enum ExprKind {
         args: Vec<Expr>,
     },
     Try(Box<Expr>),
+    TryBlock {
+        ty: Option<Box<TypeExpr>>,
+        body: Block,
+    },
     Panic {
         fmt: Option<String>,
         args: Vec<Expr>,

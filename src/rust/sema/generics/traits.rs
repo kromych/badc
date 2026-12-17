@@ -318,6 +318,26 @@ impl Sema {
         trait_arg_tys: &[TypeId],
         depth: usize,
     ) -> bool {
+        if (trait_id.0 as usize) < self.traits.len()
+            && self.traits[trait_id.0 as usize].decl.is_alias
+        {
+            let (tmod, supers) = {
+                let tr = &self.traits[trait_id.0 as usize];
+                (tr.mod_id, tr.decl.supertraits.clone())
+            };
+            let mut all_ok = true;
+            for sp in &supers {
+                if let Some(stid) = self.resolve_trait_path(sp, tmod)
+                    && !self.type_implements_trait_depth(concrete_ty, stid, &[], depth + 1)
+                {
+                    all_ok = false;
+                    break;
+                }
+            }
+            if all_ok {
+                return true;
+            }
+        }
         if let TypeKind::DynTrait(dt) = self.types.get(concrete_ty).clone()
             && dt.trait_id < self.traits.len()
             && self

@@ -1533,11 +1533,12 @@ pub mod slice {
     pub struct ArrayWindows<T, const N: usize> {
         data: &[T],
         idx: usize,
+        end: usize,
     }
     impl<T, const N: usize> crate::iter::Iterator for ArrayWindows<T, N> {
         type Item = &[T; N];
         fn next(&mut self) -> Option<&[T; N]> {
-            if N == 0 || self.idx + N > self.data.len() {
+            if N == 0 || self.idx + N > self.end {
                 Option::None
             } else {
                 let p = unsafe { self.data.as_ptr().add(self.idx) as *const [T; N] };
@@ -1546,25 +1547,37 @@ pub mod slice {
             }
         }
         fn size_hint(&self) -> (usize, Option<usize>) {
-            let rem = if N == 0 || self.idx + N > self.data.len() {
+            let rem = if N == 0 || self.idx + N > self.end {
                 0
             } else {
-                self.data.len() - self.idx - N + 1
+                self.end - self.idx - N + 1
             };
             (rem, Option::Some(rem))
         }
     }
+    impl<T, const N: usize> crate::iter::DoubleEndedIterator for ArrayWindows<T, N> {
+        fn next_back(&mut self) -> Option<&[T; N]> {
+            if N == 0 || self.idx + N > self.end {
+                Option::None
+            } else {
+                let start = self.end - N;
+                self.end -= 1;
+                let p = unsafe { self.data.as_ptr().add(start) as *const [T; N] };
+                Option::Some(unsafe { &*p })
+            }
+        }
+    }
     impl<T, const N: usize> crate::iter::ExactSizeIterator for ArrayWindows<T, N> {
         fn len(&self) -> usize {
-            if N == 0 || self.idx + N > self.data.len() {
+            if N == 0 || self.idx + N > self.end {
                 0
             } else {
-                self.data.len() - self.idx - N + 1
+                self.end - self.idx - N + 1
             }
         }
     }
     pub fn array_windows<T, const N: usize>(s: &[T]) -> ArrayWindows<T, N> {
-        ArrayWindows { data: s, idx: 0 }
+        ArrayWindows { data: s, idx: 0, end: s.len() }
     }
 
     pub fn windows<T>(s: &[T], size: usize) -> Windows<T> {

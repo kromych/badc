@@ -918,6 +918,8 @@ impl<'a> BodyChecker<'a> {
                 None
             },
             try_err_hint: inherited_try_err,
+            try_block_label: None,
+            outer_fn_ret_ty: None,
             param_into_hints: self.param_into_hints.clone(),
             param_trait_bound_hints: self.param_trait_bound_hints.clone(),
             type_param_trait_bounds: self.type_param_trait_bounds.clone(),
@@ -2560,7 +2562,9 @@ impl<'a> BodyChecker<'a> {
                 }
             }
             ExprKind::QualifiedPath { .. } => {}
-            ExprKind::Block { block, .. } | ExprKind::Loop { body: block, .. } => {
+            ExprKind::Block { block, .. }
+            | ExprKind::Loop { body: block, .. }
+            | ExprKind::TryBlock { body: block, .. } => {
                 self.scan_block_captures(block, bound, out, indices, field_modes);
             }
             ExprKind::ConstBlock(_) => {}

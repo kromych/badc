@@ -6678,6 +6678,66 @@ impl<'a> BodyChecker<'a> {
             }
         }
         if recv_exp.is_none()
+            && self.try_ok_hint.is_none()
+            && args.is_empty()
+            && let Some(exp_ty) = expected
+            && exp_ty != TY_BOOL
+            && !self
+                .sema
+                .mono_type_origin
+                .get(&exp_ty)
+                .is_some_and(|(og, _)| {
+                    Some(*og) == self.sema.core_result_gid()
+                        || Some(*og) == self.sema.core_option_gid()
+                })
+            && (matches!(
+                &receiver.kind,
+                ExprKind::MethodCall { method: rm, ty_args: rta, args: ra, .. }
+                    if rta.is_empty()
+                        && ra.is_empty()
+                        && matches!(
+                            rm.as_str(),
+                            "try_into"
+                                | "parse"
+                                | "last_chunk"
+                                | "first_chunk"
+                                | "last_chunk_mut"
+                                | "first_chunk_mut"
+                        )
+            ) || matches!(
+                &receiver.kind,
+                ExprKind::Call { callee, .. }
+                    if matches!(
+                        &callee.kind,
+                        ExprKind::Path { segs, parent_ty_args, ty_args: cta }
+                            if parent_ty_args.is_empty()
+                                && cta.is_empty()
+                                && segs.last().is_some_and(|s| matches!(s.as_str(), "try_into" | "try_from"))
+                    )
+            ))
+        {
+            self.try_ok_hint = Some(exp_ty);
+        }
+        if recv_exp.is_none()
+            && self.try_ok_hint.is_none()
+            && method == "map"
+            && args.len() == 1
+            && let ExprKind::Path {
+                segs,
+                parent_ty_args,
+                ty_args: ata,
+            } = &args[0].kind
+            && parent_ty_args.is_empty()
+            && ata.is_empty()
+            && let Some((ety, vidx)) =
+                self.sema
+                    .resolve_enum_variant_path(segs, self.mod_id, self.self_ty)
+            && let TypeKind::Enum(et) = self.sema.types.get(ety)
+            && et.variants.get(vidx).is_some_and(|v| v.fields.len() == 1)
+        {
+            self.try_ok_hint = Some(et.variants[vidx].fields[0].ty);
+        }
+        if recv_exp.is_none()
             && method == "get"
             && args.len() == 1
             && let Some(arg_ty) = self.quick_infer_expr_ty(&args[0])
@@ -7698,6 +7758,7 @@ impl<'a> BodyChecker<'a> {
         }
         if let Some(fi_tid) = self.sema.core_trait_id("iter", "FromIterator") {
             let mut cands: Vec<TypeId> = Vec::new();
+            let mut has_generic_fi = false;
             self.sema.sync_trait_impl_index();
             let fi_idxs = self.sema.collect_trait_impl_candidates(fi_tid, target_b);
             for idx in fi_idxs {
@@ -7722,10 +7783,45 @@ impl<'a> BodyChecker<'a> {
                     {
                         cands.push(t);
                     }
+                } else if !imp_block.generics.is_empty()
+                    && !matches!(
+                        &imp_block.target.kind,
+                        TypeExprKind::Path { segs, .. }
+                            if segs.len() == 1
+                                && imp_block.generics.iter().any(|g| {
+                                    matches!(g, GenericParam::Type { name, .. } if name == &segs[0])
+                                })
+                    )
+                {
+                    let mut inf_t = BTreeMap::new();
+                    let mut inf_c = BTreeMap::new();
+                    self.sema.unify_type_expr(
+                        &imp_block.target,
+                        target_b,
+                        &imp_block.generics,
+                        &mut inf_t,
+                        &mut inf_c,
+                        imp_mod,
+                        None,
+                    );
+                    if self.try_resolve_under(
+                        &imp_block.target,
+                        imp_mod,
+                        None,
+                        None,
+                        &inf_t,
+                        &inf_c,
+                    ) == Some(target_b)
+                    {
+                        has_generic_fi = true;
+                    }
                 }
             }
             if cands.len() == 1 {
                 return Some(cands[0]);
+            }
+            if cands.is_empty() && has_generic_fi {
+                return None;
             }
             if cands.len() > 1 {
                 // Disambiguate when a collection implements `FromIterator` for multiple item

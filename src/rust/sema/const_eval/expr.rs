@@ -2226,12 +2226,21 @@ impl Sema {
                 if method == "__is_zero" && args.is_empty() {
                     return Ok((ConstVal::Bool(rv.as_i128() == Some(0)), TY_BOOL));
                 }
-                if matches!(rv, ConstVal::UntypedNone) && args.is_empty() {
-                    if method == "is_some" {
-                        return Ok((ConstVal::Bool(false), TY_BOOL));
-                    }
-                    if method == "is_none" {
-                        return Ok((ConstVal::Bool(true), TY_BOOL));
+                if matches!(rv, ConstVal::UntypedNone) {
+                    if args.is_empty() {
+                        if method == "is_some" {
+                            return Ok((ConstVal::Bool(false), TY_BOOL));
+                        }
+                        if method == "is_none" {
+                            return Ok((ConstVal::Bool(true), TY_BOOL));
+                        }
+                    } else if args.len() == 1 {
+                        if method == "or" || method == "unwrap_or" {
+                            return self.eval_const_expr(&args[0], expected_ty, mod_id, self_ty);
+                        }
+                        if method == "and" {
+                            return Ok((ConstVal::UntypedNone, expected_ty.unwrap_or(TY_UNIT)));
+                        }
                     }
                 }
                 // Builtin `&str` const methods (`is_empty`, `len`, `as_bytes`).

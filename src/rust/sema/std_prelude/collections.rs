@@ -2869,6 +2869,25 @@ pub mod collections {
             pub fn symmetric_difference(&self, other: &BTreeSet<T>) -> SymmetricDifference<T> {
                 SymmetricDifference { a: self.iter(), b: other.iter(), pa: Option::None, pb: Option::None }
             }
+            pub fn is_subset(&self, other: &BTreeSet<T>) -> bool {
+                for v in self.iter() {
+                    if !other.contains(v) {
+                        return false;
+                    }
+                }
+                true
+            }
+            pub fn is_superset(&self, other: &BTreeSet<T>) -> bool {
+                other.is_subset(self)
+            }
+            pub fn is_disjoint(&self, other: &BTreeSet<T>) -> bool {
+                for v in self.iter() {
+                    if other.contains(v) {
+                        return false;
+                    }
+                }
+                true
+            }
         }
         impl<T: Ord, const N: usize> crate::convert::From<[T; N]> for BTreeSet<T> {
             fn from(arr: [T; N]) -> BTreeSet<T> {

@@ -1979,6 +1979,35 @@ impl<'a> BodyChecker<'a> {
                     {
                         self.try_err_hint = Some(ev.fields[0].ty);
                     }
+                    let scrut_exp = if scrut_exp.is_none()
+                        && let Some(exp_ty) = expected
+                        && matches!(self.sema.types.get(exp_ty), TypeKind::Tuple(_))
+                        && arms.iter().any(|a| {
+                            if let (
+                                PatKind::Tuple {
+                                    elems: pe,
+                                    rest_pos: None,
+                                },
+                                ExprKind::Tuple(ee),
+                            ) = (&a.pat.kind, &a.body.kind)
+                                && pe.len() == ee.len()
+                                && !pe.is_empty()
+                            {
+                                pe.iter().zip(ee.iter()).all(|(p, e)| {
+                                    matches!(
+                                        &p.kind,
+                                        PatKind::Ident { name, subpat: None, .. }
+                                            if super::ast_util::is_var_path(e, name)
+                                    )
+                                })
+                            } else {
+                                false
+                            }
+                        }) {
+                        Some(exp_ty)
+                    } else {
+                        scrut_exp
+                    };
                     let res = self.check_expr(scrutinee, scrut_exp);
                     self.try_err_hint = prev_try_err;
                     res?
@@ -2579,7 +2608,9 @@ impl<'a> BodyChecker<'a> {
                     let prio: Vec<u8> = arms
                         .iter()
                         .map(|a| {
-                            if is_deferred_err_arm(&a.body) {
+                            if is_bare_none_path(&a.body) {
+                                5u8
+                            } else if is_deferred_err_arm(&a.body) {
                                 4u8
                             } else if is_deferred_ok_arm(&a.body)
                                 || self.expr_has_unbound_generic_ret(&a.body)
@@ -3392,7 +3423,11 @@ impl<'a> BodyChecker<'a> {
                 })
             }
             ExprKind::Return { value } => {
-                if self.is_inferring_ret {
+                if self
+                    .outer_fn_ret_ty
+                    .map(|(inf, _)| inf)
+                    .unwrap_or(self.is_inferring_ret)
+                {
                     let prev_hint = self.expected_closure_sig.clone();
                     if let Some(ref rpit) = self.rpit_sig {
                         self.expected_closure_sig = Some((rpit.params.clone(), Some(rpit.ret)));
@@ -3674,7 +3709,7 @@ impl<'a> BodyChecker<'a> {
                         span,
                     });
                 }
-                let ret_ty = self.ret_ty;
+                let ret_ty = self.outer_fn_ret_ty.map(|(_, t)| t).unwrap_or(self.ret_ty);
                 let hv = match value {
                     Some(v) => {
                         let e = self.check_expr(v, Some(ret_ty))?;
@@ -5305,6 +5340,9 @@ impl<'a> BodyChecker<'a> {
                 args,
             } => self.check_format_write(target, *newline, fmt, args, span),
             ExprKind::Try(inner) => self.check_try_expr(inner, expected, span),
+            ExprKind::TryBlock { ty, body } => {
+                self.check_try_block(ty.as_deref(), body, expected, span)
+            }
             ExprKind::Panic { fmt, args } => self.check_panic_expr(fmt.as_deref(), args, span),
             ExprKind::OffsetOf { ty, fields } => {
                 let off =

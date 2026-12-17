@@ -168,6 +168,34 @@ pub mod borrow {
     impl<T: crate::clone::Clone> crate::default::Default for Cow<[T]> {
         fn default() -> Cow<[T]> { Cow::Borrowed(&[]) }
     }
+    impl<T: crate::clone::Clone> crate::iter::FromIterator<T> for Cow<[T]> {
+        fn from_iter<I: crate::iter::IntoIterator<Item = T>>(iter: I) -> Cow<[T]> {
+            let v: crate::vec::Vec<T> =
+                <crate::vec::Vec<T> as crate::iter::FromIterator<T>>::from_iter(iter);
+            Cow::Owned(v)
+        }
+    }
+    impl crate::iter::FromIterator<char> for Cow<str> {
+        fn from_iter<I: crate::iter::IntoIterator<Item = char>>(iter: I) -> Cow<str> {
+            let s: crate::string::String =
+                <crate::string::String as crate::iter::FromIterator<char>>::from_iter(iter);
+            Cow::Owned(s)
+        }
+    }
+    impl crate::iter::FromIterator<&str> for Cow<str> {
+        fn from_iter<I: crate::iter::IntoIterator<Item = &str>>(iter: I) -> Cow<str> {
+            let s: crate::string::String =
+                <crate::string::String as crate::iter::FromIterator<&str>>::from_iter(iter);
+            Cow::Owned(s)
+        }
+    }
+    impl crate::iter::FromIterator<crate::string::String> for Cow<str> {
+        fn from_iter<I: crate::iter::IntoIterator<Item = crate::string::String>>(iter: I) -> Cow<str> {
+            let s: crate::string::String =
+                <crate::string::String as crate::iter::FromIterator<crate::string::String>>::from_iter(iter);
+            Cow::Owned(s)
+        }
+    }
     impl crate::cmp::PartialEq for Cow<str> {
         fn eq(&self, other: &Cow<str>) -> bool {
             let a: &str = match self { Cow::Borrowed(s) => s, Cow::Owned(s) => s.as_str() };
@@ -668,6 +696,16 @@ pub mod string {
             self.vec.__len = start;
             let _ = end;
             Option::Some(unsafe { crate::mem::transmute::<u32, char>(ch_u32) })
+        }
+
+        pub fn leak(mut self) -> &'static mut str {
+            let len = self.vec.len();
+            let ptr = self.vec.as_mut_ptr();
+            crate::mem::forget(self);
+            unsafe {
+                let bytes = crate::slice::from_raw_parts_mut(ptr, len);
+                crate::mem::transmute::<&mut [u8], &'static mut str>(bytes)
+            }
         }
     }
 

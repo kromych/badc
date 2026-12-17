@@ -4534,3 +4534,146 @@ fn main() -> i32 {
         42,
     );
 }
+
+#[test]
+fn phase24_rustc_bringup_waves13_to_15() {
+    run_rust_both(
+        r#"
+use std::borrow::Cow;
+use std::collections::BTreeSet;
+use std::io::{BorrowedBuf, Read};
+use std::mem::ManuallyDrop;
+use std::num::NonZero;
+use std::sync::Arc;
+
+// 1. try_blocks + try bikeshed + yeet_expr + return/break escaping try block.
+fn try_option(x: Option<i32>, y: Option<i32>) -> Option<i32> {
+    try {
+        let a = x?;
+        let b = y?;
+        if a < 0 {
+            do yeet;
+        }
+        a + b
+    }
+}
+
+fn try_bikeshed_result(ok: bool) -> Result<i32, &'static str> {
+    let r = try bikeshed Result<i32, &'static str> {
+        if !ok {
+            do yeet "nope";
+        }
+        10
+    };
+    Ok(r? + 5)
+}
+
+fn try_return_escapes(early: bool) -> Result<i32, i32> {
+    let _v: Result<i32, i32> = try {
+        if early {
+            return Ok(99);
+        }
+        7
+    };
+    _v
+}
+
+fn try_loop_break() -> i32 {
+    let mut sum = 0i32;
+    for i in 1i32..=5 {
+        let r: Option<i32> = try {
+            if i == 4 {
+                break;
+            }
+            i
+        };
+        sum += r.unwrap_or(0);
+    }
+    sum
+}
+
+// 2. trait_alias.
+trait ValLike = Copy + Clone + PartialEq;
+fn dup_eq<T: ValLike>(x: T) -> bool {
+    let y = x.clone();
+    x == y
+}
+
+// 3. Const Option::or on None.
+const OPT_OR: Option<i32> = None.or(Some(11));
+
+// 4. Vec::into fn ref returning Arc<[u8]>.
+fn vec_to_arc(v: Result<Vec<u8>, i32>) -> Result<Arc<[u8]>, i32> {
+    v.map(Vec::into)
+}
+
+// 5. Box::new in map_err with dyn Display / generic Box.
+fn map_err_box(r: Result<i32, i32>) -> Result<i32, Box<i32>> {
+    r.map_err(Box::new)
+}
+
+fn main() -> i32 {
+    assert_eq!(try_option(Some(3), Some(4)), Some(7));
+    assert_eq!(try_option(Some(-1), Some(4)), None);
+    assert_eq!(try_option(None, Some(4)), None);
+    assert_eq!(try_bikeshed_result(true), Ok(15));
+    assert_eq!(try_bikeshed_result(false), Err("nope"));
+    assert_eq!(try_return_escapes(true), Ok(99));
+    assert_eq!(try_return_escapes(false), Ok(7));
+    assert_eq!(try_loop_break(), 6);
+    assert!(dup_eq(12i32));
+    assert_eq!(OPT_OR, Some(11));
+
+    // ArrayWindows DoubleEndedIterator.
+    let mut rev_acc = 0i32;
+    for &[a, b] in [1i32, 3, 6].array_windows().rev() {
+        rev_acc = rev_acc * 10 + (b - a);
+    }
+    assert_eq!(rev_acc, 32);
+
+    // Arc::new_uninit_slice + BorrowedBuf + Read::read_buf_exact + assume_init.
+    let mut bytes = Arc::new_uninit_slice(4);
+    let mut buf = BorrowedBuf::from(Arc::get_mut(&mut bytes).unwrap());
+    let mut src: &[u8] = b"rust";
+    src.read_buf_exact(buf.unfilled()).unwrap();
+    let bytes: Arc<[u8]> = unsafe { bytes.assume_init() };
+    assert_eq!(&*bytes, b"rust");
+
+    // Vec::into -> Arc<[u8]> and map_err(Box::new).
+    let a = vec_to_arc(Ok(vec![1u8, 2, 3])).unwrap();
+    assert_eq!(&*a, &[1u8, 2, 3]);
+    assert_eq!(*map_err_box(Err(7)).unwrap_err(), 7);
+
+    // Cow FromIterator, BTreeSet subset/superset/disjoint, NonZero<char>, mem::swap, ManuallyDrop.
+    let cow_slice: Cow<[i32]> = [1i32, 2, 3].into_iter().collect();
+    assert_eq!(&*cow_slice, &[1i32, 2, 3]);
+    let mut s1 = BTreeSet::new();
+    s1.insert(1i32);
+    s1.insert(2i32);
+    let mut s2 = BTreeSet::new();
+    s2.insert(1i32);
+    s2.insert(2i32);
+    s2.insert(3i32);
+    let mut s3 = BTreeSet::new();
+    s3.insert(9i32);
+    assert!(s1.is_subset(&s2));
+    assert!(s2.is_superset(&s1));
+    assert!(s1.is_disjoint(&s3));
+    assert_eq!(NonZero::<char>::new('\0'), None);
+    assert_eq!(NonZero::<char>::new('A').unwrap().get(), 'A');
+
+    let mut prev = (0..=3usize).collect::<Vec<_>>();
+    let mut cur = vec![0; 4];
+    core::mem::swap(&mut prev, &mut cur);
+    assert_eq!(cur[3], 3);
+
+    let md: ManuallyDrop<Box<i32>> = ManuallyDrop::new(Box::new(5));
+    assert_eq!(**md, 5);
+    let _ = ManuallyDrop::into_inner(md);
+
+    42
+}
+"#,
+        42,
+    );
+}

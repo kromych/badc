@@ -231,6 +231,187 @@ fn analyze_rust_sources(
         scope_macros: BTreeMap<String, MacroDef>,
     }
 
+    let try_parse_source_file =
+        |path_str: &str,
+         use_parent_dir: bool,
+         crate_name: Option<&str>,
+         is_extern: bool,
+         ext_macros: &BTreeMap<String, BTreeMap<String, MacroDef>>,
+         initial_macros: Option<&BTreeMap<String, MacroDef>>,
+         cur_dep_map: &super::rust_proc_macro::DepMap,
+         pm_reg: &super::rust_proc_macro::FuncProcMacroRegistry,
+         cur_files: &[SourceFile],
+         cur_file_crates: &[Option<String>]|
+         -> Result<LoadedRustFile, (String, String, LineMap, Vec<badc::rust::RustError>)> {
+            let (src, search_dir, file_dir, display_path) = if path_str == "-" {
+                (stdin.read(), None, None, String::from("<stdin>"))
+            } else {
+                let p = Path::new(path_str);
+                let canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+                let text = std::fs::read_to_string(&canon).unwrap_or_else(|e| {
+                    eprint_diagnostic(format!("badc: error: cannot read `{path_str}`: {e}"));
+                    std::process::exit(1);
+                });
+                let parent = canon.parent().map(PathBuf::from);
+                // Crate root, `mod.rs`, and `#[path = "..."]` files search directly in their own directory;
+                // named module files `foo.rs` search in `<dir>/foo/` first.
+                let is_mod_rs = canon.file_name().is_some_and(|n| n == "mod.rs");
+                let search = if use_parent_dir || is_mod_rs {
+                    parent.clone()
+                } else {
+                    match (parent.as_ref(), canon.file_stem()) {
+                        (Some(dir), Some(stem)) => Some(dir.join(stem)),
+                        (p, _) => p.cloned(),
+                    }
+                };
+                (text, search, parent, path_str.to_string())
+            };
+            let map = LineMap::new(&src);
+            let mod_loader_base = search_dir.clone();
+            let mod_loader = |prefix: &[String], mname: &str, explicit_path: Option<&str>| {
+                let base = mod_loader_base.as_ref()?;
+                let mut dir = base.clone();
+                for seg in prefix {
+                    dir = dir.join(seg);
+                }
+                let cand = if let Some(ep) = explicit_path {
+                    let p1 = dir.join(ep);
+                    if p1.is_file() {
+                        Some(p1)
+                    } else {
+                        let p2 = base.join(ep);
+                        if p2.is_file() { Some(p2) } else { None }
+                    }
+                } else {
+                    let c1 = dir.join(format!("{mname}.rs"));
+                    if c1.is_file() {
+                        Some(c1)
+                    } else {
+                        let c2 = dir.join(mname).join("mod.rs");
+                        if c2.is_file() { Some(c2) } else { None }
+                    }
+                }?;
+                let text = std::fs::read_to_string(&cand).ok()?;
+                Some((cand.to_string_lossy().into_owned(), text))
+            };
+            let file_loader_base = file_dir.clone();
+            let file_loader = |raw_path: &str| {
+                let p = Path::new(raw_path);
+                let resolved = if p.is_absolute() {
+                    p.to_path_buf()
+                } else if let Some(base) = file_loader_base.as_ref() {
+                    base.join(p)
+                } else {
+                    p.to_path_buf()
+                };
+                let text = std::fs::read_to_string(&resolved).ok()?;
+                Some((resolved.to_string_lossy().into_owned(), text))
+            };
+            let crate_env_lookup = |key: &str| {
+                if is_extern
+                    && let Some(cname) = crate_name
+                    && let Some((_, _, val)) = cli
+                        .front
+                        .rust_extern_envs
+                        .iter()
+                        .rev()
+                        .find(|(c, k, _)| c == cname && k == key)
+                {
+                    return Some(val.clone());
+                }
+                std::env::var(key).ok()
+            };
+            let owner_for_deps = if is_extern { crate_name } else { None };
+            let scoped_macros_owned = super::rust_proc_macro::scoped_extern_macros_for(
+                owner_for_deps,
+                ext_macros,
+                cur_dep_map,
+            );
+            let eff_ext_macros = scoped_macros_owned.as_ref().unwrap_or(ext_macros);
+            let pm_expander = |segs: &[String], arg_src: &str| {
+                pm_reg.expand(
+                    owner_for_deps,
+                    segs,
+                    arg_src,
+                    cli,
+                    cur_files,
+                    cur_file_crates,
+                )
+            };
+            let env = ParseEnv {
+                crate_name,
+                extern_macros: Some(eff_ext_macros),
+                initial_macros,
+                mod_loader: Some(&mod_loader),
+                file_loader: Some(&file_loader),
+                env_loader: Some(&crate_env_lookup),
+                proc_macro_expander: if pm_reg.is_empty() {
+                    None
+                } else {
+                    Some(&pm_expander)
+                },
+                disable_builtin_bitfield: cli
+                    .front
+                    .rust_externs
+                    .iter()
+                    .any(|(n, _)| n == "bitfield_struct" || n.starts_with("bitfield_struct__")),
+            };
+            let mut file_cfg = if is_extern {
+                let mut ec = badc::rust::CfgContext::for_target(cli.target);
+                ec.debug_assertions = !cli.front.optimize;
+                ec.test_mode = false;
+                if let Some(cname) = crate_name {
+                    for (target_crate, k, v) in &cli.front.rust_extern_cfgs {
+                        if target_crate == cname {
+                            match v {
+                                Some(val) => {
+                                    ec.key_values
+                                        .entry(k.clone())
+                                        .or_default()
+                                        .push(val.clone());
+                                }
+                                None => {
+                                    ec.flags.insert(k.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+                ec
+            } else {
+                cfg.clone()
+            };
+            let _ = &mut file_cfg;
+            let out = match parse_with_env(&src, &display_path, &file_cfg, &env) {
+                Ok(o) => o,
+                Err(errs) => return Err((display_path, src, map, errs)),
+            };
+            Ok(LoadedRustFile {
+                src,
+                search_dir,
+                own_dir: file_dir,
+                display_path,
+                ast: out.ast,
+                map,
+                exported: out.exported_macros,
+                scope_macros: out.scope_macros,
+            })
+        };
+    let emit_parse_errs =
+        |display_path: &str, src: &str, map: &LineMap, errs: &[badc::rust::RustError]| -> ! {
+            for e in errs {
+                if let Some(err_file) = e.file.as_deref()
+                    && err_file != display_path
+                    && let Ok(other_src) = std::fs::read_to_string(err_file)
+                {
+                    let other_map = LineMap::new(&other_src);
+                    eprint_diagnostic(e.render_rich(err_file, &other_src, &other_map));
+                } else {
+                    eprint_diagnostic(e.render_rich(display_path, src, map));
+                }
+            }
+            std::process::exit(1);
+        };
     let parse_source_file = |path_str: &str,
                              use_parent_dir: bool,
                              crate_name: Option<&str>,
@@ -242,171 +423,20 @@ fn analyze_rust_sources(
                              cur_files: &[SourceFile],
                              cur_file_crates: &[Option<String>]|
      -> LoadedRustFile {
-        let (src, search_dir, file_dir, display_path) = if path_str == "-" {
-            (stdin.read(), None, None, String::from("<stdin>"))
-        } else {
-            let p = Path::new(path_str);
-            let canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-            let text = std::fs::read_to_string(&canon).unwrap_or_else(|e| {
-                eprint_diagnostic(format!("badc: error: cannot read `{path_str}`: {e}"));
-                std::process::exit(1);
-            });
-            let parent = canon.parent().map(PathBuf::from);
-            // Crate root, `mod.rs`, and `#[path = "..."]` files search directly in their own directory;
-            // named module files `foo.rs` search in `<dir>/foo/` first.
-            let is_mod_rs = canon.file_name().is_some_and(|n| n == "mod.rs");
-            let search = if use_parent_dir || is_mod_rs {
-                parent.clone()
-            } else {
-                match (parent.as_ref(), canon.file_stem()) {
-                    (Some(dir), Some(stem)) => Some(dir.join(stem)),
-                    (p, _) => p.cloned(),
-                }
-            };
-            (text, search, parent, path_str.to_string())
-        };
-        let map = LineMap::new(&src);
-        let mod_loader_base = search_dir.clone();
-        let mod_loader = |prefix: &[String], mname: &str, explicit_path: Option<&str>| {
-            let base = mod_loader_base.as_ref()?;
-            let mut dir = base.clone();
-            for seg in prefix {
-                dir = dir.join(seg);
-            }
-            let cand = if let Some(ep) = explicit_path {
-                let p1 = dir.join(ep);
-                if p1.is_file() {
-                    Some(p1)
-                } else {
-                    let p2 = base.join(ep);
-                    if p2.is_file() { Some(p2) } else { None }
-                }
-            } else {
-                let c1 = dir.join(format!("{mname}.rs"));
-                if c1.is_file() {
-                    Some(c1)
-                } else {
-                    let c2 = dir.join(mname).join("mod.rs");
-                    if c2.is_file() { Some(c2) } else { None }
-                }
-            }?;
-            let text = std::fs::read_to_string(&cand).ok()?;
-            Some((cand.to_string_lossy().into_owned(), text))
-        };
-        let file_loader_base = file_dir.clone();
-        let file_loader = |raw_path: &str| {
-            let p = Path::new(raw_path);
-            let resolved = if p.is_absolute() {
-                p.to_path_buf()
-            } else if let Some(base) = file_loader_base.as_ref() {
-                base.join(p)
-            } else {
-                p.to_path_buf()
-            };
-            let text = std::fs::read_to_string(&resolved).ok()?;
-            Some((resolved.to_string_lossy().into_owned(), text))
-        };
-        let crate_env_lookup = |key: &str| {
-            if is_extern
-                && let Some(cname) = crate_name
-                && let Some((_, _, val)) = cli
-                    .front
-                    .rust_extern_envs
-                    .iter()
-                    .rev()
-                    .find(|(c, k, _)| c == cname && k == key)
-            {
-                return Some(val.clone());
-            }
-            std::env::var(key).ok()
-        };
-        let owner_for_deps = if is_extern { crate_name } else { None };
-        let scoped_macros_owned = super::rust_proc_macro::scoped_extern_macros_for(
-            owner_for_deps,
-            ext_macros,
-            cur_dep_map,
-        );
-        let eff_ext_macros = scoped_macros_owned.as_ref().unwrap_or(ext_macros);
-        let pm_expander = |segs: &[String], arg_src: &str| {
-            pm_reg.expand(
-                owner_for_deps,
-                segs,
-                arg_src,
-                cli,
-                cur_files,
-                cur_file_crates,
-            )
-        };
-        let env = ParseEnv {
+        match try_parse_source_file(
+            path_str,
+            use_parent_dir,
             crate_name,
-            extern_macros: Some(eff_ext_macros),
+            is_extern,
+            ext_macros,
             initial_macros,
-            mod_loader: Some(&mod_loader),
-            file_loader: Some(&file_loader),
-            env_loader: Some(&crate_env_lookup),
-            proc_macro_expander: if pm_reg.is_empty() {
-                None
-            } else {
-                Some(&pm_expander)
-            },
-            disable_builtin_bitfield: cli
-                .front
-                .rust_externs
-                .iter()
-                .any(|(n, _)| n == "bitfield_struct" || n.starts_with("bitfield_struct__")),
-        };
-        let mut file_cfg = if is_extern {
-            let mut ec = badc::rust::CfgContext::for_target(cli.target);
-            ec.debug_assertions = !cli.front.optimize;
-            ec.test_mode = false;
-            if let Some(cname) = crate_name {
-                for (target_crate, k, v) in &cli.front.rust_extern_cfgs {
-                    if target_crate == cname {
-                        match v {
-                            Some(val) => {
-                                ec.key_values
-                                    .entry(k.clone())
-                                    .or_default()
-                                    .push(val.clone());
-                            }
-                            None => {
-                                ec.flags.insert(k.clone());
-                            }
-                        }
-                    }
-                }
-            }
-            ec
-        } else {
-            cfg.clone()
-        };
-        let _ = &mut file_cfg;
-        let out = match parse_with_env(&src, &display_path, &file_cfg, &env) {
-            Ok(o) => o,
-            Err(errs) => {
-                for e in &errs {
-                    if let Some(err_file) = e.file.as_deref()
-                        && err_file != display_path
-                        && let Ok(other_src) = std::fs::read_to_string(err_file)
-                    {
-                        let other_map = LineMap::new(&other_src);
-                        eprint_diagnostic(e.render_rich(err_file, &other_src, &other_map));
-                    } else {
-                        eprint_diagnostic(e.render_rich(&display_path, &src, &map));
-                    }
-                }
-                std::process::exit(1);
-            }
-        };
-        LoadedRustFile {
-            src,
-            search_dir,
-            own_dir: file_dir,
-            display_path,
-            ast: out.ast,
-            map,
-            exported: out.exported_macros,
-            scope_macros: out.scope_macros,
+            cur_dep_map,
+            pm_reg,
+            cur_files,
+            cur_file_crates,
+        ) {
+            Ok(loaded) => loaded,
+            Err((dp, src, map, errs)) => emit_parse_errs(&dp, &src, &map, &errs),
         }
     };
 
@@ -426,171 +456,318 @@ fn analyze_rust_sources(
                        dep_map: &mut super::rust_proc_macro::DepMap,
                        pm_reg: &mut super::rust_proc_macro::FuncProcMacroRegistry,
                        crate_root_dir: Option<&Path>| {
-        while let Some(fid) = queue.pop_front() {
-            let owning_crate = file_crates[fid.0 as usize].clone();
-            // Propagate `extern crate foo as bar;` aliases scoped to the owning crate
-            // so e.g. `serde_json`'s `extern crate serde_core as serde;` only affects
-            // `serde_json` submodules and does not overwrite global `extern_macros["serde"]`.
-            for item in &files[fid.0 as usize].ast.items {
-                if let badc::rust::ast::ItemKind::ExternCrate {
-                    name,
-                    alias: Some(al),
-                } = &item.kind
-                {
-                    let resolved = dep_map
-                        .get(&owning_crate)
-                        .and_then(|m| m.get(name))
-                        .cloned()
-                        .unwrap_or_else(|| name.clone());
-                    if extern_macros.contains_key(&resolved) {
-                        dep_map
-                            .entry(owning_crate.clone())
-                            .or_default()
-                            .insert(al.clone(), resolved.clone());
-                        pm_reg.record_crate_alias(owning_crate.as_deref(), al, &resolved);
+        type DeferredMod = (
+            FileId,
+            Vec<String>,
+            String,
+            Option<String>,
+            bool,
+            PathBuf,
+            Option<String>,
+            BTreeMap<String, MacroDef>,
+        );
+        let mut deferred_mods: Vec<DeferredMod> = Vec::new();
+        let mut harvested_macro_files: std::collections::HashSet<PathBuf> =
+            std::collections::HashSet::new();
+        for _retry_round in 0..8 {
+            while let Some(fid) = queue.pop_front() {
+                let owning_crate = file_crates[fid.0 as usize].clone();
+                // Propagate `extern crate foo as bar;` aliases scoped to the owning crate
+                // so e.g. `serde_json`'s `extern crate serde_core as serde;` only affects
+                // `serde_json` submodules and does not overwrite global `extern_macros["serde"]`.
+                for item in &files[fid.0 as usize].ast.items {
+                    if let badc::rust::ast::ItemKind::ExternCrate {
+                        name,
+                        alias: Some(al),
+                    } = &item.kind
+                    {
+                        let resolved = dep_map
+                            .get(&owning_crate)
+                            .and_then(|m| m.get(name))
+                            .cloned()
+                            .unwrap_or_else(|| name.clone());
+                        if extern_macros.contains_key(&resolved) {
+                            dep_map
+                                .entry(owning_crate.clone())
+                                .or_default()
+                                .insert(al.clone(), resolved.clone());
+                            pm_reg.record_crate_alias(owning_crate.as_deref(), al, &resolved);
+                        }
                     }
                 }
-            }
-            let decls = collect_mod_decls(&files[fid.0 as usize].ast);
-            let Some(base_dir) = file_search_dirs[fid.0 as usize].clone() else {
-                continue;
-            };
-            let own_dir = file_own_dirs[fid.0 as usize].clone();
-            let parent_macros = file_scope_macros[fid.0 as usize].clone();
-            // Resolve sibling module files upfront and parse macro-defining submodules first
-            // so `#[macro_export]` and `pub(crate) use some_macro;` definitions are available
-            // to sibling submodules regardless of declaration order in the parent module.
-            let mut resolved_decls: Vec<_> = decls
-                .into_iter()
-                .map(|(inline_prefix, mod_name, path_attr, include_dir)| {
-                    let search_bases: [Option<PathBuf>; 2] = [
-                        include_dir.as_deref().map(PathBuf::from),
-                        Some(base_dir.clone()),
-                    ];
-                    let has_explicit_path = path_attr.is_some();
-                    let mut found = None;
-                    for base_cand in search_bases.into_iter().flatten() {
-                        let mut dir = base_cand.clone();
-                        for seg in &inline_prefix {
-                            dir = dir.join(seg);
-                        }
-                        let cand = if let Some(ep) = path_attr.as_deref() {
-                            let p1 = dir.join(ep);
-                            if p1.is_file() {
-                                Some(p1)
-                            } else {
-                                let p2 = base_cand.join(ep);
-                                if p2.is_file() {
-                                    Some(p2)
-                                } else if let Some(od) = own_dir.as_ref() {
-                                    let mut odir = od.clone();
-                                    for seg in &inline_prefix {
-                                        odir = odir.join(seg);
-                                    }
-                                    let p3 = odir.join(ep);
-                                    if p3.is_file() {
-                                        Some(p3)
+                let decls = collect_mod_decls(&files[fid.0 as usize].ast);
+                let Some(base_dir) = file_search_dirs[fid.0 as usize].clone() else {
+                    continue;
+                };
+                let own_dir = file_own_dirs[fid.0 as usize].clone();
+                let parent_macros = file_scope_macros[fid.0 as usize].clone();
+                // Resolve sibling module files upfront and parse macro-defining submodules first
+                // so `#[macro_export]` and `pub(crate) use some_macro;` definitions are available
+                // to sibling submodules regardless of declaration order in the parent module.
+                let mut resolved_decls: Vec<_> = decls
+                    .into_iter()
+                    .map(|(inline_prefix, mod_name, path_attr, include_dir)| {
+                        let search_bases: [Option<PathBuf>; 2] = [
+                            include_dir.as_deref().map(PathBuf::from),
+                            Some(base_dir.clone()),
+                        ];
+                        let has_explicit_path = path_attr.is_some();
+                        let mut found = None;
+                        for base_cand in search_bases.into_iter().flatten() {
+                            let mut dir = base_cand.clone();
+                            for seg in &inline_prefix {
+                                dir = dir.join(seg);
+                            }
+                            let cand = if let Some(ep) = path_attr.as_deref() {
+                                let p1 = dir.join(ep);
+                                if p1.is_file() {
+                                    Some(p1)
+                                } else {
+                                    let p2 = base_cand.join(ep);
+                                    if p2.is_file() {
+                                        Some(p2)
+                                    } else if let Some(od) = own_dir.as_ref() {
+                                        let mut odir = od.clone();
+                                        for seg in &inline_prefix {
+                                            odir = odir.join(seg);
+                                        }
+                                        let p3 = odir.join(ep);
+                                        if p3.is_file() {
+                                            Some(p3)
+                                        } else {
+                                            let p4 = od.join(ep);
+                                            if p4.is_file() { Some(p4) } else { None }
+                                        }
                                     } else {
-                                        let p4 = od.join(ep);
-                                        if p4.is_file() { Some(p4) } else { None }
+                                        None
                                     }
+                                }
+                            } else {
+                                let cand_rs = dir.join(format!("{mod_name}.rs"));
+                                let cand_mod = dir.join(&mod_name).join("mod.rs");
+                                if cand_rs.is_file() {
+                                    Some(cand_rs)
+                                } else if cand_mod.is_file() {
+                                    Some(cand_mod)
                                 } else {
                                     None
                                 }
+                            };
+                            if cand.is_some() {
+                                found = cand;
+                                break;
                             }
-                        } else {
-                            let cand_rs = dir.join(format!("{mod_name}.rs"));
-                            let cand_mod = dir.join(&mod_name).join("mod.rs");
-                            if cand_rs.is_file() {
-                                Some(cand_rs)
-                            } else if cand_mod.is_file() {
-                                Some(cand_mod)
-                            } else {
-                                None
-                            }
-                        };
-                        if cand.is_some() {
-                            found = cand;
-                            break;
                         }
-                    }
-                    let priority: u8 = if mod_name.contains("macro") {
-                        0
-                    } else if let Some(ref p) = found
-                        && let Ok(src) = std::fs::read_to_string(p)
-                    {
-                        let defines_mac = src.contains("macro_rules!")
-                            || src.contains("pub macro ")
-                            || src.contains("pub(crate) macro ")
-                            || src.contains("pub(super) macro ");
-                        if defines_mac
-                            && (src.contains("#[macro_export]")
-                                || src.contains("pub(crate) use ")
-                                || src.contains("pub use ")
-                                || src.contains("pub(super) use ")
-                                || src.contains("pub macro ")
-                                || src.contains("pub(crate) macro "))
+                        let priority: u8 = if mod_name.contains("macro") {
+                            0
+                        } else if let Some(ref p) = found
+                            && let Ok(src) = std::fs::read_to_string(p)
                         {
-                            1
-                        } else if defines_mac {
-                            2
+                            let defines_mac = src.contains("macro_rules!")
+                                || src.contains("pub macro ")
+                                || src.contains("pub(crate) macro ")
+                                || src.contains("pub(super) macro ");
+                            if defines_mac
+                                && (src.contains("#[macro_export]")
+                                    || src.contains("pub(crate) use ")
+                                    || src.contains("pub use ")
+                                    || src.contains("pub(super) use ")
+                                    || src.contains("pub macro ")
+                                    || src.contains("pub(crate) macro "))
+                            {
+                                1
+                            } else if defines_mac {
+                                2
+                            } else {
+                                3
+                            }
                         } else {
                             3
-                        }
-                    } else {
-                        3
-                    };
-                    (
-                        priority,
-                        inline_prefix,
-                        mod_name,
-                        path_attr,
-                        has_explicit_path,
-                        found,
-                    )
-                })
-                .collect();
-            resolved_decls.sort_by_key(|(prio, ..)| *prio);
-            for (_, inline_prefix, mod_name, path_attr, has_explicit_path, found) in resolved_decls
-            {
-                if let Some(child_path) = found {
-                    let canon =
-                        std::fs::canonicalize(&child_path).unwrap_or_else(|_| child_path.clone());
-                    let child_id = if let Some(&existing) = path_to_id.get(&canon) {
-                        existing
-                    } else {
-                        let eff_crate = owning_crate
-                            .as_deref()
-                            .or(cli.front.rust_crate_name.as_deref());
-                        let local_overrides = collect_local_use_macro_overrides(
-                            &child_path,
-                            &cfg,
-                            eff_crate,
-                            crate_root_dir,
-                        );
-                        let eff_macros_owned;
-                        let eff_macros = if local_overrides.is_empty() {
-                            &parent_macros
-                        } else {
-                            eff_macros_owned = {
-                                let mut m = parent_macros.clone();
-                                m.extend(local_overrides);
-                                m
-                            };
-                            &eff_macros_owned
                         };
-                        let loaded = parse_source_file(
-                            &child_path.to_string_lossy(),
+                        (
+                            priority,
+                            inline_prefix,
+                            mod_name,
+                            path_attr,
                             has_explicit_path,
-                            eff_crate,
-                            owning_crate.is_some(),
-                            extern_macros,
-                            Some(eff_macros),
-                            dep_map,
-                            pm_reg,
-                            files,
-                            file_crates,
-                        );
+                            found,
+                        )
+                    })
+                    .collect();
+                resolved_decls.sort_by_key(|(prio, ..)| *prio);
+                for (_, inline_prefix, mod_name, path_attr, has_explicit_path, found) in
+                    resolved_decls
+                {
+                    if let Some(child_path) = found {
+                        let canon = std::fs::canonicalize(&child_path)
+                            .unwrap_or_else(|_| child_path.clone());
+                        let child_id = if let Some(&existing) = path_to_id.get(&canon) {
+                            existing
+                        } else {
+                            let eff_crate = owning_crate
+                                .as_deref()
+                                .or(cli.front.rust_crate_name.as_deref());
+                            let local_overrides = collect_local_use_macro_overrides(
+                                &child_path,
+                                &cfg,
+                                eff_crate,
+                                crate_root_dir,
+                            );
+                            let eff_macros_owned;
+                            let eff_macros = if local_overrides.is_empty() {
+                                &parent_macros
+                            } else {
+                                eff_macros_owned = {
+                                    let mut m = parent_macros.clone();
+                                    m.extend(local_overrides);
+                                    m
+                                };
+                                &eff_macros_owned
+                            };
+                            let loaded = match try_parse_source_file(
+                                &child_path.to_string_lossy(),
+                                has_explicit_path,
+                                eff_crate,
+                                owning_crate.is_some(),
+                                extern_macros,
+                                Some(eff_macros),
+                                dep_map,
+                                pm_reg,
+                                files,
+                                file_crates,
+                            ) {
+                                Ok(l) => l,
+                                Err((dp, src, map, errs)) => {
+                                    if !errs.is_empty()
+                                        && errs.iter().all(|e| {
+                                            e.phase == badc::rust::Phase::Macro
+                                                && e.message.starts_with("unknown macro")
+                                        })
+                                    {
+                                        deferred_mods.push((
+                                            fid,
+                                            inline_prefix,
+                                            mod_name,
+                                            path_attr,
+                                            has_explicit_path,
+                                            child_path,
+                                            owning_crate.clone(),
+                                            parent_macros.clone(),
+                                        ));
+                                        continue;
+                                    }
+                                    emit_parse_errs(&dp, &src, &map, &errs);
+                                }
+                            };
+                            let mut child_mod_path = file_mod_paths[fid.0 as usize].clone();
+                            child_mod_path.extend(inline_prefix.iter().cloned());
+                            child_mod_path.push(mod_name.clone());
+                            if let Some(cname) = eff_crate
+                                && !loaded.exported.is_empty()
+                            {
+                                let entry = extern_macros.entry(String::from(cname)).or_default();
+                                for (k, v) in loaded.exported {
+                                    for start in 0..child_mod_path.len() {
+                                        let q =
+                                            format!("{}::{k}", child_mod_path[start..].join("::"));
+                                        entry.insert(q, v.clone());
+                                    }
+                                    // Also register under parent module path so `pub use child::mac;`
+                                    // re-exports resolve uniquely (e.g. `extensions::unicode::key!`).
+                                    if child_mod_path.len() >= 2 {
+                                        let parent_path =
+                                            &child_mod_path[..child_mod_path.len() - 1];
+                                        for start in 0..parent_path.len() {
+                                            let q =
+                                                format!("{}::{k}", parent_path[start..].join("::"));
+                                            entry.entry(q).or_insert_with(|| v.clone());
+                                        }
+                                    }
+                                    if parsed_exported.insert((String::from(cname), k.clone())) {
+                                        entry.insert(k, v);
+                                    } else {
+                                        entry.entry(k).or_insert(v);
+                                    }
+                                }
+                            }
+                            let cid = FileId(files.len() as u32);
+                            path_to_id.insert(canon, cid);
+                            files.push(SourceFile {
+                                name: mod_name.clone(),
+                                path: loaded.display_path,
+                                ast: loaded.ast,
+                                line_map: loaded.map,
+                            });
+                            file_texts.push(loaded.src);
+                            file_search_dirs.push(loaded.search_dir);
+                            file_own_dirs.push(loaded.own_dir);
+                            file_crates.push(owning_crate.clone());
+                            file_mod_paths.push(child_mod_path);
+                            file_scope_macros.push(loaded.scope_macros);
+                            queue.push_back(cid);
+                            cid
+                        };
+                        let child_key = if inline_prefix.is_empty() {
+                            mod_name
+                        } else {
+                            format!("{}::{mod_name}", inline_prefix.join("::"))
+                        };
+                        child_files.insert((fid, child_key.clone()), child_id);
+                        if let Some(ep) = path_attr {
+                            child_files.insert((fid, format!("{child_key}#path={ep}")), child_id);
+                        }
+                    }
+                }
+            }
+            if deferred_mods.is_empty() {
+                break;
+            }
+            let pending = std::mem::take(&mut deferred_mods);
+            let mut made_progress = false;
+            let mut last_err: Option<(String, String, LineMap, Vec<badc::rust::RustError>)> = None;
+            for (
+                fid,
+                inline_prefix,
+                mod_name,
+                path_attr,
+                has_explicit_path,
+                child_path,
+                owning_crate,
+                parent_macros,
+            ) in pending
+            {
+                let canon =
+                    std::fs::canonicalize(&child_path).unwrap_or_else(|_| child_path.clone());
+                let eff_crate = owning_crate
+                    .as_deref()
+                    .or(cli.front.rust_crate_name.as_deref());
+                let local_overrides =
+                    collect_local_use_macro_overrides(&child_path, &cfg, eff_crate, crate_root_dir);
+                let eff_macros_owned;
+                let eff_macros = if local_overrides.is_empty() {
+                    &parent_macros
+                } else {
+                    eff_macros_owned = {
+                        let mut m = parent_macros.clone();
+                        m.extend(local_overrides);
+                        m
+                    };
+                    &eff_macros_owned
+                };
+                match try_parse_source_file(
+                    &child_path.to_string_lossy(),
+                    has_explicit_path,
+                    eff_crate,
+                    owning_crate.is_some(),
+                    extern_macros,
+                    Some(eff_macros),
+                    dep_map,
+                    pm_reg,
+                    files,
+                    file_crates,
+                ) {
+                    Ok(loaded) => {
+                        made_progress = true;
                         let mut child_mod_path = file_mod_paths[fid.0 as usize].clone();
                         child_mod_path.extend(inline_prefix.iter().cloned());
                         child_mod_path.push(mod_name.clone());
@@ -603,8 +780,6 @@ fn analyze_rust_sources(
                                     let q = format!("{}::{k}", child_mod_path[start..].join("::"));
                                     entry.insert(q, v.clone());
                                 }
-                                // Also register under parent module path so `pub use child::mac;`
-                                // re-exports resolve uniquely (e.g. `extensions::unicode::key!`).
                                 if child_mod_path.len() >= 2 {
                                     let parent_path = &child_mod_path[..child_mod_path.len() - 1];
                                     for start in 0..parent_path.len() {
@@ -630,22 +805,148 @@ fn analyze_rust_sources(
                         file_texts.push(loaded.src);
                         file_search_dirs.push(loaded.search_dir);
                         file_own_dirs.push(loaded.own_dir);
-                        file_crates.push(owning_crate.clone());
+                        file_crates.push(owning_crate);
                         file_mod_paths.push(child_mod_path);
                         file_scope_macros.push(loaded.scope_macros);
                         queue.push_back(cid);
-                        cid
-                    };
-                    let child_key = if inline_prefix.is_empty() {
-                        mod_name
-                    } else {
-                        format!("{}::{mod_name}", inline_prefix.join("::"))
-                    };
-                    child_files.insert((fid, child_key.clone()), child_id);
-                    if let Some(ep) = path_attr {
-                        child_files.insert((fid, format!("{child_key}#path={ep}")), child_id);
+                        let child_key = if inline_prefix.is_empty() {
+                            mod_name
+                        } else {
+                            format!("{}::{mod_name}", inline_prefix.join("::"))
+                        };
+                        child_files.insert((fid, child_key.clone()), cid);
+                        if let Some(ep) = path_attr {
+                            child_files.insert((fid, format!("{child_key}#path={ep}")), cid);
+                        }
+                    }
+                    Err(e) => {
+                        last_err = Some(e);
+                        deferred_mods.push((
+                            fid,
+                            inline_prefix,
+                            mod_name,
+                            path_attr,
+                            has_explicit_path,
+                            child_path,
+                            owning_crate,
+                            parent_macros,
+                        ));
                     }
                 }
+            }
+            if !made_progress {
+                // Break parent->child Macro 2.0 cycles (e.g. `ty/mod.rs` invokes
+                // `with_no_trimmed_paths!` defined in descendant `ty/print/pretty.rs`):
+                // scan `.rs` files under each deferred module's subdirectory and harvest
+                // exported macros from any descendant that parses cleanly.
+                let mut walk_dirs: Vec<(PathBuf, Vec<String>, Option<String>)> = Vec::new();
+                for (fid, inline_prefix, mod_name, _, _, child_path, owning_crate, _) in
+                    &deferred_mods
+                {
+                    let sub_dir = match child_path.file_name().and_then(|s| s.to_str()) {
+                        Some("mod.rs" | "lib.rs" | "main.rs") => {
+                            child_path.parent().map(Path::to_path_buf)
+                        }
+                        _ => Some(child_path.with_extension("")),
+                    };
+                    if let Some(dir) = sub_dir
+                        && dir.is_dir()
+                    {
+                        let mut base_mp = file_mod_paths[fid.0 as usize].clone();
+                        base_mp.extend(inline_prefix.iter().cloned());
+                        base_mp.push(mod_name.clone());
+                        walk_dirs.push((dir, base_mp, owning_crate.clone()));
+                    }
+                }
+                while let Some((dir, base_mp, owning_crate)) = walk_dirs.pop() {
+                    let Ok(rd) = std::fs::read_dir(&dir) else {
+                        continue;
+                    };
+                    let mut entries: Vec<PathBuf> =
+                        rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+                    entries.sort();
+                    for p in entries {
+                        if p.is_dir() {
+                            if let Some(dname) = p.file_name().and_then(|s| s.to_str()) {
+                                let mut sub_mp = base_mp.clone();
+                                sub_mp.push(String::from(dname));
+                                walk_dirs.push((p, sub_mp, owning_crate.clone()));
+                            }
+                            continue;
+                        }
+                        if p.extension().and_then(|s| s.to_str()) != Some("rs") {
+                            continue;
+                        }
+                        let canon = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+                        if path_to_id.contains_key(&canon)
+                            || deferred_mods
+                                .iter()
+                                .any(|(_, _, _, _, _, dp, _, _)| dp == &p)
+                            || !harvested_macro_files.insert(canon)
+                        {
+                            continue;
+                        }
+                        let Ok(src) = std::fs::read_to_string(&p) else {
+                            continue;
+                        };
+                        if !src.contains("macro_rules!")
+                            && !src.contains("pub macro ")
+                            && !src.contains("pub(crate) macro ")
+                            && !src.contains("pub(super) macro ")
+                        {
+                            continue;
+                        }
+                        let eff_crate = owning_crate
+                            .as_deref()
+                            .or(cli.front.rust_crate_name.as_deref());
+                        let env = ParseEnv {
+                            crate_name: eff_crate,
+                            extern_macros: Some(extern_macros),
+                            ..ParseEnv::default()
+                        };
+                        let harvested = badc::rust::parser::harvest_exported_macros_with_env(
+                            &src,
+                            &p.to_string_lossy(),
+                            &cfg,
+                            &env,
+                        );
+                        if let Some(cname) = eff_crate
+                            && !harvested.is_empty()
+                        {
+                            let mut sub_mp = base_mp.clone();
+                            if let Some(stem) = p.file_stem().and_then(|s| s.to_str())
+                                && stem != "mod"
+                                && stem != "lib"
+                                && stem != "main"
+                            {
+                                sub_mp.push(String::from(stem));
+                            }
+                            let entry = extern_macros.entry(String::from(cname)).or_default();
+                            for (k, v) in harvested {
+                                for start in 0..sub_mp.len() {
+                                    let q = format!("{}::{k}", sub_mp[start..].join("::"));
+                                    entry.insert(q, v.clone());
+                                }
+                                if sub_mp.len() >= 2 {
+                                    let parent_path = &sub_mp[..sub_mp.len() - 1];
+                                    for start in 0..parent_path.len() {
+                                        let q = format!("{}::{k}", parent_path[start..].join("::"));
+                                        entry.entry(q).or_insert_with(|| v.clone());
+                                    }
+                                }
+                                if parsed_exported.insert((String::from(cname), k.clone())) {
+                                    entry.insert(k, v);
+                                } else {
+                                    entry.entry(k).or_insert(v);
+                                }
+                            }
+                            made_progress = true;
+                        }
+                    }
+                }
+            }
+            if !made_progress && let Some((dp, src, map, errs)) = last_err {
+                emit_parse_errs(&dp, &src, &map, &errs);
             }
         }
     };

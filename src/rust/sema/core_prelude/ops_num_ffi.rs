@@ -1269,6 +1269,10 @@ pub mod num {
         )*};
     }
     __impl_zeroable_prim!(u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize);
+    impl ZeroablePrimitive for char {
+        #[inline]
+        fn __is_zero(self) -> bool { (self as u32) == 0 }
+    }
 
     #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
     #[repr(transparent)]

@@ -1805,6 +1805,21 @@ pub mod arch {
         pub unsafe fn vld1q_u8_x4(ptr: *const u8) -> uint8x16x4_t {
             uint8x16x4_t(vld1q_u8(ptr), vld1q_u8(ptr.add(16)), vld1q_u8(ptr.add(32)), vld1q_u8(ptr.add(48)))
         }
+        pub unsafe fn vld4q_u8(ptr: *const u8) -> uint8x16x4_t {
+            let mut r0 = [0u8; 16];
+            let mut r1 = [0u8; 16];
+            let mut r2 = [0u8; 16];
+            let mut r3 = [0u8; 16];
+            let mut i: usize = 0;
+            while i < 16 {
+                r0[i] = *ptr.add(i * 4);
+                r1[i] = *ptr.add(i * 4 + 1);
+                r2[i] = *ptr.add(i * 4 + 2);
+                r3[i] = *ptr.add(i * 4 + 3);
+                i += 1;
+            }
+            uint8x16x4_t(uint8x16_t(r0), uint8x16_t(r1), uint8x16_t(r2), uint8x16_t(r3))
+        }
         pub unsafe fn vst1q_u8_x2(ptr: *mut u8, a: uint8x16x2_t) {
             vst1q_u8(ptr, a.0);
             vst1q_u8(ptr.add(16), a.1);
@@ -2207,12 +2222,63 @@ pub mod arch {
                 a.0[1].wrapping_add(b.0[1]),
             ])
         }
-        pub fn vextq_u64(a: uint64x2_t, b: uint64x2_t, n: i32) -> uint64x2_t {
-            if (n & 1) == 0 {
+        pub unsafe fn veorq_u64(a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
+            uint64x2_t([a.0[0] ^ b.0[0], a.0[1] ^ b.0[1]])
+        }
+        pub unsafe fn vshrq_n_u64<const N: i32>(a: uint64x2_t) -> uint64x2_t {
+            if N <= 0 {
+                a
+            } else if N >= 64 {
+                uint64x2_t([0, 0])
+            } else {
+                let s = N as u32;
+                uint64x2_t([a.0[0] >> s, a.0[1] >> s])
+            }
+        }
+        pub unsafe fn vextq_u64<const N: i32>(a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
+            if (N & 1) == 0 {
                 a
             } else {
                 uint64x2_t([a.0[1], b.0[0]])
             }
+        }
+        pub unsafe fn vreinterpretq_u64_u32(a: uint32x4_t) -> uint64x2_t {
+            crate::mem::transmute::<uint32x4_t, uint64x2_t>(a)
+        }
+        pub unsafe fn vuzp1q_u32(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+            uint32x4_t([a.0[0], a.0[2], b.0[0], b.0[2]])
+        }
+        pub unsafe fn vuzp2q_u32(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+            uint32x4_t([a.0[1], a.0[3], b.0[1], b.0[3]])
+        }
+        pub unsafe fn vmov_n_u32(val: u32) -> uint32x2_t {
+            uint32x2_t([val, val])
+        }
+        pub unsafe fn vmovq_n_u64(val: u64) -> uint64x2_t {
+            uint64x2_t([val, val])
+        }
+        pub unsafe fn vmulq_u32(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+            uint32x4_t([
+                a.0[0].wrapping_mul(b.0[0]),
+                a.0[1].wrapping_mul(b.0[1]),
+                a.0[2].wrapping_mul(b.0[2]),
+                a.0[3].wrapping_mul(b.0[3]),
+            ])
+        }
+        pub unsafe fn vmovn_u64(a: uint64x2_t) -> uint32x2_t {
+            uint32x2_t([a.0[0] as u32, a.0[1] as u32])
+        }
+        pub unsafe fn vmlal_u32(a: uint64x2_t, b: uint32x2_t, c: uint32x2_t) -> uint64x2_t {
+            uint64x2_t([
+                a.0[0].wrapping_add((b.0[0] as u64).wrapping_mul(c.0[0] as u64)),
+                a.0[1].wrapping_add((b.0[1] as u64).wrapping_mul(c.0[1] as u64)),
+            ])
+        }
+        pub unsafe fn vmlal_high_u32(a: uint64x2_t, b: uint32x4_t, c: uint32x4_t) -> uint64x2_t {
+            uint64x2_t([
+                a.0[0].wrapping_add((b.0[2] as u64).wrapping_mul(c.0[2] as u64)),
+                a.0[1].wrapping_add((b.0[3] as u64).wrapping_mul(c.0[3] as u64)),
+            ])
         }
         pub fn vrev32q_u8(a: uint8x16_t) -> uint8x16_t {
             let mut out = [0u8; 16];
@@ -2809,6 +2875,15 @@ pub mod arch {
             }
             uint16x8_t(out)
         }
+        pub unsafe fn vaddw_high_u8(a: uint16x8_t, b: uint8x16_t) -> uint16x8_t {
+            let mut out = [0u16; 8];
+            let mut i: usize = 0;
+            while i < 8 {
+                out[i] = a.0[i].wrapping_add(b.0[i + 8] as u16);
+                i += 1;
+            }
+            uint16x8_t(out)
+        }
         pub unsafe fn vcgtzq_s8(a: int8x16_t) -> uint8x16_t {
             let mut out = [0u8; 16];
             let mut i: usize = 0;
@@ -2883,6 +2958,14 @@ pub mod arch {
                 a.0[1].wrapping_add((b.0[1] as u32).wrapping_mul(c.0[1] as u32)),
                 a.0[2].wrapping_add((b.0[2] as u32).wrapping_mul(c.0[2] as u32)),
                 a.0[3].wrapping_add((b.0[3] as u32).wrapping_mul(c.0[3] as u32)),
+            ])
+        }
+        pub unsafe fn vmlal_high_u16(a: uint32x4_t, b: uint16x8_t, c: uint16x8_t) -> uint32x4_t {
+            uint32x4_t([
+                a.0[0].wrapping_add((b.0[4] as u32).wrapping_mul(c.0[4] as u32)),
+                a.0[1].wrapping_add((b.0[5] as u32).wrapping_mul(c.0[5] as u32)),
+                a.0[2].wrapping_add((b.0[6] as u32).wrapping_mul(c.0[6] as u32)),
+                a.0[3].wrapping_add((b.0[7] as u32).wrapping_mul(c.0[7] as u32)),
             ])
         }
         pub unsafe fn vmla_n_s32(a: int32x2_t, b: int32x2_t, n: i32) -> int32x2_t {

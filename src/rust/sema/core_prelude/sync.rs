@@ -1199,6 +1199,48 @@ pub mod sync {
         }
     }
 
+    impl<T: crate::clone::Clone> crate::convert::From<&mut [T]> for Arc<[T]> {
+        fn from(s: &mut [T]) -> Arc<[T]> {
+            <Arc<[T]> as crate::convert::From<&[T]>>::from(&*s)
+        }
+    }
+
+    impl<T, const N: usize> crate::convert::From<[T; N]> for Arc<[T]> {
+        fn from(arr: [T; N]) -> Arc<[T]> {
+            let elem_size = crate::mem::size_of::<T>();
+            let elem_align = crate::mem::align_of::<T>();
+            let min_hdr = 2 * crate::mem::size_of::<usize>();
+            let header = if elem_align > min_hdr { elem_align } else { min_hdr };
+            let raw = unsafe {
+                crate::alloc::alloc(crate::alloc::Layout::from_size_align_unchecked(
+                    header + N * elem_size,
+                    header,
+                ))
+            };
+            unsafe {
+                *(raw as *mut usize) = 1;
+                *((raw as usize + crate::mem::size_of::<usize>()) as *mut usize) = 1;
+                let dst = ((raw as usize) + header) as *mut T;
+                let arr = crate::mem::ManuallyDrop::new(arr);
+                crate::ptr::copy_nonoverlapping(arr.as_ptr(), dst, N);
+                let fat = crate::ptr::slice_from_raw_parts(raw as *const T, N);
+                Arc { __arc_ptr: crate::mem::transmute::<*const [T], *mut ArcInner<[T]>>(fat) }
+            }
+        }
+    }
+
+    impl<T: crate::clone::Clone, const N: usize> crate::convert::From<&[T; N]> for Arc<[T]> {
+        fn from(s: &[T; N]) -> Arc<[T]> {
+            <Arc<[T]> as crate::convert::From<&[T]>>::from(&s[..])
+        }
+    }
+
+    impl<T: crate::clone::Clone, const N: usize> crate::convert::From<&mut [T; N]> for Arc<[T]> {
+        fn from(s: &mut [T; N]) -> Arc<[T]> {
+            <Arc<[T]> as crate::convert::From<&[T]>>::from(&s[..])
+        }
+    }
+
     impl<T> crate::convert::From<crate::vec::Vec<T>> for Arc<[T]> {
         fn from(mut v: crate::vec::Vec<T>) -> Arc<[T]> {
             let len = v.len();

@@ -2184,6 +2184,9 @@ pub mod path {
         pub fn as_str(&self) -> &str {
             unsafe { crate::mem::transmute::<&Path, &str>(self) }
         }
+        pub fn is_empty(&self) -> bool {
+            self.as_os_str().is_empty()
+        }
         pub fn to_str(&self) -> Option<&str> {
             self.as_os_str().to_str()
         }

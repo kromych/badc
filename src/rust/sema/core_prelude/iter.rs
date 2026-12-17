@@ -279,6 +279,31 @@ pub mod iter {
             <B as FromIterator<Self::Item>>::from_iter(self)
         }
 
+        #[inline]
+        fn try_collect<B>(
+            &mut self,
+        ) -> <<Self::Item as crate::ops::Try>::Residual as crate::ops::Residual<B>>::TryType
+        where
+            Self::Item: crate::ops::Try,
+            <Self::Item as crate::ops::Try>::Residual: crate::ops::Residual<B>,
+            B: FromIterator<<Self::Item as crate::ops::Try>::Output>,
+        {
+            let mut items = crate::vec::Vec::new();
+            while let Option::Some(item) = self.next() {
+                match crate::ops::Try::branch(item) {
+                    crate::ops::ControlFlow::Continue(v) => items.push(v),
+                    crate::ops::ControlFlow::Break(r) => {
+                        return crate::ops::FromResidual::from_residual(r);
+                    }
+                }
+            }
+            crate::ops::Try::from_output(
+                <B as FromIterator<<Self::Item as crate::ops::Try>::Output>>::from_iter(
+                    items.into_iter(),
+                ),
+            )
+        }
+
         fn sum<S: Sum<Self::Item>>(self) -> S {
             <S as Sum<Self::Item>>::sum(self)
         }

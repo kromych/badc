@@ -3949,12 +3949,62 @@ impl<'a> BodyChecker<'a> {
                         .sema
                         .find_generic_impl_for_type_template_prefilled(eff_gid, fn_name, &prefilled)
                     {
+                        let mut eff_prefilled = prefilled;
+                        if eff_expected.is_none()
+                            && eff_prefilled.iter().all(Option::is_none)
+                            && args.iter().any(super::expr_needs_inference_hint)
+                        {
+                            let tpl_gens =
+                                self.sema.generic_types[eff_gid.0 as usize].generics.clone();
+                            let tpl_mod = self.sema.generic_types[eff_gid.0 as usize].mod_id;
+                            if !tpl_gens.is_empty()
+                                && tpl_gens.len() == eff_prefilled.len()
+                                && tpl_gens.iter().all(|gp| {
+                                    matches!(
+                                        gp,
+                                        GenericParam::Type {
+                                            default: Some(_),
+                                            ..
+                                        }
+                                    )
+                                })
+                            {
+                                let mut sub = SubstEnv::default();
+                                let mut defaults = Vec::with_capacity(tpl_gens.len());
+                                let mut all_def_ok = true;
+                                for gp in &tpl_gens {
+                                    if let GenericParam::Type {
+                                        name,
+                                        default: Some(def_te),
+                                        ..
+                                    } = gp
+                                    {
+                                        self.sema.push_subst(sub.clone());
+                                        let rt = self.sema.resolve_type(def_te, tpl_mod, None).ok();
+                                        self.sema.pop_subst();
+                                        if let Some(t) = rt {
+                                            sub.types.insert(name.clone(), t);
+                                            defaults.push(Some(MonoArg::Type(t)));
+                                        } else {
+                                            all_def_ok = false;
+                                            break;
+                                        }
+                                    } else {
+                                        all_def_ok = false;
+                                        break;
+                                    }
+                                }
+                                if all_def_ok {
+                                    eff_prefilled = defaults;
+                                }
+                            }
+                        }
                         return self.call_uninstantiated_assoc_fn(
                             imp_idx,
                             &imp,
                             &fdecl,
                             &fattrs,
-                            &prefilled,
+                            &eff_prefilled,
                             ty_args,
                             args,
                             eff_expected,
@@ -4134,6 +4184,75 @@ impl<'a> BodyChecker<'a> {
                             }
                         }
                         if all_ok {
+                            if all_params_have_defaults
+                                && parent_ty_args.is_empty()
+                                && !arg_tys.is_empty()
+                            {
+                                let tpl_gens =
+                                    self.sema.generic_types[eff_gid.0 as usize].generics.clone();
+                                let tpl_mod = self.sema.generic_types[eff_gid.0 as usize].mod_id;
+                                let mut sub = SubstEnv::default();
+                                let mut def_args = Vec::with_capacity(tpl_gens.len());
+                                let mut def_ok = true;
+                                for gp in &tpl_gens {
+                                    if let GenericParam::Type {
+                                        name,
+                                        default: Some(def_te),
+                                        ..
+                                    } = gp
+                                    {
+                                        self.sema.push_subst(sub.clone());
+                                        let rt = self.sema.resolve_type(def_te, tpl_mod, None).ok();
+                                        self.sema.pop_subst();
+                                        if let Some(t) = rt {
+                                            sub.types.insert(name.clone(), t);
+                                            def_args.push(MonoArg::Type(t));
+                                        } else {
+                                            def_ok = false;
+                                            break;
+                                        }
+                                    } else {
+                                        def_ok = false;
+                                        break;
+                                    }
+                                }
+                                if def_ok
+                                    && let Ok(def_ty) = self
+                                        .sema
+                                        .instantiate_generic_type_mono(eff_gid, def_args, span)
+                                    && let Some((
+                                        impl_idx,
+                                        impl_subst,
+                                        fdecl,
+                                        fattrs,
+                                        fn_mod,
+                                        fn_file,
+                                    )) = self.sema.find_trait_impl_method_with_trait_args(
+                                        def_ty, fn_name, None, &arg_tys,
+                                    )
+                                {
+                                    let impl_generics =
+                                        self.sema.trait_impls[impl_idx].block.generics.clone();
+                                    return self.call_generic_fn_or_method(
+                                        MonoFnKey::TraitMethod {
+                                            impl_idx,
+                                            method_name: fn_name.clone(),
+                                        },
+                                        fn_mod,
+                                        fn_file,
+                                        Some(def_ty),
+                                        &impl_generics,
+                                        Some(&impl_subst),
+                                        &fdecl,
+                                        &fattrs,
+                                        ty_args,
+                                        None,
+                                        args,
+                                        expected,
+                                        span,
+                                    );
+                                }
+                            }
                             self.sema.sync_trait_impl_index();
                             let cand_idxs: Vec<usize> = self
                                 .sema

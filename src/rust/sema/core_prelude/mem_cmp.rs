@@ -1779,8 +1779,18 @@ pub mod cell {
             crate::result::Result::Ok(self.borrow_mut())
         }
         #[inline]
+        pub unsafe fn try_borrow_unguarded(&self) -> crate::result::Result<&T, BorrowError> {
+            unsafe { crate::result::Result::Ok(&*self.value.get()) }
+        }
+        #[inline]
         pub fn replace(&self, t: T) -> T {
             unsafe { crate::ptr::replace(self.value.get(), t) }
+        }
+        #[inline]
+        pub fn replace_with<F: crate::ops::FnOnce(&mut T) -> T>(&self, f: F) -> T {
+            let mut dst = self.borrow_mut();
+            let replacement = f(&mut *dst);
+            crate::mem::replace(&mut *dst, replacement)
         }
         #[inline]
         pub fn take(&self) -> T

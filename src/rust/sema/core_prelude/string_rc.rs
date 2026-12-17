@@ -1343,6 +1343,48 @@ pub mod rc {
         }
     }
 
+    impl<T: crate::clone::Clone> crate::convert::From<&mut [T]> for Rc<[T]> {
+        fn from(s: &mut [T]) -> Rc<[T]> {
+            <Rc<[T]> as crate::convert::From<&[T]>>::from(&*s)
+        }
+    }
+
+    impl<T, const N: usize> crate::convert::From<[T; N]> for Rc<[T]> {
+        fn from(arr: [T; N]) -> Rc<[T]> {
+            let elem_size = crate::mem::size_of::<T>();
+            let elem_align = crate::mem::align_of::<T>();
+            let min_hdr = 2 * crate::mem::size_of::<usize>();
+            let header = if elem_align > min_hdr { elem_align } else { min_hdr };
+            let raw = unsafe {
+                crate::alloc::alloc(crate::alloc::Layout::from_size_align_unchecked(
+                    header + N * elem_size,
+                    header,
+                ))
+            };
+            unsafe {
+                *(raw as *mut usize) = 1;
+                *((raw as usize + crate::mem::size_of::<usize>()) as *mut usize) = 1;
+                let dst = ((raw as usize) + header) as *mut T;
+                let arr = crate::mem::ManuallyDrop::new(arr);
+                crate::ptr::copy_nonoverlapping(arr.as_ptr(), dst, N);
+                let fat = crate::ptr::slice_from_raw_parts(raw as *const T, N);
+                Rc { __rc_ptr: crate::mem::transmute::<*const [T], *mut RcInner<[T]>>(fat) }
+            }
+        }
+    }
+
+    impl<T: crate::clone::Clone, const N: usize> crate::convert::From<&[T; N]> for Rc<[T]> {
+        fn from(s: &[T; N]) -> Rc<[T]> {
+            <Rc<[T]> as crate::convert::From<&[T]>>::from(&s[..])
+        }
+    }
+
+    impl<T: crate::clone::Clone, const N: usize> crate::convert::From<&mut [T; N]> for Rc<[T]> {
+        fn from(s: &mut [T; N]) -> Rc<[T]> {
+            <Rc<[T]> as crate::convert::From<&[T]>>::from(&s[..])
+        }
+    }
+
     impl<T> crate::convert::From<crate::vec::Vec<T>> for Rc<[T]> {
         fn from(mut v: crate::vec::Vec<T>) -> Rc<[T]> {
             let len = v.len();
@@ -1631,10 +1673,26 @@ impl char {
         let b = self as u32;
         (b >= 65 && b <= 90) || (b >= 0xC0 && b <= 0xD6) || (b >= 0xD8 && b <= 0xDE)
     }
+    pub const fn is_titlecase(self) -> bool {
+        let b = self as u32;
+        b == 0x01C5
+            || b == 0x01C8
+            || b == 0x01CB
+            || b == 0x01F2
+            || (b >= 0x1F88 && b <= 0x1F8F)
+            || (b >= 0x1F98 && b <= 0x1F9F)
+            || (b >= 0x1FA8 && b <= 0x1FAF)
+            || b == 0x1FBC
+            || b == 0x1FCC
+            || b == 0x1FFC
+    }
     pub fn to_lowercase(self) -> crate::char::ToLowercase {
         crate::char::ToLowercase::new(self)
     }
     pub fn to_uppercase(self) -> crate::char::ToUppercase {
+        crate::char::ToUppercase::new(self)
+    }
+    pub fn to_titlecase(self) -> crate::char::ToUppercase {
         crate::char::ToUppercase::new(self)
     }
     pub const fn len_utf8(self) -> usize {

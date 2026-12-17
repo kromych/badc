@@ -474,7 +474,24 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
             ..
         } if (matches!(
             method.as_str(),
-            "into" | "collect" | "try_into" | "parse" | "cast" | "as_chunks" | "sum" | "product"
+            "into"
+                | "collect"
+                | "try_into"
+                | "parse"
+                | "cast"
+                | "as_chunks"
+                | "as_chunks_mut"
+                | "as_rchunks"
+                | "as_rchunks_mut"
+                | "last_chunk"
+                | "first_chunk"
+                | "last_chunk_mut"
+                | "first_chunk_mut"
+                | "bp_as_chunks"
+                | "bp_as_chunks_mut"
+                | "bp_as_rchunks"
+                | "sum"
+                | "product"
         ) && ty_args.is_empty()
             && args.is_empty())
             || (method == "collect"

@@ -1985,24 +1985,45 @@ impl Sema {
                     if segs.len() >= 2
                         && let Some(parent_ty) =
                             self.resolve_type_path(&segs[..segs.len() - 1], mod_id, self_ty)
-                        && let Some((impl_idx, imp_subst, fdecl, _, imp_mod, _)) =
-                            self.find_generic_impl_method(parent_ty, segs.last().unwrap())
-                        && fdecl.is_const
                     {
-                        let impl_generics = self.generic_impls[impl_idx].block.generics.clone();
-                        return self.eval_generic_const_method_call(
-                            &impl_generics,
-                            imp_subst,
-                            parent_ty,
-                            imp_mod,
-                            &fdecl,
-                            ty_args,
-                            args,
-                            expected_ty,
-                            mod_id,
-                            self_ty,
-                            expr.span,
-                        );
+                        if let Some((impl_idx, imp_subst, fdecl, _, imp_mod, _)) =
+                            self.find_generic_impl_method(parent_ty, segs.last().unwrap())
+                            && fdecl.is_const
+                        {
+                            let impl_generics = self.generic_impls[impl_idx].block.generics.clone();
+                            return self.eval_generic_const_method_call(
+                                &impl_generics,
+                                imp_subst,
+                                parent_ty,
+                                imp_mod,
+                                &fdecl,
+                                ty_args,
+                                args,
+                                expected_ty,
+                                mod_id,
+                                self_ty,
+                                expr.span,
+                            );
+                        }
+                        if let Some((impl_idx, imp_subst, fdecl, _, imp_mod, _)) =
+                            self.find_trait_impl_method(parent_ty, segs.last().unwrap(), None)
+                            && fdecl.is_const
+                        {
+                            let impl_generics = self.trait_impls[impl_idx].block.generics.clone();
+                            return self.eval_generic_const_method_call(
+                                &impl_generics,
+                                imp_subst,
+                                parent_ty,
+                                imp_mod,
+                                &fdecl,
+                                ty_args,
+                                args,
+                                expected_ty,
+                                mod_id,
+                                self_ty,
+                                expr.span,
+                            );
+                        }
                     }
                     // Generic associated `const fn` call on a turbofished generic type such as
                     // `TinyAsciiStr::<8>::try_from_utf8(...)`.
@@ -4532,11 +4553,30 @@ impl Sema {
                     "closure requires `fn(...)` pointer type in constant context",
                 ))
             }
-            ExprKind::Panic { fmt, .. } => Err(RustError::new(
-                Phase::Sema,
-                expr.span,
-                alloc::format!("const panic: {}", fmt.as_deref().unwrap_or("")),
-            )),
+            ExprKind::Panic { fmt, args } => {
+                let mut msg = String::from(fmt.as_deref().unwrap_or(""));
+                if !args.is_empty() && msg.contains("{}") {
+                    for a in args {
+                        let rendered = match self.eval_const_expr(a, None, mod_id, self_ty) {
+                            Ok((ConstVal::Str(s), _)) => s,
+                            Ok((ConstVal::Int(n), _)) => alloc::format!("{n}"),
+                            Ok((ConstVal::Bool(b), _)) => alloc::format!("{b}"),
+                            Ok((ConstVal::Char(c), _)) => {
+                                alloc::format!("{}", char::from_u32(c).unwrap_or('?'))
+                            }
+                            _ => String::from("{}"),
+                        };
+                        if let Some(pos) = msg.find("{}") {
+                            msg.replace_range(pos..pos + 2, &rendered);
+                        }
+                    }
+                }
+                Err(RustError::new(
+                    Phase::Sema,
+                    expr.span,
+                    alloc::format!("const panic: {msg}"),
+                ))
+            }
             _ => Err(RustError::new(
                 Phase::Sema,
                 expr.span,

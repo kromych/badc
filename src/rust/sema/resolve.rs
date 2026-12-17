@@ -1694,7 +1694,28 @@ pub(crate) fn strip_impl_trait_to_infer(te: &TypeExpr) -> TypeExpr {
 
 pub(crate) fn has_derive(attrs: &[Attr], trait_name: &str) -> bool {
     for a in attrs {
-        if a.path.last().map(String::as_str) == Some("derive")
+        if matches!(
+            a.path.last().map(String::as_str),
+            Some("derive" | "derive_const")
+        ) && let AttrArgs::List(items) = &a.args
+        {
+            for m in items {
+                if let AttrMeta::Word(w) = m
+                    && (w == trait_name
+                        || w.strip_suffix(trait_name)
+                            .is_some_and(|p| p.ends_with("::")))
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+pub(crate) fn has_derive_const(attrs: &[Attr], trait_name: &str) -> bool {
+    for a in attrs {
+        if a.path.last().map(String::as_str) == Some("derive_const")
             && let AttrArgs::List(items) = &a.args
         {
             for m in items {

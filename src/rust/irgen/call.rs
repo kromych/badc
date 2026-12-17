@@ -191,7 +191,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let abi_ret = self.types().unwrap_transparent_abi(ret_ty);
             let norm_ty = match self.types().get(abi_ret) {
                 TypeKind::Enum(e) if !e.has_payload => e.tag_ty,
-                TypeKind::Enum(e) if e.niche.is_some() => e.niche.unwrap().niche_ty,
+                TypeKind::Enum(e) if e.niche.is_some_and(|n| n.is_scalar(self.types(), e.size)) => {
+                    e.niche.unwrap().niche_ty
+                }
                 _ => abi_ret,
             };
             let v = if abi_ret == TY_F32 {

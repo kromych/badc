@@ -3003,15 +3003,16 @@ impl Sema {
         }
         if let Some(tid) = imp.trait_id {
             let tr = &self.traits[tid.0 as usize];
-            if let Some(te) = tr.decl.items.iter().find_map(|it| match it {
+            if let Some((te, gens)) = tr.decl.items.iter().find_map(|it| match it {
                 TraitItem::Type {
                     name,
+                    generics,
                     default: Some(dty),
                     ..
-                } if name == assoc_name => Some(dty.clone()),
+                } if name == assoc_name => Some((dty.clone(), generics.clone())),
                 _ => None,
             }) {
-                return Some((te, Vec::new(), tr.mod_id));
+                return Some((te, gens, tr.mod_id));
             }
         }
         None

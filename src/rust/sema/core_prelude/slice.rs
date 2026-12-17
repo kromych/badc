@@ -1609,6 +1609,55 @@ pub mod slice {
         }
     }
 
+    pub fn split_first_chunk<T, const N: usize>(s: &[T]) -> Option<(&[T; N], &[T])> {
+        if s.len() < N {
+            Option::None
+        } else {
+            let head = unsafe { &*(s.as_ptr() as *const [T; N]) };
+            let tail = &s[N..];
+            Option::Some((head, tail))
+        }
+    }
+
+    pub fn split_first_chunk_mut<T, const N: usize>(s: &mut [T]) -> Option<(&mut [T; N], &mut [T])> {
+        if s.len() < N {
+            Option::None
+        } else {
+            let ptr = s.as_mut_ptr();
+            let rem = s.len() - N;
+            unsafe {
+                let head = &mut *(ptr as *mut [T; N]);
+                let tail = from_raw_parts_mut(ptr.add(N), rem);
+                Option::Some((head, tail))
+            }
+        }
+    }
+
+    pub fn split_last_chunk<T, const N: usize>(s: &[T]) -> Option<(&[T], &[T; N])> {
+        if s.len() < N {
+            Option::None
+        } else {
+            let off = s.len() - N;
+            let head = &s[..off];
+            let tail = unsafe { &*(s.as_ptr().add(off) as *const [T; N]) };
+            Option::Some((head, tail))
+        }
+    }
+
+    pub fn split_last_chunk_mut<T, const N: usize>(s: &mut [T]) -> Option<(&mut [T], &mut [T; N])> {
+        if s.len() < N {
+            Option::None
+        } else {
+            let off = s.len() - N;
+            let ptr = s.as_mut_ptr();
+            unsafe {
+                let head = from_raw_parts_mut(ptr, off);
+                let tail = &mut *(ptr.add(off) as *mut [T; N]);
+                Option::Some((head, tail))
+            }
+        }
+    }
+
     pub fn binary_search_by<T, F: FnMut(&T) -> crate::cmp::Ordering>(
         s: &[T],
         mut f: F,

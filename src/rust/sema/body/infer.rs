@@ -5828,6 +5828,14 @@ impl<'a> BodyChecker<'a> {
                     self.infer_untyped_assign_fallback(name, rem, tail)
                         .filter(|&t| !self.sema.types.is_unsized(t))
                 }),
+            PatKind::Or(pats) => pats
+                .iter()
+                .find_map(|p| self.infer_uninit_pat_ty(p, rem, tail, expected)),
+            PatKind::Path(segs) => self
+                .sema
+                .resolve_enum_variant_path(segs, self.mod_id, self.self_ty)
+                .map(|(et, _)| et)
+                .or_else(|| self.sema.resolve_type_path(segs, self.mod_id, self.self_ty)),
             PatKind::Tuple { elems, .. } => {
                 if elems.is_empty() {
                     return Some(TY_UNIT);
@@ -6288,18 +6296,26 @@ impl<'a> BodyChecker<'a> {
                         .and_then(|e| self.scan_expr_direct_concrete_assign(name, e))
                 }),
             ExprKind::IfLet {
+                pat,
                 scrutinee,
                 then_blk,
                 else_expr,
-                ..
             } => self
                 .scan_expr_direct_concrete_assign(name, scrutinee)
                 .or_else(|| {
-                    self.infer_direct_concrete_assign(
+                    let mark = self.hint_env.len();
+                    if let Some(sty) = self.quick_infer_expr_ty(scrutinee) {
+                        self.push_pat_hint_bindings(pat, sty, name);
+                    } else {
+                        self.push_pat_shadow_none(pat, name);
+                    }
+                    let res = self.infer_direct_concrete_assign(
                         name,
                         &then_blk.stmts,
                         then_blk.tail.as_deref(),
-                    )
+                    );
+                    self.hint_env.truncate(mark);
+                    res
                 })
                 .or_else(|| {
                     else_expr
@@ -6309,8 +6325,18 @@ impl<'a> BodyChecker<'a> {
             ExprKind::Match { scrutinee, arms } => self
                 .scan_expr_direct_concrete_assign(name, scrutinee)
                 .or_else(|| {
-                    arms.iter()
-                        .find_map(|a| self.scan_expr_direct_concrete_assign(name, &a.body))
+                    let sty = self.quick_infer_expr_ty(scrutinee);
+                    arms.iter().find_map(|a| {
+                        let mark = self.hint_env.len();
+                        if let Some(st) = sty {
+                            self.push_pat_hint_bindings(&a.pat, st, name);
+                        } else {
+                            self.push_pat_shadow_none(&a.pat, name);
+                        }
+                        let res = self.scan_expr_direct_concrete_assign(name, &a.body);
+                        self.hint_env.truncate(mark);
+                        res
+                    })
                 }),
             _ => None,
         }
@@ -6385,7 +6411,41 @@ impl<'a> BodyChecker<'a> {
         body: &Block,
         block_expected: Option<TypeId>,
     ) -> Option<TypeId> {
-        if !self.expr_has_unbound_generic_ret(scrutinee) {
+        fn expr_has_nested_infer_turbofish(e: &Expr) -> bool {
+            match &e.kind {
+                ExprKind::Path {
+                    parent_ty_args,
+                    ty_args,
+                    ..
+                } => {
+                    parent_ty_args.iter().any(|ga| {
+                        matches!(ga, GenericArg::Type(t) if super::ast_util::type_expr_has_infer(t))
+                    }) || ty_args.iter().any(|ga| {
+                        matches!(ga, GenericArg::Type(t) if super::ast_util::type_expr_has_infer(t))
+                    })
+                }
+                ExprKind::Call { callee, args } => {
+                    expr_has_nested_infer_turbofish(callee)
+                        || args.iter().any(expr_has_nested_infer_turbofish)
+                }
+                ExprKind::MethodCall {
+                    receiver,
+                    ty_args,
+                    args,
+                    ..
+                } => {
+                    ty_args.iter().any(|ga| {
+                        matches!(ga, GenericArg::Type(t) if super::ast_util::type_expr_has_infer(t))
+                    }) || expr_has_nested_infer_turbofish(receiver)
+                        || args.iter().any(expr_has_nested_infer_turbofish)
+                }
+                ExprKind::Try(inner) => expr_has_nested_infer_turbofish(inner),
+                _ => false,
+            }
+        }
+        if !self.expr_has_unbound_generic_ret(scrutinee)
+            && !expr_has_nested_infer_turbofish(scrutinee)
+        {
             return None;
         }
         if let PatKind::Ident { name, .. } = &pat.kind

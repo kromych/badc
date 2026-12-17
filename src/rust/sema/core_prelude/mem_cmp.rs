@@ -820,6 +820,26 @@ pub mod cmp {
         if Ord::cmp(&v1, &v2).is_ge() { v1 } else { v2 }
     }
 
+    #[inline]
+    pub fn min_by<T, F: crate::ops::FnOnce(&T, &T) -> Ordering>(v1: T, v2: T, compare: F) -> T {
+        if compare(&v1, &v2).is_le() { v1 } else { v2 }
+    }
+
+    #[inline]
+    pub fn max_by<T, F: crate::ops::FnOnce(&T, &T) -> Ordering>(v1: T, v2: T, compare: F) -> T {
+        if compare(&v1, &v2).is_ge() { v1 } else { v2 }
+    }
+
+    #[inline]
+    pub fn min_by_key<T, F: crate::ops::FnMut(&T) -> K, K: Ord>(v1: T, v2: T, mut f: F) -> T {
+        if Ord::cmp(&f(&v1), &f(&v2)).is_le() { v1 } else { v2 }
+    }
+
+    #[inline]
+    pub fn max_by_key<T, F: crate::ops::FnMut(&T) -> K, K: Ord>(v1: T, v2: T, mut f: F) -> T {
+        if Ord::cmp(&f(&v1), &f(&v2)).is_ge() { v1 } else { v2 }
+    }
+
     #[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Hash)]
     #[repr(transparent)]
     pub struct Reverse<T>(pub T);
@@ -1051,6 +1071,10 @@ pub mod ptr {
     }
     pub const fn from_mut<T>(r: &mut T) -> *mut T {
         r as *mut T
+    }
+    pub fn hash<T: ?Sized, S: crate::hash::Hasher>(hashee: *const T, state: &mut S) {
+        let a: usize = hashee as *const () as usize;
+        crate::hash::Hash::hash(&a, state);
     }
     pub unsafe fn drop_in_place<T>(_to_drop: *mut T) {}
     #[inline(always)]

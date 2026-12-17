@@ -4813,3 +4813,200 @@ fn main() -> i32 {
         42,
     );
 }
+
+#[test]
+fn phase24_rustc_bringup_waves19_to_22() {
+    run_rust_both(
+        r#"
+use std::borrow::Cow;
+use std::collections::HashSet;
+use std::io::Write as IoWrite;
+use std::mem::MaybeUninit;
+use std::num::NonZeroU32;
+use std::ptr;
+
+// 1. #![feature(auto_traits)] + From<D> blanket bound.
+pub unsafe auto trait MyAuto {}
+struct AutoTarget(u32);
+struct AutoPayload(u32);
+impl<T: MyAuto> From<T> for AutoTarget {
+    fn from(_: T) -> Self { AutoTarget(7) }
+}
+
+// 2. #![feature(type_alias_impl_trait)] + #[define_opaque].
+#[derive(Copy, Clone)]
+struct ErasedData<S: Copy> {
+    data: MaybeUninit<S>,
+}
+trait Erasable: Copy {
+    type Storage: Copy;
+}
+impl Erasable for u64 {
+    type Storage = [u8; 8];
+}
+type Erased<T: Erasable> = ErasedData<impl Copy>;
+
+#[define_opaque(Erased)]
+fn erase_val<T: Erasable>(v: T) -> Erased<T> {
+    ErasedData::<<T as Erasable>::Storage> {
+        data: unsafe { core::mem::transmute_copy(&v) },
+    }
+}
+#[define_opaque(Erased)]
+fn restore_val<T: Erasable>(e: Erased<T>) -> T {
+    let ErasedData { data }: ErasedData<<T as Erasable>::Storage> = e;
+    unsafe { core::mem::transmute_copy(&data) }
+}
+
+// 3. Macro 2.0 #[rustc_macro_transparency = "semiopaque"] + same-module item capture.
+struct LocalDefId(u32);
+struct OwnerId(u32);
+trait IntoKey<K> { fn into_key(self) -> K; }
+impl IntoKey<LocalDefId> for OwnerId { fn into_key(self) -> LocalDefId { LocalDefId(self.0) } }
+macro_rules! maybe_into_key {
+    (LocalDefId) => { impl IntoKey<LocalDefId> };
+    ($K:ty) => { $K };
+}
+#[rustc_macro_transparency = "semiopaque"]
+pub macro emit_fn($name:ident, $k:tt) {
+    fn $name(x: maybe_into_key!($k)) -> u32 { x.into_key().0 }
+}
+emit_fn!(accept_key, LocalDefId);
+
+// 4. Specialized builder chain (`Builder::source(...).bump(...).patches(...)`).
+struct Patch(u32);
+struct Builder<T> { base: u32, items: Vec<T> }
+impl<T> Builder<T> {
+    fn source(base: u32) -> Self { Builder { base, items: Vec::new() } }
+    fn bump(mut self, d: u32) -> Self { self.base += d; self }
+}
+impl Builder<Patch> {
+    fn patches(mut self, ps: Vec<Patch>) -> Self { self.items = ps; self }
+}
+
+// 5. RPIT early return Ok(None) 2-pass recheck.
+fn rpit_early(flag: bool) -> Result<Option<impl Iterator<Item = u32>>, ()> {
+    if flag {
+        return Ok(None);
+    }
+    Ok(Some([1u32, 2, 3].into_iter()))
+}
+
+// 6. const *const c_char from C-string literal.
+const EMPTY_CSTR: *const core::ffi::c_char = c"".as_ptr();
+
+// 7. Uninit or-pattern enum.
+enum Tag { A, B }
+
+// 8. Macro shadowing hygiene (exclude_outer_shadowed_idents).
+macro_rules! div_shadow {
+    ($v:expr) => {
+        let mut divisor = $v;
+        divisor += 1;
+        let _ = divisor;
+    };
+}
+
+// 9. dyn std::io::Write with write!.
+fn write_to_dyn_io(w: &mut dyn IoWrite, n: u32) {
+    let _ = write!(w, "n={n}");
+}
+
+fn main() -> i32 {
+    // Auto trait.
+    let at: AutoTarget = AutoPayload(1).into();
+    assert_eq!(at.0, 7);
+
+    // TAIT + #[define_opaque].
+    let erased = erase_val(12345u64);
+    assert_eq!(restore_val::<u64>(erased), 12345u64);
+
+    // Macro 2.0 semiopaque.
+    assert_eq!(accept_key(OwnerId(9)), 9);
+
+    // Specialized builder chain.
+    let b = Builder::source(10).bump(5).patches(vec![Patch(3), Patch(4)]);
+    assert_eq!(b.base, 15);
+    assert_eq!(b.items.len(), 2);
+
+    // RPIT early return.
+    assert!(rpit_early(true).unwrap().is_none());
+    let sum: u32 = rpit_early(false).unwrap().unwrap().sum();
+    assert_eq!(sum, 6);
+
+    // Const C-string ptr.
+    assert!(!EMPTY_CSTR.is_null());
+
+    // Uninit or-pattern.
+    let (Tag::A | Tag::B);
+
+    // Shadowing hygiene.
+    let divisor = 10u32;
+    div_shadow!(20u32);
+    assert_eq!(divisor, 10u32);
+
+    // dyn std::io::Write.
+    let mut buf: Vec<u8> = Vec::new();
+    write_to_dyn_io(&mut buf, 42);
+    assert_eq!(buf.as_slice(), b"n=42");
+
+    // slice::split_first_chunk / last_chunk + NonZero + ptr::hash.
+    let data: &[u8] = &[1, 2, 3, 4, 5, 6, 7, 8];
+    let mut rem = data;
+    let mut acc = 0u32;
+    while let Some((chunk, rest)) = rem.split_first_chunk() {
+        acc += u32::from_le_bytes(*chunk);
+        rem = rest;
+    }
+    assert_eq!(acc, u32::from_le_bytes([1, 2, 3, 4]) + u32::from_le_bytes([5, 6, 7, 8]));
+    let last4: &[u8; 4] = data.last_chunk().unwrap();
+    assert_eq!(last4, &[5, 6, 7, 8]);
+    let nz: NonZeroU32 = "7".parse().unwrap();
+    assert_eq!(nz.checked_add(3).unwrap().get(), 10);
+    assert_eq!(nz.saturating_add(5).get(), 12);
+
+    // Cow<'static, _> partial annotation .into() in match + alias HashSet + str::split.
+    let msg: Cow<'static, _> = match 1u8 {
+        0 => "zero".into(),
+        _ => String::from("one").into(),
+    };
+    assert_eq!(&*msg, "one");
+    type MySet<V> = HashSet<V>;
+    let mut hs = MySet::default();
+    let feats: Cow<'static, str> = Cow::Borrowed("+a,-b,+c");
+    for f in feats.split(',') {
+        if let Some(f) = f.strip_prefix("+") {
+            hs.insert(f);
+        }
+    }
+    assert_eq!(hs.len(), 2);
+
+    // for x in x shadowing vec inference + [].iter().map(f).
+    let mut xs = Vec::new();
+    xs.push(10u32);
+    let mut total = 0u32;
+    for xs in xs {
+        total += xs;
+    }
+    assert_eq!(total, 10);
+    let f = |x: &u32| *x + 1;
+    let m = match true {
+        true => [1u32, 2].iter().map(f),
+        false => [].iter().map(f),
+    };
+    assert_eq!(m.sum::<u32>(), 5);
+
+    // Option::into_flat_iter + Iterator::intersperse + core::ptr::hash.
+    let flat: Vec<u32> = Some([1u32, 2]).into_flat_iter().collect();
+    assert_eq!(flat, vec![1, 2]);
+    let isp: Vec<u32> = [1u32, 2, 3].into_iter().intersperse(0).collect();
+    assert_eq!(isp, vec![1, 0, 2, 0, 3]);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    ptr::hash(&total as *const u32, &mut hasher);
+
+    42
+}
+"#,
+        42,
+    );
+}

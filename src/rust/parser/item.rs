@@ -61,13 +61,23 @@ impl<'a> Parser<'a> {
 
     /// Parse one item, or a macro invocation expanding to zero or more items.
     pub(crate) fn parse_items_or_macro(&mut self) -> Result<Vec<Item>, RustError> {
+        let item_tok_start = self.pos;
         let attrs = self.parse_outer_attrs()?;
-        self.parse_items_with_attrs(attrs)
+        self.parse_items_with_attrs_from(attrs, item_tok_start)
     }
 
     pub(crate) fn parse_items_with_attrs(
         &mut self,
         attrs: Vec<Attr>,
+    ) -> Result<Vec<Item>, RustError> {
+        let item_tok_start = self.pos;
+        self.parse_items_with_attrs_from(attrs, item_tok_start)
+    }
+
+    fn parse_items_with_attrs_from(
+        &mut self,
+        attrs: Vec<Attr>,
+        item_tok_start: usize,
     ) -> Result<Vec<Item>, RustError> {
         let start = self.cur().span;
         let vis = self.parse_vis()?;
@@ -138,7 +148,13 @@ impl<'a> Parser<'a> {
                 (full_span, def)
             };
             def.origin_crate = self.crate_name.map(String::from);
-            def.def_imports = alloc::rc::Rc::clone(&self.cur_use_imports);
+            let is_non_opaque = attrs.iter().any(|a| {
+                a.path.last().map(String::as_str) == Some("rustc_macro_transparency")
+                    && matches!(&a.args, AttrArgs::EqStr(s) if s == "semiopaque" || s == "transparent")
+            });
+            if !is_non_opaque {
+                def.def_imports = alloc::rc::Rc::clone(&self.cur_use_imports);
+            }
             if self.cfg.attrs_enabled(&attrs) {
                 self.define_macro(def.clone());
                 if vis != Vis::Private {
@@ -298,6 +314,73 @@ impl<'a> Parser<'a> {
         {
             return Ok(expanded);
         }
+        let item_tok_end = self.pos;
+        let local_item_name: Option<&str> = match &item.kind {
+            ItemKind::Struct(d) => Some(&d.name),
+            ItemKind::Enum(d) => Some(&d.name),
+            ItemKind::Union(d) => Some(&d.name),
+            ItemKind::TypeAlias { name, .. } => Some(name.as_str()),
+            ItemKind::Trait(d) => Some(&d.name),
+            ItemKind::Fn(d) => Some(&d.name),
+            ItemKind::Const(d) => Some(&d.name),
+            ItemKind::Static(d) => Some(&d.name),
+            _ => None,
+        };
+        if let Some(iname) = local_item_name {
+            let mut full = Vec::with_capacity(2 + self.mod_prefix.len());
+            full.push(String::from("self"));
+            full.extend(self.mod_prefix.iter().cloned());
+            full.push(String::from(iname));
+            alloc::rc::Rc::make_mut(&mut self.cur_use_imports).insert(String::from(iname), full);
+        }
+        if matches!(
+            item.kind,
+            ItemKind::Struct(_) | ItemKind::Enum(_) | ItemKind::Union(_)
+        ) && item_tok_start < item_tok_end
+        {
+            let mut extra_items = Vec::new();
+            let mut derive_defs: Vec<macros::MacroDef> = Vec::new();
+            for attr in &item.attrs {
+                if attr.path.last().map(String::as_str) == Some("derive")
+                    && let AttrArgs::List(metas) = &attr.args
+                {
+                    for m in metas {
+                        if let AttrMeta::Word(w) = m {
+                            let segs: Vec<String> = w
+                                .trim_start_matches("::")
+                                .split("::")
+                                .map(String::from)
+                                .collect();
+                            if let Some(def) = self.lookup_macro_path(&segs)
+                                && def.is_macro_derive
+                            {
+                                derive_defs.push(def);
+                            }
+                        }
+                    }
+                }
+            }
+            if !derive_defs.is_empty() {
+                let raw_toks = self.tokens[item_tok_start..item_tok_end].to_vec();
+                for def in derive_defs {
+                    if let Ok(expanded) = self.expand_user_macro(&def, &raw_toks, item.span) {
+                        let mut sub = self.sub_parser_for_macro(expanded, &def);
+                        while !sub.at_eof() {
+                            match sub.parse_items_or_macro() {
+                                Ok(mut parsed) => extra_items.append(&mut parsed),
+                                Err(_) => break,
+                            }
+                        }
+                        self.merge_sub_macros(sub);
+                    }
+                }
+            }
+            if !extra_items.is_empty() {
+                let mut out = alloc::vec![item];
+                out.extend(extra_items);
+                return Ok(out);
+            }
+        }
         Ok(alloc::vec![item])
     }
 
@@ -414,10 +497,14 @@ impl<'a> Parser<'a> {
             let _ = self.eat_kw(Kw::Const);
             let _ = self.eat_kw(Kw::Unsafe);
             let _ = self.eat_kw(Kw::Const);
-            if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "auto") {
+            let is_auto = if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "auto") {
                 self.bump();
-            }
-            let decl = self.parse_trait_decl()?;
+                true
+            } else {
+                false
+            };
+            let mut decl = self.parse_trait_decl()?;
+            decl.is_auto = is_auto;
             let span = start.merge(decl.span);
             return Ok(Item {
                 attrs,
@@ -1184,6 +1271,7 @@ impl<'a> Parser<'a> {
                 supertrait_assocs,
                 items: Vec::new(),
                 is_alias: true,
+                is_auto: false,
                 span: start.merge(end),
             });
         }
@@ -1209,6 +1297,7 @@ impl<'a> Parser<'a> {
                 supertrait_assocs,
                 items: Vec::new(),
                 is_alias: false,
+                is_auto: false,
                 span: start.merge(end),
             });
         }
@@ -1225,6 +1314,7 @@ impl<'a> Parser<'a> {
             supertrait_assocs,
             items,
             is_alias: false,
+            is_auto: false,
             span: start.merge(end),
         })
     }
@@ -1880,12 +1970,15 @@ impl<'a> Parser<'a> {
                 true
             }
         };
+        let saved_use_imports = alloc::rc::Rc::clone(&self.cur_use_imports);
+        self.cur_use_imports = alloc::rc::Rc::new(alloc::collections::BTreeMap::new());
         self.push_macro_scope();
         let _inner_attrs = self.parse_inner_attrs()?;
         let mut items = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
             items.extend(self.parse_items_or_macro()?);
         }
+        self.cur_use_imports = saved_use_imports;
         let popped = if self.macros.len() > 1 {
             self.macros.pop()
         } else {
@@ -2315,6 +2408,7 @@ impl<'a> Parser<'a> {
                         name: String::from(local_name),
                         origin_crate: None,
                         local_inner_macros: false,
+                        is_macro_derive: false,
                         def_imports: alloc::rc::Rc::new(alloc::collections::BTreeMap::new()),
                         rules: alloc::rc::Rc::new(alloc::vec![MacroRule {
                             matcher: alloc::vec![MatcherItem::Repeat {

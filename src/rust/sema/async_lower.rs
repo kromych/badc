@@ -1456,6 +1456,7 @@ impl<'a> BodyChecker<'a> {
             self_ty: self.self_ty,
             ret_ty: explicit_ret.unwrap_or(TY_UNIT),
             is_inferring_ret: explicit_ret.is_none(),
+            rpit_needs_recheck: false,
             inferred_ret: None,
             provisional_try_ret: None,
             provisional_result_ok: explicit_ret

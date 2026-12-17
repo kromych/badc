@@ -2399,6 +2399,9 @@ pub mod path {
         pub fn metadata(&self) -> crate::io::Result<crate::fs::Metadata> {
             crate::fs::metadata(self)
         }
+        pub fn symlink_metadata(&self) -> crate::io::Result<crate::fs::Metadata> {
+            crate::fs::symlink_metadata(self)
+        }
     }
 
     impl crate::cmp::PartialEq for Path {

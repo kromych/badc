@@ -834,6 +834,7 @@ impl<'a> BodyChecker<'a> {
                     }
                     g
                 };
+                self.sema.modules[self.mod_id].types.remove(&s.name);
                 self.sema.modules[self.mod_id]
                     .generic_types
                     .insert(s.name.clone(), gid);
@@ -871,6 +872,7 @@ impl<'a> BodyChecker<'a> {
                     }
                     g
                 };
+                self.sema.modules[self.mod_id].types.remove(&u.name);
                 self.sema.modules[self.mod_id]
                     .generic_types
                     .insert(u.name.clone(), gid);
@@ -908,6 +910,7 @@ impl<'a> BodyChecker<'a> {
                     }
                     g
                 };
+                self.sema.modules[self.mod_id].types.remove(&e.name);
                 self.sema.modules[self.mod_id]
                     .generic_types
                     .insert(e.name.clone(), gid);
@@ -940,6 +943,7 @@ impl<'a> BodyChecker<'a> {
                     self.sema.local_generic_types.insert(key, g);
                     g
                 };
+                self.sema.modules[self.mod_id].types.remove(name);
                 self.sema.modules[self.mod_id]
                     .generic_types
                     .insert(name.clone(), gid);

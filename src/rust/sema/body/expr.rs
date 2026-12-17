@@ -5195,6 +5195,59 @@ impl<'a> BodyChecker<'a> {
                             expected
                                 .and_then(|e| self.sema.types.deref_inner(e))
                                 .map(|p| self.sema.types.intern_ptr(mutable, p))
+                        } else if let Some(exp_ty) = expected
+                            && let Some(exp_pointee) = self.sema.types.deref_inner(exp_ty)
+                            && let ExprKind::MethodCall {
+                                receiver: mrecv,
+                                method: mm,
+                                ty_args: mta,
+                                ..
+                            } = &sub.kind
+                            && mta.is_empty()
+                            && let Some(rty_raw) = self.quick_infer_expr_ty(mrecv)
+                        {
+                            let deref_tid = self.sema.core_trait_id("ops", "Deref");
+                            let mut cur = rty_raw;
+                            let mut found_sub_exp = None;
+                            for _ in 0..5 {
+                                let base = self.sema.types.deref_inner(cur).unwrap_or(cur);
+                                if let Some((_, _, fdecl, _, _, _)) = self
+                                    .sema
+                                    .find_generic_impl_method(base, mm)
+                                    .or_else(|| self.sema.find_trait_impl_method(base, mm, None))
+                                {
+                                    if !fdecl.generics.is_empty()
+                                        && let Some(TypeExpr {
+                                            kind:
+                                                TypeExprKind::Ref {
+                                                    mutable: ret_mut, ..
+                                                },
+                                            ..
+                                        }) = &fdecl.ret
+                                    {
+                                        found_sub_exp =
+                                            Some(self.sema.types.intern_ref(*ret_mut, exp_pointee));
+                                    }
+                                    break;
+                                }
+                                let next = self
+                                    .sema
+                                    .box_inner_ty(base)
+                                    .or_else(|| self.sema.rc_inner_ty(base))
+                                    .or_else(|| {
+                                        deref_tid.and_then(|dtid| {
+                                            self.sema.resolve_assoc_type(base, Some(dtid), "Target")
+                                        })
+                                    });
+                                let Some(nt) = next else {
+                                    break;
+                                };
+                                if nt == cur || nt == base {
+                                    break;
+                                }
+                                cur = nt;
+                            }
+                            found_sub_exp
                         } else {
                             None
                         };

@@ -6946,8 +6946,17 @@ impl<'a> BodyChecker<'a> {
             let byte_ref = self.sema.types.intern_ref(mut_byte_rem, byte_slice);
             let tup_exp = self.sema.types.intern_tuple(vec![exp, byte_ref]);
             self.check_expr(base, Some(tup_exp))?
-        } else if let (Some(exp), FieldName::Index(fidx), ExprKind::Call { callee, .. }) =
-            (expected, field, &base.kind)
+        } else if let (Some(exp), FieldName::Index(fidx)) = (expected, field)
+            && let Some((callee, cargs, is_try)) = match &base.kind {
+                ExprKind::Call { callee, args } => Some((callee.as_ref(), args.as_slice(), false)),
+                ExprKind::Try(inner) => match &inner.kind {
+                    ExprKind::Call { callee, args } => {
+                        Some((callee.as_ref(), args.as_slice(), true))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            }
             && let ExprKind::Path {
                 segs,
                 parent_ty_args,
@@ -6958,14 +6967,55 @@ impl<'a> BodyChecker<'a> {
             && let Some(gfid) = self.sema.resolve_generic_fn_path(segs, self.mod_id)
             && let Some(tup_exp) = {
                 let tpl = self.sema.generic_fns[gfid.0 as usize].clone();
-                if let Some(TypeExpr {
-                    kind: TypeExprKind::Tuple(elems),
-                    ..
-                }) = tpl.decl.ret.as_ref()
+                let tup_elems: Option<Vec<TypeExpr>> = tpl.decl.ret.as_ref().and_then(|ret_te| {
+                    let (_, exp_ret) = self.expand_type_alias_for_unify(tpl.mod_id, ret_te.clone());
+                    if is_try {
+                        if let TypeExprKind::Path {
+                            segs: rsegs,
+                            args: rargs,
+                        } = &exp_ret.kind
+                            && matches!(rsegs.last().map(String::as_str), Some("Result" | "Option"))
+                            && (rargs.len() == 1 || rargs.len() == 2)
+                            && let GenericArg::Type(ok_te) = &rargs[0]
+                            && let TypeExprKind::Tuple(elems) = &ok_te.kind
+                        {
+                            Some(elems.clone())
+                        } else {
+                            None
+                        }
+                    } else if let TypeExprKind::Tuple(elems) = &exp_ret.kind {
+                        Some(elems.clone())
+                    } else {
+                        None
+                    }
+                });
+                if let Some(elems) = tup_elems
                     && (*fidx as usize) < elems.len()
                 {
                     let mut inf_t = BTreeMap::new();
                     let mut inf_c = BTreeMap::new();
+                    let typed_params: Vec<&TypeExpr> = tpl
+                        .decl
+                        .params
+                        .iter()
+                        .filter_map(|p| match p {
+                            FnParam::Typed { ty, .. } => Some(ty),
+                            _ => None,
+                        })
+                        .collect();
+                    for (ca, pte) in cargs.iter().zip(typed_params.iter()) {
+                        if let Some(at) = self.quick_infer_expr_ty(ca) {
+                            self.sema.unify_type_expr(
+                                pte,
+                                at,
+                                &tpl.decl.generics,
+                                &mut inf_t,
+                                &mut inf_c,
+                                tpl.mod_id,
+                                None,
+                            );
+                        }
+                    }
                     self.sema.unify_type_expr(
                         &elems[*fidx as usize],
                         exp,
@@ -6978,7 +7028,7 @@ impl<'a> BodyChecker<'a> {
                     let mut resolved = Vec::with_capacity(elems.len());
                     let mut ok = !inf_t.is_empty() || !inf_c.is_empty();
                     if ok {
-                        for el in elems {
+                        for el in &elems {
                             if let Some(rt) =
                                 self.try_resolve_under(el, tpl.mod_id, None, None, &inf_t, &inf_c)
                             {

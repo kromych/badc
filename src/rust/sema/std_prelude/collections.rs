@@ -1009,6 +1009,13 @@ pub mod collections {
             pub fn len(&self) -> usize { self.map.len() }
             pub fn is_empty(&self) -> bool { self.map.is_empty() }
             pub fn clear(&mut self) { self.map.clear(); }
+            pub fn drain(&mut self) -> crate::vec::IntoIter<T> {
+                let mut out: Vec<T> = Vec::new();
+                for (k, _) in self.map.drain() {
+                    out.push(k);
+                }
+                out.into_iter()
+            }
             pub fn iter(&self) -> super::hash_map::Keys<T, ()> { self.map.keys() }
         }
 

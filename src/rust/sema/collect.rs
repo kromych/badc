@@ -1026,7 +1026,7 @@ impl Sema {
                         if !can_see_priv && src.private_types.contains(k) {
                             continue;
                         }
-                        if !dst.types.contains_key(k) {
+                        if !dst.types.contains_key(k) && !dst.explicit_generic_types.contains(k) {
                             dst.types.insert(k.clone(), v);
                             if !is_pub {
                                 dst.private_types.insert(k.clone());
@@ -1071,7 +1071,7 @@ impl Sema {
                         if !can_see_priv && src.private_generic_types.contains(k) {
                             continue;
                         }
-                        if !dst.generic_types.contains_key(k) {
+                        if !dst.generic_types.contains_key(k) && !dst.explicit_types.contains(k) {
                             dst.generic_types.insert(k.clone(), v);
                             if !is_pub {
                                 dst.private_generic_types.insert(k.clone());
@@ -1160,6 +1160,13 @@ impl Sema {
                             };
                         let dst = &mut self.modules[mod_id];
                         if let Some(v) = ty {
+                            if gid.is_none() {
+                                dst.explicit_types.insert(String::from(bind_name));
+                                if dst.generic_types.remove(bind_name).is_some() {
+                                    dst.private_generic_types.remove(bind_name);
+                                    *changed = true;
+                                }
+                            }
                             if dst.types.get(bind_name) != Some(&v) {
                                 dst.types.insert(String::from(bind_name), v);
                                 if !is_pub {
@@ -1173,6 +1180,13 @@ impl Sema {
                             }
                         }
                         if let Some(v) = gid {
+                            if ty.is_none() {
+                                dst.explicit_generic_types.insert(String::from(bind_name));
+                                if dst.types.remove(bind_name).is_some() {
+                                    dst.private_types.remove(bind_name);
+                                    *changed = true;
+                                }
+                            }
                             if dst.generic_types.get(bind_name) != Some(&v) {
                                 dst.generic_types.insert(String::from(bind_name), v);
                                 if !is_pub {

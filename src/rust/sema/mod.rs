@@ -119,6 +119,8 @@ pub(crate) struct ModuleScope {
     pub private_submodules: HashSet<String>,
     pub private_types: HashSet<String>,
     pub private_generic_types: HashSet<String>,
+    pub explicit_types: HashSet<String>,
+    pub explicit_generic_types: HashSet<String>,
 }
 
 impl ModuleScope {

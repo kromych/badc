@@ -1541,6 +1541,41 @@ pub mod slice {
         lo
     }
 
+    pub fn partition_dedup_by<T, F: FnMut(&mut T, &mut T) -> bool>(
+        s: &mut [T],
+        mut same_bucket: F,
+    ) -> (&mut [T], &mut [T]) {
+        let len = s.len();
+        if len <= 1 {
+            return s.split_at_mut(len);
+        }
+        let mut next_read: usize = 1;
+        let mut next_write: usize = 1;
+        while next_read < len {
+            let ptr = s.as_mut_ptr();
+            let is_same = unsafe { same_bucket(&mut *ptr.add(next_read), &mut *ptr.add(next_write - 1)) };
+            if !is_same {
+                if next_read != next_write {
+                    s.swap(next_read, next_write);
+                }
+                next_write += 1;
+            }
+            next_read += 1;
+        }
+        s.split_at_mut(next_write)
+    }
+
+    pub fn partition_dedup<T: crate::cmp::PartialEq>(s: &mut [T]) -> (&mut [T], &mut [T]) {
+        partition_dedup_by(s, |a, b| a == b)
+    }
+
+    pub fn partition_dedup_by_key<T, K: crate::cmp::PartialEq, F: FnMut(&mut T) -> K>(
+        s: &mut [T],
+        mut key: F,
+    ) -> (&mut [T], &mut [T]) {
+        partition_dedup_by(s, |a, b| key(a) == key(b))
+    }
+
     pub struct ArrayWindows<T, const N: usize> {
         data: &[T],
         idx: usize,

@@ -1286,7 +1286,68 @@ impl<'a> BodyChecker<'a> {
                             span: then_blk.span,
                         }
                     } else {
-                        self.check_block_inner(then_blk, expected)?
+                        let else_partial_te = if expected.is_none()
+                            && self.expected_partial_ty.is_none()
+                            && let Some(ee) = else_expr.as_deref()
+                        {
+                            let mut inner = ee;
+                            while let ExprKind::Block { block: b, .. } = &inner.kind {
+                                if b.stmts.is_empty()
+                                    && let Some(t) = b.tail.as_deref()
+                                {
+                                    inner = t;
+                                } else {
+                                    break;
+                                }
+                            }
+                            if let ExprKind::Call { callee, args } = &inner.kind
+                                && args.is_empty()
+                                && let ExprKind::Path {
+                                    segs,
+                                    parent_ty_args,
+                                    ty_args,
+                                } = &callee.kind
+                                && segs.len() >= 2
+                                && parent_ty_args.is_empty()
+                                && ty_args.is_empty()
+                                && matches!(
+                                    segs.last().map(String::as_str),
+                                    Some("default" | "new")
+                                )
+                                && let Some(cgid) = self
+                                    .sema
+                                    .resolve_generic_type_path(&segs[..segs.len() - 1], self.mod_id)
+                            {
+                                let arity = self.sema.generic_types[cgid.0 as usize].generics.len();
+                                Some(TypeExpr {
+                                    kind: TypeExprKind::Path {
+                                        segs: segs[..segs.len() - 1].to_vec(),
+                                        args: (0..arity)
+                                            .map(|_| {
+                                                GenericArg::Type(TypeExpr {
+                                                    kind: TypeExprKind::Infer,
+                                                    span: inner.span,
+                                                })
+                                            })
+                                            .collect(),
+                                    },
+                                    span: inner.span,
+                                })
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                        if let Some(pte) = else_partial_te {
+                            let prev_ep =
+                                self.expected_partial_ty.replace((self.mod_id, pte, None));
+                            let r = self.check_block_inner(then_blk, None);
+                            self.expected_partial_ty = prev_ep;
+                            r?
+                        } else {
+                            self.check_block_inner(then_blk, expected)?
+                        }
                     };
                     self.pop_scope();
                     let (else_body, ty) = if let Some(ee) = else_expr {
@@ -8022,11 +8083,16 @@ impl<'a> BodyChecker<'a> {
         elem_ty: TypeId,
         span: Span,
     ) -> Option<TypeId> {
-        let (tname, tmod, tgens) = {
+        let eff_tgid = self.unwrap_generic_type_alias(tgid);
+        let eff_name = self.sema.generic_types[eff_tgid.0 as usize].name.clone();
+        let (tmod, tgens) = {
             let tpl = &self.sema.generic_types[tgid.0 as usize];
-            (tpl.name.clone(), tpl.mod_id, tpl.generics.clone())
+            (tpl.mod_id, tpl.generics.clone())
         };
-        let is_map = matches!(tname.as_str(), "BTreeMap" | "HashMap" | "IndexMap");
+        let is_map = matches!(
+            eff_name.as_str(),
+            "BTreeMap" | "HashMap" | "IndexMap" | "UnordMap"
+        );
         let mut margs = if is_map {
             let TypeKind::Tuple(tt) = self.sema.types.get(elem_ty) else {
                 return None;

@@ -443,6 +443,12 @@ pub mod env {
         pub const DLL_SUFFIX: &str = ".so";
         #[cfg(target_os = "windows")]
         pub const DLL_SUFFIX: &str = ".dll";
+        #[cfg(target_os = "macos")]
+        pub const DLL_EXTENSION: &str = "dylib";
+        #[cfg(target_os = "linux")]
+        pub const DLL_EXTENSION: &str = "so";
+        #[cfg(target_os = "windows")]
+        pub const DLL_EXTENSION: &str = "dll";
         #[cfg(windows)]
         pub const EXE_SUFFIX: &str = ".exe";
         #[cfg(not(windows))]

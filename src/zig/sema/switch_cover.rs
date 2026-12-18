@@ -4,6 +4,7 @@
 
 use alloc::format;
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::zig::ast::{ExprKind, StmtKind, SwitchCase, SwitchProng};
@@ -38,8 +39,9 @@ impl FnAnalyzer<'_> {
         span: Span,
     ) {
         let else_prong = prongs.iter().find(|p| p.is_else);
-        let has_under =
-            (prongs.iter().flat_map(|p| &p.cases)).any(|c| matches!(c, SwitchCase::Unnamed));
+        let under_prong =
+            (prongs.iter()).find(|p| p.cases.iter().any(|c| matches!(c, SwitchCase::Unnamed)));
+        let has_under = under_prong.is_some();
         let Some(ty) = self.switch_tag_type(cond_ty, span) else {
             return;
         };
@@ -58,6 +60,18 @@ impl FnAnalyzer<'_> {
             }
             Domain::AnyError => return,
             Domain::Named(names, open, what) => {
+                // A union holds only its fields' tags, whatever its tag
+                // type's mode, so `_` names none of its values.
+                let union = matches!(self.sema.types.get(cond_ty), TypeKind::Union(_));
+                if let (true, true, Some(p)) = (union, open, under_prong) {
+                    let msg = "'_' prong only allowed when switching on non-exhaustive enums";
+                    let notes = vec![
+                        (p.span, String::from("'_' prong here")),
+                        (span, String::from("consider using 'else'")),
+                    ];
+                    return self.sema.err_with_notes(self.file, span, msg, notes);
+                }
+                let open = open && !union;
                 let covered = self.switch_items(prongs, ty, env);
                 let missing: Vec<(Span, String)> = (names.iter())
                     .filter(|(v, _)| !covered.iter().any(|(lo, hi)| lo <= v && v <= hi))

@@ -12446,6 +12446,59 @@ pub fn main() u8 {
     }
 }
 
+/// A union whose tag type is a non-exhaustive enum holds only the tags of
+/// its fields: a switch on it is covered by its fields, an `else` after all
+/// of them is unreachable, and `_` names no value.
+#[test]
+fn a_union_over_a_non_exhaustive_tag_is_covered_by_its_fields() {
+    run_zig_both(
+        r#"
+const Kind = enum(u8) { a = 1, b = 7, _ };
+const U = union(Kind) { a: u8, b: u16 };
+fn get(u: U) u16 {
+    return switch (u) {
+        .a => |v| v,
+        .b => |v| v + 1,
+    };
+}
+fn ptr(u: *U) void {
+    switch (u.*) {
+        .a => |*v| v.* += 1,
+        .b => {},
+    }
+}
+pub fn main() u8 {
+    var u: U = .{ .a = 40 };
+    ptr(&u);
+    const w: U = .{ .b = 0 };
+    return @intCast(get(u) + get(w));
+}
+"#,
+        42,
+    );
+    let decls =
+        "const Kind = enum(u8) { a = 1, b = 7, _ };\nconst U = union(Kind) { a: u8, b: u16 };";
+    for (prong, want) in [
+        (
+            "else => 3,",
+            "unreachable else prong; all cases already handled",
+        ),
+        (
+            "_ => 3,",
+            "'_' prong only allowed when switching on non-exhaustive enums",
+        ),
+    ] {
+        let src = format!(
+            "{decls}\nfn get(u: U) u8 {{ return switch (u) {{ .a => 1, .b => 2, {prong} }}; }}\npub fn main() u8 {{ return get(.{{ .a = 0 }}); }}"
+        );
+        let errs = compile_errors(&src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{prong}: {errs:?}"
+        );
+    }
+}
+
 #[test]
 fn an_inferred_error_set_holds_the_errors_its_function_returns() {
     run_zig_both(

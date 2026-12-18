@@ -192,6 +192,7 @@ pub fn compile_graph_with_links(
         test_mode: opts.test_mode,
         freestanding: opts.freestanding,
         no_fp_regs: opts.no_fp_regs,
+        debug_info: true,
     };
     let links = core::mem::take(&mut hir.native_links);
     Ok((

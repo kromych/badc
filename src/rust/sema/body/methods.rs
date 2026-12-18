@@ -9902,7 +9902,49 @@ impl<'a> BodyChecker<'a> {
         if let ExprKind::Call { callee, args } = &expr.kind
             && args.len() == 1
             && let ExprKind::Path { segs, .. } = &callee.kind
-            && segs.last().map(String::as_str) == Some("from_fn")
+            && let Some(cname) = segs.last().map(String::as_str)
+            && matches!(cname, "from_fn" | "once_with")
+        {
+            let ret_ty = if cname == "once_with" {
+                Some(item_ty)
+            } else {
+                self.sema.core_option_gid().and_then(|opt_gid| {
+                    self.sema
+                        .instantiate_generic_type_mono(
+                            opt_gid,
+                            vec![MonoArg::Type(item_ty)],
+                            expr.span,
+                        )
+                        .ok()
+                })
+            };
+            if let Some(rt) = ret_ty {
+                let saved = self.expected_closure_sig.replace((Vec::new(), Some(rt)));
+                let res = self.check_expr(expr, None);
+                self.expected_closure_sig = saved;
+                return res;
+            }
+        }
+        if let ExprKind::MethodCall {
+            receiver,
+            method: fm,
+            ty_args: fta,
+            args: fargs,
+        } = &expr.kind
+            && fm == "flatten"
+            && fta.is_empty()
+            && fargs.is_empty()
+            && matches!(
+                &receiver.kind,
+                ExprKind::Call { callee, args }
+                    if args.len() == 1
+                        && matches!(
+                            &callee.kind,
+                            ExprKind::Path { segs, .. }
+                                if matches!(segs.last().map(String::as_str), Some("once_with" | "once" | "from_fn"))
+                        )
+            )
+            && !self.sema.types.is_unsized(item_ty)
             && let Some(opt_gid) = self.sema.core_option_gid()
             && let Ok(opt_ty) = self.sema.instantiate_generic_type_mono(
                 opt_gid,
@@ -9910,12 +9952,17 @@ impl<'a> BodyChecker<'a> {
                 expr.span,
             )
         {
-            let saved = self
-                .expected_closure_sig
-                .replace((Vec::new(), Some(opt_ty)));
-            let res = self.check_expr(expr, None);
-            self.expected_closure_sig = saved;
-            return res;
+            let hrecv = self.check_iter_expr_with_item_hint(receiver, opt_ty)?;
+            return self.check_method_call_on_hir(
+                hrecv,
+                receiver.span,
+                fm,
+                fta,
+                fargs,
+                None,
+                expr.span,
+                0,
+            );
         }
         if let ExprKind::IfLet {
             pat,
@@ -10941,7 +10988,7 @@ impl<'a> BodyChecker<'a> {
                     if matches!(
                         am.as_str(),
                         "map" | "filter_map" | "flat_map" | "chain" | "into_iter" | "iter"
-                            | "cloned" | "copied" | "rev"
+                            | "cloned" | "copied" | "rev" | "flatten"
                     )
             )
             && let Some(iter_tid) = self.sema.core_trait_id("iter", "Iterator")

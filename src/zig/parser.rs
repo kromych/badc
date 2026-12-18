@@ -41,6 +41,27 @@ impl Parser {
         }
     }
 
+    /// Record the `@fieldParentPtr` an `@alignCast` reaches through a chain
+    /// of pointer casts, as AstGen folds the chain into one instruction.
+    fn mark_align_cast_parent(&mut self, args: &[ExprId]) {
+        let mut e = match args {
+            [e] => *e,
+            _ => return,
+        };
+        while let ExprKind::BuiltinCall { name, args } = &self.ast.expr(e).kind {
+            match (name.as_str(), args.as_slice()) {
+                ("fieldParentPtr", [_, field_ptr]) => {
+                    self.ast.align_cast_parents.insert(*field_ptr);
+                    return;
+                }
+                ("ptrCast" | "alignCast" | "addrSpaceCast" | "constCast" | "volatileCast", [a]) => {
+                    e = *a
+                }
+                _ => return,
+            }
+        }
+    }
+
     fn peek(&self) -> &TokenKind {
         self.tokens
             .get(self.pos)
@@ -1779,6 +1800,9 @@ impl Parser {
                 self.bump();
                 self.expect(&TokenKind::LParen, "'(' after builtin");
                 let args = self.parse_arg_list();
+                if name == "alignCast" {
+                    self.mark_align_cast_parent(&args);
+                }
                 self.alloc_expr(
                     ExprKind::BuiltinCall { name, args },
                     start.merge(self.prev_span()),

@@ -11204,6 +11204,16 @@ impl<'a> FnAnalyzer<'a> {
                         .then_some(u.payload_offset),
                     _ => None,
                 };
+                let idx = match self.sema.types.get(parent_ty) {
+                    TypeKind::Struct(s) => s.fields.iter().position(|f| f.name == fname),
+                    TypeKind::Union(u) => u.fields.iter().position(|f| f.name == fname),
+                    _ => None,
+                };
+                if let Some(idx) = idx
+                    && !(self.sema).field_parent_ptr_aligned(self.file, span, args[1], dst, idx)
+                {
+                    return self.void_expr(span);
+                }
                 let Some(offset) = offset.map(|o| o as i64) else {
                     let at = self.expr_span(args[0]);
                     if !self

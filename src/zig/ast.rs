@@ -30,6 +30,10 @@ pub struct AstFile {
     /// The identifier expressions spelled `@"..."`: they name a
     /// declaration even where the name is a primitive's.
     pub quoted_idents: BTreeSet<ExprId>,
+    /// The field pointer operands of the `@fieldParentPtr` calls a chain of
+    /// pointer casts with an `@alignCast` wraps: those may increase the
+    /// pointer's alignment.
+    pub align_cast_parents: BTreeSet<ExprId>,
 }
 
 impl AstFile {

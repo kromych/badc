@@ -279,7 +279,7 @@ impl Sema {
                 };
                 let at = |e: ExprId| self.files[file.0 as usize].ast.expr(e).span;
                 let spans = (at(args[0]), at(args[1]), span);
-                self.comptime_field_parent_ptr(file, spans, &fname, ptr, dst)
+                self.comptime_field_parent_ptr(file, spans, (&fname, args[1]), ptr, dst)
             }
             "field" => {
                 let base = self.arg_val(file, cid, frame, *args.first()?, None)?;
@@ -483,11 +483,98 @@ impl Sema {
     /// `@fieldParentPtr(fname, ptr)` at comptime, of the pointer type `dst`:
     /// the pointer to the parent whose field `fname` `ptr` points to, under
     /// the checks of Zig's `zirFieldParentPtr`.
+    /// Zig's rule that `@fieldParentPtr` not increase the alignment of the
+    /// pointer unless an `@alignCast` wraps it: the field pointer the parent
+    /// pointer type `dst` implies for field `idx` is aligned as Zig's
+    /// `fieldPtrAlign` gives, and `dst` asks for no more. Reports and
+    /// returns false when it does.
+    pub(crate) fn field_parent_ptr_aligned(
+        &mut self,
+        file: FileId,
+        span: Span,
+        field_ptr: ExprId,
+        dst: TypeId,
+        idx: usize,
+    ) -> bool {
+        let TypeKind::Pointer(p) = self.types.get(dst).clone() else {
+            return true;
+        };
+        if self.files[file.0 as usize]
+            .ast
+            .align_cast_parents
+            .contains(&field_ptr)
+        {
+            return true;
+        }
+        let parent_align = match p.align {
+            Some(a) if a > 0 => u64::from(a),
+            _ => self.align_of(p.child),
+        };
+        let (field_align, field) = match self.types.get(p.child).clone() {
+            TypeKind::Struct(s) if s.fields[idx].is_comptime => return true,
+            TypeKind::Struct(s) => {
+                let f = &s.fields[idx];
+                let natural = if f.align != 0 {
+                    f.align
+                } else {
+                    self.align_of(f.ty)
+                };
+                let field_align = match s.layout {
+                    ContainerLayout::Packed => parent_align,
+                    ContainerLayout::Extern if f.offset == 0 => parent_align,
+                    ContainerLayout::Extern => parent_align.min(1 << f.offset.trailing_zeros()),
+                    ContainerLayout::Auto => parent_align.min(natural),
+                };
+                let field = match s.is_tuple {
+                    true => format!("tuple field '{idx}'"),
+                    false => format!("struct field '{}'", f.name),
+                };
+                (field_align, field)
+            }
+            TypeKind::Union(u) => {
+                let f = &u.fields[idx];
+                let natural = if f.align != 0 {
+                    f.align
+                } else {
+                    self.align_of(f.ty)
+                };
+                let field_align = match u.layout {
+                    ContainerLayout::Auto => parent_align.min(natural),
+                    _ => parent_align,
+                };
+                (field_align, format!("union field '{}'", f.name))
+            }
+            _ => return true,
+        };
+        if field_align >= parent_align {
+            return true;
+        }
+        let ptr_name = self.types.type_name(dst);
+        let notes = vec![
+            (
+                span,
+                format!("parent pointer type `{ptr_name}` has alignment {parent_align}"),
+            ),
+            (span, format!("{field} limits alignment to {field_align}")),
+            (
+                span,
+                String::from("use @alignCast to assert pointer alignment"),
+            ),
+        ];
+        self.err_with_notes(
+            file,
+            span,
+            "@fieldParentPtr increases pointer alignment",
+            notes,
+        );
+        false
+    }
+
     fn comptime_field_parent_ptr(
         &mut self,
         file: FileId,
         (name_at, ptr_at, span): (Span, Span, Span),
-        fname: &str,
+        (fname, field_ptr): (&str, ExprId),
         ptr: TypedComptime,
         dst: TypeId,
     ) -> Option<TypedComptime> {
@@ -516,6 +603,9 @@ impl Sema {
             }
             return None;
         };
+        if !self.field_parent_ptr_aligned(file, span, field_ptr, dst, idx) {
+            return None;
+        }
         let val = match ptr.val {
             ComptimeVal::RuntimeValue => ComptimeVal::RuntimeValue,
             ComptimeVal::Ptr(ComptimePtr::Global { id, offset: at }) => {

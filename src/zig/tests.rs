@@ -9874,6 +9874,72 @@ pub fn main() u8 {
     );
 }
 
+/// `@fieldParentPtr` may not increase the pointer's alignment unless an
+/// `@alignCast` in its cast chain asserts it: the field pointer the parent
+/// pointer type implies is aligned to the lesser of the parent's alignment
+/// and the field's (a default-layout aggregate), the alignment its offset
+/// leaves (an extern struct), or the parent's (a packed one).
+#[test]
+fn a_field_parent_pointer_does_not_increase_alignment_unasserted() {
+    run_zig_both(
+        r#"
+const Base = struct { tag: u8 };
+const A = struct { x: u32, base: Base };
+const E = extern struct { a: u64, b: u64, c: u32 };
+fn up(b: *Base) *A {
+    return @alignCast(@fieldParentPtr("base", b));
+}
+fn upConst(b: *const Base) *const A {
+    return @constCast(@alignCast(@fieldParentPtr("base", b)));
+}
+fn loose(b: *Base) *align(1) A {
+    return @fieldParentPtr("base", b);
+}
+fn fromB(b: *u64) *E {
+    return @fieldParentPtr("b", b);
+}
+const ca = A{ .x = 5, .base = .{ .tag = 1 } };
+const cp: *const A = @alignCast(@fieldParentPtr("base", &ca.base));
+pub fn main() u8 {
+    var a = A{ .x = 30, .base = .{ .tag = 2 } };
+    var e = E{ .a = 1, .b = 2, .c = 3 };
+    const n = up(&a.base).x + upConst(&a.base).x / 10 + loose(&a.base).x / 30;
+    return @intCast(n + fromB(&e.b).c + cp.x);
+}
+"#,
+        42,
+    );
+    let a = "const Base = struct { tag: u8 }; const A = struct { x: u32, base: Base };";
+    for body in [
+        format!(
+            r#"{a} fn up(b: *Base) *A {{ return @fieldParentPtr("base", b); }}
+pub fn main() u8 {{ var x = A{{ .x = 1, .base = .{{ .tag = 2 }} }}; return @intCast(up(&x.base).x); }}"#
+        ),
+        String::from(
+            r#"const E = extern struct { a: u64, c: u32, d: u32 };
+fn up(d: *u32) *E { return @fieldParentPtr("d", d); }
+pub fn main() u8 { var e = E{ .a = 1, .c = 2, .d = 3 }; return @intCast(up(&e.d).c); }"#,
+        ),
+        format!(
+            r#"{a} const ca = A{{ .x = 5, .base = .{{ .tag = 1 }} }};
+const cp: *const A = @fieldParentPtr("base", &ca.base);
+pub fn main() u8 {{ return @intCast(cp.x); }}"#
+        ),
+        String::from(
+            r#"const U = union { a: u8, b: u64 };
+fn up(a: *u8) *U { return @fieldParentPtr("a", a); }
+pub fn main() u8 { var u = U{ .a = 1 }; return up(&u.a).a; }"#,
+        ),
+    ] {
+        let errs = compile_errors(&body);
+        let want = "@fieldParentPtr increases pointer alignment";
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{body}: {errs:?}"
+        );
+    }
+}
+
 #[test]
 fn the_builtin_target_lists_zigs_architectures_and_systems() {
     run_zig_both(

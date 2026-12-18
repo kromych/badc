@@ -3754,7 +3754,7 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         #[cfg(feature = "std")]
         let emit_start = time_passes_enabled().then(std::time::Instant::now);
         const STREAM_THRESHOLD: usize = 32_768;
-        const STREAM_CHUNK: usize = 8192;
+        const STREAM_CHUNK: usize = 1024;
         let mut emit_allocated =
             |func_ssa: FunctionSsa, alloc_for: super::reg_alloc::Allocation| {
                 let entry = super::FunctionEntry::of(&func_ssa, &native);

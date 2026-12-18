@@ -367,10 +367,27 @@ pub(crate) fn drop_unreachable_funcs(
     )
     .func_pcs;
     if live.len() < funcs.len() {
+        let dropped = funcs.len() - live.len();
         funcs.retain(|f| live.contains(&f.ent_pc));
         funcs.shrink_to_fit();
+        if dropped >= 1024 {
+            maybe_trim_heap();
+        }
     }
 }
+
+#[cfg(all(feature = "std", target_os = "linux", target_env = "gnu"))]
+fn maybe_trim_heap() {
+    unsafe extern "C" {
+        fn malloc_trim(pad: usize) -> core::ffi::c_int;
+    }
+    unsafe {
+        let _ = malloc_trim(0);
+    }
+}
+
+#[cfg(not(all(feature = "std", target_os = "linux", target_env = "gnu")))]
+fn maybe_trim_heap() {}
 
 pub(crate) fn drop_unreachable_statics(
     funcs: &mut Vec<FunctionSsa>,

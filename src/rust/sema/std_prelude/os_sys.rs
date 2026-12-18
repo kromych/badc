@@ -2510,36 +2510,56 @@ pub mod panic {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[repr(C, align(16))]
     struct __CatchFrame {
         jmp: [u64; 64],
         prev: *mut __CatchFrame,
         payload: crate::option::Option<crate::boxed::Box<dyn crate::any::Any>>,
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     static mut __BADC_CATCH_FRAME: *mut __CatchFrame = core::ptr::null_mut();
 
     #[cfg(unix)]
+    unsafe extern "C" {
+        fn _setjmp(env: *mut u8) -> i32;
+        fn _longjmp(env: *mut u8, val: i32) -> !;
+    }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    unsafe extern "C" {
+        fn setjmp(env: *mut u8, frame: *mut u8) -> i32;
+        fn longjmp(env: *mut u8, val: i32) -> !;
+    }
+    #[cfg(all(windows, target_arch = "aarch64"))]
+    unsafe extern "C" {
+        fn __c5_aarch64_setjmp(env: *mut u8) -> i32;
+        fn __c5_aarch64_longjmp(env: *mut u8, val: i32) -> !;
+    }
+
+    #[cfg(any(unix, windows))]
     #[inline(never)]
     pub unsafe fn __badc_try_unwind() {
-        unsafe extern "C" {
-            fn _longjmp(env: *mut u8, val: i32) -> !;
-        }
         let frame = unsafe { __BADC_CATCH_FRAME };
         if !frame.is_null() {
+            #[cfg(unix)]
             unsafe {
                 _longjmp(frame as *mut u8, 1);
+            }
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            unsafe {
+                let env = (((frame as usize) + 15usize) & !15usize) as *mut u8;
+                longjmp(env, 1);
+            }
+            #[cfg(all(windows, target_arch = "aarch64"))]
+            unsafe {
+                __c5_aarch64_longjmp(frame as *mut u8, 1);
             }
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[inline(never)]
     pub fn catch_unwind<F: FnOnce() -> R, R>(f: F) -> crate::result::Result<R, crate::boxed::Box<dyn crate::any::Any>> {
-        unsafe extern "C" {
-            fn _setjmp(env: *mut u8) -> i32;
-        }
         let _keep: unsafe fn() = __badc_try_unwind;
         let _ = _keep;
         unsafe {
@@ -2550,7 +2570,16 @@ pub mod panic {
             };
             let frame_ptr = &mut frame as *mut __CatchFrame;
             __BADC_CATCH_FRAME = frame_ptr;
-            if _setjmp(frame_ptr as *mut u8) == 0 {
+            #[cfg(unix)]
+            let jumped = _setjmp(frame_ptr as *mut u8);
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            let jumped = setjmp(
+                (((frame_ptr as usize) + 15usize) & !15usize) as *mut u8,
+                core::ptr::null_mut(),
+            );
+            #[cfg(all(windows, target_arch = "aarch64"))]
+            let jumped = __c5_aarch64_setjmp(frame_ptr as *mut u8);
+            if jumped == 0 {
                 let res = f();
                 __BADC_CATCH_FRAME = (*frame_ptr).prev;
                 crate::result::Result::Ok(res)
@@ -2566,12 +2595,12 @@ pub mod panic {
             }
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     pub fn catch_unwind<F: FnOnce() -> R, R>(f: F) -> crate::result::Result<R, crate::boxed::Box<dyn crate::any::Any>> {
         crate::result::Result::Ok(f())
     }
     pub fn resume_unwind(payload: crate::boxed::Box<dyn crate::any::Any>) -> ! {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         unsafe {
             let frame = __BADC_CATCH_FRAME;
             if !frame.is_null() {
@@ -2581,12 +2610,12 @@ pub mod panic {
                 let _ = payload;
             }
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         let _ = payload;
         panic!("resume_unwind")
     }
     pub fn panic_any<M>(msg: M) -> ! {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         unsafe {
             let frame = __BADC_CATCH_FRAME;
             if !frame.is_null() {
@@ -2597,7 +2626,7 @@ pub mod panic {
                 let _ = msg;
             }
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         let _ = msg;
         panic!("panic_any")
     }

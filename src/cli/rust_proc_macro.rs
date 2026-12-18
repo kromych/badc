@@ -4163,6 +4163,7 @@ fn run_and_splice(
                 initial_macros: Some(eff_local_macros),
                 mod_loader: None,
                 file_loader: None,
+                bytes_loader: None,
                 env_loader: Some(&env_lookup),
                 proc_macro_expander: if func_pm.is_empty() {
                     None

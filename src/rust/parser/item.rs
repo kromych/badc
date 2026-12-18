@@ -2164,6 +2164,27 @@ impl<'a> Parser<'a> {
             }
             loader(raw)
         };
+        let parent_bytes_loader = self.bytes_loader;
+        let nested_bytes_loader = |raw: &str| {
+            let loader = parent_bytes_loader?;
+            let is_win_abs = raw.as_bytes().get(1) == Some(&b':');
+            if !raw.starts_with('/')
+                && !raw.starts_with('\\')
+                && !is_win_abs
+                && let Some(dir) = inc_dir
+            {
+                let sep = if dir.contains('\\') { '\\' } else { '/' };
+                let joined = if sep == '\\' && raw.contains('/') {
+                    alloc::format!("{dir}\\{}", raw.replace('/', "\\"))
+                } else {
+                    alloc::format!("{dir}{sep}{raw}")
+                };
+                if let Some(res) = loader(&joined) {
+                    return Some(res);
+                }
+            }
+            loader(raw)
+        };
         let parent_mod_loader = self.mod_loader;
         let nested_mod_loader = |prefix: &[String], mname: &str, explicit_path: Option<&str>| {
             if tag_include_dir
@@ -2217,6 +2238,8 @@ impl<'a> Parser<'a> {
                 None
             },
             file_loader: parent_loader.map(|_| &nested_loader as super::FileLoaderFn<'_>),
+            bytes_loader: parent_bytes_loader
+                .map(|_| &nested_bytes_loader as super::BytesLoaderFn<'_>),
             env_loader: self.env_loader,
             proc_macro_expander: self.proc_macro_expander,
             disable_builtin_bitfield: self.disable_builtin_bitfield,

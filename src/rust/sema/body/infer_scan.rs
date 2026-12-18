@@ -919,9 +919,8 @@ impl<'a> BodyChecker<'a> {
                 // For non-generic concrete types with explicit `From<U>` impls (e.g. error enums
                 // like `WorkerError` implementing `From<Cancelled>`), `x` may have source type
                 // `U` instead of `expected`, so avoid guessing `expected`.
-                let has_explicit_from = !self.sema.mono_type_origin.contains_key(&expected)
-                    && self
-                        .sema
+                let has_explicit_from =
+                    self.sema
                         .core_trait_id("convert", "From")
                         .is_some_and(|from_tid| {
                             self.sema.sync_trait_impl_index();
@@ -933,6 +932,18 @@ impl<'a> BodyChecker<'a> {
                                     crate::rust::sema::ImplTargetHead::Concrete(expected),
                                 ))
                                 .is_some_and(|v| !v.is_empty());
+                            let generic_hit = self
+                                .sema
+                                .mono_type_origin
+                                .get(&expected)
+                                .and_then(|(gid, _)| {
+                                    let eff = self.unwrap_generic_type_alias(*gid);
+                                    self.sema.trait_impls_by_trait_head.get(&(
+                                        from_tid,
+                                        crate::rust::sema::ImplTargetHead::Generic(eff),
+                                    ))
+                                })
+                                .is_some_and(|v| !v.is_empty());
                             let secondary_hit = self
                                 .sema
                                 .secondary_head_for_ty(expected)
@@ -940,7 +951,7 @@ impl<'a> BodyChecker<'a> {
                                     self.sema.trait_impls_by_trait_head.get(&(from_tid, sh))
                                 })
                                 .is_some_and(|v| !v.is_empty());
-                            if concrete_hit || secondary_hit {
+                            if concrete_hit || generic_hit || secondary_hit {
                                 return true;
                             }
                             self.sema

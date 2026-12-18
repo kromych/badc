@@ -6878,3 +6878,115 @@ fn main() -> i32 {
         42,
     );
 }
+
+#[test]
+fn test_phase24_self_compile_inference_regressions_v2() {
+    run_rust_both(
+        r#"
+use std::collections::BTreeMap;
+
+struct Stamped<T>(T);
+impl<T> From<T> for Stamped<T> {
+    fn from(v: T) -> Self { Stamped(v) }
+}
+struct Wrap { f32s: Stamped<Vec<bool>> }
+struct Out { f32: Vec<bool> }
+fn f_stamped_if(out: Out, empty: bool) -> Wrap {
+    let out_f32 = if empty && out.f32.iter().all(|&b| !b) {
+        Vec::new()
+    } else {
+        let mut f = out.f32;
+        if f.capacity() > f.len() + (f.len() >> 3) {
+            f.shrink_to_fit();
+        }
+        f
+    };
+    Wrap { f32s: out_f32.into() }
+}
+
+fn sum_slice(s: &[i64]) -> i64 {
+    let mut acc = 0i64;
+    for &x in s { acc += x; }
+    acc
+}
+fn f_take_slice(mut v: Vec<i64>) -> i64 {
+    sum_slice(&core::mem::take(&mut v))
+}
+
+fn fn_rename(s: &String) -> Option<(&str, &String)> { Some((s.as_str(), s)) }
+fn emit<'p>(m: &BTreeMap<&str, &'p String>, k: &'p str) -> &'p str {
+    m.get(k).map_or(k, |&n| n.as_str())
+}
+fn f_btreemap_extend_non_copy(v: &[String]) -> usize {
+    let mut renamed = BTreeMap::new();
+    for s in v {
+        renamed.extend(fn_rename(s));
+    }
+    emit(&renamed, "hi").len()
+}
+
+fn f_map_untyped_eq(image: &[u8]) -> Option<u32> {
+    let u32_at =
+        |o: usize| (image.get(o..o + 4)).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+    if u32_at(0) == Some(0xfeed_facf) {
+        return Some(1);
+    }
+    u32_at(0)
+}
+
+struct Sec { name: String, offset: u64 }
+fn f_closure_ref_add(sections: &[Sec], text_carve: &[(u64, u64, u64, String)]) -> u64 {
+    let base = |name: &str| {
+        (sections.iter())
+            .find(|s| s.name == name)
+            .map_or(0, |s| s.offset)
+    };
+    let carve: Vec<(u64, u64, u64)> = (text_carve.iter())
+        .map(|(lo, hi, at, name)| (*lo, *hi, base(name) + at))
+        .collect();
+    base(".text") + carve[0].2
+}
+
+fn get(op: u32) -> i128 { op as i128 }
+fn f_shadowed_get(w: u8, bytes: u8) -> i128 {
+    let get = |i: usize| (i as i128) + i128::from(w);
+    let lanes = (0..usize::from(bytes / w)).map(get);
+    lanes.sum()
+}
+
+fn chain(_x: u32) -> Option<Vec<u32>> { None }
+struct Layout { chain_of: Vec<u32> }
+impl Layout {
+    fn new(n: usize) -> Self {
+        let mut chain_of = vec![0; n];
+        let mut chain = 0;
+        for b in 0..n {
+            chain += 1;
+            chain_of[b] = chain;
+        }
+        Layout { chain_of }
+    }
+}
+
+fn main() -> i32 {
+    let w = f_stamped_if(Out { f32: vec![true, false] }, false);
+    let s1 = f_take_slice(vec![10, 20, 12]);
+    let names = vec![String::from("hi")];
+    let s2 = f_btreemap_extend_non_copy(&names);
+    let bytes = 0xfeed_facfu32.to_le_bytes();
+    let s3 = f_map_untyped_eq(&bytes).unwrap_or(0);
+    let secs = vec![Sec { name: String::from(".text"), offset: 100 }];
+    let carves = vec![(0u64, 4u64, 5u64, String::from(".text"))];
+    let s4 = f_closure_ref_add(&secs, &carves);
+    let s5 = f_shadowed_get(2, 8);
+    let lay = Layout::new(3);
+    if w.f32s.0.len() == 2 && s1 == 42 && s2 == 2 && s3 == 1 && s4 == 205 && s5 == 14 && lay.chain_of[2] == 3 {
+        42
+    } else {
+        1
+    }
+}
+"#,
+        42,
+    );
+}

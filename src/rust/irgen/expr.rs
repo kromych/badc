@@ -1307,6 +1307,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 HirExprKind::CallExtern { callee, args } => {
                     if let AggDst::FreshSlot(slot) = d {
                         let ef = self.m.hir.extern_fns[callee.0 as usize].clone();
+                        if crate::c5::ir::returns_twice_fn_name(&ef.link_name) {
+                            self.b.mark_returns_twice();
+                        }
                         let abi = self.m.extern_fn_abis[callee].clone();
                         let target = if let Some(&bidx) = self.m.extern_fn_bindings.get(callee) {
                             CallTarget::ExtBinding(bidx)
@@ -1782,6 +1785,38 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             HirExprKind::CallExtern { callee, args } => {
                 let ef = self.m.hir.extern_fns[callee.0 as usize].clone();
+                if self.m.target == crate::c5::Target::WindowsAarch64 {
+                    if ef.link_name == "__c5_aarch64_setjmp" && args.len() == 1 {
+                        let av = self.eval_expr(&args[0]);
+                        if self.terminated {
+                            return IrVal::Void;
+                        }
+                        let env = self.as_scalar(av, args[0].ty);
+                        let res = self.b.intrinsic(Intrinsic::SetjmpAArch64 as i64, vec![env]);
+                        return IrVal::Scalar(res);
+                    }
+                    if ef.link_name == "__c5_aarch64_longjmp" && args.len() == 2 {
+                        let ev = self.eval_expr(&args[0]);
+                        if self.terminated {
+                            return IrVal::Void;
+                        }
+                        let env = self.as_scalar(ev, args[0].ty);
+                        let vv = self.eval_expr(&args[1]);
+                        if self.terminated {
+                            return IrVal::Void;
+                        }
+                        let val = self.as_scalar(vv, args[1].ty);
+                        let _ = self
+                            .b
+                            .intrinsic(Intrinsic::LongjmpAArch64 as i64, vec![env, val]);
+                        self.b.unreachable();
+                        self.terminated = true;
+                        return IrVal::Void;
+                    }
+                }
+                if crate::c5::ir::returns_twice_fn_name(&ef.link_name) {
+                    self.b.mark_returns_twice();
+                }
                 let abi = self.m.extern_fn_abis[callee].clone();
                 let target = if let Some(&bidx) = self.m.extern_fn_bindings.get(callee) {
                     CallTarget::ExtBinding(bidx)

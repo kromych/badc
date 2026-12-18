@@ -2073,12 +2073,12 @@ fn panics_as_expected() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn cli_rust_typed_catch_unwind_and_bufwriter_file_drop() {
     let dir = TempDir::new("badc-cli-rust-typed-catch-unwind-bw");
     let src = dir.join("main.rs");
     let out_file = dir.join("bw_out.txt");
+    let out_file_lit = out_file.display().to_string().replace('\\', "\\\\");
     std::fs::write(
         &src,
         format!(
@@ -2104,19 +2104,18 @@ fn main() {{
     }};
     assert!(ok, "typed panic payload mismatch");
     {{
-        let f = File::create("{}").unwrap();
+        let f = File::create("{out_file_lit}").unwrap();
         let mut bw = BufWriter::new(f);
         bw.write_all(b"flushed-on-drop").unwrap();
     }}
 }}
 "#,
-            out_file.display()
         ),
     )
     .unwrap();
     for (tag, extra) in [("o0", vec![]), ("opt", vec!["-O", "--verify-ssa"])] {
         let _ = std::fs::remove_file(&out_file);
-        let bin = dir.join(format!("test_{tag}"));
+        let bin = exe_path(&dir, &format!("test_{tag}"));
         let mut cmd = badc();
         for a in extra {
             cmd.arg(a);
@@ -2136,5 +2135,105 @@ fn main() {{
         );
         let text = std::fs::read_to_string(&out_file).unwrap();
         assert_eq!(text, "flushed-on-drop");
+    }
+}
+
+#[test]
+fn cli_rust_binary_include_bytes_and_windows_catch_unwind_link() {
+    let dir = TempDir::new("badc-cli-rust-bin-include-bytes");
+    let sub = dir.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let payload: Vec<u8> = vec![0x00, 0xFF, 0xFE, 0x80, 0xC3, 0x28, 0x42, 0x13, 0x37];
+    std::fs::write(dir.join("raw.bin"), &payload).unwrap();
+    std::fs::write(sub.join("nested.bin"), &payload).unwrap();
+    std::fs::write(
+        sub.join("inc.rs"),
+        r#"static NESTED: &[u8] = include_bytes!("nested.bin");"#,
+    )
+    .unwrap();
+    let src = dir.join("main.rs");
+    std::fs::write(
+        &src,
+        r#"
+use std::panic::{AssertUnwindSafe, catch_unwind, panic_any, resume_unwind};
+
+static DIRECT: &[u8] = include_bytes!("raw.bin");
+include!("sub/inc.rs");
+
+struct Code(u32);
+
+fn main() {
+    let expected: [u8; 9] = [0x00, 0xFF, 0xFE, 0x80, 0xC3, 0x28, 0x42, 0x13, 0x37];
+    assert_eq!(DIRECT.len(), expected.len());
+    assert_eq!(NESTED.len(), expected.len());
+    let mut i = 0usize;
+    while i < expected.len() {
+        assert_eq!(DIRECT[i], expected[i]);
+        assert_eq!(NESTED[i], expected[i]);
+        i += 1;
+    }
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        let inner = catch_unwind(AssertUnwindSafe(|| panic_any(Code(42))));
+        if let Err(p) = inner {
+            resume_unwind(p);
+        }
+    }));
+    assert!(matches!(res, Err(p) if p.downcast_ref::<Code>().is_some_and(|c| c.0 == 42)));
+}
+"#,
+    )
+    .unwrap();
+
+    // Build and execute on host.
+    let host_bin = exe_path(&dir, "bin_host");
+    let build = badc()
+        .args(["-O", "--verify-ssa"])
+        .arg(&src)
+        .arg("-o")
+        .arg(&host_bin)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "host build failed:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&host_bin).output().unwrap();
+    assert!(
+        run.status.success(),
+        "host run failed:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    // Cross-compile to COFF object AND link to PE executable for both Windows targets.
+    for target in ["windows-x64", "windows-arm64"] {
+        let obj = dir.join(format!("bin_{target}.obj"));
+        let exe = dir.join(format!("bin_{target}.exe"));
+        let c_out = badc()
+            .args(["--target", target, "-c", "-O", "--verify-ssa"])
+            .arg(&src)
+            .arg("-o")
+            .arg(&obj)
+            .output()
+            .unwrap();
+        assert!(
+            c_out.status.success(),
+            "Windows -c {target} failed:\n{}",
+            String::from_utf8_lossy(&c_out.stderr)
+        );
+        let l_out = badc()
+            .args(["--target", target])
+            .arg(&obj)
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .unwrap();
+        assert!(
+            l_out.status.success(),
+            "Windows link {target} failed:\n{}",
+            String::from_utf8_lossy(&l_out.stderr)
+        );
+        let pe = std::fs::read(&exe).unwrap();
+        assert!(pe.len() > 0x200 && &pe[0..2] == b"MZ");
     }
 }

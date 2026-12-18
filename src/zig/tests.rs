@@ -12553,6 +12553,54 @@ pub fn main() u8 {
     );
 }
 
+/// A pointer to a tuple joins its peers as a pointer to an array of the
+/// fields' shared type, the empty tuple's as one of any element type:
+/// `&.{}` and a slice resolve to the slice, a pointer to a tuple of two
+/// `u8` and a `*const [3]u8` to `[]const u8`.
+#[test]
+fn a_pointer_to_a_tuple_joins_its_peers_as_an_array_pointer() {
+    run_zig_both(
+        r#"
+fn pick(c: bool, s: []const u8) usize {
+    const x = if (c) &.{} else s;
+    return x.len;
+}
+fn pickLast(c: bool, s: []const u8) usize {
+    const x = if (c) s else &.{};
+    return x.len;
+}
+fn name(c: bool, s: []const u8) []const u8 {
+    const x = if (c) &.{} else s;
+    return @typeName(@TypeOf(x));
+}
+fn tupleLen(c: bool) usize {
+    const a: [3]u8 = .{ 1, 2, 3 };
+    const x = if (c) &.{ @as(u8, 4), @as(u8, 5) } else &a;
+    return x.len;
+}
+fn split(k: u8, line: u32, names: []const u8) u32 {
+    const l, const n = blk: switch (k) {
+        0 => break :blk .{ line, &.{} },
+        else => break :blk .{ line + 1, names },
+    };
+    var sum: u32 = 0;
+    for (n) |c| sum += c;
+    return l + sum;
+}
+pub fn main() u8 {
+    const s: []const u8 = "abc";
+    if (pick(true, s) != 0 or pick(false, s) != 3) return 1;
+    if (pickLast(true, s) != 3 or pickLast(false, s) != 0) return 2;
+    if (name(false, s).len != "[]const u8".len) return 3;
+    if (tupleLen(true) != 2 or tupleLen(false) != 3) return 4;
+    if (split(0, 5, &.{ 1, 2 }) != 5 or split(1, 5, &.{ 1, 2 }) != 9) return 5;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
 #[test]
 fn an_inferred_error_set_holds_the_errors_its_function_returns() {
     run_zig_both(

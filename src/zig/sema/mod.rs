@@ -1173,6 +1173,71 @@ impl Sema {
         self.types.peer_ptr_align(a, b)
     }
 
+    /// The pointee of a single-item pointer as an array, as Zig's
+    /// `typeIsArrayLike`: a tuple's length and the type all its fields share,
+    /// with `noreturn` for the empty tuple, whose pointer joins any element.
+    fn tuple_array_like(&mut self, p: &PtrTypeInfo) -> Option<(u64, TypeId)> {
+        if p.size != PtrSize::One {
+            return None;
+        }
+        self.ensure_fields(p.child);
+        let TypeKind::Struct(s) = self.types.get(p.child) else {
+            return None;
+        };
+        let first = match s.fields.first() {
+            _ if !s.is_tuple => return None,
+            None => return Some((0, TypeId::NORETURN)),
+            Some(f) => f.ty,
+        };
+        (s.fields.iter().all(|f| f.ty == first)).then_some((s.fields.len() as u64, first))
+    }
+
+    /// The peer type of two pointers where one points to a tuple, which
+    /// joins as a pointer to an array of its fields' type: a pointer to an
+    /// array of a shared length, else a slice, or a many-item pointer with
+    /// one.
+    fn peer_tuple_ptr(&mut self, pa: &PtrTypeInfo, pb: &PtrTypeInfo) -> Option<TypeId> {
+        let (ta, tb) = (self.tuple_array_like(pa), self.tuple_array_like(pb));
+        if ta.is_none() && tb.is_none() {
+            return None;
+        }
+        let view = |s: &Self, p: &PtrTypeInfo, t: Option<(u64, TypeId)>| match (p.size, t) {
+            (PtrSize::One, Some((n, e))) => Some((Some(n), e)),
+            (PtrSize::One, None) => match s.types.get(p.child) {
+                TypeKind::Array(a) => Some((Some(a.len), a.child)),
+                _ => None,
+            },
+            (PtrSize::Slice | PtrSize::Many, _) => Some((None, p.child)),
+            (PtrSize::C, _) => None,
+        };
+        let ((la, ea), (lb, eb)) = (view(self, pa, ta)?, view(self, pb, tb)?);
+        let elem = match (ea, eb) {
+            _ if ea == eb => ea,
+            (TypeId::NORETURN, _) => eb,
+            (_, TypeId::NORETURN) => ea,
+            _ => return None,
+        };
+        let many = pa.size == PtrSize::Many || pb.size == PtrSize::Many;
+        let (size, child) = match (la, lb) {
+            (Some(n), Some(m)) if n == m && ea == eb => {
+                (PtrSize::One, self.types.intern_array(n, elem, None))
+            }
+            _ if many => (PtrSize::Many, elem),
+            _ => (PtrSize::Slice, elem),
+        };
+        let align = self.peer_ptr_align(pa, pb);
+        Some(self.types.intern_ptr(PtrTypeInfo {
+            size,
+            is_const: pa.is_const || pb.is_const,
+            is_volatile: pa.is_volatile || pb.is_volatile,
+            is_allowzero: pa.is_allowzero || pb.is_allowzero,
+            align,
+            sentinel: None,
+            child,
+            packed: None,
+        }))
+    }
+
     /// The slice of `child` that pointers `a` and `b` resolve to as peers,
     /// aligned by [`Self::peer_ptr_align`].
     fn peer_slice(
@@ -3279,6 +3344,9 @@ impl Sema {
         if let (TypeKind::Pointer(pa), TypeKind::Pointer(pb)) =
             (self.types.get(a).clone(), self.types.get(b).clone())
         {
+            if let Some(t) = self.peer_tuple_ptr(&pa, &pb) {
+                return t;
+            }
             // Two single pointers to arrays of same element type (e.g. string literals of different lengths).
             if pa.size == PtrSize::One
                 && pb.size == PtrSize::One

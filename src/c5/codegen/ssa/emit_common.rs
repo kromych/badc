@@ -3741,9 +3741,10 @@ pub(crate) fn lower_unit<B: LowerTarget>(
             eprintln!("pass: {} -- {us}us", B::WALK_PASS);
         }
     } else {
-        // Stream register allocation and emission in bounded chunks so large
-        // translation units do not hold every function's `Allocation` and
-        // `FunctionSsa` simultaneously.
+        // Stream register allocation and emission in bounded chunks only for
+        // very large translation units (e.g. compiling `rustc`) so normal and
+        // medium units run one full-unit weighted parallel allocation without
+        // inter-chunk barrier stalls while giant units still cap `Allocation` RAM.
         let data_len = program.data.len() + program.zero_fill_len;
         let call_summaries = if native.optimizes() {
             super::alias::CallSummaries::compute(&ssa_funcs, program, &objects)
@@ -3752,22 +3753,10 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         };
         #[cfg(feature = "std")]
         let emit_start = time_passes_enabled().then(std::time::Instant::now);
-        const STREAM_CHUNK: usize = 128;
-        let mut iter = ssa_funcs.into_iter();
-        let mut chunk: alloc::vec::Vec<FunctionSsa> = alloc::vec::Vec::with_capacity(STREAM_CHUNK);
-        loop {
-            chunk.clear();
-            chunk.extend(iter.by_ref().take(STREAM_CHUNK));
-            if chunk.is_empty() {
-                break;
-            }
-            let chunk_allocs = super::parallel::map_mut_weighted(
-                &mut chunk,
-                |f| f.insts.len(),
-                |f| allocate_one_function(f, target, &native, data_len, &objects, &call_summaries),
-            );
-            pipeline.check(&chunk, "ssa::reg_alloc::allocate");
-            for (func_ssa, alloc_for) in chunk.drain(..).zip(chunk_allocs) {
+        const STREAM_THRESHOLD: usize = 32_768;
+        const STREAM_CHUNK: usize = 8192;
+        let mut emit_allocated =
+            |func_ssa: FunctionSsa, alloc_for: super::reg_alloc::Allocation| {
                 let entry = super::FunctionEntry::of(&func_ssa, &native);
                 place_entry(b, &mut st, &func_ssa, &entry, fn_align, &code_aligns);
                 let (extern_data_names, extern_tls_names) = extern_symbol_names(program, &func_ssa);
@@ -3795,6 +3784,46 @@ pub(crate) fn lower_unit<B: LowerTarget>(
                     &mut sink, &mut st, program, imports, &native, &marked, &func_ssa,
                 );
                 st.func_ends.push(st.code.len());
+                Ok(())
+            };
+        if ssa_funcs.len() <= STREAM_THRESHOLD {
+            let allocs = super::parallel::map_mut_weighted(
+                &mut ssa_funcs,
+                |f| f.insts.len(),
+                |f| allocate_one_function(f, target, &native, data_len, &objects, &call_summaries),
+            );
+            pipeline.check(&ssa_funcs, "ssa::reg_alloc::allocate");
+            for (func_ssa, alloc_for) in ssa_funcs.into_iter().zip(allocs) {
+                emit_allocated(func_ssa, alloc_for)?;
+            }
+        } else {
+            let mut iter = ssa_funcs.into_iter();
+            let mut chunk: alloc::vec::Vec<FunctionSsa> =
+                alloc::vec::Vec::with_capacity(STREAM_CHUNK);
+            loop {
+                chunk.clear();
+                chunk.extend(iter.by_ref().take(STREAM_CHUNK));
+                if chunk.is_empty() {
+                    break;
+                }
+                let chunk_allocs = super::parallel::map_mut_weighted(
+                    &mut chunk,
+                    |f| f.insts.len(),
+                    |f| {
+                        allocate_one_function(
+                            f,
+                            target,
+                            &native,
+                            data_len,
+                            &objects,
+                            &call_summaries,
+                        )
+                    },
+                );
+                pipeline.check(&chunk, "ssa::reg_alloc::allocate");
+                for (func_ssa, alloc_for) in chunk.drain(..).zip(chunk_allocs) {
+                    emit_allocated(func_ssa, alloc_for)?;
+                }
             }
         }
         #[cfg(feature = "std")]

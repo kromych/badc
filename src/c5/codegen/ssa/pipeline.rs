@@ -441,10 +441,7 @@ pub(crate) static O: &[Pass] = &[
             for (ent_pc, promoted) in results {
                 cx.free_slots(ent_pc, promoted);
             }
-            for f in funcs.iter_mut() {
-                f.use_counts.clear();
-                f.cfg.clear();
-            }
+            clear_large_unit_caches(funcs);
         },
     },
     // Promote address-free local slots to SSA values before register
@@ -467,10 +464,7 @@ pub(crate) static O: &[Pass] = &[
             for (ent_pc, promoted) in results {
                 cx.free_slots(ent_pc, promoted);
             }
-            for f in funcs.iter_mut() {
-                f.use_counts.clear();
-                f.cfg.clear();
-            }
+            clear_large_unit_caches(funcs);
         },
     },
     // Simplify each body before the inliner reads it. A helper whose
@@ -675,10 +669,7 @@ pub(crate) static O: &[Pass] = &[
             for (ent_pc, promoted) in results {
                 cx.free_slots(ent_pc, promoted);
             }
-            for f in funcs.iter_mut() {
-                f.use_counts.clear();
-                f.cfg.clear();
-            }
+            clear_large_unit_caches(funcs);
         },
     },
     // The register transfers of an aggregate parameter or return join
@@ -717,10 +708,7 @@ pub(crate) static O: &[Pass] = &[
             for (ent_pc, promoted) in results {
                 cx.free_slots(ent_pc, promoted);
             }
-            for f in funcs.iter_mut() {
-                f.use_counts.clear();
-                f.cfg.clear();
-            }
+            clear_large_unit_caches(funcs);
         },
     },
     // One value inserted into every lane is a broadcast, formed while a
@@ -787,10 +775,7 @@ pub(crate) static O: &[Pass] = &[
             for (ent_pc, promoted) in results {
                 cx.free_slots(ent_pc, promoted);
             }
-            for f in funcs.iter_mut() {
-                f.use_counts.clear();
-                f.cfg.clear();
-            }
+            clear_large_unit_caches(funcs);
         },
     },
     // An aggregate built in a frame temporary and copied once is
@@ -1340,15 +1325,25 @@ fn carries_vector_parts(f: &FunctionSsa) -> bool {
     })
 }
 
+/// Reclaim per-function `use_counts` and `cfg` buffers on giant translation
+/// units (e.g. compiling `rustc` with 100k+ functions) while keeping warm
+/// caches on normal and medium units.
+fn clear_large_unit_caches(funcs: &mut Funcs) {
+    const LARGE_UNIT_CACHE_CLEAR_THRESHOLD: usize = 32_768;
+    if funcs.len() >= LARGE_UNIT_CACHE_CLEAR_THRESHOLD {
+        for f in funcs.iter_mut() {
+            f.use_counts.clear();
+            f.cfg.clear();
+        }
+    }
+}
+
 /// IPSCCP to a fixed point, then, when it rewrote a value or tightened a
 /// parameter's range, the branch fold again, and with inlining on, one
 /// more inline run over the callees it shrank (dead guards and CTFE calls
 /// folded away), unlocking per-site specialization of newly small helpers.
 fn ipsccp(cx: &mut Cx<'_>, funcs: &mut Funcs) {
-    for f in funcs.iter_mut() {
-        f.use_counts.clear();
-        f.cfg.clear();
-    }
+    clear_large_unit_caches(funcs);
     let hooked: BTreeSet<usize> = (funcs.iter())
         .filter(|f| {
             let entry = crate::c5::codegen::FunctionEntry::of(f, cx.native);

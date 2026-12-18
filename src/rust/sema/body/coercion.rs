@@ -2083,11 +2083,11 @@ impl<'a> BodyChecker<'a> {
                     bytes: vec![0u8; 8],
                     relocs: vec![HirReloc::Bytes {
                         offset: 0,
-                        bytes: sub_bytes,
+                        bytes: alloc::rc::Rc::new(sub_bytes),
                         align,
                         addend: 0,
                         mutable: false,
-                        sub_relocs,
+                        sub_relocs: alloc::rc::Rc::new(sub_relocs),
                     }],
                 })
             }

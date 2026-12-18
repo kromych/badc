@@ -2130,6 +2130,10 @@ fn is_known_libc_fn(target: Target, name: &str) -> bool {
                 | "pthread_create"
                 | "pthread_join"
                 | "pthread_detach"
+                | "getrlimit64"
+                | "setrlimit64"
+                | "getifaddrs"
+                | "freeifaddrs"
         );
     }
     false

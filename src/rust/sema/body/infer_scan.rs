@@ -253,7 +253,14 @@ impl<'a> BodyChecker<'a> {
                 }
                 self.unwrap_var_use(inner, name, pointee)
             }
-            ExprKind::Cast { expr: inner, ty } if matches!(ty.kind, TypeExprKind::Infer) => {
+            ExprKind::Cast { expr: inner, ty }
+                if matches!(ty.kind, TypeExprKind::Infer)
+                    && !self.sema.types.is_numeric(expected)
+                    && !matches!(
+                        self.sema.types.get(expected),
+                        TypeKind::Bool | TypeKind::Char
+                    ) =>
+            {
                 self.unwrap_var_use(inner, name, expected)
             }
             ExprKind::Binary { op, lhs, rhs } => match op {
@@ -6086,8 +6093,27 @@ impl<'a> BodyChecker<'a> {
                     None
                 }
             }
+            ExprKind::Cast { expr: inner, ty } => {
+                if let ExprKind::Unary {
+                    op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
+                    expr: sub,
+                } = &inner.kind
+                    && !type_expr_has_infer(ty)
+                    && let Ok(ct) = self.sema.resolve_type(ty, self.mod_id, self.self_ty)
+                    && let TypeKind::Ptr { inner: pointee, .. } = *self.sema.types.get(ct)
+                    && !self.sema.types.is_unsized(pointee)
+                    && !matches!(self.sema.types.get(pointee), TypeKind::Unit)
+                    && !matches!(
+                        self.sema.types.get(pointee),
+                        TypeKind::Enum(e) if e.name == "c_void"
+                    )
+                    && let Some(t) = self.unwrap_var_use(sub, name, pointee)
+                {
+                    return Some(t);
+                }
+                self.scan_expr_for_var_hint(name, inner)
+            }
             ExprKind::Unary { expr: inner, .. }
-            | ExprKind::Cast { expr: inner, .. }
             | ExprKind::Field { base: inner, .. }
             | ExprKind::Try(inner) => self.scan_expr_for_var_hint(name, inner),
             ExprKind::Return { value: Some(v) } => {

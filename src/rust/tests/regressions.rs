@@ -7082,3 +7082,134 @@ fn main() -> i32 {
         42,
     );
 }
+
+#[test]
+fn flowey_linux_and_windows_regressions() {
+    run_rust_both(
+        r#"
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader};
+use std::net::IpAddr;
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+struct Handle(*mut core::ffi::c_void);
+impl Handle {
+    const NULL: Self = Self(core::ptr::null_mut());
+    const INVALID: Self = Self(-1isize as _);
+}
+
+#[repr(C)]
+struct FileTime {
+    lo: u32,
+    hi: u32,
+}
+
+struct Uid(u32);
+struct UserInner {
+    uid: Uid,
+    name: String,
+}
+impl UserInner {
+    fn new(uid: Uid, name: String) -> Self {
+        Self { uid, name }
+    }
+}
+
+unsafe fn read_ft(p: *mut FileTime) -> u32 {
+    unsafe { (*p).lo }
+}
+unsafe fn write_count(out: *mut u32) -> Result<(), ()> {
+    unsafe { *out = 7; }
+    Ok(())
+}
+fn add_one(v: u32) -> u32 {
+    v + 1
+}
+
+fn main() -> i32 {
+    let data: &[u8] = b"123 (my (prog)) R";
+    let mut it1 = data.splitn(2, |&b| b == b' ');
+    let p0 = it1.next().unwrap();
+    let mut it2 = it1.next().unwrap().rsplitn(2, |&b| b == b')');
+    let tail = it2.next().unwrap();
+    let head = it2.next().unwrap();
+
+    let mut mut_buf = *b"a:b:c";
+    let mut it3 = mut_buf.rsplitn_mut(2, |&b| b == b':');
+    let m0 = it3.next().unwrap().len();
+    let m1 = it3.next().unwrap().len();
+
+    let br = BufReader::new(&b"one\ntwo\n"[..]);
+    let lines: Vec<Vec<u8>> = br.split(b'\n').map(|r| r.unwrap()).collect();
+
+    let mut users_map = HashMap::with_capacity(4);
+    for raw in ["alice:1", "bob:2"] {
+        let mut sp = raw.split(':');
+        let name = sp.next().unwrap();
+        let uid: u32 = sp.next().unwrap().parse().unwrap();
+        users_map.insert(name.into(), Uid(uid));
+    }
+    let mut users = Vec::new();
+    for (name, uid) in users_map {
+        users.push(UserInner::new(uid, name));
+    }
+
+    let mut ft = unsafe { core::mem::zeroed() };
+    let ft_lo = unsafe { read_ft(&mut ft as *mut FileTime) };
+
+    let ip4 = IpAddr::from(0x01020304u32.to_ne_bytes());
+    let ip6 = IpAddr::from([0u8; 16]);
+    let ip6b = IpAddr::from([0u16; 8]);
+
+    let mut hc = 0;
+    let opt_hc: Option<usize> = unsafe {
+        if let Err(_) = write_count(&mut hc) {
+            None
+        } else {
+            Some(hc as _)
+        }
+    };
+
+    let p = core::ptr::null_mut() as *mut u16;
+    let raw_u32: u32 = 41;
+    let bytes = raw_u32.to_ne_bytes();
+    let from_raw = add_one(unsafe {
+        core::slice::from_raw_parts(bytes.as_ptr() as *const _, 1)[0]
+    });
+
+    let m_inv = match Handle(-1isize as *mut core::ffi::c_void) {
+        Handle::NULL | Handle::INVALID => 1,
+        _ => 2,
+    };
+    let m_val = match Handle(16usize as *mut core::ffi::c_void) {
+        Handle::NULL | Handle::INVALID => 1,
+        _ => 2,
+    };
+
+    if p0 == b"123"
+        && tail == b" R"
+        && head == b"(my (prog)"
+        && m0 == 1
+        && m1 == 3
+        && lines.len() == 2
+        && lines[0] == b"one"
+        && users.len() == 2
+        && ft_lo == 0
+        && ip4.is_ipv4()
+        && ip6.is_ipv6()
+        && ip6b.is_ipv6()
+        && opt_hc == Some(7)
+        && p.is_null()
+        && from_raw == 42
+        && m_inv == 1
+        && m_val == 2
+    {
+        42
+    } else {
+        1
+    }
+}
+"#,
+        42,
+    );
+}

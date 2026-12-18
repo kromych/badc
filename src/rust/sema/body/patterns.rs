@@ -1441,6 +1441,14 @@ fn const_bytes_to_pat(
                 }
             }
         }
+        TypeKind::Ptr { .. } if relocs.is_empty() && slice.len() == 8 => {
+            let v = decode_int_from_slice(IntKind::Usize, slice);
+            Ok(HirPat {
+                kind: HirPatKind::IntLit(v),
+                ty,
+                span,
+            })
+        }
         _ => Err(RustError::new(
             Phase::Sema,
             span,

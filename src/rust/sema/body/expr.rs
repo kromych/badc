@@ -5993,6 +5993,11 @@ impl<'a> BodyChecker<'a> {
                             && expr_needs_inference_hint(inner)
                         {
                             Some(pt)
+                        } else if let Some(pt) = pre_target
+                            && matches!(self.sema.types.get(pt), TypeKind::Ptr { .. })
+                            && self.expr_has_unbound_generic_ret(inner)
+                        {
+                            Some(pt)
                         } else {
                             None
                         }
@@ -6183,6 +6188,14 @@ impl<'a> BodyChecker<'a> {
                         || matches!(
                             &base.kind,
                             ExprKind::Try(inner) if self.expr_has_unbound_generic_ret(inner)
+                        )
+                        || matches!(
+                            &base.kind,
+                            ExprKind::Call { args, .. }
+                                if args.iter().any(|a| matches!(
+                                    &a.kind,
+                                    ExprKind::Cast { ty, .. } if type_expr_has_infer(ty)
+                                ))
                         ))
                 {
                     let sl = self.sema.types.intern_slice(exp_ty);

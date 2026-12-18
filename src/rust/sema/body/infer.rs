@@ -8649,6 +8649,172 @@ impl<'a> BodyChecker<'a> {
                                 .hint_partial_val_ty
                                 .or_else(|| find_val_stmts(self, name, rem_stmts, tail))?;
                             Some((kt, vt))
+                        })
+                        .or_else(|| {
+                            // Infer `(K, V)` from `for (k, v) in map` (combined with partial
+                            // `insert(k_expr, v_expr)` args when one side is e.g. `x.into()`).
+                            fn scan_for_map_kv(
+                                this: &mut BodyChecker<'_>,
+                                name: &str,
+                                stmts: &[Stmt],
+                                tail: Option<&Expr>,
+                                k_out: &mut Option<TypeId>,
+                                v_out: &mut Option<TypeId>,
+                            ) {
+                                fn visit_expr(
+                                    this: &mut BodyChecker<'_>,
+                                    name: &str,
+                                    e: &Expr,
+                                    k_out: &mut Option<TypeId>,
+                                    v_out: &mut Option<TypeId>,
+                                ) {
+                                    if k_out.is_some() && v_out.is_some() {
+                                        return;
+                                    }
+                                    match &e.kind {
+                                        ExprKind::For { pat, iter, body, .. } => {
+                                            let iter_is_map = is_var_path(iter, name)
+                                                || matches!(
+                                                    &iter.kind,
+                                                    ExprKind::MethodCall { receiver, method, args, .. }
+                                                        if method == "into_iter"
+                                                            && args.is_empty()
+                                                            && is_var_path(receiver, name)
+                                                );
+                                            if iter_is_map
+                                                && let PatKind::Tuple { elems, .. } = &pat.kind
+                                                && elems.len() == 2
+                                            {
+                                                if k_out.is_none()
+                                                    && let PatKind::Ident {
+                                                        name: kn,
+                                                        subpat: None,
+                                                        ..
+                                                    } = &elems[0].kind
+                                                {
+                                                    let prev_tgid = this.hint_target_gid.take();
+                                                    *k_out = this
+                                                        .scan_stmts_for_var_hint(
+                                                            kn,
+                                                            &body.stmts,
+                                                            body.tail.as_deref(),
+                                                            None,
+                                                        )
+                                                        .filter(|&t| !this.sema.types.is_unsized(t));
+                                                    this.hint_target_gid = prev_tgid;
+                                                }
+                                                if v_out.is_none()
+                                                    && let PatKind::Ident {
+                                                        name: vn,
+                                                        subpat: None,
+                                                        ..
+                                                    } = &elems[1].kind
+                                                {
+                                                    let prev_tgid = this.hint_target_gid.take();
+                                                    *v_out = this
+                                                        .scan_stmts_for_var_hint(
+                                                            vn,
+                                                            &body.stmts,
+                                                            body.tail.as_deref(),
+                                                            None,
+                                                        )
+                                                        .filter(|&t| !this.sema.types.is_unsized(t));
+                                                    this.hint_target_gid = prev_tgid;
+                                                }
+                                            } else if !pat_binds_name(pat, name) {
+                                                scan_for_map_kv(
+                                                    this,
+                                                    name,
+                                                    &body.stmts,
+                                                    body.tail.as_deref(),
+                                                    k_out,
+                                                    v_out,
+                                                );
+                                            }
+                                        }
+                                        ExprKind::Block { block, .. }
+                                        | ExprKind::Loop { body: block, .. }
+                                        | ExprKind::While { body: block, .. }
+                                        | ExprKind::WhileLet { body: block, .. } => {
+                                            scan_for_map_kv(
+                                                this,
+                                                name,
+                                                &block.stmts,
+                                                block.tail.as_deref(),
+                                                k_out,
+                                                v_out,
+                                            );
+                                        }
+                                        ExprKind::If {
+                                            then_blk,
+                                            else_expr,
+                                            ..
+                                        }
+                                        | ExprKind::IfLet {
+                                            then_blk,
+                                            else_expr,
+                                            ..
+                                        } => {
+                                            scan_for_map_kv(
+                                                this,
+                                                name,
+                                                &then_blk.stmts,
+                                                then_blk.tail.as_deref(),
+                                                k_out,
+                                                v_out,
+                                            );
+                                            if let Some(ee) = else_expr {
+                                                visit_expr(this, name, ee, k_out, v_out);
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                for st in stmts {
+                                    match &st.kind {
+                                        StmtKind::Expr { expr, .. } => {
+                                            visit_expr(this, name, expr, k_out, v_out);
+                                        }
+                                        StmtKind::Let { pat, init, .. } => {
+                                            if let Some(ie) = init {
+                                                visit_expr(this, name, ie, k_out, v_out);
+                                            }
+                                            if pat_binds_name(pat, name) {
+                                                return;
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                    if k_out.is_some() && v_out.is_some() {
+                                        return;
+                                    }
+                                }
+                                if let Some(t) = tail {
+                                    visit_expr(this, name, t, k_out, v_out);
+                                }
+                            }
+                            let mut k_ty = self.scan_stmts_for_single_method_arg(
+                                name,
+                                "insert",
+                                2,
+                                0,
+                                rem_stmts,
+                                tail,
+                                default_nums,
+                            );
+                            let mut v_ty = self.scan_stmts_for_single_method_arg(
+                                name,
+                                "insert",
+                                2,
+                                1,
+                                rem_stmts,
+                                tail,
+                                default_nums,
+                            );
+                            if k_ty.is_none() || v_ty.is_none() {
+                                scan_for_map_kv(self, name, rem_stmts, tail, &mut k_ty, &mut v_ty);
+                            }
+                            Some((k_ty?, v_ty?))
                         })?;
                     if raw_gid != gid
                         && raw_arity == 2

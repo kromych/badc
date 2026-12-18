@@ -9756,6 +9756,62 @@ pub fn main() u8 {
     );
 }
 
+/// An optional pointer result type gives `@fieldParentPtr` its child as
+/// the parent pointer type: in a returned value, an `if` branch, under
+/// `@alignCast` and at comptime.
+#[test]
+fn a_field_parent_pointer_takes_an_optional_pointer_result_type() {
+    run_zig_both(
+        r#"
+const Tag = enum { a, b };
+const Node = struct {
+    tag: Tag,
+    id: u64 = 0,
+    fn cast(base: *Node, comptime T: type) ?*T {
+        if (base.tag != T.base_tag) return null;
+        return @fieldParentPtr("base", base);
+    }
+    fn castConst(base: *const Node, comptime T: type) ?*const T {
+        return if (base.tag == T.base_tag) @fieldParentPtr("base", base) else null;
+    }
+    fn castAligned(base: *Node, comptime T: type) ?*T {
+        switch (base.tag) {
+            .b => return @alignCast(@fieldParentPtr("base", base)),
+            else => return null,
+        }
+    }
+};
+const A = struct {
+    const base_tag: Tag = .a;
+    x: u64,
+    base: Node,
+};
+const B = struct {
+    const base_tag: Tag = .b;
+    y: u64,
+    base: Node,
+};
+const ca = A{ .x = 7, .base = .{ .tag = .a } };
+const cp: ?*const A = @fieldParentPtr("base", &ca.base);
+comptime {
+    if (cp.?.x != 7) @compileError("comptime parent");
+}
+pub fn main() u8 {
+    var a = A{ .x = 40, .base = .{ .tag = .a } };
+    var b = B{ .y = 2, .base = .{ .tag = .b } };
+    var r: u64 = 0;
+    if (a.base.cast(A)) |p| r += p.x;
+    if (a.base.cast(B) != null) r += 100;
+    if (b.base.castConst(B)) |p| r += p.y;
+    if (b.base.castAligned(B) == null) r += 100;
+    if (a.base.castAligned(B) != null) r += 100;
+    return @intCast(r);
+}
+"#,
+        42,
+    );
+}
+
 #[test]
 fn the_builtin_target_lists_zigs_architectures_and_systems() {
     run_zig_both(

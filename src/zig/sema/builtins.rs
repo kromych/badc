@@ -26,9 +26,9 @@ impl Sema {
         let (eu, opt) = match name {
             "bitCast" | "intCast" | "truncate" | "floatCast" | "intFromFloat" | "floatFromInt"
             | "intToFloat" | "enumFromInt" | "fromBackingInt" | "splat" | "floor" | "ceil"
-            | "trunc" | "round" => (true, true),
+            | "trunc" | "round" | "fieldParentPtr" => (true, true),
             "ptrFromInt" | "ptrCast" | "alignCast" | "addrSpaceCast" | "constCast"
-            | "volatileCast" | "fieldParentPtr" => (true, false),
+            | "volatileCast" => (true, false),
             "errorCast" => (false, true),
             _ => return ty,
         };

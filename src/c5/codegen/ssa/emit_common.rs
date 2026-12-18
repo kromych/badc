@@ -3410,6 +3410,38 @@ fn prepare_for_allocation(
     Ok(())
 }
 
+fn allocate_one_function(
+    f: &mut FunctionSsa,
+    target: super::Target,
+    native: &super::NativeOptions,
+    data_len: usize,
+    objects: &[(i64, i64)],
+    call_summaries: &super::alias::CallSummaries,
+) -> Allocation {
+    if target.is_x86_64() {
+        super::vector_slots::fp_lane_loads(f);
+        f.frees_rbp = super::super::x86_64::emit::frame_pointer_free(f, target, native);
+    } else if target == super::super::Target::LinuxAarch64 {
+        f.frees_rbp = super::super::aarch64::emit::frame_pointer_free(f, target, native);
+    }
+    super::mem2reg::zero_read_undefs(f);
+    if native.optimizes() && !f.has_seh() {
+        let capacity = super::reg_alloc::bank_capacity(target, native.fixed_regs);
+        super::pressure_order::lower_peaks(f, capacity);
+        super::remat::split_across_calls(f, target);
+        super::licm::allocate_hoisted_with_summaries(
+            f,
+            target,
+            native.fixed_regs,
+            data_len,
+            objects,
+            call_summaries,
+        )
+    } else {
+        super::reg_alloc::allocate(f, target, native.fixed_regs)
+    }
+}
+
 /// Allocates every function of the unit. At -O the operand-free values are
 /// set again past the calls they would otherwise cross, then each function is
 /// allocated and reallocated with its loop-invariant materializations hoisted
@@ -3433,31 +3465,7 @@ fn allocate_unit(
         super::parallel::map_mut_weighted(
             funcs,
             |f| f.insts.len(),
-            |f| {
-                if target.is_x86_64() {
-                    super::vector_slots::fp_lane_loads(f);
-                    f.frees_rbp = super::super::x86_64::emit::frame_pointer_free(f, target, native);
-                } else if target == super::super::Target::LinuxAarch64 {
-                    f.frees_rbp =
-                        super::super::aarch64::emit::frame_pointer_free(f, target, native);
-                }
-                super::mem2reg::zero_read_undefs(f);
-                if native.optimizes() && !f.has_seh() {
-                    let capacity = super::reg_alloc::bank_capacity(target, native.fixed_regs);
-                    super::pressure_order::lower_peaks(f, capacity);
-                    super::remat::split_across_calls(f, target);
-                    super::licm::allocate_hoisted_with_summaries(
-                        f,
-                        target,
-                        native.fixed_regs,
-                        data_len,
-                        objects,
-                        &call_summaries,
-                    )
-                } else {
-                    super::reg_alloc::allocate(f, target, native.fixed_regs)
-                }
-            },
+            |f| allocate_one_function(f, target, native, data_len, objects, &call_summaries),
         )
     })
 }
@@ -3654,17 +3662,23 @@ pub(crate) fn lower_unit<B: LowerTarget>(
     ) {
         res?;
     }
-    let ssa_allocs = allocate_unit(pipeline, &mut ssa_funcs, program, target, &native, &objects);
-    #[cfg(feature = "std")]
-    if super::dump::enabled(&native) {
-        b.dump_unit(program, &ssa_funcs, &ssa_allocs, &mut ssa_dump);
-    }
-    #[cfg(feature = "std")]
-    let emit_start = time_passes_enabled().then(std::time::Instant::now);
     let name2entpc: alloc::collections::BTreeMap<alloc::string::String, usize> = ssa_funcs
         .iter()
         .map(|f| (f.name.clone(), f.ent_pc))
         .collect();
+    let reloc_meta: alloc::vec::Vec<super::RelocFuncMeta> =
+        if native.output_kind == super::OutputKind::Relocatable {
+            ssa_funcs
+                .iter()
+                .map(|f| super::RelocFuncMeta {
+                    name: f.name.clone(),
+                    section: f.section.clone(),
+                    ent_pc: f.ent_pc,
+                })
+                .collect()
+        } else {
+            alloc::vec::Vec::new()
+        };
     let fn_align = native.min_function_alignment.max(1) as usize;
     let fn_align =
         if native.branch_padding() != super::super::BranchPadding::Off && target.is_x86_64() {
@@ -3679,45 +3693,117 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         .map(|s| (s.def_link_name(), s.code_align as usize))
         .collect();
     let marked = call_diagnostic_functions(program);
-    for (func_ssa, alloc_for) in ssa_funcs.iter().zip(ssa_allocs) {
-        let entry = super::FunctionEntry::of(func_ssa, &native);
-        place_entry(b, &mut st, func_ssa, &entry, fn_align, &code_aligns);
-        let (extern_data_names, extern_tls_names) = extern_symbol_names(program, func_ssa);
-        let inputs = FunctionInputs {
-            program,
-            extern_data_names: &extern_data_names,
-            extern_tls_names: &extern_tls_names,
-            variadic_targets: &variadic_targets,
-            name2entpc: &name2entpc,
-        };
-        let lowered = b.emit_function(
-            st.function_emit(),
-            &inputs,
-            func_ssa,
-            &alloc_for,
-            target,
-            &native,
-            imports,
-            entry,
-        );
+    #[cfg(feature = "std")]
+    let dump_enabled = super::dump::enabled(&native);
+    #[cfg(not(feature = "std"))]
+    let dump_enabled = false;
+    if dump_enabled {
+        let ssa_allocs =
+            allocate_unit(pipeline, &mut ssa_funcs, program, target, &native, &objects);
         #[cfg(feature = "std")]
-        if super::dump::enabled(&native) {
-            b.dump_function(func_ssa, &alloc_for, lowered.is_ok(), &mut ssa_dump);
+        b.dump_unit(program, &ssa_funcs, &ssa_allocs, &mut ssa_dump);
+        #[cfg(feature = "std")]
+        let emit_start = time_passes_enabled().then(std::time::Instant::now);
+        for (func_ssa, alloc_for) in ssa_funcs.into_iter().zip(ssa_allocs) {
+            let entry = super::FunctionEntry::of(&func_ssa, &native);
+            place_entry(b, &mut st, &func_ssa, &entry, fn_align, &code_aligns);
+            let (extern_data_names, extern_tls_names) = extern_symbol_names(program, &func_ssa);
+            let inputs = FunctionInputs {
+                program,
+                extern_data_names: &extern_data_names,
+                extern_tls_names: &extern_tls_names,
+                variadic_targets: &variadic_targets,
+                name2entpc: &name2entpc,
+            };
+            let lowered = b.emit_function(
+                st.function_emit(),
+                &inputs,
+                &func_ssa,
+                &alloc_for,
+                target,
+                &native,
+                imports,
+                entry,
+            );
+            #[cfg(feature = "std")]
+            b.dump_function(&func_ssa, &alloc_for, lowered.is_ok(), &mut ssa_dump);
+            if let Err(e) = lowered {
+                return Err(unsupported_error(&e, B::ARCH, &func_ssa.name));
+            }
+            report_function_diagnostics(
+                &mut sink, &mut st, program, imports, &native, &marked, &func_ssa,
+            );
+            st.func_ends.push(st.code.len());
         }
-        if let Err(e) = lowered {
-            return Err(unsupported_error(&e, B::ARCH, &func_ssa.name));
+        #[cfg(feature = "std")]
+        if let Some(start) = emit_start {
+            let us = start.elapsed().as_micros();
+            eprintln!("pass: {} -- {us}us", B::WALK_PASS);
         }
-        report_function_diagnostics(
-            &mut sink, &mut st, program, imports, &native, &marked, func_ssa,
-        );
-        st.func_ends.push(st.code.len());
+    } else {
+        // Stream register allocation and emission in bounded chunks so large
+        // translation units do not hold every function's `Allocation` and
+        // `FunctionSsa` simultaneously.
+        let data_len = program.data.len() + program.zero_fill_len;
+        let call_summaries = if native.optimizes() {
+            super::alias::CallSummaries::compute(&ssa_funcs, program, &objects)
+        } else {
+            super::alias::CallSummaries::empty()
+        };
+        #[cfg(feature = "std")]
+        let emit_start = time_passes_enabled().then(std::time::Instant::now);
+        const STREAM_CHUNK: usize = 128;
+        let mut iter = ssa_funcs.into_iter();
+        let mut chunk: alloc::vec::Vec<FunctionSsa> = alloc::vec::Vec::with_capacity(STREAM_CHUNK);
+        loop {
+            chunk.clear();
+            chunk.extend(iter.by_ref().take(STREAM_CHUNK));
+            if chunk.is_empty() {
+                break;
+            }
+            let chunk_allocs = super::parallel::map_mut_weighted(
+                &mut chunk,
+                |f| f.insts.len(),
+                |f| allocate_one_function(f, target, &native, data_len, &objects, &call_summaries),
+            );
+            pipeline.check(&chunk, "ssa::reg_alloc::allocate");
+            for (func_ssa, alloc_for) in chunk.drain(..).zip(chunk_allocs) {
+                let entry = super::FunctionEntry::of(&func_ssa, &native);
+                place_entry(b, &mut st, &func_ssa, &entry, fn_align, &code_aligns);
+                let (extern_data_names, extern_tls_names) = extern_symbol_names(program, &func_ssa);
+                let inputs = FunctionInputs {
+                    program,
+                    extern_data_names: &extern_data_names,
+                    extern_tls_names: &extern_tls_names,
+                    variadic_targets: &variadic_targets,
+                    name2entpc: &name2entpc,
+                };
+                let lowered = b.emit_function(
+                    st.function_emit(),
+                    &inputs,
+                    &func_ssa,
+                    &alloc_for,
+                    target,
+                    &native,
+                    imports,
+                    entry,
+                );
+                if let Err(e) = lowered {
+                    return Err(unsupported_error(&e, B::ARCH, &func_ssa.name));
+                }
+                report_function_diagnostics(
+                    &mut sink, &mut st, program, imports, &native, &marked, &func_ssa,
+                );
+                st.func_ends.push(st.code.len());
+            }
+        }
+        #[cfg(feature = "std")]
+        if let Some(start) = emit_start {
+            let us = start.elapsed().as_micros();
+            eprintln!("pass: {} -- {us}us", B::WALK_PASS);
+        }
     }
     b.after_functions(&mut st, &native);
-    #[cfg(feature = "std")]
-    if let Some(start) = emit_start {
-        let us = start.elapsed().as_micros();
-        eprintln!("pass: {} -- {us}us", B::WALK_PASS);
-    }
     st.pc_to_native[pc_extent] = st.code.len();
 
     // Cross-TU user-function imports surfaced by the parser as placeholder
@@ -3734,7 +3820,7 @@ pub(crate) fn lower_unit<B: LowerTarget>(
     // named-section boundary, or to a weak definition a sibling unit
     // may override -- likewise becomes a by-name call relocation.
     let reloc_ctx =
-        super::reloc_callee_ctx(program, &ssa_funcs, &st.pc_to_native, native.output_kind);
+        super::reloc_callee_ctx(program, &reloc_meta, &st.pc_to_native, native.output_kind);
     let user_extern_call_sites =
         resolve_call_fixups(b, &mut st, &extern_pc_lookup, &reloc_ctx, pc_extent)?;
 

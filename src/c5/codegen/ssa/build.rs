@@ -206,6 +206,7 @@ pub(crate) struct SsaBuilder {
     /// SSA. `(0, 0)` means "no source information"; the DWARF
     /// builder skips those rows.
     cur_src: crate::c5::ir::InstSrc,
+    track_src: bool,
 }
 
 impl SsaBuilder {
@@ -297,6 +298,7 @@ impl SsaBuilder {
             block_ends: Vec::new(),
             block_terminators: Vec::new(),
             cur_src: Default::default(),
+            track_src: true,
             split_modulo: false,
             defer_divmod: false,
         };
@@ -629,6 +631,14 @@ impl SsaBuilder {
         self.pure_cache.get(&key).copied()
     }
 
+    /// Omit per-instruction source-position records when no debug info or
+    /// assembly listing is requested.
+    #[cfg(feature = "rust")]
+    pub(crate) fn disable_src(&mut self) {
+        self.track_src = false;
+        self.func.inst_src = Vec::new();
+    }
+
     fn push(&mut self, inst: Inst) -> ValueId {
         debug_assert!(
             self.current.is_some(),
@@ -636,7 +646,9 @@ impl SsaBuilder {
         );
         let id = self.func.insts.len() as ValueId;
         self.func.insts.push(inst);
-        self.func.inst_src.push(self.cur_src);
+        if self.track_src {
+            self.func.inst_src.push(self.cur_src);
+        }
         self.func.f32_values.push(false);
         id
     }
@@ -2293,6 +2305,18 @@ impl SsaBuilder {
             });
         }
         self.func.blocks = blocks.into();
+        if !self.func.f32_values.iter().any(|&b| b) {
+            self.func.f32_values = Vec::new().into();
+        } else {
+            self.func.f32_values.shrink_to_fit();
+        }
+        self.func.insts.shrink_to_fit();
+        if !self.func.inst_src.is_empty() {
+            self.func.inst_src.shrink_to_fit();
+        }
+        if !self.func.multi_cell_slots.is_empty() {
+            self.func.multi_cell_slots.shrink_to_fit();
+        }
         if self.func.seh_scopes.is_empty() {
             self.func.block_seh.clear();
         } else {

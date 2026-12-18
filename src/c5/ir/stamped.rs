@@ -117,14 +117,24 @@ impl<'a, T> IntoIterator for &'a mut Stamped<T> {
 pub(crate) struct Derived<K, T>(std::sync::Mutex<Option<(K, T)>>);
 
 #[cfg(not(feature = "std"))]
-#[derive(Clone)]
 pub(crate) struct Derived<K, T>(RefCell<Option<(K, T)>>);
 
-#[cfg(feature = "std")]
-impl<K: Clone, T: Clone> Clone for Derived<K, T> {
+impl<K, T> Clone for Derived<K, T> {
     fn clone(&self) -> Self {
-        let inner = self.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        Self(std::sync::Mutex::new(inner))
+        Self::default()
+    }
+}
+
+impl<K, T> Derived<K, T> {
+    pub(crate) fn clear(&mut self) {
+        #[cfg(feature = "std")]
+        {
+            *self.0.get_mut().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        #[cfg(not(feature = "std"))]
+        {
+            *self.0.get_mut() = None;
+        }
     }
 }
 

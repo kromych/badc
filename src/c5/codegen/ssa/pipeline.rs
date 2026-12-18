@@ -441,6 +441,10 @@ pub(crate) static O: &[Pass] = &[
             for (ent_pc, promoted) in results {
                 cx.free_slots(ent_pc, promoted);
             }
+            for f in funcs.iter_mut() {
+                f.use_counts.clear();
+                f.cfg.clear();
+            }
         },
     },
     // Promote address-free local slots to SSA values before register
@@ -462,6 +466,10 @@ pub(crate) static O: &[Pass] = &[
             );
             for (ent_pc, promoted) in results {
                 cx.free_slots(ent_pc, promoted);
+            }
+            for f in funcs.iter_mut() {
+                f.use_counts.clear();
+                f.cfg.clear();
             }
         },
     },
@@ -549,6 +557,12 @@ pub(crate) static O: &[Pass] = &[
         when: walked,
         run: |cx, funcs| {
             cx.inline(funcs, true);
+            // In large translation units, drop internal callees left
+            // unreachable by the first inline run before the heavier mid-end
+            // passes (`sroa`, `simplify_branches`, `ipsccp`) execute.
+            if funcs.len() >= 256 {
+                super::shadow::drop_unreachable_funcs(funcs, cx.graph(), cx.reachable_owners);
+            }
             if cx.native.inline_cap > 0 {
                 cx.post_inline_sizes = super::parallel::map_mut_weighted(
                     funcs,
@@ -661,6 +675,10 @@ pub(crate) static O: &[Pass] = &[
             for (ent_pc, promoted) in results {
                 cx.free_slots(ent_pc, promoted);
             }
+            for f in funcs.iter_mut() {
+                f.use_counts.clear();
+                f.cfg.clear();
+            }
         },
     },
     // The register transfers of an aggregate parameter or return join
@@ -698,6 +716,10 @@ pub(crate) static O: &[Pass] = &[
             );
             for (ent_pc, promoted) in results {
                 cx.free_slots(ent_pc, promoted);
+            }
+            for f in funcs.iter_mut() {
+                f.use_counts.clear();
+                f.cfg.clear();
             }
         },
     },
@@ -764,6 +786,10 @@ pub(crate) static O: &[Pass] = &[
             );
             for (ent_pc, promoted) in results {
                 cx.free_slots(ent_pc, promoted);
+            }
+            for f in funcs.iter_mut() {
+                f.use_counts.clear();
+                f.cfg.clear();
             }
         },
     },
@@ -1319,6 +1345,10 @@ fn carries_vector_parts(f: &FunctionSsa) -> bool {
 /// more inline run over the callees it shrank (dead guards and CTFE calls
 /// folded away), unlocking per-site specialization of newly small helpers.
 fn ipsccp(cx: &mut Cx<'_>, funcs: &mut Funcs) {
+    for f in funcs.iter_mut() {
+        f.use_counts.clear();
+        f.cfg.clear();
+    }
     let hooked: BTreeSet<usize> = (funcs.iter())
         .filter(|f| {
             let entry = crate::c5::codegen::FunctionEntry::of(f, cx.native);

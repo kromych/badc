@@ -389,8 +389,14 @@ pub(crate) fn run(func: &mut FunctionSsa, budget: Budget, footprints: &Footprint
             .iter()
             .any(|&(base, _)| base < 0 && !settled.contains(&base));
         let round = if open {
-            before.get_or_insert_with(|| func.clone());
-            split_objects(func, budget, footprints, &settled, &retained)
+            split_objects_saving(
+                func,
+                budget,
+                footprints,
+                &settled,
+                &retained,
+                Some(&mut before),
+            )
         } else {
             Round::default()
         };
@@ -607,6 +613,9 @@ fn stranded(func: &FunctionSsa, split: &[Split]) -> BTreeMap<i64, BTreeSet<(i64,
                 .map(move |(&slot, &key)| (slot, (i, key)))
         })
         .collect();
+    if owner.is_empty() {
+        return BTreeMap::new();
+    }
     let mut used: Vec<bool> = alloc::vec![false; func.insts.len()];
     let mut mark = |v: ValueId| {
         if let Some(u) = used.get_mut(v as usize) {
@@ -1139,12 +1148,24 @@ fn scan_objects(
 /// fields alone take more registers stays memory-resident -- the mem2reg
 /// re-run would spill its loop-carried phis back to the frame at a net
 /// loss -- and is reconsidered after the next promotion.
+#[cfg_attr(not(test), allow(dead_code))]
 fn split_objects(
     func: &mut FunctionSsa,
     regs: Budget,
     footprints: &FootprintMap,
     split_already: &BTreeSet<i64>,
     retained: &BTreeMap<i64, BTreeSet<(i64, i64)>>,
+) -> Round {
+    split_objects_saving(func, regs, footprints, split_already, retained, None)
+}
+
+fn split_objects_saving(
+    func: &mut FunctionSsa,
+    regs: Budget,
+    footprints: &FootprintMap,
+    split_already: &BTreeSet<i64>,
+    retained: &BTreeMap<i64, BTreeSet<(i64, i64)>>,
+    before: Option<&mut Option<FunctionSsa>>,
 ) -> Round {
     let budget = regs.usable;
     let Some(mut cells_of) = candidate_objects(func) else {
@@ -1367,6 +1388,9 @@ fn split_objects(
     }
     if order.is_empty() {
         return Round::default();
+    }
+    if let Some(slot) = before {
+        slot.get_or_insert_with(|| func.clone());
     }
     let mut slots_of: BTreeMap<i64, BTreeMap<(i64, i64), i64>> = BTreeMap::new();
     for &base in &order {

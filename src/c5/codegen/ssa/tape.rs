@@ -174,8 +174,8 @@ impl Rebuild {
     pub(crate) fn with_capacity(n: usize) -> Self {
         Rebuild {
             insts: Vec::with_capacity(n),
-            inst_src: Vec::with_capacity(n),
-            f32_values: Vec::with_capacity(n),
+            inst_src: Vec::new(),
+            f32_values: Vec::new(),
             origin: Vec::with_capacity(n),
         }
     }
@@ -213,8 +213,20 @@ impl Rebuild {
     ) -> ValueId {
         let id = self.next();
         self.insts.push(inst);
-        self.inst_src.push(src);
-        self.f32_values.push(f32);
+        if !self.inst_src.is_empty() {
+            self.inst_src.push(src);
+        } else if src.line != 0 {
+            self.inst_src = Vec::with_capacity(self.insts.capacity());
+            self.inst_src.resize(id as usize, Default::default());
+            self.inst_src.push(src);
+        }
+        if !self.f32_values.is_empty() {
+            self.f32_values.push(f32);
+        } else if f32 {
+            self.f32_values = Vec::with_capacity(self.insts.capacity());
+            self.f32_values.resize(id as usize, false);
+            self.f32_values.push(true);
+        }
         self.origin.push(origin);
         id
     }
@@ -253,9 +265,30 @@ impl Rebuild {
                 }
             }
         }
-        *k.insts = self.insts;
-        *k.inst_src = self.inst_src;
-        *k.f32_values = self.f32_values;
+        let mut insts = self.insts;
+        if insts.capacity() > insts.len() + (insts.len() >> 3) {
+            insts.shrink_to_fit();
+        }
+        let n = insts.len();
+        *k.insts = insts;
+        if !self.inst_src.is_empty() {
+            let mut src = self.inst_src;
+            if src.capacity() > src.len() + (src.len() >> 3) {
+                src.shrink_to_fit();
+            }
+            *k.inst_src = src;
+        } else if !k.inst_src.is_empty() {
+            *k.inst_src = vec![Default::default(); n];
+        }
+        if !self.f32_values.is_empty() {
+            let mut f32v = self.f32_values;
+            if f32v.capacity() > f32v.len() + (f32v.len() >> 3) {
+                f32v.shrink_to_fit();
+            }
+            *k.f32_values = f32v;
+        } else if !k.f32_values.is_empty() {
+            *k.f32_values = vec![false; n];
+        }
     }
 }
 
@@ -439,11 +472,32 @@ fn insert_keeping(
         .map(|(b, block)| (block.inst_range.start, b as BlockId))
         .collect();
     empties.sort_unstable();
-    let mut new_insts: Vec<Inst> = Vec::with_capacity(n_old + ins.len());
-    let mut new_src: Vec<crate::c5::ir::InstSrc> = Vec::with_capacity(n_old + ins.len());
-    let mut new_f32: Vec<bool> = Vec::with_capacity(n_old + ins.len());
-    let mut new_cmp: Vec<bool> = Vec::with_capacity(n_old + ins.len());
-    let mut new_div: Vec<bool> = Vec::with_capacity(n_old + ins.len());
+    let keep_src = !inst_src.is_empty();
+    let keep_f32 = !f32_values.is_empty() || ins.iter().any(|i| i.is_f32);
+    let keep_cmp = !cmp32.is_empty();
+    let keep_div = !div32.is_empty();
+    let total = n_old + ins.len();
+    let mut new_insts: Vec<Inst> = Vec::with_capacity(total);
+    let mut new_src: Vec<crate::c5::ir::InstSrc> = if keep_src {
+        Vec::with_capacity(total)
+    } else {
+        Vec::new()
+    };
+    let mut new_f32: Vec<bool> = if keep_f32 {
+        Vec::with_capacity(total)
+    } else {
+        Vec::new()
+    };
+    let mut new_cmp: Vec<bool> = if keep_cmp {
+        Vec::with_capacity(total)
+    } else {
+        Vec::new()
+    };
+    let mut new_div: Vec<bool> = if keep_div {
+        Vec::with_capacity(total)
+    } else {
+        Vec::new()
+    };
     let mut remap: Vec<ValueId> = vec![NO_VALUE; n_old];
     let mut ids: Vec<ValueId> = vec![NO_VALUE; ins.len()];
     // Per old index: where a block ending there now ends, past the
@@ -456,25 +510,37 @@ fn insert_keeping(
     let mut cur = 0usize;
     let mut next_empty = 0usize;
     for old in 0..=n_old {
-        let src = inst_src.get(old).copied().unwrap_or_default();
+        let src = if keep_src {
+            inst_src.get(old).copied().unwrap_or_default()
+        } else {
+            Default::default()
+        };
         let mut take = |rank: u8, block: BlockId, new_insts: &mut Vec<Inst>| {
             while cur < ins.len() && order(&ins[cur]) == (old as u32, rank, block) {
                 ids[cur] = new_insts.len() as ValueId;
                 new_insts.push(ins[cur].inst.clone());
-                new_src.push(match ins[cur].at {
-                    At::Before(k) | At::After(k) => {
-                        inst_src.get(k as usize).copied().unwrap_or_default()
-                    }
-                    At::Empty(_) => src,
-                });
-                new_f32.push(ins[cur].is_f32);
+                if keep_src {
+                    new_src.push(match ins[cur].at {
+                        At::Before(k) | At::After(k) => {
+                            inst_src.get(k as usize).copied().unwrap_or_default()
+                        }
+                        At::Empty(_) => src,
+                    });
+                }
+                if keep_f32 {
+                    new_f32.push(ins[cur].is_f32);
+                }
                 let mark = |t: &[bool]| {
                     ins[cur]
                         .copy_of
                         .is_some_and(|v| t.get(v as usize) == Some(&true))
                 };
-                new_cmp.push(mark(cmp32));
-                new_div.push(mark(div32));
+                if keep_cmp {
+                    new_cmp.push(mark(cmp32));
+                }
+                if keep_div {
+                    new_div.push(mark(div32));
+                }
                 cur += 1;
             }
         };
@@ -497,10 +563,18 @@ fn insert_keeping(
             Some(it) => it.next().expect("one per old index"),
             None => insts[old].clone(),
         });
-        new_src.push(src);
-        new_f32.push(f32_values.get(old).copied().unwrap_or(false));
-        new_cmp.push(cmp32.get(old).copied().unwrap_or(false));
-        new_div.push(div32.get(old).copied().unwrap_or(false));
+        if keep_src {
+            new_src.push(src);
+        }
+        if keep_f32 {
+            new_f32.push(f32_values.get(old).copied().unwrap_or(false));
+        }
+        if keep_cmp {
+            new_cmp.push(cmp32.get(old).copied().unwrap_or(false));
+        }
+        if keep_div {
+            new_div.push(div32.get(old).copied().unwrap_or(false));
+        }
     }
     debug_assert_eq!(cur, ins.len());
     for (block, range) in blocks.iter_mut().zip(ranges) {

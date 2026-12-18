@@ -294,20 +294,30 @@ pub(crate) struct PrebuiltSsa {
 /// Move `user_ssa_funcs` and `synthetic_ssa_funcs` out of `program` without
 /// cloning them, returning a [`PrebuiltSsa`] that still runs the `-O` pipeline.
 pub(crate) fn take_user_ssa_prebuilt(program: &mut Program) -> PrebuiltSsa {
-    let mut covered: alloc::collections::BTreeSet<usize> = alloc::collections::BTreeSet::new();
-    let mut out: Vec<FunctionSsa> =
-        Vec::with_capacity(program.user_ssa_funcs.len() + program.synthetic_ssa_funcs.len());
-    for f in core::mem::take(&mut program.user_ssa_funcs) {
-        if covered.insert(f.ent_pc) {
-            out.push(f);
+    let out: Vec<FunctionSsa> = if program.synthetic_ssa_funcs.is_empty()
+        && program
+            .user_ssa_funcs
+            .windows(2)
+            .all(|w| w[0].ent_pc < w[1].ent_pc)
+    {
+        core::mem::take(&mut program.user_ssa_funcs)
+    } else {
+        let mut covered: alloc::collections::BTreeSet<usize> = alloc::collections::BTreeSet::new();
+        let mut out: Vec<FunctionSsa> =
+            Vec::with_capacity(program.user_ssa_funcs.len() + program.synthetic_ssa_funcs.len());
+        for f in core::mem::take(&mut program.user_ssa_funcs) {
+            if covered.insert(f.ent_pc) {
+                out.push(f);
+            }
         }
-    }
-    for f in core::mem::take(&mut program.synthetic_ssa_funcs) {
-        if covered.insert(f.ent_pc) {
-            out.push(f);
+        for f in core::mem::take(&mut program.synthetic_ssa_funcs) {
+            if covered.insert(f.ent_pc) {
+                out.push(f);
+            }
         }
-    }
-    out.sort_by_key(|f| f.ent_pc);
+        out.sort_by_key(|f| f.ent_pc);
+        out
+    };
     let funcs = order_by_section(out, program);
     PrebuiltSsa {
         funcs,
@@ -339,6 +349,29 @@ pub(crate) struct DataLiveness {
 /// so it needs the all-live set even when
 /// no object drops. A caller lowering an already-compacted image passes
 /// `false`, and `None` then means the image is exactly the reachable set.
+/// Drop unreachable internal functions early (e.g. right after inlining)
+/// without computing data-liveness sets, freeing dead callee bodies before
+/// the heavier mid-end passes (`sroa`, `simplify_branches`, `ipsccp`) run.
+pub(crate) fn drop_unreachable_funcs(
+    funcs: &mut Vec<FunctionSsa>,
+    graph: &ReachGraph,
+    reachable_owners: &alloc::collections::BTreeSet<usize>,
+) {
+    let mut counts = Default::default();
+    let live = compute_live_sets_counted(
+        funcs,
+        &Default::default(),
+        graph,
+        (true, Some(reachable_owners)),
+        &mut counts,
+    )
+    .func_pcs;
+    if live.len() < funcs.len() {
+        funcs.retain(|f| live.contains(&f.ent_pc));
+        funcs.shrink_to_fit();
+    }
+}
+
 pub(crate) fn drop_unreachable_statics(
     funcs: &mut Vec<FunctionSsa>,
     graph: &ReachGraph,

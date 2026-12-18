@@ -309,6 +309,13 @@ pub(crate) struct HeldCfg {
     idom: crate::c5::ir::Derived<CfgKey, alloc::sync::Arc<Vec<BlockId>>>,
 }
 
+impl HeldCfg {
+    pub(crate) fn clear(&mut self) {
+        self.graph.clear();
+        self.idom.clear();
+    }
+}
+
 /// Whether the successor graph and the dominator tree `func` holds, if
 /// any, are the ones its body gives.
 pub(crate) fn check_held_cfg(func: &FunctionSsa) -> Result<(), alloc::string::String> {
@@ -2842,15 +2849,15 @@ fn promote(func: &mut FunctionSsa) -> Vec<i64> {
 
     // A load no store reaches reads an indeterminate value (C99 6.2.4p5,
     // 6.7.8p10) and becomes `Inst::Undef` in place. A phi takes one over an
-    // edge no store reaches: `undef`, which stays past the tape's end until
-    // the rename shows it is read, and then ends the entry block.
+    // edge no store reaches: `undef`, materialized past the tape's end only
+    // when the rename actually reads it, so an exact-capacity tape is never
+    // reallocated to 2x on functions that do not need it.
     let undef = func.insts.len() as ValueId;
-    func.insts.push(Inst::Undef);
     let mut undef_read = false;
     let mut undef_loads: Vec<(u32, i64)> = Vec::new();
     // Reaching-definition rename over the dom tree. `redirect[id]`
     // maps a promoted load / store id to the value that replaces it.
-    let mut redirect: Vec<Option<ValueId>> = alloc::vec![None; func.insts.len()];
+    let mut redirect: Vec<Option<ValueId>> = alloc::vec![None; func.insts.len() + 1];
     let mut store_ids: Vec<u32> = Vec::new();
     let mut marked_stores: Vec<u32> = Vec::new();
     let mut marked_value: alloc::collections::BTreeMap<ValueId, ValueId> =
@@ -3017,7 +3024,6 @@ fn promote(func: &mut FunctionSsa) -> Vec<i64> {
     }
     marked_stores.retain(|id| !failed.contains(&store_slot[id]));
     if redirect.iter().all(|r| r.is_none()) && marked_stores.is_empty() && undef_loads.is_empty() {
-        func.insts.truncate(undef as usize);
         return Vec::new();
     }
     for &id in &marked_stores {
@@ -3194,9 +3200,9 @@ fn promote(func: &mut FunctionSsa) -> Vec<i64> {
         func.insts[id as usize] = Inst::Undef;
     }
     if undef_read {
+        func.insts.reserve_exact(1);
+        func.insts.push(Inst::Undef);
         move_into_entry(func, undef);
-    } else {
-        func.insts.truncate(undef as usize);
     }
     // The promoted slots no longer hold a live value; report them so
     // the debug-info emitter drops their frame location.

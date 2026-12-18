@@ -3746,6 +3746,31 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
                 p.callee.predicted.get(ci).copied().flatten();
         }
     }
+    let mut out_insts = out.insts;
+    if out_insts.capacity() > out_insts.len() + (out_insts.len() >> 3) {
+        out_insts.shrink_to_fit();
+    }
+    let out_src = if original.inst_src.is_empty() && out.src.iter().all(|s| s.line == 0) {
+        Vec::new()
+    } else {
+        let mut s = out.src;
+        if s.capacity() > s.len() + (s.len() >> 3) {
+            s.shrink_to_fit();
+        }
+        s
+    };
+    let out_f32 = if original.f32_values.is_empty() && out.f32.iter().all(|&b| !b) {
+        Vec::new()
+    } else {
+        let mut f = out.f32;
+        if f.capacity() > f.len() + (f.len() >> 3) {
+            f.shrink_to_fit();
+        }
+        f
+    };
+    if new_blocks.capacity() > new_blocks.len() + (new_blocks.len() >> 3) {
+        new_blocks.shrink_to_fit();
+    }
     *caller = FunctionSsa {
         name: original.name,
         ent_pc: original.ent_pc,
@@ -3778,8 +3803,8 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
         is_internal: original.is_internal,
         const_params: original.const_params,
         restrict_params: original.restrict_params,
-        insts: out.insts.into(),
-        inst_src: out.src,
+        insts: out_insts.into(),
+        inst_src: out_src,
         blocks: new_blocks.into(),
         use_counts: Default::default(),
         settled: Default::default(),
@@ -3788,7 +3813,7 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
         extern_imm_code_refs: code_refs,
         extern_imm_data_refs: data_refs,
         extern_tls_refs: tls_refs,
-        f32_values: out.f32.into(),
+        f32_values: out_f32.into(),
         // Rebuilt by `passes::narrow` after the pipeline settles.
         cmp32: Default::default(),
         div32: Default::default(),
@@ -5025,7 +5050,12 @@ pub(crate) fn run(
                             need_facts.push(i);
                         }
                         extra_unrolled.push(i);
+                        cached_bodies[i] = None;
+                    } else {
+                        cached_bodies[i] = None;
                     }
+                } else {
+                    cached_bodies[i] = None;
                 }
             }
             if active_indices.is_empty() {
@@ -5270,6 +5300,7 @@ pub(crate) fn run(
             pending_devirt = modified_in_round;
             let _ = iter;
         }
+        cached_bodies.fill(None);
     }
     // Pairs the final round's splices created have had no sweep yet.
     if !pending_devirt.is_empty() {

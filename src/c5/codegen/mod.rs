@@ -6132,12 +6132,20 @@ impl RelocCalleeCtx {
     }
 }
 
+/// Minimal per-function metadata needed by [`reloc_callee_ctx`] after
+/// `FunctionSsa` bodies have been emitted and dropped.
+pub(crate) struct RelocFuncMeta {
+    pub(crate) name: String,
+    pub(crate) section: Option<String>,
+    pub(crate) ent_pc: usize,
+}
+
 /// Build the [`RelocCalleeCtx`] for the just-emitted function layout.
 /// `funcs` is the emission order; `pc_to_native` maps each `ent_pc` to
 /// its native start offset.
 pub(crate) fn reloc_callee_ctx(
     program: &Program,
-    funcs: &[crate::c5::ir::FunctionSsa],
+    funcs: &[RelocFuncMeta],
     pc_to_native: &[usize],
     output_kind: OutputKind,
 ) -> RelocCalleeCtx {

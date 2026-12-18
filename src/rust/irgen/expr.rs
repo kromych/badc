@@ -92,6 +92,9 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
     if let Some(asm_text) = extract_naked_asm_block(&f.body) {
         let mut b = SsaBuilder::new(ent_pc, abi.params.len(), false);
         b.set_name(f.link_name.clone());
+        if !m.debug_info {
+            b.disable_src();
+        }
         let _ = b.inline_asm(
             alloc::boxed::Box::new(AsmBlock {
                 template: asm_text.as_bytes().to_vec(),
@@ -113,6 +116,9 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
 
     let mut b = SsaBuilder::new(ent_pc, abi.params.len(), false);
     b.set_name(f.link_name.clone());
+    if !m.debug_info {
+        b.disable_src();
+    }
     b.set_param_widths(abi.widths);
     for (i, ap) in abi.params.iter().enumerate() {
         if ap.is_fp {
@@ -240,17 +246,19 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
         }
     }
 
-    let file_idx = f.file.0;
-    let line_map = m.line_maps.get(f.file.0 as usize);
-    m.dwarf.record_fn_variables(
-        &m.hir.types,
-        f,
-        ent_pc,
-        &local_slots,
-        file_idx,
-        line_map,
-        &mut m.variables,
-    );
+    if m.debug_info {
+        let file_idx = f.file.0;
+        let line_map = m.line_maps.get(f.file.0 as usize);
+        m.dwarf.record_fn_variables(
+            &m.hir.types,
+            f,
+            ent_pc,
+            &local_slots,
+            file_idx,
+            line_map,
+            &mut m.variables,
+        );
+    }
 
     let mut async_self_ptr = None;
     let mut async_poll_bbs = Vec::new();
@@ -333,7 +341,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     }
 
     pub(super) fn set_src(&mut self, span: Span) {
-        if span.start == 0 && span.end == 0 {
+        if !self.m.debug_info || (span.start == 0 && span.end == 0) {
             return;
         }
         let file = self.f.file.0;

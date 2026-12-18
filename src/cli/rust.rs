@@ -172,6 +172,7 @@ fn compile_rust_sources_with_links(
         test_mode: opts.test_mode,
         freestanding: opts.freestanding,
         no_fp_regs: opts.no_fp_regs,
+        debug_info: cli.codegen.emit_debug_info || cli.assembly,
     };
     let t_lower = stats.then(std::time::Instant::now);
     let program = badc::rust::irgen::lower_to_program_consuming(&mut hir, opts.target, lower);

@@ -11401,8 +11401,33 @@ impl<'a> BodyChecker<'a> {
                                         ptbh_undo.push((lhs_name.clone(), prev));
                                     }
                                 } else if let Some(ie) = init {
-                                    let assoc_hints = self.infer_assoc_ret_trait_bounds(ie);
+                                    let mut assoc_hints = self.infer_assoc_ret_trait_bounds(ie);
                                     if !assoc_hints.is_empty() {
+                                        let eff_bind_ty = self
+                                            .sema
+                                            .types
+                                            .deref_inner(bind_ty)
+                                            .unwrap_or(bind_ty);
+                                        if let Some(thints) =
+                                            self.ty_trait_bound_hints.get(&eff_bind_ty)
+                                        {
+                                            let mut merged: Vec<(TraitId, Vec<TypeId>)> =
+                                                Vec::new();
+                                            for h in thints {
+                                                if !h.1.is_empty()
+                                                    && assoc_hints.iter().any(|(t, _)| *t == h.0)
+                                                    && !merged.contains(h)
+                                                {
+                                                    merged.push(h.clone());
+                                                }
+                                            }
+                                            for h in assoc_hints {
+                                                if !merged.contains(&h) {
+                                                    merged.push(h);
+                                                }
+                                            }
+                                            assoc_hints = merged;
+                                        }
                                         let prev = self
                                             .param_trait_bound_hints
                                             .insert(lhs_name.clone(), assoc_hints);

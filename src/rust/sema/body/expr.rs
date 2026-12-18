@@ -3680,7 +3680,26 @@ impl<'a> BodyChecker<'a> {
                                 }
                                 None => None,
                             };
-                            let mut hbody = self.check_expr(&arm.body, res_ty)?;
+                            let saved_uninit_arm = self.uninit_locals.clone();
+                            let saved_locals_len = self.locals.len();
+                            let mut hbody = match self.check_expr(&arm.body, res_ty) {
+                                Ok(h) => h,
+                                Err(_)
+                                    if expected.is_none()
+                                        && let Some(rt) = res_ty
+                                        && let TypeKind::Ref { inner, .. } =
+                                            *self.sema.types.get(rt)
+                                        && let TypeKind::Array { elem, .. } =
+                                            *self.sema.types.get(inner) =>
+                                {
+                                    self.uninit_locals = saved_uninit_arm;
+                                    self.locals.truncate(saved_locals_len);
+                                    let sl = self.sema.types.intern_slice(elem);
+                                    let sl_ref = self.sema.types.intern_ref(false, sl);
+                                    self.check_expr(&arm.body, Some(sl_ref))?
+                                }
+                                Err(e) => return Err(e),
+                            };
                             self.pop_scope();
                             if hbody.ty != TY_NEVER {
                                 let arm_uninit = self.uninit_locals.clone();

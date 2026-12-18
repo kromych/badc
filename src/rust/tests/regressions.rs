@@ -6741,9 +6741,9 @@ fn find_tools_patterns(arch: u8, emu: bool, raw: &str) -> i32 {
         }
         _ => return 0,
     };
-    // 4. core::iter::once_with + flatten.
-    let extra: Vec<usize> = core::iter::empty::<usize>()
-        .chain(core::iter::once_with(|| Some(hosts.len())).flatten())
+    // 4. core::iter::once_with + flatten chained onto typed iterator inferring nested `None`.
+    let extra: Vec<(usize, Option<u32>)> = core::iter::once((hosts.len(), Some(1u32)))
+        .chain(core::iter::once_with(|| Some((hosts.len() + 1, None))).flatten())
         .collect();
     // 5. Shadowing `let Some(val) = val else { ... }` propagating `val > max_vers` back to `.parse().ok()`.
     let mut max_vers = 10;
@@ -6754,7 +6754,18 @@ fn find_tools_patterns(arch: u8, emu: bool, raw: &str) -> i32 {
             max_vers = val;
         }
     }
-    max_vers + (extra[0] as i32)
+    max_vers + (extra[0].0 as i32) + if extra.len() == 2 && extra[1].1.is_none() { 0 } else { 100 }
+}
+
+fn partial_array_from_fn<const N: usize>(xs: &[u32]) -> u32 {
+    let mut it = xs.iter().copied();
+    let mut input: [_; N] = core::array::from_fn(|_| it.next().unwrap());
+    let mut sum = 0u32;
+    for s in input[..N].iter() {
+        sum += *s;
+    }
+    input[0] = sum;
+    input[0]
 }
 
 fn main() -> i32 {
@@ -6812,9 +6823,56 @@ fn main() -> i32 {
             && _mm256_extract_epi32(avx_uhi32, 7) == 80
             && _mm256_extract_epi64(avx_ulo64, 3) == 30
             && _mm256_extract_epi64(avx_uhi64, 3) == 40
+            && _mm256_extract_epi64(_mm256_mul_epu32(avx_a, avx_b), 0) == 10
+            && _mm256_extract_epi32(_mm256_zextsi128_si256(a), 0) == 1
+            && _mm256_extract_epi32(_mm256_zextsi128_si256(a), 4) == 0
+            && _mm_cmpeq_epu8_mask(_mm_set1_epi8(7), _mm_set1_epi8(7)) == 0xFFFF
+            && {
+                let z0 = _mm512_set4_epi32(4, 3, 2, 1);
+                let z1 = _mm512_setr_epi32(
+                    10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+                );
+                let z_ins = _mm512_inserti32x4(_mm512_zextsi128_si512(a), a, 2);
+                let z_hi = _mm512_extracti64x4_epi64(z_ins, 1);
+                let z_lo = _mm512_castsi512_si256(z1);
+                let z_perm = _mm512_permutexvar_epi32(z0, z1);
+                let z_tern = _mm512_ternarylogic_epi32(z0, z1, z0, 0x96);
+                let z_vnni = _mm512_dpbusd_epi32(
+                    _mm512_setzero_si512(),
+                    _mm512_set_epi8(
+                        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+                        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+                        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+                        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 3, 4, 5,
+                    ),
+                    _mm512_set_epi8(
+                        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+                        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+                        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+                        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 10, 10, 10, 10,
+                    ),
+                );
+                let mut buf512 = [0u8; 64];
+                _mm512_storeu_si512(buf512.as_mut_ptr().cast::<__m512i>(), z_vnni);
+                let reloaded = _mm512_loadu_si512(buf512.as_ptr().cast::<__m512i>());
+                let eq64m = _mm512_cmpeq_epu8_mask(z_vnni, reloaded);
+                _mm256_extract_epi32(z_hi, 0) == 1
+                    && _mm256_extract_epi32(z_lo, 0) == 10
+                    && _mm256_extract_epi32(_mm512_castsi512_si256(z_perm), 0) == 11
+                    && _mm256_extract_epi32(_mm512_castsi512_si256(z_tern), 0) == 10
+                    && _mm256_extract_epi32(_mm512_castsi512_si256(reloaded), 0) == 140
+                    && eq64m == u64::MAX
+            }
     };
+    let mut asm_ref = 0u64;
+    if false {
+        unsafe {
+            core::arch::asm!("", in(reg) &mut asm_ref, options(nostack, nomem));
+        }
+    }
+    let arr_ok = partial_array_from_fn::<3>(&[10, 20, 12]) == 42;
 
-    if mach_res == 32 && ft_ok && simd_ok { 42 } else { 1 }
+    if mach_res == 32 && ft_ok && simd_ok && arr_ok && asm_ref == 0 { 42 } else { 1 }
 }
 "#,
         42,

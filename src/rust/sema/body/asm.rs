@@ -61,7 +61,12 @@ impl<'a> BodyChecker<'a> {
                 AsmOperandKind::In { reg, expr } => {
                     let (hreg, explicit_view) = parse_asm_reg(reg, is_aarch64, op.span)?;
                     let is_fp = is_fp_reg(hreg);
-                    let hint = if is_fp { None } else { Some(TY_USIZE) };
+                    let hint =
+                        if !is_fp && matches!(expr.kind, ExprKind::IntLit { suffix: None, .. }) {
+                            Some(TY_USIZE)
+                        } else {
+                            None
+                        };
                     let hexpr = self.check_expr(expr, hint)?;
                     let ty_size = self.sema.types.size_of(hexpr.ty);
                     let in_idx = in_ops.len();

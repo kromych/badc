@@ -29,6 +29,11 @@ pub mod __arch_x86 {
     #[derive(Copy, Clone, Debug)]
     pub struct __m512i(pub [u8; 64]);
 
+    pub type __mmask8 = u8;
+    pub type __mmask16 = u16;
+    pub type __mmask32 = u32;
+    pub type __mmask64 = u64;
+
     #[derive(Copy, Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
     pub struct CpuidResult {
         pub eax: u32,
@@ -843,6 +848,17 @@ pub mod __arch_x86 {
         while i < 16 { out[i] = if a.0[i] == b.0[i] { 0xFF } else { 0 }; i += 1; }
         __m128i(out)
     }
+    pub unsafe fn _mm_cmpeq_epu8_mask(a: __m128i, b: __m128i) -> __mmask16 {
+        let mut m: u16 = 0;
+        let mut i = 0;
+        while i < 16 {
+            if a.0[i] == b.0[i] {
+                m |= 1u16 << (i as u32);
+            }
+            i += 1;
+        }
+        m
+    }
     pub unsafe fn _mm_cmpgt_epi8(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
@@ -1438,6 +1454,19 @@ pub mod __arch_x86 {
         while i < 16 { out[i] = a.0[i]; i += 1; }
         __m256i(out)
     }
+    pub unsafe fn _mm256_zextsi128_si256(a: __m128i) -> __m256i {
+        _mm256_castsi128_si256(a)
+    }
+    pub unsafe fn _mm256_mul_epu32(a: __m256i, b: __m256i) -> __m256i {
+        let mut out = [0u8; 32];
+        let mut i = 0;
+        while i < 4 {
+            let p = (__r_u32(&a.0, 2 * i) as u64).wrapping_mul(__r_u32(&b.0, 2 * i) as u64);
+            __w_u64(&mut out, i, p);
+            i += 1;
+        }
+        __m256i(out)
+    }
     pub unsafe fn _mm256_castsi256_si128(a: __m256i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
@@ -1876,14 +1905,14 @@ pub mod __arch_x86 {
     pub unsafe fn _mm512_setzero_si512() -> __m512i {
         __m512i([0u8; 64])
     }
-    pub unsafe fn _mm512_loadu_si512(mem_addr: *const i8) -> __m512i {
+    pub unsafe fn _mm512_loadu_si512(mem_addr: *const __m512i) -> __m512i {
         let p = mem_addr as *const u8;
         let mut out = [0u8; 64];
         let mut i = 0;
         while i < 64 { out[i] = *p.add(i); i += 1; }
         __m512i(out)
     }
-    pub unsafe fn _mm512_storeu_si512(mem_addr: *mut i8, a: __m512i) {
+    pub unsafe fn _mm512_storeu_si512(mem_addr: *mut __m512i, a: __m512i) {
         let p = mem_addr as *mut u8;
         let mut i = 0;
         while i < 64 { *p.add(i) = a.0[i]; i += 1; }
@@ -1897,6 +1926,15 @@ pub mod __arch_x86 {
         let mut i = 0;
         while i < 16 { __w_u32(&mut out, i, vals[i] as u32); i += 1; }
         __m512i(out)
+    }
+    pub unsafe fn _mm512_setr_epi32(
+        e0: i32, e1: i32, e2: i32, e3: i32, e4: i32, e5: i32, e6: i32, e7: i32,
+        e8: i32, e9: i32, e10: i32, e11: i32, e12: i32, e13: i32, e14: i32, e15: i32,
+    ) -> __m512i {
+        _mm512_set_epi32(e15, e14, e13, e12, e11, e10, e9, e8, e7, e6, e5, e4, e3, e2, e1, e0)
+    }
+    pub unsafe fn _mm512_set4_epi32(d: i32, c: i32, b: i32, a: i32) -> __m512i {
+        _mm512_set_epi32(d, c, b, a, d, c, b, a, d, c, b, a, d, c, b, a)
     }
     pub unsafe fn _mm512_set_epi64(
         e7: i64, e6: i64, e5: i64, e4: i64, e3: i64, e2: i64, e1: i64, e0: i64,
@@ -1918,11 +1956,95 @@ pub mod __arch_x86 {
         while i < 16 { out[i] = a.0[i]; i += 1; }
         __m512i(out)
     }
+    pub unsafe fn _mm512_zextsi128_si512(a: __m128i) -> __m512i {
+        _mm512_castsi128_si512(a)
+    }
     pub unsafe fn _mm512_castsi512_si128(a: __m512i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 16 { out[i] = a.0[i]; i += 1; }
         __m128i(out)
+    }
+    pub unsafe fn _mm512_castsi512_si256(a: __m512i) -> __m256i {
+        let mut out = [0u8; 32];
+        let mut i = 0;
+        while i < 32 { out[i] = a.0[i]; i += 1; }
+        __m256i(out)
+    }
+    pub unsafe fn _mm512_extracti64x4_epi64(a: __m512i, imm8: i32) -> __m256i {
+        let off = if (imm8 & 1) != 0 { 32 } else { 0 };
+        let mut out = [0u8; 32];
+        let mut i = 0;
+        while i < 32 { out[i] = a.0[off + i]; i += 1; }
+        __m256i(out)
+    }
+    pub unsafe fn _mm512_inserti32x4(a: __m512i, b: __m128i, imm8: i32) -> __m512i {
+        let off = ((imm8 & 3) as usize) * 16;
+        let mut out = a.0;
+        let mut i = 0;
+        while i < 16 { out[off + i] = b.0[i]; i += 1; }
+        __m512i(out)
+    }
+    pub unsafe fn _mm512_permutexvar_epi32(idx: __m512i, a: __m512i) -> __m512i {
+        let mut out = [0u8; 64];
+        let mut i = 0;
+        while i < 16 {
+            let k = (__r_u32(&idx.0, i) & 15) as usize;
+            __w_u32(&mut out, i, __r_u32(&a.0, k));
+            i += 1;
+        }
+        __m512i(out)
+    }
+    pub unsafe fn _mm512_ternarylogic_epi32(a: __m512i, b: __m512i, c: __m512i, imm8: i32) -> __m512i {
+        let mut out = [0u8; 64];
+        let mut i = 0;
+        while i < 64 {
+            let av = a.0[i];
+            let bv = b.0[i];
+            let cv = c.0[i];
+            let mut r: u8 = 0;
+            if (imm8 & 0x01) != 0 { r |= !av & !bv & !cv; }
+            if (imm8 & 0x02) != 0 { r |= !av & !bv &  cv; }
+            if (imm8 & 0x04) != 0 { r |= !av &  bv & !cv; }
+            if (imm8 & 0x08) != 0 { r |= !av &  bv &  cv; }
+            if (imm8 & 0x10) != 0 { r |=  av & !bv & !cv; }
+            if (imm8 & 0x20) != 0 { r |=  av & !bv &  cv; }
+            if (imm8 & 0x40) != 0 { r |=  av &  bv & !cv; }
+            if (imm8 & 0x80) != 0 { r |=  av &  bv &  cv; }
+            out[i] = r;
+            i += 1;
+        }
+        __m512i(out)
+    }
+    pub unsafe fn _mm512_dpbusd_epi32(src: __m512i, a: __m512i, b: __m512i) -> __m512i {
+        let mut out = [0u8; 64];
+        let mut i = 0;
+        while i < 16 {
+            let base = i * 4;
+            let p0 = (a.0[base] as i32) * (b.0[base] as i8 as i32);
+            let p1 = (a.0[base + 1] as i32) * (b.0[base + 1] as i8 as i32);
+            let p2 = (a.0[base + 2] as i32) * (b.0[base + 2] as i8 as i32);
+            let p3 = (a.0[base + 3] as i32) * (b.0[base + 3] as i8 as i32);
+            let s = (__r_u32(&src.0, i) as i32)
+                .wrapping_add(p0)
+                .wrapping_add(p1)
+                .wrapping_add(p2)
+                .wrapping_add(p3);
+            __w_u32(&mut out, i, s as u32);
+            i += 1;
+        }
+        __m512i(out)
+    }
+    pub unsafe fn _mm512_cmpeq_epu8_mask(a: __m512i, b: __m512i) -> __mmask64 {
+        let mut m: u64 = 0;
+        let mut i = 0;
+        while i < 64 {
+            if a.0[i] == b.0[i] {
+                m |= 1u64 << (i as u32);
+            }
+            i += 1;
+        }
+        m
     }
     pub unsafe fn _mm512_broadcast_i32x4(a: __m128i) -> __m512i {
         let mut out = [0u8; 64];

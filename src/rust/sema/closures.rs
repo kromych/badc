@@ -2786,7 +2786,7 @@ impl<'a> BodyChecker<'a> {
                     ..
                 } => {
                     if let Some(ie) = init {
-                        if pat_moves_value(pat) {
+                        if self.pat_moves_non_copy(pat, ie) {
                             self.record_move_expr_capture(ie, bound, out, indices, field_modes);
                         }
                         self.scan_expr_captures(ie, bound, out, indices, field_modes);
@@ -3018,7 +3018,7 @@ impl<'a> BodyChecker<'a> {
                 then_blk,
                 else_expr,
             } => {
-                if pat_moves_value(pat) {
+                if self.pat_moves_non_copy(pat, scrutinee) {
                     self.record_move_expr_capture(scrutinee, bound, out, indices, field_modes);
                 }
                 self.scan_expr_captures(scrutinee, bound, out, indices, field_modes);
@@ -3031,7 +3031,7 @@ impl<'a> BodyChecker<'a> {
                 }
             }
             ExprKind::Let { pat, scrutinee } => {
-                if pat_moves_value(pat) {
+                if self.pat_moves_non_copy(pat, scrutinee) {
                     self.record_move_expr_capture(scrutinee, bound, out, indices, field_modes);
                 }
                 self.scan_expr_captures(scrutinee, bound, out, indices, field_modes);
@@ -3068,7 +3068,10 @@ impl<'a> BodyChecker<'a> {
                 bound.pop();
             }
             ExprKind::Match { scrutinee, arms } => {
-                if arms.iter().any(|a| pat_moves_value(&a.pat)) {
+                if arms
+                    .iter()
+                    .any(|a| self.pat_moves_non_copy(&a.pat, scrutinee))
+                {
                     self.record_move_expr_capture(scrutinee, bound, out, indices, field_modes);
                 }
                 self.scan_expr_captures(scrutinee, bound, out, indices, field_modes);
@@ -3435,6 +3438,152 @@ fn bare_ident_expr(expr: &Expr) -> Option<&str> {
             Some(segs[0].as_str())
         }
         _ => None,
+    }
+}
+
+impl<'a> BodyChecker<'a> {
+    fn pat_moves_non_copy(&mut self, pat: &Pat, scrutinee: &Expr) -> bool {
+        if !pat_moves_value(pat) {
+            return false;
+        }
+        let ExprKind::Path {
+            segs,
+            parent_ty_args,
+            ty_args,
+        } = &scrutinee.kind
+        else {
+            return true;
+        };
+        if segs.len() != 1 || !parent_ty_args.is_empty() || !ty_args.is_empty() {
+            return true;
+        }
+        let Some((_, ty)) = self.lookup_local(&segs[0]) else {
+            return true;
+        };
+        self.pat_moves_non_copy_ty(pat, ty)
+    }
+
+    fn pat_moves_non_copy_ty(&mut self, pat: &Pat, ty: TypeId) -> bool {
+        if !self.sema.type_is_non_copy_for_capture(ty) {
+            return false;
+        }
+        if !matches!(pat.kind, PatKind::Ref { .. })
+            && matches!(self.sema.types.get(ty), TypeKind::Ref { .. })
+        {
+            return false;
+        }
+        match &pat.kind {
+            PatKind::Ident { by_ref, subpat, .. } => {
+                !*by_ref
+                    || subpat
+                        .as_deref()
+                        .is_some_and(|sp| self.pat_moves_non_copy_ty(sp, ty))
+            }
+            PatKind::TupleStruct {
+                path,
+                elems,
+                rest_pos,
+            } => {
+                match self.sema.types.get(ty).clone() {
+                    TypeKind::Enum(et) => {
+                        if let Some(vname) = path.last()
+                            && let Some(v) = et.variants.iter().find(|v| v.name == *vname)
+                        {
+                            let nf = v.fields.len();
+                            return elems.iter().enumerate().any(|(i, p)| {
+                                let fi = match rest_pos {
+                                    Some(rp) if i >= *rp => nf.saturating_sub(elems.len() - i),
+                                    _ => i,
+                                };
+                                v.fields.get(fi).map_or_else(
+                                    || pat_moves_value(p),
+                                    |f| self.pat_moves_non_copy_ty(p, f.ty),
+                                )
+                            });
+                        }
+                    }
+                    TypeKind::Struct(st) => {
+                        let nf = st.fields.len();
+                        return elems.iter().enumerate().any(|(i, p)| {
+                            let fi = match rest_pos {
+                                Some(rp) if i >= *rp => nf.saturating_sub(elems.len() - i),
+                                _ => i,
+                            };
+                            st.fields.get(fi).map_or_else(
+                                || pat_moves_value(p),
+                                |f| self.pat_moves_non_copy_ty(p, f.ty),
+                            )
+                        });
+                    }
+                    _ => {}
+                }
+                elems.iter().any(pat_moves_value)
+            }
+            PatKind::Tuple { elems, rest_pos } => {
+                if let TypeKind::Tuple(tt) = self.sema.types.get(ty).clone() {
+                    let nf = tt.elems.len();
+                    return elems.iter().enumerate().any(|(i, p)| {
+                        let fi = match rest_pos {
+                            Some(rp) if i >= *rp => nf.saturating_sub(elems.len() - i),
+                            _ => i,
+                        };
+                        tt.elems.get(fi).map_or_else(
+                            || pat_moves_value(p),
+                            |&ety| self.pat_moves_non_copy_ty(p, ety),
+                        )
+                    });
+                }
+                elems.iter().any(pat_moves_value)
+            }
+            PatKind::Struct { path, fields, .. } => {
+                match self.sema.types.get(ty).clone() {
+                    TypeKind::Struct(st) => {
+                        return fields.iter().any(|fp| {
+                            st.fields.iter().find(|f| f.name == fp.name).map_or_else(
+                                || pat_moves_value(&fp.pat),
+                                |f| self.pat_moves_non_copy_ty(&fp.pat, f.ty),
+                            )
+                        });
+                    }
+                    TypeKind::Enum(et) => {
+                        if let Some(vname) = path.last()
+                            && let Some(v) = et.variants.iter().find(|v| v.name == *vname)
+                        {
+                            return fields.iter().any(|fp| {
+                                v.fields.iter().find(|f| f.name == fp.name).map_or_else(
+                                    || pat_moves_value(&fp.pat),
+                                    |f| self.pat_moves_non_copy_ty(&fp.pat, f.ty),
+                                )
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+                fields.iter().any(|fp| pat_moves_value(&fp.pat))
+            }
+            PatKind::Or(alts) => alts.iter().any(|a| self.pat_moves_non_copy_ty(a, ty)),
+            PatKind::Slice {
+                prefix,
+                rest,
+                suffix,
+            } => {
+                if let TypeKind::Array { elem, .. } | TypeKind::Slice(elem) =
+                    *self.sema.types.get(ty)
+                {
+                    return prefix.iter().any(|p| self.pat_moves_non_copy_ty(p, elem))
+                        || (rest.as_ref().is_some_and(|r| r.is_some())
+                            && self.sema.type_is_non_copy_for_capture(elem))
+                        || suffix.iter().any(|p| self.pat_moves_non_copy_ty(p, elem));
+                }
+                pat_moves_value(pat)
+            }
+            PatKind::Ref { .. }
+            | PatKind::Wildcard
+            | PatKind::Lit(_)
+            | PatKind::Range { .. }
+            | PatKind::Path(_)
+            | PatKind::QualifiedPath { .. } => false,
+        }
     }
 }
 

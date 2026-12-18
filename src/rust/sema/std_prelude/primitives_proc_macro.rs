@@ -81,7 +81,32 @@ pub mod char {
         len: usize,
     }
     pub type EscapeDefault = EscapeDebug;
-    pub type EscapeUnicode = EscapeDebug;
+    #[derive(Clone)]
+    pub struct EscapeUnicode {
+        inner: EscapeDebug,
+    }
+    impl EscapeUnicode {
+        pub fn new(c: char) -> EscapeUnicode {
+            EscapeUnicode { inner: EscapeDebug::new_unicode(c) }
+        }
+    }
+    impl crate::iter::Iterator for EscapeUnicode {
+        type Item = char;
+        fn next(&mut self) -> crate::option::Option<char> { self.inner.next() }
+        fn size_hint(&self) -> (usize, crate::option::Option<usize>) { self.inner.size_hint() }
+    }
+    impl crate::iter::ExactSizeIterator for EscapeUnicode {
+        fn len(&self) -> usize { self.inner.len() }
+    }
+    impl crate::iter::DoubleEndedIterator for EscapeUnicode {
+        fn next_back(&mut self) -> crate::option::Option<char> { self.inner.next_back() }
+    }
+    impl crate::fmt::Display for EscapeUnicode {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { self.inner.fmt(f) }
+    }
+    impl crate::fmt::Debug for EscapeUnicode {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { self.inner.fmt(f) }
+    }
     impl EscapeDebug {
         fn is_printable(cp: u32) -> bool {
             if cp < 0x20 || cp == 0x7f || cp == 0xad || cp == 0xfeff { return false; }
@@ -95,6 +120,32 @@ pub mod char {
             if cp >= 0x20d0 && cp <= 0x20ff { return false; }
             if cp >= 0xfe20 && cp <= 0xfe2f { return false; }
             true
+        }
+        pub fn new_unicode(c: char) -> EscapeDebug {
+            let mut buf = ['\0'; 12];
+            buf[0] = '\\'; buf[1] = 'u'; buf[2] = '{';
+            let mut len: usize = 3;
+            let mut v = c as u32;
+            let mut tmp = ['0'; 8];
+            let mut tn: usize = 0;
+            if v == 0 {
+                tmp[0] = '0'; tn = 1;
+            } else {
+                while v > 0 {
+                    let d = (v & 0xf) as u8;
+                    tmp[tn] = if d < 10 { (b'0' + d) as char } else { (b'a' + (d - 10)) as char };
+                    tn += 1;
+                    v >>= 4;
+                }
+            }
+            while tn > 0 {
+                tn -= 1;
+                buf[len] = tmp[tn];
+                len += 1;
+            }
+            buf[len] = '}';
+            len += 1;
+            EscapeDebug { buf, idx: 0, len }
         }
         pub fn new(c: char) -> EscapeDebug {
             let mut buf = ['\0'; 12];

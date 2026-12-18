@@ -233,6 +233,7 @@ pub enum TokenKind {
     FloatLit {
         value: f64,
         suffix: Option<FloatSuffix>,
+        raw: String,
     },
     UnknownSuffixedLit(String),
     CharLit(char),
@@ -373,10 +374,17 @@ impl TokenKind {
                 }
                 out
             }
-            TokenKind::FloatLit { value, suffix } => match suffix {
-                Some(sfx) => format!("{value}{}", sfx.as_str()),
-                None => format!("{value}"),
-            },
+            TokenKind::FloatLit { value, suffix, raw } => {
+                let s = if raw.is_empty() {
+                    format!("{value}")
+                } else {
+                    raw.clone()
+                };
+                match suffix {
+                    Some(sfx) => format!("{s}{}", sfx.as_str()),
+                    None => s,
+                }
+            }
             TokenKind::UnknownSuffixedLit(raw) => raw.clone(),
             TokenKind::CharLit(c) => format!("{c:?}"),
             TokenKind::ByteLit(b) => format!("b'{}'", *b as char),

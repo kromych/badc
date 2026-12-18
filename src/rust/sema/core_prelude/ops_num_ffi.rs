@@ -214,10 +214,17 @@ pub mod ops {
         fn index_mut(&mut self, index: Idx) -> &mut Self::Output;
     }
 
-    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    #[derive(Copy, Clone, PartialEq, Eq)]
     pub struct Range<Idx> {
         pub start: Idx,
         pub end: Idx,
+    }
+    impl<Idx: crate::fmt::Debug> crate::fmt::Debug for Range<Idx> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Debug::fmt(&self.start, f)?;
+            f.write_str("..")?;
+            crate::fmt::Debug::fmt(&self.end, f)
+        }
     }
 
     impl<Idx> Range<Idx> {
@@ -239,9 +246,15 @@ pub mod ops {
         }
     }
 
-    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    #[derive(Copy, Clone, PartialEq, Eq)]
     pub struct RangeFrom<Idx> {
         pub start: Idx,
+    }
+    impl<Idx: crate::fmt::Debug> crate::fmt::Debug for RangeFrom<Idx> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Debug::fmt(&self.start, f)?;
+            f.write_str("..")
+        }
     }
 
     impl<Idx> RangeFrom<Idx> {
@@ -250,9 +263,15 @@ pub mod ops {
         }
     }
 
-    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    #[derive(Copy, Clone, PartialEq, Eq)]
     pub struct RangeTo<Idx> {
         pub end: Idx,
+    }
+    impl<Idx: crate::fmt::Debug> crate::fmt::Debug for RangeTo<Idx> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            f.write_str("..")?;
+            crate::fmt::Debug::fmt(&self.end, f)
+        }
     }
 
     impl<Idx> RangeTo<Idx> {
@@ -261,14 +280,26 @@ pub mod ops {
         }
     }
 
-    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    #[derive(Copy, Clone, PartialEq, Eq)]
     pub struct RangeFull;
+    impl crate::fmt::Debug for RangeFull {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            f.write_str("..")
+        }
+    }
 
-    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    #[derive(Copy, Clone, PartialEq, Eq)]
     pub struct RangeInclusive<Idx> {
         pub start: Idx,
         pub end: Idx,
         pub exhausted: bool,
+    }
+    impl<Idx: crate::fmt::Debug> crate::fmt::Debug for RangeInclusive<Idx> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Debug::fmt(&self.start, f)?;
+            f.write_str("..=")?;
+            crate::fmt::Debug::fmt(&self.end, f)
+        }
     }
 
     impl<Idx> RangeInclusive<Idx> {
@@ -292,9 +323,15 @@ pub mod ops {
         }
     }
 
-    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    #[derive(Copy, Clone, PartialEq, Eq)]
     pub struct RangeToInclusive<Idx> {
         pub end: Idx,
+    }
+    impl<Idx: crate::fmt::Debug> crate::fmt::Debug for RangeToInclusive<Idx> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            f.write_str("..=")?;
+            crate::fmt::Debug::fmt(&self.end, f)
+        }
     }
 
     impl<Idx> RangeToInclusive<Idx> {
@@ -538,6 +575,14 @@ pub mod ops {
                         }
                         crate::option::Option::Some(v)
                     }
+                    #[inline]
+                    fn size_hint(&self) -> (usize, crate::option::Option<usize>) {
+                        if self.exhausted || self.start > self.end {
+                            return (0, crate::option::Option::Some(0));
+                        }
+                        let (lo, hi) = crate::iter::Step::steps_between(&self.start, &self.end);
+                        (lo.saturating_add(1), hi.and_then(|h| h.checked_add(1)))
+                    }
                 }
                 impl crate::iter::DoubleEndedIterator for RangeInclusive<$t> {
                     #[inline]
@@ -695,6 +740,17 @@ pub mod ops {
                 self.exhausted = true;
             }
             crate::option::Option::Some(v)
+        }
+        #[inline]
+        fn size_hint(&self) -> (usize, crate::option::Option<usize>) {
+            if self.exhausted || self.start > self.end {
+                return (0, crate::option::Option::Some(0));
+            }
+            let (lo, hi) = crate::iter::Step::steps_between(&self.start, &self.end);
+            (
+                lo.saturating_add(1),
+                hi.and_then(|h| h.checked_add(1)),
+            )
         }
     }
     impl<A: crate::iter::Step> crate::iter::DoubleEndedIterator for RangeInclusive<A> {

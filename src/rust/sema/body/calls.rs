@@ -1295,9 +1295,63 @@ impl<'a> BodyChecker<'a> {
                     && args.len() == 1
                 {
                     let is_size = matches!(last.as_str(), "size_of_val" | "size_of_val_raw");
-                    let ha = self.check_expr(&args[0], None)?;
+                    let is_raw = matches!(last.as_str(), "size_of_val_raw" | "align_of_val_raw");
+                    let explicit_target = if let Some(GenericArg::Type(te)) = ty_args.first()
+                        && !type_expr_has_infer(te)
+                    {
+                        self.sema.resolve_type(te, self.mod_id, self.self_ty).ok()
+                    } else {
+                        None
+                    };
+                    let arg_expected = explicit_target.map(|t| {
+                        if is_raw {
+                            self.sema.types.intern_ptr(false, t)
+                        } else {
+                            self.sema.types.intern_ref(false, t)
+                        }
+                    });
+                    let mut ha = self.check_expr(&args[0], arg_expected)?;
+                    if let Some(exp_ty) = arg_expected
+                        && ha.ty != exp_ty
+                    {
+                        ha = self.coerce_expr(ha, exp_ty)?;
+                    } else if let Some(GenericArg::Type(te)) = ty_args.first()
+                        && type_expr_has_infer(te)
+                        && !is_raw
+                        && let Some(cur_inner) = self.sema.types.deref_inner(ha.ty)
+                    {
+                        // e.g. `size_of_val::<Ack<_>>(&y)` where `y: Box<Ack<[u8]>>`
+                        let mut cur = cur_inner;
+                        for _ in 0..4 {
+                            if self.resolve_partial_type_expr(te, cur).ok() == Some(cur) {
+                                if cur != cur_inner {
+                                    let tgt = self.sema.types.intern_ref(false, cur);
+                                    if let Ok(coerced) = self.coerce_expr(ha.clone(), tgt) {
+                                        ha = coerced;
+                                    }
+                                }
+                                break;
+                            }
+                            let next = self
+                                .sema
+                                .box_inner_ty(cur)
+                                .or_else(|| self.sema.rc_inner_ty(cur))
+                                .or_else(|| {
+                                    self.sema.core_trait_id("ops", "Deref").and_then(|dt| {
+                                        self.sema.resolve_assoc_type(cur, Some(dt), "Target")
+                                    })
+                                });
+                            if let Some(nt) = next
+                                && nt != cur
+                            {
+                                cur = nt;
+                            } else {
+                                break;
+                            }
+                        }
+                    }
                     let inner = self.sema.types.deref_inner(ha.ty).unwrap_or(ha.ty);
-                    if let Some((prefix_size, prefix_align)) =
+                    if let Some((prefix_size, prefix_align, packed_cap)) =
                         self.sema.types.dst_dyn_tail_layout(inner)
                     {
                         let ptr_usize_ty = self.sema.types.intern_ptr(false, TY_USIZE);
@@ -1336,7 +1390,7 @@ impl<'a> BodyChecker<'a> {
                             ty: TY_USIZE,
                             span,
                         };
-                        if prefix_size == 0 && prefix_align <= 1 {
+                        if prefix_size == 0 && prefix_align <= 1 && packed_cap.is_none() {
                             let field_off = if is_size { 8i128 } else { 16i128 };
                             return Ok(load_vt_word(vt_ptr, field_off));
                         }
@@ -1372,6 +1426,61 @@ impl<'a> BodyChecker<'a> {
                             init: Some(init),
                             span,
                         };
+                        let raw_va_expr = load_vt_word(mk_local(vt_lid), 16);
+                        let eff_va_init = if let Some(cap) = packed_cap {
+                            let rva_lid = self.alloc_local(
+                                String::from("__dst_rva"),
+                                TY_USIZE,
+                                false,
+                                false,
+                                span,
+                            );
+                            let capped = HirExpr {
+                                kind: HirExprKind::If {
+                                    cond: Box::new(HirExpr {
+                                        kind: HirExprKind::Binary {
+                                            op: BinOpKind::Gt,
+                                            lhs: Box::new(mk_local(rva_lid)),
+                                            rhs: Box::new(HirExpr {
+                                                kind: HirExprKind::IntLit(cap as i128),
+                                                ty: TY_USIZE,
+                                                span,
+                                            }),
+                                        },
+                                        ty: TY_BOOL,
+                                        span,
+                                    }),
+                                    then_blk: HirBlock {
+                                        stmts: Vec::new(),
+                                        tail: Some(Box::new(HirExpr {
+                                            kind: HirExprKind::IntLit(cap as i128),
+                                            ty: TY_USIZE,
+                                            span,
+                                        })),
+                                        ty: TY_USIZE,
+                                        span,
+                                    },
+                                    else_expr: Some(Box::new(mk_local(rva_lid))),
+                                },
+                                ty: TY_USIZE,
+                                span,
+                            };
+                            HirExpr {
+                                kind: HirExprKind::Block {
+                                    label_id: None,
+                                    block: HirBlock {
+                                        stmts: vec![mk_let(rva_lid, raw_va_expr)],
+                                        tail: Some(Box::new(capped)),
+                                        ty: TY_USIZE,
+                                        span,
+                                    },
+                                },
+                                ty: TY_USIZE,
+                                span,
+                            }
+                        } else {
+                            raw_va_expr
+                        };
                         let dyn_align_expr = HirExpr {
                             kind: HirExprKind::If {
                                 cond: Box::new(HirExpr {
@@ -1402,10 +1511,7 @@ impl<'a> BodyChecker<'a> {
                             ty: TY_USIZE,
                             span,
                         };
-                        let mut stmts = vec![
-                            mk_let(vt_lid, vt_ptr),
-                            mk_let(va_lid, load_vt_word(mk_local(vt_lid), 16)),
-                        ];
+                        let mut stmts = vec![mk_let(vt_lid, vt_ptr), mk_let(va_lid, eff_va_init)];
                         let tail = if !is_size {
                             dyn_align_expr
                         } else {

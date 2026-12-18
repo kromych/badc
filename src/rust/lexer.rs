@@ -353,6 +353,7 @@ fn decode_literal(
                 return Ok(TokenKind::FloatLit {
                     value: val,
                     suffix: FloatSuffix::parse(suffix),
+                    raw: cleaned,
                 });
             }
             let int_suffix = if suffix.is_empty() {
@@ -428,6 +429,7 @@ fn decode_literal(
             Ok(TokenKind::FloatLit {
                 value,
                 suffix: flt_suffix,
+                raw: cleaned,
             })
         }
         RLit::Char { terminated } => {

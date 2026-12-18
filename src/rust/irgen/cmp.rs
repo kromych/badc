@@ -533,13 +533,24 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     self.b.switch_to(bb_done);
                     return self.b.load_local(res_slot, LoadKind::U8);
                 }
-                let (ltag, rtag) = if et.tag_ty == TY_UNIT {
-                    (self.b.imm(0), self.b.imm(0))
+                let tag_is_128 = matches!(
+                    self.types().int_kind(et.tag_ty),
+                    Some(IntKind::I128 | IntKind::U128)
+                );
+                let (ltag_pair, tag_eq) = if et.tag_ty == TY_UNIT {
+                    ((self.b.imm(0), self.b.imm(0)), self.b.imm(1))
+                } else if tag_is_128 {
+                    let (llo, lhi) = load_i128(&mut self.b, la);
+                    let (rlo, rhi) = load_i128(&mut self.b, ra);
+                    let eq = cmp128(&mut self.b, BinOpKind::Eq, llo, lhi, rlo, rhi, false);
+                    ((llo, lhi), eq)
                 } else {
                     let tag_lk = load_kind_for(self.types(), et.tag_ty);
-                    (self.b.load(la, tag_lk), self.b.load(ra, tag_lk))
+                    let ltag = self.b.load(la, tag_lk);
+                    let rtag = self.b.load(ra, tag_lk);
+                    let eq = self.b.binop(BinOp::Eq, ltag, rtag);
+                    ((ltag, self.b.imm(0)), eq)
                 };
-                let tag_eq = self.b.binop(BinOp::Eq, ltag, rtag);
                 if !et.has_payload {
                     return tag_eq;
                 }
@@ -555,9 +566,22 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     if v.fields.is_empty() {
                         continue;
                     }
-                    let raw_disc = self.b.imm(v.discriminant as i64);
-                    let disc_v = self.normalize_int(raw_disc, et.tag_ty);
-                    let is_v = self.b.binop(BinOp::Eq, ltag, disc_v);
+                    let is_v = if tag_is_128 {
+                        let (dlo, dhi) = imm_i128(&mut self.b, v.discriminant);
+                        cmp128(
+                            &mut self.b,
+                            BinOpKind::Eq,
+                            ltag_pair.0,
+                            ltag_pair.1,
+                            dlo,
+                            dhi,
+                            false,
+                        )
+                    } else {
+                        let raw_disc = self.b.imm(v.discriminant as i64);
+                        let disc_v = self.normalize_int(raw_disc, et.tag_ty);
+                        self.b.binop(BinOp::Eq, ltag_pair.0, disc_v)
+                    };
                     let bb_this = self.b.new_block();
                     let bb_next_v = self.b.new_block();
                     self.b.branch_nonzero(is_v, bb_this, bb_next_v);
@@ -1025,10 +1049,23 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     self.b.switch_to(bb_done);
                     return self.b.load_local(res_slot, LoadKind::I8);
                 }
+                let tag_is_128 = matches!(
+                    self.types().int_kind(et.tag_ty),
+                    Some(IntKind::I128 | IntKind::U128)
+                );
                 let signed = self.types().is_signed_int(et.tag_ty);
                 let lt_op = if signed { BinOp::Lt } else { BinOp::Ult };
                 let gt_op = if signed { BinOp::Gt } else { BinOp::Ugt };
                 if !et.has_payload {
+                    if tag_is_128 {
+                        let la = self.materialize_addr(lhs, ty);
+                        let ra = self.materialize_addr(rhs, ty);
+                        let (llo, lhi) = load_i128(&mut self.b, la);
+                        let (rlo, rhi) = load_i128(&mut self.b, ra);
+                        let is_lt = cmp128(&mut self.b, BinOpKind::Lt, llo, lhi, rlo, rhi, signed);
+                        let is_gt = cmp128(&mut self.b, BinOpKind::Gt, llo, lhi, rlo, rhi, signed);
+                        return self.b.binop(BinOp::Sub, is_gt, is_lt);
+                    }
                     let lt = self.as_scalar(lhs, et.tag_ty);
                     let rt = self.as_scalar(rhs, et.tag_ty);
                     let is_lt = self.b.binop(lt_op, lt, rt);
@@ -1037,18 +1074,28 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 }
                 let la = self.materialize_addr(lhs, ty);
                 let ra = self.materialize_addr(rhs, ty);
-                let (ltag, rtag) = if et.tag_ty == TY_UNIT {
-                    (self.b.imm(0), self.b.imm(0))
+                let (ltag_pair, t_lt, t_gt, t_eq) = if et.tag_ty == TY_UNIT {
+                    let z = self.b.imm(0);
+                    ((z, z), z, z, self.b.imm(1))
+                } else if tag_is_128 {
+                    let (llo, lhi) = load_i128(&mut self.b, la);
+                    let (rlo, rhi) = load_i128(&mut self.b, ra);
+                    let is_lt = cmp128(&mut self.b, BinOpKind::Lt, llo, lhi, rlo, rhi, signed);
+                    let is_gt = cmp128(&mut self.b, BinOpKind::Gt, llo, lhi, rlo, rhi, signed);
+                    let is_eq = cmp128(&mut self.b, BinOpKind::Eq, llo, lhi, rlo, rhi, false);
+                    ((llo, lhi), is_lt, is_gt, is_eq)
                 } else {
                     let lk = load_kind_for(self.types(), et.tag_ty);
-                    (self.b.load(la, lk), self.b.load(ra, lk))
+                    let ltag = self.b.load(la, lk);
+                    let rtag = self.b.load(ra, lk);
+                    let is_lt = self.b.binop(lt_op, ltag, rtag);
+                    let is_gt = self.b.binop(gt_op, ltag, rtag);
+                    let is_eq = self.b.binop(BinOp::Eq, ltag, rtag);
+                    ((ltag, self.b.imm(0)), is_lt, is_gt, is_eq)
                 };
-                let t_lt = self.b.binop(lt_op, ltag, rtag);
-                let t_gt = self.b.binop(gt_op, ltag, rtag);
                 let t_code = self.b.binop(BinOp::Sub, t_gt, t_lt);
                 let res_slot = self.b.alloc_synthetic_local();
                 self.b.store_local(res_slot, t_code, StoreKind::I8);
-                let t_eq = self.b.binop(BinOp::Eq, ltag, rtag);
                 let bb_payload = self.b.new_block();
                 let bb_done = self.b.new_block();
                 self.b.branch_nonzero(t_eq, bb_payload, bb_done);
@@ -1057,9 +1104,22 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     if v.fields.is_empty() {
                         continue;
                     }
-                    let raw_d = self.b.imm(v.discriminant as i64);
-                    let dv = self.normalize_int(raw_d, et.tag_ty);
-                    let is_v = self.b.binop(BinOp::Eq, ltag, dv);
+                    let is_v = if tag_is_128 {
+                        let (dlo, dhi) = imm_i128(&mut self.b, v.discriminant);
+                        cmp128(
+                            &mut self.b,
+                            BinOpKind::Eq,
+                            ltag_pair.0,
+                            ltag_pair.1,
+                            dlo,
+                            dhi,
+                            false,
+                        )
+                    } else {
+                        let raw_d = self.b.imm(v.discriminant as i64);
+                        let dv = self.normalize_int(raw_d, et.tag_ty);
+                        self.b.binop(BinOp::Eq, ltag_pair.0, dv)
+                    };
                     let bb_v = self.b.new_block();
                     let bb_next_v = self.b.new_block();
                     self.b.branch_nonzero(is_v, bb_v, bb_next_v);

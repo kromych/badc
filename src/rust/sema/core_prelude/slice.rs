@@ -2154,6 +2154,85 @@ pub mod slice {
         SliceSplitN { slice: s, pred, pos: 0, rem: n }
     }
 
+    pub struct SliceRSplitN<T, P> {
+        slice: &[T],
+        pred: P,
+        end: usize,
+        rem: usize,
+    }
+    impl<T, P: FnMut(&T) -> bool> crate::iter::Iterator for SliceRSplitN<T, P> {
+        type Item = &[T];
+        fn next(&mut self) -> crate::option::Option<&[T]> {
+            if self.rem == 0 {
+                return crate::option::Option::None;
+            }
+            self.rem -= 1;
+            let end = self.end;
+            if self.rem == 0 {
+                self.end = 0;
+                return crate::option::Option::Some(&self.slice[..end]);
+            }
+            let mut i = end;
+            while i > 0 {
+                i -= 1;
+                if (self.pred)(&self.slice[i]) {
+                    self.end = i;
+                    return crate::option::Option::Some(&self.slice[i + 1..end]);
+                }
+            }
+            self.rem = 0;
+            self.end = 0;
+            crate::option::Option::Some(&self.slice[..end])
+        }
+    }
+    pub fn rsplitn<T, P: FnMut(&T) -> bool>(s: &[T], n: usize, pred: P) -> SliceRSplitN<T, P> {
+        SliceRSplitN { slice: s, pred, end: s.len(), rem: n }
+    }
+
+    pub struct SliceRSplitNMut<T, P> {
+        ptr: *mut T,
+        len: usize,
+        pred: P,
+        rem: usize,
+    }
+    impl<T, P: FnMut(&T) -> bool> crate::iter::Iterator for SliceRSplitNMut<T, P> {
+        type Item = &mut [T];
+        fn next(&mut self) -> crate::option::Option<&mut [T]> {
+            if self.rem == 0 {
+                return crate::option::Option::None;
+            }
+            self.rem -= 1;
+            if self.rem == 0 {
+                let rem = unsafe { from_raw_parts_mut(self.ptr, self.len) };
+                self.len = 0;
+                return crate::option::Option::Some(rem);
+            }
+            let mut i = self.len;
+            while i > 0 {
+                i -= 1;
+                let elem = unsafe { &*self.ptr.add(i) };
+                if (self.pred)(elem) {
+                    let tail = unsafe { from_raw_parts_mut(self.ptr.add(i + 1), self.len - i - 1) };
+                    self.len = i;
+                    return crate::option::Option::Some(tail);
+                }
+            }
+            self.rem = 0;
+            let rem = unsafe { from_raw_parts_mut(self.ptr, self.len) };
+            self.len = 0;
+            crate::option::Option::Some(rem)
+        }
+    }
+    pub fn rsplitn_mut<T, P: FnMut(&T) -> bool>(
+        s: &mut [T],
+        n: usize,
+        pred: P,
+    ) -> SliceRSplitNMut<T, P> {
+        let ptr = s.as_mut_ptr();
+        let len = s.len();
+        SliceRSplitNMut { ptr, len, pred, rem: n }
+    }
+
     pub struct SliceSplitNMut<T, P> {
         ptr: *mut T,
         len: usize,

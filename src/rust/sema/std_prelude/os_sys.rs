@@ -40,6 +40,8 @@ pub mod env {
         ) -> u32;
         fn GetTempPathA(nBufferLength: u32, lpBuffer: *mut crate::ffi::c_char) -> u32;
         fn GetLastError() -> u32;
+        fn GetEnvironmentStringsA() -> *mut crate::ffi::c_char;
+        fn FreeEnvironmentStringsA(penv: *mut crate::ffi::c_char) -> i32;
     }
 
     #[derive(Clone, PartialEq, Eq, Debug)]
@@ -546,6 +548,8 @@ pub mod process {
             lpProcessInformation: *mut u8,
         ) -> i32;
         fn GetLastError() -> u32;
+        fn GetEnvironmentStringsA() -> *mut crate::ffi::c_char;
+        fn FreeEnvironmentStringsA(penv: *mut crate::ffi::c_char) -> i32;
     }
 
     pub fn exit(code: i32) -> ! {
@@ -1037,6 +1041,7 @@ pub mod process {
         program: String,
         args: Vec<String>,
         envs: Vec<(String, crate::option::Option<String>)>,
+        env_cleared: bool,
         cwd: crate::option::Option<String>,
         stdin_cfg: u8,
         stdout_cfg: u8,
@@ -1072,6 +1077,7 @@ pub mod process {
                 program: String::from(s),
                 args: Vec::new(),
                 envs: Vec::new(),
+                env_cleared: false,
                 cwd: crate::option::Option::None,
                 stdin_cfg: 0,
                 stdout_cfg: 0,
@@ -1144,6 +1150,7 @@ pub mod process {
         }
         pub fn env_clear(&mut self) -> &mut Command {
             self.envs.clear();
+            self.env_cleared = true;
             self
         }
         pub fn get_program(&self) -> &crate::ffi::OsStr {
@@ -1453,6 +1460,103 @@ pub mod process {
                     crate::option::Option::Some(c) => c.as_ptr(),
                     crate::option::Option::None => 0 as *const crate::ffi::c_char,
                 };
+                let mut env_block: Vec<u8> = Vec::new();
+                let env_ptr: *mut u8 = if self.env_cleared || !self.envs.is_empty() {
+                    let mut entries: Vec<(String, String)> = Vec::new();
+                    if !self.env_cleared {
+                        let raw = unsafe { GetEnvironmentStringsA() };
+                        if (raw as usize) != 0 {
+                            let mut cur = raw as *const u8;
+                            loop {
+                                let b0 = unsafe { *cur };
+                                if b0 == 0 {
+                                    break;
+                                }
+                                let mut len: usize = 0;
+                                while unsafe { *cur.add(len) } != 0 {
+                                    len += 1;
+                                }
+                                let mut eq_pos: usize = len;
+                                let mut k: usize = 1;
+                                while k < len {
+                                    if unsafe { *cur.add(k) } == b'=' {
+                                        eq_pos = k;
+                                        break;
+                                    }
+                                    k += 1;
+                                }
+                                if eq_pos < len {
+                                    let ks = unsafe { crate::slice::from_raw_parts(cur, eq_pos) };
+                                    let vs = unsafe { crate::slice::from_raw_parts(cur.add(eq_pos + 1), len - eq_pos - 1) };
+                                    if let (Result::Ok(kstr), Result::Ok(vstr)) = (crate::str::from_utf8(ks), crate::str::from_utf8(vs)) {
+                                        entries.push((String::from(kstr), String::from(vstr)));
+                                    }
+                                }
+                                cur = unsafe { cur.add(len + 1) };
+                            }
+                            unsafe { let _ = FreeEnvironmentStringsA(raw); }
+                        }
+                    }
+                    let mut ei: usize = 0;
+                    while ei < self.envs.len() {
+                        let k = self.envs[ei].0.as_str();
+                        let mut found_idx: crate::option::Option<usize> = crate::option::Option::None;
+                        let mut j: usize = 0;
+                        while j < entries.len() {
+                            if entries[j].0.as_str().eq_ignore_ascii_case(k) {
+                                found_idx = crate::option::Option::Some(j);
+                                break;
+                            }
+                            j += 1;
+                        }
+                        match &self.envs[ei].1 {
+                            crate::option::Option::Some(v) => {
+                                match found_idx {
+                                    crate::option::Option::Some(idx) => {
+                                        entries[idx].1 = v.clone();
+                                    }
+                                    crate::option::Option::None => {
+                                        entries.push((String::from(k), v.clone()));
+                                    }
+                                }
+                            }
+                            crate::option::Option::None => {
+                                if let crate::option::Option::Some(idx) = found_idx {
+                                    entries.remove(idx);
+                                }
+                            }
+                        }
+                        ei += 1;
+                    }
+                    // Sort case-insensitively by key (required by Windows CreateProcessA).
+                    let mut a_idx: usize = 1;
+                    while a_idx < entries.len() {
+                        let mut b_idx = a_idx;
+                        while b_idx > 0
+                            && entries[b_idx - 1].0.to_ascii_uppercase()
+                                > entries[b_idx].0.to_ascii_uppercase()
+                        {
+                            entries.swap(b_idx - 1, b_idx);
+                            b_idx -= 1;
+                        }
+                        a_idx += 1;
+                    }
+                    let mut j: usize = 0;
+                    while j < entries.len() {
+                        env_block.extend_from_slice(entries[j].0.as_bytes());
+                        env_block.push(b'=');
+                        env_block.extend_from_slice(entries[j].1.as_bytes());
+                        env_block.push(0);
+                        j += 1;
+                    }
+                    if env_block.is_empty() {
+                        env_block.push(0);
+                    }
+                    env_block.push(0);
+                    env_block.as_mut_ptr()
+                } else {
+                    0 as *mut u8
+                };
                 let ok = unsafe {
                     CreateProcessA(
                         0 as *const crate::ffi::c_char,
@@ -1461,7 +1565,7 @@ pub mod process {
                         0 as *mut u8,
                         if need_std { 1 } else { 0 },
                         0,
-                        0 as *mut u8,
+                        env_ptr,
                         cwd_ptr,
                         si.as_mut_ptr(),
                         pi.as_mut_ptr(),
@@ -3036,6 +3140,15 @@ pub mod net {
     }
     impl crate::convert::From<Ipv6Addr> for IpAddr {
         fn from(v6: Ipv6Addr) -> IpAddr { IpAddr::V6(v6) }
+    }
+    impl crate::convert::From<[u8; 4]> for IpAddr {
+        fn from(octets: [u8; 4]) -> IpAddr { IpAddr::V4(Ipv4Addr::from(octets)) }
+    }
+    impl crate::convert::From<[u8; 16]> for IpAddr {
+        fn from(octets: [u8; 16]) -> IpAddr { IpAddr::V6(Ipv6Addr::from(octets)) }
+    }
+    impl crate::convert::From<[u16; 8]> for IpAddr {
+        fn from(segments: [u16; 8]) -> IpAddr { IpAddr::V6(Ipv6Addr::from(segments)) }
     }
 
     #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]

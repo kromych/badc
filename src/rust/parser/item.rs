@@ -2249,6 +2249,7 @@ impl<'a> Parser<'a> {
         child.mod_prefix = self.mod_prefix.clone();
         child.macros = self.macros.clone();
         child.exported_macros = self.exported_macros.clone();
+        child.crate_aliases = alloc::rc::Rc::clone(&self.crate_aliases);
         child.macro_depth = self.macro_depth + 1;
         child.macro_recursion_limit = self.macro_recursion_limit;
         let mut parsed = child.parse_crate().map_err(|mut es| {
@@ -2358,9 +2359,23 @@ impl<'a> Parser<'a> {
                             .get(&trimmed[0])
                             .cloned()
                             .unwrap_or_else(|| trimmed[0].clone());
-                        if self.extern_macros.is_some_and(|e| e.contains_key(&target)) {
+                        if let Some(ext) = self.extern_macros
+                            && let Some(crate_macros) = ext.get(&target)
+                        {
                             alloc::rc::Rc::make_mut(&mut self.crate_aliases)
-                                .insert(al.clone(), target);
+                                .insert(al.clone(), target.clone());
+                            if is_pub {
+                                let full_mp = self.full_mod_prefix();
+                                let exp = alloc::rc::Rc::make_mut(&mut self.exported_macros);
+                                for (k, def) in crate_macros {
+                                    let qkey = if full_mp.is_empty() {
+                                        alloc::format!("{al}::{k}")
+                                    } else {
+                                        alloc::format!("{}::{al}::{k}", full_mp.join("::"))
+                                    };
+                                    exp.insert(qkey, def.clone());
+                                }
+                            }
                             *alias_added = true;
                             return true;
                         }

@@ -1968,6 +1968,45 @@ pub mod iter {
         Once { inner: Option::Some(value) }
     }
 
+    pub struct OnceWith<F> {
+        pub make: Option<F>,
+    }
+
+    impl<A, F: crate::ops::FnOnce() -> A> Iterator for OnceWith<F> {
+        type Item = A;
+        #[inline]
+        fn next(&mut self) -> Option<A> {
+            match self.make.take() {
+                Option::Some(f) => Option::Some(f()),
+                Option::None => Option::None,
+            }
+        }
+        #[inline]
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            let n = if self.make.is_some() { 1 } else { 0 };
+            (n, Option::Some(n))
+        }
+    }
+
+    impl<A, F: crate::ops::FnOnce() -> A> DoubleEndedIterator for OnceWith<F> {
+        #[inline]
+        fn next_back(&mut self) -> Option<A> {
+            self.next()
+        }
+    }
+
+    impl<A, F: crate::ops::FnOnce() -> A> ExactSizeIterator for OnceWith<F> {
+        #[inline]
+        fn len(&self) -> usize {
+            if self.make.is_some() { 1 } else { 0 }
+        }
+    }
+
+    #[inline]
+    pub fn once_with<A, F: crate::ops::FnOnce() -> A>(make: F) -> OnceWith<F> {
+        OnceWith { make: Option::Some(make) }
+    }
+
     pub struct Empty<T> {
         pub __m: crate::marker::PhantomData<T>,
     }

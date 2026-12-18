@@ -12371,6 +12371,27 @@ impl<'a> BodyChecker<'a> {
                         }
                         cur = inner;
                     }
+                } else {
+                    let mut extra: Vec<(TraitId, Vec<TypeId>)> = Vec::new();
+                    let mut cur_opt = Some(target_self);
+                    while let Some(cur) = cur_opt {
+                        if let Some(v) = self.ty_trait_bound_hints.get(&cur) {
+                            for h in v {
+                                if !h.1.is_empty()
+                                    && hints.iter().any(|(t, a)| *t == h.0 && a.is_empty())
+                                    && !hints.contains(h)
+                                    && !extra.contains(h)
+                                {
+                                    extra.push(h.clone());
+                                }
+                            }
+                        }
+                        cur_opt = self.sema.types.deref_inner(cur);
+                    }
+                    if !extra.is_empty() {
+                        extra.extend(hints);
+                        hints = extra;
+                    }
                 }
                 (is_direct_param_bound, recv_is_concrete_local, hints)
             };

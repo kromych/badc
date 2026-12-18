@@ -6709,22 +6709,61 @@ impl<T: Copy> Machine for AvxMach<T> {
     type Wide = WideAvx<T>;
 }
 
+fn make_wide<Mach: Machine>(a: Mach::Lane, b: Mach::Lane) -> Mach::Wide {
+    Mach::Wide::from_lanes([a, b, a, b])
+}
+
 fn run_mach<Mach: Machine>(m: Mach, base: Mach::Lane) -> u32 {
     // 1. Generic Add default Rhs=Self rhs_has inference (`base + incr`).
     let incr = m.vec([1u32, 2, 3, 4]);
     let sum = base + incr;
 
-    // 2. Transitive supertrait bound args on associated type (`Mach::Wide: MultiLane<[Mach::Lane; 4]>`).
+    // 2. Transitive supertrait bound args on associated type (`Mach::Wide: MultiLane<[Mach::Lane; 4]>`),
+    //    including local initialized from helper returning `Mach::Wide` (`sd.to_lanes()[0]`).
     let k = m.vec([10u32, 20, 30, 40]);
-    let w = Mach::Wide::from_lanes([sum, k, sum, k]);
-    let lanes = w.to_lanes();
-    lanes[0].to_lanes()[0] + lanes[1].to_lanes()[1]
+    let sd = make_wide::<Mach>(sum, k);
+    let lane0: Mach::Lane = sd.to_lanes()[0];
+    let lanes = sd.to_lanes();
+    lane0.to_lanes()[0] + lanes[1].to_lanes()[1]
+}
+
+fn find_tools_patterns(arch: u8, emu: bool, raw: &str) -> i32 {
+    // 3. Match arm array-ref vs slice-ref LUB coercion.
+    let hosts = match arch {
+        0 => &["X86"],
+        1 => &["X64"],
+        2 => {
+            if emu {
+                &["ARM64", "X64", "X86"][..]
+            } else {
+                &["ARM64", "X86"]
+            }
+        }
+        _ => return 0,
+    };
+    // 4. core::iter::once_with + flatten.
+    let extra: Vec<usize> = core::iter::empty::<usize>()
+        .chain(core::iter::once_with(|| Some(hosts.len())).flatten())
+        .collect();
+    // 5. Shadowing `let Some(val) = val else { ... }` propagating `val > max_vers` back to `.parse().ok()`.
+    let mut max_vers = 10;
+    for s in [raw] {
+        let val = Some(s).and_then(|x| x.trim_start_matches('v').replace('.', "").parse().ok());
+        let Some(val) = val else { continue };
+        if val > max_vers {
+            max_vers = val;
+        }
+    }
+    max_vers + (extra[0] as i32)
 }
 
 fn main() -> i32 {
     let m: AvxMach<TagA> = AvxMach(PhantomData);
     let base: LaneVec<TagA> = m.vec([11u32, 0, 0, 0]);
     let mach_res = run_mach(m, base); // (11 + 1) + 20 = 32
+    let ft_ok = find_tools_patterns(2, false, "v1.4") == 16
+        && find_tools_patterns(2, true, "v2.0") == 23
+        && find_tools_patterns(0, false, "v0.5") == 11;
 
     let simd_ok = unsafe {
         _mm256_zeroupper();
@@ -6775,7 +6814,7 @@ fn main() -> i32 {
             && _mm256_extract_epi64(avx_uhi64, 3) == 40
     };
 
-    if mach_res == 32 && simd_ok { 42 } else { 1 }
+    if mach_res == 32 && ft_ok && simd_ok { 42 } else { 1 }
 }
 "#,
         42,

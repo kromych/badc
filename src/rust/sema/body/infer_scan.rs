@@ -3711,6 +3711,44 @@ impl<'a> BodyChecker<'a> {
                                 if ok {
                                     return Some(self.sema.types.intern_tuple(etys));
                                 }
+                            } else if let PatKind::TupleStruct { path, elems, .. } = &pat.kind
+                                && elems.len() == 1
+                                && path.last().map(String::as_str) == Some("Some")
+                                && let PatKind::Ident {
+                                    name: bname,
+                                    by_ref,
+                                    subpat: None,
+                                    ..
+                                } = &elems[0].kind
+                                && self.ctor_hint_depth < 6
+                            {
+                                self.ctor_hint_depth += 1;
+                                let saved_tgid = self.hint_target_gid.take();
+                                let inner_ty = self.scan_stmts_for_var_hint(
+                                    bname,
+                                    rem_s,
+                                    tail,
+                                    block_expected,
+                                );
+                                self.hint_target_gid = saved_tgid;
+                                self.ctor_hint_depth -= 1;
+                                if let Some(it) = inner_ty {
+                                    let it = if *by_ref {
+                                        self.sema.types.deref_inner(it).unwrap_or(it)
+                                    } else {
+                                        it
+                                    };
+                                    if !self.sema.types.is_unsized(it)
+                                        && let Some(ogid) = self.sema.core_option_gid()
+                                        && let Ok(ot) = self.sema.instantiate_generic_type_mono(
+                                            ogid,
+                                            vec![MonoArg::Type(it)],
+                                            ie.span,
+                                        )
+                                    {
+                                        return Some(ot);
+                                    }
+                                }
                             }
                             None
                         });

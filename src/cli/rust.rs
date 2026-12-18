@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use badc::rust::{
     CfgContext, CompileOptions, FileId, HirProgram, LineMap, LowerOptions, MacroDef, ModuleGraph,
-    ParseEnv, RustError, SourceFile, analyze_graph, collect_mod_decls, lower_to_program,
-    parse_with_env, prescan_exported_macros,
+    ParseEnv, RustError, SourceFile, analyze_graph, collect_mod_decls, parse_with_env,
+    prescan_exported_macros,
 };
 use badc::{NativeOptions, OnDemandSources, OutputKind, Vm};
 
@@ -174,7 +174,8 @@ fn compile_rust_sources_with_links(
         no_fp_regs: opts.no_fp_regs,
     };
     let t_lower = stats.then(std::time::Instant::now);
-    let program = lower_to_program(&hir, opts.target, lower);
+    let program = badc::rust::irgen::lower_to_program_consuming(&mut hir, opts.target, lower);
+    drop(hir);
     if let (Some(pm), Some(tl)) = (prune_ms, t_lower) {
         let lower_ms = tl.elapsed().as_secs_f64() * 1000.0;
         eprintln!("rust-stats: prune={pm:.1}ms lower={lower_ms:.1}ms");

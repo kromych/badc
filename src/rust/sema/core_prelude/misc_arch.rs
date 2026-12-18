@@ -3557,6 +3557,10 @@ macro_rules! impl_uint_ext {
             pub const fn from_ne_bytes(bytes: [u8; $bytes]) -> $t {
                 Self::from_le_bytes(bytes)
             }
+            #[inline]
+            pub const fn cast_signed(self) -> $s {
+                self as $s
+            }
             pub const fn ilog2(self) -> u32 {
                 (($bits as u32) - 1) - self.leading_zeros()
             }
@@ -3933,6 +3937,10 @@ macro_rules! impl_sint_ext {
             #[inline]
             pub const fn from_ne_bytes(bytes: [u8; $bytes]) -> $t {
                 <$u>::from_le_bytes(bytes) as $t
+            }
+            #[inline]
+            pub const fn cast_unsigned(self) -> $u {
+                self as $u
             }
             pub const fn count_zeros(self) -> u32 {
                 (!self).count_ones()

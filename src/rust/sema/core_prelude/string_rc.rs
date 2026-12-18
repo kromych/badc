@@ -1569,7 +1569,7 @@ impl char {
         crate::char::EscapeDebug::new(self)
     }
     pub fn escape_unicode(self) -> crate::char::EscapeUnicode {
-        crate::char::EscapeDebug::new(self)
+        crate::char::EscapeUnicode::new(self)
     }
     pub const fn is_ascii(&self) -> bool { (*self as u32) <= 0x7F }
     pub const fn is_ascii_alphabetic(&self) -> bool {

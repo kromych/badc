@@ -117,7 +117,7 @@ impl Sema {
                 };
                 Ok((ConstVal::Int(*value as i128), ty))
             }
-            ExprKind::FloatLit { value, suffix } => {
+            ExprKind::FloatLit { value, suffix, raw } => {
                 let ty = match suffix {
                     Some(crate::rust::token::FloatSuffix::F32) => TY_F32,
                     Some(crate::rust::token::FloatSuffix::F64) => TY_F64,
@@ -125,7 +125,12 @@ impl Sema {
                         .filter(|&t| self.types.is_float(t))
                         .unwrap_or(TY_F64),
                 };
-                Ok((ConstVal::Float(*value), ty))
+                let fval = if ty == TY_F32 && !raw.is_empty() {
+                    raw.parse::<f32>().map(f64::from).unwrap_or(*value)
+                } else {
+                    *value
+                };
+                Ok((ConstVal::Float(fval), ty))
             }
             ExprKind::BoolLit(b) => Ok((ConstVal::Bool(*b), TY_BOOL)),
             ExprKind::CharLit(c) => Ok((ConstVal::Char(*c as u32), TY_CHAR)),
@@ -4107,6 +4112,18 @@ impl Sema {
                     }
                 };
                 let out = match (cv, self.types.get(target_ty)) {
+                    (_, TypeKind::Int(_))
+                        if matches!(
+                            self.types.get(src_ty),
+                            TypeKind::Enum(et) if !et.has_payload && et.variants.len() == 1
+                        ) =>
+                    {
+                        let disc = match self.types.get(src_ty) {
+                            TypeKind::Enum(et) => et.variants[0].discriminant,
+                            _ => unreachable!(),
+                        };
+                        ConstVal::Int(mask_int(&self.types, target_ty, disc))
+                    }
                     (ConstVal::Int(v), TypeKind::Int(_)) => {
                         ConstVal::Int(mask_int(&self.types, target_ty, v))
                     }

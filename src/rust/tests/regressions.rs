@@ -6438,3 +6438,182 @@ fn main() -> i32 {
         42,
     );
 }
+
+#[test]
+fn test_phase24_upstream_ui_waves_abc() {
+    run_rust_both(
+        r#"
+use std::cell::Cell;
+use std::mem::{self, ManuallyDrop};
+use std::ptr::addr_of;
+
+// 1. Guard temp drop scope (lock released before arm body)
+struct GuardLock { held: Cell<bool> }
+struct GuardToken<'a>(&'a GuardLock, bool);
+impl<'a> Drop for GuardToken<'a> {
+    fn drop(&mut self) { self.0.held.set(false); }
+}
+impl GuardLock {
+    fn lock(&self) -> GuardToken<'_> {
+        assert!(!self.held.get(), "guard temp leaked into arm body");
+        self.held.set(true);
+        GuardToken(self, true)
+    }
+}
+
+// 2. #[repr(i128)] enum with discriminant > u64::MAX
+#[derive(PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[repr(i128)]
+enum BigDisc {
+    A(Box<u64>) = 0,
+    B(usize) = u64::MAX as i128 + 1,
+}
+
+// 3. DST struct destructuring & packed(2) dyn Trait
+struct DstFoo<T: ?Sized> { a: u16, b: T }
+trait DstBar { fn get(&self) -> usize; }
+impl DstBar for usize { fn get(&self) -> usize { *self } }
+
+#[repr(C, packed(2))]
+struct PackedDyn<T: ?Sized>(u8, ManuallyDrop<T>);
+
+struct NestedP<T: ?Sized>([u8; 32], T);
+type NestedAck<T> = NestedP<NestedP<T>>;
+
+// 4. Multiple repr(align), packed(4) reordering, niches, tagless 1-variant enum
+#[repr(align(4))]
+#[repr(align(16))]
+#[repr(align(8))]
+struct AlignMax16(i32);
+
+#[repr(packed(4))]
+struct Pack4Reorder { a: u8, b: f32, c: i64, d: u16 }
+#[repr(C, packed(4))]
+struct Pack4C { a: u8, b: f32, c: i64, d: u16 }
+
+#[repr(packed)]
+struct Pack1<T: Copy>(T);
+
+enum SmallE { A = 1, B = 2, C = 3 }
+enum SingleWrap<T> { V(T) }
+#[repr(u8)]
+enum SingleWrapU8<T> { V(T) }
+#[derive(Copy, Clone)]
+enum ZstBig { Tag = 0xDEADBEE }
+const ZST_VAL: usize = ZstBig::Tag as usize;
+
+#[repr(align(16))]
+enum AlignEnum16 { Foo { x: u32 }, Bar { y: u32 } }
+#[repr(align(4))]
+enum AlsoAlignEnum16 { Foo { inner: AlignEnum16 }, Bar }
+
+fn f32_exact() -> f32 { 9007199791611905.0 }
+
+fn main() -> i32 {
+    // 1. Match guard temp drop
+    let gl = Some(GuardLock { held: Cell::new(false) });
+    let guard_ok = match gl {
+        Some(ref z) if z.lock().1 => z.lock().1,
+        _ => false,
+    };
+
+    // 2. let-else closure capture with Copy field on non-Copy enum (no double-free)
+    enum CEnum { One, Two(usize), Three(String, isize) }
+    let ce = CEnum::Three(String::from("three"), 42);
+    let c1 = || { let CEnum::One = ce else { return true; }; false };
+    let c2 = || { let CEnum::Two(_x) = ce else { return true; }; false };
+    let c3 = || { let CEnum::Three(s, _) = ce else { return false; }; s == "three" };
+    let closure_ok = c1() && c2() && c3();
+
+    // 3. #[repr(i128)] enum eq, ord, and match
+    let ba = BigDisc::A(Box::new(7));
+    let bb = BigDisc::B(0);
+    let i128_ok = ba != bb && ba < bb && matches!(bb, BigDisc::B(0));
+
+    // 4. Identity cast is rvalue (not lvalue)
+    let mut lv = 0i32;
+    let rv = &(lv as i32);
+    lv = 1;
+    let cast_ok = (&lv as *const i32 != rv as *const i32) && *rv == 0;
+
+    // 5. ASCII whitespace excludes \x0b + escape_unicode + concat! + exact f32 + cast_unsigned
+    let ws: Vec<&str> = "a\x0Bb c".split_ascii_whitespace().collect();
+    let esc: String = '\u{10401}'.escape_unicode().collect();
+    let f32_s = f32_exact().to_string();
+    let cat = concat!(1, 2, 3, 4f32, 4.0, 'a', true);
+    let cu: u128 = i128::cast_unsigned(-1i128);
+    let str_ok = ws == vec!["a\x0Bb", "c"]
+        && esc == "\\u{10401}"
+        && f32_s == "9007200000000000"
+        && cat == "12344.0atrue"
+        && cu == u128::MAX;
+
+    // 6. RangeInclusive size_hint + Range Debug
+    let mut ri = 0u8..=255u8;
+    let ri_ok = ri.size_hint() == (256, Some(256))
+        && ri.next() == Some(0)
+        && ri.size_hint() == (255, Some(255))
+        && format!("{:?}", 0..=10) == "0..=10"
+        && format!("{:?}", ..=10) == "..=10";
+
+    // 7. DST struct destructuring + packed(2) dyn Trait + turbofish Box deref size_of_val
+    let df = DstFoo { a: 0, b: 11usize };
+    let df_ref: &DstFoo<dyn DstBar> = &df;
+    let &DstFoo { a: _, b: ref bar } = df_ref;
+    let pd = PackedDyn(0, ManuallyDrop::new(1usize));
+    let pd_s: &PackedDyn<usize> = &pd;
+    let pd_u: &PackedDyn<dyn Send> = pd_s;
+    let off_s = unsafe { addr_of!(pd_s.1).cast::<u8>().offset_from(addr_of!(pd_s.0)) };
+    let off_u = unsafe { addr_of!(pd_u.1).cast::<u8>().offset_from(addr_of!(pd_u.0)) };
+    let bx: Box<NestedAck<[u8; 0]>> = Box::new(NestedP([0; 32], NestedP([0; 32], [0; 0])));
+    let sz_s = mem::size_of_val::<NestedAck<_>>(&bx);
+    let by: Box<NestedAck<[u8]>> = bx;
+    let sz_u = mem::size_of_val::<NestedAck<_>>(&by);
+    let dst_ok = bar.get() == 11
+        && mem::size_of_val(pd_s) == mem::size_of_val(pd_u)
+        && mem::align_of_val(pd_s) == mem::align_of_val(pd_u)
+        && off_s == off_u
+        && sz_s == 64
+        && sz_u == 64;
+
+    // 8. Align/packed/niche/zst-enum layouts
+    let z = ZstBig::Tag;
+    let layout_ok = mem::align_of::<AlignMax16>() == 16
+        && mem::size_of::<Pack4Reorder>() == 16
+        && mem::size_of::<Pack4C>() == 20
+        && mem::size_of::<Option<SmallE>>() == 1
+        && mem::size_of::<Option<(Pack1<&()>, bool)>>() == 9
+        && mem::align_of::<Option<(Pack1<&()>, bool)>>() == 1
+        && mem::size_of::<SingleWrap<i32>>() == 4
+        && mem::size_of::<SingleWrapU8<i32>>() > 4
+        && mem::size_of::<AlsoAlignEnum16>() == 16
+        && ZST_VAL == 0xDEADBEE
+        && (z as usize) == 0xDEADBEE;
+
+    // 9. Thin-ref fixed-size array rest binding (`ref tail @ ..` -> `&[T; 2]`)
+    let arr = ["foo", "bar", "baz"];
+    let rest_ok = match arr {
+        [ref first, ref tail @ ..] => {
+            *first == "foo" && tail.len() == 2 && tail[0] == "bar" && tail[1] == "baz"
+        }
+    };
+
+    if guard_ok
+        && closure_ok
+        && i128_ok
+        && cast_ok
+        && str_ok
+        && ri_ok
+        && dst_ok
+        && layout_ok
+        && rest_ok
+    {
+        42
+    } else {
+        1
+    }
+}
+"#,
+        42,
+    );
+}

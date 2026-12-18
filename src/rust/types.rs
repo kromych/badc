@@ -741,17 +741,22 @@ impl TypeTable {
     }
 
     /// For a `dyn Trait` or a custom DST struct ending in `dyn Trait`,
-    /// returns `(prefix_size_bytes, prefix_align)`.
-    pub fn dst_dyn_tail_layout(&self, mut id: TypeId) -> Option<(u64, u64)> {
+    /// returns `(prefix_size_bytes, prefix_align, packed_cap)`.
+    pub fn dst_dyn_tail_layout(&self, mut id: TypeId) -> Option<(u64, u64, Option<u64>)> {
         let mut prefix_size: u64 = 0;
         let mut prefix_align: u64 = 1;
+        let mut packed_cap: Option<u64> = None;
         for _ in 0..17 {
             match self.get(id) {
-                TypeKind::DynTrait(_) => return Some((prefix_size, prefix_align)),
+                TypeKind::DynTrait(_) => return Some((prefix_size, prefix_align, packed_cap)),
                 TypeKind::Struct(st) => {
                     let last = st.fields.last()?;
                     prefix_size = prefix_size.saturating_add(last.offset);
                     prefix_align = prefix_align.max(st.align.max(1));
+                    if let Some(p) = st.repr.packed {
+                        let p = u64::from(p.max(1));
+                        packed_cap = Some(packed_cap.map_or(p, |prev| prev.min(p)));
+                    }
                     id = last.ty;
                 }
                 _ => return None,
@@ -821,6 +826,7 @@ impl TypeTable {
                     !niche.is_scalar(self, e.size)
                 } else {
                     e.has_payload
+                        || matches!(self.int_kind(e.tag_ty), Some(IntKind::I128 | IntKind::U128))
                 }
             }
             TypeKind::Struct(_)
@@ -841,6 +847,8 @@ impl TypeTable {
         }
         match self.get(id) {
             TypeKind::Ref { .. } | TypeKind::FnPtr(_) => Some((0, TY_U64, 0)),
+            TypeKind::Bool => Some((0, TY_U8, 2)),
+            TypeKind::Char => Some((0, TY_U32, 0x11_0000)),
             TypeKind::Struct(s) => {
                 if s.repr.packed.is_some() {
                     return None;
@@ -914,6 +922,38 @@ impl TypeTable {
                     if let Some((noff, nty, nval)) = self.find_type_niche_depth(elem, depth + 1) {
                         return Some((off.saturating_add(noff), nty, nval));
                     }
+                }
+                None
+            }
+            TypeKind::Enum(e)
+                if !e.variants.is_empty()
+                    && !e.repr.is_c
+                    && e.tag_ty != TY_UNIT
+                    && (!e.has_payload || (e.niche.is_none() && e.payload_offset == 0)) =>
+            {
+                let (lo, hi) = match self.int_kind(e.tag_ty) {
+                    Some(IntKind::U8) => (0i128, i128::from(u8::MAX)),
+                    Some(IntKind::I8) => (i128::from(i8::MIN), i128::from(i8::MAX)),
+                    Some(IntKind::U16) => (0i128, i128::from(u16::MAX)),
+                    Some(IntKind::I16) => (i128::from(i16::MIN), i128::from(i16::MAX)),
+                    Some(IntKind::U32) => (0i128, i128::from(u32::MAX)),
+                    Some(IntKind::I32) => (i128::from(i32::MIN), i128::from(i32::MAX)),
+                    Some(IntKind::U64 | IntKind::Usize) => (0i128, i128::from(u64::MAX)),
+                    Some(IntKind::I64 | IntKind::Isize) => {
+                        (i128::from(i64::MIN), i128::from(i64::MAX))
+                    }
+                    _ => return None,
+                };
+                if !e.variants.iter().any(|v| v.discriminant == 0) {
+                    return Some((0, e.tag_ty, 0));
+                }
+                let max_d = e.variants.iter().map(|v| v.discriminant).max().unwrap_or(0);
+                if max_d < hi {
+                    return Some((0, e.tag_ty, max_d + 1));
+                }
+                let min_d = e.variants.iter().map(|v| v.discriminant).min().unwrap_or(0);
+                if min_d > lo {
+                    return Some((0, e.tag_ty, min_d - 1));
                 }
                 None
             }
@@ -1254,7 +1294,7 @@ impl TypeTable {
             pin_last || fields.last().is_some_and(|(_, ty)| self.is_unsized(*ty));
         let can_reorder = !repr.is_c
             && !repr.is_transparent
-            && repr.packed.is_none()
+            && repr.packed != Some(1)
             && repr.int_tag.is_none()
             && fields.len() > 1;
         let mut order: Vec<usize> = (0..fields.len()).collect();
@@ -1264,9 +1304,14 @@ impl TypeTable {
             } else {
                 fields.len()
             };
+            let pack_cap = repr.packed.map(|p| u64::from(p.max(1)));
             order[..sort_len].sort_by(|&a, &b| {
-                let aa = self.align_of(fields[a].1).max(1);
-                let ab = self.align_of(fields[b].1).max(1);
+                let mut aa = self.align_of(fields[a].1).max(1);
+                let mut ab = self.align_of(fields[b].1).max(1);
+                if let Some(cap) = pack_cap {
+                    aa = aa.min(cap);
+                    ab = ab.min(cap);
+                }
                 ab.cmp(&aa)
             });
         }

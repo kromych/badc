@@ -97,14 +97,27 @@ impl<'a> Parser<'a> {
                         ExprKind::StrLit(s) => out.push_str(&s),
                         ExprKind::CharLit(c) => out.push(c),
                         ExprKind::IntLit { value, .. } => out.push_str(&format!("{value}")),
-                        ExprKind::FloatLit { value, .. } => out.push_str(&format!("{value}")),
+                        ExprKind::FloatLit { value, raw, .. } => {
+                            if !raw.is_empty() {
+                                out.push_str(&raw);
+                            } else {
+                                out.push_str(&format!("{value}"));
+                            }
+                        }
                         ExprKind::BoolLit(b) => out.push_str(if b { "true" } else { "false" }),
                         ExprKind::Unary {
                             op: UnaryOp::Neg,
                             expr,
                         } => match expr.kind {
                             ExprKind::IntLit { value, .. } => out.push_str(&format!("-{value}")),
-                            ExprKind::FloatLit { value, .. } => out.push_str(&format!("-{value}")),
+                            ExprKind::FloatLit { value, raw, .. } => {
+                                if !raw.is_empty() {
+                                    out.push('-');
+                                    out.push_str(&raw);
+                                } else {
+                                    out.push_str(&format!("-{value}"));
+                                }
+                            }
                             _ => {
                                 return Err(RustError::new(
                                     Phase::Macro,
@@ -784,10 +797,14 @@ impl<'a> Parser<'a> {
                             sub.bump();
                             FieldName::Index(v as u32)
                         }
-                        TokenKind::FloatLit { value, .. } => {
+                        TokenKind::FloatLit { value, raw, .. } => {
                             sub.bump();
-                            let raw = format!("{value}");
-                            for part in raw.split('.') {
+                            let raw_s = if raw.is_empty() {
+                                format!("{value}")
+                            } else {
+                                raw
+                            };
+                            for part in raw_s.split('.') {
                                 if let Ok(idx) = part.parse::<u32>() {
                                     fields.push(FieldName::Index(idx));
                                 }

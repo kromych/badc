@@ -1339,7 +1339,9 @@ pub(super) struct EnumLayout {
 impl Sema {
     pub(super) fn layout_enum(&self, repr: Repr, vlist: &[VariantSpec]) -> EnumLayout {
         let has_payload = vlist.iter().any(|(_, _, _, fs)| !fs.is_empty());
-        let tag_ty = if repr.is_transparent && vlist.len() == 1 && has_payload {
+        let tag_ty = if (repr.is_transparent || (!repr.is_c && repr.int_tag.is_none()))
+            && vlist.len() == 1
+        {
             TY_UNIT
         } else {
             let tag_kind =
@@ -1520,7 +1522,9 @@ pub(super) fn parse_repr_attrs(attrs: &[Attr]) -> Repr {
                     AttrMeta::Word(w) => match w.as_str() {
                         "C" => repr.is_c = true,
                         "transparent" => repr.is_transparent = true,
-                        "packed" => repr.packed = Some(1),
+                        "packed" => {
+                            repr.packed = Some(repr.packed.map_or(1, |prev| prev.min(1)));
+                        }
                         other => {
                             if let Some(ik) = IntKind::from_repr_name(other) {
                                 repr.int_tag = Some(ik);
@@ -1536,11 +1540,12 @@ pub(super) fn parse_repr_attrs(attrs: &[Attr]) -> Repr {
                                     _ => None,
                                 })
                                 .unwrap_or(1);
-                            repr.packed = Some(p);
+                            repr.packed = Some(repr.packed.map_or(p, |prev| prev.min(p)));
                         } else if name == "align"
                             && let Some(AttrMeta::Int(n)) = items.first()
                         {
-                            repr.align = Some(*n as u32);
+                            let a = *n as u32;
+                            repr.align = Some(repr.align.map_or(a, |prev| prev.max(a)));
                         }
                     }
                     _ => {}

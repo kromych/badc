@@ -516,6 +516,7 @@ pub enum ExprKind {
     FloatLit {
         value: f64,
         suffix: Option<FloatSuffix>,
+        raw: String,
     },
     BoolLit(bool),
     CharLit(char),

@@ -1617,7 +1617,22 @@ pub mod fmt {
         while d <= 9 && vd * scale < 9.0e18 {
             let rounded = (vd * scale + 0.5).floor();
             if ((rounded / scale) as f32) == val {
-                let scaled_int = rounded as u64;
+                let mut scaled_int = rounded as u64;
+                if d == 0 && scaled_int >= 10_000_000 {
+                    let mut p: u64 = 10;
+                    while p <= 1_000_000_000_000_000_000 && p <= scaled_int {
+                        let cand = (scaled_int + p / 2) / p * p;
+                        if (cand as f64 as f32) == val {
+                            scaled_int = cand;
+                        } else {
+                            break;
+                        }
+                        if p > 100_000_000_000_000_000 {
+                            break;
+                        }
+                        p *= 10;
+                    }
+                }
                 let int_part = if d == 0 { scaled_int } else { scaled_int / iscale };
                 __write_u64_dec(w, int_part, 0, false)?;
                 if d > 0 {

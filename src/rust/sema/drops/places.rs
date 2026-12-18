@@ -736,8 +736,38 @@ impl<'a> DropElaborator<'a> {
                 Some(g) => {
                     let prev_if_target = self.if_cond_target_scope;
                     self.if_cond_target_scope = Some(match_temp_idx);
+                    let guard_temp = self.scopes.len();
+                    self.scopes.push(DropScope {
+                        kind: ScopeKind::Temp,
+                        locals: Vec::new(),
+                    });
                     let eg = self.elaborate_expr(g, None)?;
+                    let guard_drops = self.emit_scope_drops(guard_temp, arm.span);
+                    self.scopes.pop();
                     self.if_cond_target_scope = prev_if_target;
+                    let eg = if guard_drops.is_empty() {
+                        eg
+                    } else {
+                        let gty = eg.ty;
+                        let blk = self.append_drops_to_block(
+                            HirBlock {
+                                stmts: Vec::new(),
+                                tail: Some(Box::new(eg)),
+                                ty: gty,
+                                span: arm.span,
+                            },
+                            guard_drops,
+                            arm.span,
+                        );
+                        HirExpr {
+                            kind: HirExprKind::Block {
+                                label_id: None,
+                                block: blk,
+                            },
+                            ty: gty,
+                            span: arm.span,
+                        }
+                    };
                     Some(eg)
                 }
                 None => None,

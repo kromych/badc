@@ -481,15 +481,25 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 if let Some(fb) = fail_bb
                     && tag_ty != TY_UNIT
                 {
-                    let tag_val = if !has_payload {
-                        self.as_scalar(val, ty)
-                    } else {
+                    let eq = if matches!(
+                        self.types().int_kind(tag_ty),
+                        Some(IntKind::I128 | IntKind::U128)
+                    ) {
                         let a = src_addr.unwrap_or_else(|| self.materialize_addr(val, ty));
-                        self.b.load(a, load_kind_for(self.types(), tag_ty))
+                        let (tlo, thi) = load_i128(&mut self.b, a);
+                        let (dlo, dhi) = imm_i128(&mut self.b, *discriminant);
+                        cmp128(&mut self.b, BinOpKind::Eq, tlo, thi, dlo, dhi, false)
+                    } else {
+                        let tag_val = if !has_payload {
+                            self.as_scalar(val, ty)
+                        } else {
+                            let a = src_addr.unwrap_or_else(|| self.materialize_addr(val, ty));
+                            self.b.load(a, load_kind_for(self.types(), tag_ty))
+                        };
+                        let raw_disc = self.b.imm(*discriminant as i64);
+                        let disc_v = self.normalize_int(raw_disc, tag_ty);
+                        self.b.binop(BinOp::Eq, tag_val, disc_v)
                     };
-                    let raw_disc = self.b.imm(*discriminant as i64);
-                    let disc_v = self.normalize_int(raw_disc, tag_ty);
-                    let eq = self.b.binop(BinOp::Eq, tag_val, disc_v);
                     let bb_ok = self.b.new_block();
                     self.b.branch_nonzero(eq, bb_ok, fb);
                     self.b.switch_to(bb_ok);
@@ -510,12 +520,60 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 }
             }
             HirPatKind::Struct { fields } => {
-                let (sfields, packed) = match self.types().get(ty).clone() {
-                    TypeKind::Struct(s) => (s.fields.clone(), s.repr.packed.is_some()),
-                    TypeKind::Union(u) => (u.fields, u.repr.packed.is_some()),
+                let (sfields, packed, pack_cap) = match self.types().get(ty).clone() {
+                    TypeKind::Struct(s) => (
+                        s.fields.clone(),
+                        s.repr.packed.is_some(),
+                        s.repr.packed.map(|p| u64::from(p.max(1))),
+                    ),
+                    TypeKind::Union(u) => (
+                        u.fields,
+                        u.repr.packed.is_some(),
+                        u.repr.packed.map(|p| u64::from(p.max(1))),
+                    ),
                     _ => return,
                 };
                 if fields.is_empty() {
+                    return;
+                }
+                if self.types().is_unsized(ty) {
+                    let fat_addr = src_addr.unwrap_or_else(|| self.materialize_addr(val, ty));
+                    let data = self.b.load(fat_addr, LoadKind::I64);
+                    let maddr = self.b.binop_imm(BinOp::Add, fat_addr, 8);
+                    let meta = self.b.load(maddr, LoadKind::I64);
+                    for (fidx, fpat) in fields {
+                        let fi = &sfields[*fidx];
+                        if self.types().is_unsized(fi.ty) {
+                            let fdata = if fi.offset == 0 {
+                                data
+                            } else if pack_cap != Some(1) && self.types().unsized_tail_is_dyn(fi.ty)
+                            {
+                                let aoff = self.align_up_dyn_offset(fi.offset, meta, pack_cap);
+                                self.b.binop(BinOp::Add, data, aoff)
+                            } else {
+                                self.b.binop_imm(BinOp::Add, data, fi.offset as i64)
+                            };
+                            let sub_fat_addr = self.alloc_temp_addr(TY_STR_REF);
+                            self.b.store(sub_fat_addr, fdata, StoreKind::I64);
+                            let sub_maddr = self.b.binop_imm(BinOp::Add, sub_fat_addr, 8);
+                            self.b.store(sub_maddr, meta, StoreKind::I64);
+                            self.emit_pat_with_addr(
+                                IrVal::Addr(sub_fat_addr),
+                                Some(sub_fat_addr),
+                                fi.ty,
+                                fpat,
+                                fail_bb,
+                            );
+                        } else {
+                            let faddr = if fi.offset == 0 {
+                                data
+                            } else {
+                                self.b.binop_imm(BinOp::Add, data, fi.offset as i64)
+                            };
+                            let fv = self.load_irval_from_addr(faddr, fi.ty, packed);
+                            self.emit_pat_with_addr(fv, Some(faddr), fi.ty, fpat, fail_bb);
+                        }
+                    }
                     return;
                 }
                 let base_addr = src_addr.unwrap_or_else(|| self.materialize_addr(val, ty));
@@ -657,19 +715,22 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     } else {
                         self.b.binop_imm(BinOp::Add, data_ptr, pre_bytes)
                     };
-                    let raddr = self.local_addr_of(rlid);
                     let rty = self.f.locals[rlid.0 as usize].ty;
                     if matches!(self.types().get(rty), TypeKind::Array { .. }) {
+                        let raddr = self.local_addr_of(rlid);
                         let copy_sz = self.types().size_of(rty) as i64;
                         let copy_al = self.types().align_of(rty).max(1) as u32;
                         if copy_sz > 0 {
                             self.b.mcpy(raddr, rptr, copy_sz, copy_al);
                         }
-                    } else {
+                    } else if self.types().is_fat_ptr(rty) {
+                        let raddr = self.local_addr_of(rlid);
                         let rlen = self.b.binop_imm(BinOp::Sub, len_v, min_len);
                         self.b.store(raddr, rptr, StoreKind::I64);
                         let rladdr = self.b.binop_imm(BinOp::Add, raddr, 8);
                         self.b.store(rladdr, rlen, StoreKind::I64);
+                    } else {
+                        self.store_local_val(rlid, IrVal::Scalar(rptr), rty);
                     }
                 }
                 let suf_n = suffix.len() as i64;

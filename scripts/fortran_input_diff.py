@@ -50,6 +50,7 @@ EXPECTED = {
     "rc-tie": "RC on a tie: gfortran 16 rounds to even, F2018 13.7.2.3.8 away from zero",
     "exponent": "an exponent of 10000 or more: gfortran 16 refuses it (IOSTAT 5010)",
     "inexact": "gfortran 16 is not correctly rounded; badc matches the exact value",
+    "blank-l": "a blank L field, F2018 13.7.3's T or F missing: gfortran 16 reads on past the field's end",
 }
 
 
@@ -205,6 +206,8 @@ def correctly_rounded(kind: str, fmt: str, text: str) -> str | None:
 
 def expected(case: tuple[str, str, str], want: str, have: str) -> str | None:
     kind, fmt, text = case
+    if kind == "l4" and not text.strip() and have.endswith("ERR 5010"):
+        return "blank-l"
     t = text.lstrip(" ").replace(" ", "0") if "BZ" in fmt else text.replace(" ", "")
     big = re.search(r"[0-9.,]([EeDdQq][+-]?|[+-])0*(\d+)$", t)
     if want.endswith("ERR 5010") and big and int(big.group(2)) >= 10000:
@@ -290,6 +293,8 @@ def self_test() -> int:
     assert expected(tie, "0 3FF0000000000000", "0 3FF0000000000002") is None
     assert expected(("r8", "(BZ,F12.1)", "9.321e+307  "), "0 ERR 5010", "0 7FF0000000000000") == "exponent"
     assert expected(("r8", "(F12.1)", "9.321e+307  "), "0 ERR 5010", "0 7FF0000000000000") is None
+    assert expected(("l4", "(L2)", "  "), "0 F", "0 ERR 5010") == "blank-l"
+    assert expected(("l4", "(L2)", "  "), "0 ERR 5010", "0 F") is None
     print("fortran_input_diff self-test: ok")
     return 0
 

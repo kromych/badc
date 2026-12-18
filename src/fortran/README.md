@@ -207,6 +207,7 @@ are rejected by name:
 * List-directed and namelist input in the decimal mode COMMA separate values
   with a semicolon only (13.10.2): a comma between values is a bad value, IOSTAT
   5010, where gfortran 16 takes it as a value separator.
+* A blank L input field is IOSTAT 5010; gfortran 16 reads on past the field.
 * Stream errors (12.11.2): a WRITE, READ, FLUSH, CLOSE, ENDFILE, REWIND, or
   BACKSPACE whose stream reports an error is an error condition of the
   statement. gfortran 16 built with `-fno-backtrace` reports 0 for WRITE, FLUSH,

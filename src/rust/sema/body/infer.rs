@@ -7397,12 +7397,21 @@ impl<'a> BodyChecker<'a> {
                         })
                         .or_else(|| {
                             self.scan_stmts_for_extend_elem_ty(name, rem_stmts, tail, default_nums)
-                                .map(|et| match self.sema.types.get(et) {
-                                    TypeKind::Ref {
-                                        mutable: false,
-                                        inner,
-                                    } if !self.sema.types.is_unsized(*inner) => *inner,
-                                    _ => et,
+                                .map(|et| {
+                                    let inner = match self.sema.types.get(et) {
+                                        TypeKind::Ref {
+                                            mutable: false,
+                                            inner,
+                                        } if !self.sema.types.is_unsized(*inner) => Some(*inner),
+                                        _ => None,
+                                    };
+                                    if let Some(i) = inner
+                                        && !self.sema.type_is_non_copy_for_capture(i)
+                                    {
+                                        i
+                                    } else {
+                                        et
+                                    }
                                 })
                         })?;
                     if raw_gid != gid
@@ -7461,12 +7470,21 @@ impl<'a> BodyChecker<'a> {
                         .map(|ts| ts[0])
                         .or_else(|| {
                             self.scan_stmts_for_extend_elem_ty(name, rem_stmts, tail, default_nums)
-                                .map(|et| match self.sema.types.get(et) {
-                                    TypeKind::Ref {
-                                        mutable: false,
-                                        inner,
-                                    } if !self.sema.types.is_unsized(*inner) => *inner,
-                                    _ => et,
+                                .map(|et| {
+                                    let inner = match self.sema.types.get(et) {
+                                        TypeKind::Ref {
+                                            mutable: false,
+                                            inner,
+                                        } if !self.sema.types.is_unsized(*inner) => Some(*inner),
+                                        _ => None,
+                                    };
+                                    if let Some(i) = inner
+                                        && !self.sema.type_is_non_copy_for_capture(i)
+                                    {
+                                        i
+                                    } else {
+                                        et
+                                    }
                                 })
                         })
                         .or_else(|| {
@@ -7522,17 +7540,30 @@ impl<'a> BodyChecker<'a> {
                                 tail,
                                 default_nums,
                             )?;
-                            if let TypeKind::Tuple(tt) = self.sema.types.get(et)
-                                && tt.elems.len() == 2
-                            {
-                                let peel = |t: TypeId| match self.sema.types.get(t) {
-                                    TypeKind::Ref {
-                                        mutable: false,
-                                        inner,
-                                    } if !self.sema.types.is_unsized(*inner) => *inner,
-                                    _ => t,
+                            let pair = match self.sema.types.get(et) {
+                                TypeKind::Tuple(tt) if tt.elems.len() == 2 => {
+                                    Some((tt.elems[0], tt.elems[1]))
+                                }
+                                _ => None,
+                            };
+                            if let Some((e0, e1)) = pair {
+                                let mut peel = |t: TypeId| {
+                                    let inner = match self.sema.types.get(t) {
+                                        TypeKind::Ref {
+                                            mutable: false,
+                                            inner,
+                                        } if !self.sema.types.is_unsized(*inner) => Some(*inner),
+                                        _ => None,
+                                    };
+                                    if let Some(i) = inner
+                                        && !self.sema.type_is_non_copy_for_capture(i)
+                                    {
+                                        i
+                                    } else {
+                                        t
+                                    }
                                 };
-                                Some((peel(tt.elems[0]), peel(tt.elems[1])))
+                                Some((peel(e0), peel(e1)))
                             } else {
                                 None
                             }
@@ -11836,10 +11867,40 @@ impl<'a> BodyChecker<'a> {
                 res
             }
             ExprKind::Binary { op, lhs, rhs }
-                if !matches!(op, BinOpKind::LogAnd | BinOpKind::LogOr) =>
+                if !matches!(
+                    op,
+                    BinOpKind::LogAnd | BinOpKind::LogOr | BinOpKind::Shl | BinOpKind::Shr
+                ) =>
             {
-                let lhs_ty = self.quick_infer_expr_ty(lhs);
-                let rhs_ty = self.quick_infer_expr_ty(rhs);
+                let arith_op = matches!(
+                    op,
+                    BinOpKind::Add
+                        | BinOpKind::Sub
+                        | BinOpKind::Mul
+                        | BinOpKind::Div
+                        | BinOpKind::Rem
+                        | BinOpKind::BitAnd
+                        | BinOpKind::BitOr
+                        | BinOpKind::BitXor
+                );
+                let norm = |this: &Self, e: &Expr, t: TypeId| -> Option<TypeId> {
+                    if super::ast_util::expr_has_untyped_num_lit(e) {
+                        return None;
+                    }
+                    if arith_op
+                        && let Some(inner) = this.sema.types.deref_inner(t)
+                        && this.sema.types.is_numeric(inner)
+                    {
+                        return Some(inner);
+                    }
+                    Some(t)
+                };
+                let lhs_ty = self
+                    .quick_infer_expr_ty(lhs)
+                    .and_then(|t| norm(self, lhs, t));
+                let rhs_ty = self
+                    .quick_infer_expr_ty(rhs)
+                    .and_then(|t| norm(self, rhs, t));
                 self.scan_expr_for_closure_sig(name, rhs, lhs_ty)
                     .or_else(|| self.scan_expr_for_closure_sig(name, lhs, rhs_ty))
             }
@@ -14667,7 +14728,24 @@ impl<'a> BodyChecker<'a> {
         } else {
             None
         };
-        let is_generic_assign = !is_empty_vec && !is_none_lit && set_ctor_raw_gid.is_none();
+        #[derive(Clone, Copy)]
+        enum GenericAssign {
+            Off,
+            Any,
+            Int,
+            Float,
+        }
+        let is_generic_assign = if !is_empty_vec && !is_none_lit && set_ctor_raw_gid.is_none() {
+            if is_untyped_int_expr(init_elem) {
+                GenericAssign::Int
+            } else if is_untyped_float_expr(init_elem) {
+                GenericAssign::Float
+            } else {
+                GenericAssign::Any
+            }
+        } else {
+            GenericAssign::Off
+        };
         #[allow(clippy::too_many_arguments)]
         fn scan_expr(
             this: &mut BodyChecker<'_>,
@@ -14676,7 +14754,7 @@ impl<'a> BodyChecker<'a> {
             is_empty_vec: bool,
             is_none_lit: bool,
             set_ctor_raw_gid: Option<GenericTypeId>,
-            is_generic_assign: bool,
+            is_generic_assign: GenericAssign,
             default_nums: bool,
         ) -> Option<TypeId> {
             match &expr.kind {
@@ -14811,12 +14889,18 @@ impl<'a> BodyChecker<'a> {
                     {
                         return Some(ot);
                     }
-                    if is_generic_assign
+                    if !matches!(is_generic_assign, GenericAssign::Off)
                         && let ExprKind::Index { base, .. } = &lhs.kind
                         && is_var_path(base, name)
                         && !expr_mentions_ident(rhs, name)
                         && let Some(rt) = this.quick_infer_expr_ty_ex(rhs, default_nums)
                         && !this.sema.types.is_unsized(rt)
+                        && match is_generic_assign {
+                            GenericAssign::Int => this.sema.types.is_int(rt),
+                            GenericAssign::Float => this.sema.types.is_float(rt),
+                            GenericAssign::Any => true,
+                            GenericAssign::Off => false,
+                        }
                     {
                         return Some(rt);
                     }
@@ -15186,7 +15270,7 @@ impl<'a> BodyChecker<'a> {
             is_empty_vec: bool,
             is_none_lit: bool,
             set_ctor_raw_gid: Option<GenericTypeId>,
-            is_generic_assign: bool,
+            is_generic_assign: GenericAssign,
             default_nums: bool,
         ) -> Option<TypeId> {
             let mark = this.hint_env.len();
@@ -15194,7 +15278,7 @@ impl<'a> BodyChecker<'a> {
             for (si, st) in stmts.iter().enumerate() {
                 match &st.kind {
                     StmtKind::Let { pat, ty, init, .. } => {
-                        if is_generic_assign
+                        if !matches!(is_generic_assign, GenericAssign::Off)
                             && let PatKind::Ident {
                                 name: alias,
                                 subpat: None,

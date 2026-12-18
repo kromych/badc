@@ -12,6 +12,7 @@ mod pat;
 
 use alloc::collections::BTreeMap;
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -202,6 +203,7 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) vtable_offsets: Vec<i64>,
     pub(crate) string_cache: BTreeMap<Vec<u8>, i64>,
     pub(crate) const_blob_cache: BTreeMap<(Vec<u8>, usize), i64>,
+    pub(crate) const_rc_blob_cache: BTreeMap<(usize, usize, usize), i64>,
     pub(crate) symbols: Vec<Symbol>,
     pub(crate) fn_ent_pcs: BTreeMap<FnId, usize>,
     pub(crate) fn_abis: BTreeMap<FnId, AbiSig>,
@@ -280,6 +282,7 @@ impl<'a> ModuleIrGen<'a> {
             vtable_offsets: vec![0; hir.vtables.len()],
             string_cache: BTreeMap::new(),
             const_blob_cache: BTreeMap::new(),
+            const_rc_blob_cache: BTreeMap::new(),
             symbols: Vec::new(),
             fn_ent_pcs: BTreeMap::new(),
             fn_abis: BTreeMap::new(),
@@ -466,17 +469,33 @@ impl<'a> ModuleIrGen<'a> {
                     mutable,
                     sub_relocs,
                 } => {
-                    let blob_off = if !mutable && sub_relocs.is_empty() {
-                        let key = (bytes.clone(), *align);
-                        if let Some(&off) = self.const_blob_cache.get(&key) {
+                    let blob_off = if !mutable {
+                        let rc_key = (
+                            Rc::as_ptr(bytes) as usize,
+                            Rc::as_ptr(sub_relocs) as usize,
+                            *align,
+                        );
+                        if let Some(&off) = self.const_rc_blob_cache.get(&rc_key) {
+                            off
+                        } else if sub_relocs.is_empty() {
+                            let key = (bytes.as_ref().clone(), *align);
+                            let off = if let Some(&off) = self.const_blob_cache.get(&key) {
+                                off
+                            } else {
+                                let off = self.alloc_data(bytes, *align, true);
+                                self.const_blob_cache.insert(key, off);
+                                off
+                            };
+                            self.const_rc_blob_cache.insert(rc_key, off);
                             off
                         } else {
-                            let off = self.alloc_data(bytes, *align, true);
-                            self.const_blob_cache.insert(key, off);
+                            let off = self.alloc_data(bytes, *align, false);
+                            self.const_rc_blob_cache.insert(rc_key, off);
+                            self.apply_hir_relocs(off, sub_relocs);
                             off
                         }
                     } else {
-                        let off = self.alloc_data(bytes, *align, !mutable && sub_relocs.is_empty());
+                        let off = self.alloc_data(bytes, *align, false);
                         self.apply_hir_relocs(off, sub_relocs);
                         off
                     };

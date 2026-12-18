@@ -4,6 +4,7 @@
 mod expr;
 mod fn_eval;
 
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -108,11 +109,11 @@ impl ConstVal {
                 if sz == 16 {
                     relocs.push(HirReloc::Bytes {
                         offset: base_offset,
-                        bytes: s.as_bytes().to_vec(),
+                        bytes: Rc::new(s.as_bytes().to_vec()),
                         align: 1,
                         addend: 0,
                         mutable: false,
-                        sub_relocs: Vec::new(),
+                        sub_relocs: Rc::new(Vec::new()),
                     });
                     out[8..16].copy_from_slice(&(s.len() as u64).to_le_bytes());
                 }
@@ -121,21 +122,21 @@ impl ConstVal {
                 if sz == 16 && types.is_fat_ptr(ty) {
                     relocs.push(HirReloc::Bytes {
                         offset: base_offset,
-                        bytes: b.clone(),
+                        bytes: Rc::new(b.clone()),
                         align: 1,
                         addend: 0,
                         mutable: false,
-                        sub_relocs: Vec::new(),
+                        sub_relocs: Rc::new(Vec::new()),
                     });
                     out[8..16].copy_from_slice(&(b.len() as u64).to_le_bytes());
                 } else if sz == 8 {
                     relocs.push(HirReloc::Bytes {
                         offset: base_offset,
-                        bytes: b.clone(),
+                        bytes: Rc::new(b.clone()),
                         align: 1,
                         addend: 0,
                         mutable: false,
-                        sub_relocs: Vec::new(),
+                        sub_relocs: Rc::new(Vec::new()),
                     });
                 } else if b.len() <= sz {
                     out[..b.len()].copy_from_slice(b);
@@ -147,11 +148,11 @@ impl ConstVal {
                 if sz == 8 {
                     relocs.push(HirReloc::Bytes {
                         offset: base_offset,
-                        bytes: nul,
+                        bytes: Rc::new(nul),
                         align: 1,
                         addend: 0,
                         mutable: false,
-                        sub_relocs: Vec::new(),
+                        sub_relocs: Rc::new(Vec::new()),
                     });
                 }
             }

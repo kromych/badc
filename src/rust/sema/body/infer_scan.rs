@@ -13281,27 +13281,60 @@ impl<'a> BodyChecker<'a> {
                             return true;
                         }
                     }
-                    let mut found_trait_m = None;
-                    let mut mcur = Some(self.mod_id);
-                    while let Some(mid) = mcur {
-                        let mut scope_tids: Vec<TraitId> =
-                            self.sema.modules[mid].traits.values().copied().collect();
-                        scope_tids.sort_unstable();
-                        for tid in scope_tids {
-                            let tr = &self.sema.traits[tid.0 as usize];
-                            if let Some(tf) = tr.decl.items.iter().find_map(|it| match it {
-                                TraitItem::Fn(f)
-                                    if f.name == *method
+                    self.sema.sync_traits_method_index();
+                    let matching_traits: Vec<(TraitId, usize)> = self
+                        .sema
+                        .traits_by_method_name
+                        .get(method)
+                        .map(|entries| {
+                            entries
+                                .iter()
+                                .filter_map(|&(ti, ii)| {
+                                    if let TraitItem::Fn(f) = &self.sema.traits[ti].decl.items[ii]
                                         && f.params.len() == args.len() + 1
                                         && matches!(
                                             f.params.first(),
                                             Some(FnParam::SelfParam { .. })
-                                        ) =>
-                                {
-                                    Some(f)
-                                }
-                                _ => None,
-                            }) {
+                                        )
+                                    {
+                                        Some((TraitId(ti as u32), ii))
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let mut found_trait_m = None;
+                    if !matching_traits.is_empty() {
+                        let mut scope_mods: Vec<usize> = Vec::new();
+                        let mut mcur = Some(self.mod_id);
+                        while let Some(mid) = mcur {
+                            scope_mods.push(mid);
+                            mcur = self.sema.modules[mid].parent;
+                        }
+                        if let Some(pmid) = self.sema.prelude_mod_id {
+                            scope_mods.push(pmid);
+                        }
+                        for mid in scope_mods {
+                            let mod_traits = &self.sema.modules[mid].traits;
+                            if mod_traits.is_empty() {
+                                continue;
+                            }
+                            let mut in_scope: Vec<(TraitId, usize)> = matching_traits
+                                .iter()
+                                .copied()
+                                .filter(|&(tid, _)| mod_traits.values().any(|&t| t == tid))
+                                .collect();
+                            if in_scope.len() > 1 {
+                                in_scope.sort_unstable_by_key(|&(tid, _)| tid);
+                                in_scope.dedup_by_key(|&mut (tid, _)| tid);
+                            }
+                            for (tid, ii) in in_scope {
+                                let tr = &self.sema.traits[tid.0 as usize];
+                                let TraitItem::Fn(tf) = &tr.decl.items[ii] else {
+                                    continue;
+                                };
                                 let has_unbound_tr_ret = !tr.decl.generics.is_empty()
                                     && tf.ret.as_ref().is_some_and(|ret_te| {
                                         tr.decl.generics.iter().any(|gp| match gp {
@@ -13353,83 +13386,8 @@ impl<'a> BodyChecker<'a> {
                                     break;
                                 }
                             }
-                        }
-                        if found_trait_m.is_some() {
-                            break;
-                        }
-                        mcur = self.sema.modules[mid].parent;
-                    }
-                    if found_trait_m.is_none()
-                        && let Some(pmid) = self.sema.prelude_mod_id
-                    {
-                        let mut scope_tids: Vec<TraitId> =
-                            self.sema.modules[pmid].traits.values().copied().collect();
-                        scope_tids.sort_unstable();
-                        for tid in scope_tids {
-                            let tr = &self.sema.traits[tid.0 as usize];
-                            if let Some(tf) = tr.decl.items.iter().find_map(|it| match it {
-                                TraitItem::Fn(f)
-                                    if f.name == *method
-                                        && f.params.len() == args.len() + 1
-                                        && matches!(
-                                            f.params.first(),
-                                            Some(FnParam::SelfParam { .. })
-                                        ) =>
-                                {
-                                    Some(f)
-                                }
-                                _ => None,
-                            }) {
-                                let has_unbound_tr_ret = !tr.decl.generics.is_empty()
-                                    && tf.ret.as_ref().is_some_and(|ret_te| {
-                                        tr.decl.generics.iter().any(|gp| match gp {
-                                            GenericParam::Type { name, .. }
-                                            | GenericParam::Const { name, .. } => {
-                                                type_expr_mentions_ident(ret_te, name)
-                                                    && !tf.params.iter().any(|p| match p {
-                                                        FnParam::Typed { ty, .. } => {
-                                                            type_expr_mentions_ident_directly(
-                                                                ty, name,
-                                                            )
-                                                        }
-                                                        FnParam::SelfParam { .. } => false,
-                                                    })
-                                            }
-                                        })
-                                    });
-                                let mut base_cur = cur;
-                                while let Some(inner) = self.sema.types.deref_inner(base_cur) {
-                                    base_cur = inner;
-                                }
-                                if has_unbound_tr_ret
-                                    && self.sema.get_inherent_method(cur, method).is_none()
-                                    && self.sema.find_generic_impl_method(cur, method).is_none()
-                                    && self
-                                        .sema
-                                        .find_trait_impl_method(cur, method, Some(tid))
-                                        .is_none()
-                                    && (base_cur == cur
-                                        || (self
-                                            .sema
-                                            .get_inherent_method(base_cur, method)
-                                            .is_none()
-                                            && self
-                                                .sema
-                                                .find_generic_impl_method(base_cur, method)
-                                                .is_none()
-                                            && self
-                                                .sema
-                                                .find_trait_impl_method(base_cur, method, Some(tid))
-                                                .is_none()))
-                                {
-                                    return true;
-                                }
-                                if let Some(m) =
-                                    self.sema.find_trait_impl_method(cur, method, Some(tid))
-                                {
-                                    found_trait_m = Some(m);
-                                    break;
-                                }
+                            if found_trait_m.is_some() {
+                                break;
                             }
                         }
                     }

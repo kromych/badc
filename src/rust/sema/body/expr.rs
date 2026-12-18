@@ -566,9 +566,15 @@ impl<'a> BodyChecker<'a> {
                                 }))
                             && !(is_untyped_int_expr(else_expr.as_deref().unwrap())
                                 || is_untyped_float_expr(else_expr.as_deref().unwrap())
-                                || super::ast_util::expr_has_untyped_num_lit(
-                                    else_expr.as_deref().unwrap(),
-                                )
+                                || super::ast_util::expr_has_untyped_num_lit({
+                                    let ee = else_expr.as_deref().unwrap();
+                                    match &ee.kind {
+                                        ExprKind::Block { block, .. } => {
+                                            block.tail.as_deref().unwrap_or(ee)
+                                        }
+                                        _ => ee,
+                                    }
+                                })
                                 || is_bare_none_path(else_expr.as_deref().unwrap())
                                 || expr_first_branch_has_bare_none(
                                     else_expr.as_deref().unwrap(),
@@ -5443,9 +5449,8 @@ impl<'a> BodyChecker<'a> {
                             && !cargs
                                 .iter()
                                 .any(|a| matches!(a.kind, ExprKind::Closure { .. }))
-                            && ((self.sema.types.is_unsized(ei)
-                                && !matches!(self.sema.types.get(ei), TypeKind::DynTrait(_)))
-                                || self.expr_has_unbound_generic_ret(inner))
+                            && self.expr_has_unbound_generic_ret(inner)
+                            && !matches!(self.sema.types.get(ei), TypeKind::DynTrait(_))
                         {
                             Some(exp_ty)
                         } else {

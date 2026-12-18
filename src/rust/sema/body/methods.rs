@@ -5158,33 +5158,49 @@ impl<'a> BodyChecker<'a> {
                     segs,
                     parent_ty_args,
                     ty_args: a_ty_args,
-                } if parent_ty_args.is_empty() && a_ty_args.is_empty() => self
-                    .sema
-                    .resolve_fn_path(segs, self.mod_id, self.self_ty)
-                    .and_then(|fid| {
-                        let ps = &self.sema.fn_sigs[fid.0 as usize].params;
-                        (ps.len() == 1).then(|| ps[0])
-                    })
-                    .or_else(|| {
+                } if parent_ty_args.is_empty() && a_ty_args.is_empty() => {
+                    if segs.len() == 1
+                        && let Some((_, lty)) = self.lookup_local(&segs[0])
+                    {
                         self.sema
-                            .resolve_enum_variant_path(segs, self.mod_id, self.self_ty)
-                            .and_then(|(ety, vi)| match self.sema.types.get(ety) {
-                                TypeKind::Enum(et) if et.variants[vi].fields.len() == 1 => {
-                                    Some(et.variants[vi].fields[0].ty)
-                                }
+                            .closures
+                            .get(&lty)
+                            .and_then(|ci| (ci.params.len() == 1).then(|| ci.params[0]))
+                            .or_else(|| match self.sema.types.get(lty) {
+                                TypeKind::FnPtr(fp) if fp.params.len() == 1 => Some(fp.params[0]),
                                 _ => None,
                             })
-                    })
-                    .or_else(|| {
+                    } else {
                         self.sema
-                            .resolve_type_path(segs, self.mod_id, self.self_ty)
-                            .and_then(|st_ty| match self.sema.types.get(st_ty) {
-                                TypeKind::Struct(st) if st.is_tuple && st.fields.len() == 1 => {
-                                    Some(st.fields[0].ty)
-                                }
-                                _ => None,
+                            .resolve_fn_path(segs, self.mod_id, self.self_ty)
+                            .and_then(|fid| {
+                                let ps = &self.sema.fn_sigs[fid.0 as usize].params;
+                                (ps.len() == 1).then(|| ps[0])
                             })
-                    }),
+                            .or_else(|| {
+                                self.sema
+                                    .resolve_enum_variant_path(segs, self.mod_id, self.self_ty)
+                                    .and_then(|(ety, vi)| match self.sema.types.get(ety) {
+                                        TypeKind::Enum(et) if et.variants[vi].fields.len() == 1 => {
+                                            Some(et.variants[vi].fields[0].ty)
+                                        }
+                                        _ => None,
+                                    })
+                            })
+                            .or_else(|| {
+                                self.sema
+                                    .resolve_type_path(segs, self.mod_id, self.self_ty)
+                                    .and_then(|st_ty| match self.sema.types.get(st_ty) {
+                                        TypeKind::Struct(st)
+                                            if st.is_tuple && st.fields.len() == 1 =>
+                                        {
+                                            Some(st.fields[0].ty)
+                                        }
+                                        _ => None,
+                                    })
+                            })
+                    }
+                }
                 _ => None,
             };
             if let Some(et) = elem_hint
@@ -6861,7 +6877,18 @@ impl<'a> BodyChecker<'a> {
             && parent_ty_args.is_empty()
             && a_ty_args.is_empty()
         {
-            let param0_ty = if let Some((enum_ty, v_idx)) =
+            let param0_ty = if segs.len() == 1
+                && let Some((_, lty)) = self.lookup_local(&segs[0])
+            {
+                self.sema
+                    .closures
+                    .get(&lty)
+                    .and_then(|ci| (ci.params.len() == 1).then(|| ci.params[0]))
+                    .or_else(|| match self.sema.types.get(lty) {
+                        TypeKind::FnPtr(fp) if fp.params.len() == 1 => Some(fp.params[0]),
+                        _ => None,
+                    })
+            } else if let Some((enum_ty, v_idx)) =
                 self.sema
                     .resolve_enum_variant_path(segs, self.mod_id, self.self_ty)
                 && let TypeKind::Enum(et) = self.sema.types.get(enum_ty)
@@ -7126,36 +7153,48 @@ impl<'a> BodyChecker<'a> {
             } = &args[0].kind
             && parent_ty_args.is_empty()
             && ata.is_empty()
-            && let Some(arg_int_ty) = self
-                .sema
-                .resolve_fn_path(segs, self.mod_id, self.self_ty)
-                .and_then(|fid| {
-                    let sig = &self.sema.fn_sigs[fid.0 as usize];
-                    (sig.params.len() == 1).then(|| sig.params[0])
-                })
-                .or_else(|| {
-                    self.sema
-                        .resolve_type_path(segs, self.mod_id, self.self_ty)
-                        .and_then(|ty| match self.sema.types.get(ty) {
-                            TypeKind::Struct(st)
-                                if st.fields.len() == 1 && st.fields[0].name == "0" =>
-                            {
-                                Some(st.fields[0].ty)
-                            }
-                            _ => None,
-                        })
-                })
-                .or_else(|| {
-                    self.sema
-                        .resolve_enum_variant_path(segs, self.mod_id, self.self_ty)
-                        .and_then(|(ety, vidx)| match self.sema.types.get(ety) {
-                            TypeKind::Enum(et) if et.variants[vidx].fields.len() == 1 => {
-                                Some(et.variants[vidx].fields[0].ty)
-                            }
-                            _ => None,
-                        })
-                })
-                .filter(|&t| self.sema.types.is_int(t))
+            && let Some(arg_int_ty) = (if segs.len() == 1
+                && let Some((_, lty)) = self.lookup_local(&segs[0])
+            {
+                self.sema
+                    .closures
+                    .get(&lty)
+                    .and_then(|ci| (ci.params.len() == 1).then(|| ci.params[0]))
+                    .or_else(|| match self.sema.types.get(lty) {
+                        TypeKind::FnPtr(fp) if fp.params.len() == 1 => Some(fp.params[0]),
+                        _ => None,
+                    })
+            } else {
+                self.sema
+                    .resolve_fn_path(segs, self.mod_id, self.self_ty)
+                    .and_then(|fid| {
+                        let sig = &self.sema.fn_sigs[fid.0 as usize];
+                        (sig.params.len() == 1).then(|| sig.params[0])
+                    })
+                    .or_else(|| {
+                        self.sema
+                            .resolve_type_path(segs, self.mod_id, self.self_ty)
+                            .and_then(|ty| match self.sema.types.get(ty) {
+                                TypeKind::Struct(st)
+                                    if st.fields.len() == 1 && st.fields[0].name == "0" =>
+                                {
+                                    Some(st.fields[0].ty)
+                                }
+                                _ => None,
+                            })
+                    })
+                    .or_else(|| {
+                        self.sema
+                            .resolve_enum_variant_path(segs, self.mod_id, self.self_ty)
+                            .and_then(|(ety, vidx)| match self.sema.types.get(ety) {
+                                TypeKind::Enum(et) if et.variants[vidx].fields.len() == 1 => {
+                                    Some(et.variants[vidx].fields[0].ty)
+                                }
+                                _ => None,
+                            })
+                    })
+            })
+            .filter(|&t| self.sema.types.is_int(t))
             && let Some(cm) = self.sema.core_mod_id
             && let Some(&ops_mod) = self.sema.modules[cm].submodules.get("ops")
         {

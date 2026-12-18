@@ -41,6 +41,7 @@ pub struct LowerOptions {
     pub test_mode: bool,
     pub freestanding: bool,
     pub no_fp_regs: bool,
+    pub debug_info: bool,
 }
 
 impl Default for LowerOptions {
@@ -50,6 +51,7 @@ impl Default for LowerOptions {
             test_mode: false,
             freestanding: false,
             no_fp_regs: false,
+            debug_info: true,
         }
     }
 }
@@ -67,7 +69,9 @@ pub fn prune_unreachable_bodies(hir: &mut HirProgram, test_mode: bool, freestand
 
 pub fn lower_to_program(hir: &HirProgram, target: Target, opts: LowerOptions) -> Program {
     let mut ctx = ModuleIrGen::new(hir, target, opts);
-    ctx.dwarf.populate_struct_fields(&hir.types);
+    if ctx.debug_info {
+        ctx.dwarf.populate_struct_fields(&hir.types);
+    }
     ctx.predeclare_fns();
     ctx.layout_vtables();
     ctx.layout_globals();
@@ -110,7 +114,9 @@ pub fn lower_to_program_consuming(
         }
     }
     let mut ctx = ModuleIrGen::new_with_reachability(hir, target, opts, reach);
-    ctx.dwarf.populate_struct_fields(&hir.types);
+    if ctx.debug_info {
+        ctx.dwarf.populate_struct_fields(&hir.types);
+    }
     ctx.predeclare_fns();
     ctx.layout_vtables();
     ctx.layout_globals();
@@ -166,6 +172,7 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) test_mode: bool,
     pub(crate) freestanding: bool,
     pub(crate) no_fp_regs: bool,
+    pub(crate) debug_info: bool,
     pub(crate) dwarf: DwarfBuilder,
     pub(crate) line_maps: Vec<LineMap>,
     pub(crate) data: Vec<u8>,
@@ -226,8 +233,16 @@ impl<'a> ModuleIrGen<'a> {
         opts: LowerOptions,
         reach: Reachability,
     ) -> Self {
-        let dwarf = DwarfBuilder::from_types(&hir.types);
-        let line_maps: Vec<LineMap> = hir.debug_sources.iter().map(|(_, lm)| lm.clone()).collect();
+        let dwarf = if opts.debug_info {
+            DwarfBuilder::from_types(&hir.types)
+        } else {
+            DwarfBuilder::empty()
+        };
+        let line_maps: Vec<LineMap> = if opts.debug_info {
+            hir.debug_sources.iter().map(|(_, lm)| lm.clone()).collect()
+        } else {
+            Vec::new()
+        };
         Self {
             hir,
             target,
@@ -235,6 +250,7 @@ impl<'a> ModuleIrGen<'a> {
             test_mode: opts.test_mode,
             freestanding: opts.freestanding,
             no_fp_regs: opts.no_fp_regs,
+            debug_info: opts.debug_info,
             dwarf,
             line_maps,
             data: vec![0u8; crate::c5::layout::DATA_GUARD],
@@ -582,7 +598,11 @@ impl<'a> ModuleIrGen<'a> {
             sym.class = Token::Fun as i64;
             sym.val = pc as i64;
             sym.defined_here = true;
-            sym.type_ = self.dwarf.object_type(&self.hir.types, f.ret).tag;
+            sym.type_ = if self.debug_info {
+                self.dwarf.object_type(&self.hir.types, f.ret).tag
+            } else {
+                0
+            };
             let export_fn = f.is_exported || self.asm_sym_fns.contains(&f.id);
             sym.linkage = if export_fn {
                 Linkage::External

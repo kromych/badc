@@ -25,6 +25,16 @@ pub(crate) struct DwarfBuilder {
 }
 
 impl DwarfBuilder {
+    pub(crate) fn empty() -> Self {
+        Self {
+            structs: Vec::new(),
+            enums: Vec::new(),
+            typedefs: Vec::new(),
+            type_to_struct_id: BTreeMap::new(),
+            type_to_enum_id: BTreeMap::new(),
+        }
+    }
+
     pub(crate) fn from_types(types: &TypeTable) -> Self {
         let mut me = Self {
             structs: Vec::new(),

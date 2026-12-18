@@ -6039,3 +6039,161 @@ fn main() -> i32 {
         42,
     );
 }
+
+#[test]
+fn test_rustc_driver_wave53_59_regressions() {
+    run_rust_both(
+        r#"
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::CStr;
+use std::fmt::Debug;
+use std::iter;
+use std::marker::PhantomData;
+
+#[derive(Default)]
+enum OutputKind {
+    #[default]
+    Human {
+        color: bool = true,
+        width: usize = 80,
+    },
+    Json,
+}
+
+#[derive(Default)]
+struct ConfigDefaults {
+    retries: u32 = 3,
+    kind: OutputKind,
+}
+
+const CSTR_HELLO: &CStr = unsafe { CStr::from_bytes_with_nul_unchecked(b"hello\0") };
+
+unsafe extern "C-unwind" fn add_unwind(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+trait IntoCb<F> {
+    fn invoke(self, x: i32) -> i32;
+}
+impl<F: Fn(i32) -> i32> IntoCb<dyn Fn(i32) -> i32> for F {
+    fn invoke(self, x: i32) -> i32 {
+        self(x)
+    }
+}
+impl<F: Fn(i32, i32) -> i32> IntoCb<dyn Fn(i32, i32) -> i32> for F {
+    fn invoke(self, x: i32) -> i32 {
+        self(x, 1)
+    }
+}
+fn run_cb<F, A>(f: A, x: i32) -> i32
+where
+    A: IntoCb<F>,
+{
+    f.invoke(x)
+}
+
+#[derive(Clone)]
+struct MiniIdxVec<I, T> {
+    raw: Vec<T>,
+    _m: PhantomData<I>,
+}
+impl<I, T> MiniIdxVec<I, T> {
+    fn new() -> Self {
+        MiniIdxVec {
+            raw: Vec::new(),
+            _m: PhantomData,
+        }
+    }
+    fn len(&self) -> usize {
+        self.raw.len()
+    }
+}
+impl<I, T> FromIterator<T> for MiniIdxVec<I, T> {
+    fn from_iter<It: IntoIterator<Item = T>>(it: It) -> Self {
+        MiniIdxVec {
+            raw: it.into_iter().collect(),
+            _m: PhantomData,
+        }
+    }
+}
+
+// Competing generic `take(&mut self, h: Handle) -> T` must not shadow `Iterator::take`.
+struct FakeHandle(u32);
+struct FakeOwnedStore<T>(Vec<T>);
+impl<T> FakeOwnedStore<T> {
+    fn take(&mut self, _h: FakeHandle) -> T {
+        self.0.pop().unwrap()
+    }
+}
+
+fn with_cx<R>(f: impl FnOnce(i32) -> R) -> R {
+    f(7)
+}
+fn dbg_fmt(d: &dyn Debug) -> bool {
+    format!("{d:?}").len() > 0
+}
+
+fn main() -> i32 {
+    // Default field values in derive(Default)
+    let cfg = ConfigDefaults::default();
+    let cfg_ok = match cfg.kind {
+        OutputKind::Human { color, width } => cfg.retries == 3 && color && width == 80,
+        OutputKind::Json => false,
+    };
+
+    // Option::flatten_ref / flatten_mut + SplitWhitespace::rev
+    let nested: Option<Option<i32>> = Some(Some(9));
+    let flat_r = nested.as_ref().flatten_ref();
+    let mut nested_m: Option<Option<i32>> = Some(Some(4));
+    let flat_m = nested_m.as_mut().flatten_mut();
+    let words: Vec<&str> = "one two three".split_whitespace().rev().collect();
+    let opt_str_ok = flat_r == Some(&9) && flat_m == Some(&mut 4) && words == vec!["three", "two", "one"];
+
+    // CStr const eval + extern "C-unwind" transmute
+    let fp: unsafe extern "C-unwind" fn(i32, i32) -> i32 = add_unwind;
+    let raw_ptr: *const () = fp as *const ();
+    let fp2: unsafe extern "C-unwind" fn(i32, i32) -> i32 = unsafe { std::mem::transmute(raw_ptr) };
+    let ffi_ok = CSTR_HELLO.to_bytes() == b"hello" && unsafe { fp2(10, 5) } == 15;
+
+    // Arity-sensitive trait-bound closure inference
+    let cb_ok = run_cb::<dyn Fn(i32) -> i32, _>(|x| x + 2, 5) == 7;
+
+    // Entry or_insert_with tuple-container inference
+    let mut map = HashMap::new();
+    let entry = map.entry(1i32).or_insert_with(|| (HashSet::default(), Vec::new()));
+    entry.0.insert(10u32);
+    entry.1.push(20u32);
+    let map_ok = map.get(&1).is_some_and(|(s, v)| s.contains(&10) && v.len() == 1);
+
+    // &with_cx(|x| ...) coerced to &dyn Debug without forcing closure return to dyn Debug
+    let dbg_ok = dbg_fmt(&with_cx(|x| x * 3));
+
+    // Binary op closure return hint + slice::from_raw_parts hint
+    let depth = || 2 * 3;
+    let arr = [10u8, 20, 30];
+    let sl: &[u8] = unsafe { std::slice::from_raw_parts(arr.as_ptr(), 3) };
+    let bin_sl_ok = sl.len() < depth();
+
+    // iter::repeat(MiniIdxVec::new()).take(N).collect() with competing OwnedStore::take
+    struct VarIdx;
+    struct FieldIdx;
+    let nested_iv: MiniIdxVec<VarIdx, MiniIdxVec<FieldIdx, u32>> =
+        iter::repeat(MiniIdxVec::new()).take(3usize).collect();
+    let mut fake = FakeOwnedStore(vec![1i32]);
+    let iv_ok = nested_iv.len() == 3 && fake.take(FakeHandle(0)) == 1;
+
+    // BTreeMap entry + or_insert_with(Default::default).insert
+    let mut bm = BTreeMap::new();
+    bm.entry(2u32).or_insert_with(HashSet::default).insert(99i32);
+    let bm_ok = bm.get(&2).is_some_and(|s| s.contains(&99));
+
+    if cfg_ok && opt_str_ok && ffi_ok && cb_ok && map_ok && dbg_ok && bin_sl_ok && iv_ok && bm_ok {
+        42
+    } else {
+        1
+    }
+}
+"#,
+        42,
+    );
+}

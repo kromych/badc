@@ -5412,8 +5412,12 @@ impl<'a> BodyChecker<'a> {
                         if !mutable
                             && let Some(exp_ty) = expected
                             && let Some(ei) = self.sema.types.deref_inner(exp_ty)
-                            && matches!(inner.kind, ExprKind::Call { .. })
-                            && (self.sema.types.is_unsized(ei)
+                            && let ExprKind::Call { args: cargs, .. } = &inner.kind
+                            && !cargs
+                                .iter()
+                                .any(|a| matches!(a.kind, ExprKind::Closure { .. }))
+                            && ((self.sema.types.is_unsized(ei)
+                                && !matches!(self.sema.types.get(ei), TypeKind::DynTrait(_)))
                                 || self.expr_has_unbound_generic_ret(inner))
                         {
                             Some(exp_ty)
@@ -5927,7 +5931,11 @@ impl<'a> BodyChecker<'a> {
                             Some(self.sema.types.intern_ref(mutable, ptr_inner))
                         } else if pre_target.is_none()
                             && type_expr_has_infer(ty)
-                            && matches!(ty.kind, TypeExprKind::FnPtr { .. })
+                            && (matches!(ty.kind, TypeExprKind::FnPtr { .. })
+                                || (matches!(ty.kind, TypeExprKind::Infer)
+                                    && expected.is_some_and(|et| {
+                                        matches!(self.sema.types.get(et), TypeKind::FnPtr(_))
+                                    })))
                         {
                             expected
                         } else if let Some(pt) = pre_target
@@ -7988,7 +7996,7 @@ impl<'a> BodyChecker<'a> {
                             span,
                         });
                     }
-                    if !is_internal_ptr && deref_steps < 4 {
+                    if !is_internal_ptr && deref_steps < 12 {
                         if let Some(box_in) = self.sema.box_inner_ty(hb.ty)
                             && (!self.sema.types.is_unsized(box_in)
                                 || matches!(self.sema.types.get(box_in), TypeKind::Struct(_)))
@@ -8058,7 +8066,7 @@ impl<'a> BodyChecker<'a> {
                         }
                     }
                     let allow_mut = mutable && self.hir_place_is_mutable(&hb);
-                    if deref_steps < 4
+                    if deref_steps < 12
                         && let Some((dref_call, target_ty)) =
                             self.try_call_deref_trait(hb.clone(), allow_mut, base_span)?
                         && (!self.sema.types.is_unsized(target_ty)
@@ -8138,7 +8146,7 @@ impl<'a> BodyChecker<'a> {
                 }
                 _ => {
                     let allow_mut = mutable && self.hir_place_is_mutable(&hb);
-                    if deref_steps < 4
+                    if deref_steps < 12
                         && let Some((dref_call, target_ty)) =
                             self.try_call_deref_trait(hb.clone(), allow_mut, base_span)?
                         && (!self.sema.types.is_unsized(target_ty)

@@ -731,7 +731,10 @@ impl Sema {
         attrs: &[Attr],
     ) -> FnId {
         let fid = FnId(self.fn_sigs.len() as u32);
-        let is_c_abi = f.abi.as_deref().is_some_and(|a| a == "C" || a == "system");
+        let is_c_abi = f
+            .abi
+            .as_deref()
+            .is_some_and(|a| matches!(a, "C" | "C-unwind" | "system" | "system-unwind"));
         let is_exported = has_export_attr(attrs);
         let prefix = if let Some(st) = self_ty {
             let tn = self.types.type_name(st);
@@ -795,7 +798,10 @@ impl Sema {
         attrs: &[Attr],
     ) -> Result<FnId, RustError> {
         let fid = FnId(self.fn_sigs.len() as u32);
-        let is_c_abi = f.abi.as_deref().is_some_and(|a| a == "C" || a == "system");
+        let is_c_abi = f
+            .abi
+            .as_deref()
+            .is_some_and(|a| matches!(a, "C" | "C-unwind" | "system" | "system-unwind"));
         let is_exported = has_export_attr(attrs);
         let prefix = if let Some(st) = self_ty {
             let tn = self.types.type_name(st);

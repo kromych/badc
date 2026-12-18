@@ -1522,6 +1522,37 @@ impl<'a> FnAnalyzer<'a> {
         false
     }
 
+    /// `place` as the target of a later store: a variable stands for itself,
+    /// and another place's address is evaluated now and held in a local.
+    fn hold_place(&mut self, place: HirExpr, out: &mut Vec<HirStmt>) -> HirExpr {
+        if matches!(place.kind, HirExprKind::Local(_) | HirExprKind::Global(_)) {
+            return place;
+        }
+        let (ty, span) = (place.ty, place.span);
+        let ptr_ty = self.place_ptr_ty(&place, ty, false);
+        let addr = HirExpr {
+            kind: HirExprKind::AddrOf(Box::new(place)),
+            ty: ptr_ty,
+            span,
+        };
+        let held = self.alloc_local(String::from("__dplace"), ptr_ty, false, None, span);
+        out.push(HirStmt::InitLocal {
+            local: held,
+            value: Some(addr),
+            span,
+        });
+        let ptr = HirExpr {
+            kind: HirExprKind::Local(held),
+            ty: ptr_ty,
+            span,
+        };
+        HirExpr {
+            kind: HirExprKind::Deref(Box::new(ptr)),
+            ty,
+            span,
+        }
+    }
+
     /// Whether `e` is the bare `_` a destructuring discards an element to.
     fn is_discard_ident(&self, e: ExprId) -> bool {
         matches!(
@@ -1657,6 +1688,13 @@ impl<'a> FnAnalyzer<'a> {
         let known: Vec<_> = (0..targets.len())
             .map(|i| self.known_tuple_elem(&rhs, i))
             .collect();
+        // Each assigned target's place is evaluated ahead of the value.
+        for (t, place) in targets.iter().zip(assigned.iter_mut()) {
+            if let (DestructureTarget::Expr(le), Some(lhs)) = (t, place.take()) {
+                self.check_assignable(*le, &lhs, span);
+                *place = Some(self.hold_place(lhs, out));
+            }
+        }
         let tmp = self.alloc_local(String::from("__destr"), rhs_ty, false, None, span);
         out.push(HirStmt::InitLocal {
             local: tmp,
@@ -1740,11 +1778,10 @@ impl<'a> FnAnalyzer<'a> {
                         });
                     }
                 }
-                DestructureTarget::Expr(le) => {
+                DestructureTarget::Expr(_) => {
                     let Some(lhs_hir) = assigned[i].take() else {
                         continue;
                     };
-                    self.check_assignable(*le, &lhs_hir, span);
                     let val = self.coerce_hir(elem_expr, lhs_hir.ty);
                     out.push(HirStmt::Assign {
                         lhs: lhs_hir,

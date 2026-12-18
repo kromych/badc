@@ -9812,6 +9812,68 @@ pub fn main() u8 {
     );
 }
 
+/// A destructuring assignment evaluates each target's place first, as
+/// AstGen's assignDestructure takes the targets' pointers ahead of the
+/// value: an element's index, and the pointer a field or a dereference
+/// goes through, are those before the value is evaluated. Zig 0.17.1
+/// records the calls in the order 1 to 6.
+#[test]
+fn a_destructuring_assignment_evaluates_its_targets_places_first() {
+    run_zig_both(
+        r#"
+var log: [8]u8 = @splat(0);
+var n: usize = 0;
+fn note(v: u8) u8 {
+    log[n] = v;
+    n += 1;
+    return v;
+}
+const S = struct { a: u8 = 0, b: u8 = 0 };
+const P = packed struct { lo: u4 = 0, hi: u4 = 0 };
+fn aim(s: **S, to: *S, v: u8) u8 {
+    s.* = to;
+    return note(v);
+}
+fn point(p: **u8, to: *u8, v: u8) u8 {
+    p.* = to;
+    return note(v);
+}
+pub fn main() u8 {
+    var arr: [3]u8 = .{ 0, 0, 0 };
+    var x: u8 = 0;
+    // An element's index is evaluated before the value's elements.
+    arr[note(1)], x = .{ note(2), note(3) };
+    // An index stays as the place took it when the value assigns it.
+    var i: usize = 0;
+    i, arr[i] = .{ 2, 7 };
+    // A field and a dereference go through the pointer the place read.
+    var s: S = .{};
+    var t: S = .{};
+    var ps: *S = &s;
+    var y: u8 = 0;
+    var z: u8 = 0;
+    var pz: *u8 = &z;
+    ps.a, pz.*, y = .{ note(4), point(&pz, &y, 5), aim(&ps, &t, 6) };
+    // A packed field takes its bits.
+    var pk: P = .{};
+    pk.hi, pk.lo = .{ 9, 3 };
+    const want = [_]u8{ 1, 2, 3, 4, 5, 6 };
+    var r: u8 = 0;
+    for (want, 0..) |w, k| {
+        if (log[k] != w) r |= 1;
+    }
+    if (n != want.len) r |= 2;
+    if (arr[1] != 2 or x != 3) r |= 4;
+    if (i != 2 or arr[0] != 7 or arr[2] != 0) r |= 8;
+    if (s.a != 4 or t.a != 0 or z != 5 or y != 6) r |= 16;
+    if (@as(u8, @bitCast(pk)) != 0x93) r |= 32;
+    return if (r == 0) 42 else r;
+}
+"#,
+        42,
+    );
+}
+
 #[test]
 fn the_builtin_target_lists_zigs_architectures_and_systems() {
     run_zig_both(

@@ -2058,7 +2058,7 @@ pub mod thread {
 
     struct __ThreadState<F, T> {
         func: Option<F>,
-        result: Option<T>,
+        result: Option<Result<T>>,
         thread: Thread,
         detach_state: crate::sync::atomic::AtomicU8,
     }
@@ -2068,7 +2068,7 @@ pub mod thread {
         let state = unsafe { &mut *(arg as *mut __ThreadState<F, T>) };
         __set_current_thread(state.thread.clone());
         if let Option::Some(f) = state.func.take() {
-            state.result = Option::Some(f());
+            state.result = Option::Some(crate::panic::catch_unwind(f));
         }
         if state
             .detach_state
@@ -2087,7 +2087,7 @@ pub mod thread {
         let state = unsafe { &mut *(arg as *mut __ThreadState<F, T>) };
         __set_current_thread(state.thread.clone());
         if let Option::Some(f) = state.func.take() {
-            state.result = Option::Some(f());
+            state.result = Option::Some(crate::panic::catch_unwind(f));
         }
         if state
             .detach_state
@@ -2145,7 +2145,7 @@ pub mod thread {
         }
     }
 
-    fn __thread_take<F, T>(tid: u64, raw: *mut u8) -> T {
+    fn __thread_take<F, T>(tid: u64, raw: *mut u8) -> Result<T> {
         __os_join(tid);
         let mut b: crate::boxed::Box<__ThreadState<F, T>> = unsafe {
             crate::boxed::Box::from_raw(raw as *mut __ThreadState<F, T>)
@@ -2203,7 +2203,7 @@ pub mod thread {
         }
     }
 
-    fn __thread_take_state<F, T>(raw: *mut u8) -> T {
+    fn __thread_take_state<F, T>(raw: *mut u8) -> Result<T> {
         let mut b: crate::boxed::Box<__ThreadState<F, T>> = unsafe {
             crate::boxed::Box::from_raw(raw as *mut __ThreadState<F, T>)
         };
@@ -2230,7 +2230,7 @@ pub mod thread {
         val: Option<T>,
         tid: u64,
         raw_state: *mut u8,
-        take_fn: Option<fn(u64, *mut u8) -> T>,
+        take_fn: Option<fn(u64, *mut u8) -> Result<T>>,
         detach_fn: Option<fn(u64, *mut u8)>,
         thread: Thread,
     }
@@ -2238,7 +2238,7 @@ pub mod thread {
         pub fn join(mut self) -> Result<T> {
             let _ = self.detach_fn.take();
             if let Option::Some(take) = self.take_fn.take() {
-                return CoreResult::Ok(take(self.tid, self.raw_state));
+                return take(self.tid, self.raw_state);
             }
             CoreResult::Ok(self.val.take().unwrap())
         }
@@ -2296,7 +2296,7 @@ pub mod thread {
                     return CoreResult::Err(e);
                 }
             };
-            let take: fn(u64, *mut u8) -> T = __thread_take::<F, T>;
+            let take: fn(u64, *mut u8) -> Result<T> = __thread_take::<F, T>;
             let detach: fn(u64, *mut u8) = __thread_detach::<F, T>;
             CoreResult::Ok(JoinHandle {
                 val: Option::None,
@@ -2342,7 +2342,7 @@ pub mod thread {
                 }
             };
             let drop_fn: fn(*mut u8) = __thread_drop_state::<F, T>;
-            let take_fn: fn(*mut u8) -> T = __thread_take_state::<F, T>;
+            let take_fn: fn(*mut u8) -> Result<T> = __thread_take_state::<F, T>;
             let task = crate::boxed::Box::into_raw(crate::boxed::Box::new(__ScopedTask {
                 tid,
                 joined: crate::sync::atomic::AtomicBool::new(false),
@@ -2360,7 +2360,7 @@ pub mod thread {
 
     pub struct ScopedJoinHandle<T> {
         task: *mut __ScopedTask,
-        take_fn: fn(*mut u8) -> T,
+        take_fn: fn(*mut u8) -> Result<T>,
     }
     impl<T> ScopedJoinHandle<T> {
         pub fn join(self) -> Result<T> {
@@ -2371,7 +2371,7 @@ pub mod thread {
                 }
                 let raw = t.raw_state;
                 t.raw_state = 0 as *mut u8;
-                CoreResult::Ok((self.take_fn)(raw))
+                (self.take_fn)(raw)
             }
         }
         pub fn is_finished(&self) -> bool {
@@ -2518,7 +2518,18 @@ pub mod panic {
         payload: crate::option::Option<crate::boxed::Box<dyn crate::any::Any>>,
     }
     #[cfg(any(unix, windows))]
-    static mut __BADC_CATCH_FRAME: *mut __CatchFrame = core::ptr::null_mut();
+    static __BADC_CATCH_CELL: crate::thread::__TlsCell = crate::thread::__TlsCell::new();
+
+    #[cfg(any(unix, windows))]
+    fn __badc_catch_init() -> crate::cell::Cell<*mut __CatchFrame> {
+        crate::cell::Cell::new(core::ptr::null_mut())
+    }
+
+    #[cfg(any(unix, windows))]
+    #[inline]
+    fn __badc_catch_slot() -> &'static crate::cell::Cell<*mut __CatchFrame> {
+        unsafe { &*crate::thread::__tls_get_or_init(&__BADC_CATCH_CELL, __badc_catch_init) }
+    }
 
     #[cfg(unix)]
     unsafe extern "C" {
@@ -2539,7 +2550,7 @@ pub mod panic {
     #[cfg(any(unix, windows))]
     #[inline(never)]
     pub unsafe fn __badc_try_unwind() {
-        let frame = unsafe { __BADC_CATCH_FRAME };
+        let frame = __badc_catch_slot().get();
         if !frame.is_null() {
             #[cfg(unix)]
             unsafe {
@@ -2563,13 +2574,14 @@ pub mod panic {
         let _keep: unsafe fn() = __badc_try_unwind;
         let _ = _keep;
         unsafe {
+            let slot = __badc_catch_slot();
             let mut frame = __CatchFrame {
                 jmp: [0u64; 64],
-                prev: __BADC_CATCH_FRAME,
+                prev: slot.get(),
                 payload: crate::option::Option::None,
             };
             let frame_ptr = &mut frame as *mut __CatchFrame;
-            __BADC_CATCH_FRAME = frame_ptr;
+            slot.set(frame_ptr);
             #[cfg(unix)]
             let jumped = _setjmp(frame_ptr as *mut u8);
             #[cfg(all(windows, target_arch = "x86_64"))]
@@ -2581,12 +2593,13 @@ pub mod panic {
             let jumped = __c5_aarch64_setjmp(frame_ptr as *mut u8);
             if jumped == 0 {
                 let res = f();
-                __BADC_CATCH_FRAME = (*frame_ptr).prev;
+                __badc_catch_slot().set((*frame_ptr).prev);
                 crate::result::Result::Ok(res)
             } else {
-                let cur = __BADC_CATCH_FRAME;
+                let slot2 = __badc_catch_slot();
+                let cur = slot2.get();
                 if !cur.is_null() {
-                    __BADC_CATCH_FRAME = (*cur).prev;
+                    slot2.set((*cur).prev);
                     if let crate::option::Option::Some(p) = (*cur).payload.take() {
                         return crate::result::Result::Err(p);
                     }
@@ -2602,7 +2615,7 @@ pub mod panic {
     pub fn resume_unwind(payload: crate::boxed::Box<dyn crate::any::Any>) -> ! {
         #[cfg(any(unix, windows))]
         unsafe {
-            let frame = __BADC_CATCH_FRAME;
+            let frame = __badc_catch_slot().get();
             if !frame.is_null() {
                 (*frame).payload = crate::option::Option::Some(payload);
                 __badc_try_unwind();
@@ -2617,7 +2630,7 @@ pub mod panic {
     pub fn panic_any<M>(msg: M) -> ! {
         #[cfg(any(unix, windows))]
         unsafe {
-            let frame = __BADC_CATCH_FRAME;
+            let frame = __badc_catch_slot().get();
             if !frame.is_null() {
                 let b: crate::boxed::Box<dyn crate::any::Any> = crate::boxed::Box::new(msg);
                 (*frame).payload = crate::option::Option::Some(b);

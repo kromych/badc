@@ -2103,6 +2103,25 @@ fn main() {{
         Ok(()) => false,
     }};
     assert!(ok, "typed panic payload mismatch");
+    // Cross-thread panic propagation: main holds a catch_unwind while a worker
+    // thread panics with a typed payload, returned via JoinHandle::join() and
+    // rethrown on the main thread (mirrors rustc's catch_fatal_errors + worker).
+    let cross = catch_unwind(AssertUnwindSafe(|| {{
+        let h = std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {{
+                panic_any(FatalMarker(99));
+            }})
+            .unwrap();
+        if let Err(payload) = h.join() {{
+            resume_unwind(payload);
+        }}
+    }}));
+    let cross_ok = match cross {{
+        Err(p) => p.downcast_ref::<FatalMarker>().is_some_and(|m| m.0 == 99),
+        Ok(()) => false,
+    }};
+    assert!(cross_ok, "cross-thread panic payload mismatch");
     {{
         let f = File::create("{out_file_lit}").unwrap();
         let mut bw = BufWriter::new(f);

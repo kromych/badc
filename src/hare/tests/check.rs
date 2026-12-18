@@ -987,3 +987,25 @@ fn a_failed_check_keeps_the_warnings_reported_before_it() {
         );
     }
 }
+
+/// `null` compares with a nullable pointer only: the null type promotes to
+/// a nullable pointer type and to no other pointer type (specification
+/// 6.7.41.6, 6.8.8). harec 0.26.3 also accepts `p == null` for a `*u8` p.
+#[test]
+fn null_compares_with_a_nullable_pointer_only() {
+    let ok = "fn f(p: *u8, q: nullable *u8) bool = null != q || q == p;\n";
+    parse_and_check(&[("ok.ha", ok)], CheckOptions::new(Target::LinuxX64))
+        .unwrap_or_else(|e| panic!("{e}"));
+    for bad in [
+        "fn f(p: *u8) bool = p == null;\n",
+        "fn f(p: *u8, q: *i32) bool = p == q;\n",
+    ] {
+        let err = parse_and_check(&[("bad.ha", bad)], CheckOptions::new(Target::LinuxX64))
+            .map(|_| ())
+            .expect_err(bad);
+        assert!(
+            format!("{err}").contains("incompatible pointer comparison"),
+            "{err}"
+        );
+    }
+}

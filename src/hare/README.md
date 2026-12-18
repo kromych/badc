@@ -205,6 +205,10 @@ The results below are from `demos/hare/smoke.py` on macOS arm64 and from
   `type fe = (a | b | c)` and a match on `(a | b | fe | str)`, its
   `case (a | b)` takes a `c` held in `fe` (TODO(#3013)) and leaves an `a`
   held directly to no case, which aborts (TODO(#3014)).
+- **`null` and a non-nullable pointer**: `p == null` with `p` of type `*T`
+  is refused (`incompatible pointer comparison`), as the null type promotes
+  to nullable pointer types only (specification 6.7.41.6, 6.8.8); `harec`
+  0.26.3 accepts it (TODO(#3015)).
 - **Language target**: `badc::hare` tracks Hare 0.26.3 (`harec` 0.26.3). Older
   codebases written for Hare 0.24/0.25 that use removed syntax (`@offset`,
   `let @symbol(...)`) or omit `nomem` error handling require upstream updates to

@@ -60,6 +60,7 @@ impl<'a> BodyChecker<'a> {
                         span,
                     },
                 ],
+                drop_before_else: false,
             },
             ty: TY_BOOL,
             span,

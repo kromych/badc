@@ -302,7 +302,7 @@ pub mod alloc {
             crate::result::Result::Ok(new_ptr)
         }
         #[inline]
-        fn by_ref(&self) -> &Self {
+        fn by_ref(&self) -> &Self where Self: Sized {
             self
         }
     }

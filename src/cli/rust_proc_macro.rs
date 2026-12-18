@@ -1665,7 +1665,9 @@ fn try_collect_derive_item(
                 String::new()
             };
             for a in &item.attrs {
-                if a.path.len() == 1 && (a.path[0] == "cfg" || a.path[0] == "cfg_attr") {
+                if (a.path.len() == 1 && (a.path[0] == "cfg" || a.path[0] == "cfg_attr"))
+                    || a.path.last().map(String::as_str) == Some("derive")
+                {
                     continue;
                 }
                 item_src.push_str(&format_outer_attr(a));

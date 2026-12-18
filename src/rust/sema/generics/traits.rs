@@ -1794,22 +1794,10 @@ impl Sema {
         for tid in self.collect_supertraits(TraitId(dt.trait_id as u32)) {
             let tr = &self.traits[tid.0 as usize];
             for it in &tr.decl.items {
-                if let TraitItem::Fn(f) = it {
-                    let has_dyn_self = match f.params.first() {
-                        Some(FnParam::SelfParam { is_ref: true, .. }) => true,
-                        Some(FnParam::Typed {
-                            pat:
-                                Pat {
-                                    kind: PatKind::Ident { name, .. },
-                                    ..
-                                },
-                            ..
-                        }) => name == "self",
-                        _ => false,
-                    };
-                    if f.generics.is_empty() && has_dyn_self {
-                        slots.push((Some(tid), f.name.clone(), Some((f.clone(), tr.mod_id))));
-                    }
+                if let TraitItem::Fn(f) = it
+                    && is_dyn_dispatchable_method(f)
+                {
+                    slots.push((Some(tid), f.name.clone(), Some((f.clone(), tr.mod_id))));
                 }
             }
         }
@@ -1824,22 +1812,10 @@ impl Sema {
         for stid in self.collect_supertraits(tid) {
             let tr = &self.traits[stid.0 as usize];
             for it in &tr.decl.items {
-                if let TraitItem::Fn(f) = it {
-                    let has_dyn_self = match f.params.first() {
-                        Some(FnParam::SelfParam { is_ref: true, .. }) => true,
-                        Some(FnParam::Typed {
-                            pat:
-                                Pat {
-                                    kind: PatKind::Ident { name, .. },
-                                    ..
-                                },
-                            ..
-                        }) => name == "self",
-                        _ => false,
-                    };
-                    if f.generics.is_empty() && has_dyn_self {
-                        slots.push((Some(stid), f.name.clone(), Some((f.clone(), tr.mod_id))));
-                    }
+                if let TraitItem::Fn(f) = it
+                    && is_dyn_dispatchable_method(f)
+                {
+                    slots.push((Some(stid), f.name.clone(), Some((f.clone(), tr.mod_id))));
                 }
             }
         }
@@ -3477,6 +3453,102 @@ fn trait_target_specificity(generics: &[GenericParam], te: &TypeExpr) -> usize {
         }
         _ => 1,
     }
+}
+
+fn type_expr_mentions_bare_self(te: &TypeExpr) -> bool {
+    match &te.kind {
+        TypeExprKind::Path { segs, args } => {
+            if segs.len() == 1 && segs[0] == "Self" {
+                return true;
+            }
+            args.iter().any(|ga| match ga {
+                GenericArg::Type(t) => type_expr_mentions_bare_self(t),
+                GenericArg::Const(_) => false,
+            })
+        }
+        TypeExprKind::Ref { inner, .. }
+        | TypeExprKind::Ptr { inner, .. }
+        | TypeExprKind::Slice(inner)
+        | TypeExprKind::Array(inner, _) => type_expr_mentions_bare_self(inner),
+        TypeExprKind::Tuple(es) => es.iter().any(type_expr_mentions_bare_self),
+        TypeExprKind::FnPtr { params, ret, .. } => {
+            params.iter().any(type_expr_mentions_bare_self)
+                || ret.as_deref().is_some_and(type_expr_mentions_bare_self)
+        }
+        TypeExprKind::DynTrait {
+            args,
+            assoc_bindings,
+            ..
+        } => {
+            args.iter().any(|ga| match ga {
+                GenericArg::Type(t) => type_expr_mentions_bare_self(t),
+                GenericArg::Const(_) => false,
+            }) || assoc_bindings
+                .iter()
+                .any(|(_, t)| type_expr_mentions_bare_self(t))
+        }
+        TypeExprKind::Qualified {
+            self_ty,
+            trait_args,
+            args,
+            ..
+        } => {
+            let root_is_bare_self = matches!(
+                &self_ty.kind,
+                TypeExprKind::Path { segs, args } if segs.len() == 1 && segs[0] == "Self" && args.is_empty()
+            );
+            (!root_is_bare_self && type_expr_mentions_bare_self(self_ty))
+                || trait_args.iter().any(|ga| match ga {
+                    GenericArg::Type(t) => type_expr_mentions_bare_self(t),
+                    GenericArg::Const(_) => false,
+                })
+                || args.iter().any(|ga| match ga {
+                    GenericArg::Type(t) => type_expr_mentions_bare_self(t),
+                    GenericArg::Const(_) => false,
+                })
+        }
+        _ => false,
+    }
+}
+
+fn is_dyn_dispatchable_method(f: &FnDecl) -> bool {
+    if !f.generics.is_empty() {
+        return false;
+    }
+    let has_dyn_self = match f.params.first() {
+        Some(FnParam::SelfParam { is_ref: true, .. }) => true,
+        Some(FnParam::Typed {
+            pat:
+                Pat {
+                    kind: PatKind::Ident { name, .. },
+                    ..
+                },
+            ..
+        }) => name == "self",
+        _ => false,
+    };
+    if !has_dyn_self {
+        return false;
+    }
+    let has_self_sized = f.where_trait_bounds.iter().any(|(lhs, bpath, _)| {
+        matches!(
+            &lhs.kind,
+            TypeExprKind::Path { segs, args } if segs.len() == 1 && segs[0] == "Self" && args.is_empty()
+        ) && bpath.last().map(String::as_str) == Some("Sized")
+    });
+    if has_self_sized {
+        return false;
+    }
+    if f.params.iter().skip(1).any(|p| match p {
+        FnParam::Typed { ty, .. } => type_expr_mentions_bare_self(ty),
+        _ => false,
+    }) {
+        return false;
+    }
+    if f.ret.as_ref().is_some_and(type_expr_mentions_bare_self) {
+        return false;
+    }
+    true
 }
 
 pub(super) fn blanket_target_param<'a>(

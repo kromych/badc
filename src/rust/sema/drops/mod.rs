@@ -597,7 +597,9 @@ impl Sema {
                         .as_deref()
                         .is_some_and(|e| self.expr_touches_drop(e))
             }
-            HirExprKind::Match { scrutinee, arms } => {
+            HirExprKind::Match {
+                scrutinee, arms, ..
+            } => {
                 self.expr_touches_drop(scrutinee)
                     || arms.iter().any(|a| {
                         a.guard.as_ref().is_some_and(|g| self.expr_touches_drop(g))

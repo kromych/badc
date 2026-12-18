@@ -1454,6 +1454,7 @@ impl<'a> BodyChecker<'a> {
             file: self.file,
             current_fn_id: None,
             self_ty: self.self_ty,
+            impl_trait_id: self.impl_trait_id,
             ret_ty: explicit_ret.unwrap_or(TY_UNIT),
             is_inferring_ret: explicit_ret.is_none(),
             rpit_needs_recheck: false,
@@ -2416,7 +2417,11 @@ impl<'a> AwaitFlattener<'a> {
                     span,
                 }
             }
-            HirExprKind::Match { scrutinee, arms } => {
+            HirExprKind::Match {
+                scrutinee,
+                arms,
+                drop_before_else,
+            } => {
                 let fs = self.flatten_expr(*scrutinee, out);
                 let fs = self.bind_tmp(fs, out);
                 let new_arms = arms
@@ -2477,6 +2482,7 @@ impl<'a> AwaitFlattener<'a> {
                     kind: HirExprKind::Match {
                         scrutinee: Box::new(fs),
                         arms: new_arms,
+                        drop_before_else,
                     },
                     ty,
                     span,
@@ -3423,7 +3429,11 @@ impl<'a> AwaitFlattener<'a> {
                 ty,
                 span,
             },
-            HirExprKind::Match { scrutinee, arms } => HirExpr {
+            HirExprKind::Match {
+                scrutinee,
+                arms,
+                drop_before_else,
+            } => HirExpr {
                 kind: HirExprKind::Match {
                     scrutinee: Box::new(self.hoist_rvalue_borrows(*scrutinee, out)),
                     arms: arms
@@ -3481,6 +3491,7 @@ impl<'a> AwaitFlattener<'a> {
                             }
                         })
                         .collect(),
+                    drop_before_else,
                 },
                 ty,
                 span,
@@ -3672,7 +3683,9 @@ pub(super) fn expr_has_await(e: &HirExpr) -> bool {
                 || block_has_await(then_blk)
                 || else_expr.as_deref().is_some_and(expr_has_await)
         }
-        HirExprKind::Match { scrutinee, arms } => {
+        HirExprKind::Match {
+            scrutinee, arms, ..
+        } => {
             expr_has_await(scrutinee)
                 || arms.iter().any(|a| {
                     a.guard.as_ref().is_some_and(expr_has_await) || expr_has_await(&a.body)
@@ -3806,7 +3819,9 @@ fn refresh_expr_field_offsets(e: &mut HirExpr, types: &TypeTable) {
                 refresh_expr_field_offsets(ee, types);
             }
         }
-        HirExprKind::Match { scrutinee, arms } => {
+        HirExprKind::Match {
+            scrutinee, arms, ..
+        } => {
             refresh_expr_field_offsets(scrutinee, types);
             for a in arms {
                 if let Some(g) = &mut a.guard {
@@ -4109,7 +4124,9 @@ fn compute_async_state_locals(
                             || Self::block_has_await(then_blk)
                             || else_expr.as_deref().is_some_and(Self::expr_has_await)
                     }
-                    HirExprKind::Match { scrutinee, arms } => {
+                    HirExprKind::Match {
+                        scrutinee, arms, ..
+                    } => {
                         Self::expr_has_await(scrutinee)
                             || arms.iter().any(|a| {
                                 a.guard.as_ref().is_some_and(Self::expr_has_await)
@@ -4263,7 +4280,9 @@ fn compute_async_state_locals(
                             self.visit_expr(ee);
                         }
                     }
-                    HirExprKind::Match { scrutinee, arms } => {
+                    HirExprKind::Match {
+                        scrutinee, arms, ..
+                    } => {
                         if arms.iter().any(|a| Self::pat_has_by_ref(&a.pat)) {
                             self.mark_root_addr_taken(scrutinee);
                         }

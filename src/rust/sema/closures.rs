@@ -1052,6 +1052,7 @@ impl<'a> BodyChecker<'a> {
             file: self.file,
             current_fn_id: None,
             self_ty: self.self_ty,
+            impl_trait_id: self.impl_trait_id,
             ret_ty: if explicit_ret_is_unsized {
                 TY_UNIT
             } else {
@@ -3617,7 +3618,9 @@ pub(super) fn patch_provisional_try_returns(expr: &mut HirExpr, ret_ty: TypeId, 
                 patch_provisional_try_returns(ee, ret_ty, types);
             }
         }
-        HirExprKind::Match { scrutinee, arms } => {
+        HirExprKind::Match {
+            scrutinee, arms, ..
+        } => {
             patch_provisional_try_returns(scrutinee, ret_ty, types);
             for a in arms {
                 if let Some(g) = &mut a.guard {

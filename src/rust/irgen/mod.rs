@@ -2181,7 +2181,9 @@ impl ReachState {
                     self.visit_expr(ee);
                 }
             }
-            HirExprKind::Match { scrutinee, arms } => {
+            HirExprKind::Match {
+                scrutinee, arms, ..
+            } => {
                 self.visit_expr(scrutinee);
                 for a in arms {
                     if let Some(g) = &a.guard {

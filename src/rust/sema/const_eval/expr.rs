@@ -17,7 +17,7 @@ use crate::rust::sema::Sema;
 use crate::rust::types::*;
 
 impl Sema {
-    fn is_const_layout_known(&self, tid: TypeId) -> bool {
+    pub(crate) fn is_const_layout_known(&self, tid: TypeId) -> bool {
         self.is_const_layout_known_depth(tid, 0)
     }
 
@@ -46,7 +46,9 @@ impl Sema {
                             .all(|f| self.is_const_layout_known_depth(f.ty, depth + 1))
                     })
             }
-            TypeKind::Array { elem, .. } => self.is_const_layout_known_depth(*elem, depth + 1),
+            TypeKind::Array { elem, .. } | TypeKind::Slice(elem) => {
+                self.is_const_layout_known_depth(*elem, depth + 1)
+            }
             TypeKind::Tuple(t) => t
                 .elems
                 .iter()
@@ -3838,6 +3840,13 @@ impl Sema {
                 if *op == UnaryOp::Deref {
                     let (cv, ty) = self.eval_const_expr(inner, None, mod_id, self_ty)?;
                     if let Some(pointee) = self.types.deref_inner(ty) {
+                        if !self.is_const_layout_known(pointee) {
+                            return Err(RustError::new(
+                                Phase::Sema,
+                                expr.span,
+                                "type layout not yet resolved",
+                            ));
+                        }
                         return Ok((self.deref_const_val(&cv, ty), pointee));
                     }
                     // `&self` / `&mut self` and match-ergonomics ref bindings in `const fn`
@@ -4878,6 +4887,7 @@ impl Sema {
                         mod_id,
                         file: crate::rust::FileId(0),
                         self_ty,
+                        impl_trait_id: None,
                         fn_id: fid,
                         decl,
                         subst: self.subst_stack.last().cloned(),

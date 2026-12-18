@@ -378,6 +378,7 @@ pub enum HirExprKind {
     Match {
         scrutinee: Box<HirExpr>,
         arms: Vec<HirMatchArm>,
+        drop_before_else: bool,
     },
     Loop {
         label_id: u32,

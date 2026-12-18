@@ -2202,6 +2202,21 @@ pub mod ffi {
             CString { inner: v }
         }
     }
+    impl<'a> crate::convert::From<&'a CStr> for crate::borrow::Cow<'a, CStr> {
+        fn from(s: &'a CStr) -> crate::borrow::Cow<'a, CStr> {
+            crate::borrow::Cow::Borrowed(s)
+        }
+    }
+    impl<'a> crate::convert::From<CString> for crate::borrow::Cow<'a, CStr> {
+        fn from(s: CString) -> crate::borrow::Cow<'a, CStr> {
+            crate::borrow::Cow::Owned(s)
+        }
+    }
+    impl<'a> crate::convert::From<&'a CString> for crate::borrow::Cow<'a, CStr> {
+        fn from(s: &'a CString) -> crate::borrow::Cow<'a, CStr> {
+            crate::borrow::Cow::Borrowed(s.as_c_str())
+        }
+    }
     impl CString {
         pub fn new<T: crate::convert::Into<crate::vec::Vec<u8>>>(t: T) -> crate::result::Result<CString, NulError> {
             let mut v: crate::vec::Vec<u8> = crate::convert::Into::into(t);
@@ -2328,6 +2343,9 @@ pub mod ffi {
     }
     impl crate::convert::AsRef<CStr> for CString {
         fn as_ref(&self) -> &CStr { self.as_c_str() }
+    }
+    impl crate::borrow::Borrow<CStr> for CString {
+        fn borrow(&self) -> &CStr { self.as_c_str() }
     }
     impl crate::convert::From<&CStr> for crate::boxed::Box<CStr> {
         fn from(s: &CStr) -> crate::boxed::Box<CStr> {

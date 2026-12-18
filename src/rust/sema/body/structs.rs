@@ -410,6 +410,60 @@ impl<'a> BodyChecker<'a> {
                         format!("array destructuring length mismatch: expected {n}"),
                     ));
                 }
+                if self.sema.type_needs_drop(elem_ty) {
+                    let mut elem_lids = Vec::with_capacity(n);
+                    let mut pat_elems = Vec::with_capacity(n);
+                    for i in 0..n {
+                        let dlid = self.alloc_local(
+                            alloc::format!("__destr_elem_{i}"),
+                            elem_ty,
+                            false,
+                            false,
+                            span,
+                        );
+                        elem_lids.push(dlid);
+                        pat_elems.push((
+                            i,
+                            HirPat {
+                                kind: HirPatKind::Binding {
+                                    local: dlid,
+                                    by_ref: false,
+                                    subpat: None,
+                                },
+                                ty: elem_ty,
+                                span,
+                            },
+                        ));
+                    }
+                    stmts.push(HirStmt::Let {
+                        pat: HirPat {
+                            kind: HirPatKind::Array { elems: pat_elems },
+                            ty: val.ty,
+                            span,
+                        },
+                        init: Some(val),
+                        span,
+                    });
+                    for (i, e) in prefix.iter().enumerate() {
+                        let ee = HirExpr {
+                            kind: HirExprKind::Local(elem_lids[i]),
+                            ty: elem_ty,
+                            span: e.span,
+                        };
+                        self.emit_destructure_assign(e, ee, stmts, e.span)?;
+                    }
+                    let suf_start = n - suffix.len();
+                    for (j, e) in suffix.iter().enumerate() {
+                        let idx = suf_start + j;
+                        let ee = HirExpr {
+                            kind: HirExprKind::Local(elem_lids[idx]),
+                            ty: elem_ty,
+                            span: e.span,
+                        };
+                        self.emit_destructure_assign(e, ee, stmts, e.span)?;
+                    }
+                    return Ok(());
+                }
                 for (i, e) in prefix.iter().enumerate() {
                     let ee = HirExpr {
                         kind: HirExprKind::Index {

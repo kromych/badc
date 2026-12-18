@@ -2231,6 +2231,7 @@ impl<'a> BodyChecker<'a> {
                         mod_id: self.mod_id,
                         file: self.file,
                         self_ty: None,
+                        impl_trait_id: self.impl_trait_id,
                         fn_id: fid,
                         decl: FnDecl {
                             name: wname,

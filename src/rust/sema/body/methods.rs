@@ -10031,6 +10031,7 @@ impl<'a> BodyChecker<'a> {
                             span: ee.span,
                         },
                     ],
+                    drop_before_else: true,
                 },
                 ty: either_ty,
                 span: expr.span,
@@ -11344,7 +11345,10 @@ impl<'a> BodyChecker<'a> {
                         .traits
                         .values()
                         .any(|&t| t == tid)
-                        || self.sema.traits[tid.0 as usize].mod_id == self.mod_id;
+                        || self.sema.traits[tid.0 as usize].mod_id == self.mod_id
+                        || self
+                            .impl_trait_id
+                            .is_some_and(|itid| self.sema.collect_supertraits(itid).contains(&tid));
                     let bound_on_ty_param = self
                         .ty_trait_bound_hints
                         .get(&hrecv.ty)
@@ -11555,6 +11559,9 @@ impl<'a> BodyChecker<'a> {
                                     || self.sema.traits[btid.0 as usize].mod_id == self.mod_id
                                     || self.sema.core_mod_id.is_some_and(|cm| {
                                         self.sema.traits[btid.0 as usize].mod_id == cm
+                                    })
+                                    || self.impl_trait_id.is_some_and(|itid| {
+                                        self.sema.collect_supertraits(itid).contains(btid)
                                     });
                                 trait_in_scope
                                     && self.sema.traits[btid.0 as usize].decl.items.iter().any(
@@ -11602,7 +11609,29 @@ impl<'a> BodyChecker<'a> {
                     if want_ref_ok {
                         self.sema.ensure_rpit_fn_checked(fid)?;
                         let sig = self.sema.fn_sigs[fid.0 as usize].clone();
-                        if !self.sema.subst_stack.is_empty()
+                        let recv_is_concrete_non_tp_local = matches!(
+                            &hrecv.kind,
+                            HirExprKind::Local(lid)
+                                if !self
+                                    .type_param_vars
+                                    .contains(&self.locals[lid.0 as usize].name)
+                        );
+                        let inh_self_is_tp = !recv_is_concrete_non_tp_local
+                            && !self.sema.subst_stack.is_empty()
+                            && (matches!(
+                                &hrecv.kind,
+                                HirExprKind::Local(lid)
+                                    if self
+                                        .type_param_vars
+                                        .contains(&self.locals[lid.0 as usize].name)
+                            ) || self.sema.subst_stack.iter().any(|s| {
+                                s.types.iter().any(|(k, &v)| {
+                                    k != "Self"
+                                        && (v == inh_self
+                                            || self.sema.types.deref_inner(v) == Some(inh_self))
+                                })
+                            }));
+                        if inh_self_is_tp
                             && let Some(exp) = expected
                             && sig.ret != exp
                             && sig.ret != TY_NEVER
@@ -11619,9 +11648,7 @@ impl<'a> BodyChecker<'a> {
                                 continue;
                             }
                         }
-                        if !self.sema.subst_stack.is_empty()
-                            && args.len() + 1 == sig.params.len()
-                            && !args.is_empty()
+                        if inh_self_is_tp && args.len() + 1 == sig.params.len() && !args.is_empty()
                         {
                             let mut skip_for_trait = false;
                             if args.len() == 1
@@ -11684,7 +11711,7 @@ impl<'a> BodyChecker<'a> {
                         }
                         let (want_ref, want_mut) = sig.self_param.unwrap();
                         if args.len() + 1 != sig.params.len() {
-                            if !self.sema.subst_stack.is_empty()
+                            if inh_self_is_tp
                                 && let Some((_, _, fdecl, ..)) =
                                     self.sema.find_trait_impl_method(inh_self, method, None)
                                 && fdecl.params.len() == args.len() + 1
@@ -13171,6 +13198,21 @@ impl<'a> BodyChecker<'a> {
                             local_tids.push(tid);
                         }
                     }
+                    if let Some(itid) = self.impl_trait_id {
+                        for tid in self.sema.collect_supertraits(itid) {
+                            let tr = &self.sema.traits[tid.0 as usize];
+                            if tr.decl.generics.is_empty()
+                                && tr
+                                    .decl
+                                    .items
+                                    .iter()
+                                    .any(|it| matches!(it, TraitItem::Fn(f) if f.name == method))
+                                && !local_tids.contains(&tid)
+                            {
+                                local_tids.push(tid);
+                            }
+                        }
+                    }
                     local_tids.sort_unstable();
                     let mut matches_found = Vec::new();
                     for tid in local_tids {
@@ -13774,6 +13816,14 @@ impl<'a> BodyChecker<'a> {
                     {
                         continue;
                     }
+                    if tr_self != target_self
+                        && !*is_ref
+                        && matches!(self.sema.types.get(target_self), TypeKind::Ref { .. })
+                        && !matches!(self.sema.types.get(tr_self), TypeKind::Ref { .. })
+                        && self.sema.type_needs_drop(tr_self)
+                    {
+                        continue;
+                    }
                     let eff_hrecv = if tr_self != target_self {
                         match self.sema.types.get(tr_self).clone() {
                             TypeKind::Ref { mutable, inner }
@@ -14024,12 +14074,18 @@ impl<'a> BodyChecker<'a> {
                         &[hrecv.ty],
                     )
                     .or_else(|| {
-                        self.sema.find_trait_impl_method_with_trait_args(
-                            target_ok,
-                            "try_from",
-                            Some(tf_tid),
-                            &[stripped_for_ti.ty],
-                        )
+                        if self.sema.type_needs_drop(stripped_for_ti.ty)
+                            && stripped_for_ti.ty != hrecv.ty
+                        {
+                            None
+                        } else {
+                            self.sema.find_trait_impl_method_with_trait_args(
+                                target_ok,
+                                "try_from",
+                                Some(tf_tid),
+                                &[stripped_for_ti.ty],
+                            )
+                        }
                     })
                 && fdecl.params.len() == 1
                 && let Ok(fid) = self.instantiate_trait_method_direct(
@@ -15619,14 +15675,12 @@ impl<'a> BodyChecker<'a> {
                         }
                     }
                     self.sema.sync_trait_impl_index();
-                    let Some(t_impls) = self.sema.trait_impls_by_trait.get(&tid).cloned() else {
-                        continue;
-                    };
                     let mut cand_tys = vec![bound_ty];
                     if let Some(inner) = self.sema.types.deref_inner(bound_ty) {
                         cand_tys.push(inner);
                     }
                     'cand: for cand_ty in cand_tys {
+                        let t_impls = self.sema.collect_trait_impl_candidates(tid, cand_ty);
                         for &idx in &t_impls {
                             let imp_ref = &self.sema.trait_impls[idx];
                             let Some((_, ref imp_targs)) = imp_ref.block.trait_path else {
@@ -15688,6 +15742,56 @@ impl<'a> BodyChecker<'a> {
                                 }
                             });
                             if !fn_arity_ok {
+                                continue;
+                            }
+                            let copy_ok =
+                                block.generics.iter().all(|gp| {
+                                    if let GenericParam::Type {
+                                        name: gname,
+                                        trait_bounds,
+                                        ..
+                                    } = gp
+                                        && trait_bounds
+                                            .iter()
+                                            .any(|bp| bp.last().map(String::as_str) == Some("Copy"))
+                                        && let Some(&gty) = subst.types.get(gname)
+                                    {
+                                        !self.sema.type_is_non_copy_for_capture(gty)
+                                    } else {
+                                        true
+                                    }
+                                }) && block.where_trait_bounds.iter().all(|(lhs_te, bp, _)| {
+                                    if bp.last().map(String::as_str) == Some("Copy")
+                                        && let TypeExprKind::Path { segs, args } = &lhs_te.kind
+                                        && segs.len() == 1
+                                        && args.is_empty()
+                                        && let Some(&gty) = subst.types.get(&segs[0])
+                                    {
+                                        !self.sema.type_is_non_copy_for_capture(gty)
+                                    } else {
+                                        true
+                                    }
+                                });
+                            if !copy_ok {
+                                continue;
+                            }
+                            let is_blanket = matches!(
+                                &block.target.kind,
+                                TypeExprKind::Path { segs, args }
+                                    if segs.len() == 1
+                                        && args.is_empty()
+                                        && block.generics.iter().any(|g| {
+                                            matches!(g, GenericParam::Type { name, .. } if name == &segs[0])
+                                        })
+                            );
+                            if is_blanket
+                                && !self.sema.satisfies_subst_bounds(
+                                    &subst,
+                                    &block.generics,
+                                    imp_mod,
+                                    1,
+                                )
+                            {
                                 continue;
                             }
                             self.sema.push_subst(subst);
@@ -15891,7 +15995,7 @@ impl<'a> BodyChecker<'a> {
         {
             generic_idxs.extend_from_slice(v);
         }
-        let in_scope_tids: Vec<TraitId> = self.sema.modules[self.mod_id]
+        let mut in_scope_tids: Vec<TraitId> = self.sema.modules[self.mod_id]
             .traits
             .values()
             .copied()
@@ -15903,6 +16007,19 @@ impl<'a> BodyChecker<'a> {
                     .any(|it| matches!(it, TraitItem::Fn(f) if f.name == method))
             })
             .collect();
+        if let Some(itid) = self.impl_trait_id {
+            for tid in self.sema.collect_supertraits(itid) {
+                if self.sema.traits[tid.0 as usize]
+                    .decl
+                    .items
+                    .iter()
+                    .any(|it| matches!(it, TraitItem::Fn(f) if f.name == method))
+                    && !in_scope_tids.contains(&tid)
+                {
+                    in_scope_tids.push(tid);
+                }
+            }
+        }
         let all_idxs: Vec<usize> = concrete_idxs
             .into_iter()
             .chain(b0_idxs)

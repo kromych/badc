@@ -1026,6 +1026,7 @@ impl Sema {
                                     kind: HirExprKind::Match {
                                         scrutinee: Box::new(deref_ptr()),
                                         arms,
+                                        drop_before_else: false,
                                     },
                                     ty: TY_UNIT,
                                     span,

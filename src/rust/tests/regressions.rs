@@ -6197,3 +6197,244 @@ fn main() -> i32 {
         42,
     );
 }
+
+#[test]
+fn test_rustc_live_runtime_fixes() {
+    run_rust_both(
+        r#"
+use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
+use std::ffi::{CStr, CString, OsStr, OsString};
+use std::fmt;
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+// 1. ArenaAllocatable<IsCopy> vs concrete IsNotCopy disambiguation
+struct IsCopy;
+struct IsNotCopy;
+trait Allocatable<C = IsNotCopy> {
+    fn tag(&self) -> u32;
+}
+impl<T: Copy> Allocatable<IsCopy> for T {
+    fn tag(&self) -> u32 { 1 }
+}
+struct Features {
+    items: Vec<u32>,
+}
+impl Allocatable<IsNotCopy> for Features {
+    fn tag(&self) -> u32 { 2 + self.items.len() as u32 }
+}
+fn alloc_one<T: Allocatable<C>, C>(v: T) -> u32 {
+    v.tag()
+}
+
+// 2. Concrete trait impl forwarding to inherent method via Deref coercion
+struct RawSlice {
+    data: Vec<i32>,
+}
+impl std::ops::Deref for RawSlice {
+    type Target = [i32];
+    fn deref(&self) -> &[i32] { &self.data }
+}
+trait InternerLike {
+    fn check_args(&self, args: &RawSlice) -> i32;
+}
+struct MyCtxt {
+    bias: i32,
+}
+impl MyCtxt {
+    fn check_args(&self, args: &[i32]) -> i32 {
+        let mut s = self.bias;
+        for x in args { s += *x; }
+        s
+    }
+}
+impl InternerLike for MyCtxt {
+    fn check_args(&self, args: &RawSlice) -> i32 {
+        self.check_args(args)
+    }
+}
+
+// 3. Scrutinee temp drops before `else` in `if let`, and `extend_scope` across `if`/`match`
+struct MiniLock {
+    held: Cell<bool>,
+}
+struct MiniGuard<'a> {
+    lock: &'a MiniLock,
+    val: i32,
+}
+impl<'a> Drop for MiniGuard<'a> {
+    fn drop(&mut self) {
+        self.lock.held.set(false);
+    }
+}
+impl MiniLock {
+    fn lock(&self, v: i32) -> MiniGuard<'_> {
+        assert!(!self.held.get(), "lock already held");
+        self.held.set(true);
+        MiniGuard { lock: self, val: v }
+    }
+}
+impl<'a> MiniGuard<'a> {
+    fn get(&self) -> Option<i32> {
+        if self.val > 0 { Some(self.val) } else { None }
+    }
+}
+
+// 4. Static rvalue promotion of `&[Cow::Borrowed(...)]`
+fn static_cows() -> &'static [Cow<'static, str>] {
+    &[Cow::Borrowed("alpha"), Cow::Borrowed("beta")]
+}
+
+// 5. Prelim const eval deferral on enum array before layout resolution
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum AsciiByte {
+    A = 65,
+    B = 66,
+    C = 67,
+    D = 68,
+}
+const BASE_4: [AsciiByte; 4] = [AsciiByte::A, AsciiByte::B, AsciiByte::C, AsciiByte::D];
+
+// 7. BufWriter::drop flush into shared sink
+struct SharedSink(Rc<RefCell<Vec<u8>>>);
+impl Write for SharedSink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+// 8. Enclosing impl Trait in scope (`impl fmt::Display` picks `Display::fmt` over `Debug::fmt`)
+struct Sym(&'static str);
+impl fmt::Debug for Sym {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DEBUG:")?;
+        f.write_str(self.0)
+    }
+}
+impl fmt::Display for Sym {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+struct SymPrinter(Sym);
+impl fmt::Display for SymPrinter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let s = Sym(self.0.0);
+        s.fmt(f)
+    }
+}
+
+// 9. No auto-deref move of droppable type out of &T into by-value trait method
+trait ConsumeVal {
+    fn consume_tag(self) -> i32;
+}
+impl ConsumeVal for Vec<i32> {
+    fn consume_tag(self) -> i32 { 10 + self.len() as i32 }
+}
+impl ConsumeVal for &Vec<i32> {
+    fn consume_tag(self) -> i32 { 20 + self.len() as i32 }
+}
+
+fn main() -> i32 {
+    // 1. Cow From impls + no deref-move of droppable Vec
+    let pb = PathBuf::from("/tmp/x");
+    let cp: Cow<'_, Path> = Cow::from(&pb);
+    let os = OsString::from("hello");
+    let co: Cow<'_, OsStr> = Cow::from(&os);
+    let cs = CString::new("abc").unwrap();
+    let cc: Cow<'_, CStr> = Cow::from(&cs);
+    let v = vec![1, 2, 3];
+    let r = &v;
+    let cow_ok = cp.to_str() == Some("/tmp/x")
+        && co.to_str() == Some("hello")
+        && cc.to_bytes() == b"abc"
+        && r.consume_tag() == 23
+        && v.len() == 3;
+
+    // 2. ArenaAllocatable<IsCopy> vs IsNotCopy
+    let arena_ok = alloc_one(7u32) == 1 && alloc_one(Features { items: vec![1, 2, 3] }) == 5;
+
+    // 3. Concrete trait impl forwarding to inherent method with Deref coercion
+    let cx = MyCtxt { bias: 10 };
+    let raw = RawSlice { data: vec![1, 2, 3] };
+    let deref_fwd_ok = <MyCtxt as InternerLike>::check_args(&cx, &raw) == 16;
+
+    // 4. Static rvalue promotion of &[Cow::Borrowed(...)]
+    let sc = static_cows();
+    let promo_ok = sc.len() == 2 && &*sc[0] == "alpha" && &*sc[1] == "beta";
+
+    // 5. if let drops guard before else + extend_scope across if
+    let lk = MiniLock { held: Cell::new(false) };
+    let lock_ok = if let Some(x) = lk.lock(0).get() {
+        x == 99
+    } else {
+        let g2 = lk.lock(5);
+        g2.val == 5
+    };
+    let rc = RefCell::new(vec![10i32, 20, 30]);
+    let borrowed_ref: &Vec<i32> = if lock_ok { &rc.borrow() } else { &rc.borrow() };
+    let ext_ok = borrowed_ref.len() == 3 && borrowed_ref[2] == 30;
+
+    // 6. Array destructuring assignment with droppable elements (no double-free)
+    let mut a = vec![1usize, 2];
+    let mut b = vec![3usize, 4, 5];
+    let mut c = vec![6usize];
+    [a, b, c] = [b, c, a];
+    let arr_ok = a == vec![3, 4, 5] && b == vec![6] && c == vec![1, 2];
+
+    // 7. Box<dyn DoubleEndedIterator>::by_ref() vtable ABI
+    let mut boxed_it: Box<dyn DoubleEndedIterator<Item = i32>> = Box::new(vec![10, 20, 30].into_iter());
+    let mut sum = 0;
+    for x in boxed_it.by_ref().rev().take(2) {
+        sum += x;
+    }
+    let dyn_it_ok = sum == 50 && boxed_it.next() == Some(10);
+
+    // 8. Prelim const eval deferral on enum array
+    let const_ok = BASE_4[0] as u8 == 65 && BASE_4[3] as u8 == 68;
+
+    // 9. BufWriter::drop flush + into_inner
+    let sink = Rc::new(RefCell::new(Vec::new()));
+    {
+        let mut bw = BufWriter::new(SharedSink(sink.clone()));
+        bw.write_all(b"hello ").unwrap();
+    }
+    {
+        let mut bw2 = BufWriter::new(SharedSink(sink.clone()));
+        bw2.write_all(b"world").unwrap();
+        let _inner = bw2.into_inner().unwrap();
+    }
+    let bw_ok = sink.borrow().as_slice() == b"hello world";
+
+    // 10. Enclosing impl Display in scope
+    let disp = format!("{}", SymPrinter(Sym("swap")));
+    let disp_ok = disp == "swap";
+
+    if cow_ok
+        && arena_ok
+        && deref_fwd_ok
+        && promo_ok
+        && lock_ok
+        && ext_ok
+        && arr_ok
+        && dyn_it_ok
+        && const_ok
+        && bw_ok
+        && disp_ok
+    {
+        42
+    } else {
+        1
+    }
+}
+"#,
+        42,
+    );
+}

@@ -378,7 +378,7 @@ pub mod iter {
         }
 
         #[inline]
-        fn by_ref(&mut self) -> &mut Self {
+        fn by_ref(&mut self) -> &mut Self where Self: Sized {
             self
         }
 

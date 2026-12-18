@@ -781,6 +781,7 @@ impl Sema {
             mod_id,
             file,
             self_ty,
+            impl_trait_id: None,
             fn_id: fid,
             decl: f.clone(),
             subst: None,
@@ -895,6 +896,7 @@ impl Sema {
             mod_id,
             file,
             self_ty,
+            impl_trait_id: None,
             fn_id: fid,
             decl: f.clone(),
             subst: None,
@@ -2160,6 +2162,10 @@ impl Sema {
                     next.push((mod_id, target_ty, decl));
                     continue;
                 };
+                if !self.is_const_layout_known(ty) {
+                    next.push((mod_id, target_ty, decl));
+                    continue;
+                }
                 match self.eval_const_expr(&decl.init, Some(ty), mod_id, Some(target_ty)) {
                     Ok((cv, _)) => {
                         self.insert_inherent_const(target_ty, decl.name, (cv, ty));
@@ -2189,6 +2195,10 @@ impl Sema {
                     next.push(pc);
                     continue;
                 };
+                if !self.is_const_layout_known(ty) {
+                    next.push(pc);
+                    continue;
+                }
                 match self.eval_const_expr(&pc.decl.init, Some(ty), pc.mod_id, pc.self_ty) {
                     Ok((cv, _)) => {
                         if let Some(st) = pc.self_ty {

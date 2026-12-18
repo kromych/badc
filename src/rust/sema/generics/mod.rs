@@ -3429,10 +3429,17 @@ impl Sema {
                 .insert(fid, (mod_id, self_ty, Rc::new(decl.clone())));
             self.const_fn_substs.insert(fid, subst.clone());
         }
+        let impl_trait_id = match &cache_key.0 {
+            MonoFnKey::TraitMethod { impl_idx, .. } => {
+                self.trait_impls.get(*impl_idx).and_then(|ti| ti.trait_id)
+            }
+            _ => None,
+        };
         let pf = PendingFn {
             mod_id,
             file,
             self_ty,
+            impl_trait_id,
             fn_id: fid,
             decl: decl.clone(),
             subst: Some(subst),

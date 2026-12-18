@@ -194,6 +194,7 @@ pub(crate) struct PendingFn {
     pub(super) mod_id: usize,
     pub(super) file: FileId,
     pub(super) self_ty: Option<TypeId>,
+    pub(super) impl_trait_id: Option<TraitId>,
     pub(super) fn_id: FnId,
     pub(super) decl: FnDecl,
     pub(super) subst: Option<SubstEnv>,
@@ -1049,6 +1050,8 @@ impl Sema {
                     self.fn_sigs[fid.0 as usize].needs_rpit_body = false;
                     self.errors.push(e);
                 }
+            } else if self.resurrect_all_reachable_discarded_fns() {
+                continue;
             } else {
                 break;
             }
@@ -1265,7 +1268,10 @@ impl Sema {
                 stmts: Vec::new(),
                 tail: Some(Box::new(HirExpr {
                     kind: HirExprKind::Panic {
-                        fmt: Some(String::from("unreachable discarded mono fn")),
+                        fmt: Some(format!(
+                            "unreachable discarded mono fn: {} (id={})",
+                            sig.name, fid.0
+                        )),
                         args: Vec::new(),
                     },
                     ty: TY_NEVER,
@@ -1331,8 +1337,22 @@ impl Sema {
         stmts: &[HirStmt],
         tail: Option<&HirExpr>,
     ) {
+        let _ = self.resurrect_discarded_fns_inner(Some((stmts, tail)));
+    }
+
+    /// Re-enqueue any previously discarded monomorphized functions that remain
+    /// transitively reachable from completed HIR functions, globals, vtables,
+    /// or closures before flushing genuinely unreachable discards.
+    pub(crate) fn resurrect_all_reachable_discarded_fns(&mut self) -> bool {
+        self.resurrect_discarded_fns_inner(None)
+    }
+
+    fn resurrect_discarded_fns_inner(
+        &mut self,
+        block: Option<(&[HirStmt], Option<&HirExpr>)>,
+    ) -> bool {
         if self.discarded_pending_fns.is_empty() {
-            return;
+            return false;
         }
         let future_tid = self.core_future_trait_id();
         let drop_tid = self.drop_trait_id();
@@ -1579,7 +1599,9 @@ impl Sema {
                             self.visit_expr(e);
                         }
                     }
-                    HirExprKind::Match { scrutinee, arms } => {
+                    HirExprKind::Match {
+                        scrutinee, arms, ..
+                    } => {
                         self.visit_expr(scrutinee);
                         for arm in arms {
                             self.visit_pat(&arm.pat);
@@ -1792,11 +1814,26 @@ impl Sema {
                 visited_fns: BTreeSet::new(),
                 fn_queue: VecDeque::new(),
             };
-            for s in stmts {
-                r.visit_stmt(s);
-            }
-            if let Some(t) = tail {
-                r.visit_expr(t);
+            if let Some((stmts, tail)) = block {
+                for s in stmts {
+                    r.visit_stmt(s);
+                }
+                if let Some(t) = tail {
+                    r.visit_expr(t);
+                }
+            } else {
+                for hf in &self.completed_hir_fns {
+                    r.enqueue_fn(hf.id);
+                }
+                for gid in 0..self.globals.len() {
+                    r.visit_global(GlobalId(gid as u32));
+                }
+                for vid in 0..self.vtables.len() {
+                    r.visit_vtable(VtableId(vid as u32));
+                }
+                for &cty in self.closures.keys() {
+                    r.visit_type(cty);
+                }
             }
             let mut resurrected = Vec::new();
             while let Some(fid) = r.fn_queue.pop_front() {
@@ -1826,11 +1863,13 @@ impl Sema {
             resurrected
         };
 
+        let any = !to_resurrect.is_empty();
         for fid in to_resurrect {
             if let Some(pf) = self.discarded_pending_fns.remove(&fid) {
                 self.mono_worklist.push_back(pf);
             }
         }
+        any
     }
 
     pub(super) fn attach_mono_err_ctx(

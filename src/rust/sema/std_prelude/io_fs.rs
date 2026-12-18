@@ -1199,21 +1199,23 @@ pub mod io {
     }
 
     pub struct BufWriter<W: Write> {
-        inner: W,
+        inner: crate::option::Option<W>,
         buf: Vec<u8>,
     }
     impl<W: Write> BufWriter<W> {
         pub fn new(inner: W) -> BufWriter<W> {
-            BufWriter { inner, buf: Vec::with_capacity(8192) }
+            BufWriter { inner: crate::option::Option::Some(inner), buf: Vec::with_capacity(8192) }
         }
         pub fn with_capacity(capacity: usize, inner: W) -> BufWriter<W> {
-            BufWriter { inner, buf: Vec::with_capacity(capacity) }
+            BufWriter { inner: crate::option::Option::Some(inner), buf: Vec::with_capacity(capacity) }
         }
-        pub fn get_ref(&self) -> &W { &self.inner }
-        pub fn get_mut(&mut self) -> &mut W { &mut self.inner }
+        pub fn get_ref(&self) -> &W { self.inner.as_ref().unwrap() }
+        pub fn get_mut(&mut self) -> &mut W { self.inner.as_mut().unwrap() }
+        pub fn buffer(&self) -> &[u8] { self.buf.as_slice() }
+        pub fn capacity(&self) -> usize { self.buf.capacity() }
         pub fn into_inner(mut self) -> CoreResult<W, Error> {
             self.flush()?;
-            CoreResult::Ok(self.inner)
+            CoreResult::Ok(self.inner.take().unwrap())
         }
     }
     impl<W: Write> Write for BufWriter<W> {
@@ -1226,17 +1228,33 @@ pub mod io {
         }
         fn flush(&mut self) -> Result<()> {
             if !self.buf.is_empty() {
-                self.inner.write_all(self.buf.as_slice())?;
+                if let crate::option::Option::Some(ref mut w) = self.inner {
+                    w.write_all(self.buf.as_slice())?;
+                }
                 self.buf.clear();
             }
-            self.inner.flush()
+            if let crate::option::Option::Some(ref mut w) = self.inner {
+                w.flush()
+            } else {
+                CoreResult::Ok(())
+            }
+        }
+    }
+    impl<W: Write> crate::ops::Drop for BufWriter<W> {
+        fn drop(&mut self) {
+            if !self.buf.is_empty() {
+                if let crate::option::Option::Some(ref mut w) = self.inner {
+                    let _ = w.write_all(self.buf.as_slice());
+                }
+                self.buf.clear();
+            }
         }
     }
 
     impl<W: Write + Seek> Seek for BufWriter<W> {
         fn seek(&mut self, pos: SeekFrom) -> Result<u64> {
             self.flush()?;
-            self.inner.seek(pos)
+            self.inner.as_mut().unwrap().seek(pos)
         }
     }
 
@@ -2844,6 +2862,11 @@ pub mod path {
             crate::borrow::Cow::Owned(p)
         }
     }
+    impl<'a> crate::convert::From<&'a PathBuf> for crate::borrow::Cow<'a, Path> {
+        fn from(p: &'a PathBuf) -> crate::borrow::Cow<'a, Path> {
+            crate::borrow::Cow::Borrowed(p.as_path())
+        }
+    }
     impl<'a> crate::convert::From<&'a OsStr> for crate::borrow::Cow<'a, OsStr> {
         fn from(s: &'a OsStr) -> crate::borrow::Cow<'a, OsStr> {
             crate::borrow::Cow::Borrowed(s)
@@ -2852,6 +2875,11 @@ pub mod path {
     impl<'a> crate::convert::From<OsString> for crate::borrow::Cow<'a, OsStr> {
         fn from(s: OsString) -> crate::borrow::Cow<'a, OsStr> {
             crate::borrow::Cow::Owned(s)
+        }
+    }
+    impl<'a> crate::convert::From<&'a OsString> for crate::borrow::Cow<'a, OsStr> {
+        fn from(s: &'a OsString) -> crate::borrow::Cow<'a, OsStr> {
+            crate::borrow::Cow::Borrowed(s.as_os_str())
         }
     }
     impl crate::convert::From<&Path> for crate::sync::Arc<Path> {

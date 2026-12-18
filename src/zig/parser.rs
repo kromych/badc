@@ -62,6 +62,13 @@ impl Parser {
         }
     }
 
+    /// Whether the next token is `_` spelled bare: AstGen tells the
+    /// underscore by the token's spelling, so `@"_"` is an identifier.
+    fn at_underscore(&self) -> bool {
+        (self.tokens.get(self.pos))
+            .is_some_and(|t| !t.quoted && matches!(&t.kind, TokenKind::Ident(s) if s == "_"))
+    }
+
     fn peek(&self) -> &TokenKind {
         self.tokens
             .get(self.pos)
@@ -1462,7 +1469,7 @@ impl Parser {
             return self.parse_ptr_type_rest(start, PtrSize::Many, sentinel, allow_init);
         }
         // Array: `[_]T`, `[_:s]T`, `[N]T`, `[N:s]T`
-        let len = if matches!(self.peek(), TokenKind::Ident(s) if s == "_")
+        let len = if self.at_underscore()
             && matches!(self.peek_at(1), TokenKind::RBracket | TokenKind::Colon)
         {
             self.bump();
@@ -2266,7 +2273,7 @@ impl Parser {
                 is_else = true;
             } else {
                 while *self.peek() != TokenKind::FatArrow && *self.peek() != TokenKind::Eof {
-                    if matches!(self.peek(), TokenKind::Ident(s) if s == "_")
+                    if self.at_underscore()
                         && matches!(self.peek_at(1), TokenKind::Comma | TokenKind::FatArrow)
                     {
                         self.bump();
@@ -2367,7 +2374,7 @@ impl Parser {
         while *self.peek() != TokenKind::RBrace && *self.peek() != TokenKind::Eof {
             // Non-exhaustive enum marker: `_` followed by `,` or `}`.
             if kind == ContainerKind::Enum
-                && matches!(self.peek(), TokenKind::Ident(s) if s == "_")
+                && self.at_underscore()
                 && matches!(self.peek_at(1), TokenKind::Comma | TokenKind::RBrace)
             {
                 self.bump();

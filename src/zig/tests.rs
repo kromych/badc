@@ -12499,6 +12499,60 @@ pub fn main() u8 {
     }
 }
 
+/// AstGen tells the underscore of a non-exhaustive enum, a `_` prong, and
+/// an inferred array length by the token's spelling: `@"_"` is an
+/// identifier in each place.
+#[test]
+fn a_quoted_underscore_is_an_identifier() {
+    run_zig_both(
+        r#"
+const Fixes = enum(u8) { @"_", _0, a_ };
+const Open = enum(u8) { a, _ };
+pub fn main() u8 {
+    var f: Fixes = ._;
+    _ = &f;
+    const n: u8 = switch (f) {
+        ._ => 40,
+        ._0 => 1,
+        .a_ => 2,
+    };
+    const info = @typeInfo(Fixes).@"enum";
+    if (info.field_names.len != 3 or info.mode != .exhaustive) return 1;
+    if (@typeInfo(Open).@"enum".mode != .nonexhaustive) return 2;
+    if (!@hasField(Fixes, "_")) return 3;
+    return n + @intFromEnum(Fixes.a_);
+}
+"#,
+        42,
+    );
+    run_zig_both(
+        r#"
+const Fixes = enum(u8) { none, @"_", other };
+const @"_": usize = 3;
+fn pick(f: Fixes) u8 {
+    return switch (f) {
+        .none => 1,
+        .@"_" => 20,
+        .other => 3,
+    };
+}
+fn pickInt(n: usize) u8 {
+    return switch (n) {
+        @"_" => 18,
+        else => 0,
+    };
+}
+pub fn main() u8 {
+    const arr: [@"_"]u8 = .{ 1, 2, 1 };
+    const info = @typeInfo(Fixes).@"enum";
+    if (info.mode != .exhaustive or info.field_names.len != 3) return 1;
+    return pick(.@"_") + pickInt(3) + arr[0] + arr[1] + arr[2];
+}
+"#,
+        42,
+    );
+}
+
 #[test]
 fn an_inferred_error_set_holds_the_errors_its_function_returns() {
     run_zig_both(

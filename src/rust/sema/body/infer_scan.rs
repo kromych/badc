@@ -5483,7 +5483,9 @@ impl<'a> BodyChecker<'a> {
                                     _ => None,
                                 };
                                 let mut unique_num: Option<TypeId> = None;
-                                let mut ambiguous = false;
+                                let mut ambiguous_num = false;
+                                let mut unique_any: Option<TypeId> = None;
+                                let mut ambiguous_any = false;
                                 if let Some(tname) = op_trait
                                     && let Some(tid) = self.sema.core_trait_id("ops", tname)
                                 {
@@ -5491,36 +5493,98 @@ impl<'a> BodyChecker<'a> {
                                     self.sema.sync_trait_impl_index();
                                     let cands = self.sema.collect_trait_impl_candidates(tid, base);
                                     for idx in cands {
-                                        let imp = &self.sema.trait_impls[idx];
-                                        if !imp.block.generics.is_empty() {
+                                        let imp_mod = self.sema.trait_impls[idx].mod_id;
+                                        let imp_tid = self.sema.trait_impls[idx].trait_id;
+                                        let imp_resolved =
+                                            self.sema.trait_impls[idx].resolved_target;
+                                        let block =
+                                            alloc::rc::Rc::clone(&self.sema.trait_impls[idx].block);
+                                        let subst_opt = if block.generics.is_empty() {
+                                            if imp_resolved.is_none_or(|rt| rt == base) {
+                                                Some(SubstEnv::default())
+                                            } else {
+                                                None
+                                            }
+                                        } else {
+                                            let trait_args = block
+                                                .trait_path
+                                                .as_ref()
+                                                .map_or(&[][..], |(_, a)| a.as_slice());
+                                            self.sema
+                                                .match_impl_target_with_trait_args_where(
+                                                    &block.generics,
+                                                    &block.target,
+                                                    base,
+                                                    imp_tid,
+                                                    trait_args,
+                                                    &[],
+                                                    &block.where_assoc_bounds,
+                                                    &block.where_trait_bounds,
+                                                    imp_mod,
+                                                    false,
+                                                )
+                                                .filter(|s| {
+                                                    self.sema.satisfies_subst_bounds(
+                                                        s,
+                                                        &block.generics,
+                                                        imp_mod,
+                                                        1,
+                                                    ) && self.sema.satisfies_where_trait_bounds(
+                                                        s,
+                                                        &block.where_trait_bounds,
+                                                        imp_mod,
+                                                        Some(base),
+                                                        1,
+                                                    )
+                                                })
+                                        };
+                                        let Some(subst) = subst_opt else {
                                             continue;
-                                        }
-                                        let imp_mod = imp.mod_id;
-                                        let Some(rhs_te) = imp
-                                            .block
+                                        };
+                                        let rty_opt = match block
                                             .trait_path
                                             .as_ref()
                                             .and_then(|(_, ta)| ta.first())
-                                            .and_then(|ga| match ga {
-                                                GenericArg::Type(t) => Some(t.clone()),
-                                                _ => None,
-                                            })
-                                        else {
-                                            continue;
-                                        };
-                                        if let Ok(rty) =
-                                            self.sema.resolve_type(&rhs_te, imp_mod, Some(base))
-                                            && self.sema.types.is_numeric(rty)
                                         {
-                                            if unique_num.is_some_and(|prev| prev != rty) {
-                                                ambiguous = true;
-                                                break;
+                                            Some(GenericArg::Type(rhs_te)) => {
+                                                let pushed = !subst.types.is_empty()
+                                                    || !subst.consts.is_empty();
+                                                if pushed {
+                                                    self.sema.push_subst(subst);
+                                                }
+                                                let res = self
+                                                    .sema
+                                                    .resolve_type(rhs_te, imp_mod, Some(base))
+                                                    .ok();
+                                                if pushed {
+                                                    self.sema.pop_subst();
+                                                }
+                                                res
                                             }
-                                            unique_num = Some(rty);
+                                            None => Some(base),
+                                            _ => None,
+                                        };
+                                        if let Some(rty) = rty_opt
+                                            && rty != TY_UNIT
+                                        {
+                                            if unique_any.is_some_and(|prev| prev != rty) {
+                                                ambiguous_any = true;
+                                            } else {
+                                                unique_any = Some(rty);
+                                            }
+                                            if self.sema.types.is_numeric(rty) {
+                                                if unique_num.is_some_and(|prev| prev != rty) {
+                                                    ambiguous_num = true;
+                                                } else {
+                                                    unique_num = Some(rty);
+                                                }
+                                            }
                                         }
                                     }
                                 }
-                                lt = if !ambiguous {
+                                lt = if !ambiguous_any {
+                                    unique_any.unwrap_or(TY_UNIT)
+                                } else if !ambiguous_num {
                                     unique_num.unwrap_or(TY_UNIT)
                                 } else {
                                     TY_UNIT
@@ -8141,6 +8205,21 @@ impl<'a> BodyChecker<'a> {
                         let mname = segs.last().unwrap();
                         if matches!(mname.as_str(), "from" | "try_from" | "into" | "try_into") {
                             return None;
+                        }
+                        if let Some(thints) = self.ty_trait_bound_hints.get(&owner_ty).cloned() {
+                            for (btid, bargs) in &thints {
+                                if !bargs.is_empty()
+                                    && let Some(m) =
+                                        self.sema.find_trait_impl_method_with_trait_args(
+                                            owner_ty,
+                                            mname,
+                                            Some(*btid),
+                                            bargs,
+                                        )
+                                {
+                                    return Some(m);
+                                }
+                            }
                         }
                         let m = self.sema.find_trait_impl_method(owner_ty, mname, None)?;
                         let imp = &self.sema.trait_impls[m.0];

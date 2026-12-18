@@ -743,9 +743,47 @@ pub mod __arch_x86 {
         unsafe { *p = (old ^ bit) as i64; }
         if (old & bit) != 0 { 1 } else { 0 }
     }
+    pub unsafe fn _mm_insert_epi32(a: __m128i, i: i32, imm8: i32) -> __m128i {
+        let mut out = a.0;
+        __w_u32(&mut out, (imm8 & 3) as usize, i as u32);
+        __m128i(out)
+    }
     pub unsafe fn _mm_insert_epi64(a: __m128i, i: i64, imm8: i32) -> __m128i {
         let mut out = a.0;
         __w_u64(&mut out, (imm8 & 1) as usize, i as u64);
+        __m128i(out)
+    }
+    pub unsafe fn _mm_move_epi64(a: __m128i) -> __m128i {
+        let mut out = [0u8; 16];
+        __w_u64(&mut out, 0, __r_u64(&a.0, 0));
+        __m128i(out)
+    }
+    pub unsafe fn _mm_unpacklo_epi32(a: __m128i, b: __m128i) -> __m128i {
+        let mut out = [0u8; 16];
+        __w_u32(&mut out, 0, __r_u32(&a.0, 0));
+        __w_u32(&mut out, 1, __r_u32(&b.0, 0));
+        __w_u32(&mut out, 2, __r_u32(&a.0, 1));
+        __w_u32(&mut out, 3, __r_u32(&b.0, 1));
+        __m128i(out)
+    }
+    pub unsafe fn _mm_unpackhi_epi32(a: __m128i, b: __m128i) -> __m128i {
+        let mut out = [0u8; 16];
+        __w_u32(&mut out, 0, __r_u32(&a.0, 2));
+        __w_u32(&mut out, 1, __r_u32(&b.0, 2));
+        __w_u32(&mut out, 2, __r_u32(&a.0, 3));
+        __w_u32(&mut out, 3, __r_u32(&b.0, 3));
+        __m128i(out)
+    }
+    pub unsafe fn _mm_packus_epi16(a: __m128i, b: __m128i) -> __m128i {
+        let mut out = [0u8; 16];
+        let mut i = 0;
+        while i < 8 {
+            let av = __r_u16(&a.0, i) as i16;
+            out[i] = if av < 0 { 0 } else if av > 255 { 255 } else { av as u8 };
+            let bv = __r_u16(&b.0, i) as i16;
+            out[8 + i] = if bv < 0 { 0 } else if bv > 255 { 255 } else { bv as u8 };
+            i += 1;
+        }
         __m128i(out)
     }
     pub unsafe fn _mm_unpacklo_epi64(a: __m128i, b: __m128i) -> __m128i {
@@ -814,11 +852,33 @@ pub mod __arch_x86 {
     pub unsafe fn _mm_cmplt_epi8(a: __m128i, b: __m128i) -> __m128i {
         _mm_cmpgt_epi8(b, a)
     }
+    pub unsafe fn _mm_cmpeq_epi16(a: __m128i, b: __m128i) -> __m128i {
+        let mut out = [0u8; 16];
+        let mut i = 0;
+        while i < 8 {
+            __w_u16(&mut out, i, if __r_u16(&a.0, i) == __r_u16(&b.0, i) { 0xFFFF } else { 0 });
+            i += 1;
+        }
+        __m128i(out)
+    }
     pub unsafe fn _mm_cmpeq_epi32(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 4 {
             __w_u32(&mut out, i, if __r_u32(&a.0, i) == __r_u32(&b.0, i) { 0xFFFF_FFFF } else { 0 });
+            i += 1;
+        }
+        __m128i(out)
+    }
+    pub unsafe fn _mm_cmpeq_epi64(a: __m128i, b: __m128i) -> __m128i {
+        let mut out = [0u8; 16];
+        let mut i = 0;
+        while i < 2 {
+            __w_u64(
+                &mut out,
+                i,
+                if __r_u64(&a.0, i) == __r_u64(&b.0, i) { 0xFFFF_FFFF_FFFF_FFFF } else { 0 },
+            );
             i += 1;
         }
         __m128i(out)
@@ -871,6 +931,26 @@ pub mod __arch_x86 {
         while i < 4 {
             let idx = ((imm8 >> ((i * 2) as i32)) & 3) as usize;
             __w_u32(&mut out, i, __r_u32(&a.0, idx));
+            i += 1;
+        }
+        __m128i(out)
+    }
+    pub unsafe fn _mm_shufflelo_epi16(a: __m128i, imm8: i32) -> __m128i {
+        let mut out = a.0;
+        let mut i = 0;
+        while i < 4 {
+            let idx = ((imm8 >> ((i * 2) as i32)) & 3) as usize;
+            __w_u16(&mut out, i, __r_u16(&a.0, idx));
+            i += 1;
+        }
+        __m128i(out)
+    }
+    pub unsafe fn _mm_shufflehi_epi16(a: __m128i, imm8: i32) -> __m128i {
+        let mut out = a.0;
+        let mut i = 0;
+        while i < 4 {
+            let idx = 4 + (((imm8 >> ((i * 2) as i32)) & 3) as usize);
+            __w_u16(&mut out, 4 + i, __r_u16(&a.0, idx));
             i += 1;
         }
         __m128i(out)
@@ -1193,6 +1273,7 @@ pub mod __arch_x86 {
     }
 
     // 256-bit AVX / AVX2 integer intrinsics
+    pub unsafe fn _mm256_zeroupper() {}
     pub unsafe fn _mm256_setzero_si256() -> __m256i {
         __m256i([0u8; 32])
     }
@@ -1681,6 +1762,48 @@ pub mod __arch_x86 {
             }
             lane += 1;
         }
+        __m256i(out)
+    }
+    pub unsafe fn _mm256_unpacklo_epi32(a: __m256i, b: __m256i) -> __m256i {
+        let mut out = [0u8; 32];
+        let mut lane = 0;
+        while lane < 2 {
+            let base = lane * 4;
+            __w_u32(&mut out, base, __r_u32(&a.0, base));
+            __w_u32(&mut out, base + 1, __r_u32(&b.0, base));
+            __w_u32(&mut out, base + 2, __r_u32(&a.0, base + 1));
+            __w_u32(&mut out, base + 3, __r_u32(&b.0, base + 1));
+            lane += 1;
+        }
+        __m256i(out)
+    }
+    pub unsafe fn _mm256_unpackhi_epi32(a: __m256i, b: __m256i) -> __m256i {
+        let mut out = [0u8; 32];
+        let mut lane = 0;
+        while lane < 2 {
+            let base = lane * 4;
+            __w_u32(&mut out, base, __r_u32(&a.0, base + 2));
+            __w_u32(&mut out, base + 1, __r_u32(&b.0, base + 2));
+            __w_u32(&mut out, base + 2, __r_u32(&a.0, base + 3));
+            __w_u32(&mut out, base + 3, __r_u32(&b.0, base + 3));
+            lane += 1;
+        }
+        __m256i(out)
+    }
+    pub unsafe fn _mm256_unpacklo_epi64(a: __m256i, b: __m256i) -> __m256i {
+        let mut out = [0u8; 32];
+        __w_u64(&mut out, 0, __r_u64(&a.0, 0));
+        __w_u64(&mut out, 1, __r_u64(&b.0, 0));
+        __w_u64(&mut out, 2, __r_u64(&a.0, 2));
+        __w_u64(&mut out, 3, __r_u64(&b.0, 2));
+        __m256i(out)
+    }
+    pub unsafe fn _mm256_unpackhi_epi64(a: __m256i, b: __m256i) -> __m256i {
+        let mut out = [0u8; 32];
+        __w_u64(&mut out, 0, __r_u64(&a.0, 1));
+        __w_u64(&mut out, 1, __r_u64(&b.0, 1));
+        __w_u64(&mut out, 2, __r_u64(&a.0, 3));
+        __w_u64(&mut out, 3, __r_u64(&b.0, 3));
         __m256i(out)
     }
     pub unsafe fn _mm256_permute2x128_si256(a: __m256i, b: __m256i, imm8: i32) -> __m256i {

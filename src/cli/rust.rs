@@ -19,6 +19,18 @@ use super::inputs::{
 use super::options::Mode;
 use super::output::write_output;
 
+fn canonicalize_clean(p: &Path) -> PathBuf {
+    let canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    #[cfg(windows)]
+    if let Some(s) = canon.to_str()
+        && let Some(stripped) = s.strip_prefix(r"\\?\")
+        && !stripped.starts_with("UNC\\")
+    {
+        return PathBuf::from(stripped);
+    }
+    canon
+}
+
 /// Dispatch a CLI invocation containing one or more Rust sources.
 pub(crate) fn run_rust(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
     let mut rust_sources: Vec<String> = Vec::new();
@@ -285,7 +297,7 @@ fn analyze_rust_sources(
                 (stdin.read(), None, None, String::from("<stdin>"))
             } else {
                 let p = Path::new(path_str);
-                let canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+                let canon = canonicalize_clean(p);
                 let text = std::fs::read_to_string(&canon).unwrap_or_else(|e| {
                     eprint_diagnostic(format!("badc: error: cannot read `{path_str}`: {e}"));
                     std::process::exit(1);
@@ -639,8 +651,7 @@ fn analyze_rust_sources(
                     resolved_decls
                 {
                     if let Some(child_path) = found {
-                        let canon = std::fs::canonicalize(&child_path)
-                            .unwrap_or_else(|_| child_path.clone());
+                        let canon = canonicalize_clean(&child_path);
                         let child_id = if let Some(&existing) = path_to_id.get(&canon) {
                             existing
                         } else {
@@ -794,8 +805,7 @@ fn analyze_rust_sources(
                 parent_macros,
             ) in pending
             {
-                let canon =
-                    std::fs::canonicalize(&child_path).unwrap_or_else(|_| child_path.clone());
+                let canon = canonicalize_clean(&child_path);
                 let eff_crate = owning_crate
                     .as_deref()
                     .or(cli.front.rust_crate_name.as_deref());
@@ -953,7 +963,7 @@ fn analyze_rust_sources(
                         if p.extension().and_then(|s| s.to_str()) != Some("rs") {
                             continue;
                         }
-                        let canon = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+                        let canon = canonicalize_clean(&p);
                         if path_to_id.contains_key(&canon)
                             || deferred_mods
                                 .iter()
@@ -1035,7 +1045,7 @@ fn analyze_rust_sources(
         .iter()
         .map(|(_, crate_path)| {
             let p = Path::new(crate_path);
-            let c = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            let c = canonicalize_clean(p);
             let dir = c.parent().map(Path::to_path_buf);
             (c, dir)
         })
@@ -1161,7 +1171,7 @@ fn analyze_rust_sources(
         let mut primary_init_macros: BTreeMap<String, MacroDef> = BTreeMap::new();
         if root_path != "-" {
             let p = Path::new(root_path);
-            let canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            let canon = canonicalize_clean(p);
             if let Some(src_dir) = canon.parent() {
                 if let Some(cname) = cli.front.rust_crate_name.as_deref() {
                     prescan_dir_exported_macros(
@@ -1210,7 +1220,7 @@ fn analyze_rust_sources(
         );
         if root_path != "-" {
             let p = Path::new(root_path);
-            let canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            let canon = canonicalize_clean(p);
             path_to_id.insert(canon, FileId(0));
         }
         files[0] = SourceFile {
@@ -1227,7 +1237,7 @@ fn analyze_rust_sources(
         queue.push_back(FileId(0));
         let primary_root_dir = if root_path != "-" {
             let p = Path::new(root_path);
-            let canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            let canon = canonicalize_clean(p);
             canon.parent().map(Path::to_path_buf)
         } else {
             None

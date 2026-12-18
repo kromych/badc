@@ -2,6 +2,7 @@
 
 use alloc::collections::BTreeMap;
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -1530,21 +1531,21 @@ impl Sema {
                         ConstVal::Bytes(b) | ConstVal::CStr(b) => {
                             relocs.push(HirReloc::Bytes {
                                 offset: 0,
-                                bytes: b,
+                                bytes: Rc::new(b),
                                 align: al,
                                 addend: 0,
                                 mutable: is_mut,
-                                sub_relocs: Vec::new(),
+                                sub_relocs: Rc::new(Vec::new()),
                             });
                         }
                         ConstVal::Str(s) => {
                             relocs.push(HirReloc::Bytes {
                                 offset: 0,
-                                bytes: s.into_bytes(),
+                                bytes: Rc::new(s.into_bytes()),
                                 align: al,
                                 addend: 0,
                                 mutable: is_mut,
-                                sub_relocs: Vec::new(),
+                                sub_relocs: Rc::new(Vec::new()),
                             });
                         }
                         ConstVal::GlobalRef(gid) => {
@@ -2708,19 +2709,19 @@ impl Sema {
                                 let relocs = vec![
                                     HirReloc::Bytes {
                                         offset: 0,
-                                        bytes: l_bytes,
+                                        bytes: Rc::new(l_bytes),
                                         align: elem_al,
                                         addend: 0,
                                         mutable: is_mut,
-                                        sub_relocs: Vec::new(),
+                                        sub_relocs: Rc::new(Vec::new()),
                                     },
                                     HirReloc::Bytes {
                                         offset: 16,
-                                        bytes: r_bytes,
+                                        bytes: Rc::new(r_bytes),
                                         align: elem_al,
                                         addend: 0,
                                         mutable: is_mut,
-                                        sub_relocs: Vec::new(),
+                                        sub_relocs: Rc::new(Vec::new()),
                                     },
                                 ];
                                 let _ = this;
@@ -2817,11 +2818,11 @@ impl Sema {
                                         bytes: vec![0u8; 8],
                                         relocs: vec![HirReloc::Bytes {
                                             offset: 0,
-                                            bytes,
+                                            bytes: Rc::new(bytes),
                                             align: al as usize,
                                             addend: 0,
                                             mutable: is_mut,
-                                            sub_relocs: relocs,
+                                            sub_relocs: Rc::new(relocs),
                                         }],
                                     }
                                 }
@@ -2890,11 +2891,11 @@ impl Sema {
                                     bytes: vec![0u8; 8],
                                     relocs: vec![HirReloc::Bytes {
                                         offset: 0,
-                                        bytes: b,
+                                        bytes: Rc::new(b),
                                         align: al,
                                         addend: delta,
                                         mutable,
-                                        sub_relocs: Vec::new(),
+                                        sub_relocs: Rc::new(Vec::new()),
                                     }],
                                 }
                             }
@@ -2966,11 +2967,11 @@ impl Sema {
                                     bytes: out,
                                     relocs: vec![HirReloc::Bytes {
                                         offset: 0,
-                                        bytes,
+                                        bytes: Rc::new(bytes),
                                         align: (self.types.align_of(elem) as usize).max(1),
                                         addend: 0,
                                         mutable: false,
-                                        sub_relocs: relocs,
+                                        sub_relocs: Rc::new(relocs),
                                     }],
                                 }
                             }
@@ -3316,12 +3317,15 @@ impl Sema {
                                     let len = u64::from_le_bytes(lb) as usize;
                                     if let Some(HirReloc::Bytes {
                                         bytes: rb,
+                                        addend,
                                         sub_relocs,
                                         ..
                                     }) = relocs.first()
                                     {
                                         let esz = self.types.size_of(et) as usize;
-                                        if idx >= len || (idx + 1) * esz > rb.len() {
+                                        let base_off = (*addend).max(0) as usize;
+                                        let elem_off = base_off + idx * esz;
+                                        if idx >= len || elem_off + esz > rb.len() {
                                             return Err(RustError::new(
                                                 Phase::Sema,
                                                 expr.span,
@@ -3331,7 +3335,7 @@ impl Sema {
                                         let v = decode_const_val(
                                             &self.types,
                                             et,
-                                            idx * esz,
+                                            elem_off,
                                             rb,
                                             sub_relocs,
                                         );
@@ -3389,11 +3393,7 @@ impl Sema {
                     TypeKind::Ref { inner, .. } => inner,
                     _ => bty,
                 };
-                let (elem_ty, arr_bytes, arr_relocs, arr_len) = match self
-                    .types
-                    .get(inner_ty)
-                    .clone()
-                {
+                match self.types.get(inner_ty).clone() {
                     TypeKind::Slice(et) => match &bv {
                         ConstVal::Bytes(b) if et == TY_U8 => {
                             if idx >= b.len() {
@@ -3403,7 +3403,7 @@ impl Sema {
                                     "slice index out of bounds in constant",
                                 ));
                             }
-                            return Ok((ConstVal::Int(i128::from(b[idx])), TY_U8));
+                            Ok((ConstVal::Int(i128::from(b[idx])), TY_U8))
                         }
                         ConstVal::Aggregate { bytes, relocs } if bytes.len() >= 16 => {
                             let mut lb = [0u8; 8];
@@ -3411,6 +3411,7 @@ impl Sema {
                             let len = u64::from_le_bytes(lb) as usize;
                             let Some(HirReloc::Bytes {
                                 bytes: rb,
+                                addend,
                                 sub_relocs,
                                 ..
                             }) = relocs.first()
@@ -3421,7 +3422,18 @@ impl Sema {
                                     "cannot index empty slice in constant",
                                 ));
                             };
-                            (et, rb.as_slice(), sub_relocs.as_slice(), len)
+                            let esz = self.types.size_of(et) as usize;
+                            let base_off = (*addend).max(0) as usize;
+                            let elem_off = base_off + idx * esz;
+                            if idx >= len || elem_off + esz > rb.len() {
+                                return Err(RustError::new(
+                                    Phase::Sema,
+                                    expr.span,
+                                    "slice index out of bounds in constant",
+                                ));
+                            }
+                            let val = decode_const_val(&self.types, et, elem_off, rb, sub_relocs);
+                            Ok((val, et))
                         }
                         ConstVal::LocalRef { frame, name, .. } => {
                             let Some((lv, lty)) = self
@@ -3464,19 +3476,17 @@ impl Sema {
                                 }
                                 return Ok((ConstVal::Int(i128::from(b[idx])), TY_U8));
                             }
-                            return Err(RustError::new(
+                            Err(RustError::new(
                                 Phase::Sema,
                                 expr.span,
                                 "cannot index non-slice value in constant",
-                            ));
+                            ))
                         }
-                        _ => {
-                            return Err(RustError::new(
-                                Phase::Sema,
-                                expr.span,
-                                "cannot index non-slice value in constant",
-                            ));
-                        }
+                        _ => Err(RustError::new(
+                            Phase::Sema,
+                            expr.span,
+                            "cannot index non-slice value in constant",
+                        )),
                     },
                     TypeKind::Array { elem, len } => {
                         if let ConstVal::Bytes(b) = &bv
@@ -3511,35 +3521,21 @@ impl Sema {
                                 }
                                 let val =
                                     decode_const_val(&self.types, elem, idx * esz, &bytes, &relocs);
-                                return Ok((val, elem));
+                                Ok((val, elem))
                             }
-                            _ => {
-                                return Err(RustError::new(
-                                    Phase::Sema,
-                                    expr.span,
-                                    "cannot index scalar in constant",
-                                ));
-                            }
+                            _ => Err(RustError::new(
+                                Phase::Sema,
+                                expr.span,
+                                "cannot index scalar in constant",
+                            )),
                         }
                     }
-                    _ => {
-                        return Err(RustError::new(
-                            Phase::Sema,
-                            expr.span,
-                            "cannot index non-array/slice type in constant",
-                        ));
-                    }
-                };
-                let esz = self.types.size_of(elem_ty) as usize;
-                if idx >= arr_len || (idx + 1) * esz > arr_bytes.len() {
-                    return Err(RustError::new(
+                    _ => Err(RustError::new(
                         Phase::Sema,
                         expr.span,
-                        "slice index out of bounds in constant",
-                    ));
+                        "cannot index non-array/slice type in constant",
+                    )),
                 }
-                let val = decode_const_val(&self.types, elem_ty, idx * esz, arr_bytes, arr_relocs);
-                Ok((val, elem_ty))
             }
             ExprKind::Field { base, field } => {
                 if let Some(res) =
@@ -3738,6 +3734,87 @@ impl Sema {
                         };
                         return Ok((ConstVal::GlobalRef(gid), rty));
                     }
+                    // Zero-copy `&slice[i]` fast path: share the underlying
+                    // immutable backing `Rc` with an adjusted addend instead of
+                    // decoding and re-encoding the element on every iteration.
+                    if !is_mut
+                        && expected_ty.is_none_or(|et| !self.types.is_fat_ptr(et))
+                        && let ExprKind::Index {
+                            base: idx_base,
+                            index: idx_expr,
+                        } = &inner.kind
+                        && let ExprKind::Path { segs, ty_args, .. } = &idx_base.kind
+                        && ty_args.is_empty()
+                    {
+                        let (iv, _) =
+                            self.eval_const_expr(idx_expr, Some(TY_USIZE), mod_id, self_ty)?;
+                        let idx_i = iv.as_i128().unwrap_or(-1);
+                        if idx_i < 0 {
+                            return Err(RustError::new(
+                                Phase::Sema,
+                                idx_expr.span,
+                                "negative index in constant expression",
+                            ));
+                        }
+                        let idx = idx_i as usize;
+                        if let Some((bv_ref, bty)) =
+                            self.resolve_borrowed_const_path(segs, mod_id, self_ty)
+                        {
+                            let inner_ty = match self.types.get(bty) {
+                                TypeKind::Ref { inner, .. } => *inner,
+                                _ => bty,
+                            };
+                            if let TypeKind::Slice(et) = self.types.get(inner_ty)
+                                && let et = *et
+                                && let ConstVal::Aggregate { bytes, relocs } = bv_ref
+                                && bytes.len() >= 16
+                                && let Some(HirReloc::Bytes {
+                                    bytes: rb,
+                                    align,
+                                    addend,
+                                    mutable: false,
+                                    sub_relocs,
+                                    ..
+                                }) = relocs.first()
+                            {
+                                let mut lb = [0u8; 8];
+                                lb.copy_from_slice(&bytes[8..16]);
+                                let len = u64::from_le_bytes(lb) as usize;
+                                let esz = self.types.size_of(et) as usize;
+                                let base_off = (*addend).max(0) as usize;
+                                let elem_off = base_off + idx * esz;
+                                if idx >= len || elem_off + esz > rb.len() {
+                                    return Err(RustError::new(
+                                        Phase::Sema,
+                                        inner.span,
+                                        "slice index out of bounds in constant",
+                                    ));
+                                }
+                                let rb_shared = Rc::clone(rb);
+                                let sub_shared = Rc::clone(sub_relocs);
+                                let al = *align;
+                                let rty = if is_raw {
+                                    self.types.intern_ptr(false, et)
+                                } else {
+                                    self.types.intern_ref(false, et)
+                                };
+                                return Ok((
+                                    ConstVal::Aggregate {
+                                        bytes: vec![0u8; 8],
+                                        relocs: vec![HirReloc::Bytes {
+                                            offset: 0,
+                                            bytes: rb_shared,
+                                            align: al,
+                                            addend: elem_off as i64,
+                                            mutable: false,
+                                            sub_relocs: sub_shared,
+                                        }],
+                                    },
+                                    rty,
+                                ));
+                            }
+                        }
+                    }
                     let inner_exp = expected_ty.and_then(|et| match self.types.get(et) {
                         TypeKind::Ref { inner, .. } | TypeKind::Ptr { inner, .. } => Some(*inner),
                         _ => None,
@@ -3767,6 +3844,8 @@ impl Sema {
                     if sub_relocs.len() > 16 {
                         sub_relocs.sort_by_key(super::hir_reloc_offset);
                     }
+                    let buf = Rc::new(buf);
+                    let sub_relocs = Rc::new(sub_relocs);
                     // Unsized `dyn Trait` coercion in const context: `&T` -> `&dyn Trait` (16-byte fat ptr).
                     if let Some(exp) = expected_ty
                         && let Some(dyn_ty) = self.types.deref_inner(exp)
@@ -5190,6 +5269,7 @@ impl Sema {
                         let len = u64::from_le_bytes(lb) as usize;
                         let Some(HirReloc::Bytes {
                             bytes: rb,
+                            addend,
                             sub_relocs,
                             ..
                         }) = relocs.first()
@@ -5197,14 +5277,16 @@ impl Sema {
                             return Ok(None);
                         };
                         let esz = self.types.size_of(et) as usize;
-                        if idx >= len || (idx + 1) * esz > rb.len() {
+                        let base_off = (*addend).max(0) as usize;
+                        let elem_off = base_off + idx * esz;
+                        if idx >= len || elem_off + esz > rb.len() {
                             return Err(RustError::new(
                                 Phase::Sema,
                                 span,
                                 "slice index out of bounds in constant",
                             ));
                         }
-                        (rb.as_slice(), sub_relocs.as_slice(), idx * esz, et)
+                        (rb.as_slice(), sub_relocs.as_slice(), elem_off, et)
                     }
                     TypeKind::Array { elem, len } => {
                         if matches!(
@@ -5230,13 +5312,32 @@ impl Sema {
                     }
                     _ => return Ok(None),
                 }
-            } else {
-                if matches!(
-                    self.types.get(bty),
-                    TypeKind::Ref { .. } | TypeKind::Ptr { .. }
-                ) {
+            } else if let TypeKind::Ref { inner, .. } | TypeKind::Ptr { inner, .. } =
+                self.types.get(bty)
+            {
+                let inner = *inner;
+                if self.types.is_fat_ptr(bty) {
                     return Ok(None);
                 }
+                let ConstVal::Aggregate { relocs, .. } = bv_ref else {
+                    return Ok(None);
+                };
+                let Some(HirReloc::Bytes {
+                    bytes: rb,
+                    addend,
+                    sub_relocs,
+                    ..
+                }) = relocs.first()
+                else {
+                    return Ok(None);
+                };
+                (
+                    rb.as_slice(),
+                    sub_relocs.as_slice(),
+                    (*addend).max(0) as usize,
+                    inner,
+                )
+            } else {
                 let ConstVal::Aggregate { bytes, relocs } = bv_ref else {
                     return Ok(None);
                 };

@@ -3796,7 +3796,9 @@ impl<'a> BodyChecker<'a> {
                 if expected.is_none() {
                     // LUB deref coercion across arms (e.g. `&Arc<str>` + `&str` -> `&str`).
                     let needs_lub = hir_arms.iter().any(|a| {
-                        a.body.ty != TY_NEVER && self.coerce_expr(a.body.clone(), final_ty).is_err()
+                        a.body.ty != TY_NEVER
+                            && a.body.ty != final_ty
+                            && self.coerce_expr(a.body.clone(), final_ty).is_err()
                     });
                     if needs_lub {
                         for cand in hir_arms.iter().map(|a| a.body.ty) {
@@ -3804,6 +3806,7 @@ impl<'a> BodyChecker<'a> {
                                 && cand != final_ty
                                 && hir_arms.iter().all(|a| {
                                     a.body.ty == TY_NEVER
+                                        || a.body.ty == cand
                                         || self.coerce_expr(a.body.clone(), cand).is_ok()
                                 })
                             {

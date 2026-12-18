@@ -492,9 +492,33 @@ impl Sema {
             let skip = self.drop_glue_fn_ids.contains(&fid)
                 || self.is_raw_core_mem_fn(&self.completed_hir_fns[idx]);
             if !skip {
-                let mut hfn = self.completed_hir_fns[idx].clone();
-                self.elaborate_fn_drops(&mut hfn)?;
+                let placeholder = HirFn {
+                    id: fid,
+                    name: alloc::string::String::new(),
+                    link_name: alloc::string::String::new(),
+                    is_exported: false,
+                    is_c_abi: false,
+                    is_inline: false,
+                    is_always_inline: false,
+                    is_noinline: false,
+                    is_cold: false,
+                    params: alloc::vec::Vec::new(),
+                    ret: crate::rust::types::TY_UNIT,
+                    locals: alloc::vec::Vec::new(),
+                    body: HirBlock {
+                        stmts: alloc::vec::Vec::new(),
+                        tail: None,
+                        ty: crate::rust::types::TY_UNIT,
+                        span: Span::DUMMY,
+                    },
+                    async_meta: None,
+                    file: crate::rust::types::FileId(0),
+                    span: Span::DUMMY,
+                };
+                let mut hfn = core::mem::replace(&mut self.completed_hir_fns[idx], placeholder);
+                let res = self.elaborate_fn_drops(&mut hfn);
                 self.completed_hir_fns[idx] = hfn;
+                res?;
                 self.drain_mono_and_rpit();
             }
             idx += 1;

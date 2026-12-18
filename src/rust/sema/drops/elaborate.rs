@@ -158,7 +158,11 @@ pub(super) struct DropElaborator<'a> {
 impl<'a> DropElaborator<'a> {
     pub(super) fn new(sema: &'a mut Sema, hfn: &'a mut HirFn) -> Result<Self, RustError> {
         let partial_locals = collect_partial_move_locals(sema, hfn);
-        let orig_locals = hfn.locals.clone();
+        let orig_locals: Vec<(LocalId, TypeId, bool, Span)> = hfn
+            .locals
+            .iter()
+            .map(|l| (l.id, l.ty, l.is_param, l.span))
+            .collect();
         let async_cap_set: BTreeSet<LocalId> = hfn
             .async_meta
             .as_ref()
@@ -172,24 +176,24 @@ impl<'a> DropElaborator<'a> {
             scopes: Vec::new(),
             if_cond_target_scope: None,
         };
-        for l in &orig_locals {
-            if !elab.sema.type_needs_drop(l.ty) {
+        for (lid, lty, is_param, lspan) in orig_locals {
+            if !elab.sema.type_needs_drop(lty) {
                 continue;
             }
-            let init_live = l.is_param || async_cap_set.contains(&l.id);
-            if let Some(deref_boxes) = partial_locals.get(&l.id)
+            let init_live = is_param || async_cap_set.contains(&lid);
+            if let Some(deref_boxes) = partial_locals.get(&lid)
                 && let Some(info) =
-                    elab.alloc_field_drop_info(l.ty, init_live, deref_boxes, l.span)?
+                    elab.alloc_field_drop_info(lty, init_live, deref_boxes, lspan)?
             {
-                elab.drop_info.insert(l.id, info);
+                elab.drop_info.insert(lid, info);
                 continue;
             }
-            if let Some(df) = elab.sema.get_or_create_drop_glue(l.ty, l.span)? {
-                let flag = elab.alloc_flag(init_live, l.span);
+            if let Some(df) = elab.sema.get_or_create_drop_glue(lty, lspan)? {
+                let flag = elab.alloc_flag(init_live, lspan);
                 elab.drop_info.insert(
-                    l.id,
+                    lid,
                     LocalDropInfo::Whole {
-                        ty: l.ty,
+                        ty: lty,
                         flag,
                         drop_fn: df,
                     },
@@ -439,7 +443,15 @@ impl<'a> DropElaborator<'a> {
             locals: param_locals,
         });
 
-        let body = self.hfn.body.clone();
+        let body = core::mem::replace(
+            &mut self.hfn.body,
+            HirBlock {
+                stmts: Vec::new(),
+                tail: None,
+                ty: TY_UNIT,
+                span,
+            },
+        );
         let mut new_body = self.elaborate_block(body, ScopeKind::Block(None), None)?;
 
         // Drop function parameters on normal exit of the function body.

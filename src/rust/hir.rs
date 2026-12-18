@@ -2,6 +2,7 @@
 //! consumed by SSA lowering (`irgen`).
 
 use alloc::boxed::Box;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -147,11 +148,11 @@ pub enum HirReloc {
     },
     Bytes {
         offset: usize,
-        bytes: Vec<u8>,
+        bytes: Rc<Vec<u8>>,
         align: usize,
         addend: i64,
         mutable: bool,
-        sub_relocs: Vec<HirReloc>,
+        sub_relocs: Rc<Vec<HirReloc>>,
     },
     Fn {
         offset: usize,

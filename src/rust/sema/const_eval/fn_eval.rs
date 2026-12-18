@@ -3,6 +3,7 @@
 
 use alloc::collections::BTreeMap;
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -686,7 +687,7 @@ impl Sema {
                             Vec::new()
                         };
                         let mut sl_relocs = Vec::new();
-                        for r in sub_relocs {
+                        for r in sub_relocs.iter() {
                             let ro = super::hir_reloc_offset(r);
                             if ro >= off && ro < end {
                                 sl_relocs.push(super::shift_hir_reloc(r, -(off as isize)));
@@ -787,6 +788,8 @@ impl Sema {
             let mut buf = vec![0u8; sz.max(1)];
             let mut sub_relocs = Vec::new();
             resolved.encode(&self.types, *inner_ty, 0, &mut buf, &mut sub_relocs);
+            let buf = Rc::new(buf);
+            let sub_relocs = Rc::new(sub_relocs);
             if self.types.is_fat_ptr(ty)
                 && let TypeKind::Array { len, .. } = self.types.get(*inner_ty).clone()
             {
@@ -914,21 +917,27 @@ impl Sema {
                     && segs.len() == 1
                 {
                     let mut loc = self.const_env.iter().enumerate().rev().find_map(|(fi, f)| {
-                        f.get(&segs[0])
-                            .map(|(v, t)| (fi, segs[0].clone(), v.clone(), *t))
+                        f.get(&segs[0]).map(|(_, t)| (fi, segs[0].clone(), *t))
                     });
-                    // Follow LocalRef indirection (e.g. `&mut self` parameter).
+                    // Follow LocalRef indirection (e.g. `&mut self` parameter) without cloning values.
                     for _ in 0..4 {
-                        if let Some((_, _, ConstVal::LocalRef { frame, name, .. }, _)) = &loc
-                            && let Some((v, t)) =
+                        let next = if let Some((fi, ref vname, _)) = loc
+                            && let Some((ConstVal::LocalRef { frame, name, .. }, _)) =
+                                self.const_env.get(fi).and_then(|f| f.get(vname))
+                            && let Some((_, t)) =
                                 self.const_env.get(*frame).and_then(|f| f.get(name))
                         {
-                            loc = Some((*frame, name.clone(), v.clone(), *t));
+                            Some((*frame, name.clone(), *t))
+                        } else {
+                            None
+                        };
+                        if let Some(n) = next {
+                            loc = Some(n);
                         } else {
                             break;
                         }
                     }
-                    if let Some((fi, vname, mut bv, mut bty)) = loc {
+                    if let Some((fi, vname, mut bty)) = loc {
                         // Re-type untyped `[0; N]` arrays (defaulted to `[i32; N]`) on the
                         // first indexed write with a differently sized integer (e.g. `u8`).
                         if steps.len() == 1
@@ -939,7 +948,8 @@ impl Sema {
                             && old_el == TY_I32
                             && val_ty != TY_I32
                             && self.const_untyped_arrays.remove(&(fi, vname.clone()))
-                            && let ConstVal::Aggregate { bytes: old_b, .. } = &bv
+                            && let Some((ConstVal::Aggregate { bytes: old_b, .. }, _)) =
+                                self.const_env.get(fi).and_then(|f| f.get(&vname))
                         {
                             let new_esz = self.types.size_of(val_ty) as usize;
                             let mut new_bytes = vec![0u8; (len as usize) * new_esz];
@@ -956,11 +966,16 @@ impl Sema {
                                 );
                             }
                             bty = self.types.intern_array(val_ty, len);
-                            bv = ConstVal::Aggregate {
-                                bytes: new_bytes,
-                                relocs: new_relocs,
-                            };
-                            self.const_env[fi].insert(vname.clone(), (bv.clone(), bty));
+                            self.const_env[fi].insert(
+                                vname.clone(),
+                                (
+                                    ConstVal::Aggregate {
+                                        bytes: new_bytes,
+                                        relocs: new_relocs,
+                                    },
+                                    bty,
+                                ),
+                            );
                         }
                         let is_ref_root = matches!(
                             self.types.get(bty),
@@ -1039,10 +1054,8 @@ impl Sema {
                         if ok {
                             let fsz = self.types.size_of(cur_ty) as usize;
                             let val_mat = self.materialize_const_val(val, cur_ty);
-                            if let ConstVal::Aggregate {
-                                ref mut bytes,
-                                ref mut relocs,
-                            } = bv
+                            if let Some((ConstVal::Aggregate { bytes, relocs }, _)) =
+                                self.const_env.get_mut(fi).and_then(|f| f.get_mut(&vname))
                             {
                                 let (target_bytes, target_relocs) = if is_ref_root {
                                     if let Some(HirReloc::Bytes {
@@ -1051,7 +1064,7 @@ impl Sema {
                                         ..
                                     }) = relocs.first_mut()
                                     {
-                                        (rb, sub_relocs)
+                                        (Rc::make_mut(rb), Rc::make_mut(sub_relocs))
                                     } else {
                                         return Ok(());
                                     }
@@ -1071,9 +1084,6 @@ impl Sema {
                                         &mut target_bytes[total_off..total_off + fsz],
                                         target_relocs,
                                     );
-                                    if let Some(f) = self.const_env.get_mut(fi) {
-                                        f.insert(vname, (bv, bty));
-                                    }
                                 }
                             }
                         }
@@ -4308,11 +4318,11 @@ impl Sema {
                                 bytes: fat_bytes,
                                 relocs: vec![HirReloc::Bytes {
                                     offset: 0,
-                                    bytes: sub_bytes,
+                                    bytes: Rc::new(sub_bytes),
                                     align: al,
                                     addend: 0,
                                     mutable: false,
-                                    sub_relocs: Vec::new(),
+                                    sub_relocs: Rc::new(Vec::new()),
                                 }],
                             },
                             ref_ty,

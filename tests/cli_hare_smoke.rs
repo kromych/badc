@@ -1150,6 +1150,61 @@ fn cli_hare_test_build_selects_every_modules_test_sources() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// On macOS Hare's runtime starts from the C library's `main`, as the
+/// `hare` driver's platform table has it: the `libc` tag selects its
+/// sources, the root's `main` is `.main`, and the runtime runs the `@init`
+/// table and, in a test build without the `test` module, badc's runner the
+/// `@test` table, both bounded by ld64's section symbols.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn cli_hare_macos_runtime_starts_from_the_c_main() {
+    let dir = temp_dir("macos_libc_rt");
+    let rt = dir.join("lib").join("rt");
+    std::fs::create_dir_all(&rt).unwrap();
+    std::fs::write(
+        rt.join("start+libc.ha"),
+        r#"@symbol(".main") fn hare_main() void;
+@symbol("section$start$__DATA$__hare_init") const init_start: [*]*fn() void;
+@symbol("section$end$__DATA$__hare_init") const init_end: [*]*fn() void;
+export @symbol("main") fn start(argc: int, argv: nullable *opaque) int = {
+	const n = (&init_end: uintptr - &init_start: uintptr): size / size(*fn() void);
+	for (let i = 0z; i < n; i += 1) init_start[i]();
+	hare_main();
+	return 0;
+};
+"#,
+    )
+    .unwrap();
+    std::fs::write(rt.join("start-libc.ha"), "this is not Hare\n").unwrap();
+    let app = dir.join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(
+        app.join("m.ha"),
+        r#"@symbol("exit") fn c_exit(status: int) never;
+let x: int = 0;
+@init fn setup() void = { x += 5; };
+@test fn t() void = c_exit(x + 2);
+export fn main() void = c_exit(x);
+"#,
+    )
+    .unwrap();
+    for (subcmd, want) in [("run", 5), ("test", 7)] {
+        let out = Command::new(badc_bin())
+            .args(["--hare", subcmd, "--target=macos-aarch64", "-L"])
+            .arg(dir.join("lib"))
+            .arg(&app)
+            .output()
+            .expect("badc --hare");
+        assert_eq!(
+            out.status.code(),
+            Some(want),
+            "{subcmd}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Hare code keeps the x86-64 frame pointer at `-O` too, since the
 /// runtime's backtraces walk the chain of frame records.
 #[test]

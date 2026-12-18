@@ -69,6 +69,8 @@ struct ModuleCompileCfg<'a> {
     is_test: bool,
     emit_native_init: bool,
     rename_user_main: bool,
+    /// The symbol of the root module's `main`, when not `main`.
+    main_sym: Option<&'a str>,
     extra_src: Option<(&'a str, &'a str)>,
     defines: &'a [String],
 }
@@ -238,8 +240,27 @@ fn parse_namespace(ns: &str) -> Result<String, String> {
     }
 }
 
+/// A target's entry in the `hare` driver's platform table.
+#[derive(Clone, Copy)]
+struct Platform {
+    /// The runtime starts from the C library's `main`: the `libc` tag
+    /// selects its sources and the root's `main` is `.main`.
+    need_libc: bool,
+}
+
+fn platform(target: Target) -> Option<Platform> {
+    match target {
+        Target::LinuxX64 | Target::LinuxAarch64 => Some(Platform { need_libc: false }),
+        Target::MacOSAarch64 => Some(Platform { need_libc: true }),
+        Target::WindowsX64 | Target::WindowsAarch64 => None,
+    }
+}
+
 fn default_tags(target: Target, is_test: bool) -> BTreeSet<String> {
     let mut tags = BTreeSet::new();
+    if platform(target).is_some_and(|p| p.need_libc) {
+        tags.insert(String::from("libc"));
+    }
     match target {
         Target::LinuxX64 => {
             tags.insert(String::from("linux"));
@@ -792,6 +813,8 @@ fn compile_hare_module(
     opts.emit_native_init_funcs = cfg.emit_native_init;
     if cfg.rename_user_main {
         opts.main_sym = String::from("__badc_user_main");
+    } else if let Some(sym) = cfg.main_sym {
+        opts.main_sym = String::from(sym);
     }
     if cfg.is_root {
         opts.defines = cli.defines.clone();
@@ -1083,6 +1106,7 @@ fn emit_rt_fallback(
             is_test: false,
             emit_native_init: false,
             rename_user_main: false,
+            main_sym: None,
             extra_src: Some(("<badc_rt_fallback>", &rt_stub)),
             defines: &[],
         },
@@ -1091,21 +1115,30 @@ fn emit_rt_fallback(
     Ok(stub_o)
 }
 
-fn emit_elf_test_runner(
+fn emit_table_test_runner(
     cli: &BuildCli,
     module_tds: &BTreeMap<String, String>,
     work_dir: &Path,
+    main_sym: Option<&str>,
 ) -> Result<PathBuf, String> {
-    let runner_src = "\
-type __badc_test_entry = struct { name: str, func: *fn() void };\n\
-@symbol(\"__hare_test_array_start\") const __badc_ts: [*]__badc_test_entry;\n\
-@symbol(\"__hare_test_array_end\") const __badc_te: [*]__badc_test_entry;\n\
-export fn main() void = {\n\
+    let (start, end) = match cli.target {
+        Target::MacOSAarch64 => (
+            "section$start$__DATA$__hare_test",
+            "section$end$__DATA$__hare_test",
+        ),
+        _ => ("__hare_test_array_start", "__hare_test_array_end"),
+    };
+    let runner_src = format!(
+        "type __badc_test_entry = struct {{ name: str, func: *fn() void }};\n\
+@symbol(\"{start}\") const __badc_ts: [*]__badc_test_entry;\n\
+@symbol(\"{end}\") const __badc_te: [*]__badc_test_entry;\n\
+export fn main() void = {{\n\
     const n = ((&__badc_te: uintptr - &__badc_ts: uintptr): size) / size(__badc_test_entry);\n\
-    for (let i = 0z; i < n; i += 1) {\n\
+    for (let i = 0z; i < n; i += 1) {{\n\
         __badc_ts[i].func();\n\
-    };\n\
-};\n";
+    }};\n\
+}};\n"
+    );
     let runner_o = work_dir.join("999_test_runner.o");
     compile_hare_module(
         &[],
@@ -1117,7 +1150,8 @@ export fn main() void = {\n\
             is_test: false,
             emit_native_init: false,
             rename_user_main: false,
-            extra_src: Some(("<badc_test_runner>", runner_src)),
+            main_sym,
+            extra_src: Some(("<badc_test_runner>", &runner_src)),
             defines: &[],
         },
         &runner_o,
@@ -1184,13 +1218,13 @@ fn execute(cli: &BuildCli) -> Result<i32, String> {
     }
 
     let search_roots = collect_search_roots(cli);
-    let use_linux_rt = matches!(cli.target, Target::LinuxX64 | Target::LinuxAarch64)
-        && resolve_module_dir("rt", &search_roots).is_some();
+    let platform =
+        platform(cli.target).filter(|_| resolve_module_dir("rt", &search_roots).is_some());
+    let use_rt = platform.is_some();
     // With the runtime and the `test` module at hand, a test build selects
     // every module's sources with the `test` tag, as `hare test` does: the
     // runtime's test entry then runs the `test` module's runner.
-    let module_runner =
-        is_test && use_linux_rt && resolve_module_dir("test", &search_roots).is_some();
+    let module_runner = is_test && use_rt && resolve_module_dir("test", &search_roots).is_some();
     let dep_tags = if module_runner {
         &root_tags
     } else {
@@ -1203,13 +1237,13 @@ fn execute(cli: &BuildCli) -> Result<i32, String> {
         root_files,
         &search_roots,
         dep_tags,
-        use_linux_rt,
+        use_rt,
         is_test,
     )?;
     // The runtime names its linker script among its sources.
     let hare_sc = (graph.files.values())
         .find_map(|m| m.sc_files.first().cloned())
-        .filter(|_| use_linux_rt);
+        .filter(|_| use_rt);
 
     let work_dir = make_temp_dir("badc-hare-build")?;
     let res = build_and_maybe_run(
@@ -1219,7 +1253,7 @@ fn execute(cli: &BuildCli) -> Result<i32, String> {
         &graph.files,
         RuntimeLink {
             script: hare_sc.as_deref(),
-            linux_rt: use_linux_rt,
+            platform,
             module_runner,
         },
         &work_dir,
@@ -1232,8 +1266,8 @@ fn execute(cli: &BuildCli) -> Result<i32, String> {
 struct RuntimeLink<'a> {
     /// The runtime's linker script.
     script: Option<&'a Path>,
-    /// The Linux runtime module is linked, with `rt.abort` and the entry.
-    linux_rt: bool,
+    /// The platform of the linked runtime; None links the library's fallback.
+    platform: Option<Platform>,
     /// The `test` module's runner runs the tests.
     module_runner: bool,
 }
@@ -1250,7 +1284,10 @@ fn build_and_maybe_run(
     let badc_exe = std::env::current_exe()
         .map_err(|e| format!("failed to locate current badc binary: {e}"))?;
     let is_test = cli.subcmd == SubCmd::Test;
-    let emit_native_init = hare_sc.is_none();
+    let emit_native_init = rt.platform.is_none();
+    let libc_main = (rt.platform)
+        .is_some_and(|p| p.need_libc)
+        .then_some(".main");
 
     let mut module_tds: BTreeMap<String, String> = BTreeMap::new();
     let mut objs: Vec<PathBuf> = Vec::new();
@@ -1275,7 +1312,7 @@ fn build_and_maybe_run(
         }
 
         let owned_sources = read_ha_sources(&mf.ha_files)?;
-        let (extra_harness, rename_user_main) = if is_root && is_test && hare_sc.is_none() {
+        let (extra_harness, rename_user_main) = if is_root && is_test && rt.platform.is_none() {
             let (hsrc, ntests) =
                 build_standalone_test_harness(&owned_sources, &module_tds, cli, mod_name)?;
             standalone_test_count = Some(ntests);
@@ -1297,6 +1334,7 @@ fn build_and_maybe_run(
                 is_test: is_root && is_test,
                 emit_native_init,
                 rename_user_main,
+                main_sym: libc_main.filter(|_| is_root),
                 extra_src: extra_harness.as_deref().map(|s| ("<badc_test_harness>", s)),
                 defines: &mf.defines,
             },
@@ -1319,12 +1357,17 @@ fn build_and_maybe_run(
     let missing: Vec<&str> = (badc::hare::RUNTIME_ENTRY_POINTS.iter().copied())
         .filter(|n| !defined_rt.contains(n))
         .collect();
-    if !rt.linux_rt && !missing.is_empty() {
+    if rt.platform.is_none() && !missing.is_empty() {
         objs.push(emit_rt_fallback(cli, &module_tds, work_dir, &missing)?);
     }
 
-    if is_test && hare_sc.is_some() && !rt.module_runner {
-        objs.push(emit_elf_test_runner(cli, &module_tds, work_dir)?);
+    if is_test && rt.platform.is_some() && !rt.module_runner {
+        objs.push(emit_table_test_runner(
+            cli,
+            &module_tds,
+            work_dir,
+            libc_main,
+        )?);
     }
 
     let out_path = match (&cli.output, cli.subcmd) {

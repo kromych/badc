@@ -5634,8 +5634,9 @@ impl BuildId {
 
 /// The link options an ELF image's container takes: `--build-id`, `-z
 /// max-page-size=` (`None` keeps the target's), `-z
-/// pack-relative-relocs`, `--no-apply-dynamic-relocs`, `-z execstack`,
-/// `-Bsymbolic` (`DT_SYMBOLIC` and `DF_SYMBOLIC`).
+/// pack-relative-relocs`, `--no-apply-dynamic-relocs`, `-z execstack`, `-z
+/// stack-size=` (`PT_GNU_STACK`'s `p_memsz`), `-Bsymbolic` (`DT_SYMBOLIC`
+/// and `DF_SYMBOLIC`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ElfImageOptions {
     pub build_id: BuildId,
@@ -5643,6 +5644,7 @@ pub struct ElfImageOptions {
     pub pack_relative_relocs: bool,
     pub no_apply_dynamic_relocs: bool,
     pub exec_stack: bool,
+    pub stack_size: u64,
     pub symbolic: bool,
 }
 
@@ -5724,6 +5726,31 @@ pub struct MachOImageOptions {
     pub min_os: Option<u32>,
     pub header_pad: u64,
     pub header_pad_max_install_names: bool,
+    /// `-stack_size`: the main thread's stack size `LC_MAIN` records;
+    /// zero keeps the kernel's default.
+    pub stack_size: u64,
+}
+
+impl MachOImageOptions {
+    /// The size ld64's `-stack_size` takes: hexadecimal with or without
+    /// `0x`, a multiple of the page, and on arm64 at most 512 MiB.
+    pub fn parse_stack_size(size: &str) -> Result<u64, String> {
+        let digits = size.strip_prefix("0x").unwrap_or(size);
+        let n = u64::from_str_radix(digits, 16)
+            .map_err(|_| format!("-stack_size `{size}` is not hexadecimal"))?;
+        let page = crate::c5::layout::MACHO_PAGE_SIZE as u64;
+        if n % page != 0 {
+            return Err(format!(
+                "-stack_size `{size}` is not a multiple of the {page:#x}-byte page"
+            ));
+        }
+        if n > 0x2000_0000 {
+            return Err(format!(
+                "-stack_size `{size}` exceeds 512 MiB, the arm64 limit"
+            ));
+        }
+        Ok(n)
+    }
 }
 
 impl Default for NativeOptions {
@@ -5804,6 +5831,7 @@ impl NativeOptions {
                 min_os: None,
                 header_pad: 0,
                 header_pad_max_install_names: false,
+                stack_size: 0,
             },
             patchable_function_entry: PatchableEntry::NONE,
             profiling: Profiling::OFF,

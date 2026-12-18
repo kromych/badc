@@ -218,6 +218,8 @@ pub struct LdsOptions {
     /// without either, an input's executable `.note.GNU-stack` makes the
     /// stack executable, see [`crate::c5::linker::resolve_exec_stack`].
     pub exec_stack: Option<bool>,
+    /// `-z stack-size=`: `PT_GNU_STACK`'s `p_memsz`.
+    pub stack_size: u64,
     /// `--warn-execstack` (`Some(true)`) / `--no-warn-execstack`.
     pub warn_execstack: Option<bool>,
     /// Cleared by `--no-warn-rwx-segments`: a segment the image loads
@@ -313,6 +315,7 @@ impl Default for LdsOptions {
             apply_dynamic_relocs: true,
             emit_relocs: false,
             exec_stack: None,
+            stack_size: 0,
             warn_execstack: None,
             warn_rwx_segments: true,
             textrel: TextRelCheck::Warn,
@@ -354,6 +357,7 @@ impl LdsOptions {
         for kw in z.iter() {
             match kw {
                 ZKeyword::ExecStack(on) => self.exec_stack = Some(on),
+                ZKeyword::StackSize(n) => self.stack_size = n,
                 ZKeyword::PackRelativeRelocs(on) => self.pack_relative_relocs = on,
                 ZKeyword::MaxPageSize(n) => self.max_page_size = n,
                 ZKeyword::CommonPageSize(n) => self.common_page_size = Some(n),

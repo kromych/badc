@@ -3250,7 +3250,7 @@ impl<'a> ElfImageWriter<'a> {
             0,
             0,
             0,
-            0,
+            self.build.elf.stack_size,
             16,
         );
         if self.loader_tables {

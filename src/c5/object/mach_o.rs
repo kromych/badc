@@ -977,9 +977,9 @@ fn build_version(minos: u32, sdk: u32) -> Vec<u8> {
     out
 }
 
-/// `LC_MAIN` -- file offset of the entry point, plus a stack-size hint
-/// (zero = use the kernel default).
-fn main_command(entry_file_offset: u64) -> Vec<u8> {
+/// `LC_MAIN` -- the entry point's file offset and the main thread's stack
+/// size, zero for the kernel's default.
+fn main_command(entry_file_offset: u64, stacksize: u64) -> Vec<u8> {
     let mut out = Vec::with_capacity(ENTRY_POINT_COMMAND_SIZE);
     write_struct(
         &mut out,
@@ -987,7 +987,7 @@ fn main_command(entry_file_offset: u64) -> Vec<u8> {
             cmd: LC_MAIN,
             cmdsize: ENTRY_POINT_COMMAND_SIZE as u32,
             entryoff: entry_file_offset,
-            stacksize: 0, // kernel default
+            stacksize,
         },
     );
     debug_assert_eq!(out.len(), ENTRY_POINT_COMMAND_SIZE);
@@ -2941,7 +2941,8 @@ impl<'a> MachOWriter<'a> {
             None if self.is_dylib => {}
             None => {
                 let entry_native = self.c5_entry.unwrap_or(build.entry_offset as u64);
-                lcs.push(main_command(l.entry_file_offset + entry_native));
+                let entry = l.entry_file_offset + entry_native;
+                lcs.push(main_command(entry, build.mach_o.stack_size));
             }
         }
         lcs.push(code_signature_command(le.signature_off, le.signature_size));
@@ -3655,6 +3656,23 @@ mod tests {
         assert!(free(&build) >= MAX_PATH_LEN);
         build.mach_o.header_pad = 0x3000;
         assert!(free(&build) >= 0x3000);
+    }
+
+    /// `-stack_size` is the stack size `LC_MAIN` records.
+    #[test]
+    fn lc_main_records_the_stack_size() {
+        let stacksize = |build: &Build| {
+            let bytes = write(&tiny_program(), build).unwrap().image;
+            let mut p = 32usize;
+            while read_u32(&bytes, p) != LC_MAIN {
+                p += read_u32(&bytes, p + 4) as usize;
+            }
+            u64::from_le_bytes(bytes[p + 16..p + 24].try_into().unwrap())
+        };
+        let mut build = tiny_build();
+        assert_eq!(stacksize(&build), 0);
+        build.mach_o.stack_size = 0x1000_0000;
+        assert_eq!(stacksize(&build), 0x1000_0000);
     }
 
     #[test]

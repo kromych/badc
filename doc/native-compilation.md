@@ -330,8 +330,11 @@ keywords, `--build-id`, `--whole-archive` spans, `--start-group` / `--end-group`
 export control (`--export-all`, `--export-data`). For a Mach-O target it
 takes ld64's `-headerpad <hex>`, the least free space after the load
 commands; `-headerpad_max_install_names`, room for `install_name_tool` to
-rewrite each dylib path in place; and `-search_paths_first`, the order badc
-searches by default. `-Wl,-v` prints the linker's version line. `--help`
+rewrite each dylib path in place; `-stack_size <hex>`, the main thread's
+stack size `LC_MAIN` records, a multiple of the 16 KiB page up to 512 MiB;
+and `-search_paths_first`, the order badc searches by default. For an ELF
+target `-z stack-size=` is the size `PT_GNU_STACK` records (`p_memsz`), read
+as GNU ld reads it. `-Wl,-v` prints the linker's version line. `--help`
 lists the image options. A link option badc does not implement is refused by
 name.
 

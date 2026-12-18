@@ -41,6 +41,8 @@ Output mode -- pick at most one (defaults to a native binary):
                            name no library (flat lookup).
   -bundle_loader <exe>     A bundle binds what <exe> exports to the
                            main executable.
+  -Wl,-stack_size,<hex>    ld64's: the main thread's stack size a
+                           Mach-O executable's LC_MAIN records.
   --list-symbols           Print built-in keywords / library calls /
                            constants and exit.
   --list-diagnostics       Print the diagnostic catalog -- code,
@@ -207,6 +209,7 @@ Multi-TU knobs:
                            SHA-1; fast: lld's 8-byte XXH3), -z
                            max-page-size=, -z
                            [no]pack-relative-relocs, -z [no]execstack,
+                           -z stack-size= (PT_GNU_STACK's size),
                            --[no-]warn-execstack,
                            --[no-]warn-rwx-segments, -z now, -z [no]text,
                            --no-apply-dynamic-relocs, --strip-debug

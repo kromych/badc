@@ -640,6 +640,7 @@ impl Cli {
                 pack_relative_relocs: link.z.pack_relative_relocs(),
                 no_apply_dynamic_relocs: !link.apply_dynamic_relocs,
                 exec_stack,
+                stack_size: link.z.stack_size().unwrap_or(0),
                 symbolic: link.symbolic && self.mode == Mode::SharedLibrary,
             },
         }
@@ -710,6 +711,11 @@ impl Cli {
                 String::from("-undefined"),
                 "it is ld64's, for a Mach-O image",
             )
+        } else if !mach_o && link.mach_o.stack_size != 0 {
+            (
+                String::from("-stack_size"),
+                "it is ld64's, for a Mach-O image",
+            )
         } else if !mach_o && (link.mach_o != Default::default() || link.bundle_loader.is_some()) {
             (
                 String::from("-bundle / -bundle_loader / -flat_namespace"),
@@ -719,6 +725,11 @@ impl Cli {
             (
                 String::from("-bundle_loader"),
                 "it names a bundle's loader, and -bundle is absent",
+            )
+        } else if link.mach_o.stack_size != 0 && shared {
+            (
+                String::from("-stack_size"),
+                "it sizes a main executable's stack",
             )
         } else if let Some((kw, why)) = z_refusal {
             (format!("-z {}", kw.name()), why)
@@ -2974,6 +2985,11 @@ impl Parser {
                         "badc: error: -headerpad size `{size}` is not hexadecimal"
                     ))
                 })?;
+            }
+            "-stack_size" => {
+                let size = operand(iter, "badc: error: -stack_size requires a size")?;
+                link.mach_o.stack_size = badc::MachOImageOptions::parse_stack_size(&size)
+                    .map_err(|e| ParseError::diag(format!("badc: error: {e}")))?;
             }
             // ld64 searches each directory for the dylib, then the archive,
             // before the next one; `find_library` keeps that order.
@@ -6049,6 +6065,36 @@ mod tests {
             reject(&[mac, "-Wl,-headerpad,1k", "a.c"])
                 .0
                 .contains("not hexadecimal")
+        );
+    }
+
+    /// ld64's `-stack_size` is hexadecimal with or without `0x`, a
+    /// multiple of the page, at most 512 MiB on arm64, and sizes a main
+    /// executable's stack only.
+    #[test]
+    fn ld64_stack_size_parses_and_applies_to_a_main_executable() {
+        let mac = "--target=macos-aarch64";
+        for (arg, size) in [("0x10000000", 0x1000_0000), ("4000000", 0x400_0000)] {
+            let cli = parse(&[mac, &format!("-Wl,-stack_size,{arg}"), "a.c"]);
+            assert_eq!(cli.link.mach_o.stack_size, size, "{arg}");
+            assert_eq!(cli.link_refusal(false), None, "{arg}");
+        }
+        for (arg, why) in [
+            ("1m", "not hexadecimal"),
+            ("0x4001", "not a multiple of the 0x4000-byte page"),
+            ("0x20004000", "exceeds 512 MiB"),
+        ] {
+            let err = reject(&[mac, &format!("-Wl,-stack_size,{arg}"), "a.c"]).0;
+            assert!(err.contains(why), "{arg}: {err}");
+        }
+        let refusal = |args: &[&str]| parse(args).link_refusal(false).map(|r| r.1);
+        assert_eq!(
+            refusal(&[mac, "-shared", "-Wl,-stack_size,0x10000", "a.c"]),
+            Some("it sizes a main executable's stack")
+        );
+        assert_eq!(
+            refusal(&["--target=linux-x64", "-Wl,-stack_size,0x10000", "a.c"]),
+            Some("it is ld64's, for a Mach-O image")
         );
     }
 

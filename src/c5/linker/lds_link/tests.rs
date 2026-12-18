@@ -1437,6 +1437,28 @@ fn an_executable_stack_note_makes_the_stack_executable() {
     }
 }
 
+/// `-z stack-size=` is `PT_GNU_STACK`'s `p_memsz`, with no file bytes.
+#[test]
+fn the_stack_size_keyword_sizes_the_stack_segment() {
+    let script = parse_linker_script("SECTIONS { . = 0x400000; .text : { *(.text) } }").unwrap();
+    for size in [0, 0x1000_0000] {
+        let o = TestObj::new()
+            .sec(".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 4, &[0xc3])
+            .sym("_start", STB_GLOBAL, STT_FUNC, 1, 0, 1);
+        let objs = alloc::vec![parse_lds_object("s.o", o.build(EM_X86_64)).unwrap()];
+        let mut opts = LdsOptions::default();
+        let mut z = ZKeywords::default();
+        z.push(ZKeyword::StackSize(size));
+        opts.take_z_keywords(&z).expect("takes the keyword");
+        let res = link_with_script(&script, objs, &opts).expect("links");
+        let stack = image_phdrs(&res.image)
+            .into_iter()
+            .find(|p| p.p_type == PT_GNU_STACK)
+            .expect("PT_GNU_STACK");
+        assert_eq!((stack.p_memsz, stack.p_filesz), (size, 0));
+    }
+}
+
 /// The warnings for a loaded segment that is readable, writable and
 /// executable and for an executable thread-local one, naming the output;
 /// `--no-warn-rwx-segments` withholds both, and a layout keeping code and

@@ -11540,8 +11540,8 @@ fn an_executable_stack_note_follows_gnu_lds_rule_in_every_link() {
             .expect("run badc");
         let err = String::from_utf8_lossy(&out.stderr).into_owned();
         assert!(out.status.success(), "{kind} {ld_opts:?}: {err}");
-        let flags = gnu_stack_flags(&std::fs::read(&image).expect("read the image"));
-        (flags.expect("PT_GNU_STACK") & 1 != 0, err)
+        let stack = gnu_stack(&std::fs::read(&image).expect("read the image"));
+        (stack.expect("PT_GNU_STACK").0 & 1 != 0, err)
     };
     let by_input = "x.o: requires executable stack";
     let by_option = "enabling an executable stack because of -z execstack";
@@ -11575,6 +11575,97 @@ fn an_executable_stack_note_follows_gnu_lds_rule_in_every_link() {
                 ),
             }
         }
+    }
+}
+
+/// `-z stack-size=` is `PT_GNU_STACK`'s `p_memsz` in each link, read as
+/// GNU ld reads it (`0x` hexadecimal, `0` octal, otherwise decimal); zero
+/// and no keyword leave it zero.
+#[test]
+fn the_stack_size_keyword_sizes_pt_gnu_stack_in_every_link() {
+    let dir = tempdir("stack-size");
+    let src = write_source(&dir, "m.c", "int main(void) { return 0; }\n");
+    let obj = dir.join("m.o");
+    run(
+        Command::new(badc())
+            .args(["-q", "--target=linux-x64", "-c"])
+            .arg(&src)
+            .arg("-o")
+            .arg(&obj),
+        "compile",
+    );
+    let script = write_source(
+        &dir,
+        "t.lds",
+        "ENTRY(main) SECTIONS { . = 0x400000; .text : { *(.text*) } .data : { *(.data*) } }\n",
+    );
+    let image = dir.join("out");
+    for kind in ["hosted", "-T", "--ld"] {
+        for (keyword, size) in [
+            (None, 0),
+            (Some("stack-size=0x10000000"), 0x1000_0000),
+            (Some("stack-size=0100"), 64),
+            (Some("stack-size=0"), 0),
+        ] {
+            let mut cmd = Command::new(badc());
+            let z = keyword.map(|k| ["-z", k]).unwrap_or_default();
+            if kind == "--ld" {
+                cmd.args(["--ld", "-m", "elf_x86_64", "-e", "main"]);
+                cmd.args(z.iter().filter(|a| !a.is_empty()));
+            } else {
+                cmd.arg("--target=linux-x64");
+                if let Some(k) = keyword {
+                    cmd.arg(format!("-Wl,-z,{k}"));
+                }
+                if kind == "-T" {
+                    cmd.arg("-T").arg(&script);
+                }
+            }
+            let _ = std::fs::remove_file(&image);
+            run(cmd.arg(&obj).arg("-o").arg(&image), kind);
+            let stack = gnu_stack(&std::fs::read(&image).expect("read the image"));
+            assert_eq!(stack.map(|s| s.1), Some(size), "{kind} {keyword:?}");
+        }
+    }
+}
+
+/// ld64's `-stack_size` is the stack size `LC_MAIN` records, and on a
+/// macOS host the main thread runs on a stack of that size.
+#[test]
+fn the_stack_size_option_sizes_the_main_threads_stack() {
+    const LC_MAIN: u32 = 0x8000_0028;
+    let dir = tempdir("stack-size-macho");
+    let src = write_source(
+        &dir,
+        "m.c",
+        "#include <string.h>\n\
+         int main(void) {\n\
+             char big[64 << 20];\n\
+             memset(big, 1, sizeof big);\n\
+             return big[0] + big[sizeof big - 1];\n\
+         }\n",
+    );
+    let exe = dir.join("m");
+    run(
+        Command::new(badc())
+            .args(["-q", "--target=macos-aarch64", "-Wl,-stack_size,0x10000000"])
+            .arg(&src)
+            .arg("-o")
+            .arg(&exe),
+        "link",
+    );
+    let file = std::fs::read(&exe).expect("read the image");
+    let main = mach_o_commands(&file)
+        .into_iter()
+        .find(|c| c.0 == LC_MAIN)
+        .expect("LC_MAIN");
+    assert_eq!(
+        u64::from_le_bytes(main.1[16..24].try_into().unwrap()),
+        0x1000_0000
+    );
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        let ran = Command::new(&exe).output().expect("run");
+        assert_eq!(ran.status.code(), Some(2), "{ran:?}");
     }
 }
 
@@ -21765,21 +21856,22 @@ fn the_system_linker_gives_a_badc_object_a_non_executable_stack() {
     let image = std::fs::read(&exe).expect("read the image");
     const PF_W: u32 = 2;
     const PF_R: u32 = 4;
-    assert_eq!(gnu_stack_flags(&image), Some(PF_R | PF_W));
+    assert_eq!(gnu_stack(&image).map(|s| s.0), Some(PF_R | PF_W));
     let ran = Command::new(&exe).output().expect("run");
     assert_eq!(ran.status.code(), Some(7));
 }
 
-/// `p_flags` of an ELF64 image's `PT_GNU_STACK`.
-fn gnu_stack_flags(image: &[u8]) -> Option<u32> {
+/// `p_flags` and `p_memsz` of an ELF64 image's `PT_GNU_STACK`.
+fn gnu_stack(image: &[u8]) -> Option<(u32, u64)> {
     const PT_GNU_STACK: u32 = 0x6474_e551;
     let rd16 = |o: usize| u16::from_le_bytes([image[o], image[o + 1]]) as usize;
     let rd32 = |o: usize| u32::from_le_bytes(image[o..o + 4].try_into().unwrap());
-    let phoff = u64::from_le_bytes(image[0x20..0x28].try_into().unwrap()) as usize;
+    let rd64 = |o: usize| u64::from_le_bytes(image[o..o + 8].try_into().unwrap());
+    let phoff = rd64(0x20) as usize;
     (0..rd16(0x38))
         .map(|i| phoff + i * rd16(0x36))
         .find(|&ph| rd32(ph) == PT_GNU_STACK)
-        .map(|ph| rd32(ph + 4))
+        .map(|ph| (rd32(ph + 4), rd64(ph + 40)))
 }
 
 /// `r_offset` of the image's `R_X86_64_GLOB_DAT` against `name`.

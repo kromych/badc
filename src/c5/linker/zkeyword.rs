@@ -18,6 +18,8 @@ pub enum ZKeyword {
     SeparateCode(bool),
     MaxPageSize(u64),
     CommonPageSize(u64),
+    /// `PT_GNU_STACK`'s `p_memsz`: the stack size the image asks for.
+    StackSize(u64),
     /// A loader policy recorded in `DT_FLAGS_1`.
     LoaderFlag(&'static str),
 }
@@ -74,7 +76,9 @@ impl ZKeyword {
     /// `shared` is a `--shared` link and `placed` an `ET_EXEC` one.
     pub fn in_hosted_link(self, shared: bool, placed: bool) -> ZSupport {
         match self {
-            ZKeyword::ExecStack(_) | ZKeyword::PackRelativeRelocs(_) => ZSupport::Applies,
+            ZKeyword::ExecStack(_) | ZKeyword::PackRelativeRelocs(_) | ZKeyword::StackSize(_) => {
+                ZSupport::Applies
+            }
             ZKeyword::Defs(true) if shared => ZSupport::Applies,
             ZKeyword::Defs(false) if !shared => {
                 ZSupport::Refused("an executable's unresolved reference is an error")
@@ -116,6 +120,7 @@ impl ZKeyword {
             ZKeyword::SeparateCode(on) => pick(on, "separate-code", "noseparate-code"),
             ZKeyword::MaxPageSize(_) => "max-page-size",
             ZKeyword::CommonPageSize(_) => "common-page-size",
+            ZKeyword::StackSize(_) => "stack-size",
             ZKeyword::LoaderFlag(name) => name,
         }
     }
@@ -178,6 +183,13 @@ impl ZKeywords {
         })
     }
 
+    pub fn stack_size(&self) -> Option<u64> {
+        self.get(|kw| match kw {
+            ZKeyword::StackSize(n) => Some(n),
+            _ => None,
+        })
+    }
+
     pub fn pack_relative_relocs(&self) -> bool {
         self.iter()
             .any(|kw| kw == ZKeyword::PackRelativeRelocs(true))
@@ -188,14 +200,24 @@ impl ZKeywords {
     }
 }
 
-/// A page size as `-z max-page-size=` / `common-page-size=` take one:
-/// decimal or `0x` hexadecimal, a power of two.
-pub(crate) fn parse_page_size(body: &str) -> Option<u64> {
-    let n = match body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
-        Some(hex) => u64::from_str_radix(hex, 16).ok()?,
-        None => body.parse::<u64>().ok()?,
+/// A number as GNU ld reads a `-z` keyword's, `strtoul` in base 0:
+/// `0x` hexadecimal, `0` octal, otherwise decimal.
+fn parse_number(body: &str) -> Option<u64> {
+    let (digits, radix) = match body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
+        Some(hex) => (hex, 16),
+        None if body.len() > 1 && body.starts_with('0') => (&body[1..], 8),
+        None => (body, 10),
     };
-    n.is_power_of_two().then_some(n)
+    match digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        true => u64::from_str_radix(digits, radix).ok(),
+        false => None,
+    }
+}
+
+/// A page size as `-z max-page-size=` / `common-page-size=` take one:
+/// a power of two.
+pub(crate) fn parse_page_size(body: &str) -> Option<u64> {
+    parse_number(body).filter(|n| n.is_power_of_two())
 }
 
 /// Read a `-z` keyword; the error names what is wrong with it.
@@ -219,6 +241,12 @@ pub fn parse_z_keyword(kw: &str) -> Result<ZKeyword, String> {
         }
         _ if kw.starts_with("common-page-size=") => {
             ZKeyword::CommonPageSize(size("common-page-size", &kw["common-page-size=".len()..])?)
+        }
+        _ if kw.starts_with("stack-size=") => {
+            let body = &kw["stack-size=".len()..];
+            ZKeyword::StackSize(
+                parse_number(body).ok_or_else(|| format!("invalid stack size `{body}`"))?,
+            )
         }
         _ => match LOADER_FLAGS.iter().find(|&&f| f == kw) {
             Some(&f) => ZKeyword::LoaderFlag(f),
@@ -293,6 +321,24 @@ mod tests {
         assert_eq!(
             parse_z_keyword("common-page-size=4096"),
             Ok(ZKeyword::CommonPageSize(4096))
+        );
+        for (kw, size) in [
+            ("stack-size=0x10000000", 0x1000_0000),
+            ("stack-size=010", 8),
+            ("stack-size=4096", 4096),
+            ("stack-size=0", 0),
+        ] {
+            assert_eq!(parse_z_keyword(kw), Ok(ZKeyword::StackSize(size)), "{kw}");
+        }
+        for body in ["12k", "", "0x", "08", "-1"] {
+            assert_eq!(
+                parse_z_keyword(&format!("stack-size={body}")),
+                Err(format!("invalid stack size `{body}`"))
+            );
+        }
+        assert_eq!(
+            parse_z_keyword("max-page-size=010000"),
+            Ok(ZKeyword::MaxPageSize(0x1000))
         );
         assert_eq!(
             parse_z_keyword("max-page-size=3"),

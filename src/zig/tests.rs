@@ -9724,6 +9724,38 @@ pub fn main() u8 {
     );
 }
 
+/// An assigned target's type is the result type of its element in each
+/// branch of an `if` and each prong of a `switch`, so a tuple literal of
+/// comptime-known numbers there takes runtime element types.
+#[test]
+fn an_assigned_targets_type_reaches_its_element_in_each_branch() {
+    run_zig_both(
+        r#"
+const E = enum { a, b, c };
+fn pick(e: E, wide: bool) u8 {
+    var hi: ?u16 = null;
+    var lo: ?u16 = null;
+    hi, lo = switch (e) {
+        .a => .{ 4, 0 },
+        .b => if (wide) .{ 5, 2 } else .{ 5, 1 },
+        else => .{ null, null },
+    };
+    return @intCast(hi.? * 8 + lo.?);
+}
+pub fn main() u8 {
+    var w = true;
+    _ = &w;
+    var x: u32 = 0;
+    var y: u8 = 0;
+    x, _, y = if (w) .{ 1000, 9, 2 } else .{ 3, 9, 4 };
+    if (x != 1000 or y != 2) return 1;
+    return pick(.b, w);
+}
+"#,
+        42,
+    );
+}
+
 #[test]
 fn the_builtin_target_lists_zigs_architectures_and_systems() {
     run_zig_both(

@@ -1522,6 +1522,14 @@ impl<'a> FnAnalyzer<'a> {
         false
     }
 
+    /// Whether `e` is the bare `_` a destructuring discards an element to.
+    fn is_discard_ident(&self, e: ExprId) -> bool {
+        matches!(
+            &self.sema.files[self.file.0 as usize].ast.expr(e).kind,
+            ExprKind::Ident(n) if n == "_"
+        )
+    }
+
     /// `a, b = value`: each target takes its element of `value`.
     fn check_destructure(
         &mut self,
@@ -1603,6 +1611,8 @@ impl<'a> FnAnalyzer<'a> {
         }
         // The elements take their targets' types as result types: a
         // literal's each, another value's as a tuple when all are typed.
+        // An assigned target is analyzed first and passes its type to its
+        // element of a literal or of a branch.
         let lit = self.sema.files[self.file.0 as usize]
             .ast
             .expr(value)
@@ -1617,18 +1627,29 @@ impl<'a> FnAnalyzer<'a> {
                 _ => None,
             })
             .collect();
+        let mut assigned: Vec<Option<HirExpr>> = (targets.iter())
+            .map(|t| match t {
+                DestructureTarget::Expr(le) if !self.is_discard_ident(*le) => {
+                    Some(self.check_expr(*le, None))
+                }
+                _ => None,
+            })
+            .collect();
+        let elem_tys: Vec<Option<TypeId>> = (tys.iter().zip(&assigned))
+            .map(|(t, a)| t.or(a.as_ref().map(|h| h.ty)))
+            .collect();
         let rhs = match lit {
             ExprKind::Init { ty: None, fields }
                 if fields.len() == targets.len()
                     && fields.iter().all(|f| matches!(f, InitField::Positional(_))) =>
             {
-                self.check_anon_init(&fields, &tys, span)
+                self.check_anon_init(&fields, &elem_tys, span)
             }
             _ => {
                 let all: Option<Vec<TypeId>> = tys.iter().copied().collect();
                 match all.map(|tys| self.sema.tuple_of(&tys)) {
                     Some(tuple) => self.check_expr(value, Some(tuple)),
-                    None => self.check_destructured(value, &tys),
+                    None => self.check_destructured(value, &elem_tys),
                 }
             }
         };
@@ -1720,13 +1741,9 @@ impl<'a> FnAnalyzer<'a> {
                     }
                 }
                 DestructureTarget::Expr(le) => {
-                    if matches!(
-                        &self.sema.files[self.file.0 as usize].ast.expr(*le).kind,
-                        ExprKind::Ident(n) if n == "_"
-                    ) {
+                    let Some(lhs_hir) = assigned[i].take() else {
                         continue;
-                    }
-                    let lhs_hir = self.check_expr(*le, None);
+                    };
                     self.check_assignable(*le, &lhs_hir, span);
                     let val = self.coerce_hir(elem_expr, lhs_hir.ty);
                     out.push(HirStmt::Assign {

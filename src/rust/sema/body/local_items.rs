@@ -807,7 +807,13 @@ impl<'a> BodyChecker<'a> {
                 {
                     *slot = Some(self.sema.modules[self.mod_id].clone());
                 }
-                let key = (self.file, self.cur_local_block_span, s.span, s.name.clone());
+                let key = (
+                    self.file,
+                    self.cur_local_block_span,
+                    s.span,
+                    s.name.clone(),
+                    s.generics.len(),
+                );
                 let gid = if let Some(&cached) = self.sema.local_generic_types.get(&key) {
                     cached
                 } else {
@@ -845,7 +851,13 @@ impl<'a> BodyChecker<'a> {
                 {
                     *slot = Some(self.sema.modules[self.mod_id].clone());
                 }
-                let key = (self.file, self.cur_local_block_span, u.span, u.name.clone());
+                let key = (
+                    self.file,
+                    self.cur_local_block_span,
+                    u.span,
+                    u.name.clone(),
+                    u.generics.len(),
+                );
                 let gid = if let Some(&cached) = self.sema.local_generic_types.get(&key) {
                     cached
                 } else {
@@ -883,7 +895,13 @@ impl<'a> BodyChecker<'a> {
                 {
                     *slot = Some(self.sema.modules[self.mod_id].clone());
                 }
-                let key = (self.file, self.cur_local_block_span, e.span, e.name.clone());
+                let key = (
+                    self.file,
+                    self.cur_local_block_span,
+                    e.span,
+                    e.name.clone(),
+                    e.generics.len(),
+                );
                 let gid = if let Some(&cached) = self.sema.local_generic_types.get(&key) {
                     cached
                 } else {
@@ -926,6 +944,7 @@ impl<'a> BodyChecker<'a> {
                     self.cur_local_block_span,
                     item.span,
                     name.clone(),
+                    generics.len(),
                 );
                 let gid = if let Some(&cached) = self.sema.local_generic_types.get(&key) {
                     cached

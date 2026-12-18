@@ -1088,7 +1088,7 @@ impl<'a> Parser<'a> {
         let (name, _) = self.expect_ident()?;
         self.expect(&TokenKind::Colon)?;
         let ty = self.parse_type()?;
-        let init = if is_extern_item {
+        let init = if is_extern_item || self.at(&TokenKind::Semi) {
             None
         } else {
             self.expect(&TokenKind::Eq)?;

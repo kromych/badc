@@ -1656,7 +1656,7 @@ pub mod any {
     }
 
     impl TypeId {
-        pub fn of<T>() -> TypeId {
+        pub const fn of<T>() -> TypeId {
             TypeId { __id: 0 }
         }
     }
@@ -2495,6 +2495,51 @@ pub mod panic {
         line_: u32,
         col_: u32,
     }
+    #[cfg(any(unix, windows))]
+    static __BADC_CALLER_LOC_CELL: crate::thread::__TlsCell = crate::thread::__TlsCell::new();
+
+    #[cfg(any(unix, windows))]
+    fn __badc_caller_loc_init() -> crate::cell::Cell<*const Location> {
+        crate::cell::Cell::new(core::ptr::null())
+    }
+
+    #[cfg(any(unix, windows))]
+    #[inline]
+    pub fn __badc_caller_loc_swap(loc: *const Location) -> *const Location {
+        let cell = unsafe {
+            &*crate::thread::__tls_get_or_init(&__BADC_CALLER_LOC_CELL, __badc_caller_loc_init)
+        };
+        let prev = cell.get();
+        cell.set(loc);
+        prev
+    }
+
+    #[cfg(any(unix, windows))]
+    #[inline]
+    pub fn __badc_caller_loc_get(fallback: &'static Location) -> &'static Location {
+        let cell = unsafe {
+            &*crate::thread::__tls_get_or_init(&__BADC_CALLER_LOC_CELL, __badc_caller_loc_init)
+        };
+        let ptr = cell.get();
+        if ptr.is_null() {
+            fallback
+        } else {
+            unsafe { &*ptr }
+        }
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    #[inline]
+    pub fn __badc_caller_loc_swap(_loc: *const Location) -> *const Location {
+        core::ptr::null()
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    #[inline]
+    pub fn __badc_caller_loc_get(fallback: &'static Location) -> &'static Location {
+        fallback
+    }
+
     impl Location {
         pub const fn caller() -> &Location {
             static LOC: Location = Location { file_: "<unknown>", line_: 0, col_: 0 };
@@ -2574,6 +2619,7 @@ pub mod panic {
         let _keep: unsafe fn() = __badc_try_unwind;
         let _ = _keep;
         unsafe {
+            let saved_loc = __badc_caller_loc_swap(core::ptr::null());
             let slot = __badc_catch_slot();
             let mut frame = __CatchFrame {
                 jmp: [0u64; 64],
@@ -2594,8 +2640,10 @@ pub mod panic {
             if jumped == 0 {
                 let res = f();
                 __badc_catch_slot().set((*frame_ptr).prev);
+                let _ = __badc_caller_loc_swap(saved_loc);
                 crate::result::Result::Ok(res)
             } else {
+                let _ = __badc_caller_loc_swap(saved_loc);
                 let slot2 = __badc_catch_slot();
                 let cur = slot2.get();
                 if !cur.is_null() {

@@ -13,6 +13,7 @@ pub(crate) mod exhaustiveness;
 pub(crate) mod generics;
 mod resolve;
 pub(crate) mod std_prelude;
+mod track_caller;
 
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::rc::Rc;
@@ -402,6 +403,7 @@ pub(crate) struct Sema {
     pub(crate) types: TypeTable,
     pub(crate) modules: Vec<ModuleScope>,
     pub(crate) fn_sigs: Vec<FnSig>,
+    pub(crate) track_caller_fns: BTreeSet<FnId>,
     pub(crate) extern_fns: Vec<ExternFnSig>,
     pub(crate) globals: Vec<HirGlobal>,
     pub(crate) inherent_methods: HashMap<(TypeId, String), FnId>,
@@ -460,7 +462,7 @@ pub(crate) struct Sema {
     pub(crate) deferred_async_const_cache: BTreeMap<(TypeId, String), GlobalId>,
     pub(crate) static_vals: BTreeMap<GlobalId, ConstVal>,
     pub(crate) local_item_types: BTreeMap<(FileId, Option<TypeId>, Span, Span, String), TypeId>,
-    pub(crate) local_generic_types: BTreeMap<(FileId, Span, Span, String), GenericTypeId>,
+    pub(crate) local_generic_types: BTreeMap<(FileId, Span, Span, String, usize), GenericTypeId>,
     pub(crate) local_traits: BTreeMap<(FileId, Span, String), TraitId>,
     pub(crate) local_impl_spans: BTreeSet<(FileId, Option<TypeId>, Span, Span, String)>,
     pub(crate) derived_partial_eq: BTreeSet<TypeId>,
@@ -545,6 +547,7 @@ impl Sema {
             types: TypeTable::new(),
             modules: Vec::new(),
             fn_sigs: Vec::new(),
+            track_caller_fns: BTreeSet::new(),
             extern_fns: Vec::new(),
             globals: Vec::new(),
             inherent_methods: HashMap::new(),
@@ -1119,6 +1122,8 @@ impl Sema {
                 .all(|(i, f)| f.id.0 as usize == i),
             "HirFn IDs must form a dense 0..N sequence"
         );
+
+        self.rewrite_track_caller_calls(&mut hir_fns);
 
         let extern_fns: Vec<HirExternFn> = self
             .extern_fns
@@ -2045,6 +2050,7 @@ fn is_sema_relevant_attr(a: &Attr) -> bool {
                 | "path"
                 | "cold"
                 | "inline"
+                | "track_caller"
         )
     } else {
         match a.path.last().map(String::as_str) {

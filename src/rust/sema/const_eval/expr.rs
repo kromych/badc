@@ -896,6 +896,151 @@ impl Sema {
                         return Ok((ConstVal::FnRef(fid), fp_ty));
                     }
                 }
+                // Trait associated function referenced as a function pointer in const/static
+                // context (e.g. `A::relative_path`, `A::url` inside `const fn erase<A: ArtifactId>`).
+                if segs.len() >= 2
+                    && let Some(parent_ty) =
+                        self.resolve_type_path_or_assoc(&segs[..segs.len() - 1], mod_id, self_ty)
+                {
+                    let mname = segs.last().unwrap();
+                    let bound_tids: Vec<(crate::rust::sema::TraitId, Vec<TypeId>)> =
+                        if segs.len() == 2 {
+                            self.subst_stack
+                                .last()
+                                .and_then(|s| s.trait_bound_args.get(&segs[0]))
+                                .cloned()
+                                .unwrap_or_default()
+                        } else {
+                            Vec::new()
+                        };
+                    let found_tm = bound_tids
+                        .iter()
+                        .find_map(|(btid, bargs)| {
+                            self.find_trait_impl_method_with_trait_args(
+                                parent_ty,
+                                mname,
+                                Some(*btid),
+                                bargs,
+                            )
+                        })
+                        .or_else(|| self.find_trait_impl_method(parent_ty, mname, None));
+                    if let Some((impl_idx, mut impl_subst, fdecl, fattrs, imp_mod, imp_file)) =
+                        found_tm
+                        && (fdecl.generics.is_empty() || !ty_args.is_empty())
+                    {
+                        let impl_generics = self.trait_impls[impl_idx].block.generics.clone();
+                        let mut mono_args =
+                            Vec::with_capacity(impl_generics.len() + fdecl.generics.len());
+                        for gp in &impl_generics {
+                            match gp {
+                                GenericParam::Type { name, .. } => {
+                                    if let Some(&tid) = impl_subst.types.get(name) {
+                                        mono_args
+                                            .push(crate::rust::sema::generics::MonoArg::Type(tid));
+                                    }
+                                }
+                                GenericParam::Const { name, .. } => {
+                                    if let Some(&(val, _)) = impl_subst.consts.get(name) {
+                                        mono_args
+                                            .push(crate::rust::sema::generics::MonoArg::Const(val));
+                                    }
+                                }
+                            }
+                        }
+                        let mut fn_args_ok = true;
+                        if !fdecl.generics.is_empty() {
+                            let mut ti = 0usize;
+                            for gp in &fdecl.generics {
+                                match gp {
+                                    GenericParam::Type { name, default, .. } => {
+                                        let resolved = match ty_args.get(ti) {
+                                            Some(GenericArg::Type(te)) => {
+                                                ti += 1;
+                                                self.resolve_type(te, mod_id, self_ty).ok()
+                                            }
+                                            None => default.as_ref().and_then(|d| {
+                                                self.resolve_type(d, imp_mod, Some(parent_ty)).ok()
+                                            }),
+                                            _ => None,
+                                        };
+                                        if let Some(tid) = resolved {
+                                            impl_subst.types.insert(name.clone(), tid);
+                                            mono_args.push(
+                                                crate::rust::sema::generics::MonoArg::Type(tid),
+                                            );
+                                        } else {
+                                            fn_args_ok = false;
+                                            break;
+                                        }
+                                    }
+                                    GenericParam::Const {
+                                        name, ty, default, ..
+                                    } => {
+                                        let Ok(cty) =
+                                            self.resolve_type(ty, imp_mod, Some(parent_ty))
+                                        else {
+                                            fn_args_ok = false;
+                                            break;
+                                        };
+                                        let resolved = match ty_args.get(ti) {
+                                            Some(ga @ GenericArg::Const(_)) => {
+                                                ti += 1;
+                                                self.eval_generic_const_arg(
+                                                    ga, cty, mod_id, self_ty, expr.span,
+                                                )
+                                                .ok()
+                                            }
+                                            None => default.as_ref().and_then(|de| {
+                                                self.eval_const_expr(
+                                                    de,
+                                                    Some(cty),
+                                                    imp_mod,
+                                                    Some(parent_ty),
+                                                )
+                                                .ok()
+                                                .and_then(|(cv, _)| cv.as_i128())
+                                            }),
+                                            _ => None,
+                                        };
+                                        if let Some(val) = resolved {
+                                            impl_subst.consts.insert(name.clone(), (val, cty));
+                                            mono_args.push(
+                                                crate::rust::sema::generics::MonoArg::Const(val),
+                                            );
+                                        } else {
+                                            fn_args_ok = false;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if fn_args_ok {
+                            let fid = self.instantiate_mono_fn(
+                                crate::rust::sema::generics::MonoFnKey::TraitMethod {
+                                    impl_idx,
+                                    method_name: mname.clone(),
+                                },
+                                mono_args,
+                                imp_mod,
+                                imp_file,
+                                Some(parent_ty),
+                                &fdecl,
+                                &fattrs,
+                                impl_subst,
+                                expr.span,
+                            )?;
+                            let f = &self.fn_sigs[fid.0 as usize];
+                            let fp_ty = self.types.intern_fn_ptr(FnPtrType {
+                                params: f.params.clone(),
+                                ret: f.ret,
+                                is_c_abi: f.is_c_abi,
+                                is_variadic: false,
+                            });
+                            return Ok((ConstVal::FnRef(fid), fp_ty));
+                        }
+                    }
+                }
                 // Generic function item referenced as a function pointer in const/static context
                 // (e.g. `__arc_waker_clone::<W>`, `write_field_dyn::<T, R, E>`).
                 if let Some(gfid) = self.resolve_generic_fn_path(segs, mod_id) {
@@ -1077,6 +1222,55 @@ impl Sema {
                 ) {
                     return Ok(cv);
                 }
+                if let Some((impl_idx, impl_subst, fdecl, fattrs, imp_mod, imp_file)) = self
+                    .find_trait_impl_method_with_trait_args(
+                        concrete,
+                        item,
+                        req_trait,
+                        &resolved_targs,
+                    )
+                    && fdecl.generics.is_empty()
+                {
+                    let impl_generics = self.trait_impls[impl_idx].block.generics.clone();
+                    let mut mono_args = Vec::with_capacity(impl_generics.len());
+                    for gp in &impl_generics {
+                        match gp {
+                            GenericParam::Type { name, .. } => {
+                                if let Some(&tid) = impl_subst.types.get(name) {
+                                    mono_args.push(crate::rust::sema::generics::MonoArg::Type(tid));
+                                }
+                            }
+                            GenericParam::Const { name, .. } => {
+                                if let Some(&(val, _)) = impl_subst.consts.get(name) {
+                                    mono_args
+                                        .push(crate::rust::sema::generics::MonoArg::Const(val));
+                                }
+                            }
+                        }
+                    }
+                    let fid = self.instantiate_mono_fn(
+                        crate::rust::sema::generics::MonoFnKey::TraitMethod {
+                            impl_idx,
+                            method_name: item.clone(),
+                        },
+                        mono_args,
+                        imp_mod,
+                        imp_file,
+                        Some(concrete),
+                        &fdecl,
+                        &fattrs,
+                        impl_subst,
+                        expr.span,
+                    )?;
+                    let f = &self.fn_sigs[fid.0 as usize];
+                    let fp_ty = self.types.intern_fn_ptr(FnPtrType {
+                        params: f.params.clone(),
+                        ret: f.ret,
+                        is_c_abi: f.is_c_abi,
+                        is_variadic: false,
+                    });
+                    return Ok((ConstVal::FnRef(fid), fp_ty));
+                }
                 Err(RustError::new(
                     Phase::Sema,
                     expr.span,
@@ -1179,6 +1373,35 @@ impl Sema {
                             expr.span,
                         );
                     }
+                }
+                // Handle `core::any::TypeId::of::<T>()` in const context using the
+                // exact same `TypeId(u32)` encoding as runtime `TypeId::of::<T>()`.
+                if let ExprKind::Path { segs, ty_args, .. } = &callee.kind
+                    && segs.len() >= 2
+                    && segs[segs.len() - 2] == "TypeId"
+                    && segs.last().map(String::as_str) == Some("of")
+                    && ty_args.len() == 1
+                    && args.is_empty()
+                    && let Some(type_id_ty) = self.resolve_type_path(
+                        &[
+                            String::new(),
+                            String::from("core"),
+                            String::from("any"),
+                            String::from("TypeId"),
+                        ],
+                        mod_id,
+                        None,
+                    )
+                {
+                    let tid =
+                        self.eval_generic_type_arg(&ty_args[0], mod_id, self_ty, expr.span)?;
+                    return Ok((
+                        ConstVal::Aggregate {
+                            bytes: u64::from(tid.0).to_le_bytes().to_vec(),
+                            relocs: Vec::new(),
+                        },
+                        type_id_ty,
+                    ));
                 }
                 // Handle `size_of::<T>()`, `align_of::<T>()`, `needs_drop::<T>()`, `variant_count::<T>()`.
                 if let ExprKind::Path { segs, ty_args, .. } = &callee.kind

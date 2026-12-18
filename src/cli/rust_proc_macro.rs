@@ -1636,6 +1636,7 @@ fn try_collect_derive_item(
                         derive_qual
                             .get(&(String::from(first), String::from(last)))
                             .copied()
+                            .or_else(|| derive_short.get(last).copied())
                     } else if let Some((src_crate, src_item)) = imported.get(last) {
                         let resolved = resolve_dep_alias(owner, src_crate, dep_map);
                         derive_qual

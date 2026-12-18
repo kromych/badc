@@ -71,7 +71,7 @@ fn ent_pc=5 n_params=0 variadic=false locals=1
     v65  Store { addr=v63, disp=0, value=v64, kind=I32 }  -> -
     v66  ImmData(65)                                      -> -
     v67  Imm(10)                                          -> -
-    v68  CallExt { binding_idx=150, args=[v66, v64, v67], fp_arg_mask=0x0 } -> x3
+    v68  CallExt { binding_idx=151, args=[v66, v64, v67], fp_arg_mask=0x0 } -> x3
     v69  Imm(0)                                           -> -
     v70  ImmData(68)                                      -> -
     v71  Imm(0)                                           -> -
@@ -96,7 +96,7 @@ fn ent_pc=5 n_params=0 variadic=false locals=1
     v90  ImmData(106)                                     -> -
     v91  ImmData(115)                                     -> -
     v92  Imm(36)                                          -> -
-    v93  CallExt { binding_idx=151, args=[v91, v88, v92], fp_arg_mask=0x0 } -> x3
+    v93  CallExt { binding_idx=152, args=[v91, v88, v92], fp_arg_mask=0x0 } -> x3
     v94  CallExt { binding_idx=0, args=[], fp_arg_mask=0x0 } -> x0
     v95  Load { addr=v94, disp=0, kind=I32 }              -> x2
     v96  ImmData(106)                                     -> -
@@ -223,13 +223,13 @@ fn ent_pc=5 n_params=0 variadic=false locals=1
     v217 ImmData(333)                                     -> -
     v218 CallExt { binding_idx=26, args=[v217, v211, v213, v216], fp_arg_mask=0xe } -> x0
     v219 Imm(2048)                                        -> -
-    v220 CallExt { binding_idx=181, args=[v219], fp_arg_mask=0x0 } -> x0
+    v220 CallExt { binding_idx=182, args=[v219], fp_arg_mask=0x0 } -> x0
     v221 ImmData(362)                                     -> -
     v222 Imm(0)                                           -> -
     v223 CallExt { binding_idx=125, args=[v221, v222], fp_arg_mask=0x0, fp_return=true } -> [spill 0]
     v224 Imm(0)                                           -> -
     v225 Imm(0)                                           -> -
-    v226 CallExt { binding_idx=181, args=[v225], fp_arg_mask=0x0 } -> x0
+    v226 CallExt { binding_idx=182, args=[v225], fp_arg_mask=0x0 } -> x0
     v227 ImmData(366)                                     -> -
     v228 Imm(0)                                           -> -
     v229 CallExt { binding_idx=26, args=[v227, v223], fp_arg_mask=0x2 } -> x0

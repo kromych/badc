@@ -18506,6 +18506,91 @@ fn a_data_initializer_holds_a_library_functions_address() {
     }
 }
 
+// Itanium C++ ABI 3.3.5: unloading a Linux shared library runs the
+// handlers it registered with `atexit`. As with gcc's crtbeginS.o, its
+// `.fini_array` calls `__cxa_finalize`, after the destructors of no
+// priority. The runtime's definitions are hidden, as libc_nonshared.a's
+// and libgcc.a's are, so the library exports only its own.
+#[test]
+fn a_shared_library_runs_its_exit_handlers_when_it_unloads() {
+    let dir = tempdir("dso-finalize");
+    write_source(
+        &dir,
+        "lib.c",
+        "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\
+         static void handler(void) { puts(\"handler\"); }\n\
+         __attribute__((constructor)) static void init(void) { atexit(handler); }\n\
+         __attribute__((destructor)) static void fini(void) { puts(\"destructor\"); }\n\
+         __attribute__((destructor(200))) static void fini200(void) { puts(\"destructor 200\"); }\n\
+         int lib_value(const char *s) { char b[16]; strncpy(b, s, 15); b[15] = 0; return b[0]; }\n",
+    );
+    write_source(
+        &dir,
+        "main.c",
+        "#include <dlfcn.h>\n#include <stdio.h>\n\
+         int main(int argc, char **argv) {\n\
+           void *h = argc > 1 ? dlopen(argv[1], RTLD_NOW) : 0;\n\
+           if (!h || dlclose(h)) return 1;\n\
+           puts(\"closed\");\n\
+           return 0; }\n",
+    );
+    let versions = [
+        ("linux-x64", "GLIBC_2.2.5"),
+        ("linux-aarch64", "GLIBC_2.17"),
+    ];
+    for (target, version) in versions {
+        let target_arg = format!("--target={target}");
+        run(
+            Command::new(badc())
+                .args([
+                    "-q",
+                    &target_arg,
+                    "-shared",
+                    "-fPIC",
+                    "-fstack-protector-all",
+                ])
+                .args(["lib.c", "-o", "lib.so"])
+                .current_dir(&dir),
+            "build the shared library",
+        );
+        let bytes = std::fs::read(dir.join("lib.so")).unwrap();
+        let dynsym = elf_symbol_table(&bytes, 11).0;
+        let exported: Vec<&str> = (dynsym.iter())
+            .filter(|r| r.4 != 0)
+            .map(|r| r.0.as_str())
+            .collect();
+        assert_eq!(exported, ["lib_value"], "{target}");
+        let versions = elf_import_versions(&bytes);
+        let finalize = versions.get("__cxa_finalize").map(String::as_str);
+        assert_eq!(finalize, Some(version), "{target}");
+    }
+    if cfg!(target_os = "linux") {
+        let lib = dir.join("libhost.so");
+        run(
+            Command::new(badc())
+                .args(["-q", "-shared", "-fPIC", "lib.c", "-o"])
+                .arg(&lib)
+                .current_dir(&dir),
+            "build the host's shared library",
+        );
+        run(
+            Command::new(badc())
+                .args(["-q", "main.c", "-o", "main"])
+                .current_dir(&dir),
+            "build the loader",
+        );
+        let out = Command::new(dir.join("main"))
+            .arg(&lib)
+            .output()
+            .expect("run");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "destructor\nhandler\ndestructor 200\nclosed\n"
+        );
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+    }
+}
+
 // `#pragma export` names a shared library's objects as it names its
 // functions: an `int`, a pointer and a structure, each loaded by name in
 // another image and written through, the library's own function reading the

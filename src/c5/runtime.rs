@@ -13,9 +13,10 @@
 //! only), which selects the `environ` / `tzname` data and the
 //! `__c5_exit` / `__c5_entry` startup. Passthrough-entry subsystems
 //! (native / EFI), freestanding images and shared libraries leave it
-//! undefined, so the source compiles to nothing for them: no user-mode
-//! CRT import, and no `environ` definition (a library inherits it from
-//! the host process).
+//! undefined: no user-mode CRT import, and no `environ` definition (a
+//! library inherits it from the host process). `__BADC_SHARED__` marks
+//! a shared library that loads the user-mode CRT, whose unload runs its
+//! exit handlers on Linux.
 
 /// Runtime sources compiled + linked alongside the user's
 /// translation units on the native-link path.

@@ -8,6 +8,7 @@ __cmsg_nxthdr __cmsg_nxthdr
 __confstr_chk __confstr_chk
 __cxa_at_quick_exit __cxa_at_quick_exit
 __cxa_atexit __cxa_atexit
+__cxa_finalize __cxa_finalize
 __dprintf_chk __dprintf_chk
 __errno_location __errno_location
 __explicit_bzero_chk __explicit_bzero_chk

@@ -417,3 +417,18 @@ void __c5_entry(void *sp, long image_off) {
 #endif
 
 #endif
+
+// Unloading a Linux shared library runs the handlers registered under its
+// `__dso_handle` (Itanium C++ ABI 3.3.5), from `.fini_array` as crtbeginS.o
+// does; linked first, the entry runs after the destructors of no priority.
+#if defined(__BADC_SHARED__) && defined(__linux__)
+
+#include <stdlib.h>
+
+extern void *__dso_handle;
+
+__attribute__((destructor)) static void __c5_finalize(void) {
+    __cxa_finalize(&__dso_handle);
+}
+
+#endif

@@ -176,6 +176,7 @@ unsigned long long __isoc23_strtoull_l(const char *, char **, int, struct __loca
 #pragma binding(libc::srand,   "srand")
 #pragma binding(libc::rand_r,  "rand_r")
 #pragma binding(libc::__cxa_atexit, "__cxa_atexit")
+#pragma binding(libc::__cxa_finalize, "__cxa_finalize")
 #pragma binding(libc::strtoul, "strtoul")
 #pragma binding(libc::strtoull, "strtoull")
 #pragma binding(libc::mkstemp, "mkstemp")
@@ -570,6 +571,7 @@ _Noreturn void quick_exit(int status);
 int at_quick_exit(void (*handler)(void));
 #ifdef __linux__
 int __cxa_atexit(void (*func)(void *), void *arg, void *dso);
+void __cxa_finalize(void *dso);
 int __cxa_at_quick_exit(void (*func)(void *), void *dso);
 #endif
 int system(const char *cmd);

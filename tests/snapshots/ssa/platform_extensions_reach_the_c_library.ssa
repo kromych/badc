@@ -112,7 +112,7 @@ fn ent_pc=19 n_params=0 variadic=false locals=11
     v92  Imm(2)                                           -> -
     v93  StoreLocal { off=-7, disp=12, value=v92, kind=I32 } -> -
     v94  LocalAddr(-7)                                    -> -
-    v95  CallExt { binding_idx=279, args=[v84], fp_arg_mask=0x0 } -> x0
+    v95  CallExt { binding_idx=280, args=[v84], fp_arg_mask=0x0 } -> x0
     v96  BinopI { op=ne, lhs=v95, rhs_imm=86400 }         -> x0
     terminator Bz { cond=v96, target=b9, fall=b8 }
   block 8  start_pc=0

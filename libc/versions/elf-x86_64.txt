@@ -24,6 +24,7 @@ __cmsg_nxthdr                            GLIBC_2.2.5
 __confstr_chk                            GLIBC_2.4
 __cxa_at_quick_exit                      GLIBC_2.10
 __cxa_atexit                             GLIBC_2.2.5
+__cxa_finalize                           GLIBC_2.2.5
 __dprintf_chk                            GLIBC_2.8
 __environ                                GLIBC_2.2.5
 __errno_location                         GLIBC_2.2.5

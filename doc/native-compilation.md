@@ -366,6 +366,14 @@ first of two weak definitions wins. An ELF link takes archives as GNU ld does:
 A Mach-O or PE link searches every archive until nothing changes, as ld64 and
 link.exe do.
 
+The compiler runtime and the C library sources badc supplies join the link
+last, as an archive whose definitions are hidden, as libgcc.a's and glibc's
+libc_nonshared.a's are: each image binds its own, and a shared library exports
+none of them. A Linux shared library's `.fini_array` calls `__cxa_finalize`
+with its `__dso_handle`, as gcc's crtbeginS.o does, so unloading it runs the
+`atexit` handlers it registered, after its destructors of no priority and
+before the prioritized ones.
+
 ### Undefined and weak references
 
 Each image format follows its own system linker:

@@ -405,7 +405,8 @@ impl EmbeddedSources<'_> {
 
     /// What an embedded source compiles under. The embedded runtime gates
     /// its sections on macros the driver sets per image in `extra`:
-    /// `__BADC_C5_START__` (an entry stub is emitted),
+    /// `__BADC_C5_START__` (an entry stub is emitted), `__BADC_SHARED__` (a
+    /// shared library that loads the user-mode CRT),
     /// `__BADC_WIN_WINMAIN__` (WinMain-shaped entry), `__BADC_WIN_WIDE__`
     /// (wide `wmain` / `wWinMain` entry), `__BADC_WIN_UCRT__` (the link
     /// supplies the UCRT), `__BADC_WIN_VCRT__` (the link names the static
@@ -458,6 +459,9 @@ impl EmbeddedSources<'_> {
                 Some("wmain") => runtime_defines.push(("__BADC_WIN_WIDE__", "1")),
                 _ => {}
             }
+        }
+        if self.cli.mode == Mode::SharedLibrary && links_crt {
+            runtime_defines.push(("__BADC_SHARED__", "1"));
         }
         if ucrt {
             runtime_defines.push(("__BADC_WIN_UCRT__", "1"));
@@ -539,8 +543,13 @@ impl EmbeddedSources<'_> {
         emit.dump_ssa = false;
         let emit = std::sync::Arc::new(emit);
         let this = &*self;
+        // Hidden, as libgcc.a's and libc_nonshared.a's definitions are: a
+        // shared library exports none of them.
+        let hidden = Some(badc::SymVisibility::Hidden);
         let indexed = badc::map_concurrently(&sources, |(label, body)| {
-            let options = this.source_options(label, extra);
+            let options = this
+                .source_options(label, extra)
+                .with_default_visibility(hidden);
             badc::source_definitions(body, target, &options).map(|names| (options, names))
         });
         let mut members = Vec::new();

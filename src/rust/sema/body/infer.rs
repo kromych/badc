@@ -116,6 +116,11 @@ impl<'a> BodyChecker<'a> {
                 let (act_el, act_len) = match self.sema.types.get(actual).clone() {
                     TypeKind::Array { elem, len } => (elem, len),
                     TypeKind::Slice(elem) => (elem, 0),
+                    TypeKind::Ref { inner, .. } => match self.sema.types.get(inner).clone() {
+                        TypeKind::Array { elem, len } => (elem, len),
+                        TypeKind::Slice(elem) => (elem, 0),
+                        _ => (actual, 0),
+                    },
                     _ => (actual, 0),
                 };
                 let resolved_el = self.resolve_partial_type_expr(el, act_el)?;

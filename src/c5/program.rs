@@ -699,8 +699,12 @@ impl Program {
             base: base as i64,
         };
         // A pointer slot's bytes hold its target's offset, which the remap
-        // below moves in the relocation record alone.
-        let moved = |r: &DataReloc| crate::c5::layout::in_zero_region(r.target_offset as i64);
+        // below moves in the relocation record alone. The target follows its
+        // anchor's object, which an offset before that object leaves.
+        let moved = |r: &DataReloc| {
+            crate::c5::layout::in_zero_region(r.target_anchor as i64)
+                || crate::c5::layout::in_zero_region(r.target_offset as i64)
+        };
         let slots = |relocs: &[DataReloc]| -> BTreeSet<u64> {
             relocs
                 .iter()

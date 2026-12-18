@@ -364,6 +364,7 @@ const LINKED_IMAGE_RUN_FIXTURES: &[&str] = &[
     "merged_chain_empty_edge_block.c",
     "address_retested_after_calls.c",
     "inlined_struct_return_lifetime.c",
+    "const_address_cast_and_arith.c",
     // Stores to the C library's getopt state, a data import, which only the
     // object-then-link path writes correctly on ELF.
     "getopt_long_permutes_operands.c",
@@ -1941,13 +1942,12 @@ fn interp_abort_ends_the_program_abnormally() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "before\n");
 }
 
-// The address constants a function designator builds keep their offsets in
-// the image `-o` writes, under `--jit` and under `--interp`.
-#[test]
-fn function_designator_address_constants_keep_their_offsets() {
+/// Build fixture `name` at -O0 and -O and expect exit 0 from the image `-o`
+/// writes, under `--jit` and under `--interp`.
+fn fixture_exits_zero_in_every_mode(name: &str) {
     let badc = env!("CARGO_BIN_EXE_badc");
-    let src = fixtures_dir().join("function_designator_address_constants.c");
-    let dir = TempDir::new("badc-fn-address-constants");
+    let src = fixtures_dir().join(name);
+    let dir = TempDir::new("badc-fixture-modes");
     for opt in ["-O0", "-O"] {
         let exe = dir.join(format!("p{opt}{}", std::env::consts::EXE_SUFFIX));
         let out = Command::new(badc)
@@ -1959,11 +1959,11 @@ fn function_designator_address_constants_keep_their_offsets() {
             .expect("run badc");
         assert!(
             out.status.success(),
-            "-o {opt}: {}",
+            "{name} -o {opt}: {}",
             String::from_utf8_lossy(&out.stderr)
         );
         let run = Command::new(&exe).output().expect("run image");
-        assert_eq!(run.status.code(), Some(0), "-o {opt}");
+        assert_eq!(run.status.code(), Some(0), "{name} -o {opt}");
         for mode in ["--jit", "--interp"] {
             let out = Command::new(badc)
                 .arg(mode)
@@ -1971,9 +1971,24 @@ fn function_designator_address_constants_keep_their_offsets() {
                 .arg(&src)
                 .output()
                 .expect("run badc");
-            assert_eq!(out.status.code(), Some(0), "{mode} {opt}");
+            assert_eq!(out.status.code(), Some(0), "{name} {mode} {opt}");
         }
     }
+}
+
+// The address constants a function designator builds keep their offsets in
+// the image `-o` writes, under `--jit` and under `--interp`.
+#[test]
+fn function_designator_address_constants_keep_their_offsets() {
+    fixture_exits_zero_in_every_mode("function_designator_address_constants.c");
+}
+
+// An initializer `(uintptr_t)&a - n`, a constant gcc and clang accept (C17
+// 6.6p10), keeps its offset when `a` starts the unit's zero-filled storage.
+// No header the fixture includes declares an object that would precede `a`.
+#[test]
+fn address_constants_before_the_first_zero_filled_object_keep_their_offsets() {
+    fixture_exits_zero_in_every_mode("const_address_cast_and_arith.c");
 }
 
 /// `main` declared with a third parameter receives the environment vector

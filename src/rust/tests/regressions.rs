@@ -6990,3 +6990,95 @@ fn main() -> i32 {
         42,
     );
 }
+
+#[test]
+fn flowey_sema_and_track_caller() {
+    run_rust_both(
+        r#"
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
+use std::panic::Location;
+use std::pin::Pin;
+
+fn pin_unsized_sum(mut buf: [u8; 3]) -> u8 {
+    let mut p: Pin<&mut [u8]> = Pin::new(&mut buf[..]);
+    let p2 = p.as_mut();
+    let s: &[u8] = p2.as_ref().get_ref();
+    s[0] + s[1] + s[2]
+}
+
+fn join_os_strings(parts: &[OsString]) -> OsString {
+    parts.join(OsStr::new(":"))
+}
+
+fn call_fnonce<F: FnOnce(u32) -> u32>(f: F, x: u32) -> u32 {
+    f(x)
+}
+
+fn dyn_fn_box_ref() -> u32 {
+    let f: Box<dyn Fn(u32) -> u32> = Box::new(|x| x + 7);
+    call_fnonce(&f, 35)
+}
+
+fn btree_entry_and_cloned(flag: bool) -> (usize, Option<u32>, Option<u32>) {
+    let mut m = BTreeMap::new();
+    m.entry(1u32).or_insert(Vec::new()).push(10u32);
+    let mut vmap = BTreeMap::new();
+    vmap.insert(1u32, 42u32);
+    let cloned = vmap.get(&1u32).cloned();
+    let (a, b) = flag.then(|| (11u32, 22u32)).unzip();
+    let name: Option<String> = Some(String::from("ok"));
+    let mut shadow_len = 0usize;
+    if let Some(name) = name {
+        shadow_len = name.len();
+    }
+    (m[&1u32].len() + shadow_len, cloned, a.zip(b).map(|(x, y)| x + y))
+}
+
+#[track_caller]
+fn tc_leaf() -> u32 {
+    Location::caller().line()
+}
+
+#[track_caller]
+fn tc_generic<T>(_x: T) -> u32 {
+    tc_leaf()
+}
+
+fn tc_in_closure() -> u32 {
+    let f = || tc_leaf();
+    f()
+}
+
+fn main() -> i32 {
+    let ps = pin_unsized_sum([10, 20, 12]);
+    let joined = join_os_strings(&[OsString::from("a"), OsString::from("b")]);
+    let df = dyn_fn_box_ref();
+    let (n, cl, unz) = btree_entry_and_cloned(true);
+
+    let l_direct = Location::caller().line();
+    let l_leaf = tc_leaf();
+    let l_gen = tc_generic(123u32);
+    let l_clos = tc_in_closure();
+    let l_after = tc_leaf();
+
+    if ps == 42
+        && joined == OsString::from("a:b")
+        && df == 42
+        && n == 3
+        && cl == Some(42)
+        && unz == Some(33)
+        && l_leaf == l_direct + 1
+        && l_gen == l_direct + 2
+        && l_clos < l_direct
+        && l_after == l_direct + 4
+    {
+        42
+    } else {
+        1
+    }
+}
+"#,
+        42,
+    );
+}

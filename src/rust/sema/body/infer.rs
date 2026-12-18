@@ -4839,6 +4839,21 @@ impl<'a> BodyChecker<'a> {
             ExprKind::Match { arms, .. } => arms
                 .iter()
                 .find_map(|a| self.scan_expr_for_extend_elem_ty(var, &a.body, default_nums)),
+            ExprKind::Closure { params, body, .. } => {
+                let mark = self.hint_env.len();
+                for cp in params {
+                    if let Some(pte) = cp.ty.as_ref().filter(|te| !type_expr_has_infer(te))
+                        && let Ok(pt) = self.sema.resolve_type(pte, self.mod_id, self.self_ty)
+                    {
+                        self.push_pat_hint_bindings(&cp.pat, pt, var);
+                    } else {
+                        self.push_pat_shadow_none(&cp.pat, var);
+                    }
+                }
+                let res = self.scan_expr_for_extend_elem_ty(var, body, default_nums);
+                self.hint_env.truncate(mark);
+                res
+            }
             _ => None,
         }
     }
@@ -7500,6 +7515,132 @@ impl<'a> BodyChecker<'a> {
                                 let inner = self.sema.types.deref_inner(ts[0])?;
                                 (!self.sema.types.is_unsized(inner)).then_some(inner)
                             })
+                        })
+                        .or_else(|| {
+                            // `set.append(&mut arr.into())` / `set.append(&mut other_set)`
+                            fn scan_append_e(
+                                this: &mut BodyChecker<'_>,
+                                var: &str,
+                                e: &Expr,
+                                default_nums: bool,
+                            ) -> Option<TypeId> {
+                                match &e.kind {
+                                    ExprKind::MethodCall {
+                                        receiver,
+                                        method,
+                                        args,
+                                        ..
+                                    } if method == "append"
+                                        && args.len() == 1
+                                        && is_var_path(receiver, var) =>
+                                    {
+                                        let mut arg = &args[0];
+                                        if let ExprKind::Unary {
+                                            op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
+                                            expr: inner,
+                                        } = &arg.kind
+                                        {
+                                            arg = inner;
+                                        }
+                                        if let ExprKind::MethodCall {
+                                            receiver: src,
+                                            method: m,
+                                            args: margs,
+                                            ..
+                                        } = &arg.kind
+                                            && m == "into"
+                                            && margs.is_empty()
+                                        {
+                                            let st =
+                                                this.quick_infer_expr_ty_ex(src, default_nums)?;
+                                            let inner =
+                                                this.sema.types.deref_inner(st).unwrap_or(st);
+                                            return match this.sema.types.get(inner) {
+                                                TypeKind::Array { elem, .. }
+                                                | TypeKind::Slice(elem) => Some(*elem),
+                                                _ => this.sema.vec_elem_ty(inner),
+                                            };
+                                        }
+                                        let st = this.quick_infer_expr_ty_ex(arg, default_nums)?;
+                                        let inner = this.sema.types.deref_inner(st).unwrap_or(st);
+                                        this.sema.mono_type_origin.get(&inner).and_then(
+                                            |(_, ma)| match ma.first() {
+                                                Some(MonoArg::Type(t)) => Some(*t),
+                                                _ => None,
+                                            },
+                                        )
+                                    }
+                                    ExprKind::Block { block, .. }
+                                    | ExprKind::Loop { body: block, .. }
+                                    | ExprKind::While { body: block, .. }
+                                    | ExprKind::WhileLet { body: block, .. }
+                                    | ExprKind::For { body: block, .. } => scan_append_s(
+                                        this,
+                                        var,
+                                        &block.stmts,
+                                        block.tail.as_deref(),
+                                        default_nums,
+                                    ),
+                                    ExprKind::If {
+                                        then_blk,
+                                        else_expr,
+                                        ..
+                                    }
+                                    | ExprKind::IfLet {
+                                        then_blk,
+                                        else_expr,
+                                        ..
+                                    } => scan_append_s(
+                                        this,
+                                        var,
+                                        &then_blk.stmts,
+                                        then_blk.tail.as_deref(),
+                                        default_nums,
+                                    )
+                                    .or_else(|| {
+                                        else_expr.as_deref().and_then(|ee| {
+                                            scan_append_e(this, var, ee, default_nums)
+                                        })
+                                    }),
+                                    ExprKind::Match { arms, .. } => arms.iter().find_map(|a| {
+                                        scan_append_e(this, var, &a.body, default_nums)
+                                    }),
+                                    _ => None,
+                                }
+                            }
+                            fn scan_append_s(
+                                this: &mut BodyChecker<'_>,
+                                var: &str,
+                                stmts: &[Stmt],
+                                tail: Option<&Expr>,
+                                default_nums: bool,
+                            ) -> Option<TypeId> {
+                                for st in stmts {
+                                    match &st.kind {
+                                        StmtKind::Expr { expr, .. } => {
+                                            if let Some(t) =
+                                                scan_append_e(this, var, expr, default_nums)
+                                            {
+                                                return Some(t);
+                                            }
+                                        }
+                                        StmtKind::Let { pat, init, .. } => {
+                                            if let Some(ie) = init
+                                                && let Some(t) =
+                                                    scan_append_e(this, var, ie, default_nums)
+                                            {
+                                                return Some(t);
+                                            }
+                                            if super::ast_util::pat_binds_name(pat, var) {
+                                                return None;
+                                            }
+                                        }
+                                        StmtKind::Item(_) => {}
+                                    }
+                                }
+                                tail.and_then(|t| scan_append_e(this, var, t, default_nums))
+                            }
+                            scan_append_s(self, name, rem_stmts, tail, default_nums)
                         })?;
                     return self
                         .sema
@@ -7532,6 +7673,27 @@ impl<'a> BodyChecker<'a> {
                                 default_nums,
                             )
                             .map(|ts| (ts[1], ts[2]))
+                        })
+                        .or_else(|| {
+                            let k = self.scan_stmts_for_single_method_arg(
+                                name,
+                                "insert",
+                                2,
+                                0,
+                                rem_stmts,
+                                tail,
+                                default_nums,
+                            )?;
+                            let v = self.scan_stmts_for_single_method_arg(
+                                name,
+                                "insert",
+                                2,
+                                1,
+                                rem_stmts,
+                                tail,
+                                default_nums,
+                            )?;
+                            Some((k, v))
                         })
                         .or_else(|| {
                             let et = self.scan_stmts_for_extend_elem_ty(
@@ -7569,10 +7731,37 @@ impl<'a> BodyChecker<'a> {
                             }
                         })
                         .or_else(|| {
-                            // `map.entry(k).or_default().push(v)` -> `(K, Vec<V>)`, and
+                            // `map.entry(k).or_default().push(v)` -> `(K, Vec<V>)`,
+                            // nested `map.entry(k1).or_default().entry(k2).or_default().push(v)` ->
+                            // `(K1, Map<K2, Vec<V>>)`, and
                             // `map.entry(k).or_insert_with(Coll::default).insert(v)` -> `(K, Coll<V>)`.
+                            fn instantiate_map_with_defaults(
+                                this: &mut BodyChecker<'_>,
+                                map_gid: GenericTypeId,
+                                kt: TypeId,
+                                vt: TypeId,
+                                span: Span,
+                            ) -> Option<TypeId> {
+                                let mut margs = vec![MonoArg::Type(kt), MonoArg::Type(vt)];
+                                let g_params =
+                                    this.sema.generic_types[map_gid.0 as usize].generics.clone();
+                                let g_mod = this.sema.generic_types[map_gid.0 as usize].mod_id;
+                                for gp in g_params.iter().skip(2) {
+                                    if let GenericParam::Type {
+                                        default: Some(d), ..
+                                    } = gp
+                                        && let Ok(dt) = this.sema.resolve_type(d, g_mod, None)
+                                    {
+                                        margs.push(MonoArg::Type(dt));
+                                    }
+                                }
+                                this.sema
+                                    .instantiate_generic_type_mono(map_gid, margs, span)
+                                    .ok()
+                            }
                             fn scan_entry_push(
                                 this: &mut BodyChecker<'_>,
+                                map_gid: GenericTypeId,
                                 name: &str,
                                 e: &Expr,
                                 default_nums: bool,
@@ -7584,6 +7773,121 @@ impl<'a> BodyChecker<'a> {
                                         args,
                                         ..
                                     } => {
+                                        // Peel 1+ nested `.entry(k_i).or_default()` chains ending
+                                        // at `name`, followed by `.push(v)` or `.insert(k, v)`.
+                                        if (method == "push" && args.len() == 1)
+                                            || (method == "insert" && args.len() == 2)
+                                        {
+                                            let mut keys_rev: Vec<TypeId> = Vec::new();
+                                            let mut cur = receiver.as_ref();
+                                            let mut ok_chain = false;
+                                            while let ExprKind::MethodCall {
+                                                receiver: od_recv,
+                                                method: od_m,
+                                                args: od_args,
+                                                ..
+                                            } = &cur.kind
+                                                && ((od_m == "or_default" && od_args.is_empty())
+                                                    || (od_m == "or_insert"
+                                                        && od_args.len() == 1
+                                                        && this
+                                                            .extract_unannotated_ctor_gid(
+                                                                &od_args[0],
+                                                            )
+                                                            .is_some()))
+                                                && let ExprKind::MethodCall {
+                                                    receiver: ent_recv,
+                                                    method: ent_m,
+                                                    args: ent_args,
+                                                    ..
+                                                } = &od_recv.kind
+                                                && ent_m == "entry"
+                                                && ent_args.len() == 1
+                                            {
+                                                let Some(kt) = this
+                                                    .quick_infer_expr_ty_ex(
+                                                        &ent_args[0],
+                                                        default_nums,
+                                                    )
+                                                    .filter(|&t| !this.sema.types.is_unsized(t))
+                                                else {
+                                                    break;
+                                                };
+                                                keys_rev.push(kt);
+                                                if is_var_path(ent_recv, name) {
+                                                    ok_chain = true;
+                                                    break;
+                                                }
+                                                cur = ent_recv;
+                                            }
+                                            if ok_chain && !keys_rev.is_empty() {
+                                                let leaf_val = if method == "push" {
+                                                    this.quick_infer_expr_ty_ex(
+                                                        &args[0],
+                                                        default_nums,
+                                                    )
+                                                    .filter(|&vt| !this.sema.types.is_unsized(vt))
+                                                    .and_then(|vt| {
+                                                        let vgid = this.sema.core_vec_gid()?;
+                                                        this.sema
+                                                            .instantiate_generic_type_mono(
+                                                                vgid,
+                                                                vec![MonoArg::Type(vt)],
+                                                                e.span,
+                                                            )
+                                                            .ok()
+                                                    })
+                                                } else {
+                                                    let lk = this
+                                                        .quick_infer_expr_ty_ex(
+                                                            &args[0],
+                                                            default_nums,
+                                                        )
+                                                        .filter(|&t| {
+                                                            !this.sema.types.is_unsized(t)
+                                                        });
+                                                    let lv = this
+                                                        .quick_infer_expr_ty_ex(
+                                                            &args[1],
+                                                            default_nums,
+                                                        )
+                                                        .filter(|&t| {
+                                                            !this.sema.types.is_unsized(t)
+                                                        });
+                                                    match (lk, lv) {
+                                                        (Some(kt), Some(vt)) => {
+                                                            instantiate_map_with_defaults(
+                                                                this, map_gid, kt, vt, e.span,
+                                                            )
+                                                        }
+                                                        _ => None,
+                                                    }
+                                                };
+                                                if let Some(mut cur_v) = leaf_val {
+                                                    let mut all_ok = true;
+                                                    for &inner_k in &keys_rev[..keys_rev.len() - 1]
+                                                    {
+                                                        if let Some(mty) =
+                                                            instantiate_map_with_defaults(
+                                                                this, map_gid, inner_k, cur_v,
+                                                                e.span,
+                                                            )
+                                                        {
+                                                            cur_v = mty;
+                                                        } else {
+                                                            all_ok = false;
+                                                            break;
+                                                        }
+                                                    }
+                                                    if all_ok {
+                                                        return Some((
+                                                            *keys_rev.last().unwrap(),
+                                                            cur_v,
+                                                        ));
+                                                    }
+                                                }
+                                            }
+                                        }
                                         if matches!(method.as_str(), "push" | "insert")
                                             && args.len() == 1
                                             && let ExprKind::MethodCall {
@@ -7677,13 +7981,18 @@ impl<'a> BodyChecker<'a> {
                                                 return Some((kt, coll_t));
                                             }
                                         }
-                                        scan_entry_push(this, name, receiver, default_nums).or_else(
-                                            || {
+                                        scan_entry_push(this, map_gid, name, receiver, default_nums)
+                                            .or_else(|| {
                                                 args.iter().find_map(|a| {
-                                                    scan_entry_push(this, name, a, default_nums)
+                                                    scan_entry_push(
+                                                        this,
+                                                        map_gid,
+                                                        name,
+                                                        a,
+                                                        default_nums,
+                                                    )
                                                 })
-                                            },
-                                        )
+                                            })
                                     }
                                     ExprKind::Closure { params, body, .. } => {
                                         let mark = this.hint_env.len();
@@ -7699,21 +8008,32 @@ impl<'a> BodyChecker<'a> {
                                                 this.push_pat_hint_bindings(&cp.pat, pt, name);
                                             }
                                         }
-                                        let r = scan_entry_push(this, name, body, default_nums);
+                                        let r = scan_entry_push(
+                                            this,
+                                            map_gid,
+                                            name,
+                                            body,
+                                            default_nums,
+                                        );
                                         this.hint_env.truncate(mark);
                                         r
                                     }
                                     ExprKind::Unary { expr: body, .. } | ExprKind::Try(body) => {
-                                        scan_entry_push(this, name, body, default_nums)
+                                        scan_entry_push(this, map_gid, name, body, default_nums)
                                     }
                                     ExprKind::Call { callee, args } => {
-                                        scan_entry_push(this, name, callee, default_nums).or_else(
-                                            || {
+                                        scan_entry_push(this, map_gid, name, callee, default_nums)
+                                            .or_else(|| {
                                                 args.iter().find_map(|a| {
-                                                    scan_entry_push(this, name, a, default_nums)
+                                                    scan_entry_push(
+                                                        this,
+                                                        map_gid,
+                                                        name,
+                                                        a,
+                                                        default_nums,
+                                                    )
                                                 })
-                                            },
-                                        )
+                                            })
                                     }
                                     ExprKind::Block { block, .. }
                                     | ExprKind::Loop { body: block, .. }
@@ -7721,6 +8041,7 @@ impl<'a> BodyChecker<'a> {
                                     | ExprKind::WhileLet { body: block, .. } => {
                                         scan_entry_push_stmts(
                                             this,
+                                            map_gid,
                                             name,
                                             &block.stmts,
                                             block.tail.as_deref(),
@@ -7736,6 +8057,7 @@ impl<'a> BodyChecker<'a> {
                                         }
                                         let r = scan_entry_push_stmts(
                                             this,
+                                            map_gid,
                                             name,
                                             &body.stmts,
                                             body.tail.as_deref(),
@@ -7753,6 +8075,7 @@ impl<'a> BodyChecker<'a> {
                                         this.push_cond_let_bindings(cond, name);
                                         let r = scan_entry_push_stmts(
                                             this,
+                                            map_gid,
                                             name,
                                             &then_blk.stmts,
                                             then_blk.tail.as_deref(),
@@ -7761,7 +8084,13 @@ impl<'a> BodyChecker<'a> {
                                         this.hint_env.truncate(mark);
                                         r.or_else(|| {
                                             else_expr.as_deref().and_then(|ee| {
-                                                scan_entry_push(this, name, ee, default_nums)
+                                                scan_entry_push(
+                                                    this,
+                                                    map_gid,
+                                                    name,
+                                                    ee,
+                                                    default_nums,
+                                                )
                                             })
                                         })
                                     }
@@ -7779,6 +8108,7 @@ impl<'a> BodyChecker<'a> {
                                         }
                                         let r = scan_entry_push_stmts(
                                             this,
+                                            map_gid,
                                             name,
                                             &then_blk.stmts,
                                             then_blk.tail.as_deref(),
@@ -7787,7 +8117,13 @@ impl<'a> BodyChecker<'a> {
                                         this.hint_env.truncate(mark);
                                         r.or_else(|| {
                                             else_expr.as_deref().and_then(|ee| {
-                                                scan_entry_push(this, name, ee, default_nums)
+                                                scan_entry_push(
+                                                    this,
+                                                    map_gid,
+                                                    name,
+                                                    ee,
+                                                    default_nums,
+                                                )
                                             })
                                         })
                                     }
@@ -7799,8 +8135,13 @@ impl<'a> BodyChecker<'a> {
                                             if let Some(st) = sty {
                                                 this.push_pat_hint_bindings(&a.pat, st, name);
                                             }
-                                            let r =
-                                                scan_entry_push(this, name, &a.body, default_nums);
+                                            let r = scan_entry_push(
+                                                this,
+                                                map_gid,
+                                                name,
+                                                &a.body,
+                                                default_nums,
+                                            );
                                             this.hint_env.truncate(mark);
                                             if r.is_some() {
                                                 return r;
@@ -7869,6 +8210,7 @@ impl<'a> BodyChecker<'a> {
                             }
                             fn scan_entry_push_stmts(
                                 this: &mut BodyChecker<'_>,
+                                map_gid: GenericTypeId,
                                 name: &str,
                                 stmts: &[Stmt],
                                 tail: Option<&Expr>,
@@ -7888,8 +8230,13 @@ impl<'a> BodyChecker<'a> {
                                     match &st.kind {
                                         StmtKind::Let { pat, ty, init, .. } => {
                                             if let Some(ie) = init
-                                                && let Some(r) =
-                                                    scan_entry_push(this, name, ie, default_nums)
+                                                && let Some(r) = scan_entry_push(
+                                                    this,
+                                                    map_gid,
+                                                    name,
+                                                    ie,
+                                                    default_nums,
+                                                )
                                             {
                                                 this.hint_env.truncate(mark);
                                                 return Some(r);
@@ -8037,9 +8384,13 @@ impl<'a> BodyChecker<'a> {
                                                     }
                                                 }
                                             }
-                                            if let Some(r) =
-                                                scan_entry_push(this, name, expr, default_nums)
-                                            {
+                                            if let Some(r) = scan_entry_push(
+                                                this,
+                                                map_gid,
+                                                name,
+                                                expr,
+                                                default_nums,
+                                            ) {
                                                 this.hint_env.truncate(mark);
                                                 return Some(r);
                                             }
@@ -8047,12 +8398,13 @@ impl<'a> BodyChecker<'a> {
                                         _ => {}
                                     }
                                 }
-                                let r =
-                                    tail.and_then(|t| scan_entry_push(this, name, t, default_nums));
+                                let r = tail.and_then(|t| {
+                                    scan_entry_push(this, map_gid, name, t, default_nums)
+                                });
                                 this.hint_env.truncate(mark);
                                 r
                             }
-                            scan_entry_push_stmts(self, name, rem_stmts, tail, default_nums)
+                            scan_entry_push_stmts(self, gid, name, rem_stmts, tail, default_nums)
                         })
                         .or_else(|| {
                             // `map.entry(k).or_insert(0)` where value is an untyped int literal
@@ -9238,6 +9590,22 @@ impl<'a> BodyChecker<'a> {
     pub(super) fn extract_unannotated_ctor_gid(&self, expr: &Expr) -> Option<GenericTypeId> {
         match &expr.kind {
             ExprKind::Try(inner) => self.extract_unannotated_ctor_gid(inner),
+            ExprKind::MethodCall {
+                method,
+                ty_args,
+                args,
+                ..
+            } if method == "collect"
+                && args.is_empty()
+                && ty_args.len() == 1
+                && let GenericArg::Type(te) = &ty_args[0]
+                && type_expr_has_infer(te)
+                && let TypeExprKind::Path { segs, .. } = &te.kind =>
+            {
+                self.sema
+                    .resolve_generic_type_path(segs, self.mod_id)
+                    .map(|g| self.unwrap_generic_type_alias(g))
+            }
             ExprKind::Call { callee, .. } => {
                 let ExprKind::Path {
                     segs,

@@ -1704,6 +1704,9 @@ impl<'a> BodyChecker<'a> {
                     ok_ty = inner_bc.provisional_result_ok;
                 }
                 if err_ty.is_none() {
+                    err_ty = inner_bc.provisional_result_err;
+                }
+                if err_ty.is_none() {
                     fn find_try_err_in_expr(ibc: &mut BodyChecker<'_>, e: &Expr) -> Option<TypeId> {
                         match &e.kind {
                             ExprKind::Try(inner) => {

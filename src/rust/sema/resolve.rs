@@ -465,6 +465,21 @@ impl Sema {
                     {
                         return Ok(tid);
                     }
+                    if self.resolve_trait_path(segs, mod_id).is_some() {
+                        return self.resolve_type(
+                            &TypeExpr {
+                                kind: TypeExprKind::DynTrait {
+                                    path: segs.clone(),
+                                    args: args.clone(),
+                                    assoc_bindings: Vec::new(),
+                                    fn_bound: None,
+                                },
+                                span: ty.span,
+                            },
+                            mod_id,
+                            self_ty,
+                        );
+                    }
                     return Err(RustError::new(
                         Phase::Sema,
                         ty.span,
@@ -481,6 +496,21 @@ impl Sema {
                 }
                 if let Some(gid) = self.resolve_generic_type_path(segs, mod_id) {
                     return self.instantiate_generic_type(gid, &[], mod_id, self_ty, ty.span);
+                }
+                if self.resolve_trait_path(segs, mod_id).is_some() {
+                    return self.resolve_type(
+                        &TypeExpr {
+                            kind: TypeExprKind::DynTrait {
+                                path: segs.clone(),
+                                args: Vec::new(),
+                                assoc_bindings: Vec::new(),
+                                fn_bound: None,
+                            },
+                            span: ty.span,
+                        },
+                        mod_id,
+                        self_ty,
+                    );
                 }
                 let msg = if segs.len() >= 2
                     && segs[0] == "Self"

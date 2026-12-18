@@ -610,8 +610,32 @@ impl<'a> BodyChecker<'a> {
                     {
                         return Ok(Some(ranged));
                     }
+                    let helper_name = if method == "join" && args.len() == 1 && {
+                        let arg_ty = self.quick_infer_expr_ty(&args[0]);
+                        let is_os = |t: TypeId| {
+                            let d = self.sema.types.deref_inner(t).unwrap_or(t);
+                            matches!(
+                                self.sema.types.get(d),
+                                TypeKind::Struct(st)
+                                    if st.name == "OsStr" || st.name == "OsString"
+                            )
+                        };
+                        is_os(elem) || arg_ty.is_some_and(is_os)
+                    } {
+                        "join_os_str"
+                    } else {
+                        method
+                    };
                     return self
-                        .call_core_helper("slice", method, ty_args, sl_expr, args, expected, span)
+                        .call_core_helper(
+                            "slice",
+                            helper_name,
+                            ty_args,
+                            sl_expr,
+                            args,
+                            expected,
+                            span,
+                        )
                         .map(Some);
                 }
                 _ => {}
@@ -1328,8 +1352,32 @@ impl<'a> BodyChecker<'a> {
                     {
                         return Ok(Some(ranged));
                     }
+                    let helper_name = if method == "join" && args.len() == 1 && {
+                        let arg_ty = self.quick_infer_expr_ty(&args[0]);
+                        let is_os = |t: TypeId| {
+                            let d = self.sema.types.deref_inner(t).unwrap_or(t);
+                            matches!(
+                                self.sema.types.get(d),
+                                TypeKind::Struct(st)
+                                    if st.name == "OsStr" || st.name == "OsString"
+                            )
+                        };
+                        is_os(elem) || arg_ty.is_some_and(is_os)
+                    } {
+                        "join_os_str"
+                    } else {
+                        method
+                    };
                     return self
-                        .call_core_helper("slice", method, ty_args, sl_expr, args, expected, span)
+                        .call_core_helper(
+                            "slice",
+                            helper_name,
+                            ty_args,
+                            sl_expr,
+                            args,
+                            expected,
+                            span,
+                        )
                         .map(Some);
                 }
                 _ => {}

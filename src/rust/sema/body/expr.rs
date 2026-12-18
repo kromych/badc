@@ -4116,12 +4116,27 @@ impl<'a> BodyChecker<'a> {
                     {
                         return Some(rt);
                     }
-                    let raw_exprs: Vec<&Expr> = bvals.iter().map(|(e, _, _)| *e).collect();
+                    let is_unbound: Vec<bool> = bvals
+                        .iter()
+                        .map(|(e, _, _)| self.expr_has_unbound_generic_ret(e))
+                        .collect();
+                    let has_concrete = is_unbound.iter().any(|&u| !u);
+                    let raw_exprs: Vec<&Expr> = bvals
+                        .iter()
+                        .zip(is_unbound.iter())
+                        .filter(|&(_, &u)| !has_concrete || !u)
+                        .map(|((e, _, _), _)| *e)
+                        .collect();
                     self.infer_common_array_elem_ty(&raw_exprs, span, false)
                         .or_else(|| {
-                            bvals.iter().find_map(|(_, t, _)| {
-                                t.filter(|&ty| !self.sema.types.is_unsized(ty))
-                            })
+                            bvals
+                                .iter()
+                                .zip(is_unbound.iter())
+                                .find_map(|((_, t, _), &u)| {
+                                    (!has_concrete || !u)
+                                        .then(|| t.filter(|&ty| !self.sema.types.is_unsized(ty)))
+                                        .flatten()
+                                })
                         })
                 });
                 self.loops.push(LoopCtx {
@@ -6392,13 +6407,27 @@ impl<'a> BodyChecker<'a> {
                                 .resolve_generic_type_path(&segs[..segs.len() - 1], self.mod_id)
                                 .is_some()
                 );
+                let is_unbound_as_ref = |e: &Expr| {
+                    matches!(
+                        &e.kind,
+                        ExprKind::MethodCall {
+                            method,
+                            ty_args,
+                            args,
+                            ..
+                        } if method == "as_ref" && ty_args.is_empty() && args.is_empty()
+                    )
+                };
                 let first_needs_hint = is_untyped_num_lit(&elems[0])
                     || expr_needs_inference_hint(&elems[0])
                     || self.expr_has_unbound_generic_ret(&elems[0])
-                    || first_is_uninst_generic_assoc;
+                    || first_is_uninst_generic_assoc
+                    || is_unbound_as_ref(&elems[0]);
                 if exp_elem.is_none() && first_needs_hint {
-                    let refs: Vec<&Expr> = elems.iter().collect();
-                    exp_elem = self.infer_common_array_elem_ty(&refs, span, true);
+                    let refs: Vec<&Expr> = elems.iter().filter(|e| !is_unbound_as_ref(e)).collect();
+                    if !refs.is_empty() {
+                        exp_elem = self.infer_common_array_elem_ty(&refs, span, true);
+                    }
                 }
                 let mut prechecked: Option<(usize, HirExpr)> = None;
                 if exp_elem.is_none()
@@ -6407,6 +6436,7 @@ impl<'a> BodyChecker<'a> {
                         !is_untyped_num_lit(&elems[i])
                             && !expr_needs_inference_hint(&elems[i])
                             && !self.expr_has_unbound_generic_ret(&elems[i])
+                            && !is_unbound_as_ref(&elems[i])
                     })
                 {
                     let hc = self.check_expr(&elems[ci], None)?;

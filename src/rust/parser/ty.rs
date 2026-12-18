@@ -75,6 +75,7 @@ impl<'a> Parser<'a> {
         if self.eat_opening_angle() {
             let self_ty = self.parse_type()?;
             let (trait_path, trait_args) = if self.eat_kw(Kw::As) {
+                let wrapped_ty = self.eat(&TokenKind::FragOpen(FragGroup::Ty));
                 let (segs, _) = self.parse_simple_path()?;
                 if self.at(&TokenKind::ColonColon)
                     && matches!(self.peek(1).kind, TokenKind::Lt | TokenKind::Shl)
@@ -86,6 +87,9 @@ impl<'a> Parser<'a> {
                 } else {
                     Vec::new()
                 };
+                if wrapped_ty {
+                    self.expect(&TokenKind::FragClose(FragGroup::Ty))?;
+                }
                 (Some(segs), targs)
             } else {
                 (None, Vec::new())

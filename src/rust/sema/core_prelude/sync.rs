@@ -1488,7 +1488,7 @@ pub mod sync {
     pub type LockResult<Guard> = crate::result::Result<Guard, PoisonError<Guard>>;
     pub type TryLockResult<Guard> = crate::result::Result<Guard, TryLockError<Guard>>;
 
-    pub struct MutexGuard<T> {
+    pub struct MutexGuard<T: ?Sized> {
         __lock: *const atomic::AtomicU32,
         __ptr: *mut T,
     }
@@ -1511,18 +1511,18 @@ pub mod sync {
             unsafe { &mut *self.__ptr }
         }
     }
-    impl<T: crate::fmt::Debug> crate::fmt::Debug for MutexGuard<T> {
+    impl<T: ?Sized + crate::fmt::Debug> crate::fmt::Debug for MutexGuard<T> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             unsafe { crate::fmt::Debug::fmt(&*self.__ptr, f) }
         }
     }
-    impl<T: crate::fmt::Display> crate::fmt::Display for MutexGuard<T> {
+    impl<T: ?Sized + crate::fmt::Display> crate::fmt::Display for MutexGuard<T> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             unsafe { crate::fmt::Display::fmt(&*self.__ptr, f) }
         }
     }
 
-    pub struct Mutex<T> {
+    pub struct Mutex<T: ?Sized> {
         state: atomic::AtomicU32,
         data: crate::cell::UnsafeCell<T>,
     }
@@ -1534,6 +1534,11 @@ pub mod sync {
                 data: crate::cell::UnsafeCell::new(t),
             }
         }
+        pub fn into_inner(self) -> LockResult<T> {
+            crate::result::Result::Ok(self.data.into_inner())
+        }
+    }
+    impl<T: ?Sized> Mutex<T> {
         #[inline]
         pub fn lock(&self) -> LockResult<MutexGuard<T>> {
             __lock_u32(&self.state);
@@ -1565,9 +1570,6 @@ pub mod sync {
         pub fn is_poisoned(&self) -> bool {
             false
         }
-        pub fn into_inner(self) -> LockResult<T> {
-            crate::result::Result::Ok(self.data.into_inner())
-        }
         pub fn get_mut(&mut self) -> LockResult<&mut T> {
             crate::result::Result::Ok(self.data.get_mut())
         }
@@ -1582,7 +1584,7 @@ pub mod sync {
             Mutex::new(t)
         }
     }
-    impl<T: crate::fmt::Debug> crate::fmt::Debug for Mutex<T> {
+    impl<T: ?Sized + crate::fmt::Debug> crate::fmt::Debug for Mutex<T> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             let mut d = f.debug_struct("Mutex");
             match self.try_lock() {
@@ -1597,7 +1599,7 @@ pub mod sync {
         }
     }
 
-    pub struct RwLockReadGuard<T> {
+    pub struct RwLockReadGuard<T: ?Sized> {
         __state: *const atomic::AtomicUsize,
         __ptr: *const T,
     }
@@ -1614,13 +1616,13 @@ pub mod sync {
             unsafe { &*self.__ptr }
         }
     }
-    impl<T: crate::fmt::Debug> crate::fmt::Debug for RwLockReadGuard<T> {
+    impl<T: ?Sized + crate::fmt::Debug> crate::fmt::Debug for RwLockReadGuard<T> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             unsafe { crate::fmt::Debug::fmt(&*self.__ptr, f) }
         }
     }
 
-    pub struct RwLockWriteGuard<T> {
+    pub struct RwLockWriteGuard<T: ?Sized> {
         __state: *const atomic::AtomicUsize,
         __ptr: *mut T,
     }
@@ -1643,13 +1645,13 @@ pub mod sync {
             unsafe { &mut *self.__ptr }
         }
     }
-    impl<T: crate::fmt::Debug> crate::fmt::Debug for RwLockWriteGuard<T> {
+    impl<T: ?Sized + crate::fmt::Debug> crate::fmt::Debug for RwLockWriteGuard<T> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             unsafe { crate::fmt::Debug::fmt(&*self.__ptr, f) }
         }
     }
 
-    pub struct RwLock<T> {
+    pub struct RwLock<T: ?Sized> {
         state: atomic::AtomicUsize,
         data: crate::cell::UnsafeCell<T>,
     }
@@ -1661,6 +1663,11 @@ pub mod sync {
                 data: crate::cell::UnsafeCell::new(t),
             }
         }
+        pub fn into_inner(self) -> LockResult<T> {
+            crate::result::Result::Ok(self.data.into_inner())
+        }
+    }
+    impl<T: ?Sized> RwLock<T> {
         pub fn read(&self) -> LockResult<RwLockReadGuard<T>> {
             let mut iters: u32 = 0;
             loop {
@@ -1755,9 +1762,6 @@ pub mod sync {
         pub fn is_poisoned(&self) -> bool {
             false
         }
-        pub fn into_inner(self) -> LockResult<T> {
-            crate::result::Result::Ok(self.data.into_inner())
-        }
         pub fn get_mut(&mut self) -> LockResult<&mut T> {
             crate::result::Result::Ok(self.data.get_mut())
         }
@@ -1772,7 +1776,7 @@ pub mod sync {
             RwLock::new(t)
         }
     }
-    impl<T: crate::fmt::Debug> crate::fmt::Debug for RwLock<T> {
+    impl<T: ?Sized + crate::fmt::Debug> crate::fmt::Debug for RwLock<T> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             let mut d = f.debug_struct("RwLock");
             match self.try_read() {

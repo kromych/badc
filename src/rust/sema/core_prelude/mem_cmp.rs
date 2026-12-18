@@ -1504,7 +1504,7 @@ pub mod ptr {
 
 pub mod cell {
     #[repr(transparent)]
-    pub struct UnsafeCell<T> {
+    pub struct UnsafeCell<T: ?Sized> {
         value: T,
     }
 
@@ -1513,6 +1513,13 @@ pub mod cell {
         pub const fn new(value: T) -> UnsafeCell<T> {
             UnsafeCell { value }
         }
+        #[inline]
+        pub const fn into_inner(self) -> T {
+            self.value
+        }
+    }
+
+    impl<T: ?Sized> UnsafeCell<T> {
         #[inline]
         pub const fn get(&self) -> *mut T {
             (&self.value as *const T) as *mut T
@@ -1524,10 +1531,6 @@ pub mod cell {
         #[inline]
         pub fn get_mut(&mut self) -> &mut T {
             &mut self.value
-        }
-        #[inline]
-        pub const fn into_inner(self) -> T {
-            self.value
         }
     }
 
@@ -2056,20 +2059,20 @@ pub mod pin {
         }
     }
 
-    impl<T> Pin<&T> {
+    impl<T: ?Sized> Pin<&T> {
         #[inline]
         pub const fn get_ref(self) -> &T {
             self.pointer
         }
         #[inline]
-        pub unsafe fn map_unchecked<U, F: FnOnce(&T) -> &U>(self, func: F) -> Pin<&U> {
+        pub unsafe fn map_unchecked<U: ?Sized, F: FnOnce(&T) -> &U>(self, func: F) -> Pin<&U> {
             Pin {
                 pointer: func(self.pointer),
             }
         }
     }
 
-    impl<T> Pin<&mut T> {
+    impl<T: ?Sized> Pin<&mut T> {
         #[inline]
         pub fn as_ref(&self) -> Pin<&T> {
             Pin {
@@ -2083,10 +2086,6 @@ pub mod pin {
             }
         }
         #[inline]
-        pub fn set(&mut self, value: T) {
-            *self.pointer = value;
-        }
-        #[inline]
         pub fn get_mut(self) -> &mut T {
             self.pointer
         }
@@ -2095,13 +2094,20 @@ pub mod pin {
             self.pointer
         }
         #[inline]
-        pub unsafe fn map_unchecked_mut<U, F: FnOnce(&mut T) -> &mut U>(
+        pub unsafe fn map_unchecked_mut<U: ?Sized, F: FnOnce(&mut T) -> &mut U>(
             self,
             func: F,
         ) -> Pin<&mut U> {
             Pin {
                 pointer: func(self.pointer),
             }
+        }
+    }
+
+    impl<T> Pin<&mut T> {
+        #[inline]
+        pub fn set(&mut self, value: T) {
+            *self.pointer = value;
         }
     }
 
@@ -2125,7 +2131,7 @@ pub mod pin {
         }
     }
 
-    impl<T> Pin<crate::boxed::Box<T>> {
+    impl<T: ?Sized> Pin<crate::boxed::Box<T>> {
         #[inline]
         pub fn as_ref(&self) -> Pin<&T> {
             Pin {
@@ -2138,6 +2144,9 @@ pub mod pin {
                 pointer: unsafe { &mut *self.pointer.__ptr },
             }
         }
+    }
+
+    impl<T> Pin<crate::boxed::Box<T>> {
         #[inline]
         pub fn set(&mut self, value: T) {
             unsafe {
@@ -2272,6 +2281,7 @@ pub mod intrinsics {
         0
     }
     #[inline]
+    #[track_caller]
     pub const fn caller_location() -> &'static crate::panic::Location<'static> {
         crate::panic::Location::caller()
     }

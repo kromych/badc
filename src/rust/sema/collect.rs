@@ -756,6 +756,9 @@ impl Sema {
         };
         let (is_inline, is_always_inline, is_noinline) = parse_inline_attrs(attrs);
         let is_cold = has_attr(attrs, "cold");
+        if has_attr(attrs, "track_caller") {
+            self.track_caller_fns.insert(fid);
+        }
 
         self.fn_sigs.push(FnSig {
             name: f.name.clone(),
@@ -822,6 +825,9 @@ impl Sema {
         };
         let (is_inline, is_always_inline, is_noinline) = parse_inline_attrs(attrs);
         let is_cold = has_attr(attrs, "cold");
+        if has_attr(attrs, "track_caller") {
+            self.track_caller_fns.insert(fid);
+        }
 
         let mut param_tys = Vec::new();
         let mut self_param = None;
@@ -1109,6 +1115,9 @@ impl Sema {
                         }
                     }
                     for (k, &v) in &src.traits {
+                        if k.starts_with("__anon_trait_") {
+                            continue;
+                        }
                         if !dst.traits.contains_key(k) {
                             dst.traits.insert(k.clone(), v);
                             *changed = true;
@@ -1131,6 +1140,25 @@ impl Sema {
                     None => name.as_str(),
                 };
                 if bind_name == "_" {
+                    let full_len = prefix.len();
+                    let last_is_special = full_len >= 2
+                        && ((full_len == 2 && prefix[0].is_empty())
+                            || prefix[full_len - 1] == "self"
+                            || prefix[full_len - 1] == "super");
+                    if full_len >= 2 && !last_is_special {
+                        let parent_segs = &prefix[..full_len - 1];
+                        let last = &prefix[full_len - 1];
+                        if let Some(tm) = self.resolve_module_path(parent_segs, mod_id)
+                            && let Some(v) = self.modules[tm].traits.get(last).copied()
+                        {
+                            let anon_key = format!("__anon_trait_{}", v.0);
+                            let dst = &mut self.modules[mod_id];
+                            if dst.traits.get(&anon_key) != Some(&v) {
+                                dst.traits.insert(anon_key, v);
+                                *changed = true;
+                            }
+                        }
+                    }
                     if pushed {
                         prefix.pop();
                     }

@@ -1105,6 +1105,19 @@ pub mod collections {
             }
         }
 
+        impl<T: Eq + Hash, const N: usize> crate::convert::From<[T; N]>
+            for HashSet<T, RandomState>
+        {
+            fn from(arr: [T; N]) -> HashSet<T, RandomState> {
+                let mut s = HashSet::with_capacity(N);
+                let mut it = arr.into_iter();
+                while let Option::Some(v) = it.next() {
+                    let _ = s.insert(v);
+                }
+                s
+            }
+        }
+
         pub struct OccupiedEntry<T> {
             inner: super::hash_map::OccupiedEntry<T, ()>,
         }
@@ -2797,6 +2810,58 @@ pub mod collections {
             }
         }
         impl<K: Eq, V: Eq> Eq for BTreeMap<K, V> {}
+        impl<K: PartialOrd, V: PartialOrd> PartialOrd for BTreeMap<K, V> {
+            fn partial_cmp(&self, other: &BTreeMap<K, V>) -> Option<crate::cmp::Ordering> {
+                let mut ia = self.iter();
+                let mut ib = other.iter();
+                loop {
+                    match (ia.next(), ib.next()) {
+                        (Option::Some((ka, va)), Option::Some((kb, vb))) => {
+                            match PartialOrd::partial_cmp(ka, kb) {
+                                Option::Some(crate::cmp::Ordering::Equal) => {}
+                                ord => return ord,
+                            }
+                            match PartialOrd::partial_cmp(va, vb) {
+                                Option::Some(crate::cmp::Ordering::Equal) => {}
+                                ord => return ord,
+                            }
+                        }
+                        (Option::None, Option::None) => {
+                            return Option::Some(crate::cmp::Ordering::Equal);
+                        }
+                        (Option::None, Option::Some(_)) => {
+                            return Option::Some(crate::cmp::Ordering::Less);
+                        }
+                        (Option::Some(_), Option::None) => {
+                            return Option::Some(crate::cmp::Ordering::Greater);
+                        }
+                    }
+                }
+            }
+        }
+        impl<K: Ord, V: Ord> Ord for BTreeMap<K, V> {
+            fn cmp(&self, other: &BTreeMap<K, V>) -> crate::cmp::Ordering {
+                let mut ia = self.iter();
+                let mut ib = other.iter();
+                loop {
+                    match (ia.next(), ib.next()) {
+                        (Option::Some((ka, va)), Option::Some((kb, vb))) => {
+                            match Ord::cmp(ka, kb) {
+                                crate::cmp::Ordering::Equal => {}
+                                ord => return ord,
+                            }
+                            match Ord::cmp(va, vb) {
+                                crate::cmp::Ordering::Equal => {}
+                                ord => return ord,
+                            }
+                        }
+                        (Option::None, Option::None) => return crate::cmp::Ordering::Equal,
+                        (Option::None, Option::Some(_)) => return crate::cmp::Ordering::Less,
+                        (Option::Some(_), Option::None) => return crate::cmp::Ordering::Greater,
+                    }
+                }
+            }
+        }
         impl<K: Ord, V, Q: Ord + ?Sized> crate::ops::Index<&Q> for BTreeMap<K, V>
         where
             K: Borrow<Q>,
@@ -3015,19 +3080,19 @@ pub mod collections {
 
         impl<T: Ord> BTreeSet<T> {
             pub fn insert(&mut self, value: T) -> bool { self.map.insert(value, ()).is_none() }
-            pub fn contains<Q: Ord>(&self, value: &Q) -> bool where T: Borrow<Q> {
+            pub fn contains<Q: Ord + ?Sized>(&self, value: &Q) -> bool where T: Borrow<Q> {
                 self.map.contains_key(value)
             }
-            pub fn get<Q: Ord>(&self, value: &Q) -> Option<&T> where T: Borrow<Q> {
+            pub fn get<Q: Ord + ?Sized>(&self, value: &Q) -> Option<&T> where T: Borrow<Q> {
                 match self.map.get_key_value(value) {
                     Option::Some((k, _)) => Option::Some(k),
                     Option::None => Option::None,
                 }
             }
-            pub fn remove<Q: Ord>(&mut self, value: &Q) -> bool where T: Borrow<Q> {
+            pub fn remove<Q: Ord + ?Sized>(&mut self, value: &Q) -> bool where T: Borrow<Q> {
                 self.map.remove(value).is_some()
             }
-            pub fn take<Q: Ord>(&mut self, value: &Q) -> Option<T> where T: Borrow<Q> {
+            pub fn take<Q: Ord + ?Sized>(&mut self, value: &Q) -> Option<T> where T: Borrow<Q> {
                 match self.map.remove_entry(value) {
                     Option::Some((k, _)) => Option::Some(k),
                     Option::None => Option::None,
@@ -3108,6 +3173,46 @@ pub mod collections {
             fn eq(&self, other: &BTreeSet<T>) -> bool { self.map == other.map }
         }
         impl<T: Eq> Eq for BTreeSet<T> {}
+        impl<T: PartialOrd> PartialOrd for BTreeSet<T> {
+            fn partial_cmp(&self, other: &BTreeSet<T>) -> Option<crate::cmp::Ordering> {
+                let mut ia = self.iter();
+                let mut ib = other.iter();
+                loop {
+                    match (ia.next(), ib.next()) {
+                        (Option::Some(a), Option::Some(b)) => match PartialOrd::partial_cmp(a, b) {
+                            Option::Some(crate::cmp::Ordering::Equal) => {}
+                            ord => return ord,
+                        },
+                        (Option::None, Option::None) => {
+                            return Option::Some(crate::cmp::Ordering::Equal);
+                        }
+                        (Option::None, Option::Some(_)) => {
+                            return Option::Some(crate::cmp::Ordering::Less);
+                        }
+                        (Option::Some(_), Option::None) => {
+                            return Option::Some(crate::cmp::Ordering::Greater);
+                        }
+                    }
+                }
+            }
+        }
+        impl<T: Ord> Ord for BTreeSet<T> {
+            fn cmp(&self, other: &BTreeSet<T>) -> crate::cmp::Ordering {
+                let mut ia = self.iter();
+                let mut ib = other.iter();
+                loop {
+                    match (ia.next(), ib.next()) {
+                        (Option::Some(a), Option::Some(b)) => match Ord::cmp(a, b) {
+                            crate::cmp::Ordering::Equal => {}
+                            ord => return ord,
+                        },
+                        (Option::None, Option::None) => return crate::cmp::Ordering::Equal,
+                        (Option::None, Option::Some(_)) => return crate::cmp::Ordering::Less,
+                        (Option::Some(_), Option::None) => return crate::cmp::Ordering::Greater,
+                    }
+                }
+            }
+        }
         impl<T: Ord> crate::iter::FromIterator<T> for BTreeSet<T> {
             fn from_iter<I: crate::iter::IntoIterator<Item = T>>(iter: I) -> BTreeSet<T> {
                 let mut s = BTreeSet::new();

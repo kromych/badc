@@ -4079,6 +4079,57 @@ impl<'a> BodyChecker<'a> {
                             span,
                         );
                     }
+                    if let Some(exp_ty) = eff_expected
+                        && self
+                            .sema
+                            .mono_type_origin
+                            .get(&exp_ty)
+                            .is_some_and(|&(og, _)| self.unwrap_generic_type_alias(og) == eff_gid)
+                        && {
+                            self.sema.sync_generic_impl_index();
+                            self.sema
+                                .generic_impl_by_gid_method
+                                .get(&crate::rust::sema::GidNameRef(eff_gid, fn_name))
+                                .is_some_and(|cands| cands.len() > 1)
+                        }
+                        && let Some((impl_idx, impl_subst, fdecl, fattrs, imp_mod, imp_file)) =
+                            self.sema.find_generic_impl_method(exp_ty, fn_name)
+                        && fdecl.generics.is_empty()
+                        && !matches!(fdecl.params.first(), Some(FnParam::SelfParam { .. }))
+                        && fdecl.ret.as_ref().is_some_and(|rt| {
+                            matches!(
+                                &rt.kind,
+                                TypeExprKind::Path { segs: rsegs, .. }
+                                    if (rsegs.len() == 1 && rsegs[0] == "Self")
+                                        || self
+                                            .sema
+                                            .resolve_generic_type_path(rsegs, imp_mod)
+                                            .map(|g| self.unwrap_generic_type_alias(g))
+                                            == Some(eff_gid)
+                            )
+                        })
+                    {
+                        let impl_generics =
+                            self.sema.generic_impls[impl_idx].block.generics.clone();
+                        return self.call_generic_fn_or_method(
+                            MonoFnKey::ImplMethod {
+                                impl_idx,
+                                method_name: fn_name.clone(),
+                            },
+                            imp_mod,
+                            imp_file,
+                            Some(exp_ty),
+                            &impl_generics,
+                            Some(&impl_subst),
+                            &fdecl,
+                            &fattrs,
+                            ty_args,
+                            None,
+                            args,
+                            eff_expected,
+                            span,
+                        );
+                    }
                     if let Some((imp_idx, imp, fdecl, fattrs)) = self
                         .sema
                         .find_generic_impl_for_type_template_prefilled(eff_gid, fn_name, &prefilled)

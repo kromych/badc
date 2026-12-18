@@ -3069,6 +3069,9 @@ impl Sema {
             .is_some_and(|a| matches!(a, "C" | "C-unwind" | "system" | "system-unwind"));
         let (is_inline, is_always_inline, is_noinline) = parse_inline_attrs(attrs);
         let is_cold = has_attr(attrs, "cold");
+        if has_attr(attrs, "track_caller") {
+            self.track_caller_fns.insert(fid);
+        }
         let prefix = if let Some(st) = self_ty {
             self.types.type_name(st)
         } else {

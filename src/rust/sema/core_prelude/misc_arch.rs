@@ -2377,8 +2377,8 @@ pub mod arch {
                 uint64x2_t([a.0[0] >> s, a.0[1] >> s])
             }
         }
-        pub unsafe fn vextq_u64<const N: i32>(a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
-            if (N & 1) == 0 {
+        pub unsafe fn vextq_u64(a: uint64x2_t, b: uint64x2_t, n: i32) -> uint64x2_t {
+            if (n & 1) == 0 {
                 a
             } else {
                 uint64x2_t([a.0[1], b.0[0]])

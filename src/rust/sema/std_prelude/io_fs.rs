@@ -1455,6 +1455,9 @@ pub mod io {
     pub fn stdin() -> Stdin { Stdin }
     impl Stdin {
         pub fn lock(&self) -> StdinLock { StdinLock }
+        pub fn read_line(&self, buf: &mut String) -> Result<usize> {
+            self.lock().read_line(buf)
+        }
     }
     impl Read for Stdin {
         fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
@@ -2199,6 +2202,34 @@ pub mod path {
     }
     impl<'a> crate::iter::FusedIterator for Ancestors<'a> {}
 
+    #[derive(Clone, Debug)]
+    pub struct Iter<'a> {
+        inner: Components<'a>,
+    }
+    impl<'a> Iter<'a> {
+        pub fn as_path(&self) -> &'a Path {
+            self.inner.as_path()
+        }
+    }
+    impl<'a> crate::iter::Iterator for Iter<'a> {
+        type Item = &'a OsStr;
+        fn next(&mut self) -> Option<&'a OsStr> {
+            match self.inner.next() {
+                Option::Some(c) => Option::Some(c.as_os_str()),
+                Option::None => Option::None,
+            }
+        }
+    }
+    impl<'a> crate::iter::DoubleEndedIterator for Iter<'a> {
+        fn next_back(&mut self) -> Option<&'a OsStr> {
+            match self.inner.next_back() {
+                Option::Some(c) => Option::Some(c.as_os_str()),
+                Option::None => Option::None,
+            }
+        }
+    }
+    impl<'a> crate::iter::FusedIterator for Iter<'a> {}
+
     impl Path {
         pub fn new<S: crate::convert::AsRef<OsStr>>(s: &S) -> &Path {
             unsafe {
@@ -2227,6 +2258,9 @@ pub mod path {
         }
         pub fn to_path_buf(&self) -> PathBuf {
             PathBuf { inner: String::from(self.as_str()) }
+        }
+        pub fn iter(&self) -> Iter<'_> {
+            Iter { inner: self.components() }
         }
         pub fn is_absolute(&self) -> bool {
             #[cfg(windows)]

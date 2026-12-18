@@ -1556,10 +1556,10 @@ impl<'a> Parser<'a> {
                     span: start,
                 })
             }
-            TokenKind::FloatLit { value, suffix } => {
+            TokenKind::FloatLit { value, suffix, raw } => {
                 self.bump();
                 Ok(Expr {
-                    kind: ExprKind::FloatLit { value, suffix },
+                    kind: ExprKind::FloatLit { value, suffix, raw },
                     span: start,
                 })
             }

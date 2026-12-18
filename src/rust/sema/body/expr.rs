@@ -101,7 +101,7 @@ impl<'a> BodyChecker<'a> {
                     span,
                 })
             }
-            ExprKind::FloatLit { value, suffix } => {
+            ExprKind::FloatLit { value, suffix, raw } => {
                 let ty = match suffix {
                     Some(FloatSuffix::F32) => TY_F32,
                     Some(FloatSuffix::F64) => TY_F64,
@@ -109,8 +109,13 @@ impl<'a> BodyChecker<'a> {
                         .filter(|&t| self.sema.types.is_float(t))
                         .unwrap_or(TY_F64),
                 };
+                let fval = if ty == TY_F32 && !raw.is_empty() {
+                    raw.parse::<f32>().map(f64::from).unwrap_or(*value)
+                } else {
+                    *value
+                };
                 Ok(HirExpr {
-                    kind: HirExprKind::FloatLit(*value),
+                    kind: HirExprKind::FloatLit(fval),
                     ty,
                     span,
                 })
@@ -6021,7 +6026,11 @@ impl<'a> BodyChecker<'a> {
                     self.sema.resolve_type(ty, self.mod_id, self.self_ty)?
                 };
                 if hi.ty == target {
-                    return Ok(hi);
+                    return Ok(HirExpr {
+                        kind: HirExprKind::Cast { expr: Box::new(hi) },
+                        ty: target,
+                        span,
+                    });
                 }
                 // `Box<Concrete>` as `Box<dyn Trait>`, `Box<[T; N]>` as `Box<[T]>`, `Box<dyn Sub>` as `Box<dyn Super>`.
                 if let (Some(si), Some(ti)) = (

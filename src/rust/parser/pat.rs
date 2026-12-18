@@ -660,7 +660,7 @@ impl<'a> Parser<'a> {
                 self.bump();
                 LitPat::Int { neg, value, suffix }
             }
-            TokenKind::FloatLit { value, suffix } => {
+            TokenKind::FloatLit { value, suffix, .. } => {
                 self.bump();
                 LitPat::Float { neg, value, suffix }
             }
@@ -759,6 +759,7 @@ fn lit_pat_to_expr(lp: &LitPat, span: Span) -> Expr {
                 kind: ExprKind::FloatLit {
                     value: *value,
                     suffix: *suffix,
+                    raw: String::new(),
                 },
                 span,
             };

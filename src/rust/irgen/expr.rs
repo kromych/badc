@@ -1141,12 +1141,16 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 is_packed,
                 ..
             } => {
-                if !*is_packed
+                let base_pack = match self.types().get(base.ty) {
+                    TypeKind::Struct(st) => st.repr.packed.map(|p| u64::from(p.max(1))),
+                    _ => None,
+                };
+                if base_pack != Some(1)
                     && *offset != 0
                     && self.types().unsized_tail_is_dyn(expr.ty)
                     && let Some((data, _meta)) = self.eval_fat_place_ptr(expr)
                 {
-                    return (data, false);
+                    return (data, *is_packed);
                 }
                 let (baddr, bpacked) = self.eval_lvalue_addr_impl(base, mutable);
                 let addr = if *offset == 0 {
@@ -2744,6 +2748,18 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 _ => return IrVal::Void,
             };
         if !has_payload {
+            if matches!(
+                self.types().int_kind(tag_ty),
+                Some(IntKind::I128 | IntKind::U128)
+            ) {
+                let addr = match dst {
+                    Some(d) => self.agg_dst_addr(d),
+                    None => self.alloc_temp_addr(ty),
+                };
+                let (lo, hi) = imm_i128(&mut self.b, discriminant);
+                store_i128(&mut self.b, addr, lo, hi);
+                return IrVal::Addr(addr);
+            }
             return IrVal::Scalar(self.b.imm(discriminant as i64));
         }
         if let Some(niche) = niche {
@@ -2855,9 +2871,17 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             self.b.mzero(addr, size, align);
         }
         if tag_ty != TY_UNIT {
-            let tag_v = self.b.imm(discriminant as i64);
-            let tag_sk = store_kind_for(self.types(), tag_ty);
-            self.b.store(addr, tag_v, tag_sk);
+            if matches!(
+                self.types().int_kind(tag_ty),
+                Some(IntKind::I128 | IntKind::U128)
+            ) {
+                let (lo, hi) = imm_i128(&mut self.b, discriminant);
+                store_i128(&mut self.b, addr, lo, hi);
+            } else {
+                let tag_v = self.b.imm(discriminant as i64);
+                let tag_sk = store_kind_for(self.types(), tag_ty);
+                self.b.store(addr, tag_v, tag_sk);
+            }
         }
         for (fidx, fe) in fields {
             let fi = &vfields[*fidx];
@@ -3410,6 +3434,26 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if self.terminated || src_ty == target {
             return v;
         }
+        // Single-variant fieldless enum is zero-sized (no stored tag), so casting it to an
+        // integer always yields its sole variant's discriminant.
+        if let TypeKind::Enum(e) = self.types().get(src_ty).clone()
+            && !e.has_payload
+            && e.variants.len() == 1
+            && self.types().is_int(target)
+        {
+            let disc = e.variants[0].discriminant;
+            if matches!(
+                self.types().int_kind(target),
+                Some(IntKind::I128 | IntKind::U128)
+            ) {
+                let addr = self.alloc_temp_addr(target);
+                let (lo, hi) = imm_i128(&mut self.b, disc);
+                store_i128(&mut self.b, addr, lo, hi);
+                return IrVal::Addr(addr);
+            }
+            let raw = self.b.imm(disc as i64);
+            return IrVal::Scalar(self.normalize_int(raw, target));
+        }
         // Fat pointer -> fat pointer (`&str` -> `&[u8]`, `&mut [T]` -> `&[T]`).
         if self.types().is_fat_ptr(src_ty) && self.types().is_fat_ptr(target) {
             return v;
@@ -3613,9 +3657,30 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         IrVal::Scalar(self.normalize_int(s, target))
     }
 
-    fn align_up_dyn_offset(&mut self, offset: u64, vtable_ptr: ValueId) -> ValueId {
+    pub(super) fn align_up_dyn_offset(
+        &mut self,
+        offset: u64,
+        vtable_ptr: ValueId,
+        packed_cap: Option<u64>,
+    ) -> ValueId {
         let align_addr = self.b.binop_imm(BinOp::Add, vtable_ptr, 16);
-        let dyn_align = self.b.load(align_addr, LoadKind::I64);
+        let raw_align = self.b.load(align_addr, LoadKind::I64);
+        let dyn_align = if let Some(cap) = packed_cap {
+            let cap_v = self.b.imm(cap as i64);
+            let gt = self.b.binop(BinOp::Ugt, raw_align, cap_v);
+            let slot = self.b.alloc_synthetic_local();
+            self.b.store_local(slot, raw_align, StoreKind::I64);
+            let bb_cap = self.b.new_block();
+            let bb_done = self.b.new_block();
+            self.b.branch_nonzero(gt, bb_cap, bb_done);
+            self.b.switch_to(bb_cap);
+            self.b.store_local(slot, cap_v, StoreKind::I64);
+            self.b.jmp(bb_done);
+            self.b.switch_to(bb_done);
+            self.b.load_local(slot, LoadKind::I64)
+        } else {
+            raw_align
+        };
         let mask = self.b.binop_imm(BinOp::Sub, dyn_align, 1);
         let bumped = self.b.binop_imm(BinOp::Add, mask, offset as i64);
         let not_mask = self.b.binop_imm(BinOp::Xor, mask, -1);
@@ -3635,17 +3700,16 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let meta = self.b.load(maddr, LoadKind::I64);
                 Some((data, meta))
             }
-            HirExprKind::Field {
-                base,
-                offset,
-                is_packed,
-                ..
-            } => {
+            HirExprKind::Field { base, offset, .. } => {
                 let (data, meta) = self.eval_fat_place_ptr(base)?;
+                let base_pack = match self.types().get(base.ty) {
+                    TypeKind::Struct(st) => st.repr.packed.map(|p| u64::from(p.max(1))),
+                    _ => None,
+                };
                 let new_data = if *offset == 0 {
                     data
-                } else if !*is_packed && self.types().unsized_tail_is_dyn(expr.ty) {
-                    let aligned_off = self.align_up_dyn_offset(*offset, meta);
+                } else if base_pack != Some(1) && self.types().unsized_tail_is_dyn(expr.ty) {
+                    let aligned_off = self.align_up_dyn_offset(*offset, meta, base_pack);
                     self.b.binop(BinOp::Add, data, aligned_off)
                 } else {
                     self.b.binop_imm(BinOp::Add, data, *offset as i64)

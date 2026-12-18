@@ -653,6 +653,22 @@ pub mod slice {
         out
     }
 
+    pub fn join_os_str<T: crate::convert::AsRef<crate::ffi::OsStr>>(
+        s: &[T],
+        sep: &crate::ffi::OsStr,
+    ) -> crate::ffi::OsString {
+        let mut out = crate::ffi::OsString::new();
+        let mut i: usize = 0;
+        while i < s.len() {
+            if i > 0 {
+                out.push(sep);
+            }
+            out.push(<T as crate::convert::AsRef<crate::ffi::OsStr>>::as_ref(&s[i]));
+            i += 1;
+        }
+        out
+    }
+
     pub fn sort_unstable_by<T, F: FnMut(&T, &T) -> crate::cmp::Ordering>(s: &mut [T], compare: F) {
         sort_by(s, compare);
     }

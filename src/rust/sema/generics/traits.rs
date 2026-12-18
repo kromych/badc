@@ -3019,6 +3019,47 @@ impl Sema {
                 }
             }
         }
+        if let Some(rt) = required_trait {
+            let guard = (
+                concrete_ty,
+                usize::MAX - rt.0 as usize,
+                String::from(assoc_name),
+            );
+            if !self.assoc_type_active.contains(&guard) {
+                let supers = self.collect_supertraits(rt);
+                self.assoc_type_active.push(guard);
+                let mut found = None;
+                for stid in supers {
+                    if stid == rt || (stid.0 as usize) >= self.traits.len() {
+                        continue;
+                    }
+                    let declares_assoc =
+                        self.traits[stid.0 as usize].decl.items.iter().any(
+                            |it| matches!(it, TraitItem::Type { name, .. } if name == assoc_name),
+                        );
+                    if !declares_assoc {
+                        continue;
+                    }
+                    if let Some(tid) = self.resolve_assoc_type_with_args(
+                        concrete_ty,
+                        Some(stid),
+                        &[],
+                        assoc_name,
+                        gat_args,
+                        call_mod,
+                        call_self_ty,
+                        span,
+                    ) {
+                        found = Some(tid);
+                        break;
+                    }
+                }
+                self.assoc_type_active.pop();
+                if let Some(tid) = found {
+                    return Some(tid);
+                }
+            }
+        }
         if assoc_name == "Output" {
             if let Some(cinfo) = self.closures.get(&concrete_ty) {
                 return Some(cinfo.ret);

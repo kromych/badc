@@ -160,7 +160,7 @@ impl<'a> Parser<'a> {
                     }
                 };
                 let mut path = root;
-                for seg in &self.mod_prefix {
+                for seg in self.file_mod_prefix.iter().chain(self.mod_prefix.iter()) {
                     path.push_str("::");
                     path.push_str(seg);
                 }

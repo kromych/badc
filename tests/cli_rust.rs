@@ -2256,3 +2256,83 @@ fn main() {
         assert!(pe.len() > 0x200 && &pe[0..2] == b"MZ");
     }
 }
+
+#[test]
+fn cli_rust_module_path_external_mod_and_track_caller() {
+    let dir = TempDir::new("cli_rust_modpath_tc");
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::fs::write(
+        dir.join("sub").join("mod.rs"),
+        r#"
+pub mod leaf;
+pub fn here() -> &'static str {
+    module_path!()
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("sub").join("leaf.rs"),
+        r#"
+use std::panic::Location;
+
+pub fn here() -> &'static str {
+    module_path!()
+}
+
+#[track_caller]
+pub fn caller_info() -> (&'static str, u32) {
+    let loc = Location::caller();
+    (loc.file(), loc.line())
+}
+
+#[track_caller]
+pub fn caller_panic() -> ! {
+    panic!("boom at {}", Location::caller().line());
+}
+"#,
+    )
+    .unwrap();
+    let src = dir.join("main.rs");
+    std::fs::write(
+        &src,
+        r#"
+mod sub;
+
+fn main() {
+    assert_eq!(module_path!(), "main");
+    assert_eq!(sub::here(), "main::sub");
+    assert_eq!(sub::leaf::here(), "main::sub::leaf");
+    let (file, line) = sub::leaf::caller_info();
+    assert!(file.ends_with("main.rs"), "unexpected caller file: {file}");
+    assert_eq!(line, 8);
+    let caught = std::panic::catch_unwind(|| sub::leaf::caller_panic()).is_err();
+    assert!(caught);
+    let (file2, line2) = sub::leaf::caller_info();
+    assert!(file2.ends_with("main.rs"), "unexpected caller file after catch: {file2}");
+    assert_eq!(line2, 13);
+}
+"#,
+    )
+    .unwrap();
+
+    let bin = exe_path(&dir, "modpath_tc");
+    let build = badc()
+        .args(["-O", "--verify-ssa", "--crate-name", "main"])
+        .arg(&src)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "build failed:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&bin).output().unwrap();
+    assert!(
+        run.status.success(),
+        "run failed:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}

@@ -1075,7 +1075,29 @@ impl<'a> Parser<'a> {
             ) {
                 continue;
             }
-            let s = tok.to_source_string();
+            let s = match &tok.kind {
+                TokenKind::StrLit(lit) => {
+                    let mut out = String::with_capacity(lit.len() + 2);
+                    out.push('"');
+                    for ch in lit.chars() {
+                        match ch {
+                            '\\' => out.push_str("\\\\"),
+                            '"' => out.push_str("\\\""),
+                            '\r' => out.push_str("\\r"),
+                            '\0' => out.push_str("\\0"),
+                            '\n' | '\t' => out.push(ch),
+                            c if c.is_control() => {
+                                use core::fmt::Write;
+                                let _ = write!(out, "\\u{{{:x}}}", c as u32);
+                            }
+                            c => out.push(c),
+                        }
+                    }
+                    out.push('"');
+                    out
+                }
+                _ => tok.to_source_string(),
+            };
             if s.is_empty() {
                 continue;
             }
@@ -2136,7 +2158,16 @@ impl<'a> Parser<'a> {
         if !self.eat_kw(Kw::Pub) {
             return Ok(Vis::Private);
         }
-        if self.eat(&TokenKind::LParen) {
+        // Only treat `pub(...)` as restricted visibility when `(` is followed by
+        // `crate`, `super`, `self`, or `in`; otherwise `(` begins a tuple type
+        // such as `pub ()` or `pub (A, B)` in a tuple struct field.
+        if self.at(&TokenKind::LParen)
+            && matches!(
+                self.peek(1).kind,
+                TokenKind::Kw(Kw::Crate | Kw::Super | Kw::SelfLower | Kw::In)
+            )
+        {
+            self.bump();
             let vis = if self.eat_kw(Kw::Crate) {
                 Vis::PubCrate
             } else if self.eat_kw(Kw::Super) {

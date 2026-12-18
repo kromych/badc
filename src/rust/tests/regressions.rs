@@ -6617,3 +6617,167 @@ fn main() -> i32 {
         42,
     );
 }
+
+#[test]
+fn test_phase24_x86_simd_and_assoc_supertrait_bounds() {
+    run_rust_both(
+        r#"
+use core::arch::x86_64::*;
+use core::marker::PhantomData;
+use core::ops::Add;
+
+trait MultiLane<Lanes> {
+    fn to_lanes(self) -> Lanes;
+    fn from_lanes(lanes: Lanes) -> Self;
+}
+
+trait Vec4Bound<M: Machine>: MultiLane<[M::Lane; 4]> + Copy {}
+
+trait Machine: Copy {
+    type Lane: Copy + MultiLane<[u32; 4]> + Add<Output = Self::Lane>;
+    type Wide: Vec4Bound<Self>;
+
+    fn vec<V, A>(self, a: A) -> V
+    where
+        V: MultiLane<A>,
+    {
+        V::from_lanes(a)
+    }
+}
+
+#[derive(Copy, Clone)]
+struct TagA;
+
+#[derive(Copy, Clone)]
+struct LaneVec<T>([u32; 4], PhantomData<T>);
+
+impl<T: Copy> Add for LaneVec<T> {
+    type Output = Self;
+    fn add(self, rhs: Self) -> Self {
+        LaneVec(
+            [
+                self.0[0] + rhs.0[0],
+                self.0[1] + rhs.0[1],
+                self.0[2] + rhs.0[2],
+                self.0[3] + rhs.0[3],
+            ],
+            PhantomData,
+        )
+    }
+}
+
+impl<T: Copy> MultiLane<[u32; 4]> for LaneVec<T> {
+    fn to_lanes(self) -> [u32; 4] {
+        self.0
+    }
+    fn from_lanes(x: [u32; 4]) -> Self {
+        LaneVec(x, PhantomData)
+    }
+}
+
+#[derive(Copy, Clone)]
+struct Pair2<W>([W; 2]);
+
+// Competing 2-lane MultiLane impl (mirrors ppv-lite86 `x2<W, G>`).
+impl<W: Copy> MultiLane<[W; 2]> for Pair2<W> {
+    fn to_lanes(self) -> [W; 2] {
+        self.0
+    }
+    fn from_lanes(x: [W; 2]) -> Self {
+        Pair2(x)
+    }
+}
+
+type WideAvx<T> = Pair2<Pair2<LaneVec<T>>>;
+
+impl<T: Copy> MultiLane<[LaneVec<T>; 4]> for WideAvx<T> {
+    fn to_lanes(self) -> [LaneVec<T>; 4] {
+        [self.0[0].0[0], self.0[0].0[1], self.0[1].0[0], self.0[1].0[1]]
+    }
+    fn from_lanes(x: [LaneVec<T>; 4]) -> Self {
+        Pair2([Pair2([x[0], x[1]]), Pair2([x[2], x[3]])])
+    }
+}
+
+#[derive(Copy, Clone)]
+struct AvxMach<T>(PhantomData<T>);
+
+impl<T: Copy> Vec4Bound<AvxMach<T>> for WideAvx<T> {}
+
+impl<T: Copy> Machine for AvxMach<T> {
+    type Lane = LaneVec<T>;
+    type Wide = WideAvx<T>;
+}
+
+fn run_mach<Mach: Machine>(m: Mach, base: Mach::Lane) -> u32 {
+    // 1. Generic Add default Rhs=Self rhs_has inference (`base + incr`).
+    let incr = m.vec([1u32, 2, 3, 4]);
+    let sum = base + incr;
+
+    // 2. Transitive supertrait bound args on associated type (`Mach::Wide: MultiLane<[Mach::Lane; 4]>`).
+    let k = m.vec([10u32, 20, 30, 40]);
+    let w = Mach::Wide::from_lanes([sum, k, sum, k]);
+    let lanes = w.to_lanes();
+    lanes[0].to_lanes()[0] + lanes[1].to_lanes()[1]
+}
+
+fn main() -> i32 {
+    let m: AvxMach<TagA> = AvxMach(PhantomData);
+    let base: LaneVec<TagA> = m.vec([11u32, 0, 0, 0]);
+    let mach_res = run_mach(m, base); // (11 + 1) + 20 = 32
+
+    let simd_ok = unsafe {
+        _mm256_zeroupper();
+        let a = _mm_set_epi32(4, 3, 2, 1);
+        let ins = _mm_insert_epi32(a, 99, 2);
+        let mv = _mm_move_epi64(ins);
+        let eq64 = _mm_cmpeq_epi64(_mm_set_epi64x(7, 5), _mm_set_epi64x(9, 5));
+        let eq16 = _mm_cmpeq_epi16(_mm_set_epi16(1, 2, 3, 4, 5, 6, 7, 8), _mm_set_epi16(1, 0, 3, 0, 5, 0, 7, 8));
+        let pk = _mm_packus_epi16(
+            _mm_set_epi16(300, -5, 10, 20, 30, 40, 50, 60),
+            _mm_set_epi16(0, 1, 2, 3, 4, 5, 6, 7),
+        );
+        let shl = _mm_shufflelo_epi16(_mm_set_epi16(8, 7, 6, 5, 4, 3, 2, 1), 0b00_01_10_11);
+        let shh = _mm_shufflehi_epi16(_mm_set_epi16(8, 7, 6, 5, 4, 3, 2, 1), 0b00_01_10_11);
+        let ulo32 = _mm_unpacklo_epi32(_mm_set_epi32(4, 3, 2, 1), _mm_set_epi32(40, 30, 20, 10));
+        let uhi32 = _mm_unpackhi_epi32(_mm_set_epi32(4, 3, 2, 1), _mm_set_epi32(40, 30, 20, 10));
+        let avx_a = _mm256_set_epi32(8, 7, 6, 5, 4, 3, 2, 1);
+        let avx_b = _mm256_set_epi32(80, 70, 60, 50, 40, 30, 20, 10);
+        let avx_ulo32 = _mm256_unpacklo_epi32(avx_a, avx_b);
+        let avx_uhi32 = _mm256_unpackhi_epi32(avx_a, avx_b);
+        let avx_ulo64 = _mm256_unpacklo_epi64(
+            _mm256_set_epi64x(4, 3, 2, 1),
+            _mm256_set_epi64x(40, 30, 20, 10),
+        );
+        let avx_uhi64 = _mm256_unpackhi_epi64(
+            _mm256_set_epi64x(4, 3, 2, 1),
+            _mm256_set_epi64x(40, 30, 20, 10),
+        );
+        _mm_extract_epi32(ins, 2) == 99
+            && _mm_extract_epi32(mv, 1) == 2
+            && _mm_extract_epi32(mv, 2) == 0
+            && _mm_extract_epi64(eq64, 0) == -1
+            && _mm_extract_epi64(eq64, 1) == 0
+            && _mm_extract_epi16(eq16, 0) == 0xFFFF
+            && _mm_extract_epi16(eq16, 2) == 0
+            && _mm_extract_epi8(pk, 6) == 0
+            && _mm_extract_epi8(pk, 7) == 255
+            && _mm_extract_epi8(pk, 8) == 7
+            && _mm_extract_epi16(shl, 0) == 4
+            && _mm_extract_epi16(shl, 4) == 5
+            && _mm_extract_epi16(shh, 4) == 8
+            && _mm_extract_epi16(shh, 0) == 1
+            && _mm_extract_epi32(ulo32, 1) == 10
+            && _mm_extract_epi32(uhi32, 3) == 40
+            && _mm256_extract_epi32(avx_ulo32, 5) == 50
+            && _mm256_extract_epi32(avx_uhi32, 7) == 80
+            && _mm256_extract_epi64(avx_ulo64, 3) == 30
+            && _mm256_extract_epi64(avx_uhi64, 3) == 40
+    };
+
+    if mach_res == 32 && simd_ok { 42 } else { 1 }
+}
+"#,
+        42,
+    );
+}

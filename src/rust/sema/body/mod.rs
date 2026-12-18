@@ -586,10 +586,21 @@ impl Sema {
                                     }
                                 }
                                 if ok && !resolved.is_empty() {
-                                    ty_trait_bound_hints
-                                        .entry(concrete_p)
-                                        .or_default()
-                                        .push((tid, resolved));
+                                    let expanded = self.expand_supertrait_bound_args_for_self(
+                                        tid,
+                                        &resolved,
+                                        Some(concrete_p),
+                                    );
+                                    let entry = ty_trait_bound_hints.entry(concrete_p).or_default();
+                                    let pair = (tid, resolved);
+                                    if !entry.contains(&pair) {
+                                        entry.push(pair);
+                                    }
+                                    for ep in expanded {
+                                        if !ep.1.is_empty() && !entry.contains(&ep) {
+                                            entry.push(ep);
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -649,8 +660,7 @@ impl Sema {
                             }
                             for &btid in &all_tids {
                                 let tmod = self.traits[btid.0 as usize].mod_id;
-                                let assoc_items: Vec<(String, Vec<Vec<String>>)> = self.traits
-                                    [btid.0 as usize]
+                                let assoc_items: Vec<_> = self.traits[btid.0 as usize]
                                     .decl
                                     .items
                                     .iter()
@@ -659,17 +669,13 @@ impl Sema {
                                             name: aname,
                                             trait_bound_args,
                                             ..
-                                        } if !trait_bound_args.is_empty() => Some((
-                                            aname.clone(),
-                                            trait_bound_args
-                                                .iter()
-                                                .map(|(bp, _)| bp.clone())
-                                                .collect(),
-                                        )),
+                                        } if !trait_bound_args.is_empty() => {
+                                            Some((aname.clone(), trait_bound_args.clone()))
+                                        }
                                         _ => None,
                                     })
                                     .collect();
-                                for (aname, bpaths) in assoc_items {
+                                for (aname, trait_bound_args) in assoc_items {
                                     let Some(assoc_ty) =
                                         self.resolve_assoc_type(concrete_p, Some(btid), &aname)
                                     else {
@@ -677,12 +683,54 @@ impl Sema {
                                     };
                                     let mut a_tids = Vec::new();
                                     let mut a_q = Vec::new();
-                                    for bp in &bpaths {
-                                        if let Some(atid) = self.resolve_trait_path(bp, tmod)
-                                            && !a_tids.contains(&atid)
-                                        {
-                                            a_tids.push(atid);
-                                            a_q.push(atid);
+                                    let mut expanded_hints: Vec<(TraitId, Vec<TypeId>)> =
+                                        Vec::new();
+                                    for (bp, bargs) in &trait_bound_args {
+                                        if let Some(atid) = self.resolve_trait_path(bp, tmod) {
+                                            if !a_tids.contains(&atid) {
+                                                a_tids.push(atid);
+                                                a_q.push(atid);
+                                            }
+                                            let mut resolved = Vec::new();
+                                            let mut ok = true;
+                                            for ga in bargs {
+                                                if let GenericArg::Type(te) = ga {
+                                                    if let Ok(rt) = self.resolve_type(
+                                                        te,
+                                                        tmod,
+                                                        Some(concrete_p),
+                                                    ) {
+                                                        resolved.push(rt);
+                                                    } else {
+                                                        ok = false;
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                            if ok {
+                                                if !resolved.is_empty() {
+                                                    let pair = (atid, resolved.clone());
+                                                    if !expanded_hints.contains(&pair) {
+                                                        expanded_hints.push(pair);
+                                                    }
+                                                }
+                                                for ep in self
+                                                    .expand_supertrait_bound_args_for_self(
+                                                        atid,
+                                                        &resolved,
+                                                        Some(assoc_ty),
+                                                    )
+                                                {
+                                                    if !a_tids.contains(&ep.0) {
+                                                        a_tids.push(ep.0);
+                                                    }
+                                                    if !ep.1.is_empty()
+                                                        && !expanded_hints.contains(&ep)
+                                                    {
+                                                        expanded_hints.push(ep);
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                     while let Some(cur_a) = a_q.pop() {
@@ -698,11 +746,25 @@ impl Sema {
                                             }
                                         }
                                     }
+                                    if !expanded_hints.is_empty() {
+                                        let he = ty_trait_bound_hints.entry(assoc_ty).or_default();
+                                        for ep in expanded_hints {
+                                            if !he.contains(&ep) {
+                                                he.push(ep);
+                                            }
+                                        }
+                                    }
                                     if !a_tids.is_empty() {
                                         let e = assoc_ty_param_bounds.entry(assoc_ty).or_default();
-                                        for atid in a_tids {
+                                        for &atid in &a_tids {
                                             if !e.contains(&atid) {
                                                 e.push(atid);
+                                            }
+                                        }
+                                        let he = ty_trait_bound_hints.entry(assoc_ty).or_default();
+                                        for atid in a_tids {
+                                            if !he.iter().any(|(t, a)| *t == atid && a.is_empty()) {
+                                                he.push((atid, Vec::new()));
                                             }
                                         }
                                     }
@@ -1144,11 +1206,25 @@ impl Sema {
                                             }
                                         }
                                         if ok {
+                                            let expanded = self
+                                                .expand_supertrait_bound_args_for_self(
+                                                    bound_tid,
+                                                    &resolved,
+                                                    Some(assoc_ty),
+                                                );
                                             let entry =
                                                 ty_trait_bound_hints.entry(assoc_ty).or_default();
                                             let pair = (bound_tid, resolved);
                                             if !entry.contains(&pair) {
                                                 entry.push(pair);
+                                            }
+                                            for ep in expanded {
+                                                if !a_tids.contains(&ep.0) {
+                                                    a_tids.push(ep.0);
+                                                }
+                                                if !ep.1.is_empty() && !entry.contains(&ep) {
+                                                    entry.push(ep);
+                                                }
                                             }
                                         }
                                     }

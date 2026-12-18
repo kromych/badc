@@ -89,6 +89,14 @@ pub fn lower_to_program_consuming(
     opts: LowerOptions,
 ) -> Program {
     let reach = compute_reachability(hir, opts.test_mode, opts.freestanding);
+    if !opts.debug_info {
+        hir.debug_sources = Vec::new();
+    }
+    for g in &mut hir.globals {
+        if !g.is_extern && !reach.globals[g.id.0 as usize] {
+            g.init = HirGlobalInit::Zero;
+        }
+    }
     let mut fn_bodies: Vec<Option<ConsumedFnBody>> = Vec::with_capacity(hir.fns.len());
     for f in &mut hir.fns {
         if reach.fns[f.id.0 as usize] {
@@ -625,6 +633,14 @@ impl<'a> ModuleIrGen<'a> {
             if !self.reachable_externs[ef.id.0 as usize] {
                 continue;
             }
+            if self.target == Target::WindowsAarch64
+                && matches!(
+                    ef.link_name.as_str(),
+                    "__c5_aarch64_setjmp" | "__c5_aarch64_longjmp"
+                )
+            {
+                continue;
+            }
             let abi = compute_abi_sig(&self.hir.types, self.target, &ef.params, ef.ret);
             self.extern_fn_abis.insert(ef.id, abi);
             if let Some(&local_pc) = exported_fn_pcs.get(ef.link_name.as_str()) {
@@ -747,9 +763,11 @@ impl<'a> ModuleIrGen<'a> {
             }
             sym.class = Token::Glo as i64;
             sym.val = off;
-            self.dwarf
-                .object_type(&self.hir.types, g.ty)
-                .apply_to_symbol(&mut sym);
+            if self.debug_info {
+                self.dwarf
+                    .object_type(&self.hir.types, g.ty)
+                    .apply_to_symbol(&mut sym);
+            }
             if is_zst_marker {
                 sym.data_byte_size = 0;
                 sym.reserved_data_bytes = 1;

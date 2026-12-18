@@ -719,9 +719,13 @@ impl<'a> Parser<'a> {
                     _ => String::new(),
                 };
                 let bytes = self
-                    .file_loader
+                    .bytes_loader
                     .and_then(|f| f(&path))
-                    .map(|(_, s)| s.into_bytes())
+                    .or_else(|| {
+                        self.file_loader
+                            .and_then(|f| f(&path))
+                            .map(|(_, s)| s.into_bytes())
+                    })
                     .unwrap_or_default();
                 Ok(Some(Expr {
                     kind: ExprKind::ByteStrLit(bytes),

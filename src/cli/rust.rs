@@ -141,6 +141,19 @@ fn rust_stats_enabled() -> bool {
     std::env::var_os("BADC_RUST_STATS").is_some()
 }
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn maybe_trim_heap() {
+    unsafe extern "C" {
+        fn malloc_trim(pad: usize) -> core::ffi::c_int;
+    }
+    unsafe {
+        let _ = malloc_trim(0);
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn maybe_trim_heap() {}
+
 fn compile_rust_sources_with_links(
     cli: &Cli,
     rust_sources: &[String],
@@ -177,6 +190,7 @@ fn compile_rust_sources_with_links(
     let t_lower = stats.then(std::time::Instant::now);
     let program = badc::rust::irgen::lower_to_program_consuming(&mut hir, opts.target, lower);
     drop(hir);
+    maybe_trim_heap();
     if let (Some(pm), Some(tl)) = (prune_ms, t_lower) {
         let lower_ms = tl.elapsed().as_secs_f64() * 1000.0;
         eprintln!("rust-stats: prune={pm:.1}ms lower={lower_ms:.1}ms");
@@ -359,6 +373,18 @@ fn analyze_rust_sources(
                 let text = std::fs::read_to_string(&resolved).ok()?;
                 Some((resolved.to_string_lossy().into_owned(), text))
             };
+            let bytes_loader_base = file_dir.clone();
+            let bytes_loader = |raw_path: &str| {
+                let p = Path::new(raw_path);
+                let resolved = if p.is_absolute() {
+                    p.to_path_buf()
+                } else if let Some(base) = bytes_loader_base.as_ref() {
+                    base.join(p)
+                } else {
+                    p.to_path_buf()
+                };
+                std::fs::read(&resolved).ok()
+            };
             let crate_env_lookup = |key: &str| {
                 if is_extern
                     && let Some(cname) = crate_name
@@ -397,6 +423,7 @@ fn analyze_rust_sources(
                 initial_macros,
                 mod_loader: Some(&mod_loader),
                 file_loader: Some(&file_loader),
+                bytes_loader: Some(&bytes_loader),
                 env_loader: Some(&crate_env_lookup),
                 proc_macro_expander: if pm_reg.is_empty() {
                     None

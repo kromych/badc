@@ -186,6 +186,8 @@ impl CfgContext {
 pub type ModLoaderFn<'a> = &'a dyn Fn(&[String], &str, Option<&str>) -> Option<(String, String)>;
 /// Callback for loading `include!` / `include_str!` files.
 pub type FileLoaderFn<'a> = &'a dyn Fn(&str) -> Option<(String, String)>;
+/// Callback for loading binary `include_bytes!` files.
+pub type BytesLoaderFn<'a> = &'a dyn Fn(&str) -> Option<Vec<u8>>;
 /// Callback for resolving `env!` / `option_env!` variables.
 pub type EnvLoaderFn<'a> = &'a dyn Fn(&str) -> Option<String>;
 /// Callback for expanding function-like `#[proc_macro]` invocations.
@@ -207,6 +209,8 @@ pub struct ParseEnv<'a> {
     pub mod_loader: Option<ModLoaderFn<'a>>,
     /// Loader for `include!(path)` and `include_str!(path)`.
     pub file_loader: Option<FileLoaderFn<'a>>,
+    /// Loader for binary `include_bytes!(path)`.
+    pub bytes_loader: Option<BytesLoaderFn<'a>>,
     /// Lookup for `env!(key)` / `option_env!(key)`.
     pub env_loader: Option<EnvLoaderFn<'a>>,
     /// Expander for function-like `#[proc_macro]` invocations.
@@ -730,6 +734,7 @@ pub(crate) struct Parser<'a> {
     pub(crate) extern_macros: Option<&'a BTreeMap<String, BTreeMap<String, MacroDef>>>,
     pub(crate) mod_loader: Option<ModLoaderFn<'a>>,
     pub(crate) file_loader: Option<FileLoaderFn<'a>>,
+    pub(crate) bytes_loader: Option<BytesLoaderFn<'a>>,
     pub(crate) env_loader: Option<EnvLoaderFn<'a>>,
     pub(crate) proc_macro_expander: Option<ProcMacroExpanderFn<'a>>,
     pub(crate) disable_builtin_bitfield: bool,
@@ -794,6 +799,7 @@ impl<'a> Parser<'a> {
             extern_macros: env.extern_macros,
             mod_loader: env.mod_loader,
             file_loader: env.file_loader,
+            bytes_loader: env.bytes_loader,
             env_loader: env.env_loader,
             proc_macro_expander: env.proc_macro_expander,
             disable_builtin_bitfield: env.disable_builtin_bitfield,
@@ -927,6 +933,7 @@ impl<'a> Parser<'a> {
             extern_macros: self.extern_macros,
             mod_loader: self.mod_loader,
             file_loader: self.file_loader,
+            bytes_loader: self.bytes_loader,
             env_loader: self.env_loader,
             proc_macro_expander: self.proc_macro_expander,
             disable_builtin_bitfield: self.disable_builtin_bitfield,
@@ -963,6 +970,7 @@ impl<'a> Parser<'a> {
             extern_macros: self.extern_macros,
             mod_loader: self.mod_loader,
             file_loader: self.file_loader,
+            bytes_loader: self.bytes_loader,
             env_loader: self.env_loader,
             proc_macro_expander: self.proc_macro_expander,
             disable_builtin_bitfield: self.disable_builtin_bitfield,

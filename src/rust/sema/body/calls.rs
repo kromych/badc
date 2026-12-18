@@ -6392,9 +6392,38 @@ impl<'a> BodyChecker<'a> {
                                 ok = false;
                                 break;
                             }
-                        } else if all_gens.is_empty() {
-                            ok = false;
-                            break;
+                        } else {
+                            fn pte_may_defer_resolve(te: &TypeExpr) -> bool {
+                                match &te.kind {
+                                    TypeExprKind::Qualified { .. }
+                                    | TypeExprKind::ImplTrait { .. }
+                                    | TypeExprKind::ImplFn(_)
+                                    | TypeExprKind::DynTrait { .. }
+                                    | TypeExprKind::Infer => true,
+                                    TypeExprKind::Path { segs, args } => {
+                                        (segs.first().map(String::as_str) == Some("Self")
+                                            && segs.len() > 1)
+                                            || args.iter().any(|ga| match ga {
+                                                GenericArg::Type(t) => pte_may_defer_resolve(t),
+                                                _ => false,
+                                            })
+                                    }
+                                    TypeExprKind::Ref { inner, .. }
+                                    | TypeExprKind::Ptr { inner, .. }
+                                    | TypeExprKind::Slice(inner)
+                                    | TypeExprKind::Array(inner, _) => pte_may_defer_resolve(inner),
+                                    TypeExprKind::Tuple(es) => es.iter().any(pte_may_defer_resolve),
+                                    TypeExprKind::FnPtr { params, ret, .. } => {
+                                        params.iter().any(pte_may_defer_resolve)
+                                            || ret.as_deref().is_some_and(pte_may_defer_resolve)
+                                    }
+                                    TypeExprKind::Never => false,
+                                }
+                            }
+                            if all_gens.is_empty() || !pte_may_defer_resolve(pte) {
+                                ok = false;
+                                break;
+                            }
                         }
                     }
                 }

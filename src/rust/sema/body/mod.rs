@@ -4258,6 +4258,33 @@ impl<'a> BodyChecker<'a> {
                                     {
                                         hint_ty = Some(self.sema.types.intern_ref(*mutable, ht));
                                     } else if let Some(ht) = hint
+                                        && let TypeKind::Slice(elem) =
+                                            self.sema.types.get(ht).clone()
+                                        && !self.sema.types.is_unsized(elem)
+                                        && let Some(is_mut) = {
+                                            let mut cur = ie;
+                                            while let ExprKind::Block { block, .. } = &cur.kind {
+                                                if let Some(t) = block.tail.as_deref() {
+                                                    cur = t;
+                                                } else {
+                                                    break;
+                                                }
+                                            }
+                                            if let ExprKind::Call { callee, .. } = &cur.kind
+                                                && let ExprKind::Path { segs, .. } = &callee.kind
+                                            {
+                                                match segs.last().map(String::as_str) {
+                                                    Some("from_raw_parts") => Some(false),
+                                                    Some("from_raw_parts_mut") => Some(true),
+                                                    _ => None,
+                                                }
+                                            } else {
+                                                None
+                                            }
+                                        }
+                                    {
+                                        hint_ty = Some(self.sema.types.intern_ref(is_mut, ht));
+                                    } else if let Some(ht) = hint
                                         && let TypeKind::DynTrait(dt) =
                                             self.sema.types.get(ht).clone()
                                         && dt.name == "Future"
@@ -4412,6 +4439,13 @@ impl<'a> BodyChecker<'a> {
                                                         .sema
                                                         .types
                                                         .intern_array(elem, es.len() as u64);
+                                                    for &m in ref_muts.iter().rev() {
+                                                        wrapped =
+                                                            self.sema.types.intern_ref(m, wrapped);
+                                                    }
+                                                    hint_ty = Some(wrapped);
+                                                } else if ref_muts.len() >= h_refs {
+                                                    let mut wrapped = h_cur;
                                                     for &m in ref_muts.iter().rev() {
                                                         wrapped =
                                                             self.sema.types.intern_ref(m, wrapped);

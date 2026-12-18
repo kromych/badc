@@ -327,6 +327,33 @@ pub mod option {
         }
     }
 
+    impl<T> Option<&Option<T>> {
+        #[inline]
+        pub fn flatten_ref(self) -> Option<&T> {
+            match self {
+                Option::Some(inner) => inner.as_ref(),
+                Option::None => Option::None,
+            }
+        }
+    }
+
+    impl<T> Option<&mut Option<T>> {
+        #[inline]
+        pub fn flatten_ref(self) -> Option<&T> {
+            match self {
+                Option::Some(inner) => inner.as_ref(),
+                Option::None => Option::None,
+            }
+        }
+        #[inline]
+        pub fn flatten_mut(self) -> Option<&mut T> {
+            match self {
+                Option::Some(inner) => inner.as_mut(),
+                Option::None => Option::None,
+            }
+        }
+    }
+
     impl<T, E> Option<crate::result::Result<T, E>> {
         #[inline]
         pub fn transpose(self) -> crate::result::Result<Option<T>, E> {

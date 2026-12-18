@@ -683,6 +683,26 @@ pub mod str {
             Option::Some(tok)
         }
     }
+    impl crate::iter::DoubleEndedIterator for SplitWhitespace {
+        fn next_back(&mut self) -> Option<&str> {
+            let bs = self.s.as_bytes();
+            let mut end = bs.len();
+            while end > 0 && (bs[end - 1] == b' ' || bs[end - 1] == b'\t' || bs[end - 1] == b'\n' || bs[end - 1] == b'\r' || bs[end - 1] == 0x0b || bs[end - 1] == 0x0c) {
+                end -= 1;
+            }
+            if end == 0 {
+                self.s = "";
+                return Option::None;
+            }
+            let mut start = end;
+            while start > 0 && !(bs[start - 1] == b' ' || bs[start - 1] == b'\t' || bs[start - 1] == b'\n' || bs[start - 1] == b'\r' || bs[start - 1] == 0x0b || bs[start - 1] == 0x0c) {
+                start -= 1;
+            }
+            let tok = &self.s[start..end];
+            self.s = &self.s[..start];
+            Option::Some(tok)
+        }
+    }
     pub fn split_whitespace(s: &str) -> SplitWhitespace {
         SplitWhitespace { s }
     }

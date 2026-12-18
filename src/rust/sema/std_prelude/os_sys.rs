@@ -2588,6 +2588,9 @@ pub mod panic {
         pub fn message(&self) -> &'static str {
             if self.__msg.is_empty() { "panicked" } else { self.__msg }
         }
+        pub fn payload(&self) -> &dyn crate::any::Any {
+            &self.__msg
+        }
         pub fn payload_as_str(&self) -> crate::option::Option<&str> {
             if self.__msg.is_empty() {
                 crate::option::Option::None
@@ -2621,6 +2624,17 @@ pub mod panic {
     pub fn set_hook(_hook: crate::boxed::Box<dyn Fn(&PanicHookInfo)>) {}
     pub fn take_hook() -> crate::boxed::Box<dyn Fn(&PanicHookInfo)> {
         crate::boxed::Box::new(|_: &PanicHookInfo| {})
+    }
+    pub fn update_hook<F>(_hook_fn: F) {}
+    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    pub enum BacktraceStyle {
+        Short,
+        Full,
+        Off,
+    }
+    pub fn set_backtrace_style(_style: BacktraceStyle) {}
+    pub fn get_backtrace_style() -> crate::option::Option<BacktraceStyle> {
+        crate::option::Option::None
     }
 }
 

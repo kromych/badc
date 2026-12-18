@@ -23664,6 +23664,88 @@ fn named_sections_get_their_own_elf_section_header() {
     assert!(empty.is_empty(), "empty sections {empty:?}");
 }
 
+/// A named code section takes an ELF section header of its own,
+/// `SHF_ALLOC | SHF_EXECINSTR`, as GNU ld gives an orphan code section: its
+/// function's symbols name that header, and `.text`, which holds the rest
+/// of the code and the entry, does not overlap it. An executable and a
+/// shared library alike, on each ELF target.
+#[test]
+fn a_named_code_section_gets_its_own_elf_section_header() {
+    let dir = tempdir("named-code-header");
+    write_source(
+        &dir,
+        "a.c",
+        "__attribute__((section(\"mytext\"))) int f(void) { return 42; }\n\
+         extern char __start_mytext[], __stop_mytext[];\n\
+         int span(void) { return (int)(__stop_mytext - __start_mytext); }\n",
+    );
+    write_source(
+        &dir,
+        "main.c",
+        "#include <stdio.h>\nint f(void);\nint span(void);\n\
+         int main(void) { printf(\"%d %d\\n\", f(), span() > 0); return 0; }\n",
+    );
+    for target in ["linux-x64", "linux-aarch64"] {
+        for shared in [false, true] {
+            let target_arg = format!("--target={target}");
+            let mut cmd = Command::new(badc());
+            cmd.args(["-q", &target_arg, "a.c"]).current_dir(&dir);
+            match shared {
+                true => cmd.args(["-shared", "-fPIC", "-o", "lib.so"]),
+                false => cmd.args(["main.c", "-o", "prog"]),
+            };
+            run(&mut cmd, "link a named code section");
+            let what = format!("{target} shared={shared}");
+            let bytes = std::fs::read(dir.join(if shared { "lib.so" } else { "prog" })).unwrap();
+            let sections = elf_sections(&bytes);
+            let spans = elf_section_spans(&bytes);
+            let idx = |n: &str| {
+                (sections.iter().position(|s| s.0 == n))
+                    .unwrap_or_else(|| panic!("{what}: no `{n}` in {sections:?}"))
+            };
+            let (mytext, text) = (idx("mytext"), idx(".text"));
+            // SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR.
+            assert_eq!((sections[mytext].1, sections[mytext].2), (1, 6), "{what}");
+            let range = |i: usize| spans[i].2..spans[i].2 + spans[i].4 as u64;
+            let (named, code) = (range(mytext), range(text));
+            assert!(
+                named.end <= code.start || code.end <= named.start,
+                "{what}: overlap"
+            );
+            let symbols = elf_symbols(&bytes);
+            let sym = |n: &str| {
+                (symbols.iter().find(|s| s.0 == n))
+                    .unwrap_or_else(|| panic!("{what}: no `{n}` in .symtab"))
+            };
+            let f = sym("f");
+            assert_eq!(
+                (f.3 as usize, named.contains(&f.1)),
+                (mytext, true),
+                "{what}"
+            );
+            assert_eq!(sym("span").3 as usize, text, "{what}");
+            if shared {
+                let dynsym = elf_symbol_table(&bytes, 11).0;
+                let f = dynsym.iter().find(|r| r.0 == "f").expect("`f` exported");
+                assert_eq!(f.4 as usize, mytext, "{what}: `f` in .dynsym");
+            } else {
+                let entry = u64::from_le_bytes(bytes[24..32].try_into().unwrap());
+                assert!(code.contains(&entry), "{what}: entry {entry:#x} past .text");
+            }
+        }
+    }
+    if cfg!(target_os = "linux") {
+        run(
+            Command::new(badc())
+                .args(["-q", "a.c", "main.c", "-o", "host"])
+                .current_dir(&dir),
+            "link for the host",
+        );
+        let out = Command::new(dir.join("host")).output().expect("run");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "42 1\n", "{out:?}");
+    }
+}
+
 /// Allocated sections an ELF64 image heads with a zero size.
 fn empty_alloc_sections(bytes: &[u8]) -> Vec<String> {
     (elf_sections(bytes)

@@ -2625,26 +2625,28 @@ impl<'a> Link<'a> {
             };
             self.text_map.push(BlobMap::new(0, keep));
         }
-        // A writer that gives each named code section a header of its own
-        // (PE, Mach-O) opens the text stream with them, so the code behind
-        // them, the import stubs the link appends and a PE entry stub share
-        // the standard code section. A PE image starts each on a section
-        // boundary.
-        let named_code_first = self.pe_image || self.mach_o;
-        if named_code_first {
-            group_named_bytes(
-                &mut self.text,
-                objs,
-                SectionFamily::Text,
-                |o, _| &o.text,
-                FamilyMaps::One(&mut self.text_map),
-                &mut named_extents,
-                &self.groups,
-                &self.comdats,
-            );
-            let last = (named_extents.iter()).rfind(|e| e.sec == NativeSymSection::Text);
-            if self.pe_image && last.is_some_and(|e| !self.groups.folded(&e.name)) {
-                align_up(&mut self.text, pe_code_section_align(objs) as usize);
+        // Each writer gives a named code section a header of its own, so
+        // the named code opens the text stream and the code behind it, the
+        // import stubs the link appends and an entry stub share the
+        // standard code section. A PE image starts each on a section
+        // boundary; an ELF image's `.text` starts at the code's alignment.
+        group_named_bytes(
+            &mut self.text,
+            objs,
+            SectionFamily::Text,
+            |o, _| &o.text,
+            FamilyMaps::One(&mut self.text_map),
+            &mut named_extents,
+            &self.groups,
+            &self.comdats,
+        );
+        let last = (named_extents.iter()).rfind(|e| e.sec == NativeSymSection::Text);
+        if last.is_some_and(|e| !self.groups.folded(&e.name)) {
+            let code_align = (objs.iter()).map(|o| o.text_align).fold(16, usize::max);
+            match (self.pe_image, self.mach_o) {
+                (true, _) => align_up(&mut self.text, pe_code_section_align(objs) as usize),
+                (false, false) => align_up(&mut self.text, code_align),
+                (false, true) => {}
             }
         }
         let islands = self.plan_thunk_islands();
@@ -2678,18 +2680,6 @@ impl<'a> Link<'a> {
         if self.init_fini {
             self.init_code = self.group_init_fini(".init");
             self.fini_code = self.group_init_fini(".fini");
-        }
-        if !named_code_first {
-            group_named_bytes(
-                &mut self.text,
-                objs,
-                SectionFamily::Text,
-                |o, _| &o.text,
-                FamilyMaps::One(&mut self.text_map),
-                &mut named_extents,
-                &self.groups,
-                &self.comdats,
-            );
         }
         if let Some((_, count)) = island.next() {
             self.thunk_islands.reserve(&mut self.text, *count);

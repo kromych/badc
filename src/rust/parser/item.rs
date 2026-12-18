@@ -2152,7 +2152,12 @@ impl<'a> Parser<'a> {
                 && !is_win_abs
                 && let Some(dir) = inc_dir
             {
-                let joined = alloc::format!("{dir}/{raw}");
+                let sep = if dir.contains('\\') { '\\' } else { '/' };
+                let joined = if sep == '\\' && raw.contains('/') {
+                    alloc::format!("{dir}\\{}", raw.replace('/', "\\"))
+                } else {
+                    alloc::format!("{dir}{sep}{raw}")
+                };
                 if let Some(res) = loader(&joined) {
                     return Some(res);
                 }
@@ -2165,26 +2170,33 @@ impl<'a> Parser<'a> {
                 && let Some(dir) = inc_dir
                 && let Some(fl) = parent_loader
             {
+                let sep = if dir.contains('\\') { '\\' } else { '/' };
+                let sep_str = if sep == '\\' { "\\" } else { "/" };
                 let base = if prefix.is_empty() {
                     String::from(dir)
                 } else {
-                    alloc::format!("{dir}/{}", prefix.join("/"))
+                    alloc::format!("{dir}{sep}{}", prefix.join(sep_str))
                 };
                 if let Some(ep) = explicit_path {
-                    let p1 = alloc::format!("{base}/{ep}");
+                    let ep_norm = if sep == '\\' && ep.contains('/') {
+                        ep.replace('/', "\\")
+                    } else {
+                        String::from(ep)
+                    };
+                    let p1 = alloc::format!("{base}{sep}{ep_norm}");
                     if let Some(res) = fl(&p1) {
                         return Some(res);
                     }
-                    let p2 = alloc::format!("{dir}/{ep}");
+                    let p2 = alloc::format!("{dir}{sep}{ep_norm}");
                     if let Some(res) = fl(&p2) {
                         return Some(res);
                     }
                 } else {
-                    let c1 = alloc::format!("{base}/{mname}.rs");
+                    let c1 = alloc::format!("{base}{sep}{mname}.rs");
                     if let Some(res) = fl(&c1) {
                         return Some(res);
                     }
-                    let c2 = alloc::format!("{base}/{mname}/mod.rs");
+                    let c2 = alloc::format!("{base}{sep}{mname}{sep}mod.rs");
                     if let Some(res) = fl(&c2) {
                         return Some(res);
                     }

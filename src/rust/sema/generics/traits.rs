@@ -567,7 +567,7 @@ impl Sema {
         true
     }
 
-    fn satisfies_where_trait_bounds(
+    pub(crate) fn satisfies_where_trait_bounds(
         &mut self,
         subst: &SubstEnv,
         where_bounds: &[(TypeExpr, Vec<String>, Vec<GenericArg>)],

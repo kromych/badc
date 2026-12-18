@@ -2656,6 +2656,15 @@ impl Sema {
         root_tid: TraitId,
         root_args: &[TypeId],
     ) -> Vec<(TraitId, Vec<TypeId>)> {
+        self.expand_supertrait_bound_args_for_self(root_tid, root_args, None)
+    }
+
+    pub(crate) fn expand_supertrait_bound_args_for_self(
+        &mut self,
+        root_tid: TraitId,
+        root_args: &[TypeId],
+        self_ty: Option<TypeId>,
+    ) -> Vec<(TraitId, Vec<TypeId>)> {
         let mut out = Vec::new();
         let mut queue = alloc::collections::VecDeque::new();
         let mut visited = alloc::collections::BTreeSet::new();
@@ -2681,7 +2690,7 @@ impl Sema {
                         arg_idx += 1;
                     } else if let Some(def_te) = default {
                         self.push_subst(tr_subst.clone());
-                        let dt = self.resolve_type(def_te, tr_mod, None).ok();
+                        let dt = self.resolve_type(def_te, tr_mod, self_ty).ok();
                         self.pop_subst();
                         if let Some(dt) = dt {
                             tr_subst.types.insert(name.clone(), dt);
@@ -2704,7 +2713,7 @@ impl Sema {
                         continue;
                     }
                     if let GenericArg::Type(te) = ga {
-                        if let Ok(rt) = self.resolve_type(te, tr_mod, None) {
+                        if let Ok(rt) = self.resolve_type(te, tr_mod, self_ty) {
                             resolved.push(rt);
                         } else {
                             ok = false;
@@ -2729,7 +2738,7 @@ impl Sema {
                             default: Some(def_te),
                             ..
                         } = gp
-                            && let Ok(dt) = self.resolve_type(def_te, st_mod, None)
+                            && let Ok(dt) = self.resolve_type(def_te, st_mod, self_ty)
                         {
                             def_args.push(dt);
                         } else {

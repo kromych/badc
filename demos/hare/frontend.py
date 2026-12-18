@@ -105,6 +105,8 @@ export @symbol("c_rt_exit") fn exit(status: int) never;
 @symbol("c_rt_compile") fn c_compile(
 	expected: int, src: *const u8, src_len: size, flags: *const *const u8, nflags: size,
 ) int;
+export @symbol("hare_rt_init") fn run_init() void = init();
+export @symbol("hare_rt_fini") fn run_fini() void = fini();
 export fn malloc(n: size) nullable *opaque = c_malloc(n);
 export fn realloc(p: nullable *opaque, n: size) nullable *opaque = c_realloc(p, n);
 export @symbol("rt.free") fn free_(p: nullable *opaque) void = c_free(p);
@@ -199,9 +201,11 @@ int c_rt_compile(int expected, const uint8_t *src, size_t src_len,
     return -1;
 }
 
-extern void hare_main(void);
+extern void hare_rt_init(void), hare_rt_fini(void), hare_main(void);
 int main(void) {
+    hare_rt_init();
     hare_main();
+    hare_rt_fini();
     return 0;
 }
 """
@@ -478,6 +482,7 @@ def harec_tests_macos(badc: Path, work: Path, counts: dict[str, int]) -> None:
             str(badc), "--hare", "--target=macos-aarch64", "--verify-ssa", "-O",
             "-c", "-N", "rt", "-t", str(rt_td), "-o", str(rt_o),
             *[str(HAREC_SRC / f"rt/{n}.ha") for n in ("abort", "cstrings", "ensure", "memcpy", "memmove", "memset", "strcmp")],
+            str(HAREC_SRC / "rt/+darwin/initfini.ha"),
             str(rt_m),
         ],
         env, "badc --hare macos rt",

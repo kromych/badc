@@ -183,7 +183,7 @@ impl<'a> DataBuilder<'a> {
         let pc = self.next_extern_pc;
         self.next_extern_pc += 1;
         let mut c5s = C5Symbol {
-            name: String::from(link_name),
+            name: object_symbol(self.program.target, link_name),
             class: C5Token::Fun as i64,
             val: pc as i64,
             defined_here: false,
@@ -240,7 +240,7 @@ impl<'a> DataBuilder<'a> {
             };
             if !defined_here {
                 let c5s = C5Symbol {
-                    name: sym.link_name.clone(),
+                    name: object_symbol(self.program.target, &sym.link_name),
                     class: C5Token::Glo as i64,
                     val: 0,
                     defined_here: false,
@@ -384,11 +384,9 @@ impl<'a> DataBuilder<'a> {
         link_name: &str,
         is_fini: bool,
     ) {
-        let (prefix, section) = if is_fini {
-            (".hare_fini", ".data.hare_fini_array")
-        } else {
-            (".hare_init", ".data.hare_init_array")
-        };
+        let table = if is_fini { "fini" } else { "init" };
+        let prefix = format!(".hare_{table}");
+        let section = table_section(self.program.target, table);
         let off = self.alloc_data_bytes(8, 8, false);
         self.program.code_relocs.push(CodeReloc {
             data_offset: off,
@@ -403,7 +401,7 @@ impl<'a> DataBuilder<'a> {
             linkage: Linkage::Internal,
             data_byte_size: 8,
             data_align: 8,
-            section_name: Some(String::from(section)),
+            section_name: Some(section),
             is_used: true,
             artificial: true,
             ..C5Symbol::default()
@@ -463,7 +461,7 @@ impl<'a> DataBuilder<'a> {
                     linkage: Linkage::Internal,
                     data_byte_size: 32,
                     data_align: 8,
-                    section_name: Some(String::from(".data.hare_test_array")),
+                    section_name: Some(table_section(self.program.target, "test")),
                     is_used: true,
                     artificial: true,
                     ..C5Symbol::default()
@@ -802,6 +800,24 @@ fn const_is_zero(cv: &ConstVal) -> bool {
         | ConstVal::Rune(_)
         | ConstVal::Tagged { .. }
         | ConstVal::Addr { .. } => false,
+    }
+}
+
+/// The object's name of `link_name`: ld64's `section$` and `segment$` bounds
+/// have no C underscore.
+fn object_symbol(target: Target, link_name: &str) -> String {
+    let ld64_bound = link_name.starts_with("section$") || link_name.starts_with("segment$");
+    if target == Target::MacOSAarch64 && ld64_bound {
+        return crate::c5::mach_o_symbol_name(link_name).into_owned();
+    }
+    String::from(link_name)
+}
+
+/// The section of the `@init`, `@fini` or `@test` table on `target`.
+fn table_section(target: Target, table: &str) -> String {
+    match target {
+        Target::MacOSAarch64 => format!("__DATA,__hare_{table}"),
+        _ => format!(".data.hare_{table}_array"),
     }
 }
 

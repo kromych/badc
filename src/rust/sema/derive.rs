@@ -550,7 +550,10 @@ fn build_default_body(decl: &DeriveDecl) -> Option<Block> {
                     call_expr(path_expr(&["Self"]), args)
                 }
                 StructKind::Named(nfs) => {
-                    let fields = nfs.iter().map(|f| (f.name.clone(), def_call())).collect();
+                    let fields = nfs
+                        .iter()
+                        .map(|f| (f.name.clone(), f.default.clone().unwrap_or_else(def_call)))
+                        .collect();
                     Expr {
                         kind: ExprKind::StructLit {
                             path: vec![String::from("Self")],
@@ -590,7 +593,10 @@ fn build_default_body(decl: &DeriveDecl) -> Option<Block> {
                     )
                 }
                 StructKind::Named(nfs) => {
-                    let fields = nfs.iter().map(|f| (f.name.clone(), def_call())).collect();
+                    let fields = nfs
+                        .iter()
+                        .map(|f| (f.name.clone(), f.default.clone().unwrap_or_else(def_call)))
+                        .collect();
                     Expr {
                         kind: ExprKind::StructLit {
                             path: vec![String::from("Self"), v.name.clone()],

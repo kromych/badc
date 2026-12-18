@@ -1587,6 +1587,142 @@ impl Sema {
                 } = &callee.kind
                 {
                     let _ = parent_ty_args;
+                    // `CStr::from_bytes_with_nul_unchecked` / `CStr::from_bytes_with_nul`.
+                    if args.len() == 1
+                        && matches!(
+                            segs.last().map(String::as_str),
+                            Some("from_bytes_with_nul_unchecked" | "from_bytes_with_nul")
+                        )
+                        && (segs.len() == 1
+                            || segs.get(segs.len().wrapping_sub(2)).map(String::as_str)
+                                == Some("CStr"))
+                    {
+                        let is_checked =
+                            segs.last().map(String::as_str) == Some("from_bytes_with_nul");
+                        let u8_slice = self.types.intern_slice(TY_U8);
+                        let u8_sref = self.types.intern_ref(false, u8_slice);
+                        let (av, aty) =
+                            self.eval_const_expr(&args[0], Some(u8_sref), mod_id, self_ty)?;
+                        let extracted = match &av {
+                            ConstVal::Bytes(b) => Some(b.clone()),
+                            ConstVal::Str(s) => Some(s.as_bytes().to_vec()),
+                            ConstVal::CStr(b) => {
+                                let mut v = b.clone();
+                                v.push(0);
+                                Some(v)
+                            }
+                            ConstVal::Aggregate { bytes, relocs } => {
+                                if self.types.is_fat_ptr(aty) && bytes.len() == 16 {
+                                    let len = u64::from_le_bytes([
+                                        bytes[8], bytes[9], bytes[10], bytes[11], bytes[12],
+                                        bytes[13], bytes[14], bytes[15],
+                                    ]) as usize;
+                                    relocs.iter().find_map(|r| match r {
+                                        HirReloc::Bytes {
+                                            offset: 0,
+                                            bytes: rbytes,
+                                            addend,
+                                            ..
+                                        } => {
+                                            let start = (*addend).max(0) as usize;
+                                            let end = start.saturating_add(len).min(rbytes.len());
+                                            (start <= end).then(|| rbytes[start..end].to_vec())
+                                        }
+                                        _ => None,
+                                    })
+                                } else if matches!(
+                                    self.types.get(aty),
+                                    TypeKind::Array { elem, .. } if *elem == TY_U8
+                                ) {
+                                    Some(bytes.clone())
+                                } else {
+                                    None
+                                }
+                            }
+                            _ => None,
+                        };
+                        if let Some(mut bytes) = extracted {
+                            let cstr_ref_ty = self
+                                .core_mod_id
+                                .and_then(|cm| self.modules[cm].submodules.get("ffi").copied())
+                                .and_then(|fm| self.modules[fm].types.get("CStr").copied())
+                                .map(|ct| self.types.intern_ref(false, ct))
+                                .unwrap_or_else(|| self.types.intern_ptr(false, TY_I8));
+                            if !is_checked {
+                                if bytes.last() == Some(&0) {
+                                    bytes.pop();
+                                }
+                                return Ok((ConstVal::CStr(bytes), cstr_ref_ty));
+                            } else if let Some(res_gid) = self.core_result_gid()
+                                && let Some(cm) = self.core_mod_id
+                                && let Some(&ffi_mod) = self.modules[cm].submodules.get("ffi")
+                                && let Some(&err_ty) =
+                                    self.modules[ffi_mod].types.get("FromBytesWithNulError")
+                                && let Ok(res_ty) = self.instantiate_generic_type_mono(
+                                    res_gid,
+                                    vec![
+                                        crate::rust::sema::generics::MonoArg::Type(cstr_ref_ty),
+                                        crate::rust::sema::generics::MonoArg::Type(err_ty),
+                                    ],
+                                    expr.span,
+                                )
+                                && self.is_const_layout_known(res_ty)
+                                && let TypeKind::Enum(e) = self.types.get(res_ty).clone()
+                            {
+                                let valid = bytes.last() == Some(&0)
+                                    && !bytes[..bytes.len() - 1].contains(&0);
+                                let (v_idx, payload_cv, payload_ty) = if valid {
+                                    bytes.pop();
+                                    let vi = e
+                                        .variants
+                                        .iter()
+                                        .position(|v| v.name == "Ok" && v.fields.len() == 1);
+                                    (vi, ConstVal::CStr(bytes), cstr_ref_ty)
+                                } else {
+                                    let vi = e
+                                        .variants
+                                        .iter()
+                                        .position(|v| v.name == "Err" && v.fields.len() == 1);
+                                    let err_cv = ConstVal::Aggregate {
+                                        bytes: vec![0u8; self.types.size_of(err_ty) as usize],
+                                        relocs: Vec::new(),
+                                    };
+                                    (vi, err_cv, err_ty)
+                                };
+                                if let Some(vi) = v_idx {
+                                    let fi = &e.variants[vi].fields[0];
+                                    let mut rbytes = vec![0u8; e.size as usize];
+                                    let mut rrelocs = Vec::new();
+                                    encode_enum_tag_or_niche(
+                                        &self.types,
+                                        &e,
+                                        vi,
+                                        0,
+                                        &mut rbytes,
+                                        &mut rrelocs,
+                                    );
+                                    let off = (e.payload_offset + fi.offset) as usize;
+                                    let fsz = self.types.size_of(payload_ty) as usize;
+                                    if off + fsz <= rbytes.len() {
+                                        payload_cv.encode(
+                                            &self.types,
+                                            payload_ty,
+                                            off,
+                                            &mut rbytes[off..off + fsz],
+                                            &mut rrelocs,
+                                        );
+                                        return Ok((
+                                            ConstVal::Aggregate {
+                                                bytes: rbytes,
+                                                relocs: rrelocs,
+                                            },
+                                            res_ty,
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
                     // Primitive `from_le_bytes` / `from_be_bytes` / `from_ne_bytes`.
                     if args.len() == 1
                         && matches!(

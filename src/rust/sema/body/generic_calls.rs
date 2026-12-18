@@ -6794,22 +6794,28 @@ impl<'a> BodyChecker<'a> {
                             });
                         self.hint_env.truncate(mark);
                         if let Some(mut ir) = inferred_ret {
-                            if is_ptr_null_arg
-                                && matches!(
+                            if is_ptr_null_arg {
+                                let is_null_mut = matches!(
                                     &a.kind,
                                     ExprKind::Call { callee, .. }
                                         if matches!(
                                             &callee.kind,
                                             ExprKind::Path { segs, .. }
-                                                if segs.last().map(String::as_str) == Some("null")
+                                                if segs.last().map(String::as_str) == Some("null_mut")
                                         )
-                                )
-                                && let TypeKind::Ptr {
-                                    mutable: true,
-                                    inner,
-                                } = *self.sema.types.get(ir)
-                            {
-                                ir = self.sema.types.intern_ptr(false, inner);
+                                );
+                                match *self.sema.types.get(ir) {
+                                    TypeKind::Ptr {
+                                        mutable: true,
+                                        inner,
+                                    } if !is_null_mut => {
+                                        ir = self.sema.types.intern_ptr(false, inner);
+                                    }
+                                    TypeKind::Ref { inner, .. } => {
+                                        ir = self.sema.types.intern_ptr(is_null_mut, inner);
+                                    }
+                                    _ => {}
+                                }
                             }
                             if is_untyped_int_arg && !self.sema.types.is_int(ir) {
                                 continue;
@@ -7173,6 +7179,63 @@ impl<'a> BodyChecker<'a> {
                             &inf_consts,
                             eff_ret_exp,
                         )
+                    })
+                    .or_else(|| {
+                        let unwrapped = match &pte.kind {
+                            TypeExprKind::Ref { inner, .. } => inner.as_ref(),
+                            _ => pte,
+                        };
+                        let TypeExprKind::Path { segs, args } = &unwrapped.kind else {
+                            return None;
+                        };
+                        if segs.len() != 1 || !args.is_empty() {
+                            return None;
+                        }
+                        for gp in &decl.generics {
+                            if let GenericParam::Type {
+                                name,
+                                assoc_bounds,
+                                ..
+                            } = gp
+                                && name == &segs[0]
+                            {
+                                for (_, _, ate) in assoc_bounds {
+                                    if let Some(resolved_at) = self.try_resolve_under(
+                                        ate,
+                                        tpl_mod,
+                                        self_ty,
+                                        eff_impl_subst,
+                                        &inf_types,
+                                        &inf_consts,
+                                    ) && let TypeKind::DynTrait(dt) =
+                                        self.sema.types.get(resolved_at).clone()
+                                        && let Some((ps, ret)) = dt.fn_sig
+                                    {
+                                        return Some((ps, Some(ret)));
+                                    }
+                                }
+                            }
+                        }
+                        for (lhs, _, _, ate) in &decl.where_assoc_bounds {
+                            if matches!(
+                                &lhs.kind,
+                                TypeExprKind::Path { segs: lsegs, args: largs }
+                                    if lsegs.len() == 1 && largs.is_empty() && lsegs[0] == segs[0]
+                            ) && let Some(resolved_at) = self.try_resolve_under(
+                                ate,
+                                tpl_mod,
+                                self_ty,
+                                eff_impl_subst,
+                                &inf_types,
+                                &inf_consts,
+                            ) && let TypeKind::DynTrait(dt) =
+                                self.sema.types.get(resolved_at).clone()
+                                && let Some((ps, ret)) = dt.fn_sig
+                            {
+                                return Some((ps, Some(ret)));
+                            }
+                        }
+                        None
                     });
                 let saved_csig = self.expected_closure_sig.take();
                 let merged_csig = match (arg_csig, &saved_csig) {
@@ -8627,6 +8690,46 @@ impl<'a> BodyChecker<'a> {
                         &inf_types,
                         &inf_consts,
                     )
+                    .map(|eh| {
+                        let null_mut_opt = if let ExprKind::Call {
+                            callee,
+                            args: cargs,
+                        } = &a.kind
+                            && cargs.is_empty()
+                            && let ExprKind::Path { segs, ty_args, .. } = &callee.kind
+                            && ty_args.is_empty()
+                        {
+                            match segs.last().map(String::as_str) {
+                                Some("null") => Some(false),
+                                Some("null_mut") => Some(true),
+                                _ => None,
+                            }
+                        } else {
+                            None
+                        };
+                        if let Some(is_null_mut) = null_mut_opt {
+                            let upgraded = match *self.sema.types.get(eh) {
+                                TypeKind::Ref { inner, .. } => {
+                                    Some(self.sema.types.intern_ptr(is_null_mut, inner))
+                                }
+                                TypeKind::Ptr {
+                                    mutable: true,
+                                    inner,
+                                } if !is_null_mut => Some(self.sema.types.intern_ptr(false, inner)),
+                                _ => None,
+                            };
+                            if let Some(ptr_ty) = upgraded {
+                                if let TypeExprKind::Path { segs, args: pargs } = &pte.kind
+                                    && segs.len() == 1
+                                    && pargs.is_empty()
+                                {
+                                    inf_types.insert(segs[0].clone(), ptr_ty);
+                                }
+                                return ptr_ty;
+                            }
+                        }
+                        eh
+                    })
                     .or_else(|| {
                         if !is_bare_none_path(a) {
                             return None;
@@ -8864,6 +8967,63 @@ impl<'a> BodyChecker<'a> {
                             &inf_consts,
                             eff_ret_exp,
                         )
+                    })
+                    .or_else(|| {
+                        let unwrapped = match &pte.kind {
+                            TypeExprKind::Ref { inner, .. } => inner.as_ref(),
+                            _ => pte,
+                        };
+                        let TypeExprKind::Path { segs, args } = &unwrapped.kind else {
+                            return None;
+                        };
+                        if segs.len() != 1 || !args.is_empty() {
+                            return None;
+                        }
+                        for gp in &decl.generics {
+                            if let GenericParam::Type {
+                                name,
+                                assoc_bounds,
+                                ..
+                            } = gp
+                                && name == &segs[0]
+                            {
+                                for (_, _, ate) in assoc_bounds {
+                                    if let Some(resolved_at) = self.try_resolve_under(
+                                        ate,
+                                        tpl_mod,
+                                        self_ty,
+                                        eff_impl_subst,
+                                        &inf_types,
+                                        &inf_consts,
+                                    ) && let TypeKind::DynTrait(dt) =
+                                        self.sema.types.get(resolved_at).clone()
+                                        && let Some((ps, ret)) = dt.fn_sig
+                                    {
+                                        return Some((ps, Some(ret)));
+                                    }
+                                }
+                            }
+                        }
+                        for (lhs, _, _, ate) in &decl.where_assoc_bounds {
+                            if matches!(
+                                &lhs.kind,
+                                TypeExprKind::Path { segs: lsegs, args: largs }
+                                    if lsegs.len() == 1 && largs.is_empty() && lsegs[0] == segs[0]
+                            ) && let Some(resolved_at) = self.try_resolve_under(
+                                ate,
+                                tpl_mod,
+                                self_ty,
+                                eff_impl_subst,
+                                &inf_types,
+                                &inf_consts,
+                            ) && let TypeKind::DynTrait(dt) =
+                                self.sema.types.get(resolved_at).clone()
+                                && let Some((ps, ret)) = dt.fn_sig
+                            {
+                                return Some((ps, Some(ret)));
+                            }
+                        }
+                        None
                     });
                 let partial_ret = if csig.as_ref().is_some_and(|(_, r)| r.is_none()) {
                     let unwrapped = match &pte.kind {
@@ -12582,6 +12742,66 @@ impl<'a> BodyChecker<'a> {
                         &inf_consts,
                         fdecl.ret.as_ref().zip(expected),
                     )
+                })
+                .or_else(|| {
+                    let unwrapped = match &pte.kind {
+                        TypeExprKind::Ref { inner, .. } => inner.as_ref(),
+                        _ => pte,
+                    };
+                    let TypeExprKind::Path { segs, args } = &unwrapped.kind else {
+                        return None;
+                    };
+                    if segs.len() != 1 || !args.is_empty() {
+                        return None;
+                    }
+                    for gp in &all_generics {
+                        if let GenericParam::Type {
+                            name,
+                            assoc_bounds,
+                            ..
+                        } = gp
+                            && name == &segs[0]
+                        {
+                            for (_, _, ate) in assoc_bounds {
+                                if let Some(resolved_at) = self.try_resolve_under(
+                                    ate,
+                                    imp.mod_id,
+                                    None,
+                                    None,
+                                    &inf_types,
+                                    &inf_consts,
+                                ) && let TypeKind::DynTrait(dt) =
+                                    self.sema.types.get(resolved_at).clone()
+                                    && let Some((ps, ret)) = dt.fn_sig
+                                {
+                                    return Some((ps, Some(ret)));
+                                }
+                            }
+                        }
+                    }
+                    for (lhs, _, _, ate) in fdecl
+                        .where_assoc_bounds
+                        .iter()
+                        .chain(imp.block.where_assoc_bounds.iter())
+                    {
+                        if matches!(
+                            &lhs.kind,
+                            TypeExprKind::Path { segs: lsegs, args: largs }
+                                if lsegs.len() == 1 && largs.is_empty() && lsegs[0] == segs[0]
+                        ) && let Some(resolved_at) = self.try_resolve_under(
+                            ate,
+                            imp.mod_id,
+                            None,
+                            None,
+                            &inf_types,
+                            &inf_consts,
+                        ) && let TypeKind::DynTrait(dt) = self.sema.types.get(resolved_at).clone()
+                            && let Some((ps, ret)) = dt.fn_sig
+                        {
+                            return Some((ps, Some(ret)));
+                        }
+                    }
+                    None
                 });
             let saved = self.expected_closure_sig.take();
             let saved_rfo = self.arg_future_output.take();

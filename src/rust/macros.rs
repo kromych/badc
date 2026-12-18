@@ -2248,17 +2248,44 @@ fn transcribe_seq(
                             next_item,
                             Some(TemplateItem::Token(nt)) if matches!(nt.kind, TokenKind::Colon)
                         );
-                    let is_path_or_call = is_camel_type
-                        || is_screaming_const
-                        || matches!(
+                    let is_prim_ty = matches!(
+                        ident_name.as_str(),
+                        "str"
+                            | "bool"
+                            | "char"
+                            | "i8"
+                            | "i16"
+                            | "i32"
+                            | "i64"
+                            | "i128"
+                            | "isize"
+                            | "u8"
+                            | "u16"
+                            | "u32"
+                            | "u64"
+                            | "u128"
+                            | "usize"
+                            | "f32"
+                            | "f64"
+                    );
+                    let is_path_or_call = if is_prim_ty {
+                        matches!(
                             next_item,
-                            Some(TemplateItem::Token(nt))
-                                if matches!(nt.kind, TokenKind::ColonColon | TokenKind::Bang | TokenKind::Lt)
+                            Some(TemplateItem::Token(nt)) if matches!(nt.kind, TokenKind::ColonColon)
                         )
-                        || matches!(
-                            next_item,
-                            Some(TemplateItem::Group(Delim::Paren | Delim::Brace, _, _))
-                        );
+                    } else {
+                        is_camel_type
+                            || is_screaming_const
+                            || matches!(
+                                next_item,
+                                Some(TemplateItem::Token(nt))
+                                    if matches!(nt.kind, TokenKind::ColonColon | TokenKind::Bang | TokenKind::Lt)
+                            )
+                            || matches!(
+                                next_item,
+                                Some(TemplateItem::Group(Delim::Paren | Delim::Brace, _, _))
+                            )
+                    };
                     if !blocked_prev && is_path_or_call {
                         for (pi, seg) in imp_path.iter().enumerate() {
                             if pi == 0 && seg == "crate" {

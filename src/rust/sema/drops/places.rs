@@ -632,6 +632,8 @@ impl<'a> DropElaborator<'a> {
         &mut self,
         scrutinee: HirExpr,
         arms: Vec<HirMatchArm>,
+        drop_before_else: bool,
+        extend_scope: Option<usize>,
         ty: TypeId,
         span: Span,
     ) -> Result<HirExpr, RustError> {
@@ -712,8 +714,16 @@ impl<'a> DropElaborator<'a> {
             }
         };
 
+        let drop_before_last = (drop_before_else || is_let_else_match)
+            && !is_let_chain_match
+            && arms.len() == 2
+            && arms[0].guard.is_none()
+            && arms[1].guard.is_none()
+            && matches!(arms[1].pat.kind, HirPatKind::Wildcard)
+            && !self.scopes[match_temp_idx].locals.is_empty();
+
         let mut new_arms = Vec::with_capacity(arms.len());
-        for arm in arms {
+        for (arm_idx, arm) in arms.into_iter().enumerate() {
             let mut by_val_locals = Vec::new();
             let mut has_by_ref = false;
             collect_pat_bindings(&arm.pat, &mut by_val_locals, &mut has_by_ref);
@@ -740,6 +750,10 @@ impl<'a> DropElaborator<'a> {
             });
 
             let mut arm_pre = Vec::new();
+            if drop_before_last && arm_idx == 1 {
+                arm_pre.extend(self.emit_scope_drops(match_temp_idx, arm.span));
+                self.scopes[match_temp_idx].locals.clear();
+            }
             let bind_scope = if is_let_chain_match {
                 self.if_cond_target_scope.unwrap_or(arm_scope_idx)
             } else if is_let_else_match {
@@ -762,11 +776,14 @@ impl<'a> DropElaborator<'a> {
                 kind: ScopeKind::Temp,
                 locals: Vec::new(),
             });
-            let ebody = self.elaborate_expr(arm.body, None)?;
+            let ebody = self.elaborate_expr(arm.body, extend_scope)?;
             let mut arm_drops = self.emit_scope_drops(body_temp, arm.span);
             self.scopes.pop();
             arm_drops.extend(self.emit_scope_drops(arm_scope_idx, arm.span));
             self.scopes.pop();
+            if drop_before_last && arm_idx == 0 {
+                arm_drops.extend(self.emit_scope_drops(match_temp_idx, arm.span));
+            }
 
             let final_body = if arm_pre.is_empty() && arm_drops.is_empty() {
                 ebody
@@ -814,6 +831,7 @@ impl<'a> DropElaborator<'a> {
             kind: HirExprKind::Match {
                 scrutinee: Box::new(escrut),
                 arms: new_arms,
+                drop_before_else: false,
             },
             ty,
             span,
@@ -1212,7 +1230,9 @@ fn scan_expr_partial_moves(
                 scan_expr_partial_moves(sema, ee, false, out);
             }
         }
-        HirExprKind::Match { scrutinee, arms } => {
+        HirExprKind::Match {
+            scrutinee, arms, ..
+        } => {
             if let HirExprKind::Local(lid) = scrutinee.kind {
                 if arms.iter().any(|a| {
                     matches!(

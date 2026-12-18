@@ -1614,6 +1614,7 @@ impl<'a> BodyChecker<'a> {
                     kind: HirExprKind::Match {
                         scrutinee: Box::new(deref_ref()),
                         arms,
+                        drop_before_else: false,
                     },
                     ty,
                     span,
@@ -1715,10 +1716,39 @@ impl<'a> BodyChecker<'a> {
         None
     }
 
+    fn hir_expr_value_needs_drop(&mut self, expr: &HirExpr) -> bool {
+        if !self.sema.type_needs_drop(expr.ty) {
+            return false;
+        }
+        match &expr.kind {
+            HirExprKind::ConstBytes { .. } => false,
+            HirExprKind::EnumInit { fields, .. } => {
+                self.sema.has_explicit_drop_impl(expr.ty)
+                    || fields
+                        .iter()
+                        .any(|(_, fe)| self.hir_expr_value_needs_drop(fe))
+            }
+            HirExprKind::StructInit { fields } => {
+                self.sema.has_explicit_drop_impl(expr.ty)
+                    || self.sema.box_inner_ty(expr.ty).is_some()
+                    || fields
+                        .iter()
+                        .any(|(_, fe)| self.hir_expr_value_needs_drop(fe))
+            }
+            HirExprKind::TupleInit(elems) | HirExprKind::ArrayInit(elems) => {
+                elems.iter().any(|el| self.hir_expr_value_needs_drop(el))
+            }
+            HirExprKind::ArrayRepeat { value, len } => {
+                *len > 0 && self.hir_expr_value_needs_drop(value)
+            }
+            _ => true,
+        }
+    }
+
     fn promote_const_hir_global(&mut self, expr: &HirExpr, span: Span) -> Option<GlobalId> {
         if self.sema.types.is_unsized(expr.ty)
             || self.sema.types.size_of(expr.ty) > (1 << 20)
-            || self.sema.type_needs_drop(expr.ty)
+            || self.hir_expr_value_needs_drop(expr)
             || self.sema.types.has_interior_mutability(expr.ty)
         {
             return None;
@@ -1981,15 +2011,31 @@ impl<'a> BodyChecker<'a> {
                 let v = et.variants.get(*variant_idx)?;
                 let mut bytes = vec![0u8; et.size as usize];
                 let mut relocs = Vec::new();
-                let tag_sz = self.sema.types.size_of(et.tag_ty) as usize;
-                if tag_sz <= bytes.len() {
-                    ConstVal::Int(*discriminant).encode(
-                        &self.sema.types,
-                        et.tag_ty,
-                        0,
-                        &mut bytes[..tag_sz],
-                        &mut relocs,
-                    );
+                if let Some(niche) = et.niche {
+                    if *variant_idx == niche.none_idx {
+                        let noff = niche.niche_offset as usize;
+                        let nsz = self.sema.types.size_of(niche.niche_ty) as usize;
+                        if noff + nsz <= bytes.len() {
+                            ConstVal::Int(niche.niche_val).encode(
+                                &self.sema.types,
+                                niche.niche_ty,
+                                noff,
+                                &mut bytes[noff..noff + nsz],
+                                &mut relocs,
+                            );
+                        }
+                    }
+                } else if et.tag_ty != TY_UNIT {
+                    let tag_sz = self.sema.types.size_of(et.tag_ty) as usize;
+                    if tag_sz <= bytes.len() {
+                        ConstVal::Int(*discriminant).encode(
+                            &self.sema.types,
+                            et.tag_ty,
+                            0,
+                            &mut bytes[..tag_sz],
+                            &mut relocs,
+                        );
+                    }
                 }
                 for (fidx, fe) in fields {
                     let cv = self.eval_hir_const(fe)?;
@@ -2016,7 +2062,7 @@ impl<'a> BodyChecker<'a> {
                     return Some(ConstVal::GlobalRef(gid));
                 }
                 if self.sema.types.is_unsized(inner.ty)
-                    || self.sema.type_needs_drop(inner.ty)
+                    || self.hir_expr_value_needs_drop(inner)
                     || self.sema.types.has_interior_mutability(inner.ty)
                 {
                     return None;

@@ -1247,7 +1247,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     then_blk,
                     else_expr,
                 } => return self.eval_if(cond, then_blk, else_expr.as_deref(), ty, Some(d)),
-                HirExprKind::Match { scrutinee, arms } => {
+                HirExprKind::Match {
+                    scrutinee, arms, ..
+                } => {
                     return self.eval_match_into(scrutinee, arms, ty, Some(d));
                 }
                 HirExprKind::StructInit { fields } => {
@@ -1538,9 +1540,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 then_blk,
                 else_expr,
             } => self.eval_if(cond, then_blk, else_expr.as_deref(), ty, None),
-            HirExprKind::Match { scrutinee, arms } => {
-                self.eval_match_into(scrutinee, arms, ty, None)
-            }
+            HirExprKind::Match {
+                scrutinee, arms, ..
+            } => self.eval_match_into(scrutinee, arms, ty, None),
             HirExprKind::Loop { label_id, body } => {
                 let bb_head = self.b.new_block();
                 let bb_exit = self.b.new_block();

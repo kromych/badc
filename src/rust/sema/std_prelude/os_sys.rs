@@ -2471,10 +2471,6 @@ pub mod panic {
     impl<T> UnwindSafe for T {}
     impl<T> RefUnwindSafe for T {}
 
-    pub fn resume_unwind(_payload: crate::boxed::Box<dyn crate::any::Any>) -> ! {
-        panic!("resumed unwind")
-    }
-
     #[derive(Copy, Clone, Default, Debug)]
     #[repr(transparent)]
     pub struct AssertUnwindSafe<T>(pub T);
@@ -2519,6 +2515,7 @@ pub mod panic {
     struct __CatchFrame {
         jmp: [u64; 64],
         prev: *mut __CatchFrame,
+        payload: crate::option::Option<crate::boxed::Box<dyn crate::any::Any>>,
     }
     #[cfg(unix)]
     static mut __BADC_CATCH_FRAME: *mut __CatchFrame = core::ptr::null_mut();
@@ -2549,6 +2546,7 @@ pub mod panic {
             let mut frame = __CatchFrame {
                 jmp: [0u64; 64],
                 prev: __BADC_CATCH_FRAME,
+                payload: crate::option::Option::None,
             };
             let frame_ptr = &mut frame as *mut __CatchFrame;
             __BADC_CATCH_FRAME = frame_ptr;
@@ -2560,6 +2558,9 @@ pub mod panic {
                 let cur = __BADC_CATCH_FRAME;
                 if !cur.is_null() {
                     __BADC_CATCH_FRAME = (*cur).prev;
+                    if let crate::option::Option::Some(p) = (*cur).payload.take() {
+                        return crate::result::Result::Err(p);
+                    }
                 }
                 crate::result::Result::Err(crate::boxed::Box::new(()))
             }
@@ -2569,10 +2570,35 @@ pub mod panic {
     pub fn catch_unwind<F: FnOnce() -> R, R>(f: F) -> crate::result::Result<R, crate::boxed::Box<dyn crate::any::Any>> {
         crate::result::Result::Ok(f())
     }
-    pub fn resume_unwind(_payload: crate::boxed::Box<dyn crate::any::Any>) -> ! {
+    pub fn resume_unwind(payload: crate::boxed::Box<dyn crate::any::Any>) -> ! {
+        #[cfg(unix)]
+        unsafe {
+            let frame = __BADC_CATCH_FRAME;
+            if !frame.is_null() {
+                (*frame).payload = crate::option::Option::Some(payload);
+                __badc_try_unwind();
+            } else {
+                let _ = payload;
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = payload;
         panic!("resume_unwind")
     }
-    pub fn panic_any<M>(_msg: M) -> ! {
+    pub fn panic_any<M>(msg: M) -> ! {
+        #[cfg(unix)]
+        unsafe {
+            let frame = __BADC_CATCH_FRAME;
+            if !frame.is_null() {
+                let b: crate::boxed::Box<dyn crate::any::Any> = crate::boxed::Box::new(msg);
+                (*frame).payload = crate::option::Option::Some(b);
+                __badc_try_unwind();
+            } else {
+                let _ = msg;
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = msg;
         panic!("panic_any")
     }
     pub struct PanicHookInfo {

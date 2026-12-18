@@ -1476,6 +1476,7 @@ impl<'a> BodyChecker<'a> {
                                 span,
                             },
                         ],
+                        drop_before_else: true,
                     },
                     ty,
                     span,
@@ -3791,6 +3792,7 @@ impl<'a> BodyChecker<'a> {
                     kind: HirExprKind::Match {
                         scrutinee: Box::new(hs),
                         arms: coerced_arms,
+                        drop_before_else: false,
                     },
                     ty: final_ty,
                     span,
@@ -4267,6 +4269,7 @@ impl<'a> BodyChecker<'a> {
                                     span,
                                 },
                             ],
+                            drop_before_else: true,
                         },
                         ty: TY_UNIT,
                         span,

@@ -2072,3 +2072,69 @@ fn panics_as_expected() {
         assert!(bytes.len() > 0x200 && &bytes[0..2] == b"MZ");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn cli_rust_typed_catch_unwind_and_bufwriter_file_drop() {
+    let dir = TempDir::new("badc-cli-rust-typed-catch-unwind-bw");
+    let src = dir.join("main.rs");
+    let out_file = dir.join("bw_out.txt");
+    std::fs::write(
+        &src,
+        format!(
+            r#"
+use std::fs::File;
+use std::io::{{BufWriter, Write}};
+use std::panic::{{AssertUnwindSafe, catch_unwind, panic_any, resume_unwind}};
+
+struct FatalMarker(u32);
+
+fn main() {{
+    let caught = catch_unwind(AssertUnwindSafe(|| {{
+        let inner = catch_unwind(AssertUnwindSafe(|| {{
+            panic_any(FatalMarker(77));
+        }}));
+        if let Err(payload) = inner {{
+            resume_unwind(payload);
+        }}
+    }}));
+    let ok = match caught {{
+        Err(p) => p.downcast_ref::<FatalMarker>().is_some_and(|m| m.0 == 77),
+        Ok(()) => false,
+    }};
+    assert!(ok, "typed panic payload mismatch");
+    {{
+        let f = File::create("{}").unwrap();
+        let mut bw = BufWriter::new(f);
+        bw.write_all(b"flushed-on-drop").unwrap();
+    }}
+}}
+"#,
+            out_file.display()
+        ),
+    )
+    .unwrap();
+    for (tag, extra) in [("o0", vec![]), ("opt", vec!["-O", "--verify-ssa"])] {
+        let _ = std::fs::remove_file(&out_file);
+        let bin = dir.join(format!("test_{tag}"));
+        let mut cmd = badc();
+        for a in extra {
+            cmd.arg(a);
+        }
+        let build = cmd.arg(&src).arg("-o").arg(&bin).output().unwrap();
+        assert!(
+            build.status.success(),
+            "build {tag} failed:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new(&bin).output().unwrap();
+        assert!(
+            run.status.success(),
+            "run {tag} failed (status {:?}):\n{}",
+            run.status,
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let text = std::fs::read_to_string(&out_file).unwrap();
+        assert_eq!(text, "flushed-on-drop");
+    }
+}

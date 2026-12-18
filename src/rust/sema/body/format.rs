@@ -1001,6 +1001,7 @@ impl<'a> BodyChecker<'a> {
             let mexpr = HirExpr {
                 kind: HirExprKind::Match {
                     scrutinee: Box::new(call),
+                    drop_before_else: false,
                     arms: vec![
                         HirMatchArm {
                             pat: HirPat {

@@ -130,6 +130,7 @@ pub(super) struct BodyChecker<'a> {
     pub(super) file: FileId,
     pub(super) current_fn_id: Option<FnId>,
     pub(super) self_ty: Option<TypeId>,
+    pub(super) impl_trait_id: Option<TraitId>,
     pub(super) ret_ty: TypeId,
     pub(super) is_inferring_ret: bool,
     pub(super) rpit_needs_recheck: bool,
@@ -1259,6 +1260,7 @@ impl Sema {
             file: pf.file,
             current_fn_id: Some(pf.fn_id),
             self_ty: pf.self_ty,
+            impl_trait_id: pf.impl_trait_id,
             ret_ty: sig.ret,
             is_inferring_ret: is_rpit,
             rpit_needs_recheck: false,
@@ -1498,6 +1500,7 @@ impl<'a> BodyChecker<'a> {
             file,
             current_fn_id: None,
             self_ty: None,
+            impl_trait_id: None,
             ret_ty: TY_UNIT,
             is_inferring_ret: false,
             rpit_needs_recheck: false,
@@ -11183,6 +11186,7 @@ impl<'a> BodyChecker<'a> {
                                             span: eb.span,
                                         },
                                     ],
+                                    drop_before_else: true,
                                 },
                                 ty: TY_UNIT,
                                 span: st.span,
@@ -13167,7 +13171,9 @@ pub(super) fn patch_provisional_either_expr(e: &mut HirExpr, ty: TypeId, vidx: u
                 patch_provisional_either_expr(ee, ty, vidx, disc);
             }
         }
-        HirExprKind::Match { scrutinee, arms } => {
+        HirExprKind::Match {
+            scrutinee, arms, ..
+        } => {
             patch_provisional_either_expr(scrutinee, ty, vidx, disc);
             for a in arms {
                 if let Some(g) = &mut a.guard {

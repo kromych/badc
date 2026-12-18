@@ -1933,8 +1933,12 @@ impl<'a> DropElaborator<'a> {
                 else_expr,
             } => {
                 let prev_if_target = self.if_cond_target_scope;
-                let cur_blk = self.current_block_scope();
-                self.if_cond_target_scope = Some(cur_blk);
+                let chain_scope = self.scopes.len();
+                self.scopes.push(DropScope {
+                    kind: ScopeKind::Temp,
+                    locals: Vec::new(),
+                });
+                self.if_cond_target_scope = Some(chain_scope);
                 let ctemp = self.scopes.len();
                 self.scopes.push(DropScope {
                     kind: ScopeKind::Temp,
@@ -1945,11 +1949,68 @@ impl<'a> DropElaborator<'a> {
                 self.scopes.pop();
                 self.if_cond_target_scope = prev_if_target;
 
-                let nthen = self.elaborate_block(then_blk, ScopeKind::Block(None), None)?;
-                let nelse = match else_expr {
-                    Some(ee) => Some(Box::new(self.elaborate_expr(*ee, None)?)),
-                    None => None,
+                let has_chain_drops = !self.scopes[chain_scope].locals.is_empty();
+                let mut nthen =
+                    self.elaborate_block(then_blk, ScopeKind::Block(None), extend_scope)?;
+                let chain_drops = if has_chain_drops {
+                    self.emit_scope_drops(chain_scope, span)
+                } else {
+                    Vec::new()
                 };
+                if !chain_drops.is_empty() {
+                    nthen = self.append_drops_to_block(nthen, chain_drops.clone(), span);
+                }
+                self.scopes[chain_scope].locals.clear();
+                let nelse = match else_expr {
+                    Some(ee) => {
+                        let eelse = self.elaborate_expr(*ee, extend_scope)?;
+                        if chain_drops.is_empty() {
+                            Some(Box::new(eelse))
+                        } else {
+                            let ety = eelse.ty;
+                            let mut stmts = chain_drops;
+                            let (tail, bty) = if ety == TY_UNIT {
+                                stmts.push(HirStmt::Expr { expr: eelse, span });
+                                (None, TY_UNIT)
+                            } else {
+                                (Some(Box::new(eelse)), ety)
+                            };
+                            Some(Box::new(HirExpr {
+                                kind: HirExprKind::Block {
+                                    label_id: None,
+                                    block: HirBlock {
+                                        stmts,
+                                        tail,
+                                        ty: bty,
+                                        span,
+                                    },
+                                },
+                                ty: bty,
+                                span,
+                            }))
+                        }
+                    }
+                    None => {
+                        if chain_drops.is_empty() {
+                            None
+                        } else {
+                            Some(Box::new(HirExpr {
+                                kind: HirExprKind::Block {
+                                    label_id: None,
+                                    block: HirBlock {
+                                        stmts: chain_drops,
+                                        tail: None,
+                                        ty: TY_UNIT,
+                                        span,
+                                    },
+                                },
+                                ty: TY_UNIT,
+                                span,
+                            }))
+                        }
+                    }
+                };
+                self.scopes.pop();
                 if cdrops.is_empty() {
                     Ok(HirExpr {
                         kind: HirExprKind::If {
@@ -2004,9 +2065,11 @@ impl<'a> DropElaborator<'a> {
                 }
             }
 
-            HirExprKind::Match { scrutinee, arms } => {
-                self.elaborate_match(*scrutinee, arms, ty, span)
-            }
+            HirExprKind::Match {
+                scrutinee,
+                arms,
+                drop_before_else,
+            } => self.elaborate_match(*scrutinee, arms, drop_before_else, extend_scope, ty, span),
 
             HirExprKind::Loop { label_id, body } => {
                 let nb = self.elaborate_block(body, ScopeKind::Loop(label_id), None)?;

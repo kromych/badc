@@ -1007,6 +1007,7 @@ impl<'a> BodyChecker<'a> {
                 self.loops.pop();
                 let match_e = HirExpr {
                     kind: HirExprKind::Match {
+                        drop_before_else: false,
                         scrutinee: Box::new(pop_call),
                         arms: vec![
                             HirMatchArm {
@@ -1957,6 +1958,7 @@ impl<'a> BodyChecker<'a> {
         let match_stmt = HirStmt::Expr {
             expr: HirExpr {
                 kind: HirExprKind::Match {
+                    drop_before_else: false,
                     scrutinee: Box::new(next_call),
                     arms: vec![
                         HirMatchArm {
@@ -2146,7 +2148,7 @@ impl<'a> BodyChecker<'a> {
                 };
                 if prov.is_some_and(|pt| pt != final_ty) {
                     self.locals.truncate(locals_snap);
-                    self.sema.mono_worklist.truncate(wl_snap);
+                    self.sema.discard_mono_worklist_from(wl_snap);
                     self.uninit_locals = uninit_snap;
                     self.ret_ty = final_ty;
                     self.is_inferring_ret = false;
@@ -2154,6 +2156,8 @@ impl<'a> BodyChecker<'a> {
                     self.provisional_try_ret = None;
                     let ok_exp = extract_ok_inner(self.sema, final_ty);
                     let hblk2 = self.check_block(body, ok_exp)?;
+                    self.sema
+                        .resurrect_discarded_fns_in_block(&hblk2.stmts, hblk2.tail.as_deref());
                     Ok((hblk2, final_ty))
                 } else {
                     Ok((hblk, final_ty))
@@ -3015,6 +3019,7 @@ impl<'a> BodyChecker<'a> {
             };
             return Ok(HirExpr {
                 kind: HirExprKind::Match {
+                    drop_before_else: false,
                     scrutinee: Box::new(he),
                     arms: vec![
                         HirMatchArm {
@@ -3149,6 +3154,7 @@ impl<'a> BodyChecker<'a> {
             };
             return Ok(HirExpr {
                 kind: HirExprKind::Match {
+                    drop_before_else: false,
                     scrutinee: Box::new(he),
                     arms: vec![
                         HirMatchArm {
@@ -3518,6 +3524,7 @@ impl<'a> BodyChecker<'a> {
                     self.alloc_local(String::from("__try_poll_res"), res_ty, false, false, span);
                 let res_match = HirExpr {
                     kind: HirExprKind::Match {
+                        drop_before_else: false,
                         scrutinee: Box::new(HirExpr {
                             kind: HirExprKind::Local(res_lid),
                             ty: res_ty,
@@ -3612,6 +3619,7 @@ impl<'a> BodyChecker<'a> {
                         };
                         let opt_match = HirExpr {
                             kind: HirExprKind::Match {
+                                drop_before_else: false,
                                 scrutinee: Box::new(HirExpr {
                                     kind: HirExprKind::Local(opt_lid),
                                     ty: ready_ty,
@@ -3677,6 +3685,7 @@ impl<'a> BodyChecker<'a> {
                 };
                 return Ok(HirExpr {
                     kind: HirExprKind::Match {
+                        drop_before_else: false,
                         scrutinee: Box::new(he),
                         arms: vec![
                             HirMatchArm {
@@ -3897,6 +3906,7 @@ impl<'a> BodyChecker<'a> {
         let cont_body = if out_is_uninhabited {
             HirExpr {
                 kind: HirExprKind::Match {
+                    drop_before_else: false,
                     scrutinee: Box::new(HirExpr {
                         kind: HirExprKind::Local(cont_lid),
                         ty: out_ty,
@@ -3916,6 +3926,7 @@ impl<'a> BodyChecker<'a> {
         };
         Ok(Some(HirExpr {
             kind: HirExprKind::Match {
+                drop_before_else: false,
                 scrutinee: Box::new(branch_call),
                 arms: vec![
                     HirMatchArm {

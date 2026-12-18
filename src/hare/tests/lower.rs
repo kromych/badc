@@ -1703,3 +1703,45 @@ export fn main() void = {
         ty("p")
     );
 }
+
+/// A tagged union case type selects a value it can be assigned from
+/// (specification 6.7.46.4): one whose type is among its members, held
+/// directly or in a member that is itself a tagged union, bound with its tag
+/// and payload. A `c` held in the `fe` member falls to `case fe`, and a `b`
+/// held directly selects `(a | b)`; harec 0.26.3 selects `(a | b)` for the
+/// first and no case for the second.
+#[test]
+fn a_tagged_union_case_matches_its_members_at_any_depth() {
+    let src = "\
+type a = !void;
+type b = !u64;
+type c = !void;
+type ab = !(a | b);
+type fe = !(a | b | c);
+type outer = !(...ab | fe | str);
+fn pick(n: int) outer = {
+\tif (n == 0) return 7u64: b;
+\tif (n == 1) { let x: fe = 9u64: b; return x; };
+\tif (n == 2) { let x: fe = c; return x; };
+\tif (n == 3) { let x: fe = a; return x; };
+\treturn \"s\";
+};
+fn val(v: outer) int = match (v) {
+case let e: (a | b) =>
+\tyield match (e) {
+\tcase a => yield 1;
+\tcase let n: b => yield n: int;
+\t};
+case fe => yield 100;
+case str => yield 200;
+};
+export fn test_main() int = {
+\tif (val(pick(0)) != 7 || val(pick(1)) != 9 || val(pick(2)) != 100) return 1;
+\tif (val(pick(3)) != 1 || val(pick(4)) != 200) return 2;
+\tif (!(pick(1) is (a | b)) || pick(2) is (a | b)) return 3;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
+}

@@ -1110,6 +1110,9 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         tagged_ty: TypeId,
         target: TypeId,
     ) -> ValueId {
+        if let Some(wanted) = self.ts().union_case_members(tagged_ty, target) {
+            return self.emit_tag_in(addr, tagged_ty, &wanted);
+        }
         let tag_val = self.b.load(addr, LoadKind::U32);
         let matched = match self.ts().tagged_case_select(tagged_ty, target) {
             TagSelect::Member(m) => {
@@ -1145,6 +1148,58 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         self.b.jmp(done_bb);
         self.b.switch_to(done_bb);
         self.b.load_local(ok_slot, LoadKind::I64)
+    }
+
+    /// Whether the value at `addr` holds one of `wanted` at any depth.
+    fn emit_tag_in(&mut self, addr: ValueId, tagged_ty: TypeId, wanted: &[TypeId]) -> ValueId {
+        let ok_slot = self.b.alloc_synthetic_local();
+        let z = self.b.imm(0);
+        self.b.store_local(ok_slot, z, StoreKind::I64);
+        let done_bb = self.b.new_block();
+        self.for_each_case_member(addr, tagged_ty, wanted, done_bb, &mut |this, _, _| {
+            let one = this.b.imm(1);
+            this.b.store_local(ok_slot, one, StoreKind::I64);
+        });
+        self.b.switch_to(done_bb);
+        self.b.load_local(ok_slot, LoadKind::I64)
+    }
+
+    /// Branches on the tags down to one of `wanted`, runs `hit` with the
+    /// address of the tagged value holding it and the member, and ends at `done_bb`.
+    fn for_each_case_member(
+        &mut self,
+        addr: ValueId,
+        tagged_ty: TypeId,
+        wanted: &[TypeId],
+        done_bb: u32,
+        hit: &mut dyn FnMut(&mut Self, ValueId, TypeId),
+    ) {
+        let TyKind::Tagged(level) = self.ts().get(self.ts().dealias(tagged_ty)).kind.clone() else {
+            self.b.jmp(done_bb);
+            return;
+        };
+        let tag = self.b.load(addr, LoadKind::U32);
+        for m in level {
+            let direct = wanted.contains(&m);
+            if !direct && !self.ts().tagged_holds_any(m, wanted) {
+                continue;
+            }
+            let hv = self.b.imm(self.ts().hash_of(m) as i64);
+            let eq = self.b.binop(SsaBinOp::Eq, tag, hv);
+            let (hit_bb, next_bb) = (self.b.new_block(), self.b.new_block());
+            self.b.branch_nonzero(eq, hit_bb, next_bb);
+            self.b.switch_to(hit_bb);
+            if direct {
+                hit(self, addr, m);
+                self.b.jmp(done_bb);
+            } else {
+                let poff = self.ts().tagged_payload_offset(m) as i64;
+                let inner = self.b.binop_imm(SsaBinOp::Add, addr, poff);
+                self.for_each_case_member(inner, m, wanted, done_bb, hit);
+            }
+            self.b.switch_to(next_bb);
+        }
+        self.b.jmp(done_bb);
     }
 
     fn lower_type_assert(&mut self, loc: Loc, value: &HirExpr, target: TypeId) -> EvalVal {
@@ -1225,6 +1280,27 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
     ) -> EvalVal {
         if abi::is_zero_sized(self.ts(), target) {
             return EvalVal::Void;
+        }
+        if let Some(wanted) = self.ts().union_case_members(from_tagged, target) {
+            // A member's payload offset is the same in every tagged union.
+            let (dsz, dal) = (self.ts().size_of(target), self.ts().align_of(target).max(1));
+            let slot = self.b.alloc_synthetic_struct(dsz as i64, dal as i64);
+            let dst = self.b.local_addr(slot);
+            let done_bb = self.b.new_block();
+            self.for_each_case_member(addr, from_tagged, &wanted, done_bb, &mut |this, at, m| {
+                let tag = this.b.load(at, LoadKind::U32);
+                this.b.store(dst, tag, StoreKind::I32);
+                let msz = this.ts().size_of(m) as i64;
+                if msz > 0 {
+                    let poff = this.ts().tagged_payload_offset(m) as i64;
+                    let sp = this.b.binop_imm(SsaBinOp::Add, at, poff);
+                    let dp = this.b.binop_imm(SsaBinOp::Add, dst, poff);
+                    let mal = this.ts().align_of(m).max(1) as u32;
+                    this.b.mcpy(dp, sp, msz, mal);
+                }
+            });
+            self.b.switch_to(done_bb);
+            return EvalVal::Addr(dst);
         }
         let (matched, within) = match self.ts().tagged_case_select(from_tagged, target) {
             TagSelect::Member(m) => (m, false),

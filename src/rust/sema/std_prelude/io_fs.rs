@@ -862,11 +862,42 @@ pub mod io {
             }
         }
 
+        fn split(self, byte: u8) -> Split<Self>
+        where
+            Self: Sized,
+        {
+            Split { buf: self, delim: byte }
+        }
+
         fn lines(self) -> Lines<Self>
         where
             Self: Sized,
         {
             Lines { buf: self }
+        }
+    }
+
+    pub struct Split<B> {
+        buf: B,
+        delim: u8,
+    }
+
+    impl<B: BufRead> crate::iter::Iterator for Split<B> {
+        type Item = Result<Vec<u8>>;
+        fn next(&mut self) -> Option<Result<Vec<u8>>> {
+            let mut buf: Vec<u8> = Vec::new();
+            match self.buf.read_until(self.delim, &mut buf) {
+                CoreResult::Ok(0) => Option::None,
+                CoreResult::Ok(_) => {
+                    if let Option::Some(&last) = buf.last() {
+                        if last == self.delim {
+                            let _ = buf.pop();
+                        }
+                    }
+                    Option::Some(CoreResult::Ok(buf))
+                }
+                CoreResult::Err(e) => Option::Some(CoreResult::Err(e)),
+            }
         }
     }
 
@@ -2978,15 +3009,37 @@ pub mod path {
 
     pub fn absolute<P: crate::convert::AsRef<Path>>(path: P) -> crate::io::Result<PathBuf> {
         let p = <P as crate::convert::AsRef<Path>>::as_ref(&path);
-        if p.is_absolute() {
-            return crate::result::Result::Ok(p.to_path_buf());
+        let mut out = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            let mut cwd = crate::env::current_dir()?;
+            let s = p.as_str();
+            if !s.is_empty() && s != "." {
+                cwd.push(p);
+            }
+            cwd
+        };
+        #[cfg(windows)]
+        {
+            let replaced = out.inner.replace("/", "\\");
+            let mut norm = String::with_capacity(replaced.len());
+            let mut prev_sep = false;
+            let mut idx: usize = 0;
+            for ch in replaced.chars() {
+                if ch == '\\' {
+                    if !prev_sep || idx == 1 {
+                        norm.push('\\');
+                    }
+                    prev_sep = true;
+                } else {
+                    norm.push(ch);
+                    prev_sep = false;
+                }
+                idx += 1;
+            }
+            out = PathBuf { inner: norm };
         }
-        let mut cwd = crate::env::current_dir()?;
-        let s = p.as_str();
-        if !s.is_empty() && s != "." {
-            cwd.push(p);
-        }
-        crate::result::Result::Ok(cwd)
+        crate::result::Result::Ok(out)
     }
 }
 

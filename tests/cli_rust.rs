@@ -2336,3 +2336,95 @@ fn main() {
         String::from_utf8_lossy(&run.stderr)
     );
 }
+
+#[test]
+fn cli_rust_pub_use_extern_crate_alias_macro() {
+    let dir = TempDir::new("cli_rust_crate_alias_macro");
+    let dep_sys = dir.join("dep_sys.rs");
+    let dep_strings = dir.join("dep_strings.rs");
+    let dep_core_dir = dir.join("dep_core");
+    std::fs::create_dir_all(&dep_core_dir).unwrap();
+    let dep_core = dep_core_dir.join("lib.rs");
+    let dep_core_inc = dep_core_dir.join("inc.rs");
+    let dep_win = dir.join("dep_win.rs");
+    let src = dir.join("main.rs");
+
+    std::fs::write(
+        &dep_sys,
+        r#"
+#[macro_export]
+macro_rules! w {
+    ($s:literal) => { 0usize as *const u16 };
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &dep_strings,
+        r#"
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub struct WideStr(pub usize);
+impl WideStr {
+    pub const fn from_len(n: usize) -> Self { Self(n) }
+}
+#[macro_export]
+macro_rules! w {
+    ($s:literal) => { $crate::WideStr::from_len($s.len()) };
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(&dep_core_inc, "pub use dep_strings::*;\n").unwrap();
+    std::fs::write(&dep_core, "include!(\"inc.rs\");\n").unwrap();
+    std::fs::write(&dep_win, "pub use dep_core as core;\n").unwrap();
+    std::fs::write(
+        &src,
+        r#"
+use dep_win::core::{WideStr, w};
+
+fn take_wide(ws: WideStr) -> usize {
+    ws.0
+}
+
+fn main() {
+    let _ = dep_sys::w!("raw");
+    assert_eq!(take_wide(w!("hello")), 5);
+}
+"#,
+    )
+    .unwrap();
+
+    let bin = exe_path(&dir, "crate_alias_macro");
+    let build = badc()
+        .args(["-O", "--verify-ssa"])
+        .arg("--extern")
+        .arg(format!("dep_sys={}", dep_sys.display()))
+        .arg("--extern")
+        .arg(format!("dep_strings__v1={}", dep_strings.display()))
+        .arg("--extern")
+        .arg(format!("dep_core__v1={}", dep_core.display()))
+        .arg("--extern")
+        .arg(format!("dep_win={}", dep_win.display()))
+        .args([
+            "--extern-dep",
+            "dep_core__v1:dep_strings=dep_strings__v1",
+            "--extern-dep",
+            "dep_win:dep_core=dep_core__v1",
+        ])
+        .arg(&src)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "build failed:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&bin).output().unwrap();
+    assert!(
+        run.status.success(),
+        "run failed:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}

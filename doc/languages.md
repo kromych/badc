@@ -1,4 +1,4 @@
-# Additional frontends
+# Languages
 
 Besides C, badc compiles Modula-2, Hare, C3, Zig and Fortran. Each frontend
 lowers its language straight onto badc's SSA IR (`Program`), with no C

@@ -89,11 +89,11 @@ interpreter that keeps code apart from data and can check every heap access
 
 ## Compile Modula-2, Hare and C3
 
-Opt-in frontends lower Modula-2 (ISO, PIM and gm2's dialects), Hare 0.26.3
-and C3 onto the same SSA IR as C, so programs in them run under `--interp`
-and `--jit`, are optimized, and are emitted for the five targets. Modula-2
-and C3 sources share a command line with C and call it, and are called from
-it, under the C ABI ([additional frontends](./additional-frontends.md)).
+Opt-in frontends lower Modula-2 (ISO, PIM and gm2's dialects), Hare 0.26.3,
+C3, Zig and Fortran onto the same SSA IR as C, so programs in them run under
+`--interp` and `--jit`, are optimized, and are emitted for the five targets.
+Modula-2, C3, Zig and Fortran sources share a command line with C and call
+it, and are called from it, under the C ABI ([languages](./languages.md)).
 
 ## Be a library
 

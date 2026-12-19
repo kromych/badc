@@ -328,22 +328,29 @@ impl Bases {
 /// Each external name's defining unit, definition and weakness.
 type Table = BTreeMap<String, (usize, Def, bool)>;
 
-/// The header bindings of unit `k`'s functions that another unit defines, each
-/// with the definition's `entry` and named parameters: the definition outranks
-/// the binding, as in an image. A dllimport binding keeps the library's.
+/// The library bindings of unit `k`'s functions that another unit defines,
+/// each with the definition's `entry` and named parameters: the definition
+/// outranks the binding, as in an image. A header binding yields to any
+/// unit's definition, a function the interpreter supplies to a user unit's
+/// (`users`), and a dllimport binding to none.
 fn outranked_bindings(
     u: &VmUnit,
     k: usize,
     table: &Table,
     internal: &BTreeSet<String>,
+    users: &[bool],
     entry: &dyn Fn(usize, Def) -> (usize, usize),
 ) -> BTreeMap<i64, (usize, usize)> {
     let header = (u.program.dylibs.iter()).map(|d| d.bindings.len()).sum();
-    (u.binding_names.iter().enumerate())
-        .take(header)
-        .filter(|&(i, name)| !u.dllimport.contains(&(i as i64)) && !internal.contains(name))
-        .filter_map(|(i, name)| match table.get(name.as_str()) {
-            Some(&(unit, def @ Def::Code(_), _)) if unit != k => Some((i as i64, entry(unit, def))),
+    let headers = (u.binding_names.iter().enumerate()).take(header);
+    let headers = headers.map(|(i, name)| (i as i64, name.as_str(), false));
+    let supplied = (u.supplied_bindings.iter()).map(|(link, &i)| (i, link.as_str(), true));
+    (headers.chain(supplied))
+        .filter(|&(i, name, _)| !u.dllimport.contains(&i) && !internal.contains(name))
+        .filter_map(|(i, name, supplied)| match table.get(name) {
+            Some(&(unit, def @ Def::Code(_), _)) if unit != k && (users[unit] || !supplied) => {
+                Some((i, entry(unit, def)))
+            }
             _ => None,
         })
         .collect()
@@ -454,6 +461,7 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
     let named: Vec<BTreeMap<usize, usize>> = (units.iter())
         .map(|u| u.funcs.iter().map(|f| (f.ent_pc, f.n_params)).collect())
         .collect();
+    let users: Vec<bool> = units.iter().map(|u| u.is_user).collect();
     let tls_block_u64 = data
         .checked_next_multiple_of(tls_align as u64)
         .ok_or_else(|| static_limit_err(data))?;
@@ -497,7 +505,7 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
             crate::c5::codegen::BinaryFormat::Pe => ssa::IMPORT_THUNK_TAG,
             _ => 0,
         };
-        let outranked = outranked_bindings(&u, k, &table, &internal, &|unit, def| {
+        let outranked = outranked_bindings(&u, k, &table, &internal, &users, &|unit, def| {
             let at = super::host_index(address(unit, def));
             let Def::Code(pc) = def else { return (at, 0) };
             (at, named[unit].get(&pc).copied().unwrap_or(0))

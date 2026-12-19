@@ -319,6 +319,63 @@ fn a_call_takes_the_programs_external_definition_whatever_the_header_under_the_i
     }
 }
 
+/// Callers of strtod through the bundled header and declaring it themselves:
+/// the second binds to the function the interpreter supplies on every
+/// target, the first on Windows, where the header names it `__c5_strtod`.
+const STRTOD_CALLERS: [&str; 2] = [
+    "#include <stdlib.h>\n",
+    "double strtod(const char *, char **);\n",
+];
+
+fn calls_strtod(caller: &str, target: Target, test: &str) -> crate::Program {
+    compile(&alloc::format!("{caller}{test}"), target)
+}
+
+/// A user unit's external definition of a function the interpreter supplies
+/// answers the program's other units, as it does in an image: a weak one too,
+/// a static one only its own.
+#[test]
+fn a_user_units_definition_outranks_a_function_the_interpreter_supplies() {
+    let test = "int main(void) { return strtod(\"1.5\", 0) == 2.5 ? 7 : 1; }\n";
+    for target in [Target::host(), Target::WindowsX64] {
+        for (caller, (spec, want)) in (STRTOD_CALLERS.iter())
+            .flat_map(|c| [("", 7), ("__attribute__((weak))", 7), ("static", 1)].map(|d| (c, d)))
+        {
+            let opts = CompileOptions::default().with_no_entry_point(true);
+            let src = alloc::format!(
+                "{spec} double strtod(const char *s, char **e) {{ (void)s; (void)e; return 2.5; }}\n\
+                 double own(void) {{ return strtod(\"\", 0); }}\n"
+            );
+            let unit = Compiler::with_options(src, target, opts)
+                .compile()
+                .expect("compile");
+            let sources = OnDemandSources::of(target, &[]).with_programs(alloc::vec![unit]);
+            let program = calls_strtod(caller, target, test);
+            let rc = (Vm::with_sources(program, StdHost::default(), &sources).run()).expect("run");
+            assert_eq!(rc, want, "{target:?} {caller:?} `{spec}`");
+        }
+    }
+}
+
+/// A library member pulled for another name leaves the interpreter's own
+/// function in place of its definition.
+#[test]
+fn a_pulled_members_definition_yields_to_a_function_the_interpreter_supplies() {
+    const POOL: &[(&str, &str)] = &[(
+        "<m.c>",
+        "double strtod(const char *s, char **e) { (void)s; (void)e; return 2.5; }\n\
+         int pulled(void) { return 3; }\n",
+    )];
+    let test = "int pulled(void);\n\
+        int main(void) { return pulled() == 3 && strtod(\"1.5\", 0) == 1.5 ? 7 : 1; }\n";
+    for target in [Target::host(), Target::WindowsX64] {
+        let program = calls_strtod(STRTOD_CALLERS[1], target, test);
+        let sources = OnDemandSources::of(target, POOL);
+        let rc = (Vm::with_sources(program, StdHost::default(), &sources).run()).expect("run");
+        assert_eq!(rc, 7, "{target:?}");
+    }
+}
+
 /// The definition outranks the binding, as an object's does in an image.
 #[test]
 fn another_units_definition_outranks_a_header_binding_under_the_interpreter() {

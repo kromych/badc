@@ -644,6 +644,44 @@ END SubrangeCli.
     );
 }
 
+/// A C unit's definition of a C library function answers another C unit's
+/// call to it in a Modula-2 program's in-process run, as in an image: under
+/// `--interp` it outranks the interpreter's own function.
+#[test]
+fn cli_modula2_c_units_definition_of_a_library_function_answers_another_c_unit() {
+    let dir = TempDir::new("c_defines_strtod");
+    let caller = dir.write(
+        "caller.c",
+        "double strtod(const char *, char **);\n\
+         int parsed(void) { return strtod(\"1.5\", 0) == 2.5 ? 7 : 1; }\n",
+    );
+    let definer = dir.write(
+        "definer.c",
+        "double strtod(const char *s, char **e) { (void)s; (void)e; return 2.5; }\n",
+    );
+    let def = dir.write(
+        "CParse.def",
+        "DEFINITION MODULE CParse;\nPROCEDURE parsed(): INTEGER;\nEND CParse.\n",
+    );
+    let main = dir.write(
+        "ParseMain.mod",
+        "MODULE ParseMain;\nIMPORT CParse;\nBEGIN\n  HALT(CParse.parsed())\nEND ParseMain.\n",
+    );
+    for mode in ["--interp", "--jit"] {
+        let out = Command::new(badc_bin())
+            .arg(mode)
+            .args([&def, &main, &caller, &definer])
+            .output()
+            .expect("run");
+        assert_eq!(
+            out.status.code(),
+            Some(7),
+            "{mode} stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
 #[test]
 fn cli_modula2_mixed_c_jit_interp_and_c_owned_main() {
     let dir = TempDir::new("mixed_all");

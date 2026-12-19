@@ -508,6 +508,26 @@ fn foldable_scaled_addresses(
         .collect()
 }
 
+/// The displacement an access's addressing mode reaches.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DispMode {
+    Aarch64,
+    X86_64,
+    Wasm,
+}
+
+impl DispMode {
+    fn for_target(target: crate::c5::codegen::Target) -> Self {
+        if target.is_x86_64() {
+            Self::X86_64
+        } else if target.is_wasm() {
+            Self::Wasm
+        } else {
+            Self::Aarch64
+        }
+    }
+}
+
 /// Constant-offset addresses `BinopI(Add, base, c)` whose every use is a
 /// load or store of one consistent width with no existing displacement,
 /// keyed by the address value id and mapping to `(base, c)`. Mirrors
@@ -529,7 +549,7 @@ fn foldable_scaled_addresses(
 fn foldable_displaced_addresses(
     func: &FunctionSsa,
     counts: &[u32],
-    wide_disp: bool,
+    mode: DispMode,
 ) -> alloc::collections::BTreeMap<ValueId, (ValueId, i64)> {
     let mut cand: alloc::collections::BTreeMap<ValueId, (ValueId, i64)> =
         alloc::collections::BTreeMap::new();
@@ -589,7 +609,7 @@ fn foldable_displaced_addresses(
             uses.get(p).is_some_and(|u| {
                 u.len() == total as usize
                     && u.iter().all(|&(w, d, bounded)| {
-                        displacement_reaches(c + d, w, bounded, wide_disp)
+                        displacement_reaches(c + d, w, bounded, mode)
                             && i32::try_from(c + d).is_ok()
                     })
             })
@@ -598,20 +618,24 @@ fn foldable_displaced_addresses(
 }
 
 /// Whether a `w`-byte access reaches byte offset `off` through its
-/// displacement. Under `wide_disp` (x86-64 `disp32`), any signed offset up to
-/// 1 GiB (leaving headroom for frame offsets and split widths) fits.
-/// Otherwise AArch64's unsigned 12-bit scaled / signed 9-bit unscaled limits
-/// apply.
-fn displacement_reaches(off: i64, w: u8, bounded: bool, wide_disp: bool) -> bool {
-    if wide_disp {
-        return off.abs() <= 0x3FFF_FFFF && (off + i64::from(w)).abs() <= 0x3FFF_FFFF;
-    }
-    if off < 0 {
-        off >= -256 && off + (w as i64) <= 256
-    } else if bounded {
-        off + (w as i64) <= 4096
-    } else {
-        displacement_fits(off, w) || off < 256
+/// displacement. Under `X86_64` (`disp32`), any signed offset up to 1 GiB
+/// (leaving headroom for frame offsets and split widths) fits. Under `Wasm`,
+/// `memarg.offset` adds as unsigned 33-bit (no wrapping), so negative offsets
+/// are forbidden. Otherwise AArch64's unsigned 12-bit scaled / signed 9-bit
+/// unscaled limits apply.
+fn displacement_reaches(off: i64, w: u8, bounded: bool, mode: DispMode) -> bool {
+    match mode {
+        DispMode::X86_64 => off.abs() <= 0x3FFF_FFFF && (off + i64::from(w)).abs() <= 0x3FFF_FFFF,
+        DispMode::Wasm => off >= 0 && off + i64::from(w) <= 0x3FFF_FFFF,
+        DispMode::Aarch64 => {
+            if off < 0 {
+                off >= -256 && off + (w as i64) <= 256
+            } else if bounded {
+                off + (w as i64) <= 4096
+            } else {
+                displacement_fits(off, w) || off < 256
+            }
+        }
     }
 }
 
@@ -749,20 +773,20 @@ fn narrow_store_values(func: &mut FunctionSsa) {
 }
 
 pub(crate) fn run(funcs: &mut [FunctionSsa]) {
-    run_with_wide_disp(funcs, false);
+    run_with_mode(funcs, DispMode::Aarch64);
 }
 
 pub(crate) fn run_for_target(funcs: &mut [FunctionSsa], target: crate::c5::codegen::Target) {
-    run_with_wide_disp(funcs, target.is_x86_64());
+    run_with_mode(funcs, DispMode::for_target(target));
 }
 
-fn run_with_wide_disp(funcs: &mut [FunctionSsa], wide_disp: bool) {
+fn run_with_mode(funcs: &mut [FunctionSsa], mode: DispMode) {
     crate::c5::codegen::ssa::pool::for_each_mut(funcs, |func| {
         narrow_store_values(func);
         // An offset folded into its accesses leaves the address it was
         // added to read by accesses alone, which the next round folds.
         for _ in 0..4 {
-            if !fold_round(func, wide_disp) {
+            if !fold_round(func, mode) {
                 break;
             }
         }
@@ -779,10 +803,10 @@ pub(crate) fn rebase_on_steps_for_target(
     func: &mut FunctionSsa,
     target: crate::c5::codegen::Target,
 ) {
-    rebase_on_steps_with_wide_disp(func, target.is_x86_64());
+    rebase_on_steps_with_mode(func, DispMode::for_target(target));
 }
 
-fn rebase_on_steps_with_wide_disp(func: &mut FunctionSsa, wide_disp: bool) {
+fn rebase_on_steps_with_mode(func: &mut FunctionSsa, mode: DispMode) {
     use crate::c5::codegen::ssa::liveness::{self, AT_END};
     use crate::c5::codegen::ssa::mem2reg::{predecessors, successors};
     use crate::c5::ir::BlockId;
@@ -867,8 +891,8 @@ fn rebase_on_steps_with_wide_disp(func: &mut FunctionSsa, wide_disp: bool) {
             };
             access.is_some_and(|(disp, w, align)| {
                 let off = i64::from(disp) - k;
-                let ok = displacement_reaches(off, w, align != 0, wide_disp)
-                    && i32::try_from(off).is_ok();
+                let ok =
+                    displacement_reaches(off, w, align != 0, mode) && i32::try_from(off).is_ok();
                 if ok {
                     moved.push((at as usize, q, off as i32));
                 }
@@ -897,11 +921,15 @@ fn rebase_on_steps_with_wide_disp(func: &mut FunctionSsa, wide_disp: bool) {
 
 /// One round of the scaled-index and displacement folds; whether any
 /// access was rewritten.
-fn fold_round(func: &mut FunctionSsa, wide_disp: bool) -> bool {
+fn fold_round(func: &mut FunctionSsa, mode: DispMode) -> bool {
     {
         let counts = crate::c5::codegen::ssa::operands::compute_use_counts(func);
-        let scaled = foldable_scaled_addresses(func, &counts);
-        let displaced = foldable_displaced_addresses(func, &counts, wide_disp);
+        let scaled = if mode == DispMode::Wasm {
+            alloc::collections::BTreeMap::new()
+        } else {
+            foldable_scaled_addresses(func, &counts)
+        };
+        let displaced = foldable_displaced_addresses(func, &counts, mode);
         let mut rewrites: Vec<(usize, Inst)> = Vec::new();
         for (idx, inst) in func.insts.iter().enumerate() {
             match inst {

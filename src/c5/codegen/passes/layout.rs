@@ -39,13 +39,22 @@ use crate::c5::ir::{Arm, BlockId, FunctionSsa, Inst, Terminator};
 /// Sentinel matching `mem2reg`'s undefined immediate dominator.
 const NO_BLOCK: BlockId = BlockId::MAX;
 
-pub(crate) fn run(funcs: &mut [FunctionSsa]) {
+/// On WebAssembly, thread empty jumps and prune unreachable blocks without
+/// permuting loop headers into bottom-test order, which simplifies CFG
+/// structurization. Native targets run the full layout pass.
+pub(crate) fn run_for_target(funcs: &mut [FunctionSsa], target: crate::c5::codegen::Target) {
+    let reorder = !target.is_wasm();
     crate::c5::codegen::ssa::pool::for_each_mut_with(funcs, JumpChains::default, |chains, func| {
-        run_one(func, chains);
+        run_one_with(func, chains, reorder);
     });
 }
 
+#[cfg(test)]
 fn run_one(func: &mut FunctionSsa, chains: &mut JumpChains) {
+    run_one_with(func, chains, true);
+}
+
+fn run_one_with(func: &mut FunctionSsa, chains: &mut JumpChains, reorder: bool) {
     if func.blocks.len() < 2 {
         return;
     }
@@ -56,6 +65,9 @@ fn run_one(func: &mut FunctionSsa, chains: &mut JumpChains) {
     // terminator. Drop them here, which also shrinks the input to the
     // layout below and to the liveness bitsets, sized blocks x values.
     super::prune_unreachable::run_one(func);
+    if !reorder {
+        return;
+    }
     let rpo = rpo_numbers(func);
     let graph = SuccGraph::current(func);
     let idom = dominators(func);

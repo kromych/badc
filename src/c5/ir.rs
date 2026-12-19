@@ -133,7 +133,7 @@ impl CallOperands {
     }
 
     /// The byte width of argument `i`: 1, 2, 4, or 8.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(feature = "target-wasm"), allow(dead_code))]
     pub(crate) fn arg_width_bytes(&self, i: usize) -> u32 {
         if i < 64 {
             self.arg_widths.bytes(i)
@@ -3510,7 +3510,7 @@ impl FunctionSsa {
     }
 
     /// The byte width of parameter `i`: 1, 2, 4, or 8.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(feature = "target-wasm"), allow(dead_code))]
     pub(crate) fn param_width_bytes(&self, i: usize) -> u32 {
         if i < 64 {
             self.param_widths.bytes(i)

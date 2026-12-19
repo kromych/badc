@@ -2070,6 +2070,9 @@ pub(crate) const X86_SCRATCH_PAIR: [u8; 2] = [10, 11];
 /// at a net loss, so an array whose element count would overflow the file
 /// stays memory-resident.
 pub(crate) fn usable_gpr_count(target: Target, fixed: FixedRegs) -> usize {
+    if target.is_wasm() {
+        return WASM_BANKS.total[0] as usize;
+    }
     let banks = RegBanks::new(target, fixed);
     let (max_gpr, _) = pool_size_limits();
     (banks.caller_gprs.len() + banks.callee_gprs.len()).min(max_gpr)
@@ -2077,6 +2080,9 @@ pub(crate) fn usable_gpr_count(target: Target, fixed: FixedRegs) -> usize {
 
 /// The caller-saved part of [`usable_gpr_count`].
 pub(crate) fn caller_gpr_count(target: Target, fixed: FixedRegs) -> usize {
+    if target.is_wasm() {
+        return (WASM_BANKS.total[0] - WASM_BANKS.callee[0]) as usize;
+    }
     let banks = RegBanks::new(target, fixed);
     let (max_gpr, _) = pool_size_limits();
     banks.caller_gprs.len().min(max_gpr)
@@ -2092,7 +2098,18 @@ pub(crate) struct BankCapacity {
     pub callee: [u32; 2],
 }
 
+/// A Wasm function's values are locals, which the engine assigns to its
+/// target's registers; the profitability gates take a bank of 32 per class,
+/// 16 of them kept across a call.
+pub(crate) const WASM_BANKS: BankCapacity = BankCapacity {
+    total: [32, 32],
+    callee: [16, 16],
+};
+
 pub(crate) fn bank_capacity(target: Target, fixed: FixedRegs) -> BankCapacity {
+    if target.is_wasm() {
+        return WASM_BANKS;
+    }
     let banks = RegBanks::new(target, fixed);
     let (max_gpr, max_fpr) = pool_size_limits();
     let cap = |bank: &[u8], max: usize| bank.len().min(max) as u32;

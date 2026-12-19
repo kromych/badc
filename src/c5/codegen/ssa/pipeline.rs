@@ -252,8 +252,8 @@ pub(crate) struct OptimizedUnit {
 }
 
 /// Lifts `program` into SSA, or takes `prebuilt`, and runs the optimization
-/// lists with `target_passes` between the shared ones: the steps every
-/// backend takes before it lowers the functions.
+/// lists with `target_passes` between the shared ones: the steps the native
+/// backends and the WebAssembly backend take before they lower the functions.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn optimize_unit(
     program: &Program,
@@ -408,10 +408,12 @@ fn unrolls(cx: &Cx<'_>, _: &[FunctionSsa]) -> bool {
     cx.native.unroll_loops
 }
 
-/// mem2reg over `f`, after the vector and asm-output slot rewrites it
-/// promotes.
-fn promote(f: &mut FunctionSsa) -> Vec<i64> {
-    super::vector_slots::run(f);
+/// mem2reg over `f`, after the asm-output slot rewrite and, where the
+/// target has vector registers, the vector one it promotes.
+fn promote(f: &mut FunctionSsa, vectors: bool) -> Vec<i64> {
+    if vectors {
+        super::vector_slots::run(f);
+    }
     super::asm_outputs::run(f);
     super::mem2reg::run(f)
 }
@@ -520,6 +522,13 @@ pub(crate) static O0: &[Pass] = &[
             super::pool::for_each_mut(funcs, |func| passes::narrow::mark_compares(func, false));
         },
     },
+    // Wasm's structured control flow places a block's phi copies on its
+    // incoming edges.
+    Pass {
+        name: "passes::split_crit_edges::run -O0",
+        when: |cx, _| !cx.probe() && cx.target.is_wasm(),
+        run: |_, funcs| passes::split_crit_edges::run(funcs),
+    },
     // A body holding an argument pack, out of line, is an error.
     Pass {
         when: |cx, funcs| cx.probe() || funcs.iter().any(inline::holds_arg_pack),
@@ -559,10 +568,13 @@ pub(crate) static O: &[Pass] = &[
     Pass {
         name: "ssa::vector_slots::run",
         when: walked,
-        run: |_, funcs| {
+        run: |cx, funcs| {
+            let vectors = !cx.target.is_wasm();
             super::pool::for_each_mut(funcs, |f| {
                 if !f.has_seh() {
-                    super::vector_slots::run(f);
+                    if vectors {
+                        super::vector_slots::run(f);
+                    }
                     super::asm_outputs::run(f);
                 }
             });
@@ -670,9 +682,10 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::inline::inline_self",
         when: walked,
         run: |cx, funcs| {
-            let callee_gprs = super::reg_alloc::RegBanks::for_target(cx.target)
-                .callee_gprs
-                .len();
+            let callee_gprs = match cx.target.is_wasm() {
+                true => super::reg_alloc::WASM_BANKS.callee[0] as usize,
+                false => (super::reg_alloc::RegBanks::for_target(cx.target).callee_gprs).len(),
+            };
             inline::inline_self(funcs, cx.limits(true), cx.target.abi(), callee_gprs);
         },
     },
@@ -719,8 +732,13 @@ pub(crate) static O: &[Pass] = &[
         name: "ssa::mem2reg::run post-inline",
         when: walked,
         run: |cx, funcs| {
+            let vectors = !cx.target.is_wasm();
             free_from_each(cx, funcs, |f| {
-                if f.did_inline { promote(f) } else { Vec::new() }
+                if f.did_inline {
+                    promote(f, vectors)
+                } else {
+                    Vec::new()
+                }
             });
         },
     },
@@ -728,7 +746,7 @@ pub(crate) static O: &[Pass] = &[
     // the tape, so the object below is one sroa can split.
     Pass {
         name: "passes::agg_parts::run",
-        when: walked,
+        when: |cx, _| cx.walked && !cx.target.is_wasm(),
         run: |cx, funcs| passes::agg_parts::run(funcs, cx.target),
     },
     // A vector parameter or result the parts carry leaves its object
@@ -737,9 +755,10 @@ pub(crate) static O: &[Pass] = &[
         name: "ssa::mem2reg::run vector parts",
         when: walked,
         run: |cx, funcs| {
+            let vectors = !cx.target.is_wasm();
             free_from_each(cx, funcs, |f| {
                 if !f.has_seh() && carries_vector_parts(f) {
-                    promote(f)
+                    promote(f, vectors)
                 } else {
                     Vec::new()
                 }
@@ -750,7 +769,7 @@ pub(crate) static O: &[Pass] = &[
     // wide vector's inserts still name it whole.
     Pass {
         name: "ssa::vector_slots::form_splats",
-        when: walked,
+        when: |cx, _| cx.walked && !cx.target.is_wasm(),
         run: |cx, funcs| {
             let max = if cx.target.is_x86_64() { 32 } else { 16 };
             super::pool::for_each_mut(funcs, |f| {
@@ -763,7 +782,7 @@ pub(crate) static O: &[Pass] = &[
     // inliner has measured the bodies, which the split lengthens.
     Pass {
         name: "ssa::vector_slots::split_wide_lanes",
-        when: walked,
+        when: |cx, _| cx.walked && !cx.target.is_wasm(),
         run: |_, funcs| super::pool::for_each_mut(funcs, super::vector_slots::split_wide_lanes),
     },
     // Split address-taken local aggregates into per-field slots and
@@ -838,7 +857,7 @@ pub(crate) static O: &[Pass] = &[
     // add through a parameter contracts too.
     Pass {
         name: "passes::fma::run",
-        when: walked,
+        when: |cx, _| cx.walked && !cx.target.is_wasm(),
         run: |cx, funcs| passes::fma::run(funcs, cx.program.fp_contract_fast),
     },
     // Prove a null comparison of a const array's relocated pointer
@@ -923,7 +942,9 @@ pub(crate) static O: &[Pass] = &[
     Pass {
         name: "passes::divmod_const::run",
         when: always,
-        run: |cx, funcs| passes::divmod_const::run(funcs, &cx.param_ranges),
+        run: |cx, funcs| {
+            passes::divmod_const::run_for_target(funcs, &cx.param_ranges, cx.target.is_wasm())
+        },
     },
     // 4x partial unrolling of small exact-multiple counted loops, now that
     // inlining, IPSCCP, and constfold have exposed constant bounds and
@@ -1130,7 +1151,7 @@ pub(crate) static O_LAST: &[Pass] = &[
     Pass {
         name: "passes::layout::run",
         when: always,
-        run: |_, funcs| passes::layout::run(funcs),
+        run: |cx, funcs| passes::layout::run_for_target(funcs, cx.target),
     },
 ];
 
@@ -1219,11 +1240,12 @@ fn ipsccp(cx: &mut Cx<'_>, funcs: &mut Funcs) {
                 .map(|f| f.ent_pc)
                 .collect();
             if !inlined.is_empty() {
+                let vectors = !cx.target.is_wasm();
                 free_from_each(cx, funcs, |f| {
                     if !inlined.contains(&f.ent_pc) || f.has_seh() {
                         return Vec::new();
                     }
-                    let promoted = promote(f);
+                    let promoted = promote(f, vectors);
                     passes::constfold::run_one(f);
                     promoted
                 });

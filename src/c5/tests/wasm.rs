@@ -1,6 +1,6 @@
 //! The wasm32 ILP32 data model, the Basic C ABI, `CallOperands` signature
-//! metadata, and the interpreter's 32-bit pointer and relocation parity on
-//! `Target::Wasm32`.
+//! metadata, the interpreter's 32-bit pointer and relocation parity, and the
+//! optimizer's pass policy on `Target::Wasm32`.
 
 use super::{Compiler, Vm, fixture_tables, load_fixture};
 use crate::c5::codegen::abi_classify::{AggClass, RegClass, classify_aggregate};
@@ -11,7 +11,7 @@ use crate::c5::compiler::{
     struct_return_abi,
 };
 use crate::c5::diag::{Code, Sink};
-use crate::c5::ir::Inst;
+use crate::c5::ir::{BinOp, Inst};
 
 fn compile_wasm(src: &str, target: Target, freestanding: bool) -> crate::Program {
     let opts = CompileOptions {
@@ -514,6 +514,90 @@ fn wasm_va_arg_argv_and_long_double_vm() {
     let prog = compile_wasm(src, Target::Wasm32, true);
     let vm = Vm::new(prog).with_args(["prog", "alpha", "beta"]);
     assert_eq!(vm.run().expect("run"), 0);
+}
+
+#[test]
+fn wasm_optimize_unit_pass_policy() {
+    let src = r#"
+        int branch_phi(int c, int x) {
+            int r = 1;
+            if (c) r = x + 2;
+            return r;
+        }
+        int load_neg(int *p, int i) {
+            return p[i] + p[-1] + p[2];
+        }
+        long long div64(long long x) {
+            return x / 7LL + x % 7LL;
+        }
+        int div32(int x) {
+            return x / 10 + x / 8;
+        }
+        double fma_cand(double a, double b, double c) {
+            return a * b + c;
+        }
+        int main(void) {
+            int a[4] = { 1, 2, 3, 4 };
+            return branch_phi(1, 3) + load_neg(a + 1, 1) + (int)div64(20) + div32(40) + (int)fma_cand(2.0, 3.0, 1.0);
+        }
+    "#;
+    // -O0: split_crit_edges runs on Wasm so no critical edge enters a phi block.
+    let opt0 = optimize_wasm(src, false);
+    for f in &opt0.funcs {
+        let succ_graph = crate::c5::codegen::ssa::mem2reg::SuccGraph::current(f);
+        let preds = succ_graph.preds();
+        for (bi, _) in f.blocks.iter().enumerate() {
+            let succs = succ_graph.of(bi as u32);
+            if succs.len() > 1 {
+                for &s in succs {
+                    let has_phi = f.blocks[s as usize]
+                        .inst_range
+                        .clone()
+                        .any(|i| matches!(f.insts[i as usize], Inst::Phi { .. }));
+                    if has_phi {
+                        assert!(
+                            preds[s as usize].len() <= 1,
+                            "critical edge {bi}->{s} left unsplit at -O0 in {}",
+                            f.name
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // -O: no indexed loads/stores, no negative memarg disp, no 64-bit Mulh/Mulhu,
+    // no FMA, and no ParamPart/RetPart/AggParts on Wasm.
+    let opt1 = optimize_wasm(src, true);
+    for f in &opt1.funcs {
+        for inst in f.insts.iter() {
+            match inst {
+                Inst::LoadIndexed { .. } | Inst::StoreIndexed { .. } => {
+                    panic!("indexed access emitted on wasm32 in {}", f.name);
+                }
+                Inst::Load { disp, .. } | Inst::Store { disp, .. } => {
+                    assert!(
+                        *disp >= 0,
+                        "negative displacement {disp} on wasm32 in {}",
+                        f.name
+                    );
+                }
+                Inst::Binop {
+                    op: BinOp::Mulh | BinOp::Mulhu,
+                    ..
+                } => {
+                    panic!("64-bit Mulh/Mulhu emitted on wasm32 in {}", f.name);
+                }
+                Inst::Fma { .. } => {
+                    panic!("FMA emitted on wasm32 in {}", f.name);
+                }
+                Inst::ParamPart { .. } | Inst::RetPart { .. } | Inst::AggParts { .. } => {
+                    panic!("agg_parts node emitted on wasm32 in {}", f.name);
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 #[test]

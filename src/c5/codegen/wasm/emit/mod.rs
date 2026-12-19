@@ -1,0 +1,413 @@
+//! WebAssembly SSA emission context and module-level state.
+
+pub(super) mod arith;
+pub(super) mod call;
+pub(super) mod function;
+pub(super) mod inst;
+pub(super) mod intrinsic;
+pub(super) mod mem;
+
+use alloc::collections::BTreeMap;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use super::WasmImport;
+use super::abi::{FuncAbi, WasmFuncType};
+use super::encode::{ValType, WasmEncoder, op};
+use super::locals::LocalLayout;
+use crate::c5::codegen::Target;
+use crate::c5::diag::Code;
+use crate::c5::error::C5Error;
+use crate::c5::ir::{BlockId, FunctionSsa, Inst, ValueId};
+use crate::c5::program::Program;
+
+/// Shared module state threaded across every lowered function in a build.
+pub(crate) struct ModuleCtx<'a> {
+    pub target: Target,
+    /// Active unit index (`0` = user program, `1..` = pulled compiler-rt units).
+    pub unit_idx: usize,
+    pub program: &'a Program,
+    pub types: Vec<WasmFuncType>,
+    pub type_map: BTreeMap<WasmFuncType, u32>,
+    pub imports: Vec<WasmImport>,
+    /// Defined function Wasm index (`imports.len() + defined_idx`) by `(unit_idx, ent_pc)`.
+    pub func_by_ent_pc: BTreeMap<(usize, usize), u32>,
+    /// Defined function ABI by `(unit_idx, ent_pc)`.
+    pub func_abis: BTreeMap<(usize, usize), FuncAbi>,
+    /// Defined function `(wasm_idx, FuncAbi)` by link name.
+    pub func_by_name: BTreeMap<String, (u32, FuncAbi)>,
+    /// Imported function Wasm index by `(unit_idx, binding_idx)` (`CallExt` / `ImmExtCode`).
+    pub import_by_binding: BTreeMap<(usize, i64), (u32, WasmFuncType)>,
+    /// Imported function Wasm index by `(unit_idx, extern placeholder ent_pc)`.
+    pub import_by_ent_pc: BTreeMap<(usize, usize), (u32, WasmFuncType)>,
+    /// Imported function Wasm index by link name.
+    pub import_by_name: BTreeMap<String, (u32, WasmFuncType)>,
+    /// External data/TLS definitions across all units: link name -> linear address.
+    pub data_by_name: BTreeMap<String, u32>,
+    /// `table 0` slot (`1..=K`, slot `0` reserved null) per Wasm function index.
+    pub table_slots: BTreeMap<u32, u32>,
+    pub table_elems: Vec<u32>,
+    /// True whenever any function emits `call_indirect`, so `table 0` is
+    /// emitted even if no function address was taken.
+    pub has_indirect_call: bool,
+    /// Linear memory base address of active unit's static data.
+    pub data_base: u32,
+    /// Linear memory base address of active unit's single-threaded TLS data.
+    pub tls_base: u32,
+    /// Dense `1..=K` block IDs recorded for functions with `LabelDataReloc`.
+    pub label_ids: BTreeMap<(usize, usize, BlockId), i32>,
+}
+
+impl<'a> ModuleCtx<'a> {
+    pub(crate) fn intern_type(&mut self, sig: WasmFuncType) -> u32 {
+        if let Some(&idx) = self.type_map.get(&sig) {
+            return idx;
+        }
+        let idx = self.types.len() as u32;
+        self.type_map.insert(sig.clone(), idx);
+        self.types.push(sig);
+        idx
+    }
+
+    /// Assign or retrieve the unique `table 0` slot (`>= 1`) for `wasm_func_idx`.
+    pub(crate) fn table_slot_for(&mut self, wasm_func_idx: u32) -> u32 {
+        if let Some(&slot) = self.table_slots.get(&wasm_func_idx) {
+            return slot;
+        }
+        let slot = (self.table_elems.len() + 1) as u32;
+        self.table_elems.push(wasm_func_idx);
+        self.table_slots.insert(wasm_func_idx, slot);
+        slot
+    }
+
+    /// Resolve a defined `ent_pc` or extern placeholder `ent_pc` in the active
+    /// unit to its Wasm function index.
+    pub(crate) fn resolve_code_pc(&self, ent_pc: usize) -> Option<u32> {
+        let key = (self.unit_idx, ent_pc);
+        if let Some(&idx) = self.func_by_ent_pc.get(&key) {
+            return Some(idx);
+        }
+        if let Some((_, name)) = self
+            .program
+            .extern_function_imports
+            .iter()
+            .find(|(pc, _)| *pc == ent_pc)
+        {
+            if let Some(&(idx, _)) = self.func_by_name.get(name) {
+                return Some(idx);
+            }
+            if let Some(&(idx, _)) = self.import_by_name.get(name) {
+                return Some(idx);
+            }
+        }
+        if let Some(&(idx, _)) = self.import_by_ent_pc.get(&key) {
+            return Some(idx);
+        }
+        None
+    }
+
+    /// Resolve an `extern_imm_data_refs` / `extern_tls_refs` symbol index to a
+    /// linear memory address when defined locally or in another lowered unit,
+    /// or `0` for an unresolved weak reference; returns `Code::UNDEFINED_SYMBOL`
+    /// for an unresolved strong ref.
+    pub(crate) fn resolve_extern_data(&self, sym_idx: u32, is_tls: bool) -> Result<u32, C5Error> {
+        let sym = &self.program.symbols[sym_idx as usize];
+        let name = sym.link_name();
+        if let Some(def) = self.program.symbols.iter().find(|s| {
+            s.defined_here
+                && !s.is_extern_decl
+                && s.class == crate::c5::token::Token::Glo as i64
+                && s.is_thread_local == is_tls
+                && s.link_name() == name
+        }) {
+            let base = if is_tls {
+                self.tls_base
+            } else {
+                self.data_base
+            };
+            return Ok(base.wrapping_add(def.val as u32));
+        }
+        if let Some(&addr) = self.data_by_name.get(name) {
+            return Ok(addr);
+        }
+        if sym.is_weak {
+            return Ok(0);
+        }
+        Err(C5Error::hard(
+            Code::UNDEFINED_SYMBOL,
+            alloc::format!("undefined reference to `{name}`"),
+        ))
+    }
+}
+
+/// Per-function SSA-to-Wasm emitter.
+pub(crate) struct FuncEmitter<'p, 'a, 'm> {
+    pub ctx: &'m mut ModuleCtx<'p>,
+    pub func: &'a FunctionSsa,
+    pub abi: &'a FuncAbi,
+    pub layout: &'a LocalLayout,
+    pub enc: WasmEncoder,
+    /// Active enclosing Wasm control labels (outermost at index 0; top = depth 0).
+    pub labels: Vec<BlockId>,
+    /// Block-to-ID map when emitting a `StructuredCfg::Dispatch` loop.
+    pub block_to_id: Option<&'a BTreeMap<BlockId, i32>>,
+    /// Maps `Inst` index -> `extern_imm_data_refs` symbol index.
+    pub extern_data_map: BTreeMap<u32, u32>,
+    /// Maps `Inst` index -> `extern_tls_refs` symbol index.
+    pub extern_tls_map: BTreeMap<u32, u32>,
+    /// Maps `Inst` index -> `extern_call_refs` symbol index.
+    pub extern_call_map: BTreeMap<u32, u32>,
+    /// Maps `Inst` index -> `extern_imm_code_refs` symbol index.
+    pub extern_code_map: BTreeMap<u32, u32>,
+}
+
+impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
+    pub(crate) fn new(
+        ctx: &'m mut ModuleCtx<'p>,
+        func: &'a FunctionSsa,
+        abi: &'a FuncAbi,
+        layout: &'a LocalLayout,
+        block_to_id: Option<&'a BTreeMap<BlockId, i32>>,
+    ) -> Self {
+        let extern_data_map = func.extern_imm_data_refs.iter().copied().collect();
+        let extern_tls_map = func.extern_tls_refs.iter().copied().collect();
+        let extern_call_map = func.extern_call_refs.iter().copied().collect();
+        let extern_code_map = func.extern_imm_code_refs.iter().copied().collect();
+        Self {
+            ctx,
+            func,
+            abi,
+            layout,
+            enc: WasmEncoder::new(),
+            labels: Vec::new(),
+            block_to_id,
+            extern_data_map,
+            extern_tls_map,
+            extern_call_map,
+            extern_code_map,
+        }
+    }
+
+    pub(crate) fn unsupported(&self, what: &str) -> C5Error {
+        C5Error::hard(
+            Code::UNSUPPORTED,
+            alloc::format!("{what} is not supported on WebAssembly"),
+        )
+    }
+
+    pub(crate) fn is_f32(&self, v: ValueId) -> bool {
+        self.func
+            .f32_values
+            .get(v as usize)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn val_type(&self, v: ValueId) -> ValType {
+        self.layout.val_types[v as usize]
+    }
+
+    /// Push zero of `ty` onto the Wasm operand stack.
+    pub(crate) fn emit_zero(&mut self, ty: ValType) {
+        match ty {
+            ValType::I32 => self.enc.i32_const(0),
+            ValType::I64 => self.enc.i64_const(0),
+            ValType::F32 => self.enc.f32_const_bits(0),
+            ValType::F64 => self.enc.f64_const_bits(0),
+            ValType::V128 => self.enc.v128_const_zero(),
+            ValType::FuncRef => self.enc.i64_const(0),
+        }
+    }
+
+    /// Push SSA value `v` converted or reinterpreted to `target_ty`.
+    pub(crate) fn emit_val_as(&mut self, v: ValueId, target_ty: ValType) {
+        match self.func.insts[v as usize] {
+            Inst::Imm(bits) => {
+                let src_f32 = self.is_f32(v);
+                match target_ty {
+                    ValType::I64 => {
+                        let imm = if src_f32 {
+                            u64::from(bits as u32) as i64
+                        } else {
+                            bits
+                        };
+                        self.enc.i64_const(imm);
+                    }
+                    ValType::I32 => self.enc.i32_const(bits as i32),
+                    ValType::F32 => {
+                        let fbits = if src_f32 {
+                            bits as u32
+                        } else {
+                            (f64::from_bits(bits as u64) as f32).to_bits()
+                        };
+                        self.enc.f32_const_bits(fbits);
+                    }
+                    ValType::F64 => {
+                        let dbits = if src_f32 {
+                            f64::from(f32::from_bits(bits as u32)).to_bits()
+                        } else {
+                            bits as u64
+                        };
+                        self.enc.f64_const_bits(dbits);
+                    }
+                    ValType::V128 | ValType::FuncRef => self.enc.i64_const(bits),
+                }
+                return;
+            }
+            Inst::Undef => {
+                self.emit_zero(target_ty);
+                return;
+            }
+            _ => {}
+        }
+        let loc = self.layout.val_locals[v as usize];
+        if loc == u32::MAX {
+            self.emit_zero(target_ty);
+            return;
+        }
+        let actual = self.layout.val_types[v as usize];
+        self.enc.local_get(loc);
+        self.emit_convert(actual, target_ty);
+    }
+
+    /// Convert the value on top of the stack from `from` to `to`.
+    pub(crate) fn emit_convert(&mut self, from: ValType, to: ValType) {
+        if from == to {
+            return;
+        }
+        match (from, to) {
+            (ValType::I64, ValType::I32) => self.enc.op(op::I32_WRAP_I64),
+            (ValType::I32, ValType::I64) => self.enc.op(op::I64_EXTEND_I32_U),
+            (ValType::I64, ValType::F64) => self.enc.op(op::F64_REINTERPRET_I64),
+            (ValType::I64, ValType::F32) => {
+                self.enc.op(op::I32_WRAP_I64);
+                self.enc.op(op::F32_REINTERPRET_I32);
+            }
+            (ValType::F64, ValType::I64) => self.enc.op(op::I64_REINTERPRET_F64),
+            (ValType::F32, ValType::I64) => {
+                self.enc.op(op::I32_REINTERPRET_F32);
+                self.enc.op(op::I64_EXTEND_I32_U);
+            }
+            (ValType::F32, ValType::I32) => self.enc.op(op::I32_REINTERPRET_F32),
+            (ValType::F64, ValType::I32) => {
+                self.enc.op(op::I64_REINTERPRET_F64);
+                self.enc.op(op::I32_WRAP_I64);
+            }
+            (ValType::I32, ValType::F32) => self.enc.op(op::F32_REINTERPRET_I32),
+            (ValType::I32, ValType::F64) => {
+                self.enc.op(op::I64_EXTEND_I32_U);
+                self.enc.op(op::F64_REINTERPRET_I64);
+            }
+            (ValType::F32, ValType::F64) => self.enc.op(op::F64_PROMOTE_F32),
+            (ValType::F64, ValType::F32) => self.enc.op(op::F32_DEMOTE_F64),
+            _ => {}
+        }
+    }
+
+    pub(crate) fn emit_i64(&mut self, v: ValueId) {
+        self.emit_val_as(v, ValType::I64);
+    }
+
+    pub(crate) fn emit_i32(&mut self, v: ValueId) {
+        self.emit_val_as(v, ValType::I32);
+    }
+
+    pub(crate) fn emit_addr(&mut self, v: ValueId) {
+        self.emit_val_as(v, ValType::I32);
+    }
+
+    /// Store the top-of-stack value (already of `val_types[v]`) into `v`'s local.
+    pub(crate) fn store_dst(&mut self, v: ValueId) {
+        let loc = self.layout.val_locals[v as usize];
+        if loc != u32::MAX {
+            self.enc.local_set(loc);
+        } else {
+            self.enc.drop_();
+        }
+    }
+
+    /// Look up the relative Wasm branch depth of enclosing label `target`.
+    pub(crate) fn label_depth(&self, target: BlockId) -> u32 {
+        for (i, &lbl) in self.labels.iter().rev().enumerate() {
+            if lbl == target {
+                return i as u32;
+            }
+        }
+        panic!("wasm cfg: missing enclosing label for block {target}");
+    }
+
+    /// Emit parallel phi-copy moves for `(pred -> succ)`, breaking any cycles
+    /// with per-type scratch locals.
+    pub(crate) fn emit_phi_moves(&mut self, pred: BlockId, succ: BlockId) {
+        let moves = super::cfg::phi_edge_moves(self.func, pred, succ);
+        self.emit_parallel_phi_moves(&moves);
+    }
+
+    /// Emit a general parallel copy list `[(dst_phi_val, src_val)]`.
+    pub(crate) fn emit_parallel_phi_moves(&mut self, moves: &[(ValueId, ValueId)]) {
+        if moves.is_empty() {
+            return;
+        }
+        #[derive(Clone, Copy)]
+        enum Src {
+            Val(ValueId),
+            Local(u32, ValType),
+        }
+        let mut pending: Vec<(u32, ValType, Src)> = Vec::with_capacity(moves.len());
+        for &(dst_v, src_v) in moves {
+            let dst_loc = self.layout.val_locals[dst_v as usize];
+            if dst_loc == u32::MAX {
+                continue;
+            }
+            let dst_ty = self.layout.val_types[dst_v as usize];
+            let src_loc = self.layout.val_locals[src_v as usize];
+            if src_loc == dst_loc
+                && !matches!(self.func.insts[src_v as usize], Inst::Imm(_) | Inst::Undef)
+            {
+                continue;
+            }
+            pending.push((dst_loc, dst_ty, Src::Val(src_v)));
+        }
+
+        let src_reads_local =
+            |src: Src, target_loc: u32, func: &FunctionSsa, layout: &LocalLayout| -> bool {
+                match src {
+                    Src::Local(l, _) => l == target_loc,
+                    Src::Val(v) => {
+                        !matches!(func.insts[v as usize], Inst::Imm(_) | Inst::Undef)
+                            && layout.val_locals[v as usize] == target_loc
+                    }
+                }
+            };
+
+        while !pending.is_empty() {
+            let ready = pending.iter().position(|&(dst_loc, _, _)| {
+                !pending
+                    .iter()
+                    .any(|&(_, _, s)| src_reads_local(s, dst_loc, self.func, self.layout))
+            });
+            if let Some(idx) = ready {
+                let (dst_loc, dst_ty, src) = pending.swap_remove(idx);
+                match src {
+                    Src::Val(sv) => self.emit_val_as(sv, dst_ty),
+                    Src::Local(sl, sty) => {
+                        self.enc.local_get(sl);
+                        self.emit_convert(sty, dst_ty);
+                    }
+                }
+                self.enc.local_set(dst_loc);
+            } else {
+                // Break one cycle by spilling `pending[0]`'s destination into scratch.
+                let (cycle_loc, cycle_ty, _) = pending[0];
+                let scratch = self.layout.phi_scratch(cycle_ty);
+                self.enc.local_get(cycle_loc);
+                self.enc.local_set(scratch);
+                for item in &mut pending {
+                    if src_reads_local(item.2, cycle_loc, self.func, self.layout) {
+                        item.2 = Src::Local(scratch, cycle_ty);
+                    }
+                }
+            }
+        }
+    }
+}

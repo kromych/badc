@@ -1,0 +1,357 @@
+//! Top-level per-instruction dispatch for WebAssembly SSA emission.
+
+use super::FuncEmitter;
+use crate::c5::codegen::wasm::encode::{ValType, op};
+use crate::c5::error::C5Error;
+use crate::c5::ir::{Inst, LoadKind, ValueId};
+
+impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
+    pub(crate) fn emit_inst(&mut self, v: ValueId) -> Result<(), C5Error> {
+        if !self.layout.live[v as usize] {
+            return Ok(());
+        }
+        match &self.func.insts[v as usize] {
+            // Constants, undef, phis, and markers emit no bytecode at def site.
+            Inst::Imm(_)
+            | Inst::Undef
+            | Inst::Phi { .. }
+            | Inst::AllocaInit(_)
+            | Inst::LifetimeEnd(_) => {}
+
+            Inst::ImmData(off) => {
+                let addr = if let Some(&sym_idx) = self.extern_data_map.get(&v) {
+                    self.ctx.resolve_extern_data(sym_idx, false)?
+                } else {
+                    self.ctx.data_base.wrapping_add(*off as u32)
+                };
+                self.enc.i64_const(i64::from(addr));
+                self.store_dst(v);
+            }
+
+            Inst::TlsAddr(off) => {
+                let addr = if let Some(&sym_idx) = self.extern_tls_map.get(&v) {
+                    self.ctx.resolve_extern_data(sym_idx, true)?
+                } else {
+                    self.ctx.tls_base.wrapping_add(*off as u32)
+                };
+                self.enc.i64_const(i64::from(addr));
+                self.store_dst(v);
+            }
+
+            Inst::ImmCode(ent_pc) => {
+                let slot = self.resolve_code_slot(v, *ent_pc)?;
+                self.enc.i64_const(i64::from(slot));
+                self.store_dst(v);
+            }
+
+            Inst::ImmExtCode(binding_idx) => {
+                let wasm_idx = self.resolve_binding_callee(*binding_idx).map(|(i, _)| i);
+                let slot = match wasm_idx {
+                    Some(idx) => self.ctx.table_slot_for(idx),
+                    None => {
+                        return Err(C5Error::hard(
+                            crate::c5::diag::Code::UNDEFINED_SYMBOL,
+                            alloc::format!("undefined imported function binding {binding_idx}"),
+                        ));
+                    }
+                };
+                self.enc.i64_const(i64::from(slot));
+                self.store_dst(v);
+            }
+
+            Inst::BlockAddr(target_blk) => {
+                let id = self
+                    .block_to_id
+                    .and_then(|m| m.get(target_blk).copied())
+                    .unwrap_or(0);
+                self.enc.i64_const(i64::from(id as u32));
+                self.store_dst(v);
+            }
+
+            Inst::LocalAddr(off) => {
+                let fp = self.layout.fp_local.expect("LocalAddr requires fp local");
+                let fp_off = self.layout.slot_fp_offset(self.func, *off).ok_or_else(|| {
+                    C5Error::internal(alloc::format!(
+                        "wasm: LocalAddr({off}) has no frame offset in `{}`",
+                        self.func.name
+                    ))
+                })?;
+                self.enc.local_get(fp);
+                if fp_off != 0 {
+                    self.enc.i32_const(fp_off as i32);
+                    self.enc.op(op::I32_ADD);
+                }
+                self.enc.op(op::I64_EXTEND_I32_U);
+                self.store_dst(v);
+            }
+
+            Inst::Copy { value, .. } => {
+                let dst_ty = self.val_type(v);
+                self.emit_val_as(*value, dst_ty);
+                self.store_dst(v);
+            }
+
+            Inst::Extend { value, kind, .. } => {
+                self.emit_i64(*value);
+                match kind {
+                    LoadKind::I8 => self.enc.op(op::I64_EXTEND8_S),
+                    LoadKind::I16 => self.enc.op(op::I64_EXTEND16_S),
+                    LoadKind::I32 => self.enc.op(op::I64_EXTEND32_S),
+                    LoadKind::U8 => {
+                        self.enc.i64_const(0xFF);
+                        self.enc.op(op::I64_AND);
+                    }
+                    LoadKind::U16 => {
+                        self.enc.i64_const(0xFFFF);
+                        self.enc.op(op::I64_AND);
+                    }
+                    LoadKind::U32 => {
+                        self.enc.i64_const(0xFFFF_FFFF);
+                        self.enc.op(op::I64_AND);
+                    }
+                    _ => {}
+                }
+                self.store_dst(v);
+            }
+
+            Inst::Select { cond, a, b, .. } => {
+                let dst_ty = self.val_type(v);
+                self.emit_val_as(*a, dst_ty);
+                self.emit_val_as(*b, dst_ty);
+                let low_word = self.func.cmp32.get(v as usize).copied().unwrap_or(false);
+                if low_word {
+                    self.emit_i32(*cond);
+                } else {
+                    self.emit_i64(*cond);
+                    self.enc.i64_const(0);
+                    self.enc.op(op::I64_NE);
+                }
+                self.enc.select();
+                self.store_dst(v);
+            }
+
+            Inst::ParamRef { idx, kind } => {
+                let pos = *idx as usize;
+                let dst_ty = self.val_type(v);
+                match self.abi.params.get(pos).copied() {
+                    Some(super::super::abi::ParamLowering::Scalar { wasm_idx, ty }) => {
+                        self.enc.local_get(wasm_idx);
+                        self.emit_convert(ty, dst_ty);
+                        if dst_ty == ValType::I64 {
+                            match kind {
+                                LoadKind::I8 => self.enc.op(op::I64_EXTEND8_S),
+                                LoadKind::I16 => self.enc.op(op::I64_EXTEND16_S),
+                                LoadKind::I32 => self.enc.op(op::I64_EXTEND32_S),
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => self.emit_zero(dst_ty),
+                }
+                self.store_dst(v);
+            }
+
+            // Arithmetic / FP / bitops
+            Inst::Binop { op: bop, lhs, rhs } => self.emit_binop(v, *bop, *lhs, *rhs)?,
+            Inst::BinopI {
+                op: bop,
+                lhs,
+                rhs_imm,
+            } => self.emit_binop_imm(v, *bop, *lhs, *rhs_imm)?,
+            Inst::Neg(src) => self.emit_neg(v, *src),
+            Inst::Fneg(src) => self.emit_fneg(v, *src),
+            Inst::MulAdd {
+                a,
+                b,
+                c,
+                neg_product,
+            } => self.emit_mul_add(v, *a, *b, *c, *neg_product),
+            Inst::ShiftOp {
+                op: sop,
+                lhs,
+                rhs,
+                shift,
+                amount,
+            } => self.emit_shift_op(v, *sop, *lhs, *rhs, *shift, *amount),
+            Inst::BitField {
+                value,
+                lsb,
+                width,
+                signed,
+            } => self.emit_bit_field(v, *value, *lsb, *width, *signed),
+            Inst::Udiv128 { hi, lo, divisor } => self.emit_udiv128(v, *hi, *lo, *divisor),
+            Inst::Bswap { value, width } => self.emit_bswap(v, *value, *width),
+            Inst::BitCount {
+                op: cop,
+                value,
+                width,
+            } => self.emit_bit_count(v, *cop, *value, *width),
+            Inst::FpCast { kind, value } => self.emit_fp_cast(v, *kind, *value),
+
+            // Memory / atomics
+            Inst::Load {
+                addr,
+                disp,
+                kind,
+                align,
+                ..
+            } => self.emit_load(v, *addr, *disp, *kind, *align)?,
+            Inst::Store {
+                addr,
+                disp,
+                value,
+                kind,
+                align,
+                ..
+            } => self.emit_store(v, *addr, *disp, *value, *kind, *align)?,
+            Inst::LoadLocal {
+                off, disp, kind, ..
+            } => self.emit_load_local(v, *off, *disp, *kind)?,
+            Inst::StoreLocal {
+                off,
+                disp,
+                value,
+                kind,
+                ..
+            } => self.emit_store_local(v, *off, *disp, *value, *kind)?,
+            Inst::LoadIndexed {
+                base,
+                index,
+                index_ext,
+                scale,
+                disp,
+                kind,
+                ..
+            } => self.emit_load_indexed(v, *base, *index, *index_ext, *scale, *disp, *kind)?,
+            Inst::StoreIndexed {
+                base,
+                index,
+                index_ext,
+                scale,
+                disp,
+                value,
+                kind,
+                ..
+            } => {
+                self.emit_store_indexed(v, *base, *index, *index_ext, *scale, *disp, *value, *kind)?
+            }
+            Inst::Mcpy { dst, src, size, .. } => self.emit_mcpy(*dst, *src, *size),
+            Inst::Mzero { dst, size, .. } => self.emit_mzero(*dst, *size),
+            Inst::AtomicLoad { addr, width, .. } => self.emit_atomic_load(v, *addr, *width),
+            Inst::AtomicStore {
+                addr, value, width, ..
+            } => self.emit_atomic_store(*addr, *value, *width),
+            Inst::AtomicRmw {
+                op: rop,
+                addr,
+                value,
+                width,
+                ..
+            } => self.emit_atomic_rmw(v, *rop, *addr, *value, *width),
+            Inst::AtomicCas {
+                addr,
+                expected,
+                desired,
+                width,
+                ..
+            } => self.emit_atomic_cas(v, *addr, *expected, *desired, *width),
+            Inst::AtomicCas16 {
+                addr,
+                expected,
+                desired,
+                ..
+            } => self.emit_atomic_cas16(v, *addr, *expected, *desired),
+
+            // Calls
+            Inst::Call { target_pc, call } => {
+                let target_pc = *target_pc;
+                let call = call.clone();
+                self.emit_direct_call(v, target_pc, &call)?;
+            }
+            Inst::CallIndirect {
+                target,
+                callee_variadic,
+                call,
+            } => {
+                let target = *target;
+                let callee_variadic = *callee_variadic;
+                let call = call.clone();
+                self.emit_indirect_call(v, target, callee_variadic, &call)?;
+            }
+            Inst::CallExt { binding_idx, call } => {
+                let binding_idx = *binding_idx;
+                let call = call.clone();
+                self.emit_ext_call(v, binding_idx, &call)?;
+            }
+
+            // Intrinsics
+            Inst::Intrinsic { kind, args } => {
+                let kind = *kind;
+                let args = args.clone();
+                self.emit_intrinsic(v, kind, &args)?;
+            }
+
+            // Empty compiler memory barrier `asm volatile("" ::: "memory")` is a no-op.
+            Inst::InlineAsm { asm, .. } => {
+                if !asm.template.iter().all(|b| b.is_ascii_whitespace()) || !asm.operands.is_empty()
+                {
+                    return Err(self.unsupported("non-empty inline assembly"));
+                }
+            }
+
+            // Unsupported native-only instructions
+            Inst::Fma { .. } => return Err(self.unsupported("fused multiply-add")),
+            Inst::SegLoad { .. } | Inst::SegStore { .. } => {
+                return Err(self.unsupported("segment-override memory access"));
+            }
+            Inst::ExceptionCode | Inst::ParentLocalAddr { .. } => {
+                return Err(self.unsupported("structured exception handling"));
+            }
+            Inst::Simd { .. }
+            | Inst::SimdVal { .. }
+            | Inst::VecBinop { .. }
+            | Inst::VecInsert { .. }
+            | Inst::VecSplat { .. }
+            | Inst::VecConst { .. }
+            | Inst::VecExtract { .. } => {
+                return Err(self.unsupported("SIMD vector instruction"));
+            }
+            Inst::ParamPart { .. }
+            | Inst::RetPart { .. }
+            | Inst::AggParts { .. }
+            | Inst::AsmOut { .. } => {
+                return Err(C5Error::internal(
+                    "wasm: unexpected register-part instruction reached Wasm emitter",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn resolve_code_slot(&mut self, v: ValueId, ent_pc: usize) -> Result<u32, C5Error> {
+        if let Some(&sym_idx) = self.extern_code_map.get(&v) {
+            let sym = &self.ctx.program.symbols[sym_idx as usize];
+            let name = sym.link_name();
+            if let Some(&(wasm_idx, _)) = self.ctx.func_by_name.get(name) {
+                return Ok(self.ctx.table_slot_for(wasm_idx));
+            }
+            if let Some(&(wasm_idx, _)) = self.ctx.import_by_name.get(name) {
+                return Ok(self.ctx.table_slot_for(wasm_idx));
+            }
+            if sym.is_weak {
+                return Ok(0);
+            }
+            return Err(C5Error::hard(
+                crate::c5::diag::Code::UNDEFINED_SYMBOL,
+                alloc::format!("undefined reference to `{name}`"),
+            ));
+        }
+        if let Some(wasm_idx) = self.ctx.resolve_code_pc(ent_pc) {
+            return Ok(self.ctx.table_slot_for(wasm_idx));
+        }
+        Err(C5Error::hard(
+            crate::c5::diag::Code::UNDEFINED_SYMBOL,
+            alloc::format!("undefined function reference at pc {ent_pc}"),
+        ))
+    }
+}

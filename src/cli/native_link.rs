@@ -892,7 +892,11 @@ impl Member {
             std::process::exit(1);
         }
         let label = format!("{}({})", m.archive, m.name);
-        *self = Member::Read(Box::new(parse_input_object(&m.bytes, label, target)));
+        let mut o = parse_input_object(&m.bytes, label, target);
+        if target.binary_format() == badc::BinaryFormat::Pe {
+            badc::alias_crt_definitions(&mut o);
+        }
+        *self = Member::Read(Box::new(o));
     }
 
     fn object(&self) -> Option<&badc::NativeObject> {
@@ -1176,7 +1180,11 @@ impl Selection {
             (before.iter()).any(|s| matches!(s, Slot::Shared(j) if shared[*j].exports.contains(n)))
         };
         let undefined = &self.undefined;
-        let wanted = |n: &str| undefined.contains_key(n) && !exported(n);
+        let want = |n: &str| undefined.contains_key(n) && !exported(n);
+        // A table function's definition answers its other name too.
+        let pe = self.target.binary_format() == badc::BinaryFormat::Pe;
+        let alias = |n: &str| pe.then(|| badc::crt_program_alias(n, |_| false)).flatten();
+        let wanted = |n: &str| want(n) || alias(n).is_some_and(|a| want(&a));
         if matches!(&members[i], Member::Source(s) if s.names.iter().any(|n| wanted(n))) {
             read_sources(members, wanted);
         }
@@ -1260,6 +1268,15 @@ fn select_archive_members(
     for name in &embedded.cli.link.required {
         sel.undefined
             .insert(name.clone(), "<command line>".to_string());
+    }
+    if embedded.cli.target.binary_format() == badc::BinaryFormat::Pe {
+        for (k, slot) in slots.iter_mut().enumerate() {
+            if let Slot::Fixed(objs) = slot
+                && embedded.pool_slot != Some(k)
+            {
+                objs.iter_mut().for_each(badc::alias_crt_definitions);
+            }
+        }
     }
     let (mut depth, mut group) = (0usize, Vec::new());
     for k in 0..slots.len() {

@@ -186,6 +186,18 @@ mod jit {
     }
 
     #[test]
+    fn a_call_takes_the_programs_external_definition_whatever_the_header_under_the_jit() {
+        for (caller, head, want) in WCSTOD_CASES {
+            let sources = defines_wcstod(Target::host(), head);
+            let program = calls_wcstod(caller, Target::host());
+            let rc =
+                jit_run_with_sources(&program, &[], NativeOptions::new(), &sources, &mut |_| {})
+                    .expect("jit_run_with_sources");
+            assert_eq!(rc, want, "{caller:?} {head:?}");
+        }
+    }
+
+    #[test]
     fn a_function_only_the_on_demand_sources_define_runs_under_the_jit() {
         assert_eq!(jit_exit(STRING_EXTENSIONS), 30);
     }
@@ -243,6 +255,68 @@ fn defines_puts(target: Target) -> OnDemandSources {
     let src = "int puts(const char *s) { return *s == 'x' ? 7 : 1; }\n";
     let unit = Compiler::with_options(src.to_string(), target, opts).compile();
     OnDemandSources::of(target, &[]).with_programs(alloc::vec![unit.expect("compile")])
+}
+
+/// A caller of wcstod, a function libc/lib defines on Windows and the
+/// interpreter does not supply, and a unit defining it: each through the
+/// bundled header or declaring it itself, the definition external, weak or
+/// static. The caller exits 7 where it reaches the unit's definition and 1
+/// where it reaches [`WCSTOD_POOL`]'s.
+const WCSTOD_CASES: [(&str, &str, i32); 4] = [
+    ("#include <wchar.h>\n", "#include <stddef.h>\n", 7),
+    (
+        "#include <wchar.h>\n",
+        "#include <stddef.h>\n__attribute__((weak))",
+        7,
+    ),
+    ("#include <wchar.h>\n", "#include <stddef.h>\nstatic", 1),
+    (
+        "#include <stddef.h>\ndouble wcstod(const wchar_t *, wchar_t **);\n",
+        "#include <wchar.h>\n",
+        7,
+    ),
+];
+
+fn calls_wcstod(caller: &str, target: Target) -> crate::Program {
+    let src =
+        alloc::format!("{caller}int main(void) {{ return wcstod(L\"1.5\", 0) == 2.5 ? 7 : 1; }}\n");
+    compile(&src, target)
+}
+
+/// A member defining wcstod as libc/lib's sources do on Windows: as
+/// `__c5_wcstod`, with `wcstod` its weak alias.
+const WCSTOD_POOL: &[(&str, &str)] = &[(
+    "<wcstod.c>",
+    "#include <stddef.h>\n\
+     double __c5_wcstod(const wchar_t *s, wchar_t **e) { (void)s; (void)e; return 1.5; }\n\
+     __typeof__(__c5_wcstod) __c5_weak_wcstod __asm__(\"wcstod\")\n\
+       __attribute__((weak, alias(\"__c5_wcstod\")));\n",
+)];
+
+/// [`WCSTOD_POOL`] joined by a unit defining wcstod after `head`.
+fn defines_wcstod(target: Target, head: &str) -> OnDemandSources {
+    let opts = CompileOptions::default().with_no_entry_point(true);
+    let src = alloc::format!(
+        "{head} double wcstod(const wchar_t *s, wchar_t **e) {{ (void)s; (void)e; return 2.5; }}\n\
+         double own(void) {{ return wcstod(L\"\", 0); }}\n"
+    );
+    let unit = Compiler::with_options(src, target, opts).compile();
+    OnDemandSources::of(target, WCSTOD_POOL).with_programs(alloc::vec![unit.expect("compile")])
+}
+
+/// On Windows a bundled header names wcstod `__c5_wcstod`; a unit's external
+/// definition answers that name and the plain one, with its binding, whether
+/// or not the unit includes the header, and a static one neither.
+#[test]
+fn a_call_takes_the_programs_external_definition_whatever_the_header_under_the_interpreter() {
+    for target in [Target::WindowsX64, Target::WindowsAarch64] {
+        for (caller, head, want) in WCSTOD_CASES {
+            let sources = defines_wcstod(target, head);
+            let program = calls_wcstod(caller, target);
+            let rc = (Vm::with_sources(program, StdHost::default(), &sources).run()).expect("run");
+            assert_eq!(rc, i64::from(want), "{target:?} {caller:?} {head:?}");
+        }
+    }
 }
 
 /// The definition outranks the binding, as an object's does in an image.

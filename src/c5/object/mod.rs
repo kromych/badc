@@ -22,6 +22,7 @@ pub(crate) mod arm64_unwind;
 pub(crate) mod code_signature;
 #[cfg(feature = "native-emit")]
 pub(crate) mod codeview;
+pub(crate) mod crt_defined;
 #[cfg(feature = "native-emit")]
 pub(crate) mod crt_streams;
 #[cfg(feature = "native-emit")]

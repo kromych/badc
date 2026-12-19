@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <__badc_crt.h>
+
 #ifdef _WIN32
 #include <corecrt.h>
 #endif
@@ -237,7 +239,7 @@ double _difftime64(__time64_t _Time1, __time64_t _Time2);
 __time64_t _mktime64(struct tm *_Tm);
 #pragma binding(msvcrt::_mkgmtime64, "_mkgmtime64")
 __time64_t _mkgmtime64(struct tm *_Tm);
-errno_t _get_timezone(long *_Timezone);
+errno_t _get_timezone(long *_Timezone) __BADC_CRT(_get_timezone);
 #if defined(_POSIX_C_SOURCE) && !defined(_POSIX_THREAD_SAFE_FUNCTIONS)
 #define _POSIX_THREAD_SAFE_FUNCTIONS 200112L
 #endif
@@ -300,9 +302,9 @@ char *ctime_r(const time_t *t, char *buf);
 char *asctime_r(const struct tm *restrict tm, char *restrict buf);
 #endif
 // C89 7.12.3.2: static 26-byte timestamp string; not reentrant.
-char *ctime(const time_t *t);
+char *ctime(const time_t *t) __BADC_CRT(ctime);
 // C99 7.23.3.1 asctime.
-char *asctime(const struct tm *tm);
+char *asctime(const struct tm *tm) __BADC_CRT(asctime);
 #ifdef __linux__
 // POSIX: the CPU-time clock of a process.
 int clock_getcpuclockid(int pid, clockid_t *clock_id);

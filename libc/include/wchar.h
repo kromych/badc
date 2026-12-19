@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include <__badc_crt.h>
+
 // `wchar_t` lives in <stddef.h> (C99 7.17p2); <wchar.h>
 // transitively includes it so a source that pulls in only
 // `<wchar.h>` still sees the typedef. badc encodes `wchar_t` as
@@ -335,21 +337,24 @@ __BADC_WCHAR_FN wchar_t *wmemset(wchar_t *d, wchar_t c, size_t n) {
 // Formatted wide-character input/output (C99 7.24.2). On Windows
 // libc/lib/wprintf_ext.c defines the six formatters and libc/lib/scanf_ext.c
 // the six scanners.
-int fwprintf(struct __c5_FILE *restrict stream, const wchar_t *restrict format, ...);
-int fwscanf(struct __c5_FILE *restrict stream, const wchar_t *restrict format, ...);
-int swscanf(const wchar_t *restrict s, const wchar_t *restrict format, ...);
+int fwprintf(struct __c5_FILE *restrict stream, const wchar_t *restrict format,
+             ...) __BADC_CRT(fwprintf);
+int fwscanf(struct __c5_FILE *restrict stream, const wchar_t *restrict format,
+            ...) __BADC_CRT(fwscanf);
+int swscanf(const wchar_t *restrict s, const wchar_t *restrict format, ...) __BADC_CRT(swscanf);
 int vfwprintf(struct __c5_FILE *restrict stream, const wchar_t *restrict format,
-              __builtin_va_list arg);
+              __builtin_va_list arg) __BADC_CRT(vfwprintf);
 int vfwscanf(struct __c5_FILE *restrict stream, const wchar_t *restrict format,
              __builtin_va_list arg);
 int vswscanf(const wchar_t *restrict s, const wchar_t *restrict format, __builtin_va_list arg);
-int vwprintf(const wchar_t *restrict format, __builtin_va_list arg);
+int vwprintf(const wchar_t *restrict format, __builtin_va_list arg) __BADC_CRT(vwprintf);
 int vwscanf(const wchar_t *restrict format, __builtin_va_list arg);
-int wprintf(const wchar_t *restrict format, ...);
-int wscanf(const wchar_t *restrict format, ...);
-int swprintf(wchar_t *restrict s, size_t n, const wchar_t *restrict format, ...);
+int wprintf(const wchar_t *restrict format, ...) __BADC_CRT(wprintf);
+int wscanf(const wchar_t *restrict format, ...) __BADC_CRT(wscanf);
+int swprintf(wchar_t *restrict s, size_t n, const wchar_t *restrict format,
+             ...) __BADC_CRT(swprintf);
 int vswprintf(wchar_t *restrict s, size_t n, const wchar_t *restrict format,
-              __builtin_va_list arg);
+              __builtin_va_list arg) __BADC_CRT(vswprintf);
 
 // Wide-character input/output (C99 7.24.3). On Windows fwide is the
 // definition above.
@@ -398,11 +403,11 @@ long wcstol(const wchar_t *nptr, wchar_t **endptr, int base);
 unsigned long wcstoul(const wchar_t *nptr, wchar_t **endptr, int base);
 long long wcstoll(const wchar_t *restrict nptr, wchar_t **restrict endptr, int base);
 unsigned long long wcstoull(const wchar_t *restrict nptr, wchar_t **restrict endptr, int base);
-double wcstod(const wchar_t *nptr, wchar_t **endptr);
-float wcstof(const wchar_t *restrict nptr, wchar_t **restrict endptr);
-long double wcstold(const wchar_t *restrict nptr, wchar_t **restrict endptr);
+double wcstod(const wchar_t *nptr, wchar_t **endptr) __BADC_CRT(wcstod);
+float wcstof(const wchar_t *restrict nptr, wchar_t **restrict endptr) __BADC_CRT(wcstof);
+long double wcstold(const wchar_t *restrict nptr, wchar_t **restrict endptr) __BADC_CRT(wcstold);
 #ifndef wcstok
-wchar_t *wcstok(wchar_t *s, const wchar_t *delim, wchar_t **ptr);
+wchar_t *wcstok(wchar_t *s, const wchar_t *delim, wchar_t **ptr) __BADC_CRT(wcstok);
 #endif
 
 // Conversion state (C99 7.24.6.2; on Windows the definition above) and

@@ -554,6 +554,7 @@ pub(super) static EMBEDDED_HEADERS: &[(&str, TargetSet, &str)] = &[
     header!("corecrt.h", WINDOWS),
     header!("_timeval.h", WINDOWS),
     header!("__badc_timeval.h", INTERNAL),
+    header!("__badc_crt.h", INTERNAL),
     header!("__badc_wstring.h", INTERNAL),
     header!("__badc_wstdlib.h", INTERNAL),
     header!("__badc_wstdio.h", INTERNAL),

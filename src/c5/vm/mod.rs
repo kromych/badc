@@ -288,6 +288,14 @@ fn bound_name(b: &super::preprocessor::Binding, format: super::codegen::BinaryFo
     }
 }
 
+/// The function the interpreter supplies for a reference to `link`, if any: a
+/// bundled Windows header's `__c5_X` takes the interpreter's `X`.
+fn supplied_name<'a>(link: &'a str, is_supplied: &dyn Fn(&str) -> bool) -> Option<&'a str> {
+    let crt = super::object::crt_defined::crt_function(link).filter(|x| is_supplied(x));
+    let name = crt.unwrap_or(link);
+    is_supplied(name).then_some(name)
+}
+
 /// The link step for the interpreter's own C library and host-supplied
 /// extensions: calls to unresolved names supplied by `ssa::interp_supplies` or
 /// `host_supplies` become `Inst::CallExt`, and their address loads
@@ -302,7 +310,9 @@ fn bind_interpreter_library(
 ) -> BTreeMap<String, i64> {
     use super::ir::Inst;
     let mut supplied_bindings: BTreeMap<String, i64> = BTreeMap::new();
-    let mut index = |name: &str| -> i64 {
+    // The binding of the supplied function `name`, which the program
+    // references as `link`.
+    let mut index = |name: &str, link: &str| -> i64 {
         let i = match binding_names.iter().position(|n| n == name) {
             Some(i) => i,
             None => {
@@ -310,14 +320,19 @@ fn bind_interpreter_library(
                 binding_names.len() - 1
             }
         } as i64;
-        supplied_bindings.entry(name.to_string()).or_insert(i);
+        supplied_bindings.entry(link.to_string()).or_insert(i);
         i
     };
     let is_supplied = |name: &str| ssa::interp_supplies(name) || host_supplies(name);
-    let placeholders: BTreeMap<usize, String> = (program.extern_function_imports)
+    let placeholders: BTreeMap<usize, (String, String)> = (program.extern_function_imports)
         .iter()
-        .filter(|(pc, name)| !weak_fn_pcs.contains(pc) && is_supplied(name))
-        .map(|(pc, name)| (*pc, name.clone()))
+        .filter(|(pc, _)| !weak_fn_pcs.contains(pc))
+        .filter_map(|(pc, link)| {
+            Some((
+                *pc,
+                (supplied_name(link, &is_supplied)?.to_string(), link.clone()),
+            ))
+        })
         .collect();
     let to_call_ext = |inst: &mut Inst, binding_idx: i64| {
         if let Inst::Call { call, .. } = inst {
@@ -331,35 +346,31 @@ fn bind_interpreter_library(
     };
     for f in funcs {
         for (v, sym) in core::mem::take(&mut f.extern_call_refs) {
-            let supplied = program
-                .symbols
-                .get(sym as usize)
-                .filter(|s| !s.defined_here && !s.is_weak && is_supplied(s.link_name()));
-            match supplied {
-                Some(s) => to_call_ext(&mut f.insts[v as usize], index(s.link_name())),
+            let s = (program.symbols.get(sym as usize)).filter(|s| !s.defined_here && !s.is_weak);
+            match s.and_then(|s| Some((supplied_name(s.link_name(), &is_supplied)?, s.link_name())))
+            {
+                Some((name, link)) => to_call_ext(&mut f.insts[v as usize], index(name, link)),
                 None => f.extern_call_refs.push((v, sym)),
             }
         }
         for (v, sym) in core::mem::take(&mut f.extern_imm_code_refs) {
-            let supplied = program
-                .symbols
-                .get(sym as usize)
-                .filter(|s| !s.defined_here && !s.is_weak && is_supplied(s.link_name()));
-            match supplied {
-                Some(s) => f.insts[v as usize] = Inst::ImmExtCode(index(s.link_name())),
+            let s = (program.symbols.get(sym as usize)).filter(|s| !s.defined_here && !s.is_weak);
+            match s.and_then(|s| Some((supplied_name(s.link_name(), &is_supplied)?, s.link_name())))
+            {
+                Some((name, link)) => f.insts[v as usize] = Inst::ImmExtCode(index(name, link)),
                 None => f.extern_imm_code_refs.push((v, sym)),
             }
         }
         for inst in &mut f.insts {
             match inst {
                 Inst::Call { target_pc, .. } => {
-                    if let Some(name) = placeholders.get(target_pc) {
-                        to_call_ext(inst, index(name));
+                    if let Some((name, link)) = placeholders.get(target_pc) {
+                        to_call_ext(inst, index(name, link));
                     }
                 }
                 Inst::ImmCode(target_pc) => {
-                    if let Some(name) = placeholders.get(target_pc) {
-                        *inst = Inst::ImmExtCode(index(name));
+                    if let Some((name, link)) = placeholders.get(target_pc) {
+                        *inst = Inst::ImmExtCode(index(name, link));
                     }
                 }
                 _ => {}
@@ -369,8 +380,8 @@ fn bind_interpreter_library(
     let relocs = (program.code_relocs.iter()).chain(&program.tls_code_relocs);
     for r in relocs {
         let pc = host_index_u64(r.target_ent_pc);
-        if let Some(name) = placeholders.get(&pc) {
-            index(name);
+        if let Some((name, link)) = placeholders.get(&pc) {
+            index(name, link);
         }
     }
     supplied_bindings

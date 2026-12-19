@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include <__badc_crt.h>
+
 #ifdef _WIN32
 #include <corecrt.h>
 #endif
@@ -104,7 +106,7 @@ int isupper(int c);
 int tolower(int c);
 int toupper(int c);
 // C99 7.4.1.3.
-int isblank(int c);
+int isblank(int c) __BADC_CRT(isblank);
 // XSI: whether `c` is a 7-bit value, and `c` reduced to one. Each macro
 // evaluates its argument once, as C17 7.1.4 requires of a macro form.
 #if !defined(_WIN32) || _CRT_INTERNAL_NONSTDC_NAMES

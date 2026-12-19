@@ -24,6 +24,7 @@
 #include <limits.h>
 #include <corecrt.h>
 #endif
+#include <__badc_crt.h>
 
 #ifndef NULL
 #define NULL 0
@@ -289,7 +290,7 @@ errno_t _i64toa_s(long long _Val, char *_DstBuf, size_t _Size, int _Radix);
 double _strtod_l(const char *_String, char **_EndPtr, _locale_t _Locale);
 #pragma binding(msvcrt::_strtold_l, "_strtod_l")
 long double _strtold_l(const char *_String, char **_EndPtr, _locale_t _Locale);
-float _strtof_l(const char *_String, char **_EndPtr, _locale_t _Locale);
+float _strtof_l(const char *_String, char **_EndPtr, _locale_t _Locale) __BADC_CRT(_strtof_l);
 #pragma binding(msvcrt::_strtol_l, "_strtol_l")
 long _strtol_l(const char *_String, char **_EndPtr, int _Radix, _locale_t _Locale);
 #pragma binding(msvcrt::_strtoul_l, "_strtoul_l")
@@ -485,7 +486,7 @@ int atoi(const char *s);
 // would drop the high half on LP64.
 long atol(const char *s);
 long long atoll(const char *s);
-double atof(const char *s);
+double atof(const char *s) __BADC_CRT(atof);
 // C99 7.20.1.4: strtol/strtoll return long / long long; the declared
 // width must match so the 64-bit return register is not narrowed.
 long strtol(const char *s, char **endp, int base);
@@ -493,7 +494,7 @@ long long strtoll(const char *s, char **endp, int base);
 #ifdef _WIN32
 long long _strtoi64(const char *s, char **endp, int base);
 #endif
-double strtod(const char *s, char **endp);
+double strtod(const char *s, char **endp) __BADC_CRT(strtod);
 // C99 7.20.1.3. On Windows libc/lib/strtod_ext.c defines these, strtod and
 // atof: msvcrt.dll's strtod reads no C99 infinity, NaN or hexadecimal form,
 // and it has no float or long double one. Elsewhere `long double` falls
@@ -501,8 +502,8 @@ double strtod(const char *s, char **endp);
 // flows through the long-double load/store pipeline; the libc-side
 // conversion happens at full 80-bit precision and gets narrowed on the way
 // back.
-float strtof(const char *restrict s, char **restrict endp);
-long double strtold(const char *restrict s, char **restrict endp);
+float strtof(const char *restrict s, char **restrict endp) __BADC_CRT(strtof);
+long double strtold(const char *restrict s, char **restrict endp) __BADC_CRT(strtold);
 int abs(int x);
 // C99 7.20.6.1: absolute value of a long / long long. Provided inline
 // rather than through a libc binding because the result reduces to a
@@ -567,7 +568,7 @@ _Noreturn void _Exit(int status);
 // `atexit` and `at_quick_exit` in its static libc_nonshared.a, and
 // libc/lib/compiler_rt.c defines them over the Itanium C++ ABI's
 // registration functions, as that archive does.
-_Noreturn void quick_exit(int status);
+_Noreturn void quick_exit(int status) __BADC_CRT(quick_exit);
 int at_quick_exit(void (*handler)(void));
 #ifdef __linux__
 int __cxa_atexit(void (*func)(void *), void *arg, void *dso);

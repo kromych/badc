@@ -14,6 +14,8 @@
 
 #pragma once
 
+#include <__badc_crt.h>
+
 #ifdef _WIN32
 
 #include <corecrt.h>
@@ -78,18 +80,20 @@ wchar_t *_wtmpnam(wchar_t *_Buffer);
 #pragma binding(msvcrt::_wtmpnam_s, "_wtmpnam_s")
 errno_t _wtmpnam_s(wchar_t *_Buffer, size_t _BufferCount);
 
-int fwprintf(struct __c5_FILE *_Stream, const wchar_t *_Format, ...);
-int vfwprintf(struct __c5_FILE *_Stream, const wchar_t *_Format, __builtin_va_list _ArgList);
-int wprintf(const wchar_t *_Format, ...);
-int vwprintf(const wchar_t *_Format, __builtin_va_list _ArgList);
-int swprintf(wchar_t *_Buffer, size_t _BufferCount, const wchar_t *_Format, ...);
+int fwprintf(struct __c5_FILE *_Stream, const wchar_t *_Format, ...) __BADC_CRT(fwprintf);
+int vfwprintf(struct __c5_FILE *_Stream, const wchar_t *_Format,
+              __builtin_va_list _ArgList) __BADC_CRT(vfwprintf);
+int wprintf(const wchar_t *_Format, ...) __BADC_CRT(wprintf);
+int vwprintf(const wchar_t *_Format, __builtin_va_list _ArgList) __BADC_CRT(vwprintf);
+int swprintf(wchar_t *_Buffer, size_t _BufferCount, const wchar_t *_Format,
+             ...) __BADC_CRT(swprintf);
 int vswprintf(wchar_t *_Buffer, size_t _BufferCount, const wchar_t *_Format,
-              __builtin_va_list _ArgList);
-int fwscanf(struct __c5_FILE *_Stream, const wchar_t *_Format, ...);
+              __builtin_va_list _ArgList) __BADC_CRT(vswprintf);
+int fwscanf(struct __c5_FILE *_Stream, const wchar_t *_Format, ...) __BADC_CRT(fwscanf);
 int vfwscanf(struct __c5_FILE *_Stream, const wchar_t *_Format, __builtin_va_list _ArgList);
-int wscanf(const wchar_t *_Format, ...);
+int wscanf(const wchar_t *_Format, ...) __BADC_CRT(wscanf);
 int vwscanf(const wchar_t *_Format, __builtin_va_list _ArgList);
-int swscanf(const wchar_t *_Buffer, const wchar_t *_Format, ...);
+int swscanf(const wchar_t *_Buffer, const wchar_t *_Format, ...) __BADC_CRT(swscanf);
 int vswscanf(const wchar_t *_Buffer, const wchar_t *_Format, __builtin_va_list _ArgList);
 
 #pragma binding(msvcrt::_fwprintf_l, "_fwprintf_l")

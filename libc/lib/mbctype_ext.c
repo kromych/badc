@@ -12,12 +12,19 @@
 extern unsigned char __c5_mbctype[];
 extern unsigned char __c5_mbcasemap[];
 
-unsigned char *__p__mbctype(void) {
+unsigned char *__c5___p__mbctype(void) {
     return __c5_mbctype;
 }
 
-unsigned char *__p__mbcasemap(void) {
+unsigned char *__c5___p__mbcasemap(void) {
     return __c5_mbcasemap;
 }
+
+// The plain names, which answer a program that declares one itself when no
+// library on the line exports it (__badc_crt.h).
+__typeof__(__c5___p__mbcasemap) __c5_weak___p__mbcasemap __asm__("__p__mbcasemap")
+    __attribute__((weak, alias("__c5___p__mbcasemap")));
+__typeof__(__c5___p__mbctype) __c5_weak___p__mbctype __asm__("__p__mbctype")
+    __attribute__((weak, alias("__c5___p__mbctype")));
 
 #endif

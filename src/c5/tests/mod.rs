@@ -2013,8 +2013,9 @@ fn append_on_demand_objects(
         let mut progress = false;
         for slot in pool.iter_mut() {
             let wanted = slot.as_ref().is_some_and(|o| {
+                // Mirrors the driver's `Selection::pull_member` (src/cli/native_link.rs).
                 o.symbols.iter().any(|s| {
-                    s.binding == 1
+                    s.binding != 0
                         && !matches!(s.section, NativeSymSection::Undef | NativeSymSection::Abs)
                         && undefined.contains(&s.name)
                 })

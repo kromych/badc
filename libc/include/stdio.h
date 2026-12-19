@@ -10,6 +10,8 @@
 
 #pragma once
 
+#include <__badc_crt.h>
+
 #ifdef _WIN32
 #include <corecrt.h>
 #endif
@@ -473,19 +475,19 @@ int __isoc23_vsscanf(const char *, const char *, __builtin_va_list);
 #pragma binding(msvcrt::__iob_func, "__iob_func")
 #endif
 
-int printf(const char *fmt, ...);
-int wprintf(const wchar_t *fmt, ...);
-int fprintf(FILE *stream, const char *fmt, ...);
-int sprintf(char *buf, const char *fmt, ...);
+int printf(const char *fmt, ...) __BADC_CRT(printf);
+int wprintf(const wchar_t *fmt, ...) __BADC_CRT(wprintf);
+int fprintf(FILE *stream, const char *fmt, ...) __BADC_CRT(fprintf);
+int sprintf(char *buf, const char *fmt, ...) __BADC_CRT(sprintf);
 int snprintf(char *buf, size_t size, const char *fmt, ...);
 // C99 7.19.6.8 - 7.19.6.13: the `va_list` forms. A binding alone leaves
 // a call assumed to return `int`; the prototype spells the list's type
 // as the builtin `<stdarg.h>` aliases, since this header does not
 // include it.
-int vprintf(const char *fmt, __builtin_va_list ap);
-int vfprintf(FILE *stream, const char *fmt, __builtin_va_list ap);
-int vsprintf(char *buf, const char *fmt, __builtin_va_list ap);
-int vsnprintf(char *buf, size_t size, const char *fmt, __builtin_va_list ap);
+int vprintf(const char *fmt, __builtin_va_list ap) __BADC_CRT(vprintf);
+int vfprintf(FILE *stream, const char *fmt, __builtin_va_list ap) __BADC_CRT(vfprintf);
+int vsprintf(char *buf, const char *fmt, __builtin_va_list ap) __BADC_CRT(vsprintf);
+int vsnprintf(char *buf, size_t size, const char *fmt, __builtin_va_list ap) __BADC_CRT(vsnprintf);
 // Alias forms used by source that pre-rewrites the standard
 // spelling through a per-platform `#define`. The msvcrt path
 // binds both to the same `_snprintf` / `_vsnprintf` entry.
@@ -495,9 +497,9 @@ int _vsnprintf(char *buf, size_t size, const char *fmt, char *ap);
 #endif
 // C99 7.19.6.4 scanf, 7.19.6.2 fscanf -- formatted input from stdin
 // and from a stream. The string sibling sscanf reads from a buffer.
-int scanf(const char *fmt, ...);
-int fscanf(FILE *stream, const char *fmt, ...);
-int sscanf(const char *src, const char *fmt, ...);
+int scanf(const char *fmt, ...) __BADC_CRT(scanf);
+int fscanf(FILE *stream, const char *fmt, ...) __BADC_CRT(fscanf);
+int sscanf(const char *src, const char *fmt, ...) __BADC_CRT(sscanf);
 #ifdef __linux__
 // GNU asprintf: allocate a buffer for the formatted result and store its
 // address through `strp`, and its `va_list` form.
@@ -585,7 +587,7 @@ int fseeko(FILE *stream, off_t offset, int whence);
 off_t ftello(FILE *stream);
 #else
 int _fseeki64(FILE *stream, long long offset, int whence);
-long long _ftelli64(FILE *stream);
+long long _ftelli64(FILE *stream) __BADC_CRT(_ftelli64);
 #endif
 int fgetpos(FILE *stream, fpos_t *pos);
 int fsetpos(FILE *stream, const fpos_t *pos);

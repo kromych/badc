@@ -152,6 +152,9 @@ pub use linker::{is_ld_invocation, ld_identity, os_error_text, run_ld, script_un
 #[allow(unused_imports)]
 pub use linker::{read_archive_at, read_indexed_archive_at};
 #[cfg(feature = "linker")]
+pub use object::crt_defined::alias_program_definitions as alias_crt_definitions;
+pub use object::crt_defined::program_alias as crt_program_alias;
+#[cfg(feature = "linker")]
 pub use preprocessor::{Binding, DylibSpec, Subsystem};
 #[cfg(feature = "linker")]
 pub use runtime::{

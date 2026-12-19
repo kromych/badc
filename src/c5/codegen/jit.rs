@@ -887,6 +887,8 @@ mod jit_impl {
     /// binds the C library's own, [`process_registration_addr`] for those
     /// it keeps in a static archive.
     fn atexit_thunk_addr(name: &str, owned: bool) -> u64 {
+        // A bundled Windows header's `__c5_quick_exit` is the one served.
+        let name = crate::c5::object::crt_defined::crt_function(name).unwrap_or(name);
         if owned {
             return process_registration_addr(name);
         }
@@ -1341,7 +1343,8 @@ mod jit_impl {
         undefined.retain(|n| atexit_thunk_addr(n, owned) == 0);
         // A name `-u` lists is one the run references; only a member can
         // define it.
-        let (strong, weak) = user.program.external_definitions();
+        let (strong, weak) = user.program.link_definitions();
+        undefined.retain(|n| !strong.contains(n) && !weak.contains(n));
         let mut stalled = sources.is_some_and(|s| s.has_extra_programs());
         for n in sources.map_or(&[][..], |s| s.required()) {
             if !strong.contains(n) && !weak.contains(n) {
@@ -1363,7 +1366,7 @@ mod jit_impl {
             open_c_library_parts(&libc, &mut units);
             return Ok((units, spellings, supplied));
         };
-        let (strong, weak) = units[0].program.external_definitions();
+        let (strong, weak) = units[0].program.link_definitions();
         let mut defined: BTreeSet<String> = strong.into_iter().chain(weak).collect();
         let members = sources.members()?;
         let mut embedded_opts = options.clone().for_embedded_sources();
@@ -1429,10 +1432,13 @@ mod jit_impl {
     fn link_table(units: &[JitUnit]) -> LinkTable {
         let mut table = LinkTable::new();
         for (unit, u) in units.iter().enumerate() {
-            let (strong, weak) = u.program.external_definitions();
+            let (strong, weak) = u.program.link_definitions();
             let named = (strong.iter().map(|n| (n, false))).chain(weak.iter().map(|n| (n, true)));
             for (name, is_weak) in named {
-                let Some(&def) = u.defs.get(name.as_str()) else {
+                // A table function's other name is its definition's.
+                let other = || crate::c5::object::crt_defined::program_alias(name, |_| false);
+                let other = || u.defs.get(other()?.as_str());
+                let Some(&def) = u.defs.get(name.as_str()).or_else(other) else {
                     continue;
                 };
                 let replace = match table.get(name) {

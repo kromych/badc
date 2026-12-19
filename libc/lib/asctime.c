@@ -63,9 +63,14 @@ char *asctime_r(const struct tm *restrict tm, char *restrict buf) {
     return buf;
 }
 
-char *asctime(const struct tm *tm) {
+char *__c5_asctime(const struct tm *tm) {
     static char buf[26];
     return asctime_r(tm, buf);
 }
+
+// The plain names, which answer a program that declares one itself when no
+// library on the line exports it (__badc_crt.h).
+__typeof__(__c5_asctime) __c5_weak_asctime __asm__("asctime")
+    __attribute__((weak, alias("__c5_asctime")));
 
 #endif

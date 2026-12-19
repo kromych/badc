@@ -7,6 +7,8 @@
 
 #pragma once
 
+#include <__badc_crt.h>
+
 #ifdef _WIN32
 
 #include <corecrt.h>
@@ -21,7 +23,7 @@ int iswalnum(wint_t _C);
 int iswalpha(wint_t _C);
 #pragma binding(msvcrt::iswascii, "iswascii")
 int iswascii(wint_t _C);
-int iswblank(wint_t _C);
+int iswblank(wint_t _C) __BADC_CRT(iswblank);
 #pragma binding(msvcrt::iswcntrl, "iswcntrl")
 int iswcntrl(wint_t _C);
 #pragma binding(msvcrt::iswdigit, "iswdigit")

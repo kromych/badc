@@ -3325,9 +3325,11 @@ pub(crate) mod tests {
         // The .o writer surfaces each libc import under the
         // host target's `real_symbol` from `#pragma binding`,
         // so the expected name is host-dependent: Mach-O has a
-        // leading underscore, ELF / PE do not.
+        // leading underscore, and a bundled Windows header names
+        // printf `__c5_printf`.
         let printf_real = match target {
             Target::MacOSAarch64 => "_printf",
+            Target::WindowsX64 | Target::WindowsAarch64 => "__c5_printf",
             _ => "printf",
         };
         let has_printf_undef = obj

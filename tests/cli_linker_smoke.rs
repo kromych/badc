@@ -9307,6 +9307,84 @@ fn a_dllimport_reference_takes_the_c_library_before_a_definition_in_every_mode()
     }
 }
 
+/// A function the runtime sources define and a C runtime DLL exports: a caller
+/// through the bundled header takes the sources' `__c5_` definition on every
+/// line, and a unit declaring the function itself takes the first DLL on the
+/// line that exports it, else the sources' weak plain name. On a Windows host
+/// of the target's machine, msvcrt.dll's strtod reads no hexadecimal form.
+#[test]
+fn a_header_user_keeps_the_runtime_sources_definition_whatever_the_line() {
+    let hdr = "#include <stdlib.h>\n\
+               int self(void);\n\
+               int main(void) {\n\
+                   char *e;\n\
+                   return (strtod(\"0x10\", &e) != 16.0) | self() << 1;\n\
+               }\n";
+    let own = "double strtod(const char *, char **);\n\
+               int self(void) { char *e; return strtod(\"0x10\", &e) != 16.0; }\n";
+    let ucrt = [&["strtod"][..], &UCRT_STARTUP].concat();
+    for (target, machine) in [("windows-x64", 0x8664), ("windows-arm64", 0xaa64)] {
+        let dir = tempdir(&format!("pe-crt-defined-{target}"));
+        write_source(&dir, "hdr.c", hdr);
+        write_source(&dir, "own.c", own);
+        for (dll, names) in [("msvcrt", &["strtod"][..]), ("ucrtbase", &ucrt)] {
+            let members: Vec<_> = names.iter().map(|&n| (machine, n, None)).collect();
+            let lib = short_import_library(&format!("{dll}.dll"), &members);
+            std::fs::write(dir.join(format!("{dll}.lib")), lib).unwrap();
+        }
+        let native = cfg!(windows)
+            && target.ends_with(
+                (std::env::consts::ARCH.replace("aarch64", "arm64"))
+                    .replace("x86_64", "x64")
+                    .as_str(),
+            );
+        for (line, rc) in [(&[][..], 0), (&["-lmsvcrt"], 2), (&["-lucrtbase"], 0)] {
+            run(
+                Command::new(badc())
+                    .arg(format!("--target={target}"))
+                    .args(["hdr.c", "own.c", "-L."])
+                    .args(line)
+                    .args(["-Map", "crt.map", "-o", "crt.exe"])
+                    .current_dir(&dir),
+                &format!("link {target} {line:?}"),
+            );
+            let imports = pe_imports(&std::fs::read(dir.join("crt.exe")).expect("read image"));
+            let from: Vec<_> = (imports.iter())
+                .filter(|(_, n)| n == "strtod")
+                .map(|(d, _)| d.to_ascii_lowercase())
+                .collect();
+            let map = std::fs::read_to_string(dir.join("crt.map")).expect("read map");
+            let defines = |name: &str| {
+                map.lines()
+                    .any(|l| l.split_whitespace().last() == Some(name))
+            };
+            let own = match line.first() {
+                Some(l) => from == [format!("{}.dll", &l[2..])] && defines("strtod.localalias"),
+                None => from.is_empty() && defines("strtod"),
+            };
+            assert!(
+                defines("__c5_strtod") && own,
+                "{target} {line:?}: {imports:?}\n{map}"
+            );
+            if native {
+                let system = std::env::var("SystemRoot").expect("SystemRoot");
+                run(
+                    Command::new(badc())
+                        .args(["hdr.c", "own.c", &format!("-L{system}\\System32")])
+                        .args(line)
+                        .args(["-o", "crt-run.exe"])
+                        .current_dir(&dir),
+                    &format!("link {target} {line:?} against System32"),
+                );
+                let status = Command::new(dir.join("crt-run.exe"))
+                    .status()
+                    .expect("run the image");
+                assert_eq!(status.code(), Some(rc), "{target} {line:?}");
+            }
+        }
+    }
+}
+
 /// The runtime sources' fflush and fclose bring a memory stream up to date and
 /// call the C runtime's, which the image imports from the first DLL on the
 /// line that exports it, else from msvcrt.dll; the program's fflush and
@@ -13012,6 +13090,69 @@ fn a_definition_in_the_link_wins_over_an_included_binding() {
         Some(0),
         "the call reaches the definition"
     );
+}
+
+/// On Windows a bundled header names a function libc/lib defines `__c5_X`;
+/// a program's external definition of `X` answers that name and the plain
+/// one, with its binding, whether or not its unit includes the header: a weak
+/// one answers when nothing defines `X` strongly, and a static one, which only
+/// its unit sees, leaves both callers to libc/lib. On a Windows host of the
+/// target's machine each image runs.
+#[test]
+fn a_call_takes_the_programs_external_definition_whatever_the_header() {
+    const BODY: &str = "double strtod(const char *s, char **e) { (void)s; (void)e; return 2.5; }\n";
+    let cases = [
+        ("strong", "", true),
+        ("weak", "__attribute__((weak))", true),
+        ("header", "#include <stdlib.h>\n", true),
+        ("static", "static", false),
+    ];
+    for (target, arch) in [("windows-x64", "x86_64"), ("windows-arm64", "aarch64")] {
+        let dir = tempdir(&format!("crt-alias-{target}"));
+        write_source(
+            &dir,
+            "use.c",
+            "#include <stdlib.h>\nint own(void);\n\
+             int main(void) { return strtod(\"1.5\", 0) == 2.5 && own() ? 0 : 1; }\n",
+        );
+        write_source(
+            &dir,
+            "own.c",
+            "double strtod(const char *, char **);\n\
+             int own(void) { return strtod(\"1.5\", 0) == 2.5; }\n",
+        );
+        for (name, head, program) in &cases {
+            let unit =
+                format!("{head} {BODY}double in_{name}(void) {{ return strtod(\"\", 0); }}\n");
+            write_source(&dir, &format!("{name}.c"), &unit);
+            run(
+                Command::new(badc())
+                    .arg(format!("--target={target}"))
+                    .args(["use.c", "own.c", &format!("{name}.c"), "-Map", "alias.map"])
+                    .args(["-o", "alias.exe"])
+                    .current_dir(&dir),
+                &format!("link {target} {name}"),
+            );
+            let map = std::fs::read_to_string(dir.join("alias.map")).expect("read map");
+            let at = |sym: &str| {
+                (map.lines())
+                    .find(|l| l.split_whitespace().last() == Some(sym))
+                    .and_then(|l| l.split_whitespace().next().map(str::to_string))
+            };
+            let (alias, plain) = (at("__c5_strtod"), at("strtod"));
+            assert!(alias.is_some() && alias == plain, "{target} {name}:\n{map}");
+            assert_eq!(
+                *program,
+                !map.contains("strtod_ext.c"),
+                "{target} {name}:\n{map}"
+            );
+            if cfg!(windows) && std::env::consts::ARCH == arch {
+                let status = Command::new(dir.join("alias.exe")).status().expect("run");
+                let want = if *program { 0 } else { 1 };
+                assert_eq!(status.code(), Some(want), "{target} {name}");
+            }
+        }
+    }
 }
 
 /// `--dump-ssa` describes the compile whose code reaches the image: a unit

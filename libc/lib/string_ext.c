@@ -144,7 +144,7 @@ static volatile LONG wcstok_slot = (LONG)TLS_OUT_OF_INDEXES;
 
 static wchar_t *tokenize(wchar_t *s, const wchar_t *delim, wchar_t **ptr);
 
-wchar_t *wcstok(wchar_t *s, const wchar_t *delim, wchar_t **ptr) {
+wchar_t *__c5_wcstok(wchar_t *s, const wchar_t *delim, wchar_t **ptr) {
     DWORD slot = (DWORD)wcstok_slot;
     wchar_t *position, *token;
     if (ptr) {
@@ -189,5 +189,10 @@ static wchar_t *tokenize(wchar_t *s, const wchar_t *delim, wchar_t **ptr) {
 wchar_t *_wcstok(wchar_t *s, const wchar_t *delim) {
     return wcstok(s, delim, 0);
 }
+
+// The plain names, which answer a program that declares one itself when no
+// library on the line exports it (__badc_crt.h).
+__typeof__(__c5_wcstok) __c5_weak_wcstok __asm__("wcstok")
+    __attribute__((weak, alias("__c5_wcstok")));
 
 #endif

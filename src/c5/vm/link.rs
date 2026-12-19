@@ -171,6 +171,14 @@ impl VmUnit {
                 defs.push((a.name.clone(), def, weak));
             }
         }
+        if self.program.target.is_windows() {
+            use crate::c5::object::crt_defined::program_alias;
+            let defines = |n: &str| defs.iter().any(|(d, ..)| d == n);
+            let aliases: Vec<_> = (defs.iter())
+                .filter_map(|&(ref n, def, weak)| Some((program_alias(n, defines)?, def, weak)))
+                .collect();
+            defs.extend(aliases);
+        }
         defs
     }
 
@@ -216,8 +224,8 @@ impl VmUnit {
                 !self.weak.contains(*n)
                     && !internal.contains(n)
                     && !self.data_bound(n)
-                    && !ssa::interp_supplies(n)
-                    && !host_supplies(n)
+                    && super::supplied_name(n, &|x| ssa::interp_supplies(x) || host_supplies(x))
+                        .is_none()
             })
             .map(String::from)
             .collect()
@@ -261,7 +269,7 @@ fn pull_members(
     host_supplies: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<VmUnit>, C5Error> {
     let mut undefined = user.undefined(host_supplies);
-    let (strong, weak) = user.program.external_definitions();
+    let (strong, weak) = user.program.link_definitions();
     let mut defined: BTreeSet<String> = strong.into_iter().chain(weak).collect();
     undefined.extend(
         (sources.required().iter())

@@ -100,7 +100,7 @@ int at_quick_exit(void (*handler)(void)) {
     return !registered;
 }
 
-_Noreturn void quick_exit(int status) {
+_Noreturn void __c5_quick_exit(int status) {
     while (__atomic_exchange_n(&quick_lock, 1, __ATOMIC_ACQUIRE))
         ;
     int n = quick_count;
@@ -109,5 +109,10 @@ _Noreturn void quick_exit(int status) {
         quick_handlers[--n]();
     _Exit(status);
 }
+
+// The plain names, which answer a program that declares one itself when no
+// library on the line exports it (__badc_crt.h).
+__typeof__(__c5_quick_exit) __c5_weak_quick_exit __asm__("quick_exit")
+    __attribute__((weak, alias("__c5_quick_exit")));
 
 #endif

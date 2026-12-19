@@ -557,8 +557,11 @@ declares and msvcrt.dll does not, over kernel32, msvcrt, and ucrtbase:
 
 The CRT's `chmod`, `mktemp`, and exec family are bound under their POSIX names.
 `iswblank`, `wctype`, `wctrans`, and `towctrans`, which msvcrt.dll lacks, are
-bound to ucrtbase.dll. A POSIX name mingw-w64 does not declare is not
-declared, except `open_memstream` and `fmemopen`. Each of their streams is
+defined over its `iswctype`, `towlower` and `towupper`. A caller that includes
+the bundled header takes `libc/lib/`'s definition of a function msvcrt.dll or
+ucrtbase.dll also exports, whatever the line names, unless the program defines
+the function itself ([native-compilation.md](native-compilation.md)). A POSIX
+name mingw-w64 does not declare is not declared, except `open_memstream` and `fmemopen`. Each of their streams is
 a stream of the C runtime on the line, else msvcrt.dll, over a temporary file
 the system deletes at close, and `fflush` and `fclose` copy its bytes to the
 caller's buffer. An `fmemopen`

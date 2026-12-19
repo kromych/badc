@@ -33,7 +33,7 @@ static int too_large(size_t count, size_t size) {
     return 0;
 }
 
-void *_recalloc(void *block, size_t count, size_t size) {
+void *__c5__recalloc(void *block, size_t count, size_t size) {
     size_t old;
     if (too_large(count, size))
         return NULL;
@@ -41,7 +41,7 @@ void *_recalloc(void *block, size_t count, size_t size) {
     return zero_tail(realloc(block, count * size), old, count * size);
 }
 
-size_t _aligned_msize(void *block, size_t alignment, size_t offset) {
+size_t __c5__aligned_msize(void *block, size_t alignment, size_t offset) {
     size_t align, gap;
     void *base;
     if (!block || (alignment & (alignment - 1))) {
@@ -54,7 +54,7 @@ size_t _aligned_msize(void *block, size_t alignment, size_t offset) {
     return _msize(base) - (sizeof(void *) + gap + align);
 }
 
-void *_aligned_offset_recalloc(void *block, size_t count, size_t size, size_t alignment,
+void *__c5__aligned_offset_recalloc(void *block, size_t count, size_t size, size_t alignment,
                                size_t offset) {
     size_t old;
     if (too_large(count, size))
@@ -64,8 +64,20 @@ void *_aligned_offset_recalloc(void *block, size_t count, size_t size, size_t al
                      count * size);
 }
 
-void *_aligned_recalloc(void *block, size_t count, size_t size, size_t alignment) {
+void *__c5__aligned_recalloc(void *block, size_t count, size_t size, size_t alignment) {
     return _aligned_offset_recalloc(block, count, size, alignment, 0);
 }
+
+// The plain names, which answer a program that declares one itself when no
+// library on the line exports it (__badc_crt.h).
+__typeof__(__c5__aligned_msize) __c5_weak__aligned_msize __asm__("_aligned_msize")
+    __attribute__((weak, alias("__c5__aligned_msize")));
+__typeof__(__c5__aligned_offset_recalloc) __c5_weak__aligned_offset_recalloc
+    __asm__("_aligned_offset_recalloc")
+    __attribute__((weak, alias("__c5__aligned_offset_recalloc")));
+__typeof__(__c5__aligned_recalloc) __c5_weak__aligned_recalloc __asm__("_aligned_recalloc")
+    __attribute__((weak, alias("__c5__aligned_recalloc")));
+__typeof__(__c5__recalloc) __c5_weak__recalloc __asm__("_recalloc")
+    __attribute__((weak, alias("__c5__recalloc")));
 
 #endif

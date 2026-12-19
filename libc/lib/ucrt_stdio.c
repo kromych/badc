@@ -8,7 +8,7 @@
 #include <wchar.h>
 
 // msvcrt.dll's fgetpos gives the 64-bit position, as mingw-w64 defines it.
-long long _ftelli64(FILE *stream) {
+long long __c5__ftelli64(FILE *stream) {
     fpos_t pos;
     return fgetpos(stream, &pos) ? -1 : pos;
 }
@@ -28,5 +28,10 @@ wchar_t *_getws(wchar_t *s) {
     return r;
 }
 #endif
+
+// The plain names, which answer a program that declares one itself when no
+// library on the line exports it (__badc_crt.h).
+__typeof__(__c5__ftelli64) __c5_weak__ftelli64 __asm__("_ftelli64")
+    __attribute__((weak, alias("__c5__ftelli64")));
 
 #endif

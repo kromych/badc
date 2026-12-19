@@ -550,6 +550,18 @@ would import stream functions from two of them, such as `fputc` from
 `msvcrt.dll` and `__acrt_iob_func` from `ucrtbase.dll`, is refused (B6016),
 naming both DLLs.
 
+A function `libc/lib/` defines on Windows that a C runtime DLL also exports,
+such as `printf` for `%zu` or `strtod` for a hexadecimal subject, stays
+`libc/lib/`'s for a caller that includes the bundled header, whatever the line
+names: the header declares it under the assembler name `__c5_X`, which no DLL
+exports. A unit that declares the function itself references the plain name,
+which the first library on the line that exports it answers, else
+`libc/lib/`'s weak alias of `__c5_X`. A program's own external definition of
+the function answers both names, with its binding, whether or not its unit
+includes the header; a static one serves only its unit. The interpreter runs
+its own function for `__c5_X` where it has one. `src/c5/object/crt_defined.rs`
+lists these functions, and the stream functions above are not among them.
+
 An object compiled against glibc's headers by another toolchain calls glibc's
 own entry points as well: under `_FORTIFY_SOURCE` its checking functions
 (`__printf_chk`, `__memcpy_chk`, `__read_chk`, `__open_2`, ...), and in C23

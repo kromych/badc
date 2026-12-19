@@ -17,7 +17,7 @@ void *__c5_printf_locale(void);
 // _CRT_INTERNAL_PRINTF_STANDARD_SNPRINTF_BEHAVIOR | _STANDARD_ROUNDING.
 #define STANDARD ((1ULL << 1) | (1ULL << 5))
 
-int vsnprintf(char *restrict s, size_t n, const char *restrict format, va_list ap) {
+int __c5_vsnprintf(char *restrict s, size_t n, const char *restrict format, va_list ap) {
     const char *f = __c5_finite_sharp(format, 0, ap);
     int r = f ? __stdio_common_vsprintf(STANDARD, s, n, f, __c5_printf_locale(), ap) : -1;
     if (f != format)
@@ -25,7 +25,7 @@ int vsnprintf(char *restrict s, size_t n, const char *restrict format, va_list a
     return r;
 }
 
-int vsprintf(char *restrict s, const char *restrict format, va_list ap) {
+int __c5_vsprintf(char *restrict s, const char *restrict format, va_list ap) {
     return vsnprintf(s, (size_t)-1, format, ap);
 }
 
@@ -50,7 +50,7 @@ int __c5_to_stream(formatter fmt, unsigned long long options, FILE *stream, cons
     return n;
 }
 
-int vfprintf(FILE *restrict stream, const char *restrict format, va_list ap) {
+int __c5_vfprintf(FILE *restrict stream, const char *restrict format, va_list ap) {
     const char *f = __c5_finite_sharp(format, 0, ap);
     int n = f ? __c5_to_stream(__stdio_common_vsprintf, STANDARD, stream, f,
                                __c5_printf_locale(), ap)
@@ -60,11 +60,11 @@ int vfprintf(FILE *restrict stream, const char *restrict format, va_list ap) {
     return n;
 }
 
-int vprintf(const char *restrict format, va_list ap) {
+int __c5_vprintf(const char *restrict format, va_list ap) {
     return vfprintf(stdout, format, ap);
 }
 
-int printf(const char *fmt, ...) {
+int __c5_printf(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
     int r = vfprintf(stdout, fmt, ap);
@@ -72,7 +72,7 @@ int printf(const char *fmt, ...) {
     return r;
 }
 
-int fprintf(FILE *stream, const char *fmt, ...) {
+int __c5_fprintf(FILE *stream, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
     int r = vfprintf(stream, fmt, ap);
@@ -80,7 +80,7 @@ int fprintf(FILE *stream, const char *fmt, ...) {
     return r;
 }
 
-int sprintf(char *buf, const char *fmt, ...) {
+int __c5_sprintf(char *buf, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
     int r = vsprintf(buf, fmt, ap);
@@ -95,5 +95,22 @@ int snprintf(char *buf, size_t size, const char *fmt, ...) {
     va_end(ap);
     return r;
 }
+
+// The plain names, which answer a program that declares one itself when no
+// library on the line exports it (__badc_crt.h).
+__typeof__(__c5_fprintf) __c5_weak_fprintf __asm__("fprintf")
+    __attribute__((weak, alias("__c5_fprintf")));
+__typeof__(__c5_printf) __c5_weak_printf __asm__("printf")
+    __attribute__((weak, alias("__c5_printf")));
+__typeof__(__c5_sprintf) __c5_weak_sprintf __asm__("sprintf")
+    __attribute__((weak, alias("__c5_sprintf")));
+__typeof__(__c5_vfprintf) __c5_weak_vfprintf __asm__("vfprintf")
+    __attribute__((weak, alias("__c5_vfprintf")));
+__typeof__(__c5_vprintf) __c5_weak_vprintf __asm__("vprintf")
+    __attribute__((weak, alias("__c5_vprintf")));
+__typeof__(__c5_vsnprintf) __c5_weak_vsnprintf __asm__("vsnprintf")
+    __attribute__((weak, alias("__c5_vsnprintf")));
+__typeof__(__c5_vsprintf) __c5_weak_vsprintf __asm__("vsprintf")
+    __attribute__((weak, alias("__c5_vsprintf")));
 
 #endif

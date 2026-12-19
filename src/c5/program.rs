@@ -808,6 +808,26 @@ impl Program {
         (strong, weak)
     }
 
+    /// [`Self::external_definitions`] with the names a link also takes each to
+    /// define, with its weakness: on a Windows target, a table function's
+    /// other name ([`program_alias`](crate::c5::object::crt_defined::program_alias)).
+    pub(crate) fn link_definitions(&self) -> (BTreeSet<String>, BTreeSet<String>) {
+        use crate::c5::object::crt_defined::program_alias;
+        let (mut strong, mut weak) = self.external_definitions();
+        if self.target.is_windows() {
+            let defines = |n: &str| strong.contains(n) || weak.contains(n);
+            let alias = |set: &BTreeSet<String>| -> Vec<String> {
+                set.iter()
+                    .filter_map(|n| program_alias(n, defines))
+                    .collect()
+            };
+            let (s, w) = (alias(&strong), alias(&weak));
+            strong.extend(s);
+            weak.extend(w);
+        }
+        (strong, weak)
+    }
+
     /// Data slots holding a `&&label` address, each paired with the
     /// `ent_pc` of the function the label lives in. The slot needs a
     /// relocation and keeps that function reachable.

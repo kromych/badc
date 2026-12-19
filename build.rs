@@ -879,11 +879,13 @@ fn group_end(toks: &[Tok<'_>], at: usize, open: u8, close: u8) -> usize {
     toks.len()
 }
 
-/// A keyword whose parenthesized operand names no declarator.
+/// A keyword whose parenthesized operand names no declarator; the bundled
+/// headers' `__BADC_CRT(name)` is an `__asm__` label.
 fn is_operand_keyword(w: &str) -> bool {
     matches!(
         w,
-        "__attribute__"
+        "__BADC_CRT"
+            | "__attribute__"
             | "__attribute"
             | "__declspec"
             | "__asm__"

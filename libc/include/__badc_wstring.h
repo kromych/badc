@@ -7,6 +7,8 @@
 
 #pragma once
 
+#include <__badc_crt.h>
+
 #ifdef _WIN32
 
 #include <corecrt.h>
@@ -62,7 +64,7 @@ size_t wcsspn(const wchar_t *_String, const wchar_t *_Control);
 // form. The UCRT and mingw-w64 spell `wcstok` as `_wcstok` for C under
 // _CRT_NON_CONFORMING_WCSTOK.
 #ifndef wcstok
-wchar_t *wcstok(wchar_t *_String, const wchar_t *_Delimiter, wchar_t **_Context);
+wchar_t *wcstok(wchar_t *_String, const wchar_t *_Delimiter, wchar_t **_Context) __BADC_CRT(wcstok);
 #endif
 wchar_t *_wcstok(wchar_t *_String, const wchar_t *_Delimiter);
 #ifdef _CRT_NON_CONFORMING_WCSTOK

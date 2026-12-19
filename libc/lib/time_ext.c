@@ -200,11 +200,16 @@ int timespec_get(struct timespec *ts, int base) {
 
 // The UCRT's accessor of the seconds west of UTC, which msvcrt.dll's
 // conversions and tzset store in its `_timezone`.
-errno_t _get_timezone(long *seconds) {
+errno_t __c5__get_timezone(long *seconds) {
     if (!seconds)
         return EINVAL;
     *seconds = timezone;
     return 0;
 }
+
+// The plain names, which answer a program that declares one itself when no
+// library on the line exports it (__badc_crt.h).
+__typeof__(__c5__get_timezone) __c5_weak__get_timezone __asm__("_get_timezone")
+    __attribute__((weak, alias("__c5__get_timezone")));
 
 #endif

@@ -496,7 +496,7 @@ int vsscanf(const char *restrict s, const char *restrict format, va_list ap) {
     return scan(&in, format, ap);
 }
 
-int fscanf(FILE *stream, const char *fmt, ...) {
+int __c5_fscanf(FILE *stream, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
     int r = vfscanf(stream, fmt, ap);
@@ -504,7 +504,7 @@ int fscanf(FILE *stream, const char *fmt, ...) {
     return r;
 }
 
-int scanf(const char *fmt, ...) {
+int __c5_scanf(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
     int r = vfscanf(stdin, fmt, ap);
@@ -512,7 +512,7 @@ int scanf(const char *fmt, ...) {
     return r;
 }
 
-int sscanf(const char *src, const char *fmt, ...) {
+int __c5_sscanf(const char *src, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
     int r = vsscanf(src, fmt, ap);
@@ -533,7 +533,7 @@ int vswscanf(const wchar_t *restrict s, const wchar_t *restrict format, va_list 
     return scan(&in, format, ap);
 }
 
-int fwscanf(FILE *restrict stream, const wchar_t *restrict format, ...) {
+int __c5_fwscanf(FILE *restrict stream, const wchar_t *restrict format, ...) {
     va_list ap;
     va_start(ap, format);
     int r = vfwscanf(stream, format, ap);
@@ -541,7 +541,7 @@ int fwscanf(FILE *restrict stream, const wchar_t *restrict format, ...) {
     return r;
 }
 
-int wscanf(const wchar_t *restrict format, ...) {
+int __c5_wscanf(const wchar_t *restrict format, ...) {
     va_list ap;
     va_start(ap, format);
     int r = vfwscanf(stdin, format, ap);
@@ -549,12 +549,27 @@ int wscanf(const wchar_t *restrict format, ...) {
     return r;
 }
 
-int swscanf(const wchar_t *restrict s, const wchar_t *restrict format, ...) {
+int __c5_swscanf(const wchar_t *restrict s, const wchar_t *restrict format, ...) {
     va_list ap;
     va_start(ap, format);
     int r = vswscanf(s, format, ap);
     va_end(ap);
     return r;
 }
+
+// The plain names, which answer a program that declares one itself when no
+// library on the line exports it (__badc_crt.h).
+__typeof__(__c5_fscanf) __c5_weak_fscanf __asm__("fscanf")
+    __attribute__((weak, alias("__c5_fscanf")));
+__typeof__(__c5_fwscanf) __c5_weak_fwscanf __asm__("fwscanf")
+    __attribute__((weak, alias("__c5_fwscanf")));
+__typeof__(__c5_scanf) __c5_weak_scanf __asm__("scanf")
+    __attribute__((weak, alias("__c5_scanf")));
+__typeof__(__c5_sscanf) __c5_weak_sscanf __asm__("sscanf")
+    __attribute__((weak, alias("__c5_sscanf")));
+__typeof__(__c5_swscanf) __c5_weak_swscanf __asm__("swscanf")
+    __attribute__((weak, alias("__c5_swscanf")));
+__typeof__(__c5_wscanf) __c5_weak_wscanf __asm__("wscanf")
+    __attribute__((weak, alias("__c5_wscanf")));
 
 #endif

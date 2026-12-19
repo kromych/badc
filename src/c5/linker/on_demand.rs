@@ -115,7 +115,7 @@ impl OnDemandSources {
     fn pool(&self, interp: bool) -> Result<Pool, C5Error> {
         let eager = (self.extra_programs.iter())
             .map(|program| {
-                let (strong, weak) = program.external_definitions();
+                let (strong, weak) = program.link_definitions();
                 let program = program.clone();
                 Member {
                     program,
@@ -192,7 +192,7 @@ impl Pool {
         let compiled = map_concurrently(&jobs, |&(text, options)| {
             let program = Compiler::with_options(text.to_string(), target, options.clone());
             let program = program.compile()?;
-            let (strong, weak) = program.external_definitions();
+            let (strong, weak) = program.link_definitions();
             Ok(Member {
                 program,
                 strong,

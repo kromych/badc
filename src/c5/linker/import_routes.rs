@@ -20,6 +20,11 @@ pub(crate) fn routed_name(key: &str) -> Option<&str> {
     key.split_once(SEP).map(|(name, _)| name)
 }
 
+/// The key a reference imports `name` from `dll` under, whatever defines it.
+pub(crate) fn route_key(name: &str, dll: &str) -> String {
+    format!("{name}{SEP}{dll}")
+}
+
 /// B6006 for each function a unit binds under another name to a library's
 /// export that a unit of the link defines: the reference takes the
 /// definition. A binding under the export's own name is interposed silently,
@@ -82,8 +87,7 @@ pub(crate) fn split_routes(objs: &[NativeObject]) -> Option<Vec<NativeObject>> {
             .filter_map(|(name, idx)| {
                 let dll = dll_of(o, *idx)?;
                 let kept = first.get(name)?;
-                (!kept.eq_ignore_ascii_case(&dll))
-                    .then(|| (name.clone(), format!("{name}{SEP}{dll}")))
+                (!kept.eq_ignore_ascii_case(&dll)).then(|| (name.clone(), route_key(name, &dll)))
             })
             .collect();
         for (name, key) in keys {

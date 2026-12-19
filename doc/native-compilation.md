@@ -203,6 +203,15 @@ An import library's CONST member names the import's address slot by the
 plain name as well as by `__imp_`, as link.exe binds it: a reference to the
 name reads the slot or takes its address, the declaration a pointer to the
 DLL's object (the WDK's `extern PBOOLEAN KdDebuggerEnabled;`).
+A reference to `__imp_X` imports `X` from the first library on the line that
+exports it, else from the C runtime DLL, ahead of a definition of `X` in the
+link, which the image's other references take; only when no library exports
+`X` does the slot hold the definition's address, with warning B6006, as
+link.exe and lld-link search the import libraries for `__imp_X` before they
+take a local `X` (LNK4217). The interpreter and the JIT resolve a dllimport
+reference in the same order. A call to a function a bundled header binds
+takes another unit's definition of the name the binding imports, in an image
+as under the JIT and the interpreter.
 A PE link includes a library's `_load_config_used`, the load-config
 structure the image's directory names, whether or not an input refers to it,
 as link.exe does.

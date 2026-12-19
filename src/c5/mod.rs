@@ -154,7 +154,9 @@ pub use linker::{read_archive_at, read_indexed_archive_at};
 #[cfg(feature = "linker")]
 pub use preprocessor::{Binding, DylibSpec, Subsystem};
 #[cfg(feature = "linker")]
-pub use runtime::{embedded_compiler_rt, embedded_libc, embedded_runtime, embedded_source_label};
+pub use runtime::{
+    CRT_INTERPOSERS, embedded_compiler_rt, embedded_libc, embedded_runtime, embedded_source_label,
+};
 #[cfg(feature = "linker")]
 pub use symbol::Linkage;
 

@@ -122,7 +122,7 @@ mod tests {
             at(Target::WindowsAarch64, "pow").map(|e| e.dylib),
             Some("ucrtbase")
         );
-        assert_eq!(at(Target::WindowsX64, "fclose"), None);
+        assert_eq!(at(Target::WindowsX64, "printf"), None);
         assert_eq!(at(Target::LinuxX64, "GetFileType"), None);
     }
 }

@@ -1335,12 +1335,14 @@ fn select_archive_members(
     if let Some(lib) = target_libc.as_mut() {
         for o in native_objs.iter() {
             for s in &o.symbols {
-                // An import-address slot `__imp_X` reads `X`'s.
-                let name = s.name.strip_prefix("__imp_").unwrap_or(&s.name);
+                // An import-address slot `__imp_X` reads `X`'s, which the
+                // C library supplies ahead of a definition in the link.
+                let slot = s.name.strip_prefix("__imp_");
+                let name = slot.unwrap_or(&s.name);
                 if s.binding != 0
                     && s.section == badc::NativeSymSection::Undef
                     && !sel.defined.contains(&s.name)
-                    && !sel.defined.contains(name)
+                    && (slot.is_some() || !sel.defined.contains(name))
                 {
                     lib.admit(name);
                 }

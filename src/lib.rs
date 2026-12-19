@@ -184,10 +184,10 @@ pub use c5::{StdHost, write_output_file};
 pub use c5::is_resource_file;
 #[cfg(feature = "linker")]
 pub use c5::{
-    ArchiveMember, Binding, DylibSpec, IndexedArchive, Linkage, Subsystem, elf_archive_symbols,
-    embedded_compiler_rt, embedded_libc, embedded_runtime, embedded_source_label,
-    is_arm64x_archive, jit_load_process, jit_run_with_sources, read_archive, rescan_members,
-    write_archive,
+    ArchiveMember, Binding, CRT_INTERPOSERS, DylibSpec, IndexedArchive, Linkage, Subsystem,
+    elf_archive_symbols, embedded_compiler_rt, embedded_libc, embedded_runtime,
+    embedded_source_label, is_arm64x_archive, jit_load_process, jit_run_with_sources, read_archive,
+    rescan_members, write_archive,
 };
 
 #[cfg(all(feature = "linker", feature = "std"))]

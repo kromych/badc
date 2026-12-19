@@ -670,9 +670,11 @@ exp exp
 expl exp
 fabs fabs
 fabsl fabs
+fclose fclose
 fdopen _fdopen
 feof feof
 ferror ferror
+fflush fflush
 fgetc fgetc
 fgetpos fgetpos
 fgets fgets

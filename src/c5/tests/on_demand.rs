@@ -177,6 +177,15 @@ mod jit {
     }
 
     #[test]
+    fn another_units_definition_outranks_a_header_binding_under_the_jit() {
+        let program = compile(CALLS_BOUND_PUTS, Target::host());
+        let sources = defines_puts(Target::host());
+        let rc = jit_run_with_sources(&program, &[], NativeOptions::new(), &sources, &mut |_| {})
+            .expect("jit_run_with_sources");
+        assert_eq!(rc, 7);
+    }
+
+    #[test]
     fn a_function_only_the_on_demand_sources_define_runs_under_the_jit() {
         assert_eq!(jit_exit(STRING_EXTENSIONS), 30);
     }
@@ -224,6 +233,27 @@ fn joined(target: Target) -> OnDemandSources {
     };
     OnDemandSources::of(target, &[])
         .with_programs(alloc::vec![unit(CONSTRUCTOR_ONLY), unit(HELPER)])
+}
+
+/// A call to a function the bundled header binds, and a unit that defines it.
+const CALLS_BOUND_PUTS: &str = "#include <stdio.h>\nint main(void) { return puts(\"x\"); }\n";
+
+fn defines_puts(target: Target) -> OnDemandSources {
+    let opts = CompileOptions::default().with_no_entry_point(true);
+    let src = "int puts(const char *s) { return *s == 'x' ? 7 : 1; }\n";
+    let unit = Compiler::with_options(src.to_string(), target, opts).compile();
+    OnDemandSources::of(target, &[]).with_programs(alloc::vec![unit.expect("compile")])
+}
+
+/// The definition outranks the binding, as an object's does in an image.
+#[test]
+fn another_units_definition_outranks_a_header_binding_under_the_interpreter() {
+    let target = Target::host();
+    let program = compile(CALLS_BOUND_PUTS, target);
+    let rc = Vm::with_sources(program, StdHost::default(), &defines_puts(target))
+        .run()
+        .expect("run");
+    assert_eq!(rc, 7);
 }
 
 /// A program joined to the run is taken whole, as a native link takes an
@@ -408,7 +438,8 @@ fn a_programs_external_definitions_are_its_objects() {
 /// No reference that a C library binding or a libc member's own binding makes
 /// is one a libc member defines on the target: the definition would satisfy
 /// it in place of the library's export. A function binding's reference is the
-/// export's name, an object binding's the local name.
+/// export's name, an object binding's the local name. An interposer's
+/// definition is meant to satisfy it.
 #[test]
 fn no_c_library_binding_names_what_a_libc_member_defines() {
     let options = (CompileOptions::default())
@@ -442,8 +473,17 @@ fn no_c_library_binding_names_what_a_libc_member_defines() {
             let refers = if export.data { name } else { export.symbol };
             bound.push((refers.to_string(), "the C library table"));
         }
+        let pe = target.binary_format() == crate::c5::codegen::BinaryFormat::Pe;
+        for name in crate::c5::runtime::CRT_INTERPOSERS.iter().filter(|_| pe) {
+            if !defined.contains_key(*name) {
+                wrong.push(alloc::format!(
+                    "{target:?}: no libc member defines `{name}`"
+                ));
+            }
+        }
         for (name, by) in bound {
-            if let Some(member) = defined.get(&name) {
+            let interposed = crate::c5::runtime::CRT_INTERPOSERS.contains(&name.as_str());
+            if let Some(member) = defined.get(&name).filter(|_| !interposed) {
                 wrong.push(alloc::format!(
                     "{target:?}: `{name}` bound by {by}, defined by {member}"
                 ));

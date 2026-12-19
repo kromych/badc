@@ -1383,9 +1383,11 @@ pub fn link_native_objects_with<'a>(
     let consts = (shared_libs.iter())
         .flat_map(|l| l.slot_exports.iter().map(String::as_str))
         .collect();
-    let slot_reads = super::import_slots::bind_slot_reads(objs, &consts)?;
+    let pe = opts.format == BinaryFormat::Pe;
+    let libs = if pe { shared_libs } else { &[] };
+    let slot_reads = super::import_slots::bind_slot_reads(objs, &consts, libs)?;
     let objs = slot_reads.as_ref().map_or(objs, |s| &s.objs[..]);
-    let routes = (opts.format == BinaryFormat::Pe)
+    let routes = pe
         .then(|| super::import_routes::split_routes(objs))
         .flatten();
     let objs = routes.as_deref().unwrap_or(objs);

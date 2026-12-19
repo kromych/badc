@@ -320,6 +320,27 @@ impl Bases {
 /// Each external name's defining unit, definition and weakness.
 type Table = BTreeMap<String, (usize, Def, bool)>;
 
+/// The header bindings of unit `k`'s functions that another unit defines, each
+/// with the definition's `entry` and named parameters: the definition outranks
+/// the binding, as in an image. A dllimport binding keeps the library's.
+fn outranked_bindings(
+    u: &VmUnit,
+    k: usize,
+    table: &Table,
+    internal: &BTreeSet<String>,
+    entry: &dyn Fn(usize, Def) -> (usize, usize),
+) -> BTreeMap<i64, (usize, usize)> {
+    let header = (u.program.dylibs.iter()).map(|d| d.bindings.len()).sum();
+    (u.binding_names.iter().enumerate())
+        .take(header)
+        .filter(|&(i, name)| !u.dllimport.contains(&(i as i64)) && !internal.contains(name))
+        .filter_map(|(i, name)| match table.get(name.as_str()) {
+            Some(&(unit, def @ Def::Code(_), _)) if unit != k => Some((i as i64, entry(unit, def))),
+            _ => None,
+        })
+        .collect()
+}
+
 fn undefined(name: &str) -> C5Error {
     let name = crate::c5::mach_o_name::shown(name);
     C5Error::Runtime(format!("undefined reference to `{name}`"))
@@ -422,6 +443,9 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
             Def::Tls(off) => (off + b.tls) as i64,
         }
     };
+    let named: Vec<BTreeMap<usize, usize>> = (units.iter())
+        .map(|u| u.funcs.iter().map(|f| (f.ent_pc, f.n_params)).collect())
+        .collect();
     let tls_block_u64 = data
         .checked_next_multiple_of(tls_align as u64)
         .ok_or_else(|| static_limit_err(data))?;
@@ -465,6 +489,11 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
             crate::c5::codegen::BinaryFormat::Pe => ssa::IMPORT_THUNK_TAG,
             _ => 0,
         };
+        let outranked = outranked_bindings(&u, k, &table, &internal, &|unit, def| {
+            let at = super::host_index(address(unit, def));
+            let Def::Code(pc) = def else { return (at, 0) };
+            (at, named[unit].get(&pc).copied().unwrap_or(0))
+        });
         // Own references move with the unit; the others bind by name.
         let mut funcs = core::mem::take(&mut u.funcs);
         for f in &mut funcs {
@@ -537,11 +566,24 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
                     Inst::ImmData(off) => *off += b.data as i64,
                     Inst::TlsAddr(off) => *off += b.tls as i64,
                     Inst::ParentLocalAddr { parent, .. } => *parent += b.pc,
-                    Inst::CallExt { binding_idx, .. } => *binding_idx = b.binding(*binding_idx),
-                    Inst::ImmExtCode(idx) => {
-                        let tag = if u.dllimport.contains(idx) { 0 } else { thunk };
-                        *idx = b.binding(*idx) | tag;
-                    }
+                    Inst::CallExt { binding_idx, call } => match outranked.get(binding_idx) {
+                        Some(&(at, named)) => {
+                            let mut call = core::mem::take(call);
+                            call.fixed_args = named.min(call.args.len());
+                            *inst = Inst::Call {
+                                target_pc: at,
+                                call,
+                            };
+                        }
+                        None => *binding_idx = b.binding(*binding_idx),
+                    },
+                    Inst::ImmExtCode(idx) => match outranked.get(idx) {
+                        Some(&(at, _)) => *inst = Inst::ImmCode(at),
+                        None => {
+                            let tag = if u.dllimport.contains(idx) { 0 } else { thunk };
+                            *idx = b.binding(*idx) | tag;
+                        }
+                    },
                     _ => {}
                 }
             }
@@ -572,7 +614,10 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
                 .iter()
                 .find(|t| t.0 == r.target_ent_pc);
             let raw = match (binding, u.imports.get(&pc)) {
-                (Some(&(_, idx)), _) => (ssa::IMPORT_ADDR_TAG | thunk | b.binding(idx)) as u64,
+                (Some(&(_, idx)), _) => match outranked.get(&idx) {
+                    Some(&(at, _)) => ssa::CODE_ADDR_TAG as u64 | at as u64,
+                    None => (ssa::IMPORT_ADDR_TAG | thunk | b.binding(idx)) as u64,
+                },
                 (None, Some(name)) => match code(name) {
                     Some(at) => ssa::CODE_ADDR_TAG as u64 | at as u64,
                     None => match u.supplied_bindings.get(name.as_str()) {

@@ -1140,6 +1140,20 @@ mod jit_impl {
         spellings.get(name).map_or(name, String::as_str)
     }
 
+    /// The dllimport names the C library exports, which bind to it ahead of
+    /// a definition in the run, as a PE link resolves `__imp_X`.
+    type Supplied = BTreeSet<String>;
+
+    /// The names a unit's dllimport declarations reference.
+    fn dllimport_names(program: &Program) -> BTreeSet<&str> {
+        (program.symbols.iter())
+            .filter(|s| {
+                s.dllimport && !s.defined_here && s.class != crate::c5::token::Token::Sys as i64
+            })
+            .map(|s| s.link_name())
+            .collect()
+    }
+
     fn prepare_unit(
         program: &Program,
         target: Target,
@@ -1240,7 +1254,7 @@ mod jit_impl {
         let labels = fold_asm_sections(&program, &mut build, target, &defs, "the JIT")?;
         bind_label_calls(&mut build, &labels, &defs, target.is_aarch64())?;
         defs.extend(labels.iter().map(|(name, at)| (name.clone(), at.as_def())));
-        bind_jit_unit_refs(&defs, &mut build);
+        bind_jit_unit_refs(&defs, &dllimport_names(&program), &mut build);
         resolve_jit_asm_sym_targets(&defs, &mut build);
         let weak = (program.weak_link_names().into_iter())
             .map(String::from)
@@ -1322,7 +1336,7 @@ mod jit_impl {
         target: Target,
         options: &NativeOptions,
         owned: bool,
-    ) -> Result<(Vec<JitUnit>, Spellings), C5Error> {
+    ) -> Result<(Vec<JitUnit>, Spellings, Supplied), C5Error> {
         let mut undefined = user.undefined();
         undefined.retain(|n| atexit_thunk_addr(n, owned) == 0);
         // A name `-u` lists is one the run references; only a member can
@@ -1345,8 +1359,9 @@ mod jit_impl {
             .collect();
         let mut units = alloc::vec![user];
         let Some(sources) = sources.filter(|_| stalled) else {
+            let supplied = supplied_imports(&mut libc, &units, &mut spellings);
             open_c_library_parts(&libc, &mut units);
-            return Ok((units, spellings));
+            return Ok((units, spellings, supplied));
         };
         let (strong, weak) = units[0].program.external_definitions();
         let mut defined: BTreeSet<String> = strong.into_iter().chain(weak).collect();
@@ -1367,8 +1382,26 @@ mod jit_impl {
                 spellings.insert(n.clone(), String::from(sym));
             }
         }
+        let supplied = supplied_imports(&mut libc, &units, &mut spellings);
         open_c_library_parts(&libc, &mut units);
-        Ok((units, spellings))
+        Ok((units, spellings, supplied))
+    }
+
+    /// The units' dllimport names the C library admits, with their spellings.
+    #[cfg(feature = "linker")]
+    fn supplied_imports(
+        libc: &mut crate::c5::linker::TargetCLibrary,
+        units: &[JitUnit],
+        spellings: &mut Spellings,
+    ) -> Supplied {
+        let names = units.iter().flat_map(|u| dllimport_names(&u.program));
+        let supplied: Supplied = names.filter(|n| libc.admit(n)).map(String::from).collect();
+        for n in &supplied {
+            if let Some(sym) = libc.export_symbol(n) {
+                spellings.insert(n.clone(), String::from(sym));
+            }
+        }
+        supplied
     }
 
     /// Open the libraries of the C library that admitted a name beside each
@@ -1430,7 +1463,7 @@ mod jit_impl {
         index: usize,
         unit: JitUnit,
         table: &LinkTable,
-        spellings: &Spellings,
+        (spellings, supplied): (&Spellings, &Supplied),
         machine: super::super::Machine,
         owned: bool,
     ) -> Result<BoundUnit, C5Error> {
@@ -1445,9 +1478,26 @@ mod jit_impl {
             let &(r, _) = table.get(name)?;
             (r.unit != index && !internal.contains(name)).then_some(r)
         };
+        // A dllimport name the C library lacks takes the definition in the run.
+        let imported: BTreeSet<&str> = (dllimport_names(&program).into_iter())
+            .filter(|n| supplied.contains(*n))
+            .collect();
+        bind_jit_unit_refs(&defs, &imported, &mut build);
+        // Another unit's definition outranks a header's binding of a function,
+        // as in an image, where the binding references the export's name.
+        let defined_imports: Vec<(usize, Remote)> = (build.imports.imports.iter().enumerate())
+            .filter_map(|(i, imp)| {
+                let mach_o = imp
+                    .real_symbol
+                    .strip_prefix('_')
+                    .filter(|_| cfg!(target_os = "macos"));
+                Some((i, remote(mach_o.unwrap_or(&imp.real_symbol))?))
+            })
+            .collect();
         let mut remote_refs = Vec::new();
         route_jit_data_imports(&mut build, &weak, machine, spellings, &mut |r| {
-            let to = remote(&r.symbol_name).filter(|_| r.direct_pcrel.is_none());
+            let to = (remote(&r.symbol_name))
+                .filter(|_| r.direct_pcrel.is_none() && !imported.contains(r.symbol_name.as_str()));
             if let Some(to) = to {
                 remote_refs.push((r.instr_offset, to));
             }
@@ -1543,6 +1593,7 @@ mod jit_impl {
             got,
             remote_slots: (remote_refs.into_iter().enumerate())
                 .map(|(k, (_, to))| (n_imports + k, to))
+                .chain(defined_imports)
                 .collect(),
             remote_veneers,
             remote_data,
@@ -1740,15 +1791,15 @@ mod jit_impl {
         };
         let user = prepare_unit(program, target, &options, report)?;
         #[cfg(feature = "linker")]
-        let (units, spellings) = join_on_demand(user, sources, target, &options, owned)?;
+        let (units, spellings, supplied) = join_on_demand(user, sources, target, &options, owned)?;
         #[cfg(not(feature = "linker"))]
-        let (units, spellings) = {
+        let (units, spellings, supplied) = {
             let _ = sources;
-            (alloc::vec![user], Spellings::new())
+            (alloc::vec![user], Spellings::new(), Supplied::new())
         };
         let links = link_table(&units);
         let bound = (units.into_iter().enumerate())
-            .map(|(i, u)| bind_unit(i, u, &links, &spellings, machine, owned))
+            .map(|(i, u)| bind_unit(i, u, &links, (&spellings, &supplied), machine, owned))
             .collect::<Result<Vec<_>, _>>()?;
         let mut placed = bound
             .iter()
@@ -2336,10 +2387,16 @@ mod jit_impl {
     }
 
     /// Bind each by-name reference to a definition of this unit to it, as
-    /// a single-file image does: the JIT image is the unit.
-    fn bind_jit_unit_refs(defs: &super::super::UnitDefs, build: &mut Build) {
+    /// a single-file image does: the JIT image is the unit. A name in
+    /// `imported` is left to the library.
+    fn bind_jit_unit_refs(
+        defs: &super::super::UnitDefs,
+        imported: &BTreeSet<&str>,
+        build: &mut Build,
+    ) {
         for r in core::mem::take(&mut build.user_extern_data_refs) {
-            match defs.get(r.symbol_name.as_str()) {
+            let name = r.symbol_name.as_str();
+            match defs.get(name).filter(|_| !imported.contains(name)) {
                 Some(&def) => {
                     let addend = r.direct_pcrel.map_or(0, |a| a + 4);
                     def.bind(build, r.instr_offset, super::super::AddrPart::Whole, addend);

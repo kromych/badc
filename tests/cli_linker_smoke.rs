@@ -8761,6 +8761,210 @@ fn a_dll_link_writes_its_import_library() {
     }
 }
 
+/// `__imp_X` resolves from the first library on the line that exports `X`
+/// ahead of a definition of `X` in the link, which the other references take;
+/// with no library exporting it, from the definition, with a warning. So do
+/// link.exe and lld-link, which search the import libraries for `__imp_X`
+/// before they take a local `X` (LNK4217).
+#[test]
+fn an_import_slot_takes_a_library_on_the_line_before_a_definition() {
+    for (target, machine) in [("windows-x64", 0x8664), ("windows-arm64", 0xaa64)] {
+        let dir = tempdir(&format!("pe-slot-order-{target}"));
+        write_source(
+            &dir,
+            "m.c",
+            "__declspec(dllimport) int add(int, int);\n\
+             int local_add(int, int);\n\
+             int main(void) { return add(1, 2) + local_add(3, 4); }\n",
+        );
+        write_source(
+            &dir,
+            "d.c",
+            "int add(int a, int b) { return a - b; }\n\
+             int local_add(int a, int b) { return add(a, b); }\n",
+        );
+        for dll in ["one", "two"] {
+            let lib = short_import_library(&format!("{dll}.dll"), &[(machine, "add", None)]);
+            std::fs::write(dir.join(format!("{dll}.lib")), lib).unwrap();
+        }
+        for (line, from) in [
+            (&["-lone"][..], Some("one.dll")),
+            (&["-ltwo", "-lone"], Some("two.dll")),
+            (&[], None),
+        ] {
+            let out = Command::new(badc())
+                .arg(format!("--target={target}"))
+                .args(["m.c", "d.c", "-L."])
+                .args(line)
+                .args(["-Map", "m.map", "-o", "m.exe"])
+                .current_dir(&dir)
+                .output()
+                .expect("run badc");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{target} {line:?}: {stderr}");
+            let imports = pe_imports(&std::fs::read(dir.join("m.exe")).expect("read image"));
+            let add: Vec<String> = (imports.iter())
+                .filter(|(_, n)| n == "add")
+                .map(|(d, _)| d.to_ascii_lowercase())
+                .collect();
+            let map = std::fs::read_to_string(dir.join("m.map")).expect("read map");
+            let defined = map
+                .lines()
+                .any(|l| l.split_whitespace().last() == Some("add"));
+            assert!(
+                add == from.into_iter().collect::<Vec<_>>()
+                    && defined
+                    && stderr.contains("[-Wlocal-import]") == from.is_none(),
+                "{target} {line:?}: {imports:?}\n{stderr}"
+            );
+        }
+    }
+}
+
+/// A dllimport reference to a function the C library exports calls the
+/// library's though the program defines one, and one to a name no library
+/// exports calls the program's, under the interpreter for either PE target
+/// and, on a Windows host, under the JIT and in the linked image.
+#[test]
+fn a_dllimport_reference_takes_the_c_library_before_a_definition_in_every_mode() {
+    let dir = tempdir("pe-dllimport-modes");
+    write_source(
+        &dir,
+        "d.c",
+        "#include <stdio.h>\n\
+         __declspec(dllimport) int crt_fputs(const char *, FILE *) __asm__(\"fputs\");\n\
+         __declspec(dllimport) int imp_fn(int) __asm__(\"lib_fn\");\n\
+         static int calls;\n\
+         int fputs(const char *s, FILE *f) { return ++calls > 1 ? EOF : crt_fputs(s, f); }\n\
+         int lib_fn(int x) { return x + 1; }\n\
+         int main(void) {\n\
+             int r = fputs(\"x\\n\", stdout);\n\
+             return (calls != 1) | (r < 0) << 1 | (imp_fn(6) != 7) << 2;\n\
+         }\n",
+    );
+    let mut runs: Vec<Vec<String>> = ["windows-x64", "windows-arm64"]
+        .iter()
+        .map(|t| vec![format!("--target={t}"), "--interp".into()])
+        .collect();
+    if cfg!(windows) {
+        runs.push(vec!["--jit".into()]);
+    }
+    for args in &runs {
+        let out = Command::new(badc())
+            .args(args)
+            .arg("d.c")
+            .current_dir(&dir)
+            .output()
+            .expect("run badc");
+        let stdout = String::from_utf8_lossy(&out.stdout).replace('\r', "");
+        assert!(
+            out.status.code() == Some(0) && stdout == "x\n",
+            "{args:?}: {:?} {stdout:?} {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    if cfg!(windows) {
+        run(
+            Command::new(badc())
+                .args(["d.c", "-o", "d.exe"])
+                .current_dir(&dir),
+            "link the image",
+        );
+        let out = run(&mut Command::new(dir.join("d.exe")), "run the image");
+        assert_eq!(out.stdout, b"x\r\n");
+    }
+}
+
+/// The runtime sources' fflush and fclose bring a memory stream up to date and
+/// call the C runtime's, which the image imports from the first DLL on the
+/// line that exports it, else from msvcrt.dll; the program's fflush and
+/// fclose stay the sources' on every line. On a Windows host of the target's
+/// machine, the program linked against System32 with no C runtime on the line
+/// or with msvcrt.dll reads its buffer after each.
+#[test]
+fn a_memory_stream_flushes_through_the_c_runtime_on_the_line() {
+    let src = "#include <stdio.h>\n\
+               #include <string.h>\n\
+               int main(void) {\n\
+                   char *buf = 0;\n\
+                   size_t len = 0;\n\
+                   FILE *f = open_memstream(&buf, &len);\n\
+                   if (!f) return 3;\n\
+                   fputs(\"abc\", f);\n\
+                   int flushed = !fflush(f) && len == 3 && !memcmp(buf, \"abc\", 3);\n\
+                   fputs(\"de\", f);\n\
+                   int closed = !fclose(f) && len == 5 && !memcmp(buf, \"abcde\", 5);\n\
+                   return !flushed | !closed << 1;\n\
+               }\n";
+    let stdio = ["fflush", "fclose", "fputs", "_fdopen", "_fileno"];
+    for (target, machine) in [("windows-x64", 0x8664), ("windows-arm64", 0xaa64)] {
+        let dir = tempdir(&format!("pe-memstream-crt-{target}"));
+        write_source(&dir, "mem.c", src);
+        for dll in ["msvcrt", "ucrtbase"] {
+            let members: Vec<_> = stdio.iter().map(|&n| (machine, n, None)).collect();
+            let lib = short_import_library(&format!("{dll}.dll"), &members);
+            std::fs::write(dir.join(format!("{dll}.lib")), lib).unwrap();
+        }
+        let native = cfg!(windows)
+            && target.ends_with(
+                (std::env::consts::ARCH.replace("aarch64", "arm64"))
+                    .replace("x86_64", "x64")
+                    .as_str(),
+            );
+        for line in [&[][..], &["-lmsvcrt"], &["-lucrtbase"]] {
+            run(
+                Command::new(badc())
+                    .arg(format!("--target={target}"))
+                    .args(["mem.c", "-L."])
+                    .args(line)
+                    .args(["-Map", "mem.map", "-o", "mem.exe"])
+                    .current_dir(&dir),
+                &format!("link {target} {line:?}"),
+            );
+            let imports = pe_imports(&std::fs::read(dir.join("mem.exe")).expect("read image"));
+            let from = |name: &str| -> Vec<String> {
+                (imports.iter())
+                    .filter(|(_, n)| n == name)
+                    .map(|(d, _)| d.to_ascii_lowercase())
+                    .collect()
+            };
+            let crt = match line.first() {
+                Some(l) => format!("{}.dll", &l[2..]),
+                None => "msvcrt.dll".into(),
+            };
+            assert!(
+                from("fflush") == [crt.clone()] && from("fclose") == [crt.clone()],
+                "{target} {line:?}: {imports:?}"
+            );
+            let map = std::fs::read_to_string(dir.join("mem.map")).expect("read map");
+            let defines = |name: &str| {
+                map.lines()
+                    .any(|l| l.split_whitespace().last() == Some(name))
+            };
+            assert!(
+                map.contains("stdio_flush.c") && defines("fflush") && defines("fclose"),
+                "{target} {line:?}:\n{map}"
+            );
+            if native && line != ["-lucrtbase"] {
+                let system = std::env::var("SystemRoot").expect("SystemRoot");
+                run(
+                    Command::new(badc())
+                        .args(["mem.c", &format!("-L{system}\\System32")])
+                        .args(line)
+                        .args(["-o", "mem-run.exe"])
+                        .current_dir(&dir),
+                    &format!("link {target} {line:?} against System32"),
+                );
+                let status = Command::new(dir.join("mem-run.exe"))
+                    .status()
+                    .expect("run the image");
+                assert_eq!(status.code(), Some(0), "{target} {line:?}");
+            }
+        }
+    }
+}
+
 /// On a Windows host a program linked against the system's ucrtbase.dll
 /// starts with the stdio options the VC startup code gives a module: a `%s`
 /// in a wide format takes a wide string. The program reads the options as

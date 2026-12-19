@@ -559,8 +559,9 @@ The CRT's `chmod`, `mktemp`, and exec family are bound under their POSIX names.
 `iswblank`, `wctype`, `wctrans`, and `towctrans`, which msvcrt.dll lacks, are
 bound to ucrtbase.dll. A POSIX name mingw-w64 does not declare is not
 declared, except `open_memstream` and `fmemopen`. Each of their streams is
-an msvcrt.dll stream over a temporary file the system deletes at close, and
-`fflush` and `fclose` copy its bytes to the caller's buffer. An `fmemopen`
+a stream of the C runtime on the line, else msvcrt.dll, over a temporary file
+the system deletes at close, and `fflush` and `fclose` copy its bytes to the
+caller's buffer. An `fmemopen`
 stream accepts writes past its size and keeps only `size` bytes of them.
 
 ### GCC

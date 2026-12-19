@@ -3,12 +3,14 @@
 //! library declares it CONST. A reference to such a name no input defines
 //! becomes a reference to `X` through its GOT slot, which keeps the slot the
 //! loader fills -- the import's address, not its thunk.
-//! When the link defines `X` the reference resolves to the definition, with
-//! the warning lld and MSVC's link give (LNK4217).
+//! A library in `libs` exporting `X` supplies it ahead of a definition in the
+//! link, as link.exe and lld-link resolve `__imp_X` from an import library
+//! before a local `X`; only when none does is the reference the definition's,
+//! with the warning they give (LNK4217).
 
 use super::got_relax::{self, GotUse};
 use super::link_err;
-use super::object::{NativeMachine, NativeObject, NativeSymSection, NativeSymbol};
+use super::object::{NativeMachine, NativeObject, NativeSymSection, NativeSymbol, SharedLibrary};
 use crate::c5::diag::Code;
 use crate::c5::error::C5Error;
 use crate::c5::object::elf_reloc_types::{
@@ -54,10 +56,11 @@ fn slot_form(machine: NativeMachine, text: &mut [u8], at: usize, rtype: u32) -> 
 }
 
 /// `None` when no input names an undefined import slot; `consts` are the
-/// CONST imports' names.
+/// CONST imports' names, and `libs` the libraries that supply a slot's name.
 pub(crate) fn bind_slot_reads(
     objs: &[NativeObject],
     consts: &BTreeSet<&str>,
+    libs: &[SharedLibrary],
 ) -> Result<Option<SlotReads>, C5Error> {
     let definer: BTreeMap<&str, &str> = (objs.iter())
         .flat_map(|o| o.symbols.iter().map(move |s| (s, o.source.as_str())))
@@ -88,7 +91,22 @@ pub(crate) fn bind_slot_reads(
             .filter_map(|(i, s)| Some((i, slot_of(s)?)))
             .collect();
         let mut target_of = BTreeMap::new();
-        for (i, target) in slots {
+        for (i, mut target) in slots {
+            let exporter = (libs.iter()).find(|l| {
+                !l.soname.is_empty()
+                    && l.machine == obj.machine
+                    && (l.exports.contains(&target) || l.data_exports.contains(&target))
+            });
+            if let Some(lib) = exporter.filter(|_| definer.contains_key(target.as_str())) {
+                let spelled = lib.export_symbols.get(&target).unwrap_or(&target);
+                let key = super::import_routes::route_key(spelled, &lib.soname);
+                let dll = (obj.dylibs.iter().position(|d| *d == lib.soname)).unwrap_or_else(|| {
+                    obj.dylibs.push(lib.soname.clone());
+                    obj.dylibs.len() - 1
+                });
+                obj.import_dylib_map.push((key.clone(), dll as u32));
+                target = key;
+            }
             let existing = (obj.symbols.iter()).position(|s| s.binding != 0 && s.name == target);
             let at = existing.unwrap_or_else(|| {
                 obj.symbols.push(NativeSymbol {

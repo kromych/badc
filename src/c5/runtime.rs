@@ -81,6 +81,12 @@ pub fn embedded_libc() -> &'static [(&'static str, &'static str)] {
     EMBEDDED_LIBC
 }
 
+/// The libc sources' definitions that wrap the C runtime's function of the
+/// same name, which they reach through its import slot: libc/lib/stdio_flush.c
+/// brings memstream.c's streams up to date in fflush and fclose. A header
+/// binding of the name is satisfied by the wrapper when the link holds it.
+pub const CRT_INTERPOSERS: [&str; 2] = ["fclose", "fflush"];
+
 /// The name an embedded source compiles under: its registry directory
 /// (`runtime`, `compiler-rt` or `libc`) and file name, joined with the
 /// target's path separator. Debug info and link maps show it.

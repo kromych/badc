@@ -1,4 +1,4 @@
-// POSIX.1-2008 open_memstream and fmemopen on Windows: an msvcrt FILE over
+// POSIX.1-2008 open_memstream and fmemopen on Windows: a C runtime FILE over
 // a temporary file the system deletes at close, whose bytes fflush and fclose
 // (stdio_flush.c) copy to the caller's buffer. An fmemopen stream keeps only
 // `size` bytes of what it is written; a stream holds less than 2 GiB.
@@ -15,7 +15,7 @@
 #include <string.h>
 #include <__badc_windows.h>
 
-int __c5_msvcrt_fflush(FILE *f);
+__declspec(dllimport) int __c5_crt_fflush(FILE *f) __asm__("fflush");
 extern int (*__c5_memstream_sync)(FILE *f, int closing);
 void __c5_lock_stream(FILE *f);
 void __c5_unlock_stream(FILE *f);
@@ -60,7 +60,7 @@ static FILE *temp_stream(const char *mode, const char *init, size_t n, size_t po
 // Copies the bytes of `s` to the caller's buffer and sets its size.
 static int copy_out(struct memstream *s) {
     int fd = _fileno(s->f);
-    if (__c5_msvcrt_fflush(s->f))
+    if (__c5_crt_fflush(s->f))
         return EOF;
     long long pos = _lseeki64(fd, 0, SEEK_CUR), len = _lseeki64(fd, 0, SEEK_END);
     if (pos < 0 || len < 0 || len >= INT_MAX)

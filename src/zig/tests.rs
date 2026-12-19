@@ -12971,6 +12971,40 @@ pub fn main() u8 {
     );
 }
 
+/// A for loop over a pointer to a tuple binds each field with its own
+/// type, at comptime and in an inline for.
+#[test]
+fn a_for_loop_over_a_tuple_pointer_binds_each_field() {
+    run_zig_both(
+        r#"
+fn lens(comptime list: anytype) [list.len]usize {
+    var out: [list.len]usize = undefined;
+    for (list, 0..) |kv, i| out[i] = kv.@"0".len;
+    return out;
+}
+fn keys(comptime list: anytype, dst: [][]const u8) void {
+    for (list, 0..) |kv, i| dst[i] = kv.@"0";
+}
+const pairs = &.{ .{ "Debug", 1 }, .{ "ReleaseSafe", 2 }, .{ "abc", 3 } };
+const total = blk: {
+    var ks: [pairs.len][]const u8 = undefined;
+    keys(pairs, &ks);
+    var n: usize = 0;
+    for (ks) |k| n += k.len;
+    break :blk n;
+};
+pub fn main() u8 {
+    const a = comptime lens(pairs);
+    var weights: usize = 0;
+    inline for (pairs) |kv| weights += kv.@"1" * kv.@"0".len;
+    // 5 + 11 + 3, then 1*5 + 2*11 + 3*3.
+    return @intCast(a[0] + a[1] + a[2] + total + weights - 38 - 36 + 42);
+}
+"#,
+        42,
+    );
+}
+
 #[test]
 fn an_inferred_error_set_holds_the_errors_its_function_returns() {
     run_zig_both(

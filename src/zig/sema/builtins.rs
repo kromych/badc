@@ -12,6 +12,13 @@ use crate::zig::span::Span;
 use crate::zig::types::*;
 
 use super::comptime_val::*;
+
+/// A sequence's typed elements and, when they share one, the element type
+/// and sentinel.
+pub(crate) type SeqElems = (
+    Vec<(ComptimeVal, TypeId)>,
+    Option<(TypeId, Option<Sentinel>)>,
+);
 use super::eval::{EvalEnv, EvalFrame, LocalSlot, const_env};
 use super::layout::LayoutReason;
 use super::{ContainerData, DeclBinding, EvalSite, Sema, collect_decl_map};
@@ -2065,6 +2072,31 @@ impl Sema {
     /// The elements of the sequence `v`; an undefined array or tuple has
     /// undefined elements. A pointer to an array into a longer one holds no
     /// length of its own: its type gives it.
+    /// Types the elements `seq_elems` gives for a sequence of type `ty`,
+    /// a single-item pointer standing for its pointee. Also gives the element
+    /// type and sentinel when every element has the same type.
+    pub(crate) fn typed_seq_elems(&mut self, ty: TypeId, list: Vec<ComptimeVal>) -> SeqElems {
+        let seq_ty = match self.types.get(ty) {
+            TypeKind::Pointer(p) if p.size == PtrSize::One => p.child,
+            _ => ty,
+        };
+        self.ensure_fields(seq_ty);
+        let (elem_ty, sent) = match self.types.get(seq_ty).clone() {
+            TypeKind::Struct(s) if s.is_tuple => {
+                let elems = (list.into_iter().enumerate())
+                    .map(|(i, v)| (v, s.fields.get(i).map_or(TypeId::U8, |f| f.ty)))
+                    .collect();
+                return (elems, None);
+            }
+            TypeKind::Array(a) => (a.child, a.sentinel),
+            TypeKind::Vector(v) => (v.child, None),
+            TypeKind::Pointer(p) => (p.child, p.sentinel),
+            _ => (TypeId::U8, None),
+        };
+        let elems = list.into_iter().map(|v| (v, elem_ty)).collect();
+        (elems, Some((elem_ty, sent)))
+    }
+
     pub fn seq_elems(&mut self, v: &TypedComptime) -> Option<Vec<ComptimeVal>> {
         self.ensure_type_laid_out(v.ty);
         let len = match (&v.val, self.types.get(v.ty)) {

@@ -4812,29 +4812,7 @@ impl Sema {
                     };
                     self.ensure_fields(v.ty);
                     let elems = self.seq_elems(&v).unwrap_or_default();
-                    let typed_elems: Vec<(ComptimeVal, TypeId)> = match self.types.get(v.ty).clone()
-                    {
-                        TypeKind::Struct(s) if s.is_tuple => elems
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, ev)| {
-                                let ft = s.fields.get(i).map(|f| f.ty).unwrap_or(TypeId::U8);
-                                (ev, ft)
-                            })
-                            .collect(),
-                        other => {
-                            let elem_ty = match other {
-                                TypeKind::Array(a) => a.child,
-                                TypeKind::Vector(vi) => vi.child,
-                                TypeKind::Pointer(p) => match self.types.get(p.child) {
-                                    TypeKind::Array(a) if p.size == PtrSize::One => a.child,
-                                    _ => p.child,
-                                },
-                                _ => TypeId::U8,
-                            };
-                            elems.into_iter().map(|ev| (ev, elem_ty)).collect()
-                        }
-                    };
+                    let (typed_elems, _) = self.typed_seq_elems(v.ty, elems);
                     let slot_base = match &v.val {
                         ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset })
                         | ComptimeVal::Slice {

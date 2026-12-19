@@ -9287,36 +9287,7 @@ impl<'a> FnAnalyzer<'a> {
                             return self.void_expr(span);
                         }
                         self.sema.ensure_fields(cv.ty);
-                        let (typed_list, uniform_elem) = match self.sema.types.get(cv.ty).clone() {
-                            TypeKind::Struct(s) if s.is_tuple => (
-                                list.into_iter()
-                                    .enumerate()
-                                    .map(|(i, v)| {
-                                        let ft =
-                                            s.fields.get(i).map(|f| f.ty).unwrap_or(TypeId::U8);
-                                        (v, ft)
-                                    })
-                                    .collect::<Vec<_>>(),
-                                None,
-                            ),
-                            other => {
-                                let (elem_ty, sent) = match other {
-                                    TypeKind::Array(a) => (a.child, a.sentinel),
-                                    TypeKind::Vector(v) => (v.child, None),
-                                    TypeKind::Pointer(p) => match self.sema.types.get(p.child) {
-                                        TypeKind::Array(a) if p.size == PtrSize::One => {
-                                            (a.child, a.sentinel)
-                                        }
-                                        _ => (p.child, p.sentinel),
-                                    },
-                                    _ => (TypeId::U8, None),
-                                };
-                                (
-                                    list.into_iter().map(|v| (v, elem_ty)).collect::<Vec<_>>(),
-                                    Some((elem_ty, sent)),
-                                )
-                            }
-                        };
+                        let (typed_list, uniform_elem) = self.sema.typed_seq_elems(cv.ty, list);
                         let base = if captures.get(idx).is_some_and(|c| c.is_ptr)
                             && !typed_list.is_empty()
                         {

@@ -4,7 +4,6 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use super::FuncEmitter;
-use crate::c5::codegen::wasm::GLOBAL_STACK_POINTER;
 use crate::c5::codegen::wasm::abi::{ParamLowering, ReturnLowering};
 use crate::c5::codegen::wasm::cfg::{
     BranchAction, StructNode, StructTerm, StructuredCfg, phi_edge_moves,
@@ -38,11 +37,11 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         if self.layout.needs_stack {
             let fp = self.layout.fp_local.expect("fp local");
             if let Some(saved_sp) = self.layout.saved_sp_local {
-                self.enc.global_get(GLOBAL_STACK_POINTER);
+                self.emit_sp_get();
                 self.enc.local_set(saved_sp);
             }
             if self.layout.frame_bytes > 0 || self.layout.frame_align > 16 {
-                self.enc.global_get(GLOBAL_STACK_POINTER);
+                self.emit_sp_get();
                 if self.layout.frame_bytes > 0 {
                     self.enc.i32_const(self.layout.frame_bytes as i32);
                     self.enc.op(op::I32_SUB);
@@ -53,9 +52,9 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                     self.enc.op(op::I32_AND);
                 }
                 self.enc.local_tee(fp);
-                self.enc.global_set(GLOBAL_STACK_POINTER);
+                self.emit_sp_set();
             } else {
-                self.enc.global_get(GLOBAL_STACK_POINTER);
+                self.emit_sp_get();
                 self.enc.local_set(fp);
             }
         }
@@ -137,13 +136,13 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         }
         if let Some(saved_sp) = self.layout.saved_sp_local {
             self.enc.local_get(saved_sp);
-            self.enc.global_set(GLOBAL_STACK_POINTER);
+            self.emit_sp_set();
         } else if self.layout.frame_bytes > 0 {
             let fp = self.layout.fp_local.expect("fp local");
             self.enc.local_get(fp);
             self.enc.i32_const(self.layout.frame_bytes as i32);
             self.enc.op(op::I32_ADD);
-            self.enc.global_set(GLOBAL_STACK_POINTER);
+            self.emit_sp_set();
         }
     }
 

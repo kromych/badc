@@ -152,6 +152,13 @@ pub use linker::{
     ArchiveMember, IndexedArchive, elf_archive_symbols, is_arm64x_archive, read_archive,
     rescan_members, write_archive,
 };
+#[cfg(all(feature = "linker", feature = "std", feature = "target-wasm"))]
+#[allow(unused_imports)]
+pub use linker::{
+    WasmArchiveMember, WasmLinkItem, WasmLinkOptions, WasmObjDataSeg, WasmObjExport, WasmObjFunc,
+    WasmObjImport, WasmObject, is_wasm_binary, is_wasm_object, link_wasm_items, link_wasm_objects,
+    parse_wasm_object, wasm_archive_symbols,
+};
 #[cfg(all(feature = "linker", feature = "std"))]
 #[allow(unused_imports)]
 pub use linker::{is_ld_invocation, ld_identity, os_error_text, run_ld, script_unreadable};

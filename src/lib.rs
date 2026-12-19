@@ -221,3 +221,9 @@ pub use c5::{
     RuntimeAbi, RuntimeSet, SOURCE_FINGERPRINT, bind_runtime_entry, embedded_runtime_set,
     generate_runtime_set, runtime_emit_options, runtime_variants,
 };
+#[cfg(all(feature = "linker", feature = "std", feature = "target-wasm"))]
+pub use c5::{
+    WasmArchiveMember, WasmLinkItem, WasmLinkOptions, WasmObjDataSeg, WasmObjExport, WasmObjFunc,
+    WasmObjImport, WasmObject, is_wasm_binary, is_wasm_object, link_wasm_items, link_wasm_objects,
+    parse_wasm_object, wasm_archive_symbols,
+};

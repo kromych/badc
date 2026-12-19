@@ -24,6 +24,18 @@ impl ValType {
         self as u8
     }
 
+    pub(crate) const fn from_byte(b: u8) -> Option<Self> {
+        match b {
+            0x7F => Some(ValType::I32),
+            0x7E => Some(ValType::I64),
+            0x7D => Some(ValType::F32),
+            0x7C => Some(ValType::F64),
+            0x7B => Some(ValType::V128),
+            0x70 => Some(ValType::FuncRef),
+            _ => None,
+        }
+    }
+
     pub(crate) const fn wat_name(self) -> &'static str {
         match self {
             ValType::I32 => "i32",
@@ -86,6 +98,7 @@ pub(crate) mod section {
     pub(crate) const ELEMENT: u8 = 9;
     pub(crate) const CODE: u8 = 10;
     pub(crate) const DATA: u8 = 11;
+    pub(crate) const DATA_COUNT: u8 = 12;
 }
 
 /// Standard Wasm export/import descriptor kinds.
@@ -112,7 +125,6 @@ pub(crate) fn write_u32_leb(out: &mut Vec<u8>, mut val: u32) {
 }
 
 /// Append fixed 5-byte unsigned LEB128 encoding (for relocatable `.o` slots).
-#[allow(dead_code)]
 pub(crate) fn write_u32_leb_padded5(out: &mut Vec<u8>, mut val: u32) {
     for i in 0..5 {
         let mut byte = (val & 0x7F) as u8;
@@ -121,6 +133,19 @@ pub(crate) fn write_u32_leb_padded5(out: &mut Vec<u8>, mut val: u32) {
             byte |= 0x80;
         }
         out.push(byte);
+    }
+}
+
+/// Overwrite a 5-byte padded unsigned LEB128 slot in place during linking.
+#[cfg_attr(not(feature = "linker"), allow(dead_code))]
+pub(crate) fn patch_u32_leb_padded5(buf: &mut [u8], off: usize, mut val: u32) {
+    for i in 0..5 {
+        let mut byte = (val & 0x7F) as u8;
+        val >>= 7;
+        if i < 4 {
+            byte |= 0x80;
+        }
+        buf[off + i] = byte;
     }
 }
 
@@ -138,7 +163,6 @@ pub(crate) fn write_i32_leb(out: &mut Vec<u8>, mut val: i32) {
 }
 
 /// Append fixed 5-byte signed LEB128 encoding (for relocatable `.o` slots).
-#[allow(dead_code)]
 pub(crate) fn write_i32_leb_padded5(out: &mut Vec<u8>, mut val: i32) {
     for i in 0..5 {
         let mut byte = (val & 0x7F) as u8;
@@ -147,6 +171,19 @@ pub(crate) fn write_i32_leb_padded5(out: &mut Vec<u8>, mut val: i32) {
             byte |= 0x80;
         }
         out.push(byte);
+    }
+}
+
+/// Overwrite a 5-byte padded signed LEB128 slot in place during linking.
+#[cfg_attr(not(feature = "linker"), allow(dead_code))]
+pub(crate) fn patch_i32_leb_padded5(buf: &mut [u8], off: usize, mut val: i32) {
+    for i in 0..5 {
+        let mut byte = (val & 0x7F) as u8;
+        val >>= 7;
+        if i < 4 {
+            byte |= 0x80;
+        }
+        buf[off + i] = byte;
     }
 }
 
@@ -274,10 +311,29 @@ impl WasmEncoder {
         write_u32_leb(&mut self.buf, func_idx);
     }
 
+    /// Emit `call` with a 5-byte padded u32 LEB immediate; returns operand byte offset.
+    pub(crate) fn call_padded5(&mut self, func_idx: u32) -> u32 {
+        self.buf.push(0x10);
+        let off = self.buf.len() as u32;
+        write_u32_leb_padded5(&mut self.buf, func_idx);
+        off
+    }
+
     pub(crate) fn call_indirect(&mut self, type_idx: u32, table_idx: u32) {
         self.buf.push(0x11);
         write_u32_leb(&mut self.buf, type_idx);
         write_u32_leb(&mut self.buf, table_idx);
+    }
+
+    /// Emit `call_indirect` with two 5-byte padded u32 LEB immediates; returns
+    /// `(type_operand_offset, table_operand_offset)`.
+    pub(crate) fn call_indirect_padded5(&mut self, type_idx: u32, table_idx: u32) -> (u32, u32) {
+        self.buf.push(0x11);
+        let ty_off = self.buf.len() as u32;
+        write_u32_leb_padded5(&mut self.buf, type_idx);
+        let tbl_off = self.buf.len() as u32;
+        write_u32_leb_padded5(&mut self.buf, table_idx);
+        (ty_off, tbl_off)
     }
 
     // ---- Parametric ----
@@ -312,9 +368,23 @@ impl WasmEncoder {
         write_u32_leb(&mut self.buf, idx);
     }
 
+    pub(crate) fn global_get_padded5(&mut self, idx: u32) -> u32 {
+        self.buf.push(0x23);
+        let off = self.buf.len() as u32;
+        write_u32_leb_padded5(&mut self.buf, idx);
+        off
+    }
+
     pub(crate) fn global_set(&mut self, idx: u32) {
         self.buf.push(0x24);
         write_u32_leb(&mut self.buf, idx);
+    }
+
+    pub(crate) fn global_set_padded5(&mut self, idx: u32) -> u32 {
+        self.buf.push(0x24);
+        let off = self.buf.len() as u32;
+        write_u32_leb_padded5(&mut self.buf, idx);
+        off
     }
 
     // ---- Memory ----
@@ -460,6 +530,13 @@ impl WasmEncoder {
     pub(crate) fn i32_const(&mut self, val: i32) {
         self.buf.push(0x41);
         write_i32_leb(&mut self.buf, val);
+    }
+
+    pub(crate) fn i32_const_padded5(&mut self, val: i32) -> u32 {
+        self.buf.push(0x41);
+        let off = self.buf.len() as u32;
+        write_i32_leb_padded5(&mut self.buf, val);
+        off
     }
 
     pub(crate) fn i64_const(&mut self, val: i64) {

@@ -16,11 +16,11 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         target_pc: usize,
         call: &CallOperands,
     ) -> Result<(), C5Error> {
-        let (wasm_idx, target_sig, callee_variadic, callee_ret) =
+        let (wasm_idx, target_sig, callee_variadic, callee_ret, sym_ov) =
             self.resolve_direct_callee(v, target_pc, call)?;
         let site = call_abi(call, &self.func.agg_descs, self.ctx.target, callee_variadic);
         self.push_call_args_matching(call, &site.fixed_params, &target_sig, callee_variadic);
-        self.enc.call(wasm_idx);
+        self.emit_call_idx_sym(wasm_idx, sym_ov);
         self.finish_call_result(v, call, callee_ret, &target_sig.results);
         Ok(())
     }
@@ -32,13 +32,12 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         callee_variadic: bool,
         call: &CallOperands,
     ) -> Result<(), C5Error> {
-        self.ctx.has_indirect_call = true;
         let variadic = callee_variadic || call.callee_variadic;
         let site = call_abi(call, &self.func.agg_descs, self.ctx.target, variadic);
         let type_idx = self.ctx.intern_type(site.sig.clone());
         self.push_call_args_matching(call, &site.fixed_params, &site.sig, variadic);
         self.emit_i32(target);
-        self.enc.call_indirect(type_idx, 0);
+        self.emit_call_indirect_idx(type_idx);
         self.finish_call_result(v, call, site.ret, &site.sig.results);
         Ok(())
     }
@@ -79,7 +78,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         let variadic = call.callee_variadic || call.fixed_args < call.args.len();
         let site = call_abi(call, &self.func.agg_descs, self.ctx.target, variadic);
         self.push_call_args_matching(call, &site.fixed_params, &target_sig, variadic);
-        self.enc.call(wasm_idx);
+        self.emit_call_idx(wasm_idx);
         self.finish_call_result(v, call, site.ret, &target_sig.results);
         Ok(())
     }
@@ -99,7 +98,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 self.emit_zero(ty);
             }
         }
-        self.enc.call(wasm_idx);
+        self.emit_call_idx(wasm_idx);
         match (target_sig.results.first(), self.abi.sig.results.first()) {
             (Some(&got), Some(&want)) => self.emit_convert(got, want),
             (Some(_), None) => self.enc.drop_(),
@@ -116,22 +115,24 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         v: ValueId,
         target_pc: usize,
         call: &CallOperands,
-    ) -> Result<(u32, WasmFuncType, bool, ReturnLowering), C5Error> {
+    ) -> Result<(u32, WasmFuncType, bool, ReturnLowering, Option<u32>), C5Error> {
         if let Some(&sym_idx) = self.extern_call_map.get(&v) {
             let sym = &self.ctx.program.symbols[sym_idx as usize];
             let name = sym.link_name();
+            let sym_ov = self.ctx.reloc.fn_sym_by_name.get(name).copied();
             if let Some((wasm_idx, abi)) = self.ctx.func_by_name.get(name) {
                 return Ok((
                     *wasm_idx,
                     abi.sig.clone(),
                     abi.varargs_wasm_param.is_some(),
                     abi.ret,
+                    sym_ov,
                 ));
             }
             if let Some((wasm_idx, sig)) = self.ctx.import_by_name.get(name) {
                 let variadic = sym.is_variadic() || call.callee_variadic;
                 let site = call_abi(call, &self.func.agg_descs, self.ctx.target, variadic);
-                return Ok((*wasm_idx, sig.clone(), variadic, site.ret));
+                return Ok((*wasm_idx, sig.clone(), variadic, site.ret, sym_ov));
             }
             return Err(C5Error::hard(
                 Code::UNDEFINED_SYMBOL,
@@ -146,12 +147,13 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 abi.sig.clone(),
                 abi.varargs_wasm_param.is_some(),
                 abi.ret,
+                None,
             ));
         }
         if let Some((wasm_idx, sig)) = self.ctx.import_by_ent_pc.get(&key) {
             let variadic = call.callee_variadic || call.fixed_args < call.args.len();
             let site = call_abi(call, &self.func.agg_descs, self.ctx.target, variadic);
-            return Ok((*wasm_idx, sig.clone(), variadic, site.ret));
+            return Ok((*wasm_idx, sig.clone(), variadic, site.ret, None));
         }
         if let Some((_, name)) = self
             .ctx
@@ -160,18 +162,20 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             .iter()
             .find(|(pc, _)| *pc == target_pc)
         {
+            let sym_ov = self.ctx.reloc.fn_sym_by_name.get(name).copied();
             if let Some((wasm_idx, abi)) = self.ctx.func_by_name.get(name) {
                 return Ok((
                     *wasm_idx,
                     abi.sig.clone(),
                     abi.varargs_wasm_param.is_some(),
                     abi.ret,
+                    sym_ov,
                 ));
             }
             if let Some((wasm_idx, sig)) = self.ctx.import_by_name.get(name) {
                 let variadic = call.callee_variadic || call.fixed_args < call.args.len();
                 let site = call_abi(call, &self.func.agg_descs, self.ctx.target, variadic);
-                return Ok((*wasm_idx, sig.clone(), variadic, site.ret));
+                return Ok((*wasm_idx, sig.clone(), variadic, site.ret, sym_ov));
             }
             return Err(C5Error::hard(
                 Code::UNDEFINED_SYMBOL,

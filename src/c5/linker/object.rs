@@ -1498,11 +1498,22 @@ pub fn is_elf_object(bytes: &[u8]) -> bool {
 }
 
 /// True when `bytes` is a relocatable object in a format the linker
-/// reads: ELF `ET_REL`, Mach-O `MH_OBJECT` or a COFF object.
+/// reads: ELF `ET_REL`, Mach-O `MH_OBJECT`, COFF, or WebAssembly `linking` v2.
 pub fn is_native_object(bytes: &[u8]) -> bool {
+    let is_wasm = {
+        #[cfg(feature = "target-wasm")]
+        {
+            super::wasm_object::is_wasm_object(bytes)
+        }
+        #[cfg(not(feature = "target-wasm"))]
+        {
+            false
+        }
+    };
     (is_elf_object(bytes) && bytes.get(16..18) == Some(&ET_REL.to_le_bytes()))
         || super::mach_o_object::is_mach_o_object(bytes)
         || super::coff_object::is_coff_object(bytes)
+        || is_wasm
 }
 
 /// Parse a relocatable object of any format the linker reads,
@@ -1541,6 +1552,9 @@ pub fn detect_binary_format(bytes: &[u8]) -> Option<BinaryFormat> {
     }
     if &bytes[0..4] == b"\x7fELF" {
         return Some(BinaryFormat::Elf);
+    }
+    if &bytes[0..4] == b"\x00asm" {
+        return Some(BinaryFormat::Wasm);
     }
     let magic = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
     match magic {

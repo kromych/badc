@@ -655,7 +655,8 @@ fn wasm32_imports_exports_and_constructors() {
 }
 
 #[test]
-fn wasm32_unsupported_relocatable_and_return_address() {
+#[cfg(feature = "linker")]
+fn wasm32_relocatable_object_and_unsupported_return_address() {
     let copts = CompileOptions {
         freestanding: true,
         ..Default::default()
@@ -671,13 +672,16 @@ fn wasm32_unsupported_relocatable_and_return_address() {
         output_kind: OutputKind::Relocatable,
         ..Default::default()
     };
-    let err = emit_native_reporting(prog, Target::Wasm32, nopts, None)
-        .err()
-        .expect("a relocatable wasm32 object is refused");
-    assert_eq!(
-        err.diagnostics().first().map(|d| d.code),
-        Some(Code::UNSUPPORTED)
+    let emitted = emit_native_reporting(prog, Target::Wasm32, nopts, None)
+        .expect("relocatable wasm .o emission");
+    assert!(
+        crate::c5::linker::is_wasm_object(&emitted.image),
+        "relocatable wasm .o must carry linking v2 custom section"
     );
+    let parsed = crate::c5::linker::parse_wasm_object(&emitted.image, "unit.o")
+        .expect("parse relocatable wasm .o");
+    assert_eq!(parsed.funcs.len(), 1);
+    assert_eq!(parsed.funcs[0].name, "main");
 
     let ra_prog = Compiler::with_options(
         "int main(void) { return __builtin_return_address(0) != 0; }".to_string(),
@@ -697,6 +701,150 @@ fn wasm32_unsupported_relocatable_and_return_address() {
         err.diagnostics().first().map(|d| d.code),
         Some(Code::UNSUPPORTED)
     );
+}
+
+/// The `reloc.*` relocation types of the WebAssembly Tool Conventions linking
+/// format, and those among them that carry an addend.
+const TOOL_CONVENTIONS_RELOC_TYPES: core::ops::RangeInclusive<u8> = 0..=26;
+const TOOL_CONVENTIONS_ADDEND_TYPES: &[u8] = &[3, 4, 5, 8, 9, 11, 14, 15, 16, 17, 21, 22, 23, 25];
+
+pub(super) fn read_u32_leb(bytes: &[u8], pos: &mut usize) -> u32 {
+    let mut res = 0u32;
+    let mut shift = 0u32;
+    while *pos < bytes.len() {
+        let b = bytes[*pos];
+        *pos += 1;
+        res |= u32::from(b & 0x7F) << shift;
+        if b & 0x80 == 0 {
+            break;
+        }
+        shift += 7;
+    }
+    res
+}
+
+/// The relocation types the `reloc.*` sections of object `bytes` use.
+pub(super) fn object_reloc_types(bytes: &[u8], what: &str) -> std::collections::BTreeSet<u8> {
+    object_relocs(bytes, what)
+        .into_iter()
+        .map(|(_, kind)| kind)
+        .collect()
+}
+
+/// The offset and type of each entry of the `reloc.*` sections of object
+/// `bytes`; panics on a type outside the Tool Conventions set or an entry
+/// that does not end where its section does.
+fn object_relocs(bytes: &[u8], what: &str) -> Vec<(usize, u8)> {
+    let mut relocs = Vec::new();
+    let mut pos = 8usize;
+    while pos < bytes.len() {
+        let id = bytes[pos];
+        pos += 1;
+        let len = read_u32_leb(bytes, &mut pos) as usize;
+        let end = pos + len;
+        if id == 0 {
+            let mut p = pos;
+            let name_len = read_u32_leb(bytes, &mut p) as usize;
+            let name = &bytes[p..p + name_len];
+            p += name_len;
+            if name.starts_with(b"reloc.") {
+                read_u32_leb(bytes, &mut p);
+                for _ in 0..read_u32_leb(bytes, &mut p) {
+                    let kind = bytes[p];
+                    relocs.push((p, kind));
+                    p += 1;
+                    assert!(
+                        TOOL_CONVENTIONS_RELOC_TYPES.contains(&kind),
+                        "{what}: relocation type {kind} is not a Tool Conventions type"
+                    );
+                    read_u32_leb(bytes, &mut p);
+                    read_u32_leb(bytes, &mut p);
+                    if TOOL_CONVENTIONS_ADDEND_TYPES.contains(&kind) {
+                        while bytes[p] & 0x80 != 0 {
+                            p += 1;
+                        }
+                        p += 1;
+                    }
+                }
+                assert_eq!(p, end, "{what}: `reloc.*` entries end inside their section");
+            }
+        }
+        pos = end;
+    }
+    relocs
+}
+
+/// A static initializer holding a function's address plus an offset, in
+/// `.data` and in `.tdata`, survives a relocatable object and a link: the
+/// table index relocation carries no addend, so the object adds it at startup.
+#[test]
+#[cfg(feature = "linker")]
+fn wasm32_function_address_plus_offset_survives_an_object_and_a_link() {
+    const SRC: &str = r#"
+        static int f(void) { return 7; }
+        int g(void) { return 9; }
+        __attribute__((weak)) int absent_fn(void);
+        char *p = (char *)&f + 4;
+        char *q = (char *)g + 12;
+        char *absent_4 = (char *)absent_fn + 4;
+        int (*fp)(void) = f;
+        _Thread_local char *tp = (char *)&g + 8;
+        int entry_run(void) {
+            if (p - 4 != (char *)&f) return 1;
+            if (q - 12 != (char *)g) return 2;
+            if (fp() != 7) return 3;
+            if (tp - 8 != (char *)&g) return 4;
+            if (absent_4 != (char *)0 + 4) return 5;
+            return 0;
+        }
+    "#;
+    let mut runner = NodeRunner::spawn();
+    for optimize in [false, true] {
+        let copts = CompileOptions {
+            freestanding: true,
+            no_entry_point: true,
+            ..Default::default()
+        };
+        let prog = Compiler::with_options(SRC.to_string(), Target::Wasm32, copts)
+            .compile()
+            .expect("compile");
+        let nopts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            optimize,
+            ..Default::default()
+        };
+        let obj = emit_native_reporting(prog, Target::Wasm32, nopts, None)
+            .unwrap_or_else(|e| panic!("optimize={optimize}: {e}"));
+        let seen = object_reloc_types(&obj.image, &format!("optimize={optimize}"));
+        for kind in [2, 4] {
+            assert!(
+                seen.contains(&kind),
+                "optimize={optimize}: no type {kind} in {seen:?}"
+            );
+        }
+        let mut unknown = obj.image.clone();
+        unknown[object_relocs(&obj.image, "unit.o")[0].0] = 0x7E;
+        assert!(
+            crate::c5::linker::parse_wasm_object(&unknown, "unknown.o").is_err(),
+            "a relocation type outside the Tool Conventions set was accepted"
+        );
+        let parsed = crate::c5::linker::parse_wasm_object(&obj.image, "unit.o")
+            .expect("parse relocatable wasm .o");
+        let options = crate::c5::linker::WasmLinkOptions {
+            no_entry: true,
+            exports: vec!["entry_run".to_string(), "__wasm_call_ctors".to_string()],
+            ..Default::default()
+        };
+        let module = crate::c5::linker::link_wasm_objects(vec![parsed], &options)
+            .unwrap_or_else(|e| panic!("optimize={optimize}: link: {e}"));
+        let Some(runner) = runner.as_mut() else {
+            continue;
+        };
+        match runner.run(&module, "entry_run", &[], Some(&[]), "") {
+            NodeRunResult::Ok(v) => assert_eq!(v, 0, "optimize={optimize}"),
+            NodeRunResult::Err { kind, msg } => panic!("optimize={optimize}: {kind}: {msg}"),
+        }
+    }
 }
 
 #[test]

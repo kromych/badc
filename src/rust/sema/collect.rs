@@ -601,6 +601,12 @@ impl Sema {
                         if is_priv {
                             self.modules[mod_id].private_submodules.insert(bind.clone());
                         }
+                        if mod_id == self.modules[mod_id].crate_root {
+                            self.crate_root_deps
+                                .entry(mod_id)
+                                .or_default()
+                                .insert(bind.clone(), em);
+                        }
                         self.modules[mod_id].submodules.insert(bind, em);
                     }
                 }

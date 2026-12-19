@@ -1732,6 +1732,36 @@ pub mod io {
             }
         }
     }
+    #[cfg(windows)]
+    impl<'a> IsTerminal for crate::os::windows::io::BorrowedHandle<'a> {
+        fn is_terminal(&self) -> bool {
+            __win_handle_is_terminal(
+                <crate::os::windows::io::BorrowedHandle<'a> as crate::os::windows::io::AsRawHandle>::as_raw_handle(self),
+            )
+        }
+    }
+    #[cfg(windows)]
+    impl IsTerminal for crate::os::windows::io::OwnedHandle {
+        fn is_terminal(&self) -> bool {
+            __win_handle_is_terminal(
+                <crate::os::windows::io::OwnedHandle as crate::os::windows::io::AsRawHandle>::as_raw_handle(self),
+            )
+        }
+    }
+    #[cfg(not(windows))]
+    impl<'a> IsTerminal for crate::os::fd::BorrowedFd<'a> {
+        fn is_terminal(&self) -> bool {
+            let fd = self.__raw();
+            if fd < 0 { false } else { unsafe { isatty(fd) != 0 } }
+        }
+    }
+    #[cfg(not(windows))]
+    impl IsTerminal for crate::os::fd::OwnedFd {
+        fn is_terminal(&self) -> bool {
+            let fd = <crate::os::fd::OwnedFd as crate::os::fd::AsFd>::as_fd(self).__raw();
+            if fd < 0 { false } else { unsafe { isatty(fd) != 0 } }
+        }
+    }
 
     pub fn read_to_string<R: Read>(mut reader: R) -> Result<String> {
         let mut s = String::new();
@@ -2549,7 +2579,7 @@ pub mod path {
         }
         pub fn parent(&self) -> Option<&Path> {
             let bs = self.as_os_str().as_encoded_bytes();
-            let root = __win_root_len(bs);
+            let root = __win_root_len(bs).max(__win_prefix_len(bs));
             let mut end = bs.len();
             while end > root.max(1) && __is_sep(bs[end - 1]) {
                 end -= 1;
@@ -2572,7 +2602,7 @@ pub mod path {
         }
         pub fn file_name(&self) -> Option<&OsStr> {
             let bs = self.as_os_str().as_encoded_bytes();
-            let root = __win_root_len(bs);
+            let root = __win_root_len(bs).max(__win_prefix_len(bs));
             let mut end = bs.len();
             loop {
                 while end > root && __is_sep(bs[end - 1]) {

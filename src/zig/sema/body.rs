@@ -9684,11 +9684,13 @@ impl<'a> FnAnalyzer<'a> {
 
         // The values `break`s to the label give are results too, `{}` for a
         // `break` with no operand.
+        let mut breaks = false;
         if label.is_some()
             && let Some(sc) = self.scopes.pop()
             && sc.breaks > 0
         {
             let bt = sc.break_ty.unwrap_or(TypeId::VOID);
+            breaks = true;
             res_ty = Some(match res_ty {
                 Some(rt) => self.merge_type(fixed, rt, bt),
                 None => bt,
@@ -9722,6 +9724,19 @@ impl<'a> FnAnalyzer<'a> {
             if c.body.ty != TypeId::NORETURN {
                 let old = core::mem::replace(&mut c.body, self.void_expr(span));
                 c.body = self.coerce_hir(old, final_ty);
+            }
+        }
+        // Each `break` was coerced to the peer type of the ones before it.
+        if let Some(lid) = sw_label.filter(|_| breaks)
+            && final_ty != TypeId::VOID
+            && final_ty != TypeId::NORETURN
+        {
+            for body in cases
+                .iter_mut()
+                .map(|c| &mut c.body)
+                .chain(else_hir.as_mut())
+            {
+                self.coerce_breaks_in_expr(body, lid, final_ty);
             }
         }
         let else_c = else_hir.map(|e| {

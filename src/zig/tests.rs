@@ -11415,6 +11415,39 @@ pub fn main() u8 {
     );
 }
 
+/// Each `break` of a runtime labeled switch is coerced to the peer type of
+/// all of them, not of the ones before it: a tuple with a comptime field
+/// joins a tuple of runtime fields.
+#[test]
+fn a_labeled_switch_coerces_each_break_to_the_peer_type() {
+    run_zig_both(
+        r#"
+noinline fn split(k: u8, line: u32, names: []const u8) u32 {
+    const t = blk: switch (k) {
+        0 => break :blk .{ line, &.{} },
+        else => break :blk .{ line + 1, names },
+    };
+    return t[0] + @as(u32, @intCast(t[1].len));
+}
+noinline fn widen(k: u8) u32 {
+    const v = blk: switch (k) {
+        0 => break :blk @as(u8, 200),
+        else => break :blk @as(u32, 70000),
+    };
+    return v;
+}
+pub fn main() u8 {
+    var junk: [64]u8 = @splat(0xff);
+    _ = &junk;
+    if (split(0, 5, "ab") != 5 or split(1, 5, "ab") != 8) return 1;
+    if (widen(0) != 200 or widen(1) != 70000) return 2;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
 /// A declaration whose initializer does not complete ends its block: what
 /// follows is not analyzed, as after a `noreturn` expression statement.
 #[test]

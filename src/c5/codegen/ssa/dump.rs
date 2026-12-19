@@ -70,7 +70,6 @@ impl SsaDump {
 
 /// The text of SSA the allocator has not placed: every value's place
 /// prints as `-`.
-#[cfg(any(test, feature = "codegen_test"))]
 pub(crate) fn dump_ssa(func: &FunctionSsa, alloc: Option<&Allocation>) -> String {
     let mut out = SsaDump::default();
     write_ssa(&mut out, func, alloc);

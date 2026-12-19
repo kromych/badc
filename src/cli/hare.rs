@@ -145,6 +145,8 @@ struct HareCli {
     warnings: WarningOptions,
     inputs: Vec<PathBuf>,
     prog_args: Vec<String>,
+    /// Libraries `-l` names, linked into an executable.
+    libs: Vec<String>,
 }
 
 pub(crate) fn parse_target(s: &str) -> Result<Target, String> {
@@ -156,11 +158,8 @@ pub(crate) fn parse_target(s: &str) -> Result<Target, String> {
 /// preserve the host OS when `badc` supports that `(os, arch)` pair.
 pub(crate) fn parse_target_with_host(s: &str, preserve_host_os: bool) -> Result<Target, String> {
     match s {
-        "linux-x64" => Ok(Target::LinuxX64),
-        "linux-aarch64" => Ok(Target::LinuxAarch64),
-        "macos-aarch64" | "darwin-aarch64" => Ok(Target::MacOSAarch64),
-        "windows-x64" | "win64" => Ok(Target::WindowsX64),
-        "windows-aarch64" => Ok(Target::WindowsAarch64),
+        "darwin-aarch64" => Ok(Target::MacOSAarch64),
+        "win64" => Ok(Target::WindowsX64),
         "x86_64" | "x64" | "amd64" => {
             if preserve_host_os
                 && matches!(Target::host(), Target::WindowsX64 | Target::WindowsAarch64)
@@ -181,7 +180,7 @@ pub(crate) fn parse_target_with_host(s: &str, preserve_host_os: bool) -> Result<
                 Ok(Target::LinuxAarch64)
             }
         }
-        _ => Err(format!("unknown target/architecture '{s}'")),
+        _ => Target::parse(Some(s)).ok_or_else(|| format!("unknown target/architecture '{s}'")),
     }
 }
 
@@ -198,6 +197,7 @@ fn usage() -> &'static str {
        -M <path>        Module path prefix stripped from abort/diagnostic paths\n\
        -a <arch>        Target architecture (x86_64, aarch64)\n\
        --target=<t>     Target platform (linux-x64, linux-aarch64, macos-aarch64, windows-x64, windows-aarch64)\n\
+       -l <name>        Link the named library into the executable\n\
        -c               Emit relocatable object file (.o)\n\
        -S               Emit assembly listing (.s)\n\
        -o <path>        Output file path ('-' for stdout with -S)\n\
@@ -233,6 +233,7 @@ fn parse_hare_args(args: &[String]) -> Result<Option<HareCli>, String> {
         warnings: WarningOptions::default(),
         inputs: Vec::new(),
         prog_args: Vec::new(),
+        libs: Vec::new(),
     };
     let mut i = 0;
     while i < args.len() {
@@ -278,6 +279,7 @@ fn parse_hare_args(args: &[String]) -> Result<Option<HareCli>, String> {
             "-D" => cli.defines.push(next_val(&mut i, "-D")?),
             "-m" => cli.main_sym = next_val(&mut i, "-m")?,
             "-M" => cli.mod_path = Some(next_val(&mut i, "-M")?),
+            "-l" => cli.libs.push(next_val(&mut i, "-l")?),
             "-a" => cli.target = parse_target(&next_val(&mut i, "-a")?)?,
             "--target" => cli.target = parse_target(&next_val(&mut i, "--target")?)?,
             "--" => {
@@ -308,6 +310,7 @@ fn parse_hare_args(args: &[String]) -> Result<Option<HareCli>, String> {
             s if s.starts_with("-M") && s.len() > 2 => {
                 cli.mod_path = Some(String::from(&s[2..]));
             }
+            s if s.starts_with("-l") && s.len() > 2 => cli.libs.push(String::from(&s[2..])),
             "-" => cli.inputs.push(PathBuf::from("-")),
             s if s == "-w" || s.starts_with("-W") => cli.warnings.read(s)?,
             s if s.starts_with('-') => return Err(format!("unknown Hare option '{s}'")),
@@ -403,7 +406,8 @@ fn emit_or_link_native(cli: &HareCli, program: badc::Program) -> Result<(), Stri
                 .map_err(|e| format!("failed to write temp object '{}': {e}", tmp_obj.display()))?;
             let exe = std::env::current_exe()
                 .map_err(|e| format!("failed to locate badc binary: {e}"))?;
-            hare_build::link_with_badc(&exe, cli.target, &[tmp_obj], &out_path)
+            let libs: Vec<String> = cli.libs.iter().map(|l| format!("-l{l}")).collect();
+            hare_build::link_with_badc(&exe, cli.target, &[tmp_obj], &out_path, &libs)
         })();
         let _ = std::fs::remove_dir_all(&work_dir);
         return res;
@@ -535,13 +539,19 @@ pub(crate) fn run(args: &[String]) -> i32 {
 
     match cli.mode {
         HareMode::CheckOnly => unreachable!(),
-        HareMode::Vm => match Vm::new(out.program).run() {
-            Ok(rc) => rc as i32,
-            Err(e) => {
-                eprint_diagnostic(format!("badc: hare: vm error: {e}"));
-                1
+        HareMode::Vm => {
+            let vm = Vm::new(out.program);
+            if cli.dump_ssa {
+                eprint!("{}", vm.ssa_dump());
             }
-        },
+            match vm.run() {
+                Ok(rc) => rc as i32,
+                Err(e) => {
+                    eprint_diagnostic(format!("badc: hare: vm error: {e}"));
+                    1
+                }
+            }
+        }
         HareMode::Jit => {
             let mut nopts = NativeOptions {
                 optimize: cli.optimize,

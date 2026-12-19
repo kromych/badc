@@ -56,6 +56,10 @@ Driver options (`build` / `run` / `test`):
 - `-T <^|+tag|-tag>`: modify Hare build tags (`^` clears defaults, e.g.
   `-T +debug-libc`).
 - `-D <ident=expr>`: override a `def` constant declaration in the root module.
+- `-l <name>`: link the named library. With Hare's runtime it links the C
+  library and adds the `libc` tag, as `hare build` does; on Linux that link
+  is refused, as the runtime's linker script is an `INSERT` script, which a
+  link with the C library does not take (TODO(#3018)).
 - `-N <ns>`: namespace of the root module (default: none).
 - `-t`, `--target=<t>`: select target (`linux-x64`, `linux-aarch64`,
   `macos-aarch64`, `windows-x64`, `windows-aarch64`).
@@ -101,8 +105,11 @@ Single-module options:
 - `-M <path>`: module path prefix stripped from abort strings and diagnostics.
 - `-c`, `-S`, `-fsyntax-only`, `--jit`, `--interp` / `--vm`: select output or
   execution mode; without one, the module is linked into an executable.
+- `-l <name>`: link the named library into the executable.
 - `-a <arch>`, `--target=<t>`, `-o <path>`, `-O`/`-O0`, `-g`/`-g0`,
-  `--verify-ssa`, `--dump-ssa`, `--strict-const`, and the `-W` options above.
+  `--verify-ssa`, `--dump-ssa` (under `--jit` and `--interp` too),
+  `--strict-const`, and the `-W` options above. `--target` takes badc's
+  target names, a triple, or an architecture.
 - Uses `harec`-compatible diagnostic exit codes (`2` lex, `3` parse, `4`
   type-check).
 

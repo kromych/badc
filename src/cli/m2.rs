@@ -792,6 +792,9 @@ fn run_vm(cli: &Cli, primary: badc::Program, sources: &OnDemandSources, args: Ve
     if cli.trace {
         vm = vm.with_trace();
     }
+    if cli.codegen.dump_ssa {
+        eprint!("{}", vm.ssa_dump());
+    }
     match vm.run() {
         Ok(res) => {
             use std::io::Write;

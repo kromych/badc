@@ -96,6 +96,7 @@ pub(crate) fn run_in_process(cli: &Cli, inputs: &Inputs, stdin: &StdinSource) ->
             .with_diag(cli.front.diag.clone());
         jit_opts.fixed_regs = cli.codegen.fixed_regs;
         jit_opts.frame_larger_than = cli.codegen.frame_larger_than;
+        jit_opts.dump_ssa = cli.codegen.dump_ssa;
         if cli.front.optimize {
             jit_opts = jit_opts.with_optimize();
         }
@@ -122,6 +123,9 @@ pub(crate) fn run_in_process(cli: &Cli, inputs: &Inputs, stdin: &StdinSource) ->
     }
     if cli.trace {
         vm = vm.with_trace();
+    }
+    if cli.codegen.dump_ssa {
+        eprint!("{}", vm.ssa_dump());
     }
     match vm.run() {
         Ok(res) => {

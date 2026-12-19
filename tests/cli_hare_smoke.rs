@@ -1358,3 +1358,97 @@ fn cli_hare_reports_the_warnings_of_a_module_that_fails() {
         );
     }
 }
+
+/// The Hare drivers take the C driver's target spellings, link the libraries
+/// `-l` names, and print the interpreted SSA for `--dump-ssa` under
+/// `--interp`.
+#[test]
+fn cli_hare_takes_target_spellings_libraries_and_interp_dump() {
+    let dir = temp_dir("spellings");
+    let ha = dir.join("root.ha");
+    std::fs::write(
+        &ha,
+        "@symbol(\"sqrt\") fn c_sqrt(x: f64) f64;\n\
+         export fn main() void = {\n\tif (c_sqrt(49.0) != 7.0) abort(\"sqrt\");\n};\n",
+    )
+    .unwrap();
+    let pe = dir.join("root_arm64.exe");
+    let out = Command::new(badc_bin())
+        .args(["--hare", "--target=windows-arm64", "-o"])
+        .arg(&pe)
+        .arg(&ha)
+        .output()
+        .expect("link");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_pe_machine(&std::fs::read(&pe).unwrap(), 0xAA64, "windows-arm64");
+
+    for (i, args) in [["build", "-lm"], ["build", "-l"]].iter().enumerate() {
+        let exe = dir.join(format!("root{i}.exe"));
+        let mut cmd = Command::new(badc_bin());
+        cmd.arg("--hare").args(args);
+        if args[1] == "-l" {
+            cmd.arg("m");
+        }
+        let out = cmd.arg("-o").arg(&exe).arg(&ha).output().expect("build");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let run = Command::new(&exe).output().expect("run");
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+    let exe = dir.join("single.exe");
+    let out = Command::new(badc_bin())
+        .args(["--hare", "-lm", "-o"])
+        .arg(&exe)
+        .arg(&ha)
+        .output()
+        .expect("link");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(Command::new(&exe).status().expect("run").success());
+
+    // The Linux runtime bounds its tables by an INSERT script, which a link
+    // with the C library does not take.
+    let rt = dir.join("lib").join("rt");
+    std::fs::create_dir_all(&rt).unwrap();
+    std::fs::write(rt.join("rt.ha"), "export fn init() void = void;\n").unwrap();
+    std::fs::write(
+        rt.join("hare.sc"),
+        "SECTIONS { .x : { *(.x) } } INSERT AFTER .data;\n",
+    )
+    .unwrap();
+    let out = Command::new(badc_bin())
+        .args(["--hare", "build", "--target=linux-x64", "-lm", "-L"])
+        .arg(dir.join("lib"))
+        .arg("-o")
+        .arg(dir.join("linux.out"))
+        .arg(&ha)
+        .output()
+        .expect("build");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && err.contains("INSERT linker script"),
+        "{err}"
+    );
+
+    let vm = Command::new(badc_bin())
+        .args(["--hare", "--interp", "--dump-ssa"])
+        .arg(dir.join("root.ha"))
+        .output()
+        .expect("interp");
+    assert!(String::from_utf8_lossy(&vm.stderr).contains("; name=main\n"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

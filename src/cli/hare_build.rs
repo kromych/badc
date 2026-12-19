@@ -45,6 +45,8 @@ struct BuildCli {
     namespace: String,
     root_path: PathBuf,
     run_args: Vec<String>,
+    /// Libraries `-l` names; they link the program through the C library.
+    libs: Vec<String>,
 }
 
 #[derive(Default)]
@@ -91,6 +93,7 @@ fn usage(subcmd: SubCmd) -> &'static str {
                -L <dir>         Add directory to module search path (prepends to HAREPATH)\n\
                -T <^|+tag|-tag> Modify Hare build tags (^ clears defaults, e.g. -T +debug-libc)\n\
                -D <ident=expr>  Override constant declaration in root module\n\
+               -l <name>        Link the named library, with the C library (adds the libc tag)\n\
                -N <namespace>   Namespace of the root module (default: none)\n\
                -t, --target=<t> Target platform (linux-x64, linux-aarch64, macos-aarch64, windows-x64, windows-aarch64)\n\
                -a <arch>        Target architecture (x86_64, aarch64)\n\
@@ -136,6 +139,7 @@ fn parse_build_args(subcmd: SubCmd, args: &[String]) -> Result<Option<BuildCli>,
         namespace: String::new(),
         root_path: PathBuf::from("."),
         run_args: Vec::new(),
+        libs: Vec::new(),
     };
     let mut saw_root = false;
     let next_val = |idx: &mut usize, flag: &str| -> Result<String, String> {
@@ -164,6 +168,7 @@ fn parse_build_args(subcmd: SubCmd, args: &[String]) -> Result<Option<BuildCli>,
             "-L" | "-I" => cli.search_paths.push(PathBuf::from(next_val(&mut i, a)?)),
             "-T" => cli.tag_mods.push(next_val(&mut i, "-T")?),
             "-D" => cli.defines.push(next_val(&mut i, "-D")?),
+            "-l" => cli.libs.push(next_val(&mut i, "-l")?),
             "-a" => cli.target = parse_target_with_host(&next_val(&mut i, "-a")?, true)?,
             "-t" | "--target" => cli.target = parse_target(&next_val(&mut i, a)?)?,
             "--" => {
@@ -197,6 +202,7 @@ fn parse_build_args(subcmd: SubCmd, args: &[String]) -> Result<Option<BuildCli>,
             s if s.starts_with("-T") && s.len() > 2 => {
                 cli.tag_mods.push(String::from(&s[2..]));
             }
+            s if s.starts_with("-l") && s.len() > 2 => cli.libs.push(String::from(&s[2..])),
             s if s.starts_with("-D") && s.len() > 2 => {
                 cli.defines.push(String::from(&s[2..]));
             }
@@ -248,17 +254,22 @@ struct Platform {
     need_libc: bool,
 }
 
-fn platform(target: Target) -> Option<Platform> {
+/// A library `-l` names links the program with the C library and adds the
+/// `libc` tag, as `hare build` does.
+fn platform(target: Target, libs: &[String]) -> Option<Platform> {
     match target {
-        Target::LinuxX64 | Target::LinuxAarch64 => Some(Platform { need_libc: false }),
+        Target::LinuxX64 | Target::LinuxAarch64 => Some(Platform {
+            need_libc: !libs.is_empty(),
+        }),
         Target::MacOSAarch64 => Some(Platform { need_libc: true }),
         Target::WindowsX64 | Target::WindowsAarch64 => None,
     }
 }
 
-fn default_tags(target: Target, is_test: bool) -> BTreeSet<String> {
+fn default_tags(cli: &BuildCli, is_test: bool) -> BTreeSet<String> {
+    let target = cli.target;
     let mut tags = BTreeSet::new();
-    if platform(target).is_some_and(|p| p.need_libc) {
+    if platform(target, &cli.libs).is_some_and(|p| p.need_libc) {
         tags.insert(String::from("libc"));
     }
     match target {
@@ -975,14 +986,14 @@ pub(crate) fn link_with_badc(
     target: Target,
     objs: &[PathBuf],
     out_path: &Path,
+    args: &[String],
 ) -> Result<(), String> {
     let mut cmd = Command::new(badc_exe);
     cmd.env(NO_HARE_DRIVER_ENV, "1")
         .args([&format!("--target={}", target.id_str()), "-o"])
-        .arg(out_path);
-    for o in objs {
-        cmd.arg(o);
-    }
+        .arg(out_path)
+        .args(objs)
+        .args(args);
     let out = cmd
         .output()
         .map_err(|e| format!("failed to invoke badc linker: {e}"))?;
@@ -996,13 +1007,13 @@ pub(crate) fn link_with_badc(
 }
 
 fn link_executable(
+    cli: &BuildCli,
     badc_exe: &Path,
-    target: Target,
-    hare_sc: Option<&Path>,
+    rt: &RuntimeLink<'_>,
     objs: &[PathBuf],
     out_path: &Path,
 ) -> Result<(), String> {
-    if let Some(script) = hare_sc {
+    if let Some(script) = rt.script {
         let mut ld_args: Vec<String> = vec![
             String::from("--gc-sections"),
             String::from("-z"),
@@ -1021,7 +1032,8 @@ fn link_executable(
         }
         return Ok(());
     }
-    link_with_badc(badc_exe, target, objs, out_path)
+    let libs: Vec<String> = cli.libs.iter().map(|l| format!("-l{l}")).collect();
+    link_with_badc(badc_exe, cli.target, objs, out_path, &libs)
 }
 
 fn default_out_path(root: &Path, target: Target) -> PathBuf {
@@ -1195,9 +1207,9 @@ fn execute(cli: &BuildCli) -> Result<i32, String> {
     }
 
     let is_test = cli.subcmd == SubCmd::Test;
-    let mut root_tags = default_tags(cli.target, is_test);
+    let mut root_tags = default_tags(cli, is_test);
     apply_tag_mods(&mut root_tags, &cli.tag_mods)?;
-    let mut prod_tags = default_tags(cli.target, false);
+    let mut prod_tags = default_tags(cli, false);
     apply_tag_mods(&mut prod_tags, &cli.tag_mods)?;
 
     let root_files = if cli.root_path.is_file() {
@@ -1218,8 +1230,8 @@ fn execute(cli: &BuildCli) -> Result<i32, String> {
     }
 
     let search_roots = collect_search_roots(cli);
-    let platform =
-        platform(cli.target).filter(|_| resolve_module_dir("rt", &search_roots).is_some());
+    let platform = platform(cli.target, &cli.libs)
+        .filter(|_| resolve_module_dir("rt", &search_roots).is_some());
     let use_rt = platform.is_some();
     // With the runtime and the `test` module at hand, a test build selects
     // every module's sources with the `test` tag, as `hare test` does: the
@@ -1244,6 +1256,13 @@ fn execute(cli: &BuildCli) -> Result<i32, String> {
     let hare_sc = (graph.files.values())
         .find_map(|m| m.sc_files.first().cloned())
         .filter(|_| use_rt);
+    if hare_sc.is_some() && platform.is_some_and(|p| p.need_libc) {
+        // TODO(#3018): a -T script with INSERT augments a hosted link, as in GNU ld.
+        return Err(String::from(
+            "-l: the runtime's INSERT linker script does not take part in a link \
+             with the C library",
+        ));
+    }
 
     let work_dir = make_temp_dir("badc-hare-build")?;
     let res = build_and_maybe_run(
@@ -1280,7 +1299,6 @@ fn build_and_maybe_run(
     rt: RuntimeLink<'_>,
     work_dir: &Path,
 ) -> Result<i32, String> {
-    let hare_sc = rt.script;
     let badc_exe = std::env::current_exe()
         .map_err(|e| format!("failed to locate current badc binary: {e}"))?;
     let is_test = cli.subcmd == SubCmd::Test;
@@ -1376,7 +1394,7 @@ fn build_and_maybe_run(
         (None, SubCmd::Run | SubCmd::Test) => work_dir.join("hare_run_out"),
     };
 
-    link_executable(&badc_exe, cli.target, hare_sc, &objs, &out_path)?;
+    link_executable(cli, &badc_exe, &rt, &objs, &out_path)?;
     mark_executable(&out_path);
 
     if cli.subcmd == SubCmd::Build || (cli.subcmd == SubCmd::Test && cli.output.is_some()) {

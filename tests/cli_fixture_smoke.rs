@@ -6483,3 +6483,31 @@ fn jit_links_object_and_archive_inputs() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+// `--dump-ssa` prints each function's SSA under `--interp`, the functions the
+// interpreter runs, and under `--jit`, as it does for an object.
+#[test]
+fn dump_ssa_prints_under_the_interpreter_and_the_jit() {
+    let badc = env!("CARGO_BIN_EXE_badc");
+    let dir = std::env::temp_dir().join(format!("badc_dump_ssa_run_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("f.c");
+    std::fs::write(
+        &src,
+        "int f(int x) { return x * 3 + 1; }\nint main(void) { return f(2) - 7; }\n",
+    )
+    .unwrap();
+    for mode in ["--interp", "--jit"] {
+        let out = Command::new(badc)
+            .args([mode, "--dump-ssa"])
+            .arg(&src)
+            .output()
+            .expect("run badc");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{mode}: {err}");
+        for name in ["f", "main"] {
+            assert!(err.contains(&format!("; name={name}\n")), "{mode}: {err}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

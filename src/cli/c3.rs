@@ -868,6 +868,9 @@ fn run_c3_in_process(
     if cli.trace {
         vm = vm.with_trace();
     }
+    if cli.codegen.dump_ssa {
+        eprint!("{}", vm.ssa_dump());
+    }
     match vm.run() {
         Ok(res) => {
             use std::io::Write;

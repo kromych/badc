@@ -430,6 +430,20 @@ impl<H: Host> Vm<H> {
         self
     }
 
+    /// The text of the SSA functions `run` interprets, as `--dump-ssa`
+    /// prints a native build's before register allocation.
+    #[cfg(feature = "std")]
+    pub fn ssa_dump(&self) -> String {
+        let Ok(funcs) = &self.ssa_funcs else {
+            return String::new();
+        };
+        let dump = super::codegen::ssa::dump::dump_ssa;
+        funcs
+            .iter()
+            .map(|f| alloc::format!("; name={}\n{}", f.name, dump(f, None)))
+            .collect()
+    }
+
     /// Set the argv list seen by `main`. Conventional first entry is the
     /// program name. Builder-style: `Vm::new(p, false).with_args(["x", "y"])`.
     pub fn with_args<I, S>(mut self, args: I) -> Self
